@@ -6472,19 +6472,17 @@ items:
   - id: B-586
     title: "Ship 0.13.1: v0.13.0 artifacts were built from staging before main's Docker fixes (#2144) were back-merged"
     priority: P1
-    status: review
+    status: done
     area: ops
     size: S
     opened: 2026-11-28
+    closed: 2026-11-28
     refs: ["#2166"]
     links:
-      prs: [2167]
-    claim:
-      by: cloud-719c6644
-      agent: main
-      since: 2026-11-28T13:15:47Z
-      heartbeat: 2026-11-28T13:15:51Z
-    notes: The minor bump on staging auto-dispatched release.yml at 01:43; tag-release on main found v0.13.0 tagged and skipped. Back-merge main into staging, bump to 0.13.1, promote.
+      prs: [2167, 2168]
+    notes: |-
+      The minor bump on staging auto-dispatched release.yml at 01:43; tag-release on main found v0.13.0 tagged and skipped. Back-merge main into staging, bump to 0.13.1, promote.
+      2026-11-28 done: v0.13.1: #2167 back-merge, #2169 images-only path, images published (run 46155619540), promoted to main as acfe621f7a.
   - id: B-587
     title: "release.yml: an images-only full-tier path for a version whose patch release is already published (immutable)"
     priority: P1
