@@ -108,3 +108,97 @@ with whitespace ignored.
 - **Fixes cite the reference client's line and bound their new state:** #2046, #2125, #2022, #1968, #2076, #2157.
 - **Fail closed at start:** #1905, #1954.
 - **Release-process fixes carry run evidence, and update VERSIONING.md in the same PR:** #2165, #2167, #2169.
+
+## Baseline probe (arm A, sonnet, 1 rep, 15 tasks, about $4.5)
+
+The current agent files did well on this sprint's work:
+
+- **diagnose (7/7):** every one names the real root cause.
+  - 1949: the strict validator.
+  - 1959: meters bound before `Metrics.configure`.
+  - 1964: `ctx.log` used in a `Future`.
+  - 2051: `aboveBest` and the private resolver.
+  - 2081: the private pool head.
+  - 2109: the stop runs on daemon threads.
+  - 2157: fork choice wired to only 2 services.
+- **impact-2023:** found the unbounded side-parent and receipt lists.
+- **The misses:**
+  - **review-2046 (herald):** raised a different, minor cursor issue. It missed the unbounded SNAP restart on a lasting local store fault, and the peer blamed for this node's own disk fault.
+  - **review-2070 (beacon):** found the skipped re-derive on a throw and the silent 8192 limit, but graded them "no Critical".
+  - **route-2082 / route-2125:** the router added vault, and also herald on 2125, to a sync/start-up decision that only reads state. Exact-set scoring fails these.
+  - route-1939, 2128 and 2167 were routed right; 2167 answered "none".
+
+Most of the suite is therefore anchors. The lean scope does not harden it further. The A/B covers the three gaps only.
+
+## Proposals (round 1)
+
+### P1. herald: classify each handled failure; a persistent local fault must not loop or blame the peer
+
+```diff
+@@ -117,6 +117,12 @@
+   abandon — and check the recorded outcome matches what actually happened.
+ - For a cap, eviction or ranking policy, check which entries go first, against the
+   reference client.
++- Classify every failure the change handles: the peer's (bad or late data), this node's
++  own (a store write, a full or read-only disk, config), or transient. A local fault never
++  cools down, scores or blames a peer. For each restart or re-queue a failure triggers, ask
++  what happens if the fault is still there after it: an unbounded restart loop, or a
++  re-queue against the same failing store, is a **Blocker** — it needs a failure budget,
++  then a stop or a dormant state. Check the sibling handlers of the same failure the same way.
+ - For work added under a lock on a per-message path, judge the contention cost,
+   not only lock-order cycles.
+ - "Unchanged from before" and "the wiring is complete" are not evidence of
+```
+
+- **Evidence:** a store fault looped forever (#2076←#2046). The same class appears in #1939 (transient made permanent), #1922 and #2107. Probe miss: review-2046.
+- **Hypothesis:** flips review-2046.
+
+### P2. beacon: list the siblings of every fix; bookkeeping runs on every exit
+
+```diff
+@@ -65,6 +65,15 @@
+ - For secret or key files: existing-file replacement, symlinks and permissions,
+   on every path (created, default, explicit).
+ 
++For any fix or behaviour change, list its siblings and say for each whether it has the
++change: the other chain's arm of a chain-dispatched function (ETH and ETC), every other
++mover of the same head or state (fork choice, the p2p importer, state recovery), and every
++arm of the same match (invalid, missing node, state fault). A sibling left on the old code
++is **Critical** when it can move the head or leave state or a pool wrong. Bookkeeping that
++follows a commit or a head move (weights, markers, the pool's head) must run on every exit
++— returned, refused and thrown; one that runs only after a normal return is **Critical**
++when the move or commit can throw part way.
++
+ ## Reference clients
+ 
+ ### ETH / Sepolia reference
+```
+
+- **Evidence:** the sprint's strongest pattern, a fix landing on one path while its sibling keeps the old code:
+  - #2116←#2101: the ETH base-fee arm was left behind;
+  - #2128←#2117: the ETC 2935 arm was left behind;
+  - #2070/#2085←#2055: the second head mover was missed, then its re-derive ran after the try/finally;
+  - #2081←#2066: the pool head was kept privately;
+  - #2020←#1902: the sibling failure arms were not fixed.
+- **Probe miss:** review-2070's severity.
+- **Hypothesis:** review-2070 rates the skipped re-derive as Critical.
+- forge has the same gap (#2128, #2020), but its probe tasks passed, so the lean scope does not test forge this round.
+
+### P3. vault description: not the owner of sync, fork-choice or start-up decisions that only read
+
+```diff
+@@ -9,7 +9,9 @@
+   component wiring, and the unified state layout (`db/storage/pathstate/`, spec
+   018): write order, atomicity, kill-safety and locks of every store write,
+   including restart markers and repair passes. Review any change that writes a
+-  store, alongside forge/beacon for the meaning of what is written. Does NOT touch the domain objects stored (use forge
++  store, alongside forge/beacon for the meaning of what is written. Not an owner of sync,
++  fork-choice or start-up decisions that only read state or check the layout (forge/beacon
++  own those); join them only when the change alters what is written, or in what order. Does NOT touch the domain objects stored (use forge
+   for block/state data semantics) or consensus rules (use forge or beacon).
+ tools: Read, Grep, Glob, Edit, Bash
+ model: sonnet
+```
+
+- **Evidence:** route-2082 and route-2125 over-routed to vault.
+- **Hypothesis:** flips both, with no loss on the 0.12.1 vault-owned route tasks.
