@@ -202,3 +202,71 @@ Most of the suite is therefore anchors. The lean scope does not harden it furthe
 
 - **Evidence:** route-2082 and route-2125 over-routed to vault.
 - **Hypothesis:** flips both, with no loss on the 0.12.1 vault-owned route tasks.
+
+## A/B, round 1 (2 reps per arm, each agent on its own `model:`; trials about $23.6 at API prices, plus grades)
+
+Full table: `runs/0.13.1/r1/score.txt`. Verdicts per agent, from `score.py --only`:
+
+| agent | tasks (new + regression) | wins A / B / tie | new hard failures | verdict |
+|---|---|---|---|---|
+| beacon | 4: diagnose-2051, diagnose-2081, review-2070, review-1823 | 0 / 3 / 1 | none | **ACCEPT B** |
+| herald | 4: diagnose-1959, review-2046, review-1745, review-1782 | 1 / 2 / 1 | none | KEEP A (margin 1 < 2) |
+| vault description (router) | 12 route tasks | 4 / 5 / 3 | route-1744, route-1770, route-1814 | KEEP A |
+
+### Accepted
+
+**P2 (beacon).** review-2070's rubric went from 1/10 and 2/10 to 5/10 and 6/10. With the edit, the skipped re-derive
+on a throw is rated Critical. diagnose-2051 and diagnose-2081 tie or win, and the 0.12.1 regression task review-1823
+goes 1 win to 1 loss. Landed in `.claude/agents/beacon.md` (+9 lines).
+
+### Rejected
+
+**P1 (herald).** review-2046 improved: 2/8 → 5/8 and 0/8 → 2/8. The edit's question does fire. But the 0.12.1 task
+review-1745 lost one rep (8/8 → 6/8), and the margin rule needs 2. Next retro: retry it with the rule placed as the
+first review bullet, and run 3 reps. Even with the edit, review-2046 is still a weak task for herald.
+
+**P3 (vault description).** route-2082 and route-2125 did not flip. Both arms added vault on 2125, and on 2082 only
+rep 2 flipped. Meanwhile three 0.12.1 route tasks newly failed under B: 1744 (prism → none, twice), 1770 (conduit →
+beacon+conduit) and 1814 (beacon → beacon+herald). The B router differs from A only in vault's description, so these
+look like router variance that this round cannot separate from the edit. Rejected either way.
+
+### Observations
+
+- **route-2167 (release failure, no owner).** rep 1 answered "none" in both arms; rep 2 named crier in both. crier's
+  description should say outright that it does not own release tooling or failures. Its body says so, but its
+  description does not.
+- **route-1757 and route-2125.** The router consistently adds herald or vault to sync and fork work. The exact-set
+  scoring treats a co-reviewer as a failure. A later retro could score route tasks as "the owner is first" instead.
+
+## Carry-over (backlog, at the end of the retro)
+
+- Pruned 352 closed items to `archive.yaml`; 136 remain: P1 5 · P2 26 · P3 89, plus one without a priority.
+- **P1:**
+  - B-053: spec 018 C0 close-out.
+  - B-073: Mordor gates and the checkpoint archive to the NAS.
+  - B-150: security follow-ups, deferred to dev-node.
+  - B-393: spec 018 C6 live gates, in progress on dev-node and running on 0.13.1.
+  - B-552: history expiry and tiered storage.
+- **Blocked (9):** mostly spec 018 C-track gates (B-064, B-203, B-381) waiting on C0 and the live gates. B-049, spec
+  021 S1, has a stale claim by this node; it waits on 0.14.0 (spec 021 moved).
+- **Sprint follow-ups logged this retro and release:**
+  - B-583–B-585 (Copilot findings);
+  - B-588 (the OCI revision label);
+  - B-589 (Hive engine peer drop → herald);
+  - B-590 (the release notes template);
+  - B-591 (post the announcement once it reaches main).
+- **Decisions left to the user:**
+  - which roster gaps to close: a release/CI/Hive-gate owner, the spec 030 security surface, and the sync/regular
+    and lifecycle code;
+  - whether forge gets the beacon sibling rule untested, or waits for the next retro's A/B;
+  - whether to retry P1 (herald).
+
+## Limits
+
+- **A trial approximates a subagent.** The router is only tested through the route tasks.
+- **Small sample.** Two reps per arm; the margin rule is conservative on purpose, and P1's narrow result is KEEP A.
+- **Lean scope.** forge, vault, conduit and prism got no candidate this round, though the review found gaps for them
+  (the sibling rule, meters bound before `Metrics.configure`, `ctx.log` reaching only loom, and the daemon-thread
+  exit).
+- **The suite is mostly anchors.** The baseline aced 8 of 10 non-route tasks. Harden the prompts before using them
+  to measure improvement.
