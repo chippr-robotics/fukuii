@@ -1605,15 +1605,16 @@ items:
   - id: B-593
     title: "marshal agent: owner for the release train, CI workflows, Hive gates and other non-client mechanical work"
     priority: P2
-    status: claimed
+    status: review
     area: ci
     size: S
     opened: 2026-11-28
     refs: [retro 0.13.1 roster gap]
-    links: {}
+    links:
+      prs: [2173]
     claim:
       by: cloud-719c6644
       agent: main
       since: 2026-11-28T17:33:00Z
-      heartbeat: 2026-11-28T17:33:00Z
+      heartbeat: 2026-11-28T17:33:56Z
     notes: User decision 2026-11-28.
