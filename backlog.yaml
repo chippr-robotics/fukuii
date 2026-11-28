@@ -6509,3 +6509,13 @@ items:
     refs: [run 46155619540]
     links: {}
     notes: v0.13.1 images are built from v0.13.1 but labelled revision ce86de8e (staging head at dispatch).
+  - id: B-589
+    title: "Hive engine 'Request Blob Pooled Transactions' flake: fukuii drops the hive peer on an undecodable BlockHeaders reply"
+    priority: P2
+    status: open
+    area: p2p
+    size: M
+    opened: 2026-11-28
+    refs: ["#2168 run 46152354461 job 141001570962"]
+    links: {}
+    notes: "fukuii's sync sent GetBlockHeaders to the test peer; the reply decoded as a 0-item header (expected >= 15 items, got 0), RLPxConnectionHandler DECODE_ERROR disconnected, and the test's GetPooledTransactions hit 'connection reset by peer'. Timing-dependent: the same tree passed on #2166. Check how the hive client answers GetBlockHeaders and what geth does; route to herald."
