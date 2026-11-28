@@ -1602,3 +1602,13 @@ items:
     refs: [retro 0.13.1]
     links: {}
     notes: 4 of ~70 lineage pairs in 0.13.1 were re-indents or trailing commas. route-2167 rep 2 routed a release failure to crier in both arms.
+  - id: B-593
+    title: "marshal agent: owner for the release train, CI workflows, Hive gates and other non-client mechanical work"
+    priority: P2
+    status: open
+    area: ci
+    size: S
+    opened: 2026-11-28
+    refs: [retro 0.13.1 roster gap]
+    links: {}
+    notes: User decision 2026-11-28.
