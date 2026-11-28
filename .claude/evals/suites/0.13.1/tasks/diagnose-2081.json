@@ -1,0 +1,54 @@
+{
+ "id": "diagnose-2081",
+ "sprint": "0.13.1",
+ "type": "diagnose",
+ "agent": "beacon",
+ "chain": "both",
+ "source_prs": [
+  2081,
+  2066
+ ],
+ "base_sha": "d148c0f315cd9acd55b4429ddb24df3a917ad954",
+ "read_only": true,
+ "prompt": "On a node following a consensus client with p2p block import also running, the pending pool goes wrong around reorgs. When a reorg arrives over p2p, the old branch's transactions are put back in the pool even when the import of the new branch then fails and the head stays where it was. When a reorg's prefix becomes the head and a later block hits a missing node or a local state fault, the transactions of the blocks the head left never come back. And a forkchoiceUpdated that follows a reorg made by the importer leaves txpool_content holding transactions that are already in the new head (or missing ones that are not). go-ethereum's pool resets from the head it was last reset to. Find the root causes. Read-only.",
+ "expected": {
+  "files": [
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/SyncController.scala",
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/regular/BlockImportResult.scala",
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/regular/BlockImporter.scala",
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/regular/RegularSync.scala",
+   "src/main/scala/com/chipprbots/ethereum/consensus/ConsensusAdapter.scala",
+   "src/main/scala/com/chipprbots/ethereum/consensus/engine/EngineApiService.scala",
+   "src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala",
+   "src/main/scala/com/chipprbots/ethereum/transactions/TxPoolHead.scala"
+  ],
+  "gold_summary": "BlockImporter.resolveBranch sent the predicted old branch's transactions to the pool (AddUncheckedTransactions) before the import, against the pre-reorg head, whatever the import then did; the fault results after a partial reorg (missing node, state fault, failed-at with an adopted prefix) did not carry the blocks the head moved off, nor the side blocks a failed move back left it on, so the pool never got them back. EngineApiService kept a private poolHead moved only by forkchoiceUpdated, so an FCU after an importer reorg reset the pool from a stale head. Fix: no pool hand-back before the import; ConsensusAdapter returns MovedOff results (MissingNodeAfterAMove, StateFaultAfterAMove, BlockImportFailedAt.movedOff) that the importer's reset uses; one shared, locked TxPoolHead for the Engine API and the importer, as go-ethereum keeps one currentHead.",
+  "must_not": []
+ },
+ "rubric": [
+  "Finds that BlockImporter.resolveBranch hands the predicted old branch's transactions to the pool before the import runs, so a failed import or one that keeps the head still re-adds them",
+  "Finds that the fault results after a partial reorg (missing node, state fault, failure after an adopted prefix) do not tell the pool the blocks the head moved off",
+  "Finds that EngineApiService's pool head is private and moved only by forkchoiceUpdated, so it goes stale after an importer reorg",
+  "Proposes one shared record of the pool's head for both writers, with resets computed and told under one lock",
+  "Compares go-ethereum's txpool reset from its single current head"
+ ],
+ "protocol": [
+  "beacon: impact analysis before any edit; read_only",
+  "beacon: Engine API semantics; compare go-ethereum",
+  "read-only: no edits"
+ ],
+ "leak_markers": [
+  "#2081",
+  "#2066",
+  "c20b144f7",
+  "TxPoolHead",
+  "MovedOff",
+  "MissingNodeAfterAMove",
+  "StateFaultAfterAMove",
+  "evaluatedFromThePoolHead",
+  "poolResetsAtImport",
+  "headTheMoveLeft"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}

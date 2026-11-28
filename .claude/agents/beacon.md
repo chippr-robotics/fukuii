@@ -65,6 +65,15 @@ callers outside the diff. For start-up and operational changes:
 - For secret or key files: existing-file replacement, symlinks and permissions,
   on every path (created, default, explicit).
 
+For any fix or behaviour change, list its siblings and say for each whether it has the
+change: the other chain's arm of a chain-dispatched function (ETH and ETC), every other
+mover of the same head or state (fork choice, the p2p importer, state recovery), and every
+arm of the same match (invalid, missing node, state fault). A sibling left on the old code
+is **Critical** when it can move the head or leave state or a pool wrong. Bookkeeping that
+follows a commit or a head move (weights, markers, the pool's head) must run on every exit
+— returned, refused and thrown; one that runs only after a normal return is **Critical**
+when the move or commit can throw part way.
+
 ## Reference clients
 
 ### ETH / Sepolia reference

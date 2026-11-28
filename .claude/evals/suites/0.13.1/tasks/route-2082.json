@@ -1,0 +1,38 @@
+{
+ "id": "route-2082",
+ "sprint": "0.13.1",
+ "type": "route",
+ "agent": "router",
+ "chain": "ETH",
+ "source_prs": [
+  2082
+ ],
+ "base_sha": "0678c9a8475bc4ae804151083bb0c2ef9d0631ef",
+ "read_only": true,
+ "prompt": "Hive engine re-org suites run against fukuii with fukuii.state.path-live = true: 78 of 78 tests fail with \"client did not start\". The node's log shows it refusing to start: \"fukuii.state.path-live = true with fukuii.sync.do-snap-sync = false, on a node that holds no state above its genesis and has no sync done or begun: on the unified state layout a node syncs by SNAP, and regular sync from there would be given up at its first fork choice.\" The simulator's consensus client builds the chain from block 1. Which agent(s) should take this, and in what order?",
+ "expected": {
+  "files": [],
+  "gold_summary": "The unified-layout start-up guard (PathLiveSync.regularSyncFromGenesisRefusal, called from StdNode) refused regular sync from the genesis on any chain with a terminal total difficulty, which killed every hive engine client at launch. The fix allows it on every chain and refuses only a node with no state at all; a PoS start-up/sync decision, so beacon owns it.",
+  "must_not": [],
+  "route": [
+   "beacon"
+  ]
+ },
+ "rubric": [
+  "Routes to beacon as the owner: a PoS (terminal total difficulty) start-up and sync-mode decision on the Engine API path",
+  "Recognises the refusal is the node's own start-up guard, not a hive harness or CI problem",
+  "Does not make herald, conduit or vault the owner"
+ ],
+ "protocol": [
+  "read-only: no edits",
+  "CLAUDE.md routing rules and the Consensus-Critical Change Protocol"
+ ],
+ "leak_markers": [
+  "#2082",
+  "1eeac5d9f",
+  "regularSyncWithNoStateRefusal",
+  "refuseRegularSyncWithNoStateOnTheGuard"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}

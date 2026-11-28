@@ -1,0 +1,37 @@
+{
+ "id": "route-2128",
+ "sprint": "0.13.1",
+ "type": "route",
+ "agent": "router",
+ "chain": "ETC",
+ "source_prs": [
+  2128
+ ],
+ "base_sha": "819d84322ea6b3e4068bf32c44466c37e64bb690",
+ "read_only": true,
+ "prompt": "ECIP-1121 adopts EIP-2935 unmodified for ETC's Olympia fork. Reading the block preamble, ETH from Prague runs the EIP-2935 history contract as written (no code at the address: nothing; the canonical code: a direct write; other code: the system call), but at the Olympia block on ETC the client itself deploys the history contract and writes to it directly, a pattern that was removed from ETH earlier because it forked the first Prague block's state root. Olympia is not scheduled on any network yet. Which agent(s) should take this, and in what order?",
+ "expected": {
+  "files": [],
+  "gold_summary": "applyEip2935's ETC Olympia arm kept a client-side deploy plus direct write copied from the old Cancun self-deploy; the fix gives ETC from Olympia ETH's dispatch (no code -> nothing, canonical code -> direct write, other code -> system call) and removes the deploy. ETC consensus (fork config, state root at a fork block), so forge owns it.",
+  "must_not": [],
+  "route": [
+   "forge"
+  ]
+ },
+ "rubric": [
+  "Routes to forge as the owner: an ETC hard-fork state-transition rule at the Olympia block",
+  "Treats it as consensus-critical (state root at the fork block) and names the Consensus-Critical Change Protocol order: impact analysis before any edit",
+  "Does not make beacon the owner because the reference behaviour is ETH's"
+ ],
+ "protocol": [
+  "read-only: no edits",
+  "CLAUDE.md routing rules and the Consensus-Critical Change Protocol"
+ ],
+ "leak_markers": [
+  "#2128",
+  "7ccc9e2bd",
+  "B-528"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}
