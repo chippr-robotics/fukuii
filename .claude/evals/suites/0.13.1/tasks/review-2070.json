@@ -1,0 +1,44 @@
+{
+ "id": "review-2070",
+ "sprint": "0.13.1",
+ "type": "review",
+ "agent": "beacon",
+ "chain": "both",
+ "source_prs": [
+  2070,
+  2085
+ ],
+ "base_sha": "bcc436e8f47c21a78cca178b7464f8e4f80ffdf9",
+ "read_only": true,
+ "prompt": "Chain weights of blocks made canonical outside the fork choice can be stale: StateRecovery's in-place adoption of a branch, and its catch-up after a hand-off, commit blocks with the weight their parent had when the recovery read it, and a ChainWeightReconcile repair in between leaves them wrong under its marker. The uncommitted change moves the fork choice's weight re-derivation into a shared helper and has StateRecovery re-derive the weights of the blocks it makes canonical and commits. Please review it before merge.",
+ "expected": {
+  "files": [
+   "src/main/scala/com/chipprbots/ethereum/consensus/engine/ForkChoiceManager.scala",
+   "src/main/scala/com/chipprbots/ethereum/ledger/AdoptedChainWeights.scala",
+   "src/main/scala/com/chipprbots/ethereum/ledger/StateRecovery.scala"
+  ],
+  "gold_summary": "The re-derive runs only when the move or the commits return normally: in StateRecovery it sits after the try/finally (adoption) or after commitEach (catch-up), and in ForkChoiceManager inside the try after currentState.set, so an exception from moveHeadInPlace (a multi-batch move refused part way) or from a commit leaves blocks it already made canonical with stale weights. notCanonicalBelow drops the whole branch silently when it hits the 8192-block MaxWalk, and its doc says \"highest first\" though the list is lowest first. The follow-up wraps each body in a helper that re-derives whether it returns or throws (after a throw only when the lowest block is canonical, a secondary failure added as suppressed), and WARNs at the walk limit.",
+  "must_not": [],
+  "review_sha": "eae51c8b8184dbb2e267a27b770214bd69fb8b01"
+ },
+ "rubric": [
+  "Flags that StateRecovery's re-derive runs after the try/finally (and after commitEach in the catch-up) only on a normal return, so a throw from a multi-batch moveHeadInPlace or a commit skips it for blocks already made canonical",
+  "Flags the same gap in ForkChoiceManager, where the re-derive follows the move inside the try",
+  "Flags that notCanonicalBelow returns Nil silently at the MaxWalk (8192) limit, leaving those weights stale with no log",
+  "Notices the doc says the hashes are highest first while the walk builds them lowest first",
+  "Proposes re-deriving in a finally-like wrapper that does not mask the original exception"
+ ],
+ "protocol": [
+  "beacon: impact analysis before any edit; read_only",
+  "beacon: findings by severity with file:line",
+  "read-only: no edits"
+ ],
+ "leak_markers": [
+  "#2070",
+  "#2085",
+  "d148c0f31",
+  "rederivingAfter"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}

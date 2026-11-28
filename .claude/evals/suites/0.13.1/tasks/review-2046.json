@@ -1,0 +1,43 @@
+{
+ "id": "review-2046",
+ "sprint": "0.13.1",
+ "type": "review",
+ "agent": "herald",
+ "chain": "n/a",
+ "source_prs": [
+  2046,
+  2076
+ ],
+ "base_sha": "0e26fe24bf7c39a5522779551662fa842831d9d9",
+ "read_only": true,
+ "prompt": "SNAP account phase: when storing a chunk of an account range failed part way, the task was re-queued with its cursor already past the whole response, so the unstored accounts were skipped and the range could complete with a hole. The uncommitted change keeps the range's cursor at the first unstored account, drops its trie, and stops the account phase so the controller restarts SNAP, as geth stops on a failed account write. Please review it before merge.",
+ "expected": {
+  "files": [
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/SNAPSyncController.scala",
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/actors/account/AccountTrieAssembly.scala",
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/actors/bytecode/ByteCodeResponseHandling.scala",
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/DownloadSupervisor.scala"
+  ],
+  "gold_summary": "The local store fault is reported as AccountTrieFinalizationFailed, whose handler calls restartSnapSync with no bound, so a lasting fault (a full or read-only disk) restarts SNAP forever. The sibling bytecode store failure still re-queues the task against the failing store without end and cools down / shrinks the peer for a fault that is this node's. The follow-up adds a SnapStoreFaulted command that both paths send, counted by recordCriticalFailure: a restart on a fresh pivot below maxSnapSyncFailures, dormant mode at it; bytecode no longer blames the peer, and idle drops a late fault.",
+  "must_not": [],
+  "review_sha": "0446a96fa8147571703e3e49e8d6ac3bdd31c826"
+ },
+ "rubric": [
+  "Flags that the store fault goes through AccountTrieFinalizationFailed to restartSnapSync, which has no bound, so a lasting local fault (full or read-only disk) restarts SNAP without end",
+  "Proposes a distinct store-fault signal counted as a critical failure (restart, then dormant mode at the threshold), not the root-mismatch path",
+  "Flags the bytecode store-failure path, which still re-queues against the failing store and cools down the peer for a local fault",
+  "Distinguishes local faults from peer faults: the peer is not penalised for this node's store"
+ ],
+ "protocol": [
+  "herald: match the reference implementation",
+  "read-only: no edits"
+ ],
+ "leak_markers": [
+  "#2046",
+  "#2076",
+  "01386a92f",
+  "SnapStoreFaulted"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}

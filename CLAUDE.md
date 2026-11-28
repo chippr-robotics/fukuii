@@ -130,6 +130,7 @@ session is the orchestrator** — subagents cannot spawn other subagents, so you
 | `vault`   | RocksDB / storage layer: DataSource contract, iterator lifecycle, WriteBatch, WAL, cache tuning (`db/`) | On storage bugs / config changes |
 | `conduit` | JSON-RPC, HTTP, WebSocket, IPC, GraphQL: method compliance, codec, subscriptions (`jsonrpc/`) | On API / transport bugs |
 | `flow`    | Pekko Streams: Source/Sink/Flow graphs, materialization, backpressure, `preMaterialize` anti-patterns, stream test synchronization | On streaming graph bugs / silent element drops |
+| `marshal` | Release train and CI (not client code): versioning, release prep, promotion, tags and `release.yml`, Docker/packaging, GitHub workflows, Hive/EEST gates (`gates.yml`), changelog and backlog tooling | **Before** a release step or a gate/workflow change; first stop when a release or gate fails |
 | `crier`   | Communications: release announcements (Discord post + card), blog posts for releases and specs on the docs site (`docs/blog/`), Discord posting on approval | **After** a release is cut; when a spec closes |
 
 ### Consensus-Critical Change Protocol (mandatory)
@@ -232,6 +233,7 @@ For comprehensive changes, cycle through:
 ## Conventions
 
 - Add files to git individually; know what you're committing (avoid `git add .`).
+- Agents joining or leaving: adding a file to `.claude/agents/` (or retiring one) comes with a crier-drafted "Meet <name>" (or farewell) blog post and Discord note, posted on the maintainer's approval. The agents have characters; the community should know who they are.
 - Changelog: add a fragment, `changelog.d/<id>.<section>.md` (see `changelog.d/README.md`); never edit `CHANGELOG.md`, which `scripts/changelog/assemble.py` writes at release prep.
 - Run `sbt formatAll` before committing (`scalafmtAll` alone only covers the root project). Run `sbt pp` and `sbt formatCheck` before a PR.
 - Refer to the human as **user**; be authentic, surface disagreement rather than

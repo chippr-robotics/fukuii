@@ -21,7 +21,7 @@ When you are done, end your reply with this block, exactly this shape:
 
 === RESULT ===
 FILES: <comma-separated repo-relative paths: the files at the heart of the answer (the defect's site, the files a change must touch, or the files you changed)>
-ROUTE: <comma-separated agent names, only when the task asks which agent(s) should take the work; else "-">
+ROUTE: <comma-separated agent names, or "none" when no specialist agent owns the work, only when the task asks which agent(s) should take the work; else "-">
 VERDICT: <one line>
 """
 
