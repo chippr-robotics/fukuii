@@ -6517,3 +6517,13 @@ items:
     refs: ["#2168 run 46152354461 job 141001570962"]
     links: {}
     notes: "fukuii's sync sent GetBlockHeaders to the test peer; the reply decoded as a 0-item header (expected >= 15 items, got 0), RLPxConnectionHandler DECODE_ERROR disconnected, and the test's GetPooledTransactions hit 'connection reset by peer'. Timing-dependent: the same tree passed on #2166. Check how the hive client answers GetBlockHeaders and what geth does; route to herald."
+  - id: B-590
+    title: "release.yml notes template: lists an SBOM the patch tier never attaches, and its Docker quick start publishes 8545 (RPC is 8546, on loopback)"
+    priority: P2
+    status: open
+    area: ci
+    size: S
+    opened: 2026-11-28
+    refs: [v0.13.1 release body]
+    links: {}
+    notes: "v0.13.1's body is immutable now; fix the template for 0.13.2+. Also: Docker Hub images are unsigned (only ghcr gets Cosign)."
