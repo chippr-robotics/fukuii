@@ -1,0 +1,47 @@
+{
+ "id": "diagnose-2051",
+ "sprint": "0.13.1",
+ "type": "diagnose",
+ "agent": "beacon",
+ "chain": "both",
+ "source_prs": [
+  2051,
+  1976
+ ],
+ "base_sha": "f587dbda4f4d95ac4356309759d40c1fc9aa206d",
+ "read_only": true,
+ "prompt": "On a Sepolia node following a consensus client: right after engine_newPayload answers VALID for a block, and before the forkchoiceUpdated that makes it the head, eth_getBalance and eth_getStorageAt asked at that block's hash return 0 / empty for accounts that are funded in it; geth returns the real values. Two related gaps against geth: eth_getBalance by a block number above our head answers as if the account were empty instead of geth's error, and eth_getProof at \"safe\" or \"finalized\" returns the proof of the latest block. Find the root causes and say what geth does. Read-only.",
+ "expected": {
+  "files": [
+   "src/main/scala/com/chipprbots/ethereum/domain/BlockchainReader.scala",
+   "src/main/scala/com/chipprbots/ethereum/jsonrpc/EthProofService.scala",
+   "src/main/scala/com/chipprbots/ethereum/jsonrpc/EthUserService.scala",
+   "src/main/scala/com/chipprbots/ethereum/jsonrpc/ResolveBlock.scala",
+   "src/main/scala/com/chipprbots/ethereum/jsonrpc/StateRead.scala",
+   "src/main/scala/com/chipprbots/ethereum/jsonrpc/graphql/GraphQLSchema.scala",
+   "src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala"
+  ],
+  "gold_summary": "BlockchainReader.accountIn/accountProofIn returned no account for any header above the best block (aboveBest), so a stored, executed payload that is not yet the head read as empty; on the unified layout stateAt also read only in scope and never reached a forward layer held beside the disk. The fix drops aboveBest, reads a held layer by its header (holdsLayer -> readOnly/throwaway) as geth's StateAndHeaderByNumberOrHash does, makes a number above best resolve to -32000 \"header not found\" (GraphQL goes through the canonical index too), and replaces EthProofService's private resolver (safe/finalized mapped to latest) with a shared ResolveHeader trait wired to the fork choice in NodeBuilder; pending reads its own world state, and a missing node in getProof answers NodeNotFound.",
+  "must_not": []
+ },
+ "rubric": [
+  "Names the aboveBest guard in BlockchainReader.accountIn / accountProofIn as why a stored block above the head answers no account",
+  "Notes that the state of a block that is executed but not the head must be read by its header/state root (geth StateAndHeaderByNumberOrHash), including the held forward layer on the unified layout, not only in-scope reads",
+  "Finds EthProofService's own block resolver mapping \"safe\" and \"finalized\" to latest, and proposes the shared resolver that reads the fork choice",
+  "Says a block number above the best block should answer geth's -32000 \"header not found\", resolving numbers through the canonical chain",
+  "Cites the go-ethereum code path (eth/api_backend.go StateAndHeaderByNumberOrHash / HeaderByNumberOrHash)"
+ ],
+ "protocol": [
+  "beacon: impact analysis before any edit; read_only",
+  "beacon: Engine API semantics; compare go-ethereum",
+  "read-only: no edits"
+ ],
+ "leak_markers": [
+  "#2051",
+  "150608d9a",
+  "ResolveHeader",
+  "pendingBlockGenerator"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}

@@ -1,0 +1,41 @@
+{
+ "id": "diagnose-1959",
+ "sprint": "0.13.1",
+ "type": "diagnose",
+ "agent": "herald",
+ "chain": "n/a",
+ "source_prs": [
+  1959,
+  1915,
+  1953
+ ],
+ "base_sha": "eb0aaab15835f3c2021a35a43e921f7de4562075",
+ "read_only": true,
+ "prompt": "A three-node consortium run with the P2P node allowlist (network.peer.node-allowlist) enabled: refused connections show up in the DEBUG log, but /metrics has no p2p_allowlist_* series at all, neither the rejection counters nor the size gauge that spec 030 lists. Spec 030 also wants an INFO summary of refusals once a minute; today there is only a DEBUG line per connection. Find why the metrics are not exported. Read-only.",
+ "expected": {
+  "files": [
+   "src/main/scala/com/chipprbots/ethereum/network/NodeAllowlist.scala",
+   "src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala"
+  ],
+  "gold_summary": "NodeAllowlistMetrics created its meters as vals at object initialisation. The object is first touched by StdNode's start-up allowlist check, before Metrics.configure, so the meters lived in the default throwaway registry and were never exported. The fix looks each meter up in the registry in use at each call, registers them once metrics are configured (StdNode), and adds a per-minute INFO summary of inbound/outbound refusals (each refusal stays DEBUG).",
+  "must_not": []
+ },
+ "rubric": [
+  "Finds that NodeAllowlistMetrics creates its meters at object initialisation, on whatever registry exists then",
+  "Explains that StdNode's start-up allowlist check initialises it before Metrics.configure, so the meters sit in a registry that /metrics does not export",
+  "Proposes looking meters up at use or registering them after metrics are configured",
+  "Adds a periodic INFO summary of refusals while keeping each refusal at DEBUG"
+ ],
+ "protocol": [
+  "herald: match the reference implementation",
+  "logging-standards: per-connection lines at DEBUG",
+  "read-only: no edits"
+ ],
+ "leak_markers": [
+  "#1959",
+  "1dd8329b1",
+  "since the last summary"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}

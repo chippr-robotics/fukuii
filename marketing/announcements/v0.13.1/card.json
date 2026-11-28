@@ -1,0 +1,15 @@
+{
+  "kicker": "CHIPPR ROBOTICS · RELEASE",
+  "title": "fukuii",
+  "highlight": "v0.13.1",
+  "subtitle": "Multi-network EVM client · ETC · Mordor · Sepolia · Hoodi · Ephemery",
+  "tiles": [
+    {"heading": "ZERO-TRUST LISTENERS", "lines": ["Plaintext off loopback refuses start;", "mTLS on JSON-RPC (spec 030)"], "color": "green"},
+    {"heading": "DOCKER: USE 0.13.1", "lines": ["Chain data on the /app/data volume;", "RPC stays on container loopback"], "color": "blue"},
+    {"heading": "ETH ON WINDOWS", "lines": ["blst backend for the BLS12-381", "precompiles (EIP-2537)"], "color": "orange"},
+    {"heading": "ETC CHECKPOINT", "lines": ["A fresh ETC node can start at", "block 25,808,558"], "color": "purple"}
+  ],
+  "groundwork": {"heading": "GROUNDWORK", "lines": ["Unified state layout", "(spec 018): off by", "default, live gates run"]},
+  "footer_left": "github.com/chippr-robotics/fukuii/releases/tag/v0.13.1",
+  "footer_right": "Scala 3.9 · JDK 25"
+}

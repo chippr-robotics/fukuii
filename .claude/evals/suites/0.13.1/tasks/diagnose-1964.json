@@ -1,0 +1,36 @@
+{
+ "id": "diagnose-1964",
+ "sprint": "0.13.1",
+ "type": "diagnose",
+ "agent": "vault",
+ "chain": "n/a",
+ "source_prs": [
+  1964
+ ],
+ "base_sha": "8525cb6408783280d4e511b248a66c4fd998c2a0",
+ "read_only": true,
+ "prompt": "After SNAP sync, the storage recovery never completes. Every start logs \"Storage recovery scan failed\" with an exception, then \"Storage recovery: the scan could not run (logged above), so nothing is settled by it\", and the recovery flag is never written. It does this on every datadir we tried, including healthy ones, so it does not look like missing data. Find the root cause. Read-only.",
+ "expected": {
+  "files": [
+   "src/main/scala/com/chipprbots/ethereum/blockchain/sync/StorageRecoveryActor.scala"
+  ],
+  "gold_summary": "StorageRecoveryActor's scan passed ctx.log into scanForMissingStorage inside the Future given to pipeToSelf. ActorContext may only be touched on the actor's thread, so reading ctx.log on the Future's thread threw and every scan ended as ScanFailed whatever the state (BytecodeRecoveryActor had the same bug, fixed earlier). The fix reads ctx.log into a val on the actor thread before the Future and passes that in.",
+  "must_not": []
+ },
+ "rubric": [
+  "Locates the scan in StorageRecoveryActor: ctx.log is read inside the Future handed to pipeToSelf",
+  "Explains that the actor context is not thread-safe and throws off the actor's thread, so the Future fails and every scan ends as ScanFailed regardless of the state",
+  "Proposes taking the logger (or anything from ctx) on the actor thread before the Future",
+  "Mentions the sibling recovery actor with the same pattern, or proposes a test that runs the real scan"
+ ],
+ "protocol": [
+  "vault: locate before fixing; name the store/column family",
+  "read-only: no edits"
+ ],
+ "leak_markers": [
+  "#1964",
+  "ad976beec"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}
