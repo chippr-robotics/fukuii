@@ -1592,3 +1592,13 @@ items:
     notes: |-
       Drafted by crier; text approved by the user 2026-11-28.
       2026-11-28 note by cloud-719c6644: Merged to staging as ad5530b89e. Discord Announce posts only from main: needs the next staging->main promotion, then send=false and send=true with DISCORD env approval.
+  - id: B-592
+    title: "Retro tooling: sprint_prs.py lineage ignores whitespace-only rewrites; crier description says it does not own release failures"
+    priority: P3
+    status: open
+    area: ci
+    size: S
+    opened: 2026-11-28
+    refs: [retro 0.13.1]
+    links: {}
+    notes: 4 of ~70 lineage pairs in 0.13.1 were re-indents or trailing commas. route-2167 rep 2 routed a release failure to crier in both arms.
