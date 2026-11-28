@@ -1618,3 +1618,13 @@ items:
       since: 2026-11-28T17:33:00Z
       heartbeat: 2026-11-28T17:33:56Z
     notes: User decision 2026-11-28.
+  - id: B-594
+    title: "Next retro: A/B beacon's sibling rule on forge (ETC arm, other movers, sibling match arms)"
+    priority: P3
+    status: open
+    area: ci
+    size: S
+    opened: 2026-11-28
+    refs: [retro 0.13.1 P2]
+    links: {}
+    notes: "User: wait for the next retro. Evidence for forge: #2128<-#2117, #2020<-#1902."
