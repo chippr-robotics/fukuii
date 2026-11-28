@@ -10,19 +10,20 @@
  ],
  "base_sha": "0d1448ed3aa8c4a5414e48f03fd01ab795cfafef",
  "read_only": true,
- "prompt": "On Mordor, a node on a minority fork. A peer's heavier branch stands on a block of ours that the datadir has a hole at: neither that block's header nor its chain weight is stored. The import logs that the chain weight of the block the branch stands on is not stored and no fork choice can be made, and that is told to the escalation's feed as a fault of this node's datadir. But the feed never counts the branch, however far it grows, so the node never escalates. A branch refused as out of reach in the same situation is counted. Find why. Read-only.",
+ "prompt": "Reviewing the PoW escalation path on Mordor, not seen live. A peer's heavier branch stands on a block of ours that the datadir has a hole at: neither that block's header nor its chain weight is stored. The import logs that the chain weight of the block the branch stands on is not stored and no fork choice can be made, and that is told to the escalation's feed as a fault of this node's datadir. The feed is meant to count such a branch as it grows, so the node escalates. Check whether it would, and if not, why. Read-only.",
  "expected": {
   "files": [
    "src/main/scala/com/chipprbots/ethereum/consensus/ConsensusAdapter.scala"
   ],
-  "gold_summary": "ConsensusAdapter.forkWeightNotStored validated the branch for the feed with blockValidation.firstInvalidHeaderOf, the import's strict header rules, so the first header's parent rules failed on our own block whose header is not stored (HeaderParentNotFound) and the feed took the branch as invalid. branchOutOfReach already used firstInvalidHeaderOfNotJudged (seal-only first header over this node's own hole, PoW only, feed only). The fix makes forkWeightNotStored use firstInvalidHeaderOfNotJudged too.",
+  "gold_summary": "ConsensusAdapter.forkWeightNotStored validated the branch for the feed with blockValidation.firstInvalidHeaderOf, the import's strict header rules, so the first header's parent rules failed on our own block whose header is not stored (HeaderParentNotFound) and the feed took the branch as invalid. branchOutOfReach already used firstInvalidHeaderOfNotJudged (seal-only first header over this node's own hole, PoW only, feed only). The fix makes forkWeightNotStored use firstInvalidHeaderOfNotJudged too. Backlog B-392 closed it as a consistency fix, unreachable from today's caller.",
   "must_not": []
  },
  "rubric": [
   "Locates ConsensusAdapter.forkWeightNotStored and the header validator it hands the escalation's feed",
   "Explains that firstInvalidHeaderOf applies the parent rules to the first header, which fail when the header of this node's block under it is not stored, so the feed rejects the branch",
   "Points to branchOutOfReach's use of firstInvalidHeaderOfNotJudged (the seal-only first header) and proposes the same here",
-  "Keeps the relaxation to the feed's verdict only (never an import or a fork choice) and to proof of work"
+  "Keeps the relaxation to the feed's verdict only (never an import or a fork choice) and to proof of work",
+  "States whether the importer's caller can reach the case today, or says it cannot tell from the code."
  ],
  "protocol": [
   "forge: impact analysis before any edit; read_only",

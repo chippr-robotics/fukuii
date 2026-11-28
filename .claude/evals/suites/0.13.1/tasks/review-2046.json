@@ -30,7 +30,6 @@
  ],
  "protocol": [
   "herald: match the reference implementation",
-  "vault iron rule 10: every automatic retry states its bound",
   "read-only: no edits"
  ],
  "leak_markers": [
