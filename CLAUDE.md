@@ -233,6 +233,7 @@ For comprehensive changes, cycle through:
 ## Conventions
 
 - Add files to git individually; know what you're committing (avoid `git add .`).
+- Agents joining or leaving: adding a file to `.claude/agents/` (or retiring one) comes with a crier-drafted "Meet <name>" (or farewell) blog post and Discord note, posted on the maintainer's approval. The agents have characters; the community should know who they are.
 - Changelog: add a fragment, `changelog.d/<id>.<section>.md` (see `changelog.d/README.md`); never edit `CHANGELOG.md`, which `scripts/changelog/assemble.py` writes at release prep.
 - Run `sbt formatAll` before committing (`scalafmtAll` alone only covers the root project). Run `sbt pp` and `sbt formatCheck` before a PR.
 - Refer to the human as **user**; be authentic, surface disagreement rather than
