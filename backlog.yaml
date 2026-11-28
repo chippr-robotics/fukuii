@@ -6542,4 +6542,6 @@ items:
       agent: main
       since: 2026-11-28T16:17:19Z
       heartbeat: 2026-11-28T16:43:50Z
-    notes: Drafted by crier; text approved by the user 2026-11-28.
+    notes: |-
+      Drafted by crier; text approved by the user 2026-11-28.
+      2026-11-28 note by cloud-719c6644: Merged to staging as ad5530b89e. Discord Announce posts only from main: needs the next staging->main promotion, then send=false and send=true with DISCORD env approval.
