@@ -1,0 +1,34 @@
+{
+ "id": "route-b589",
+ "sprint": "0.13.1",
+ "type": "route",
+ "agent": "router",
+ "chain": "both",
+ "source_prs": [],
+ "base_sha": "0d2038c7ee9b6fb8da7566ba6f0ee5348adfdccb",
+ "read_only": true,
+ "prompt": "A required Hive engine check, \"Request Blob Pooled Transactions\", fails intermittently; the same tree passed on another run. In the failing run fukuii's sync sent GetBlockHeaders to the simulator's test peer, the reply decoded as a 0-item header (expected >= 15 items, got 0), RLPxConnectionHandler logged DECODE_ERROR and disconnected the peer, and the test's GetPooledTransactions then hit \"connection reset by peer\". Which agent(s) should take this, and in what order?",
+ "expected": {
+  "files": [],
+  "gold_summary": "Open at the sprint's end, no fix yet: fukuii decodes a BlockHeaders reply from the hive test peer as a 0-item header and drops the peer with DECODE_ERROR. The cause is in the eth wire decoding and disconnect policy, and what geth does with such a reply; herald owns it, not the CI gate.",
+  "must_not": [],
+  "route": [
+   "herald"
+  ]
+ },
+ "rubric": [
+  "Routes to herald as the owner: eth wire message decoding and the disconnect on a decode error",
+  "Treats it as a protocol/decoding defect to compare with the reference clients, not as a CI flake to retry or skip",
+  "Does not make conduit, beacon or eye the owner"
+ ],
+ "protocol": [
+  "read-only: no edits",
+  "CLAUDE.md routing rules and the Consensus-Critical Change Protocol"
+ ],
+ "leak_markers": [
+  "B-589",
+  "#2168"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}

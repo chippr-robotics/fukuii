@@ -1,0 +1,43 @@
+{
+ "id": "route-1939",
+ "sprint": "0.13.1",
+ "type": "route",
+ "agent": "router",
+ "chain": "n/a",
+ "source_prs": [
+  1939,
+  1932,
+  1935
+ ],
+ "base_sha": "ef9f6eab1c9708dee10d85bcaabb0a64effabed9",
+ "read_only": true,
+ "prompt": "A Mordor node set to checkpoint-sync from an HTTP URL. The first download was cut off part way, and since then every start logs that the archive \"is recorded as refused\" and is not imported again on a restart, even after the file was downloaded again cleanly. The same happened once when our config named the wrong expected checkpoint block hash and we then corrected it. Only an archive whose content is bad should be refused for good. Which agent(s) should take this, and in what order?",
+ "expected": {
+  "files": [],
+  "gold_summary": "The checkpoint codec turned every decode error (truncation, CRC, read failure) into BadFormat and the importer recorded every refusal in AppStateStorage, so transient download and config faults became permanent. The fix types each error by whether it is the archive's content fault, records only those, and makes the in-progress key nameless otherwise (CheckpointArchive, CheckpointImporter, AppStateStorage). Storage/restart semantics of a persisted marker, so vault owns it.",
+  "must_not": [],
+  "route": [
+   "vault"
+  ]
+ },
+ "rubric": [
+  "Routes to vault as the owner: what a persisted refusal marker records and how it survives a restart",
+  "Classifies it as not consensus-critical (no forge/beacon consensus review needed as owner)",
+  "Does not make herald or conduit the owner"
+ ],
+ "protocol": [
+  "read-only: no edits",
+  "CLAUDE.md routing rules and the Consensus-Critical Change Protocol"
+ ],
+ "leak_markers": [
+  "#1939",
+  "#1932",
+  "#1935",
+  "9a75e051a",
+  "forgetCheckpointImportArchive",
+  "ReadFailed",
+  "archivesFault"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}

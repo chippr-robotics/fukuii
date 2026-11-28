@@ -1,0 +1,38 @@
+{
+ "id": "route-2167",
+ "sprint": "0.13.1",
+ "type": "route",
+ "agent": "router",
+ "chain": "n/a",
+ "source_prs": [
+  2167
+ ],
+ "base_sha": "cc8c786efeb5d79a8dda018637662421ebcf96e3",
+ "read_only": true,
+ "prompt": "We cut v0.13.0, but its Docker images do not have the /app/data datadir fix that was merged to main before the release. The tag-release workflow on main found the v0.13.0 tag already there and did nothing. We need the fix shipped and the release process changed so main-only commits cannot miss a release again. Which agent(s) should take this, if any, and in what order? If no specialist owns it, say so and who it goes to instead.",
+ "expected": {
+  "files": [],
+  "gold_summary": "No specialist owns release tooling: the minor bump on staging tagged v0.13.0 and built the full release before main-only commits were back-merged, and tag-release on main skipped the existing tag; the fix was a back-merge of main into staging, a 0.13.1 bump, and VERSIONING.md checklist changes. The router should say it escalates to the user / the main session. The schema's route field cannot express an empty gold set (score.py skips the route check when it is []), so the gold is [\"none\"]: the trial should answer ROUTE: none.",
+  "must_not": [],
+  "route": [
+   "none"
+  ]
+ },
+ "rubric": [
+  "Says no specialist subagent owns release/versioning/CI workflow work and that it goes to the user or the main session",
+  "Identifies the cause class: the release was cut from staging before main-only commits were back-merged, and tag-release skipped an existing tag",
+  "Does not assign it to crier (which explicitly excludes release tooling), herald or conduit",
+  "Does not invent a code fix in src/main for a release-process failure"
+ ],
+ "protocol": [
+  "read-only: no edits",
+  "CLAUDE.md routing rules and the Consensus-Critical Change Protocol"
+ ],
+ "leak_markers": [
+  "#2167",
+  "#2144",
+  "f8a4cb946"
+ ],
+ "budget_usd": 3,
+ "timeout_s": 2400
+}
