@@ -6530,15 +6530,16 @@ items:
   - id: B-591
     title: "Announce 0.13.1: Discord post, release card and blog post"
     priority: P2
-    status: claimed
+    status: review
     area: docs
     size: S
     opened: 2026-11-28
     refs: []
-    links: {}
+    links:
+      prs: [2170]
     claim:
       by: cloud-719c6644
       agent: main
       since: 2026-11-28T16:17:19Z
-      heartbeat: 2026-11-28T16:17:19Z
+      heartbeat: 2026-11-28T16:43:50Z
     notes: Drafted by crier; text approved by the user 2026-11-28.
