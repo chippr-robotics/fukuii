@@ -6527,3 +6527,13 @@ items:
     refs: [v0.13.1 release body]
     links: {}
     notes: "v0.13.1's body is immutable now; fix the template for 0.13.2+. Also: Docker Hub images are unsigned (only ghcr gets Cosign)."
+  - id: B-591
+    title: "Announce 0.13.1: Discord post, release card and blog post"
+    priority: P2
+    status: open
+    area: docs
+    size: S
+    opened: 2026-11-28
+    refs: []
+    links: {}
+    notes: Drafted by crier; text approved by the user 2026-11-28.
