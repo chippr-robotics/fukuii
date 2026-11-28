@@ -1,0 +1,14 @@
+{
+  "kicker": "CHIPPR ROBOTICS · NEW AGENT",
+  "title": "meet",
+  "highlight": "marshal",
+  "subtitle": "Release train, CI workflows and Hive gates for fukuii",
+  "tiles": [
+    {"heading": "THE RELEASE TRAIN", "lines": ["Versions, tags, Docker images;", "main-only fixes reach staging first"], "color": "green"},
+    {"heading": "GATES THAT CAN FAIL", "lines": ["A required gate has a minimum", "test count; 0 tests is a failure"], "color": "blue"},
+    {"heading": "CHECK BEFORE PUSH", "lines": ["A workflow verifies its own work", "before it pushes or publishes"], "color": "orange"},
+    {"heading": "HANDS OFF CLIENT CODE", "lines": ["A red gate from the node goes", "to its owner, with the log"], "color": "purple"}
+  ],
+  "footer_left": "docs.fukuii.com/blog/2026/11/28/meet-marshal/",
+  "footer_right": "fukuii agents"
+}
