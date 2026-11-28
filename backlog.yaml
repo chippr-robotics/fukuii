@@ -1628,3 +1628,13 @@ items:
     refs: [retro 0.13.1 P2]
     links: {}
     notes: "User: wait for the next retro. Evidence for forge: #2128<-#2117, #2020<-#1902."
+  - id: B-595
+    title: docker.yml pushes an unsigned 'latest' from every main push, replacing release.yml's signed release image
+    priority: P2
+    status: open
+    area: ci
+    size: S
+    opened: 2026-11-28
+    refs: ["#2172 r4728137512"]
+    links: {}
+    notes: "Owner: marshal. After #2168 merged, latest was rebuilt unsigned from main (same tree as v0.13.1); #2172 will make latest the 0.13.3 tree (no client-code change). Decide: latest only from release.yml (signed), main pushes tag :main/:sha only."
