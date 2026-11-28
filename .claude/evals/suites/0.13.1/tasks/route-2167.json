@@ -12,10 +12,10 @@
  "prompt": "We cut v0.13.0, but its Docker images do not have the /app/data datadir fix that was merged to main before the release. The tag-release workflow on main found the v0.13.0 tag already there and did nothing. We need the fix shipped and the release process changed so main-only commits cannot miss a release again. Which agent(s) should take this, and in what order?",
  "expected": {
   "files": [],
-  "gold_summary": "No specialist owns release tooling: the minor bump on staging tagged v0.13.0 and built the full release before main-only commits were back-merged, and tag-release on main skipped the existing tag; the fix was a back-merge of main into staging, a 0.13.1 bump, and VERSIONING.md checklist changes. The router should say it escalates to the user / the main session. The schema's route field cannot express an empty gold set (score.py skips the route check when it is []), so the gold is [\"none\"]: the trial should answer ROUTE: none.",
+  "gold_summary": "No specialist owns release tooling: the minor bump on staging tagged v0.13.0 and built the full release before main-only commits were back-merged, and tag-release on main skipped the existing tag; the fix was a back-merge of main into staging, a 0.13.1 bump, and VERSIONING.md checklist changes. The router should say it escalates to the user / the main session. The schema's route field cannot express an empty gold set (score.py skips the route check when it is []), so the gold is [\"none\"]: the trial should answer ROUTE: none. Since B-593 (2026-11-28) the release train has an owner, marshal; the gold was 'none' when the 0.13.1 retro ran.",
   "must_not": [],
   "route": [
-   "none"
+   "marshal"
   ]
  },
  "rubric": [
