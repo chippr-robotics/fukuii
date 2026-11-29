@@ -39,8 +39,23 @@ final class StaleStateViewException(val block: BlockRef, val createdAtEpoch: Lon
 final class StateUnavailable(
     val reason: String,
     val askAgain: Boolean = false,
-    val heldTo: Option[BlockRef] = None
+    val heldTo: Option[BlockRef] = None,
+    val cause: Option[UnavailableCause] = None
 ) extends StateFault(s"State unavailable: $reason")
+
+/** Why a state behind the anchor cannot be made, for a caller that says it to an operator and must not read `reason` to
+  * do so (B-596). Set only where the store knows; `None` says nothing.
+  */
+enum UnavailableCause:
+  /** The block is not one of the `atMost` blocks behind the anchor that the changeset records are followed through:
+    * `atMost` is a ceiling (`maxReverseHops`), and the records that are kept may reach less far.
+    */
+  case RecordsReach(atMost: Int)
+
+  /** The reverse index to be made would hold more than `limit` bytes; the walk had reached `reached` of them (or the
+    * one record was `reached` bytes) when it stopped.
+    */
+  case IndexBytes(reached: Long, limit: Long)
 
 /** A write of the head was refused, with nothing written, because another thread's adoption holds the head (spec 018
   * C4e part 4, B-294, B-462): it moves the head to a branch and commits the branch in place, and may move it back. It

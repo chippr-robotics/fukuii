@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointExporter.ExportEr
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointExporter.ExportResult
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
@@ -38,7 +39,6 @@ import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.db.storage.MptStorage
 
 /** B-596: a proof-of-stake node on the path layout exports its finalized block, which the head has left behind.
   *
@@ -58,6 +58,7 @@ class CheckpointScopedExportSpec
   private val Blocks = 8
   private val Finalized = 3
   private val ReachHops = 3
+  private val IndexCap = 200L
   private val GenesisDifficulty = BigInt(131072)
 
   "The exporter on the path layout" should {
@@ -113,8 +114,31 @@ class CheckpointScopedExportSpec
       val detail: String = refused.asInstanceOf[CheckpointExporter.StateNotHeld].detail
       detail should include(s"block $Finalized is ${Blocks - Finalized} blocks behind the state the disk holds")
       detail should include(s"(block $Blocks)")
-      detail should include(s"the records reach back $ReachHops blocks")
+      detail should include(s"followed at most $ReachHops blocks back")
+      (detail should not).include("need")
       Files.exists(archive) shouldBe false
+
+    "name the byte cap, and not the records' reach, when the reverse index would hold more than it may, and leave no file" taggedAs UnitTest in new ByteCap:
+      val archive: Path = tmpRoot.resolve("too-big.checkpoint")
+      val refused: ExportError = exporter().exportArchive(BigInt(Finalized), archive).left.value
+      val detail: String = refused.asInstanceOf[CheckpointExporter.StateNotHeld].detail
+      detail should include(s"block $Finalized is ${Blocks - Finalized} blocks behind the state the disk holds")
+      detail should include(s"rebuilding block $Finalized's state needs at least")
+      detail should include(s"the limit is $IndexCap bytes")
+      (detail should not).include("followed at most")
+      Files.exists(archive) shouldBe false
+
+    "run the checkpoint command with a raised reverse index bound, and change nothing else of the settings" taggedAs UnitTest in {
+      val GiB = 1024L * 1024 * 1024
+      val node = CommitSettings()
+      CheckpointCli.exportIndexBytesCap(8 * GiB) shouldBe 2 * GiB
+      CheckpointCli.exportIndexBytesCap(4 * GiB) shouldBe GiB
+      val raised = CheckpointCli.exportCommitSettings(node, 4 * GiB)
+      raised.maxReverseIndexBytes shouldBe GiB
+      raised.copy(maxReverseIndexBytes = node.maxReverseIndexBytes) shouldBe node
+      // a small heap never lowers the node's own bound
+      CheckpointCli.exportCommitSettings(node, GiB / 8).maxReverseIndexBytes shouldBe node.maxReverseIndexBytes
+    }
 
     "export a finalized block within the records' reach with the same reach" taggedAs UnitTest in new ShortReachNear:
       exporter().exportArchive(BigInt(Blocks - 2), tmpRoot.resolve("near.checkpoint")).value.blockNumber shouldBe
@@ -132,15 +156,20 @@ class CheckpointScopedExportSpec
   private class PosRig extends Rig(proofOfStake = true)
   private class PowRig extends Rig(proofOfStake = false)
   private class ShortReach extends Rig(proofOfStake = true, hops = ReachHops)
+  private class ByteCap extends Rig(proofOfStake = true, indexBytes = IndexCap)
   private class ShortReachNear extends Rig(proofOfStake = true, hops = ReachHops, finalizedAt = Blocks - 2)
 
   /** The disk holds block 8 of a chain of eight blocks; a node that is stopped and started is a new store over the same
     * data. Blocks 2 to 8 are committed under their headers' own hashes, so that the production door
     * (`BlockchainReader.stateAt`) finds them; block 1 is the position store's first state, under a hash of its own.
     */
-  private class Rig(proofOfStake: Boolean, hops: Int = 1024, finalizedAt: Int = Finalized)
-      extends EphemBlockchainTestSetup:
-    val settings: CommitSettings = CommitSettings(maxReverseHops = hops)
+  private class Rig(
+      proofOfStake: Boolean,
+      hops: Int = 1024,
+      finalizedAt: Int = Finalized,
+      indexBytes: Long = 64L * 1024 * 1024
+  ) extends EphemBlockchainTestSetup:
+    val settings: CommitSettings = CommitSettings(maxReverseHops = hops, maxReverseIndexBytes = indexBytes)
     val chain = new Chain(settings)
     val storages = getNewStorages
     val writer: BlockchainWriter = BlockchainWriter(storages.storages)

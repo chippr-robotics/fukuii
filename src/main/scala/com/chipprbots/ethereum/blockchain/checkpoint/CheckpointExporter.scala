@@ -18,6 +18,8 @@ import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.UnavailableCause
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -201,15 +203,32 @@ final class CheckpointExporter(
     */
   private def stateOf(header: BlockHeader): Either[ExportError, MptStorage] =
     try Right(blockchainReader.stateAt(header))
-    catch case fault: StateFault => Left(StateNotHeld(header.number.value, behind(header, fault.getMessage)))
+    catch case fault: StateFault => Left(StateNotHeld(header.number.value, behind(header, fault)))
 
-  private def behind(header: BlockHeader, detail: String): String =
-    blockchainReader.heldInPlace match
-      case Some((held, _)) if held > header.number.value =>
-        val gap = held - header.number.value
-        val reach = blockchainReader.stateReach.fold("")(r => s"; the records reach back $r blocks")
-        s"block ${header.number.value} is $gap blocks behind the state the disk holds (block $held)$reach: $detail"
-      case _ => detail
+  /** What is said of a state that is not held. The cause is read from the fault's type, never from its message: only a
+    * fault that says it ran into the records' reach, or into the bytes a reverse index may hold, is put that way, and
+    * any other keeps its own words.
+    */
+  private def behind(header: BlockHeader, fault: StateFault): String =
+    val number = header.number.value
+    val detail = fault.getMessage
+    val cause = fault match
+      case unavailable: StateUnavailable => unavailable.cause
+      case _                             => None
+    def mib(bytes: Long): String =
+      if bytes < 1048576L then s"$bytes bytes" else f"${bytes / 1048576.0}%.1f MiB"
+    val gap = blockchainReader.heldInPlace.collect { case (held, _) if held > number => (held, held - number) }
+    val where = gap.fold("")((held, by) => s"block $number is $by blocks behind the state the disk holds (block $held)")
+    val lead = if where.nonEmpty then s"$where; " else ""
+    cause match
+      case Some(UnavailableCause.IndexBytes(reached, limit)) =>
+        s"${lead}rebuilding block $number's state needs at least ${mib(reached)} " +
+          s"of reverse index; the limit is ${mib(limit)}: $detail"
+      case Some(UnavailableCause.RecordsReach(atMost)) =>
+        s"${lead}the changeset records are followed at most $atMost blocks " +
+          s"back from it, and no further: $detail"
+      case None if where.nonEmpty => s"$where: $detail"
+      case None                   => detail
 
   /** The total difficulty to write into the archive, and whether it is exact: the sum from genesis when the header
     * chain down to genesis is stored (exact); otherwise the stored weight where the node holds the chain-weight
@@ -512,9 +531,10 @@ object CheckpointExporter:
 
   /** The state of the block could not be read, or not to the end: it is not the state the disk holds, or the disk moved
     * on while the export read it (the unified layout holds one state, and import moves it), or it is behind the state
-    * the disk holds by more than the changeset records reach (B-596: the detail says how far behind it is and how far
-    * the records reach, and the refusal comes before the output file is opened). Not a missing node: the state may be
-    * whole. Export a block the node holds, or within the records' reach, with import at rest.
+    * the disk holds by more than the records are followed through, or by more than a reverse index may hold (B-596: the
+    * detail says which, and how far behind the block is; the refusal comes before the output file is opened). Not a
+    * missing node: the state may be whole. Export a block the node holds, or within the records' reach, with import at
+    * rest.
     */
   final case class StateNotHeld(blockNumber: BigInt, detail: String) extends ExportError
 
