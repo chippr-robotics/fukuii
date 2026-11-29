@@ -131,6 +131,7 @@ release. **Stop sync before exporting**: an export takes hours and fails with `S
 | Chain | Block | `checkpoint-sync-url` | Size, SHA-256 |
 | --- | --- | --- | --- |
 | ETC | 25,808,558 | `https://storage.googleapis.com/fukuii-checkpoints/etc/etc-25808558.checkpoint` | 17.7 GB, `39a5dc64326ced884f32bb6c6119ccccd02a8d4e338490e6254f6088fc11fe95` |
+| Mordor | 17,488,374 | `https://storage.googleapis.com/fukuii-checkpoints/mordor/mordor-17488374.checkpoint` | 861 MB, `99b164c9b17a589fdfd764bd9179fc462d75f8756446e683ef6fdad303d0840f` |
 
 The download goes to `${datadir}/checkpoint.bin` and resumes with HTTP Range if interrupted. After the import, the node
 syncs the remaining blocks from peers.
