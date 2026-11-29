@@ -30,14 +30,28 @@ blind A/B test.
 
 Everything runs from the repo root. Scripts are in
 `.claude/skills/fukuii-sprint-retro/scripts/` (call them with `python3 -I`).
-Layout and the suite format: `.claude/evals/README.md`.
+
+**The evals are internal admin and live in the PRIVATE repo**, `chippr-robotics/chippr-tf-modules`, under
+`evals/fukuii/` (layout and task schema: its `README.md`). Point the scripts at a local clone, and keep trial runs
+OUTSIDE both repositories: a trial that can walk up from its snapshot into the suites can read the gold. The scripts
+exit with an error when `FUKUII_EVALS_DIR` is unset or missing; they never look for evals inside this clone.
+
+```bash
+export FUKUII_EVALS_DIR=/path/to/chippr-tf-modules/evals/fukuii     # suites, ledger (required)
+export RUNS=${FUKUII_EVALS_RUNS:-$HOME/.cache/fukuii-evals/runs}    # never inside either repo
+```
 
 | Path | Tracked | Holds |
 |---|---|---|
-| `.claude/evals/suites/<ver>/tasks/*.json` | yes | the sprint's tasks, with gold answers |
-| `.claude/evals/suites/<ver>/retro.md` | yes | the retro: findings, proposals, A/B tables, verdicts |
-| `.claude/evals/ledger.tsv` | yes | one row per retro; its `to_sha` is the next retro's `--from` |
-| `.claude/evals/runs/<ver>/` | no | snapshots, transcripts, trials, grades, candidate files |
+| `$FUKUII_EVALS_DIR/suites/<ver>/tasks/*.json` | private repo | the sprint's tasks, with gold answers |
+| `$FUKUII_EVALS_DIR/suites/<ver>/retro.md` | private repo | the retro: findings, proposals, A/B tables, verdicts |
+| `$FUKUII_EVALS_DIR/ledger.tsv` | private repo | one row per retro; its `to_sha` is the next retro's `--from` |
+| `$RUNS/<ver>/` | nowhere (local cache) | snapshots, transcripts, trials, grades, candidate files |
+
+Because the evals are private, a retro may cite the private tracker and private specs where they explain a finding.
+Tasks are still built from fukuii PRs, and nothing private goes into an agent file or skill, which are public.
+Old fukuii commits still contain `.claude/evals/` (removed from the tree, not from history); `run_trial.py` strips it
+from every snapshot, so a trial never sees eval data.
 
 ## Phase 0 — scope and budget (ask before spending)
 
@@ -61,7 +75,7 @@ Layout and the suite format: `.claude/evals/README.md`.
 
 ```bash
 S=.claude/skills/fukuii-sprint-retro/scripts
-python3 -I $S/sprint_prs.py --json > .claude/evals/runs/$VER/prs.json   # mkdir -p first
+python3 -I $S/sprint_prs.py --json > $RUNS/$VER/prs.json   # mkdir -p first
 python3 -I $S/sprint_prs.py | less                                       # the table
 python3 -I $S/agent_lint.py                                              # stale refs in agent files
 ```
@@ -105,7 +119,7 @@ Write the first half of `suites/$VER/retro.md`:
 ## Phase 2 — generalize the sprint into tasks
 
 A task is a JSON file in `suites/$VER/tasks/`. Schema and an example:
-`.claude/evals/README.md`. One task tests one agent on one capability, at the
+`$FUKUII_EVALS_DIR/README.md`. One task tests one agent on one capability, at the
 commit **before** the work (`base_sha` = the PR's parent), with a gold answer
 from what merged.
 
@@ -150,7 +164,7 @@ merged. Fix or drop failures. A task that cannot be checked is dropped.
 Probe: run arm A only (current `HEAD` agent files) on the new tasks, 1 rep.
 
 ```bash
-R=.claude/evals/runs/$VER/r1; mkdir -p $R/A $R/B
+R=$RUNS/$VER/r1; mkdir -p $R/A $R/B
 for f in .claude/agents/*.md; do git show HEAD:$f > $R/A/$(basename $f); done
 # one trial; run several in parallel with xargs -P 4
 python3 -I $S/run_trial.py --task <task.json> --agent-file $R/A/<agent>.md --arm A --rep 1 --out $R
@@ -195,7 +209,7 @@ Agents without a candidate are not tested this round.
 ## Phase 4 — A/B test
 
 For each agent with a candidate: the tasks are its tasks in this suite plus up
-to 10 of its tasks from earlier suites (`.claude/evals/suites/*/tasks/`, newest
+to 10 of its tasks from earlier suites (`$FUKUII_EVALS_DIR/suites/*/tasks/`, newest
 first) — the regression suite, so an edit that fixes this sprint cannot quietly
 break the last one.
 
@@ -207,7 +221,7 @@ python3 -I $S/run_trial.py --task T --agent-file $R/B/<agent>.md --arm B --rep N
 # blind grade every (task, rep) once both arms exist
 python3 -I $S/grade.py --task T --run $R --rep N
 # verdict
-python3 -I $S/score.py --run $R --tasks .claude/evals/suites --current-sprint $VER
+python3 -I $S/score.py --run $R --tasks $FUKUII_EVALS_DIR/suites --current-sprint $VER
 ```
 
 `score.py` prints the table and `VERDICT: ACCEPT B | KEEP A` with the checks it
@@ -216,7 +230,7 @@ applied (margin, no new hard failures, no regression-suite loss, cost). A
 and protocol violations, then FILES F1; the grader's bare preference is shown
 but never decides (between equivalent answers it is a coin flip). The
 grader never learns which arm is the baseline; the trials never see gold, git
-history, or `.claude/evals/`. A trial that leaks (searches the PR, cites the fix
+history, or the evals. A trial that leaks (searches the PR, cites the fix
 sha) loses outright — check why before trusting the rest of that run.
 
 Do not overrule the verdict by reading transcripts. If you believe it is wrong,
@@ -240,16 +254,18 @@ say why in the retro, add or fix tasks, and rerun.
 2. Finish `retro.md`: per agent, the rounds, the score tables, accepted and
    rejected proposals, total cost, and open items (tasks no candidate fixed —
    seeds for the next retro or for `CHASE-QUEUE.md`).
-3. Append the ledger row (`.claude/evals/ledger.tsv`): version, date, from_sha,
+3. Append the ledger row (`$FUKUII_EVALS_DIR/ledger.tsv`): version, date, from_sha,
    to_sha, PRs, tasks, accepted agents, rejected count, cost.
-4. Commit on a branch, files added individually: the suite, the retro, the
-   ledger, the agent files. PR to `staging`, titled
-   `retro(<ver>): agent updates from the sprint`, with the verdict table in the
-   body. Agent-file edits are not consensus code; the user reviews them.
+4. **Two PRs, two repos.** Agent files: branch from `staging` in fukuii, files added individually, PR to `staging`
+   titled `retro(<ver>): agent updates from the sprint`, with the verdict table in the body; agent-file edits are not
+   consensus code, and the user reviews them. Suite, retro and ledger row: branch from `main` in chippr-tf-modules,
+   PR titled `evals(fukuii): <ver> retro`. It holds gold answers and never goes to the public repo.
+5. **Refresh the private copies** once the agent PR merges: in chippr-tf-modules run
+   `agent-kit/sync.sh fukuii <path to fukuii clone>` and include the result in the evals PR (or a follow-up).
 
 ## Phase 7 — the backlog, so the next sprint starts clean
 
-The shared backlog (`backlog.yaml` on the `tracker` branch, `.claude/agent-protocols/backlog-tracker.md`)
+The shared backlog (`backlog.yaml` on the `tracker-fukuii` branch of chippr-tf-modules, `.claude/agent-protocols/backlog-tracker.md`)
 is reviewed as part of the retro:
 
 1. **Review every item not done.** With > 60 items, split by area across ≤ 3 agents. For each item:
