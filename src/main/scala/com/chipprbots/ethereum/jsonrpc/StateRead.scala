@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.jsonrpc
 
+import java.util.concurrent.atomic.AtomicLongArray
+
 import cats.effect.IO
 import cats.effect.SyncIO
 import cats.effect.std.Semaphore
@@ -138,9 +140,27 @@ object StateRead extends Logger:
     error == JsonRpcError.StateNotHeld || error == JsonRpcError.StateBusy || error == JsonRpcError.StateMoved ||
       error == JsonRpcError.HeadBusy
 
+  // one slot for each answer, so that the refusals to ask again, which are many, do not take the second of the few
+  // that say a state is not held
+  private val lastSaid = new AtomicLongArray(4)
+  private val SayEveryMillis = 1000L
+
+  /** Whether this refusal is the one of its answer that is said at INFO in this second. */
+  private def saidNow(fault: StateFault): Boolean =
+    val slot = fault match
+      case _: StaleStateViewException                    => 0
+      case _: StateBusy                                  => 1
+      case refused: StateUnavailable if refused.askAgain => 2
+      case _                                             => 3
+    val now = System.currentTimeMillis()
+    val last = lastSaid.get(slot)
+    now - last >= SayEveryMillis && lastSaid.compareAndSet(slot, last, now)
+
   def unavailable(fault: StateFault, attempts: Int = 1): JsonRpcError =
-    // the client is told which; why is said here
-    log.debug(s"A read of the state is answered as unavailable after $attempts attempt(s): ${fault.getMessage}")
+    // the client is told which; why is said here (B-597: at INFO, a few a second at most, so that a run's refusals can
+    // be told apart; the rest are said at DEBUG)
+    val message = s"A read of the state is answered as unavailable after $attempts attempt(s): ${fault.getMessage}"
+    if saidNow(fault) then log.info(message) else log.debug(message)
     fault match
       case _: StaleStateViewException => JsonRpcError.StateMoved
       // another thread's adoption is moving the head (B-462): nothing was written, ask again

@@ -4,6 +4,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.util.ByteString
 
+import scala.annotation.tailrec
+
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BlockAccessListStorage
 import com.chipprbots.ethereum.db.storage.BlockBodiesStorage
@@ -16,6 +18,7 @@ import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.branch.BestBranch
 import com.chipprbots.ethereum.domain.branch.Branch
 import com.chipprbots.ethereum.domain.branch.EmptyBranch
@@ -62,8 +65,38 @@ class BlockchainReader(
   def stateAt(header: BlockHeader): MptStorage =
     pathState.fold(stateStorage.getReadOnlyStorage) { state =>
       val block = refOf(header)
-      if state.holdsLayer(block) then state.readOnly(block) else state.readOnlyInScope(block)
+      resolved(state, block)(state.readOnly, state.readOnlyInScope)
     }
+
+  /** Run between the look at the layers and the view that look chose, in [[stateAt]] and [[scratchStateAt]]: a test
+    * stands there to take a layer away, as a catch-up does (B-597). Nothing in the node sets it.
+    */
+  @volatile private[ethereum] var afterLayerLook: () => Unit = () => ()
+
+  /** One look at whether a forward layer holds `block`, then a view by the way that look chose. During a catch-up a
+    * layer is taken away (the least recently used of `max-forward-layers`, or passed by the anchor) between the look
+    * and the view, and the view then says the block is not held although the records still lead to it (B-597). So a
+    * refusal of the layer door that is no `askAgain` sends the next look to the records, whatever the layers say now;
+    * and a refusal of the records is tried again only when a layer holds the block now. Up to
+    * [[BlockchainReader.ViewLooks]] looks in all. A refusal to be asked again is the count of reads behind the head,
+    * and is never repeated here. A block that no layer holds and the records do not lead to is refused at the last look
+    * as it is at the first.
+    */
+  private def resolved(state: PathStateStorage, block: BlockRef)(
+      layer: BlockRef => MptStorage,
+      records: BlockRef => MptStorage
+  ): MptStorage =
+    @tailrec def look(left: Int, byLayer: Boolean): MptStorage =
+      afterLayerLook()
+      val outcome =
+        try Right(if byLayer then layer(block) else records(block))
+        catch case refused: StateUnavailable if !refused.askAgain => Left(refused)
+      outcome match
+        case Right(storage) => storage
+        case Left(_) if left > 1 && (byLayer || state.holdsLayer(block)) =>
+          look(left - 1, byLayer = !byLayer)
+        case Left(refused) => throw refused
+    look(BlockchainReader.ViewLooks, state.holdsLayer(block))
 
   /** The same state, for an execution that commits nothing (`eth_call`, a simulation, a trace): what it persists is
     * kept beside the state, read back by that execution, and dropped with the storage.
@@ -71,7 +104,7 @@ class BlockchainReader(
   def scratchStateAt(header: BlockHeader): MptStorage =
     pathState.fold(stateStorage.getReadOnlyStorage) { state =>
       val block = refOf(header)
-      if state.holdsLayer(block) then state.throwaway(block) else state.throwawayInScope(block)
+      resolved(state, block)(state.throwaway, state.throwawayInScope)
     }
 
   /** The state a block is BUILT on, when the unified layout holds it: `parent`'s state under a layer of this build's
@@ -554,6 +587,11 @@ object BlockchainReader:
 
   /** How far behind the best block a state root may be and still be served to a peer: go-ethereum's 128 blocks. */
   val ServedRootWindow: Int = 128
+
+  /** How many times a reader looks at the forward layers, and takes the view that look chose, before it says a state is
+    * not held: as many as the views of the store make themselves (B-597).
+    */
+  val ViewLooks: Int = 3
 
   def apply(
       storages: BlockchainStorages
