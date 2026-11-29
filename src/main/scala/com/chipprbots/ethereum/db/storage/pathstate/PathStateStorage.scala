@@ -539,7 +539,8 @@ final class PathStateStorage(
                 case None =>
                   throw new StateUnavailable(
                     s"the state of block ${block.show} is not held: the disk holds ${anchor.show}, and neither its " +
-                      "changeset records nor the executed blocks kept beside it lead there"
+                      "changeset records nor the executed blocks kept beside it lead there",
+                    cause = Some(UnavailableCause.RecordsReach(settings.maxReverseHops))
                   )
             }
           catch case _: StateUnavailable if clock.epoch != epoch => None

@@ -64,20 +64,23 @@ private[pathstate] object ReverseIndex extends LazyLogger:
     var held = 0L
     var at = anchor
     var hops = 0
-    def unavailable(why: String): Nothing =
+    def unavailable(why: String, cause: Option[UnavailableCause] = None): Nothing =
       throw new StateUnavailable(
-        s"the state of block ${fork.show} cannot be made from the state of ${anchor.show}: $why"
+        s"the state of block ${fork.show} cannot be made from the state of ${anchor.show}: $why",
+        cause = cause
       )
     while at != fork do
       if at.number <= fork.number then unavailable("it is not a block the anchor's records lead back to")
-      if hops >= maxHops then unavailable(s"it is more than $maxHops blocks back")
+      if hops >= maxHops then
+        unavailable(s"it is more than $maxHops blocks back", Some(UnavailableCause.RecordsReach(maxHops)))
       // a record that is by itself more than an index may hold is not decoded to find that out
       records.getForWalk(at.hash, maxBytes) match
         case ChangesetStorage.Walked.Absent => unavailable(s"the changeset record of block ${at.show} is not there")
         case ChangesetStorage.Walked.TooLarge(encoded) =>
           unavailable(
             s"the changeset record of block ${at.show} is $encoded bytes, and what the blocks between them changed " +
-              s"would be more than $maxBytes bytes"
+              s"would be more than $maxBytes bytes",
+            Some(UnavailableCause.IndexBytes(encoded, maxBytes))
           )
         case ChangesetStorage.Walked.Unreadable(rejected) =>
           log.error(
@@ -101,7 +104,11 @@ private[pathstate] object ReverseIndex extends LazyLogger:
             held += change.prior.fold(0L)(_.length.toLong) - before.flatten.fold(0L)(_.length.toLong)
             if before.isEmpty then held += EntryOverhead + position.rowKey.length
           }
-          if held > maxBytes then unavailable(s"what the blocks between them changed is more than $maxBytes bytes")
+          if held > maxBytes then
+            unavailable(
+              s"what the blocks between them changed is more than $maxBytes bytes",
+              Some(UnavailableCause.IndexBytes(held, maxBytes))
+            )
           at = BlockRef(record.parentHash, record.number - 1, record.preStateRoot)
           hops += 1
     val byTrie = merged.groupBy(_._1.owner).view.mapValues(_.map((position, held) => position.hp -> held).toMap).toMap
