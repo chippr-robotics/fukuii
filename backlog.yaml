@@ -1643,3 +1643,14 @@ items:
     links:
       spec: specs/018-storage-engine-consolidation
     notes: "Found 2026-11-29 on fukuii-sepolia-gate (0.12.184, path-live). No --block: stored best block 12233849 vs head 12233910 -> StateNotHeld after 9 min (the default picks a stale best block). --block <head 12233969> -> AboveFinalized(12233969,12233878). Blocks EG-9 Sepolia half and the Sepolia B-379 pin. Mordor (PoW, no finality bound) exports fine. Fix options: export at finalized via the reverse overlay, or hold the finalized state."
+  - id: B-597
+    title: debug_traceBlockByNumber at the head returns 'state of that block is not held' during regular-sync catch-up
+    priority: P1
+    status: open
+    area: rpc
+    size: M
+    opened: 2026-11-29
+    refs: [EG-16]
+    links:
+      spec: specs/018-storage-engine-consolidation
+    notes: "fukuii-sepolia-gate 2026-11-29 03:15:46Z, 0.12.184 path-live: 6 traces of block 12234185 (the head when asked) failed with 'missing trie node: the state of that block is not held' while the node caught up 102 blocks. EG-16 requires no stale-view error. Results: ~/work/sepolia-gate/results on dev-node."
