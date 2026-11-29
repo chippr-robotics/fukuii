@@ -298,6 +298,9 @@ final class PathStateStorage(
   /** The block whose state the disk holds, or `None` when the datadir has no state yet (SNAP in progress). */
   override def anchor: Option[BlockRef] = clock.anchor
 
+  /** How many blocks behind the anchor a view is made through the changeset records (data-model 4.5). */
+  def reverseReach: Int = settings.maxReverseHops
+
   /** Whether a view of `block`'s state can be made, as [[viewOf]] makes one, and an execution staged on it: `block` is
     * the anchor, a block behind it that its changeset records lead back to, or a block that forward layers lead to from
     * one of those. It is what a recovery of a state that is no longer held walks down to (spec 018 T094, C4d part 3).

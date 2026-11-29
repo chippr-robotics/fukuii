@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
+import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.BlockBody
@@ -55,7 +56,8 @@ import com.chipprbots.ethereum.mpt.NullNode
   *   1. The ancestor window: the `min(256, N)` headers below `C`, each found by the hash its child names, the last one
   *      the genesis when `N < 256`; on a proof-of-work chain, the bodies of `C` down to `C-4` whose headers name ommers
   *      (B-302, [[AncestorWindow]]).
-  *   1. The state, read through `BlockchainReader.stateAt`: a state not held is `StateNotHeld`.
+  *   1. The state, read through `BlockchainReader.stateAt` before the total difficulty is summed: a state not held is
+  *      `StateNotHeld`.
   *
   * The nodes are a pre-order walk of the whole state that writes '''every occurrence''': a storage trie two accounts
   * hold is written under each of them, directly after its account's leaf. There is no `visited` set, so the walk's
@@ -80,11 +82,24 @@ final class CheckpointExporter(
   /** Whether the blocks above a checkpoint can carry ommers: a chain with no terminal total difficulty. */
   private val proofOfWork: Boolean = terminalTotalDifficulty.isEmpty
 
+  /** The whole export, state read and walk, is one [[ReadScope]] on this thread: on the path layout a state behind the
+    * block the disk holds (the finalized block of a proof-of-stake node, which the head has left behind) is handed out
+    * only inside one. The walk is a single-threaded loop, as the scope requires, and every read through the state
+    * finishes before `run` returns. Every refusal below still comes first and is unchanged.
+    */
   def exportArchive(
       blockNumber: BigInt,
       output: Path,
       gzip: Boolean = false,
       allowEstimatedTd: Boolean = false
+  ): Either[ExportError, ExportResult] =
+    ReadScope.run(exportInScope(blockNumber, output, gzip, allowEstimatedTd))
+
+  private def exportInScope(
+      blockNumber: BigInt,
+      output: Path,
+      gzip: Boolean,
+      allowEstimatedTd: Boolean
   ): Either[ExportError, ExportResult] =
     for
       header <- blockchainReader.getBlockHeaderByNumber(blockNumber).toRight(NoSuchBlock(blockNumber))
@@ -92,13 +107,14 @@ final class CheckpointExporter(
       chainIdBits <- CheckpointArchive.Header.chainIdBits(chainId).toRight(ChainIdOutOfRange(chainId))
       _ <- proofOfStakeRules(header)
       storedWeight <- blockchainReader.getChainWeightByHash(header.hash).toRight(NoChainWeight(blockNumber))
+      // Before the total difficulty, which sums every header from genesis (minutes on a long chain): a state that is
+      // not held, or is behind what the records reach, fails in seconds, and before the output file is opened.
+      state <- stateOf(header)
       // Resolved before the output file is opened, so a refusal leaves no partial archive behind.
       resolved <- archiveWeight(header, storedWeight, allowEstimatedTd)
       (weight, tdExact) = resolved
       _ <- mergeTotalDifficultyRule(header, weight.totalDifficulty.value)
       window <- ancestorWindow(header)
-      // Also before the file is opened: a state that is not held leaves no partial archive behind either.
-      state <- stateOf(header)
       archiveHeader = CheckpointArchive.Header(
         chainId = chainIdBits,
         genesisHash = blockchainReader.genesisHeader.hash.value,
@@ -179,10 +195,21 @@ final class CheckpointExporter(
       withBodies <- bodies(headers)
     yield Window(headers, withBodies)
 
-  /** The state of the block, to be read and not written. */
+  /** The state of the block, to be read and not written. A block behind the one the disk holds is read through the
+    * changeset records, as far back as they reach; a block further back than that is `StateNotHeld`, with how far
+    * behind it is. It is the state that is not held, and no node of it is missing, so it is the error for that.
+    */
   private def stateOf(header: BlockHeader): Either[ExportError, MptStorage] =
     try Right(blockchainReader.stateAt(header))
-    catch case fault: StateFault => Left(StateNotHeld(header.number.value, fault.getMessage))
+    catch case fault: StateFault => Left(StateNotHeld(header.number.value, behind(header, fault.getMessage)))
+
+  private def behind(header: BlockHeader, detail: String): String =
+    blockchainReader.heldInPlace match
+      case Some((held, _)) if held > header.number.value =>
+        val gap = held - header.number.value
+        val reach = blockchainReader.stateReach.fold("")(r => s"; the records reach back $r blocks")
+        s"block ${header.number.value} is $gap blocks behind the state the disk holds (block $held)$reach: $detail"
+      case _ => detail
 
   /** The total difficulty to write into the archive, and whether it is exact: the sum from genesis when the header
     * chain down to genesis is stored (exact); otherwise the stored weight where the node holds the chain-weight
@@ -484,8 +511,10 @@ object CheckpointExporter:
   final case class CorruptBytecode(hash: ByteString) extends ExportError
 
   /** The state of the block could not be read, or not to the end: it is not the state the disk holds, or the disk moved
-    * on while the export read it (the unified layout holds one state, and import moves it). Not a missing node: the
-    * state may be whole. Export a block the node holds, with import at rest.
+    * on while the export read it (the unified layout holds one state, and import moves it), or it is behind the state
+    * the disk holds by more than the changeset records reach (B-596: the detail says how far behind it is and how far
+    * the records reach, and the refusal comes before the output file is opened). Not a missing node: the state may be
+    * whole. Export a block the node holds, or within the records' reach, with import at rest.
     */
   final case class StateNotHeld(blockNumber: BigInt, detail: String) extends ExportError
 

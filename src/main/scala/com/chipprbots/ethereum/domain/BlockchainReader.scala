@@ -98,6 +98,11 @@ class BlockchainReader(
   /** The block whose state is held in place, by number and hash; `None` with the guard off or with no state yet. */
   def heldInPlace: Option[(BigInt, ByteString)] = pathState.flatMap(_.anchor).map(held => (held.number, held.hash))
 
+  /** How many blocks behind the one held in place a state is made from the changeset records; `None` with no state held
+    * in place.
+    */
+  def stateReach: Option[Int] = pathState.map(_.reverseReach)
+
   /** The generation of the head once it is settled, for who builds a block on it
     * ([[PathStateStorage.awaitHeadSettled]], spec 018 C4e part 4): read before the head is read. `Some(0)` with the
     * guard off, where a head is never stepped through; none when a move of the head or an adoption in place is still
