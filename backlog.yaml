@@ -1665,3 +1665,13 @@ items:
     links:
       spec: specs/018-storage-engine-consolidation
     notes: "fukuii-sepolia-gate 2026-11-29: 8 tracer loops for 42 min: 1510 served (p50 6.0 s, p99 12.5 s, ~38/min), 54745 refused. M5 extended asks for 8 concurrent. Also: state-read-caches.import-timing-log = true gave no [IMPORT-TIMING] lines on the Engine API import path, so DC-14 latency could not be read."
+  - id: B-599
+    title: Move the backlog and eval suites to private chippr-tf-modules (shared org CLI); retire the public Tracker page
+    priority: P1
+    status: open
+    area: ops
+    size: M
+    opened: 2026-11-29
+    refs: [chippr-tf-modules#23]
+    links: {}
+    notes: "User 2026-11-29. tf-modules #23 merged (shared CLI, evals/fukuii, agent-kit/fukuii, tracker-check). fukuii side: vendored CLI, Tracker page retired, .claude/evals deleted, Principle VIII amended; cutover freezes fukuii@tracker."
