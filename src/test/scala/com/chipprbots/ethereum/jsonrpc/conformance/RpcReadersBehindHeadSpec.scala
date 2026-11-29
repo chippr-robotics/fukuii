@@ -178,20 +178,30 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
           }
         }
       }
-      reading.await(60, TimeUnit.SECONDS) shouldBe true
-      state.readsBehindInFlight shouldBe 4
-
       val address = JString(accounts.head)
-      // the block the eight read is answered: it takes no permit of its own
-      (ask(onPositions, "eth_getBalance", address, hex(shared)) \ "error") shouldBe JNothing
-      state.readsBehindInFlight shouldBe 4
-      // a fifth block is refused at once, with the code and a text that says the retry is short
-      val refused = ask(onPositions, "eth_getBalance", address, hex(top - 5))
-      (refused \ "error" \ "code") shouldBe JInt(-32005)
-      (refused \ "error" \ "message") shouldBe
-        JString("too many reads of states behind the head are in flight, ask again shortly")
+      // the holders are let go whatever the answers turn out to be: a held permit would fail every test after this
+      try
+        reading.await(60, TimeUnit.SECONDS) shouldBe true
+        state.readsBehindInFlight shouldBe 4
 
-      letGo.countDown()
+        // the block the eight read is answered: it takes no permit of its own
+        (ask(onPositions, "eth_getBalance", address, hex(shared)) \ "error") shouldBe JNothing
+        state.readsBehindInFlight shouldBe 4
+        // a fifth block is refused at once, with the code and a text that says the retry is short
+        // eth_call and eth_simulateV1 read through the same door and say the same
+        val call = JObject("from" -> address, "to" -> address, "data" -> JString("0x"))
+        (ask(onPositions, "eth_call", call, hex(top - 5)) \ "error" \ "code") shouldBe JInt(-32005)
+        val transfer = s"""{"from":"${accounts.head}","to":"${accounts(1)}","value":"0x1"}"""
+        // the service lets the refusal escape, as every method does, and the backstop of the controllers answers it
+        val escaped = the[StateUnavailable] thrownBy
+          simulate(onPositions, s"""{"blockStateCalls":[{"calls":[$transfer]}]}""", hex(top - 5))
+        escaped.askAgain shouldBe true
+        StateRead.unavailable(escaped) shouldBe JsonRpcError.StateBusy
+        val refused = ask(onPositions, "eth_getBalance", address, hex(top - 5))
+        (refused \ "error" \ "code") shouldBe JInt(-32005)
+        (refused \ "error" \ "message") shouldBe
+          JString("too many reads of states behind the head are in flight, ask again shortly")
+      finally letGo.countDown()
       readers.foreach(_.ended.get)
       state.readsBehindInFlight shouldBe 0
       // the last of the readers gave the permits back: the block that was refused is answered now

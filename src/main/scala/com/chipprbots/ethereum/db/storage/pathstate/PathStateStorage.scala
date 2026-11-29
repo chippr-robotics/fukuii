@@ -609,7 +609,7 @@ final class PathStateStorage(
   private val behindReaders = new ConcurrentHashMap[ByteString, Integer]
 
   /** The permit of `block`'s reads, taken for one more scope: how it is given back, or `None` when `block` is read by
-    * no scope yet and every permit is taken. Never waits.
+    * no scope yet and every permit is taken, or is read by as many scopes as may share it. Never waits.
     */
   private def takeBehind(block: ByteString): Option[() => Unit] =
     var took = false
@@ -617,8 +617,12 @@ final class PathStateStorage(
       block,
       (_, count) =>
         if count != null then
-          took = true
-          Integer.valueOf(count.intValue + 1)
+          // the scopes of one block each hold an index of their own when the disk moved between them, so they are
+          // bounded too: one more than may share the block is refused, to ask again
+          if count.intValue >= settings.maxSharersPerBlockBehindHead then count
+          else
+            took = true
+            Integer.valueOf(count.intValue + 1)
         else if readsBehind.tryAcquire() then
           took = true
           Integer.valueOf(1)
@@ -653,10 +657,11 @@ final class PathStateStorage(
     * builds and the kept indexes being bounded does not bound what callers hold between them: the reads in flight do.
     * The count is of '''blocks''', not of scopes (B-598): the scopes that read the same block share the one permit that
     * block takes, as they already share the index of its records, which is built once for the anchor, the fork and the
-    * epoch it is read at. The first scope to read a block takes its permit and the last to end gives it back. A scope
-    * is counted once for each block it reads behind the anchor, however many states of that block it takes, and is
-    * counted no more when it ends. A block that no scope reads, asked for when every permit is taken, is refused at
-    * once and not queued: the caller asks again shortly, and nothing a caller asks for is waited for by anyone else.
+    * epoch it is read at, up to `maxSharersPerBlockBehindHead` of them. The first scope to read a block takes its
+    * permit and the last to end gives it back. A scope is counted once for each block it reads behind the anchor,
+    * however many states of that block it takes, and is counted no more when it ends. A block that no scope reads,
+    * asked for when every permit is taken, is refused at once and not queued: the caller asks again shortly, and
+    * nothing a caller asks for is waited for by anyone else.
     *
     * The anchor's own state is handed out as ever: with no scope and no count.
     *
@@ -2584,6 +2589,9 @@ object PathStateStorage:
       // max-reads-behind-head`): each may hold an index of maxReverseIndexBytes that is not kept, and the scopes that
       // read one block share its permit (B-598).
       maxReadsBehindHead: Int = 4,
+      // How many scopes may share one block's permit (`state.overlay.max-sharers-per-block-behind-head`): the index of
+      // a block is shared only while the disk stays where it was, so each sharer may hold an index of its own.
+      maxSharersPerBlockBehindHead: Int = 16,
       // The wall clock, in milliseconds: what the age of an attempt that holds the records is read by (B-462).
       nowMillis: () => Long = () => System.currentTimeMillis(),
       // How long an attempt may hold the records before a writer it refuses says so at WARN, once (B-462).
@@ -2605,6 +2613,12 @@ object PathStateStorage:
         config.overlay.maxReadsBehindHead >= 1 && config.overlay.maxReadsBehindHead <= MaxReadsBehindHeadBound,
         s"state.overlay.max-reads-behind-head (${config.overlay.maxReadsBehindHead}) is not between 1 and " +
           s"$MaxReadsBehindHeadBound: each block read behind the head may hold an index of up to 64 MiB"
+      )
+      require(
+        config.overlay.maxSharersPerBlockBehindHead >= 1 &&
+          config.overlay.maxSharersPerBlockBehindHead <= MaxReadsBehindHeadBound,
+        s"state.overlay.max-sharers-per-block-behind-head (${config.overlay.maxSharersPerBlockBehindHead}) is not " +
+          s"between 1 and $MaxReadsBehindHeadBound"
       )
       CommitSettings(
         config.changeset.maxEntriesPerOwnerDelete,
@@ -2633,7 +2647,8 @@ object PathStateStorage:
         ,
         maxReverseIndexBytes = (config.overlay.maxBytes / 2).min(64L * 1024 * 1024),
         maxReversePoolBytes = config.overlay.maxBytes / 2,
-        maxReadsBehindHead = config.overlay.maxReadsBehindHead
+        maxReadsBehindHead = config.overlay.maxReadsBehindHead,
+        maxSharersPerBlockBehindHead = config.overlay.maxSharersPerBlockBehindHead
       )
 
   /** Why a block's record is a tombstone: it has no entries, and no head move may cross it (data-model 3.6). */

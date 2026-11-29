@@ -36,7 +36,10 @@ class BlockchainReader(
     appStateStorage: AppStateStorage,
     chainWeightStorage: ChainWeightStorage,
     blockAccessListStorage: BlockAccessListStorage,
-    pathState: Option[PathStateStorage] = None
+    pathState: Option[PathStateStorage] = None,
+    // Run between the look at the layers and the view that look chose, in `stateAt` and `scratchStateAt`: a test
+    // stands there to take a layer away, as a catch-up does (B-597). The node leaves the no-op.
+    afterLayerLook: () => Unit = () => ()
 ) extends Logger:
 
   // ─── The state of a block (spec 018 Track C, C2b) ────────────────────────────────────────────────────────────────
@@ -67,11 +70,6 @@ class BlockchainReader(
       val block = refOf(header)
       resolved(state, block)(state.readOnly, state.readOnlyInScope)
     }
-
-  /** Run between the look at the layers and the view that look chose, in [[stateAt]] and [[scratchStateAt]]: a test
-    * stands there to take a layer away, as a catch-up does (B-597). Nothing in the node sets it.
-    */
-  @volatile private[ethereum] var afterLayerLook: () => Unit = () => ()
 
   /** One look at whether a forward layer holds `block`, then a view by the way that look chose. During a catch-up a
     * layer is taken away (the least recently used of `max-forward-layers`, or passed by the anchor) between the look
@@ -594,7 +592,8 @@ object BlockchainReader:
   val ViewLooks: Int = 3
 
   def apply(
-      storages: BlockchainStorages
+      storages: BlockchainStorages,
+      afterLayerLook: () => Unit = () => ()
   ): BlockchainReader = new BlockchainReader(
     storages.blockHeadersStorage,
     storages.blockBodiesStorage,
@@ -604,5 +603,6 @@ object BlockchainReader:
     storages.appStateStorage,
     storages.chainWeightStorage,
     storages.blockAccessListStorage,
-    storages.pathStateStorage
+    storages.pathStateStorage,
+    afterLayerLook
   )

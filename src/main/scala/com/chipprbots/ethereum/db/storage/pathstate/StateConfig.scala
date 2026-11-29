@@ -66,7 +66,8 @@ object StateConfig:
       residentReverseBlocks: Int,
       maxLayerBytes: Long,
       maxViewAgeMoves: Int,
-      maxReadsBehindHead: Int
+      maxReadsBehindHead: Int,
+      maxSharersPerBlockBehindHead: Int
   )
   final case class Recovery(
       maxBlocks: Int,
@@ -113,7 +114,8 @@ object StateConfig:
         residentReverseBlocks = state.getInt("overlay.resident-reverse-blocks"),
         maxLayerBytes = state.getLong("overlay.max-layer-bytes"),
         maxViewAgeMoves = state.getInt("overlay.max-view-age-moves"),
-        maxReadsBehindHead = state.getInt("overlay.max-reads-behind-head")
+        maxReadsBehindHead = state.getInt("overlay.max-reads-behind-head"),
+        maxSharersPerBlockBehindHead = state.getInt("overlay.max-sharers-per-block-behind-head")
       ),
       maxBlocksPerMoveBatch = state.getInt("move.max-blocks-per-batch"),
       archiveViewReach = state.getInt("archive.view-reach"),

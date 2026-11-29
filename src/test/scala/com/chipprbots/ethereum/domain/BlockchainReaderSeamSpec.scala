@@ -54,7 +54,9 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
     override protected def statePathLive: Boolean = guard
     // the node's best block is block 1, the block every header of this spec is at
     storages.appStateStorage.putBestBlockNumber(1).commit()
-    lazy val reader: BlockchainReader = BlockchainReader(storages)
+    // what the reader runs between its look at the layers and its view: a test takes a layer away here (B-597)
+    @volatile var layerLook: () => Unit = () => ()
+    lazy val reader: BlockchainReader = BlockchainReader(storages, () => layerLook())
     lazy val blockchain: BlockchainImpl = BlockchainImpl(storages, reader)
 
   private def headerOf(number: Int, stateRoot: ByteString): BlockHeader =
@@ -313,7 +315,7 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
       // eth_getBalance, eth_getProof and the GraphQL account reads take the state by stateAt
       var looks = 0
       val moveOn = catchUpPast(l)
-      f.node.reader.afterLayerLook = () =>
+      f.node.layerLook = () =>
         looks += 1
         if looks == 1 then moveOn()
       ReadScope.run {
@@ -324,7 +326,7 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
       val again = new WithALayer
       var doorLooks = 0
       val moveOnAgain = catchUpPast(again)
-      again.f.node.reader.afterLayerLook = () =>
+      again.f.node.layerLook = () =>
         doorLooks += 1
         if doorLooks == 1 then moveOnAgain()
       ReadScope.run {
@@ -338,7 +340,7 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
       val k = new WithALayer
       var scratchLooks = 0
       val moveOnToo = catchUpPast(k)
-      k.f.node.reader.afterLayerLook = () =>
+      k.f.node.layerLook = () =>
         scratchLooks += 1
         if scratchLooks == 1 then moveOnToo()
       ReadScope.run {
@@ -367,7 +369,7 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
       val moveOn = catchUpPast(l)
       var looks = 0
       var moved = false
-      f.node.reader.afterLayerLook = () =>
+      f.node.layerLook = () =>
         looks += 1
         if !moved then
           moved = true
