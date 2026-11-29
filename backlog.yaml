@@ -1668,15 +1668,16 @@ items:
   - id: B-599
     title: Move the backlog and eval suites to private chippr-tf-modules (shared org CLI); retire the public Tracker page
     priority: P1
-    status: in-progress
+    status: review
     area: ops
     size: M
     opened: 2026-11-29
     refs: [chippr-tf-modules#23]
-    links: {}
+    links:
+      prs: [2174]
     claim:
       by: dev-node
       agent: main
       since: 2026-11-29T05:11:26Z
-      heartbeat: 2026-11-29T05:11:29Z
+      heartbeat: 2026-11-29T05:17:28Z
     notes: "User 2026-11-29. tf-modules #23 merged (shared CLI, evals/fukuii, agent-kit/fukuii, tracker-check). fukuii side: vendored CLI, Tracker page retired, .claude/evals deleted, Principle VIII amended; cutover freezes fukuii@tracker."
