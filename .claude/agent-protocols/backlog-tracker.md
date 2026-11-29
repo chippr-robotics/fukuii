@@ -11,7 +11,7 @@ work is duplicated, dropped, or left in a file only one host can read.
 
 The CLI is `scripts/backlog/backlog.py` (stdlib plus PyYAML; `python3-yaml` or `pip install pyyaml`). It is vendored
 from chippr-tf-modules `ways-of-working/tools/backlog/` (recorded in `scripts/backlog/SOURCE_SHA`): never edit it
-here. Change it in chippr-tf-modules, then `scripts/backlog/sync-shared.sh <tf-modules clone>` (`--check` fails on
+here. Change it in chippr-tf-modules, then `scripts/backlog/vendor.sh <tf-modules clone>` (`--check` fails on
 drift). Its README there is the full reference. External contributors have no access to the backlog; they use GitHub
 issues, and a maintainer records the work.
 

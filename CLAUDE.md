@@ -110,7 +110,7 @@ All work is tracked in one shared backlog, `backlog.yaml` on the `tracker-fukuii
 `git remote add tracker https://github.com/chippr-robotics/chippr-tf-modules.git`, and unset any old
 `FUKUII_TRACKER_*` variables. Set `FUKUII_NODE` once per host and use `python3 -I scripts/backlog/backlog.py` (`list`,
 `claim`, `status`, `heartbeat`, `done`, `add`), a copy vendored from tf-modules `ways-of-working/tools/backlog`
-(`scripts/backlog/sync-shared.sh`; never edit it here). Cross-project refs read `fukuii:B-nnn` / `fairwins:B-nnn`.
+(`scripts/backlog/vendor.sh`; never edit it here). Cross-project refs read `fukuii:B-nnn` / `fairwins:B-nnn`.
 A PR body carries a `Backlog: B-0xx` line. Protocol: `.claude/agent-protocols/backlog-tracker.md`.
 
 ## Specialist subagents
