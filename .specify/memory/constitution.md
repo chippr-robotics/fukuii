@@ -1,6 +1,33 @@
 <!--
 SYNC IMPACT REPORT
 ==================
+Version change: 1.2.1 → 1.3.0 (MINOR)
+Rationale: user decision 2026-11-29 (backlog item B-599): the shared backlog and the agent eval suites are internal
+admin and move to the private chippr-robotics/chippr-tf-modules, where one CLI serves every project. The rule's
+location changes and the principle's substance does not. Maintainer approval is the user's decision.
+
+Changes:
+  - Principle VIII, first rule: the backlog is `backlog.yaml` on the `tracker-fukuii` branch of the private
+    chippr-tf-modules, shared org-wide, with the CLI `scripts/backlog/backlog.py` vendored from tf-modules
+    `ways-of-working/tools/backlog`; it is no longer rendered on the documentation site. Every other rule of VIII
+    is unchanged.
+  - Version bumped to 1.3.0; Last Amended updated. Earlier sync impact reports keep the paths of their time.
+
+Templates & artifacts reviewed for alignment:
+  ✅ .specify/templates/*.md (no change required: none names the tracker branch or page)
+  ✅ CLAUDE.md (updated: Shared backlog section and protocol table row)
+  ✅ .claude/agent-protocols/backlog-tracker.md (updated: setup, remote, cross-project refs, no page)
+  ✅ docs/governance/constitution-enforcement.md (updated: rows VIII.1, VIII.3, VIII.5)
+  ✅ docs/development/tracker/index.md (now a pointer page; the public Tracker page is retired)
+
+Follow-up TODOs: none.
+
+Last Amended: 2026-11-29
+-->
+
+<!--
+SYNC IMPACT REPORT
+==================
 Version change: 1.2.0 → 1.2.1 (PATCH)
 Rationale: Principle I, Development Workflow step 7 and Governance named `.github/agents/{forge,beacon,herald}.md`,
 but the specialist agent files live in `.claude/agents/` (backlog item B-118, the follow-up the 1.2.0 report names).
@@ -333,8 +360,10 @@ they do not hold.
 
 Rules:
 - All engineering work (bugs, review follow-ups, spec slices, operational runs)
-  MUST be recorded in the shared backlog: `backlog.yaml` on the `tracker` branch,
-  rendered on the documentation site under Development → Tracker. Session notes
+  MUST be recorded in the shared backlog: `backlog.yaml` on the `tracker-fukuii`
+  branch of the private `chippr-robotics/chippr-tf-modules`, shared org-wide, with the
+  CLI `scripts/backlog/backlog.py` vendored from tf-modules `ways-of-working/tools/backlog`.
+  It is no longer rendered on the documentation site. Session notes
   and continuation files MAY hold detail; the backlog is the record of what
   exists, who holds it, and its state.
 - An agent or contributor MUST claim an item (`scripts/backlog/backlog.py claim`)
@@ -413,4 +442,4 @@ provide operational detail.
   (`.claude/agent-protocols/backlog-tracker.md`) for claims and status; this file
   defines the standards those plans must satisfy.
 
-**Version**: 1.2.1 | **Ratified**: 2026-06-05 | **Last Amended**: 2026-11-27
+**Version**: 1.3.0 | **Ratified**: 2026-06-05 | **Last Amended**: 2026-11-29
