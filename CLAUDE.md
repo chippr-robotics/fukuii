@@ -88,7 +88,7 @@ Tracked protocols that all agents reference live in `.claude/agent-protocols/`:
 | `worktree-protocol.md` | Sprint vs task worktree patterns, naming (`wt/<id>`), lifecycle, bin scripts, agent rules for worktree context |
 | `snap-sync.md` | SNAP routing: phase/module → files → config keys → metrics → log tags → reviewer; pin-test index; spec 016 split status (current vs target) |
 | `proposer-import-parity.md` | Block builders (PoW miner, Engine API payload, eth_simulateV1) reach import's header and state by calling import's code: template fields, `applyBlockPreamble`, post-execution payments on the sealed header |
-| `backlog-tracker.md` | The shared backlog (constitution Principle VIII): claim before work, the status at each transition, a daily heartbeat, follow-ups added before a task ends; CLI `scripts/backlog/backlog.py` |
+| `backlog-tracker.md` | The shared backlog (constitution Principle VIII): claim before work, the status at each transition, a daily heartbeat, follow-ups added before a task ends; the backlog is private (chippr-tf-modules `tracker-fukuii`), CLI `scripts/backlog/backlog.py` vendored from there |
 
 Working documents (local to each host, code patterns only): `.claude/agent-protocols/working-docs/`. The directory is
 gitignored, so another host never sees it. To pass open rows on, write a handoff file under
@@ -105,11 +105,13 @@ Best practices library (research-backed patterns, June 2026 sprint): `.local/bes
 
 ## Shared backlog
 
-All work is tracked in one shared backlog, `backlog.yaml` on the `tracker` branch (constitution Principle VIII),
-shown on the docs site under Development → Tracker (<https://docs.fukuii.com/development/tracker/>) with claims and
-a burn-down. Set `FUKUII_NODE` once per host and use `python3 -I scripts/backlog/backlog.py` (`list`, `claim`,
-`status`, `heartbeat`, `done`, `add`). A PR body carries a `Backlog: B-0xx` line. Protocol:
-`.claude/agent-protocols/backlog-tracker.md`.
+All work is tracked in one shared backlog, `backlog.yaml` on the `tracker-fukuii` branch of the private
+`chippr-robotics/chippr-tf-modules` (constitution Principle VIII); it is not rendered on the docs site. One-time setup:
+`git remote add tracker https://github.com/chippr-robotics/chippr-tf-modules.git`, and unset any old
+`FUKUII_TRACKER_*` variables. Set `FUKUII_NODE` once per host and use `python3 -I scripts/backlog/backlog.py` (`list`,
+`claim`, `status`, `heartbeat`, `done`, `add`), a copy vendored from tf-modules `ways-of-working/tools/backlog`
+(`scripts/backlog/sync-shared.sh`; never edit it here). Cross-project refs read `fukuii:B-nnn` / `fairwins:B-nnn`.
+A PR body carries a `Backlog: B-0xx` line. Protocol: `.claude/agent-protocols/backlog-tracker.md`.
 
 ## Specialist subagents
 
