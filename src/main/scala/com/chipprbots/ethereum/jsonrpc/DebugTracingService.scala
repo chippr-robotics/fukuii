@@ -89,7 +89,16 @@ object DebugTracingService:
   case class TraceTransactionRequest(txHash: ByteString, config: TraceConfig = TraceConfig())
   case class TraceTransactionResponse(result: JValue)
 
-  case class TraceCallRequest(call: TxArgs, block: BlockParam, config: TraceConfig = TraceConfig())
+  /** debug_traceCall: go-ethereum's `TraceCallConfig` is the trace config plus `stateOverrides` and `blockOverrides`,
+    * which are applied before the call is traced, as eth_call applies them (decoded by [[CallOverridesJson]]).
+    */
+  case class TraceCallRequest(
+      call: TxArgs,
+      block: BlockParam,
+      config: TraceConfig = TraceConfig(),
+      stateOverrides: Option[Map[Address, EthSimulateService.StateOverride]] = None,
+      blockOverrides: Option[EthSimulateService.BlockOverrides] = None
+  )
   case class TraceCallResponse(result: JValue)
 
   case class TraceCallManyRequest(calls: Seq[(TxArgs, TraceConfig)], block: BlockParam)
@@ -187,9 +196,11 @@ class DebugTracingService(
     StateRead
       .reading {
         for
-          resolved <- resolveBlock(req.block)
+          resolved <- resolveBlock(req.block).left.map(blockNotFound(req.block))
+          prepared <- prepareCall(req.call, resolved, req.stateOverrides, req.blockOverrides)
+          (msg, world) = prepared
           tracer = selectTracer(req.config, resolved.pendingState)
-          _ <- runTracedCall(req.call, resolved, tracer)
+          _ <- runTracedCall(msg, world, tracer)
         yield TraceCallResponse(tracer.getResult)
       }
       .recover { case _: MissingNodeException =>
@@ -212,7 +223,8 @@ class DebugTracingService(
           // the block's state), matching core-geth TraceCallMany behaviour.
           val results: Seq[JValue] = req.calls.map { case (callTx, config) =>
             val tracer = selectTracer(config, resolved.pendingState)
-            runTracedCall(callTx, resolved, tracer)
+            prepareCall(callTx, resolved, None, None)
+              .flatMap { case (msg, world) => runTracedCall(msg, world, tracer) }
               .map(_ => tracer.getResult)
               .getOrElse(org.json4s.JNull)
           }
@@ -453,41 +465,51 @@ class DebugTracingService(
       Left(JsonRpcError.NodeNotFound)
     }
 
-  /** The world a call runs on: the pending block's, or the state of the resolved block, taken by that block's own
-    * header. The message's header, which the call runs under, is not the header of any block.
+  /** go-ethereum's `blockByNumber` names a number that is no block `block #N not found`, a plain error (-32000); the
+    * resolver's `-32602 Block N not found` is what the other debug_trace methods have always answered, so only
+    * debug_traceCall maps it (execution-apis `calltracer-invalid-block`).
     */
-  private def callWorld(resolved: ResolvedBlock, msg: CallTxBuilder.CallMessage): InMemoryWorldStateProxy =
-    resolved.pendingState.getOrElse(stxLedger.callWorld(stateOf = resolved.block.header, executing = msg.header))
+  private def blockNotFound(param: BlockParam)(e: JsonRpcError): JsonRpcError = param match
+    case BlockParam.WithNumber(n) if e.code == JsonRpcError.InvalidParams().code && e.message.startsWith("Block ") =>
+      JsonRpcError.LogicError(s"block #$n not found")
+    case _ => e
 
-  /** The message a trace call runs (go-ethereum `eth/tracers/api.go` `TraceCall`: `CallDefaults` with the RPC gas cap,
-    * `ToMessage`, the base fee lowered to 0 for a zero-price message), built by the same [[CallTxBuilder]] as eth_call.
-    * `from` defaults to the zero address, as in geth.
+  /** The message a trace call runs (go-ethereum `eth/tracers/api.go` `TraceCall`: the block and state overrides, then
+    * `CallDefaults` with the RPC gas cap, `ToMessage`, the base fee lowered to 0 for a zero-price message), built with
+    * the world it runs on by the same [[CallTxBuilder.prepareWithOverrides]] as eth_call. `from` defaults to the zero
+    * address, as in geth; the call is run without the execution gas cap check (`SkipExecutionGasCapCheck`).
     */
-  private def buildCallMessage(callTx: TxArgs, block: Block): Either[JsonRpcError, CallTxBuilder.CallMessage] =
-    for
-      _ <- callTx.validateForCall.left.map(_.toJsonRpcError)
-      msg <- CallTxBuilder.build(
-        callTx,
-        block.header,
-        None,
-        Address(0),
-        CallTxBuilder.callGas(callTx, gasCap),
-        Map.empty,
-        // geth TraceCall sets SkipExecutionGasCapCheck
-        skipExecutionGasCap = true
-      )
-    yield msg
-
-  /** Runs `callTx` under `tracer`; a pre-check failure (geth `preCheck` / `buyGas` / intrinsic gas) is -32000. */
-  private def runTracedCall(
+  private def prepareCall(
       callTx: TxArgs,
       resolved: ResolvedBlock,
+      stateOverrides: Option[Map[Address, EthSimulateService.StateOverride]],
+      blockOverrides: Option[EthSimulateService.BlockOverrides]
+  ): Either[JsonRpcError, (CallTxBuilder.CallMessage, InMemoryWorldStateProxy)] =
+    for
+      _ <- callTx.validateForCall.left.map(_.toJsonRpcError)
+      prepared <- CallTxBuilder.prepareWithOverrides(
+        stxLedger,
+        callTx,
+        resolved.block.header,
+        resolved.pendingState,
+        stateOverrides,
+        blockOverrides,
+        Address(0),
+        CallTxBuilder.callGas(callTx, gasCap),
+        skipExecutionGasCap = true
+      )
+    yield prepared
+
+  /** Runs the prepared message under `tracer`; a pre-check failure (geth `preCheck` / `buyGas` / intrinsic gas) is
+    * -32000.
+    */
+  private def runTracedCall(
+      msg: CallTxBuilder.CallMessage,
+      world: InMemoryWorldStateProxy,
       tracer: ExecutionTracer
   ): Either[JsonRpcError, TxResult] =
-    for
-      msg <- buildCallMessage(callTx, resolved.block)
-      r <- stxLedger
-        .simulateCall(msg.stx, msg.header, callWorld(resolved, msg), msg.options, Some(tracer))
-        .left
-        .map(e => JsonRpcError.LogicError(e.message))
-    yield r.txResult
+    stxLedger
+      .simulateCall(msg.stx, msg.header, world, msg.options, Some(tracer))
+      .left
+      .map(e => JsonRpcError.LogicError(e.message))
+      .map(_.txResult)

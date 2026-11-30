@@ -107,14 +107,14 @@ class CallOverridesJsonSpec extends AnyWordSpec with Matchers with EitherValues 
   }
 
   "eth_call block overrides geth cannot apply to a single call" should {
-    "refuse beaconRoot with -32000 once it has decoded" taggedAs (UnitTest, RPCTest) in {
+    "refuse beaconRoot with -32602 once it has decoded" taggedAs (UnitTest, RPCTest) in {
       error(blockOverrides = s"""{"beaconRoot":"$Hash32"}""") shouldBe
-        (-32000, """block override "beaconRoot" is not supported for this RPC method""")
+        (-32602, """block override "beaconRoot" is not supported for this RPC method""")
     }
 
-    "refuse withdrawals with -32000 once they have decoded, an empty list too" taggedAs (UnitTest, RPCTest) in {
+    "refuse withdrawals with -32602 once they have decoded, an empty list too" taggedAs (UnitTest, RPCTest) in {
       error(blockOverrides = """{"withdrawals":[]}""") shouldBe
-        (-32000, """block override "withdrawals" is not supported for this RPC method""")
+        (-32602, """block override "withdrawals" is not supported for this RPC method""")
     }
 
     "name beaconRoot first when both are given, as Apply checks it first" taggedAs (UnitTest, RPCTest) in {

@@ -45,7 +45,9 @@ object DebugTracingJsonMethodsImplicits extends JsonMethodsImplicits:
               tx <- extractCall(txObj)
               block <- extractBlockParam(blockParam)
               config <- extractTraceConfig(rest.headOption)
-            yield TraceCallRequest(tx, block, config)
+              stateOverrides <- CallOverridesJson.decodeStateOverrides(configField(rest, "stateOverrides"), 2)
+              blockOverrides <- CallOverridesJson.decodeBlockOverrides(configField(rest, "blockOverrides"), 2)
+            yield TraceCallRequest(tx, block, config, stateOverrides, blockOverrides)
           case Some(JArray((txObj: JObject) :: Nil)) =>
             for tx <- extractCall(txObj)
             yield TraceCallRequest(tx, BlockParam.Latest)
@@ -145,6 +147,11 @@ object DebugTracingJsonMethodsImplicits extends JsonMethodsImplicits:
         }.toList)
 
   // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+  /** `key` of the trace config object (the third debug_traceCall argument), `JNothing` when it has none. */
+  private def configField(rest: List[JValue], key: String): JValue = rest.headOption match
+    case Some(JObject(fields)) => fields.collectFirst { case (`key`, v) => v }.getOrElse(JNothing)
+    case _                     => JNothing
 
   /** Wraps a per-tx block-trace result with its originating tx hash, per the execution-apis / hive openrpc-tracer.json
     * schema, which requires every debug_traceBlockByHash / debug_traceBlockByNumber array entry to carry both `txHash`
