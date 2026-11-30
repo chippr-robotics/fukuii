@@ -79,6 +79,22 @@ class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
       }
   }
 
+  it should "accept only a tuple of exactly an address and a list of keys" taggedAs (UnitTest, NetworkTest) in {
+    val addr = RLPValue(Target.bytes.toArray)
+    decodeItem(RLPList(addr, RLPList())) shouldBe AccessListItem(Target, Nil)
+    val rows: List[(String, RLPEncodeable)] = List(
+      "empty tuple" -> RLPList(),
+      "1 item" -> RLPList(addr),
+      "3 items" -> RLPList(addr, RLPList(RLPValue(Slot32)), RLPList()),
+      "a string where the key list belongs" -> RLPList(addr, RLPValue(Slot32)),
+      "a string where the tuple belongs" -> addr
+    )
+    for (label, enc) <- rows do
+      withClue(s"$label: ") {
+        (the[RLPException] thrownBy decodeItem(enc)).getMessage should include("access list tuple")
+      }
+  }
+
   it should "encode a valid key byte-identically to the 32-byte string it decodes from" taggedAs (
     UnitTest,
     NetworkTest
@@ -157,6 +173,16 @@ class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
             an[RLPException] should be thrownBy withKey(canonical, alIndex, key).toSignedTransaction
             an[RLPException] should be thrownBy withKey(canonical, alIndex, key).toSignedTransactionWithSidecar
           }
+      }
+  }
+
+  it should "fail to decode when its access list holds an empty tuple" taggedAs (UnitTest, NetworkTest) in {
+    for (label, tx, alIndex) <- txs do
+      withClue(s"$label: ") {
+        val canonical = SignedTransaction(tx, Sig).toBytes
+        val body = rawDecode(canonical.tail).asInstanceOf[RLPList]
+        val emptyTuple = canonical.head +: rlp.encode(RLPList(body.items.updated(alIndex, RLPList(RLPList()))*))
+        an[RLPException] should be thrownBy emptyTuple.toSignedTransaction
       }
   }
 

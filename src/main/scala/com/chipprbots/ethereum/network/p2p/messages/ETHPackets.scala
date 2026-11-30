@@ -63,12 +63,15 @@ object ETHPackets:
         RLPList(address, toRlpList(storageKeys.map(sk => UInt256(sk.value).bytes.toArray)))
       },
       {
-        case r: RLPList if r.items.isEmpty => AccessListItem(null, List.empty)
+        // A tuple is exactly [address, [storageKeys...]] (go-ethereum types.AccessTuple). Any other shape, the empty
+        // list included, fails the decode.
         case RLPList(rlpAddress, rlpStorageKeys: RLPList) =>
           AccessListItem(
             decodeAccessListAddress(rlpAddress),
             rlpStorageKeys.items.toList.map(decodeAccessListStorageKey)
           )
+        case other =>
+          RLPException.decodeError("access list tuple", "expected a list of an address and a list of keys", List(other))
       }
     )
 
