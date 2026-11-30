@@ -90,6 +90,10 @@ jobs:
       - name: Check the outbound TLS allow-list (spec 030)
         run: scripts/check-outbound-tls.sh
 
+      # No keystore or private key is ever tracked (advisory GHSA-2hxp-g38m-9mc2): keys are generated per deployment.
+      - name: Check that no keystore or private key is committed
+        run: scripts/check-no-committed-keys.sh
+
       # Spec 021 T028/T030: the self-test of the DC-3 usage check (planted BigInt references must fail). The check
       # itself, scripts/spec021/check_uint256_bigint.sh, is red on today's BigInt-backed UInt256 by design; it joins
       # this job at T037, with S1's allow-list fences (tasks.md, T028).
