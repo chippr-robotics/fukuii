@@ -185,7 +185,8 @@ object PendingTransactionsManager:
         peerEventBus,
         () => headTimestamp(),
         peerId => peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId),
-        () => txGossipGate.acceptTxs
+        () => txGossipGate.acceptTxs,
+        blockchainConfig
       ),
       "stfa",
       MailboxSelector.bounded(50000)

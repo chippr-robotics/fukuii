@@ -110,6 +110,31 @@ class BlobTransactionBroadcastSpec
     ptm.expectNoMessage(200.millis)
   }
 
+  it should "drop the message and the peer on Mordor too, where no blob tx is valid" taggedAs UnitTest in {
+    val mordor = com.chipprbots.ethereum.utils.BlockchainConfig.fromRawConfig(
+      ConfigFactory.load().getConfig("fukuii.blockchains.mordor")
+    )
+    mordor.chainId.value shouldBe BigInt(63)
+    val ptm = createTestProbe[PendingTransactionsManager.Command]()
+    val bus = createTestProbe[PeerEventBusActor.Command]()
+    val dropped = createTestProbe[PeerId]()
+    val filter = spawn(
+      SignedTransactionsFilterActor(
+        ptm.ref,
+        bus.ref,
+        () => Timestamp.Zero,
+        peer => dropped.ref ! peer,
+        () => true,
+        mordor
+      )
+    )
+    val mordorBlob =
+      SignedTransaction.sign(blob().tx.asInstanceOf[BlobTransaction].copy(chainId = 63), keyPair, Some(63))
+    filter ! SignedTransactionsFilterActor.PeerSignedTransactions(SignedTransactions(Seq(mordorBlob)), PeerId("p3"))
+    dropped.expectMessage(5.seconds, PeerId("p3"))
+    ptm.expectNoMessage(500.millis)
+  }
+
   "A Transactions message" should "decode a bare blob tx as a blob tx" taggedAs UnitTest in {
     val stx = blob()
     val bytes = SignedTransactionsEnc(SignedTransactions(Seq(stx))).toBytes

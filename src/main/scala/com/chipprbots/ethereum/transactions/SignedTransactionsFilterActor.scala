@@ -61,16 +61,19 @@ object SignedTransactionsFilterActor:
     *   whether the node takes peer transactions at all ([[TxGossipGate.acceptTxs]]). When it does not, a Transactions
     *   message is dropped before any sender recovery, as go-ethereum's handleTransactions returns at once while
     *   `AcceptTxs()` is false.
+    * @param chainConfig
+    *   the chain the stateless filter admits for: the pool manager's
     */
   def apply(
       pendingTransactionsManager: ActorRef[PendingTransactionsManager.Command],
       peerEventBus: ActorRef[PeerEventBusCommand],
       headTimestamp: () => Timestamp,
       disconnectPeer: PeerId => Unit,
-      acceptTxs: () => Boolean = () => true
+      acceptTxs: () => Boolean = () => true,
+      chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig
   ): Behavior[Command] = Behaviors.setup { context =>
 
-    given blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig
+    given blockchainConfig: BlockchainConfig = chainConfig
     given ioRuntime: IORuntime = IORuntime.global
 
     val chunkedRecoveryThreshold = 256
