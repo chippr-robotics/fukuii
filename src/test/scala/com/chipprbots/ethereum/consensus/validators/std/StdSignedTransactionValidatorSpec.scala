@@ -240,7 +240,7 @@ class StdSignedTransactionValidatorSpec extends AnyFlatSpec with Matchers:
       payload = ByteString.empty,
       accessList = Nil,
       maxFeePerBlobGas = maxFeePerBlobGas,
-      blobVersionedHashes = List(BlobVersionedHash(ByteString(new Array[Byte](32))))
+      blobVersionedHashes = List(BlobVersionedHash(ByteString(0x01.toByte +: new Array[Byte](31))))
     ),
     pointSign = 0x00.toByte,
     signatureRandom = realR,
