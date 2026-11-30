@@ -848,7 +848,8 @@ object ETHPackets:
         RLPList(
           RLPList(
             block.header.toRLPEncodable,
-            RLPList(block.body.transactionList.map(_.toRLPEncodable)*),
+            // EIP-2718: a typed tx is one RLP byte string inside the list; geth and core-geth refuse the bare form.
+            RLPList(block.body.transactionList.map(txListItem)*),
             RLPList(block.body.uncleNodesList.map(_.toRLPEncodable)*)
           ),
           RLPValue(ByteUtils.bigIntToUnsignedByteArray(totalDifficulty))
@@ -862,6 +863,8 @@ object ETHPackets:
             ) =>
           import SignedTransactions.*
           import TypedTransaction.*
+          // Interop (2026-11-30): `toTypedRLPEncodables` also accepts the bare `type || list` form that earlier
+          // fukuii releases sent in NewBlock. Keep it for one release, then remove the bare-form branch.
           NewBlock(
             Block(
               blockHeader.toBlockHeader,
