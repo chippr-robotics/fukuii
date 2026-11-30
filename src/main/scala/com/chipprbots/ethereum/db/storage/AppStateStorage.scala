@@ -539,6 +539,17 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
       ).and(SnapSyncProgressStorage.forgetAudit(dataSource)).commitSync()
       true
 
+  /** Owes this datadir one more full audit pass: the clean anchor goes, with the audit's place and its record of bad
+    * entries, in one write for the caller to commit (with the writes it belongs with, if any). Unlike
+    * [[forceAuditPassOnce]] it leaves no once-only key: it is what the offline fault-injection tool (`fukuii cli
+    * state-fault-inject --owe-audit`, spec 018 T257) uses, so that a datadir whose audit has run clean is audited again
+    * after faults are put into it. The audit runs only for a node that finished SNAP or a checkpoint
+    * ([[isSnapSyncDone]]); the tool refuses otherwise.
+    */
+  def oweAuditPass(): DataSourceBatchUpdate =
+    update(toRemove = Seq(Keys.SnapAuditCleanAnchor), toUpsert = Nil)
+      .and(SnapSyncProgressStorage.forgetAudit(dataSource))
+
   /** A node SNAP or a checkpoint finished owes one clean pass per anchor, and one pass of any kind while a recovery
     * flag is down: a flag says a pass ran, and the audit is what pays it (decision 14), so with the anchor matching and
     * a flag down, as after a bulk recovery that left it, nothing else would. A node that never finished either owes

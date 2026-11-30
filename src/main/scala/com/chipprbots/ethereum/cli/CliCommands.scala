@@ -26,6 +26,7 @@ object CliCommands extends SecureRandomBuilder:
   val generateAllocsCommand = "generate-allocs"
   val encryptKeyCommand = "encrypt-key"
   val ephemeryFetchCommand: String = EphemeryFetchCli.CommandName
+  val stateFaultInjectCommand: String = StateFaultInjectCli.CommandName
 
   /** What `release.json` records as the producer of a release. */
   val producedBy: String = s"fukuii ${BuildInfo.version}"
@@ -119,6 +120,7 @@ object CliCommands extends SecureRandomBuilder:
       GenerateAllocs,
       GenerateKeyPairs,
       EncryptKey,
-      EphemeryFetchCli.helpStub
+      EphemeryFetchCli.helpStub,
+      StateFaultInjectCli.helpStub
     )
   }
