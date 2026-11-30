@@ -151,8 +151,9 @@ class DebugTracingJsonMethodsImplicitsSpec extends AnyFreeSpec with Matchers:
     }
   }
 
-  /** B-609 cause 1: debug_traceCall takes go-ethereum's `TraceCallConfig`: the trace config plus state and block
-    * overrides. */
+  /** B-609 causes 1 and 3: debug_traceCall takes go-ethereum's `TraceCallConfig` (the trace config plus state and block
+    * overrides), and the callTracer its `tracerConfig` (execution-apis CallTracerConfig).
+    */
   "debug_traceCall decoder" - {
     val call = JObject("from" -> JString("0x0c2c51a0990aee1d73c1228de158688341557508"))
     val account = "0x00000000000000000000000000000000000000c1"
@@ -185,5 +186,17 @@ class DebugTracingJsonMethodsImplicitsSpec extends AnyFreeSpec with Matchers:
       decode(
         JObject("blockOverrides" -> JObject("beaconRoot" -> JString("0x" + "00" * 32)))
       ).left.toOption.get.code shouldBe -32602
+    }
+
+    "read the callTracer's tracerConfig: onlyTopCall and withLog" in {
+      val config = JObject(
+        "tracer" -> JString("callTracer"),
+        "tracerConfig" -> JObject("onlyTopCall" -> JBool(true), "withLog" -> JBool(true))
+      )
+      DebugTracingJsonMethodsImplicits.extractTraceConfig(Some(config)) shouldBe Right(
+        TraceConfig(tracer = Some("callTracer"), onlyTopCall = true, withLog = true)
+      )
+      DebugTracingJsonMethodsImplicits.extractTraceConfig(Some(JObject("tracer" -> JString("callTracer")))) shouldBe
+        Right(TraceConfig(tracer = Some("callTracer")))
     }
   }

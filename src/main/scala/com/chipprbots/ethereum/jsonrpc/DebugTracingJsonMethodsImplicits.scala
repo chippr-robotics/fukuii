@@ -192,6 +192,10 @@ object DebugTracingJsonMethodsImplicits extends JsonMethodsImplicits:
           .orElse(map.get("disableMemory").collect { case JBool(b) => b }.map(!_))
           .getOrElse(false)
         val enableReturnData = map.get("enableReturnData").collect { case JBool(b) => b }.getOrElse(false)
-        Right(TraceConfig(tracer, disableStorage, enableMemory, disableStack, enableReturnData))
+        // execution-apis CallTracerConfig: `tracerConfig.onlyTopCall` and `tracerConfig.withLog`
+        val tracerConfig = map.get("tracerConfig").collect { case JObject(f) => f.toMap }.getOrElse(Map.empty)
+        val onlyTopCall = tracerConfig.get("onlyTopCall").collect { case JBool(b) => b }.getOrElse(false)
+        val withLog = tracerConfig.get("withLog").collect { case JBool(b) => b }.getOrElse(false)
+        Right(TraceConfig(tracer, disableStorage, enableMemory, disableStack, enableReturnData, onlyTopCall, withLog))
       case _ =>
         Right(TraceConfig()) // ignore unknown forms
