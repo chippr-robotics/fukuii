@@ -13,6 +13,7 @@ import scala.concurrent.duration.*
 import com.chipprbots.ethereum.blockchain.sync.Blacklist
 import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason.*
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
+import com.chipprbots.ethereum.blockchain.sync.LackingTracker
 import com.chipprbots.ethereum.blockchain.sync.PeerListHelper
 import com.chipprbots.ethereum.blockchain.sync.PeerListSupportNg.PeerWithInfo
 import com.chipprbots.ethereum.blockchain.sync.PeerRequestHandler
@@ -92,7 +93,8 @@ class ChainDownloader private (
     emptyHeaderBackoff: Option[FiniteDuration],
     nowMs: () => Long,
     headerChainCheck: HeaderChainCheck,
-    sharedBlacklist: Option[Blacklist]
+    sharedBlacklist: Option[Blacklist],
+    lackingBackoff: FiniteDuration
 ):
 
   import ChainDownloader.*
@@ -103,6 +105,24 @@ class ChainDownloader private (
   // another writer of the number→hash index cannot change it. Settled by `establishTip` on every (re)start, then
   // advanced with each stored response (and persisted with the cursor as `BackfillBestHeaderHash`).
   private var tipHash: Option[ByteString] = None
+
+  // Peers passed over for the hashes they answered empty for, for `lackingBackoff` (B-552, spec 018 C9a). A peer that
+  // has pruned old history answers empty for it, honestly: it is passed over for those blocks and asked for others,
+  // where the blacklist lost it for everything. The entry lapses, so a peer that was only behind is asked again.
+  private val lacking: LackingTracker = new LackingTracker(nowMs, lackingBackoff)
+
+  // The range a peer advertised when each outstanding body / receipt request was sent to it (None: it advertised none,
+  // as an eth/68 peer does). Compared with the range it advertises when it answers empty: a range that moved since is
+  // no fault of the peer's (B-552).
+  private var bodyRangeSent: Map[PeerId, Option[(BigInt, BigInt)]] = Map.empty
+  private var receiptRangeSent: Map[PeerId, Option[(BigInt, BigInt)]] = Map.empty
+
+  // Block number of a queued hash, for the check against a peer's range (the queues hold hashes). The header is stored
+  // before its hash is queued.
+  private var heightByHash: Map[ByteString, BigInt] = Map.empty
+
+  // When the no-peer-holds-the-block warning was last checked (rate-limited like the all-blacklisted one).
+  private var lastNoCoverCheckMs: Option[Long] = None
 
   // When the all-peers-blacklisted warning was last logged (rate-limited: the dispatch tick runs every 200 ms - 2 s).
   private var lastAllBlacklistedWarnMs: Long = 0L
@@ -206,6 +226,7 @@ class ChainDownloader private (
       Some(Behaviors.same)
     case PeerGone(peerId) =>
       peerListHelper.handlePeerDisconnected(peerId)
+      lacking.forget(peerId)
       Some(Behaviors.same)
     case ReleaseBodiesAndReceipts =>
       releaseBodiesAndReceipts()
@@ -477,7 +498,7 @@ class ChainDownloader private (
           case PeerResult(ResponseReceived(_, peer, ETHPackets.BlockBodies(_, bodies), _)) =>
             bodyRequestPeers.get(peer.id).foreach { case (_, requestedHashes) =>
               bodyRequestPeers -= peer.id
-              handleBodies(peer, requestedHashes, bodies)
+              handleBodies(peer, requestedHashes, bodies, takeSentRange(forBodies = true, peer.id))
             }
             dispatchRequests()
 
@@ -485,7 +506,7 @@ class ChainDownloader private (
           case PeerResult(ResponseReceived(_, peer, eth66Receipts: ETHPackets.Receipts68, _)) =>
             receiptRequestPeers.get(peer.id).foreach { case (_, requestedHashes) =>
               receiptRequestPeers -= peer.id
-              handleReceipts(peer, requestedHashes, eth66Receipts)
+              handleReceipts(peer, requestedHashes, eth66Receipts, takeSentRange(forBodies = false, peer.id))
             }
             dispatchRequests()
 
@@ -493,7 +514,7 @@ class ChainDownloader private (
           case PeerResult(ResponseReceived(_, peer, receipts69: ETHPackets.Receipts69, _)) =>
             receiptRequestPeers.get(peer.id).foreach { case (_, requestedHashes) =>
               receiptRequestPeers -= peer.id
-              handleReceipts69(peer, requestedHashes, receipts69)
+              handleReceipts69(peer, requestedHashes, receipts69, takeSentRange(forBodies = false, peer.id))
             }
             dispatchRequests()
 
@@ -501,7 +522,7 @@ class ChainDownloader private (
           case PeerResult(ResponseReceived(_, peer, receipts70: ETHPackets.Receipts70, _)) =>
             receiptRequestPeers.get(peer.id).foreach { case (_, requestedHashes) =>
               receiptRequestPeers -= peer.id
-              handleReceipts70(peer, requestedHashes, receipts70)
+              handleReceipts70(peer, requestedHashes, receipts70, takeSentRange(forBodies = false, peer.id))
             }
             dispatchRequests()
 
@@ -549,11 +570,14 @@ class ChainDownloader private (
       receiptsQueue = hashes.toVector ++ receiptsQueue
     }
     receiptRequestPeers -= peer.id
+    bodyRangeSent -= peer.id
+    receiptRangeSent -= peer.id
     log.debug("Chain download request failed for peer {}: {}", peer.id, reason)
     blacklist.add(peer.id, syncConfig.blacklistDuration, FastSyncRequestFailed(reason))
 
   private def dispatchRequests(): Behavior[Command] =
     refillQueuesWindow()
+    warnIfNoPeerHolds()
     val inFlightCount = headerRequestPeers.size + bodyRequestPeers.size + receiptRequestPeers.size
     if inFlightCount >= maxConcurrentRequests then Behaviors.same
     else
@@ -591,9 +615,7 @@ class ChainDownloader private (
           val peerId = peerWithInfo.peer.id
           if !headerRequestPeers.contains(peerId) &&
             !bodyRequestPeers.contains(peerId)
-          then
-            requestBodies(peerWithInfo.peer)
-            slotsLeft -= 1
+          then if requestBodies(peerWithInfo) then slotsLeft -= 1
           peerIdx += 1
 
         peerIdx = 0
@@ -605,9 +627,7 @@ class ChainDownloader private (
           if !headerRequestPeers.contains(peerId) &&
             !bodyRequestPeers.contains(peerId) &&
             !receiptRequestPeers.contains(peerId)
-          then
-            requestReceipts(peerWithInfo)
-            slotsLeft -= 1
+          then if requestReceipts(peerWithInfo) then slotsLeft -= 1
           peerIdx += 1
 
         // Log progress periodically
@@ -652,10 +672,88 @@ class ChainDownloader private (
         s"chain-headers-${bestHeaderNumber + 1}-${System.nanoTime()}"
       )
 
-  private def requestBodies(peer: Peer): Unit =
-    val batch = bodiesQueue.take(syncConfig.blockBodiesPerRequest)
+  /** The range `peerWithInfo` advertises: an eth/69+ peer's, from its Status and its BlockRangeUpdates. None for an
+    * eth/68 peer, which advertises none, and for an eth/69+ peer whose range is not known.
+    */
+  private def rangeOf(peerWithInfo: PeerWithInfo): Option[(BigInt, BigInt)] =
+    val status = peerWithInfo.peerInfo.remoteStatus
+    if Capability.isEth69Plus(status.capability) then status.advertisedRange else None
+
+  private def heightOf(hash: ByteString): Option[BigInt] =
+    heightByHash.get(hash).orElse {
+      val found = blockchainReader.getBlockHeaderByHash(BlockHash(hash)).map(_.number.value)
+      found.foreach { number =>
+        if heightByHash.size >= HeightCacheCap then heightByHash = Map.empty
+        heightByHash += hash -> number
+      }
+      found
+    }
+
+  /** True if `peer` can be asked for `hash`: it is not passed over for it, and the block is inside the range it
+    * advertised (an eth/69+ peer is asked only for blocks it says it holds). A block whose number is not known is not
+    * kept from a peer.
+    */
+  private def canServe(peer: PeerWithInfo, hash: ByteString, range: Option[(BigInt, BigInt)]): Boolean =
+    !lacking.isLacking(peer.peer.id, hash) && range.forall { case (earliest, latest) =>
+      heightOf(hash).forall(number => number >= earliest && number <= latest)
+    }
+
+  /** The next batch of `queue` for `peer`, and the queue without it: the first `max` hashes the peer can be asked for
+    * (see [[canServe]]), looking at most [[ChainDownloader.PeerScanWindow]] deep. Each batch is clipped at the peer's
+    * earliest block that way: a request that begins below it would be answered with nothing, as a server stops at the
+    * first block it does not hold. With no range and nothing passed over for the peer, the front of the queue, as ever.
+    */
+  private def takeBatch(
+      queue: Vector[ByteString],
+      peer: PeerWithInfo,
+      max: Int
+  ): (Vector[ByteString], Vector[ByteString]) =
+    val range = rangeOf(peer)
+    if range.isEmpty && lacking.isEmptyFor(peer.peer.id) then (queue.take(max), queue.drop(max))
+    else
+      val window = queue.take(PeerScanWindow)
+      var picked = Vector.empty[ByteString]
+      var lastPicked = -1
+      var i = 0
+      while i < window.size && picked.size < max do
+        if canServe(peer, window(i), range) then
+          picked :+= window(i)
+          lastPicked = i
+        i += 1
+      val chosen = picked.toSet
+      (picked, window.take(lastPicked + 1).filterNot(chosen.contains) ++ queue.drop(lastPicked + 1))
+
+  /** A rate-limited WARN when work is queued and no connected peer can be asked for some of it: every one has pruned
+    * the block (its advertised earliest is above it) or is passed over for it. The download goes on with the rest and
+    * waits for these, so it is not silent (B-552).
+    */
+  private def warnIfNoPeerHolds(): Unit =
+    val now = nowMs()
+    val due = lastNoCoverCheckMs.forall(now - _ >= AllBlacklistedWarnIntervalMs)
+    val workLeft = bodiesQueue.nonEmpty || receiptsQueue.nonEmpty
+    val candidates = peersToDownloadFrom.values.toVector
+    if due && workLeft && candidates.nonEmpty then
+      lastNoCoverCheckMs = Some(now)
+      def uncovered(queue: Vector[ByteString]): Vector[ByteString] =
+        queue.take(PeerScanWindow).filterNot(hash => candidates.exists(p => canServe(p, hash, rangeOf(p))))
+      val noBodyHolder = uncovered(bodiesQueue)
+      val noReceiptHolder = uncovered(receiptsQueue)
+      if noBodyHolder.nonEmpty || noReceiptHolder.nonEmpty then
+        val lowest = (noBodyHolder ++ noReceiptHolder).flatMap(heightOf(_)).minOption
+        log.warn(
+          s"Chain download: none of the ${candidates.size} connected peer(s) holds ${noBodyHolder.size} queued " +
+            s"bod${if noBodyHolder.size == 1 then "y" else "ies"} and ${noReceiptHolder.size} queued receipt " +
+            s"set(s), the lowest at block ${lowest.getOrElse("?")}: each has pruned it (its advertised earliest block " +
+            "is above it) or answered empty for it; the download waits for a peer that has it"
+        )
+
+  /** Sends the next batch of bodies to `peerWithInfo`. False if it can be asked for none of the queued ones. */
+  private def requestBodies(peerWithInfo: PeerWithInfo): Boolean =
+    val peer = peerWithInfo.peer
+    val (batch, rest) = takeBatch(bodiesQueue, peerWithInfo, syncConfig.blockBodiesPerRequest)
     if batch.nonEmpty then
-      bodiesQueue = bodiesQueue.drop(batch.size)
+      bodiesQueue = rest
+      bodyRangeSent += peer.id -> rangeOf(peerWithInfo)
 
       val requestMsg = ETHPackets.GetBlockBodies(ETHPackets.nextRequestId, batch)
 
@@ -675,11 +773,14 @@ class ChainDownloader private (
       )
 
       bodyRequestPeers += (peer.id -> (peer, batch))
+    batch.nonEmpty
 
-  private def requestReceipts(peerWithInfo: PeerWithInfo): Unit =
-    val batch = receiptsQueue.take(syncConfig.receiptsPerRequest)
+  /** Sends the next batch of receipts to `peerWithInfo`. False if it can be asked for none of the queued ones. */
+  private def requestReceipts(peerWithInfo: PeerWithInfo): Boolean =
+    val (batch, rest) = takeBatch(receiptsQueue, peerWithInfo, syncConfig.receiptsPerRequest)
     if batch.nonEmpty then
-      receiptsQueue = receiptsQueue.drop(batch.size)
+      receiptsQueue = rest
+      receiptRangeSent += peerWithInfo.peer.id -> rangeOf(peerWithInfo)
 
       val peer = peerWithInfo.peer
       // ETH71/72 keep ETH70's GetReceipts70/Receipts70 wire shape unchanged (go-ethereum's eth71/eth72
@@ -766,7 +867,7 @@ class ChainDownloader private (
         )
 
       receiptRequestPeers += (peer.id -> (peer, batch))
-    // else batch.isEmpty — nothing to dispatch
+    batch.nonEmpty
 
   private def handleHeaders(peer: Peer, headers: Seq[BlockHeader]): Unit =
     val expectedStart = bestHeaderNumber + 1
@@ -1031,13 +1132,62 @@ class ChainDownloader private (
       scanPos = scanPos.min(n)
       scanLimit = scanLimit.min(n)
 
-  private def handleBodies(peer: Peer, requestedHashes: Seq[ByteString], bodies: Seq[BlockBody]): Unit =
+  /** The range a peer advertised when the request now answered was sent to it, taken out of the record. */
+  private def takeSentRange(forBodies: Boolean, peerId: PeerId): Option[(BigInt, BigInt)] =
+    if forBodies then
+      val sent = bodyRangeSent.getOrElse(peerId, None)
+      bodyRangeSent -= peerId
+      sent
+    else
+      val sent = receiptRangeSent.getOrElse(peerId, None)
+      receiptRangeSent -= peerId
+      sent
+
+  /** What an answer of nothing to a request for bodies or receipts costs the peer (B-552, spec 018 C9a).
+    *
+    * Only a peer that advertised a range, was asked for blocks inside it, and still advertises the same range is
+    * blamed: it said it held them. That peer is blacklisted, as before (`blame`). Any other is passed over for these
+    * hashes for `lackingBackoff`, and asked for others: an eth/68 peer advertises no range, so its empty answer proves
+    * nothing (a go-ethereum node run with `--history.chain=postmerge` answers empty for pre-merge blocks); a peer whose
+    * range moved since the request (it pruned meanwhile, or has gone from the peer list) had the blocks when it said
+    * so. The entry lapses, so that a peer that was only behind is asked again (go-ethereum `MarkLacking`).
+    */
+  private def handleEmptyReply(
+      peer: Peer,
+      requestedHashes: Seq[ByteString],
+      sentRange: Option[(BigInt, BigInt)],
+      what: String,
+      blame: => Blacklist.BlacklistReason
+  ): Unit =
+    val currentRange = peerListHelper.handshakedPeers.get(peer.id).flatMap(rangeOf)
+    if sentRange.isDefined && sentRange == currentRange then blacklist.add(peer.id, syncConfig.blacklistDuration, blame)
+    else
+      lacking.mark(peer.id, requestedHashes)
+      log.debug(
+        "Chain download: peer {} answered with no {} for {} block(s) (range sent under {}, now {}): passed over for " +
+          "them for {}, not blacklisted",
+        peer.id,
+        what,
+        requestedHashes.size,
+        sentRange,
+        currentRange,
+        lackingBackoff
+      )
+
+  private def handleBodies(
+      peer: Peer,
+      requestedHashes: Seq[ByteString],
+      bodies: Seq[BlockBody],
+      sentRange: Option[(BigInt, BigInt)]
+  ): Unit =
     if bodies.isEmpty then
       // Re-queue the hashes
       bodiesQueue = requestedHashes.toVector ++ bodiesQueue
-      blacklist.add(
-        peer.id,
-        syncConfig.blacklistDuration,
+      handleEmptyReply(
+        peer,
+        requestedHashes,
+        sentRange,
+        "bodies",
         EmptyBlockBodies(requestedHashes.map(h => s"0x${h.toArray.map("%02x".format(_)).mkString}"))
       )
     else
@@ -1277,7 +1427,8 @@ class ChainDownloader private (
   private def handleReceipts(
       peer: Peer,
       requestedHashes: Seq[ByteString],
-      eth66Receipts: ETHPackets.Receipts68
+      eth66Receipts: ETHPackets.Receipts68,
+      sentRange: Option[(BigInt, BigInt)]
   ): Unit =
     import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.TypedTransaction.*
 
@@ -1285,7 +1436,7 @@ class ChainDownloader private (
     val receiptsRlp = eth66Receipts.receiptsForBlocks
     if receiptsRlp.items.isEmpty then
       receiptsQueue = requestedHashes.toVector ++ receiptsQueue
-      blacklist.add(peer.id, syncConfig.blacklistDuration, EmptyReceipts(hashStrings))
+      handleEmptyReply(peer, requestedHashes, sentRange, "receipts", EmptyReceipts(hashStrings))
     else
       try
         // Decode using the same approach as ETH63.Receipts.ReceiptsDec
@@ -1327,13 +1478,14 @@ class ChainDownloader private (
   private def handleReceipts69(
       peer: Peer,
       requestedHashes: Seq[ByteString],
-      receipts69: ETHPackets.Receipts69
+      receipts69: ETHPackets.Receipts69,
+      sentRange: Option[(BigInt, BigInt)]
   ): Unit =
     val hashStrings = requestedHashes.map(h => s"0x${h.toArray.map("%02x".format(_)).mkString}")
     val receiptsRlp = receipts69.receiptsForBlocks
     if receiptsRlp.items.isEmpty then
       receiptsQueue = requestedHashes.toVector ++ receiptsQueue
-      blacklist.add(peer.id, syncConfig.blacklistDuration, EmptyReceipts(hashStrings))
+      handleEmptyReply(peer, requestedHashes, sentRange, "receipts", EmptyReceipts(hashStrings))
     else
       try
         // Every item must decode as a block's receipt list; a malformed one fails the whole response (caught
@@ -1364,7 +1516,8 @@ class ChainDownloader private (
   private def handleReceipts70(
       peer: Peer,
       requestedHashes: Seq[ByteString],
-      receipts70: ETHPackets.Receipts70
+      receipts70: ETHPackets.Receipts70,
+      sentRange: Option[(BigInt, BigInt)]
   ): Unit =
     val hashStrings = requestedHashes.map(h => s"0x${h.toArray.map("%02x".format(_)).mkString}")
     val receiptsRlp = receipts70.receiptsForBlocks
@@ -1372,7 +1525,7 @@ class ChainDownloader private (
 
     if receiptsRlp.items.isEmpty && !lastBlockIncomplete then
       receiptsQueue = requestedHashes.toVector ++ receiptsQueue
-      blacklist.add(peer.id, syncConfig.blacklistDuration, EmptyReceipts(hashStrings))
+      handleEmptyReply(peer, requestedHashes, sentRange, "receipts", EmptyReceipts(hashStrings))
       // Peer can no longer serve these — clear partial state so we don't re-request with a stale index
       requestedHashes.foreach { h =>
         partialReceiptState -= h; partialReceiptBuffer -= h
@@ -1679,6 +1832,12 @@ object ChainDownloader:
   private val QueueWindow: Int = 2000
   private val QueueLowWater: Int = 1000
 
+  // How deep into a queue a batch for one peer is looked for (see takeBatch); the queues hold a few thousand hashes.
+  private val PeerScanWindow: Int = 4096
+
+  // The most block numbers kept for the check against a peer's range.
+  private val HeightCacheCap: Int = 50000
+
   // The all-peers-blacklisted warning at most once a minute.
   private val AllBlacklistedWarnIntervalMs: Long = 60000L
 
@@ -1728,7 +1887,10 @@ object ChainDownloader:
       headerChainCheck: HeaderChainCheck,
       // The node's shared sync blacklist: a peer that served a header failing validation is added to it as well as to
       // `blacklist` (SNAP and the standalone backfill pass it). None: `blacklist` only.
-      sharedBlacklist: Option[Blacklist] = None
+      sharedBlacklist: Option[Blacklist] = None,
+      // How long a peer that answered a request for bodies or receipts with nothing is passed over for those blocks
+      // when that proves nothing against it (B-552). Injectable so that tests need not wait.
+      lackingBackoff: FiniteDuration = LackingTracker.DefaultTtl
   ): Behavior[Command] =
     Behaviors.setup { context =>
       Behaviors.withTimers { timers =>
@@ -1765,7 +1927,8 @@ object ChainDownloader:
           emptyHeaderBackoff,
           nowMs,
           headerChainCheck,
-          sharedBlacklist
+          sharedBlacklist,
+          lackingBackoff
         )
 
         // Immediate poll, then periodic poll for handshaked peers (replaces PeerListSupportNg's scheduleWithFixedDelay).
