@@ -58,6 +58,27 @@ class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
     for (label, enc) <- rows do withClue(s"$label: ")(an[RLPException] should be thrownBy decodeItem(enc))
   }
 
+  it should "accept an address of exactly 20 bytes and reject every other width and a list" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    def withAddress(addr: RLPEncodeable) = RLPList(addr, RLPList(RLPValue(Slot32)))
+    decodeItem(withAddress(RLPValue(Target.bytes.toArray))).address shouldBe Target
+    val addr = Target.bytes.toArray
+    val rows: List[(String, RLPEncodeable)] = List(
+      "0 bytes" -> withAddress(RLPValue(Array.emptyByteArray)),
+      "19 bytes" -> withAddress(RLPValue(addr.tail)),
+      "21 bytes, 0x00 lead" -> withAddress(RLPValue(0.toByte +: addr)),
+      "21 bytes, 0x01 lead" -> withAddress(RLPValue(1.toByte +: addr)),
+      "a list" -> withAddress(RLPList(RLPValue(addr)))
+    )
+    for (label, enc) <- rows do
+      withClue(s"$label: ") {
+        val e = the[RLPException] thrownBy decodeItem(enc)
+        e.getMessage should include("access list address")
+      }
+  }
+
   it should "encode a valid key byte-identically to the 32-byte string it decodes from" taggedAs (
     UnitTest,
     NetworkTest
