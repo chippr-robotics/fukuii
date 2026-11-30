@@ -1566,10 +1566,19 @@ class EngineApiService(
         case _ => None // legacy txs don't have explicit chainID
       txChainId.forall(_ == expectedChainId)
     }
+    // A blob transaction goes in only with the sidecar the pool holds for it: the payload's blobs bundle is built from
+    // those sidecars and must cover every blob transaction in the block. go-ethereum's blob pool never holds one without
+    // its sidecar. Left out here, before executableAtParent, so the nonce gap it leaves also ends its sender's run.
+    val withSidecars = onChain.filter { ptx =>
+      ptx.stx.tx.tx match
+        case _: com.chipprbots.ethereum.domain.BlobTransaction =>
+          response.blobTxNetworkBytes.contains(ptx.stx.tx.hash.value)
+        case _ => true
+    }
     // executableAtParent needs each sender's transactions together and in nonce order (the pool
     // answers in no particular order); the order between senders is decided later, by price.
     val bySenderThenNonce =
-      onChain.groupBy(_.stx.senderAddress).values.toSeq.flatMap(_.sortBy(_.stx.tx.tx.nonce))
+      withSidecars.groupBy(_.stx.senderAddress).values.toSeq.flatMap(_.sortBy(_.stx.tx.tx.nonce))
     val arrival = bySenderThenNonce.map(p => p.stx.tx.hash -> p).toMap
     val candidates = executableAtParent(parent, bySenderThenNonce.map(_.stx.tx)).flatMap { stx =>
       arrival.get(stx.hash).map(p => ProposerTxSelection.Candidate(stx, p.stx.senderAddress, p.addTimestamp))

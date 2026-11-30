@@ -47,6 +47,9 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * expected ones. The block is executed, the transaction fails validation, and the answer is INVALID with the parent as
   * the latest valid block (go-ethereum `api.invalid(err, parent.Header())`). Nothing of the block is kept.
   *
+  * The payload build selects a blob transaction only when the pool holds its sidecar: the payload's blobs bundle is
+  * built from those sidecars (go-ethereum's blob pool never holds a blob transaction without its sidecar).
+  *
   * The harness (a Prague genesis on EEST's `PragueToOsakaAtTime15k` schedule) is the one
   * [[EngineApiSetCodeEmptyAuthorizationListSpec]] uses.
   */
@@ -334,5 +337,27 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       val chain = new Chain
       val status = chain.newPayload(chain.block1(PragueTs, Seq(blobTx(List(versioned(0))))))
       withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
+    }
+  }
+
+  "the engine payload build" should {
+
+    "leave out a blob tx whose sidecar the pool does not hold, and its sender's later txs" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val sidecarless = blobTx(List(versioned(0)))
+      val later = blobTx(List(versioned(1)), nonce = 1)
+      // `later` has a sidecar, but follows a nonce the payload cannot take
+      val sidecars = Map(later.hash.value -> ByteString(0x03.toByte))
+      chain.buildPayload(PragueTs, Seq(sidecarless, later), sidecars).body.transactionList shouldBe empty
+    }
+
+    "select a blob tx whose sidecar the pool holds (control)" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val blob = blobTx(List(versioned(0)))
+      val sidecars = Map(blob.hash.value -> ByteString(0x03.toByte))
+      chain.buildPayload(PragueTs, Seq(blob), sidecars).body.transactionList.map(_.hash) shouldBe Seq(blob.hash)
     }
   }

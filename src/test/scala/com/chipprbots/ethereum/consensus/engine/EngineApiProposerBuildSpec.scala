@@ -435,6 +435,8 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       val pricedOut: SignedTransaction = blob(alice, 0, blobs = 6, maxFeePerBlobGas = 1)
       val transfer: SignedTransaction = legacy(bob, 0)
       poolContents.set(Seq(pricedOut -> 1L, transfer -> 2L))
+      // a sidecar is held, so the blob base fee is what leaves it out
+      poolBlobBytes.set(Map(pricedOut.hash.value -> ByteString(0x03.toByte)))
 
       val block1: Block = buildOn(genesisHeader)
       block1.body.transactionList shouldBe Seq(transfer)
@@ -472,6 +474,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       (new CancunSetup:
         val payable: SignedTransaction = blob(alice, 0, blobs = 6, maxFeePerBlobGas = 2)
         poolContents.set(Seq(payable -> 1L))
+        poolBlobBytes.set(Map(payable.hash.value -> ByteString(0x03.toByte)))
 
         val block1: Block = buildOn(genesisHeader)
         block1.body.transactionList shouldBe Seq(payable)
