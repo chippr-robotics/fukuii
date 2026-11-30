@@ -1389,8 +1389,9 @@ DELETED in C8a/C8b: snap/PathToHashExporter.scala, StorageScheme, SnapHashTrie a
 
 ### What the rest of spec 018 must change when this plan is accepted
 
-Tracked by T017 (C0, open). As of 2026-11-21 spec.md has Scope item 10 and FR-033 (the `inmemory` retirement) applied;
-the rest of the list is not yet applied (verify against spec.md when T017 is closed).
+Tracked by T017, closed 2026-11-30: the user accepts this plan. spec.md's part was applied by the 2026-11-21 tidy, and
+Phase 3 states the move of F2, F3 and F4's hand-off to Track C. The research.md 17 cost row waits for T016's re-sized
+slices, and the `storage-rocksdb.md` rules come with C8b.
 
 - `spec.md` Scope items 6, 8 and 10 and `plan.md` Phase 3: item 10 is **one gate** (no 10a/10b); F2 (changesets), F3
   (path-aware resolution) and the hand-off part of F4 move to Track C; F4 keeps only what Track E needs.
@@ -1411,8 +1412,8 @@ the rest of the list is not yet applied (verify against spec.md when T017 is clo
 
 ### Remaining open items
 
-The numbers are kept because tasks.md, scripts and code comments cite them ("plan open item 3"). Items 1 and 3 are
-decided; 2, 4 and 5 are partly decided; 6 is open; 7 to 9 were added and decided on 2026-11-27 with C9. Each decision is also in
+The numbers are kept because tasks.md, scripts and code comments cite them ("plan open item 3"). Items 1, 3 and 4 are
+decided; 2 and 5 are partly decided; 6 is open; 7 to 9 were added and decided on 2026-11-27 with C9. Each decision is also in
 the "Decision log".
 
 1. **The source of ETC blocks 0 to 5,100,000 for EG-1's ETC half. Decided 2026-11-07 (T010).** This project's own ETC
@@ -1439,11 +1440,13 @@ the "Decision log".
    `sync.snap-sync.pow-snap-peer-wait` (10 min) of SNAP's start (one WARN with the count). Chains with a terminal total
    difficulty never fall back from a SNAP start (C6 PR-C, B-067); since 2026-11-24 they take regular sync from the
    genesis with `do-snap-sync = false`, as PoW does (B-314).
-4. **Hosts for the live gates, and the Ethash DAG on the miners.** Partly decided: EG-6's Mordor half runs on dev-node
+4. **Hosts for the live gates, and the Ethash DAG on the miners. Decided 2026-11-30.** EG-6's Mordor half runs on dev-node
    (since 2026-11-21); EG-6's private ETC-config PoW net is skipped (the user, 2026-11-20: no Olympia core-geth on the host);
    EG-12 waits for the NVMe drive (the user, 2026-11-20). EG-12 runs on dev-node (started 2026-11-24). The Sepolia gates (EG-4, EG-5, EG-9's Sepolia half, EG-16, and C5a's
    fresh Sepolia sync) run on a GCP VM that is shut down after each test (the user, 2026-11-25). EG-15 is dropped:
-   Platåberget was retired on 2026-10-28 (the user, 2026-11-25). **Open: the host for EG-14 (the consensus-client devnet).**
+   Platåberget was retired on 2026-10-28 (the user, 2026-11-25). EG-14, the Kurtosis consensus-client devnet, runs on
+   dev-node, and the miners' Ethash DAG is not needed, because the private Olympia net and EG-15 were dropped (the user,
+   2026-11-30).
 5. **The EIP-8246 text.** Read on 2026-11-07 against the EIP (`baselines/eip-8246-check.md`): it confirms the design, which
    never depended on it (rule 6 triggers on the parent's storage root, and the one shape it needs, storage cleared and the
    account kept, is what the code and `AmsterdamSelfDestructSpec` produce). **Open: beacon's sign-off of that read (T008)**,
@@ -1683,3 +1686,6 @@ slice sections and data-model.md, not here.
 
 **2026-11-30**
 - C9a's before-code review (T293) is accepted: forge and vault, beacon, conduit and herald signed every decision with changes and no REFUSE, and every finding is applied ("C9: history expiry"; implementation-log.md, "C9a before-code review (T293), 2026-11-30"). The ETC named points are `spiral` only, on ETC and Mordor (forge's pick within the user's "spiral or other named forks"), with hashes from T329's procedure. C9a is built in beacon's five PRs.
+- The plan is accepted (T017). The research.md 17 Option Y cost row is set from T016's re-sized slices.
+- Open item 4 is closed: EG-14 runs on dev-node; the miners' Ethash DAG is not needed (T011).
+- T003: the Mordor range (genesis to 2,600,000) is confirmed and no ETH mainnet range is used; the Sepolia windows are beacon's proposal for the user to approve (B-053).
