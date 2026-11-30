@@ -168,11 +168,17 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
       val distinct = Seq(shared) ++ Seq(top - 2, top - 3, top - 4)
       val reading = new CountDownLatch(8 + 3)
       val letGo = new CountDownLatch(1)
-      // eight scopes of one block, and one each of three more: four permits, the way a catch-up's traces take them
+      // eight scopes of one block, and one each of three more: four permits, the way a catch-up's traces take them.
+      // Each reader enters after the one before it is in, and all of them hold their scope together. The store builds
+      // no more than two reverse indexes at once and tells a third to ask again (as it should): readers of four
+      // distinct blocks started together would race those builds, and one would be refused before it counted down.
+      val entered = Vector.fill(8 + 3)(new CountDownLatch(1))
       val readers = (Seq.fill(8)(shared) ++ distinct.tail).zipWithIndex.map { (number, i) =>
         RecordReads.onThread(s"reader $i of block $number") {
+          if i > 0 then entered(i - 1).await(60, TimeUnit.SECONDS)
           ReadScope.run {
             state.readOnlyInScope(at(number))
+            entered(i).countDown()
             reading.countDown()
             letGo.await(60, TimeUnit.SECONDS)
           }
