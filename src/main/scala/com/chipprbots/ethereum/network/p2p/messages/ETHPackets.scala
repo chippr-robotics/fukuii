@@ -208,8 +208,9 @@ object ETHPackets:
                   result += items(i)
                   i += 1
             case RLPValue(v) if v.length > 1 && v.head.isValidTransactionType =>
+              // go-ethereum decodes the payload with rlp.DecodeBytes: nothing may follow it
               try
-                rawDecode(v.tail) match
+                rawDecodeExact(v.tail) match
                   case rlpList: RLPList => result += PrefixedRLPEncodable(v.head, rlpList)
                   case _                => result += RLPValue(v)
               catch case _: Throwable => result += RLPValue(v)
@@ -874,9 +875,9 @@ object ETHPackets:
       def toSignedTransaction: SignedTransaction =
         val first = bytes(0)
         (first match
-          case Transaction.Type04 => PrefixedRLPEncodable(Transaction.Type04, rawDecode(bytes.tail))
+          case Transaction.Type04 => PrefixedRLPEncodable(Transaction.Type04, rawDecodeExact(bytes.tail))
           case Transaction.Type03 =>
-            rawDecode(bytes.tail) match
+            rawDecodeExact(bytes.tail) match
               case outer: RLPList if isBlobTxNetworkWrapperSize(outer.items.size) =>
                 outer.items.head match
                   case inner: RLPList =>
@@ -888,9 +889,9 @@ object ETHPackets:
                     PrefixedRLPEncodable(Transaction.Type03, inner)
                   case _ => PrefixedRLPEncodable(Transaction.Type03, outer)
               case other => PrefixedRLPEncodable(Transaction.Type03, other)
-          case Transaction.Type02 => PrefixedRLPEncodable(Transaction.Type02, rawDecode(bytes.tail))
-          case Transaction.Type01 => PrefixedRLPEncodable(Transaction.Type01, rawDecode(bytes.tail))
-          case _                  => rawDecode(bytes)
+          case Transaction.Type02 => PrefixedRLPEncodable(Transaction.Type02, rawDecodeExact(bytes.tail))
+          case Transaction.Type01 => PrefixedRLPEncodable(Transaction.Type01, rawDecodeExact(bytes.tail))
+          case _                  => rawDecodeExact(bytes)
         ).toSignedTransaction
 
       /** Decode a signed transaction, preserving raw bytes for network-wrapped EIP-4844 blob txs. Returns
@@ -900,7 +901,7 @@ object ETHPackets:
         val first = bytes(0)
         first match
           case Transaction.Type03 =>
-            val decoded = rawDecode(bytes.tail)
+            val decoded = rawDecodeExact(bytes.tail)
             decoded match
               case outer: RLPList if isBlobTxNetworkWrapperSize(outer.items.size) =>
                 outer.items.head match

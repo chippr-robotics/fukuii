@@ -760,7 +760,7 @@ object BlobSidecar:
             case (_, _)             => Left(s"blob sidecar $what: not a byte string")
           }
         case _ => Left(s"blob sidecar $what: not a list")
-    rlp.rawDecode(networkForm.drop(1)) match
+    rlp.rawDecodeExact(networkForm.drop(1)) match
       case l: RLPList if l.items.size == 4 =>
         for
           b <- items(l.items(1), "blobs")
