@@ -1088,7 +1088,7 @@ object GraphQLSchema:
           val to = toBlock.getOrElse(best)
           val out = scala.collection.mutable.ArrayBuffer.empty[GLog]
           // The range ends at the best block: above it there is no block yet, which is no hole.
-          val last = to.min(best).min(from + MaxBlocksPerRange - 1)
+          val last = to.min(best)
           // spec 018 C9 d7: checked up front, whatever the filter: below the cutoff 4444, a block of the range that is
           // not held -32000; never skipped and never an empty list
           HistoryGate
@@ -1098,6 +1098,9 @@ object GraphQLSchema:
               case e if e == JsonRpcError.PrunedHistory => throw GraphQLDataFetchingError.prunedHistory("logs")
               case _                                    => throw GraphQLDataFetchingError.blockBodyNotFound("logs")
             }
+          // A range longer than MaxBlocksPerRange is refused, never cut short: every block's body and receipts are read
+          // here. go-ethereum's words and code for a range over its limit (`--rpc.rangelimit`, eth/filters/filter.go).
+          if last - from + 1 > MaxBlocksPerRange then throw GraphQLDataFetchingError.rangeTooLong("logs")
           if to >= from then
             val maxBlocks = (last - from + 1).max(0).toInt
             (0 until maxBlocks).foreach { i =>
@@ -1341,6 +1344,14 @@ object GraphQLDataFetchingError:
   def prunedHistory(fieldPath: String): GraphQLDataFetchingError =
     val e = JsonRpcError.PrunedHistory
     GraphQLDataFetchingError(fieldPath, e.message, errorCode = Some(e.code), errorMessage = Some(e.message))
+
+  /** -32602 "exceed maximum block range N": a root `logs` range longer than [[GraphQLSchema.MaxBlocksPerRange]], in
+    * go-ethereum's words for its range limit (`invalidParamsErr("exceed maximum block range %d")`). Refused, where the
+    * range used to be cut short without a word.
+    */
+  def rangeTooLong(fieldPath: String): GraphQLDataFetchingError =
+    val message = s"exceed maximum block range ${GraphQLSchema.MaxBlocksPerRange}"
+    GraphQLDataFetchingError(fieldPath, message, errorCode = Some(Codes.InvalidParams), errorMessage = Some(message))
 
   /** "Nonce too low" — EIP-1474 -32001. Used by `sendRawTransaction` when the account nonce has already been consumed.
     */

@@ -408,3 +408,18 @@ class ExpiredHistoryRpcSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     classification shouldBe Some("DataFetchingException")
     // a resolver error with no code still says what it is
     firstError(query("{ block(number: 99) { number } }"))._3 shouldBe Some("DataFetchingException")
+
+  "GraphQL logs" should "refuse a range longer than 1,024 blocks, never cut it short" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new Setup(blocks = 1030):
+    val (message, code, _) = firstError(query("{ logs(filter: {fromBlock: 0, toBlock: 1030}) { index } }"))
+    message shouldBe "Exception while fetching data (/logs) : exceed maximum block range 1024"
+    code shouldBe Some(-32602)
+    // 1,024 blocks are answered in full
+    query("{ logs(filter: {fromBlock: 7, toBlock: 1030}) { index } }").hcursor
+      .downField("data")
+      .downField("logs")
+      .as[List[Json]]
+      .map(_.size) shouldBe Right(1024)
+  )
