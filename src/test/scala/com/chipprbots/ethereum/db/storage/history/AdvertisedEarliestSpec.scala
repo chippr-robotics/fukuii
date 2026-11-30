@@ -61,6 +61,16 @@ class AdvertisedEarliestSpec extends AnyFlatSpec with Matchers:
     appState.historyRange.deriveAtStart().advertisedEarliest(P + 7) shouldBe P + 1
   }
 
+  it should "take no anchor from a pivot whose SNAP never handed off: a node that then synced from genesis holds all" taggedAs (
+    UnitTest
+  ) in {
+    val appState = fresh()
+    appState.putSnapSyncPivotBlock(P).commit() // an abandoned SNAP run; SnapSyncDone never written
+    best(appState, P * 5)
+    appState.historyRange.deriveAtStart().advertisedEarliest(P * 5) shouldBe 0
+    appState.getHistoryEarliest() shouldBe None
+  }
+
   it should "advertise P right after the hand-off (latest = P): never above latest (H note)" taggedAs UnitTest in {
     val appState = fresh()
     snapHandedOffAt(appState, P)

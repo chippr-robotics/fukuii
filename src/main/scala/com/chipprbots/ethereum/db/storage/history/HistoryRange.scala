@@ -80,26 +80,28 @@ object HistoryRange:
   /** L, by decision 6 (beacon's Bc-B2: anchored on the recorded pivot or checkpoint, never on `BackfillTarget`, which a
     * node with the chain download disabled never writes):
     *
-    *   - a SNAP pivot P is recorded: the cutoff once `history.earliest` says the history below is held '''and''' both
-    *     cursors still reach P; otherwise P + 1. The cursors guard the marker: every writer that lowers them below P (a
-    *     reset of the download, a re-arm of the pivot's body, the clear of an escalation and the re-SNAP after it) does
-    *     so because a block below P is no longer known to be held, and a marker left from before must not outlive that.
-    *     A pivot recorded by a SNAP that has not handed off yet counts too: such a node is not a full sync;
-    *   - no pivot and SNAP done (a checkpoint import): the marker the import wrote (C + 1), or a completed backfill's;
+    *   - SNAP done with a pivot P recorded (a hand-off): the cutoff once `history.earliest` says the history below is
+    *     held '''and''' both cursors still reach P; otherwise P + 1. The cursors guard the marker: every writer that
+    *     lowers them below P (a reset of the download, a re-arm of the pivot's body, the clear of an escalation and the
+    *     re-SNAP after it) does so because a block below P is no longer known to be held, and a marker left from before
+    *     must not outlive that;
+    *   - SNAP done and no pivot (a checkpoint import): the marker the import wrote (C + 1), or a completed backfill's;
     *     with none recorded (an import older than this rule), the unified layout's state origin + 1, else the best
     *     block + 1, the most that is known not to be claimed wrongly. [[Live.deriveAtStart]] records that once;
-    *   - neither (a genuine full sync, ETC and Mordor from genesis, an old full-synced datadir): the marker if one was
-    *     recorded, else the cutoff. Today's answer, not a regression.
+    *   - SNAP not done (a genuine full sync, ETC and Mordor from genesis, an old full-synced datadir; also a SNAP that
+    *     has not handed off, whose head is still what it held before): the marker if one was recorded, else the cutoff.
+    *     Today's answer, not a regression. A pivot left by a SNAP that never handed off is no anchor: a node that then
+    *     synced from genesis holds every block.
     *
     * Never below the cutoff.
     */
   def lowestHeld(e: Evidence): BigInt =
-    val l = e.snapPivot match
-      case Some(pivot) =>
+    val l = (e.snapDone, e.snapPivot) match
+      case (true, Some(pivot)) =>
         if e.earliestMarker.isDefined && e.backfilledTo >= pivot then e.cutoff else pivot + 1
-      case None if e.snapDone =>
+      case (true, None) =>
         e.earliestMarker.orElse(e.stateOrigin.map(_ + 1)).getOrElse(e.best + 1)
-      case None =>
+      case (false, _) =>
         e.earliestMarker.getOrElse(e.cutoff)
     l.max(e.cutoff)
 
@@ -155,8 +157,8 @@ object HistoryRange:
       */
     def deriveAtStart(): HistoryRange = synchronized {
       val e = evidence(appState)
-      val derived: Option[BigInt] = e.snapPivot match
-        case Some(pivot) if e.earliestMarker.isEmpty && e.backfilledTo >= pivot =>
+      val derived: Option[BigInt] = (e.snapDone, e.snapPivot) match
+        case (true, Some(pivot)) if e.earliestMarker.isEmpty && e.backfilledTo >= pivot =>
           log.info(
             "[HISTORY] backfill below the SNAP pivot {} is complete (bodies to {}, receipts to {}): " +
               "history.earliest recorded at {}",
@@ -166,7 +168,7 @@ object HistoryRange:
             e.cutoff
           )
           Some(e.cutoff)
-        case None if e.snapDone && e.earliestMarker.isEmpty =>
+        case (true, None) if e.earliestMarker.isEmpty =>
           e.stateOrigin match
             case Some(origin) =>
               log.info(
