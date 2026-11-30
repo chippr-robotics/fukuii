@@ -69,6 +69,12 @@ object JsonRpcError extends JsonMethodsImplicits:
   val NodeNotFound: JsonRpcError = JsonRpcError(-32000, "missing trie node", None)
   val BlockNotFound: JsonRpcError = JsonRpcError(-32000, "header not found", None)
 
+  /** A range method (`eth_getLogs`, `eth_getFilterLogs`, `trace_filter`, GraphQL `logs`) reached a block whose body or
+    * receipts are not held: in the gap below the earliest held block, or a hole above it (spec 018 C9 d7). The words
+    * are go-ethereum's (`GetBody`, called by its filter system). Single-block methods answer null there instead.
+    */
+  val BlockBodyNotFound: JsonRpcError = JsonRpcError(-32000, "block body not found", None)
+
   // What a client is told on the unified state layout when a block's state cannot be read (spec 018 Track C). None of
   // them is an execution error (code 3), which clients take for a revert.
 

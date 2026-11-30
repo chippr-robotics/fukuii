@@ -586,7 +586,8 @@ class FilterManagerSpec
         keyStore,
         ptmProbe.ref.toTyped[PendingTransactionsManager.Command],
         filterConfig,
-        txPoolConfig
+        txPoolConfig,
+        () => com.chipprbots.ethereum.db.storage.history.HistoryRange.Full
       )
     )
 

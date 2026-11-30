@@ -47,6 +47,7 @@ import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.Withdrawal
 import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.EthInfoService
+import com.chipprbots.ethereum.jsonrpc.HistoryGate
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.jsonrpc.TxArgs
@@ -808,8 +809,15 @@ object GraphQLSchema:
                 .flatMap(asOption[Vector[Vector[ByteString]]])
                 .getOrElse(Vector.empty)
                 .map(_.toSeq)
-            val receipts = c.ctx.blockchainReader.getReceiptsByHash(BlockHash(c.value.hash)).getOrElse(Seq.empty)
             val txs = c.value.block.body.transactionList
+            // A block with transactions and no stored receipts is not held whole: an error, not an empty list (spec 018
+            // C9 d7, conduit C5). With no transactions there is nothing to read (an uncle is built with an empty body).
+            val receipts =
+              if txs.isEmpty then Seq.empty
+              else
+                c.ctx.blockchainReader
+                  .getReceiptsByHash(BlockHash(c.value.hash))
+                  .getOrElse(throw GraphQLDataFetchingError.blockBodyNotFound("block/logs"))
             val out = scala.collection.mutable.ArrayBuffer.empty[GLog]
             var baseLogIndex = 0
             receipts.zipWithIndex.foreach { case (r, txIdx) =>
@@ -1070,27 +1078,41 @@ object GraphQLSchema:
           val from = fromBlock.getOrElse(best)
           val to = toBlock.getOrElse(best)
           val out = scala.collection.mutable.ArrayBuffer.empty[GLog]
+          // The range ends at the best block: above it there is no block yet, which is no hole.
+          val last = to.min(best).min(from + MaxBlocksPerRange - 1)
+          // spec 018 C9 d7: checked up front, whatever the filter; a block of the range that is not held is an error,
+          // never skipped and never an empty list
+          HistoryGate
+            .checkRange(reader.historyRange.current, from, last)
+            .left
+            .foreach(_ => throw GraphQLDataFetchingError.blockBodyNotFound("logs"))
           if to >= from then
-            val maxBlocks = (to - from + 1).min(MaxBlocksPerRange).toInt
+            val maxBlocks = (last - from + 1).max(0).toInt
             (0 until maxBlocks).foreach { i =>
-              reader.getBlockByNumber(reader.getBestBranch, from + i).foreach { block =>
-                val receipts = reader.getReceiptsByHash(block.header.hash).getOrElse(Seq.empty)
-                val txs = block.body.transactionList
-                var baseLogIndex = 0
-                receipts.zipWithIndex.foreach { case (r, txIdx) =>
-                  val stxOpt = txs.lift(txIdx)
-                  r.logs.zipWithIndex.foreach { case (log, lIdx) =>
-                    if logMatches(log, addrs, topics) then
-                      stxOpt.foreach { stx =>
-                        out += GLog(
-                          GTransaction(stx, Some(GTxBlockInfo(block, txIdx))),
-                          baseLogIndex + lIdx,
-                          log
-                        )
-                      }
-                  }
-                  baseLogIndex += r.logs.size
+              val block = reader
+                .getBlockByNumber(reader.getBestBranch, from + i)
+                .getOrElse(throw GraphQLDataFetchingError.blockBodyNotFound("logs"))
+              val txs = block.body.transactionList
+              val receipts =
+                if txs.isEmpty then Seq.empty
+                else
+                  reader
+                    .getReceiptsByHash(block.header.hash)
+                    .getOrElse(throw GraphQLDataFetchingError.blockBodyNotFound("logs"))
+              var baseLogIndex = 0
+              receipts.zipWithIndex.foreach { case (r, txIdx) =>
+                val stxOpt = txs.lift(txIdx)
+                r.logs.zipWithIndex.foreach { case (log, lIdx) =>
+                  if logMatches(log, addrs, topics) then
+                    stxOpt.foreach { stx =>
+                      out += GLog(
+                        GTransaction(stx, Some(GTxBlockInfo(block, txIdx))),
+                        baseLogIndex + lIdx,
+                        log
+                      )
+                    }
                 }
+                baseLogIndex += r.logs.size
               }
             }
           out.toSeq
@@ -1293,6 +1315,13 @@ object GraphQLDataFetchingError:
     */
   def notFound(fieldPath: String, reason: String): GraphQLDataFetchingError =
     GraphQLDataFetchingError(fieldPath, reason, errorCode = None, errorMessage = None)
+
+  /** -32000 "block body not found" (spec 018 C9 d7): a `logs` range reaches a block whose body or receipts are not
+    * held, as `eth_getLogs` answers it ([[com.chipprbots.ethereum.jsonrpc.JsonRpcError.BlockBodyNotFound]]).
+    */
+  def blockBodyNotFound(fieldPath: String): GraphQLDataFetchingError =
+    val e = JsonRpcError.BlockBodyNotFound
+    GraphQLDataFetchingError(fieldPath, e.message, errorCode = Some(e.code), errorMessage = Some(e.message))
 
   /** "Nonce too low" — EIP-1474 -32001. Used by `sendRawTransaction` when the account nonce has already been consumed.
     */
