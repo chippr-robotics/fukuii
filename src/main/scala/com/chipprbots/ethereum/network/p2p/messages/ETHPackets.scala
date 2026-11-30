@@ -63,14 +63,65 @@ object ETHPackets:
         RLPList(address, toRlpList(storageKeys.map(sk => UInt256(sk.value).bytes.toArray)))
       },
       {
-        case r: RLPList if r.items.isEmpty => AccessListItem(null, List.empty)
+        // A tuple is exactly [address, [storageKeys...]] (go-ethereum types.AccessTuple). Any other shape, the empty
+        // list included, fails the decode.
         case RLPList(rlpAddress, rlpStorageKeys: RLPList) =>
           AccessListItem(
-            rlpAddress.decodeAs[Address]("address"),
-            fromRlpList[BigInt](rlpStorageKeys).toList.map(StorageKey(_))
+            decodeAccessListAddress(rlpAddress),
+            rlpStorageKeys.items.toList.map(decodeAccessListStorageKey)
           )
+        case other =>
+          RLPException.decodeError("access list tuple", "expected a list of an address and a list of keys", List(other))
       }
     )
+
+  /** An access-list storage key is a byte string of exactly 32 bytes, as go-ethereum decodes it into `common.Hash` (rlp
+    * decodeByteArray: "input string too short/long") and Besu reads it with `readBytes32`. Any other length, or a list,
+    * fails the decode of the whole transaction.
+    */
+  private[messages] def decodeAccessListStorageKey(item: RLPEncodeable): StorageKey =
+    item match
+      case RLPValue(bytes) if bytes.length == StorageKeyLength => StorageKey(BigInt(1, bytes))
+      case RLPValue(bytes) =>
+        RLPException.decodeError(
+          "access list storage key",
+          s"must be $StorageKeyLength bytes, got ${bytes.length}",
+          List(item)
+        )
+      case other => RLPException.decodeError("access list storage key", "expected a byte string", List(other))
+
+  final private val StorageKeyLength = 32
+
+  /** An access-list address is a byte string of exactly 20 bytes, as go-ethereum decodes it into `common.Address` and
+    * Besu reads it with `readBytes(20)`. Any other length, or a list, fails the decode of the whole transaction.
+    */
+  private[messages] def decodeAccessListAddress(item: RLPEncodeable): Address =
+    item match
+      case RLPValue(bytes) if bytes.length == Address.Length => Address(bytes)
+      case RLPValue(bytes) =>
+        RLPException.decodeError(
+          "access list address",
+          s"must be ${Address.Length} bytes, got ${bytes.length}",
+          List(item)
+        )
+      case other => RLPException.decodeError("access list address", "expected a byte string", List(other))
+
+  /** A transaction's `to` field, matched to go-ethereum's types:
+    *   - types 0, 1 and 2: `*common.Address` with `rlp:"nil"` (tx_legacy.go, tx_access_list.go, tx_dynamic_fee.go), so
+    *     the empty string is a contract creation and anything else is exactly 20 bytes;
+    *   - types 3 and 4: `common.Address` (tx_blob.go, tx_setcode.go), so exactly 20 bytes, and the empty string is
+    *     rejected: neither type can create a contract.
+    */
+  private[messages] def decodeTo(item: RLPValue, creationAllowed: Boolean): Option[Address] =
+    val bytes = item.bytes
+    if bytes.isEmpty && creationAllowed then None
+    else if bytes.length == Address.Length then Some(Address(bytes))
+    else
+      RLPException.decodeError(
+        "transaction to",
+        s"must be ${Address.Length} bytes${if creationAllowed then " or empty" else ""}, got ${bytes.length}",
+        List(item)
+      )
 
   implicit val setCodeAuthorizationCodec: RLPCodec[SetCodeAuthorization] =
     RLPCodec.instance[SetCodeAuthorization](
@@ -84,17 +135,56 @@ object ETHPackets:
           RLPValue(ByteUtils.bigIntToUnsignedByteArray(s))
         )
       },
-      { case RLPList(rlpChainId, rlpAddress, rlpNonce, rlpV, rlpR, rlpS) =>
-        SetCodeAuthorization(
-          rlpChainId.decodeAs[BigInt]("chainId"),
-          rlpAddress.decodeAs[Address]("address"),
-          rlpNonce.decodeAs[BigInt]("nonce"),
-          rlpV.decodeAs[BigInt]("v"),
-          rlpR.decodeAs[BigInt]("r"),
-          rlpS.decodeAs[BigInt]("s")
-        )
+      {
+        // A tuple is exactly [chainId, address, nonce, yParity, r, s] (go-ethereum types.SetCodeAuthorization). Any
+        // other shape fails the decode of the whole transaction.
+        case RLPList(rlpChainId, rlpAddress, rlpNonce, rlpV, rlpR, rlpS) =>
+          SetCodeAuthorization(
+            decodeAuthorizationInt(rlpChainId, "chainId", maxBytes = 32),
+            decodeAuthorizationAddress(rlpAddress),
+            decodeAuthorizationInt(rlpNonce, "nonce", maxBytes = 8),
+            decodeAuthorizationInt(rlpV, "yParity", maxBytes = 1),
+            decodeAuthorizationInt(rlpR, "r", maxBytes = 32),
+            decodeAuthorizationInt(rlpS, "s", maxBytes = 32)
+          )
+        case other =>
+          RLPException.decodeError("authorization tuple", "expected a list of exactly 6 items", List(other))
       }
     )
+
+  /** An authorization's address is a byte string of exactly 20 bytes, as go-ethereum decodes it into `common.Address`
+    * (rlp decodeByteArray: "input string too short/long"). Any other length, or a list, fails the decode of the whole
+    * transaction. The shared `addressCodec` pads or truncates, so it is not used here.
+    */
+  private[messages] def decodeAuthorizationAddress(item: RLPEncodeable): Address =
+    item match
+      case RLPValue(bytes) if bytes.length == Address.Length => Address(bytes)
+      case RLPValue(bytes) =>
+        RLPException.decodeError(
+          "authorization address",
+          s"must be ${Address.Length} bytes, got ${bytes.length}",
+          List(item)
+        )
+      case other => RLPException.decodeError("authorization address", "expected a byte string", List(other))
+
+  /** An authorization's integer field, decoded as go-ethereum decodes `uint256.Int` (chainId, r, s: at most 32 bytes,
+    * rlp ReadUint256), `uint64` (nonce: at most 8 bytes) and `uint8` (yParity: at most 1 byte) with rlp Stream.uint: a
+    * longer string overflows, and a leading zero byte is not canonical (ErrCanonInt), which covers the single byte 0x00
+    * as well; zero is the empty string. A list fails too. A one-byte value below 0x80 written as a one-byte string (`81
+    * 05`, rlp ErrCanonSize) reads the same as `05` once parsed, so it cannot be told apart here.
+    */
+  private[messages] def decodeAuthorizationInt(item: RLPEncodeable, field: String, maxBytes: Int): BigInt =
+    item match
+      case RLPValue(bytes) if bytes.length > maxBytes =>
+        RLPException.decodeError(
+          s"authorization $field",
+          s"must be at most $maxBytes bytes, got ${bytes.length}",
+          List(item)
+        )
+      case RLPValue(bytes) if bytes.nonEmpty && bytes(0) == 0 =>
+        RLPException.decodeError(s"authorization $field", "non-canonical integer: leading zero byte", List(item))
+      case RLPValue(bytes) => BigInt(1, bytes)
+      case other           => RLPException.decodeError(s"authorization $field", "expected a byte string", List(other))
 
   // ── TYPED TRANSACTION HELPERS ────────────────────────────────────────────────
   // Copied from ETHPackets.TypedTransaction — needed by SignedTransactions and PooledTransactions.
@@ -118,8 +208,9 @@ object ETHPackets:
                   result += items(i)
                   i += 1
             case RLPValue(v) if v.length > 1 && v.head.isValidTransactionType =>
+              // go-ethereum decodes the payload with rlp.DecodeBytes: nothing may follow it
               try
-                rawDecode(v.tail) match
+                rawDecodeExact(v.tail) match
                   case rlpList: RLPList => result += PrefixedRLPEncodable(v.head, rlpList)
                   case _                => result += RLPValue(v)
               catch case _: Throwable => result += RLPValue(v)
@@ -465,6 +556,15 @@ object ETHPackets:
         case typed: PrefixedRLPEncodable => RLPValue(com.chipprbots.ethereum.rlp.encode(typed))
         case legacy                      => legacy
 
+    /** A transaction's integer field, decoded as go-ethereum (and core-geth) decode the field's Go type: no leading
+      * zero byte, the single byte 00 included (ErrCanonInt); `uint64` nonce and gas at most 8 bytes; `uint256.Int`
+      * fields of blob and set-code transactions at most 32 bytes; `*big.Int` fields of the other types unbounded.
+      */
+    private def txInt(bytes: Array[Byte], field: String, maxBytes: Int): BigInt =
+      CanonicalInt.decodeBytes(bytes, s"transaction $field", maxBytes)
+
+    import CanonicalInt.{Uint64Bytes, Uint256Bytes, Unbounded}
+
     implicit class SignedTransactionEnc(val signedTx: SignedTransaction) extends RLPSerializable:
       override def toRLPEncodable: RLPEncodeable =
         val receivingAddressBytes = signedTx.tx.receivingAddress.map(_.toArray).getOrElse(Array.empty[Byte])
@@ -612,21 +712,21 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             SetCodeTransaction(
-              ByteUtils.bytesToBigInt(chainIdBytes),
-              ByteUtils.bytesToBigInt(nonceBytes),
-              ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
-              ByteUtils.bytesToBigInt(maxFeePerGasBytes),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(chainIdBytes, "chainId", Uint256Bytes),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              txInt(maxPriorityFeePerGasBytes, "maxPriorityFeePerGas", Uint256Bytes),
+              txInt(maxFeePerGasBytes, "maxFeePerGas", Uint256Bytes),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
+              decodeTo(receivingAddress, creationAllowed = false),
+              txInt(valueBytes, "value", Uint256Bytes),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList,
               fromRlpList[SetCodeAuthorization](authorizationList).toList
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Uint256Bytes),
+              txInt(signatureBytes, "s", Uint256Bytes),
+              txInt(pointSignBytes, "v", Uint256Bytes)
             )
           )
         case PrefixedRLPEncodable(
@@ -650,25 +750,28 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             BlobTransaction(
-              ByteUtils.bytesToBigInt(chainIdBytes),
-              ByteUtils.bytesToBigInt(nonceBytes),
-              ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
-              ByteUtils.bytesToBigInt(maxFeePerGasBytes),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(chainIdBytes, "chainId", Uint256Bytes),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              txInt(maxPriorityFeePerGasBytes, "maxPriorityFeePerGas", Uint256Bytes),
+              txInt(maxFeePerGasBytes, "maxFeePerGas", Uint256Bytes),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
+              decodeTo(receivingAddress, creationAllowed = false),
+              txInt(valueBytes, "value", Uint256Bytes),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList,
-              ByteUtils.bytesToBigInt(maxFeePerBlobGasBytes),
+              txInt(maxFeePerBlobGasBytes, "maxFeePerBlobGas", Uint256Bytes),
               blobVersionedHashes.items.map {
-                case v: RLPValue => BlobVersionedHash(ByteString(v.bytes))
+                // go-ethereum []common.Hash: exactly 32 bytes each
+                case v: RLPValue if v.bytes.length == 32 => BlobVersionedHash(ByteString(v.bytes))
+                case v: RLPValue =>
+                  RLPException.decodeError("blob versioned hash", s"must be 32 bytes, got ${v.bytes.length}", List(v))
                 case other => throw new RuntimeException(s"Expected RLPValue for blob versioned hash, got: $other")
               }.toList
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Uint256Bytes),
+              txInt(signatureBytes, "s", Uint256Bytes),
+              txInt(pointSignBytes, "v", Uint256Bytes)
             )
           )
         case PrefixedRLPEncodable(
@@ -690,20 +793,20 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             TransactionWithDynamicFee(
-              ByteUtils.bytesToBigInt(chainIdBytes),
-              ByteUtils.bytesToBigInt(nonceBytes),
-              ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
-              ByteUtils.bytesToBigInt(maxFeePerGasBytes),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(chainIdBytes, "chainId", Unbounded),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              txInt(maxPriorityFeePerGasBytes, "maxPriorityFeePerGas", Unbounded),
+              txInt(maxFeePerGasBytes, "maxFeePerGas", Unbounded),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
+              decodeTo(receivingAddress, creationAllowed = true),
+              txInt(valueBytes, "value", Unbounded),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Unbounded),
+              txInt(signatureBytes, "s", Unbounded),
+              txInt(pointSignBytes, "v", Unbounded)
             )
           )
         case PrefixedRLPEncodable(
@@ -724,19 +827,19 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             TransactionWithAccessList(
-              ByteUtils.bytesToBigInt(chainIdBytes),
-              ByteUtils.bytesToBigInt(nonceBytes),
-              GasPrice(ByteUtils.bytesToBigInt(gasPriceBytes)),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(chainIdBytes, "chainId", Unbounded),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              GasPrice(txInt(gasPriceBytes, "gasPrice", Unbounded)),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
+              decodeTo(receivingAddress, creationAllowed = true),
+              txInt(valueBytes, "value", Unbounded),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Unbounded),
+              txInt(signatureBytes, "s", Unbounded),
+              txInt(pointSignBytes, "v", Unbounded)
             )
           )
         case RLPList(
@@ -752,17 +855,17 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             LegacyTransaction(
-              ByteUtils.bytesToBigInt(nonceBytes),
-              GasPrice(ByteUtils.bytesToBigInt(gasPriceBytes)),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              GasPrice(txInt(gasPriceBytes, "gasPrice", Unbounded)),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
+              decodeTo(receivingAddress, creationAllowed = true),
+              txInt(valueBytes, "value", Unbounded),
               ByteString(payloadBytes)
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Unbounded),
+              txInt(signatureBytes, "s", Unbounded),
+              txInt(pointSignBytes, "v", Unbounded)
             )
           )
         case _ => throw new RuntimeException("Cannot decode SignedTransaction")
@@ -772,9 +875,9 @@ object ETHPackets:
       def toSignedTransaction: SignedTransaction =
         val first = bytes(0)
         (first match
-          case Transaction.Type04 => PrefixedRLPEncodable(Transaction.Type04, rawDecode(bytes.tail))
+          case Transaction.Type04 => PrefixedRLPEncodable(Transaction.Type04, rawDecodeExact(bytes.tail))
           case Transaction.Type03 =>
-            rawDecode(bytes.tail) match
+            rawDecodeExact(bytes.tail) match
               case outer: RLPList if isBlobTxNetworkWrapperSize(outer.items.size) =>
                 outer.items.head match
                   case inner: RLPList =>
@@ -786,9 +889,9 @@ object ETHPackets:
                     PrefixedRLPEncodable(Transaction.Type03, inner)
                   case _ => PrefixedRLPEncodable(Transaction.Type03, outer)
               case other => PrefixedRLPEncodable(Transaction.Type03, other)
-          case Transaction.Type02 => PrefixedRLPEncodable(Transaction.Type02, rawDecode(bytes.tail))
-          case Transaction.Type01 => PrefixedRLPEncodable(Transaction.Type01, rawDecode(bytes.tail))
-          case _                  => rawDecode(bytes)
+          case Transaction.Type02 => PrefixedRLPEncodable(Transaction.Type02, rawDecodeExact(bytes.tail))
+          case Transaction.Type01 => PrefixedRLPEncodable(Transaction.Type01, rawDecodeExact(bytes.tail))
+          case _                  => rawDecodeExact(bytes)
         ).toSignedTransaction
 
       /** Decode a signed transaction, preserving raw bytes for network-wrapped EIP-4844 blob txs. Returns
@@ -798,7 +901,7 @@ object ETHPackets:
         val first = bytes(0)
         first match
           case Transaction.Type03 =>
-            val decoded = rawDecode(bytes.tail)
+            val decoded = rawDecodeExact(bytes.tail)
             decoded match
               case outer: RLPList if isBlobTxNetworkWrapperSize(outer.items.size) =>
                 outer.items.head match

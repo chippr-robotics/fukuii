@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.rlp
+import com.chipprbots.ethereum.rlp.CanonicalInt
 import com.chipprbots.ethereum.rlp.RLPEncodeable
 import com.chipprbots.ethereum.rlp.RLPImplicits.given
 import com.chipprbots.ethereum.rlp.RLPList
@@ -336,6 +337,14 @@ object BlockHeaderImplicits:
               throw new Exception(s"BlockHeader cannot be decoded: $name must be $size bytes, got ${value.length}")
             value
 
+          // Integer fields decode as go-ethereum's types.Header fields do (core-geth's is the same struct): no leading
+          // zero byte, and the uint64 ones (gasLimit, gasUsed, time, blobGasUsed, excessBlobGas, slotNumber) at most 8
+          // bytes; difficulty, number and baseFee are *big.Int, with no width limit.
+          def int(index: Int, name: String, maxBytes: Int): BigInt =
+            CanonicalInt.decode(items(index), s"block header $name", maxBytes)
+          def uint64(index: Int, name: String): BigInt = int(index, name, CanonicalInt.Uint64Bytes)
+          def bigInt(index: Int, name: String): BigInt = int(index, name, CanonicalInt.Unbounded)
+
           val base = BlockHeader(
             parentHash = BlockHash(fixed(0, "parentHash", 32)),
             ommersHash = BlockHash(fixed(1, "ommersHash", 32)),
@@ -344,11 +353,12 @@ object BlockHeaderImplicits:
             transactionsRoot = TrieRoot(fixed(4, "transactionsRoot", 32)),
             receiptsRoot = TrieRoot(fixed(5, "receiptsRoot", 32)),
             logsBloom = BloomFilter(fixed(6, "logsBloom", 256)),
-            difficulty = Difficulty(bigIntFromEncodeable(items(7))),
-            number = BlockNumber(bigIntFromEncodeable(items(8))),
-            gasLimit = GasAmount(bigIntFromEncodeable(items(9))),
-            gasUsed = GasAmount(bigIntFromEncodeable(items(10))),
-            unixTimestamp = Timestamp(longFromEncodeable(items(11))),
+            difficulty = Difficulty(bigInt(7, "difficulty")),
+            number = BlockNumber(bigInt(8, "number")),
+            gasLimit = GasAmount(uint64(9, "gasLimit")),
+            gasUsed = GasAmount(uint64(10, "gasUsed")),
+            // at most 8 bytes, so toLong keeps the uint64 value (Timestamp is unsigned)
+            unixTimestamp = Timestamp(uint64(11, "timestamp").toLong),
             extraData = byteStringFromEncodeable(items(12)),
             mixHash = BlockHash(fixed(13, "mixHash", 32)),
             nonce = fixed(14, "nonce", 8)
@@ -356,31 +366,31 @@ object BlockHeaderImplicits:
 
           items.length match
             case 15 => base // HefEmpty
-            case 16 => base.copy(extraFields = HefPostOlympia(bigIntFromEncodeable(items(15))))
+            case 16 => base.copy(extraFields = HefPostOlympia(bigInt(15, "baseFee")))
             case 17 =>
               base.copy(extraFields =
                 HefPostShanghai(
-                  baseFee = bigIntFromEncodeable(items(15)),
+                  baseFee = bigInt(15, "baseFee"),
                   withdrawalsRoot = byteStringFromEncodeable(items(16))
                 )
               )
             case 20 =>
               base.copy(extraFields =
                 HefPostCancun(
-                  baseFee = bigIntFromEncodeable(items(15)),
+                  baseFee = bigInt(15, "baseFee"),
                   withdrawalsRoot = byteStringFromEncodeable(items(16)),
-                  blobGasUsed = bigIntFromEncodeable(items(17)),
-                  excessBlobGas = bigIntFromEncodeable(items(18)),
+                  blobGasUsed = uint64(17, "blobGasUsed"),
+                  excessBlobGas = uint64(18, "excessBlobGas"),
                   parentBeaconBlockRoot = byteStringFromEncodeable(items(19))
                 )
               )
             case 21 =>
               base.copy(extraFields =
                 HefPostPrague(
-                  baseFee = bigIntFromEncodeable(items(15)),
+                  baseFee = bigInt(15, "baseFee"),
                   withdrawalsRoot = byteStringFromEncodeable(items(16)),
-                  blobGasUsed = bigIntFromEncodeable(items(17)),
-                  excessBlobGas = bigIntFromEncodeable(items(18)),
+                  blobGasUsed = uint64(17, "blobGasUsed"),
+                  excessBlobGas = uint64(18, "excessBlobGas"),
                   parentBeaconBlockRoot = byteStringFromEncodeable(items(19)),
                   requestsHash = byteStringFromEncodeable(items(20))
                 )
@@ -388,14 +398,14 @@ object BlockHeaderImplicits:
             case 23 =>
               base.copy(extraFields =
                 HefPostAmsterdam(
-                  baseFee = bigIntFromEncodeable(items(15)),
+                  baseFee = bigInt(15, "baseFee"),
                   withdrawalsRoot = byteStringFromEncodeable(items(16)),
-                  blobGasUsed = bigIntFromEncodeable(items(17)),
-                  excessBlobGas = bigIntFromEncodeable(items(18)),
+                  blobGasUsed = uint64(17, "blobGasUsed"),
+                  excessBlobGas = uint64(18, "excessBlobGas"),
                   parentBeaconBlockRoot = byteStringFromEncodeable(items(19)),
                   requestsHash = byteStringFromEncodeable(items(20)),
                   blockAccessListHash = byteStringFromEncodeable(items(21)),
-                  slotNumber = bigIntFromEncodeable(items(22))
+                  slotNumber = uint64(22, "slotNumber")
                 )
               )
             case n =>

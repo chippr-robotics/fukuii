@@ -37,6 +37,11 @@ trait ObjectGenerators:
 
   def bigIntGen: Gen[BigInt] = byteArrayOfNItemsGen(32).map(b => new BigInteger(1, b))
 
+  /** A uint64 value: go-ethereum decodes a transaction's nonce and gas, and a header's gas and time fields, as uint64
+    * and refuses a wider one.
+    */
+  def uint64Gen: Gen[BigInt] = byteArrayOfNItemsGen(8).map(b => BigInt(1, b))
+
   def randomSizeByteArrayGen(minSize: Int, maxSize: Int): Gen[Array[Byte]] =
     Gen.choose(minSize, maxSize).flatMap(byteArrayOfNItemsGen(_))
 
@@ -90,10 +95,11 @@ trait ObjectGenerators:
     storageKeys <- Gen.listOf(bigIntGen.map(StorageKey(_)))
   yield AccessListItem(address, storageKeys)
 
+  // Values a tuple can hold (EIP-7702: chainId, r, s < 2^256; nonce < 2^64; yParity < 2^8); the decoder refuses others.
   def setCodeAuthorizationGen: Gen[SetCodeAuthorization] = for
     chainId <- bigIntGen
     address <- addressGen
-    nonce <- bigIntGen
+    nonce <- byteArrayOfNItemsGen(8).map(b => BigInt(1, b))
     v <- Gen.choose(BigInt(0), BigInt(1))
     r <- bigIntGen
     s <- bigIntGen
@@ -101,10 +107,10 @@ trait ObjectGenerators:
 
   def setCodeTransactionGen: Gen[SetCodeTransaction] = for
     chainId <- bigIntGen
-    nonce <- bigIntGen
+    nonce <- uint64Gen
     maxPriorityFeePerGas <- bigIntGen
     maxFeePerGas <- bigIntGen
-    gasLimit <- bigIntGen
+    gasLimit <- uint64Gen
     receivingAddress <- addressGen
     value <- bigIntGen
     payload <- byteStringOfLengthNGen(256)
@@ -127,9 +133,9 @@ trait ObjectGenerators:
     Gen.oneOf(legacyTransactionGen, typedTransactionGen, dynamicFeeTransactionGen, setCodeTransactionGen)
 
   def legacyTransactionGen: Gen[LegacyTransaction] = for
-    nonce <- bigIntGen
+    nonce <- uint64Gen
     gasPrice <- bigIntGen
-    gasLimit <- bigIntGen
+    gasLimit <- uint64Gen
     receivingAddress <- addressGen
     value <- bigIntGen
     payload <- byteStringOfLengthNGen(256)
@@ -144,9 +150,9 @@ trait ObjectGenerators:
 
   def typedTransactionGen: Gen[TransactionWithAccessList] = for
     chainId <- bigIntGen
-    nonce <- bigIntGen
+    nonce <- uint64Gen
     gasPrice <- bigIntGen
-    gasLimit <- bigIntGen
+    gasLimit <- uint64Gen
     receivingAddress <- addressGen
     value <- bigIntGen
     payload <- byteStringOfLengthNGen(256)
@@ -164,10 +170,10 @@ trait ObjectGenerators:
 
   def dynamicFeeTransactionGen: Gen[TransactionWithDynamicFee] = for
     chainId <- bigIntGen
-    nonce <- bigIntGen
+    nonce <- uint64Gen
     maxPriorityFeePerGas <- bigIntGen
     maxFeePerGas <- bigIntGen
-    gasLimit <- bigIntGen
+    gasLimit <- uint64Gen
     receivingAddress <- addressGen
     value <- bigIntGen
     payload <- byteStringOfLengthNGen(256)
@@ -260,8 +266,8 @@ trait ObjectGenerators:
     logsBloom <- byteStringOfLengthNGen(256) // BloomFilter.BloomFilterByteSize = 256
     difficultyRaw <- bigIntGen
     number <- bigIntGen
-    gasLimit <- bigIntGen
-    gasUsed <- bigIntGen
+    gasLimit <- uint64Gen
+    gasUsed <- uint64Gen
     unixTimestamp <- intGen.map(_.abs)
     extraData <- byteStringOfLengthNGen(8)
     // A header's mixHash is a 32-byte hash and its nonce 8 bytes; the decoder rejects any other length, as

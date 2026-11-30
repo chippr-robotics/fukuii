@@ -6,6 +6,7 @@ import com.chipprbots.ethereum.consensus.validators.SignedTransactionError.*
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BlockPreparator
+import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.AmsterdamGas
 import com.chipprbots.ethereum.vm.EvmConfig
@@ -67,7 +68,9 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       _ <- validateGasLimitEnoughForIntrinsicGas(stx, blockHeader.number.value, blockHeader.unixTimestamp)
       _ <- validateTxGasLimitCap(stx, blockHeader.number.value, blockHeader.unixTimestamp)
       _ <- validateMaxFeeAgainstBaseFee(stx, blockHeader)
+      _ <- validateBlobTransactionShape(stx, blockHeader)
       _ <- validateMaxFeePerBlobGas(stx, blockHeader)
+      _ <- validateSetCodeAuthorizationListNonEmpty(stx, blockHeader)
       _ <- validateAccountHasEnoughGasToPayUpfrontCost(senderAccount.balance, upfrontGasCost)
       _ <- validateBlockHasEnoughGasLimitForTx(stx, blockHeader, accumGasUsed, accumExecutionGas, accumStateGas)
     yield SignedTransactionValid
@@ -158,6 +161,69 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
             )
           )
         else Right(SignedTransactionValid)
+
+  /** EIP-4844: the blob transaction rules of go-ethereum's `preCheck` (core/state_transition.go), in its order, after
+    * the base-fee check and before the blob fee cap:
+    *   - a blob transaction names a recipient (ErrBlobTxCreate; EEST TYPE_3_TX_CONTRACT_CREATION);
+    *   - it carries at least one versioned hash (ErrMissingBlobHashes; EEST TYPE_3_TX_ZERO_BLOBS);
+    *   - from Osaka, at most `params.BlobTxMaxBlobs` = 6 of them (EIP-7594; ErrTooManyBlobs; EEST
+    *     TYPE_3_TX_BLOB_COUNT_EXCEEDED). The per-block blob limit does not cover it: Osaka admits 9 blobs per block;
+    *   - each versioned hash is 32 bytes with version byte VERSIONED_HASH_VERSION_KZG = 0x01
+    *     (`kzg4844.IsValidVersionedHash`; EEST TYPE_3_TX_INVALID_BLOB_VERSIONED_HASH).
+    *
+    * A block carrying a transaction that breaks one is invalid. The consensus client's versioned-hash list does not
+    * cover them on newPayload: an empty list in the block matches an empty expected list, and seven hashes match seven
+    * expected ones. Gated on ETH's Cancun timestamp; blob transactions are refused before it by
+    * [[validateBlobTransactionSupport]].
+    */
+  private def validateBlobTransactionShape(
+      stx: SignedTransaction,
+      blockHeader: BlockHeader
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
+    stx.tx match
+      case bt: BlobTransaction if blockchainConfig.isCancunTimestamp(blockHeader.unixTimestamp) =>
+        val hashes = bt.blobVersionedHashes
+        lazy val badVersion = hashes.indexWhere { h =>
+          h.value.length != 32 || h.value(0) != StxLedger.BlobCommitmentVersionKzg
+        }
+        if bt.receivingAddress.isEmpty then
+          Left(TransactionSyntaxError("TYPE_3_TX_CONTRACT_CREATION: blob transaction of type create"))
+        else if hashes.isEmpty then
+          Left(TransactionSyntaxError("TYPE_3_TX_ZERO_BLOBS: blob transaction missing blob hashes"))
+        else if blockchainConfig.isOsakaTimestamp(blockHeader.unixTimestamp) && hashes.size > StxLedger.BlobTxMaxBlobs
+        then
+          Left(
+            TransactionSyntaxError(
+              s"TYPE_3_TX_BLOB_COUNT_EXCEEDED: blob transaction has too many blobs (${hashes.size} > ${StxLedger.BlobTxMaxBlobs})"
+            )
+          )
+        else if badVersion >= 0 then
+          Left(
+            TransactionSyntaxError(
+              s"TYPE_3_TX_INVALID_BLOB_VERSIONED_HASH: blob $badVersion has invalid hash version"
+            )
+          )
+        else Right(SignedTransactionValid)
+      case _ => Right(SignedTransactionValid)
+
+  /** EIP-7702: a set-code transaction with an empty authorization list is invalid. go-ethereum rejects it in `preCheck`
+    * (core/state_transition.go `CheckSetCodeTx`, ErrEmptyAuthList), after the fee and blob checks and before `buyGas`;
+    * the execution-spec tests name it TYPE_4_EMPTY_AUTHORIZATION_LIST. Gated on ETH's Prague timestamp; the ETC path,
+    * where set-code transactions are scheduled by Olympia's block number, is not changed here.
+    */
+  private def validateSetCodeAuthorizationListNonEmpty(
+      stx: SignedTransaction,
+      blockHeader: BlockHeader
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
+    stx.tx match
+      case sct: SetCodeTransaction
+          if sct.authorizationList.isEmpty && blockchainConfig.isPragueTimestamp(blockHeader.unixTimestamp) =>
+        Left(
+          SignedTransactionError.TransactionSyntaxError(
+            "TYPE_4_EMPTY_AUTHORIZATION_LIST: EIP-7702 transaction with empty auth list"
+          )
+        )
+      case _ => Right(SignedTransactionValid)
 
   /** EIP-4844: reject blob transactions whose maxFeePerBlobGas < blobBaseFee(block.excessBlobGas). go-ethereum rejects
     * with ErrMaxFeePerBlobGas. Only runs when Cancun is active (blob txs are already rejected pre-Cancun by

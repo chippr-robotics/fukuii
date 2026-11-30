@@ -76,8 +76,8 @@ object ReceiptCodecs:
       val first = bytes(0)
       (first match
         case txType if txType.isValidTransactionType && bytes.length > 1 =>
-          PrefixedRLPEncodable(txType, rawDecode(bytes.tail))
-        case _ => rawDecode(bytes)
+          PrefixedRLPEncodable(txType, rawDecodeExact(bytes.tail))
+        case _ => rawDecodeExact(bytes)
       ).toReceipt
 
     def toReceipts: Seq[Receipt] = rawDecode(bytes) match
@@ -125,14 +125,14 @@ object ReceiptCodecs:
       case RLPList(items*) =>
         throw new RuntimeException(s"Cannot decode Receipt: expected 3 or 4 items in RLPList, got ${items.length}")
       case RLPValue(bytes) if bytes.nonEmpty && bytes.head.isValidTransactionType && bytes.length > 1 =>
-        rawDecode(bytes.tail).toLegacyReceipt
+        rawDecodeExact(bytes.tail).toLegacyReceipt
       case other =>
         throw new RuntimeException(s"Cannot decode Receipt: expected RLPList, got ${other.getClass.getSimpleName}")
 
     def toReceipt: Receipt =
       def decodeTypedReceiptFromBytes(bytes: Array[Byte]): Receipt =
         val txType = bytes.head
-        val payload = rawDecode(bytes.tail)
+        val payload = rawDecodeExact(bytes.tail)
         txType match
           case Transaction.Type01 => Type01Receipt(payload.toLegacyReceipt)
           case other              => throw new RuntimeException(s"Unsupported typed receipt type: $other")

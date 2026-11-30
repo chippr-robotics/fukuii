@@ -1442,6 +1442,233 @@ class PendingTransactionsManagerSpec
     response.pendingTransactions shouldBe empty
     response.blobTxNetworkBytes shouldBe empty
 
+  // ---- PooledTransactions: blob sidecar checks before admission ------------------------------------------------------
+  //
+  // go-ethereum adds a reply's txs through the pool's full validation, the sidecar's KZG proofs included, and drops the
+  // peer whose tx fails with a KZG or sidecar-format error (eth/fetcher/tx_fetcher.go Enqueue). The rows use real
+  // sidecars: one zero blob, its commitment and proofs, against a head at Cancun (version-0 sidecar, blob proof) or at
+  // Osaka (version-1 sidecar, cell proofs).
+
+  private object RealSidecar:
+    import ethereum.ckzg4844.CKZG4844JNI
+    com.chipprbots.ethereum.crypto.KzgTestSetup.ensureLoaded()
+
+    val blob: Array[Byte] = new Array[Byte](CKZG4844JNI.BYTES_PER_BLOB)
+
+    /** A second blob (first field element 1): its proofs do not verify against `blob`. */
+    val otherBlob: Array[Byte] =
+      val b = blob.clone()
+      b(31) = 1
+      b
+    val commitment: Array[Byte] = CKZG4844JNI.blobToKzgCommitment(blob)
+    val versionedHash: ByteString = ByteString(0x01.toByte) ++ ByteString(crypto.sha256(commitment).drop(1))
+    def blobProof(of: Array[Byte]): Array[Byte] =
+      CKZG4844JNI.computeBlobKzgProof(of, CKZG4844JNI.blobToKzgCommitment(of))
+    def cellProofs(of: Array[Byte]): Seq[Array[Byte]] =
+      com.chipprbots.ethereum.crypto.KzgCellProofs.computeCellsAndKzgProofs(of)._2.toSeq
+
+    import com.chipprbots.ethereum.rlp
+    private def values(items: Seq[Array[Byte]]) = rlp.RLPList(items.map(rlp.RLPValue(_))*)
+    private def body(stx: SignedTransaction): rlp.RLPEncodeable =
+      import ETHPackets.SignedTransactions.SignedTransactionEnc
+      SignedTransactionEnc(stx).toRLPEncodable match
+        case p: rlp.PrefixedRLPEncodable => p.prefixedRLPEncodeable
+        case other                       => other
+
+    /** EIP-4844 network form: 0x03 || rlp([tx, blobs, commitments, proofs]). */
+    def version0(stx: SignedTransaction, blobs: Seq[Array[Byte]], proofs: Seq[Array[Byte]]): ByteString =
+      ByteString(
+        0x03.toByte +: rlp.encode(rlp.RLPList(body(stx), values(blobs), values(Seq(commitment)), values(proofs)))
+      )
+
+    /** EIP-7594 network form: 0x03 || rlp([tx, 1, blobs, commitments, cell_proofs]). */
+    def version1(stx: SignedTransaction, blobs: Seq[Array[Byte]], proofs: Seq[Array[Byte]]): ByteString =
+      ByteString(
+        0x03.toByte +: rlp.encode(
+          rlp.RLPList(body(stx), rlp.RLPValue(Array(1.toByte)), values(blobs), values(Seq(commitment)), values(proofs))
+        )
+      )
+
+  class BlobDeliverySetup(headTimestamp: Long) extends TestSetupWithHead(headTimestamp):
+    def realBlobTx(): SignedTransaction =
+      val keyPair = crypto.generateKeyPair(secureRandom)
+      SignedTransaction.sign(
+        BlobTransaction(
+          chainId = chainConfig.chainId.value,
+          nonce = 0,
+          maxPriorityFeePerGas = BigInt(1),
+          maxFeePerGas = BaseFeeCalculator.InitialBaseFee * 2,
+          gasLimit = GasAmount(21000),
+          receivingAddress = Some(Address(42)),
+          value = 0,
+          payload = ByteString.empty,
+          accessList = Nil,
+          maxFeePerBlobGas = BigInt(10).pow(9),
+          blobVersionedHashes = List(BlobVersionedHash(RealSidecar.versionedHash))
+        ),
+        keyPair,
+        Some(chainConfig.chainId.value)
+      )
+
+    /** peer1's handshake, negotiating `capability`: the reply's blob count rule reads it. */
+    def connect(capability: com.chipprbots.ethereum.network.p2p.messages.Capability): Unit =
+      import com.chipprbots.ethereum.network.NetworkPeerManagerActor.{PeerInfo, RemoteStatus}
+      val status = RemoteStatus(
+        capability,
+        1L,
+        com.chipprbots.ethereum.domain.ChainWeight.totalDifficultyOnly(0),
+        ByteString(new Array[Byte](32)),
+        ByteString(new Array[Byte](32))
+      )
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.PeerHandshakeSuccessful(peer1, PeerInfo(status, forkAccepted = true))
+      )
+
+    def deliver(txs: Seq[SignedTransaction], forms: Map[ByteString, ByteString]): Unit =
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(BigInt(1), txs, blobTxRawBytes = forms), peer1.id)
+      )
+
+    def pooled: Seq[ByteString] =
+      pendingTransactionsManager
+        .ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref))
+        .futureValue
+        .pendingTransactions
+        .map(_.stx.tx.hash.value)
+
+  it should "admit a peer's blob tx whose version-0 sidecar verifies, at a Cancun head" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 100L):
+    val blob: SignedTransaction = realBlobTx()
+    deliver(
+      Seq(blob),
+      Map(
+        blob.hash.value -> RealSidecar.version0(
+          blob,
+          Seq(RealSidecar.blob),
+          Seq(RealSidecar.blobProof(RealSidecar.blob))
+        )
+      )
+    )
+    eventually(pooled shouldBe Seq(blob.hash.value))
+    peerManager.expectNoMessage(200.millis)
+
+  it should "not admit a peer's blob tx whose blob proof does not verify, and drop the peer, at a Cancun head" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 100L):
+    val blob: SignedTransaction = realBlobTx()
+    val transfer: SignedTransaction = selfTransfer(21000)
+    deliver(
+      Seq(transfer, blob),
+      Map(
+        blob.hash.value -> RealSidecar.version0(
+          blob,
+          Seq(RealSidecar.blob),
+          Seq(RealSidecar.blobProof(RealSidecar.otherBlob))
+        )
+      )
+    )
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    // the tx before it in the reply is still taken
+    eventually(pooled shouldBe Seq(transfer.hash.value))
+
+  it should "admit a peer's blob tx whose version-1 sidecar verifies, at an Osaka head" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 200L):
+    val blob: SignedTransaction = realBlobTx()
+    deliver(
+      Seq(blob),
+      Map(
+        blob.hash.value -> RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+      )
+    )
+    eventually(pooled shouldBe Seq(blob.hash.value))
+    peerManager.expectNoMessage(200.millis)
+
+  it should "not admit a peer's blob tx whose cell proofs do not verify, and drop the peer, at an Osaka head" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 200L):
+    val blob: SignedTransaction = realBlobTx()
+    deliver(
+      Seq(blob),
+      Map(
+        blob.hash.value -> RealSidecar.version1(
+          blob,
+          Seq(RealSidecar.blob),
+          RealSidecar.cellProofs(RealSidecar.otherBlob)
+        )
+      )
+    )
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  it should "not admit, but keep the peer of, a blob tx delivered without its blobs (ETH72 form), at an Osaka head" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 200L):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+    val blob: SignedTransaction = realBlobTx()
+    deliver(
+      Seq(blob),
+      Map(blob.hash.value -> RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob)))
+    )
+    peerManager.expectNoMessage(300.millis)
+    pooled shouldBe empty
+
+  // go-ethereum's handler (eth/handler_eth.go handleTransactions) drops the peer for a fetched blob tx without a sidecar,
+  // with commitments that do not match its versioned hashes, or with the wrong blob count for the peer's version.
+
+  it should "drop the peer of a blob tx delivered without blobs by a pre-ETH72 peer" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 200L):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH69)
+    val blob: SignedTransaction = realBlobTx()
+    deliver(
+      Seq(blob),
+      Map(blob.hash.value -> RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob)))
+    )
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  it should "drop the peer of a blob tx delivered with its blobs by an ETH72 peer" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 200L):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+    val blob: SignedTransaction = realBlobTx()
+    deliver(
+      Seq(blob),
+      Map(
+        blob.hash.value -> RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+      )
+    )
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  it should "drop the peer of a blob tx delivered without a sidecar" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 100L):
+    val blob: SignedTransaction = realBlobTx()
+    deliver(Seq(blob), Map.empty)
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  it should "drop the peer of a blob tx whose commitment does not match its versioned hash" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(headTimestamp = 100L):
+    val blob: SignedTransaction = realBlobTx()
+    val otherCommitment: Array[Byte] = ethereum.ckzg4844.CKZG4844JNI.blobToKzgCommitment(RealSidecar.otherBlob)
+    val form: Array[Byte] = com.chipprbots.ethereum.rlp.encode(
+      com.chipprbots.ethereum.rlp.RLPList(
+        com.chipprbots.ethereum.rlp.RLPList(),
+        com.chipprbots.ethereum.rlp.RLPList(com.chipprbots.ethereum.rlp.RLPValue(RealSidecar.otherBlob)),
+        com.chipprbots.ethereum.rlp.RLPList(com.chipprbots.ethereum.rlp.RLPValue(otherCommitment)),
+        com.chipprbots.ethereum.rlp
+          .RLPList(com.chipprbots.ethereum.rlp.RLPValue(RealSidecar.blobProof(RealSidecar.otherBlob)))
+      )
+    )
+    deliver(Seq(blob), Map(blob.hash.value -> ByteString(0x03.toByte +: form)))
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
   // #1629 S0: the pool admits a peer's tx only if its type is active at the head (TxAdmission.typeRejection, the gate
   // eth_sendRawTransaction applies; go-ethereum / core-geth txpool.ValidateTransaction). A refused tx is not pooled and
   // so never announced.

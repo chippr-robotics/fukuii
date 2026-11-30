@@ -683,6 +683,94 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     node.importStrict(write(concat(Seq(tampered)))).left.toOption.get.reason should include("INVALID_BLOCK_ACCESS_LIST")
   }
 
+  // An access-list storage key is exactly 32 bytes (go-ethereum common.Hash), in a chain file as on the wire.
+  it should "refuse a block whose access-list storage key is not 32 bytes on the wire, then import the real one" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.rlp.{RLPList, RLPValue, rawDecode, encode as rlpEncode}
+      val (index, txIndex) = fixtureBlocks.iterator.zipWithIndex
+        .flatMap { case (b, i) =>
+          b.body.transactionList.zipWithIndex.collectFirst {
+            case (stx, t) if Transaction.accessList(stx.tx).exists(_.storageKeys.nonEmpty) => (i, t)
+          }
+        }
+        .next()
+      index should be > 0
+      val block = fixtureBlocks(index)
+
+      def lengthened(lead: Byte): Array[Byte] =
+        val wire = rawDecode(ChainFile.encode(block)).asInstanceOf[RLPList]
+        val txs = wire.items(1).asInstanceOf[RLPList]
+        val typed = txs.items(txIndex).asInstanceOf[RLPValue].bytes
+        val body = rawDecode(typed.tail).asInstanceOf[RLPList]
+        val alIndex = if typed.head == 1 then 7 else 8
+        val al = body.items(alIndex).asInstanceOf[RLPList]
+        val itemIndex = al.items.indexWhere(_.asInstanceOf[RLPList].items(1).asInstanceOf[RLPList].items.nonEmpty)
+        val item = al.items(itemIndex).asInstanceOf[RLPList]
+        val keys = item.items(1).asInstanceOf[RLPList]
+        val key = keys.items.head.asInstanceOf[RLPValue].bytes
+        key.length shouldBe 32
+        val newKeys = RLPList(keys.items.updated(0, RLPValue(lead +: key))*)
+        val newAl = RLPList(al.items.updated(itemIndex, RLPList(item.items.head, newKeys))*)
+        val newTx = RLPValue(typed.head +: rlpEncode(RLPList(body.items.updated(alIndex, newAl)*)))
+        rlpEncode(RLPList(wire.items.updated(1, RLPList(txs.items.updated(txIndex, newTx)*))*))
+
+      val node = new Node(guard = true)
+      lenient(node, fixtureBlocks.take(index)) shouldBe (index, 0, 0)
+      for lead <- List(0x00.toByte, 0x01.toByte) do
+        withClue(s"33-byte key, 0x0$lead lead: ") {
+          val failure = node.importStrict(write(lengthened(lead))).left.toOption.getOrElse(fail("imported"))
+          failure.describe should include("access list storage key")
+          node.head.hash shouldBe fixtureBlocks(index - 1).header.hash
+        }
+      lenient(node, Seq(block)) shouldBe (1, 0, 0)
+      node.head.hash shouldBe block.header.hash
+    }
+
+  // An EIP-7702 authorization tuple has go-ethereum's field types (SetCodeAuthorization), in a chain file as on the wire.
+  it should "refuse a block whose authorization tuple is out of bounds, then import the real one" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.rlp.{RLPEncodeable, RLPList, RLPValue, rawDecode, encode as rlpEncode}
+      val (index, txIndex) = fixtureBlocks.iterator.zipWithIndex
+        .flatMap { case (b, i) =>
+          b.body.transactionList.zipWithIndex.collectFirst {
+            case (stx, t) if stx.tx.isInstanceOf[SetCodeTransaction] =>
+              (i, t)
+          }
+        }
+        .next()
+      index should be > 0
+      val block = fixtureBlocks(index)
+
+      def withSlot(slot: Int, item: RLPEncodeable): Array[Byte] =
+        val wire = rawDecode(ChainFile.encode(block)).asInstanceOf[RLPList]
+        val txs = wire.items(1).asInstanceOf[RLPList]
+        val typed = txs.items(txIndex).asInstanceOf[RLPValue].bytes
+        typed.head shouldBe 0x04.toByte
+        val body = rawDecode(typed.tail).asInstanceOf[RLPList]
+        val auths = body.items(9).asInstanceOf[RLPList]
+        val tuple = auths.items.head.asInstanceOf[RLPList]
+        tuple.items.size shouldBe 6
+        val newAuths = RLPList(auths.items.updated(0, RLPList(tuple.items.updated(slot, item)*))*)
+        val newTx = RLPValue(typed.head +: rlpEncode(RLPList(body.items.updated(9, newAuths)*)))
+        rlpEncode(RLPList(wire.items.updated(1, RLPList(txs.items.updated(txIndex, newTx)*))*))
+
+      val rows: List[(String, Int, RLPEncodeable, String)] = List(
+        ("21-byte address", 1, RLPValue(Array.fill[Byte](21)(0x11)), "authorization address"),
+        ("9-byte nonce", 2, RLPValue(1.toByte +: Array.fill[Byte](8)(0)), "authorization nonce"),
+        ("2-byte yParity", 3, RLPValue(Array(1.toByte, 0.toByte)), "authorization yParity")
+      )
+      val node = new Node(guard = true)
+      lenient(node, fixtureBlocks.take(index)) shouldBe (index, 0, 0)
+      for (label, slot, item, subject) <- rows do
+        withClue(s"$label: ") {
+          val failure = node.importStrict(write(withSlot(slot, item))).left.toOption.getOrElse(fail("imported"))
+          failure.describe should include(subject)
+          node.head.hash shouldBe fixtureBlocks(index - 1).header.hash
+        }
+      lenient(node, Seq(block)) shouldBe (1, 0, 0)
+      node.head.hash shouldBe block.header.hash
+    }
+
   it should "refuse the blocks after one that failed: they are not built on the head" taggedAs UnitTest in {
     val bad = fixtureBlocks(20)
     val tampered = bad.copy(header = bad.header.copy(stateRoot = TrieRoot(ByteString(Array.fill[Byte](32)(0x11)))))
@@ -1002,6 +1090,74 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     node.importer.adoptedOnLayers(block, adopt) shouldBe node.importer.LenientOutcome.Imported(0)
     asked shouldBe 1
   }
+
+  // A transaction in a chain file decodes only from its canonical encoding, as go-ethereum's ImportChain decodes it
+  // (rlp ErrCanonInt, ErrCanonSize, ErrMoreThanOneValue).
+  "importChainFile (transaction encoding)" should "refuse a block whose transaction is not canonically encoded, then import the real one" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.rlp.{RLPList, RLPValue, rawDecode, encode as rlpEncode}
+      val (index, txIndex) = fixtureBlocks.iterator.zipWithIndex
+        .flatMap { case (b, i) =>
+          b.body.transactionList.zipWithIndex.collectFirst {
+            case (stx, t) if stx.tx.isInstanceOf[TransactionWithDynamicFee] => (i, t)
+          }
+        }
+        .next()
+      index should be > 0
+      val block = fixtureBlocks(index)
+      val wire = rawDecode(ChainFile.encode(block)).asInstanceOf[RLPList]
+      val txs = wire.items(1).asInstanceOf[RLPList]
+      val typed = txs.items(txIndex).asInstanceOf[RLPValue].bytes
+      val body = rawDecode(typed.tail).asInstanceOf[RLPList]
+
+      // the block with the transaction's list item replaced by `tx`
+      def withTx(tx: Array[Byte]): Array[Byte] =
+        rlpEncode(RLPList(wire.items.updated(1, RLPList(txs.items.updated(txIndex, RLPValue(tx))*))*))
+
+      val gas = body.items(4).asInstanceOf[RLPValue].bytes
+      // an integer field of one byte below 0x80 (nonce, tip, fee cap or yParity), to write as a one-byte string
+      val small = List(1, 2, 3, 9)
+        .find(i =>
+          body
+            .items(i)
+            .asInstanceOf[RLPValue]
+            .bytes
+            .toSeq
+            .match
+              case Seq(b) => b >= 0; case _ => false
+        )
+        .getOrElse(fail("no one-byte field below 0x80 in the transaction"))
+      val smallByte = body.items(small).asInstanceOf[RLPValue].bytes.head
+      // the payload with that field written as 81 xx, framed with a canonical list header
+      val longSmall =
+        val payload = body.items.zipWithIndex.flatMap { case (item, i) =>
+          if i == small then Seq(0x81.toByte, smallByte) else rlpEncode(item).toSeq
+        }.toArray
+        val header =
+          if payload.length < 56 then Array((0xc0 + payload.length).toByte)
+          else
+            val len = BigInt(payload.length).toByteArray.dropWhile(_ == 0)
+            (0xf7 + len.length).toByte +: len
+        typed.head +: (header ++ payload)
+      val variants = List(
+        "gas limit with a leading zero byte" ->
+          (typed.head +: rlpEncode(RLPList(body.items.updated(4, RLPValue(0.toByte +: gas))*))),
+        "a byte below 0x80 written as a one-byte string" -> longSmall,
+        "a byte after the payload" -> (typed :+ 0.toByte)
+      )
+
+      val node = new Node(guard = true)
+      lenient(node, fixtureBlocks.take(index)) shouldBe (index, 0, 0)
+      for (label, tx) <- variants do
+        withClue(s"$label: ") {
+          // refused when read: the file's block does not decode
+          val failure = node.importStrict(write(withTx(tx))).left.toOption.getOrElse(fail("imported"))
+          failure.describe should include("not a valid block")
+          node.head.hash shouldBe fixtureBlocks(index - 1).header.hash
+        }
+      lenient(node, Seq(block)) shouldBe (1, 0, 0)
+      node.head.hash shouldBe block.header.hash
+    }
 
   "admin_exportChain / admin_importChain" should "round-trip through the RPC service" taggedAs (UnitTest, RPCTest) in {
     var syncStatus: SyncProtocol.Status = SyncProtocol.Status.NotSyncing

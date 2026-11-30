@@ -203,6 +203,22 @@ class TxArgsSpec extends AnyFlatSpec with Matchers with EitherValues with TableD
     decErr("""{"proofs":["0x00"]}""") shouldBe "invalid argument 0: hex string has length 2, want 96 for kzg4844.Proof"
   }
 
+  it should "accept only exactly 32-byte access-list storage keys, on every decode entry point" taggedAs (UnitTest) in {
+    def key(hex: String) = s"""{"accessList":[{"address":"$A1","storageKeys":["0x$hex"]}]}"""
+    val k32 = "00" * 31 + "2a"
+    val rows = List(31 -> ("00" * 30 + "2a"), 33 -> ("00" + k32), 33 -> ("01" + k32))
+    for (len, hex) <- rows do
+      withClue(s"$len bytes, 0x${hex.take(2)} lead: ") {
+        val want = s"invalid argument 0: hex string has length ${len * 2}, want 64 for common.Hash"
+        decErr(key(hex)) shouldBe want
+        // eth_call, eth_estimateGas and eth_createAccessList (decodeForCall); eth_sendTransaction (decodeForSend)
+        for e <- List(TxArgsJson.decodeForCall(parse(key(hex))), TxArgsJson.decodeForSend(parse(key(hex)))) do
+          e.left.value.code shouldBe -32602
+          e.left.value.message shouldBe want
+      }
+    ok(key(k32)).accessList shouldBe Some(List(AccessListItem(Address(A1), List(StorageKey(BigInt(0x2a))))))
+  }
+
   it should "enforce required access-list and authorization fields (geth gencodec)" taggedAs (UnitTest) in {
     decErr(s"""{"accessList":[{"address":"$A1"}]}""") shouldBe
       "invalid argument 0: missing required field 'storageKeys' for AccessTuple"
