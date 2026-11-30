@@ -594,6 +594,45 @@ object PendingTransactionsManager:
       val pool = pendingTransactions.asMap()
       txs.foreach(stx => if pool.containsKey(stx.tx.hash.value) then setTxKnown(stx.tx, peerId))
 
+    /** The sidecar checks a peer's blob txs from a PooledTransactions reply get before admission
+      * ([[TxAdmission.peerSidecarRejection]]): a sidecar present, its commitments against the versioned hashes, its
+      * blob and proof counts, and its KZG proofs verified. As go-ethereum's tx fetcher adds a reply's txs through the
+      * pool's full validation (txpool.ValidateTransaction, validateBlobSidecar). A tx the pool already holds is not
+      * checked again (admission leaves it out anyway), and nothing is checked before Cancun at the head, where the type
+      * gate refuses every blob tx.
+      *
+      * @return
+      *   the txs that pass, in order, and, if one failed with a sidecar-format or KZG error
+      *   ([[TxAdmission.dropsPeer]]), why the peer is dropped. go-ethereum stops processing the reply at such a tx, so
+      *   the txs after it are left out unchecked.
+      */
+    def withValidSidecars(
+        txs: Seq[SignedTransactionWithSender],
+        networkForms: Map[ByteString, ByteString],
+        head: Timestamp
+    ): (Seq[SignedTransactionWithSender], Option[String]) =
+      if !blockchainConfig.isCancunTimestamp(head) then (txs, None)
+      else
+        val pool = pendingTransactions.asMap()
+        val kept = Vector.newBuilder[SignedTransactionWithSender]
+        var violation: Option[String] = None
+        val remaining = txs.iterator
+        while remaining.hasNext && violation.isEmpty do
+          val t = remaining.next()
+          val hash = t.tx.hash.value
+          t.tx.tx match
+            case _: com.chipprbots.ethereum.domain.BlobTransaction if !pool.containsKey(hash) =>
+              val rejection = networkForms.get(hash).map(form => BlobSidecar.fromNetworkForm(form.toArray)) match
+                case Some(Left(error)) => Some(TxAdmission.Rejection.SidecarFormat(error))
+                case sidecar           => TxAdmission.peerSidecarRejection(t.tx.tx, sidecar.flatMap(_.toOption), head)
+              rejection match
+                case None => kept += t
+                case Some(r) =>
+                  context.log.debug("Peer blob tx {} not admitted: {}", t.tx.hash.toHex, r.message)
+                  if TxAdmission.dropsPeer(r) then violation = Some(s"tx ${t.tx.hash.toHex}: ${r.message}")
+            case _ => kept += t
+        (kept.result(), violation)
+
     /** Admit `signedTransactions` to the pool: those not already pending that pass [[validateAgainstState]]. Blob txs
       * get their sidecar from `blobSidecars` (network form, by tx hash) once admitted, never before. Returns the txs
       * admitted.
@@ -908,10 +947,21 @@ object PendingTransactionsManager:
               "request answered"
             )
             // Sidecars travel with the txs and are kept only for those admitted (see `blobTxNetworkBytes`).
-            val validTxs = SignedTransactionWithSender.getSignedTransactions(msg.txs, headTimestamp())
+            val head = headTimestamp()
+            val statelessValid = SignedTransactionWithSender.getSignedTransactions(msg.txs, head)
+            val (validTxs, violation) = withValidSidecars(statelessValid, msg.blobTxRawBytes, head)
             if validTxs.nonEmpty then
               admit(validTxs.toSet, msg.blobTxRawBytes)
               setPooledTxsKnown(validTxs, peerId)
+            violation.foreach { reason =>
+              context.log.info(
+                "PooledTransactions from peer {} carries an invalid blob sidecar — disconnecting: {}",
+                peerId,
+                reason
+              )
+              peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId)
+              fetchFrom(pendingAnnouncements.removePeer(peerId), "requester dropped")
+            }
         Behaviors.same
 
       // A reply while the node is not taking peer txs: nothing in it is taken, but it answers the peer's one request in
