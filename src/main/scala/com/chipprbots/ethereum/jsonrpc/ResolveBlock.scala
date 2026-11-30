@@ -63,7 +63,8 @@ trait ResolveHeader:
           case left => left.map(plain)
       case BlockParam.WithHash(hash, requireCanonical) =>
         getHeaderByHash(hash).flatMap(canonicalIfRequired(requireCanonical)).map(plain)
-      case BlockParam.Earliest => getHeader(0).map(plain)
+      // the first block whose history is kept: the cutoff (spec 018 C9 d7, Cd-C9; go-ethereum resolves `earliest` so)
+      case BlockParam.Earliest => getHeader(historyCutoff).map(plain)
       case BlockParam.Latest =>
         blockchainReader.getBestBlockHeader
           .toRight(JsonRpcError.InvalidParams("Latest block not found"))
@@ -89,6 +90,23 @@ trait ResolveHeader:
           .map(pb => ResolvedHeader(pb.pendingBlock.block.header, pendingState = Some(pb.worldState)))
           .map(Right.apply)
           .getOrElse(resolveHeader(BlockParam.Latest))
+
+  /** The history cutoff the RPC layer answers by (spec 018 C9 d7): 0 with none recorded. */
+  protected def historyCutoff: BigInt = blockchainReader.historyRange.current.cutoff
+
+  /** Cutoff first (spec 018 C9 d7, Cd-C1): 4444 "pruned history unavailable" when `blockParam` names a block below the
+    * history cutoff, found by its header (headers are all kept), whether its body and receipts still exist or not. A
+    * block not found passes: the method's own answer for it follows. Reads nothing when no cutoff is recorded.
+    */
+  def cutoffFirst(blockParam: BlockParam): Either[JsonRpcError, Unit] =
+    if historyCutoff <= 0 then Right(())
+    else
+      resolveHeader(blockParam).toOption
+        .fold(Right(()))(h => HistoryGate.cutoffFirst(blockchainReader.historyRange.current, h.header.number.value))
+
+  /** [[cutoffFirst]] for a block named by its hash. */
+  def cutoffFirstByHash(hash: org.apache.pekko.util.ByteString): Either[JsonRpcError, Unit] =
+    cutoffFirst(BlockParam.WithHash(hash))
 
   /** `ResolveBlock.onTheHeadsChain` by headers: the header itself, or its highest ancestor on the head's chain. */
   protected def onTheHeadsChainHeader(start: BlockHeader): Option[BlockHeader] =
@@ -154,7 +172,7 @@ trait ResolveBlock extends ResolveHeader:
         getBlockByHash(hash)
           .flatMap(block => canonicalIfRequired(requireCanonical)(block.header).map(_ => block))
           .map(ResolvedBlock(_, pendingState = None))
-      case BlockParam.Earliest => getBlock(0).map(ResolvedBlock(_, pendingState = None))
+      case BlockParam.Earliest => getBlock(historyCutoff).map(ResolvedBlock(_, pendingState = None))
       case BlockParam.Latest   => getLatestBlock().map(ResolvedBlock(_, pendingState = None))
       case BlockParam.Safe =>
         forkChoiceManagerOpt

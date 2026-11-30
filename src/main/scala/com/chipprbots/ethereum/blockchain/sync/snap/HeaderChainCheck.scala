@@ -9,6 +9,7 @@ import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValidatorSkeleton
+import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
@@ -104,6 +105,16 @@ object HeaderChainCheck:
 
   /** The `reason` of the `chain.header.rejected` metric for a rule `error`: its name, so the label set stays bounded.
     */
+  /** The metric's reason for a header at the history cutoff whose hash is not the configured one (spec 018 C9 d4). */
+  val HistoryCutoffReason: String = "HistoryCutoff"
+
+  /** Whether `header` is at the block a history cutoff is checked at ([[HistoryCutoff.checkAt]]) and has another hash
+    * than the configured one: the header chain is not the one the point names (go-ethereum `beaconsync.go:277-295`
+    * checks the header at the cutoff the same way). No cutoff, or another height, is never off it.
+    */
+  def offTheCutoff(header: BlockHeader, cutoff: Option[HistoryCutoff]): Boolean =
+    cutoff.exists(_.contradictedBy(header))
+
   def rejectionReason(error: BlockHeaderError): String = error.getClass.getSimpleName.stripSuffix("$")
 
   case object LinkOnly extends HeaderChainCheck:

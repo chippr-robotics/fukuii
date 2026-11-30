@@ -105,15 +105,21 @@ class GraphQLService(
     * `extensions.classification` string still pass.
     */
   private val graphQLExceptionHandler: sangria.execution.ExceptionHandler =
-    sangria.execution.ExceptionHandler {
-      case (m: ResultMarshaller, e: GraphQLDataFetchingError) =>
-        handledDataFetching(m, e.message, e.errorCode, e.errorMessage)
-      case (m: ResultMarshaller, e: GraphQLUserError) =>
-        // Legacy path: plain UserFacingError — wrap as DataFetchingException without codes.
-        handledDataFetching(m, e.getMessage, None, None)
-      case (m: ResultMarshaller, t) =>
+    sangria.execution.ExceptionHandler(
+      onException = { case (m: ResultMarshaller, t) =>
         handledDataFetching(m, Option(t.getMessage).getOrElse("internal error"), None, None)
-    }
+      },
+      // Both error types are sangria `UserFacingError`s, which sangria hands to this handler and never to
+      // `onException`: with only `onException` set, every one of them was rendered as its message alone, with no
+      // `extensions` (so no `errorCode`, not even `classification`).
+      onUserFacingError = {
+        case (m: ResultMarshaller, e: GraphQLDataFetchingError) =>
+          handledDataFetching(m, e.message, e.errorCode, e.errorMessage)
+        case (m: ResultMarshaller, e: GraphQLUserError) =>
+          // Legacy path: plain UserFacingError — wrap as DataFetchingException without codes.
+          handledDataFetching(m, e.getMessage, None, None)
+      }
+    )
 
   private def handledDataFetching(
       m: ResultMarshaller,

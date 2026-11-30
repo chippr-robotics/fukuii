@@ -18,7 +18,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.consensus.blocks.BlockGenerator
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.db.storage.history.HistoryRange
@@ -55,7 +55,8 @@ class FilterManagerExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
   private val Gap = JsonRpcError.BlockBodyNotFound
 
   /** Blocks 0..6, the last the best; each of 1..6 with one transaction and one log of [[logger]]. */
-  class Chain extends EphemBlockchainTestSetup:
+  class Chain(layout: Boolean) extends EphemOnLayout:
+    def pathLive: Boolean = layout
     val logger: Address = Address("0x4567")
     val headers: Vector[BlockHeader] =
       val fixture = Fixtures.Blocks.Block3125369
@@ -91,7 +92,15 @@ class FilterManagerExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       appState.putSnapSyncPivotBlock(pivot).and(appState.snapSyncDone()).commit()
       appState.historyRange.refresh()
 
-  class FilterSetup extends Chain:
+    /** The history cutoff at block `n`, as the start-up check records it (spec 018 C9a PR3). */
+    def cutAt(n: Int): Unit =
+      val appState = storagesInstance.storages.appStateStorage
+      appState
+        .recordHistoryCutoff(com.chipprbots.ethereum.db.storage.history.HistoryCutoff(n, headers(n).hash.value))
+        .commit()
+      appState.historyRange.refresh()
+
+  class FilterSetup(layout: Boolean) extends Chain(layout):
     val held = new AtomicReference[HistoryRange](HistoryRange.Full)
     val filterConfig: FilterConfig = new FilterConfig:
       override val filterTimeout: FiniteDuration = 1.minute
@@ -135,152 +144,232 @@ class FilterManagerExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       filterManager ! FilterManager.GetFilterLogs(id, probe.ref)
       probe.receiveMessage()
 
-  behavior of "eth_getLogs over a range that reaches the gap"
+  for pathLive <- EphemOnLayout.Both do
+    behavior of "eth_getLogs over a range that reaches the gap"
 
-  it should "be refused whole, up front, with -32000 block body not found" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new FilterSetup:
-    held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
-    getLogs(1, 6) shouldBe LogsUnavailable(Gap)
+    it should s"be refused whole, up front, with -32000 block body not found ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
+      getLogs(1, 6) shouldBe LogsUnavailable(Gap)
 
-  it should "be refused whatever the filter, also one whose bloom matches no block of the range" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new FilterSetup:
-    held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
-    getLogs(1, 6, address = Some(Seq(Address("0x9999")))) shouldBe LogsUnavailable(Gap)
+    it should s"be refused whatever the filter, also one whose bloom matches no block of the range ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
+      getLogs(1, 6, address = Some(Seq(Address("0x9999")))) shouldBe LogsUnavailable(Gap)
 
-  it should "answer a range that starts at L in full" taggedAs (UnitTest, RPCTest) in new FilterSetup:
-    held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
-    getLogs(4, 6) match
-      case LogFilterLogs(logs) => logs.map(_.blockNumber) shouldBe Seq(BigInt(4), BigInt(5), BigInt(6))
-      case other               => fail(s"expected the logs of 4..6, got $other")
+    it should s"answer a range that starts at L in full ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
+      getLogs(4, 6) match
+        case LogFilterLogs(logs) => logs.map(_.blockNumber) shouldBe Seq(BigInt(4), BigInt(5), BigInt(6))
+        case other               => fail(s"expected the logs of 4..6, got $other")
 
-  it should "answer every log of the chain with none (a node that holds everything: unchanged)" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new FilterSetup:
-    getLogs(0, 6) match
-      case LogFilterLogs(logs) => logs.map(_.blockNumber) shouldBe (1 to 6).map(BigInt(_))
-      case other               => fail(s"expected all six logs, got $other")
+    it should s"answer every log of the chain with none (a node that holds everything: unchanged) ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      getLogs(0, 6) match
+        case LogFilterLogs(logs) => logs.map(_.blockNumber) shouldBe (1 to 6).map(BigInt(_))
+        case other               => fail(s"expected all six logs, got $other")
 
-  behavior of "a hole above L in a log range"
+    behavior of "a hole above L in a log range"
 
-  it should "refuse the range when a block's receipts are missing, not stop short there" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new FilterSetup:
-    dropReceipts(3) // staging answered the logs of 1 and 2 only
-    getLogs(1, 6) shouldBe LogsUnavailable(Gap)
+    it should s"refuse the range when a block's receipts are missing, not stop short there ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      dropReceipts(3) // staging answered the logs of 1 and 2 only
+      getLogs(1, 6) shouldBe LogsUnavailable(Gap)
 
-  it should "refuse the range when a block's body is missing, not skip the block" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new FilterSetup:
-    dropBody(3) // staging answered the logs of 1, 2, 4, 5 and 6
-    getLogs(1, 6) shouldBe LogsUnavailable(Gap)
+    it should s"refuse the range when a block's body is missing, not skip the block ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      dropBody(3) // staging answered the logs of 1, 2, 4, 5 and 6
+      getLogs(1, 6) shouldBe LogsUnavailable(Gap)
 
-  behavior of "eth_newFilter and eth_getFilterLogs over the gap"
+    behavior of "eth_newFilter and eth_getFilterLogs over the gap"
 
-  it should "create the filter (not refused at creation, conduit C3), then refuse its logs" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new FilterSetup:
-    held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
-    val id: BigInt = newFilter(1, BlockParam.Latest)
-    filterLogs(id) shouldBe LogsUnavailable(Gap)
+    it should s"create the filter (not refused at creation, conduit C3), then refuse its logs ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
+      val id: BigInt = newFilter(1, BlockParam.Latest)
+      filterLogs(id) shouldBe LogsUnavailable(Gap)
 
-  it should "answer a filter whose range names blocks not mined yet up to the head, not as a hole" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new FilterSetup:
-    val id: BigInt = newFilter(1, BlockParam.WithNumber(100))
-    filterLogs(id) match
-      case LogFilterLogs(logs) => logs.size shouldBe 6
-      case other               => fail(s"expected six logs, got $other")
+    it should s"answer a filter whose range names blocks not mined yet up to the head, not as a hole ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      val id: BigInt = newFilter(1, BlockParam.WithNumber(100))
+      filterLogs(id) match
+        case LogFilterLogs(logs) => logs.size shouldBe 6
+        case other               => fail(s"expected six logs, got $other")
 
-  it should "refuse eth_getFilterChanges over a hole" taggedAs (UnitTest, RPCTest) in new FilterSetup:
-    val id: BigInt = newFilter(1, BlockParam.Latest) // its changes are read from the best block at creation, 6
-    // the head moves to 8 with block 7's receipts missing
-    val fixture = Fixtures.Blocks.Block3125369
-    val h7: BlockHeader =
-      fixture.header.copy(number = BlockNumber(7), parentHash = headers(6).hash, logsBloom = headers(6).logsBloom)
-    val h8: BlockHeader =
-      fixture.header.copy(number = BlockNumber(8), parentHash = h7.hash, logsBloom = headers(6).logsBloom)
-    val body: BlockBody = fixture.body.copy(transactionList = fixture.body.transactionList.take(1))
-    blockchainWriter.save(Block(h7, body), Nil, ChainWeight.totalDifficultyOnly(8), saveAsBestBlock = true)
-    storagesInstance.storages.receiptStorage.remove(h7.hash.value).commit()
-    blockchainWriter.save(Block(h8, body), Nil, ChainWeight.totalDifficultyOnly(9), saveAsBestBlock = true)
-    val probe: TestProbe[FilterChanges] = createTestProbe[FilterChanges]()
-    filterManager ! FilterManager.GetFilterChanges(id, probe.ref)
-    probe.receiveMessage() shouldBe LogsUnavailable(Gap)
+    it should s"refuse eth_getFilterChanges over a hole ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      val id: BigInt = newFilter(1, BlockParam.Latest) // its changes are read from the best block at creation, 6
+      // the head moves to 8 with block 7's receipts missing
+      val fixture = Fixtures.Blocks.Block3125369
+      val h7: BlockHeader =
+        fixture.header.copy(number = BlockNumber(7), parentHash = headers(6).hash, logsBloom = headers(6).logsBloom)
+      val h8: BlockHeader =
+        fixture.header.copy(number = BlockNumber(8), parentHash = h7.hash, logsBloom = headers(6).logsBloom)
+      val body: BlockBody = fixture.body.copy(transactionList = fixture.body.transactionList.take(1))
+      blockchainWriter.save(Block(h7, body), Nil, ChainWeight.totalDifficultyOnly(8), saveAsBestBlock = true)
+      storagesInstance.storages.receiptStorage.remove(h7.hash.value).commit()
+      blockchainWriter.save(Block(h8, body), Nil, ChainWeight.totalDifficultyOnly(9), saveAsBestBlock = true)
+      val probe: TestProbe[FilterChanges] = createTestProbe[FilterChanges]()
+      filterManager ! FilterManager.GetFilterChanges(id, probe.ref)
+      probe.receiveMessage() shouldBe LogsUnavailable(Gap)
 
-  behavior of "EthFilterService"
+    behavior of "EthFilterService"
 
-  it should "answer eth_getLogs over the gap with -32000" taggedAs (UnitTest, RPCTest) in new FilterSetup:
-    held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
-    ethFilterService
-      .getLogs(GetLogsRequest(Filter(Some(BlockParam.WithNumber(1)), Some(BlockParam.WithNumber(6)), None, Nil)))
-      .unsafeRunSync() shouldBe Left(Gap)
+    it should s"answer eth_getLogs over the gap with -32000 ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
+      ethFilterService
+        .getLogs(GetLogsRequest(Filter(Some(BlockParam.WithNumber(1)), Some(BlockParam.WithNumber(6)), None, Nil)))
+        .unsafeRunSync() shouldBe Left(Gap)
 
-  it should "answer eth_getFilterLogs over the gap with -32000" taggedAs (UnitTest, RPCTest) in new FilterSetup:
-    held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
-    val id: BigInt = newFilter(1, BlockParam.Latest)
-    ethFilterService.getFilterLogs(GetFilterLogsRequest(id)).unsafeRunSync() shouldBe Left(Gap)
+    it should s"answer eth_getFilterLogs over the gap with -32000 ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 0, lowestHeld = 4))
+      val id: BigInt = newFilter(1, BlockParam.Latest)
+      ethFilterService.getFilterLogs(GetFilterLogsRequest(id)).unsafeRunSync() shouldBe Left(Gap)
 
-  it should "resolve a blockHash filter by its header, so a block whose body is missing is no empty answer (C4)" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new FilterSetup:
-    dropBody(3) // staging resolved the hash through the body and answered []
-    val req: GetLogsRequest = GetLogsRequest(Filter(None, None, None, Nil, blockHash = Some(headers(3).hash.value)))
-    ethFilterService.getLogs(req).unsafeRunSync() shouldBe Left(Gap)
+    it should s"resolve a blockHash filter by its header, so a block whose body is missing is no empty answer (C4) ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      dropBody(3) // staging resolved the hash through the body and answered []
+      val req: GetLogsRequest = GetLogsRequest(Filter(None, None, None, Nil, blockHash = Some(headers(3).hash.value)))
+      ethFilterService.getLogs(req).unsafeRunSync() shouldBe Left(Gap)
 
-  it should "answer a blockHash filter of a held block with its logs" taggedAs (UnitTest, RPCTest) in new FilterSetup:
-    val req: GetLogsRequest = GetLogsRequest(Filter(None, None, None, Nil, blockHash = Some(headers(3).hash.value)))
-    ethFilterService.getLogs(req).unsafeRunSync().map(_.filterLogs.logs.map(_.blockNumber)) shouldBe Right(
-      Seq(BigInt(3))
+    it should s"answer a blockHash filter of a held block with its logs ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      val req: GetLogsRequest = GetLogsRequest(Filter(None, None, None, Nil, blockHash = Some(headers(3).hash.value)))
+      ethFilterService.getLogs(req).unsafeRunSync().map(_.filterLogs.logs.map(_.blockNumber)) shouldBe Right(
+        Seq(BigInt(3))
+      )
+
+    behavior of "the range methods below the history cutoff (T299, PR3)"
+
+    val Pruned = JsonRpcError.PrunedHistory
+
+    it should s"refuse eth_getLogs from below the cutoff whole with 4444, not clipped, also a range that ends below it ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 3, lowestHeld = 3))
+      getLogs(1, 6) shouldBe LogsUnavailable(Pruned)
+      getLogs(1, 2) shouldBe LogsUnavailable(Pruned)
+      getLogs(3, 6) match
+        case LogFilterLogs(logs) => logs.map(_.blockNumber).distinct shouldBe Seq(3, 4, 5, 6).map(BigInt(_))
+        case other               => fail(s"not answered: $other")
+
+    it should s"create a filter from below the cutoff (not refused at creation), then refuse its logs with 4444 ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 3, lowestHeld = 3))
+      val id: BigInt = newFilter(1, BlockParam.Latest)
+      filterLogs(id) shouldBe LogsUnavailable(Pruned)
+      ethFilterService.getFilterLogs(GetFilterLogsRequest(id)).unsafeRunSync() shouldBe Left(Pruned)
+
+    it should s"refuse a blockHash filter below the cutoff, by its header, with 4444 ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in (new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 3, lowestHeld = 3))
+      val req: GetLogsRequest = GetLogsRequest(Filter(None, None, None, Nil, blockHash = Some(headers(2).hash.value)))
+      ethFilterService.getLogs(req).unsafeRunSync() shouldBe Left(Pruned)
     )
 
-  class TraceSetup extends Chain:
-    val ledger: StxLedger = mock[StxLedger]
-    lazy val traceService: TraceService =
-      new TraceService(blockchain, blockchainReader, mining, ledger, mock[TransactionMappingStorage])
+    it should s"resolve earliest to the cutoff ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new FilterSetup(pathLive):
+      held.set(HistoryRange(cutoff = 3, lowestHeld = 3))
+      val probe: TestProbe[LogsReply] = createTestProbe[LogsReply]()
+      filterManager ! FilterManager.GetLogs(
+        Some(BlockParam.Earliest),
+        Some(BlockParam.WithNumber(6)),
+        None,
+        Nil,
+        probe.ref
+      )
+      probe.receiveMessage() match
+        case LogFilterLogs(logs) => logs.map(_.blockNumber).min shouldBe BigInt(3)
+        case other               => fail(s"not answered: $other")
 
-    def ledgerTraces(): Unit =
-      ledger.advanceWorldToTx
-        .expects(*, *, *, *)
-        .anyNumberOfTimes()
-        .returning(null.asInstanceOf[InMemoryWorldStateProxy])
-      ledger.replayTransaction.expects(*, *, *, *).anyNumberOfTimes().returning(null.asInstanceOf[TxResult])
+    it should s"refuse trace_filter from below the cutoff, resolved by header, with 4444, tracing nothing ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new TraceSetup(pathLive):
+      cutAt(3)
+      ledger.advanceWorldToTx.expects(*, *, *, *).never()
+      traceFilter(BlockParam.WithNumber(1), BlockParam.WithNumber(6)) shouldBe Left(Pruned)
 
-    def traceFilter(from: BlockParam, to: BlockParam): Either[JsonRpcError, TraceFilterResponse] =
-      traceService.traceFilter(TraceFilterRequest(from, to)).unsafeRunSync()
+    class TraceSetup(layout: Boolean) extends Chain(layout):
+      val ledger: StxLedger = mock[StxLedger]
+      lazy val traceService: TraceService =
+        new TraceService(blockchain, blockchainReader, mining, ledger, mock[TransactionMappingStorage])
 
-  behavior of "trace_filter"
+      def ledgerTraces(): Unit =
+        ledger.advanceWorldToTx
+          .expects(*, *, *, *)
+          .anyNumberOfTimes()
+          .returning(null.asInstanceOf[InMemoryWorldStateProxy])
+        ledger.replayTransaction.expects(*, *, *, *).anyNumberOfTimes().returning(null.asInstanceOf[TxResult])
 
-  it should "refuse a range that reaches the gap whole and up front, tracing nothing" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new TraceSetup:
-    handedOffAt(3) // L = 4
-    ledger.advanceWorldToTx.expects(*, *, *, *).never()
-    traceFilter(BlockParam.WithNumber(1), BlockParam.WithNumber(6)) shouldBe Left(Gap)
+      def traceFilter(from: BlockParam, to: BlockParam): Either[JsonRpcError, TraceFilterResponse] =
+        traceService.traceFilter(TraceFilterRequest(from, to)).unsafeRunSync()
 
-  it should "resolve an end whose body is missing by its header: -32000, not -32602 (C7)" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new TraceSetup:
-    handedOffAt(3)
-    dropBody(2) // in the gap; staging answered -32602 InvalidParams for the body-less end
-    traceFilter(BlockParam.WithNumber(2), BlockParam.WithNumber(6)) shouldBe Left(Gap)
+    behavior of "trace_filter"
 
-  it should "refuse a range with a missing block above L, not skip it" taggedAs (UnitTest, RPCTest) in new TraceSetup:
-    ledgerTraces()
-    dropBody(3) // staging traced 1, 2, 4, 5 and 6 and answered as if 3 had no transactions
-    traceFilter(BlockParam.WithNumber(1), BlockParam.WithNumber(6)) shouldBe Left(Gap)
+    it should s"refuse a range that reaches the gap whole and up front, tracing nothing ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new TraceSetup(pathLive):
+      handedOffAt(3) // L = 4
+      ledger.advanceWorldToTx.expects(*, *, *, *).never()
+      traceFilter(BlockParam.WithNumber(1), BlockParam.WithNumber(6)) shouldBe Left(Gap)
 
-  it should "trace a held range in full" taggedAs (UnitTest, RPCTest) in new TraceSetup:
-    ledgerTraces()
-    traceFilter(BlockParam.WithNumber(1), BlockParam.WithNumber(6)).isRight shouldBe true
+    it should s"resolve an end whose body is missing by its header: -32000, not -32602 (C7) ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new TraceSetup(pathLive):
+      handedOffAt(3)
+      dropBody(2) // in the gap; staging answered -32602 InvalidParams for the body-less end
+      traceFilter(BlockParam.WithNumber(2), BlockParam.WithNumber(6)) shouldBe Left(Gap)
+
+    it should s"refuse a range with a missing block above L, not skip it ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new TraceSetup(pathLive):
+      ledgerTraces()
+      dropBody(3) // staging traced 1, 2, 4, 5 and 6 and answered as if 3 had no transactions
+      traceFilter(BlockParam.WithNumber(1), BlockParam.WithNumber(6)) shouldBe Left(Gap)
+
+    it should s"trace a held range in full ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new TraceSetup(pathLive):
+      ledgerTraces()
+      traceFilter(BlockParam.WithNumber(1), BlockParam.WithNumber(6)).isRight shouldBe true

@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.storage.Namespaces
@@ -31,7 +31,8 @@ class NoneIsInertSpec extends AnyFlatSpec with Matchers:
 
   private val chains = Seq("sepolia", "etc", "mordor")
 
-  class Node(chain: String) extends EphemBlockchainTestSetup:
+  class Node(chain: String, layout: Boolean) extends EphemOnLayout:
+    def pathLive: Boolean = layout
     implicit override lazy val blockchainConfig: BlockchainConfig = Config.blockchains.blockchains(chain)
     val appState = storagesInstance.storages.appStateStorage
     val genesis: BlockHeader = Fixtures.Blocks.Genesis.header
@@ -50,36 +51,42 @@ class NoneIsInertSpec extends AnyFlatSpec with Matchers:
       case _                   => false
     }
 
-  behavior of "history.chain = none on a node that holds every block"
+  for pathLive <- EphemOnLayout.Both do
+    behavior of "history.chain = none on a node that holds every block"
 
-  chains.foreach { chain =>
-    it should s"advertise 0 and record nothing ($chain)" taggedAs UnitTest in new Node(chain):
-      val range: HistoryRange = appState.historyRange.deriveAtStart()
-      range shouldBe HistoryRange.Full
-      range.advertisedEarliest(appState.getBestBlockNumber()) shouldBe 0
-      appState.getHistoryEarliest() shouldBe None
-      range.rangeReachesGap(0, 1) shouldBe false
-  }
+    chains.foreach { chain =>
+      it should s"advertise 0 and record nothing ($chain) ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in new Node(
+        chain,
+        pathLive
+      ):
+        val range: HistoryRange = appState.historyRange.deriveAtStart()
+        range shouldBe HistoryRange.Full
+        range.advertisedEarliest(appState.getBestBlockNumber()) shouldBe 0
+        appState.getHistoryEarliest() shouldBe None
+        range.rangeReachesGap(0, 1) shouldBe false
+    }
 
-  behavior of "the writes PR1 adds"
+    behavior of "the writes PR1 adds"
 
-  it should "touch AppState only: the backfill's marker and the checkpoint import's" taggedAs UnitTest in new Node(
-    "etc"
-  ):
-    appState.putSnapSyncPivotBlock(1).and(appState.snapSyncDone()).commit()
-    onlyAppState(HistoryRange.backfillCompleted(appState, reached = 1)) shouldBe true
-    onlyAppState(appState.putHistoryEarliest(2)) shouldBe true
+    it should s"touch AppState only: the backfill's marker and the checkpoint import's ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in new Node(
+      "etc",
+      pathLive
+    ):
+      appState.putSnapSyncPivotBlock(1).and(appState.snapSyncDone()).commit()
+      onlyAppState(HistoryRange.backfillCompleted(appState, reached = 1)) shouldBe true
+      onlyAppState(appState.putHistoryEarliest(2)) shouldBe true
 
-  behavior of "a single-block method in the gap (Cd-B3: not touched by PR1)"
+    behavior of "a single-block method in the gap (Cd-B3: not touched by PR1)"
 
-  it should "keep answering null for a block whose body is not held" taggedAs (UnitTest, RPCTest) in new Node(
-    "sepolia"
-  ):
-    appState.putSnapSyncPivotBlock(1).and(appState.snapSyncDone()).commit()
-    appState.historyRange.refresh().lowestHeld shouldBe 2
-    blockchainWriter.removeBlockBody(b1.hash).commit()
-    val service = new EthBlocksService(blockchain, blockchainReader, mining, blockQueue)
-    service
-      .getBlockByNumber(BlockByNumberRequest(BlockParam.WithNumber(1), fullTxs = false))
-      .unsafeRunSync()
-      .map(_.blockResponse) shouldBe Right(None)
+    it should s"keep answering null for a block whose body is not held ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Node("sepolia", pathLive):
+      appState.putSnapSyncPivotBlock(1).and(appState.snapSyncDone()).commit()
+      appState.historyRange.refresh().lowestHeld shouldBe 2
+      blockchainWriter.removeBlockBody(b1.hash).commit()
+      val service = new EthBlocksService(blockchain, blockchainReader, mining, blockQueue)
+      service
+        .getBlockByNumber(BlockByNumberRequest(BlockParam.WithNumber(1), fullTxs = false))
+        .unsafeRunSync()
+        .map(_.blockResponse) shouldBe Right(None)

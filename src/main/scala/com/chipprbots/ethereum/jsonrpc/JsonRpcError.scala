@@ -75,6 +75,12 @@ object JsonRpcError extends JsonMethodsImplicits:
     */
   val BlockBodyNotFound: JsonRpcError = JsonRpcError(-32000, "block body not found", None)
 
+  /** A block below the history cutoff: its body and receipts are not kept by policy (spec 018 C9 d7), whether their
+    * rows still exist or not (cutoff first). go-ethereum's `PrunedHistoryError` (`core/history/historymode.go`), code
+    * 4444.
+    */
+  val PrunedHistory: JsonRpcError = JsonRpcError(4444, "pruned history unavailable", None)
+
   // What a client is told on the unified state layout when a block's state cannot be read (spec 018 Track C). None of
   // them is an execution error (code 3), which clients take for a revert.
 

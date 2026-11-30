@@ -121,7 +121,7 @@ class EthTxService(
       req: GetTransactionByBlockHashAndIndexRequest
   ): ServiceResponse[RawTransactionResponse] =
     getTransactionByBlockHashAndIndex(req.blockHash, req.transactionIndex)
-      .map(asRawTransactionResponse)
+      .map(_.map(td => RawTransactionResponse(td.map(_.stx))))
 
   private def asRawTransactionResponse(txResponse: Option[TransactionData]): Right[Nothing, RawTransactionResponse] =
     Right(RawTransactionResponse(txResponse.map(_.stx)))
@@ -209,15 +209,21 @@ class EthTxService(
       req: GetTransactionByBlockHashAndIndexRequest
   ): ServiceResponse[GetTransactionByBlockHashAndIndexResponse] =
     getTransactionByBlockHashAndIndex(req.blockHash, req.transactionIndex)
-      .map(td => Right(GetTransactionByBlockHashAndIndexResponse(td.map(TransactionResponse(_)))))
+      .map(_.map(td => GetTransactionByBlockHashAndIndexResponse(td.map(TransactionResponse(_)))))
 
-  private def getTransactionByBlockHashAndIndex(blockHash: ByteString, transactionIndex: BigInt) =
+  /** 4444 for a block below the history cutoff (spec 018 C9 d7; the raw variant too, a listed departure, Cd-C2). */
+  private def getTransactionByBlockHashAndIndex(
+      blockHash: ByteString,
+      transactionIndex: BigInt
+  ): IO[Either[JsonRpcError, Option[TransactionData]]] =
     IO {
-      for
-        blockWithTx <- blockchainReader.getBlockByHash(BlockHash(blockHash))
-        blockTxs = blockWithTx.body.transactionList if transactionIndex >= 0 && transactionIndex < blockTxs.size
-        transaction <- blockTxs.lift(transactionIndex.toInt)
-      yield TransactionData(transaction, Some(blockWithTx.header), Some(transactionIndex.toInt))
+      cutoffFirstByHash(blockHash).map { _ =>
+        for
+          blockWithTx <- blockchainReader.getBlockByHash(BlockHash(blockHash))
+          blockTxs = blockWithTx.body.transactionList if transactionIndex >= 0 && transactionIndex < blockTxs.size
+          transaction <- blockTxs.lift(transactionIndex.toInt)
+        yield TransactionData(transaction, Some(blockWithTx.header), Some(transactionIndex.toInt))
+      }
     }
 
   /** The gas price oracle behind eth_gasPrice, eth_maxPriorityFeePerGas and the send/sign/fill fee defaults. Lazy so a
@@ -420,6 +426,9 @@ class EthTxService(
   }
 
   private def getTransactionDataByBlockNumberAndIndex(block: BlockParam, transactionIndex: BigInt) =
+    cutoffFirst(block).flatMap(_ => transactionDataByBlockNumberAndIndex(block, transactionIndex))
+
+  private def transactionDataByBlockNumberAndIndex(block: BlockParam, transactionIndex: BigInt) =
     resolveBlock(block)
       .map { blockWithTx =>
         val blockTxs = blockWithTx.block.body.transactionList

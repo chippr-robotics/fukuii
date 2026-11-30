@@ -687,6 +687,20 @@ class EngineApiService(
       // non-empty value even for an empty Seq, so a zero-tx block yields Some(Nil), not None,
       // and is not forced into needless re-execution.
       PayloadStatusV1(Valid, latestValidHash = Some(payload.blockHash))
+    else if anOldBlockBelowTheHistoryCutoff(payload) then
+      // spec 018 C9 d7, T338 (beacon): a payload below the history cutoff, its header held and its receipts not kept,
+      // is neither executed nor stored. Storing it by hash would write a body below the floor that the backfill and the
+      // prune keep out, and its parent's state is not held there anyway. SYNCING or ACCEPTED, as for any payload this
+      // node cannot judge now (execution-apis paris.md engine_newPayloadV1 point 6); never INVALID.
+      val parentHeader = blockchainReader.getBlockHeaderByHash(BlockHash(payload.parentHash))
+      val notExecuted = notExecutedStatus(payload.parentHash, parentHeader)
+      log.info(
+        "[ENGINE-API] newPayload #{}: below the history cutoff, {} (not executed, not stored)",
+        payload.blockNumber,
+        notExecuted.value
+      )
+      EngineApiMetrics.recordNewPayload(notExecuted.value, payload.blockNumber.toLong, payload.timestamp)
+      PayloadStatusV1(notExecuted)
     else if invalidBlocks.containsKey(payload.parentHash) then
       // Parent was previously marked INVALID — child inherits invalidity.
       // Propagate the parent's latestValidHash (the last valid ancestor).
@@ -1024,6 +1038,16 @@ class EngineApiService(
             EngineApiMetrics.recordNewPayload(notExecuted.value, payload.blockNumber.toLong, payload.timestamp)
             PayloadStatusV1(notExecuted)
       // end headerInvalid else
+
+  /** Whether `payload` is a block this node already has below its history cutoff (spec 018 C9, T338): below the cutoff,
+    * at or below the best block, and its header held. Its body and receipts are not kept by policy. A block below the
+    * cutoff and above the head is not one: a node whose head is under the cutoff (after a checkpoint import below it,
+    * F-W3) executes it to move on. Always false with no cutoff recorded.
+    */
+  private def anOldBlockBelowTheHistoryCutoff(payload: ExecutionPayload): Boolean =
+    payload.blockNumber < blockchainReader.historyRange.current.cutoff &&
+      payload.blockNumber <= blockchainReader.getBestBlockNumber &&
+      blockchainReader.getBlockHeaderByHash(BlockHash(payload.blockHash)).isDefined
 
   /** What `newPayload` answers for a payload it stored and did not execute: its parent is not known, is known and was
     * never executed, or its parent's state is missing (B-005).
@@ -2652,20 +2676,30 @@ class EngineApiService(
     * None if not found.
     */
   def getPayloadBodyByHash(hash: ByteString): Option[(Seq[ByteString], Option[Seq[org.json4s.JValue]])] =
-    blockchainReader.getBlockBodyByHash(BlockHash(hash)).map(bodyToPayloadBody)
+    servedBody(hash).map(bodyToPayloadBody)
 
   /** engine_getPayloadBodiesByRangeV1: look up a block body by number. */
   def getPayloadBodyByNumber(number: BigInt): Option[(Seq[ByteString], Option[Seq[org.json4s.JValue]])] =
     blockchainReader.getBlockHeaderByNumber(number).flatMap { header =>
-      blockchainReader.getBlockBodyByHash(header.hash).map(bodyToPayloadBody)
+      servedBody(header.hash.value).map(bodyToPayloadBody)
     }
+
+  /** The body served for block `hash`, cutoff first (spec 018 C9 d7): none for a block below the history cutoff, whose
+    * body is not kept by policy whether its row still exists or not, as for a body this node does not hold (a `null`
+    * entry). Reads no header when no cutoff is recorded.
+    */
+  private def servedBody(hash: ByteString): Option[BlockBody] =
+    val cutoff = blockchainReader.historyRange.current.cutoff
+    val belowTheCutoff =
+      cutoff > 0 && blockchainReader.getBlockHeaderByHash(BlockHash(hash)).exists(_.number.value < cutoff)
+    if belowTheCutoff then None else blockchainReader.getBlockBodyByHash(BlockHash(hash))
 
   /** engine_getPayloadBodiesByHashV2 (execution-apis amsterdam.md): the V1 body of block `hash`, found exactly as
     * [[getPayloadBodyByHash]] finds it (None, a `null` entry, for a body this node does not hold), plus its EIP-7928
     * block access list (see [[servedBlockAccessList]]).
     */
   def getPayloadBodyV2ByHash(hash: ByteString): Option[ExecutionPayloadBodyV2] =
-    blockchainReader.getBlockBodyByHash(BlockHash(hash)).map { body =>
+    servedBody(hash).map { body =>
       payloadBodyV2(blockchainReader.getBlockHeaderByHash(BlockHash(hash)), body)
     }
 
@@ -2674,7 +2708,7 @@ class EngineApiService(
     */
   def getPayloadBodyV2ByNumber(number: BigInt): Option[ExecutionPayloadBodyV2] =
     blockchainReader.getBlockHeaderByNumber(number).flatMap { header =>
-      blockchainReader.getBlockBodyByHash(header.hash).map(body => payloadBodyV2(Some(header), body))
+      servedBody(header.hash.value).map(body => payloadBodyV2(Some(header), body))
     }
 
   private def payloadBodyV2(header: Option[BlockHeader], body: BlockBody): ExecutionPayloadBodyV2 =

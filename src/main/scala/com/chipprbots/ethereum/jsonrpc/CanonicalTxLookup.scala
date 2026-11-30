@@ -14,6 +14,9 @@ import com.chipprbots.ethereum.domain.BlockchainReader
   * `ReadCanonicalHash(db, number)` and reads the body of that block, so a stale entry never yields a transaction from a
   * side-chain block. This is the same check: the canonical header at the block's number must carry the lookup's block
   * hash (`getBlockHeaderByNumber` reads the canonical number-to-hash index).
+  *
+  * The one chokepoint of lookups by transaction hash (EthTx, DebugTracing, Trace, MCP, Test): a block below the history
+  * cutoff yields nothing (spec 018 C9 d7).
   */
 object CanonicalTxLookup:
 
@@ -32,4 +35,7 @@ object CanonicalTxLookup:
         .getBlockHeaderByNumber(block.header.number.value)
         .filter(_.hash.value == location.blockHash)
       if location.txIndex >= 0 && location.txIndex < block.body.transactionList.size
+      // below the history cutoff a transaction is not answered, while its rows survive the prune's guard (spec 018 C9
+      // d7): null, as go-ethereum answers once the index entry is gone
+      if block.header.number.value >= blockchainReader.historyRange.current.cutoff
     yield Found(block, location.txIndex)

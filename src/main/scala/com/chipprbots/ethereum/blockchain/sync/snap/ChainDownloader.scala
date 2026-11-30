@@ -971,6 +971,8 @@ class ChainDownloader private (
               )
             case Some(tipWeight) =>
               val seal = headerChainCheck.sealPositions(usable, targetBlock)
+              // spec 018 C9 d4: the configured hash at the history cutoff, read in this message
+              val cutoff = appStateStorage.getHistoryCutoff()
               var parent = tip
               // The parent's weight as it is stored: the tip's, then each accepted header's added (the weights below).
               var parentWeight = tipWeight
@@ -985,6 +987,13 @@ class ChainDownloader private (
                       "name the previous header as its parent"
                   )
                   failure = Some((ErrorInBlockHeaders, HeaderChainCheck.ParentLinkReason))
+                else if HeaderChainCheck.offTheCutoff(header, cutoff) then
+                  log.warn(
+                    s"${HeaderChainCheck.LogTag} Chain download: header ${header.number} (${header.hashAsHexString}) " +
+                      s"from peer ${peer.id} is not the configured history cutoff's block " +
+                      s"(${cutoff.fold("")(_.describe)}); rejecting its response and blacklisting the peer"
+                  )
+                  failure = Some((BlockHeaderValidationFailed, HeaderChainCheck.HistoryCutoffReason))
                 else
                   headerChainCheck.checkLinked(header, parent, parentWeight, seal(accepted)) match
                     case Left(error) =>
@@ -1024,7 +1033,9 @@ class ChainDownloader private (
                   .commit()
 
                 if !bodiesReceiptsDeferred then
-                  run.foreach { header =>
+                  // below the history floor no body or receipt is asked for (spec 018 C9 d4); the headers are stored
+                  val floor = cutoff.fold(BigInt(0))(_.number)
+                  run.filter(_.number.value >= floor).foreach { header =>
                     bodiesQueue :+= header.hash.value
                     receiptsQueue :+= header.hash.value
                   }
@@ -1360,16 +1371,29 @@ class ChainDownloader private (
         (header, body) =>
           BlockBody.shapeMismatch(header, body).isEmpty && StdBlockValidator.validateHeaderAndBody(header, body).isRight
       )
-    if matched.nonEmpty then
-      matched
+    val kept = matched.filter { case (hash, _) => storableAboveTheFloor(hash, mayBeWindow = true) }
+    if kept.nonEmpty then
+      kept
         .map { case (hash, body) => blockchainWriter.storeBlockBody(BlockHash(hash), body) }
         .reduce(_.and(_))
         .commit()
-      bodiesDownloaded += matched.size
+      bodiesDownloaded += kept.size
       advanceBodyCursor()
     val matchedHashes = matched.map(_._1).toSet
     val toRequeue = requestedHashes.filterNot(matchedHashes.contains)
     (toRequeue, unmatchedBody.map(_ => StdBlockValidator.BlockTransactionsHashError))
+
+  /** Whether a body (or, with `mayBeWindow` false, receipts) delivered for `hash` is stored (spec 018 C9 d4, V-B6): at
+    * or above the history floor, read in this message. Below it a delivery is dropped (the cutoff may have been
+    * recorded after the request was sent), except for a body asked for ahead of the rest (the ancestor window below a
+    * pivot, [[FetchBodies]]) and the pivot's own body: the check of ommers reads them (F-B3). Dropped, not re-queued.
+    */
+  private def storableAboveTheFloor(hash: ByteString, mayBeWindow: Boolean): Boolean =
+    val floor = appStateStorage.historyFloor
+    floor <= 0 || blockchainReader.getBlockHeaderByHash(BlockHash(hash)).forall { header =>
+      header.number.value >= floor ||
+      (mayBeWindow && (askedAhead.contains(hash) || header.number.value == targetBlock))
+    }
 
   /** A delivered body matches none of the requested hashes still outstanding — genuinely unrequested/wrong data
     * (StdBlockValidator.validateHeaderAndBody failed against every remaining candidate), not an honest skip. Peers that
@@ -1421,7 +1445,8 @@ class ChainDownloader private (
       )
     if matched.nonEmpty then
       matched.foreach { case (hash, receipts) =>
-        blockchainWriter.storeReceipts(BlockHash(hash), receipts).commit()
+        if storableAboveTheFloor(hash, mayBeWindow = false) then
+          blockchainWriter.storeReceipts(BlockHash(hash), receipts).commit()
       }
       receiptsDownloaded += matched.size
       advanceReceiptCursor()
@@ -1445,7 +1470,8 @@ class ChainDownloader private (
       .toVector
     if verified.nonEmpty then
       verified.foreach { case (hash, receipts, _) =>
-        blockchainWriter.storeReceipts(BlockHash(hash), receipts).commit()
+        if storableAboveTheFloor(hash, mayBeWindow = false) then
+          blockchainWriter.storeReceipts(BlockHash(hash), receipts).commit()
       }
       receiptsDownloaded += verified.size
       advanceReceiptCursor()
@@ -1780,7 +1806,10 @@ class ChainDownloader private (
       // dispatchRequests' header-priority loop only ever asks starting at bestHeaderNumber+1, assuming everything
       // at or below it is already there. Clamp `best` to the last confirmed-contiguous block instead, and stop
       // the walk there — anything above a real gap isn't confirmed either, so there's nothing left to check.
-      var i = lowestFloor + 1
+      // The walk also checks that the headers are contiguous, from the header cursor up: with a history floor above it
+      // (spec 018 C9 d4) the body and receipt cursors read at the floor, and a walk from there would vouch for headers
+      // under it that were never checked
+      var i = lowestFloor.min(best0) + 1
       var contiguousBest = best
       var gapFound = false
       while i <= best && !gapFound do

@@ -975,6 +975,9 @@ object GraphQLSchema:
               throw GraphQLDataFetchingError.invalidParams("block")
             case (Some(n), None) =>
               val bn = BigInt(n)
+              // spec 018 C9 d7 (Cd-C10): cutoff first, 4444 below the history cutoff
+              if bn >= 0 && bn < reader.historyRange.current.cutoff then
+                throw GraphQLDataFetchingError.prunedHistory("block")
               // Prefer the canonical-branch path (checks the tip), but fall back to the raw
               // number→hash index so blocks stored beyond the best-block pointer (e.g. a
               // post-Cancun block in the hive graphql fixture, which we deliberately don't
@@ -993,6 +996,10 @@ object GraphQLSchema:
                   // Hive test 17: numeric block that doesn't exist yields "Block number N was not found".
                   throw GraphQLDataFetchingError.notFound("block", s"Block number $bn was not found")
             case (None, Some(h)) =>
+              reader
+                .getBlockHeaderByHash(BlockHash(h))
+                .filter(_.number.value < reader.historyRange.current.cutoff)
+                .foreach(_ => throw GraphQLDataFetchingError.prunedHistory("block"))
               reader.getBlockByHash(BlockHash(h)) match
                 case Some(b) => Some(buildGBlock(c.ctx, b))
                 case None =>
@@ -1012,6 +1019,8 @@ object GraphQLSchema:
           val to = c.arg(ToArg).map(BigInt(_)).getOrElse(best)
           // Hive test 43 (byWrongRange): `to < from` is Invalid params, not an empty list.
           if to < from then throw GraphQLDataFetchingError.invalidParams("blocks")
+          // spec 018 C9 d7: a range from below the history cutoff is refused whole, as eth_getLogs's
+          if from < reader.historyRange.current.cutoff then throw GraphQLDataFetchingError.prunedHistory("blocks")
           val count = (to - from + 1).min(MaxBlocksPerRange).toInt
           (0 until count).flatMap { i =>
             reader.getBlockByNumber(reader.getBestBranch, from + i).map(b => buildGBlock(c.ctx, b))
@@ -1079,13 +1088,19 @@ object GraphQLSchema:
           val to = toBlock.getOrElse(best)
           val out = scala.collection.mutable.ArrayBuffer.empty[GLog]
           // The range ends at the best block: above it there is no block yet, which is no hole.
-          val last = to.min(best).min(from + MaxBlocksPerRange - 1)
-          // spec 018 C9 d7: checked up front, whatever the filter; a block of the range that is not held is an error,
-          // never skipped and never an empty list
+          val last = to.min(best)
+          // spec 018 C9 d7: checked up front, whatever the filter: below the cutoff 4444, a block of the range that is
+          // not held -32000; never skipped and never an empty list
           HistoryGate
             .checkRange(reader.historyRange.current, from, last)
             .left
-            .foreach(_ => throw GraphQLDataFetchingError.blockBodyNotFound("logs"))
+            .foreach {
+              case e if e == JsonRpcError.PrunedHistory => throw GraphQLDataFetchingError.prunedHistory("logs")
+              case _                                    => throw GraphQLDataFetchingError.blockBodyNotFound("logs")
+            }
+          // A range longer than MaxBlocksPerRange is refused, never cut short: every block's body and receipts are read
+          // here. go-ethereum's words and code for a range over its limit (`--rpc.rangelimit`, eth/filters/filter.go).
+          if last - from + 1 > MaxBlocksPerRange then throw GraphQLDataFetchingError.rangeTooLong("logs")
           if to >= from then
             val maxBlocks = (last - from + 1).max(0).toInt
             (0 until maxBlocks).foreach { i =>
@@ -1322,6 +1337,21 @@ object GraphQLDataFetchingError:
   def blockBodyNotFound(fieldPath: String): GraphQLDataFetchingError =
     val e = JsonRpcError.BlockBodyNotFound
     GraphQLDataFetchingError(fieldPath, e.message, errorCode = Some(e.code), errorMessage = Some(e.message))
+
+  /** 4444 "pruned history unavailable" (spec 018 C9 d7, Cd-C10): a block, or a range starting, below the history
+    * cutoff, as JSON-RPC answers it ([[com.chipprbots.ethereum.jsonrpc.JsonRpcError.PrunedHistory]]).
+    */
+  def prunedHistory(fieldPath: String): GraphQLDataFetchingError =
+    val e = JsonRpcError.PrunedHistory
+    GraphQLDataFetchingError(fieldPath, e.message, errorCode = Some(e.code), errorMessage = Some(e.message))
+
+  /** -32602 "exceed maximum block range N": a root `logs` range longer than [[GraphQLSchema.MaxBlocksPerRange]], in
+    * go-ethereum's words for its range limit (`invalidParamsErr("exceed maximum block range %d")`). Refused, where the
+    * range used to be cut short without a word.
+    */
+  def rangeTooLong(fieldPath: String): GraphQLDataFetchingError =
+    val message = s"exceed maximum block range ${GraphQLSchema.MaxBlocksPerRange}"
+    GraphQLDataFetchingError(fieldPath, message, errorCode = Some(Codes.InvalidParams), errorMessage = Some(message))
 
   /** "Nonce too low" — EIP-1474 -32001. Used by `sendRawTransaction` when the account nonce has already been consumed.
     */

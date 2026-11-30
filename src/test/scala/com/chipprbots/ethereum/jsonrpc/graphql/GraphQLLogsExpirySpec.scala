@@ -17,7 +17,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
@@ -45,7 +45,8 @@ class GraphQLLogsExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   implicit private val classicActorSystem: ActorSystem = system.toClassic
   implicit private val ec: scala.concurrent.ExecutionContext = classicActorSystem.dispatcher
 
-  class Setup extends EphemBlockchainTestSetup:
+  class Setup(layout: Boolean) extends EphemOnLayout:
+    def pathLive: Boolean = layout
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     override lazy val mining: TestMining = buildTestMining().withBlockGenerator(blockGenerator)
     override lazy val miningConfig = MiningConfigs.miningConfig
@@ -137,14 +138,17 @@ class GraphQLLogsExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         .getOrElse(Nil)
         .flatMap(_.hcursor.downField("message").as[String].toOption)
 
-    /** The query is answered with one error, -32000's "block body not found", and no data. The error's
-      * `extensions.errorCode` is not asserted: `GraphQLService` renders no `extensions` for any error today (a defect
-      * of its own, outside this PR; spec 018 Cd-C10 needs it for 4444).
+    /** The query is answered with one error, -32000's "block body not found", and no data; the code is the error's
+      * `extensions.errorCode`, which `GraphQLService` renders since spec 018 C9a PR3 (Cd-C10).
       */
     def refusedWithBodyNotFound(q: String): Unit =
       val body = query(q)
       withClue(body.noSpaces) {
         errorMessages(body) shouldBe List("Exception while fetching data (/" + fieldOf(q) + ") : block body not found")
+        val extensions = body.hcursor.downField("errors").downArray.downField("extensions")
+        extensions.downField("errorCode").as[Int] shouldBe Right(-32000)
+        extensions.downField("errorMessage").as[String] shouldBe Right("block body not found")
+        extensions.downField("classification").as[String] shouldBe Right("DataFetchingException")
       }
 
     private def fieldOf(q: String): String = if q.contains("block(") then "block/logs" else "logs"
@@ -157,47 +161,53 @@ class GraphQLLogsExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         .map(_.size)
         .getOrElse(-1)
 
-  behavior of "GraphQL logs"
+  for pathLive <- EphemOnLayout.Both do
+    behavior of "GraphQL logs"
 
-  it should "refuse a range that reaches the gap, up front, with block body not found" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    handedOffAt(3) // L = 4
-    refusedWithBodyNotFound("{ logs(filter: {fromBlock: 1, toBlock: 6}) { index } }")
+    it should s"refuse a range that reaches the gap, up front, with block body not found ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(pathLive):
+      handedOffAt(3) // L = 4
+      refusedWithBodyNotFound("{ logs(filter: {fromBlock: 1, toBlock: 6}) { index } }")
 
-  it should "answer a range from L in full" taggedAs (UnitTest, RPCTest) in new Setup:
-    handedOffAt(3)
-    logCount(query("{ logs(filter: {fromBlock: 4, toBlock: 6}) { index } }"), "logs") shouldBe 3
+    it should s"answer a range from L in full ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(pathLive):
+      handedOffAt(3)
+      logCount(query("{ logs(filter: {fromBlock: 4, toBlock: 6}) { index } }"), "logs") shouldBe 3
 
-  it should "answer every log of a node that holds everything (none: unchanged)" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    logCount(query("{ logs(filter: {fromBlock: 0, toBlock: 6}) { index } }"), "logs") shouldBe 6
+    it should s"answer every log of a node that holds everything (none: unchanged) ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(pathLive):
+      logCount(query("{ logs(filter: {fromBlock: 0, toBlock: 6}) { index } }"), "logs") shouldBe 6
 
-  it should "refuse a range with a block above L whose body is missing, not skip the block" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    blockchainWriter.removeBlockBody(headers(3).hash).commit() // staging answered 5 logs
-    refusedWithBodyNotFound("{ logs(filter: {fromBlock: 1, toBlock: 6}) { index } }")
+    it should s"refuse a range with a block above L whose body is missing, not skip the block ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(pathLive):
+      blockchainWriter.removeBlockBody(headers(3).hash).commit() // staging answered 5 logs
+      refusedWithBodyNotFound("{ logs(filter: {fromBlock: 1, toBlock: 6}) { index } }")
 
-  it should "refuse a range with a block above L whose receipts are missing, not read it as no logs" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    storagesInstance.storages.receiptStorage.remove(headers(3).hash.value).commit() // staging answered 5 logs
-    refusedWithBodyNotFound("{ logs(filter: {fromBlock: 1, toBlock: 6}) { index } }")
+    it should s"refuse a range with a block above L whose receipts are missing, not read it as no logs ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(pathLive):
+      storagesInstance.storages.receiptStorage.remove(headers(3).hash.value).commit() // staging answered 5 logs
+      refusedWithBodyNotFound("{ logs(filter: {fromBlock: 1, toBlock: 6}) { index } }")
 
-  behavior of "GraphQL Block.logs"
+    behavior of "GraphQL Block.logs"
 
-  it should "be an error for a block with transactions and no stored receipts, not []" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    storagesInstance.storages.receiptStorage.remove(headers(3).hash.value).commit()
-    refusedWithBodyNotFound("{ block(number: 3) { logs(filter: {}) { index } } }")
+    it should s"be an error for a block with transactions and no stored receipts, not [] ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(pathLive):
+      storagesInstance.storages.receiptStorage.remove(headers(3).hash.value).commit()
+      refusedWithBodyNotFound("{ block(number: 3) { logs(filter: {}) { index } } }")
 
-  it should "answer a held block's logs" taggedAs (UnitTest, RPCTest) in new Setup:
-    logCount(query("{ block(number: 3) { logs(filter: {}) { index } } }"), "block", "logs") shouldBe 1
+    it should s"answer a held block's logs ${EphemOnLayout.name(pathLive)}" taggedAs (UnitTest, RPCTest) in new Setup(
+      pathLive
+    ):
+      logCount(query("{ block(number: 3) { logs(filter: {}) { index } } }"), "block", "logs") shouldBe 1

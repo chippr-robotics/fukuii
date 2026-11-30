@@ -15,6 +15,14 @@ import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.NumericUtils.*
 
+/** A named history cutoff of a chain file (spec 018 C9 decision 1): the first block kept, and its hash. */
+final case class HistoryPoint(number: BigInt, hash: ByteString)
+
+object HistoryPoint:
+
+  /** The names a chain file's `history-cutoffs` may hold: go-ethereum's three on ETH, `spiral` on ETC (forge, T293). */
+  val Names: Seq[String] = Seq("merge", "prague", "osaka", "spiral")
+
 /** Identifies whether the chain follows ETC (PoW indefinitely) or ETH (post-Merge PoS via CL). */
 enum NetworkType:
   case ETC
@@ -93,7 +101,11 @@ case class BlockchainConfig(
     // The block hash a checkpoint archive must have to be imported on this chain, when the operator gives none (chain
     // conf `checkpoint-expected-block-hash`; spec 018 data-model E.1 "Trust"). ETH and ETC share a genesis hash, so
     // the chain id and this hash are what tell their archives apart. `None`: the operator must give one.
-    checkpointExpectedBlockHash: Option[ByteString] = None
+    checkpointExpectedBlockHash: Option[ByteString] = None,
+    // The named history cutoffs of this chain (chain conf `history-cutoffs`; spec 018 C9 decision 1): for each name the
+    // first block kept and its hash. Empty on a chain that names none, where every named `fukuii.history.chain` mode is
+    // refused at start. Not consensus: what the node keeps of history, never what it validates.
+    historyPoints: Map[String, HistoryPoint] = Map.empty
 ):
   def isPoS(totalDifficulty: BigInt): Boolean =
     terminalTotalDifficulty.exists(ttd => totalDifficulty >= ttd)
@@ -478,9 +490,50 @@ object BlockchainConfig:
       forkTimestamps = forkTimestamps,
       gasPriceOracleDefault = gasPriceOracleDefault,
       blobSchedule = blobSchedule,
-      checkpointExpectedBlockHash = checkpointExpectedBlockHash
+      checkpointExpectedBlockHash = checkpointExpectedBlockHash,
+      historyPoints = readHistoryPoints(blockchainConfig)
     )
   // scalastyle:on method.length
+
+  /** The chain conf's `history-cutoffs` (spec 018 C9 decision 1, F-W1): per name a `hash`, and a `number` that, where
+    * the chain has a fork key for the name (`<name>-block-number`, `spiral-block-number` on ETC and Mordor), is read
+    * from it so the two cannot drift; a `number` written beside such a key must equal it. On ETH, where forks activate
+    * by timestamp, the number is written beside the hash. A name outside the known points, a missing number, block 0 or
+    * a malformed hash is a configuration error.
+    */
+  private def readHistoryPoints(blockchainConfig: TypesafeConfig): Map[String, HistoryPoint] =
+    val key = "history-cutoffs"
+    if !blockchainConfig.hasPath(key) then Map.empty
+    else
+      val block = blockchainConfig.getConfig(key)
+      block
+        .root()
+        .keySet()
+        .asScala
+        .toSeq
+        .sorted
+        .map { name =>
+          val at = s"$key.$name"
+          require(
+            HistoryPoint.Names.contains(name),
+            s"$at: '$name' is not a history point (known: ${HistoryPoint.Names.mkString(", ")})"
+          )
+          val point = block.getConfig(name)
+          val written = Try(BigInt(point.getString("number"))).toOption
+          val forkKey = s"$name-block-number"
+          val fromFork = Try(BigInt(blockchainConfig.getString(forkKey))).toOption
+          val number = (written, fromFork) match
+            case (Some(w), Some(f)) =>
+              require(w == f, s"$at.number is $w, but $forkKey is $f: a point's number is its fork's block")
+              w
+            case (Some(w), None) => w
+            case (None, Some(f)) => f
+            case (None, None) =>
+              throw new IllegalArgumentException(s"$at has no number and this chain has no $forkKey")
+          require(number >= 1, s"$at.number must be above the genesis block, found $number")
+          name -> HistoryPoint(number, parseBlockHash(s"$at.hash", point.getString("hash")))
+        }
+        .toMap
 
   /** A 32-byte block hash written as hex, with or without `0x`; anything else is a configuration error. */
   def parseBlockHash(key: String, raw: String): ByteString =
