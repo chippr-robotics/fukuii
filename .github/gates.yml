@@ -323,6 +323,7 @@ gates:
     promote_by: 2027-03-31
     min_tests: 20
     covers: JSON-RPC method compatibility against the reference corpus.
+    waivers: [rpc-compat-b609-traceCall-calltracer, rpc-compat-b609-traceCall-halt-override, rpc-compat-b609-traceCall-fork, rpc-compat-b609-traceCall-fork-london, rpc-compat-b609-traceCall-fork-london-ef, rpc-compat-b609-traceCall-fork-london-ef-root, rpc-compat-b609-traceBlock-calltracer, rpc-compat-b609-traceTransaction-calltracer, rpc-compat-b609-traceTransaction-struct]
 
   - id: hive-graphql
     workflow: hive-graphql.yml
@@ -553,6 +554,165 @@ waivers:
       Waived by user decision (2026-10-19) to keep geth's replacement behaviour. Lift
       this waiver when upstream gives test 38 its own nonce or a bumped price.
     expires: 2026-12-31
+
+  # B-609: debug-tracer conformance tests added to ethereum/execution-apis on 2026-11-30.
+  # One waiver per gate_exclude branch (C7 matches branch text to `pattern`); together they
+  # cover exactly the 118 failing rpc-compat tests, and none of the 333 that pass. The proof
+  # script runs each pattern, as the tabulator does (jq test(), case-insensitive, unanchored,
+  # against `method/test-name (fukuii)`), over the failing, new-passing and old-passing names.
+
+  - id: rpc-compat-b609-traceCall-calltracer
+    gate: hive-rpc-compat
+    pattern: 'debug_traceCall/calltracer-[^br]'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. debug_traceCall calltracer tests: the 52 calltracer-fork-* tests plus calltracer-invalid-block, -nested, -only-top-call and -state-override. Not waived: calltracer-block-param-hash and calltracer-revert, which pass (the class excludes b and r). (54 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
+
+  - id: rpc-compat-b609-traceCall-halt-override
+    gate: hive-rpc-compat
+    pattern: 'debug_traceCall/trace-call-[hb]'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. debug_traceCall struct-logger tests of failing (halting) steps, trace-call-halt-* (15, execution-apis #986 and #1040), and trace-call-block-override-*-32602 (2). (17 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
+
+  - id: rpc-compat-b609-traceCall-fork
+    gate: hive-rpc-compat
+    pattern: 'debug_traceCall/trace-call-fork-[^l]'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. debug_traceCall trace-call-fork-* tests for every fork before london and after it (berlin, byzantium, cancun, constantinople, istanbul, osaka, paris, prague, shanghai), 27 of the 33 trace-call-fork-* tests. (27 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
+
+  - id: rpc-compat-b609-traceCall-fork-london
+    gate: hive-rpc-compat
+    pattern: 'debug_traceCall/trace-call-fork-london-[^e]'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. trace-call-fork-london-basefee-at and -selfdestruct-refund-at. (2 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
+
+  - id: rpc-compat-b609-traceCall-fork-london-ef
+    gate: hive-rpc-compat
+    pattern: 'debug_traceCall/trace-call-fork-london-ef-code-create-[^r]'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. trace-call-fork-london-ef-code-create-at and -pre. (2 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
+
+  - id: rpc-compat-b609-traceCall-fork-london-ef-root
+    gate: hive-rpc-compat
+    pattern: 'debug_traceCall/trace-call-fork-london-ef-code-create-root-a'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. trace-call-fork-london-ef-code-create-root-at. Not waived: -root-pre, which passes. (1 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
+
+  - id: rpc-compat-b609-traceBlock-calltracer
+    gate: hive-rpc-compat
+    pattern: 'debug_traceBlockBy[A-Za-z]+/calltracer-'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. debug_traceBlockByHash and debug_traceBlockByNumber calltracer-* tests (1 and 3). (4 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
+
+  - id: rpc-compat-b609-traceTransaction-calltracer
+    gate: hive-rpc-compat
+    pattern: 'debug_traceTransaction/calltracer-[^r]'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. debug_traceTransaction calltracer-* tests. Not waived: calltracer-revert-reason, which passes. (8 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
+
+  - id: rpc-compat-b609-traceTransaction-struct
+    gate: hive-rpc-compat
+    pattern: 'debug_traceTransaction/trace-[lnr]'
+    owner: realcodywburns
+    issue: 1402
+    reason: >-
+      B-609. debug_traceTransaction trace-legacy-transfer, trace-nested-revert-and-halt and trace-revert. trace-legacy-transfer passed before; execution-apis #986 changed its expectation, so it is the one old test waived. trace-contract-call and trace-unknown-tx are untouched and pass. (3 of the 118 failing tests.)
+
+      ethereum/execution-apis merged new debug-tracer conformance tests on 2026-11-30,
+      #855 (callTracer output spec and debug_traceCall), #986 (failing steps in the struct
+      logger), #1040 (halting-step fixtures), #1009 and #919. hive's ethereum/rpc-compat
+      simulator (hive master) went from 325 to 451 tests and fukuii fails 118 of them:
+      117 new ones and debug_traceTransaction/trace-legacy-transfer, which passed before
+      and whose expectation #986 changed. The 9 new tests that pass stay gated. The
+      tracer fix is separate work. Lift these waivers together when it lands.
+    expires: 2027-01-31
 
   - id: devp2p-getcells-needs-sparse-blobpool
     gate: hive-devp2p
