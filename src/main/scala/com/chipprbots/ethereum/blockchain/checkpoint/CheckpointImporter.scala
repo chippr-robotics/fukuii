@@ -406,6 +406,9 @@ final class CheckpointImporter(
         .and(appStateStorage.bytecodeRecoveryDone())
         .and(appStateStorage.storageRecoveryDone())
         .and(appStateStorage.endCheckpointImport())
+        // spec 018 C9 d6: nothing below C + 1 has its receipts (the window carries none), and every block above C is
+        // executed by regular sync, so C + 1 is the lowest block from which every block to the head is held
+        .and(appStateStorage.putHistoryEarliest(blockNum.value + 1))
       // an operator-requested retry that works: the archive is no longer refused, in the same write
       val finalRecords =
         if appStateStorage.isCheckpointArchiveRefused(archiveId) then
@@ -474,6 +477,7 @@ final class CheckpointImporter(
             )
         Left(err)
       case Right(_) =>
+        appStateStorage.historyRange.refresh()
         val elapsed = System.currentTimeMillis() - startMs
         log.info(
           "[CHECKPOINT IMPORT] complete: block={} nodes={} ({} MiB) bytecodes={} ({} MiB) elapsed={}s. " +

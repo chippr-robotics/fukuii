@@ -147,6 +147,7 @@ trait RegularSyncFixtures:
           this,
           supervisor.ref.toTyped[SyncController.Command],
           importLock = importLock,
+          historyRange = () => com.chipprbots.ethereum.db.storage.history.HistoryRange.Full,
           exhausts = exhausts
         ),
         org.apache.pekko.actor.typed.Props.empty

@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.blockchain.sync.PeerListSupportNg.PeerWithInfo
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast.BlockToBroadcast
+import com.chipprbots.ethereum.db.storage.history.HistoryRange
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
@@ -21,8 +22,13 @@ import com.chipprbots.ethereum.network.p2p.messages.ETH69
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.NewBlockHashes.BlockHash
 
+/** @param historyRange
+  *   the node's held range, read at each send (spec 018 C9 d8, herald H1): every `BlockRangeUpdate` carries
+  *   `min(latest, max(cutoff, L))`, not 0. Reading it adds no send: when one goes out is decided as before.
+  */
 class BlockBroadcast(
     val networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
+    val historyRange: () => HistoryRange,
     val isPoWChain: Boolean = false
 ):
   private val log = LoggerFactory.getLogger(getClass)
@@ -52,7 +58,8 @@ class BlockBroadcast(
     val newHeader = blockToBroadcast.block.header
     val shouldSendBRU = isPoWChain || (newHeader.number.value % 32 == 0)
     if shouldSendBRU then
-      val bru = ETH69.BlockRangeUpdate(BigInt(0), newHeader.number.value, newHeader.hash.value)
+      val latest = newHeader.number.value
+      val bru = ETH69.BlockRangeUpdate(historyRange().advertisedEarliest(latest), latest, newHeader.hash.value)
       val eth69Peers = peersWithoutBlock.filter { case (_, PeerWithInfo(_, info)) =>
         Capability.isEth69Plus(info.remoteStatus.capability)
       }
@@ -102,7 +109,7 @@ class BlockBroadcast(
     * Wire behaviour (mirrors go-ethereum `handler.BroadcastBlock` head-only path):
     *   - ETH68 (and all non-ETH69) peers → `NewBlockHashes(hash, number)`: the standard head-announce signal, sent
     *     unconditionally (unchanged — never the source of the hive panic, which is BlockRangeUpdate-specific).
-    *   - ETH69 peers → `BlockRangeUpdate(0, number, hash)`: replaces NewBlock on PoS per EIP-7642, subject to
+    *   - ETH69 peers → `BlockRangeUpdate(earliest, number, hash)`: replaces NewBlock on PoS per EIP-7642, subject to
     *     `shouldSendCanonicalHeadBRU` when `throttleBlockRangeUpdate` is true.
     *
     * `NewBlockHashes` keeps no `shouldSend` gating: a CL head-advance must be announced to every connected peer
@@ -134,7 +141,7 @@ class BlockBroadcast(
       val latest = head.number.value
       val sendBRU = !throttleBlockRangeUpdate || shouldSendCanonicalHeadBRU(latest)
       if throttleBlockRangeUpdate && sendBRU then lastAnnouncedBRULatest = Some(latest)
-      val bru = ETH69.BlockRangeUpdate(BigInt(0), latest, head.hash.value)
+      val bru = ETH69.BlockRangeUpdate(historyRange().advertisedEarliest(latest), latest, head.hash.value)
       log.info(
         "CANONICAL_HEAD_ANNOUNCE: block={} hash={} to {} handshaked peers (bru={})",
         head.number,

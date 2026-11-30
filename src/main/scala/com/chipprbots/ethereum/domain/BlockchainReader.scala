@@ -340,6 +340,11 @@ class BlockchainReader(
 
   def getSnapSyncPivotBlock: Option[BigInt] = appStateStorage.getSnapSyncPivotBlock()
 
+  /** The range of history the node holds, for the RPC layer's range checks (spec 018 C9, decision 7). The reads of this
+    * class do not consult it: consensus readers need rows outside it.
+    */
+  def historyRange: com.chipprbots.ethereum.db.storage.history.HistoryRange.Live = appStateStorage.historyRange
+
   /** Whether this node's state came from a completed SNAP sync. */
   def isSnapSyncDone: Boolean = appStateStorage.isSnapSyncDone()
 

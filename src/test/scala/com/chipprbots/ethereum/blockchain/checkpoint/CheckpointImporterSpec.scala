@@ -56,6 +56,11 @@ class CheckpointImporterSpec extends AnyWordSpec with Matchers with EitherValues
       freshStorage.storages.appStateStorage.isBytecodeRecoveryDone() shouldBe true
       freshStorage.storages.appStateStorage.isStorageRecoveryDone() shouldBe true
 
+      // spec 018 C9 d6 (B-552): nothing below C + 1 has its receipts, recorded in the same batch, and the node's held
+      // range (what its eth/69+ Status and BlockRangeUpdate carry) moves there with the import
+      freshStorage.storages.appStateStorage.getHistoryEarliest() shouldBe Some(checkpoint.number.value + 1)
+      freshStorage.storages.appStateStorage.historyRange.current.lowestHeld shouldBe checkpoint.number.value + 1
+
       // Header retrievable
       blockReader.getBlockHeaderByNumber(checkpoint.number.value).value shouldBe checkpoint
 

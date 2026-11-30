@@ -1214,6 +1214,32 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   def removeBackfillTarget(): DataSourceBatchUpdate =
     remove(Keys.BackfillTarget)
 
+  /** `history.earliest` (spec 018 C9, decision 6): the lowest block from which every block to the head has its body and
+    * its receipts, written only where that is proven: by the batch of a backfill's last cursor, by a checkpoint
+    * import's final batch (its block + 1), or once at start ([[history.HistoryRange.Live.deriveAtStart]]). Read by
+    * [[history.HistoryRange.lowestHeld]], never alone. Not among [[stateClearRemovals]] (spec 018 T303, V-W5): a SNAP
+    * pivot's record guards it through the cursors instead. A number in decimal; text after a `:` is reserved for the
+    * hash a later writer may add, and is ignored here.
+    */
+  def getHistoryEarliest(): Option[BigInt] =
+    get(Keys.HistoryEarliest).map { v =>
+      val number = v.takeWhile(_ != ':')
+      scala.util
+        .Try(BigInt(number))
+        .toOption
+        .filter(_ >= 0)
+        .getOrElse(throw new IllegalStateException(s"AppState ${Keys.HistoryEarliest} is not a block number: '$v'"))
+    }
+
+  def putHistoryEarliest(number: BigInt): DataSourceBatchUpdate =
+    require(number >= 0, s"${Keys.HistoryEarliest} is a block number, not $number")
+    put(Keys.HistoryEarliest, number.toString)
+
+  /** The range of history this datadir holds, as its readers see it at send time (spec 018 C9, decisions 6 and 8). One
+    * per AppState, so every reader and writer of the node shares it; built on first use.
+    */
+  lazy val historyRange: history.HistoryRange.Live = new history.HistoryRange.Live(this)
+
   /** True iff SNAP is done AND a backfill target was previously persisted AND any of the three cursors is below the
     * target. `SyncController.start()` uses this to spawn a standalone `ChainDownloader` alongside regular sync.
     */
@@ -1295,6 +1321,7 @@ object AppStateStorage:
     val BackfillTargetHash = "BackfillTargetHash"
     val BackfillBestBody = "BackfillBestBody"
     val BackfillBestReceipt = "BackfillBestReceipt"
+    val HistoryEarliest = "history.earliest"
     val SnapHealInvariant = "snap.heal.invariant"
     val CheckpointImportInProgress = "checkpoint.import.inProgress"
     val CheckpointImportRefused = "checkpoint.import.refused"

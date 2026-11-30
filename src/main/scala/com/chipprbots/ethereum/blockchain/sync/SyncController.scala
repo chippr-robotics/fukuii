@@ -2908,6 +2908,10 @@ object SyncController:
         log.warn("[HEAL-INVARIANT] Regular sync starting with SNAP not done: marker removed")
         appStateStorage.clearSnapHealInvariant().commitSync()
 
+      // spec 018 C9 d6: every route into regular sync after a SNAP hand-off or a checkpoint import comes here, and both
+      // move L (to P + 1, C + 1). Peers learn it with the next Status or BlockRangeUpdate; this sends nothing (H1).
+      appStateStorage.historyRange.refresh()
+
       // Every route out of a bulk bytecode recovery ends here, so this is where its result is checked. The recovery
       // actor marks itself done on abandonment, a crashed coordinator, or a failed scan, so success is read from the
       // code store, not from that flag. FAIL LOUDLY: the importer will hit the same code again.
@@ -3015,7 +3019,8 @@ object SyncController:
             configBuilder,
             ctx.self,
             importLock,
-            reorgState,
+            historyRange = () => appStateStorage.historyRange.current,
+            reorgState = reorgState,
             onCaughtUp = () => txGossipGate.markSynced("regular sync reached the best block peers announced"),
             txPoolHead = txPoolHead
           ),
