@@ -68,6 +68,7 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       _ <- validateTxGasLimitCap(stx, blockHeader.number.value, blockHeader.unixTimestamp)
       _ <- validateMaxFeeAgainstBaseFee(stx, blockHeader)
       _ <- validateMaxFeePerBlobGas(stx, blockHeader)
+      _ <- validateSetCodeAuthorizationListNonEmpty(stx, blockHeader)
       _ <- validateAccountHasEnoughGasToPayUpfrontCost(senderAccount.balance, upfrontGasCost)
       _ <- validateBlockHasEnoughGasLimitForTx(stx, blockHeader, accumGasUsed, accumExecutionGas, accumStateGas)
     yield SignedTransactionValid
@@ -158,6 +159,25 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
             )
           )
         else Right(SignedTransactionValid)
+
+  /** EIP-7702: a set-code transaction with an empty authorization list is invalid. go-ethereum rejects it in `preCheck`
+    * (core/state_transition.go `CheckSetCodeTx`, ErrEmptyAuthList), after the fee and blob checks and before `buyGas`;
+    * the execution-spec tests name it TYPE_4_EMPTY_AUTHORIZATION_LIST. Gated on ETH's Prague timestamp; the ETC path,
+    * where set-code transactions are scheduled by Olympia's block number, is not changed here.
+    */
+  private def validateSetCodeAuthorizationListNonEmpty(
+      stx: SignedTransaction,
+      blockHeader: BlockHeader
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
+    stx.tx match
+      case sct: SetCodeTransaction
+          if sct.authorizationList.isEmpty && blockchainConfig.isPragueTimestamp(blockHeader.unixTimestamp) =>
+        Left(
+          SignedTransactionError.TransactionSyntaxError(
+            "TYPE_4_EMPTY_AUTHORIZATION_LIST: EIP-7702 transaction with empty auth list"
+          )
+        )
+      case _ => Right(SignedTransactionValid)
 
   /** EIP-4844: reject blob transactions whose maxFeePerBlobGas < blobBaseFee(block.excessBlobGas). go-ethereum rejects
     * with ErrMaxFeePerBlobGas. Only runs when Cancun is active (blob txs are already rejected pre-Cancun by
