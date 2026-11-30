@@ -286,3 +286,41 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
       engineApi.getPayloadBodyByNumber(2).map(_._1.size) shouldBe Some(1)
       engineApi.getPayloadBodyV2ByNumber(3) should not be empty
   }
+
+  "A proof-of-work block gossiped from below the history cutoff" should {
+
+    "not be imported again, nor its body or receipts stored, on either state layout" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      // ConsensusAdapter takes a block whose body is not stored for an unknown one (isBlockADuplicate reads the body):
+      // below the cutoff it is refused by the import's own checks, and nothing of it is written back
+      val oracle = new EtcPowReorgMatrixSpec.Oracle
+      val chain: List[Block] = oracle.extend(oracle.genesis, 12, difficulty = 1000)
+      Seq(false, true).foreach { guard =>
+        withClue(s"guard $guard: ") {
+          val node = new EtcPowReorgMatrixSpec.Node(
+            s"guard $guard",
+            guard,
+            identity,
+            new PowForkChoice(_ => false, PowForkChoiceSpec.NoCoin)
+          )
+          node.importAll(chain) shouldBe a[com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop]
+          val appState = node.storagesInstance.storages.appStateStorage
+          appState.recordHistoryCutoff(HistoryCutoff(8, chain(7).hash.value)).commit()
+          appState.historyRange.refresh()
+          val old = chain(2) // block 3, below the cutoff: its body and receipts not kept
+          node.blockchainWriter.removeBlockBody(old.header.hash).commit()
+          node.storagesInstance.storages.receiptStorage.remove(old.header.hash.value).commit()
+
+          val result = node.importOne(old)
+          result should not be a[com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop]
+          result should not be a[com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised]
+          node.blockchainReader.getBlockBodyByHash(old.header.hash) shouldBe None
+          node.blockchainReader.getReceiptsByHash(old.header.hash) shouldBe None
+          node.bestHash shouldBe chain.last.hash
+          info(s"guard $guard: $result")
+        }
+      }
+    }
+  }
