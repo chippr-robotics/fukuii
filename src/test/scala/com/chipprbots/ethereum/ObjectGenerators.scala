@@ -90,10 +90,11 @@ trait ObjectGenerators:
     storageKeys <- Gen.listOf(bigIntGen.map(StorageKey(_)))
   yield AccessListItem(address, storageKeys)
 
+  // Values a tuple can hold (EIP-7702: chainId, r, s < 2^256; nonce < 2^64; yParity < 2^8); the decoder refuses others.
   def setCodeAuthorizationGen: Gen[SetCodeAuthorization] = for
     chainId <- bigIntGen
     address <- addressGen
-    nonce <- bigIntGen
+    nonce <- byteArrayOfNItemsGen(8).map(b => BigInt(1, b))
     v <- Gen.choose(BigInt(0), BigInt(1))
     r <- bigIntGen
     s <- bigIntGen

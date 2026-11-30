@@ -135,17 +135,56 @@ object ETHPackets:
           RLPValue(ByteUtils.bigIntToUnsignedByteArray(s))
         )
       },
-      { case RLPList(rlpChainId, rlpAddress, rlpNonce, rlpV, rlpR, rlpS) =>
-        SetCodeAuthorization(
-          rlpChainId.decodeAs[BigInt]("chainId"),
-          rlpAddress.decodeAs[Address]("address"),
-          rlpNonce.decodeAs[BigInt]("nonce"),
-          rlpV.decodeAs[BigInt]("v"),
-          rlpR.decodeAs[BigInt]("r"),
-          rlpS.decodeAs[BigInt]("s")
-        )
+      {
+        // A tuple is exactly [chainId, address, nonce, yParity, r, s] (go-ethereum types.SetCodeAuthorization). Any
+        // other shape fails the decode of the whole transaction.
+        case RLPList(rlpChainId, rlpAddress, rlpNonce, rlpV, rlpR, rlpS) =>
+          SetCodeAuthorization(
+            decodeAuthorizationInt(rlpChainId, "chainId", maxBytes = 32),
+            decodeAuthorizationAddress(rlpAddress),
+            decodeAuthorizationInt(rlpNonce, "nonce", maxBytes = 8),
+            decodeAuthorizationInt(rlpV, "yParity", maxBytes = 1),
+            decodeAuthorizationInt(rlpR, "r", maxBytes = 32),
+            decodeAuthorizationInt(rlpS, "s", maxBytes = 32)
+          )
+        case other =>
+          RLPException.decodeError("authorization tuple", "expected a list of exactly 6 items", List(other))
       }
     )
+
+  /** An authorization's address is a byte string of exactly 20 bytes, as go-ethereum decodes it into `common.Address`
+    * (rlp decodeByteArray: "input string too short/long"). Any other length, or a list, fails the decode of the whole
+    * transaction. The shared `addressCodec` pads or truncates, so it is not used here.
+    */
+  private[messages] def decodeAuthorizationAddress(item: RLPEncodeable): Address =
+    item match
+      case RLPValue(bytes) if bytes.length == Address.Length => Address(bytes)
+      case RLPValue(bytes) =>
+        RLPException.decodeError(
+          "authorization address",
+          s"must be ${Address.Length} bytes, got ${bytes.length}",
+          List(item)
+        )
+      case other => RLPException.decodeError("authorization address", "expected a byte string", List(other))
+
+  /** An authorization's integer field, decoded as go-ethereum decodes `uint256.Int` (chainId, r, s: at most 32 bytes,
+    * rlp ReadUint256), `uint64` (nonce: at most 8 bytes) and `uint8` (yParity: at most 1 byte) with rlp Stream.uint: a
+    * longer string overflows, and a leading zero byte is not canonical (ErrCanonInt), which covers the single byte 0x00
+    * as well; zero is the empty string. A list fails too. A one-byte value below 0x80 written as a one-byte string (`81
+    * 05`, rlp ErrCanonSize) reads the same as `05` once parsed, so it cannot be told apart here.
+    */
+  private[messages] def decodeAuthorizationInt(item: RLPEncodeable, field: String, maxBytes: Int): BigInt =
+    item match
+      case RLPValue(bytes) if bytes.length > maxBytes =>
+        RLPException.decodeError(
+          s"authorization $field",
+          s"must be at most $maxBytes bytes, got ${bytes.length}",
+          List(item)
+        )
+      case RLPValue(bytes) if bytes.nonEmpty && bytes(0) == 0 =>
+        RLPException.decodeError(s"authorization $field", "non-canonical integer: leading zero byte", List(item))
+      case RLPValue(bytes) => BigInt(1, bytes)
+      case other           => RLPException.decodeError(s"authorization $field", "expected a byte string", List(other))
 
   // ── TYPED TRANSACTION HELPERS ────────────────────────────────────────────────
   // Copied from ETHPackets.TypedTransaction — needed by SignedTransactions and PooledTransactions.
