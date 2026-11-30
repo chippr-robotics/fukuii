@@ -1003,7 +1003,8 @@ object NetworkPeerManagerActor:
         case _ => // Don't log other message types
       updateChainWeight(message)
         .andThen(updateForkAccepted(message, initialPeerWithInfo.peer))
-        .andThen(updateMaxBlock(message, initialPeerWithInfo.peer.id))(initialPeerWithInfo.peerInfo)
+        .andThen(updateMaxBlock(message, initialPeerWithInfo.peer.id))
+        .andThen(updateAdvertisedRange(message))(initialPeerWithInfo.peerInfo)
 
     private def updateChainWeight(message: Message)(initialPeerInfo: PeerInfo): PeerInfo =
       message match
@@ -1041,6 +1042,19 @@ object NetworkPeerManagerActor:
               else initialPeerInfo.withForkAccepted(true)
           newPeerInfoOpt.getOrElse(initialPeerInfo)
 
+        case _ => initialPeerInfo
+
+    /** A BlockRangeUpdate replaces the range the peer advertised (earliest and latest), as go-ethereum's
+      * `BlockRangeUpdatePacket` handling does. The range can move either way: a pruning peer raises its earliest, a
+      * backfilling one lowers it (EIP-7642 states no monotonicity rule). The ChainDownloader reads the range from here
+      * to route backfill requests (B-552).
+      */
+    private def updateAdvertisedRange(message: Message)(initialPeerInfo: PeerInfo): PeerInfo =
+      message match
+        case m: ETHPackets.BlockRangeUpdate =>
+          initialPeerInfo.copy(remoteStatus =
+            initialPeerInfo.remoteStatus.copy(earliestBlock = Some(m.earliestBlock), latestBlock = Some(m.latestBlock))
+          )
         case _ => initialPeerInfo
 
     private def updateMaxBlock(message: Message, peerId: PeerId)(initialPeerInfo: PeerInfo): PeerInfo =
@@ -1378,8 +1392,27 @@ object NetworkPeerManagerActor:
       supportsSnap: Boolean = false,
       capabilities: List[Capability] = List.empty,
       latestBlock: Option[BigInt] = None,
+      earliestBlock: Option[BigInt] = None,
       remoteClientId: String = ""
   ):
+    /** The block range the peer advertised, `(earliest, latest)`: from an eth/69+ Status, refreshed by each
+      * BlockRangeUpdate. `None` for eth/68, which advertises no range (the peer is taken to hold everything up to its
+      * head).
+      */
+    def advertisedRange: Option[(BigInt, BigInt)] =
+      for
+        earliest <- earliestBlock
+        latest <- latestBlock
+      yield (earliest, latest)
+
+    /** False when an eth/69+ peer advertised a range whose earliest block is above `number`: it has pruned that block
+      * and an honest answer is empty. True otherwise, also for a peer with no range (eth/68, which advertises none).
+      * Only the lower bound: a range's latest is a floor on the peer's head, not the head (go-ethereum sends a
+      * BlockRangeUpdate at most once per epoch), so a block above it may well be held.
+      */
+    def mayHoldBlock(number: BigInt): Boolean =
+      !Capability.isEth69Plus(capability) || earliestBlock.forall(_ <= number)
+
     override def toString: String =
       s"RemoteStatus { " +
         s"capability: $capability, " +
@@ -1390,6 +1423,7 @@ object NetworkPeerManagerActor:
         s"supportsSnap: $supportsSnap, " +
         s"capabilities: ${capabilities.mkString("[", ", ", "]")}" +
         s"latestBlock: $latestBlock, " +
+        s"earliestBlock: $earliestBlock, " +
         s"remoteClientId: $remoteClientId" +
         s"}"
 
@@ -1441,6 +1475,7 @@ object NetworkPeerManagerActor:
         supportsSnap,
         capabilities,
         latestBlock = Some(status.latestBlock),
+        earliestBlock = Some(status.earliestBlock),
         remoteClientId = remoteClientId
       )
 

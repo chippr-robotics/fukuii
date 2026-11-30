@@ -203,8 +203,10 @@ class BlockFetcherSpec
 
       // Second part request
       val secondBodiesReplyTo: ActorRef[PeersClient.ResponseMessage] = peersClient.expectMsgPF() {
-        case PeersClient.Request(msg: ETHPackets.GetBlockBodies, _, _, replyTo)
+        case PeersClient.Request(msg: ETHPackets.GetBlockBodies, selector, _, replyTo)
             if msg.hashes == subChain2.map(_.hash) =>
+          // asked of a peer that may hold the first block of the part: one that pruned it is not asked (B-552)
+          selector shouldBe PeersClient.BestPeerHoldingBlock(subChain2.head.number.value, Set.empty)
           replyTo
       }
 
@@ -460,7 +462,8 @@ class BlockFetcherSpec
 
       val (asked, firstSelector, answer) = bodiesRequest()
       asked shouldBe Seq(first.hash.value, second.hash.value)
-      firstSelector shouldBe PeersClient.BestPeer
+      // of a peer that may hold the lowest block wanted: one that has pruned it is not asked (B-552)
+      firstSelector shouldBe PeersClient.BestPeerHoldingBlock(first.number.value, Set.empty)
       // the first is the one its header commits to; the second is a block's body with a transaction and an ommer
       answer ! PeersClient.Response(
         fakePeer,
@@ -472,7 +475,7 @@ class BlockFetcherSpec
       // asked again for the second alone, of a peer that has not answered; then a third time, and no more
       val (askedAgain, againSelector, answerAgain) = bodiesRequest()
       askedAgain shouldBe Seq(second.hash.value)
-      againSelector shouldBe PeersClient.ExcludingPeers(Set(fakePeer.id))
+      againSelector shouldBe PeersClient.BestPeerHoldingBlock(second.number.value, Set(fakePeer.id))
       answerAgain ! PeersClient.Response(fakePeer, ETHPackets.BlockBodies(BigInt(0), Nil))
       val (_, _, answerLast) = bodiesRequest()
       answerLast ! PeersClient.Response(fakePeer, ETHPackets.BlockBodies(BigInt(0), Nil))

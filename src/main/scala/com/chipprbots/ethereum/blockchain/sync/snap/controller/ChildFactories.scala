@@ -11,6 +11,7 @@ import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.blockchain.sync.Blacklist
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
+import com.chipprbots.ethereum.blockchain.sync.LackingTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.ChainDownloader
 import com.chipprbots.ethereum.blockchain.sync.snap.ContractTaskFiles
 import com.chipprbots.ethereum.blockchain.sync.snap.HeaderChainCheck
@@ -248,7 +249,8 @@ trait ChildFactories:
       emptyHeaderBackoff: Option[FiniteDuration] = None,
       nowMs: () => Long = () => System.currentTimeMillis(),
       headerChainCheck: HeaderChainCheck,
-      sharedBlacklist: Option[Blacklist] = None
+      sharedBlacklist: Option[Blacklist] = None,
+      lackingBackoff: FiniteDuration = LackingTracker.DefaultTtl
   ): Behavior[ChainDownloader.Command] =
     ChainDownloader(
       blockchainReader = blockchainReader,
@@ -267,7 +269,8 @@ trait ChildFactories:
       emptyHeaderBackoff = emptyHeaderBackoff,
       nowMs = nowMs,
       headerChainCheck = headerChainCheck,
-      sharedBlacklist = sharedBlacklist
+      sharedBlacklist = sharedBlacklist,
+      lackingBackoff = lackingBackoff
     )
   // scalastyle:on parameter.number
 

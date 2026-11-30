@@ -15,9 +15,8 @@ import scala.util.Success
 
 import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
-import com.chipprbots.ethereum.blockchain.sync.PeersClient.BestPeer
+import com.chipprbots.ethereum.blockchain.sync.PeersClient.BestPeerHoldingBlock
 import com.chipprbots.ethereum.blockchain.sync.PeersClient.BlacklistPeer
-import com.chipprbots.ethereum.blockchain.sync.PeersClient.ExcludingPeers
 import com.chipprbots.ethereum.blockchain.sync.PeersClient.Request
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyCheck
 import com.chipprbots.ethereum.domain.BlockBody
@@ -108,7 +107,10 @@ class AncestorBodiesFetcher(
       parent ! BlockFetcher.AncestorBodiesFetched(context.self, requested, found)
     else
       val msg = ETHPackets.GetBlockBodies(ETHPackets.nextRequestId, wanted.map(_.hash.value))
-      val selector = if answered.isEmpty then BestPeer else ExcludingPeers(answered)
+      // A peer that has answered is not asked again by this fetch, an empty answer included: it is passed over, not
+      // blacklisted, as it may have pruned the history asked for (B-552). The block that decides whether a peer can
+      // answer is the lowest wanted: an eth/69+ peer whose advertised earliest block is above it has pruned it.
+      val selector = BestPeerHoldingBlock(wanted.iterator.map(_.number.value).min, answered)
       val attempt = requests
       requests += 1
       val response = makeRequest(Request.create(msg, selector), RequestNotAnswered, answered, attempt)
