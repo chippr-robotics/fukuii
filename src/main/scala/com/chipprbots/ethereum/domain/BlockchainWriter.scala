@@ -192,6 +192,28 @@ class BlockchainWriter(
   def storeBlockBody(blockHash: BlockHash, blockBody: BlockBody): DataSourceBatchUpdate =
     blockBodiesStorage.put(blockHash.value, blockBody).and(saveTxsLocations(blockHash, blockBody))
 
+  /** `storeBlockBody` for a body the history backfill brings below the head (spec 018 C9 d4, V-W8): with
+    * `fukuii.history.transactions = W` set, a body below `head + 1 - W` is stored WITHOUT its transaction-index rows.
+    * Otherwise the backfill would write, and the un-indexer then delete, about a billion rows on Sepolia, past the
+    * space the window exists to save. With no window (0, the default) it is [[storeBlockBody]].
+    */
+  def storeBackfilledBlockBody(blockHash: BlockHash, number: BigInt, blockBody: BlockBody): DataSourceBatchUpdate =
+    val window = appStateStorage.txIndexWindow
+    if window > 0 && number < (appStateStorage.getBestBlockNumber() + 1 - window).max(1) then
+      blockBodiesStorage.put(blockHash.value, blockBody)
+    else storeBlockBody(blockHash, blockBody)
+
+  /** `body` under the lock that every writer of the canonical index and of the transaction-index rows takes (spec 018
+    * C9 d5, V-B7): [[CanonicalHeadLock]] on the hash layout, where the Engine API, the fork choice, removals and the
+    * imports of a chain serialise on it; the state's head-move lock on the unified layout, where the head moves under
+    * the state's lock and those writers take neither. Never inside `ChainInsertLock` or the per-block gate: the caller
+    * is the history prune's own thread, which holds none.
+    */
+  def underTheHeadMoveLock[A](what: String)(body: => A): A =
+    pathState match
+      case Some(state) => state.lock.locked(what)(body)
+      case None        => CanonicalHeadLock.held(what)(body)
+
   /** `storeBlockBody` for a body built or chosen locally rather than one a validating path just accepted: refuses
     * (throws `IllegalStateException`) a body whose shape contradicts `header` — empty lists under non-empty roots, or a
     * withdrawals field whose presence disagrees with the header (`BlockBody.shapeMismatch`, O(1)). Fails loud because

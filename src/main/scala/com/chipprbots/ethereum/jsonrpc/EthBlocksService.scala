@@ -570,14 +570,29 @@ class EthBlocksService(
     val unprunedCapability =
       CapabilitiesResource(disabled = false, oldestBlock = historyOldest, deleteStrategy = None)
 
+    // The transaction-index window (spec 018 C9 d10, as go-ethereum's `buildCapabilities`): `tx` is a window of the last W
+    // blocks, `max(that, head + 1 - W)`, and receipts, which a lookup by transaction hash reaches through the index, are
+    // bounded by it too. With W = 0, the default, both are the unpruned answer.
+    val window = blockchainReader.txIndexWindow
+    val txCapability =
+      if window == 0 then unprunedCapability
+      else
+        CapabilitiesResource(
+          disabled = false,
+          oldestBlock =
+            if headNumber + 1 <= window then historyOldest else (headNumber + 1 - window).max(historyOldest),
+          deleteStrategy = Some(window)
+        )
+    val receiptsCapability = unprunedCapability.copy(oldestBlock = historyOldest.max(txCapability.oldestBlock))
+
     Right(
       CapabilitiesResponse(
         headNumber = headNumber,
         headHash = headHash,
         state = stateCapability,
-        tx = unprunedCapability,
+        tx = txCapability,
         logs = unprunedCapability,
-        receipts = unprunedCapability,
+        receipts = receiptsCapability,
         blocks = unprunedCapability,
         stateproofs = stateCapability
       )

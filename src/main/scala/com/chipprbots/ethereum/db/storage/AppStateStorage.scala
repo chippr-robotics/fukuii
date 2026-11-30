@@ -1283,6 +1283,89 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
     require(number >= 0, s"${Keys.HistoryEarliest} is a block number, not $number")
     put(Keys.HistoryEarliest, number.toString)
 
+  /** `history.earliest` as the end of a prune writes it (spec 018 C9 d5 (c), decision 6): `<number>:0x<hash>`, the hash
+    * that of the cutoff block the prune ran to. The hash is the positive record that ''everything below the number was
+    * pruned'' ([[getHistoryPrunedTo]]), which a marker with no hash ([[putHistoryEarliest]]'s) never says.
+    */
+  def putHistoryEarliest(number: BigInt, hash: ByteString): DataSourceBatchUpdate =
+    require(number >= 0, s"${Keys.HistoryEarliest} is a block number, not $number")
+    require(hash.length == 32, s"${Keys.HistoryEarliest}'s hash is 32 bytes, not ${hash.length}")
+    put(Keys.HistoryEarliest, s"$number:0x${Hex.toHexString(hash.toArray)}")
+
+  /** The hash `history.earliest` carries, if the marker was written by a prune ([[putHistoryEarliest]] with a hash). */
+  def getHistoryEarliestHash(): Option[ByteString] =
+    get(Keys.HistoryEarliest).flatMap { v =>
+      Option.when(v.contains(':'))(v.dropWhile(_ != ':').drop(1)).flatMap(history.HistoryPolicy.parseHash)
+    }
+
+  /** The block below which a completed prune deleted every body, receipt and transaction-index row: the number of
+    * `history.earliest` when it carries a hash. A marker with no hash (a backfill's, a checkpoint import's) says only
+    * that blocks from it are held, and is no such record.
+    */
+  def getHistoryPrunedTo(): Option[BigInt] =
+    getHistoryEarliestHash().flatMap(_ => getHistoryEarliest())
+
+  /** `history.prune.cursor` (spec 018 C9 d5): the next block the prune visits, written in the batch of the deletes that
+    * end at the block before it. Present from the prune's intent until its end write.
+    */
+  def getHistoryPruneCursor(): Option[BigInt] =
+    get(Keys.HistoryPruneCursor).map(v =>
+      scala.util
+        .Try(BigInt(v))
+        .toOption
+        .filter(_ >= 1)
+        .getOrElse(throw new IllegalStateException(s"AppState ${Keys.HistoryPruneCursor} is not a block number: '$v'"))
+    )
+
+  def putHistoryPruneCursor(next: BigInt): DataSourceBatchUpdate =
+    require(next >= 1, s"${Keys.HistoryPruneCursor} is at least 1: the genesis body is never pruned, not $next")
+    put(Keys.HistoryPruneCursor, next.toString)
+
+  def removeHistoryPruneCursor(): DataSourceBatchUpdate = remove(Keys.HistoryPruneCursor)
+
+  /** `history.compaction.pending` (spec 018 C9 d5 (d)): the next slice of the compaction a prune owes, as `<namespace
+    * index>:<slice>`. Set with the prune's intent, advanced by each compacted slice and removed after the last; never
+    * set without a prune.
+    */
+  def getHistoryCompactionPending(): Option[history.CompactionSlice] =
+    get(Keys.HistoryCompactionPending).map(history.CompactionSlice.decode)
+
+  def putHistoryCompactionPending(next: history.CompactionSlice): DataSourceBatchUpdate =
+    put(Keys.HistoryCompactionPending, next.encode)
+
+  def removeHistoryCompactionPending(): DataSourceBatchUpdate = remove(Keys.HistoryCompactionPending)
+
+  /** `history.txindex.tail` (spec 018 C9 d10): the first block whose transactions are in the index `l`, while a window
+    * is set. None: every held block is indexed.
+    */
+  def getHistoryTxIndexTail(): Option[BigInt] =
+    get(Keys.HistoryTxIndexTail).map(v =>
+      scala.util
+        .Try(BigInt(v))
+        .toOption
+        .filter(_ >= 0)
+        .getOrElse(throw new IllegalStateException(s"AppState ${Keys.HistoryTxIndexTail} is not a block number: '$v'"))
+    )
+
+  def putHistoryTxIndexTail(tail: BigInt): DataSourceBatchUpdate =
+    require(tail >= 0, s"${Keys.HistoryTxIndexTail} is a block number, not $tail")
+    put(Keys.HistoryTxIndexTail, tail.toString)
+
+  def removeHistoryTxIndexTail(): DataSourceBatchUpdate = remove(Keys.HistoryTxIndexTail)
+
+  @volatile private var txIndexWindowValue: BigInt = BigInt(0)
+
+  /** `fukuii.history.transactions` (spec 018 C9 d10): how many recent blocks keep their transactions in the index; 0 is
+    * every held block. Set once at start from the configuration, before any writer runs; read by the backfill's body
+    * store (no `l` rows below `head - W`) and by the un-indexer. Held here for the same reason as [[historyRange]]: one
+    * per datadir, which every writer shares.
+    */
+  def txIndexWindow: BigInt = txIndexWindowValue
+
+  def setTxIndexWindow(window: BigInt): Unit =
+    require(window >= 0, s"fukuii.history.transactions is not negative: $window")
+    txIndexWindowValue = window
+
   /** The range of history this datadir holds, as its readers see it at send time (spec 018 C9, decisions 6 and 8). One
     * per AppState, so every reader and writer of the node shares it; built on first use.
     */
@@ -1372,6 +1455,9 @@ object AppStateStorage:
     val BackfillBestReceipt = "BackfillBestReceipt"
     val HistoryEarliest = "history.earliest"
     val HistoryCutoff = "history.cutoff"
+    val HistoryPruneCursor = "history.prune.cursor"
+    val HistoryCompactionPending = "history.compaction.pending"
+    val HistoryTxIndexTail = "history.txindex.tail"
     val SnapHealInvariant = "snap.heal.invariant"
     val CheckpointImportInProgress = "checkpoint.import.inProgress"
     val CheckpointImportRefused = "checkpoint.import.refused"
