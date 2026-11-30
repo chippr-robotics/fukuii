@@ -248,21 +248,18 @@ class HistoryStartupRefusalSpec extends AnyFlatSpec with Matchers:
     // ── where it runs ─────────────────────────────────────────────────────────────────────────────────────────────────
 
     /** The production node with its history policy refused: every start step it reaches is recorded. */
-    final class RefusedNode(chainName: String, layout: Boolean)
-        extends StdNode(
-          new InstanceConfig(
-            Config.config.withValue("history.chain", ConfigValueFactory.fromAnyRef(chainName)),
-            "history-refusal"
-          )
-        )
+    def refusedConfig(chainName: String, transactions: Int): com.typesafe.config.Config =
+      Config.config
+        .withValue("history.chain", ConfigValueFactory.fromAnyRef(chainName))
+        .withValue("history.transactions", ConfigValueFactory.fromAnyRef(transactions))
+
+    final class RefusedNode(chainName: String, layout: Boolean, transactions: Int = 0)
+        extends StdNode(new InstanceConfig(refusedConfig(chainName, transactions), "history-refusal"))
         with EphemOnLayout:
       def pathLive: Boolean = layout
       // EphemBlockchainTestSetup's provider would put the test suite's shared config back
       override lazy val instanceConfig: InstanceConfig =
-        new InstanceConfig(
-          Config.config.withValue("history.chain", ConfigValueFactory.fromAnyRef(chainName)),
-          "history-refusal"
-        )
+        new InstanceConfig(refusedConfig(chainName, transactions), "history-refusal")
       val steps = new ConcurrentLinkedQueue[String]()
       override lazy val ioRuntime: cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
       implicit override def blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig
@@ -281,6 +278,16 @@ class HistoryStartupRefusalSpec extends AnyFlatSpec with Matchers:
       appState.getHistoryCutoff() shouldBe None
       appState.getBestBlockNumber() shouldBe BigInt(0)
       node.blockchainReader.getBlockHeaderByNumber(0) shouldBe None // no genesis was loaded
+    }
+
+    it should s"set the transaction-index window from history.transactions at the start, before any writer of bodies ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val node = new RefusedNode("spiral-and-more", pathLive, transactions = 2350000)
+      a[EngineApiStartupRefusal] should be thrownBy node.start()
+      node.storagesInstance.storages.appStateStorage.txIndexWindow shouldBe BigInt(2350000)
+      new RefusedNode(
+        "spiral-and-more",
+        pathLive
+      ).storagesInstance.storages.appStateStorage.txIndexWindow shouldBe BigInt(0)
     }
 
     it should s"refuse a canonical header at the cutoff with another hash, through the node's own start ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {

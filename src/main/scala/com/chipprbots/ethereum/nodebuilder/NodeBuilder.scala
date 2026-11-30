@@ -1721,6 +1721,10 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
       added = () => added.current
     )
 
+  /** `fukuii.history.transactions` and `fukuii.history.prune.compaction-pause` (spec 018 C9 d5 and d10). */
+  lazy val historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings =
+    com.chipprbots.ethereum.db.storage.history.HistorySettings.fromConfig(instanceConfig.config)
+
   lazy val syncController: org.apache.pekko.actor.typed.ActorRef[SyncController.Command] =
     val ref = classicSystem
       .spawn(
@@ -1756,7 +1760,11 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
               .map(com.chipprbots.ethereum.blockchain.checkpoint.CheckpointDownloader.client)
               .left
               .map(_.message),
-          txPoolHead = txPoolHead
+          txPoolHead = txPoolHead,
+          historyStores = Some(
+            com.chipprbots.ethereum.db.storage.history.HistoryStores(storagesInstance.storages)
+          ),
+          historySettings = historySettings
         ),
         "sync-controller"
       )

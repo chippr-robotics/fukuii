@@ -687,6 +687,124 @@ class SyncControllerSpec
     storagesInstance.storages.appStateStorage.getPivotOnBranch() shouldBe None
   }
 
+  // Spec 018 C9a PR5 (T297, V-B6): SyncController owns the history prune. It starts with regular sync, on a node with no
+  // SNAP hand-off (a full sync prunes too), only when work is owed; it never runs while SNAP does, and stops on an
+  // escalation and on a re-SNAP.
+  private def seededForPrune(
+      testSetup: TestSetup,
+      head: BigInt
+  ): Vector[com.chipprbots.ethereum.db.storage.history.SeededBlock] =
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.history.*
+    val chain = HistoryChain.seed(blockchainWriter, blockchainConfig.chainId.value, 12)
+    val appState = storagesInstance.storages.appStateStorage
+    appState.recordHistoryCutoff(HistoryCutoff(6, chain(6).hash)).commitSync()
+    appState
+      .putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(chain(12).hash, head))
+      .commit()
+    historyStores = Some(HistoryStores(storagesInstance.storages))
+    chain
+
+  it should "prune beside regular sync on a node with no SNAP hand-off, and start nothing when none is owed (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val before = HistoryPruneRunner.running
+    // history.chain = none: the stores are given, no work is owed, nothing starts
+    historyStores = Some(com.chipprbots.ethereum.db.storage.history.HistoryStores(storagesInstance.storages))
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    someTimePasses()
+    HistoryPruneRunner.running shouldBe before
+    stopNode(syncController)
+  }
+
+  it should "run the prune beside regular sync on a full-synced node, to the end (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val appState = storagesInstance.storages.appStateStorage
+    val chain = seededForPrune(testSetup, head = BigInt(6) + 90000)
+    appState.fastSyncDone().commit()
+    chain.slice(1, 6).foreach(b => storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    eventually {
+      someTimePasses()
+      assert(chain.slice(1, 6).forall(b => storagesInstance.storages.blockBodiesStorage.get(b.hash).isEmpty))
+      assert(appState.getHistoryPruneCursor().isEmpty)
+    }
+    storagesInstance.storages.blockBodiesStorage.get(chain(0).hash) shouldBe defined // the genesis body
+    chain.drop(6).foreach(b => storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
+    appState.getHistoryEarliestHash() shouldBe Some(chain(6).hash)
+    stopNode(syncController)
+  }
+
+  it should "stop the prune on a re-SNAP, and not run it while SNAP runs (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val before = HistoryPruneRunner.running
+    // a head only 20 deep: the guard holds the prune, the maintenance polls
+    seededForPrune(testSetup, head = BigInt(20))
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    eventually {
+      someTimePasses()
+      assert(HistoryPruneRunner.running == before + 1)
+    }
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(BigInt(500), "deadbeef"))
+    eventually {
+      someTimePasses()
+      assert(syncController.children.exists(_.path.name.startsWith("snap-sync")))
+      assert(HistoryPruneRunner.running == before)
+    }
+    stopNode(syncController)
+  }
+
+  it should "stop the prune when the state is given up, before the clear (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
+    import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
+    import com.chipprbots.ethereum.db.storage.pathstate.StateEscalation
+    val before = HistoryPruneRunner.running
+    val record =
+      StateEscalation(1763236800000L, EscalationKind.Unreachable, ByteString(Array.fill[Byte](32)(0x21)), 4001)
+    val port = new EscalationPort(
+      EscalationHandler.Outcome.Escalate(record, Some(GivenUpBranch(4001, record.headHash)), "unreachable")
+    )
+    // the clear is held: the prune is already stopped while the state is being given up
+    val held = new java.util.concurrent.CountDownLatch(1)
+    port.holdTheClear = Some(held)
+    stateEscalation = Some(port)
+    seededForPrune(testSetup, head = BigInt(20))
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    eventually {
+      someTimePasses()
+      assert(HistoryPruneRunner.running == before + 1)
+    }
+    syncControllerErrorsDuring {
+      syncController ! SyncController.WrappedSyncProtocol(escalationRequest)
+      eventually {
+        someTimePasses()
+        assert(HistoryPruneRunner.running == before)
+        assert(port.cleared.isEmpty) // the clear has not finished: it is held
+      }
+    }
+    held.countDown()
+    stopNode(syncController)
+  }
+
   /** B-351: the block a heavier chain leaves this one at (B-346), in the index, and an earlier sync's header download
     * well above it: the stores a hash-layout node has when the importer escalates such a chain.
     */
@@ -4111,10 +4229,19 @@ class SyncControllerSpec
           chainWeightReconcileOn = false,
           stateEscalation = stateEscalation,
           pathLiveSync = pathLiveSync,
-          checkpointHttpClient = checkpointHttpClient
+          checkpointHttpClient = checkpointHttpClient,
+          historyStores = historyStores,
+          historySettings = historySettings
         )
       )
     )
+
+    /** The stores the history prune works on (spec 018 C9a PR5): None, as in the fixtures that prune nothing; set
+      * before the controller is first used.
+      */
+    var historyStores: Option[com.chipprbots.ethereum.db.storage.history.HistoryStores] = None
+    var historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings =
+      com.chipprbots.ethereum.db.storage.history.HistorySettings(BigInt(0), 1.milli)
 
     /** What the controller gives the state up with (spec 018 C5a part 7b): set before the controller is first used. */
     var stateEscalation: Option[SyncController.StateEscalationPort] = None
