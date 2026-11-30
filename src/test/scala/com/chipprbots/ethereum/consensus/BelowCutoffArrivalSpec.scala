@@ -257,6 +257,8 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
       // a cutoff at block 10, which this node has not reached: the blocks up to it are executed to get there
       cutAt(10, ByteString(Array.fill(32)(0x5c.toByte)))
       val b4: Block = payloadOn(chain(3), 3, 4)
+      // its header already held, by hash (as an earlier optimistic newPayload stores it): above the head, it is still run
+      blockchainWriter.storeBlockHeaderByHashOnly(b4.header).commit()
       val ran: Int = executions.get()
       newPayload(b4).status shouldBe Valid
       executions.get() shouldBe ran + 1
