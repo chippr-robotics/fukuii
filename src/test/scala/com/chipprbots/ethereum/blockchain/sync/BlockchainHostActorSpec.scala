@@ -356,14 +356,14 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
   it should "answer eth/70 receipts from below the history cutoff with nothing, and down to it with the prefix" taggedAs (
     UnitTest
   ) in new CutoffSetup:
-    def cutoff = Some(3)
+    def cutoff: Option[Int] = Some(3)
     def receipts70(ns: Int*): Int =
       blockchainHost ! BlockchainHostActor.PeerEventReceived(
         MessageFromPeer(ETHPackets.GetReceipts70(BigInt(9), firstBlockReceiptIndex = 0L, hashes(ns*)), peerId)
       )
       networkPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd].message.underlyingMsg match
         case ETHPackets.Receipts70(_, _, lists) => lists.items.size
-        case other                             => fail(s"not Receipts70: $other")
+        case other                              => fail(s"not Receipts70: $other")
     receipts70(2, 3, 4) shouldBe 0
     receipts70(5, 4, 3, 2) shouldBe 3
 
