@@ -7,6 +7,7 @@ import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 
+import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Timestamp
@@ -54,6 +55,8 @@ object SignedTransactionsFilterActor:
   /** @param headTimestamp
     *   the chain head's timestamp: the stateless filter admits a transaction under the rules of the fork active there.
     *   Read only on ETH-family chains, and at most once per inbound message.
+    * @param disconnectPeer
+    *   drops a peer that broke the protocol: a blob transaction in a Transactions message
     * @param acceptTxs
     *   whether the node takes peer transactions at all ([[TxGossipGate.acceptTxs]]). When it does not, a Transactions
     *   message is dropped before any sender recovery, as go-ethereum's handleTransactions returns at once while
@@ -63,6 +66,7 @@ object SignedTransactionsFilterActor:
       pendingTransactionsManager: ActorRef[PendingTransactionsManager.Command],
       peerEventBus: ActorRef[PeerEventBusCommand],
       headTimestamp: () => Timestamp,
+      disconnectPeer: PeerId => Unit,
       acceptTxs: () => Boolean = () => true
   ): Behavior[Command] = Behaviors.setup { context =>
 
@@ -162,6 +166,19 @@ object SignedTransactionsFilterActor:
 
     Behaviors.receiveMessage {
       case PeerSignedTransactions(_, _) if !acceptTxs() =>
+        Behaviors.same
+
+      // A blob transaction travels only in PooledTransactions, with its sidecar. In a Transactions message it is a
+      // protocol violation: the whole message is dropped and so is the peer (go-ethereum eth/handler_eth.go
+      // handleTransactions, "disallowed broadcast blob transaction"). Checked before any sender recovery.
+      case PeerSignedTransactions(SignedTransactions(newTransactions), peerId)
+          if newTransactions.exists(_.tx.isInstanceOf[BlobTransaction]) =>
+        context.log.info(
+          "Peer {} sent a blob transaction in a Transactions message; dropping the message ({} txs) and the peer",
+          peerId,
+          newTransactions.size
+        )
+        disconnectPeer(peerId)
         Behaviors.same
 
       case PeerSignedTransactions(SignedTransactions(newTransactions), peerId) =>

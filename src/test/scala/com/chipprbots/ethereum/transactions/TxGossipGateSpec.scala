@@ -77,7 +77,7 @@ class TxGossipGateSpec
   private def spawnFilter(accept: () => Boolean) =
     val ptm = createTestProbe[PendingTransactionsManager.Command]()
     val bus = createTestProbe[PeerEventBusActor.Command]()
-    val filter = spawn(SignedTransactionsFilterActor(ptm.ref, bus.ref, () => Timestamp.Zero, accept))
+    val filter = spawn(SignedTransactionsFilterActor(ptm.ref, bus.ref, () => Timestamp.Zero, _ => (), accept))
     (ptm, filter)
 
   "SignedTransactionsFilterActor" should "drop a peer's Transactions message, unrecovered, while the node is not synced" taggedAs (

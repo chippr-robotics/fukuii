@@ -180,7 +180,13 @@ object PendingTransactionsManager:
 
     // Spawn STFA as a child with a bounded mailbox (backpressure from network layer)
     context.spawn(
-      SignedTransactionsFilterActor(context.self, peerEventBus, () => headTimestamp(), () => txGossipGate.acceptTxs),
+      SignedTransactionsFilterActor(
+        context.self,
+        peerEventBus,
+        () => headTimestamp(),
+        peerId => peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId),
+        () => txGossipGate.acceptTxs
+      ),
       "stfa",
       MailboxSelector.bounded(50000)
     )
