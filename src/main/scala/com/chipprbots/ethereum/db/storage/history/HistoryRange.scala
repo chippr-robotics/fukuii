@@ -10,7 +10,8 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 /** The part of the chain whose bodies and receipts this node holds (spec 018 C9, decision 6): every block from
   * `max(cutoff, lowestHeld)` to the head.
   *
-  *   - `cutoff`: below it history is not kept by policy. Fixed at 0 until a policy exists (spec 018 C9a PR3).
+  *   - `cutoff`: below it history is not kept by policy: the recorded `history.cutoff` ([[HistoryCutoff]]), 0 with none
+  *     recorded.
   *   - `lowestHeld` (L): the lowest block from which every block to the head has its body and its receipts. L is read
   *     from what the node recorded, and '''absence of evidence means "not held"''': a SNAP hand-off at P or a
   *     checkpoint import at C holds nothing below P + 1 (C + 1) until the `history.earliest` marker says the history
@@ -62,12 +63,12 @@ object HistoryRange:
     /** Receipts lag bodies, so a block is held below a pivot only where both cursors have passed it. */
     def backfilledTo: BigInt = bodyCursor.min(receiptCursor)
 
-  /** The cutoff while no policy exists: nothing is cut off (spec 018 C9a PR1; PR3 reads the recorded one). */
+  /** The cutoff of a datadir that recorded none: nothing is cut off. */
   val NoCutoff: BigInt = BigInt(0)
 
   def evidence(appState: AppStateStorage): Evidence =
     Evidence(
-      cutoff = NoCutoff,
+      cutoff = appState.historyFloor,
       snapDone = appState.isSnapSyncDone(),
       snapPivot = appState.getSnapSyncPivotBlock(),
       earliestMarker = appState.getHistoryEarliest(),

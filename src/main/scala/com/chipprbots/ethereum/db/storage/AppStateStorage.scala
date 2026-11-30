@@ -1165,32 +1165,69 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   def removeBackfillTargetHash(): DataSourceBatchUpdate =
     remove(Keys.BackfillTargetHash)
 
-  /** Highest block number N such that every block from 1 to N has a `storeBlockBody` commit on disk — a verified
-    * contiguous prefix (`ChainDownloader.advanceBodyCursor`, #33), not merely the highest individual body that has ever
-    * been stored (bodies land out of order across concurrent peers). May lag the header cursor.
+  /** Highest block number N such that every block from the history floor to N has a `storeBlockBody` commit on disk — a
+    * verified contiguous prefix (`ChainDownloader.advanceBodyCursor`, #33), not merely the highest individual body that
+    * has ever been stored (bodies land out of order across concurrent peers). May lag the header cursor. The floor is
+    * the recorded history cutoff ([[historyFloor]], spec 018 C9 d4), 1 with none: with none recorded this is "every
+    * block from 1 to N", as it always was.
     *
-    * "Every block from 1 to N" is only as trustworthy as the header cursor it walks against: `advanceBodyCursor` checks
-    * a block's body via its header, so a gap in the HEADERS themselves (see `getBackfillBestHeader`'s doc) bounds how
-    * far this can validly advance too, not just how far bodies happen to be fetched.
+    * "Every block from the floor to N" is only as trustworthy as the header cursor it walks against:
+    * `advanceBodyCursor` checks a block's body via its header, so a gap in the HEADERS themselves (see
+    * `getBackfillBestHeader`'s doc) bounds how far this can validly advance too, not just how far bodies happen to be
+    * fetched.
+    *
+    * Read as `max(stored, floor - 1)` (V-B5): a value written before the cutoff was recorded (a pre-C9a datadir, a
+    * point set mid-backfill, a key removed by [[clearBackfillCursors]]) must not send the backfill below the floor.
     */
   def getBackfillBestBody(): BigInt =
-    getBigInt(Keys.BackfillBestBody)
+    atTheFloor(getBigInt(Keys.BackfillBestBody))
 
+  /** Stores `max(floor - 1, n)` (V-B5): no writer of the cursor (a reset to 0, a rewind, a repair's re-arm, a clear's
+    * set-back) puts it below the history floor.
+    */
   def putBackfillBestBody(n: BigInt): DataSourceBatchUpdate =
-    put(Keys.BackfillBestBody, n.toString)
+    put(Keys.BackfillBestBody, atTheFloor(n).toString)
 
-  /** Highest block number N such that every block from 1 to N has a `storeReceipts` commit on disk — a verified
-    * contiguous prefix (`ChainDownloader.advanceReceiptCursor`, #33), not merely the highest individual receipt set
-    * that has ever been stored. May lag the body cursor.
+  /** Highest block number N such that every block from the history floor to N has a `storeReceipts` commit on disk — a
+    * verified contiguous prefix (`ChainDownloader.advanceReceiptCursor`, #33), not merely the highest individual
+    * receipt set that has ever been stored. May lag the body cursor. Floored on read and write as
+    * [[getBackfillBestBody]].
     *
     * Same header-contiguity caveat as `getBackfillBestBody`'s doc: this cursor's own scan is only as trustworthy as the
     * headers it checks against.
     */
   def getBackfillBestReceipt(): BigInt =
-    getBigInt(Keys.BackfillBestReceipt)
+    atTheFloor(getBigInt(Keys.BackfillBestReceipt))
 
   def putBackfillBestReceipt(n: BigInt): DataSourceBatchUpdate =
-    put(Keys.BackfillBestReceipt, n.toString)
+    put(Keys.BackfillBestReceipt, atTheFloor(n).toString)
+
+  /** `max(n, floor - 1)`: a body or receipt cursor never names a block below the one under the history floor. */
+  private def atTheFloor(n: BigInt): BigInt = n.max(historyFloor - 1)
+
+  /** The history cutoff this datadir recorded (spec 018 C9, decisions 1 and 3): the first block whose body and receipts
+    * it keeps, and the hash that identifies it. Written at start when a cutoff is configured (and, with `pivot`, at the
+    * hand-off), always with the cursors raised in the same batch ([[recordHistoryCutoff]]). Kept with `none` too: a
+    * datadir does not fetch back what it did not keep. Not among [[stateClearRemovals]] (V-W5): it survives an
+    * escalation's clear.
+    */
+  def getHistoryCutoff(): Option[history.HistoryCutoff] =
+    get(Keys.HistoryCutoff).map(history.HistoryCutoff.decode)
+
+  /** The first block the backfill fetches and stores bodies and receipts for (spec 018 C9 d4): the recorded cutoff, or
+    * 0 when none is recorded (`none` on a datadir that never had one).
+    */
+  def historyFloor: BigInt = getHistoryCutoff().fold(BigInt(0))(_.number)
+
+  /** The write that records `cutoff`, with the body and receipt cursors raised to `cutoff - 1` in the same batch (V-B5:
+    * every write that records a cutoff raises them). The cursors are written as stored values, not read through the
+    * floor, so the batch is right whatever cutoff was recorded before it.
+    */
+  def recordHistoryCutoff(cutoff: history.HistoryCutoff): DataSourceBatchUpdate =
+    val under = cutoff.number - 1
+    put(Keys.HistoryCutoff, cutoff.encode)
+      .and(put(Keys.BackfillBestBody, getBigInt(Keys.BackfillBestBody).max(under).toString))
+      .and(put(Keys.BackfillBestReceipt, getBigInt(Keys.BackfillBestReceipt).max(under).toString))
 
   /** Clear all backfill cursors + target. A full reset — no code currently calls this on the "backfill just finished,
     * still-alive downloader may run again" path (see `removeBackfillTarget`); this remains for a genuine fresh-start
@@ -1255,6 +1292,7 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
     * target. `SyncController.start()` uses this to spawn a standalone `ChainDownloader` alongside regular sync.
     */
   def needsBackfillResume(): Boolean =
+    // the body and receipt cursors are read through the history floor: below it nothing is to be resumed (spec 018 C9 d4)
     if !isSnapSyncDone() then false
     else
       val target = getBackfillTarget()
@@ -1333,6 +1371,7 @@ object AppStateStorage:
     val BackfillBestBody = "BackfillBestBody"
     val BackfillBestReceipt = "BackfillBestReceipt"
     val HistoryEarliest = "history.earliest"
+    val HistoryCutoff = "history.cutoff"
     val SnapHealInvariant = "snap.heal.invariant"
     val CheckpointImportInProgress = "checkpoint.import.inProgress"
     val CheckpointImportRefused = "checkpoint.import.refused"

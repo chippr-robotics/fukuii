@@ -121,6 +121,15 @@ class AdvertisedEarliestSpec extends AnyFlatSpec with Matchers:
     appState.getHistoryEarliest() shouldBe Some(0)
   }
 
+  it should "keep a recorded history cutoff through a clear of the state, so it survives an escalation (T330, V-W5)" taggedAs UnitTest in {
+    val appState = fresh()
+    val cutoff = HistoryCutoff(BigInt(1450409), org.apache.pekko.util.ByteString(Array.fill(32)(0x22.toByte)))
+    appState.recordHistoryCutoff(cutoff).commit()
+    appState.stateClearRemovals(None).commit()
+    appState.getHistoryCutoff() shouldBe Some(cutoff)
+    appState.historyFloor shouldBe BigInt(1450409)
+  }
+
   it should "be C + 1 after a checkpoint import that recorded its block" taggedAs UnitTest in {
     val appState = fresh()
     // what CheckpointImporter's final batch writes: done, no pivot, the best block C and history.earliest = C + 1
