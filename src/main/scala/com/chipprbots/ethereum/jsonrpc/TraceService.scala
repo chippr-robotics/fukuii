@@ -172,6 +172,7 @@ class TraceService(
     StateRead
       .reading {
         for
+          _ <- cutoffFirst(req.block) // spec 018 C9 d7: 4444 below the history cutoff
           resolved <- resolveBlock(req.block)
           block = resolved.block
           parentHeader <- blockchainReader

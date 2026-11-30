@@ -233,6 +233,7 @@ class DebugTracingService(
     StateRead
       .reading {
         for
+          _ <- cutoffFirstByHash(req.blockHash) // spec 018 C9 d7: 4444 below the history cutoff
           block <- blockchainReader
             .getBlockByHash(BlockHash(req.blockHash))
             .toRight(JsonRpcError.LogicError(s"Block not found for hash ${req.blockHash.toHex}"))
@@ -253,6 +254,7 @@ class DebugTracingService(
     StateRead
       .reading {
         for
+          _ <- cutoffFirst(req.block) // spec 018 C9 d7: 4444 below the history cutoff
           resolved <- resolveBlock(req.block)
           result <- traceAllTxsInBlock(resolved.block, req.config)
         yield TraceBlockByNumberResponse(result)

@@ -112,7 +112,11 @@ class EthFilterService(
     else
       // Resolve block numbers for range validation
       val bestBlockNum = blockchainReader.getBestBlockNumber
-      val fromNum = fromBlock.collect { case BlockParam.WithNumber(n) => n }.getOrElse(BigInt(0))
+      val fromNum = fromBlock match
+        case Some(BlockParam.WithNumber(n)) => n
+        // `earliest` is the first block kept (spec 018 C9 d7, Cd-C9), as FilterManager resolves it
+        case Some(BlockParam.Earliest) => blockchainReader.historyRange.current.cutoff
+        case _                         => BigInt(0)
       val toNum = toBlock.collect { case BlockParam.WithNumber(n) => n }.getOrElse(bestBlockNum)
 
       // Validate: block range must not exceed current head

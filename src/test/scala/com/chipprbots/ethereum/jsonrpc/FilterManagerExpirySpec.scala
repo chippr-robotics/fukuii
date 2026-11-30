@@ -91,6 +91,14 @@ class FilterManagerExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       appState.putSnapSyncPivotBlock(pivot).and(appState.snapSyncDone()).commit()
       appState.historyRange.refresh()
 
+    /** The history cutoff at block `n`, as the start-up check records it (spec 018 C9a PR3). */
+    def cutAt(n: Int): Unit =
+      val appState = storagesInstance.storages.appStateStorage
+      appState
+        .recordHistoryCutoff(com.chipprbots.ethereum.db.storage.history.HistoryCutoff(n, headers(n).hash.value))
+        .commit()
+      appState.historyRange.refresh()
+
   class FilterSetup extends Chain:
     val held = new AtomicReference[HistoryRange](HistoryRange.Full)
     val filterConfig: FilterConfig = new FilterConfig:
@@ -242,6 +250,61 @@ class FilterManagerExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     ethFilterService.getLogs(req).unsafeRunSync().map(_.filterLogs.logs.map(_.blockNumber)) shouldBe Right(
       Seq(BigInt(3))
     )
+
+  behavior of "the range methods below the history cutoff (T299, PR3)"
+
+  private val Pruned = JsonRpcError.PrunedHistory
+
+  it should "refuse eth_getLogs from below the cutoff whole with 4444, not clipped, also a range that ends below it" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new FilterSetup:
+    held.set(HistoryRange(cutoff = 3, lowestHeld = 3))
+    getLogs(1, 6) shouldBe LogsUnavailable(Pruned)
+    getLogs(1, 2) shouldBe LogsUnavailable(Pruned)
+    getLogs(3, 6) match
+      case LogFilterLogs(logs) => logs.map(_.blockNumber).distinct shouldBe Seq(3, 4, 5, 6).map(BigInt(_))
+      case other               => fail(s"not answered: $other")
+
+  it should "create a filter from below the cutoff (not refused at creation), then refuse its logs with 4444" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new FilterSetup:
+    held.set(HistoryRange(cutoff = 3, lowestHeld = 3))
+    val id: BigInt = newFilter(1, BlockParam.Latest)
+    filterLogs(id) shouldBe LogsUnavailable(Pruned)
+    ethFilterService.getFilterLogs(GetFilterLogsRequest(id)).unsafeRunSync() shouldBe Left(Pruned)
+
+  it should "refuse a blockHash filter below the cutoff, by its header, with 4444" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new FilterSetup:
+    held.set(HistoryRange(cutoff = 3, lowestHeld = 3))
+    val req: GetLogsRequest = GetLogsRequest(Filter(None, None, None, Nil, blockHash = Some(headers(2).hash.value)))
+    ethFilterService.getLogs(req).unsafeRunSync() shouldBe Left(Pruned)
+  )
+
+  it should "resolve earliest to the cutoff" taggedAs (UnitTest, RPCTest) in new FilterSetup:
+    held.set(HistoryRange(cutoff = 3, lowestHeld = 3))
+    val probe: TestProbe[LogsReply] = createTestProbe[LogsReply]()
+    filterManager ! FilterManager.GetLogs(
+      Some(BlockParam.Earliest),
+      Some(BlockParam.WithNumber(6)),
+      None,
+      Nil,
+      probe.ref
+    )
+    probe.receiveMessage() match
+      case LogFilterLogs(logs) => logs.map(_.blockNumber).min shouldBe BigInt(3)
+      case other               => fail(s"not answered: $other")
+
+  it should "refuse trace_filter from below the cutoff, resolved by header, with 4444, tracing nothing" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TraceSetup:
+    cutAt(3)
+    ledger.advanceWorldToTx.expects(*, *, *, *).never()
+    traceFilter(BlockParam.WithNumber(1), BlockParam.WithNumber(6)) shouldBe Left(Pruned)
 
   class TraceSetup extends Chain:
     val ledger: StxLedger = mock[StxLedger]

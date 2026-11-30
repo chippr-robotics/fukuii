@@ -194,7 +194,7 @@ object FilterManager:
         case BlockParam.WithNumber(blockNumber) => blockNumber
         case BlockParam.WithHash(hash, _) =>
           blockchainReader.getBlockHeaderByHash(BlockHash(hash)).map(_.number.value).getOrElse(bestBlockNumber)
-        case BlockParam.Earliest  => 0
+        case BlockParam.Earliest  => historyRange().cutoff // spec 018 C9 d7 (Cd-C9): the first block kept
         case BlockParam.Latest    => bestBlockNumber
         case BlockParam.Safe      => bestBlockNumber
         case BlockParam.Finalized => bestBlockNumber

@@ -175,8 +175,10 @@ class EthBlocksService(
     */
   def getBlockTransactionCountByHash(request: TxCountByBlockHashRequest): ServiceResponse[TxCountByBlockHashResponse] =
     IO {
-      val txsCount = blockchainReader.getBlockBodyByHash(BlockHash(request.blockHash)).map(_.transactionList.size)
-      Right(TxCountByBlockHashResponse(txsCount))
+      cutoffFirstByHash(request.blockHash).map { _ =>
+        val txsCount = blockchainReader.getBlockBodyByHash(BlockHash(request.blockHash)).map(_.transactionList.size)
+        TxCountByBlockHashResponse(txsCount)
+      }
     }
 
   /** Implements the eth_getBlockByHash method that fetches a requested block.
@@ -187,6 +189,10 @@ class EthBlocksService(
     *   the block requested or None if the client doesn't have the block
     */
   def getByBlockHash(request: BlockByBlockHashRequest): ServiceResponse[BlockByBlockHashResponse] = IO {
+    cutoffFirstByHash(request.blockHash).map(_ => blockByHash(request))
+  }
+
+  private def blockByHash(request: BlockByBlockHashRequest): BlockByBlockHashResponse =
     val BlockByBlockHashRequest(blockHash, fullTxs) = request
     val blockOpt =
       blockchainReader.getBlockByHash(BlockHash(blockHash)).orElse(blockQueue.getBlockByHash(BlockHash(blockHash)))
@@ -210,8 +216,7 @@ class EthBlocksService(
         blockOpt.map(block =>
           BlockResponse(block, weight, fullTxs = fullTxs, emitTotalDifficulty = emitTotalDifficulty)
         )
-    Right(BlockByBlockHashResponse(blockResponseOpt))
-  }
+    BlockByBlockHashResponse(blockResponseOpt)
 
   /** Implements the eth_getBlockByNumber method that fetches a requested block.
     *
@@ -222,7 +227,7 @@ class EthBlocksService(
     */
   def getBlockByNumber(request: BlockByNumberRequest): ServiceResponse[BlockByNumberResponse] = IO {
     val BlockByNumberRequest(blockParam, fullTxs) = request
-    val blockResponseOpt =
+    lazy val blockResponseOpt =
       resolveBlock(blockParam).toOption.map { case ResolvedBlock(block, pending) =>
         val weight = blockchainReader.getChainWeightByHash(block.header.hash)
         BlockResponse(
@@ -233,7 +238,7 @@ class EthBlocksService(
           emitTotalDifficulty = emitTotalDifficulty
         )
       }
-    Right(BlockByNumberResponse(blockResponseOpt))
+    cutoffFirst(blockParam).map(_ => BlockByNumberResponse(blockResponseOpt))
   }
 
   /** Implements eth_getHeaderByHash: the block header as the eth_getBlockByHash object minus the body-derived fields
@@ -269,8 +274,10 @@ class EthBlocksService(
       req: GetBlockTransactionCountByNumberRequest
   ): ServiceResponse[GetBlockTransactionCountByNumberResponse] =
     IO {
-      resolveBlock(req.block).map { case ResolvedBlock(block, _) =>
-        GetBlockTransactionCountByNumberResponse(block.body.transactionList.size)
+      cutoffFirst(req.block).flatMap { _ =>
+        resolveBlock(req.block).map { case ResolvedBlock(block, _) =>
+          GetBlockTransactionCountByNumberResponse(block.body.transactionList.size)
+        }
       }
     }
 
@@ -287,17 +294,17 @@ class EthBlocksService(
       request: UncleByBlockHashAndIndexRequest
   ): ServiceResponse[UncleByBlockHashAndIndexResponse] = IO {
     val UncleByBlockHashAndIndexRequest(blockHash, uncleIndex) = request
-    val uncleHeaderOpt = blockchainReader
+    lazy val uncleHeaderOpt = blockchainReader
       .getBlockBodyByHash(BlockHash(blockHash))
       .flatMap { body =>
         if uncleIndex >= 0 && uncleIndex < body.uncleNodesList.size then
           Some(body.uncleNodesList.apply(uncleIndex.toInt))
         else None
       }
-    val weight = uncleHeaderOpt.flatMap(uncleHeader => blockchainReader.getChainWeightByHash(uncleHeader.hash))
+    lazy val weight = uncleHeaderOpt.flatMap(uncleHeader => blockchainReader.getChainWeightByHash(uncleHeader.hash))
 
     // The block in the response will not have any txs or uncles
-    val uncleBlockResponseOpt = uncleHeaderOpt.map { uncleHeader =>
+    lazy val uncleBlockResponseOpt = uncleHeaderOpt.map { uncleHeader =>
       BlockResponse(
         Block(uncleHeader, BlockBody(Nil, Nil)),
         weight,
@@ -305,7 +312,7 @@ class EthBlocksService(
         emitTotalDifficulty = emitTotalDifficulty
       )
     }
-    Right(UncleByBlockHashAndIndexResponse(uncleBlockResponseOpt))
+    cutoffFirstByHash(blockHash).map(_ => UncleByBlockHashAndIndexResponse(uncleBlockResponseOpt))
   }
 
   /** Implements the eth_getUncleByBlockNumberAndIndex method that fetches an uncle from a certain index in a requested
@@ -321,7 +328,7 @@ class EthBlocksService(
       request: UncleByBlockNumberAndIndexRequest
   ): ServiceResponse[UncleByBlockNumberAndIndexResponse] = IO {
     val UncleByBlockNumberAndIndexRequest(blockParam, uncleIndex) = request
-    val uncleBlockResponseOpt = resolveBlock(blockParam).toOption
+    lazy val uncleBlockResponseOpt = resolveBlock(blockParam).toOption
       .flatMap { case ResolvedBlock(block, pending) =>
         if uncleIndex >= 0 && uncleIndex < block.body.uncleNodesList.size then
           val uncleHeader = block.body.uncleNodesList.apply(uncleIndex.toInt)
@@ -339,15 +346,17 @@ class EthBlocksService(
         else None
       }
 
-    Right(UncleByBlockNumberAndIndexResponse(uncleBlockResponseOpt))
+    cutoffFirst(blockParam).map(_ => UncleByBlockNumberAndIndexResponse(uncleBlockResponseOpt))
   }
 
   def getUncleCountByBlockNumber(
       req: GetUncleCountByBlockNumberRequest
   ): ServiceResponse[GetUncleCountByBlockNumberResponse] =
     IO {
-      resolveBlock(req.block).map { case ResolvedBlock(block, _) =>
-        GetUncleCountByBlockNumberResponse(block.body.uncleNodesList.size)
+      cutoffFirst(req.block).flatMap { _ =>
+        resolveBlock(req.block).map { case ResolvedBlock(block, _) =>
+          GetUncleCountByBlockNumberResponse(block.body.uncleNodesList.size)
+        }
       }
     }
 
@@ -355,17 +364,19 @@ class EthBlocksService(
       req: GetUncleCountByBlockHashRequest
   ): ServiceResponse[GetUncleCountByBlockHashResponse] =
     IO {
-      blockchainReader.getBlockBodyByHash(BlockHash(req.blockHash)) match
-        case Some(blockBody) =>
-          Right(GetUncleCountByBlockHashResponse(blockBody.uncleNodesList.size))
-        case None =>
-          Left(
-            JsonRpcError.InvalidParams(s"Block with hash ${Hex.toHexString(req.blockHash.toArray[Byte])} not found")
-          )
+      cutoffFirstByHash(req.blockHash).flatMap { _ =>
+        blockchainReader.getBlockBodyByHash(BlockHash(req.blockHash)) match
+          case Some(blockBody) =>
+            Right(GetUncleCountByBlockHashResponse(blockBody.uncleNodesList.size))
+          case None =>
+            Left(
+              JsonRpcError.InvalidParams(s"Block with hash ${Hex.toHexString(req.blockHash.toArray[Byte])} not found")
+            )
+      }
     }
 
   def getBlockReceipts(req: GetBlockReceiptsRequest): ServiceResponse[GetBlockReceiptsResponse] = IO {
-    val result = resolveBlock(req.block).toOption.flatMap { case ResolvedBlock(block, _) =>
+    lazy val result = resolveBlock(req.block).toOption.flatMap { case ResolvedBlock(block, _) =>
       blockchainReader.getReceiptsByHash(block.header.hash).map { receipts =>
         var baseLogIndex = 0
         block.body.transactionList.zip(receipts).zipWithIndex.map { case ((stx, receipt), idx) =>
@@ -379,7 +390,7 @@ class EthBlocksService(
         }
       }
     }
-    Right(GetBlockReceiptsResponse(result))
+    cutoffFirst(req.block).map(_ => GetBlockReceiptsResponse(result))
   }
 
   def feeHistory(req: FeeHistoryRequest): ServiceResponse[FeeHistoryResponse] = IO {
@@ -391,6 +402,10 @@ class EthBlocksService(
       else gasPriceOracle.config.maxHeaderHistory
     val count = req.blockCount.min(maxHistory).toInt
     val oldestBlock = (newestBlockNum - count + 1).max(0)
+    // With reward percentiles every block's body and receipts are read: a range from below the history cutoff is
+    // refused with 4444, as go-ethereum's block lookup answers (spec 018 C9 d7). Without them, headers only.
+    val rewardsBelowTheCutoff =
+      req.rewardPercentiles.exists(_.nonEmpty) && count > 0 && oldestBlock < historyCutoff
 
     val baseFees = (oldestBlock.toLong to (newestBlockNum + 1).toLong).map { num =>
       blockchainReader.getBlockHeaderByNumber(num).flatMap(_.baseFee).getOrElse(BigInt(0))
@@ -464,16 +479,18 @@ class EthBlocksService(
     }
     val returned: Int = rewardsPrefix.fold(gasUsedRatios.size)(_.size)
 
-    Right(
-      FeeHistoryResponse(
-        oldestBlock = oldestBlock,
-        baseFeePerGas = if returned == 0 then Seq.empty else baseFees.take(returned + 1),
-        gasUsedRatio = gasUsedRatios.take(returned),
-        reward = rewardsPrefix,
-        baseFeePerBlobGas = if returned == 0 then Seq.empty else blobBaseFees.take(returned + 1),
-        blobGasUsedRatio = blobGasUsedRatios.take(returned)
+    if rewardsBelowTheCutoff then Left(JsonRpcError.PrunedHistory)
+    else
+      Right(
+        FeeHistoryResponse(
+          oldestBlock = oldestBlock,
+          baseFeePerGas = if returned == 0 then Seq.empty else baseFees.take(returned + 1),
+          gasUsedRatio = gasUsedRatios.take(returned),
+          reward = rewardsPrefix,
+          baseFeePerBlobGas = if returned == 0 then Seq.empty else blobBaseFees.take(returned + 1),
+          blobGasUsedRatio = blobGasUsedRatios.take(returned)
+        )
       )
-    )
   }
 
   def maxPriorityFeePerGas(@unused req: MaxPriorityFeePerGasRequest): ServiceResponse[MaxPriorityFeePerGasResponse] =
@@ -546,7 +563,12 @@ class EthBlocksService(
           deleteStrategy = Some(BigInt(history))
         )
 
-    val unprunedCapability = CapabilitiesResource(disabled = false, oldestBlock = BigInt(0), deleteStrategy = None)
+    // With a history cutoff recorded, the history kept starts at max(cutoff, L) (spec 018 C9 d7, Cd-C8), so a router
+    // sends no query into the cutoff or the gap. With none recorded the answer is today's 0 (`none` is inert, d11).
+    val range = blockchainReader.historyRange.current
+    val historyOldest = if range.cutoff > 0 then range.earliest else BigInt(0)
+    val unprunedCapability =
+      CapabilitiesResource(disabled = false, oldestBlock = historyOldest, deleteStrategy = None)
 
     Right(
       CapabilitiesResponse(
@@ -563,10 +585,10 @@ class EthBlocksService(
   }
 
   def getRawBlock(req: GetRawBlockRequest): ServiceResponse[GetRawBlockResponse] = IO {
-    val raw = resolveBlock(req.block).toOption.map { case ResolvedBlock(block, _) =>
+    lazy val raw = resolveBlock(req.block).toOption.map { case ResolvedBlock(block, _) =>
       ByteString(rlp.encode(block.toRLPEncodable))
     }
-    Right(GetRawBlockResponse(raw))
+    cutoffFirst(req.block).map(_ => GetRawBlockResponse(raw))
   }
 
   def getRawHeader(req: GetRawHeaderRequest): ServiceResponse[GetRawHeaderResponse] = IO {
@@ -578,10 +600,10 @@ class EthBlocksService(
 
   def getRawReceipts(req: GetRawReceiptsRequest): ServiceResponse[GetRawReceiptsResponse] = IO {
     import com.chipprbots.ethereum.blockchain.sync.codec.ReceiptCodecs.*
-    val raw = resolveBlock(req.block).toOption.flatMap { case ResolvedBlock(block, _) =>
+    lazy val raw = resolveBlock(req.block).toOption.flatMap { case ResolvedBlock(block, _) =>
       blockchainReader.getReceiptsByHash(block.header.hash).map { receipts =>
         receipts.map(r => ByteString(r.toBytes))
       }
     }
-    Right(GetRawReceiptsResponse(raw))
+    cutoffFirst(req.block).map(_ => GetRawReceiptsResponse(raw))
   }
