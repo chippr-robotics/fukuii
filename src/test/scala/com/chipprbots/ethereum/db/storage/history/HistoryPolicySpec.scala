@@ -8,7 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Hex
@@ -123,19 +123,23 @@ class HistoryPolicySpec extends AnyFlatSpec with Matchers:
       }
   }
 
-  it should "be the chain files of go-ethereum's networks: each genesis is the one its table is keyed by" taggedAs UnitTest in {
-    gethGenesis.foreach { case (chain, expected) =>
-      withClue(s"$chain: ") {
-        val node = new EphemBlockchainTestSetup {}
-        given BlockchainConfig = shipped(chain)
-        GenesisDataLoader
-          .over(node.blockchainReader, node.blockchainWriter, node.storagesInstance.storages)
-          .loadGenesisData()
-        val genesis = node.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis loaded"))
-        Hex.toHexString(genesis.hash.value.toArray) shouldBe expected
+  // The genesis is loaded as a node loads it, on each state layout (the only case of this spec that reads a store)
+  for layout <- EphemOnLayout.Both do
+    it should s"be the chain files of go-ethereum's networks: each genesis is the one its table is keyed by ${EphemOnLayout
+        .name(layout)}" taggedAs UnitTest in {
+      gethGenesis.foreach { case (chain, expected) =>
+        withClue(s"$chain: ") {
+          val node = new EphemOnLayout:
+            def pathLive: Boolean = layout
+          given BlockchainConfig = shipped(chain)
+          GenesisDataLoader
+            .over(node.blockchainReader, node.blockchainWriter, node.storagesInstance.storages)
+            .loadGenesisData()
+          val genesis = node.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis loaded"))
+          Hex.toHexString(genesis.hash.value.toArray) shouldBe expected
+        }
       }
     }
-  }
 
   it should "say the mainnet merge point is go-ethereum's, the terminal proof-of-work block" taggedAs UnitTest in {
     // Beacon's T294 note, checked 2026-11-30 against a public mainnet endpoint (eth_getBlockByNumber): block 15,537,393
@@ -208,6 +212,17 @@ class HistoryPolicySpec extends AnyFlatSpec with Matchers:
     loading(s"""merge { hash = "0x${"ab" * 32}" }""").getMessage should include("has no number")
     loading("""merge { number = "5", hash = "0x1234" }""").getMessage should include("32-byte block hash")
     loading(s"""merge { number = "0", hash = "0x${"ab" * 32}" }""").getMessage should include("above the genesis")
+  }
+
+  "HistoryCutoff.contradictedBy" should "be a header at the checked block with another hash, and nothing else" taggedAs UnitTest in {
+    val header = com.chipprbots.ethereum.Fixtures.Blocks.Block3125369.header
+    val n = header.number.value
+    HistoryCutoff(n, header.hash.value).contradictedBy(header) shouldBe false
+    HistoryCutoff(n, h("77" * 32)).contradictedBy(header) shouldBe true
+    HistoryCutoff(n + 1, h("77" * 32)).contradictedBy(header) shouldBe false // another height
+    // pivot's cutoff P + 1 is checked at P, the anchor
+    HistoryCutoff(n + 1, header.hash.value, anchored = true).contradictedBy(header) shouldBe false
+    HistoryCutoff(n + 1, h("77" * 32), anchored = true).contradictedBy(header) shouldBe true
   }
 
   "HistoryCutoff" should "be stored and read back, anchored or not" taggedAs UnitTest in {

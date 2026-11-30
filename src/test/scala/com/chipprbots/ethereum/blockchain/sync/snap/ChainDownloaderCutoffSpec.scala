@@ -20,7 +20,7 @@ import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistId
 import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason
 import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason.BlockHeaderValidationFailed
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.domain.*
@@ -89,9 +89,15 @@ class ChainDownloaderCutoffSpec
 
   /** A downloader over the genesis and, with `headersStored`, the headers of blocks 1..`length` (no body, no receipt).
     */
-  final private class Harness(length: Int, headersStored: Boolean, cutoff: Option[Harness => HistoryCutoff] = None):
+  final private class Harness(
+      layout: Boolean,
+      length: Int,
+      headersStored: Boolean,
+      cutoff: Option[Harness => HistoryCutoff] = None
+  ):
     val blacklist = new RecordingBlacklist
-    val storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {}
+    val storage: EphemOnLayout = new EphemOnLayout:
+      def pathLive: Boolean = layout
     val genesis: Block = emptyBodied(BlockHelpers.genesis)
     val chain: Vector[Block] = genesis +: BlockHelpers.generateChain(length, genesis, emptyBodied).toVector
     def hashOf(n: Int): ByteString = chain(n).hash.value
@@ -198,139 +204,147 @@ class ChainDownloaderCutoffSpec
 
   // ── what is asked for ────────────────────────────────────────────────────────────────────────────────────────────
 
-  "ChainDownloader with a history cutoff" should "ask for no body and no receipt below it, its cursors at C - 1" taggedAs UnitTest in {
-    val h = new Harness(12, headersStored = true, cutoff = Some(atBlock(6)))
-    h.appState.getBackfillBestBody() shouldBe BigInt(5)
-    h.appState.getBackfillBestReceipt() shouldBe BigInt(5)
-    h.start()
-    val first = h.nextRequest()
-    first.kind shouldBe "bodies"
-    first.hashes shouldBe h.hashesOf(6 to 8)
-    val p = h.progress()
-    p.bodiesQueued shouldBe 4 // 9..12
-    p.receiptsQueued shouldBe 7 // 6..12
-    h.stop()
-  }
-
-  it should "ask for every body and receipt from block 1 with none (today's requests)" taggedAs UnitTest in {
-    val h = new Harness(12, headersStored = true)
-    h.start()
-    h.nextRequest().hashes shouldBe h.hashesOf(1 to 3)
-    val p = h.progress()
-    p.bodiesQueued shouldBe 9
-    p.receiptsQueued shouldBe 12
-    h.stop()
-  }
-
-  it should "start at the floor on a datadir whose cursors were written before the cutoff (pre-C9a, a reset to 0)" taggedAs UnitTest in {
-    val h = new Harness(12, headersStored = true, cutoff = Some(atBlock(6)))
-    // values written as a reset leaves them, under the floor; read through it
-    h.appState.put(com.chipprbots.ethereum.db.storage.AppStateStorage.Keys.BackfillBestBody, "0").commit()
-    h.appState.put(com.chipprbots.ethereum.db.storage.AppStateStorage.Keys.BackfillBestReceipt, "0").commit()
-    h.start()
-    h.nextRequest().hashes shouldBe h.hashesOf(6 to 8)
-    h.progress().receiptsQueued shouldBe 7
-    h.stop()
-  }
-
-  it should "download the headers from genesis, with the exact chain weight, and queue bodies only from the cutoff" taggedAs UnitTest in {
-    val h = new Harness(12, headersStored = false, cutoff = Some(atBlock(6)))
-    h.start()
-    val ask = h.nextRequest()
-    ask.kind shouldBe "headers"
-    ask.from shouldBe BigInt(1)
-    h.answerHeaders(ask, h.chain.tail.map(_.header))
-    eventually(h.appState.getBackfillBestHeader() shouldBe BigInt(12))
-    val expected = h.chain.tail.foldLeft(h.genesisWeight)((w, b) => w.increase(b.header))
-    h.storage.blockchainReader.getChainWeightByHash(h.chain(12).header.hash) shouldBe Some(expected)
-    (1 to 12).foreach(n =>
-      h.storage.blockchainReader.getBlockHeaderByNumber(n).map(_.hash) shouldBe Some(h.chain(n).hash)
-    )
-    val bodies = h.nextRequest()
-    bodies.kind shouldBe "bodies"
-    bodies.hashes shouldBe h.hashesOf(6 to 8)
-    h.stop()
-  }
-
-  it should "refuse a header chain whose header at the cutoff has another hash, and blacklist the peer" taggedAs UnitTest in {
-    val h = new Harness(
-      12,
-      headersStored = false,
-      cutoff = Some(_ => HistoryCutoff(6, ByteString(Array.fill(32)(0x0f.toByte))))
-    )
-    h.start()
-    val ask = h.nextRequest()
-    h.answerHeaders(ask, h.chain.tail.map(_.header))
-    eventually {
-      h.blacklist.addedReasons.map(_._2.reasonType) shouldBe Vector(
-        BlockHeaderValidationFailed.reasonType
-      )
+  for pathLive <- EphemOnLayout.Both do
+    "ChainDownloader with a history cutoff" should s"ask for no body and no receipt below it, its cursors at C - 1 ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true, cutoff = Some(atBlock(6)))
+      h.appState.getBackfillBestBody() shouldBe BigInt(5)
+      h.appState.getBackfillBestReceipt() shouldBe BigInt(5)
+      h.start()
+      val first = h.nextRequest()
+      first.kind shouldBe "bodies"
+      first.hashes shouldBe h.hashesOf(6 to 8)
+      val p = h.progress()
+      p.bodiesQueued shouldBe 4 // 9..12
+      p.receiptsQueued shouldBe 7 // 6..12
+      h.stop()
     }
-    // the parent-link check keeps the linked prefix below the cutoff, and nothing from it up
-    h.appState.getBackfillBestHeader() shouldBe BigInt(5)
-    h.storage.blockchainReader.getBlockHeaderByNumber(6) shouldBe None
-    h.stop()
-  }
 
-  it should "with pivot (cutoff P + 1 anchored on P) download every header and no body or receipt, and complete" taggedAs UnitTest in {
-    val h =
-      new Harness(12, headersStored = false, cutoff = Some(hh => HistoryCutoff(13, hh.hashOf(12), anchored = true)))
-    h.start(target = 12)
-    val ask = h.nextRequest()
-    ask.kind shouldBe "headers"
-    ask.from shouldBe BigInt(1)
-    h.answerHeaders(ask, h.chain.tail.map(_.header))
-    h.replyTo.expectMsg(5.seconds, ChainDownloader.Done)
-    h.noRequest()
-    h.appState.getBackfillBestHeader() shouldBe BigInt(12)
-    (1 to 12).foreach(n => h.bodyStored(n) shouldBe false)
-    h.appState.getHistoryEarliest() shouldBe Some(BigInt(13))
-    h.stop()
-  }
+    it should s"ask for every body and receipt from block 1 with none (today's requests) ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true)
+      h.start()
+      h.nextRequest().hashes shouldBe h.hashesOf(1 to 3)
+      val p = h.progress()
+      p.bodiesQueued shouldBe 9
+      p.receiptsQueued shouldBe 12
+      h.stop()
+    }
 
-  it should "refuse, with pivot, a header chain whose block at the anchor has another hash" taggedAs UnitTest in {
-    val h = new Harness(
-      12,
-      headersStored = false,
-      cutoff = Some(_ => HistoryCutoff(13, ByteString(Array.fill(32)(0x0e.toByte)), anchored = true))
-    )
-    h.start(target = 12)
-    h.answerHeaders(h.nextRequest(), h.chain.tail.map(_.header))
-    eventually(h.blacklist.addedReasons should not be empty)
-    h.appState.getBackfillBestHeader() shouldBe BigInt(11)
-    h.stop()
-  }
+    it should s"start at the floor on a datadir whose cursors were written before the cutoff (pre-C9a, a reset to 0) ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true, cutoff = Some(atBlock(6)))
+      // values written as a reset leaves them, under the floor; read through it
+      h.appState.put(com.chipprbots.ethereum.db.storage.AppStateStorage.Keys.BackfillBestBody, "0").commit()
+      h.appState.put(com.chipprbots.ethereum.db.storage.AppStateStorage.Keys.BackfillBestReceipt, "0").commit()
+      h.start()
+      h.nextRequest().hashes shouldBe h.hashesOf(6 to 8)
+      h.progress().receiptsQueued shouldBe 7
+      h.stop()
+    }
 
-  // ── what is stored (T330, V-B6, F-B3) ─────────────────────────────────────────────────────────────────────────────
+    it should s"download the headers from genesis, with the exact chain weight, and queue bodies only from the cutoff ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = false, cutoff = Some(atBlock(6)))
+      h.start()
+      val ask = h.nextRequest()
+      ask.kind shouldBe "headers"
+      ask.from shouldBe BigInt(1)
+      h.answerHeaders(ask, h.chain.tail.map(_.header))
+      eventually(h.appState.getBackfillBestHeader() shouldBe BigInt(12))
+      val expected = h.chain.tail.foldLeft(h.genesisWeight)((w, b) => w.increase(b.header))
+      h.storage.blockchainReader.getChainWeightByHash(h.chain(12).header.hash) shouldBe Some(expected)
+      (1 to 12).foreach(n =>
+        h.storage.blockchainReader.getBlockHeaderByNumber(n).map(_.hash) shouldBe Some(h.chain(n).hash)
+      )
+      val bodies = h.nextRequest()
+      bodies.kind shouldBe "bodies"
+      bodies.hashes shouldBe h.hashesOf(6 to 8)
+      h.stop()
+    }
 
-  it should "drop at the store a body answered below a cutoff recorded after the request" taggedAs UnitTest in {
-    val h = new Harness(12, headersStored = true)
-    h.start()
-    val asked = h.nextRequest()
-    asked.hashes shouldBe h.hashesOf(1 to 3)
-    h.appState.recordHistoryCutoff(atBlock(6)(h)).commit() // the intent, between request and answer
-    h.answerBodies(asked)
-    val next = h.nextRequest() // the answer was handled: the next batch is asked for
-    next.hashes shouldBe h.hashesOf(4 to 6)
-    (1 to 3).foreach(n => h.bodyStored(n) shouldBe false)
-    h.appState.getBackfillBestBody() shouldBe BigInt(5)
-    h.answerBodies(next)
-    h.nextRequest()
-    h.bodyStored(4) shouldBe false
-    h.bodyStored(6) shouldBe true // at the cutoff: kept
-    h.stop()
-  }
+    it should s"refuse a header chain whose header at the cutoff has another hash, and blacklist the peer ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(
+        pathLive,
+        12,
+        headersStored = false,
+        cutoff = Some(_ => HistoryCutoff(6, ByteString(Array.fill(32)(0x0f.toByte))))
+      )
+      h.start()
+      val ask = h.nextRequest()
+      h.answerHeaders(ask, h.chain.tail.map(_.header))
+      eventually {
+        h.blacklist.addedReasons.map(_._2.reasonType) shouldBe Vector(
+          BlockHeaderValidationFailed.reasonType
+        )
+      }
+      // the parent-link check keeps the linked prefix below the cutoff, and nothing from it up
+      h.appState.getBackfillBestHeader() shouldBe BigInt(5)
+      h.storage.blockchainReader.getBlockHeaderByNumber(6) shouldBe None
+      h.stop()
+    }
 
-  it should "keep a body asked for ahead of the rest (the ancestor window) and the pivot's body below the floor" taggedAs UnitTest in {
-    val h = new Harness(12, headersStored = true)
-    // the window below the pivot (12), asked for ahead of the queue (FetchBodies, as SNAP's finalisation sends it)
-    h.downloader ! ChainDownloader.FetchBodies(h.hashesOf(10 to 12))
-    h.start()
-    val window = h.nextRequest()
-    window.hashes shouldBe h.hashesOf(10 to 12)
-    // pivot's cutoff P + 1, recorded between the request and the answer
-    h.appState.recordHistoryCutoff(HistoryCutoff(13, h.hashOf(12), anchored = true)).commit()
-    h.answerBodies(window)
-    eventually((10 to 12).foreach(n => h.bodyStored(n) shouldBe true))
-    h.stop()
-  }
+    it should s"with pivot (cutoff P + 1 anchored on P) download every header and no body or receipt, and complete ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h =
+        new Harness(
+          pathLive,
+          12,
+          headersStored = false,
+          cutoff = Some(hh => HistoryCutoff(13, hh.hashOf(12), anchored = true))
+        )
+      h.start(target = 12)
+      val ask = h.nextRequest()
+      ask.kind shouldBe "headers"
+      ask.from shouldBe BigInt(1)
+      h.answerHeaders(ask, h.chain.tail.map(_.header))
+      h.replyTo.expectMsg(5.seconds, ChainDownloader.Done)
+      h.noRequest()
+      h.appState.getBackfillBestHeader() shouldBe BigInt(12)
+      (1 to 12).foreach(n => h.bodyStored(n) shouldBe false)
+      h.appState.getHistoryEarliest() shouldBe Some(BigInt(13))
+      h.stop()
+    }
+
+    it should s"refuse, with pivot, a header chain whose block at the anchor has another hash ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(
+        pathLive,
+        12,
+        headersStored = false,
+        cutoff = Some(_ => HistoryCutoff(13, ByteString(Array.fill(32)(0x0e.toByte)), anchored = true))
+      )
+      h.start(target = 12)
+      h.answerHeaders(h.nextRequest(), h.chain.tail.map(_.header))
+      eventually(h.blacklist.addedReasons should not be empty)
+      h.appState.getBackfillBestHeader() shouldBe BigInt(11)
+      h.stop()
+    }
+
+    // ── what is stored (T330, V-B6, F-B3) ─────────────────────────────────────────────────────────────────────────────
+
+    it should s"drop at the store a body answered below a cutoff recorded after the request ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true)
+      h.start()
+      val asked = h.nextRequest()
+      asked.hashes shouldBe h.hashesOf(1 to 3)
+      h.appState.recordHistoryCutoff(atBlock(6)(h)).commit() // the intent, between request and answer
+      h.answerBodies(asked)
+      val next = h.nextRequest() // the answer was handled: the next batch is asked for
+      next.hashes shouldBe h.hashesOf(4 to 6)
+      (1 to 3).foreach(n => h.bodyStored(n) shouldBe false)
+      h.appState.getBackfillBestBody() shouldBe BigInt(5)
+      h.answerBodies(next)
+      h.nextRequest()
+      h.bodyStored(4) shouldBe false
+      h.bodyStored(6) shouldBe true // at the cutoff: kept
+      h.stop()
+    }
+
+    it should s"keep a body asked for ahead of the rest (the ancestor window) and the pivot's body below the floor ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true)
+      // the window below the pivot (12), asked for ahead of the queue (FetchBodies, as SNAP's finalisation sends it)
+      h.downloader ! ChainDownloader.FetchBodies(h.hashesOf(10 to 12))
+      h.start()
+      val window = h.nextRequest()
+      window.hashes shouldBe h.hashesOf(10 to 12)
+      // pivot's cutoff P + 1, recorded between the request and the answer
+      h.appState.recordHistoryCutoff(HistoryCutoff(13, h.hashOf(12), anchored = true)).commit()
+      h.answerBodies(window)
+      eventually((10 to 12).foreach(n => h.bodyStored(n) shouldBe true))
+      h.stop()
+    }

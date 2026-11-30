@@ -10,7 +10,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.*
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
@@ -38,7 +38,11 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
 
   implicit val ioRuntime: IORuntime = IORuntime.global
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  /** On the hash layout the chain is built and executed here. On the unified layout (`pathLive`) it is the chain a hash
+    * node built, copied in (headers, bodies, receipts, weights, the head): this fixture makes its genesis state on the
+    * hash store, and the cases below the cutoff read no state. The engine is given the held state as the node gives it.
+    */
+  private class Setup(val pathLive: Boolean) extends EphemOnLayout:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig.withUpdatedForkBlocks(
@@ -91,7 +95,9 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace =
+        Option.when(pathLive)(() => storagesInstance.storages.pathStateStorage.flatMap(_.anchor).map(_.hash))
     )(using blockchainConfig, typedScheduler)
 
     private def transfer(nonce: BigInt): SignedTransaction =
@@ -110,7 +116,7 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
 
     private val sender: Address = SignedTransaction.getSender(transfer(0)).get
 
-    private val genesisStateRoot =
+    private lazy val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
         blockchain.getBackingMptStorage(0),
@@ -124,7 +130,7 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
         .persistState(world.saveAccount(sender, Account(balance = UInt256(BigInt("1000000000000000000")))))
         .stateRootHash
 
-    val genesisHeader: BlockHeader = BlockHeader(
+    lazy val genesisHeader: BlockHeader = BlockHeader(
       parentHash = BlockHash(ByteString(new Array[Byte](32))),
       ommersHash = BlockHash(BlockHeader.EmptyOmmers),
       beneficiary = ByteString(new Array[Byte](20)),
@@ -143,10 +149,11 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    if !pathLive then
+      blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
+      blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
+      blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
+      storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
 
     private val zero32 = ByteString(new Array[Byte](32))
 
@@ -200,12 +207,35 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
 
     /** Canonical genesis -> b1 -> b2 -> b3, each executed by newPayload and made head by forkchoiceUpdated. */
     lazy val chain: Vector[Block] =
-      (1 to 3).foldLeft(Vector(Block(genesisHeader, BlockBody(Nil, Nil)))) { (built, n) =>
-        val b = payloadOn(built.last, n - 1, n.toByte)
-        newPayload(b).status shouldBe Valid
-        forkchoice(b)
-        built :+ b
-      }
+      if !pathLive then
+        (1 to 3).foldLeft(Vector(Block(genesisHeader, BlockBody(Nil, Nil)))) { (built, n) =>
+          val b = payloadOn(built.last, n - 1, n.toByte)
+          newPayload(b).status shouldBe Valid
+          forkchoice(b)
+          built :+ b
+        }
+      else
+        val builder = new Setup(false)
+        val blocks = builder.chain
+        blocks.foreach { b =>
+          blockchainWriter
+            .storeBlock(b)
+            .and(
+              blockchainWriter
+                .storeReceipts(b.header.hash, builder.blockchainReader.getReceiptsByHash(b.header.hash).get)
+            )
+            .and(
+              blockchainWriter
+                .storeChainWeight(b.header.hash, builder.blockchainReader.getChainWeightByHash(b.header.hash).get)
+            )
+            .commit()
+        }
+        storagesInstance.storages.appStateStorage
+          .putBestBlockInfo(
+            com.chipprbots.ethereum.domain.appstate.BlockInfo(blocks.last.hash.value, blocks.last.number.value)
+          )
+          .commit()
+        blocks
 
     /** The cutoff at block `n` of the chain, as the start-up check records it. */
     def cutAt(n: Int): Unit = cutAt(n, chain(n).hash.value)
@@ -221,70 +251,76 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
       storagesInstance.storages.receiptStorage.remove(b.header.hash.value).commit()
 
   "engine_newPayload for a block below the history cutoff" should {
+    for pathLive <- EphemOnLayout.Both do
 
-    "answer SYNCING or ACCEPTED, never INVALID, and neither execute it nor store its body or receipts" taggedAs (
-      UnitTest,
-      ConsensusTest
-    ) in new Setup:
-      val b1: Block = chain(1)
-      cutAt(2)
-      notKept(b1)
-      val ran: Int = executions.get()
-      val status: PayloadStatus = newPayload(b1).status
-      Seq(Syncing, Accepted) should contain(status)
-      executions.get() shouldBe ran
-      blockchainReader.getBlockBodyByHash(b1.header.hash) shouldBe None
-      blockchainReader.getReceiptsByHash(b1.header.hash) shouldBe None
-      // the head did not move, and the header is still the canonical one
-      blockchainReader.getBestBlockNumber shouldBe BigInt(3)
-      blockchainReader.getBlockHeaderByNumber(1).map(_.hash) shouldBe Some(b1.header.hash)
+      s"answer SYNCING or ACCEPTED, never INVALID, and neither execute it nor store its body or receipts ${EphemOnLayout.name(pathLive)}" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new Setup(pathLive):
+        val b1: Block = chain(1)
+        cutAt(2)
+        notKept(b1)
+        val ran: Int = executions.get()
+        val status: PayloadStatus = newPayload(b1).status
+        Seq(Syncing, Accepted) should contain(status)
+        executions.get() shouldBe ran
+        blockchainReader.getBlockBodyByHash(b1.header.hash) shouldBe None
+        blockchainReader.getReceiptsByHash(b1.header.hash) shouldBe None
+        // the head did not move, and the header is still the canonical one
+        blockchainReader.getBestBlockNumber shouldBe BigInt(3)
+        blockchainReader.getBlockHeaderByNumber(1).map(_.hash) shouldBe Some(b1.header.hash)
 
-    "answer VALID for one whose receipts are still stored (rows the prune has not reached): known, not re-run" taggedAs (
-      UnitTest,
-      ConsensusTest
-    ) in new Setup:
-      val b1: Block = chain(1)
-      cutAt(2)
-      val ran: Int = executions.get()
-      newPayload(b1).status shouldBe Valid
-      executions.get() shouldBe ran
+      s"answer VALID for one whose receipts are still stored (rows the prune has not reached): known, not re-run ${EphemOnLayout.name(pathLive)}" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new Setup(pathLive):
+        val b1: Block = chain(1)
+        cutAt(2)
+        val ran: Int = executions.get()
+        newPayload(b1).status shouldBe Valid
+        executions.get() shouldBe ran
 
-    "execute a block below the cutoff above the head: a head under the cutoff moves on (F-W3)" taggedAs (
-      UnitTest,
-      ConsensusTest
-    ) in new Setup:
-      val b2: Block = chain(2)
-      // a cutoff at block 10, which this node has not reached: the blocks up to it are executed to get there
-      cutAt(10, ByteString(Array.fill(32)(0x5c.toByte)))
-      val b4: Block = payloadOn(chain(3), 3, 4)
-      // its header already held, by hash (as an earlier optimistic newPayload stores it): above the head, it is still run
-      blockchainWriter.storeBlockHeaderByHashOnly(b4.header).commit()
-      val ran: Int = executions.get()
-      newPayload(b4).status shouldBe Valid
-      executions.get() shouldBe ran + 1
-      blockchainReader.getReceiptsByHash(b4.header.hash) should not be empty
-      b2.header.number.value should be < BigInt(10)
+      // Hash layout only: it executes a new payload, and on the unified layout this fixture holds no state to run it
+      // on (its genesis state is made on the hash store). The check it pins reads no state: headers, the best block
+      // number and the cutoff, the same on both layouts.
+      if !pathLive then
+        s"execute a block below the cutoff above the head: a head under the cutoff moves on (F-W3) ${EphemOnLayout.name(pathLive)}" taggedAs (
+          UnitTest,
+          ConsensusTest
+        ) in new Setup(pathLive):
+          val b2: Block = chain(2)
+          // a cutoff at block 10, which this node has not reached: the blocks up to it are executed to get there
+          cutAt(10, ByteString(Array.fill(32)(0x5c.toByte)))
+          val b4: Block = payloadOn(chain(3), 3, 4)
+          // its header already held, by hash (as an earlier optimistic newPayload stores it): above the head, it is still run
+          blockchainWriter.storeBlockHeaderByHashOnly(b4.header).commit()
+          val ran: Int = executions.get()
+          newPayload(b4).status shouldBe Valid
+          executions.get() shouldBe ran + 1
+          blockchainReader.getReceiptsByHash(b4.header.hash) should not be empty
+          b2.header.number.value should be < BigInt(10)
   }
 
   "engine_getPayloadBodiesBy*" should {
+    for pathLive <- EphemOnLayout.Both do
 
-    "answer a null entry for a block below the cutoff, cutoff first, by hash and by number, V1 and V2" taggedAs (
-      UnitTest,
-      ConsensusTest
-    ) in new Setup:
-      val (b1, b2) = (chain(1), chain(2))
-      // with none, every body is served
-      engineApi.getPayloadBodyByHash(b1.hash.value) should not be empty
-      cutAt(2)
-      // block 1's body is still stored: it is null all the same
-      blockchainReader.getBlockBodyByHash(b1.header.hash) should not be empty
-      engineApi.getPayloadBodyByHash(b1.hash.value) shouldBe None
-      engineApi.getPayloadBodyByNumber(1) shouldBe None
-      engineApi.getPayloadBodyV2ByHash(b1.hash.value) shouldBe None
-      engineApi.getPayloadBodyV2ByNumber(1) shouldBe None
-      engineApi.getPayloadBodyByHash(b2.hash.value).map(_._1.size) shouldBe Some(1)
-      engineApi.getPayloadBodyByNumber(2).map(_._1.size) shouldBe Some(1)
-      engineApi.getPayloadBodyV2ByNumber(3) should not be empty
+      s"answer a null entry for a block below the cutoff, cutoff first, by hash and by number, V1 and V2 ${EphemOnLayout.name(pathLive)}" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new Setup(pathLive):
+        val (b1, b2) = (chain(1), chain(2))
+        // with none, every body is served
+        engineApi.getPayloadBodyByHash(b1.hash.value) should not be empty
+        cutAt(2)
+        // block 1's body is still stored: it is null all the same
+        blockchainReader.getBlockBodyByHash(b1.header.hash) should not be empty
+        engineApi.getPayloadBodyByHash(b1.hash.value) shouldBe None
+        engineApi.getPayloadBodyByNumber(1) shouldBe None
+        engineApi.getPayloadBodyV2ByHash(b1.hash.value) shouldBe None
+        engineApi.getPayloadBodyV2ByNumber(1) shouldBe None
+        engineApi.getPayloadBodyByHash(b2.hash.value).map(_._1.size) shouldBe Some(1)
+        engineApi.getPayloadBodyByNumber(2).map(_._1.size) shouldBe Some(1)
+        engineApi.getPayloadBodyV2ByNumber(3) should not be empty
   }
 
   "A proof-of-work block gossiped from below the history cutoff" should {

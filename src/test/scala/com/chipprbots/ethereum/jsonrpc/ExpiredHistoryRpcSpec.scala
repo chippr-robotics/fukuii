@@ -19,7 +19,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
@@ -56,7 +56,9 @@ class ExpiredHistoryRpcSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   private val Pruned = JsonRpcError.PrunedHistory
 
-  class Setup(networkType: NetworkType = NetworkType.ETC, blocks: Int = 6) extends EphemBlockchainTestSetup:
+  class Setup(networkType: NetworkType = NetworkType.ETC, blocks: Int = 6, layout: Boolean = false)
+      extends EphemOnLayout:
+    def pathLive: Boolean = layout
     implicit override def blockchainConfig: BlockchainConfig = initBlockchainConfig.copy(networkType = networkType)
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     override lazy val mining: TestMining = buildTestMining().withBlockGenerator(blockGenerator)
@@ -238,188 +240,203 @@ class ExpiredHistoryRpcSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   // ── JSON-RPC ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  "The RPC layer with a history cutoff" should "answer 4444 for every block-content method below it, cutoff first" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in {
-    Seq(NetworkType.ETC, NetworkType.ETH).foreach { network =>
-      withClue(s"$network: ") {
-        val s = new Setup(network)
-        s.cutAt(3)
-        // block 2's rows all exist (nothing is pruned before PR5): it is 4444 all the same
-        s.blockchainReader.getBlockByNumber(s.blockchainReader.getBestBranch, 2) should not be empty
-        all(s.blockAnswers(2).values) shouldBe Some(Pruned)
-        all(s.blockAnswers(1).values) shouldBe Some(Pruned)
-        // at the cutoff and above it: answered
-        all(s.blockAnswers(3).values) shouldBe None
-        all(s.blockAnswers(6).values) shouldBe None
-        s.blockAt(s.byNumber(2)) shouldBe Left(Pruned)
-        s.blockAt(s.byNumber(3)) shouldBe Right(Some(BigInt(3)))
+  for pathLive <- EphemOnLayout.Both do
+    "The RPC layer with a history cutoff" should s"answer 4444 for every block-content method below it, cutoff first ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in {
+      Seq(NetworkType.ETC, NetworkType.ETH).foreach { network =>
+        withClue(s"$network: ") {
+          val s = new Setup(network, layout = pathLive)
+          s.cutAt(3)
+          // block 2's rows all exist (nothing is pruned before PR5): it is 4444 all the same
+          s.blockchainReader.getBlockByNumber(s.blockchainReader.getBestBranch, 2) should not be empty
+          all(s.blockAnswers(2).values) shouldBe Some(Pruned)
+          all(s.blockAnswers(1).values) shouldBe Some(Pruned)
+          // at the cutoff and above it: answered
+          all(s.blockAnswers(3).values) shouldBe None
+          all(s.blockAnswers(6).values) shouldBe None
+          s.blockAt(s.byNumber(2)) shouldBe Left(Pruned)
+          s.blockAt(s.byNumber(3)) shouldBe Right(Some(BigInt(3)))
+        }
       }
     }
-  }
 
-  it should "answer every block-content method as today with none" taggedAs (UnitTest, RPCTest) in {
-    Seq(NetworkType.ETC, NetworkType.ETH).foreach { network =>
-      val s = new Setup(network)
-      all(s.blockAnswers(1).values) shouldBe None
-      s.blockAt(s.byNumber(1)) shouldBe Right(Some(BigInt(1)))
-      s.blockAt(BlockParam.Earliest) shouldBe Right(Some(BigInt(0)))
-      s.oldestBlocks shouldBe Seq.fill(4)(BigInt(0))
+    it should s"answer every block-content method as today with none ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in {
+      Seq(NetworkType.ETC, NetworkType.ETH).foreach { network =>
+        val s = new Setup(network, layout = pathLive)
+        all(s.blockAnswers(1).values) shouldBe None
+        s.blockAt(s.byNumber(1)) shouldBe Right(Some(BigInt(1)))
+        s.blockAt(BlockParam.Earliest) shouldBe Right(Some(BigInt(0)))
+        s.oldestBlocks shouldBe Seq.fill(4)(BigInt(0))
+      }
     }
-  }
 
-  it should "answer the header at every height, by number and by hash, debug_getRawHeader included" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    cutAt(3)
-    (0 to 6).foreach(n => withClue(s"block $n: ")(headerAnswers(n) shouldBe Seq(true, true, true, true)))
+    it should s"answer the header at every height, by number and by hash, debug_getRawHeader included ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      (0 to 6).foreach(n => withClue(s"block $n: ")(headerAnswers(n) shouldBe Seq(true, true, true, true)))
 
-  it should "answer null for a transaction by hash below the cutoff, its rows still stored, and the transaction above it" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    txByHash(2) shouldBe Some(hashOf(2))
-    receiptByHash(2) shouldBe true
-    cutAt(3)
-    storagesInstance.storages.transactionMappingStorage.get(txOf(2).hash.value) should not be empty
-    txByHash(2) shouldBe None
-    receiptByHash(2) shouldBe false
-    txByHash(3) shouldBe Some(hashOf(3))
-    receiptByHash(5) shouldBe true
+    it should s"answer null for a transaction by hash below the cutoff, its rows still stored, and the transaction above it ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      txByHash(2) shouldBe Some(hashOf(2))
+      receiptByHash(2) shouldBe true
+      cutAt(3)
+      storagesInstance.storages.transactionMappingStorage.get(txOf(2).hash.value) should not be empty
+      txByHash(2) shouldBe None
+      receiptByHash(2) shouldBe false
+      txByHash(3) shouldBe Some(hashOf(3))
+      receiptByHash(5) shouldBe true
 
-  it should "resolve earliest to the cutoff" taggedAs (UnitTest, RPCTest) in new Setup:
-    cutAt(3)
-    blockAt(BlockParam.Earliest) shouldBe Right(Some(BigInt(3)))
-    run(blocksService.getHeaderByNumber(HeaderByNumberRequest(BlockParam.Earliest))).toOption
-      .flatMap(_.headerResponse)
-      .map(_.number) shouldBe Some(BigInt(3))
+    it should s"resolve earliest to the cutoff ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      blockAt(BlockParam.Earliest) shouldBe Right(Some(BigInt(3)))
+      run(blocksService.getHeaderByNumber(HeaderByNumberRequest(BlockParam.Earliest))).toOption
+        .flatMap(_.headerResponse)
+        .map(_.number) shouldBe Some(BigInt(3))
 
-  it should "keep null in the gap above the cutoff for single-block methods" taggedAs (UnitTest, RPCTest) in new Setup:
-    cutAt(3)
-    handedOffAt(4) // L = 5: blocks 3 and 4 are the gap
-    range shouldBe HistoryRange(3, 5)
-    blockchainWriter.removeBlockBody(headers(4).hash).commit()
-    blockAt(byNumber(4)) shouldBe Right(None)
-    run(blocksService.getByBlockHash(BlockByBlockHashRequest(hashOf(4), false))) shouldBe Right(
-      BlockByBlockHashResponse(None)
+    it should s"keep null in the gap above the cutoff for single-block methods ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      handedOffAt(4) // L = 5: blocks 3 and 4 are the gap
+      range shouldBe HistoryRange(3, 5)
+      blockchainWriter.removeBlockBody(headers(4).hash).commit()
+      blockAt(byNumber(4)) shouldBe Right(None)
+      run(blocksService.getByBlockHash(BlockByBlockHashRequest(hashOf(4), false))) shouldBe Right(
+        BlockByBlockHashResponse(None)
+      )
+
+    it should s"refuse eth_feeHistory with reward percentiles from below the cutoff, and answer it from headers without ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      run(blocksService.feeHistory(FeeHistoryRequest(6, byNumber(6), Some(Seq(50.0))))) shouldBe Left(Pruned)
+      run(blocksService.feeHistory(FeeHistoryRequest(6, byNumber(6), None))).map(_.oldestBlock) shouldBe Right(
+        BigInt(1)
+      )
+      run(blocksService.feeHistory(FeeHistoryRequest(4, byNumber(6), Some(Seq(50.0))))).map(_.oldestBlock) shouldBe
+        Right(BigInt(3))
+
+    it should s"report max(cutoff, L) as the oldest block of blocks, receipts, logs and transactions ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      oldestBlocks shouldBe Seq.fill(4)(BigInt(3))
+      handedOffAt(4)
+      oldestBlocks shouldBe Seq.fill(4)(BigInt(5))
+
+    it should s"leave the consensus readers every row below a fresh cutoff (the gate is not in BlockchainReader) ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 1).map(_.number) shouldBe Some(BigInt(1))
+      blockchainReader.getReceiptsByHash(headers(1).hash) should not be empty
+      blockchainReader.getBlockBodyByHash(headers(2).hash) should not be empty
+
+    "HistoryGate.checkRange" should s"refuse a range from below the cutoff whole with 4444, even one that ends below it ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in {
+      val r = HistoryRange(cutoff = 100, lowestHeld = 100)
+      HistoryGate.checkRange(r, 10, 20) shouldBe Left(Pruned)
+      HistoryGate.checkRange(r, 99, 500) shouldBe Left(Pruned)
+      HistoryGate.checkRange(r, 100, 500) shouldBe Right(())
+      HistoryGate.checkRange(HistoryRange(100, 150), 120, 200) shouldBe Left(JsonRpcError.BlockBodyNotFound)
+      HistoryGate.checkRange(r, 20, 10) shouldBe Right(()) // an empty range reaches nothing
+      HistoryGate.checkRange(HistoryRange.Full, 0, 500) shouldBe Right(())
+    }
+
+    "JsonRpcError.PrunedHistory" should s"be go-ethereum's PrunedHistoryError ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in {
+      Pruned.code shouldBe 4444
+      Pruned.message shouldBe "pruned history unavailable"
+    }
+
+    // ── GraphQL ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    "GraphQL with a history cutoff" should s"answer block, by number and by hash, below it with errorCode 4444 in extensions ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      firstError(query("{ block(number: 2) { number } }")) shouldBe (
+        "Exception while fetching data (/block) : pruned history unavailable",
+        Some(4444),
+        Some("DataFetchingException")
+      )
+      val hex: String = "0x" + com.chipprbots.ethereum.utils.Hex.toHexString(hashOf(2).toArray)
+      firstError(query(s"""{ block(hash: "$hex") { number } }"""))._2 shouldBe Some(4444)
+      val held: Json = query("{ block(number: 3) { number } }")
+      held.hcursor.downField("errors").focus shouldBe None
+      held.hcursor.downField("data").downField("block").downField("number").focus.exists(!_.isNull) shouldBe true
+
+    it should s"refuse blocks(from, to) and logs from below it, whole, with 4444 ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      firstError(query("{ blocks(from: 1, to: 5) { number } }"))._2 shouldBe Some(4444)
+      firstError(query("{ logs(filter: {fromBlock: 1, toBlock: 6}) { index } }")) shouldBe (
+        "Exception while fetching data (/logs) : pruned history unavailable",
+        Some(4444),
+        Some("DataFetchingException")
+      )
+      query("{ logs(filter: {fromBlock: 3, toBlock: 6}) { index } }").hcursor
+        .downField("data")
+        .downField("logs")
+        .as[List[Json]]
+        .map(_.size) shouldBe Right(4)
+
+    it should s"answer a transaction below it as null, as eth_getTransactionByHash ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      cutAt(3)
+      val hex: String = "0x" + com.chipprbots.ethereum.utils.Hex.toHexString(txOf(2).hash.value.toArray)
+      val body: Json = query(s"""{ transaction(hash: "$hex") { hash } }""")
+      body.hcursor.downField("data").downField("transaction").focus shouldBe Some(Json.Null)
+
+    "GraphQL errors" should s"carry their extensions: classification, errorCode and errorMessage ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new Setup(layout = pathLive):
+      // hive 18 (wrongParams): both number and hash. go-ethereum leaves out extensions; Besu-style clients carry these.
+      val (message, code, classification) =
+        firstError(query(s"""{ block(number: 1, hash: "0x${"ab" * 32}") { number } }"""))
+      message shouldBe "Exception while fetching data (/block) : Invalid params"
+      code shouldBe Some(-32602)
+      classification shouldBe Some("DataFetchingException")
+      // a resolver error with no code still says what it is
+      firstError(query("{ block(number: 99) { number } }"))._3 shouldBe Some("DataFetchingException")
+
+    "GraphQL logs" should s"refuse a range longer than 1,024 blocks, never cut it short ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in (new Setup(blocks = 1030, layout = pathLive):
+      val (message, code, _) = firstError(query("{ logs(filter: {fromBlock: 0, toBlock: 1030}) { index } }"))
+      message shouldBe "Exception while fetching data (/logs) : exceed maximum block range 1024"
+      code shouldBe Some(-32602)
+      // 1,024 blocks are answered in full
+      query("{ logs(filter: {fromBlock: 7, toBlock: 1030}) { index } }").hcursor
+        .downField("data")
+        .downField("logs")
+        .as[List[Json]]
+        .map(_.size) shouldBe Right(1024)
     )
-
-  it should "refuse eth_feeHistory with reward percentiles from below the cutoff, and answer it from headers without" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    cutAt(3)
-    run(blocksService.feeHistory(FeeHistoryRequest(6, byNumber(6), Some(Seq(50.0))))) shouldBe Left(Pruned)
-    run(blocksService.feeHistory(FeeHistoryRequest(6, byNumber(6), None))).map(_.oldestBlock) shouldBe Right(BigInt(1))
-    run(blocksService.feeHistory(FeeHistoryRequest(4, byNumber(6), Some(Seq(50.0))))).map(_.oldestBlock) shouldBe
-      Right(BigInt(3))
-
-  it should "report max(cutoff, L) as the oldest block of blocks, receipts, logs and transactions" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    cutAt(3)
-    oldestBlocks shouldBe Seq.fill(4)(BigInt(3))
-    handedOffAt(4)
-    oldestBlocks shouldBe Seq.fill(4)(BigInt(5))
-
-  it should "leave the consensus readers every row below a fresh cutoff (the gate is not in BlockchainReader)" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    cutAt(3)
-    blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 1).map(_.number) shouldBe Some(BigInt(1))
-    blockchainReader.getReceiptsByHash(headers(1).hash) should not be empty
-    blockchainReader.getBlockBodyByHash(headers(2).hash) should not be empty
-
-  "HistoryGate.checkRange" should "refuse a range from below the cutoff whole with 4444, even one that ends below it" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in {
-    val r = HistoryRange(cutoff = 100, lowestHeld = 100)
-    HistoryGate.checkRange(r, 10, 20) shouldBe Left(Pruned)
-    HistoryGate.checkRange(r, 99, 500) shouldBe Left(Pruned)
-    HistoryGate.checkRange(r, 100, 500) shouldBe Right(())
-    HistoryGate.checkRange(HistoryRange(100, 150), 120, 200) shouldBe Left(JsonRpcError.BlockBodyNotFound)
-    HistoryGate.checkRange(r, 20, 10) shouldBe Right(()) // an empty range reaches nothing
-    HistoryGate.checkRange(HistoryRange.Full, 0, 500) shouldBe Right(())
-  }
-
-  "JsonRpcError.PrunedHistory" should "be go-ethereum's PrunedHistoryError" taggedAs (UnitTest, RPCTest) in {
-    Pruned.code shouldBe 4444
-    Pruned.message shouldBe "pruned history unavailable"
-  }
-
-  // ── GraphQL ───────────────────────────────────────────────────────────────────────────────────────────────────────
-
-  "GraphQL with a history cutoff" should "answer block, by number and by hash, below it with errorCode 4444 in extensions" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    cutAt(3)
-    firstError(query("{ block(number: 2) { number } }")) shouldBe (
-      "Exception while fetching data (/block) : pruned history unavailable",
-      Some(4444),
-      Some("DataFetchingException")
-    )
-    val hex: String = "0x" + com.chipprbots.ethereum.utils.Hex.toHexString(hashOf(2).toArray)
-    firstError(query(s"""{ block(hash: "$hex") { number } }"""))._2 shouldBe Some(4444)
-    val held: Json = query("{ block(number: 3) { number } }")
-    held.hcursor.downField("errors").focus shouldBe None
-    held.hcursor.downField("data").downField("block").downField("number").focus.exists(!_.isNull) shouldBe true
-
-  it should "refuse blocks(from, to) and logs from below it, whole, with 4444" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    cutAt(3)
-    firstError(query("{ blocks(from: 1, to: 5) { number } }"))._2 shouldBe Some(4444)
-    firstError(query("{ logs(filter: {fromBlock: 1, toBlock: 6}) { index } }")) shouldBe (
-      "Exception while fetching data (/logs) : pruned history unavailable",
-      Some(4444),
-      Some("DataFetchingException")
-    )
-    query("{ logs(filter: {fromBlock: 3, toBlock: 6}) { index } }").hcursor
-      .downField("data")
-      .downField("logs")
-      .as[List[Json]]
-      .map(_.size) shouldBe Right(4)
-
-  it should "answer a transaction below it as null, as eth_getTransactionByHash" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    cutAt(3)
-    val hex: String = "0x" + com.chipprbots.ethereum.utils.Hex.toHexString(txOf(2).hash.value.toArray)
-    val body: Json = query(s"""{ transaction(hash: "$hex") { hash } }""")
-    body.hcursor.downField("data").downField("transaction").focus shouldBe Some(Json.Null)
-
-  "GraphQL errors" should "carry their extensions: classification, errorCode and errorMessage" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in new Setup:
-    // hive 18 (wrongParams): both number and hash. go-ethereum leaves out extensions; Besu-style clients carry these.
-    val (message, code, classification) =
-      firstError(query(s"""{ block(number: 1, hash: "0x${"ab" * 32}") { number } }"""))
-    message shouldBe "Exception while fetching data (/block) : Invalid params"
-    code shouldBe Some(-32602)
-    classification shouldBe Some("DataFetchingException")
-    // a resolver error with no code still says what it is
-    firstError(query("{ block(number: 99) { number } }"))._3 shouldBe Some("DataFetchingException")
-
-  "GraphQL logs" should "refuse a range longer than 1,024 blocks, never cut it short" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in (new Setup(blocks = 1030):
-    val (message, code, _) = firstError(query("{ logs(filter: {fromBlock: 0, toBlock: 1030}) { index } }"))
-    message shouldBe "Exception while fetching data (/logs) : exceed maximum block range 1024"
-    code shouldBe Some(-32602)
-    // 1,024 blocks are answered in full
-    query("{ logs(filter: {fromBlock: 7, toBlock: 1030}) { index } }").hcursor
-      .downField("data")
-      .downField("logs")
-      .as[List[Json]]
-      .map(_.size) shouldBe Right(1024)
-  )
