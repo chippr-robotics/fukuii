@@ -37,6 +37,11 @@ trait ObjectGenerators:
 
   def bigIntGen: Gen[BigInt] = byteArrayOfNItemsGen(32).map(b => new BigInteger(1, b))
 
+  /** A uint64 value: go-ethereum decodes a transaction's nonce and gas, and a header's gas and time fields, as uint64
+    * and refuses a wider one.
+    */
+  def uint64Gen: Gen[BigInt] = byteArrayOfNItemsGen(8).map(b => BigInt(1, b))
+
   def randomSizeByteArrayGen(minSize: Int, maxSize: Int): Gen[Array[Byte]] =
     Gen.choose(minSize, maxSize).flatMap(byteArrayOfNItemsGen(_))
 
@@ -102,10 +107,10 @@ trait ObjectGenerators:
 
   def setCodeTransactionGen: Gen[SetCodeTransaction] = for
     chainId <- bigIntGen
-    nonce <- bigIntGen
+    nonce <- uint64Gen
     maxPriorityFeePerGas <- bigIntGen
     maxFeePerGas <- bigIntGen
-    gasLimit <- bigIntGen
+    gasLimit <- uint64Gen
     receivingAddress <- addressGen
     value <- bigIntGen
     payload <- byteStringOfLengthNGen(256)
@@ -128,9 +133,9 @@ trait ObjectGenerators:
     Gen.oneOf(legacyTransactionGen, typedTransactionGen, dynamicFeeTransactionGen, setCodeTransactionGen)
 
   def legacyTransactionGen: Gen[LegacyTransaction] = for
-    nonce <- bigIntGen
+    nonce <- uint64Gen
     gasPrice <- bigIntGen
-    gasLimit <- bigIntGen
+    gasLimit <- uint64Gen
     receivingAddress <- addressGen
     value <- bigIntGen
     payload <- byteStringOfLengthNGen(256)
@@ -145,9 +150,9 @@ trait ObjectGenerators:
 
   def typedTransactionGen: Gen[TransactionWithAccessList] = for
     chainId <- bigIntGen
-    nonce <- bigIntGen
+    nonce <- uint64Gen
     gasPrice <- bigIntGen
-    gasLimit <- bigIntGen
+    gasLimit <- uint64Gen
     receivingAddress <- addressGen
     value <- bigIntGen
     payload <- byteStringOfLengthNGen(256)
@@ -165,10 +170,10 @@ trait ObjectGenerators:
 
   def dynamicFeeTransactionGen: Gen[TransactionWithDynamicFee] = for
     chainId <- bigIntGen
-    nonce <- bigIntGen
+    nonce <- uint64Gen
     maxPriorityFeePerGas <- bigIntGen
     maxFeePerGas <- bigIntGen
-    gasLimit <- bigIntGen
+    gasLimit <- uint64Gen
     receivingAddress <- addressGen
     value <- bigIntGen
     payload <- byteStringOfLengthNGen(256)

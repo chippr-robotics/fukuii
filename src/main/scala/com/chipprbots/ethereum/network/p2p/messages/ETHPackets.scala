@@ -555,6 +555,15 @@ object ETHPackets:
         case typed: PrefixedRLPEncodable => RLPValue(com.chipprbots.ethereum.rlp.encode(typed))
         case legacy                      => legacy
 
+    /** A transaction's integer field, decoded as go-ethereum (and core-geth) decode the field's Go type: no leading
+      * zero byte, the single byte 00 included (ErrCanonInt); `uint64` nonce and gas at most 8 bytes; `uint256.Int`
+      * fields of blob and set-code transactions at most 32 bytes; `*big.Int` fields of the other types unbounded.
+      */
+    private def txInt(bytes: Array[Byte], field: String, maxBytes: Int): BigInt =
+      CanonicalInt.decodeBytes(bytes, s"transaction $field", maxBytes)
+
+    import CanonicalInt.{Uint64Bytes, Uint256Bytes, Unbounded}
+
     implicit class SignedTransactionEnc(val signedTx: SignedTransaction) extends RLPSerializable:
       override def toRLPEncodable: RLPEncodeable =
         val receivingAddressBytes = signedTx.tx.receivingAddress.map(_.toArray).getOrElse(Array.empty[Byte])
@@ -702,21 +711,21 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             SetCodeTransaction(
-              ByteUtils.bytesToBigInt(chainIdBytes),
-              ByteUtils.bytesToBigInt(nonceBytes),
-              ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
-              ByteUtils.bytesToBigInt(maxFeePerGasBytes),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
+              txInt(chainIdBytes, "chainId", Uint256Bytes),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              txInt(maxPriorityFeePerGasBytes, "maxPriorityFeePerGas", Uint256Bytes),
+              txInt(maxFeePerGasBytes, "maxFeePerGas", Uint256Bytes),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
               decodeTo(receivingAddress, creationAllowed = false),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(valueBytes, "value", Uint256Bytes),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList,
               fromRlpList[SetCodeAuthorization](authorizationList).toList
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Uint256Bytes),
+              txInt(signatureBytes, "s", Uint256Bytes),
+              txInt(pointSignBytes, "v", Uint256Bytes)
             )
           )
         case PrefixedRLPEncodable(
@@ -740,25 +749,28 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             BlobTransaction(
-              ByteUtils.bytesToBigInt(chainIdBytes),
-              ByteUtils.bytesToBigInt(nonceBytes),
-              ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
-              ByteUtils.bytesToBigInt(maxFeePerGasBytes),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
+              txInt(chainIdBytes, "chainId", Uint256Bytes),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              txInt(maxPriorityFeePerGasBytes, "maxPriorityFeePerGas", Uint256Bytes),
+              txInt(maxFeePerGasBytes, "maxFeePerGas", Uint256Bytes),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
               decodeTo(receivingAddress, creationAllowed = false),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(valueBytes, "value", Uint256Bytes),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList,
-              ByteUtils.bytesToBigInt(maxFeePerBlobGasBytes),
+              txInt(maxFeePerBlobGasBytes, "maxFeePerBlobGas", Uint256Bytes),
               blobVersionedHashes.items.map {
-                case v: RLPValue => BlobVersionedHash(ByteString(v.bytes))
+                // go-ethereum []common.Hash: exactly 32 bytes each
+                case v: RLPValue if v.bytes.length == 32 => BlobVersionedHash(ByteString(v.bytes))
+                case v: RLPValue =>
+                  RLPException.decodeError("blob versioned hash", s"must be 32 bytes, got ${v.bytes.length}", List(v))
                 case other => throw new RuntimeException(s"Expected RLPValue for blob versioned hash, got: $other")
               }.toList
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Uint256Bytes),
+              txInt(signatureBytes, "s", Uint256Bytes),
+              txInt(pointSignBytes, "v", Uint256Bytes)
             )
           )
         case PrefixedRLPEncodable(
@@ -780,20 +792,20 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             TransactionWithDynamicFee(
-              ByteUtils.bytesToBigInt(chainIdBytes),
-              ByteUtils.bytesToBigInt(nonceBytes),
-              ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
-              ByteUtils.bytesToBigInt(maxFeePerGasBytes),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
+              txInt(chainIdBytes, "chainId", Unbounded),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              txInt(maxPriorityFeePerGasBytes, "maxPriorityFeePerGas", Unbounded),
+              txInt(maxFeePerGasBytes, "maxFeePerGas", Unbounded),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
               decodeTo(receivingAddress, creationAllowed = true),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(valueBytes, "value", Unbounded),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Unbounded),
+              txInt(signatureBytes, "s", Unbounded),
+              txInt(pointSignBytes, "v", Unbounded)
             )
           )
         case PrefixedRLPEncodable(
@@ -814,19 +826,19 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             TransactionWithAccessList(
-              ByteUtils.bytesToBigInt(chainIdBytes),
-              ByteUtils.bytesToBigInt(nonceBytes),
-              GasPrice(ByteUtils.bytesToBigInt(gasPriceBytes)),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
+              txInt(chainIdBytes, "chainId", Unbounded),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              GasPrice(txInt(gasPriceBytes, "gasPrice", Unbounded)),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
               decodeTo(receivingAddress, creationAllowed = true),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(valueBytes, "value", Unbounded),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Unbounded),
+              txInt(signatureBytes, "s", Unbounded),
+              txInt(pointSignBytes, "v", Unbounded)
             )
           )
         case RLPList(
@@ -842,17 +854,17 @@ object ETHPackets:
             ) =>
           SignedTransaction(
             LegacyTransaction(
-              ByteUtils.bytesToBigInt(nonceBytes),
-              GasPrice(ByteUtils.bytesToBigInt(gasPriceBytes)),
-              GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
+              txInt(nonceBytes, "nonce", Uint64Bytes),
+              GasPrice(txInt(gasPriceBytes, "gasPrice", Unbounded)),
+              GasAmount(txInt(gasLimitBytes, "gasLimit", Uint64Bytes)),
               decodeTo(receivingAddress, creationAllowed = true),
-              ByteUtils.bytesToBigInt(valueBytes),
+              txInt(valueBytes, "value", Unbounded),
               ByteString(payloadBytes)
             ),
             ECDSASignature(
-              ByteUtils.bytesToBigInt(signatureRandomBytes),
-              ByteUtils.bytesToBigInt(signatureBytes),
-              ByteUtils.bytesToBigInt(pointSignBytes)
+              txInt(signatureRandomBytes, "r", Unbounded),
+              txInt(signatureBytes, "s", Unbounded),
+              txInt(pointSignBytes, "v", Unbounded)
             )
           )
         case _ => throw new RuntimeException("Cannot decode SignedTransaction")
