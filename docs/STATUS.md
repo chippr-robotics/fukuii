@@ -89,15 +89,6 @@ bypass — extending a waiver means editing the matrix in a reviewed PR.
 |---|---|---|---|---|---|
 | `graphql-gasprice-stale-fixture` | `hive-graphql` | `07_eth_gasPrice` | realcodywburns | #1407 | 2026-12-31 |
 | `graphql-sendraw-38-underpriced-replacement` | `hive-graphql` | `38_eth_sendRawTransaction_transferEther` | realcodywburns | #1629 | 2026-12-31 |
-| `rpc-compat-b609-traceCall-calltracer` | `hive-rpc-compat` | `debug_traceCall/calltracer-[^br]` | realcodywburns | #1402 | 2027-01-31 |
-| `rpc-compat-b609-traceCall-halt-override` | `hive-rpc-compat` | `debug_traceCall/trace-call-[hb]` | realcodywburns | #1402 | 2027-01-31 |
-| `rpc-compat-b609-traceCall-fork` | `hive-rpc-compat` | `debug_traceCall/trace-call-fork-[^l]` | realcodywburns | #1402 | 2027-01-31 |
-| `rpc-compat-b609-traceCall-fork-london` | `hive-rpc-compat` | `debug_traceCall/trace-call-fork-london-[^e]` | realcodywburns | #1402 | 2027-01-31 |
-| `rpc-compat-b609-traceCall-fork-london-ef` | `hive-rpc-compat` | `debug_traceCall/trace-call-fork-london-ef-code-create-[^r]` | realcodywburns | #1402 | 2027-01-31 |
-| `rpc-compat-b609-traceCall-fork-london-ef-root` | `hive-rpc-compat` | `debug_traceCall/trace-call-fork-london-ef-code-create-root-a` | realcodywburns | #1402 | 2027-01-31 |
-| `rpc-compat-b609-traceBlock-calltracer` | `hive-rpc-compat` | `debug_traceBlockBy[A-Za-z]+/calltracer-` | realcodywburns | #1402 | 2027-01-31 |
-| `rpc-compat-b609-traceTransaction-calltracer` | `hive-rpc-compat` | `debug_traceTransaction/calltracer-[^r]` | realcodywburns | #1402 | 2027-01-31 |
-| `rpc-compat-b609-traceTransaction-struct` | `hive-rpc-compat` | `debug_traceTransaction/trace-[lnr]` | realcodywburns | #1402 | 2027-01-31 |
 | `devp2p-getcells-needs-sparse-blobpool` | `hive-devp2p` | `GetCells` | realcodywburns | #1409 | 2026-12-31 |
 | `devp2p-invalid-cells-needs-sparse-blobpool` | `hive-devp2p` | `BlobTxWithInvalidCells` | realcodywburns | #1409 | 2026-12-31 |
 
