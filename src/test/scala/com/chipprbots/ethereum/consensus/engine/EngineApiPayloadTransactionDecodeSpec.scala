@@ -119,6 +119,17 @@ class EngineApiPayloadTransactionDecodeSpec extends AnyWordSpec with Matchers:
     ("21-byte to on type 2", edit(type2, 5, RLPValue(0.toByte +: to20)), "transaction to"),
     ("empty to on type 3", edit(type3, 5, RLPValue(Array.emptyByteArray)), "transaction to"),
     (
+      "33-byte blob versioned hash",
+      edit(type3, 10, RLPList(RLPValue(1.toByte +: Array.fill[Byte](32)(0)))),
+      "blob versioned hash"
+    ),
+    (
+      "31-byte blob versioned hash",
+      edit(type3, 10, RLPList(RLPValue(1.toByte +: Array.fill[Byte](30)(0)))),
+      "blob versioned hash"
+    ),
+    ("empty blob versioned hash", edit(type3, 10, RLPList(RLPValue(Array.emptyByteArray))), "blob versioned hash"),
+    (
       "19-byte authorization address",
       edit(type4, 9, RLPList(auth(1, RLPValue(Delegate.tail)))),
       "authorization address"
