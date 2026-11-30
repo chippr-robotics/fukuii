@@ -90,7 +90,7 @@ services:
     container_name: lighthouse-eth
     restart: unless-stopped
     ports:
-      - "5053:5052"       # Beacon API
+      - "127.0.0.1:5053:5052"  # Beacon API: loopback only; the CL talks to fukuii over the compose network
       - "9101:9000/tcp"   # P2P TCP
       - "9101:9000/udp"   # P2P UDP
     volumes:
