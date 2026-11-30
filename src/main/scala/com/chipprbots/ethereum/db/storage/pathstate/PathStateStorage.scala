@@ -526,7 +526,15 @@ final class PathStateStorage(
         val made =
           try
             windowFor(anchor, epoch).map { behind =>
-              overlay.chainFrom(anchor, block, behind.contains) match
+              // A block of the anchor's own chain is canonical, and its state is the records': a forward layer that
+              // still stands for it is the stale one of a move that has passed it, dropped only once the move's
+              // batch has settled and the window has been built (`movedBy`), and a reader that wakes from the batch
+              // meets it in between. It is no executed block kept beside the disk, and a reader is not refused for
+              // it (B-608); the layers are not asked, so no view reads through them.
+              val chain =
+                if layersRefused && behind.contains(block) then None
+                else overlay.chainFrom(anchor, block, behind.contains)
+              chain match
                 case Some(_) if layersRefused =>
                   throw new StateUnavailable(
                     s"the state of block ${block.show} is not held as a state of the chain the disk is on: it is an " +
