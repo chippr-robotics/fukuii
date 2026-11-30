@@ -726,6 +726,51 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       node.head.hash shouldBe block.header.hash
     }
 
+  // An EIP-7702 authorization tuple has go-ethereum's field types (SetCodeAuthorization), in a chain file as on the wire.
+  it should "refuse a block whose authorization tuple is out of bounds, then import the real one" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.rlp.{RLPEncodeable, RLPList, RLPValue, rawDecode, encode as rlpEncode}
+      val (index, txIndex) = fixtureBlocks.iterator.zipWithIndex
+        .flatMap { case (b, i) =>
+          b.body.transactionList.zipWithIndex.collectFirst {
+            case (stx, t) if stx.tx.isInstanceOf[SetCodeTransaction] =>
+              (i, t)
+          }
+        }
+        .next()
+      index should be > 0
+      val block = fixtureBlocks(index)
+
+      def withSlot(slot: Int, item: RLPEncodeable): Array[Byte] =
+        val wire = rawDecode(ChainFile.encode(block)).asInstanceOf[RLPList]
+        val txs = wire.items(1).asInstanceOf[RLPList]
+        val typed = txs.items(txIndex).asInstanceOf[RLPValue].bytes
+        typed.head shouldBe 0x04.toByte
+        val body = rawDecode(typed.tail).asInstanceOf[RLPList]
+        val auths = body.items(9).asInstanceOf[RLPList]
+        val tuple = auths.items.head.asInstanceOf[RLPList]
+        tuple.items.size shouldBe 6
+        val newAuths = RLPList(auths.items.updated(0, RLPList(tuple.items.updated(slot, item)*))*)
+        val newTx = RLPValue(typed.head +: rlpEncode(RLPList(body.items.updated(9, newAuths)*)))
+        rlpEncode(RLPList(wire.items.updated(1, RLPList(txs.items.updated(txIndex, newTx)*))*))
+
+      val rows: List[(String, Int, RLPEncodeable, String)] = List(
+        ("21-byte address", 1, RLPValue(Array.fill[Byte](21)(0x11)), "authorization address"),
+        ("9-byte nonce", 2, RLPValue(1.toByte +: Array.fill[Byte](8)(0)), "authorization nonce"),
+        ("2-byte yParity", 3, RLPValue(Array(1.toByte, 0.toByte)), "authorization yParity")
+      )
+      val node = new Node(guard = true)
+      lenient(node, fixtureBlocks.take(index)) shouldBe (index, 0, 0)
+      for (label, slot, item, subject) <- rows do
+        withClue(s"$label: ") {
+          val failure = node.importStrict(write(withSlot(slot, item))).left.toOption.getOrElse(fail("imported"))
+          failure.describe should include(subject)
+          node.head.hash shouldBe fixtureBlocks(index - 1).header.hash
+        }
+      lenient(node, Seq(block)) shouldBe (1, 0, 0)
+      node.head.hash shouldBe block.header.hash
+    }
+
   it should "refuse the blocks after one that failed: they are not built on the head" taggedAs UnitTest in {
     val bad = fixtureBlocks(20)
     val tampered = bad.copy(header = bad.header.copy(stateRoot = TrieRoot(ByteString(Array.fill[Byte](32)(0x11)))))

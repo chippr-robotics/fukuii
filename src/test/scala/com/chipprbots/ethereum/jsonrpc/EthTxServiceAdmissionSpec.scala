@@ -227,6 +227,26 @@ class EthTxServiceAdmissionSpec
     f.admitted(sign(setCodeTx(id), k4, Some(id)))
   }
 
+  // EIP-7702 / go-ethereum SetCodeAuthorization: a tuple field out of bounds makes the tx undecodable, so it is refused
+  // as an invalid request before any admission rule, and never handed to the pool.
+  it should "refuse a set-code tx whose authorization nonce is wider than 8 bytes as undecodable" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val f = new Fixture(sepolia, 9_000_000, sepoliaPrague)
+    val id = sepolia.chainId.value
+    val k = newKey()
+    f.fund(k)
+    val canonical = sign(setCodeTx(id), k, Some(id)).toBytes
+    val body = rlp.rawDecode(canonical.tail).asInstanceOf[rlp.RLPList]
+    val tuple = body.items(9).asInstanceOf[rlp.RLPList].items.head.asInstanceOf[rlp.RLPList]
+    val nonce2pow64 = rlp.RLPValue(1.toByte +: Array.fill[Byte](8)(0))
+    val wide = rlp.RLPList(tuple.items.updated(2, nonce2pow64)*)
+    val raw = canonical.head +: rlp.encode(rlp.RLPList(body.items.updated(9, rlp.RLPList(wide))*))
+    f.submitRaw(raw) shouldBe Left(JsonRpcError.InvalidRequest)
+    f.pool.expectNoMessage(100.millis)
+  }
+
   it should "admit a blob tx sent with its sidecar at a Cancun head" taggedAs (UnitTest, RPCTest) in {
     // The execution-apis send-blob-tx vector (EIP-7594 wrapper). Its chain is the rpc-compat genesis's, 0x0c72dd9d5e883e.
     val wrapper = readResource("/eip7594-blob-tx-wrapper.rlp")
