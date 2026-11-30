@@ -160,6 +160,46 @@ class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
       }
   }
 
+  // ── `to` rows: go-ethereum's *common.Address `rlp:"nil"` (types 0-2) and common.Address (types 3-4) ─────────
+
+  private def withTo(canonical: Array[Byte], typed: Boolean, toIndex: Int, to: Array[Byte]): Array[Byte] =
+    val body = rawDecode(if typed then canonical.tail else canonical).asInstanceOf[RLPList]
+    val encoded = rlp.encode(RLPList(body.items.updated(toIndex, RLPValue(to))*))
+    if typed then canonical.head +: encoded else encoded
+
+  "the to field" should "be exactly 20 bytes, and empty (a creation) only for types 0, 1 and 2" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val legacy = LegacyTransaction(0, GasPrice(1), GasAmount(50000), Recipient, 0, ByteString.empty)
+    // (label, tx, typed, index of `to`, may the empty string create)
+    val rows: List[(String, Transaction, Boolean, Int, Boolean)] =
+      ("type 0", legacy, false, 3, true) :: txs.map { case (label, tx, _) =>
+        val toIndex = if label == "type 1" then 4 else 5
+        (label, tx, true, toIndex, label == "type 1" || label == "type 2")
+      }
+    val to20 = Recipient.get.bytes.toArray
+    for (label, tx, typed, toIndex, creationAllowed) <- rows do
+      withClue(s"$label: ") {
+        val canonical = SignedTransaction(tx, Sig).toBytes
+        withTo(canonical, typed, toIndex, to20).toSeq shouldBe canonical.toSeq
+        canonical.toSignedTransaction.tx.receivingAddress shouldBe Recipient
+
+        val empty = withTo(canonical, typed, toIndex, Array.emptyByteArray)
+        if creationAllowed then empty.toSignedTransaction.tx.receivingAddress shouldBe None
+        else
+          withClue("empty: ") {
+            (the[RLPException] thrownBy empty.toSignedTransaction).getMessage should include("transaction to")
+          }
+
+        for to <- List(to20.tail, 0.toByte +: to20, 1.toByte +: to20) do
+          withClue(s"${to.length} bytes: ") {
+            val e = the[RLPException] thrownBy withTo(canonical, typed, toIndex, to).toSignedTransaction
+            e.getMessage should include("transaction to")
+          }
+      }
+  }
+
   // ── message rows: a decode failure refuses the whole message ──────────────
 
   private val decoder = EthereumMessageDecoder.ethMessageDecoder(Capability.ETH68)

@@ -103,6 +103,23 @@ object ETHPackets:
         )
       case other => RLPException.decodeError("access list address", "expected a byte string", List(other))
 
+  /** A transaction's `to` field, matched to go-ethereum's types:
+    *   - types 0, 1 and 2: `*common.Address` with `rlp:"nil"` (tx_legacy.go, tx_access_list.go, tx_dynamic_fee.go), so
+    *     the empty string is a contract creation and anything else is exactly 20 bytes;
+    *   - types 3 and 4: `common.Address` (tx_blob.go, tx_setcode.go), so exactly 20 bytes, and the empty string is
+    *     rejected: neither type can create a contract.
+    */
+  private[messages] def decodeTo(item: RLPValue, creationAllowed: Boolean): Option[Address] =
+    val bytes = item.bytes
+    if bytes.isEmpty && creationAllowed then None
+    else if bytes.length == Address.Length then Some(Address(bytes))
+    else
+      RLPException.decodeError(
+        "transaction to",
+        s"must be ${Address.Length} bytes${if creationAllowed then " or empty" else ""}, got ${bytes.length}",
+        List(item)
+      )
+
   implicit val setCodeAuthorizationCodec: RLPCodec[SetCodeAuthorization] =
     RLPCodec.instance[SetCodeAuthorization](
       { case SetCodeAuthorization(chainId, address, nonce, v, r, s) =>
@@ -648,7 +665,7 @@ object ETHPackets:
               ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
               ByteUtils.bytesToBigInt(maxFeePerGasBytes),
               GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
+              decodeTo(receivingAddress, creationAllowed = false),
               ByteUtils.bytesToBigInt(valueBytes),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList,
@@ -686,7 +703,7 @@ object ETHPackets:
               ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
               ByteUtils.bytesToBigInt(maxFeePerGasBytes),
               GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
+              decodeTo(receivingAddress, creationAllowed = false),
               ByteUtils.bytesToBigInt(valueBytes),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList,
@@ -726,7 +743,7 @@ object ETHPackets:
               ByteUtils.bytesToBigInt(maxPriorityFeePerGasBytes),
               ByteUtils.bytesToBigInt(maxFeePerGasBytes),
               GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
+              decodeTo(receivingAddress, creationAllowed = true),
               ByteUtils.bytesToBigInt(valueBytes),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList
@@ -759,7 +776,7 @@ object ETHPackets:
               ByteUtils.bytesToBigInt(nonceBytes),
               GasPrice(ByteUtils.bytesToBigInt(gasPriceBytes)),
               GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
+              decodeTo(receivingAddress, creationAllowed = true),
               ByteUtils.bytesToBigInt(valueBytes),
               ByteString(payloadBytes),
               fromRlpList[AccessListItem](accessList).toList
@@ -786,7 +803,7 @@ object ETHPackets:
               ByteUtils.bytesToBigInt(nonceBytes),
               GasPrice(ByteUtils.bytesToBigInt(gasPriceBytes)),
               GasAmount(ByteUtils.bytesToBigInt(gasLimitBytes)),
-              if receivingAddress.bytes.isEmpty then None else Some(Address(receivingAddress.bytes)),
+              decodeTo(receivingAddress, creationAllowed = true),
               ByteUtils.bytesToBigInt(valueBytes),
               ByteString(payloadBytes)
             ),
