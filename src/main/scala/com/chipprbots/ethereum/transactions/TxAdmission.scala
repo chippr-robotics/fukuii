@@ -439,13 +439,45 @@ object TxAdmission:
   ): Option[Rejection] =
     blobRejection(tx, sidecar, headTimestamp)
 
-  /** Whether a peer that delivered a transaction refused with `rejection` is dropped: go-ethereum's tx fetcher drops it
-    * for ErrKZGVerificationError and ErrSidecarFormatError, and stops processing its reply (eth/fetcher/tx_fetcher.go
-    * Enqueue). Every other refusal only leaves the transaction out. A verifier this node cannot run
+  /** The checks go-ethereum's handler makes on a blob transaction a peer delivers in a PooledTransactions reply, before
+    * the pool sees it (eth/handler_eth.go handleTransactions): a sidecar present, its commitments matching the
+    * versioned hashes (BlobTxSidecar.ValidateBlobCommitmentHashes), and its blob count: none from an ETH72 peer, which
+    * sends blob transactions without the blob payload, one per versioned hash from any earlier version. Every failure
+    * drops the peer ([[dropsPeer]]). At every fork: the handler does not ask the head. `None` for a transaction that is
+    * not a blob transaction.
+    */
+  def peerDeliveryRejection(tx: Transaction, sidecar: Option[BlobSidecar], eth72: Boolean): Option[Rejection] =
+    tx match
+      case bt: BlobTransaction =>
+        val hashes = bt.blobVersionedHashes.map(_.value)
+        sidecar match
+          case None => Some(Rejection.MissingSidecar)
+          case Some(sc) =>
+            commitmentHashRejection(hashes, sc.commitments).orElse {
+              if eth72 then
+                Option.when(sc.blobs.nonEmpty)(
+                  Rejection.BlobCountMismatch("received blob transaction with blob payload on eth72")
+                )
+              else
+                Option.when(sc.blobs.size != hashes.size)(
+                  Rejection.BlobCountMismatch("incorrect number of blobs (len(blobs) != len(vhashes))")
+                )
+            }
+      case _ => None
+
+  /** Whether a peer that delivered a transaction refused with `rejection` is dropped:
+    *   - go-ethereum's handler drops it for a missing sidecar, commitments that do not match the versioned hashes, and
+    *     a wrong blob count ([[peerDeliveryRejection]]);
+    *   - its tx fetcher drops it for ErrKZGVerificationError and ErrSidecarFormatError, and stops processing its reply
+    *     (eth/fetcher/tx_fetcher.go Enqueue).
+    *
+    * Every other refusal only leaves the transaction out. A verifier this node cannot run
     * ([[Rejection.KzgUnavailable]]) is not the peer's fault.
     */
   def dropsPeer(rejection: Rejection): Boolean =
     rejection match
+      case Rejection.MissingSidecar                                                                          => true
+      case _: Rejection.BlobCommitmentCount | _: Rejection.BlobHashMismatch | _: Rejection.BlobCountMismatch => true
       case _: Rejection.SidecarFormat | _: Rejection.KzgVerification | _: Rejection.InvalidBlobProof |
           _: Rejection.CellProofVerification =>
         true
@@ -550,7 +582,7 @@ object TxAdmission:
     * the LinkageError of a node that skipped loading the native library is `Unavailable`. Either way the reason text is
     * the exception's message, as go-ethereum reports a KZG error.
     */
-  private enum KzgFailure(val cause: String):
+  private[transactions] enum KzgFailure(val cause: String):
     case Invalid(text: String) extends KzgFailure(text)
     case Unavailable(text: String) extends KzgFailure(text)
 
@@ -561,7 +593,7 @@ object TxAdmission:
         case Unavailable(text) => Rejection.KzgUnavailable(refused(text).message)
 
   /** Run a c-kzg-4844 call, its failure as a [[KzgFailure]]. */
-  private def kzg[A](f: => A): Either[KzgFailure, A] =
+  private[transactions] def kzg[A](f: => A): Either[KzgFailure, A] =
     try Right(f)
     catch
       case e: Exception    => Left(KzgFailure.Invalid(Option(e.getMessage).getOrElse(e.getClass.getSimpleName)))

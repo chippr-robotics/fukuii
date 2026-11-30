@@ -594,23 +594,29 @@ object PendingTransactionsManager:
       val pool = pendingTransactions.asMap()
       txs.foreach(stx => if pool.containsKey(stx.tx.hash.value) then setTxKnown(stx.tx, peerId))
 
-    /** The sidecar checks a peer's blob txs from a PooledTransactions reply get before admission
-      * ([[TxAdmission.peerSidecarRejection]]): a sidecar present, its commitments against the versioned hashes, its
-      * blob and proof counts, and its KZG proofs verified. As go-ethereum's tx fetcher adds a reply's txs through the
-      * pool's full validation (txpool.ValidateTransaction, validateBlobSidecar). A tx the pool already holds is not
-      * checked again (admission leaves it out anyway), and nothing is checked before Cancun at the head, where the type
-      * gate refuses every blob tx.
+    /** The checks a peer's blob txs from a PooledTransactions reply get before admission, in go-ethereum's order:
+      *   1. its handler's, on every blob tx ([[TxAdmission.peerDeliveryRejection]]): a sidecar present, commitments
+      *      matching the versioned hashes, and the blob count, none from an ETH72 peer;
+      *   1. the pool's sidecar checks ([[TxAdmission.peerSidecarRejection]]): blob and proof counts and KZG proofs
+      *      verified, as go-ethereum's tx fetcher adds a reply's txs through the pool's full validation. Only for a tx
+      *      the pool does not already hold (admission leaves it out anyway).
+      *
+      * Both only from Cancun at the head: before it the type gate refuses every blob tx on a real chain.
+      *
+      * A blob tx from an ETH72 peer passes the handler's checks without its blobs, which go-ethereum then fetches as
+      * cells; this node fetches no cells, so the tx is left out and the peer kept.
       *
       * @return
-      *   the txs that pass, in order, and, if one failed with a sidecar-format or KZG error
-      *   ([[TxAdmission.dropsPeer]]), why the peer is dropped. go-ethereum stops processing the reply at such a tx, so
-      *   the txs after it are left out unchecked.
+      *   the txs that pass, in order, and, if one failed a rule that drops the peer ([[TxAdmission.dropsPeer]]), why.
+      *   go-ethereum stops processing the reply there, so the txs after it are left out unchecked.
       */
     def withValidSidecars(
         txs: Seq[SignedTransactionWithSender],
         networkForms: Map[ByteString, ByteString],
-        head: Timestamp
+        head: Timestamp,
+        peerId: PeerId
     ): (Seq[SignedTransactionWithSender], Option[String]) =
+      val eth72 = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
       if !blockchainConfig.isCancunTimestamp(head) then (txs, None)
       else
         val pool = pendingTransactions.asMap()
@@ -621,10 +627,23 @@ object PendingTransactionsManager:
           val t = remaining.next()
           val hash = t.tx.hash.value
           t.tx.tx match
-            case _: com.chipprbots.ethereum.domain.BlobTransaction if !pool.containsKey(hash) =>
-              val rejection = networkForms.get(hash).map(form => BlobSidecar.fromNetworkForm(form.toArray)) match
+            case _: com.chipprbots.ethereum.domain.BlobTransaction =>
+              val parsedForm = networkForms.get(hash).map { form =>
+                try BlobSidecar.fromNetworkForm(form.toArray)
+                catch
+                  case scala.util.control.NonFatal(e) => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+              }
+              val rejection = parsedForm match
                 case Some(Left(error)) => Some(TxAdmission.Rejection.SidecarFormat(error))
-                case sidecar           => TxAdmission.peerSidecarRejection(t.tx.tx, sidecar.flatMap(_.toOption), head)
+                case parsed =>
+                  val sidecar = parsed.flatMap(_.toOption)
+                  TxAdmission
+                    .peerDeliveryRejection(t.tx.tx, sidecar, eth72)
+                    .orElse(
+                      if eth72 then Some(TxAdmission.Rejection.BloblessBlobTx)
+                      else if !pool.containsKey(hash) then TxAdmission.peerSidecarRejection(t.tx.tx, sidecar, head)
+                      else None
+                    )
               rejection match
                 case None => kept += t
                 case Some(r) =>
@@ -949,13 +968,13 @@ object PendingTransactionsManager:
             // Sidecars travel with the txs and are kept only for those admitted (see `blobTxNetworkBytes`).
             val head = headTimestamp()
             val statelessValid = SignedTransactionWithSender.getSignedTransactions(msg.txs, head)
-            val (validTxs, violation) = withValidSidecars(statelessValid, msg.blobTxRawBytes, head)
+            val (validTxs, violation) = withValidSidecars(statelessValid, msg.blobTxRawBytes, head, peerId)
             if validTxs.nonEmpty then
               admit(validTxs.toSet, msg.blobTxRawBytes)
               setPooledTxsKnown(validTxs, peerId)
             violation.foreach { reason =>
               context.log.info(
-                "PooledTransactions from peer {} carries an invalid blob sidecar — disconnecting: {}",
+                "PooledTransactions from peer {} carries an invalid blob transaction — disconnecting: {}",
                 peerId,
                 reason
               )
