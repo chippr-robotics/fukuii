@@ -753,7 +753,9 @@ class BlockFetcher(
       hashes.headOption.map(ByteStringUtils.hash2string),
       hashes.lastOption.map(ByteStringUtils.hash2string)
     )
-    bodiesFetcher ! BodiesFetcher.FetchBodies(hashes, triedPeers, retryCount)
+    // the waiting headers are consecutive blocks: the first hash is the block of the first waiting header
+    val firstBlock = state.waitingHeaders.headOption.map(_.number.value)
+    bodiesFetcher ! BodiesFetcher.FetchBodies(hashes, triedPeers, retryCount, firstBlock)
 
 object BlockFetcher:
 

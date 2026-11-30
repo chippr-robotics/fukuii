@@ -159,6 +159,36 @@ class PeersClientSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyC
     ) shouldEqual None
   }
 
+  // B-552 (spec 018 C9a): a request for old bodies goes only to a peer that may hold them.
+  it should "pass over an eth/69 peer whose advertised earliest block is above the block asked for (BestPeerHoldingBlock)" taggedAs (
+    UnitTest
+  ) in {
+    def eth69(range: (BigInt, BigInt)): PeerInfo =
+      val info = peerInfo(td = 100)
+      info.copy(remoteStatus =
+        info.remoteStatus.copy(
+          capability = Capability.ETH69,
+          earliestBlock = Some(range._1),
+          latestBlock = Some(range._2)
+        )
+      )
+    val pruned = peer1.id -> PeerWithInfo(peer1, eth69((BigInt(1000), BigInt(2000))))
+    val archive = peer2.id -> PeerWithInfo(peer2, eth69((BigInt(0), BigInt(2000))))
+    val eth68 = peer3.id -> PeerWithInfo(
+      peer3,
+      peerInfo(td = 100).copy(remoteStatus = peerInfo(td = 100).remoteStatus.copy(capability = Capability.ETH68))
+    )
+    val pool = Map(pruned, archive, eth68)
+
+    PeersClient.peersHoldingBlock(pool, BigInt(999), Set.empty).keySet shouldBe Set(peer2.id, peer3.id)
+    // the block is the earliest the pruned peer holds: it may be asked
+    PeersClient.peersHoldingBlock(pool, BigInt(1000), Set.empty).keySet shouldBe Set(peer1.id, peer2.id, peer3.id)
+    // a block above its advertised latest is not kept from it (the latest is a floor on its head, not its head)
+    PeersClient.peersHoldingBlock(pool, BigInt(5000), Set.empty).keySet shouldBe Set(peer1.id, peer2.id, peer3.id)
+    // and the peers named are left out
+    PeersClient.peersHoldingBlock(pool, BigInt(999), Set(peer2.id)).keySet shouldBe Set(peer3.id)
+  }
+
   // ---- spec 027 slice 4a: PeersClient feeds the peer scorer -------------------------------------------------------
 
   private def newScorer(): PeerScoringManager =

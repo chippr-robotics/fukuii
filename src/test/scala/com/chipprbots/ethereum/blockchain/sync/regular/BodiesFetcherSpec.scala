@@ -18,9 +18,11 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Fixtures.Blocks as FixtureBlocks
+import com.chipprbots.ethereum.blockchain.sync.LackingTracker
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.PeersClient.Request
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
+import com.chipprbots.ethereum.blockchain.sync.regular.BodiesFetcher.BodiesFetcherCommand
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.network.Peer
@@ -84,6 +86,67 @@ class BodiesFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeSpecLike w
         ETHPackets.BlockBodies(BigInt(2), bodiesOf(secondSlice))
       )
       supervisor.expectMessageType[BlockFetcher.ReceivedBodies](5.seconds).bodies should have size 4L
+    // ── B-552 (spec 018 C9a): a peer that pruned old history answers empty, honestly ──────────────────
+
+    "should ask a peer that may hold the first block, and any peer when the block is not known (B-552)" taggedAs (
+      UnitTest,
+      SyncTest
+    ) in new Setup(retries = 3):
+      fetcher ! BodiesFetcher.FetchBodies(firstSlice, firstBlock = Some(BigInt(1)))
+      nextRequest().peerSelector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(1), Set.empty)
+
+      fetcher ! BodiesFetcher.FetchBodies(firstSlice)
+      nextRequest().peerSelector shouldBe PeersClient.BestPeer
+
+    "should pass over a peer that answered empty for these hashes, without blacklisting it, until the time lapses (B-552)" taggedAs (
+      UnitTest,
+      SyncTest
+    ) in new Setup(retries = 3):
+      val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+      val timed: ActorRef[BodiesFetcherCommand] = spawn(
+        BodiesFetcher(peersClient.ref, syncConfig, supervisor.ref, () => now.get()),
+        s"bodies-fetcher-timed-${UUID.randomUUID()}"
+      )
+      timed ! BodiesFetcher.FetchBodies(firstSlice, firstBlock = Some(BigInt(1)))
+      nextRequest().replyTo ! PeersClient.Response(peer, ETHPackets.BlockBodies(BigInt(1), Nil))
+      // the empty answer goes to the supervisor as before; it asks for the same hashes again
+      supervisor.expectMessageType[BlockFetcher.ReceivedBodies](5.seconds).bodies shouldBe empty
+
+      timed ! BodiesFetcher.FetchBodies(firstSlice, firstBlock = Some(BigInt(1)))
+      // no blacklisting went to the peers client: the next message is the request, and it leaves the peer out
+      nextRequest().peerSelector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(1), Set(peer.id))
+
+      // other hashes are asked of it
+      timed ! BodiesFetcher.FetchBodies(secondSlice, firstBlock = Some(BigInt(3)))
+      nextRequest().peerSelector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(3), Set.empty)
+
+      // and the same ones again once the time has lapsed
+      now.addAndGet(LackingTracker.DefaultTtl.toMillis + 1)
+      timed ! BodiesFetcher.FetchBodies(firstSlice, firstBlock = Some(BigInt(1)))
+      nextRequest().peerSelector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(1), Set.empty)
+
+    "should give each slice of a fan-out its own first block, and pass a peer over for the slice it answered empty (B-552)" taggedAs (
+      UnitTest,
+      SyncTest
+    ) in new Setup(retries = 3):
+      fetcher ! BodiesFetcher.FetchBodies(hashes, firstBlock = Some(BigInt(10)))
+      val requests: Map[Seq[ByteString], Request[?]] = askedForBothSlices()
+      requests(firstSlice).peerSelector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(10), Set.empty)
+      requests(secondSlice).peerSelector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(12), Set.empty)
+
+      // the first slice is answered empty, the second is served
+      requests(firstSlice).replyTo ! PeersClient.Response(peer, ETHPackets.BlockBodies(BigInt(1), Nil))
+      requests(secondSlice).replyTo ! PeersClient.Response(
+        peer,
+        ETHPackets.BlockBodies(BigInt(2), bodiesOf(secondSlice))
+      )
+      supervisor.expectMessageType[BlockFetcher.ReceivedBodies](5.seconds).bodies should have size 2L
+
+      // asked again, the peer is left out of the slice it answered empty for, and only of that one
+      fetcher ! BodiesFetcher.FetchBodies(hashes, firstBlock = Some(BigInt(10)))
+      val again: Map[Seq[ByteString], Request[?]] = askedForBothSlices()
+      again(firstSlice).peerSelector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(10), Set(peer.id))
+      again(secondSlice).peerSelector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(12), Set.empty)
   }
 
   class Setup(retries: Int) extends TestSyncConfig:
