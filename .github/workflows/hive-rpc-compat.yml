@@ -38,5 +38,11 @@ jobs:
       # Declared in .github/gates.yml (gate `hive-rpc-compat`). A run emitting fewer
       # than this many results is a truncated run, not a pass.
       min_tests: 20
+      # gate_pattern 'fukuii' matches every result (hive names each test `<method>/<name> (fukuii)`),
+      # so the whole suite stays gated. It is set because the tabulator applies gate_exclude only
+      # to a gated subset; with no pattern every failure counts. Each branch of gate_exclude is a
+      # waiver in .github/gates.yml (B-609, rpc-compat-b609-*), expiring 2027-01-31.
+      gate_pattern: 'fukuii'
+      gate_exclude: 'debug_traceCall/calltracer-[^br]|debug_traceCall/trace-call-[hb]|debug_traceCall/trace-call-fork-[^l]|debug_traceCall/trace-call-fork-london-[^e]|debug_traceCall/trace-call-fork-london-ef-code-create-[^r]|debug_traceCall/trace-call-fork-london-ef-code-create-root-a|debug_traceBlockBy[A-Za-z]+/calltracer-|debug_traceTransaction/calltracer-[^r]|debug_traceTransaction/trace-[lnr]'
       sim_timelimit: ${{ github.event.inputs.sim_timelimit || '30m' }}
       hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
