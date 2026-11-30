@@ -67,10 +67,27 @@ object ETHPackets:
         case RLPList(rlpAddress, rlpStorageKeys: RLPList) =>
           AccessListItem(
             rlpAddress.decodeAs[Address]("address"),
-            fromRlpList[BigInt](rlpStorageKeys).toList.map(StorageKey(_))
+            rlpStorageKeys.items.toList.map(decodeAccessListStorageKey)
           )
       }
     )
+
+  /** An access-list storage key is a byte string of exactly 32 bytes, as go-ethereum decodes it into `common.Hash` (rlp
+    * decodeByteArray: "input string too short/long") and Besu reads it with `readBytes32`. Any other length, or a list,
+    * fails the decode of the whole transaction.
+    */
+  private[messages] def decodeAccessListStorageKey(item: RLPEncodeable): StorageKey =
+    item match
+      case RLPValue(bytes) if bytes.length == StorageKeyLength => StorageKey(BigInt(1, bytes))
+      case RLPValue(bytes) =>
+        RLPException.decodeError(
+          "access list storage key",
+          s"must be $StorageKeyLength bytes, got ${bytes.length}",
+          List(item)
+        )
+      case other => RLPException.decodeError("access list storage key", "expected a byte string", List(other))
+
+  final private val StorageKeyLength = 32
 
   implicit val setCodeAuthorizationCodec: RLPCodec[SetCodeAuthorization] =
     RLPCodec.instance[SetCodeAuthorization](

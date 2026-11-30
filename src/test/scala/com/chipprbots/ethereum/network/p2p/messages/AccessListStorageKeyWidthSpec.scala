@@ -1,0 +1,183 @@
+package com.chipprbots.ethereum.network.p2p.messages
+
+import org.apache.pekko.util.ByteString
+
+import org.bouncycastle.util.encoders.Hex
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.crypto.ECDSASignature
+import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
+import com.chipprbots.ethereum.network.p2p.EthereumMessageDecoder
+import com.chipprbots.ethereum.network.p2p.MessageDecoder.MalformedMessageError
+import com.chipprbots.ethereum.rlp
+import com.chipprbots.ethereum.rlp.*
+import com.chipprbots.ethereum.testing.Tags.*
+
+/** Access-list storage keys decode as exactly 32 bytes, as go-ethereum decodes them into `common.Hash` (rlp
+  * decodeByteArray rejects a shorter or longer string) and Besu reads them with `readBytes32`. A transaction carrying a
+  * key of any other width fails to decode, and so does every p2p message that carries it.
+  */
+class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
+
+  import ETHPackets.SignedTransactions.*
+
+  private val Target = Address(ByteString(Array.fill[Byte](20)(0x22.toByte)))
+  private val Slot = BigInt(0x2a)
+  private val Slot32: Array[Byte] = Array.fill[Byte](31)(0) :+ 0x2a.toByte
+  private val Sig = ECDSASignature(BigInt(1), BigInt(2), BigInt(27))
+  private val Al = List(AccessListItem(Target, List(StorageKey(Slot))))
+
+  private def item(keyBytes: Array[Byte]): RLPList =
+    RLPList(RLPValue(Target.bytes.toArray), RLPList(RLPValue(keyBytes)))
+
+  private def decodeItem(enc: RLPEncodeable): AccessListItem = ETHPackets.accessListItemCodec.decode(enc)
+
+  // ── codec rows ────────────────────────────────────────────────────────────
+
+  "the access-list item decoder" should "accept a key of exactly 32 bytes, leading zeros included" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    decodeItem(item(Slot32)) shouldBe AccessListItem(Target, List(StorageKey(Slot)))
+    val allOnes = Array.fill[Byte](32)(0xff.toByte)
+    decodeItem(item(allOnes)).storageKeys shouldBe List(StorageKey(BigInt(1, allOnes)))
+  }
+
+  it should "reject every other width and a nested list" taggedAs (UnitTest, NetworkTest) in {
+    val rows: List[(String, RLPEncodeable)] = List(
+      "0 bytes" -> item(Array.emptyByteArray),
+      "1 byte" -> item(Array(0x2a.toByte)),
+      "31 bytes" -> item(Slot32.tail),
+      "33 bytes, 0x00 lead" -> item(0.toByte +: Slot32),
+      "33 bytes, 0x01 lead" -> item(1.toByte +: Slot32),
+      "a list" -> RLPList(RLPValue(Target.bytes.toArray), RLPList(RLPList(RLPValue(Slot32))))
+    )
+    for (label, enc) <- rows do withClue(s"$label: ")(an[RLPException] should be thrownBy decodeItem(enc))
+  }
+
+  it should "encode a valid key byte-identically to the 32-byte string it decodes from" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val wire = rlp.encode(item(Slot32))
+    Hex.toHexString(rlp.encode(ETHPackets.accessListItemCodec.encode(decodeItem(rawDecode(wire))))) shouldBe
+      Hex.toHexString(wire)
+    Hex.toHexString(wire) shouldBe "f7" + "94" + "22" * 20 + "e1" + "a0" + "00" * 31 + "2a"
+  }
+
+  // ── transaction rows: every type that carries an access list ──────────────
+
+  private val Recipient = Some(Address(ByteString(Array.fill[Byte](20)(0x33.toByte))))
+
+  private val txs: List[(String, Transaction, Int)] = List(
+    ("type 1", TransactionWithAccessList(61, 0, GasPrice(1), GasAmount(50000), Recipient, 0, ByteString.empty, Al), 7),
+    ("type 2", TransactionWithDynamicFee(1, 0, 1, 2, GasAmount(50000), Recipient, 0, ByteString.empty, Al), 8),
+    (
+      "type 3",
+      BlobTransaction(
+        1,
+        0,
+        1,
+        2,
+        GasAmount(50000),
+        Recipient,
+        0,
+        ByteString.empty,
+        Al,
+        1,
+        List(BlobVersionedHash(ByteString(0x01.toByte +: Array.fill[Byte](31)(0))))
+      ),
+      8
+    ),
+    (
+      "type 4",
+      SetCodeTransaction(
+        1,
+        0,
+        1,
+        2,
+        GasAmount(50000),
+        Recipient,
+        0,
+        ByteString.empty,
+        Al,
+        List(SetCodeAuthorization(1, Target, 0, 0, 1, 1))
+      ),
+      8
+    )
+  )
+
+  /** The canonical typed-tx bytes with the first storage key's string replaced by `key`. The encoder always writes 32
+    * bytes, so the other widths are built by editing the RLP.
+    */
+  private def withKey(canonical: Array[Byte], accessListIndex: Int, key: Array[Byte]): Array[Byte] =
+    val body = rawDecode(canonical.tail).asInstanceOf[RLPList]
+    val replaced = RLPList(body.items.updated(accessListIndex, RLPList(item(key)))*)
+    canonical.head +: rlp.encode(replaced)
+
+  "a typed transaction" should "decode with a 32-byte key and fail with a 33-byte one" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    for (label, tx, alIndex) <- txs do
+      withClue(s"$label: ") {
+        val canonical = SignedTransaction(tx, Sig).toBytes
+        // the surgery helper reproduces the canonical bytes when given the canonical key
+        withKey(canonical, alIndex, Slot32).toSeq shouldBe canonical.toSeq
+        val decoded = canonical.toSignedTransaction
+        Transaction.accessList(decoded.tx) shouldBe Al
+        decoded.toBytes.toSeq shouldBe canonical.toSeq
+
+        for key <- List(Slot32.tail, 0.toByte +: Slot32, 1.toByte +: Slot32) do
+          withClue(s"${key.length}-byte key: ") {
+            an[RLPException] should be thrownBy withKey(canonical, alIndex, key).toSignedTransaction
+            an[RLPException] should be thrownBy withKey(canonical, alIndex, key).toSignedTransactionWithSidecar
+          }
+      }
+  }
+
+  // ── message rows: a decode failure refuses the whole message ──────────────
+
+  private val decoder = EthereumMessageDecoder.ethMessageDecoder(Capability.ETH68)
+  private val type1Canonical = SignedTransaction(txs.head._2, Sig).toBytes
+  private val type1Long = withKey(type1Canonical, 7, 1.toByte +: Slot32)
+  private val header = Fixtures.Blocks.ValidBlock.header
+
+  private def messages(tx: Array[Byte]): List[(String, Int, Array[Byte])] = List(
+    ("Transactions", Codes.SignedTransactionsCode, rlp.encode(RLPList(RLPValue(tx)))),
+    (
+      "PooledTransactions",
+      Codes.PooledTransactionsCode,
+      rlp.encode(RLPList(RLPValue(Array(7.toByte)), RLPList(RLPValue(tx))))
+    ),
+    (
+      "BlockBodies",
+      Codes.BlockBodiesCode,
+      rlp.encode(RLPList(RLPValue(Array(7.toByte)), RLPList(RLPList(RLPList(RLPValue(tx)), RLPList()))))
+    ),
+    (
+      "NewBlock",
+      Codes.NewBlockCode,
+      rlp.encode(RLPList(RLPList(header.toRLPEncodable, RLPList(RLPValue(tx)), RLPList()), RLPValue(Array(1.toByte))))
+    )
+  )
+
+  "the ETH/68 message decoder" should "accept each message carrying the canonical transaction" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    for (label, code, bytes) <- messages(type1Canonical) do
+      withClue(s"$label: ")(decoder.fromBytes(code, bytes).isRight shouldBe true)
+  }
+
+  it should "refuse each message carrying the 33-byte key as malformed" taggedAs (UnitTest, NetworkTest) in {
+    for (label, code, bytes) <- messages(type1Long) do
+      withClue(s"$label: ") {
+        decoder.fromBytes(code, bytes) match
+          case Left(MalformedMessageError(msg, _)) => msg should include("access list storage key")
+          case other                               => fail(s"expected MalformedMessageError, got $other")
+      }
+  }
