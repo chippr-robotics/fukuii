@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-30
 
-**Status**: Draft (2026-11-30). Written from research for a future sprint; no work starts until Phase 0 (external-miner validation on dev-node) has passed and `/speckit-clarify` has run.
+**Status**: Planned (2026-11-30). `plan.md`, `research.md`, `data-model.md`, `contracts/` and `quickstart.md` exist; no code. Scheduled for a future sprint, and no slice starts until Phase 0 (B-606, external-miner validation on dev-node) passes.
 
 **Input**: User description: "Investigate the work needed to add a mining pool service as a core service for fukuii.
 This would allow a miner to run their node and have it serve shares to others, track payouts, and other services
@@ -40,7 +40,11 @@ R1 does not depend on R2. R2 depends only on R1's event contract.
 
 ## Clarifications
 
-_None yet. `/speckit-clarify` runs before planning._
+### Planning defaults (2026-11-30, research R-22; the user may override before `/speckit-tasks`)
+
+- FR-027: remote address in events → opt-in, default off; always available in node debug logs and the ban table.
+- FR-033: maturity depth → ETC mainnet 120, Mordor 32, configurable; documented as a risk setting, not a guarantee.
+- FR-040: auditable Merkle settlement → out of R2 scope; a later spec.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -258,9 +262,7 @@ independently computed expected result.
 - **FR-025**: The node MUST NOT depend on any message broker; a broker, if used, is a consumer-side bridge.
 - **FR-026**: Event retention MUST be configurable by count and age, with a default no shorter than twice the largest
   supported payout window plus the maturity depth.
-- **FR-027**: The miner's remote address MUST NOT appear in events unless the operator enables it.
-  [NEEDS CLARIFICATION: should remote address be available at all in events (abuse forensics) or only in node logs
-  (privacy)?]
+- **FR-027**: The miner's remote address MUST NOT appear in events unless the operator enables it (default off).
 
 ### R2 — Rewards service (separate process)
 
@@ -271,8 +273,7 @@ independently computed expected result.
 - **FR-032**: It MUST track each pool block through found → immature → mature or reversed (orphaned), credit uncles
   at the protocol's uncle reward, and take block, uncle and fee amounts from the node's own reward rules, not a
   separate copy.
-- **FR-033**: Maturity depth MUST be configurable, with a default suited to ETC mainnet's reorg history.
-  [NEEDS CLARIFICATION: default maturity depth for ETC mainnet and Mordor.]
+- **FR-033**: Maturity depth MUST be configurable; defaults are 120 on ETC mainnet and 32 on Mordor.
 - **FR-034**: It MUST offer payout schemes PPLNS (window in difficulty units), PPS, FPPS and PROP, with the pool fee
   and scheme selected by the operator, and per-miner solo selectable at login.
 - **FR-035**: FPPS MUST count only the fee income a miner actually receives under the chain's current rules (after
@@ -285,8 +286,8 @@ independently computed expected result.
   in the node.
 - **FR-039**: It MAY bridge events to a message broker (e.g. Kafka); a broker outage MUST delay accounting and MUST
   NOT affect mining.
-- **FR-040**: It SHOULD support publishing a Merkle root of each payout window's credits so miners can verify their
-  share independently. [NEEDS CLARIFICATION: is on-chain auditable settlement in R2 scope or a later spec?]
+- **FR-040**: Publishing a Merkle root of each payout window's credits so miners can verify their share is out of
+  R2 scope and left to a later spec; R2's settlement interface MUST NOT preclude it.
 
 ### Cross-cutting
 
