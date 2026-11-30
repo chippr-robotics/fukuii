@@ -564,7 +564,19 @@ class EngineApiService(
     * payload's state is written under the state's lock. A compute thread parked behind either starves the runtime.
     */
   def newPayload(payload: ExecutionPayload): IO[PayloadStatusV1] = IO.blocking {
-    val block = payloadToBlock(payload)
+    // A transaction that does not decode makes the payload INVALID with latestValidHash null, decided first, as
+    // go-ethereum's ExecutableDataToBlock ("invalid transaction %d: %v") answered through api.invalid(err, nil). The
+    // verdict is about the envelope, so the block is not recorded as invalid.
+    decodePayloadTransactions(payload) match
+      case Left(error) =>
+        log.warn("[ENGINE-API] newPayload #{}: {}", payload.blockNumber, error)
+        EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
+        PayloadStatusV1(Invalid, latestValidHash = None, validationError = Some(error))
+      case Right(signedTxs) => newDecodedPayload(payload, payloadToBlock(payload, signedTxs))
+  }
+
+  /** [[newPayload]] once every transaction of the payload has decoded. */
+  private def newDecodedPayload(payload: ExecutionPayload, block: Block): PayloadStatusV1 =
 
     // EIP-7928 (engine_newPayloadV5): the block access list must be the canonical RLP of a well-formed list, the empty
     // byte string included as a failure (the empty list is 0xc0). Undecodable is INVALID with latestValidHash null
@@ -1012,7 +1024,6 @@ class EngineApiService(
             EngineApiMetrics.recordNewPayload(notExecuted.value, payload.blockNumber.toLong, payload.timestamp)
             PayloadStatusV1(notExecuted)
       // end headerInvalid else
-  }
 
   /** What `newPayload` answers for a payload it stored and did not execute: its parent is not known, is known and was
     * never executed, or its parent's state is missing (B-005).
@@ -2584,12 +2595,21 @@ class EngineApiService(
     }
     (rawTxs, withdrawals)
 
-  /** Convert an ExecutionPayload into a Block. */
-  private def payloadToBlock(payload: ExecutionPayload): Block =
-    // Decode transactions from raw bytes
-    val signedTxs = payload.transactions.map { txBytes =>
-      txBytes.toArray.toSignedTransaction
+  /** The payload's transactions, decoded in order; the first that does not decode is the error, worded as go-ethereum
+    * words it.
+    */
+  private def decodePayloadTransactions(payload: ExecutionPayload): Either[String, Seq[SignedTransaction]] =
+    payload.transactions.zipWithIndex.foldLeft[Either[String, Vector[SignedTransaction]]](Right(Vector.empty)) {
+      case (Right(decoded), (txBytes, index)) =>
+        scala.util.Try(txBytes.toArray.toSignedTransaction) match
+          case scala.util.Success(stx) => Right(decoded :+ stx)
+          case scala.util.Failure(e) =>
+            Left(s"invalid transaction $index: ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
+      case (failed, _) => failed
     }
+
+  /** Convert an ExecutionPayload, whose transactions are already decoded, into a Block. */
+  private def payloadToBlock(payload: ExecutionPayload, signedTxs: Seq[SignedTransaction]): Block =
 
     // Determine header extra fields based on which optional payload fields are present
     val withdrawalsRoot = computeWithdrawalsRoot(payload.withdrawals.getOrElse(Seq.empty))
