@@ -326,12 +326,11 @@ class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
   }
 
   // go-ethereum refuses a string of fewer than 56 bytes written in the long form (rlp ErrCanonSize), e.g. a 32-byte
-  // key written as b8 20 ‖ 32 bytes.
+  // key written as b8 20 ‖ 32 bytes. The RLP reader refuses it.
   "the RLP reader" should "refuse a 32-byte key written in the long string form (ErrCanonSize)" taggedAs (
     UnitTest,
     NetworkTest
   ) in {
-    pending
     val canonical = rlp.encode(item(Slot32))
     val nonCanonical =
       Array(0xf8.toByte, 0x38.toByte) ++ canonical.slice(1, 22) ++ Array(0xe2.toByte, 0xb8.toByte, 0x20.toByte) ++

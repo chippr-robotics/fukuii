@@ -150,15 +150,16 @@ class SetCodeAuthorizationWidthSpec extends AnyFlatSpec with Matchers:
     decodeAuth(RLPList(withAddress.items.updated(2, rawDecode(Array(0x80.toByte)))*)).nonce shouldBe 0
   }
 
-  // go-ethereum also refuses a single byte below 0x80 written as a one-byte string (`81 05`, rlp ErrCanonSize). The RLP
-  // reader returns the same value for `81 05` and `05`, so the tuple decoder cannot see it; that belongs to the RLP
-  // reader's canonical-size rule.
+  // go-ethereum also refuses a single byte below 0x80 written as a one-byte string (`81 05`, rlp ErrCanonSize). Once
+  // parsed, `81 05` and `05` are the same value, so the tuple decoder cannot see it: the RLP reader refuses it.
   it should "reject a byte below 0x80 written as a one-byte string (ErrCanonSize)" taggedAs (UnitTest, NetworkTest) in {
-    // the reader's output for `81 05` is the one for `05`: the evidence that the tuple decoder cannot tell them apart
-    rawDecode(Array(0x81.toByte, 0x05)).asInstanceOf[RLPValue].bytes.toSeq shouldBe Seq(0x05.toByte)
-    rawDecode(Array(0x05.toByte)).asInstanceOf[RLPValue].bytes.toSeq shouldBe Seq(0x05.toByte)
-    pending
-    rejects("nonce = 81 05", RLPList(tuple().items.updated(2, rawDecode(Array(0x81.toByte, 0x05)))*), "nonce")
+    val canonical = rlp.encode(tuple(nonce = int(5)))
+    // header, chainId (1 byte), address (21 bytes), then the nonce
+    canonical(23) shouldBe 0x05.toByte
+    val nonCanonical =
+      Array((canonical(0) + 1).toByte) ++ canonical.slice(1, 23) ++ Array(0x81.toByte) ++ canonical.drop(23)
+    decodeAuth(rawDecode(canonical)).nonce shouldBe 5
+    (the[RLPException] thrownBy rawDecode(nonCanonical)).getMessage should include("non-canonical size")
   }
 
   // ── encoding is unchanged ─────────────────────────────────────────────────

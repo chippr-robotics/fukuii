@@ -377,12 +377,13 @@ class BlockAccessListSpec extends AnyFlatSpec with Matchers:
       Array(0xc4, 0xc3, 0x81, 0x05, 0x07, 0xc0, 0xc0).map(_.toByte)
     val nonMinimalIndex =
       Array((0xc0 + accountPayload.length + 1).toByte, (0xc0 + accountPayload.length).toByte) ++ accountPayload
-    rejects(BlockAccessList.decode(ByteString(nonMinimalIndex)), "non-canonical RLP framing")
+    // the RLP reader refuses it (go-ethereum ErrCanonSize)
+    rejects(BlockAccessList.decode(ByteString(nonMinimalIndex)), "non-canonical size")
 
     // The same one-account list behind a long-form list header, though its payload is under 56 bytes.
     val minimalAccount = rlp.encode(account(addr(1)))
     val longHeader = Array(0xf8.toByte, minimalAccount.length.toByte) ++ minimalAccount
-    rejects(BlockAccessList.decode(ByteString(longHeader)), "non-canonical RLP framing")
+    rejects(BlockAccessList.decode(ByteString(longHeader)), "non-canonical size")
 
     // Every truncation, down to the empty string, is a Left and never a thrown exception.
     (0 until canonical.length).foreach { n =>
