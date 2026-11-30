@@ -121,6 +121,12 @@ class ChainDownloader private (
   // before its hash is queued.
   private var heightByHash: Map[ByteString, BigInt] = Map.empty
 
+  // Empty replies from a peer that sent a range, waiting for a live read of its range (see handleEmptyReply).
+  private var pendingEmptyReplies: Vector[PendingEmptyReply] = Vector.empty
+
+  // Peer-list replies still to come: the initial ask (made when the actor is spawned) and each ask since.
+  private var peerListRepliesDue: Int = 1
+
   // When the no-peer-holds-the-block warning was last checked (rate-limited like the all-blacklisted one).
   private var lastNoCoverCheckMs: Option[Long] = None
 
@@ -219,10 +225,12 @@ class ChainDownloader private (
   /** Shared peer-list / scan handling for every state. Returns `Some(next)` if the message was handled. */
   private def handleCommon(message: Command): Option[Behavior[Command]] = message match
     case ScanPeers =>
-      networkPeerManager ! NetworkPeerManagerActor.GetHandshakedPeersCmd(handshakedPeersAdapter)
+      askForPeerList()
       Some(Behaviors.same)
     case HandshakedPeersMsg(peers) =>
       peerListHelper.handleHandshakedPeers(peers)
+      peerListRepliesDue = (peerListRepliesDue - 1).max(0)
+      resolveEmptyReplies()
       Some(Behaviors.same)
     case PeerGone(peerId) =>
       peerListHelper.handlePeerDisconnected(peerId)
@@ -1156,10 +1164,63 @@ class ChainDownloader private (
       peer: Peer,
       requestedHashes: Seq[ByteString],
       sentRange: Option[(BigInt, BigInt)],
+      forBodies: Boolean,
       what: String,
       blame: => Blacklist.BlacklistReason
   ): Unit =
-    val currentRange = peerListHelper.handshakedPeers.get(peer.id).flatMap(rangeOf)
+    if sentRange.isEmpty then settleEmptyReply(peer, requestedHashes, sentRange, None, forBodies, what, blame)
+    else
+      // The peer-list copy here is as old as the last refresh, and a peer that pruned since would be blamed for it. The
+      // range is read live instead: the peer list is asked for again, and the answer decides (resolveEmptyReplies).
+      // NetworkPeerManagerActor takes a BlockRangeUpdate before it takes this ask, so the answer holds every update the
+      // peer sent before its empty reply. Until then the request stays in flight, so the peer is not asked again, the
+      // hashes are not queued, and the download does not end.
+      if forBodies then bodyRequestPeers += (peer.id -> (peer, requestedHashes))
+      else receiptRequestPeers += (peer.id -> (peer, requestedHashes))
+      askForPeerList()
+      pendingEmptyReplies :+= PendingEmptyReply(
+        peer,
+        requestedHashes,
+        sentRange,
+        forBodies,
+        what,
+        () => blame,
+        peerListRepliesDue
+      )
+
+  /** Ask for the peer list. The replies come in the order asked, so a count of the ones due says which one answers a
+    * given ask.
+    */
+  private def askForPeerList(): Unit =
+    peerListRepliesDue += 1
+    networkPeerManager ! NetworkPeerManagerActor.GetHandshakedPeersCmd(handshakedPeersAdapter)
+
+  /** A peer list has come in: settle each empty reply that waited for it. */
+  private def resolveEmptyReplies(): Unit =
+    if pendingEmptyReplies.nonEmpty then
+      val (ready, waiting) =
+        pendingEmptyReplies.map(p => p.copy(repliesToWait = p.repliesToWait - 1)).partition(_.repliesToWait <= 0)
+      pendingEmptyReplies = waiting
+      ready.foreach { p =>
+        if p.forBodies then bodyRequestPeers -= p.peer.id else receiptRequestPeers -= p.peer.id
+        val live = peerListHelper.handshakedPeers.get(p.peer.id).flatMap(rangeOf)
+        settleEmptyReply(p.peer, p.hashes, p.sentRange, live, p.forBodies, p.what, p.blame())
+      }
+      if ready.nonEmpty then scheduleDispatch(200.millis)
+
+  /** Re-queue the hashes of an empty reply, and blame the peer or pass it over. `currentRange` is the peer's range now.
+    */
+  private def settleEmptyReply(
+      peer: Peer,
+      requestedHashes: Seq[ByteString],
+      sentRange: Option[(BigInt, BigInt)],
+      currentRange: Option[(BigInt, BigInt)],
+      forBodies: Boolean,
+      what: String,
+      blame: => Blacklist.BlacklistReason
+  ): Unit =
+    if forBodies then bodiesQueue = requestedHashes.toVector ++ bodiesQueue
+    else receiptsQueue = requestedHashes.toVector ++ receiptsQueue
     if sentRange.isDefined && sentRange == currentRange then blacklist.add(peer.id, syncConfig.blacklistDuration, blame)
     else
       lacking.mark(peer.id, requestedHashes)
@@ -1181,12 +1242,11 @@ class ChainDownloader private (
       sentRange: Option[(BigInt, BigInt)]
   ): Unit =
     if bodies.isEmpty then
-      // Re-queue the hashes
-      bodiesQueue = requestedHashes.toVector ++ bodiesQueue
       handleEmptyReply(
         peer,
         requestedHashes,
         sentRange,
+        forBodies = true,
         "bodies",
         EmptyBlockBodies(requestedHashes.map(h => s"0x${h.toArray.map("%02x".format(_)).mkString}"))
       )
@@ -1435,8 +1495,7 @@ class ChainDownloader private (
     val hashStrings = requestedHashes.map(h => s"0x${h.toArray.map("%02x".format(_)).mkString}")
     val receiptsRlp = eth66Receipts.receiptsForBlocks
     if receiptsRlp.items.isEmpty then
-      receiptsQueue = requestedHashes.toVector ++ receiptsQueue
-      handleEmptyReply(peer, requestedHashes, sentRange, "receipts", EmptyReceipts(hashStrings))
+      handleEmptyReply(peer, requestedHashes, sentRange, forBodies = false, "receipts", EmptyReceipts(hashStrings))
     else
       try
         // Decode using the same approach as ETH63.Receipts.ReceiptsDec
@@ -1484,8 +1543,7 @@ class ChainDownloader private (
     val hashStrings = requestedHashes.map(h => s"0x${h.toArray.map("%02x".format(_)).mkString}")
     val receiptsRlp = receipts69.receiptsForBlocks
     if receiptsRlp.items.isEmpty then
-      receiptsQueue = requestedHashes.toVector ++ receiptsQueue
-      handleEmptyReply(peer, requestedHashes, sentRange, "receipts", EmptyReceipts(hashStrings))
+      handleEmptyReply(peer, requestedHashes, sentRange, forBodies = false, "receipts", EmptyReceipts(hashStrings))
     else
       try
         // Every item must decode as a block's receipt list; a malformed one fails the whole response (caught
@@ -1524,8 +1582,7 @@ class ChainDownloader private (
     val lastBlockIncomplete = receipts70.lastBlockIncomplete
 
     if receiptsRlp.items.isEmpty && !lastBlockIncomplete then
-      receiptsQueue = requestedHashes.toVector ++ receiptsQueue
-      handleEmptyReply(peer, requestedHashes, sentRange, "receipts", EmptyReceipts(hashStrings))
+      handleEmptyReply(peer, requestedHashes, sentRange, forBodies = false, "receipts", EmptyReceipts(hashStrings))
       // Peer can no longer serve these — clear partial state so we don't re-request with a stale index
       requestedHashes.foreach { h =>
         partialReceiptState -= h; partialReceiptBuffer -= h
@@ -1771,6 +1828,19 @@ class ChainDownloader private (
     timers.startTimerWithFixedDelay(DispatchKey, Dispatch, interval)
 
 object ChainDownloader:
+
+  /** An empty reply held until the peer list asked for after it has come in: `repliesToWait` more replies, the last
+    * being the one to the ask made for it.
+    */
+  final private case class PendingEmptyReply(
+      peer: Peer,
+      hashes: Seq[ByteString],
+      sentRange: Option[(BigInt, BigInt)],
+      forBodies: Boolean,
+      what: String,
+      blame: () => Blacklist.BlacklistReason,
+      repliesToWait: Int
+  )
 
   /** How long a peer that served another chain at the height of the branch a sync is bound to (B-307) is not asked for
     * headers. Long enough that the other peers are asked first, short enough that a peer whose chain has since

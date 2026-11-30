@@ -132,7 +132,7 @@ class BackfillPeerRangeSpec
         incomingConnection = false
       )
 
-    private var peers: Map[String, (Peer, PeerInfo)] = peerDefs.map { peerDef =>
+    @volatile private var peers: Map[String, (Peer, PeerInfo)] = peerDefs.map { peerDef =>
       val status = statusOf(peerDef)
       peerDef.id -> (peerOf(peerDef) -> PeerInfo(status, status.chainWeight, true, BigInt(1000), status.bestHash))
     }.toMap
@@ -167,16 +167,44 @@ class BackfillPeerRangeSpec
       peer -> info
     }.toMap)
     // One subscribe per peer is the last step of registering it: the peers are known once all are seen.
-    peerDefs.foreach(_ => peerEventBus.expectMsgType[SubscribeCmd](5.seconds).to shouldBe a[PeerDisconnectedClassifier])
+    private val disconnectAdapters: Map[PeerId, TypedActorRef[PeerEvent]] =
+      peerDefs.map { _ =>
+        val sub = peerEventBus.expectMsgType[SubscribeCmd](5.seconds)
+        sub.to match
+          case PeerDisconnectedClassifier(PeerSelector.WithId(id)) => id -> sub.subscriber
+          case other => fail(s"expected a disconnect subscription, got $other")
+      }.toMap
+
+    // NetworkPeerManagerActor's answer to a peer-list ask: the peers as they are now, with the range of the last
+    // BlockRangeUpdate each sent. The downloader's own copy is only as new as its last refresh (none, in these specs).
+    networkPeerManager.setAutoPilot(
+      new org.apache.pekko.testkit.TestActor.AutoPilot:
+        def run(sender: org.apache.pekko.actor.ActorRef, msg: Any): org.apache.pekko.testkit.TestActor.AutoPilot =
+          msg match
+            case NetworkPeerManagerActor.GetHandshakedPeersCmd(replyTo) =>
+              replyTo ! NetworkPeerManagerActor.HandshakedPeers(peers.values.map { case (p, i) => p -> i }.toMap)
+            case _ => ()
+          this
+    )
     networkPeerManager.ignoreMsg { case _: NetworkPeerManagerActor.GetHandshakedPeersCmd => true }
 
-    /** What a peer advertises from now on (the downloader reads it at its next peer-list refresh, here at once). */
+    /** A BlockRangeUpdate from a peer: NetworkPeerManagerActor has its new range at once; the downloader's copy of the
+      * peer list does not, until it asks again.
+      */
     def advertise(id: String, range: (BigInt, BigInt)): Unit =
       val (peer, info) = peers(id)
       val status = info.remoteStatus.copy(earliestBlock = Some(range._1), latestBlock = Some(range._2))
       peers += id -> (peer -> info.copy(remoteStatus = status))
+
+    /** The peer disconnects: the downloader is told as the event bus tells it. */
+    def disconnect(id: String): Unit =
+      disconnectAdapters(PeerId(id)) ! PeerEvent.PeerDisconnected(PeerId(id))
+      progress()
+
+    /** The peers, connected again, are in the peer list the downloader is sent next. */
+    def reconnect(): Unit =
       peerListReplyTo ! NetworkPeerManagerActor.HandshakedPeers(peers.values.map { case (p, i) => p -> i }.toMap)
-      progress() // the refresh has been handled
+      progress()
 
     def start(): Unit =
       downloader ! ChainDownloader.Start(BigInt(chainLength))
@@ -325,13 +353,31 @@ class BackfillPeerRangeSpec
     val first = h.requests(1)("p69")
     first.hashes shouldBe h.hashesOf(1 to 3)
 
-    // the peer pruned after the request left: its earliest block is now 3
+    // The peer pruned after the request left, and sent a BlockRangeUpdate: its earliest block is now 3. The downloader's
+    // peer list has not been refreshed since (it still has 1), and the peer answers empty at once.
     h.advertise("p69", (BigInt(3), BigInt(100)))
     h.answerEmpty(first, Capability.ETH69)
 
+    // the range is read live when the reply comes in, not from the old peer list: no blame
     h.awaitQueued(3)
     h.blacklist.addedReasons shouldBe empty
     h.blacklist.isBlacklisted(PeerId("p69")) shouldBe false
+    h.noRequest() // and the peer is not asked for the same blocks again
+    h.stop()
+  }
+
+  it should "forget what a peer is passed over for when the peer disconnects" taggedAs UnitTest in {
+    val h = new Harness(Seq(PeerDef("p68", Capability.ETH68, None)), 3, Missing.Bodies)
+    h.start()
+    h.answerEmpty(h.requests(1)("p68"), Capability.ETH68)
+    h.awaitQueued(3)
+    h.noRequest() // passed over for blocks 1-3
+
+    // gone, and back before the time has lapsed: nothing is held against it
+    h.disconnect("p68")
+    h.reconnect()
+    h.dispatchNow()
+    h.requests(1)("p68").hashes shouldBe h.hashesOf(1 to 3)
     h.stop()
   }
 
