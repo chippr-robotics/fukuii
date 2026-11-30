@@ -659,10 +659,13 @@ class DiscoveryNetworkSpec extends AsyncFlatSpec with Matchers:
         override val test = for
           _ <- network.startHandling(handleWithSome)
           channel <- peerGroup.createServerChannel(from = remoteAddress)
+          // The first data byte is the packet type. A response type (Pong, Neighbors, ENRResponse) is dropped by the
+          // server channel's pre-filter before unpacking, by design (#52), and leaves the channel open; fully random
+          // bytes hit that 3 times in 256 and made this test fail at random. A request type always reaches unpack.
           garbage = Packet(
             Hash(BitVector(randomBytes(1))),
             Signature(BitVector(randomBytes(2))),
-            BitVector(randomBytes(3))
+            BitVector(Packet.PacketType.Ping +: randomBytes(2))
           )
           _ <- channel.sendMessageToSUT(garbage)
           msg1 <- channel.nextMessageFromSUT(MockChannel.AbsenceWait)
