@@ -36,7 +36,7 @@
       "pc":6,
       "op":"CREATE",
       "gas":99991,
-      "gasCost":12000,
+      "gasCost":0,
       "depth":1,
       "stack":["0x0","0x0","0x0"],
       "error":"out of gas"
@@ -52,32 +52,28 @@
       "gas":100000,
       "gasCost":3,
       "depth":1,
-      "stack":[],
-      "memory":[]
+      "stack":[]
     },{
       "pc":2,
       "op":"PUSH1",
       "gas":99997,
       "gasCost":3,
       "depth":1,
-      "stack":["0x0"],
-      "memory":[]
+      "stack":["0x0"]
     },{
       "pc":4,
       "op":"PUSH1",
       "gas":99994,
       "gasCost":3,
       "depth":1,
-      "stack":["0x0","0x0"],
-      "memory":[]
+      "stack":["0x0","0x0"]
     },{
       "pc":6,
       "op":"CREATE",
       "gas":99991,
-      "gasCost":12000,
+      "gasCost":0,
       "depth":1,
       "stack":["0x0","0x0","0x0"],
-      "memory":[],
       "error":"out of gas"
     }]
   },

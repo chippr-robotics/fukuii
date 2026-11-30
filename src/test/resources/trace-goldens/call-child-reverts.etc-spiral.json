@@ -129,8 +129,7 @@
       "gas":65517,
       "gasCost":0,
       "depth":2,
-      "stack":["0x20","0x0"],
-      "error":"execution reverted"
+      "stack":["0x20","0x0"]
     },{
       "pc":71,
       "op":"RETURNDATASIZE",
@@ -206,24 +205,21 @@
       "gas":200000,
       "gasCost":3,
       "depth":1,
-      "stack":[],
-      "memory":[]
+      "stack":[]
     },{
       "pc":33,
       "op":"PUSH1",
       "gas":199997,
       "gasCost":3,
       "depth":1,
-      "stack":["0x8000000000000000000000000000000000000000000000000000000000000001"],
-      "memory":[]
+      "stack":["0x8000000000000000000000000000000000000000000000000000000000000001"]
     },{
       "pc":35,
       "op":"MSTORE",
       "gas":199994,
       "gasCost":6,
       "depth":1,
-      "stack":["0x8000000000000000000000000000000000000000000000000000000000000001","0x0"],
-      "memory":[]
+      "stack":["0x8000000000000000000000000000000000000000000000000000000000000001","0x0"]
     },{
       "pc":36,
       "op":"PUSH1",
@@ -294,24 +290,21 @@
       "gas":65535,
       "gasCost":3,
       "depth":2,
-      "stack":[],
-      "memory":[]
+      "stack":[]
     },{
       "pc":33,
       "op":"PUSH1",
       "gas":65532,
       "gasCost":3,
       "depth":2,
-      "stack":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
-      "memory":[]
+      "stack":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
     },{
       "pc":35,
       "op":"MSTORE",
       "gas":65529,
       "gasCost":6,
       "depth":2,
-      "stack":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x0"],
-      "memory":[]
+      "stack":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x0"]
     },{
       "pc":36,
       "op":"PUSH1",
@@ -335,8 +328,7 @@
       "gasCost":0,
       "depth":2,
       "stack":["0x20","0x0"],
-      "memory":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
-      "error":"execution reverted"
+      "memory":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
     },{
       "pc":71,
       "op":"RETURNDATASIZE",

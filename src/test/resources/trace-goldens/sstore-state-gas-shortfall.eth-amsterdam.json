@@ -29,7 +29,7 @@
       "pc":4,
       "op":"SSTORE",
       "gas":59994,
-      "gasCost":12100,
+      "gasCost":0,
       "depth":1,
       "stack":["0x1","0x7"],
       "error":"out of gas"
@@ -45,24 +45,21 @@
       "gas":60000,
       "gasCost":3,
       "depth":1,
-      "stack":[],
-      "memory":[]
+      "stack":[]
     },{
       "pc":2,
       "op":"PUSH1",
       "gas":59997,
       "gasCost":3,
       "depth":1,
-      "stack":["0x1"],
-      "memory":[]
+      "stack":["0x1"]
     },{
       "pc":4,
       "op":"SSTORE",
       "gas":59994,
-      "gasCost":12100,
+      "gasCost":0,
       "depth":1,
       "stack":["0x1","0x7"],
-      "memory":[],
       "error":"out of gas"
     }]
   },

@@ -22,7 +22,7 @@
       "pc":6,
       "op":"JUMP",
       "gas":99997,
-      "gasCost":8,
+      "gasCost":0,
       "depth":1,
       "stack":["0x100000007"],
       "error":"invalid jump destination"
@@ -38,16 +38,14 @@
       "gas":100000,
       "gasCost":3,
       "depth":1,
-      "stack":[],
-      "memory":[]
+      "stack":[]
     },{
       "pc":6,
       "op":"JUMP",
       "gas":99997,
-      "gasCost":8,
+      "gasCost":0,
       "depth":1,
       "stack":["0x100000007"],
-      "memory":[],
       "error":"invalid jump destination"
     }]
   },

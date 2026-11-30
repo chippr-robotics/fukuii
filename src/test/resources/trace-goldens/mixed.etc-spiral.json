@@ -181,7 +181,7 @@
       "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0x8000000000000000000000000000000000000000000000000000000000000000","0x20"]
     },{
       "pc":289,
-      "op":"SHA3",
+      "op":"KECCAK256",
       "gas":999858,
       "gasCost":36,
       "depth":1,
@@ -422,152 +422,133 @@
       "gas":1000000,
       "gasCost":3,
       "depth":1,
-      "stack":[],
-      "memory":[]
+      "stack":[]
     },{
       "pc":33,
       "op":"PUSH32",
       "gas":999997,
       "gasCost":3,
       "depth":1,
-      "stack":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
-      "memory":[]
+      "stack":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
     },{
       "pc":66,
       "op":"ADD",
       "gas":999994,
       "gasCost":3,
       "depth":1,
-      "stack":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x8000000000000000000000000000000000000000000000000000000000000000"],
-      "memory":[]
+      "stack":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x8000000000000000000000000000000000000000000000000000000000000000"]
     },{
       "pc":67,
       "op":"PUSH32",
       "gas":999991,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
     },{
       "pc":100,
       "op":"PUSH1",
       "gas":999988,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x8000000000000000000000000000000000000000000000000000000000000000"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x8000000000000000000000000000000000000000000000000000000000000000"]
     },{
       "pc":102,
       "op":"SAR",
       "gas":999985,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x8000000000000000000000000000000000000000000000000000000000000000","0x3"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x8000000000000000000000000000000000000000000000000000000000000000","0x3"]
     },{
       "pc":103,
       "op":"PUSH1",
       "gas":999982,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000"]
     },{
       "pc":105,
       "op":"PUSH32",
       "gas":999979,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0xc"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0xc"]
     },{
       "pc":138,
       "op":"PUSH32",
       "gas":999976,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0xc","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0xc","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
     },{
       "pc":171,
       "op":"MULMOD",
       "gas":999973,
       "gasCost":8,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0xc","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0xc","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
     },{
       "pc":172,
       "op":"PUSH32",
       "gas":999965,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9"]
     },{
       "pc":205,
       "op":"PUSH32",
       "gas":999962,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
     },{
       "pc":238,
       "op":"SDIV",
       "gas":999959,
       "gasCost":5,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x8000000000000000000000000000000000000000000000000000000000000000"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x8000000000000000000000000000000000000000000000000000000000000000"]
     },{
       "pc":239,
       "op":"PUSH1",
       "gas":999954,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000"]
     },{
       "pc":241,
       "op":"PUSH1",
       "gas":999951,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0xff"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0xff"]
     },{
       "pc":243,
       "op":"EXP",
       "gas":999948,
       "gasCost":60,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0xff","0x2"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0xff","0x2"]
     },{
       "pc":244,
       "op":"PUSH32",
       "gas":999888,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0x8000000000000000000000000000000000000000000000000000000000000000"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0x8000000000000000000000000000000000000000000000000000000000000000"]
     },{
       "pc":277,
       "op":"PUSH1",
       "gas":999885,
       "gasCost":3,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0x8000000000000000000000000000000000000000000000000000000000000000","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0x8000000000000000000000000000000000000000000000000000000000000000","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
     },{
       "pc":279,
       "op":"MSTORE",
       "gas":999882,
       "gasCost":6,
       "depth":1,
-      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0x8000000000000000000000000000000000000000000000000000000000000000","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x0"],
-      "memory":[]
+      "stack":["0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0xf000000000000000000000000000000000000000000000000000000000000000","0x9","0x8000000000000000000000000000000000000000000000000000000000000000","0x8000000000000000000000000000000000000000000000000000000000000000","0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x0"]
     },{
       "pc":280,
       "op":"PUSH1",
@@ -610,7 +591,7 @@
       "memory":["0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0x00ab000000000000000000000000000000000000000000000000000000000000"]
     },{
       "pc":289,
-      "op":"SHA3",
+      "op":"KECCAK256",
       "gas":999858,
       "gasCost":36,
       "depth":1,
@@ -790,24 +771,21 @@
       "gas":65535,
       "gasCost":3,
       "depth":2,
-      "stack":[],
-      "memory":[]
+      "stack":[]
     },{
       "pc":33,
       "op":"PUSH1",
       "gas":65532,
       "gasCost":3,
       "depth":2,
-      "stack":["0x800000000000000000000000000000000000000000000000000000000000beef"],
-      "memory":[]
+      "stack":["0x800000000000000000000000000000000000000000000000000000000000beef"]
     },{
       "pc":35,
       "op":"MSTORE",
       "gas":65529,
       "gasCost":6,
       "depth":2,
-      "stack":["0x800000000000000000000000000000000000000000000000000000000000beef","0x0"],
-      "memory":[]
+      "stack":["0x800000000000000000000000000000000000000000000000000000000000beef","0x0"]
     },{
       "pc":36,
       "op":"PUSH1",
