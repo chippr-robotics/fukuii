@@ -226,6 +226,27 @@ class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
       }
   }
 
+  // ethereum/tests TransactionTests/ttAddress: a `to` of exactly 20 bytes is valid, leading zeros included; any other
+  // width is invalid in every fork.
+  "the ttAddress vectors" should "decode exactly as ethereum/tests expects" taggedAs (UnitTest, NetworkTest) in {
+    val sigTail = "801ca098ff921201554726367d2be8c804a7ff89ccf285ebc57dff8ae4c44b9c19ac4aa0"
+    val invalid = List(
+      "AddressLessThan20" -> ("f8528001825208870b9331677e6ebf0a" + sigTail +
+        "8887321be575c8095f789dd4c743dfe42c1820f9231f98a962b210e3ac2452a3"),
+      "AddressMoreThan20" -> ("f860800182520895b94f5374fce5edbc8e2a8697c15331677e6ebf0b1c0a" + sigTail +
+        "8887321be575c8095f789dd4c743dfe42c1820f9231f98a962b210e3ac2452a3"),
+      "AddressMoreThan20PrefixedBy0" -> ("f867367b8252089c0000000000000000095e7baea6a6c7c4c2dfeb977efac326af552d" +
+        "870b121ba048b55bfa915ac795c431978d8a6a992b628d557da5ff759b307d495a36649353a0efffd310ac743f371de3b9f7f9cb56c0" +
+        "b28ad43601b4ab949f53faa07bd2c804")
+    )
+    for (name, hex) <- invalid do
+      withClue(s"$name: ")(an[RLPException] should be thrownBy Hex.decode(hex).toSignedTransaction)
+    val valid = "f85f800182520894000000000000000000000000000b9331677e6ebf0a" + sigTail +
+      "1887321be575c8095f789dd4c743dfe42c1820f9231f98a962b210e3ac2452a3"
+    Hex.toHexString(Hex.decode(valid).toSignedTransaction.hash.value.toArray) shouldBe
+      "2781a1444a7a4a646bf551f90913054dc47b2f3493d4a82a057445eb9e1c98cf"
+  }
+
   // ── message rows: a decode failure refuses the whole message ──────────────
 
   private val decoder = EthereumMessageDecoder.ethMessageDecoder(Capability.ETH68)
@@ -267,4 +288,36 @@ class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
           case Left(MalformedMessageError(msg, _)) => msg should include("access list storage key")
           case other                               => fail(s"expected MalformedMessageError, got $other")
       }
+  }
+
+  "the ETH/69 message decoder" should "accept the canonical transaction and refuse the 33-byte key" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val eth69 = EthereumMessageDecoder.ethMessageDecoder(Capability.ETH69)
+    val carriers = Set("Transactions", "PooledTransactions", "BlockBodies")
+    for
+      ((label, code, canonical), (_, _, long)) <- messages(type1Canonical).zip(messages(type1Long))
+      if carriers(label)
+    do
+      withClue(s"$label: ") {
+        eth69.fromBytes(code, canonical).isRight shouldBe true
+        eth69.fromBytes(code, long) match
+          case Left(MalformedMessageError(msg, _)) => msg should include("access list storage key")
+          case other                               => fail(s"expected MalformedMessageError, got $other")
+      }
+  }
+
+  // go-ethereum refuses a string of fewer than 56 bytes written in the long form (rlp ErrCanonSize), e.g. a 32-byte
+  // key written as b8 20 ‖ 32 bytes.
+  "the RLP reader" should "refuse a 32-byte key written in the long string form (ErrCanonSize)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    pending
+    val canonical = rlp.encode(item(Slot32))
+    val nonCanonical =
+      Array(0xf8.toByte, 0x38.toByte) ++ canonical.slice(1, 22) ++ Array(0xe2.toByte, 0xb8.toByte, 0x20.toByte) ++
+        Slot32
+    an[RLPException] should be thrownBy decodeItem(rawDecode(nonCanonical))
   }

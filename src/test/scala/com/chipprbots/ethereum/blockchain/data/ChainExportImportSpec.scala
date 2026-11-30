@@ -683,6 +683,49 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     node.importStrict(write(concat(Seq(tampered)))).left.toOption.get.reason should include("INVALID_BLOCK_ACCESS_LIST")
   }
 
+  // An access-list storage key is exactly 32 bytes (go-ethereum common.Hash), in a chain file as on the wire.
+  it should "refuse a block whose access-list storage key is not 32 bytes on the wire, then import the real one" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.rlp.{RLPList, RLPValue, rawDecode, encode as rlpEncode}
+      val (index, txIndex) = fixtureBlocks.iterator.zipWithIndex
+        .flatMap { case (b, i) =>
+          b.body.transactionList.zipWithIndex.collectFirst {
+            case (stx, t) if Transaction.accessList(stx.tx).exists(_.storageKeys.nonEmpty) => (i, t)
+          }
+        }
+        .next()
+      index should be > 0
+      val block = fixtureBlocks(index)
+
+      def lengthened(lead: Byte): Array[Byte] =
+        val wire = rawDecode(ChainFile.encode(block)).asInstanceOf[RLPList]
+        val txs = wire.items(1).asInstanceOf[RLPList]
+        val typed = txs.items(txIndex).asInstanceOf[RLPValue].bytes
+        val body = rawDecode(typed.tail).asInstanceOf[RLPList]
+        val alIndex = if typed.head == 1 then 7 else 8
+        val al = body.items(alIndex).asInstanceOf[RLPList]
+        val itemIndex = al.items.indexWhere(_.asInstanceOf[RLPList].items(1).asInstanceOf[RLPList].items.nonEmpty)
+        val item = al.items(itemIndex).asInstanceOf[RLPList]
+        val keys = item.items(1).asInstanceOf[RLPList]
+        val key = keys.items.head.asInstanceOf[RLPValue].bytes
+        key.length shouldBe 32
+        val newKeys = RLPList(keys.items.updated(0, RLPValue(lead +: key))*)
+        val newAl = RLPList(al.items.updated(itemIndex, RLPList(item.items.head, newKeys))*)
+        val newTx = RLPValue(typed.head +: rlpEncode(RLPList(body.items.updated(alIndex, newAl)*)))
+        rlpEncode(RLPList(wire.items.updated(1, RLPList(txs.items.updated(txIndex, newTx)*))*))
+
+      val node = new Node(guard = true)
+      lenient(node, fixtureBlocks.take(index)) shouldBe (index, 0, 0)
+      for lead <- List(0x00.toByte, 0x01.toByte) do
+        withClue(s"33-byte key, 0x0$lead lead: ") {
+          val failure = node.importStrict(write(lengthened(lead))).left.toOption.getOrElse(fail("imported"))
+          failure.describe should include("access list storage key")
+          node.head.hash shouldBe fixtureBlocks(index - 1).header.hash
+        }
+      lenient(node, Seq(block)) shouldBe (1, 0, 0)
+      node.head.hash shouldBe block.header.hash
+    }
+
   it should "refuse the blocks after one that failed: they are not built on the head" taggedAs UnitTest in {
     val bad = fixtureBlocks(20)
     val tampered = bad.copy(header = bad.header.copy(stateRoot = TrieRoot(ByteString(Array.fill[Byte](32)(0x11)))))
