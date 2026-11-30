@@ -71,6 +71,8 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
   private val NoRequestsHash = ByteString(MessageDigest.getInstance("SHA-256").digest())
 
   private val OsakaTs = 15_000L
+  private val AmsterdamTs = 15_000L
+  private val AmsterdamSlot = BigInt(1)
 
   private def versioned(i: Int): BlobVersionedHash =
     BlobVersionedHash(ByteString(0x01.toByte +: Array.fill[Byte](31)(i.toByte)))
@@ -117,12 +119,15 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
   /** A real EngineApiService over a genesis that funds the sender and carries the Prague request-queue predeploys (a
     * Prague block without them is invalid).
     */
-  private class Chain:
+  /** @param network
+    *   the EEST schedule: Prague to Osaka at 15,000 by default; `BPO2ToAmsterdamAtTime15k` for an Amsterdam block 1
+    */
+  private class Chain(network: String = "PragueToOsakaAtTime15k"):
     private val env = new Env
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
 
     given config: BlockchainConfig = EestBlockchainReplay
-      .configFor(env.blockchainConfig, "PragueToOsakaAtTime15k", ChainId)
+      .configFor(env.blockchainConfig, network, ChainId)
       .fold(err => throw new IllegalStateException(err), identity)
 
     private def hex(address: Address): String = Hex.toHexString(address.bytes.toArray)
@@ -200,14 +205,27 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
         extraData = ByteString.empty,
         mixHash = BlockHash(zero32),
         nonce = ByteString(new Array[Byte](8)),
-        extraFields = HefPostPrague(
-          BaseFeeCalculator.calcBaseFee(genesis, config),
-          BlockHeader.EmptyMpt,
-          blobGas(txs),
-          BigInt(0),
-          zero32,
-          NoRequestsHash
-        )
+        extraFields =
+          if config.isAmsterdamTimestamp(Timestamp(timestamp)) then
+            HefPostAmsterdam(
+              BaseFeeCalculator.calcBaseFee(genesis, config),
+              BlockHeader.EmptyMpt,
+              blobGas(txs),
+              BigInt(0),
+              zero32,
+              NoRequestsHash,
+              BlockAccessList.EmptyHash,
+              AmsterdamSlot
+            )
+          else
+            HefPostPrague(
+              BaseFeeCalculator.calcBaseFee(genesis, config),
+              BlockHeader.EmptyMpt,
+              blobGas(txs),
+              BigInt(0),
+              zero32,
+              NoRequestsHash
+            )
       )
 
     /** Block 1 with every execution-determined field filled in when it executes; otherwise [[unexecutedBlock1]]. */
@@ -281,10 +299,14 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
             excessBlobGas = Some(BigInt(0)),
             parentBeaconBlockRoot = Some(zero32),
             expectedBlobVersionedHashes = Some(hashesOf(block.body.transactionList)),
-            executionRequests = Some(Nil)
+            executionRequests = Some(Nil),
+            blockAccessList = Option.when(amsterdam(block))(ByteString(0xc0.toByte)),
+            slotNumber = Option.when(amsterdam(block))(AmsterdamSlot)
           )
         )
         .unsafeRunSync()
+
+    private def amsterdam(block: Block): Boolean = config.isAmsterdamTimestamp(block.header.unixTimestamp)
 
   "engine_newPayload" should {
 
@@ -313,6 +335,24 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     ) in {
       val chain = new Chain
       val block = chain.executedOrNot(OsakaTs, Seq(blobTx(List.tabulate(7)(versioned))))
+
+      val status = chain.newPayload(block)
+
+      withClue(s"validationError=${status.validationError}: ") {
+        status.status shouldBe Invalid
+        status.latestValidHash shouldBe Some(chain.genesis.hash.value)
+        status.validationError.getOrElse("") should include("TYPE_3_TX_BLOB_COUNT_EXCEEDED")
+      }
+      chain.isStored(block) shouldBe false
+    }
+
+    "answer an Amsterdam block with a seven-blob tx INVALID, the parent the latest valid block" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain("BPO2ToAmsterdamAtTime15k")
+      val block = chain.unexecutedBlock1(AmsterdamTs, Seq(blobTx(List.tabulate(7)(versioned))))
+      block.header.extraFields shouldBe a[HefPostAmsterdam]
 
       val status = chain.newPayload(block)
 
