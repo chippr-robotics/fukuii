@@ -166,6 +166,7 @@ case class EthNodeStatus70ExchangeState(
                   supportsSnap,
                   peerCapabilities,
                   latestBlock = Some(latestBlock),
+                  earliestBlock = Some(earliestBlock),
                   remoteClientId = clientId
                 )
               )
