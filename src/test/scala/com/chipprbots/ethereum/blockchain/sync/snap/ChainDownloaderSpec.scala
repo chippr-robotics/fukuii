@@ -1873,6 +1873,71 @@ class ChainDownloaderSpec
   // deleted, so a later UpdateTarget (SNAPSyncController keeps the downloader alive after Done and can route a
   // pivot refresh to it) re-walked the ENTIRE already-backfilled range from findBestStoredHeader's rebuild scan —
   // on ETC mainnet, potentially the whole ~25M-block chain, every single pivot refresh.
+  // spec 018 C9 d6 (B-552): the batch of the last cursor records history.earliest, and the node's held range, which
+  // every eth/69+ Status and BlockRangeUpdate reads, moves from P + 1 to 0 with it. Without it a node whose backfill
+  // ended keeps advertising that it holds nothing below its pivot.
+  it should "record history.earliest in the last cursor's batch and refresh the held range" taggedAs UnitTest in {
+    val storage = new EphemBlockchainTestSetup {}
+    val appStateStorage = storage.storagesInstance.storages.appStateStorage
+    val networkPeerManager = TestProbe()
+    val peerEventBus = TestProbe()
+    val replyToProbe = TestProbe()
+
+    val emptyBody = BlockBody(Nil, Nil)
+    val headers = BlockHelpers.generateChain(2, BlockHelpers.genesis).map(b => headerMatching(b.header, emptyBody))
+    headers
+      .map(h => storage.blockchainWriter.storeBlockHeader(h))
+      .reduce(_.and(_))
+      .and(storage.blockchainWriter.storeBlockBody(headers(0).hash, emptyBody))
+      .and(storage.blockchainWriter.storeBlockBody(headers(1).hash, emptyBody))
+      .and(storage.blockchainWriter.storeReceipts(headers(0).hash, Seq.empty))
+      .and(storage.blockchainWriter.storeReceipts(headers(1).hash, Seq.empty))
+      .commit()
+    appStateStorage.putBackfillBestHeader(BigInt(2)).commit()
+    // a SNAP hand-off at 2: the node holds from 3 until the backfill below it ends
+    appStateStorage.putSnapSyncPivotBlock(BigInt(2)).and(appStateStorage.snapSyncDone()).commit()
+    appStateStorage.historyRange.refresh().lowestHeld shouldBe BigInt(3)
+
+    val peerId = PeerId("history-earliest-peer")
+    val peer =
+      Peer(peerId, new InetSocketAddress("127.0.0.1", 0), TestProbe(peerId.value).ref, incomingConnection = false)
+    val peerStatus =
+      RemoteStatus(Capability.ETH68, 1, ChainWeight.totalDifficultyOnly(1), ByteString("best"), ByteString("genesis"))
+    val peerInfo = PeerInfo(
+      peerStatus,
+      forkAccepted = true,
+      chainWeight = peerStatus.chainWeight,
+      maxBlockNumber = BigInt(2),
+      bestBlockHash = peerStatus.bestHash
+    )
+    val downloader: TypedActorRef[ChainDownloader.Command] = testKit.spawn(
+      ChainDownloader(
+        headerChainCheck = HeaderChainCheck.LinkOnly,
+        blockchainReader = storage.blockchainReader,
+        blockchainWriter = storage.blockchainWriter,
+        appStateStorage = appStateStorage,
+        networkPeerManager = networkPeerManager.ref,
+        peerEventBus = peerEventBus.ref,
+        syncConfig = defaultSyncConfig,
+        replyTo = replyToProbe.ref,
+        maxConcurrentRequests = 4
+      ),
+      s"chain-downloader-history-earliest-${System.nanoTime()}"
+    )
+    val handshakeReq = networkPeerManager.expectMsgType[NetworkPeerManagerActor.GetHandshakedPeersCmd](5.seconds)
+    handshakeReq.replyTo ! NetworkPeerManagerActor.HandshakedPeers(Map(peer -> peerInfo))
+    peerEventBus.expectMsgType[SubscribeCmd](5.seconds)
+
+    appStateStorage.getHistoryEarliest() shouldBe None
+    downloader ! ChainDownloader.Start(BigInt(2))
+    downloader ! ChainDownloader.BoostConcurrency(4)
+    replyToProbe.expectMsg(3.seconds, ChainDownloader.Done)
+
+    appStateStorage.getHistoryEarliest() shouldBe Some(BigInt(0))
+    appStateStorage.historyRange.current.lowestHeld shouldBe BigInt(0)
+    testKit.stop(downloader)
+  }
+
   it should "not re-walk blocks at or below a completed target when UpdateTarget arrives after Done" taggedAs UnitTest in {
     val storage = new EphemBlockchainTestSetup {}
     val appStateStorage = storage.storagesInstance.storages.appStateStorage

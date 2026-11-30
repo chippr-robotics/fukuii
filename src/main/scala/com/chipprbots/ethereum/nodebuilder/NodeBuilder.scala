@@ -818,7 +818,8 @@ trait FilterManagerBuilder:
             keyStore,
             pendingTransactionsManager,
             filterConfig,
-            txPoolConfig
+            txPoolConfig,
+            historyRange = () => storagesInstance.storages.appStateStorage.historyRange.current
           )
         )
         .onFailure[Throwable](

@@ -107,6 +107,8 @@ object RegularSync:
       supervisor: TypedActorRef[SyncController.Command],
       // The node's one import lock (SyncController's), handed to every importer this session spawns.
       importLock: ImportLock,
+      // The node's held range of history, read by the broadcaster at each BlockRangeUpdate (spec 018 C9 d8).
+      historyRange: () => com.chipprbots.ethereum.db.storage.history.HistoryRange,
       reorgState: ReorgStateHandler = ReorgStateHandler.NoOp,
       // Called whenever progress reaches SyncDone (imported up to the best block peers announced), or a block is mined:
       // go-ethereum's downloader success callback / core-geth's StartMining, both `enableSyncedFeatures()`.
@@ -127,6 +129,7 @@ object RegularSync:
                 BlockBroadcasterActor.apply(
                   new BlockBroadcast(
                     networkPeerManager,
+                    historyRange,
                     isPoWChain = configBuilder.blockchainConfig.terminalTotalDifficulty.isEmpty
                   ),
                   peerEventBus,

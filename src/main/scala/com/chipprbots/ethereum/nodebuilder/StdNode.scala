@@ -126,6 +126,7 @@ abstract class BaseNode extends Node:
     )
     loadGenesisData()
     repairStoredBodies() // after genesis is loaded, before the sync controller reads the backfill cursors
+    deriveHistoryRange() // after the body repair (it may lower the body cursor), before P2P and RPC read the range
     importChainData() // Must complete before APIs so queries return chain data
     refuseRegularSyncWithNoStateOnTheGuard() // after the genesis and a chain file: what they leave is what syncs
     tuiStarted(StartupPhase.Storage)
@@ -1072,6 +1073,13 @@ abstract class BaseNode extends Node:
               o.refetchArmed
             )
       }
+
+  /** Spec 018 C9 d6: the held range of history, derived once at start from what the datadir recorded, and held for the
+    * Status and BlockRangeUpdate sends and the range methods of JSON-RPC. After [[repairStoredBodies]], which may lower
+    * the body cursor; before the P2P server and the RPC servers start.
+    */
+  def deriveHistoryRange(): Unit =
+    storagesInstance.storages.appStateStorage.historyRange.deriveAtStart()
 
   def fixDatabase(): Unit =
     val bestBlockInfo = storagesInstance.storages.appStateStorage.getBestBlockInfo()

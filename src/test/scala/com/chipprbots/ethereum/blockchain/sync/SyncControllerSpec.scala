@@ -358,6 +358,8 @@ class SyncControllerSpec
     storeFullBlock(testSetup, above1)
     storeFullBlock(testSetup, above2)
     val st = storagesInstance.storages.appStateStorage
+    // spec 018 C9 d6 (B-552): the held range is read before the hand-off is recorded, as a node's sends read it
+    st.historyRange.current.lowestHeld shouldBe 0
     st.putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(above2.hash.value, 102)).commit()
     st.putSnapSyncPivotBlock(100).commit()
     st.putSnapSyncStateRoot(rootSnap).commit()
@@ -367,6 +369,8 @@ class SyncControllerSpec
     awaitRegularSync(testSetup)
 
     snapshotOf(testSetup, 100 to 102) shouldBe before
+    // regular sync's start refreshes it: no body below the pivot is held, so peers are told 101, not 0
+    st.historyRange.current.lowestHeld shouldBe 101
     blockchainReader.getBlockHeaderByNumber(102).map(_.hash) shouldBe Some(above2.hash)
     blockchainReader.getBlockHeaderByNumber(100) shouldBe Some(pivot)
     st.getBestBlockInfo().hash shouldBe above2.hash.value

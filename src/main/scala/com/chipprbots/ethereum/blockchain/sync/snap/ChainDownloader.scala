@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator.BlockR
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.history.HistoryRange
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -1477,7 +1478,10 @@ class ChainDownloader private (
         .and(appStateStorage.putBackfillBestBody(bestHeaderNumber))
         .and(appStateStorage.putBackfillBestReceipt(bestHeaderNumber))
         .and(appStateStorage.removeBackfillTarget())
+        // spec 018 C9 d6: the history below the pivot is held from here on, in the batch of the last cursor
+        .and(HistoryRange.backfillCompleted(appStateStorage, bestHeaderNumber))
         .commit()
+      appStateStorage.historyRange.refresh()
       // checkCompletion's own condition above never checks headerRequestPeers (only body/receipt in-flight maps),
       // so Done can fire while a header request is still outstanding — a peer answers something else last and
       // crosses bestHeaderNumber >= targetBlock while an earlier, redundant header request to a DIFFERENT peer is

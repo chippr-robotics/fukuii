@@ -101,6 +101,15 @@ case class EthNodeStatus69ExchangeState(
         genesisHash
       )
       DisconnectedState[PeerInfo](Disconnect.Reasons.UselessPeer, wrongNetwork = true)
+    else if earliestBlock > latestBlock then
+      // spec 018 C9, herald H2: go-ethereum refuses this Status (`eth/protocols/eth/handshake.go`,
+      // errInvalidBlockRange), as fukuii already refuses such a BlockRangeUpdate (PeerActor)
+      log.warn(
+        "ETH69_STATUS: invalid block range earliest={} > latest={} - disconnecting",
+        earliestBlock,
+        latestBlock
+      )
+      DisconnectedState[PeerInfo](Disconnect.Reasons.BreachOfProtocol)
     else
       val localBestBlock = blockchainReader.getBestBlockNumber
       // A head timestamp of zero is DATA, not a missing value — see EthNodeStatus68ExchangeState's identical
@@ -184,7 +193,8 @@ case class EthNodeStatus69ExchangeState(
       networkId = peerConfiguration.networkId,
       genesisHash = genesisHash,
       forkId = forkId,
-      earliestBlock = BigInt(0), // Full archive node
+      // spec 018 C9 d6/d8: what this node holds, read at send time; 0 only on a node that holds every block
+      earliestBlock = appStateStorage.historyRange.current.advertisedEarliest(bestBlockNumber),
       latestBlock = bestBlockNumber,
       latestBlockHash = bestBlockHeader.hash.value
     )

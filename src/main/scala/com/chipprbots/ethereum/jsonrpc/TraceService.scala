@@ -428,24 +428,31 @@ class TraceService(
     * approach to keep HTTP semantics simple.
     *
     * Algorithm:
-    *   1. Resolve fromBlock / toBlock to block numbers 2. Validate range: fromBlock <= toBlock, range <=
-    *      MaxTraceFilterRange 3. For each block in range: get flat traces via traceAllTxsFlat, apply address filters 4.
-    *      Apply pagination (after = offset, count = limit)
+    *   1. Resolve fromBlock / toBlock to block numbers, by their headers 2. Validate range: fromBlock <= toBlock, range
+    *      <= MaxTraceFilterRange 3. Check the range up front against the held history 4. For each block in range: get
+    *      flat traces via traceAllTxsFlat, apply address filters 5. Apply pagination (after = offset, count = limit)
+    *
+    * The ends are resolved by header (spec 018 C9 d7, conduit C7): an end whose body is not held is named, and the
+    * range check answers for it, where resolving through the body made it -32602. A range that reaches the blocks not
+    * held yet is refused whole, and a block of the range that is missing refuses it too: the answer is never cut short.
+    * The range ends at the best block ("pending" names the block above it, which has nothing to trace).
     */
   def traceFilter(req: TraceFilterRequest): ServiceResponse[TraceFilterResponse] =
     IO {
       for
-        fromResolved <- resolveBlock(req.fromBlock)
-        toResolved <- resolveBlock(req.toBlock)
-        fromNum = fromResolved.block.header.number.toLong
-        toNum = toResolved.block.header.number.toLong
+        fromResolved <- resolveHeader(req.fromBlock)
+        toResolved <- resolveHeader(req.toBlock)
+        fromNum = fromResolved.header.number.toLong
+        toNum = toResolved.header.number.toLong
         _ <- Either.cond(fromNum <= toNum, (), JsonRpcError.InvalidParams("fromBlock must be <= toBlock"))
         _ <- Either.cond(
           toNum - fromNum <= MaxTraceFilterRange,
           (),
           JsonRpcError.InvalidParams(s"Requested range exceeds max of $MaxTraceFilterRange blocks")
         )
-        allTraces <- (fromNum to toNum).foldLeft[Either[JsonRpcError, Vector[JValue]]](Right(Vector.empty)) {
+        lastNum = BigInt(toNum).min(blockchainReader.getBestBlockNumber).toLong
+        _ <- HistoryGate.checkRange(blockchainReader.historyRange.current, fromNum, lastNum)
+        allTraces <- (fromNum to lastNum).foldLeft[Either[JsonRpcError, Vector[JValue]]](Right(Vector.empty)) {
           case (acc, blockNum) => acc.flatMap(done => traceFilterBlock(blockNum, req).map(done ++ _))
         }
         paginatedTraces =
@@ -460,7 +467,8 @@ class TraceService(
   /** One block of trace_filter's range: its flat traces after the address filters. A read of the parent's state that
     * the disk moved under is run again on a fresh view, the whole block of it ([[StateRead.attempting]]), so one stale
     * read does not fail the range; a state that stays unreadable ends the range with the error
-    * [[StateRead.unavailable]] says.
+    * [[StateRead.unavailable]] says. A block of the range, or its parent's header, that is not held ends it with -32000
+    * "block body not found" (spec 018 C9 d7): it is never skipped.
     */
   private def traceFilterBlock(blockNum: Long, req: TraceFilterRequest): Either[JsonRpcError, Seq[JValue]] =
     if blockNum == 0 then Right(Nil) // skip genesis — no parent state
@@ -475,7 +483,7 @@ class TraceService(
               .map(flat => applyAddressFilter(flat, req.fromAddress, req.toAddress))
           }
         }
-        .getOrElse(Right(Nil))
+        .getOrElse(Left(JsonRpcError.BlockBodyNotFound))
 
   /** Applies fromAddress/toAddress filters to a flat trace sequence.
     *
