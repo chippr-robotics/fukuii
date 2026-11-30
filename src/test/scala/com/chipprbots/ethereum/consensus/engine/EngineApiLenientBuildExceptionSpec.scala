@@ -66,6 +66,9 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
     crypto.keyPairFromPrvKey(BigInt("8a1f9a8f95be41cd7ccb6168179afb4504aefe388d1e14474d32c45c72ce7b7a", 16))
   private val other = Address(otherKeyPair)
 
+  /** Ten more funded senders, for builds with more throwing transactions than the build has retries. */
+  private val manyKeyPairs = (1 to 10).map(i => crypto.keyPairFromPrvKey(BigInt(0x1000 + i)))
+
   private def transfer(key: org.bouncycastle.crypto.AsymmetricCipherKeyPair, nonce: BigInt): SignedTransaction =
     SignedTransaction.sign(
       TransactionWithDynamicFee(
@@ -99,8 +102,16 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
     */
   /** @param throwWhile
     *   block execution for the proposer throws `fault` while the block carries a transaction with one of these hashes
+    * @param throwsOnCall
+    *   whether the n-th proposer execution (from 1) may throw at all: a throw that does not come again
     */
-  private class Chain(throwWhile: Set[ByteString] = Set.empty, fault: () => Throwable = () => new ArithmeticException):
+  private class Chain(
+      throwWhile: Set[ByteString] = Set.empty,
+      fault: () => Throwable = () => new ArithmeticException,
+      throwsOnCall: Int => Boolean = _ => true
+  ):
+    /** Proposer executions so far. */
+    val executions = new java.util.concurrent.atomic.AtomicInteger(0)
     private val env = new Env
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
 
@@ -128,7 +139,10 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
         timestamp = "0x0",
         alloc = Map(
           hex(sender) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None),
-          hex(other) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None),
+          hex(other) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None)
+        ) ++ manyKeyPairs.map(key =>
+          hex(Address(key)) -> GenesisAccount(None, UInt256(BigInt(10).pow(19)), None, Some(UInt256.Zero), None)
+        ) ++ Map(
           hex(BlockExecution.WithdrawalQueueAddress) -> predeploy(QueuePredeploys.WithdrawalQueueCode),
           hex(BlockExecution.ConsolidationQueueAddress) -> predeploy(QueuePredeploys.ConsolidationQueueCode)
         ),
@@ -151,7 +165,8 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
       override def executeForProposer(block: Block)(implicit
           blockchainConfig: BlockchainConfig
       ): Either[com.chipprbots.ethereum.ledger.BlockExecutionError, com.chipprbots.ethereum.ledger.BlockResult] =
-        if block.body.transactionList.exists(stx => throwWhile(stx.hash.value)) then throw fault()
+        val call = executions.incrementAndGet()
+        if throwsOnCall(call) && block.body.transactionList.exists(stx => throwWhile(stx.hash.value)) then throw fault()
         else super.executeForProposer(block)
 
     private val service = new EngineApiService(
@@ -284,13 +299,72 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
       new Chain().buildPayload(PragueTs, txs).body.transactionList.map(_.hash).toSet shouldBe txs.map(_.hash).toSet
     }
 
+    "leave out more throwing transactions than the build has retries, and skip them on a rebuild" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val throwing = manyKeyPairs.map(transfer(_, 0))
+      val kept = transfer(otherKeyPair, 0)
+      val chain = new Chain(throwWhile = throwing.map(_.hash.value).toSet)
+      val pool = throwing :+ kept
+      val first = chain.buildPayload(PragueTs, pool).body.transactionList.map(_.hash)
+      first.intersect(throwing.map(_.hash)) shouldBe empty
+      // the rebuild skips the nine the first build found and finds the tenth
+      chain.buildPayload(PragueTs, pool).body.transactionList.map(_.hash) shouldBe Seq(kept.hash)
+      // the third pays one execution: every thrower is known
+      chain.executions.set(0)
+      chain.buildPayload(PragueTs, pool).body.transactionList.map(_.hash) shouldBe Seq(kept.hash)
+      chain.executions.get shouldBe 1
+    }
+
+    "keep every transaction when a throw does not come again" taggedAs (UnitTest, ConsensusTest) in {
+      val txs = Seq(transfer(otherKeyPair, 0), transfer(senderKeyPair, 0), transfer(senderKeyPair, 1))
+      val chain = new Chain(throwWhile = txs.map(_.hash.value).toSet, throwsOnCall = _ == 1)
+      chain.buildPayload(PragueTs, txs).body.transactionList.map(_.hash).toSet shouldBe txs.map(_.hash).toSet
+      chain.executions.get shouldBe 2
+    }
+
     "throw a fault of this node's own state through" taggedAs (UnitTest, ConsensusTest) in {
       val throwing = transfer(senderKeyPair, 0)
-      val chain = new Chain(
-        throwWhile = Set(throwing.hash.value),
-        fault = () => new com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable("not held")
+      val dataSource = com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
+      val faults: Seq[(String, () => Throwable, Class[?])] = Seq(
+        (
+          "StateUnavailable",
+          () => new com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable("not held"),
+          classOf[com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable]
+        ),
+        (
+          "an MPTException only this transaction reaches",
+          () => new com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException("corrupt node"),
+          classOf[com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException]
+        ),
+        (
+          "RocksDbDataSourceClosedException",
+          () => dataSource.RocksDbDataSourceClosedException("closing"),
+          classOf[dataSource.RocksDbDataSourceClosedException]
+        ),
+        (
+          "RocksDbDataSourceClosedException as a cause",
+          () => new RuntimeException("wrapped", dataSource.RocksDbDataSourceClosedException("closing")),
+          classOf[RuntimeException]
+        ),
+        (
+          "RocksDBException as a cause",
+          () => new IllegalStateException("wrapped", new org.rocksdb.RocksDBException("io error")),
+          classOf[IllegalStateException]
+        ),
+        (
+          "an exception raised in the db package",
+          () => com.chipprbots.ethereum.db.testing.StorageFaultProbe.raise(),
+          classOf[IllegalArgumentException]
+        )
       )
-      a[com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable] should be thrownBy
-        chain.buildPayload(PragueTs, Seq(throwing))
+      faults.foreach { (label, fault, expected) =>
+        withClue(s"$label: ") {
+          val chain = new Chain(throwWhile = Set(throwing.hash.value), fault = fault)
+          val thrown = the[Throwable] thrownBy chain.buildPayload(PragueTs, Seq(throwing, transfer(otherKeyPair, 0)))
+          thrown.getClass shouldBe expected
+        }
+      }
     }
   }
