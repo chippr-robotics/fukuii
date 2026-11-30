@@ -564,7 +564,19 @@ class EngineApiService(
     * payload's state is written under the state's lock. A compute thread parked behind either starves the runtime.
     */
   def newPayload(payload: ExecutionPayload): IO[PayloadStatusV1] = IO.blocking {
-    val block = payloadToBlock(payload)
+    // A transaction that does not decode makes the payload INVALID with latestValidHash null, decided first, as
+    // go-ethereum's ExecutableDataToBlock ("invalid transaction %d: %v") answered through api.invalid(err, nil). The
+    // verdict is about the envelope, so the block is not recorded as invalid.
+    decodePayloadTransactions(payload) match
+      case Left(error) =>
+        log.warn("[ENGINE-API] newPayload #{}: {}", payload.blockNumber, error)
+        EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
+        PayloadStatusV1(Invalid, latestValidHash = None, validationError = Some(error))
+      case Right(signedTxs) => newDecodedPayload(payload, payloadToBlock(payload, signedTxs))
+  }
+
+  /** [[newPayload]] once every transaction of the payload has decoded. */
+  private def newDecodedPayload(payload: ExecutionPayload, block: Block): PayloadStatusV1 =
 
     // EIP-7928 (engine_newPayloadV5): the block access list must be the canonical RLP of a well-formed list, the empty
     // byte string included as a failure (the empty list is 0xc0). Undecodable is INVALID with latestValidHash null
@@ -1012,7 +1024,6 @@ class EngineApiService(
             EngineApiMetrics.recordNewPayload(notExecuted.value, payload.blockNumber.toLong, payload.timestamp)
             PayloadStatusV1(notExecuted)
       // end headerInvalid else
-  }
 
   /** What `newPayload` answers for a payload it stored and did not execute: its parent is not known, is known and was
     * never executed, or its parent's state is missing (B-005).
@@ -1555,10 +1566,19 @@ class EngineApiService(
         case _ => None // legacy txs don't have explicit chainID
       txChainId.forall(_ == expectedChainId)
     }
+    // A blob transaction goes in only with the sidecar the pool holds for it: the payload's blobs bundle is built from
+    // those sidecars and must cover every blob transaction in the block. go-ethereum's blob pool never holds one without
+    // its sidecar. Left out here, before executableAtParent, so the nonce gap it leaves also ends its sender's run.
+    val withSidecars = onChain.filter { ptx =>
+      ptx.stx.tx.tx match
+        case _: com.chipprbots.ethereum.domain.BlobTransaction =>
+          response.blobTxNetworkBytes.contains(ptx.stx.tx.hash.value)
+        case _ => true
+    }
     // executableAtParent needs each sender's transactions together and in nonce order (the pool
     // answers in no particular order); the order between senders is decided later, by price.
     val bySenderThenNonce =
-      onChain.groupBy(_.stx.senderAddress).values.toSeq.flatMap(_.sortBy(_.stx.tx.tx.nonce))
+      withSidecars.groupBy(_.stx.senderAddress).values.toSeq.flatMap(_.sortBy(_.stx.tx.tx.nonce))
     val arrival = bySenderThenNonce.map(p => p.stx.tx.hash -> p).toMap
     val candidates = executableAtParent(parent, bySenderThenNonce.map(_.stx.tx)).flatMap { stx =>
       arrival.get(stx.hash).map(p => ProposerTxSelection.Candidate(stx, p.stx.senderAddress, p.addTimestamp))
@@ -1891,11 +1911,91 @@ class EngineApiService(
     val views = new FreshViews(parent.header, "build")
     def attemptOn(txs: Seq[SignedTransaction]) =
       onFreshViews(views)(sealProposerBlock(parent, attrs, txs, extraData, gasLimit)(executeProposerBlock))
+    // An exception no transaction is named in, from an attempt that is not a fault of this node's own state
+    // ([[transactionAttributable]]): Left, for the bisection below to find the transaction that raised it.
+    def attemptCatching(
+        txs: Seq[SignedTransaction]
+    ): Either[Throwable, Either[com.chipprbots.ethereum.ledger.BlockExecutionError, BuiltBlock]] =
+      try Right(attemptOn(txs))
+      catch case e: Throwable if transactionAttributable(e) => Left(e)
+    // Whether the empty list raises such an exception: asked at most once per build.
+    lazy val emptyRaises: Boolean = attemptCatching(Nil).isLeft
+    // The first transaction whose prefix raises such an exception: the shortest prefix that raises it ends with it.
+    // Execution is sequential and deterministic, so every longer prefix raises it too. None when the empty list
+    // raises it as well: no transaction explains it. `txs` itself has just raised it twice.
+    def raisingTransaction(txs: Seq[SignedTransaction]): Option[Int] =
+      def raises(n: Int) = attemptCatching(txs.take(n)).isLeft
+      if emptyRaises then None
+      else
+        var ok = 0 // a prefix that does not raise
+        var raising = txs.size // one that does
+        while raising - ok > 1 do
+          val mid = (ok + raising) / 2
+          if raises(mid) then raising = mid else ok = mid
+        Some(raising - 1)
+    // The transactions an earlier build on this parent found raising, and their senders' later ones, left out up front
+    // so no rebuild pays the bisection for them again.
+    val knownRaising = raisingTransactions.on(parent.header.hash.value)
+    val (start, skipped) =
+      if knownRaising.isEmpty then (transactions, Nil)
+      else
+        val raisingFrom: Map[Option[Address], BigInt] = transactions
+          .filter(stx => knownRaising(stx.hash.value))
+          .groupMapReduce(stx => SignedTransaction.getSender(stx))(_.tx.nonce)(_ min _)
+        transactions.partition(stx =>
+          raisingFrom.get(SignedTransaction.getSender(stx)).forall(first => stx.tx.nonce < first)
+        )
+    if skipped.nonEmpty then
+      log.info(
+        "Proposer build on block {}: leaving out {} transaction(s) whose execution threw on an earlier build on it",
+        parent.header.number,
+        skipped.size
+      )
     @scala.annotation.tailrec
-    def attempt(txs: Seq[SignedTransaction], retriesLeft: Int): BuiltBlock =
-      attemptOn(txs) match
-        case Right(built) => built
-        case Left(TxsExecutionError(failed, before, reason)) =>
+    def attempt(
+        txs: Seq[SignedTransaction],
+        retriesLeft: Int,
+        known: Option[Either[Throwable, Either[com.chipprbots.ethereum.ledger.BlockExecutionError, BuiltBlock]]] = None
+    ): BuiltBlock =
+      known.getOrElse(attemptCatching(txs)) match
+        case Left(thrown) if known.isEmpty =>
+          // Made once more before anything is blamed: a throw that does not come again is no transaction's.
+          attemptCatching(txs) match
+            case Right(result) =>
+              log.warn(
+                "Proposer build on block {}: an attempt threw ({}) and the same attempt made again did not",
+                parent.header.number,
+                thrown.toString
+              )
+              attempt(txs, retriesLeft, Some(Right(result)))
+            case again => attempt(txs, retriesLeft, Some(again))
+        case Left(thrown) =>
+          // One transaction's execution threw rather than failing (an unexpected exception from the VM or the
+          // validator). It is left out like a transaction execution rejects, with its sender's later transactions,
+          // instead of failing the whole build.
+          raisingTransaction(txs) match
+            case None => throw thrown
+            case Some(failedAt) =>
+              val failed = txs(failedAt)
+              raisingTransactions.add(parent.header.hash.value, failed.hash.value)
+              val remaining =
+                if retriesLeft > 0 then
+                  val sender = SignedTransaction.getSender(failed)
+                  val (ran, rest) = txs.splitAt(failedAt)
+                  ran ++ rest.drop(1).filterNot(stx => SignedTransaction.getSender(stx) == sender)
+                else txs.take(failedAt)
+              log.warn(
+                "Proposer build on block {}: leaving out transaction {}, whose execution threw ({}); {} of {} " +
+                  "transaction(s) remain",
+                parent.header.number,
+                failed.hash.toHex,
+                thrown.toString,
+                remaining.size,
+                txs.size
+              )
+              attempt(remaining, retriesLeft - 1)
+        case Right(Right(built)) => built
+        case Right(Left(TxsExecutionError(failed, before, reason))) =>
           val failedAt = txs.indexWhere(_.hash == failed.hash)
           val remaining =
             if failedAt < 0 then Nil
@@ -1928,7 +2028,7 @@ class EngineApiService(
             txs.size
           )
           attempt(remaining, retriesLeft - 1)
-        case Left(other) if txs.nonEmpty =>
+        case Right(Left(other)) if txs.nonEmpty =>
           log.warn(
             "Proposer build on block {}: execution failed for a reason no transaction explains ({}); building the " +
               "empty payload instead",
@@ -1936,7 +2036,7 @@ class EngineApiService(
             other.describe
           )
           attempt(Nil, retriesLeft)
-        case Left(other) =>
+        case Right(Left(other)) =>
           log.error(
             "Proposer build on block {}: even the empty payload failed to execute ({}); sealing it over the " +
               "parent's state root",
@@ -1949,7 +2049,37 @@ class EngineApiService(
           sealProposerBlock(parent, attrs, Nil, extraData, gasLimit)(_ =>
             Right(ProposerExecution(Nil, BigInt(0), parent.header.stateRoot.value, Nil, None))
           ).fold(err => throw new IllegalStateException(s"sealing without execution failed: $err"), identity)
-    attempt(transactions, LenientBuildRetries)
+    attempt(start, LenientBuildRetries)
+
+  /** The transactions a lenient build found raising an exception, by the parent block they were built on: only the
+    * latest parent's are kept, which is the one every rebuild of a payload builds on.
+    */
+  private object raisingTransactions:
+    private val held =
+      new java.util.concurrent.atomic.AtomicReference[(ByteString, Set[ByteString])]((ByteString.empty, Set.empty))
+
+    def on(parent: ByteString): Set[ByteString] =
+      val (heldParent, hashes) = held.get()
+      if heldParent == parent then hashes else Set.empty
+
+    def add(parent: ByteString, tx: ByteString): Unit =
+      held.updateAndGet { case (heldParent, hashes) =>
+        if heldParent == parent then (parent, hashes + tx) else (parent, Set(tx))
+      }
+
+  /** Whether an exception thrown by a proposer build attempt may be put down to one of its transactions: a non-fatal
+    * one none of whose causes is a fault of this node's own storage or state. Such a fault is thrown through, and the
+    * build fails loudly: no transaction is blamed for it, even one only that transaction's reads reach (a corrupt
+    * node).
+    *
+    * A fault is any throwable in the cause chain that is a [[com.chipprbots.ethereum.db.storage.pathstate.StateFault]],
+    * an [[com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException]], an exception of
+    * [[com.chipprbots.ethereum.db.dataSource.RocksDbDataSource]] or an `org.rocksdb.RocksDBException`, is a class of
+    * the `db` package, or was raised in it: a frame of the `db` package between where it was thrown and this service.
+    * Block import is not changed: it never comes through here.
+    */
+  private[engine] def transactionAttributable(e: Throwable): Boolean =
+    NonFatal(e) && !EngineApiService.causeChain(e).exists(EngineApiService.isStorageFault)
 
   /** What block execution hands the proposer's header derivation. */
   final private case class ProposerExecution(
@@ -2584,12 +2714,21 @@ class EngineApiService(
     }
     (rawTxs, withdrawals)
 
-  /** Convert an ExecutionPayload into a Block. */
-  private def payloadToBlock(payload: ExecutionPayload): Block =
-    // Decode transactions from raw bytes
-    val signedTxs = payload.transactions.map { txBytes =>
-      txBytes.toArray.toSignedTransaction
+  /** The payload's transactions, decoded in order; the first that does not decode is the error, worded as go-ethereum
+    * words it.
+    */
+  private def decodePayloadTransactions(payload: ExecutionPayload): Either[String, Seq[SignedTransaction]] =
+    payload.transactions.zipWithIndex.foldLeft[Either[String, Vector[SignedTransaction]]](Right(Vector.empty)) {
+      case (Right(decoded), (txBytes, index)) =>
+        scala.util.Try(txBytes.toArray.toSignedTransaction) match
+          case scala.util.Success(stx) => Right(decoded :+ stx)
+          case scala.util.Failure(e) =>
+            Left(s"invalid transaction $index: ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
+      case (failed, _) => failed
     }
+
+  /** Convert an ExecutionPayload, whose transactions are already decoded, into a Block. */
+  private def payloadToBlock(payload: ExecutionPayload, signedTxs: Seq[SignedTransaction]): Block =
 
     // Determine header extra fields based on which optional payload fields are present
     val withdrawalsRoot = computeWithdrawalsRoot(payload.withdrawals.getOrElse(Seq.empty))
@@ -2900,6 +3039,32 @@ object BlobGasUtils:
     BlobParams.fakeExponential(factor, numerator, denominator)
 
 object EngineApiService:
+
+  /** `e` and its causes, outermost first; a cause seen before ends the chain. */
+  private[engine] def causeChain(e: Throwable): List[Throwable] =
+    Iterator
+      .iterate(Option(e))(_.flatMap(t => Option(t.getCause)))
+      .takeWhile(_.isDefined)
+      .flatten
+      .take(64)
+      .foldLeft(List.empty[Throwable])((seen, t) => if seen.exists(_ eq t) then seen else t :: seen)
+      .reverse
+
+  private val DbPackage = "com.chipprbots.ethereum.db."
+
+  /** One link of a cause chain that is a fault of this node's own storage or state ([[transactionAttributable]]). Its
+    * frames are read from where it was thrown up to the first frame of this service: what the build called, not what
+    * called the build.
+    */
+  private[engine] def isStorageFault(t: Throwable): Boolean =
+    val name = t.getClass.getName
+    t.isInstanceOf[com.chipprbots.ethereum.db.storage.pathstate.StateFault] ||
+    t.isInstanceOf[com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException] ||
+    t.isInstanceOf[org.rocksdb.RocksDBException] ||
+    name.startsWith(DbPackage) ||
+    t.getStackTrace.iterator
+      .takeWhile(frame => !frame.getClassName.startsWith(classOf[EngineApiService].getName))
+      .exists(_.getClassName.startsWith(DbPackage))
 
   /** How far down a head never executed its chain is followed to the finalized block's height, at most: one header read
     * each (spec 018 C4d part 4b).

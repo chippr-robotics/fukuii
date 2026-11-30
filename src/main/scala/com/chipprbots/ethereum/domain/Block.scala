@@ -1,7 +1,5 @@
 package com.chipprbots.ethereum.domain
 
-import org.apache.pekko.util.ByteString
-
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
 import com.chipprbots.ethereum.rlp.RLPEncodeable
 import com.chipprbots.ethereum.rlp.RLPList
@@ -96,14 +94,8 @@ object Block:
           val withdrawalsRlp = rlpList.items(3) match
             case rl: RLPList => rl
             case _ => throw new RuntimeException("Cannot decode block: expected RLPList at index 3 (withdrawals)")
-          import com.chipprbots.ethereum.rlp.RLPImplicitConversions.*
-          val ws = withdrawalsRlp.items.collect { case w: RLPList =>
-            val idx: BigInt = bigIntFromEncodeable(w.items(0))
-            val vIdx: BigInt = bigIntFromEncodeable(w.items(1))
-            val addr: ByteString = byteStringFromEncodeable(w.items(2))
-            val amt: BigInt = bigIntFromEncodeable(w.items(3))
-            Withdrawal(idx, vIdx, Address(addr), amt)
-          }
+          import Withdrawal.toWithdrawal
+          val ws = withdrawalsRlp.items.map(_.toWithdrawal)
           Block(
             header.toBlockHeader,
             BlockBody(

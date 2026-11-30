@@ -96,6 +96,20 @@ private[rlp] object RLP:
     */
   private[rlp] def rawDecode(data: Array[Byte]): RLPEncodeable = decodeWithPos(data, 0, 0)._1
 
+  /** As [[rawDecode]], but the input must hold exactly one item: bytes after it are an error, as go-ethereum's
+    * `rlp.DecodeBytes` refuses them (ErrMoreThanOneValue). [[rawDecode]] ignores them, as `rlp.NewStream` does for a
+    * p2p message, an EIP-8 handshake body or a discovery packet, so use this one where go-ethereum decodes a byte slice
+    * with `DecodeBytes`: a transaction, a typed-transaction or typed-receipt payload.
+    *
+    * @throws RLPException
+    *   if the input is not exactly one canonically encoded item
+    */
+  private[rlp] def rawDecodeExact(data: Array[Byte]): RLPEncodeable =
+    val (item, end) = decodeWithPos(data, 0, 0)
+    if end != data.length then
+      throw RLPException(s"input contains more than one value (${data.length - end} bytes after the first item)")
+    item
+
   /** This function encodes an RLPEncodeable instance
     *
     * @param input
@@ -212,37 +226,72 @@ private[rlp] object RLP:
 
   /** This function calculates, based on RLP definition, the bounds of a single value.
     *
+    * Only the canonical encoding of an item is accepted, with go-ethereum's rules (rlp/decode.go `Stream.readKind` and
+    * the byte-string reads, rlp/raw.go `readKind`; core-geth's rlp package is the same code):
+    *   - a single byte below 0x80 is its own encoding, so `81 00`..`81 7f` is an error (ErrCanonSize);
+    *   - a string or list of fewer than 56 bytes has a short-form header, so a long-form header for one is an error,
+    *     and so is a long-form length with a leading zero byte (ErrCanonSize);
+    *   - an item may not run past the end of the input (ErrValueTooLarge). Running past the end of the enclosing list
+    *     (ErrElemTooLarge) is checked by the list decoder.
+    *
     * @param data
     *   An Array[Byte] containing the RLP item to be searched
     * @param pos
     *   Initial position to start searching
     * @return
     *   Item Bounds description
+    * @throws RLPException
+    *   if the item at `pos` is not canonically encoded or does not fit in `data`
     * @see
     *   [[com.chipprbots.ethereum.rlp.ItemBounds]]
     */
   private[rlp] def getItemBounds(data: Array[Byte], pos: Int): ItemBounds =
     if data.isEmpty then throw RLPException("Empty Data")
+    else if pos < 0 || pos >= data.length then throw RLPException(ValueTooLarge)
     else
       val prefix: Int = data(pos) & 0xff
       if prefix == OffsetShortItem then ItemBounds(start = pos, end = pos, isList = false, isEmpty = true)
       else if prefix < OffsetShortItem then ItemBounds(start = pos, end = pos, isList = false)
       else if prefix <= OffsetLongItem then
         val length = prefix - OffsetShortItem
-        ItemBounds(start = pos + 1, end = pos + length, isList = false)
+        if length == 1 && pos + 1 < data.length && (data(pos + 1) & 0xff) < OffsetShortItem then
+          throw RLPException(s"$NonCanonicalSize: a byte below 0x80 must be encoded as itself")
+        boundsWithin(data, pos + 1, length, isList = false)
       else if prefix < OffsetShortList then
         val lengthOfLength = prefix - OffsetLongItem
-        val length = bigEndianMinLengthToInt(data, pos + 1, lengthOfLength)
-        val beginPos = pos + 1 + lengthOfLength
-        ItemBounds(start = beginPos, end = beginPos + length - 1, isList = false)
+        boundsWithin(data, pos + 1 + lengthOfLength, longFormLength(data, pos, lengthOfLength), isList = false)
       else if prefix <= OffsetLongList then
         val length = prefix - OffsetShortList
-        ItemBounds(start = pos + 1, end = pos + length, isList = true)
+        boundsWithin(data, pos + 1, length, isList = true)
       else
         val lengthOfLength = prefix - OffsetLongList
-        val length = bigEndianMinLengthToInt(data, pos + 1, lengthOfLength)
-        val beginPos = pos + 1 + lengthOfLength
-        ItemBounds(start = beginPos, end = beginPos + length - 1, isList = true)
+        boundsWithin(data, pos + 1 + lengthOfLength, longFormLength(data, pos, lengthOfLength), isList = true)
+
+  private val NonCanonicalSize = "non-canonical size information"
+  private val ValueTooLarge = "value size exceeds available input length"
+
+  /** The bounds of a payload of `length` bytes starting at `start`, which must end within `data` (ErrValueTooLarge). */
+  private def boundsWithin(data: Array[Byte], start: Int, length: Int, isList: Boolean): ItemBounds =
+    if length > data.length - start then throw RLPException(ValueTooLarge)
+    else ItemBounds(start = start, end = start + length - 1, isList = isList)
+
+  /** The payload length of a long-form header at `pos` whose length takes `lengthOfLength` (1 to 8) bytes. The length
+    * must be minimal, with no leading zero byte, and at least 56, below which the short form is the encoding
+    * (ErrCanonSize). A length of more than four bytes is at least 2^32, beyond any input.
+    */
+  private def longFormLength(data: Array[Byte], pos: Int, lengthOfLength: Int): Int =
+    if lengthOfLength >= data.length - pos then throw RLPException(ValueTooLarge)
+    else if data(pos + 1) == 0 then throw RLPException(s"$NonCanonicalSize: leading zero byte in the length")
+    else if lengthOfLength > Integer.BYTES then throw RLPException(ValueTooLarge)
+    else
+      var length = 0L
+      var i = 1
+      while i <= lengthOfLength do
+        length = (length << 8) | (data(pos + i) & 0xff)
+        i += 1
+      if length < SizeThreshold then throw RLPException(s"$NonCanonicalSize: a length below 56 in the long form")
+      else if length > Int.MaxValue then throw RLPException(ValueTooLarge)
+      else length.toInt
 
   private def decodeWithPos(data: Array[Byte], pos: Int, depth: Int): (RLPEncodeable, Int) =
     if data.isEmpty then throw RLPException("data is too short")
@@ -252,28 +301,30 @@ private[rlp] object RLP:
           RLPValue(if isEmpty then Array.empty[Byte] else data.slice(start, end + 1)) -> (end + 1)
         case ItemBounds(start, end, true, _) =>
           if depth >= MaxNestingDepth then throw RLPException(s"RLP nesting depth exceeds maximum of $MaxNestingDepth")
-          val items = decodeListRecursive(data, start, end - start + 1, Vector.newBuilder[RLPEncodeable], depth + 1)
+          val items = decodeListRecursive(data, start, end + 1, Vector.newBuilder[RLPEncodeable], depth + 1)
           RLPList(items*) -> (end + 1)
 
   /** Decodes the items of a list, in order, into a `Vector` (#1675). Callers index decoded lists (`items(i)` in the
     * header, trie-node and transaction decoders) and walk them head/tail (`+:` extractors); a `Vector` makes both
     * effectively constant-time, where the immutable `Queue` this used to build made each `items(i)` O(i). Not an
-    * `ArraySeq`: its `tail` copies, so the head/tail walks would become quadratic instead. Only the collection type
-    * changed: items are decoded and appended in the same order, and the loop ends under the same condition, so the set
-    * of accepted inputs and the decoded values are exactly as before.
+    * `ArraySeq`: its `tail` copies, so the head/tail walks would become quadratic instead.
+    *
+    * The list's payload ends at `listEnd` (exclusive). An item that runs past it is an error (go-ethereum
+    * ErrElemTooLarge), not the start of a read into whatever follows the list.
     */
   @tailrec
   private def decodeListRecursive(
       data: Array[Byte],
       pos: Int,
-      length: Int,
+      listEnd: Int,
       acum: mutable.Builder[RLPEncodeable, Vector[RLPEncodeable]],
       depth: Int
   ): Vector[RLPEncodeable] =
-    if length == 0 then acum.result()
+    if pos == listEnd then acum.result()
     else
       val (decoded, decodedEnd) = decodeWithPos(data, pos, depth)
+      if decodedEnd > listEnd then throw RLPException("element is larger than containing list")
       acum += decoded
-      decodeListRecursive(data, decodedEnd, length - (decodedEnd - pos), acum, depth)
+      decodeListRecursive(data, decodedEnd, listEnd, acum, depth)
 
 private case class ItemBounds(start: Int, end: Int, isList: Boolean, isEmpty: Boolean = false)

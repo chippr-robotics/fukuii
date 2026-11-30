@@ -83,8 +83,10 @@ class CheckpointV2RefusalSpec extends AnyWordSpec with Matchers with EitherValue
     val RLPList(items*) = header.toRLPEncodable: @unchecked
     val RLPValue(number) = items(8): @unchecked
     val bytes = rlp.encode(RLPList(items.updated(8, RLPValue(0.toByte +: number))*))
-    withClue("the encoding decodes to the same header: ")(bytes.toBlockHeader shouldBe header)
-    bytes should not be header.toBytes
+    // the header decoder refuses a leading zero byte in an integer (go-ethereum ErrCanonInt)
+    withClue("the header decoder refuses the encoding: ")(
+      (the[rlp.RLPException] thrownBy bytes.toBlockHeader).getMessage should include("non-canonical integer")
+    )
     bytes
 
   "The importer" should {
@@ -135,7 +137,7 @@ class CheckpointV2RefusalSpec extends AnyWordSpec with Matchers with EitherValue
       val td = ByteUtils.bigIntToUnsignedByteArray(headerA.totalDifficulty)
       val block = Raw.headerBlock(61L, headerA.genesisHash, 1, nonCanonical(tipA), td)
       val body = entriesA.filterNot(_ == CheckpointArchive.EndOfStream).map(Raw.of)
-      refusedBeforeAnyWrite(Raw.archive(block, body)) shouldBe NonCanonicalHeader(tipA.number.value)
+      refusedBeforeAnyWrite(Raw.archive(block, body)) shouldBe a[Decode]
     }
 
     "refuse a window header whose RLP is not canonical, before any write" taggedAs UnitTest in {
@@ -144,7 +146,7 @@ class CheckpointV2RefusalSpec extends AnyWordSpec with Matchers with EitherValue
           CheckpointArchive.WindowHeaderEntry(h, nonCanonical(h))
         case e => e
       })
-      refusedBeforeAnyWrite(bytes) shouldBe NonCanonicalHeader(1)
+      refusedBeforeAnyWrite(bytes) shouldBe a[Decode]
     }
 
     // ---- the order of the sections --------------------------------------------------------------------------------

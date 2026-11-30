@@ -90,6 +90,11 @@ package object rlp:
 
   def rawDecode(input: Array[Byte]): RLPEncodeable = RLP.rawDecode(input)
 
+  /** Decodes exactly one item: bytes after it are an error, as go-ethereum's `rlp.DecodeBytes`. See
+    * [[RLP.rawDecodeExact]] for where to use it instead of [[rawDecode]].
+    */
+  def rawDecodeExact(input: Array[Byte]): RLPEncodeable = RLP.rawDecodeExact(input)
+
   def tryDecode[T](subject: => String, encodeable: RLPEncodeable)(f: RLPEncodeable => T): T =
     try f(encodeable)
     catch

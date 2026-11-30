@@ -1294,7 +1294,7 @@ class ChainDownloader private (
               case v: RLPValue =>
                 val receiptBytes = v.bytes
                 if receiptBytes.nonEmpty && (receiptBytes(0) & 0xff) < 0x7f && receiptBytes.length > 1 then
-                  try Seq(RLPValue(Array(receiptBytes(0))), rawDecode(receiptBytes.tail))
+                  try Seq(RLPValue(Array(receiptBytes(0))), rawDecodeExact(receiptBytes.tail))
                   catch case _: Exception => Seq(v)
                 else Seq(v)
               case other => Seq(other)

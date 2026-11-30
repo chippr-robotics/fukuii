@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender.StatelessRejection
+import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
@@ -202,6 +203,11 @@ object TxAdmission:
     /** v1.16 blobpool preCheck: a version-1 (cell proof) sidecar before Osaka. */
     case CellProofNotSupported extends Rejection("cell proof is not supported yet")
 
+    /** The KZG verifier could not run on this node (its native library is not loaded): a fault of this node, not of the
+      * transaction or of the peer that sent it. The text is the one the failed check would have reported.
+      */
+    case KzgUnavailable(text: String) extends Rejection(text)
+
     // --- Pool state (legacypool add / validateTx, blobpool validateTx) ---
 
     /** txpool ErrAlreadyKnown: the same transaction is already pooled. */
@@ -327,7 +333,7 @@ object TxAdmission:
       sender <- senderOf(stx)
       _ <- check(statelessRejection(stx, head))
       _ <- check(tipRejection(tx, Some(head)))
-      _ <- check(blobRejection(tx, sidecar, head))
+      _ <- check(blobRejection(tx, sidecar, head.unixTimestamp))
       _ <- check(tx match
         case sct: SetCodeTransaction if sct.authorizationList.isEmpty => Some(Rejection.EmptyAuthList)
         case _                                                        => None
@@ -409,7 +415,7 @@ object TxAdmission:
     * blob and commitment counts against the hashes, then the proofs of the sidecar's version verified, and a version-1
     * sidecar refused.
     */
-  private def blobRejection(tx: Transaction, sidecar: Option[BlobSidecar], head: BlockHeader)(using
+  private def blobRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
       cfg: BlockchainConfig
   ): Option[Rejection] =
     tx match
@@ -419,9 +425,63 @@ object TxAdmission:
           case None => Some(Rejection.MissingSidecar)
           case Some(sc) =>
             val hashes = bt.blobVersionedHashes.map(_.value)
-            if cfg.isOsakaTimestamp(head.unixTimestamp) then osakaSidecarRejection(hashes, sc)
+            if cfg.isOsakaTimestamp(headTimestamp) then osakaSidecarRejection(hashes, sc)
             else legacySidecarRejection(hashes, sc)
       case _ => None
+
+  /** The sidecar checks of [[blobRejection]] for a blob transaction a peer delivered in a PooledTransactions reply,
+    * with the sidecar it came with, under the rules of the fork active at `headTimestamp`. go-ethereum runs the same
+    * checks on every transaction its tx fetcher adds to the pool (txpool.ValidateTransaction, validateBlobSidecar), KZG
+    * proofs included. `None` for a transaction that is not a blob transaction.
+    */
+  def peerSidecarRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
+      cfg: BlockchainConfig
+  ): Option[Rejection] =
+    blobRejection(tx, sidecar, headTimestamp)
+
+  /** The checks go-ethereum's handler makes on a blob transaction a peer delivers in a PooledTransactions reply, before
+    * the pool sees it (eth/handler_eth.go handleTransactions): a sidecar present, its commitments matching the
+    * versioned hashes (BlobTxSidecar.ValidateBlobCommitmentHashes), and its blob count: none from an ETH72 peer, which
+    * sends blob transactions without the blob payload, one per versioned hash from any earlier version. Every failure
+    * drops the peer ([[dropsPeer]]). At every fork: the handler does not ask the head. `None` for a transaction that is
+    * not a blob transaction.
+    */
+  def peerDeliveryRejection(tx: Transaction, sidecar: Option[BlobSidecar], eth72: Boolean): Option[Rejection] =
+    tx match
+      case bt: BlobTransaction =>
+        val hashes = bt.blobVersionedHashes.map(_.value)
+        sidecar match
+          case None => Some(Rejection.MissingSidecar)
+          case Some(sc) =>
+            commitmentHashRejection(hashes, sc.commitments).orElse {
+              if eth72 then
+                Option.when(sc.blobs.nonEmpty)(
+                  Rejection.BlobCountMismatch("received blob transaction with blob payload on eth72")
+                )
+              else
+                Option.when(sc.blobs.size != hashes.size)(
+                  Rejection.BlobCountMismatch("incorrect number of blobs (len(blobs) != len(vhashes))")
+                )
+            }
+      case _ => None
+
+  /** Whether a peer that delivered a transaction refused with `rejection` is dropped:
+    *   - go-ethereum's handler drops it for a missing sidecar, commitments that do not match the versioned hashes, and
+    *     a wrong blob count ([[peerDeliveryRejection]]);
+    *   - its tx fetcher drops it for ErrKZGVerificationError and ErrSidecarFormatError, and stops processing its reply
+    *     (eth/fetcher/tx_fetcher.go Enqueue).
+    *
+    * Every other refusal only leaves the transaction out. A verifier this node cannot run
+    * ([[Rejection.KzgUnavailable]]) is not the peer's fault.
+    */
+  def dropsPeer(rejection: Rejection): Boolean =
+    rejection match
+      case Rejection.MissingSidecar                                                                          => true
+      case _: Rejection.BlobCommitmentCount | _: Rejection.BlobHashMismatch | _: Rejection.BlobCountMismatch => true
+      case _: Rejection.SidecarFormat | _: Rejection.KzgVerification | _: Rejection.InvalidBlobProof |
+          _: Rejection.CellProofVerification =>
+        true
+      case _ => false
 
   /** params.BlobTxMaxBlobs: the pool's per-transaction blob cap, at every fork. */
   val MaxBlobsPerTx: Int = 6
@@ -452,9 +512,9 @@ object TxAdmission:
         )
       )
       .orElse(kzg(KzgCellProofs.verifyCellProofs(bytes(sc.blobs), bytes(sc.commitments), bytes(sc.proofs))) match
-        case Right(true)  => None
-        case Right(false) => Some(Rejection.KzgVerification("invalid proof"))
-        case Left(cause)  => Some(Rejection.KzgVerification(cause))
+        case Right(true)   => None
+        case Right(false)  => Some(Rejection.KzgVerification("invalid proof"))
+        case Left(failure) => Some(failure.rejection(Rejection.KzgVerification(_)))
       )
 
   private def legacySidecarRejection(hashes: Seq[ByteString], sc: BlobSidecar): Option[Rejection] =
@@ -476,9 +536,9 @@ object TxAdmission:
               Rejection.BlobProofCount(sc.proofs.size, n * CellProofsPerBlob)
             )
             .orElse(kzg(KzgCellProofs.verifyCellProofs(bytes(sc.blobs), bytes(sc.commitments), bytes(sc.proofs))) match
-              case Right(true)  => Some(Rejection.CellProofNotSupported)
-              case Right(false) => Some(Rejection.CellProofVerification("invalid proof"))
-              case Left(cause)  => Some(Rejection.CellProofVerification(cause))
+              case Right(true)   => Some(Rejection.CellProofNotSupported)
+              case Right(false)  => Some(Rejection.CellProofVerification("invalid proof"))
+              case Left(failure) => Some(failure.rejection(Rejection.CellProofVerification(_)))
             )
         else
           Option
@@ -493,9 +553,9 @@ object TxAdmission:
                       sc.proofs(i).toArray[Byte]
                     )
                   ) match
-                    case Right(true)  => None
-                    case Right(false) => Some(Rejection.InvalidBlobProof(i, "invalid proof"))
-                    case Left(cause)  => Some(Rejection.InvalidBlobProof(i, cause))
+                    case Right(true)   => None
+                    case Right(false)  => Some(Rejection.InvalidBlobProof(i, "invalid proof"))
+                    case Left(failure) => Some(failure.rejection(Rejection.InvalidBlobProof(i, _)))
                 }
                 .collectFirst { case Some(r) => r }
             )
@@ -518,14 +578,26 @@ object TxAdmission:
 
   private def hex(b: ByteString): String = "0x" + Hex.toHexString(b.toArray[Byte])
 
-  /** Run a c-kzg-4844 call; its exceptions (malformed input, trusted setup not loaded) and the UnsatisfiedLinkError of
-    * a node that skipped loading the native library become the reason text, as go-ethereum reports a KZG error.
+  /** Why a c-kzg-4844 call gave no answer: its exceptions (malformed input, trusted setup not loaded) are `Invalid`;
+    * the LinkageError of a node that skipped loading the native library is `Unavailable`. Either way the reason text is
+    * the exception's message, as go-ethereum reports a KZG error.
     */
-  private def kzg[A](f: => A): Either[String, A] =
+  private[transactions] enum KzgFailure(val cause: String):
+    case Invalid(text: String) extends KzgFailure(text)
+    case Unavailable(text: String) extends KzgFailure(text)
+
+    /** The rejection `refused` makes of the cause; for `Unavailable`, the same text as [[Rejection.KzgUnavailable]]. */
+    def rejection(refused: String => Rejection): Rejection =
+      this match
+        case Invalid(text)     => refused(text)
+        case Unavailable(text) => Rejection.KzgUnavailable(refused(text).message)
+
+  /** Run a c-kzg-4844 call, its failure as a [[KzgFailure]]. */
+  private[transactions] def kzg[A](f: => A): Either[KzgFailure, A] =
     try Right(f)
     catch
-      case e: Exception    => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
-      case e: LinkageError => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+      case e: Exception    => Left(KzgFailure.Invalid(Option(e.getMessage).getOrElse(e.getClass.getSimpleName)))
+      case e: LinkageError => Left(KzgFailure.Unavailable(Option(e.getMessage).getOrElse(e.getClass.getSimpleName)))
 
   // ---------------------------------------------------------------------------------------------------------------
   // Pool state: the rules that read what the pool already holds (legacypool add/validateTx, blobpool validateTx)
@@ -760,7 +832,7 @@ object BlobSidecar:
             case (_, _)             => Left(s"blob sidecar $what: not a byte string")
           }
         case _ => Left(s"blob sidecar $what: not a list")
-    rlp.rawDecode(networkForm.drop(1)) match
+    rlp.rawDecodeExact(networkForm.drop(1)) match
       case l: RLPList if l.items.size == 4 =>
         for
           b <- items(l.items(1), "blobs")

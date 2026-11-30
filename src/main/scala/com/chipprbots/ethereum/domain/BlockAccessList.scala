@@ -172,9 +172,10 @@ object BlockAccessList:
     if bytes.isEmpty then Left("empty input: the empty block access list is 0xc0, not zero bytes")
     else
       val raw = bytes.toArray
-      // fukuii's generic RLP reader tolerates trailing bytes, non-minimal length prefixes and single bytes behind a
-      // string header, and can throw on truncated input. The field checks below cover integers; re-encoding and
-      // comparing with the input covers the framing: a strict decoding is the inverse of the canonical encoder.
+      // fukuii's generic RLP reader refuses non-minimal length prefixes and single bytes behind a string header, and
+      // throws on truncated input, but `rawDecode` tolerates trailing bytes. The field checks below cover integers;
+      // re-encoding and comparing with the input covers the rest: a strict decoding is the inverse of the canonical
+      // encoder.
       try
         decodeAccounts(rlp.rawDecode(raw)).flatMap { bal =>
           if java.util.Arrays.equals(rlp.encode(bal.toRLPEncodable), raw) then Right(bal)
