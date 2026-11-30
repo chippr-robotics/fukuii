@@ -218,11 +218,28 @@ class AccessListStorageKeyWidthSpec extends AnyFlatSpec with Matchers:
             (the[RLPException] thrownBy empty.toSignedTransaction).getMessage should include("transaction to")
           }
 
-        for to <- List(to20.tail, 0.toByte +: to20, 1.toByte +: to20) do
-          withClue(s"${to.length} bytes: ") {
+        // single bytes, 0x00 and those below 0x80 that RLP writes as themselves, are 1-byte strings, not addresses
+        for to <- List(
+            to20.tail,
+            0.toByte +: to20,
+            1.toByte +: to20,
+            Array(0x00.toByte),
+            Array(0x05.toByte),
+            Array(0x7f.toByte)
+          )
+        do
+          withClue(s"${to.length} bytes (${Hex.toHexString(to).take(4)}): ") {
             val e = the[RLPException] thrownBy withTo(canonical, typed, toIndex, to).toSignedTransaction
             e.getMessage should include("transaction to")
           }
+
+        // a list where the address belongs (0xc0, the empty list) is not a string at all
+        withClue("a list: ") {
+          val body = rawDecode(if typed then canonical.tail else canonical).asInstanceOf[RLPList]
+          val encoded = rlp.encode(RLPList(body.items.updated(toIndex, RLPList())*))
+          val asList = if typed then canonical.head +: encoded else encoded
+          an[Exception] should be thrownBy asList.toSignedTransaction
+        }
       }
   }
 
