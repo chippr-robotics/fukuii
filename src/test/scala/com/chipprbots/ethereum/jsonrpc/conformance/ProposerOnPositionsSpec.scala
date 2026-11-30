@@ -19,6 +19,8 @@ import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.consensus.engine.PayloadAttributes
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus
+import com.chipprbots.ethereum.crypto.KzgCellProofs
+import com.chipprbots.ethereum.crypto.KzgTestSetup
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
@@ -31,18 +33,21 @@ import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
+import com.chipprbots.ethereum.jsonrpc.BlobTxSidecar
 import com.chipprbots.ethereum.jsonrpc.TestingService
 import com.chipprbots.ethereum.ledger.BlockExecutionError
 import com.chipprbots.ethereum.ledger.BlockResult
 import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.HeaderTrustingBlockExecution
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.BlobSidecar
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -115,6 +120,9 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     /** What the pool answers a build with. */
     val poolContents = new java.util.concurrent.atomic.AtomicReference[Seq[SignedTransaction]](Nil)
 
+    /** The sidecars the pool holds, in network form by transaction hash: none unless a test gives them. */
+    val poolBlobBytes = new java.util.concurrent.atomic.AtomicReference[Map[ByteString, ByteString]](Map.empty)
+
     val node: RpcCompatNode = new RpcCompatNode:
       override lazy val storagesInstance
           : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
@@ -157,7 +165,8 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
           replyTo ! PendingTransactionsManager.PendingTransactionsResponse(
             SignedTransactionWithSender
               .getSignedTransactions(poolContents.get(), com.chipprbots.ethereum.domain.Timestamp.Zero)
-              .map(PendingTransactionsManager.PendingTransaction(_, 0L))
+              .map(PendingTransactionsManager.PendingTransaction(_, 0L)),
+            poolBlobBytes.get()
           )
           Behaviors.same
         case _ => Behaviors.same
@@ -215,6 +224,25 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       )
 
   private val zero = ByteString(new Array[Byte](32))
+
+  /** The sidecar of each blob transaction of `block`, in network form by transaction hash, as the pool holds it.
+    *
+    * chain.rlp carries no sidecars, but hive's chain generator gives every blob transaction one and the same blob,
+    * `kzg4844.Blob{0x01}` (cmd/hivechain/mod_txinvoke.go): its first byte 0x01, the rest zero. The versioned hash each
+    * transaction commits to is checked against that blob, so a chain made another way fails here and not in a build.
+    */
+  private def sidecarsOf(block: Block): Map[ByteString, ByteString] =
+    KzgTestSetup.ensureLoaded()
+    val blob = ByteString(Array.tabulate[Byte](131_072)(i => if i == 0 then 1 else 0))
+    val commitment = ByteString(ethereum.ckzg4844.CKZG4844JNI.blobToKzgCommitment(blob.toArray))
+    val cellProofs = KzgCellProofs.computeCellsAndKzgProofs(blob.toArray)._2.toList.map(ByteString(_))
+    val sidecar = BlobTxSidecar(BlobTxSidecar.Version1, List(blob), List(commitment), cellProofs)
+    block.body.transactionList.collect { case stx @ SignedTransaction(tx: BlobTransaction, _) =>
+      tx.blobVersionedHashes shouldBe List(BlobTxSidecar.versionedHash(commitment))
+      val networkForm = sidecar.networkEncoding(stx)
+      BlobSidecar.fromNetworkForm(networkForm.toArray).map(_.commitments) shouldBe Right(List(commitment))
+      stx.hash.value -> networkForm
+    }.toMap
 
   // ─── T102: the builder is the fixture, and writes nothing ──────────────────────────────────────────────────────────
 
@@ -463,6 +491,11 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       val block = chain(index)
       val head = rig.head
       rig.poolContents.set(block.body.transactionList)
+      // the block opens with a blob transaction its sender's others follow: the pool holds its sidecar, as
+      // go-ethereum's blob pool holds every blob transaction's
+      val sidecars = sidecarsOf(block)
+      sidecars should not be empty
+      rig.poolBlobBytes.set(sidecars)
       val ask = () =>
         rig.engine
           .forkchoiceUpdated(ForkChoiceState(head.hash.value, zero, zero), Some(rig.attributesOf(block)))
@@ -476,6 +509,13 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       val payload = rig.engine.getPayload(built.toOption.flatMap(_.payloadId).get).unsafeRunSync().toOption.get
       payload.body.transactionList should not be empty
       block.body.transactionList.take(payload.body.transactionList.size) shouldBe payload.body.transactionList
+      // and the payload's blobs bundle is the sidecar's of each blob transaction it carries
+      val carried = payload.body.transactionList.collect { case SignedTransaction(tx: BlobTransaction, _) => tx }
+      carried should not be empty
+      rig.engine
+        .getPayloadBlobsBundle(built.toOption.flatMap(_.payloadId).get)
+        .commitments
+        .map(BlobTxSidecar.versionedHash) shouldBe carried.flatMap(_.blobVersionedHashes)
       // stale past the bound: no payload, and no build was made
       rig.staleViews = 20
       val unbuilt = rig.engine
@@ -487,6 +527,31 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       unbuilt.left.map(_.take(5)) shouldBe Left("ATTR:")
       rig.execution.proposerCalls shouldBe 1
       rig.head.hash shouldBe head.hash
+    }
+
+  // A blob transaction goes into a payload only with the sidecar the pool holds for it, and the nonce gap it leaves
+  // ends its sender's run.
+  it should "leave out a blob transaction the pool holds no sidecar for, and its sender's later ones" taggedAs
+    UnitTest in {
+      val index = chain.lastIndexWhere(block => proofOfStake(block) && block.body.transactionList.nonEmpty)
+      val rig = new Rig(held = index)
+      val block = chain(index)
+      val head = rig.head
+      // the block's transactions are one sender's, a blob transaction first
+      given BlockchainConfig = rig.node.blockchainConfig
+      block.body.transactionList.map(SignedTransaction.getSender(_)).distinct.size shouldBe 1
+      block.body.transactionList.headOption.map(_.tx) should matchPattern { case Some(_: BlobTransaction) => }
+      rig.poolContents.set(block.body.transactionList)
+      val built = rig.engine
+        .forkchoiceUpdated(ForkChoiceState(head.hash.value, zero, zero), Some(rig.attributesOf(block)))
+        .unsafeRunSync()
+      built.map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Valid)
+      val payloadId = built.toOption.flatMap(_.payloadId).get
+      val payload = rig.engine.getPayload(payloadId).unsafeRunSync().toOption.get
+      // none of the block's transactions: the blob one has no sidecar, and the others follow it in nonce
+      payload.body.transactionList.map(_.hash) should contain noElementsOf block.body.transactionList.map(_.hash)
+      payload.body.transactionList.map(_.tx).collect { case tx: BlobTransaction => tx } shouldBe empty
+      rig.engine.getPayloadBlobsBundle(payloadId).blobs shouldBe empty
     }
 
   // ─── T114: testing_commitBlockV1 commits by importing ──────────────────────────────────────────────────────────────
