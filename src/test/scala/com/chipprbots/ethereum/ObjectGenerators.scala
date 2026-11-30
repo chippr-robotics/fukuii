@@ -266,8 +266,8 @@ trait ObjectGenerators:
     logsBloom <- byteStringOfLengthNGen(256) // BloomFilter.BloomFilterByteSize = 256
     difficultyRaw <- bigIntGen
     number <- bigIntGen
-    gasLimit <- bigIntGen
-    gasUsed <- bigIntGen
+    gasLimit <- uint64Gen
+    gasUsed <- uint64Gen
     unixTimestamp <- intGen.map(_.abs)
     extraData <- byteStringOfLengthNGen(8)
     // A header's mixHash is a 32-byte hash and its nonce 8 bytes; the decoder rejects any other length, as
