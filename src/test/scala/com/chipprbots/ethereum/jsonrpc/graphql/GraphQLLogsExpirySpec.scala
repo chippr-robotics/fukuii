@@ -137,14 +137,17 @@ class GraphQLLogsExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         .getOrElse(Nil)
         .flatMap(_.hcursor.downField("message").as[String].toOption)
 
-    /** The query is answered with one error, -32000's "block body not found", and no data. The error's
-      * `extensions.errorCode` is not asserted: `GraphQLService` renders no `extensions` for any error today (a defect
-      * of its own, outside this PR; spec 018 Cd-C10 needs it for 4444).
+    /** The query is answered with one error, -32000's "block body not found", and no data; the code is the error's
+      * `extensions.errorCode`, which `GraphQLService` renders since spec 018 C9a PR3 (Cd-C10).
       */
     def refusedWithBodyNotFound(q: String): Unit =
       val body = query(q)
       withClue(body.noSpaces) {
         errorMessages(body) shouldBe List("Exception while fetching data (/" + fieldOf(q) + ") : block body not found")
+        val extensions = body.hcursor.downField("errors").downArray.downField("extensions")
+        extensions.downField("errorCode").as[Int] shouldBe Right(-32000)
+        extensions.downField("errorMessage").as[String] shouldBe Right("block body not found")
+        extensions.downField("classification").as[String] shouldBe Right("DataFetchingException")
       }
 
     private def fieldOf(q: String): String = if q.contains("block(") then "block/logs" else "logs"
