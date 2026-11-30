@@ -41,10 +41,11 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** EIP-4844 blob transaction rules on the Engine API path.
   *
-  * newPayload: go-ethereum's `preCheck` refuses a blob transaction with no versioned hashes (ErrMissingBlobHashes). The
-  * consensus client's versioned-hash list does not catch it: an empty transaction list matches an empty expected list.
-  * The block is executed, the transaction fails validation, and the answer is INVALID with the parent as the latest
-  * valid block (go-ethereum `api.invalid(err, parent.Header())`). Nothing of the block is kept.
+  * newPayload: go-ethereum's `preCheck` refuses a blob transaction with no versioned hashes (ErrMissingBlobHashes) and,
+  * from Osaka, one with more than `params.BlobTxMaxBlobs` = 6 (ErrTooManyBlobs). Neither is caught by the consensus
+  * client's versioned-hash list: an empty transaction list matches an empty expected list, and seven hashes match seven
+  * expected ones. The block is executed, the transaction fails validation, and the answer is INVALID with the parent as
+  * the latest valid block (go-ethereum `api.invalid(err, parent.Header())`). Nothing of the block is kept.
   *
   * The harness (a Prague genesis on EEST's `PragueToOsakaAtTime15k` schedule) is the one
   * [[EngineApiSetCodeEmptyAuthorizationListSpec]] uses.
@@ -65,6 +66,8 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
 
   /** EIP-7685 requestsHash of a block with no requests: sha256 of nothing. */
   private val NoRequestsHash = ByteString(MessageDigest.getInstance("SHA-256").digest())
+
+  private val OsakaTs = 15_000L
 
   private def versioned(i: Int): BlobVersionedHash =
     BlobVersionedHash(ByteString(0x01.toByte +: Array.fill[Byte](31)(i.toByte)))
@@ -299,6 +302,32 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       chain.isStored(block) shouldBe false
       chain.bestNumber shouldBe 0
       chain.invalidBlocks.get(block.header.hash.value) shouldBe Some(chain.genesis.hash.value)
+    }
+
+    "answer an Osaka block with a seven-blob tx INVALID, the parent the latest valid block" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val block = chain.executedOrNot(OsakaTs, Seq(blobTx(List.tabulate(7)(versioned))))
+
+      val status = chain.newPayload(block)
+
+      withClue(s"validationError=${status.validationError}: ") {
+        status.status shouldBe Invalid
+        status.latestValidHash shouldBe Some(chain.genesis.hash.value)
+        status.validationError.getOrElse("") should include("TYPE_3_TX_BLOB_COUNT_EXCEEDED")
+      }
+      chain.isStored(block) shouldBe false
+    }
+
+    "answer a Prague block with a seven-blob tx VALID (no per-transaction cap before Osaka)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val status = chain.newPayload(chain.block1(PragueTs, Seq(blobTx(List.tabulate(7)(versioned)))))
+      withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
     }
 
     "answer a block with a one-blob tx VALID (control)" taggedAs (UnitTest, ConsensusTest) in {

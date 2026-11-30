@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 /** EIP-4844 blob transaction rules that go-ethereum applies in `preCheck` (core/state_transition.go), in this order:
   *   - a blob transaction must name a recipient (ErrBlobTxCreate; EEST TYPE_3_TX_CONTRACT_CREATION);
   *   - it must carry at least one versioned hash (ErrMissingBlobHashes; EEST TYPE_3_TX_ZERO_BLOBS);
+  *   - from Osaka, at most `params.BlobTxMaxBlobs` = 6 of them (ErrTooManyBlobs; EEST TYPE_3_TX_BLOB_COUNT_EXCEEDED);
   *   - each must be 32 bytes with version byte 0x01 (`kzg4844.IsValidVersionedHash`; EEST
   *     TYPE_3_TX_INVALID_BLOB_VERSIONED_HASH).
   *
@@ -31,13 +32,13 @@ class BlobTransactionHashRulesSpec extends AnyFlatSpec with Matchers with Amster
   private val preparator =
     new BlockPreparator(new VMImpl, StdSignedTransactionValidator, setup.blockchain, setup.blockchainReader)
 
-  final private case class Chain(label: String, config: BlockchainConfig, header: BlockHeader)
+  final private case class Chain(label: String, config: BlockchainConfig, header: BlockHeader, osaka: Boolean)
 
   private val chains: Seq[Chain] = Seq(
-    Chain("ETH Cancun (forTimestamp)", preAmsterdamConfig, header(44, 90, preAmsterdam = true)),
-    Chain("ETH Prague (forTimestamp)", preAmsterdamConfig, header(45, 120, preAmsterdam = true)),
-    Chain("ETH Osaka (forTimestamp)", preAmsterdamConfig, header(46, 180, preAmsterdam = true)),
-    Chain("ETH Amsterdam (forTimestamp)", amsterdamConfig, header(47, 360, preAmsterdam = false))
+    Chain("ETH Cancun (forTimestamp)", preAmsterdamConfig, header(44, 90, preAmsterdam = true), osaka = false),
+    Chain("ETH Prague (forTimestamp)", preAmsterdamConfig, header(45, 120, preAmsterdam = true), osaka = false),
+    Chain("ETH Osaka (forTimestamp)", preAmsterdamConfig, header(46, 180, preAmsterdam = true), osaka = true),
+    Chain("ETH Amsterdam (forTimestamp)", amsterdamConfig, header(47, 360, preAmsterdam = false), osaka = true)
   )
 
   private def header(number: Long, timestamp: Long, preAmsterdam: Boolean): BlockHeader =
@@ -135,6 +136,20 @@ class BlobTransactionHashRulesSpec extends AnyFlatSpec with Matchers with Amster
       executes(chain, blobTx(chain.config, List.tabulate(6)(i => versioned(0x01, i))))
     }
 
+    if chain.osaka then
+      it should "reject a blob transaction with seven hashes (TYPE_3_TX_BLOB_COUNT_EXCEEDED)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in {
+        rejects(chain, blobTx(chain.config, List.tabulate(7)(i => versioned(0x01, i))), "TYPE_3_TX_BLOB_COUNT_EXCEEDED")
+      }
+    else
+      it should "execute a blob transaction with seven hashes (no per-transaction cap before Osaka)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in {
+        executes(chain, blobTx(chain.config, List.tabulate(7)(i => versioned(0x01, i))))
+      }
   }
 
   "The per-transaction validator" should "report the rules in go-ethereum's preCheck order" taggedAs (
@@ -159,6 +174,9 @@ class BlobTransactionHashRulesSpec extends AnyFlatSpec with Matchers with Amster
     reason(unsigned(None, Nil, chainId)) should include("TYPE_3_TX_CONTRACT_CREATION")
     // no hashes and a bad blob fee cap: the missing-hashes rule first
     reason(unsigned(Some(Recipient), Nil, chainId).copy(maxFeePerBlobGas = 0)) should include("TYPE_3_TX_ZERO_BLOBS")
+    // seven hashes, one with a bad version: the count rule first
+    reason(unsigned(Some(Recipient), versioned(0x00, 0) :: List.tabulate(6)(i => versioned(0x01, i)), chainId)) should
+      include("TYPE_3_TX_BLOB_COUNT_EXCEEDED")
     // a bad version and a bad blob fee cap: the version rule first
     reason(unsigned(Some(Recipient), List(versioned(0x00, 0)), chainId).copy(maxFeePerBlobGas = 0)) should
       include("TYPE_3_TX_INVALID_BLOB_VERSIONED_HASH")

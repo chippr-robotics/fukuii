@@ -166,12 +166,15 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     * the base-fee check and before the blob fee cap:
     *   - a blob transaction names a recipient (ErrBlobTxCreate; EEST TYPE_3_TX_CONTRACT_CREATION);
     *   - it carries at least one versioned hash (ErrMissingBlobHashes; EEST TYPE_3_TX_ZERO_BLOBS);
+    *   - from Osaka, at most `params.BlobTxMaxBlobs` = 6 of them (EIP-7594; ErrTooManyBlobs; EEST
+    *     TYPE_3_TX_BLOB_COUNT_EXCEEDED). The per-block blob limit does not cover it: Osaka admits 9 blobs per block;
     *   - each versioned hash is 32 bytes with version byte VERSIONED_HASH_VERSION_KZG = 0x01
     *     (`kzg4844.IsValidVersionedHash`; EEST TYPE_3_TX_INVALID_BLOB_VERSIONED_HASH).
     *
     * A block carrying a transaction that breaks one is invalid. The consensus client's versioned-hash list does not
-    * cover them on newPayload: an empty list in the block matches an empty expected list. Gated on ETH's Cancun
-    * timestamp; blob transactions are refused before it by [[validateBlobTransactionSupport]].
+    * cover them on newPayload: an empty list in the block matches an empty expected list, and seven hashes match seven
+    * expected ones. Gated on ETH's Cancun timestamp; blob transactions are refused before it by
+    * [[validateBlobTransactionSupport]].
     */
   private def validateBlobTransactionShape(
       stx: SignedTransaction,
@@ -187,6 +190,13 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
           Left(TransactionSyntaxError("TYPE_3_TX_CONTRACT_CREATION: blob transaction of type create"))
         else if hashes.isEmpty then
           Left(TransactionSyntaxError("TYPE_3_TX_ZERO_BLOBS: blob transaction missing blob hashes"))
+        else if blockchainConfig.isOsakaTimestamp(blockHeader.unixTimestamp) && hashes.size > StxLedger.BlobTxMaxBlobs
+        then
+          Left(
+            TransactionSyntaxError(
+              s"TYPE_3_TX_BLOB_COUNT_EXCEEDED: blob transaction has too many blobs (${hashes.size} > ${StxLedger.BlobTxMaxBlobs})"
+            )
+          )
         else if badVersion >= 0 then
           Left(
             TransactionSyntaxError(
