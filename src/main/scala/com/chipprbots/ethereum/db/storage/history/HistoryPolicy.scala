@@ -19,6 +19,14 @@ final case class HistoryCutoff(number: BigInt, hash: ByteString, anchored: Boole
   /** The block whose canonical hash must equal [[hash]]. */
   def checkAt: BigInt = if anchored then number - 1 else number
 
+  /** Whether `header` is at [[checkAt]] with another hash than [[hash]]: the chain it is on is not the one this cutoff
+    * names (go-ethereum checks the header at the cutoff so, `beaconsync.go:277-295`, `blockchain.go:742-823`). The one
+    * check for its two callers: the backfill's header download (`HeaderChainCheck.offTheCutoff`) and the start-up check
+    * ([[HistoryStartup]]). A header at another height is never contradicting.
+    */
+  def contradictedBy(header: com.chipprbots.ethereum.domain.BlockHeader): Boolean =
+    header.number.value == checkAt && header.hash.value != hash
+
   /** As stored in AppState under `history.cutoff`: `<number>:<hash>`, with `:anchor` for `pivot`'s. */
   def encode: String = s"$number:0x${Hex.toHexString(hash.toArray)}" + (if anchored then ":anchor" else "")
 

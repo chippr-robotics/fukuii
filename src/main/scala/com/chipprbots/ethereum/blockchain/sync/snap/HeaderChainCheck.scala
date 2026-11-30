@@ -113,7 +113,7 @@ object HeaderChainCheck:
     * checks the header at the cutoff the same way). No cutoff, or another height, is never off it.
     */
   def offTheCutoff(header: BlockHeader, cutoff: Option[HistoryCutoff]): Boolean =
-    cutoff.exists(c => header.number.value == c.checkAt && header.hash.value != c.hash)
+    cutoff.exists(_.contradictedBy(header))
 
   def rejectionReason(error: BlockHeaderError): String = error.getClass.getSimpleName.stripSuffix("$")
 

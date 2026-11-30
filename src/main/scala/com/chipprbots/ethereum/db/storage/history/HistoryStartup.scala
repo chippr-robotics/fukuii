@@ -112,7 +112,7 @@ object HistoryStartup:
         )
       case _ =>
         facts.canonicalHeader(cutoff.checkAt) match
-          case Some(header) if header.hash.value != cutoff.hash =>
+          case Some(header) if cutoff.contradictedBy(header) =>
             Left(
               new Outcome.Refuse(
                 s"Refusing to start: fukuii.history.chain asks for $what, but this node's canonical block " +
