@@ -2082,7 +2082,6 @@ class EngineApiService(
     NonFatal(e) && !EngineApiService.causeChain(e).exists(EngineApiService.isStorageFault)
 
   /** What block execution hands the proposer's header derivation. */
-  /** What block execution hands the proposer's header derivation. */
   final private case class ProposerExecution(
       receipts: Seq[com.chipprbots.ethereum.domain.Receipt],
       gasUsed: BigInt,
