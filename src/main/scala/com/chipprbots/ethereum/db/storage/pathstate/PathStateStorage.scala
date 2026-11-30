@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.db.storage.pathstate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
@@ -598,21 +599,70 @@ final class PathStateStorage(
     */
   def readOnlyForPeer(block: BlockRef): MptStorage = readOnlyBehind(block, Reader.Peer)
 
-  /** How many reads of a state behind the anchor callers of the JSON-RPC may have in flight. */
+  /** How many BLOCKS behind the anchor callers of the JSON-RPC may have in flight: a permit for each distinct block. */
   private val readsBehind = new Semaphore(settings.maxReadsBehindHead)
 
-  /** How many reads behind the anchor are in flight in the scopes of JSON-RPC callers right now. */
+  /** For each block behind the anchor that some scope reads right now, how many scopes read it. The first takes the
+    * block's permit and the last gives it back; every other shares it (B-598). Both are done under `compute`, so a last
+    * give-back cannot run between a new reader's look at the count and its increment, and the semaphore is only ever
+    * asked without waiting (`tryAcquire`) and released inside it.
+    */
+  private val behindReaders = new ConcurrentHashMap[ByteString, Integer]
+
+  /** The permit of `block`'s reads, taken for one more scope: how it is given back, or `None` when `block` is read by
+    * no scope yet and every permit is taken, or is read by as many scopes as may share it. Never waits.
+    */
+  private def takeBehind(block: ByteString): Option[() => Unit] =
+    var took = false
+    behindReaders.compute(
+      block,
+      (_, count) =>
+        if count != null then
+          // the scopes of one block each hold an index of their own when the disk moved between them, so they are
+          // bounded too: one more than may share the block is refused, to ask again
+          if count.intValue >= settings.maxSharersPerBlockBehindHead then count
+          else
+            took = true
+            Integer.valueOf(count.intValue + 1)
+        else if readsBehind.tryAcquire() then
+          took = true
+          Integer.valueOf(1)
+        else null
+    )
+    Option.when(took) {
+      val returned = new AtomicBoolean(false)
+      () => if returned.compareAndSet(false, true) then giveBackBehind(block)
+    }
+
+  private def giveBackBehind(block: ByteString): Unit =
+    behindReaders.computeIfPresent(
+      block,
+      (_, count) =>
+        if count.intValue <= 1 then
+          readsBehind.release()
+          null
+        else Integer.valueOf(count.intValue - 1)
+    )
+    ()
+
+  /** How many blocks behind the anchor are read in the scopes of JSON-RPC callers right now: the permits taken, one for
+    * each distinct block however many scopes read it.
+    */
   def readsBehindInFlight: Int = settings.maxReadsBehindHead - readsBehind.availablePermits
 
   /** [[readOnlyBehind]] for a caller of the JSON-RPC, and for anyone whose reads are not one at a time: '''the state of
-    * a block behind the anchor is handed out only inside a [[ReadScope]], and to no more than `maxReadsBehindHead`
-    * blocks' readers at once.'''
+    * a block behind the anchor is handed out only inside a [[ReadScope]], and for no more than `maxReadsBehindHead`
+    * distinct blocks at once.'''
     *
     * What is made of the records for such a state lives as long as anything reads through it, kept or not, so the
-    * builds and the kept indexes being bounded does not bound what callers hold between them: the reads in flight do. A
-    * scope is counted once for each block it reads behind the anchor, however many states of that block it takes, and
-    * is counted no more when it ends. One more is refused, at once and not queued: the caller asks again, and nothing a
-    * caller asks for is waited for by anyone else.
+    * builds and the kept indexes being bounded does not bound what callers hold between them: the reads in flight do.
+    * The count is of '''blocks''', not of scopes (B-598): the scopes that read the same block share the one permit that
+    * block takes, as they already share the index of its records, which is built once for the anchor, the fork and the
+    * epoch it is read at, up to `maxSharersPerBlockBehindHead` of them. The first scope to read a block takes its
+    * permit and the last to end gives it back. A scope is counted once for each block it reads behind the anchor,
+    * however many states of that block it takes, and is counted no more when it ends. A block that no scope reads,
+    * asked for when every permit is taken, is refused at once and not queued: the caller asks again shortly, and
+    * nothing a caller asks for is waited for by anyone else.
     *
     * The anchor's own state is handed out as ever: with no scope and no count.
     *
@@ -636,12 +686,12 @@ final class PathStateStorage(
         )
       case Some(scope) =>
         val has = scope.leave(this, block.hash) {
-          Option.when(readsBehind.tryAcquire())(() => readsBehind.release())
+          takeBehind(block.hash)
         }
         if !has then
           told("a read behind the head that was refused")(settings.observer.readRefused())
-          // A scope that holds every leave itself is not helped by asking again: it reads more blocks behind the
-          // head at once than anyone may.
+          // A scope that holds a permit of its own for every block there is: it reads more distinct blocks behind the
+          // head at once than anyone may, whatever it shares, and asking again does not help it.
           if scope.holds(this) >= settings.maxReadsBehindHead then
             throw new StateUnavailable(
               s"the state of block ${block.show} is not read: one request reads the states of more than " +
@@ -649,7 +699,7 @@ final class PathStateStorage(
             )
           throw new StateUnavailable(
             s"the state of block ${block.show} is not available right now: as many states behind the head as may " +
-              "be read at once are being read. Ask again",
+              "be read at once are being read. Ask again shortly",
             askAgain = true
           )
     // Counted when the view finds the block is not the one the disk holds, and before it reads a record for it: one
@@ -2536,9 +2586,13 @@ object PathStateStorage:
       maxReorgDepth: (BigInt, Option[BigInt]) => Int = (_, _) => Int.MaxValue,
       maxReverseIndexBytes: Long = 64L * 1024 * 1024,
       maxReversePoolBytes: Long = 128L * 1024 * 1024,
-      // How many reads of a state behind the anchor callers of the JSON-RPC may have in flight: each may hold an
-      // index of maxReverseIndexBytes that is not kept. A constant until it is measured (M5).
+      // How many distinct blocks behind the anchor callers of the JSON-RPC may read at once (`state.overlay.
+      // max-reads-behind-head`): each may hold an index of maxReverseIndexBytes that is not kept, and the scopes that
+      // read one block share its permit (B-598).
       maxReadsBehindHead: Int = 4,
+      // How many scopes may share one block's permit (`state.overlay.max-sharers-per-block-behind-head`): the index of
+      // a block is shared only while the disk stays where it was, so each sharer may hold an index of its own.
+      maxSharersPerBlockBehindHead: Int = 16,
       // The wall clock, in milliseconds: what the age of an attempt that holds the records is read by (B-462).
       nowMillis: () => Long = () => System.currentTimeMillis(),
       // How long an attempt may hold the records before a writer it refuses says so at WARN, once (B-462).
@@ -2546,12 +2600,26 @@ object PathStateStorage:
   )
 
   object CommitSettings:
+    /** The most blocks behind the head that may be read at once: more would hold the memory of as many indexes. */
+    val MaxReadsBehindHeadBound: Int = 64
+
     def of(config: StateConfig, finalized: () => Option[FinalizedBlock], observer: CommitObserver): CommitSettings =
       require(
         config.overlay.maxLayerBytes <= config.overlay.maxBytes / 2,
         s"state.overlay.max-layer-bytes (${config.overlay.maxLayerBytes}) is more than the executed blocks kept beside " +
           s"the disk may hold together, which is half of state.overlay.max-bytes (${config.overlay.maxBytes}): no " +
           "block of that size could be kept"
+      )
+      require(
+        config.overlay.maxReadsBehindHead >= 1 && config.overlay.maxReadsBehindHead <= MaxReadsBehindHeadBound,
+        s"state.overlay.max-reads-behind-head (${config.overlay.maxReadsBehindHead}) is not between 1 and " +
+          s"$MaxReadsBehindHeadBound: each block read behind the head may hold an index of up to 64 MiB"
+      )
+      require(
+        config.overlay.maxSharersPerBlockBehindHead >= 1 &&
+          config.overlay.maxSharersPerBlockBehindHead <= MaxReadsBehindHeadBound,
+        s"state.overlay.max-sharers-per-block-behind-head (${config.overlay.maxSharersPerBlockBehindHead}) is not " +
+          s"between 1 and $MaxReadsBehindHeadBound"
       )
       CommitSettings(
         config.changeset.maxEntriesPerOwnerDelete,
@@ -2579,7 +2647,9 @@ object PathStateStorage:
           case _                                                        => config.maxReorgDepth
         ,
         maxReverseIndexBytes = (config.overlay.maxBytes / 2).min(64L * 1024 * 1024),
-        maxReversePoolBytes = config.overlay.maxBytes / 2
+        maxReversePoolBytes = config.overlay.maxBytes / 2,
+        maxReadsBehindHead = config.overlay.maxReadsBehindHead,
+        maxSharersPerBlockBehindHead = config.overlay.maxSharersPerBlockBehindHead
       )
 
   /** Why a block's record is a tombstone: it has no entries, and no head move may cross it (data-model 3.6). */

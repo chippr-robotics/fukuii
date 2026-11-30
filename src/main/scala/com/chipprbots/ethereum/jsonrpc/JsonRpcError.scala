@@ -80,7 +80,7 @@ object JsonRpcError extends JsonMethodsImplicits:
 
   /** The state is held and is not handed out right now: as many reads behind the head as may be are in flight. */
   val StateBusy: JsonRpcError =
-    JsonRpcError(-32005, "too many reads of states behind the head are in flight, ask again", None)
+    JsonRpcError(-32005, "too many reads of states behind the head are in flight, ask again shortly", None)
 
   /** A write of the head, or a read on it, was refused with nothing written: another thread's adoption is moving the
     * head to another branch (B-294, B-462). Asking again once it ends finds the head settled.

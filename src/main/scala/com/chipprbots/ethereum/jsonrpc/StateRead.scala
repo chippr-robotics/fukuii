@@ -138,12 +138,44 @@ object StateRead extends Logger:
     error == JsonRpcError.StateNotHeld || error == JsonRpcError.StateBusy || error == JsonRpcError.StateMoved ||
       error == JsonRpcError.HeadBusy
 
+  /** The refusals said at INFO: one a second for each kind, so that the many that ask again do not hide the few that
+    * say a state is not held, nor a prune hide an anchor that moved (B-597).
+    */
+  private val said = new SayOften(everyMillis = 1000L, maxKinds = 64)
+
+  /** Whether this refusal is the one of its kind to be said at INFO now. */
+  private[jsonrpc] def saidNow(fault: StateFault, now: Long = System.currentTimeMillis()): Boolean =
+    said.now(SayOften.kindOf(fault), now)
+
   def unavailable(fault: StateFault, attempts: Int = 1): JsonRpcError =
-    // the client is told which; why is said here
-    log.debug(s"A read of the state is answered as unavailable after $attempts attempt(s): ${fault.getMessage}")
+    // the client is told which; why is said here (B-597: at INFO, a few a second at most, so that a run's refusals can
+    // be told apart; the rest are said at DEBUG)
+    val message = s"A read of the state is answered as unavailable after $attempts attempt(s): ${fault.getMessage}"
+    if saidNow(fault) then log.info(message) else log.debug(message)
     fault match
       case _: StaleStateViewException => JsonRpcError.StateMoved
       // another thread's adoption is moving the head (B-462): nothing was written, ask again
       case _: StateBusy                                  => JsonRpcError.HeadBusy
       case refused: StateUnavailable if refused.askAgain => JsonRpcError.StateBusy
       case _                                             => JsonRpcError.StateNotHeld
+
+/** At most one line a period for each kind of line: the kinds are told by a key, and a key that comes when `maxKinds`
+  * are known shares the key `other`, so that what keys are made of cannot grow the table without bound.
+  */
+final private[jsonrpc] class SayOften(everyMillis: Long, maxKinds: Int):
+  private val last = new java.util.concurrent.ConcurrentHashMap[String, java.util.concurrent.atomic.AtomicLong]
+
+  def now(kind: String, at: Long): Boolean =
+    val key = if last.containsKey(kind) || last.size < maxKinds then kind else "other"
+    val slot = last.computeIfAbsent(key, _ => new java.util.concurrent.atomic.AtomicLong(Long.MinValue))
+    val before = slot.get
+    (before == Long.MinValue || at - before >= everyMillis) && slot.compareAndSet(before, at)
+
+private[jsonrpc] object SayOften:
+  /** A fault's kind: its class, whether to ask again, and its reason with the numbers and hashes taken out. */
+  def kindOf(fault: StateFault): String =
+    val again = fault match
+      case refused: StateUnavailable => refused.askAgain
+      case _                         => false
+    val reason = Option(fault.getMessage).getOrElse("").replaceAll("[0-9a-fA-F]{6,}|\\d+", "#")
+    s"${fault.getClass.getSimpleName}/$again/$reason"

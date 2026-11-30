@@ -34,7 +34,9 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       maxForwardLayers = 32,
       residentReverseBlocks = 16,
       maxLayerBytes = 67108864L,
-      maxViewAgeMoves = 8
+      maxViewAgeMoves = 8,
+      maxReadsBehindHead = 4,
+      maxSharersPerBlockBehindHead = 16
     )
     config.maxBlocksPerMoveBatch shouldBe 256
     config.archiveViewReach shouldBe 1024
@@ -89,6 +91,32 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       refused.getMessage should include("state.overlay.max-layer-bytes (501)")
     }
 
+  it should "read the cap of blocks behind the head that may be read at once (B-598), and refuse one that is out of bounds" taggedAs
+    UnitTest in {
+      def cap(overrides: String): Int =
+        PathStateStorage.CommitSettings
+          .of(StateConfig(fukuii(overrides)), () => None, PathStateStorage.CommitObserver.Silent)
+          .maxReadsBehindHead
+      cap("") shouldBe 4
+      cap("fukuii.state.overlay.max-reads-behind-head = 8") shouldBe 8
+      cap("fukuii.state.overlay.max-reads-behind-head = 64") shouldBe 64
+      Seq(0, -1, 65).foreach { bad =>
+        val refused = the[IllegalArgumentException] thrownBy cap(s"fukuii.state.overlay.max-reads-behind-head = $bad")
+        refused.getMessage should include(s"state.overlay.max-reads-behind-head ($bad)")
+      }
+      def sharers(overrides: String): Int =
+        PathStateStorage.CommitSettings
+          .of(StateConfig(fukuii(overrides)), () => None, PathStateStorage.CommitObserver.Silent)
+          .maxSharersPerBlockBehindHead
+      sharers("") shouldBe 16
+      sharers("fukuii.state.overlay.max-sharers-per-block-behind-head = 2") shouldBe 2
+      Seq(0, 65).foreach { bad =>
+        (the[IllegalArgumentException] thrownBy sharers(
+          s"fukuii.state.overlay.max-sharers-per-block-behind-head = $bad"
+        )).getMessage should include(s"state.overlay.max-sharers-per-block-behind-head ($bad)")
+      }
+    }
+
   it should "have no key the code does not read" taggedAs UnitTest in {
     import scala.jdk.CollectionConverters.*
     fukuii().getConfig("state").entrySet.asScala.map(_.getKey).toSet shouldBe Set(
@@ -104,6 +132,8 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "overlay.resident-reverse-blocks",
       "overlay.max-layer-bytes",
       "overlay.max-view-age-moves",
+      "overlay.max-reads-behind-head",
+      "overlay.max-sharers-per-block-behind-head",
       "move.max-blocks-per-batch",
       "archive.view-reach",
       "recovery.max-blocks",

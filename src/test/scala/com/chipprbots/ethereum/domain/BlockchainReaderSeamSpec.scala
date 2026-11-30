@@ -12,13 +12,17 @@ import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage.CommitOutcome
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
 import com.chipprbots.ethereum.db.storage.pruning.InMemoryPruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
+import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.jsonrpc.ProofService.StorageProof
+import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
@@ -50,7 +54,9 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
     override protected def statePathLive: Boolean = guard
     // the node's best block is block 1, the block every header of this spec is at
     storages.appStateStorage.putBestBlockNumber(1).commit()
-    lazy val reader: BlockchainReader = BlockchainReader(storages)
+    // what the reader runs between its look at the layers and its view: a test takes a layer away here (B-597)
+    @volatile var layerLook: () => Unit = () => ()
+    lazy val reader: BlockchainReader = BlockchainReader(storages, () => layerLook())
     lazy val blockchain: BlockchainImpl = BlockchainImpl(storages, reader)
 
   private def headerOf(number: Int, stateRoot: ByteString): BlockHeader =
@@ -273,6 +279,117 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
     a[StateUnavailable] should be thrownBy f.node.reader.stateAt(sibling)
     a[StateUnavailable] should be thrownBy f.node.reader.scratchStateAt(sibling)
   }
+
+  /** What a catch-up does between a reader's look at the layers and its view: block 2 is promoted to the disk and block
+    * 3 is committed on it, so the layer is gone and block 2 is behind the anchor (B-597).
+    */
+  private def applied(outcome: CommitOutcome): Unit = outcome match
+    case CommitOutcome.Applied(_) => ()
+    case other                    => fail(s"the catch-up was refused: $other")
+
+  private def catchUpPast(l: WithALayer): () => Unit = () =>
+    import l.f
+    val state = f.node.storages.pathStateStorage.get
+    val appState = f.node.storages.appStateStorage
+    def pointer(header: BlockHeader) = Some(
+      appState.putBestBlockInfo(BlockInfo(header.hash.value, header.number.value))
+    )
+    // the node's best block is the block the state is held at, as it is in the node
+    appState.putBestBlockInfo(BlockInfo(f.header.hash.value, f.header.number.value)).commit()
+    applied(state.promote(refOf(l.header), pointer(l.header)))
+    val staged = state.stage(refOf(l.header))
+    val root3 = InMemoryWorldStateProxy
+      .persistState(
+        worldOver(staged.storage, l.root, f.node.storages.evmCodeStorage).saveAccount(Address(0xe3e), Account(1, 1))
+      )
+      .stateRootHash
+    val three = headerOf(3, root3).copy(parentHash = l.header.hash)
+    applied(state.commitCanonical(Some(staged), refOf(three), pointer(three)))
+    state.anchor shouldBe Some(refOf(three))
+    state.holdsLayer(refOf(l.header)) shouldBe false
+
+  it should "find a block through the records when its layer went away between the look and the view (B-597)" taggedAs
+    UnitTest in {
+      val l = new WithALayer
+      import l.f
+      // eth_getBalance, eth_getProof and the GraphQL account reads take the state by stateAt
+      var looks = 0
+      val moveOn = catchUpPast(l)
+      f.node.layerLook = () =>
+        looks += 1
+        if looks == 1 then moveOn()
+      ReadScope.run {
+        f.node.reader.accountAt(l.header, alice).map(_.balance.toBigInt) shouldBe Some(BigInt(777))
+      }
+      looks shouldBe 2
+      // the door eth_getBalance, eth_getCode and eth_call read through answers the same (B-597)
+      val again = new WithALayer
+      var doorLooks = 0
+      val moveOnAgain = catchUpPast(again)
+      again.f.node.layerLook = () =>
+        doorLooks += 1
+        if doorLooks == 1 then moveOnAgain()
+      ReadScope.run {
+        StateRead
+          .at(again.f.node.reader, again.header)(s => again.f.node.reader.accountIn(s, again.header, alice))
+          .map(_.map(_.balance.toBigInt)) shouldBe Right(Some(BigInt(777)))
+      }
+      doorLooks shouldBe 2
+
+      // eth_call, a simulation and a trace take it by scratchStateAt: the same, in a store where it went the same way
+      val k = new WithALayer
+      var scratchLooks = 0
+      val moveOnToo = catchUpPast(k)
+      k.f.node.layerLook = () =>
+        scratchLooks += 1
+        if scratchLooks == 1 then moveOnToo()
+      ReadScope.run {
+        worldOver(k.f.node.reader.scratchStateAt(k.header), k.root, k.f.node.storages.evmCodeStorage)
+          .getAccount(k.eve) shouldBe Some(Account(3, 33))
+      }
+      scratchLooks shouldBe 2
+    }
+
+  it should "still refuse, as not held and with no asking again, a layer that is gone and that no record leads to (B-597)" taggedAs
+    UnitTest in {
+      val l = new WithALayer
+      import l.f
+      val state = f.node.storages.pathStateStorage.get
+      // block 2 on the same parent, of another branch: kept as a layer, and no block of the chain
+      val staged = state.stage(refOf(f.header))
+      val forkRoot = InMemoryWorldStateProxy
+        .persistState(
+          worldOver(staged.storage, f.hashed.root, f.node.storages.evmCodeStorage).saveAccount(l.eve, Account(9, 99))
+        )
+        .stateRootHash
+      val fork = headerOf(2, forkRoot).copy(parentHash = f.header.hash, extraData = ByteString("the other branch"))
+      state.commitOverlay(staged, refOf(fork)) match
+        case com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage.OverlayOutcome.Kept(_) => ()
+        case other => fail(s"the fork was not kept as a layer: $other")
+      val moveOn = catchUpPast(l)
+      var looks = 0
+      var moved = false
+      f.node.layerLook = () =>
+        looks += 1
+        if !moved then
+          moved = true
+          moveOn()
+      state.holdsLayer(refOf(fork)) shouldBe true
+      ReadScope.run {
+        val refusal = the[StateUnavailable] thrownBy f.node.reader.stateAt(fork)
+        refusal.askAgain shouldBe false
+        // the layer of the branch is still kept, though no view can be made through it now: by the layer, by the
+        // records, by the layer, and then the refusal, as many looks as there are and no more
+        looks shouldBe BlockchainReader.ViewLooks
+        com.chipprbots.ethereum.jsonrpc.StateRead.unavailable(refusal) shouldBe
+          com.chipprbots.ethereum.jsonrpc.JsonRpcError.StateNotHeld
+        // the same through the door eth_getBalance, eth_getCode and eth_call read through
+        com.chipprbots.ethereum.jsonrpc.StateRead
+          .at(f.node.reader, fork)(identity)
+          .left
+          .map(_ == com.chipprbots.ethereum.jsonrpc.JsonRpcError.StateNotHeld) shouldBe Left(true)
+      }
+    }
 
   it should "give an execution a state it can persist to, and a reader one it cannot" taggedAs UnitTest in {
     val f = new OnPositions
