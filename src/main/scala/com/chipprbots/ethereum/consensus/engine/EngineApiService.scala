@@ -1911,11 +1911,53 @@ class EngineApiService(
     val views = new FreshViews(parent.header, "build")
     def attemptOn(txs: Seq[SignedTransaction]) =
       onFreshViews(views)(sealProposerBlock(parent, attrs, txs, extraData, gasLimit)(executeProposerBlock))
+    // An exception no transaction is named in, from an attempt that is not a fault of this node's own state
+    // ([[transactionAttributable]]): Left, for the bisection below to find the transaction that raised it.
+    def attemptCatching(txs: Seq[SignedTransaction]) =
+      try Right(attemptOn(txs))
+      catch case e: Throwable if transactionAttributable(e) => Left(e)
+    // The first transaction whose prefix raises such an exception: the shortest prefix that raises it ends with it.
+    // Execution is sequential and deterministic, so every longer prefix raises it too. None when the empty list
+    // raises it as well: no transaction explains it.
+    def raisingTransaction(txs: Seq[SignedTransaction]): Option[Int] =
+      def raises(n: Int) = attemptCatching(txs.take(n)).isLeft
+      if raises(0) then None
+      else
+        var ok = 0 // a prefix that does not raise
+        var raising = txs.size // one that does
+        while raising - ok > 1 do
+          val mid = (ok + raising) / 2
+          if raises(mid) then raising = mid else ok = mid
+        Some(raising - 1)
     @scala.annotation.tailrec
     def attempt(txs: Seq[SignedTransaction], retriesLeft: Int): BuiltBlock =
-      attemptOn(txs) match
-        case Right(built) => built
-        case Left(TxsExecutionError(failed, before, reason)) =>
+      attemptCatching(txs) match
+        case Left(thrown) =>
+          // One transaction's execution threw rather than failing (an unexpected exception from the VM or the
+          // validator). It is left out like a transaction execution rejects, with its sender's later transactions,
+          // instead of failing the whole build.
+          raisingTransaction(txs) match
+            case None => throw thrown
+            case Some(failedAt) =>
+              val failed = txs(failedAt)
+              val remaining =
+                if retriesLeft > 0 then
+                  val sender = SignedTransaction.getSender(failed)
+                  val (ran, rest) = txs.splitAt(failedAt)
+                  ran ++ rest.drop(1).filterNot(stx => SignedTransaction.getSender(stx) == sender)
+                else txs.take(failedAt)
+              log.warn(
+                "Proposer build on block {}: leaving out transaction {}, whose execution threw ({}); {} of {} " +
+                  "transaction(s) remain",
+                parent.header.number,
+                failed.hash.toHex,
+                thrown.toString,
+                remaining.size,
+                txs.size
+              )
+              attempt(remaining, retriesLeft - 1)
+        case Right(Right(built)) => built
+        case Right(Left(TxsExecutionError(failed, before, reason))) =>
           val failedAt = txs.indexWhere(_.hash == failed.hash)
           val remaining =
             if failedAt < 0 then Nil
@@ -1948,7 +1990,7 @@ class EngineApiService(
             txs.size
           )
           attempt(remaining, retriesLeft - 1)
-        case Left(other) if txs.nonEmpty =>
+        case Right(Left(other)) if txs.nonEmpty =>
           log.warn(
             "Proposer build on block {}: execution failed for a reason no transaction explains ({}); building the " +
               "empty payload instead",
@@ -1956,7 +1998,7 @@ class EngineApiService(
             other.describe
           )
           attempt(Nil, retriesLeft)
-        case Left(other) =>
+        case Right(Left(other)) =>
           log.error(
             "Proposer build on block {}: even the empty payload failed to execute ({}); sealing it over the " +
               "parent's state root",
@@ -1970,6 +2012,20 @@ class EngineApiService(
             Right(ProposerExecution(Nil, BigInt(0), parent.header.stateRoot.value, Nil, None))
           ).fold(err => throw new IllegalStateException(s"sealing without execution failed: $err"), identity)
     attempt(transactions, LenientBuildRetries)
+
+  /** Whether an exception thrown by a proposer build attempt may be put down to one of its transactions: any non-fatal
+    * one except a fault of this node's own state, which no transaction explains and which is thrown through as before
+    * (a [[com.chipprbots.ethereum.db.storage.pathstate.StateFault]], an
+    * [[com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException]], a storage failure). Block import is not changed:
+    * it never comes through here.
+    */
+  private def transactionAttributable(e: Throwable): Boolean =
+    e match
+      case _: com.chipprbots.ethereum.db.storage.pathstate.StateFault                            => false
+      case _: com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException                        => false
+      case _: com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.RocksDbDataSourceException => false
+      case scala.util.control.NonFatal(_)                                                        => true
+      case _                                                                                     => false
 
   /** What block execution hands the proposer's header derivation. */
   final private case class ProposerExecution(
