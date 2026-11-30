@@ -294,6 +294,84 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
       NetworkPeerManagerActor.SendMessageCmd(ETHPackets.BlockBodies(BigInt(1), Seq(baseBlockBody)), peerId)
     )
 
+  // ---- spec 018 C9 d8: cutoff first (T309's serving half, carried into PR3) -----------------------------------
+  // A block below the history cutoff is served as not held, whether its rows still exist or not, as JSON-RPC answers
+  // it (4444) and as the node advertises it. With the prefix rule above, an ascending run that starts below the cutoff
+  // gets an empty reply although later blocks are held, a descending one the prefix down to the cutoff.
+
+  /** Blocks 1..6, each with its header, a body and receipts stored; the cutoff at `cutoff` if any. */
+  private trait CutoffSetup extends TestSetup:
+    def cutoff: Option[Int]
+    val chain: Vector[BlockHeader] = (1 to 6).foldLeft(Vector(Fixtures.Blocks.Genesis.header)) { (built, n) =>
+      built :+ baseBlockHeader.copy(number = BlockNumber(n), parentHash = built.last.hash)
+    }
+    chain.tail.foreach { h =>
+      blockchainWriter
+        .storeBlockHeader(h)
+        .and(blockchainWriter.storeBlockBody(h.hash, baseBlockBody))
+        .and(blockchainWriter.storeReceipts(h.hash, Seq.empty))
+        .commit()
+    }
+    cutoff.foreach { c =>
+      val appState = storagesInstance.storages.appStateStorage
+      appState
+        .recordHistoryCutoff(com.chipprbots.ethereum.db.storage.history.HistoryCutoff(c, chain(c).hash.value))
+        .commit()
+      appState.historyRange.refresh()
+    }
+    def hashes(ns: Int*): Seq[ByteString] = ns.map(n => chain(n).hash.value)
+
+    def bodiesServed(ns: Int*): Int =
+      blockchainHost ! BlockchainHostActor.PeerEventReceived(
+        MessageFromPeer(ETHPackets.GetBlockBodies(BigInt(7), hashes(ns*)), peerId)
+      )
+      networkPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd].message.underlyingMsg match
+        case BlockBodies(_, bodies) => bodies.size
+        case other                  => fail(s"not BlockBodies: $other")
+
+    def receiptsServed(ns: Int*): ByteString =
+      blockchainHost ! BlockchainHostActor.PeerEventReceived(
+        MessageFromPeer(ETHPackets.GetReceipts(BigInt(8), hashes(ns*)), peerId)
+      )
+      ByteString(networkPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd].message.toBytes)
+
+    def receipts68(count: Int): ByteString =
+      val items = RLPList(Seq.fill(count)(RLPList())*)
+      ByteString(ETHPackets.Receipts68.Receipts68Enc(ETHPackets.Receipts68(BigInt(8), items)).toBytes: Array[Byte])
+
+  it should "answer an ascending run of bodies and receipts that starts below the history cutoff with nothing" taggedAs (
+    UnitTest
+  ) in new CutoffSetup:
+    def cutoff: Option[Int] = Some(3)
+    bodiesServed(1, 2, 3, 4) shouldBe 0
+    receiptsServed(2, 3, 4) shouldBe receipts68(0)
+
+  it should "answer a descending run down to the history cutoff, and a run from it in full" taggedAs (UnitTest) in (new CutoffSetup:
+    def cutoff: Option[Int] = Some(3)
+    bodiesServed(6, 5, 4, 3, 2, 1) shouldBe 4
+    receiptsServed(5, 4, 3, 2) shouldBe receipts68(3)
+    bodiesServed(3, 4, 5, 6) shouldBe 4
+  )
+
+  it should "answer eth/70 receipts from below the history cutoff with nothing, and down to it with the prefix" taggedAs (
+    UnitTest
+  ) in new CutoffSetup:
+    def cutoff = Some(3)
+    def receipts70(ns: Int*): Int =
+      blockchainHost ! BlockchainHostActor.PeerEventReceived(
+        MessageFromPeer(ETHPackets.GetReceipts70(BigInt(9), firstBlockReceiptIndex = 0L, hashes(ns*)), peerId)
+      )
+      networkPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd].message.underlyingMsg match
+        case ETHPackets.Receipts70(_, _, lists) => lists.items.size
+        case other                             => fail(s"not Receipts70: $other")
+    receipts70(2, 3, 4) shouldBe 0
+    receipts70(5, 4, 3, 2) shouldBe 3
+
+  it should "serve every held block with no cutoff, as before" taggedAs (UnitTest) in new CutoffSetup:
+    def cutoff = None
+    bodiesServed(1, 2, 3, 4) shouldBe 4
+    receiptsServed(2, 3, 4) shouldBe receipts68(3)
+
   // ---- ETH68 GetBlockBodies size budget (#18) ---------------------------------------------------------------
   //
   // maxBlocksBodiesPerMessage caps the COUNT, but go-ethereum also stops adding bodies once the response reaches
