@@ -128,8 +128,8 @@ final class UInt256 private[domain] (
 
   // byte-wise operations
 
-  /** 32 bytes, big-endian, from w3 down to w0 (C07, P06), built per call. The array is never retained, so it is
-    * wrapped without a copy.
+  /** 32 bytes, big-endian, from w3 down to w0 (C07, P06), built per call. The array is never retained, so it is wrapped
+    * without a copy.
     */
   def bytes: ByteString = ByteString.fromArrayUnsafe(toByteArray)
 
@@ -350,8 +350,7 @@ final class UInt256 private[domain] (
     if that.isWideShift then (if w3 < 0L then MaxValue else Zero)
     else UInt256Kernels.sar(w0, w1, w2, w3, that.w0.toInt)(new UInt256(_, _, _, _))
 
-  /** SIGNEXTEND: an index of 31 or more leaves the word unchanged; index 31 is the identity by construction (E23,
-    * E24).
+  /** SIGNEXTEND: an index of 31 or more leaves the word unchanged; index 31 is the identity by construction (E23, E24).
     */
   def signExtend(that: UInt256): UInt256 =
     if UInt256Kernels.isAtLeast(that.w0, that.w1, that.w2, that.w3, 31L) then this
@@ -371,12 +370,11 @@ final class UInt256 private[domain] (
 
   /** Equal to the `BigInt.hashCode` of the value (S6, P11), computed from the limbs without allocating. A value below
     * 2^63 hashes as a `Long` (itself if it fits an `Int`, else `(v ^ (v >>> 32)).toInt`); a larger one as
-    * `BigInteger.hashCode`, the fold h = 31·h + m over its big-endian 32-bit magnitude words. Leading zero words fold to
-    * 0, so folding all eight words is the same as skipping them.
+    * `BigInteger.hashCode`, the fold h = 31·h + m over its big-endian 32-bit magnitude words. Leading zero words fold
+    * to 0, so folding all eight words is the same as skipping them.
     */
   override def hashCode: Int =
-    if (w1 | w2 | w3) == 0L && w0 >= 0L then
-      if w0 <= Int.MaxValue then w0.toInt else (w0 ^ (w0 >>> 32)).toInt
+    if (w1 | w2 | w3) == 0L && w0 >= 0L then if w0 <= Int.MaxValue then w0.toInt else (w0 ^ (w0 >>> 32)).toInt
     else
       var h = (w3 >>> 32).toInt
       h = 31 * h + w3.toInt

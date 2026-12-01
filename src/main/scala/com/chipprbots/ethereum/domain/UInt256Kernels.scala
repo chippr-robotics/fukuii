@@ -27,7 +27,8 @@ private[ethereum] object UInt256Kernels:
   /** The carry out of a limb addition `s = a + b + c` (c ∈ {0, 1}), from its operands and its 64-bit sum: 0 or 1. */
   inline def carryOut(a: Long, b: Long, s: Long): Long = ((a & b) | ((a | b) & ~s)) >>> 63
 
-  /** The borrow out of a limb subtraction `d = a - b - c` (c ∈ {0, 1}), from its operands and its difference: 0 or 1. */
+  /** The borrow out of a limb subtraction `d = a - b - c` (c ∈ {0, 1}), from its operands and its difference: 0 or 1.
+    */
   inline def borrowOut(a: Long, b: Long, d: Long): Long = ((~a & b) | ((~a | b) & d)) >>> 63
 
   /** 1 if `a < b` unsigned, else 0. */
@@ -173,8 +174,8 @@ private[ethereum] object UInt256Kernels:
     val x3 = if q == 0 then a3 else 0L
     k((x0 >>> r) | spillRight(x1, r), (x1 >>> r) | spillRight(x2, r), (x2 >>> r) | spillRight(x3, r), x3 >>> r)
 
-  /** a >> s (arithmetic, EVM SAR) for 0 ≤ s < 256: a negative a is `~((~a) >>> s)`, so the logical shift runs on
-    * `a ^ fill` and the result is xored back with `fill`, the sign limb (E28, L01).
+  /** a >> s (arithmetic, EVM SAR) for 0 ≤ s < 256: a negative a is `~((~a) >>> s)`, so the logical shift runs on `a ^
+    * fill` and the result is xored back with `fill`, the sign limb (E28, L01).
     */
   inline def sar[R](a0: Long, a1: Long, a2: Long, a3: Long, s: Int)(inline k: (Long, Long, Long, Long) => R): R =
     val fill = a3 >> 63
@@ -265,8 +266,8 @@ private[ethereum] object UInt256Kernels:
 
   // ── Array kernels: the scratch layout (§2.2) ────────────────────────────────────────────────────────────────────
 
-  /** The fixed scratch of the heavy kernels, in limbs: `un` [0, 9), `vn` [9, 13), `qt` [13, 18), `prod` [18, 26).
-    * A larger layout is a data-model change that needs RP-2's three reviewers to re-sign (data-model §2.2).
+  /** The fixed scratch of the heavy kernels, in limbs: `un` [0, 9), `vn` [9, 13), `qt` [13, 18), `prod` [18, 26). A
+    * larger layout is a data-model change that needs RP-2's three reviewers to re-sign (data-model §2.2).
     */
   final val ScratchLimbs = 26
 
@@ -343,10 +344,10 @@ private[ethereum] object UInt256Kernels:
   /** Knuth's Algorithm D (TAOCP vol. 2 §4.3.1; R-3) on 64-bit limbs, in the scratch `s` (§2.2).
     *
     * In: the dividend at s[src, src + len), len ≤ 8 (`src` is [[Un]] or [[Prod]]); the divisor at s[Vn, Vn + 4), not
-    * zero. Out: the remainder at s[Un, Un + 4); when `storeQ` (len ≤ 4: `div` and `sdiv` only) the quotient at
-    * s[Qt, Qt + 4). Every other reduction is remainder-only: each q̂ is used in D4–D6 and never stored, since an 8-limb
-    * dividend over a 1- to 3-limb divisor has 6 to 8 quotient digits (E17). `vn` and the rest of `un` are clobbered.
-    * Nothing is read before it is written, so the scratch may hold garbage on entry.
+    * zero. Out: the remainder at s[Un, Un + 4); when `storeQ` (len ≤ 4: `div` and `sdiv` only) the quotient at s[Qt, Qt
+    * + 4). Every other reduction is remainder-only: each q̂ is used in D4–D6 and never stored, since an 8-limb dividend
+    * over a 1- to 3-limb divisor has 6 to 8 quotient digits (E17). `vn` and the rest of `un` are clobbered. Nothing is
+    * read before it is written, so the scratch may hold garbage on entry.
     *
     * Paths: a dividend below the divisor (quotient 0, remainder the dividend); a 1-limb divisor, the 2-by-1 chain with
     * the dividend shifted as it is read; otherwise D1 normalise, D2–D7 per quotient limb, D8 unnormalise.
@@ -516,8 +517,8 @@ private[ethereum] object UInt256Kernels:
     udivrem(s, Un, 4, storeQ)
 
   /** MULMOD (§3.1; R-4), for N ≠ 0: the full 512-bit product a·b into `prod`, then reduced by Algorithm D,
-    * remainder-only (8 by n, or 4 by n when the high half is zero: [[udivrem]] counts the significant limbs). No limb is
-    * dropped before the reduction (E17). The result is at s[Un, Un + 4).
+    * remainder-only (8 by n, or 4 by n when the high half is zero: [[udivrem]] counts the significant limbs). No limb
+    * is dropped before the reduction (E17). The result is at s[Un, Un + 4).
     */
   def mulmod(
       s: Array[Long],

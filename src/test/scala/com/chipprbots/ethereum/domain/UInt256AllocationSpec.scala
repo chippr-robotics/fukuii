@@ -40,9 +40,10 @@ class UInt256AllocationSpec extends AnyFunSuite:
 
   /** The fixed scratch the value type allocates per heavy call: data-model §2.2's scratch, `un` 9 + `vn` 4 + `qt` 5 +
     * `prod` 8 limbs (R-16), an `Array[Long](ScratchLimbs)` of 16 + 8 × `ScratchLimbs` bytes. The operands need no room
-    * of their own: the dividend goes into `un` and the divisor into `vn` straight from the limb fields, MULMOD's product
-    * is formed into `prod`, the quotient is `qt` and the remainder is `un` after D8. A larger layout is a data-model
-    * change for RP-2's reviewers to re-sign, and this budget is then recomputed from it, never loosened by hand.
+    * of their own: the dividend goes into `un` and the divisor into `vn` straight from the limb fields, MULMOD's
+    * product is formed into `prod`, the quotient is `qt` and the remainder is `un` after D8. A larger layout is a
+    * data-model change for RP-2's reviewers to re-sign, and this budget is then recomputed from it, never loosened by
+    * hand.
     */
   private val ScratchLimbs: Int = UInt256Kernels.ScratchLimbs
   private val ScratchBytes: Long = 16L + 8L * ScratchLimbs

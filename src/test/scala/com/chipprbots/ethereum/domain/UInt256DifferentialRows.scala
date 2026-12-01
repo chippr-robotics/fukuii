@@ -521,8 +521,8 @@ object UInt256DifferentialRows:
     else if sar && a.testBit(255) then w(MaxWord)
     else w(0)
 
-  /** `<<`, `>>` and `sshift` on [[wideShiftGen]] against the EIP-145-guarded oracle: E29 and E30, no longer
-    * exclusions (R-12, RP-2).
+  /** `<<`, `>>` and `sshift` on [[wideShiftGen]] against the EIP-145-guarded oracle: E29 and E30, no longer exclusions
+    * (R-12, RP-2).
     */
   val ShlWide: Op[(BigInt, BigInt)] =
     Op("<< (EIP-145 guarded, full-word shifts)", Gen.zip(wordGen, wideShiftGen), hex2)(
@@ -540,9 +540,9 @@ object UInt256DifferentialRows:
       { case (a, s) => guarded(a, s, sar = true)(o(a).sshift(o(s))) }
     )
 
-  /** The member wide-shift comparisons. They were red on the `BigInt` type by construction: its members read the
-    * shift through `toInt` (the low 31 bits) with no ≥ 256 guard, so above 255 they returned the value unchanged,
-    * shifted by the low bits, or threw. The limb type's members guard with the opcodes' predicate (D2,
+  /** The member wide-shift comparisons. They were red on the `BigInt` type by construction: its members read the shift
+    * through `toInt` (the low 31 bits) with no ≥ 256 guard, so above 255 they returned the value unchanged, shifted by
+    * the low bits, or threw. The limb type's members guard with the opcodes' predicate (D2,
     * `UInt256Kernels.isWideShift`), and T035 lifted the `pendingUntilFixed` wrappers and E29 and E30 from `Exclusions`
     * together (tasks.md, RP-2 additions).
     */
