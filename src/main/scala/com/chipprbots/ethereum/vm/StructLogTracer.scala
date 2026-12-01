@@ -15,7 +15,7 @@ case class StructLog(
     gas: BigInt,
     gasCost: BigInt,
     depth: Int,
-    stack: Seq[BigInt],
+    stack: Seq[UInt256], // bottom-first; immutable words, owned by the step, never a view of the live stack
     memory: Option[Seq[String]],
     storage: Option[Map[String, String]],
     error: Option[String],
@@ -64,7 +64,7 @@ class StructLogTracer(
   // Where each open frame stands, as its last completed step left it (the first step's, a frame not yet stepped): the
   // step an undefined opcode halts is not announced to a tracer, as the interpreter finds no opcode to run, so it is
   // made from this when the frame ends with that error.
-  final private class FrameSnap(var pc: Int, var gas: BigInt, var stack: Seq[BigInt])
+  final private class FrameSnap(var pc: Int, var gas: BigInt, var stack: Seq[UInt256])
   private val frames = scala.collection.mutable.Stack[FrameSnap]()
   private val UndefinedOpcodeError = """invalid opcode: (opcode 0x[0-9a-f]+ not defined)""".r
 
@@ -84,9 +84,10 @@ class StructLogTracer(
         gasCost = 0,
         depth = state.env.callDepth + 1, // go-ethereum uses 1-based depth
         // go-ethereum's structLog stack is bottom-first (oldest push first). Stack.toSeq is
-        // top-first (see Stack.scala: toSeq = underlying.reverse), so it must be reversed here
-        // to avoid a schema-valid-but-wrong-order response.
-        stack = state.stack.toSeq.reverse.map(_.toBigInt),
+        // top-first (Stack.scala: toSeq is the backing list, top at its head), so it must be reversed
+        // here to avoid a schema-valid-but-wrong-order response. The words are rendered at getResult
+        // with toHexQuantity, without a BigInt (spec 021 S2).
+        stack = state.stack.toSeq.reverse,
         memory = memorySnapshot(state),
         storage = None,
         error = None,
@@ -154,7 +155,7 @@ class StructLogTracer(
       val snap = frames.top
       snap.pc = nextState.pc
       snap.gas = nextState.gas
-      snap.stack = nextState.stack.toSeq.reverse.map(_.toBigInt)
+      snap.stack = nextState.stack.toSeq.reverse
     if open.nonEmpty then
       val (index, handedBack) = open.pop()
       if index >= 0 then
@@ -279,8 +280,11 @@ class StructLogTracer(
 
     obj
 
-  private def encodeHex(value: BigInt): JString =
-    JString("0x" + value.toString(16))
+  /** A stack word as a hex quantity: `"0x"` and the minimal lowercase digits, as `"0x" + toBigInt.toString(16)` was
+    * (spec 021 S2, the trace goldens).
+    */
+  private def encodeHex(value: UInt256): JString =
+    JString(value.toHexQuantity)
 
   private def encodeHexBytes(bs: ByteString): JString =
     if bs.isEmpty then JString("0x")

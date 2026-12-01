@@ -153,16 +153,24 @@ class HotPathAllocationSpec extends AnyFunSuite:
 
   /** Per word, the snapshot's cell (24) and the rendered list's cell (24), the hex string (a 66-character Latin-1
     * `String`, 24 + 16 + 66 bytes, rounded to 112) and its `JString` (16), plus the builder's 66-character buffer
-    * (16 + 132, rounded to 152): 328 bytes. A full-range `toBigInt` alone is about 150 bytes more (its 32-byte array, a
-    * `BigInteger` and its `int[8]`, the `BigInt`), before `BigInteger.toString(16)`.
+    * (16 + 132, rounded to 152): 328 bytes. Plus 32 of slack for what a non-empty stack adds once per render (the
+    * JSON array's own nodes), spread over the 16 words: 338.7 measured at T053. A full-range `toBigInt` alone is about
+    * 150 bytes more per word (its 32-byte array, a `BigInteger` and its `int[8]`, the `BigInt`), before
+    * `BigInteger.toString(16)`; S1's renderer measured 2,985.
     */
-  private val RenderPerWord: Double = 24 + 24 + 112 + 16 + 152
+  private val RenderPerWord: Double = 24 + 24 + 112 + 16 + 152 + 32
 
   test("one structLog stack render: no BigInt per stack word", VMTest, AllocationTest) {
     assumeMeasurable()
     val n = Ops / 10
-    val full = bytesPerCall(_ => renderOneStep(fullStackState), n)
-    val empty = bytesPerCall(_ => renderOneStep(emptyStackState), n)
+    // The minimum of each over alternating rounds, as for JUMP: steady-state code, not the JIT's progress.
+    var full = Double.MaxValue
+    var empty = Double.MaxValue
+    var round = 0
+    while round < 3 do
+      full = full.min(bytesPerCall(_ => renderOneStep(fullStackState), n))
+      empty = empty.min(bytesPerCall(_ => renderOneStep(emptyStackState), n))
+      round += 1
     val perWord = (full - empty) / fullWords.size
     info(f"structLog render: $perWord%.1f bytes per stack word (budget $RenderPerWord%.1f)")
     assert(perWord <= RenderPerWord, f"a structLog stack word costs $perWord%.1f bytes, over $RenderPerWord%.1f")
