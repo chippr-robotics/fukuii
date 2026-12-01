@@ -669,9 +669,9 @@ final class PathStateStorage(
     */
   private val nearReads = new BehindPool(settings.maxReadsNearHead, settings.maxSharersPerBlockBehindHead)
 
-  /** Whether `block` is within `nearHeadBlocks` behind `anchor`. A block that is no ancestor of the anchor is no near
-    * read whatever its number says: a reader is given no index for it ([[viewOf]]), so it costs nothing to count it as
-    * a deep one and be refused.
+  /** Whether `block` is within `nearHeadBlocks` behind `anchor`, by number alone. A block of that number on another
+    * chain is counted as near too, but a reader is refused it before an index is built for it ([[viewBehind]]: by the
+    * forward layers that lead to it, or by the anchor's window not holding it), so its near permit costs no walk.
     */
   private def isNearHead(anchor: BlockRef, block: BlockRef): Boolean =
     val behind = anchor.number - block.number
