@@ -405,6 +405,34 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
       HistoryStartup.decide(HistoryPolicy.Pivot, facts.copy(snapPivot = None)) shouldBe a[HistoryStartup.Outcome.Refuse]
     }
 
+    it should s"refuse an anchored cutoff whose anchor is no longer canonical as that, not as a wrong configured point $on" taggedAs UnitTest in {
+      val d = new Datadir(pathLive)
+      d.headers(main, 20)
+      d.record(anchoredOn(main, P))
+      d.appState.putSnapSyncPivotBlock(P).and(d.appState.snapSyncDone()).commit()
+      // the chain the node follows now forks below the anchor, and no SNAP sync is under way
+      val other = branchFrom(6, 14)
+      d.headers(other, 20)
+      val facts = HistoryStartup.factsOf(
+        d.appState,
+        n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+        fullSyncCertain = false,
+        proofOfStake = false,
+        nowSeconds = 0L
+      )
+      HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
+        case HistoryStartup.Outcome.Refuse(message) =>
+          message should include("no longer holds the block the cutoff is anchored on")
+          message should include(s"canonical block $P is now ${other(P).header.hashAsHexString}")
+          message should not include "The point is not on this chain"
+        case started => fail(s"not refused: $started")
+      // a configured point with another hash is still the operator's wrong point
+      val point = HistoryCutoff(P, main(P).hash.value)
+      HistoryStartup.decide(HistoryPolicy.Point(point, None), facts.copy(recorded = None)) match
+        case HistoryStartup.Outcome.Refuse(message) => message should include("The point is not on this chain")
+        case started                                => fail(s"not refused: $started")
+    }
+
     it should s"start on a fresh datadir, record nothing, and leave the cutoff to the hand-off $on" taggedAs UnitTest in {
       val d = new Datadir(pathLive)
       d.headers(main, 0)

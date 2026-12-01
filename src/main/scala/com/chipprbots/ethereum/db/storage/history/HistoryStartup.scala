@@ -14,7 +14,9 @@ import com.chipprbots.ethereum.utils.Hex
   *   - a datadir that keeps less than asked: a cutoff recorded above the configured one ("database pruned beyond
   *     requested history"; history is never fetched back), or another cutoff recorded at the same block;
   *   - a canonical header at the cutoff (at the anchor, for `pivot`) whose hash is not the configured one. An absent
-  *     header passes: a sync has yet to write it (`blockchain.go:760-763`), and the backfill checks it on arrival;
+  *     header passes: a sync has yet to write it (`blockchain.go:760-763`), and the backfill checks it on arrival. An
+  *     anchored cutoff whose anchor is no longer canonical, with no SNAP sync under way, is refused as that: the chain
+  *     left the node's own record, which is not a wrong configured hash;
   *   - `pivot` (fukuii) where it has no pivot: a full sync certain (`do-snap-sync = false` and no checkpoint import), a
   *     datadir synced from genesis or older than C9a, or a checkpoint import that recorded no cutoff (one older than
   *     C9a PR4).
@@ -156,6 +158,18 @@ object HistoryStartup:
                 s"[HISTORY] the canonical block ${cutoff.checkAt} is ${header.hashAsHexString}, not the anchor of the " +
                   s"history cutoff ${cutoff.describe}: the SNAP sync under way (pivot ${facts.snapPivot.get}) follows " +
                   "another branch, and its hand-off re-anchors the cutoff, keeping its number"
+              )
+            )
+          // the node's own record again, with no SNAP sync under way to re-anchor it: the chain this node follows has
+          // left the block the cutoff is anchored on. Not a configured point with a wrong hash
+          case Some(header) if cutoff.contradictedBy(header) && cutoff.anchored =>
+            Left(
+              new Outcome.Refuse(
+                s"Refusing to start: fukuii.history.chain asks for $what, which this node recorded at a SNAP hand-off " +
+                  s"(or a checkpoint import), but its canonical block ${cutoff.checkAt} is now " +
+                  s"${header.hashAsHexString}: the chain it follows no longer holds the block the cutoff is anchored " +
+                  "on, and no SNAP sync is under way to re-anchor it. Resync into a new datadir, or set " +
+                  "fukuii.history.chain = none to keep the recorded cutoff as the floor"
               )
             )
           case Some(header) if cutoff.contradictedBy(header) =>
