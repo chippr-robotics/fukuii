@@ -388,8 +388,6 @@ object UInt256DifferentialRows:
   val ToHexQuantity: Op[BigInt] =
     unaryValue("toHexQuantity", wordGen)(x => str(x.toHexQuantity), x => str("0x" + x.toBigInt.toString(16)))
 
-  /** `toSign` is retired at S2 (T054); this operation goes with it. */
-  val ToSign: Op[BigInt] = unaryValue("toSign", wordGen)(x => big(x.toSign), x => big(x.toSign))
   val HashCode: Op[BigInt] = unaryValue("hashCode", wordGen)(x => int(x.hashCode), x => int(x.hashCode))
 
   val ApplyBigInt: Op[BigInt] =
@@ -508,7 +506,6 @@ object UInt256DifferentialRows:
     IsNegative,
     NumberOfLeadingZeros,
     ToHexQuantity,
-    ToSign,
     HashCode,
     RoundTrip,
     ApplyBigInt,

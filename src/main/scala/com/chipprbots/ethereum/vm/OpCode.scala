@@ -592,15 +592,15 @@ case object SAR extends OpCode(0x1d, 2, 1, _.G_verylow) with ConstGas with Stack
     val (Seq(shift, value), remainingStack) = state.stack.pop(2)
 
     val result =
-      if shift.isWideShift then if value.w3 >= 0L then Zero else UInt256(-1)
+      if shift.isWideShift then if value.isNegative then UInt256.MaxValue else Zero
       else value.sshift(shift)
 
     remainingStack.push(result)
 
 /** EIP-7939: Count Leading Zero bits. Pops one 256-bit value and pushes the count of leading zero bits (0..256). For
-  * the zero input, result is 256.
+  * the zero input, result is 256. ETH Osaka and ETC Olympia share it (E31).
   */
-case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(256 - v.toBigInt.bitLength)) with ConstGas
+case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(v.numberOfLeadingZeros)) with ConstGas
 
 case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -2045,8 +2045,9 @@ case object BLOBHASH extends OpCode(0x49, 1, 1, _.G_verylow) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val (index, stack1) = state.stack.pop()
     val hashes = state.env.blobVersionedHashes
+    // isValidInt first (RP-3, beacon; O05): `toInt` keeps the low 31 bits, so it is read only below 2^31.
     val result =
-      if index.toBigInt < hashes.size && index.toBigInt >= 0 then UInt256(hashes(index.toInt))
+      if index.isValidInt && index.toInt < hashes.size then UInt256(hashes(index.toInt))
       else UInt256.Zero
     state.withStack(stack1.push(result)).step()
 

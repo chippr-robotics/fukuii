@@ -109,10 +109,6 @@ object UInt256:
   /** The lowercase hex digits, for `toHexQuantity`. */
   private[domain] val HexDigits: String = "0123456789abcdef"
 
-  // DC-3 allow: toSign
-  /** 2^256, for `toSign` only; it goes with `toSign` at T054 (R-15). */
-  private val Modulus: BigInt = BigInt(2).pow(256)
-  // DC-3 end
 
 /** Represents 256 bit unsigned integers with standard arithmetic, byte-wise operation and EVM-specific extensions.
   *
@@ -419,11 +415,6 @@ final class UInt256 private[domain] (
         out(digits + 1 - nibble) = HexDigits.charAt(((limb >>> ((nibble & 15) << 2)) & 0xfL).toInt)
         nibble += 1
       new String(out)
-
-  // DC-3 allow: toSign
-  /** The signed reading as a `BigInt`. Retired at T054, when SAR moves to the sign bit (R-15). */
-  def toSign: BigInt = if w3 < 0L then toBigInt - Modulus else toBigInt
-  // DC-3 end
 
   // conversions
 
