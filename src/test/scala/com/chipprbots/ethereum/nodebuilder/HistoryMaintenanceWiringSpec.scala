@@ -26,7 +26,7 @@ import com.chipprbots.ethereum.utils.InstanceConfig
   */
 class HistoryMaintenanceWiringSpec extends AnyFlatSpec with Matchers with Eventually:
 
-  override implicit val patienceConfig: PatienceConfig =
+  implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = Span(30, Seconds), interval = Span(50, Millis))
 
   private def wiredConfig =
