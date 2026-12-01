@@ -981,7 +981,7 @@ object UInt256DifferentialRows:
       val configs = Seq("ETH Osaka" -> PinHarness.ethOsaka._1, "ETC Spiral" -> EtcForkMatrix.Spiral.evmConfig)
       val fails = for
         (chain, config) <- configs
-        got = config.calcMemCost(0, MaxWord, 1)
+        got = config.calcMemCost(0, UInt256.MaxValue, UInt256.One) // S2: calcMemCost takes words (T048)
         if got != pow2(255) - 1
       yield s"$chain: calcMemCost(0, 2^256 - 1, 1) = $got"
       Option.when(fails.nonEmpty)(fails.mkString("; "))

@@ -222,6 +222,9 @@ object OpCode:
     * valid Int — tested here without building a UInt256 to compare against. The bit set is then queried with an unboxed
     * Int.
     */
+  /** A word's size in bytes, 32, as a word: MLOAD's and MSTORE's memory operand, allocated once. */
+  private[vm] val WordBytes: UInt256 = UInt256(UInt256.Size)
+
   private[vm] def isJumpDestination(program: Program, pos: UInt256): Boolean =
     pos.toBigInt.isValidInt && program.validJumpDestinations.contains(pos.toInt)
 
@@ -815,7 +818,7 @@ case object MLOAD extends OpCode(0x51, 1, 1, _.G_verylow):
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, UInt256.Size)
+    state.config.calcMemCost(state.memory.size, offset, OpCode.WordBytes)
 
 case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -825,7 +828,7 @@ case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, UInt256.Size)
+    state.config.calcMemCost(state.memory.size, offset, OpCode.WordBytes)
 
 case object SLOAD extends OpCode(0x54, 1, 1, _.G_sload) with StorageAccessGas with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -851,7 +854,7 @@ case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow):
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, 1)
+    state.config.calcMemCost(state.memory.size, offset, UInt256.One)
 
 case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -2115,8 +2118,8 @@ case object MCOPY extends OpCode(0x5e, 3, 0, _.G_verylow):
       // did not run out of gas, and `memory.load` was handed an offset no Int can hold (EEST
       // `MCOPY_memory_expansion_cost[huge_*]`). go-ethereum: `memoryMcopy` → calcMemSize64(max(dst, src), size),
       // whose overflow is ErrGasUintOverflow — an out-of-gas halt, which `calcMemCost`'s MaxMemory cap reproduces.
-      val srcEnd = src.toBigInt + size.toBigInt
-      val dstEnd = dst.toBigInt + size.toBigInt
-      val maxEnd = srcEnd.max(dstEnd)
-      val memCost = state.config.calcMemCost(state.memory.size, BigInt(0), maxEnd)
+      // So the end is never formed as a word: `calcMemCost` takes max(dst, src) and size, sends either at 2^31 or
+      // more to the sentinel, and adds them in a Long (spec 021 RP-3, forge C9: no `UInt256(maxEnd)`, which reaches
+      // 2^257 - 2). size is non-zero here, so this is the expansion to max(dst, src) + size, as before.
+      val memCost = state.config.calcMemCost(state.memory.size, dst.max(src), size)
       copyCost + memCost
