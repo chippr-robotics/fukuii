@@ -474,7 +474,12 @@ object SyncController:
       // None where nothing prunes (unit fixtures): no maintenance is ever started.
       historyStores: Option[com.chipprbots.ethereum.db.storage.history.HistoryStores] = None,
       historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings =
-        com.chipprbots.ethereum.db.storage.history.HistorySettings.Default
+        com.chipprbots.ethereum.db.storage.history.HistorySettings.Default,
+      // Test seam: the behavior of the standalone backfill resumer, given the ref it reports `Done` to. None (always, in
+      // production) spawns the real `ChainDownloader`.
+      resumerBehavior: Option[
+        TypedActorRef[snap.ChainDownloader.Done.type] => Behavior[snap.ChainDownloader.Command]
+      ] = None
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -512,7 +517,8 @@ object SyncController:
           checkpointHttpClient,
           txPoolHead,
           historyStores,
-          historySettings
+          historySettings,
+          resumerBehavior
         )
         impl.setup()
         impl.withPostStop(impl.idle())
@@ -562,7 +568,8 @@ object SyncController:
       checkpointHttpClient: () => Either[String, java.net.http.HttpClient],
       txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead,
       historyStores: Option[com.chipprbots.ethereum.db.storage.history.HistoryStores],
-      historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings
+      historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings,
+      resumerBehavior: Option[TypedActorRef[snap.ChainDownloader.Done.type] => Behavior[snap.ChainDownloader.Command]]
   ):
     // scalastyle:on parameter.number
 
@@ -3318,7 +3325,7 @@ object SyncController:
           .spawn(
             Behaviors
               .supervise(
-                ChainDownloader(
+                resumerBehavior.fold(ChainDownloader(
                   blockchainReader = blockchainReader,
                   blockchainWriter = blockchainWriter,
                   appStateStorage = appStateStorage,
@@ -3330,7 +3337,7 @@ object SyncController:
                   requestTimeout = snapSyncConfig.chainDownloadTimeout,
                   headerChainCheck = snapHeaderChainCheck,
                   sharedBlacklist = Some(blacklist)
-                )
+                ))(_(chainDownloaderAdapter))
               )
               // PR #1378: ChainDownloader must run until backfill completes — backoff, no cap.
               .onFailure[Throwable](SupervisorStrategy.restartWithBackoff(500.millis, 10.seconds, 0.2)),
