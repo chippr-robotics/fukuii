@@ -80,8 +80,11 @@ trait WorldStateProxy[WS <: WorldStateProxy[WS, S], S <: Storage[S]]:
   def accountExists(address: Address): Boolean =
     getAccount(address).isDefined
 
+  /** The account's balance, the stored word itself: `UInt256(a.balance)` went through `toBigInt` and back to the same
+    * word (spec 021 S2, P16).
+    */
   def getBalance(address: Address): UInt256 =
-    getAccount(address).map(a => UInt256(a.balance)).getOrElse(UInt256.Zero)
+    getAccount(address).map(a => a.balance).getOrElse(UInt256.Zero)
 
   def transfer(from: Address, to: Address, value: UInt256): WS =
     if from == to || isZeroValueTransferToNonExistentAccount(to, value) then touchAccounts(from)
