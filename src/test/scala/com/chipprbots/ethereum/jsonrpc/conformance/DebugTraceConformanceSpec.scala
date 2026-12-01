@@ -82,7 +82,7 @@ class DebugTraceConformanceSpec extends ScalaTestWithActorTestKit with AnyFlatSp
       case _                       => List(s"$path: ${show(actual)} / ${show(expected)}")
 
   private val dataGas =
-    "the call's gas is 24 less than geth's at the Amsterdam head (consensus accounting, not the tracer)"
+    "the call/trace path leaves out the EIP-7623/7976 calldata floor in result.gas; block execution charges it (BlockPreparator 559-601). Tracked as B-613"
 
   /** `speconly` vectors whose response differs from the fixture's own, with why. hive checks the ones whose file
     * carries a validation script (a `diff` against the fixture, error texts aside) and only the schema of the rest;

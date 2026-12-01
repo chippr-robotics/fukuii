@@ -118,6 +118,11 @@ class CallTracer(
       case CREATE2 if state.stack.size >= 4 =>
         pendingCreate = scala.util.Try {
           val Seq(_, offset, size, salt) = state.stack.toSeq.take(4): @unchecked
+          // The opcode has not paid for its memory yet: a size that the frame's gas cannot expand memory to (3 per
+          // word plus words^2 / 512) halts it out of gas and creates nothing, and must not be read (a size near 2^31
+          // would allocate gigabytes here).
+          val words = (size.toBigInt + 31) / 32
+          if words * 3 + words * words / 512 > state.gas then throw new IllegalStateException("not payable")
           val initCode = state.memory.load(offset, size)._1
           state.world.create2Address(state.env.ownerAddr, salt, initCode)
         }.toOption

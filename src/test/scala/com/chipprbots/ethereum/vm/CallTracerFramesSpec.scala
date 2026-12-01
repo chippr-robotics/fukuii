@@ -193,6 +193,17 @@ class CallTracerFramesSpec extends AnyFreeSpec with Matchers:
       (frame \ "to") shouldBe hex(CallErrors.createAddress(ownerA, 1))
     }
 
+    "not read the initcode of a CREATE2 whose size the frame's gas cannot expand memory to (no multi-GiB allocation)" taggedAs
+      (UnitTest, VMTest) in {
+        // CREATE2(value 0, offset 0, size 0x7fffffff, salt 0): out of gas, nothing created
+        val create2 = Zero ++ ByteString(0x63, 0x7f, 0xff, 0xff, 0xff) ++ Zero ++ Zero ++ ByteString(0xf5, 0x50)
+        val started = System.nanoTime()
+        val result = trace(create2, tracer = new CallTracer())
+        ((System.nanoTime() - started) / 1000000L) should be < 5000L
+        (result \ "type") shouldBe JString("CALL")
+        calls(result).foreach(frame => (frame \ "to") shouldBe JNothing)
+      }
+
     "omit `to` of a CREATE that failed, as nothing was created" taggedAs (UnitTest, VMTest) in {
       val tracer = new CallTracer(rootCreateAddress = Some(Address(0x1234)))
       tracer.onTxStart(sender, to = None, gas = 100000, value = 0, input = ByteString(0xfe))
