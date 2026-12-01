@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.CanonicalHeadLock
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.testing.Tags.*
+import scala.collection.mutable.ArrayBuffer
 
 /** Spec 018 T331 (C9 d5 (b), V-B7): the compare-hash rule of the `l` rows and the lock it is read under. A transaction
   * in an uncle below the cutoff and in a canonical block above it keeps its row; a row whose stored block hash is the
@@ -135,7 +136,7 @@ class PruneTxIndexOwnerSpec extends AnyFlatSpec with Matchers:
     it should s"build and write each batch inside the lock, and never inside the per-block insert lock $tag" taggedAs UnitTest in new Node(
       pathLive
     ):
-      val taken = scala.collection.mutable.ArrayBuffer.empty[String]
+      val taken: ArrayBuffer[String] = scala.collection.mutable.ArrayBuffer.empty[String]
       val checking: HistoryLock = new HistoryLock:
         def held[A](what: String)(body: => A): A =
           lock.held(what) {

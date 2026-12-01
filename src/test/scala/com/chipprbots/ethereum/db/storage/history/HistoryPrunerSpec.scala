@@ -235,18 +235,18 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       chain,
       pathLive
     ):
-      val written = Set(
+      val written: Set[IndexedSeq[Byte]] = Set(
         Namespaces.BodyNamespace,
         Namespaces.ReceiptsNamespace,
         Namespaces.TransactionMappingNamespace,
         Namespaces.AppStateNamespace
       )
-      val others = Namespaces.nsSeq.filterNot(written.contains)
+      val others: Seq[IndexedSeq[Byte]] = Namespaces.nsSeq.filterNot(written.contains)
       others.foreach { ns =>
         val key: IndexedSeq[Byte] = ByteString("seeded-row")
         stores.dataSource.update(Seq(DataSourceUpdate(ns, Nil, Seq(key -> ByteString(ns.head, 1.toByte)))))
       }
-      val before = rows(others*)
+      val before: Map[(Seq[Byte], Seq[Byte]), Seq[Byte]] = rows(others*)
       before.size should be >= others.size
       prune(pruner())
       // state, code, flat and path-keyed rows, the headers and the indexes: the prune reaches none of them
