@@ -1212,7 +1212,8 @@ object StdNode:
           canonicalHeader,
           fullSyncCertain = fullSyncCertain,
           proofOfStake = chain.terminalTotalDifficulty.isDefined,
-          nowSeconds = nowSeconds
+          nowSeconds = nowSeconds,
+          namedPoints = chain.historyPoints.toSeq.sortBy(_._2.number).map(_._1)
         )
         HistoryStartup.run(policy, appState, facts)
 

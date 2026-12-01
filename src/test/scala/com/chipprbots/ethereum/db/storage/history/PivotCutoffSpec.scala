@@ -454,6 +454,37 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
         case other => fail(s"not started: $other")
     }
 
+    it should s"on a proof-of-stake chain WARN about the consensus client only while the recorded cutoff is inside its serving window $on" taggedAs UnitTest in {
+      val d = new Datadir(pathLive)
+      d.headers(main, 20)
+      d.record(anchoredOn(main, P))
+      d.appState.putSnapSyncPivotBlock(P).and(d.appState.snapSyncDone()).commit()
+      val cutoffTime = main(P + 1).header.unixTimestamp.toLong
+      def warningsAt(now: Long, namedPoints: Seq[String] = Nil): Seq[String] =
+        val facts = HistoryStartup.factsOf(
+          d.appState,
+          n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+          fullSyncCertain = false,
+          proofOfStake = true,
+          nowSeconds = now,
+          namedPoints = namedPoints
+        )
+        HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
+          case HistoryStartup.Outcome.Start(None, Some(c), warnings) if c == anchoredOn(main, P) => warnings
+          case other => fail(s"not started on the recorded cutoff: $other")
+      // a day after the cutoff's block: inside the window (about 147 days)
+      warningsAt(cutoffTime + 86400L).count(_.contains("consensus client")) shouldBe 1
+      // 148 days after it: the consensus client no longer serves those blocks, so it never asks for them
+      warningsAt(cutoffTime + 148L * 86400L).count(_.contains("consensus client")) shouldBe 0
+      // the WARN names both consensus clients' settings, and the chain's named points as the older alternative
+      val young = warningsAt(cutoffTime + 86400L, Seq("merge", "prague")).filter(_.contains("consensus client"))
+      young.head should include("Lighthouse: `--prune-payloads=false`; Prysm: `--save-full-execution-payloads`")
+      young.head should include("this chain's named points: merge, prague")
+      warningsAt(cutoffTime + 86400L).filter(_.contains("consensus client")).head should include(
+        "an older custom \"<number>:<hash>\" point"
+      )
+    }
+
     it should s"take a checkpoint import as no full sync, so pivot is not refused for it $on" taggedAs UnitTest in {
       com.chipprbots.ethereum.nodebuilder.StdNode
         .fullSyncCertain(doSnapSync = false, checkpointImport = true) shouldBe false
@@ -468,6 +499,7 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
       d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
       val first = HistoryStartup.pivotFallsBackToGenesis(d.appState)
       first.getOrElse(fail("no WARN")) should include("runs as none")
+      first.getOrElse(fail("no WARN")) should include("refused, unless a SNAP sync hands off on it later")
       d.appState.historyPolicy shouldBe HistoryPolicy.KeepAll
       HistoryStartup.pivotFallsBackToGenesis(d.appState) shouldBe None // once
       d.appState.getHistoryCutoff() shouldBe None
