@@ -70,10 +70,16 @@ class HistoryCompactionSpec extends AnyFlatSpec with Matchers:
       // each slice is followed by the compaction pause, and nothing else is paused that long
       seen.count(_ == Next.After(Pause)) shouldBe 768
       // a slice's keys: [slice, slice + 1), and for the last byte up to a key longer than a hash
-      recording.compactions.head._2 shouldBe Seq[Byte](0)
-      recording.compactions.head._3 shouldBe Seq[Byte](1)
-      recording.compactions(255)._3.length shouldBe HistoryCompaction.KeyBound
-      recording.compactions(255)._3.forall(_ == 0xff.toByte) shouldBe true
+      (0 until 3).foreach { ns =>
+        (0 until 256).foreach { slice =>
+          val (_, from, to) = recording.compactions(ns * 256 + slice)
+          withClue(s"namespace $ns, slice $slice: ") {
+            from shouldBe Seq(slice.toByte)
+            if slice < 255 then to shouldBe Seq((slice + 1).toByte)
+            else to shouldBe Seq.fill(HistoryCompaction.KeyBound)(0xff.toByte)
+          }
+        }
+      }
       // the marker is cleared after the last slice
       appState.getHistoryCompactionPending() shouldBe None
 

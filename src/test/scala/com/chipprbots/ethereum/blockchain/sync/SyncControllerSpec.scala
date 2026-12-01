@@ -767,6 +767,40 @@ class SyncControllerSpec
     stopNode(syncController)
   }
 
+  it should "not start the prune while SNAP's own downloader lives, and start it when that is done (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val before = HistoryPruneRunner.running
+    seededForPrune(testSetup, head = BigInt(20))
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    eventually {
+      someTimePasses()
+      assert(HistoryPruneRunner.running == before + 1)
+    }
+    // a re-SNAP stops it; SNAP hands off, and keeps its downloader for the backfill: the prune does not start
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(BigInt(500), "deadbeef"))
+    eventually {
+      someTimePasses()
+      assert(syncController.children.exists(_.path.name.startsWith("snap-sync")))
+      assert(HistoryPruneRunner.running == before)
+    }
+    syncController ! SyncController.WrappedExternal(SNAPSyncController.SnapSyncFinalized(BigInt(1)))
+    regularSyncChild(testSetup)
+    someTimePasses()
+    HistoryPruneRunner.running shouldBe before
+    // the downloader is done: the prune starts
+    syncController ! SyncController.WrappedExternal(SNAPSyncController.Done)
+    eventually {
+      someTimePasses()
+      assert(HistoryPruneRunner.running == before + 1)
+    }
+    stopNode(syncController)
+  }
+
   it should "stop the prune when the state is given up, before the clear (C9a PR5)" taggedAs (
     UnitTest,
     SyncTest
