@@ -48,3 +48,24 @@ class UInt256DifferentialFullSpec extends AnyFunSuite:
     val failures = rows.flatMap(r => r.failure().map(f => s"${r.id}: $f"))
     assert(failures.isEmpty, failures.mkString("\n  ", "\n  ", ""))
   }
+
+  // Pending until T035, as in the fast suite (tasks.md "RP-2 additions"): T035 removes these wrappers.
+  for op <- memberWideShiftOps do
+    test(s"GT-2 full, pending until T035: ${op.name} equals the guarded oracle on >= 10^7 cases", DifferentialTest) {
+      val start = System.nanoTime()
+      val result = runOp(op, CasesPerOp, stopAtFirstFailure = true)
+      val seconds = (System.nanoTime() - start) / 1e9
+      info(f"${op.name}: ${result.cases}%,d cases ran, ${result.failures.size} failures, $seconds%.1f s")
+      pendingUntilFixed {
+        assert(result.failures.isEmpty, result.failures.mkString("\n  ", "\n  ", ""))
+        assert(result.cases >= CasesPerOp, s"${result.cases} cases ran")
+      }
+    }
+
+  test("GT-2 full, pending until T035: L10's member rows", DifferentialTest) {
+    val failures = l10MemberRows.flatMap(_._2).flatMap(r => r.failure().map(f => s"${r.id}: $f"))
+    info(s"L10 member rows: ${failures.size} fail")
+    pendingUntilFixed {
+      assert(failures.isEmpty, failures.mkString("\n  ", "\n  ", ""))
+    }
+  }

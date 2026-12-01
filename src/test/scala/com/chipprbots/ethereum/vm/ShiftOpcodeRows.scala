@@ -39,21 +39,7 @@ object ShiftOpcodeRows:
   val ShiftOps: Seq[OpCode] = Seq(SHL, SHR, SAR)
 
   /** L10 and F08's shift set: every shift is at least 256, and many have their low 8, 31 or 64 bits below 256. */
-  val ShiftSet: Seq[BigInt] = Seq(
-    BigInt(256),
-    BigInt(257),
-    pow2(31),
-    pow2(32) - 1,
-    pow2(32),
-    pow2(63),
-    pow2(64),
-    pow2(64) + 1,
-    pow2(128) + 1,
-    pow2(192) + 1,
-    pow2(255),
-    pow2(255) + 1,
-    MaxWord
-  )
+  val ShiftSet: Seq[BigInt] = UInt256DifferentialRows.WideShifts
 
   /** F08's values: zero, one, the signed extremes, a word with every limb set, and −1. */
   val F08Values: Seq[BigInt] = Seq(BigInt(0), BigInt(1), pow2(255) - 1, pow2(255), UInt256DifferentialRows.x0, MaxWord)

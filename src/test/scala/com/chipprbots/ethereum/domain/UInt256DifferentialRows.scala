@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.domain
 
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 import org.apache.pekko.util.ByteString
 
@@ -489,6 +490,75 @@ object UInt256DifferentialRows:
     StorageValueRlp
   )
 
+  // ── The member wide shifts: pending until T035 (RP-2; research R-12, data-model §1.4 and §9) ──────────────────────
+
+  /** L10's shift set (beacon, RP-2): every shift is at least 256, and many have their low 8, 31 or 64 bits below 256. A
+    * guard that tests only w0 fails at 2^64 + 1; one that reads 31 bits fails at 2^31 and 2^32. F08 uses it too.
+    */
+  val WideShifts: Seq[BigInt] = Seq(
+    BigInt(256),
+    BigInt(257),
+    pow2(31),
+    pow2(32) - 1,
+    pow2(32),
+    pow2(63),
+    pow2(64),
+    pow2(64) + 1,
+    pow2(128) + 1,
+    pow2(192) + 1,
+    pow2(255),
+    pow2(255) + 1,
+    MaxWord
+  )
+
+  /** Shift amounts for the members above 255 (R-12, RP-2): 0..255 as [[shiftGen]], full words, and L10's set. */
+  val wideShiftGen: Gen[BigInt] = Gen.frequency(2 -> shiftGen, 2 -> wordGen, 1 -> Gen.oneOf(WideShifts))
+
+  /** EIP-145's guard around an oracle shift: a shift of 256 or more gives `Zero`, or for `sshift` the sign fill. */
+  private def guarded(a: BigInt, s: BigInt, sar: Boolean)(oracle: => BigIntUInt256): Outcome =
+    if s < 256 then word(oracle)
+    else if sar && a.testBit(255) then w(MaxWord)
+    else w(0)
+
+  /** `<<`, `>>` and `sshift` on [[wideShiftGen]] against the EIP-145-guarded oracle. E29 and E30 leave `Exclusions`
+    * when these go green.
+    */
+  val ShlWide: Op[(BigInt, BigInt)] =
+    Op("<< (EIP-145 guarded, full-word shifts)", Gen.zip(wordGen, wideShiftGen), hex2)(
+      { case (a, s) => word(u(a) << u(s)) },
+      { case (a, s) => guarded(a, s, sar = false)(o(a) << o(s)) }
+    )
+  val ShrWide: Op[(BigInt, BigInt)] =
+    Op(">> (EIP-145 guarded, full-word shifts)", Gen.zip(wordGen, wideShiftGen), hex2)(
+      { case (a, s) => word(u(a) >> u(s)) },
+      { case (a, s) => guarded(a, s, sar = false)(o(a) >> o(s)) }
+    )
+  val SarWide: Op[(BigInt, BigInt)] =
+    Op("sshift (EIP-145 guarded, full-word shifts)", Gen.zip(wordGen, wideShiftGen), hex2)(
+      { case (a, s) => word(u(a).sshift(u(s))) },
+      { case (a, s) => guarded(a, s, sar = true)(o(a).sshift(o(s))) }
+    )
+
+  /** The member wide-shift comparisons. RED on the `BigInt` type by construction: today's members read the shift
+    * through `toInt` (the low 31 bits) with no ≥ 256 guard, so above 255 they return the value unchanged, shift by the
+    * low bits, or throw. Only the opcodes (`ShiftingOp`, `SAR`) guard today, and F08 pins them green. The suites run
+    * these inside `pendingUntilFixed`, in tests whose names say "pending until T035"; T035 removes the wrappers and E29
+    * and E30 from `Exclusions` in the same commit (tasks.md, RP-2 additions).
+    */
+  val memberWideShiftOps: Seq[Op[(BigInt, BigInt)]] = Seq(ShlWide, ShrWide, SarWide)
+
+  /** L10's member half (beacon, RP-2), per member: the shift set on non-negative and negative values, against EIP-145's
+    * literal results (`Zero`, or `MaxValue` for `sshift` of a negative value). Pending until T035, as above.
+    */
+  lazy val l10MemberRows: Seq[(String, Seq[Row])] =
+    val values = Seq(BigInt(0), BigInt(1), x0, pow2(255) - 1, pow2(255), neg(x0), MaxWord)
+    Seq(Shl -> false, Shr -> false, Sar -> true).map { (op, sar) =>
+      op.name -> (for
+        s <- WideShifts
+        v <- values
+      yield row("L10", op, (v, s), if sar && v.testBit(255) then w(MaxWord) else w(0)))
+    }
+
   // ── The runner ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Fixed: the case set must not depend on the host (constitution III). Chunks run on `availableProcessors` threads.
@@ -504,35 +574,46 @@ object UInt256DifferentialRows:
   private def chunkSeed(name: String, chunk: Int): Seed =
     Seed((MurmurHash3.stringHash(name).toLong << 32) ^ (MurmurHash3.stringHash(s"$name#$chunk").toLong & 0xffffffffL))
 
-  /** Runs `op` over `cases` generated cases (or its whole domain), split into [[Chunks]] fixed-seed chunks. */
-  def runOp[A](op: Op[A], cases: Long): RunResult =
+  /** Runs `op` over `cases` generated cases (or its whole domain), split into [[Chunks]] fixed-seed chunks.
+    *
+    * @param stopAtFirstFailure
+    *   when true, every chunk stops once any chunk has failed, and `cases` counts what ran. A run with no failure runs
+    *   every case, so a green result means the same either way. Only the member wide-shift comparisons use it (pending
+    *   until T035): on the `BigInt` type an unguarded `<<` or `sshift` by a full-word shift turns into a `BigInteger`
+    *   shift of up to 2^31 bits (about 256 MB per case), so running all their cases to report pending is not
+    *   affordable.
+    */
+  def runOp[A](op: Op[A], cases: Long, stopAtFirstFailure: Boolean = false): RunResult =
     op.domain match
       case Some(all) => RunResult(all.size.toLong, all.flatMap(op.mismatch).take(FailuresPerChunk))
       case None =>
         val params = Gen.Parameters.default
         val perChunk = (cases + Chunks - 1) / Chunks
+        val stop = new AtomicBoolean(false)
         val pool = Executors.newFixedThreadPool(Runtime.getRuntime.availableProcessors.max(1))
         try
           val tasks = (0 until Chunks).map { chunk =>
-            new Callable[Seq[String]]:
-              def call(): Seq[String] =
+            new Callable[(Long, Seq[String])]:
+              def call(): (Long, Seq[String]) =
                 var seed = chunkSeed(op.name, chunk)
                 val failures = Seq.newBuilder[String]
                 var found = 0
                 var i = 0L
-                while i < perChunk do
+                while i < perChunk && !(stopAtFirstFailure && stop.get) do
                   val a = op.gen.pureApply(params, seed)
                   seed = seed.next
                   op.mismatch(a) match
-                    case Some(f) if found < FailuresPerChunk =>
-                      failures += s"[chunk $chunk, case $i] $f"
-                      found += 1
-                    case _ => ()
+                    case Some(f) =>
+                      if stopAtFirstFailure then stop.set(true)
+                      if found < FailuresPerChunk then
+                        failures += s"[chunk $chunk, case $i] $f"
+                        found += 1
+                    case None => ()
                   i += 1
-                failures.result()
+                (i, failures.result())
           }
-          val failures = pool.invokeAll(tasks.asJava).asScala.toSeq.flatMap(_.get())
-          RunResult(perChunk * Chunks, failures)
+          val results = pool.invokeAll(tasks.asJava).asScala.toSeq.map(_.get())
+          RunResult(results.map(_._1).sum, results.flatMap(_._2))
         finally pool.shutdownNow()
 
   // ── Named rows ──────────────────────────────────────────────────────────────────────────────────────────────────
