@@ -4,6 +4,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
+import scala.collection.mutable.ArrayBuffer
+
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -14,7 +16,6 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.CanonicalHeadLock
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.testing.Tags.*
-import scala.collection.mutable.ArrayBuffer
 
 /** Spec 018 T331 (C9 d5 (b), V-B7): the compare-hash rule of the `l` rows and the lock it is read under. A transaction
   * in an uncle below the cutoff and in a canonical block above it keeps its row; a row whose stored block hash is the
