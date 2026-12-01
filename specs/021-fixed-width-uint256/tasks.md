@@ -301,7 +301,7 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
 
 ### Exit gate
 
-- [ ] T039 [US1] GT-2 full: 0 differences at ≥ 10⁷ per operation; scoverage 100% of M/domain/UInt256*.scala statements and branches from GT-2, with L07 reaching D6. Record D/research.md §B rows 1–3
+- [x] T039 [US1] *(Done 2026-12-01: research.md §B rows 1–3 and the T039 note.)* GT-2 full: 0 differences at ≥ 10⁷ per operation; scoverage 100% of M/domain/UInt256*.scala statements and branches from GT-2, with L07 reaching D6. Record D/research.md §B rows 1–3
   - **RP-2:** the scoverage figure comes from the fast differential suite plus the named rows under `coverage`, not from the 10⁷-case suite, because the Coverage job excludes `DifferentialTest`. It must also show L12 reaching D3's r̂ ≥ 2⁶⁴ stop. The RP-2 rows (the Pin tests note above) are present and green, and E29 and E30 are no longer in `Exclusions`.
 - [ ] T040 [US1] GT-3 rows 1–10b at S1's tip, per D/quickstart.md §4. [forge] signs ETC and [beacon] ETH; record §B row 13:
   - ETH: the `ethereum-tests-nightly`, `eest-amsterdam` and `hive-consensus` dispatches; the Ephemery and P-1 differentials;

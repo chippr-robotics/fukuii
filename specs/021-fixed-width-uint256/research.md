@@ -871,9 +871,9 @@ rows 9 to 12), so that the next spec starts from numbers.
 
 | # | What | S0 tip (baseline) | S1 | S2 | S3 | S4 |
 |---|---|---|---|---|---|---|
-| 1 | GT-2 full suite: cases per op / differences / wall time | — | | | | |
-| 2 | scoverage of `UInt256*.scala` from GT-2 (statements / branches) | — | | | | |
-| 3 | `javap` LambdaMetafactory count in UInt256*, Stack and the arithmetic opcodes (R-1) | — | | | | |
+| 1 | GT-2 full suite: cases per op / differences / wall time | — | 10⁷ / 0 / 535 s (64 ops, 4 cores; #2205) | | | |
+| 2 | scoverage of `UInt256*.scala` from GT-2 (statements / branches) | — | `UInt256Kernels` 391/391, 40/40; `UInt256` 380/384 → 100% after T039's fix, 72/72 (fast suites + named rows, `-l DifferentialTest -l AllocationTest`) | | | |
+| 3 | `javap` LambdaMetafactory count in UInt256*, Stack and the arithmetic opcodes (R-1) | — | 0 in `UInt256`, `UInt256$`, `UInt256Kernels`, `UInt256Kernels$`; no lazy val (DC-5 check in CI) | | | |
 | 4 | Bench allocation per opcode, bytes (loopMul / arith / memory / divmod) | | | | | |
 | 5 | `BigInteger` allocation samples on the arithmetic path (SC-003) | | | | | |
 | 6 | Trace re-execution: allocation per block, p50 / p99 ms (per range; with and without memory capture from S4) | | | | | |
@@ -890,6 +890,13 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 14 | S4 memory differential: sequences / operations / differences / wall time | — | — | — | — | |
 | 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | | |
 | 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | | |
+
+*(T039, 2026-12-01.)* Row 2's run: `sbt clean coverage "testOnly UInt256Spec UInt256DifferentialSpec
+UInt256GoldenBytesSpec OpCodeEdgeRowsSpec EtcOpCodeEdgeRowsSpec -- -l DifferentialTest -l AllocationTest" coverageReport`
+on #2205 (abc0b2a72a). Every branch of both files was reached, so L07 reaches D6's add-back and L12 reaches D3's
+r̂ ≥ 2⁶⁴ stop (beacon's mutation runs on #2205 confirm that removing either branch fails these inputs). The four
+statements missed were `fromLimbs` (no caller until S3; now pinned by a `UInt256Spec` test) and the `@compileTimeOnly`
+`/` stub (unreachable by construction; fenced `$COVERAGE-OFF$`).
 
 *(P-6, T004, 2026-12-01.)* Step 1 ran on dev-node, not fukuii-fc (which the user allowed to stop for B-046), on a
 stopped copy of the EG-12 ETC mainnet datadir with jar A (v0.13.30): **H = 25,839,698**. The root and the copy's path

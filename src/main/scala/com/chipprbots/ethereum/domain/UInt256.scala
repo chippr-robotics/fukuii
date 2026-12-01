@@ -220,8 +220,10 @@ final class UInt256 private[domain] (
     * resolve through the implicit conversion to `BigInt./`, which neither wraps mod 2^256 nor gives `Zero` on a zero
     * divisor.
     */
+  // $COVERAGE-OFF$ unreachable: any call is a compile error (T039)
   @compileTimeOnly("UInt256./ is retired (spec 021 D1): use div, which gives Zero on a zero divisor")
   def /(that: UInt256): UInt256 = div(that)
+  // $COVERAGE-ON$
 
   /** DIV: divisor zero gives `Zero` (E04, E05, E11, L07–L09, L12). */
   def div(that: UInt256): UInt256 =
