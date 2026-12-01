@@ -37,6 +37,19 @@ object PivotCutoff:
     /** Written before the hand-off, through the intent ([[HistoryIntent]]); the hand-off waits for it. */
     case Raise(cutoff: HistoryCutoff)
 
+  /** The longest walk [[atHandOff]] makes on its caller's thread, in blocks. A walk is bounded by the distance from the
+    * pivot down to the cutoff; a re-SNAP's pivot can be millions of blocks above a cutoff whose range regular sync has
+    * imported since, and the SNAP actor serves nothing while it walks. Longer walks run off that thread
+    * ([[HandOff.walksFar]], [[HandOff.decision]]).
+    */
+  val InlineWalkBlocks: Int = 256
+
+  /** Whether [[atHandOff]] at `pivot` may walk more than [[InlineWalkBlocks]] blocks: `pivot` in force, a cutoff recorded,
+    * and the pivot that far above it. Every other decision reads nothing block by block.
+    */
+  def walksFar(policy: HistoryPolicy, recorded: Option[HistoryCutoff], pivot: BlockHeader): Boolean =
+    policy == HistoryPolicy.Pivot && recorded.exists(r => pivot.number.value - r.number >= InlineWalkBlocks)
+
   /** (P + 1, anchored on P's hash): `pivot`'s cutoff at a hand-off at `pivot`. */
   def of(pivot: BlockHeader): HistoryCutoff =
     HistoryCutoff(pivot.number.value + 1, pivot.hash.value, anchored = true)
@@ -138,9 +151,20 @@ object PivotCutoff:
       pivot: BlockHeader,
       reader: com.chipprbots.ethereum.domain.BlockchainReader
   ): AtHandOff =
+    onStores(appState.historyPolicy, appState.getHistoryCutoff(), pivot, reader)
+
+  /** [[atHandOff]] with `policy` and `recorded` as read, over the chain reader (thread-safe: a walk off the actor's
+    * thread reads only it).
+    */
+  private def onStores(
+      policy: HistoryPolicy,
+      recorded: Option[HistoryCutoff],
+      pivot: BlockHeader,
+      reader: com.chipprbots.ethereum.domain.BlockchainReader
+  ): AtHandOff =
     atHandOff(
-      appState.historyPolicy,
-      appState.getHistoryCutoff(),
+      policy,
+      recorded,
       pivot,
       hash => reader.getBlockHeaderByHash(com.chipprbots.ethereum.domain.BlockHash(hash)),
       header => reader.getBlockBodyByHash(header.hash).isDefined && reader.hasReceipts(header.hash)
@@ -151,21 +175,42 @@ object PivotCutoff:
     * block by block and the hand-off is retried on every hold tick; the hand-off's write; the intent's write.
     */
   final class HandOff(appState: AppStateStorage, reader: com.chipprbots.ethereum.domain.BlockchainReader):
-    private var decided: Option[((ByteString, Option[HistoryCutoff], HistoryPolicy), AtHandOff)] = None
+    import HandOff.{Decided, Key}
+    private var decided: Option[Decided] = None
 
     /** The cutoff the datadir recorded, if any. */
     def recorded: Option[HistoryCutoff] = appState.getHistoryCutoff()
 
+    /** What the decision at `pivot` is taken on, as it is now. */
+    def key(pivot: BlockHeader): Key = Key(pivot.hash.value, recorded, appState.historyPolicy)
+
+    /** The decision at `pivot` already taken on what is on disk now, if any. */
+    def known(pivot: BlockHeader): Option[AtHandOff] =
+      val now = key(pivot)
+      decided.collect { case Decided(on, decision) if on == now => decision }
+
+    /** Whether deciding at `pivot` may walk more than [[InlineWalkBlocks]] blocks ([[PivotCutoff.walksFar]]). */
+    def walksFar(pivot: BlockHeader): Boolean = PivotCutoff.walksFar(appState.historyPolicy, recorded, pivot)
+
     /** [[atHandOff]] at `pivot`, decided again only when what it is decided on changes (the intent's write among it).
+      * On the caller's thread: for a decision that [[walksFar]], take [[decision]] off it and [[settle]] its result.
       */
     def decide(pivot: BlockHeader): AtHandOff =
-      val key = (pivot.hash.value, recorded, appState.historyPolicy)
-      decided match
-        case Some((on, decision)) if on == key => decision
-        case _ =>
-          val decision = atHandOff(appState, pivot, reader)
-          decided = Some((key, decision))
-          decision
+      known(pivot).getOrElse {
+        val decision = (this.decision(pivot))().decision
+        settle(Decided(key(pivot), decision))
+        decision
+      }
+
+    /** The decision at `pivot`, to be run on another thread: what it is decided on is read here, on the caller's, and
+      * the thunk reads only the chain reader. Its result is given back with [[settle]].
+      */
+    def decision(pivot: BlockHeader): () => Decided =
+      val on = key(pivot)
+      () => Decided(on, onStores(on.policy, on.recorded, pivot, reader))
+
+    /** A decision taken (here or off the thread). It is used only while what it was taken on is what is on disk. */
+    def settle(result: Decided): Unit = decided = Some(result)
 
     /** [[handOffRecords]] of the decision at `pivot`, for the hand-off's synced write. */
     def records(pivot: BlockHeader): DataSourceBatchUpdate =
@@ -178,3 +223,11 @@ object PivotCutoff:
 
     /** The intent, written here ([[HistoryIntent.write]]). */
     def write(cutoff: HistoryCutoff, by: String): HistoryIntent.Recorded = HistoryIntent.write(appState, cutoff, by)
+
+  object HandOff:
+
+    /** What a decision is taken on: the pivot's hash, the recorded cutoff, the policy. */
+    final case class Key(pivotHash: ByteString, recorded: Option[HistoryCutoff], policy: HistoryPolicy)
+
+    /** A decision and what it was taken on. */
+    final case class Decided(on: Key, decision: AtHandOff)

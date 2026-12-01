@@ -18,6 +18,8 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinat
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
 import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+import com.chipprbots.ethereum.db.storage.history.HistoryPolicy
+import com.chipprbots.ethereum.db.storage.history.PivotCutoff
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.Tags.*
@@ -84,6 +86,10 @@ class SNAPIdleTotalitySpec
     MinPivotBlock(BigInt(5)),
     RecordHistoryCutoff(intentCutoff, intentAnswers.ref),
     HistoryCutoffRecorded(HistoryIntent.Recorded(intentCutoff, "idle totality", None)),
+    HistoryHandOffDecided(
+      PivotCutoff.HandOff.Decided(PivotCutoff.HandOff.Key(hash, None, HistoryPolicy.Pivot), PivotCutoff.AtHandOff.Keep)
+    ),
+    HistoryHandOffWalkFailed(new RuntimeException("idle totality")),
     BootstrapComplete(None),
     PivotBootstrapFailed("idle totality"),
     RetrySnapSyncStart,

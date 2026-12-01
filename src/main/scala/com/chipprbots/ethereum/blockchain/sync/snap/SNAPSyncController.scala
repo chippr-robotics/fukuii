@@ -682,6 +682,11 @@ private class SNAPSyncControllerImpl(
         case HistoryCutoffRecorded(recorded) =>
           ctx.log.debug("Dropping the answer to a history intent in idle: {}", recorded.cutoff.describe)
           Behaviors.same
+        // The hand-off's walk of held history: `idle` starts none, so nothing waits on it
+        case _: HistoryHandOffDecided =>
+          ctx.log.debug("Dropping a history walk's decision in idle"); Behaviors.same
+        case HistoryHandOffWalkFailed(cause) =>
+          ctx.log.warn("Dropping a failed history walk in idle: {}", cause.toString); Behaviors.same
 
         // ── Unexpected bootstrap signals (should not arrive before sync starts) ────────
         case _: BootstrapComplete =>
@@ -953,6 +958,11 @@ private class SNAPSyncControllerImpl(
       // routed in every state, by `withHistoryIntent`)
       case HistoryCutoffRecorded(recorded) =>
         onHistoryCutoffRecorded(recorded)
+      // the hand-off's walk of held history, made off this thread, and held for as the intent is
+      case HistoryHandOffDecided(decided) =>
+        onHistoryHandOffDecided(decided)
+      case HistoryHandOffWalkFailed(cause) =>
+        onHistoryHandOffWalkFailed(cause)
       // Path publish in flight: only its own messages and status/progress queries are served; stale SNAP responses,
       // tickers and peer churn are dropped (the publish is terminal — nothing here can change the anchored state).
       case PathPublishProgress(a, st) =>
@@ -1272,6 +1282,16 @@ object SNAPSyncController:
   final private[snap] case class HistoryCutoffRecorded(
       recorded: com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded
   ) extends Command
+
+  /** The hand-off's decision of history at its pivot, from a walk of held history made off this actor's thread
+    * (`PivotCutoff.InlineWalkBlocks`).
+    */
+  final private[snap] case class HistoryHandOffDecided(
+      decided: com.chipprbots.ethereum.db.storage.history.PivotCutoff.HandOff.Decided
+  ) extends Command
+
+  /** That walk could not be made: the store failed under it. */
+  final private[snap] case class HistoryHandOffWalkFailed(cause: Throwable) extends Command
 
   /** Bootstrap-by-hash variant of `StartRegularSyncBootstrap`. Used when the CL drives sync and we know the head hash
     * but not its block number — `PivotHeaderBootstrap` then fetches by `GetBlockHeaders(Right(hash))`. Closes #1207.

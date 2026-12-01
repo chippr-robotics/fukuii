@@ -611,9 +611,32 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
   implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = scaled(Span(20, Seconds)), interval = scaled(Span(50, Millis)))
 
-  /** Every synced write, as the AppState keys it upserts. */
+  /** A receipt read held until `release`: `entered` once one is held. */
+  final class Gate:
+    val entered = new java.util.concurrent.CountDownLatch(1)
+    val release = new java.util.concurrent.CountDownLatch(1)
+
+  /** Every synced write, as the AppState keys it upserts; and receipt reads held at a gate, when one is set. */
   final class Recording extends EphemDataSource(Map.empty):
     val synced = new ConcurrentLinkedQueue[Set[String]]()
+    @volatile private var gate: Option[Gate] = None
+
+    /** From now on every receipt read waits for the gate's release (at most 30 s). */
+    def gateReceipts(): Gate =
+      val g = new Gate
+      gate = Some(g)
+      g
+
+    override def get(
+        namespace: com.chipprbots.ethereum.db.dataSource.DataSource.Namespace,
+        key: com.chipprbots.ethereum.db.dataSource.DataSource.Key
+    ): Option[com.chipprbots.ethereum.db.dataSource.DataSource.Value] =
+      if namespace == Namespaces.ReceiptsNamespace then
+        gate.foreach { g =>
+          g.entered.countDown()
+          val _ = g.release.await(30, java.util.concurrent.TimeUnit.SECONDS)
+        }
+      super.get(namespace, key)
     override def updateSync(dataSourceUpdates: Seq[DataUpdate]): Unit =
       val keys = dataSourceUpdates.flatMap {
         case DataSourceUpdate(ns, _, upserts) if ns == Namespaces.AppStateNamespace =>
@@ -633,7 +656,11 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
   /** A chain whose blocks all carry the state root the sync ends on (the pivot's is the one that is read). */
   private val chain: Vector[Block] =
     BlockHelpers.genesis +: BlockHelpers
-      .generateChain(30, BlockHelpers.genesis, b => b.copy(header = b.header.copy(stateRoot = TrieRoot(root))))
+      .generateChain(
+        PivotCutoff.InlineWalkBlocks + 50,
+        BlockHelpers.genesis,
+        b => b.copy(header = b.header.copy(stateRoot = TrieRoot(root)))
+      )
       .toVector
 
   class Fixture extends EphemBlockchainTestSetup with TestSyncConfig:
@@ -798,6 +825,31 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     finally
       logger.detachAppender(appender)
       logger.setLevel(before)
+
+  it should "walk a long held range off its own thread, serving status meanwhile, and hand off on its decision [hash layout]" taggedAs UnitTest in new Fixture:
+    // beacon W3: a re-SNAP whose pivot is far above the cutoff walks every block between, which is not done on the
+    // SNAP actor's thread
+    val far = PivotCutoff.InlineWalkBlocks + 40
+    headersFromGenesis(far)
+    appStateStorage.recordHistoryCutoff(anchoredOn(10)).commit()
+    appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
+    (11 to far).foreach { n =>
+      blockchainWriter.storeBlockBody(chain(n).hash, chain(n).body).and(blockchainWriter.storeReceipts(chain(n).hash, Nil)).commit()
+    }
+    val gate = recording.gateReceipts()
+    try
+      val snap = startSnap(far)
+      // the walk is held on its first receipt read
+      gate.entered.await(20, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+      val status = testKit.createTestProbe[SyncProtocol.Status]()
+      snap ! SNAPSyncController.GetStatus(status.ref)
+      status.expectMessageType[SyncProtocol.Status](5.seconds)
+      appStateStorage.isSnapSyncDone() shouldBe false
+    finally gate.release.countDown()
+    // every block from the cutoff to the pivot is held on its chain: the cutoff stays, and the hand-off goes on
+    awaitFinalized(far)
+    appStateStorage.getHistoryCutoff() shouldBe Some(anchoredOn(10))
+    appStateStorage.isSnapSyncDone() shouldBe true
 
 /** Spec 018 T334, the hand-off itself on the unified layout: a SNAP controller with its [[SyncHandoff]] samples the
   * rows it wrote, holds for the window below the pivot, and writes `pivot`'s cutoff in the one synced write that

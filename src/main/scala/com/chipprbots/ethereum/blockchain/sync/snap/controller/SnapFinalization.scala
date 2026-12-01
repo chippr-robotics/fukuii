@@ -146,8 +146,11 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
   // spec 018 C9 d1a: a re-SNAP's raise of the history cutoff, sent through the intent and not yet on disk, and the hold
   // ticks it has waited. The hand-off waits for it (historySettled).
   private var cutoffIntent: Option[(HistoryCutoff, Int)] = None
-  // Whether the header hold's tick is kept for history (an intent above), so that every way out of it ends that hold
+  // Whether the header hold's tick is kept for history (an intent above, or the walk below), so that every way out of
+  // it ends that hold
   private var historyHeld: Boolean = false
+  // A decision of history that walks far, taken off this actor's thread: what it is taken on, while it is in flight
+  private var historyWalk: Option[PivotCutoff.HandOff.Key] = None
   // What the hand-off writes of history, decided once per pivot (PivotCutoff.HandOff)
   private lazy val historyHandOff = new PivotCutoff.HandOff(stateIngest.appState, stateIngest.chainReader)
 
@@ -268,6 +271,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     windowRestarts = 0
     historyHeld = false
     cutoffIntent = None
+    historyWalk = None
     if headerHold.isDefined then
       headerHold = None
       timers.cancel(SNAPSyncController.HeaderHoldTimerKey)
@@ -775,7 +779,14 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     *     it itself: a route that lost it is a fault to see, not a reason to hold the hand-off for ever.
     */
   private[snap] def historySettled(pivotHeader: BlockHeader): Boolean =
-    historyHandOff.decide(pivotHeader) match
+    historyHandOff.known(pivotHeader) match
+      case None if historyHandOff.walksFar(pivotHeader) =>
+        walkOffThisThread(pivotHeader)
+        false
+      case known => settledOn(pivotHeader, known.getOrElse(historyHandOff.decide(pivotHeader)))
+
+  private def settledOn(pivotHeader: BlockHeader, decision: PivotCutoff.AtHandOff): Boolean =
+    decision match
       case PivotCutoff.AtHandOff.Raise(cutoff) =>
         cutoffIntent match
           case Some((pending, ticks)) if pending == cutoff && ticks + 1 >= SnapFinalization.IntentTicks =>
@@ -826,6 +837,40 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
       case _ =>
         releaseHistoryHold()
         true
+
+  /** The decision at this pivot when it walks far ([[PivotCutoff.InlineWalkBlocks]]): walked on the blocking
+    * dispatcher, once for what it is taken on, its result piped back ([[onHistoryHandOffDecided]]). The hand-off is
+    * held meanwhile on the header hold's tick, which finds it in flight and waits; status and progress are served.
+    */
+  private def walkOffThisThread(pivotHeader: BlockHeader): Unit =
+    val on = historyHandOff.key(pivotHeader)
+    if !historyWalk.contains(on) then
+      historyWalk = Some(on)
+      ctx.log.info(
+        s"[HISTORY] re-SNAP at pivot ${pivotHeader.number}: walking the held history down to the recorded cutoff " +
+          s"${historyHandOff.recorded.fold("none")(_.describe)} off this actor's thread before the hand-off"
+      )
+      val work = historyHandOff.decision(pivotHeader)
+      val blockingEc = ctx.system.dispatchers.lookup(org.apache.pekko.actor.typed.DispatcherSelector.blocking())
+      ctx.pipeToSelf(scala.concurrent.Future(work())(using blockingEc)) {
+        case scala.util.Success(decided) => HistoryHandOffDecided(decided)
+        case scala.util.Failure(cause)   => HistoryHandOffWalkFailed(cause)
+      }
+    holdForHistory(pivotHeader.hash.value)
+
+  /** The walk's decision: kept for what it was taken on, and finalisation again at once if the hand-off waits on it. */
+  private[snap] def onHistoryHandOffDecided(decided: PivotCutoff.HandOff.Decided): Behavior[Command] =
+    historyHandOff.settle(decided)
+    if historyWalk.contains(decided.on) then
+      historyWalk = None
+      pivotBlock.map(p => finalizeSnapSync(p, pathPublished = pathPublishedFor.contains(p))).getOrElse(Behaviors.same)
+    else Behaviors.same
+
+  /** The walk could not be made: a store failed under it, which another walk does not mend. Thrown, as the sample's. */
+  private[snap] def onHistoryHandOffWalkFailed(cause: Throwable): Behavior[Command] =
+    historyWalk = None
+    ctx.log.error("[HISTORY] the walk of held history at the hand-off could not be made: the store failed under it", cause)
+    throw cause
 
   /** The header hold's tick, for history the hand-off waits on (as [[holdForTheWindow]] keeps it for the window). */
   private def holdForHistory(pivotHash: ByteString): Unit =
