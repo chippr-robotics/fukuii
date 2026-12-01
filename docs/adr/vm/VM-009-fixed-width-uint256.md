@@ -6,7 +6,7 @@
 
 **Deciders**: Chippr Robotics LLC Engineering Team (spec 021; reviews by forge, beacon and mithril)
 
-**Spec**: [`specs/021-fixed-width-uint256/`](../../../specs/021-fixed-width-uint256/spec.md). The research is in
+**Spec**: [`specs/021-fixed-width-uint256/`](https://github.com/chippr-robotics/fukuii/tree/staging/specs/021-fixed-width-uint256). The research is in
 `research.md` (R-1 to R-17), the layout and kernels in `data-model.md`, and the gates in `quickstart.md`.
 
 ## Context
