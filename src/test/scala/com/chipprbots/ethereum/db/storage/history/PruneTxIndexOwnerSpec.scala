@@ -135,14 +135,19 @@ class PruneTxIndexOwnerSpec extends AnyFlatSpec with Matchers:
     it should s"build and write each batch inside the lock, and never inside the per-block insert lock $tag" taggedAs UnitTest in new Node(
       pathLive
     ):
-      var inside = 0
+      val taken = scala.collection.mutable.ArrayBuffer.empty[String]
       val checking: HistoryLock = new HistoryLock:
         def held[A](what: String)(body: => A): A =
           lock.held(what) {
-            inside += 1
+            taken += what
             headMoveLockHeld shouldBe true
             com.chipprbots.ethereum.ledger.ChainInsertLock.heldByCurrentThread shouldBe false
             body
           }
       prune(pruner(checking))
-      inside should be >= 5 // the intent, each batch, the end write
+      // the intent first, each batch, the end write last: each one of them took the lock, not only the batches
+      taken.head shouldBe "the history prune's intent"
+      taken.last shouldBe "the end of the history prune"
+      taken.count(_ == "the history prune's intent") shouldBe 1
+      taken.count(_ == "the end of the history prune") shouldBe 1
+      taken.count(_ == "a batch of the history prune") should be >= 3
