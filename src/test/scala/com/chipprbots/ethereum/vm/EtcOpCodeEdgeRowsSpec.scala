@@ -24,6 +24,11 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *     `subGasCapDivisor` is `None`).
   *   - F05 (C15): the Olympia opcodes on the ETC table: MCOPY, CLZ, BASEFEE, TLOAD and TSTORE.
   *
+  * RP-2 added, at S0 level (landing in S1's tests-first commit, as S0 has merged):
+  *   - F08 and L10's opcode half: SHL, SHR and SAR on every shift, on each era from Agharta on (ShiftOpcodeRows);
+  *   - F09: EXP's charged gas on every era, 10 per exponent byte to Homestead and 50 from EIP-160 on;
+  *   - P23: NUMBER, GASLIMIT, DIFFICULTY, CHAINID and BASEFEE at ETC mainnet and Mordor magnitudes.
+  *
   * Pins: today's values, captured on the pre-swap tree, unchanged through S1 to S4.
   */
 // scalastyle:off magic.number
@@ -188,4 +193,119 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
         (stored.gas - loaded.gas) shouldBe 100
       }
     words(run(TLOAD, operands(Max)).stack) shouldBe Seq(Zero)
+  }
+
+  // ── F08 and L10 (RP-2): SHL, SHR and SAR on every shift, on each era from Agharta on ─────────────────────────────
+
+  test("F08 the eras from Agharta on are Agharta, Phoenix, Magneto, Mystique, Spiral and Olympia", UnitTest, VMTest) {
+    import EtcForkMatrix.*
+    ShiftOpcodeRows.etcFromAgharta.map(_.name) shouldBe Seq(Agharta, Phoenix, Magneto, Mystique, Spiral, Olympia).map(_.toString)
+    // Before Agharta the table has no shift opcodes (EIP-145 came to ETC with ECIP-1056).
+    for op <- ShiftOpcodeRows.ShiftOps do EtcForkMatrix.Atlantis.evmConfig.opCodeFor(op.code) shouldBe None
+  }
+
+  test("F08 SHL, SHR and SAR on ETC from Agharta: the shift set x F08's values against EIP-145's model", UnitTest, VMTest) {
+    val fails = ShiftOpcodeRows.f08Rows(ShiftOpcodeRows.etcFromAgharta)
+    assert(fails.isEmpty, fails.mkString("\n  ", "\n  ", ""))
+  }
+
+  test("F08 SHL, SHR and SAR on ETC from Agharta: >= 10^4 generated (shift, value) words against the model", UnitTest, VMTest) {
+    val result = com.chipprbots.ethereum.domain.UInt256DifferentialRows.runOp(ShiftOpcodeRows.f08PropertyEtc, 10_000L)
+    assert(result.failures.isEmpty, result.failures.mkString("\n  ", "\n  ", ""))
+    assert(result.cases >= 10_000L, s"${result.cases} cases ran")
+  }
+
+  test("L10 SHL, SHR and SAR on ETC from Agharta: 256 or more gives 0, or -1 for SAR of a negative", UnitTest, VMTest) {
+    val fails = ShiftOpcodeRows.l10OpcodeRows(ShiftOpcodeRows.etcFromAgharta)
+    assert(fails.isEmpty, fails.mkString("\n  ", "\n  ", ""))
+  }
+
+  // ── F09 (RP-2): EXP's charged gas on every era ────────────────────────────────────────────────────────────────
+
+  test("F09 EXP charges G_exp + G_expbyte x byteSize: 10 per byte to Homestead, 50 from EIP-160 on", UnitTest, VMTest) {
+    val GExp = BigInt(10)
+    // (exponent, its byte size) with the byte size written out, not computed by the code under test.
+    val exponents: Seq[(UInt256, Int)] = Seq(
+      Zero -> 0,
+      u(1) -> 1,
+      u(255) -> 1,
+      u(256) -> 2,
+      u(pow2(64) - 1) -> 8,
+      u(pow2(64)) -> 9,
+      u(pow2(128)) -> 17,
+      u(pow2(192)) -> 25,
+      Max -> 32
+    )
+    val perByte: Map[EtcForkMatrix.Era, BigInt] =
+      EtcForkMatrix.eras.map(e => e -> BigInt(if e == EtcForkMatrix.Frontier || e == EtcForkMatrix.Homestead then 10 else 50)).toMap
+    val base = u(3)
+    for
+      era <- EtcForkMatrix.eras
+      (exponent, byteSize) <- exponents
+    do
+      withClue(s"$era, EXP(3, ${exponent.toHexString}): ") {
+        val exp = era.evmConfig.opCodeFor(EXP.code)
+        exp shouldBe Some(EXP)
+        val out = exp.get.execute(state(era.evmConfig, era.header, operands(base, exponent)))
+        out.error shouldBe None
+        (StartGas - out.gas) shouldBe GExp + perByte(era) * byteSize
+        words(out.stack) shouldBe Seq(u(BigInt(3).modPow(exponent.toBigInt, pow2(256))))
+      }
+  }
+
+  // ── P23 (RP-2): the ETC header words ──────────────────────────────────────────────────────────────────────────
+
+  test("P23 NUMBER, GASLIMIT, DIFFICULTY, CHAINID and BASEFEE at ETC mainnet and Mordor magnitudes", UnitTest, VMTest) {
+    import com.chipprbots.ethereum.domain.BlockHeader
+    import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
+    import com.chipprbots.ethereum.domain.BlockNumber
+    import com.chipprbots.ethereum.domain.Difficulty
+    import com.chipprbots.ethereum.domain.GasAmount
+    import com.chipprbots.ethereum.utils.BlockchainConfig
+    def push(op: OpCode, config: EvmConfig, hdr: BlockHeader): Seq[UInt256] =
+      config.opCodeFor(op.code) shouldBe Some(op)
+      val out = op.execute(state(config, hdr))
+      out.error shouldBe None
+      (StartGas - out.gas) shouldBe 2
+      words(out.stack)
+    val mordor: BlockchainConfig =
+      BlockchainConfig.fromRawConfig(com.typesafe.config.ConfigFactory.load().getConfig("fukuii.blockchains.mordor"))
+    val mordorBlock = BigInt(12_000_000) // past Mordor's Spiral, 9,957,000
+    val mordorConfig = EvmConfig.forBlock(mordorBlock, mordor)
+
+    // (chain, config, chain id, number, gas limit, difficulty): today's magnitudes, then the uint64 and word edges.
+    val cases: Seq[(String, EvmConfig, BlockHeader, BigInt, BigInt, BigInt, BigInt)] =
+      val spiral = EtcForkMatrix.Spiral
+      val olympia = EtcForkMatrix.Olympia
+      Seq(
+        ("ETC Spiral", spiral, BigInt(61), spiral.block, BigInt(8_000_000), BigInt("2900000000000000")),
+        ("ETC Spiral", spiral, BigInt(61), BigInt(23_456_789), BigInt(60_000_000), pow2(63)),
+        ("ETC Spiral", spiral, BigInt(61), pow2(63), pow2(64) - 1, pow2(255)),
+        ("ETC Olympia (test block)", olympia, BigInt(61), olympia.block, BigInt(8_000_000), BigInt("2900000000000000"))
+      ).map((c, era, id, n, g, d) => (c, era.evmConfig, era.header, id, n, g, d)) ++ Seq(
+        ("Mordor", mordorConfig, EtcForkMatrix.Spiral.header, BigInt(63), mordorBlock, BigInt(8_000_000), BigInt(245_000)),
+        ("Mordor", mordorConfig, EtcForkMatrix.Spiral.header, BigInt(63), pow2(64) - 1, pow2(63), pow2(64) + 1)
+      )
+    for (chain, config, base, chainId, number, gasLimit, difficulty) <- cases do
+      withClue(s"$chain, number $number, gas limit $gasLimit, difficulty $difficulty: ") {
+        val hdr = base.copy(
+          number = BlockNumber(number),
+          gasLimit = GasAmount(gasLimit),
+          difficulty = Difficulty(difficulty)
+        )
+        push(NUMBER, config, hdr) shouldBe Seq(u(number))
+        push(GASLIMIT, config, hdr) shouldBe Seq(u(gasLimit))
+        // A PoW header, also at Olympia where it carries a base fee: DIFFICULTY reads the difficulty, not mixHash.
+        push(DIFFICULTY, config, hdr) shouldBe Seq(u(difficulty))
+        push(CHAINID, config, hdr) shouldBe Seq(u(chainId))
+      }
+    mordorConfig.blockchainConfig.chainId.value shouldBe 63
+
+    // BASEFEE at the Olympia test block (ECIP-1111), at the header's value and at large ones.
+    val olympia = EtcForkMatrix.Olympia
+    push(BASEFEE, olympia.evmConfig, olympia.header) shouldBe Seq(u(EtcForkMatrix.OlympiaBaseFee))
+    for fee <- Seq(BigInt(1), pow2(63), pow2(64) - 1, pow2(64), pow2(255), pow2(256) - 1) do
+      withClue(s"BASEFEE $fee: ") {
+        push(BASEFEE, olympia.evmConfig, olympia.header.copy(extraFields = HefPostOlympia(fee))) shouldBe Seq(u(fee))
+      }
   }
