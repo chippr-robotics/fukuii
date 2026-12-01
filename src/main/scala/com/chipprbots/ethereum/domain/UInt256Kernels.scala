@@ -262,3 +262,386 @@ private[ethereum] object UInt256Kernels:
     else if a2 != 0L then 64 + java.lang.Long.numberOfLeadingZeros(a2)
     else if a1 != 0L then 128 + java.lang.Long.numberOfLeadingZeros(a1)
     else 192 + java.lang.Long.numberOfLeadingZeros(a0)
+
+  // ── Array kernels: the scratch layout (§2.2) ────────────────────────────────────────────────────────────────────
+
+  /** The fixed scratch of the heavy kernels, in limbs: `un` [0, 9), `vn` [9, 13), `qt` [13, 18), `prod` [18, 26).
+    * A larger layout is a data-model change that needs RP-2's three reviewers to re-sign (data-model §2.2).
+    */
+  final val ScratchLimbs = 26
+
+  /** `un`: the normalised dividend plus one top limb (9: MULMOD's 8-limb product + 1); the remainder after D8. */
+  final val Un = 0
+
+  /** `vn`: the divisor (4 limbs), normalised in place by the long division. */
+  final val Vn = 9
+
+  /** `qt`: the quotient (5 limbs), written only by `div` and `sdiv` (`storeQ`). */
+  final val Qt = 13
+
+  /** `prod`: MULMOD's 512-bit product (8 limbs); ADDMOD's reduced a′ at [18, 22) and b′ at [22, 26) (§3.2). */
+  final val Prod = 18
+
+  /** ADDMOD's b′, the upper half of `prod`. */
+  final val Prod2 = 22
+
+  /** EXP's accumulator, in `un` [4, 8); its base is in `un` [0, 4) (R-2). */
+  final val ExpAcc = 4
+
+  /** The significant limbs of s[off, off + len): one past the highest non-zero limb, or 0. */
+  def significantLimbs(s: Array[Long], off: Int, len: Int): Int =
+    var n = len
+    while n > 0 && s(off + n - 1) == 0L do n -= 1
+    n
+
+  /** Unsigned compare of the n-limb numbers at s[a, a + n) and s[b, b + n): −1, 0 or 1. */
+  def compareLimbs(s: Array[Long], a: Int, b: Int, n: Int): Int =
+    var i = n - 1
+    var c = 0
+    while c == 0 && i >= 0 do
+      c = java.lang.Long.compareUnsigned(s(a + i), s(b + i))
+      i -= 1
+    if c < 0 then -1 else if c > 0 then 1 else 0
+
+  /** The 2-by-1 step: ⌊(u1·2^64 + u0) / v⌋ for a normalised v (top bit set) and u1 < v unsigned, so the quotient fits
+    * 64 bits. Hacker's Delight `divlu`: two 64/32 half-steps, each estimate corrected while it is too large and r̂ is
+    * below 2^32 (R-3, forge change 3: every comparison unsigned). The remainder is `u0 - q * v` (mod 2^64), exact
+    * because it is below v.
+    */
+  def divlu(u1: Long, u0: Long, v: Long): Long =
+    val b = 1L << 32
+    val vn1 = v >>> 32
+    val vn0 = v & 0xffffffffL
+    val un1 = u0 >>> 32
+    val un0 = u0 & 0xffffffffL
+    var q1 = java.lang.Long.divideUnsigned(u1, vn1)
+    var rhat = u1 - q1 * vn1
+    var again = true
+    while again do
+      if java.lang.Long.compareUnsigned(q1, b) >= 0 ||
+        java.lang.Long.compareUnsigned(q1 * vn0, (rhat << 32) | un1) > 0
+      then
+        q1 -= 1
+        rhat += vn1
+        again = java.lang.Long.compareUnsigned(rhat, b) < 0
+      else again = false
+    // The partial remainder (u1·2^32 + un1) − q1·v is below v, so 64-bit wrapping arithmetic is exact.
+    val un21 = (u1 << 32) + un1 - q1 * v
+    var q0 = java.lang.Long.divideUnsigned(un21, vn1)
+    rhat = un21 - q0 * vn1
+    again = true
+    while again do
+      if java.lang.Long.compareUnsigned(q0, b) >= 0 ||
+        java.lang.Long.compareUnsigned(q0 * vn0, (rhat << 32) | un0) > 0
+      then
+        q0 -= 1
+        rhat += vn1
+        again = java.lang.Long.compareUnsigned(rhat, b) < 0
+      else again = false
+    (q1 << 32) | q0
+
+  /** Knuth's Algorithm D (TAOCP vol. 2 §4.3.1; R-3) on 64-bit limbs, in the scratch `s` (§2.2).
+    *
+    * In: the dividend at s[src, src + len), len ≤ 8 (`src` is [[Un]] or [[Prod]]); the divisor at s[Vn, Vn + 4), not
+    * zero. Out: the remainder at s[Un, Un + 4); when `storeQ` (len ≤ 4: `div` and `sdiv` only) the quotient at
+    * s[Qt, Qt + 4). Every other reduction is remainder-only: each q̂ is used in D4–D6 and never stored, since an 8-limb
+    * dividend over a 1- to 3-limb divisor has 6 to 8 quotient digits (E17). `vn` and the rest of `un` are clobbered.
+    * Nothing is read before it is written, so the scratch may hold garbage on entry.
+    *
+    * Paths: a dividend below the divisor (quotient 0, remainder the dividend); a 1-limb divisor, the 2-by-1 chain with
+    * the dividend shifted as it is read; otherwise D1 normalise, D2–D7 per quotient limb, D8 unnormalise.
+    */
+  def udivrem(s: Array[Long], src: Int, len: Int, storeQ: Boolean): Unit =
+    val n = significantLimbs(s, Vn, 4)
+    val m = significantLimbs(s, src, len)
+    if storeQ then
+      s(Qt) = 0L
+      s(Qt + 1) = 0L
+      s(Qt + 2) = 0L
+      s(Qt + 3) = 0L
+      s(Qt + 4) = 0L
+    if m < n || (m == n && compareLimbs(s, src, Vn, n) < 0) then
+      // The dividend is below the divisor: quotient 0, remainder the dividend (m < n ≤ 4, or m == n ≤ 4).
+      var i = 0
+      while i < 4 do
+        s(Un + i) = if i < m then s(src + i) else 0L
+        i += 1
+    else if n == 1 then shortDivision(s, src, m, storeQ)
+    else longDivision(s, src, m, n, storeQ)
+
+  /** Division by a 1-limb divisor: the normalised divisor v′ = v << sh, and the dividend's limbs shifted left by sh as
+    * they are read (the sh = 0 guard, L09), each step a 2-by-1 [[divlu]] whose high half is the running remainder.
+    */
+  private def shortDivision(s: Array[Long], src: Int, m: Int, storeQ: Boolean): Unit =
+    val sh = java.lang.Long.numberOfLeadingZeros(s(Vn))
+    val v = s(Vn) << sh
+    var r = spillLeft(s(src + m - 1), sh) // the normalised dividend's top limb, below 2^sh ≤ v
+    var i = m - 1
+    while i >= 0 do
+      val d = (s(src + i) << sh) | (if i == 0 then 0L else spillLeft(s(src + i - 1), sh))
+      val q = divlu(r, d, v)
+      r = d - q * v
+      if storeQ then s(Qt + i) = q
+      i -= 1
+    s(Un) = r >>> sh
+    s(Un + 1) = 0L
+    s(Un + 2) = 0L
+    s(Un + 3) = 0L
+
+  /** Algorithm D proper, for an m-limb dividend over an n-limb divisor, 2 ≤ n ≤ m. */
+  private def longDivision(s: Array[Long], src: Int, m: Int, n: Int, storeQ: Boolean): Unit =
+    // D1: normalise. sh brings the divisor's top bit to bit 63; the dividend gains a top limb, un[m].
+    val sh = java.lang.Long.numberOfLeadingZeros(s(Vn + n - 1))
+    var i = n - 1
+    while i > 0 do
+      s(Vn + i) = (s(Vn + i) << sh) | spillLeft(s(Vn + i - 1), sh)
+      i -= 1
+    s(Vn) = s(Vn) << sh
+    // Top down, so that src == Un is safe: un[i] reads src[i] and src[i - 1], neither yet overwritten.
+    s(Un + m) = spillLeft(s(src + m - 1), sh)
+    i = m - 1
+    while i > 0 do
+      s(Un + i) = (s(src + i) << sh) | spillLeft(s(src + i - 1), sh)
+      i -= 1
+    s(Un) = s(src) << sh
+
+    val vTop = s(Vn + n - 1)
+    val vNext = s(Vn + n - 2)
+    var j = m - n
+    while j >= 0 do
+      // D3: estimate q̂ from the top two limbs of the window; un[j + n] ≤ vTop holds throughout.
+      val ujn = s(Un + j + n)
+      val ujn1 = s(Un + j + n - 1)
+      val ujn2 = s(Un + j + n - 2)
+      var qhat = 0L
+      var rhat = 0L
+      var rhatOverflow = false
+      if ujn == vTop then
+        // ⌊(ujn·2^64 + ujn1) / vTop⌋ ≥ 2^64: start from 2^64 − 1, with r̂ = ujn1 + vTop, which may reach 2^64.
+        qhat = -1L
+        rhat = ujn1 + vTop
+        rhatOverflow = java.lang.Long.compareUnsigned(rhat, ujn1) < 0
+      else
+        qhat = divlu(ujn, ujn1, vTop)
+        rhat = ujn1 - qhat * vTop
+      // Correct while q̂·v[n−2] > r̂·2^64 + u[j+n−2] (a 128-bit compare), stopping once r̂ ≥ 2^64 (L08, L12).
+      var correcting = !rhatOverflow
+      while correcting do
+        val ph = Math.unsignedMultiplyHigh(qhat, vNext)
+        val pl = qhat * vNext
+        if java.lang.Long.compareUnsigned(ph, rhat) > 0 ||
+          (ph == rhat && java.lang.Long.compareUnsigned(pl, ujn2) > 0)
+        then
+          qhat -= 1
+          val r2 = rhat + vTop
+          correcting = java.lang.Long.compareUnsigned(r2, rhat) >= 0 // a carry out means r̂ ≥ 2^64: stop
+          rhat = r2
+        else correcting = false
+      // D4: un[j, j + n] −= q̂ · vn[0, n).
+      var mulCarry = 0L
+      var borrow = 0L
+      i = 0
+      while i < n do
+        val vi = s(Vn + i)
+        val pl = qhat * vi
+        val pl2 = pl + mulCarry
+        mulCarry = Math.unsignedMultiplyHigh(qhat, vi) + ltU(pl2, pl)
+        val t = s(Un + i + j)
+        val d1 = t - pl2
+        val d2 = d1 - borrow
+        borrow = ltU(t, pl2) | ltU(d1, borrow)
+        s(Un + i + j) = d2
+        i += 1
+      val top = s(Un + j + n)
+      val top1 = top - mulCarry
+      s(Un + j + n) = top1 - borrow
+      // D5, D6: a borrow out of the window means q̂ was one too large: add the divisor back (L07).
+      if (ltU(top, mulCarry) | ltU(top1, borrow)) != 0L then
+        qhat -= 1
+        var carry = 0L
+        i = 0
+        while i < n do
+          val t = s(Un + i + j)
+          val s1 = t + s(Vn + i)
+          val s2 = s1 + carry
+          carry = ltU(s1, t) | ltU(s2, s1)
+          s(Un + i + j) = s2
+          i += 1
+        s(Un + j + n) = s(Un + j + n) + carry // the carry out cancels the borrow
+      if storeQ then s(Qt + j) = qhat
+      j -= 1
+
+    // D8: unnormalise the remainder, un[0, n), into the low limbs; it is below the divisor, so un[n] is zero.
+    i = 0
+    while i < n - 1 do
+      s(Un + i) = (s(Un + i) >>> sh) | spillRight(s(Un + i + 1), sh)
+      i += 1
+    s(Un + n - 1) = s(Un + n - 1) >>> sh
+    i = n
+    while i < 4 do
+      s(Un + i) = 0L
+      i += 1
+
+  // ── Array kernels: the members built on Algorithm D (§3) ────────────────────────────────────────────────────────
+
+  /** Writes the divisor or modulus limbs into `vn`. */
+  inline def setDivisor(s: Array[Long], v0: Long, v1: Long, v2: Long, v3: Long): Unit =
+    s(Vn) = v0
+    s(Vn + 1) = v1
+    s(Vn + 2) = v2
+    s(Vn + 3) = v3
+
+  /** Writes a dividend into `un` [0, 4). */
+  inline def setDividend(s: Array[Long], u0: Long, u1: Long, u2: Long, u3: Long): Unit =
+    s(Un) = u0
+    s(Un + 1) = u1
+    s(Un + 2) = u2
+    s(Un + 3) = u3
+
+  /** Unsigned u / v (`storeQ`: quotient at s[Qt, Qt + 4)) or u mod v (remainder at s[Un, Un + 4)), for v ≠ 0. */
+  def divmod(
+      s: Array[Long],
+      u0: Long,
+      u1: Long,
+      u2: Long,
+      u3: Long,
+      v0: Long,
+      v1: Long,
+      v2: Long,
+      v3: Long,
+      storeQ: Boolean
+  ): Unit =
+    setDividend(s, u0, u1, u2, u3)
+    setDivisor(s, v0, v1, v2, v3)
+    udivrem(s, Un, 4, storeQ)
+
+  /** MULMOD (§3.1; R-4), for N ≠ 0: the full 512-bit product a·b into `prod`, then reduced by Algorithm D,
+    * remainder-only (8 by n, or 4 by n when the high half is zero: [[udivrem]] counts the significant limbs). No limb is
+    * dropped before the reduction (E17). The result is at s[Un, Un + 4).
+    */
+  def mulmod(
+      s: Array[Long],
+      a0: Long,
+      a1: Long,
+      a2: Long,
+      a3: Long,
+      b0: Long,
+      b1: Long,
+      b2: Long,
+      b3: Long,
+      n0: Long,
+      n1: Long,
+      n2: Long,
+      n3: Long
+  ): Unit =
+    // The operands sit in un and vn while the schoolbook 4 × 4 accumulates into prod.
+    setDividend(s, a0, a1, a2, a3)
+    setDivisor(s, b0, b1, b2, b3)
+    var k = 0
+    while k < 8 do
+      s(Prod + k) = 0L
+      k += 1
+    var i = 0
+    while i < 4 do
+      val ai = s(Un + i)
+      var carry = 0L
+      var j = 0
+      while j < 4 do
+        val bj = s(Vn + j)
+        val lo = ai * bj
+        val t = s(Prod + i + j)
+        val l2 = lo + t
+        val l3 = l2 + carry
+        // a_i·b_j + t + carry ≤ 2^128 − 1, so the high half cannot overflow.
+        carry = Math.unsignedMultiplyHigh(ai, bj) + ltU(l2, lo) + ltU(l3, l2)
+        s(Prod + i + j) = l3
+        j += 1
+      s(Prod + i + 4) = carry
+      i += 1
+    setDivisor(s, n0, n1, n2, n3)
+    udivrem(s, Prod, 8, storeQ = false)
+
+  /** ADDMOD (§3.2; R-4), for N ≠ 0: a′ = a mod N into `prod` [18, 22), b′ = b mod N into [22, 26), both by Algorithm D
+    * remainder-only (an operand below N comes back unchanged); then s = a′ + b′ with its carry kept, and s − N when
+    * there is a carry or s ≥ N. Exact, because a′ + b′ < 2N (E14–E16, L11). The result is at s[Un, Un + 4).
+    */
+  def addmod(
+      s: Array[Long],
+      a0: Long,
+      a1: Long,
+      a2: Long,
+      a3: Long,
+      b0: Long,
+      b1: Long,
+      b2: Long,
+      b3: Long,
+      n0: Long,
+      n1: Long,
+      n2: Long,
+      n3: Long
+  ): Unit =
+    divmod(s, a0, a1, a2, a3, n0, n1, n2, n3, storeQ = false)
+    s(Prod) = s(Un)
+    s(Prod + 1) = s(Un + 1)
+    s(Prod + 2) = s(Un + 2)
+    s(Prod + 3) = s(Un + 3)
+    divmod(s, b0, b1, b2, b3, n0, n1, n2, n3, storeQ = false) // vn is normalised by a reduction: rewritten here
+    s(Prod2) = s(Un)
+    s(Prod2 + 1) = s(Un + 1)
+    s(Prod2 + 2) = s(Un + 2)
+    s(Prod2 + 3) = s(Un + 3)
+    val x0 = s(Prod)
+    val x1 = s(Prod + 1)
+    val x2 = s(Prod + 2)
+    val x3 = s(Prod + 3)
+    val y0 = s(Prod2)
+    val y1 = s(Prod2 + 1)
+    val y2 = s(Prod2 + 2)
+    val y3 = s(Prod2 + 3)
+    val r0 = x0 + y0
+    val c0 = carryOut(x0, y0, r0)
+    val r1 = x1 + y1 + c0
+    val c1 = carryOut(x1, y1, r1)
+    val r2 = x2 + y2 + c1
+    val c2 = carryOut(x2, y2, r2)
+    val r3 = x3 + y3 + c2
+    val carry = carryOut(x3, y3, r3)
+    if carry != 0L || compareU(r0, r1, r2, r3, n0, n1, n2, n3) >= 0 then
+      // s − N mod 2^256: with a carry the true sum is s + 2^256, and s + 2^256 − N < N, so the wrap is exact.
+      val d0 = r0 - n0
+      val e0 = borrowOut(r0, n0, d0)
+      val d1 = r1 - n1 - e0
+      val e1 = borrowOut(r1, n1, d1)
+      val d2 = r2 - n2 - e1
+      val e2 = borrowOut(r2, n2, d2)
+      setDividend(s, d0, d1, d2, r3 - n3 - e2)
+    else setDividend(s, r0, r1, r2, r3)
+
+  /** EXP (R-2): base^e mod 2^256 by right-to-left square-and-multiply over the bits of e up to its bit length, every
+    * multiply truncated. The base is kept in `un` [0, 4) and the accumulator in `un` [4, 8) ([[ExpAcc]]); e = 0 leaves
+    * the accumulator at 1 (E19: 0^0 = 1).
+    */
+  def exp(s: Array[Long], a0: Long, a1: Long, a2: Long, a3: Long, e0: Long, e1: Long, e2: Long, e3: Long): Unit =
+    setDividend(s, a0, a1, a2, a3)
+    s(ExpAcc) = 1L
+    s(ExpAcc + 1) = 0L
+    s(ExpAcc + 2) = 0L
+    s(ExpAcc + 3) = 0L
+    val bits = 256 - numberOfLeadingZeros(e0, e1, e2, e3)
+    var i = 0
+    while i < bits do
+      val limb = i >>> 6
+      val e = if limb == 0 then e0 else if limb == 1 then e1 else if limb == 2 then e2 else e3
+      if ((e >>> (i & 63)) & 1L) != 0L then
+        mul(s(ExpAcc), s(ExpAcc + 1), s(ExpAcc + 2), s(ExpAcc + 3), s(Un), s(Un + 1), s(Un + 2), s(Un + 3)) {
+          (r0, r1, r2, r3) =>
+            s(ExpAcc) = r0
+            s(ExpAcc + 1) = r1
+            s(ExpAcc + 2) = r2
+            s(ExpAcc + 3) = r3
+        }
+      if i + 1 < bits then
+        mul(s(Un), s(Un + 1), s(Un + 2), s(Un + 3), s(Un), s(Un + 1), s(Un + 2), s(Un + 3))((r0, r1, r2, r3) =>
+          setDividend(s, r0, r1, r2, r3)
+        )
+      i += 1
