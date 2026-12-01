@@ -592,7 +592,11 @@ class SyncControllerSpec
     val other = RootActorPath(Address("pekko", "fukuii")) / "user" / "other-controller"
     SyncController.intentOfAnotherSnapSync(other / "snap-sync-3" / "$$a-adapter", controller, Some(live)) shouldBe false
     SyncController.intentOfAnotherSnapSync(controller / "pruner" / "$$a-adapter", controller, Some(live)) shouldBe false
-    SyncController.intentOfAnotherSnapSync(RootActorPath(Address("pekko", "fukuii")) / "system" / "testProbe-1", controller, None) shouldBe false
+    SyncController.intentOfAnotherSnapSync(
+      RootActorPath(Address("pekko", "fukuii")) / "system" / "testProbe-1",
+      controller,
+      None
+    ) shouldBe false
   }
 
   it should "drop a history intent answered to a SNAP sync it has replaced, and still route the live sync's" taggedAs (

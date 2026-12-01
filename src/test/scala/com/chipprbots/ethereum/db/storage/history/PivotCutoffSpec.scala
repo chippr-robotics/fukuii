@@ -426,7 +426,7 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
         case HistoryStartup.Outcome.Refuse(message) =>
           message should include("no longer holds the block the cutoff is anchored on")
           message should include(s"canonical block $P is now ${other(P).header.hashAsHexString}")
-          message should not include "The point is not on this chain"
+          (message should not).include("The point is not on this chain")
         case started => fail(s"not refused: $started")
       // a configured point with another hash is still the operator's wrong point
       val point = HistoryCutoff(P, main(P).hash.value)
@@ -605,8 +605,8 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
 /** Spec 018 T334, the hand-off itself on the hash layout: a SNAP controller ends a sync with `pivot` in force and
   * writes the cutoff in the final synced write with the done flag; a re-SNAP that must raise sends the intent through
   * its parent (SyncController routes it back to the sync's chain downloader), waits for it, and hands off after; an
-  * intent the parent never routes goes to the sync's live chain downloader directly (with none alive the sync writes
-  * it itself, bounded: `SnapFinalizationSpec`).
+  * intent the parent never routes goes to the sync's live chain downloader directly (with none alive the sync writes it
+  * itself, bounded: `SnapFinalizationSpec`).
   */
 class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike with Matchers with Eventually:
 
@@ -848,14 +848,17 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
   it should "walk a long held range off its own thread, serving status meanwhile, and hand off on its decision [hash layout]" taggedAs UnitTest in new Fixture:
     // beacon W3: a re-SNAP whose pivot is far above the cutoff walks every block between, which is not done on the
     // SNAP actor's thread
-    val far = PivotCutoff.InlineWalkBlocks + 40
+    val far: Int = PivotCutoff.InlineWalkBlocks + 40
     headersFromGenesis(far)
     appStateStorage.recordHistoryCutoff(anchoredOn(10)).commit()
     appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
     (11 to far).foreach { n =>
-      blockchainWriter.storeBlockBody(chain(n).hash, chain(n).body).and(blockchainWriter.storeReceipts(chain(n).hash, Nil)).commit()
+      blockchainWriter
+        .storeBlockBody(chain(n).hash, chain(n).body)
+        .and(blockchainWriter.storeReceipts(chain(n).hash, Nil))
+        .commit()
     }
-    val gate = recording.gateReceipts()
+    val gate: Gate = recording.gateReceipts()
     try
       val snap = startSnap(far)
       // the walk is held on its first receipt read

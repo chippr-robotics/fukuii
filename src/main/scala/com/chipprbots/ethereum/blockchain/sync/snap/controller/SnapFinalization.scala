@@ -766,17 +766,18 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
   // ---- `pivot`'s history cutoff at the hand-off (spec 018 C9 decision 1a) ----
 
   /** Whether the history cutoff the hand-off at this pivot depends on is settled. A raise
-    * ([[PivotCutoff.AtHandOff.Raise]]: a re-SNAP whose range from the recorded cutoff to this pivot is not held, with `pivot`) is written
-    * first, through the intent: sent to the parent, which routes it to this sync's chain downloader (V-B6), and held
-    * for on the header hold's tick until it is on disk. So a kill between the intent and the hand-off leaves a datadir
-    * that resumes: the cutoff raised, SNAP not done, and the next hand-off at this pivot finds nothing more to write.
+    * ([[PivotCutoff.AtHandOff.Raise]]: a re-SNAP whose range from the recorded cutoff to this pivot is not held, with
+    * `pivot`) is written first, through the intent: sent to the parent, which routes it to this sync's chain downloader
+    * (V-B6), and held for on the header hold's tick until it is on disk. So a kill between the intent and the hand-off
+    * leaves a datadir that resumes: the cutoff raised, SNAP not done, and the next hand-off at this pivot finds nothing
+    * more to write.
     *
     * '''The wait''': the acknowledgement ([[onHistoryCutoffRecorded]]) re-enters at once; every tick reads what is on
     * disk and sends the intent again. After [[SnapFinalization.IntentTicks]] unanswered ticks, at ERROR:
-    *   - with this sync's chain downloader alive, it is sent to the downloader directly, and the hand-off keeps waiting.
-    *     A write from here could land between that downloader's read of the floor and its store (V-B6);
-    *   - with none alive (none recorded, or the one recorded has stopped), nothing stores meanwhile, and the sync writes
-    *     it itself: a route that lost it is a fault to see, not a reason to hold the hand-off for ever.
+    *   - with this sync's chain downloader alive, it is sent to the downloader directly, and the hand-off keeps
+    *     waiting. A write from here could land between that downloader's read of the floor and its store (V-B6);
+    *   - with none alive (none recorded, or the one recorded has stopped), nothing stores meanwhile, and the sync
+    *     writes it itself: a route that lost it is a fault to see, not a reason to hold the hand-off for ever.
     */
   private[snap] def historySettled(pivotHeader: BlockHeader): Boolean =
     historyHandOff.known(pivotHeader) match
@@ -814,7 +815,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
                 )
                 // the hold for it stays until it is settled, so that the settled path below ends it (and its timer)
                 historyHandOff.write(cutoff, SnapFinalization.IntentWriter).refusal match
-                  case None => historySettled(pivotHeader)
+                  case None    => historySettled(pivotHeader)
                   case Some(_) =>
                     // never lowered: what is recorded stands, and the hand-off records nothing more
                     releaseHistoryHold()
@@ -869,7 +870,10 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
   /** The walk could not be made: a store failed under it, which another walk does not mend. Thrown, as the sample's. */
   private[snap] def onHistoryHandOffWalkFailed(cause: Throwable): Behavior[Command] =
     historyWalk = None
-    ctx.log.error("[HISTORY] the walk of held history at the hand-off could not be made: the store failed under it", cause)
+    ctx.log.error(
+      "[HISTORY] the walk of held history at the hand-off could not be made: the store failed under it",
+      cause
+    )
     throw cause
 
   /** The header hold's tick, for history the hand-off waits on (as [[holdForTheWindow]] keeps it for the window). */
@@ -883,9 +887,9 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     headerHold = Some(pivotHash)
     historyHeld = true
 
-  /** History is settled: a hold kept for it ends here, its timer with it, unless the window below the pivot still
-    * holds the hand-off (whose own end leaves it). Every settled path comes here: the intent acknowledged, written by
-    * the sync itself, or refused as lower than what is recorded.
+  /** History is settled: a hold kept for it ends here, its timer with it, unless the window below the pivot still holds
+    * the hand-off (whose own end leaves it). Every settled path comes here: the intent acknowledged, written by the
+    * sync itself, or refused as lower than what is recorded.
     */
   private def releaseHistoryHold(): Unit =
     cutoffIntent = None

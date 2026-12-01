@@ -274,10 +274,10 @@ object HistoryStartup:
         None
 
   /** `pivot` on a node that syncs from genesis after all (decision 1a): a SNAP-configured proof-of-work node with no
-    * snap peer within `pow-snap-peer-wait`, or a node of either kind with `do-snap-sync = false` whose checkpoint import
-    * did not happen (no file, a failed download or import). A chain with a terminal total difficulty reaches it by the
-    * second route. A full sync has no pivot: no anchor is recorded, and this run goes on as `none`. The WARN, once;
-    * None when `pivot` is not in force.
+    * snap peer within `pow-snap-peer-wait`, or a node of either kind with `do-snap-sync = false` whose checkpoint
+    * import did not happen (no file, a failed download or import). A chain with a terminal total difficulty reaches it
+    * by the second route. A full sync has no pivot: no anchor is recorded, and this run goes on as `none`. The WARN,
+    * once; None when `pivot` is not in force.
     */
   def pivotFallsBackToGenesis(appState: AppStateStorage): Option[String] =
     Option.when(appState.historyPolicy == HistoryPolicy.Pivot) {

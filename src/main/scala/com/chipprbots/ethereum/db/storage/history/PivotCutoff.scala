@@ -44,8 +44,8 @@ object PivotCutoff:
     */
   val InlineWalkBlocks: Int = 256
 
-  /** Whether [[atHandOff]] at `pivot` may walk more than [[InlineWalkBlocks]] blocks: `pivot` in force, a cutoff recorded,
-    * and the pivot that far above it. Every other decision reads nothing block by block.
+  /** Whether [[atHandOff]] at `pivot` may walk more than [[InlineWalkBlocks]] blocks: `pivot` in force, a cutoff
+    * recorded, and the pivot that far above it. Every other decision reads nothing block by block.
     */
   def walksFar(policy: HistoryPolicy, recorded: Option[HistoryCutoff], pivot: BlockHeader): Boolean =
     policy == HistoryPolicy.Pivot && recorded.exists(r => pivot.number.value - r.number >= InlineWalkBlocks)

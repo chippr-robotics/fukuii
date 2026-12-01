@@ -762,7 +762,8 @@ object SyncController:
       * sync's (it hands it to its downloader, or writes it with none), else this controller's backfill resumer; with
       * neither alive, written here. This actor spawns both, so with neither a live child no downloader can be storing
       * meanwhile: no check-then-act race. The answer goes to `replyTo` from whichever writes it. An intent from a SNAP
-      * sync that is not the live one is dropped, unanswered: its sender is gone or going ([[SyncController.intentOfAnotherSnapSync]]).
+      * sync that is not the live one is dropped, unanswered: its sender is gone or going
+      * ([[SyncController.intentOfAnotherSnapSync]]).
       */
     private def routeHistoryIntent(
         cutoff: com.chipprbots.ethereum.db.storage.history.HistoryCutoff,
