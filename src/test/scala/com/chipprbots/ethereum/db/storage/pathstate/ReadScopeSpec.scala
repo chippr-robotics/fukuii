@@ -25,7 +25,14 @@ class ReadScopeSpec extends AnyFlatSpec with Matchers with LayerChains:
   import PathStateTestKit.*
   import RecordReads.onThread
 
-  final private class Rig(blocks: Int = 8, reads: Int = 2, hops: Int = 1024, sharers: Int = 16):
+  final private class Rig(
+      blocks: Int = 8,
+      reads: Int = 2,
+      hops: Int = 1024,
+      sharers: Int = 16,
+      near: Int = 0,
+      nearReads: Int = 16
+  ):
     val source = new RecordReads.Watched
     val refused = new AtomicInteger(0)
     val built = new AtomicInteger(0)
@@ -38,7 +45,9 @@ class ReadScopeSpec extends AnyFlatSpec with Matchers with LayerChains:
           observer = observer,
           maxReadsBehindHead = reads,
           maxReverseHops = hops,
-          maxSharersPerBlockBehindHead = sharers
+          maxSharersPerBlockBehindHead = sharers,
+          nearHeadBlocks = near,
+          maxReadsNearHead = nearReads
         ),
         source = source
       )
@@ -412,6 +421,91 @@ class ReadScopeSpec extends AnyFlatSpec with Matchers with LayerChains:
       }
       inFlight shouldBe 0
     }
+
+  // B-616: the reads of blocks a few behind the head are not weighed against the deep ones
+
+  "The reads of blocks a few behind the head" should "be served beyond the cap of deep reads: eight traces at a head that moves (B-616)" taggedAs
+    (UnitTest, ConsensusTest) in {
+      // a trace of the head's block reads its parent's state: one behind. While a catch-up moves the head, each of eight
+      // traces is of another block, and they are in flight together. Five distinct blocks under a cap of four were the
+      // fifth refused with -32005 (EG-16, v0.13.30).
+      val rig = new Rig(blocks = 12, reads = 4, near = 8)
+      import rig.*
+      val letGo = new CountDownLatch(1)
+      val inside = new CountDownLatch(8)
+      // each enters after the one before it is in: the store builds no more than two reverse indexes at once and tells a
+      // third to ask again (B-598, #2183), and readers started together would race those builds
+      val entered = Vector.fill(8)(new CountDownLatch(1))
+      val readers = (0 until 8).map { i =>
+        val target = refs(refs.size - 2 - i) // anchor - 1 - i
+        onThread(s"trace $i of ${target.number}") {
+          if i > 0 then entered(i - 1).await(60, TimeUnit.SECONDS)
+          ReadScope.run {
+            chain.readThrough(state.readOnlyInScope(target), target)
+            entered(i).countDown()
+            inside.countDown()
+            letGo.await(60, TimeUnit.SECONDS)
+          }
+        }
+      }
+      try
+        inside.await(60, TimeUnit.SECONDS) shouldBe true
+        state.readsNearHeadInFlight shouldBe 8
+        // none of them took a deep permit
+        inFlight shouldBe 0
+        refused.get shouldBe 0
+      finally letGo.countDown()
+      readers.foreach(_.ended.get)
+      state.readsNearHeadInFlight shouldBe 0
+      refused.get shouldBe 0
+    }
+
+  it should "leave the deep reads their cap, and be bounded by a cap of their own" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val rig = new Rig(blocks = 12, reads = 2, near = 3, nearReads = 2)
+    import rig.*
+    val letGo = new CountDownLatch(1)
+    val inside = new CountDownLatch(4)
+    // two deep blocks, and two near ones: more than 2 of either would be refused
+    val entered = Vector.fill(4)(new CountDownLatch(1))
+    val readers = Seq(refs(2), refs(3), refs(refs.size - 2), refs(refs.size - 3)).zipWithIndex.map { (target, i) =>
+      onThread(s"read of ${target.number}") {
+        // in turn, as above: the builds of reverse indexes are bounded
+        if i > 0 then entered(i - 1).await(60, TimeUnit.SECONDS)
+        ReadScope.run {
+          chain.readThrough(state.readOnlyInScope(target), target)
+          entered(i).countDown()
+          inside.countDown()
+          letGo.await(60, TimeUnit.SECONDS)
+        }
+      }
+    }
+    try
+      inside.await(60, TimeUnit.SECONDS) shouldBe true
+      (inFlight, state.readsNearHeadInFlight) shouldBe (2, 2)
+      // a third deep block is refused, and a third near block is refused: each pool is full of its own
+      Seq(refs(4), refs(refs.size - 4)).foreach { target =>
+        val refusal = the[StateUnavailable] thrownBy ReadScope.run(state.readOnlyInScope(target))
+        refusal.askAgain shouldBe true
+      }
+      refused.get shouldBe 2
+      (inFlight, state.readsNearHeadInFlight) shouldBe (2, 2)
+    finally letGo.countDown()
+    readers.foreach(_.ended.get)
+    (inFlight, state.readsNearHeadInFlight) shouldBe (0, 0)
+  }
+
+  it should "be counted deep when the setting is 0, as before" taggedAs UnitTest in {
+    val rig = new Rig(blocks = 12, reads = 4, near = 0)
+    import rig.*
+    val target = refs(refs.size - 2)
+    ReadScope.run {
+      chain.readThrough(state.readOnlyInScope(target), target)
+      (inFlight, state.readsNearHeadInFlight) shouldBe (1, 0)
+    }
+  }
 
   "An execution that commits nothing, in a scope" should "run on the state of a block behind the head and write nothing" taggedAs
     (UnitTest, ConsensusTest) in {
