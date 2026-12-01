@@ -319,7 +319,7 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
 judge S8 (FR-006, FR-010).
 
 **Before code**:
-- [ ] T043 **BEFORE CODE (RP-3)** Record both sign-offs in D/plan.md Gates:
+- [x] T043 **BEFORE CODE (RP-3)** *(Signed with conditions 2026-12-01; the conditions and the rows they add are in D/plan.md Gates, RP-3, and bind T044–T054.)* Record both sign-offs in D/plan.md Gates:
   - [forge] signs `calcMemCost` in today's order with the exact sentinel (C9), `wordsForBytes`' `Long` path iff n < 2⁶³ (C11), and SLOAD/SSTORE converting once per method (C12);
   - [beacon] signs JUMP, BLOBHASH, CLZ, SAR and the tracer rendering.
 
@@ -343,7 +343,7 @@ S0's O and F rows and its trace goldens (T013–T018) already pin every call sit
   3. the `Long` sum, and > 2³¹−1 → the sentinel;
   4. ≤ memSize → 0;
   5. otherwise `c(m) − c(memSize)`.
-- [ ] T049 [US1] SLOAD and SSTORE in M/vm/OpCode.scala: one `toBigInt` per method, passed to `load`, `store`, `StorageKey`, `addressAndKey` and `BlockAccessRecorder.slot`. The reverse conversions are unchanged
+- [ ] T049 [US1] SLOAD and SSTORE in M/vm/OpCode.scala: one `toBigInt` per method, passed to `load`, `store`, `StorageKey` and `addressAndKey`; `BlockAccessRecorder.slot` keeps the `UInt256` offset (RP-3, forge C12). The reverse conversions are unchanged
 - [ ] T050 [US1] JUMP and JUMPI: `isJumpDestination` via `isValidInt`, in M/vm/OpCode.scala (after T049: same file)
 - [ ] T051 [US1] `wordsForBytes(UInt256)` in M/vm/package.scala, with its callers in M/vm/OpCode.scala: the `Long` path iff w1 = w2 = w3 = 0 and w0 ≥ 0, the `BigInt` path otherwise
 - [ ] T052 [P] [US1] In M/vm/WorldStateProxy.scala, `getBalance`'s `UInt256(a.balance)` becomes `a.balance` (P16)

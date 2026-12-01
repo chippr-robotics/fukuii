@@ -214,7 +214,7 @@ fixed-width one does. This plan adds rows L01–L09 (data-model §9), and RP-2 a
 | `toHexQuantity` (new member, S2) | `"0x"` + minimal lowercase hex, rendered from the limbs, with `"0x0"` for zero. Equal to `"0x" + toBigInt.toString(16)`. structLog uses it | S0 trace goldens |
 | `equals` | limbwise for a `UInt256`. **The cooperative branch is kept** as `other == this.toBigInt`: S6's first option, so `UInt256(0) == 0` stays true and the 709-site test tree needs no migration. Main has no cross-type compare (GT-1), so it allocates only in tests | P11, StackSpec:29 |
 | `hashCode` | **`BigInt.hashCode`, reproduced from the limbs without allocation** (S6's first option). For value v ≥ 0: v < 2³¹ → `v.toInt`; v < 2⁶³ → `(v ^ (v >>> 32)).toInt`; otherwise `BigInteger.hashCode`'s fold `h = 31·h + (m & 0xffffffffL)` over the big-endian 32-bit magnitude words without leading zeros. **VERIFY** the formula against the Scala 3.9 standard library source at S1; P11's ≥ 10⁷-case property (`hashCode == oracle.hashCode`) catches any slip | P11 |
-| `toSign` | **retired in S2.** Its only caller is SAR's `value.toSign >= 0` (part A row 47), which becomes `isNegative`, a test of the top bit of `w3`. It is a `BigInt` round trip the caller does not need (NG-2). From S1 to T054 it is fenced `// DC-3 allow: toSign` with the constants it uses, and listed with a sunset in R-15 (RP-2) | E28 |
+| `toSign` | **retired in S2.** Its only caller was SAR's `value.toSign >= 0` (part A row 47); #2205 (S1) already reads the sign from `w3` there, so S2's `isNegative` is a rename and `toSign` has no caller in main. It is a `BigInt` round trip the caller does not need (NG-2). From S1 to T054 it is fenced `// DC-3 allow: toSign` with the constants it uses, and listed with a sunset in R-15 (RP-2) | E28 |
 | `/` | **retired in S1 (D1).** Its one caller, `vm/EvmConfig.scala:322` (`UInt256.MaxValue / 2`, the memory-cost sentinel 2²⁵⁵−1), becomes a constant computed with `div`. Before deletion it is marked `@compileTimeOnly` and every hit is fixed (T032, mithril C3), because a leftover `a / b` would compile through `uint256ToBigInt` as `BigInt./` | P15 |
 | `MaxValue`, `Zero`, `One`, `Two`, `Size` | shared instances; `apply(Boolean)` returns `One`/`Zero` | — |
 
@@ -260,7 +260,7 @@ CanEqual` is dropped**: on Scala 3.9.0, `javap -p` on `UInt256$.class` showed `d
   - SSTORE: 9–11 per executed SSTORE at Phoenix and later (6 before; 11 ETC-reachable sites) → 4 *(GT-1 part B's
     re-derived figure, refreshed at RP-2; it said "about 9 to 12")*.
 
-  That one `BigInt` goes to `load`, `store`, `StorageKey`, `addressAndKey` and `BlockAccessRecorder.slot`. Row F03
+  That one `BigInt` goes to `load`, `store`, `StorageKey` and `addressAndKey`; `BlockAccessRecorder.slot` takes the `UInt256` (RP-3). Row F03
   pins the ETC SSTORE paths.
 - The reverse conversions (`UInt256(value)` and the `UInt256(currentValue).isZero` tests) stay as written.
 - GT-4 measures the remaining conversion cost after S2 and after S3: allocation by frame under `Storage`/`StorageKey`,
