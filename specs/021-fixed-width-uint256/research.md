@@ -884,3 +884,5 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 14 | S4 memory differential: sequences / operations / differences / wall time | — | — | — | — | |
 | 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | | |
 | 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | | |
+
+*(Reading the 2026-11-30 Sepolia catch-up profile, GT-1 part B §8a and §13 item 6, recorded at RP-2 on 2026-12-01: its `ByteUtils.toBigInt` and `BigInt <<` frames from `UInt256.apply(ByteString)` (MLOAD, CALLDATALOAD, SHA3, EXTCODEHASH, `Address.toUInt256`) are **S1's own target** (R-6's big-endian limb fold), not a T-005 item, so rows 4–8 at S1's tip include that saving. The same frames from the precompiles and `Fp` are NG-6, the RLP decoder's fold is outside 021, and `ProgramState.copy` is R-17's residual cost (row 11). The profile is Sepolia; S8 is judged on the ETC ranges.)*
