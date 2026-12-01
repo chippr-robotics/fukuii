@@ -671,6 +671,18 @@ private class SNAPSyncControllerImpl(
           replyTo ! SyncProtocol.Status.NotSyncing
           Behaviors.same
 
+        // ── spec 018 C9 d5 (a): history intents ───────────────────────────────────────
+        // An intent before SNAP starts: no chain downloader exists yet, so none stores meanwhile, and it is written
+        // here and answered (routeHistoryIntent). `withHistoryIntent` takes it first in every state; this arm is the
+        // same route, so `idle` stays total on its own.
+        case RecordHistoryCutoff(cutoff, replyTo) =>
+          routeHistoryIntent(cutoff, replyTo)
+          Behaviors.same
+        // The answer to an intent this sync's hand-off sent: `idle` sends none, so it is no hand-off's to wait on
+        case HistoryCutoffRecorded(recorded) =>
+          ctx.log.debug("Dropping the answer to a history intent in idle: {}", recorded.cutoff.describe)
+          Behaviors.same
+
         // ── Unexpected bootstrap signals (should not arrive before sync starts) ────────
         case _: BootstrapComplete =>
           ctx.log.warn("Unexpected BootstrapComplete in idle — dropped")
