@@ -38,8 +38,7 @@
       "gas":100000,
       "gasCost":3,
       "depth":1,
-      "stack":[],
-      "memory":[]
+      "stack":[]
     },{
       "pc":2,
       "op":"ADD",
@@ -47,7 +46,6 @@
       "gasCost":0,
       "depth":1,
       "stack":["0x1"],
-      "memory":[],
       "error":"stack underflow (1 <=> 2)"
     }]
   },
@@ -55,11 +53,10 @@
     "type":"CALL",
     "from":"0x000000000000000000000000000000000000ca11",
     "to":"0x000000000000000000000000000000000000c0de",
+    "value":"0x0",
     "gas":"0x186a0",
     "gasUsed":"0x186a0",
-    "value":"0x0",
     "input":"0x",
-    "output":"0x",
     "error":"StackUnderflow"
   },
   "prestateTracer":{

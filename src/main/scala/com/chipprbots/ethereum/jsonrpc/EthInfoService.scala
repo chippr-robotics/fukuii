@@ -626,34 +626,21 @@ class EthInfoService(
       gas: BigInt,
       skipExecutionGasCap: Boolean
   ): Either[JsonRpcError, (CallTxBuilder.CallMessage, InMemoryWorldStateProxy)] =
-    val header = resolved.header
     for
       // GraphQL builds TxArgs itself; the JSON-RPC decoder has already run this (decodeForCall)
       _ <- req.tx.validateForCall.left.map(_.toJsonRpcError)
-      overridden <- req.stateOverrides match
-        case None => Right((resolved.pendingState, Map.empty[Address, Address]))
-        case Some(overrides) =>
-          val base = resolved.pendingState.getOrElse(stxLedger.worldAt(header))
-          // geth builds the precompile rules from the block context after the block overrides (api.go:758-769)
-          val active = EthSimulateService.activePrecompiles(
-            CallTxBuilder.applyBlockOverrides(header, req.blockOverrides)
-          )(using blockchainConfig)
-          EthSimulateService
-            .applyStateOverrides(base, overrides, active, blockchainConfig.accountStartNonce)
-            .map { case (w, relocations) => (Some(w), relocations) }
-      (world, relocations) = overridden
-      msg <- CallTxBuilder.build(
+      prepared <- CallTxBuilder.prepareWithOverrides(
+        stxLedger,
         req.tx,
-        header,
+        resolved.header,
+        resolved.pendingState,
+        req.stateOverrides,
         req.blockOverrides,
         defaultFrom,
         gas,
-        relocations,
         skipExecutionGasCap
-      )(using
-        blockchainConfig
-      )
-    yield (msg, world.getOrElse(stxLedger.callWorld(stateOf = header, executing = msg.header)))
+      )(using blockchainConfig)
+    yield prepared
 
   /** `from` when the call names none: the node's first account, else the zero address (fukuii behaviour inherited from
     * Mantis; go-ethereum always uses the zero address).

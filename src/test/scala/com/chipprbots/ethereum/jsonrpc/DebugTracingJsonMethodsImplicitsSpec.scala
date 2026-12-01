@@ -150,3 +150,53 @@ class DebugTracingJsonMethodsImplicitsSpec extends AnyFreeSpec with Matchers:
       DebugTracingJsonMethodsImplicits.extractTraceConfig(param).map(_.enableMemory) shouldBe Right(true)
     }
   }
+
+  /** B-609 causes 1 and 3: debug_traceCall takes go-ethereum's `TraceCallConfig` (the trace config plus state and block
+    * overrides), and the callTracer its `tracerConfig` (execution-apis CallTracerConfig).
+    */
+  "debug_traceCall decoder" - {
+    val call = JObject("from" -> JString("0x0c2c51a0990aee1d73c1228de158688341557508"))
+    val account = "0x00000000000000000000000000000000000000c1"
+
+    def decode(config: JObject) =
+      DebugTracingJsonMethodsImplicits.debug_traceCall.decodeJson(
+        Some(JArray(List(call, JString("latest"), config)))
+      )
+
+    "decode the config's stateOverrides and blockOverrides, to apply before the call" in {
+      val request = decode(
+        JObject(
+          "stateOverrides" -> JObject(account -> JObject("code" -> JString("0x00"), "nonce" -> JString("0x7"))),
+          "blockOverrides" -> JObject("number" -> JString("0x10"))
+        )
+      ).toOption.get
+      request.stateOverrides.get.values.head.nonce shouldBe Some(BigInt(7))
+      request.stateOverrides.get.values.head.code shouldBe Some(ByteString(0))
+      request.blockOverrides.get.number shouldBe Some(BigInt(16))
+    }
+
+    "have no overrides when the config names none" in {
+      val request = decode(JObject("tracer" -> JString("callTracer"))).toOption.get
+      request.stateOverrides shouldBe None
+      request.blockOverrides shouldBe None
+    }
+
+    "refuse withdrawals and beaconRoot block overrides with -32602, as go-ethereum's BlockOverrides.Apply does" in {
+      decode(JObject("blockOverrides" -> JObject("withdrawals" -> JArray(Nil)))).left.toOption.get.code shouldBe -32602
+      decode(
+        JObject("blockOverrides" -> JObject("beaconRoot" -> JString("0x" + "00" * 32)))
+      ).left.toOption.get.code shouldBe -32602
+    }
+
+    "read the callTracer's tracerConfig: onlyTopCall and withLog" in {
+      val config = JObject(
+        "tracer" -> JString("callTracer"),
+        "tracerConfig" -> JObject("onlyTopCall" -> JBool(true), "withLog" -> JBool(true))
+      )
+      DebugTracingJsonMethodsImplicits.extractTraceConfig(Some(config)) shouldBe Right(
+        TraceConfig(tracer = Some("callTracer"), onlyTopCall = true, withLog = true)
+      )
+      DebugTracingJsonMethodsImplicits.extractTraceConfig(Some(JObject("tracer" -> JString("callTracer")))) shouldBe
+        Right(TraceConfig(tracer = Some("callTracer")))
+    }
+  }

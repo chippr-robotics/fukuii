@@ -154,6 +154,14 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
     org.apache.pekko.util.Timeout(10.seconds),
     system.toTyped.scheduler
   )
+  lazy val debugTracingService: DebugTracingService = new DebugTracingService(
+    blockchain,
+    blockchainReader,
+    mining,
+    stxLedger,
+    storagesInstance.storages.transactionMappingStorage,
+    chainConfig = blockchainConfig
+  )
   lazy val ethBlocksService: EthBlocksService =
     new EthBlocksService(
       blockchain,
@@ -231,7 +239,7 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
       null: EthSimulateService,
       null: AdminService,
       txPoolService,
-      null: DebugTracingService,
+      debugTracingService,
       null: TraceService,
       JsonRpcConfig(
         Config.config.withValue("network.rpc.apis", ConfigValueFactory.fromAnyRef("eth,web3,net,debug,txpool")),
