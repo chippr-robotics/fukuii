@@ -38,7 +38,7 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
     unixTimestamp = Timestamp(0)
   )
 
-  private val evmConfig = EvmConfig.forBlock(
+  private def configFrom(byzantiumBlockNumber: Long) = EvmConfig.forBlock(
     0,
     BlockchainConfigForEvm(
       frontierBlockNumber = Long.MaxValue,
@@ -46,7 +46,7 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
       eip150BlockNumber = Long.MaxValue,
       eip160BlockNumber = Long.MaxValue,
       eip161BlockNumber = Long.MaxValue,
-      byzantiumBlockNumber = Long.MaxValue,
+      byzantiumBlockNumber = byzantiumBlockNumber,
       constantinopleBlockNumber = Long.MaxValue,
       istanbulBlockNumber = Long.MaxValue,
       maxCodeSize = Some(24576),
@@ -64,6 +64,10 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
     )
   )
 
+  private val evmConfig = configFrom(Long.MaxValue)
+  // REVERT is a Byzantium opcode
+  private val byzantiumConfig = configFrom(0)
+
   // PUSH1 0x02, PUSH1 0x03, ADD, STOP — deliberately two distinct, order-revealing operands.
   private val code = ByteString(0x60, 0x02, 0x60, 0x03, 0x01, 0x00)
 
@@ -71,7 +75,12 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
   // then a trailing PUSH1/STOP so a post-MSTORE step exists whose prevState.memory is non-empty.
   private val memoryWriteCode = ByteString(0x60, 0x02, 0x60, 0x00, 0x52, 0x60, 0x00, 0x00)
 
-  private def runTopLevelCall(tracer: StructLogTracer, contractCode: ByteString = code): Unit =
+  private def runTopLevelCall(
+      tracer: StructLogTracer,
+      contractCode: ByteString = code,
+      errorText: ProgramError => String = _.toString,
+      config: EvmConfig = evmConfig
+  ): Unit =
     val world = MockWorldState()
       .saveAccount(senderAddr, senderAcc)
       .saveAccount(recipientAddr, Account(nonce = 0))
@@ -92,7 +101,7 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
       callDepth = 0,
       world = world,
       initialAddressesToDelete = Set(),
-      evmConfig = evmConfig,
+      evmConfig = config,
       originalWorld = world,
       warmAddresses = Set.empty,
       warmStorage = Set.empty
@@ -103,7 +112,7 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
     // gasUsed is irrelevant to the stack-ordering assertions these tests make (onTxEnd's gas/failed/
     // returnValue wiring has its own dedicated tests below that call onTxEnd directly), so a fixed
     // placeholder avoids depending on ProgramResult's exact gas accounting here.
-    tracer.onTxEnd(gasUsed = 0, output = result.returnData, error = result.error.map(_.toString))
+    tracer.onTxEnd(gasUsed = 0, output = result.returnData, error = result.error.map(errorText))
 
   "StructLogTracer" - {
 
@@ -214,4 +223,97 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
           .getOrElse(fail("expected a structLog entry matching the post-MSTORE step"))
         (afterMstoreJson \ "memory") shouldBe JArray(List(JString(expectedWord)))
       }
+  }
+
+  // execution-apis #986 (opcode-tracer.yaml StructLog): which step carries the error, and what it reports
+  "StructLogTracer step rules" - {
+
+    "give the step whose opcode halts its frame the error, a gasCost of 0 and the gas it started with" taggedAs
+      (UnitTest, VMTest) in {
+        val tracer = new StructLogTracer()
+        runTopLevelCall(
+          tracer,
+          ByteString(0x60, 0x01, 0x01),
+          ProgramErrorText.vmErrorMessage
+        ) // PUSH1 1, ADD: underflow
+        val halted = tracer.getSteps.last
+        halted.op shouldBe "ADD"
+        halted.error shouldBe Some("stack underflow (1 <=> 2)")
+        halted.gasCost shouldBe 0
+        halted.gas shouldBe tracer.getSteps.head.gas - 3
+        tracer.getSteps.init.foreach(_.error shouldBe None)
+      }
+
+    "report a REVERT as a completed step: its cost, and no error" taggedAs (UnitTest, VMTest) in {
+      val tracer = new StructLogTracer()
+      runTopLevelCall(
+        tracer,
+        ByteString(0x60, 0x00, 0x60, 0x00, 0xfd),
+        ProgramErrorText.vmErrorMessage,
+        byzantiumConfig
+      )
+      val revert = tracer.getSteps.last
+      revert.op shouldBe "REVERT"
+      revert.error shouldBe None
+      tracer.getSteps.foreach(_.error shouldBe None)
+    }
+
+    "log no step for a frame that has no code" taggedAs (UnitTest, VMTest) in {
+      val tracer = new StructLogTracer()
+      runTopLevelCall(tracer, ByteString.empty)
+      tracer.getSteps shouldBe empty
+    }
+
+    "log the step an undefined opcode halts, which the interpreter does not announce, with the frame's state" taggedAs
+      (UnitTest, VMTest) in {
+        val tracer = new StructLogTracer()
+        runTopLevelCall(tracer, ByteString(0x60, 0x01, 0x0c), ProgramErrorText.vmErrorMessage) // PUSH1 1, 0x0c
+        tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", "opcode 0xc not defined")
+        val halted = tracer.getSteps.last
+        halted.pc shouldBe 2
+        halted.stack shouldBe Seq(BigInt(1))
+        halted.gasCost shouldBe 0
+        halted.depth shouldBe 1
+        halted.error shouldBe Some("invalid opcode: opcode 0xc not defined")
+        halted.gas shouldBe tracer.getSteps.head.gas - 3
+      }
+
+    "report returnValue as the revert data after a revert and as nothing after any other failure" taggedAs
+      (UnitTest, VMTest) in {
+        val data = ByteString(0xde.toByte, 0xad.toByte)
+        val reverted = new StructLogTracer()
+        reverted.onTxStart(senderAddr, Some(recipientAddr), gas = 21000, value = 0, input = ByteString.empty)
+        reverted.onTxEnd(gasUsed = 21000, output = data, error = Some("execution reverted"))
+        (reverted.getResult \ "returnValue") shouldBe JString("0xdead")
+
+        val invalidCode = new StructLogTracer()
+        invalidCode.onTxStart(senderAddr, None, gas = 21000, value = 0, input = ByteString.empty)
+        invalidCode.onTxEnd(gasUsed = 21000, output = data, error = Some("invalid code: must not begin with 0xef"))
+        (invalidCode.getResult \ "returnValue") shouldBe JString("0x")
+        (invalidCode.getResult \ "failed") shouldBe JBool(true)
+      }
+
+    "show every SLOAD and SSTORE the slots of the contract touched so far in the transaction, not its own slot alone" taggedAs
+      (UnitTest, VMTest) in {
+        val tracer = new StructLogTracer(enableStorage = true)
+        // SSTORE(0, 1), SSTORE(1, 2), SLOAD(0)
+        runTopLevelCall(
+          tracer,
+          ByteString(0x60, 0x01, 0x60, 0x00, 0x55, 0x60, 0x02, 0x60, 0x01, 0x55, 0x60, 0x00, 0x54)
+        )
+        def word(v: Int) = "0x" + f"$v%064x"
+        val withStorage = tracer.getSteps.filter(_.storage.isDefined)
+        withStorage.map(_.op) shouldBe Seq("SSTORE", "SSTORE", "SLOAD")
+        withStorage.map(_.storage.get) shouldBe Seq(
+          Map(word(0) -> word(1)),
+          Map(word(0) -> word(1), word(1) -> word(2)),
+          Map(word(0) -> word(1), word(1) -> word(2))
+        )
+      }
+
+    "omit memory while it is empty, with memory enabled" taggedAs (UnitTest, VMTest) in {
+      val tracer = new StructLogTracer(enableMemory = true)
+      runTopLevelCall(tracer)
+      (tracer.getResult \ "structLogs").asInstanceOf[JArray].arr.foreach(step => (step \ "memory") shouldBe JNothing)
+    }
   }

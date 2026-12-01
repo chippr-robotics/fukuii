@@ -8,6 +8,7 @@ These files are third-party test data used only by tests. They are not shipped i
 |------|--------|---------|
 | `tests/chain.rlp`, `tests/genesis.json`, `tests/forkenv.json`, `tests/headfcu.json` | [ethereum/execution-apis](https://github.com/ethereum/execution-apis) `tests/`, commit `62eefaa` ("eth: leave eth_simulateV1 VM error messages to the client (#948)") | CC0 1.0 Universal (execution-apis `LICENSE`) |
 | `tests/<method>/*.io` (16 method directories) | the same execution-apis commit, `tests/<method>/` | CC0 1.0 Universal |
+| `tests/debug_traceBlockByHash/`, `tests/debug_traceBlockByNumber/`, `tests/debug_traceCall/`, `tests/debug_traceTransaction/` (`*.io`) | execution-apis `tests/` at commit `32fae20` (2026-11-30: #855, #986, #1009, #919, #1040). The chain files are byte-identical to `62eefaa`'s. Added for B-609 | CC0 1.0 Universal |
 | `amsterdam/ethSimulate-*.io` | execution-apis `tests/eth_simulateV1/`. Added in #1606 against execution-apis #881 (`377333f4de`); byte-identical to the files at `62eefaa` | CC0 1.0 Universal |
 | `amsterdam/head-0x3c.json` | fukuii-generated, not vendored: the head header and the trie nodes `eth_getProof` returned from a fukuii node that imported execution-apis' `tests/chain.rlp` (see its `source` field and #1606) | project licence |
 
@@ -19,6 +20,8 @@ the same way `conformance/RpcCompatVectors` does.
 
 - `jsonrpc/conformance/TypedTxConformanceSpec`: imports `tests/` chain in process, runs the `.io` vectors through
   `JsonRpcController` and checks GraphQL against them.
+- `jsonrpc/conformance/DebugTraceConformanceSpec`: the `debug_trace*` vectors, on the same chain, compared as hive does
+  and, for a `speconly` vector, with the fixture's own response too.
 - `jsonrpc/EthSimulateRpcCompatAmsterdamSpec`: `amsterdam/`.
 
 ## Refreshing

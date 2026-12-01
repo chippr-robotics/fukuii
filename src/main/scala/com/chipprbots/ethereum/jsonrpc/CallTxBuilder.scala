@@ -5,6 +5,7 @@ import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.jsonrpc.EthSimulateService.BlockOverrides
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -55,6 +56,38 @@ object CallTxBuilder:
       header: BlockHeader,
       options: StxLedger.CallOptions
   )
+
+  /** The message and the world a call runs on, with the call's state and block overrides applied: the one path of every
+    * RPC that takes them (eth_call, eth_estimateGas, eth_createAccessList and debug_traceCall; geth `doCall` and
+    * `TraceCall`). The world is the pending block's, or the state of `header` with the state overrides applied. It is
+    * taken by the resolved block's own header: the header the message runs under is not the header of any block.
+    *
+    * geth builds the precompile rules from the block context after the block overrides (api.go:758-769), so a number or
+    * time override moves which precompiles `movePrecompileToAddress` may name.
+    */
+  def prepareWithOverrides(
+      stxLedger: StxLedger,
+      args: TxArgs,
+      header: BlockHeader,
+      pendingState: Option[InMemoryWorldStateProxy],
+      stateOverrides: Option[Map[Address, EthSimulateService.StateOverride]],
+      blockOverrides: Option[BlockOverrides],
+      defaultFrom: => Address,
+      gas: BigInt,
+      skipExecutionGasCap: Boolean
+  )(using blockchainConfig: BlockchainConfig): Either[JsonRpcError, (CallMessage, InMemoryWorldStateProxy)] =
+    for
+      overridden <- stateOverrides match
+        case None => Right((pendingState, Map.empty[Address, Address]))
+        case Some(overrides) =>
+          val base = pendingState.getOrElse(stxLedger.worldAt(header))
+          val active = EthSimulateService.activePrecompiles(applyBlockOverrides(header, blockOverrides))
+          EthSimulateService
+            .applyStateOverrides(base, overrides, active, blockchainConfig.accountStartNonce)
+            .map { case (w, relocations) => (Some(w), relocations) }
+      (world, relocations) = overridden
+      msg <- build(args, header, blockOverrides, defaultFrom, gas, relocations, skipExecutionGasCap)
+    yield (msg, world.getOrElse(stxLedger.callWorld(stateOf = header, executing = msg.header)))
 
   def gasCapFrom(fukuiiConfig: com.typesafe.config.Config): BigInt =
     if fukuiiConfig.hasPath(GasCapPath) then BigInt(fukuiiConfig.getLong(GasCapPath)) else DefaultGasCap

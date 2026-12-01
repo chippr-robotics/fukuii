@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
@@ -71,25 +72,58 @@ object DebugTracingService:
     *   match go-ethereum.
     * @param disableStack
     *   suppress stack snapshots per step (unused; StructLogTracer always records stack)
+    * @param onlyTopCall
+    *   callTracer's `tracerConfig.onlyTopCall`: report the root frame only
+    * @param withLog
+    *   callTracer's `tracerConfig.withLog`: report the logs each frame emitted
     * @param enableReturnData
-    *   include the most-recent-call return data per step (StructLogTracer only). Parsed for forward-compatibility with
-    *   go-ethereum's field name, but not yet wired to a capture path — StructLogTracer has no per-step return-data
-    *   buffer today. The field is always absent from the response regardless of this setting, which is schema-valid
-    *   either way (execution-apis marks `returnData` optional even when the caller asks for it). Tracked as a
-    *   follow-up, not required by any current fixture.
+    *   include the frame's return data buffer (the output of its latest subcall) at each step where it is not empty
+    *   (StructLogTracer only)
     */
   case class TraceConfig(
       tracer: Option[String] = None,
       disableStorage: Boolean = false,
       enableMemory: Boolean = false,
       disableStack: Boolean = false,
-      enableReturnData: Boolean = false
+      enableReturnData: Boolean = false,
+      onlyTopCall: Boolean = false,
+      withLog: Boolean = false
   )
+
+  /** What a tracer needs about the transaction it traces, which the execution hooks do not tell it: the address a
+    * contract-creating transaction creates, and how many logs the block's earlier transactions emitted (the
+    * callTracer's log `index` is the receipt's `logIndex`; for debug_traceCall, where no receipt exists, it starts at
+    * zero).
+    */
+  final case class TracedTx(
+      rootCreateAddress: Option[Address] = None,
+      logIndexBase: BigInt = 0,
+      rootStartGas: Option[BigInt] = None
+  )
+
+  object TracedTx:
+    def of(stx: SignedTransactionWithSender, header: BlockHeader, logIndexBase: BigInt)(using
+        BlockchainConfig
+    ): TracedTx =
+      TracedTx(
+        Option.when(stx.tx.tx.receivingAddress.isEmpty)(CallErrors.createAddress(stx.senderAddress, stx.tx.tx.nonce)),
+        logIndexBase,
+        Some(stx.tx.tx.gasLimit.value - StxLedger.intrinsicAndFloor(stx.tx.tx, stx.senderAddress, header)._1)
+      )
 
   case class TraceTransactionRequest(txHash: ByteString, config: TraceConfig = TraceConfig())
   case class TraceTransactionResponse(result: JValue)
 
-  case class TraceCallRequest(call: TxArgs, block: BlockParam, config: TraceConfig = TraceConfig())
+  /** debug_traceCall: go-ethereum's `TraceCallConfig` is the trace config plus `stateOverrides` and `blockOverrides`,
+    * which are applied before the call is traced, as eth_call applies them (decoded by [[CallOverridesJson]]).
+    */
+  case class TraceCallRequest(
+      call: TxArgs,
+      block: BlockParam,
+      config: TraceConfig = TraceConfig(),
+      stateOverrides: Option[Map[Address, EthSimulateService.StateOverride]] = None,
+      blockOverrides: Option[EthSimulateService.BlockOverrides] = None
+  )
   case class TraceCallResponse(result: JValue)
 
   case class TraceCallManyRequest(calls: Seq[(TxArgs, TraceConfig)], block: BlockParam)
@@ -168,7 +202,15 @@ class DebugTracingService(
           )
           targetStx = stxs(txIndex)
           world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-          tracer = selectTracer(req.config, Some(world))
+          // the logs of the block's earlier transactions are the receipts' (a block has them stored)
+          logsBefore =
+            if !req.config.withLog then BigInt(0)
+            else
+              blockchainReader
+                .getReceiptsByHash(block.header.hash)
+                .map(_.take(txIndex).map(r => BigInt(r.logs.size)).sum)
+                .getOrElse(BigInt(0))
+          tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, block.header, logsBefore))
           _ = stxLedger.replayTransaction(targetStx, block.header, world, Some(tracer))
         yield TraceTransactionResponse(tracer.getResult)
       }
@@ -187,9 +229,11 @@ class DebugTracingService(
     StateRead
       .reading {
         for
-          resolved <- resolveBlock(req.block)
-          tracer = selectTracer(req.config, resolved.pendingState)
-          _ <- runTracedCall(req.call, resolved, tracer)
+          resolved <- resolveBlock(req.block).left.map(blockNotFound(req.block))
+          prepared <- prepareCall(req.call, resolved, req.stateOverrides, req.blockOverrides)
+          (msg, world) = prepared
+          tracer = selectTracer(req.config, resolved.pendingState, tracedTx(req.call, msg, world))
+          _ <- runTracedCall(msg, world, tracer)
         yield TraceCallResponse(tracer.getResult)
       }
       .recover { case _: MissingNodeException =>
@@ -211,9 +255,11 @@ class DebugTracingService(
           // Execute calls sequentially. World state is not threaded (each call sees
           // the block's state), matching core-geth TraceCallMany behaviour.
           val results: Seq[JValue] = req.calls.map { case (callTx, config) =>
-            val tracer = selectTracer(config, resolved.pendingState)
-            runTracedCall(callTx, resolved, tracer)
-              .map(_ => tracer.getResult)
+            prepareCall(callTx, resolved, None, None)
+              .flatMap { case (msg, world) =>
+                val tracer = selectTracer(config, resolved.pendingState, tracedTx(callTx, msg, world))
+                runTracedCall(msg, world, tracer).map(_ => tracer.getResult)
+              }
               .getOrElse(org.json4s.JNull)
           }
           TraceCallManyResponse(results)
@@ -285,11 +331,13 @@ class DebugTracingService(
         else
           var currentWorld = stxLedger.advanceWorldToTx(block.header, stxs, 0, parentHeader)
           val resultsBuf = scala.collection.mutable.ArrayBuffer[TxTraceResult]()
+          var logsBefore = BigInt(0)
           stxs.foreach { stx =>
-            val tracer = selectTracer(config, Some(currentWorld))
+            val tracer = selectTracer(config, Some(currentWorld), TracedTx.of(stx, block.header, logsBefore))
             val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, Some(tracer))
             resultsBuf += TxTraceResult(stx.tx.hash.value, tracer.getResult)
             currentWorld = txResult.worldState
+            if config.withLog then logsBefore += txResult.logs.size
           }
           resultsBuf.toSeq
       }
@@ -305,19 +353,24 @@ class DebugTracingService(
     *   trace configuration selecting the tracer type
     * @param preWorld
     *   pre-execution world state (required for prestateTracer, ignored otherwise)
+    * @param tx
+    *   what the callTracer needs about the transaction (ignored by the other tracers)
     */
   private def selectTracer(
       config: TraceConfig,
-      preWorld: Option[com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy]
+      preWorld: Option[com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy],
+      tx: TracedTx
   ): ExecutionTracer =
     config.tracer.filterNot(_.isEmpty) match
       case None | Some("structLogger") =>
         new StructLogTracer(
           enableMemory = config.enableMemory,
-          enableStorage = !config.disableStorage
+          enableStorage = !config.disableStorage,
+          enableReturnData = config.enableReturnData,
+          rootStartGas = tx.rootStartGas
         )
       case Some("callTracer") =>
-        new CallTracer(onlyTopCall = false)
+        new CallTracer(config.onlyTopCall, config.withLog, tx.logIndexBase, tx.rootCreateAddress)
       case Some("prestateTracer") =>
         // PrestateTracer requires the pre-execution world; fall back to StructLogTracer if unavailable
         preWorld match
@@ -329,13 +382,15 @@ class DebugTracingService(
           case None =>
             new StructLogTracer(
               enableMemory = config.enableMemory,
-              enableStorage = !config.disableStorage
+              enableStorage = !config.disableStorage,
+              enableReturnData = config.enableReturnData
             )
       case Some(_) =>
         // Unsupported tracer name — fall back to StructLogTracer
         new StructLogTracer(
           enableMemory = config.enableMemory,
-          enableStorage = !config.disableStorage
+          enableStorage = !config.disableStorage,
+          enableReturnData = config.enableReturnData
         )
 
   /** Implements debug_intermediateRoots.
@@ -411,10 +466,12 @@ class DebugTracingService(
             // parent's, which is behind the head, and is held for this block and no longer.
             StateRead
               .attempting {
+                var logsBefore = BigInt(0)
                 stxs.zipWithIndex.map { case (stx, txIndex) =>
                   val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-                  val tracer = selectTracer(config, Some(world))
-                  stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
+                  val tracer = selectTracer(config, Some(world), TracedTx.of(stx, block.header, logsBefore))
+                  val txResult = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
+                  if config.withLog then logsBefore += txResult.logs.size
                   tracer.getResult
                 }
               }
@@ -453,41 +510,69 @@ class DebugTracingService(
       Left(JsonRpcError.NodeNotFound)
     }
 
-  /** The world a call runs on: the pending block's, or the state of the resolved block, taken by that block's own
-    * header. The message's header, which the call runs under, is not the header of any block.
+  /** go-ethereum's `blockByNumber` names a number that is no block `block #N not found`, a plain error (-32000); the
+    * resolver's `-32602 Block N not found` is what the other debug_trace methods have always answered, so only
+    * debug_traceCall maps it (execution-apis `calltracer-invalid-block`).
     */
-  private def callWorld(resolved: ResolvedBlock, msg: CallTxBuilder.CallMessage): InMemoryWorldStateProxy =
-    resolved.pendingState.getOrElse(stxLedger.callWorld(stateOf = resolved.block.header, executing = msg.header))
+  private def blockNotFound(param: BlockParam)(e: JsonRpcError): JsonRpcError = param match
+    case BlockParam.WithNumber(n) if e.code == JsonRpcError.InvalidParams().code && e.message.startsWith("Block ") =>
+      JsonRpcError.LogicError(s"block #$n not found")
+    case _ => e
 
-  /** The message a trace call runs (go-ethereum `eth/tracers/api.go` `TraceCall`: `CallDefaults` with the RPC gas cap,
-    * `ToMessage`, the base fee lowered to 0 for a zero-price message), built by the same [[CallTxBuilder]] as eth_call.
-    * `from` defaults to the zero address, as in geth.
+  /** The message a trace call runs (go-ethereum `eth/tracers/api.go` `TraceCall`: the block and state overrides, then
+    * `CallDefaults` with the RPC gas cap, `ToMessage`, the base fee lowered to 0 for a zero-price message), built with
+    * the world it runs on by the same [[CallTxBuilder.prepareWithOverrides]] as eth_call. `from` defaults to the zero
+    * address, as in geth; the call is run without the execution gas cap check (`SkipExecutionGasCapCheck`).
     */
-  private def buildCallMessage(callTx: TxArgs, block: Block): Either[JsonRpcError, CallTxBuilder.CallMessage] =
-    for
-      _ <- callTx.validateForCall.left.map(_.toJsonRpcError)
-      msg <- CallTxBuilder.build(
-        callTx,
-        block.header,
-        None,
-        Address(0),
-        CallTxBuilder.callGas(callTx, gasCap),
-        Map.empty,
-        // geth TraceCall sets SkipExecutionGasCapCheck
-        skipExecutionGasCap = true
-      )
-    yield msg
-
-  /** Runs `callTx` under `tracer`; a pre-check failure (geth `preCheck` / `buyGas` / intrinsic gas) is -32000. */
-  private def runTracedCall(
+  private def prepareCall(
       callTx: TxArgs,
       resolved: ResolvedBlock,
+      stateOverrides: Option[Map[Address, EthSimulateService.StateOverride]],
+      blockOverrides: Option[EthSimulateService.BlockOverrides]
+  ): Either[JsonRpcError, (CallTxBuilder.CallMessage, InMemoryWorldStateProxy)] =
+    for
+      _ <- callTx.validateForCall.left.map(_.toJsonRpcError)
+      prepared <- CallTxBuilder.prepareWithOverrides(
+        stxLedger,
+        callTx,
+        resolved.block.header,
+        resolved.pendingState,
+        stateOverrides,
+        blockOverrides,
+        Address(0),
+        CallTxBuilder.callGas(callTx, gasCap),
+        skipExecutionGasCap = true
+      )
+    yield prepared
+
+  /** What the callTracer needs about a traced call: a contract-creating call creates at the sender's nonce (the call's
+    * own, else the account's in the world it runs on, as geth's `ToTransaction` and `CallDefaults` take it); its log
+    * index starts at zero, as no receipt exists.
+    */
+  private def tracedTx(callTx: TxArgs, msg: CallTxBuilder.CallMessage, world: InMemoryWorldStateProxy): TracedTx =
+    val sender = msg.stx.senderAddress
+    TracedTx
+      .of(msg.stx, msg.header, logIndexBase = 0)
+      .copy(rootCreateAddress = Option.when(callTx.to.isEmpty) {
+        val nonce = callTx.nonce.getOrElse(
+          Option(world)
+            .flatMap(_.getAccount(sender))
+            .map(_.nonce.toBigInt)
+            .getOrElse(blockchainConfig.accountStartNonce.toBigInt)
+        )
+        CallErrors.createAddress(sender, nonce)
+      })
+
+  /** Runs the prepared message under `tracer`; a pre-check failure (geth `preCheck` / `buyGas` / intrinsic gas) is
+    * -32000.
+    */
+  private def runTracedCall(
+      msg: CallTxBuilder.CallMessage,
+      world: InMemoryWorldStateProxy,
       tracer: ExecutionTracer
   ): Either[JsonRpcError, TxResult] =
-    for
-      msg <- buildCallMessage(callTx, resolved.block)
-      r <- stxLedger
-        .simulateCall(msg.stx, msg.header, callWorld(resolved, msg), msg.options, Some(tracer))
-        .left
-        .map(e => JsonRpcError.LogicError(e.message))
-    yield r.txResult
+    stxLedger
+      .simulateCall(msg.stx, msg.header, world, msg.options, Some(tracer))
+      .left
+      .map(e => JsonRpcError.LogicError(e.message))
+      .map(_.txResult)
