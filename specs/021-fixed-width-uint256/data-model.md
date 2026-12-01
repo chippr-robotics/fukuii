@@ -155,14 +155,15 @@ change 1 and mithril C13. The table before it gave `qt` 5 limbs and said nothing
 | `un` | 0 | 9 | dividend shifted left by s, plus one top limb (8 for MULMOD's product, + 1) |
 | `vn` | 9 | 4 | divisor shifted left by s |
 | `qt` | 13 | 5 | quotient limbs, written only by `div` and `sdiv` (a 4-limb dividend gives at most 4). `mod`, `smod` and the reductions inside `addmod` and `mulmod` run remainder-only: each q̂ is used in D4–D6 and never stored, because an 8-limb dividend over a 1- to 3-limb modulus has 6 to 8 quotient digits |
-| `prod` | 18 | 8 | MULMOD's 512-bit product (§3.1) |
+| `prod` | 18 | 8 | MULMOD's 512-bit product (§3.1); also ADDMOD's a′ [18, 22) and b′ [22, 26) (§3.2) |
 | `ckpt` | — | — | not here: the stack's checkpoint is separate (§5.4) |
 
 - The regions are the union of what the operations need; the per-operation maxima are lower (mulmod 8 + 9 + 4, div
   5 + 4 + 4, mod 5 + 4).
 - **Remainder-only.** Quotient digits are stored only by `div` and `sdiv`. E17 (MaxValue · MaxValue mod 12) is the
   8-by-1 case that would overrun a stored quotient.
-- Short division by a 1-limb divisor uses the 2-by-1 chain with no scratch.
+- Short division by a 1-limb divisor uses the 2-by-1 chain with no scratch. The divisor is normalised by s, and the
+  dividend limbs are shifted as they are read, with the s = 0 guard (L09).
 - `**` keeps its base and accumulator in `un` [0, 8) or in locals. ADDMOD's reductions are remainder-only like MULMOD's.
 - **The size is fixed.** If T034 needs more scratch, it stops: a larger layout is a data-model change that needs
   beacon, forge and mithril to re-sign, and T029's budget is recomputed as 48 + 16 + 8 × limbs, never loosened by hand.
@@ -170,7 +171,7 @@ change 1 and mithril C13. The table before it gave `qt` 5 limbs and said nothing
 - T029 references `ScratchLimbs`, never the literal 26, and asserts (i) exact-size runs over the worst-case shapes,
   (ii) a garbage-prefilled scratch gives the same results as a fresh one, and (iii) the 272 ≤ 288 arithmetic.
 - *beacon proposed `qt` = 8 limbs (a 26-limb layout with no `prod` and a 5-limb `aux`). The main session took forge's
-  and mithril's remainder-only layout instead (RP-2 conflict 1); beacon re-signs it with RP-2's re-sign.*
+  and mithril's remainder-only layout instead (RP-2 conflict 1); beacon accepted it at RP-2's re-sign, 2026-12-01.*
 
 The steps are D1 normalise, D2–D7 per quotient limb (estimate by 2-by-1 `divlu`, correct at most twice, multiply and
 subtract, add back on borrow), and D8 unnormalise the remainder. The fast paths are listed in R-3.
@@ -211,7 +212,9 @@ else                        → s
 
 E14 gives 1 and E15 gives 2, so a wrap-first implementation, which gives 0 and 1, fails both. L11 forces the carry
 branch: addmod(2²⁵⁶−2, 2²⁵⁶−2, 2²⁵⁶−1) = 2²⁵⁶−3 and addmod(2²⁵⁵, 2²⁵⁵, 2²⁵⁵+1) = 2²⁵⁵−1. The reductions of a and b
-are remainder-only (§2.2).
+are remainder-only (§2.2). a′ is written to `prod` [18, 22) and b′ to `prod` [22, 26), which ADDMOD otherwise
+leaves unused; an operand already below N is copied there unchanged. The sum, its carry and the final subtraction
+are in locals. The word stack uses the same offsets in its own scratch. *(RP-2 re-sign, forge and beacon, 2026-12-01.)*
 
 ## 4. The oracle (test tree only)
 

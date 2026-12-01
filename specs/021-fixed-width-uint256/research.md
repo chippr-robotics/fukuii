@@ -816,7 +816,7 @@ copies the whole materialised memory. §B row 4's memory-dense fixture shows tha
 - `equals`' cooperative branch.
 - `toSign` (S1 to T054 only; removed with SAR's move to `isNegative`). *(Added at RP-2.)* It is fenced
   `// DC-3 allow: toSign` … `// DC-3 end` at T037, and the fence also covers the constants it uses (`Modulus`,
-  `MaxSignedValue`). Any other `BigInt` constant left outside a fence (`Modulus`, `Mask`) fails the domain half, so
+  `MaxSignedValue`). Any `BigInt` constant left outside a fence (for example `Mask`, or `Modulus` if anything other than `toSign` still uses it) fails the domain half, so
   it goes with the limb rewrite of `apply(BigInt)`. The opcode-half check (T046) fails if any `toSign` fence or this
   allow-list entry remains after T054.
 

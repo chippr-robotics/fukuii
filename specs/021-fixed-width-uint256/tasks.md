@@ -151,8 +151,8 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
 **Blocked by**: T006, T008, T009 and T021.
 
 **Before code**:
-- [ ] T022 **BEFORE CODE (RP-2)** [beacon] [forge] [mithril]: sign D/data-model.md §1–§3 (limb rules, kernels, the 512-bit operations), D/research.md R-2 to R-7, and GT-2's named exclusions; mithril signs the DC-4 shape. Record in D/plan.md Gates
-  - **Reviewed 2026-12-01** (SIGN WITH CHANGES from all three). The changes are applied in the docs PR on `docs/021-rp2-changes`, and the conflicts the main session resolved are named in D/plan.md Gates. Open: the three re-signs of the applied text; tick this task only then, with their dates.
+- [x] T022 **BEFORE CODE (RP-2)** [beacon] [forge] [mithril]: sign D/data-model.md §1–§3 (limb rules, kernels, the 512-bit operations), D/research.md R-2 to R-7, and GT-2's named exclusions; mithril signs the DC-4 shape. Record in D/plan.md Gates
+  - **Reviewed 2026-12-01** (SIGN WITH CHANGES from all three). The changes are applied in the docs PR on `docs/021-rp2-changes`, and the conflicts the main session resolved are named in D/plan.md Gates. **Re-signed 2026-12-01**: beacon SIGN, forge SIGN (corrections A and B applied), mithril SIGN. RP-2 is closed.
 
 ### Pin tests (green on the `BigInt` type and unchanged after the swap)
 

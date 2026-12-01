@@ -63,7 +63,8 @@ A single difference fails the suite. Its line prints the seed and the operands a
 **Coverage of the kernels** (research §B row 2; the target is 100% of statements and branches, including Algorithm
 D's add-back and L12's r̂ ≥ 2⁶⁴ stop). The measurement comes from the fast suite plus the named rows, because CI's
 Coverage job excludes `DifferentialTest`, and the allocation budgets (`AllocationTest`) are excluded there too, since
-scoverage's probes allocate (RP-2, T039):
+scoverage's probes allocate (RP-2, T039). A local `sbt coverage test` has no such exclusion: after T035, run it as
+`sbt coverage "test -- -l AllocationTest"`:
 
 ```bash
 sbt "coverage; testOnly *UInt256DifferentialSpec *UInt256Spec; coverageReport"
