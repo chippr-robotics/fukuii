@@ -194,7 +194,7 @@ trait MinerSpecSetup
   private def calculateGasLimit(parentGas: UInt256): UInt256 =
     val GasLimitBoundDivisor: Int = 1024
     val target = UInt256(miningConfig.gasLimitTarget)
-    val delta = parentGas / GasLimitBoundDivisor - 1
+    val delta = parentGas.div(GasLimitBoundDivisor) - 1
     if parentGas < target then
       val next = parentGas + delta
       if next > target then target else next

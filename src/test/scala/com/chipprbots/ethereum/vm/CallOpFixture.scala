@@ -192,7 +192,7 @@ class CallOpFixture(val config: EvmConfig, val startState: MockWorldState):
       inputData: ByteString = inputData,
       gas: BigInt = requiredGas + gasMargin,
       to: Address = extAddr,
-      value: UInt256 = initialBalance / 2,
+      value: UInt256 = initialBalance.div(2),
       inOffset: UInt256 = UInt256.Zero,
       inSize: UInt256 = inputData.size,
       outOffset: UInt256 = inputData.size,

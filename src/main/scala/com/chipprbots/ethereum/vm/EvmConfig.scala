@@ -24,6 +24,11 @@ object EvmConfig:
     Int.MaxValue
   ) /* used to artificially limit memory usage by incurring maximum gas cost */
 
+  /** The memory-cost out-of-gas sentinel, exactly 2^255 - 1 (spec 021 P15, F01): what `calcMemCost` charges when the
+    * memory needed exceeds [[MaxMemory]]. Formerly `UInt256.MaxValue / 2`; `/` is retired (spec 021 D1, T032).
+    */
+  val MemCostSentinel: UInt256 = UInt256.MaxValue.div(UInt256.Two)
+
   /** returns the evm config that should be used for given block
     */
   def forBlock(blockNumber: BigInt, blockchainConfig: BlockchainConfig): EvmConfig =
@@ -319,7 +324,7 @@ case class EvmConfig(
       G_memory * a + a * a / 512
 
     val memNeeded = if dataSize == 0 then BigInt(0) else offset + dataSize
-    if memNeeded > MaxMemory then UInt256.MaxValue / 2
+    if memNeeded > MaxMemory then MemCostSentinel
     else if memNeeded <= memSize then 0
     else c(memNeeded) - c(memSize)
 

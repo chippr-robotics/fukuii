@@ -112,8 +112,6 @@ class UInt256 private (private val n: BigInt) extends Ordered[UInt256]:
 
   def *(that: UInt256): UInt256 = UInt256(this.n * that.n)
 
-  def /(that: UInt256): UInt256 = new UInt256(this.n / that.n)
-
   def **(that: UInt256): UInt256 = UInt256(this.n.modPow(that.n, Modulus))
 
   def compare(that: UInt256): Int = this.n.compare(that.n)

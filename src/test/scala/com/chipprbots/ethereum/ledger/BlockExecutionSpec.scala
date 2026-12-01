@@ -256,7 +256,7 @@ class BlockExecutionSpec
           Table[BigInt, Seq[TxLogEntry], Set[Address], Boolean](
             ("gasLimit/gasUsed", "logs", "addressesToDelete", "txValidAccordingToValidators"),
             (defaultGasLimit, Nil, Set.empty, true),
-            (defaultGasLimit / 2, Nil, defaultAddressesToDelete, true),
+            (defaultGasLimit.div(2), Nil, defaultAddressesToDelete, true),
             (2 * defaultGasLimit, defaultLogs, Set.empty, true),
             (defaultGasLimit, defaultLogs, defaultAddressesToDelete, true),
             (defaultGasLimit, defaultLogs, defaultAddressesToDelete, false)
