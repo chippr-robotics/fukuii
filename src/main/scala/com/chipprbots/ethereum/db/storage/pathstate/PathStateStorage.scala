@@ -502,9 +502,10 @@ final class PathStateStorage(
       block: BlockRef,
       reader: Option[Reader] = None,
       triesLeft: Int = ViewTries,
-      // told, before anything is read for it, that the block is not the one the disk holds: at the look at the anchor
-      // the view itself is made from, so that whoever counts such views counts exactly those that are made
-      notTheAnchor: () => Unit = () => (),
+      // told, before anything is read for it, that the block is not the one the disk holds, and which block the disk
+      // holds: at the look at the anchor the view itself is made from, so that whoever counts such views counts exactly
+      // those that are made
+      notTheAnchor: BlockRef => Unit = _ => (),
       // a reader of the chain the disk is on ([[viewBehind]]): a block that forward layers lead to is refused as soon
       // as the layers are found, before an index is built for a fork the reader would never be handed
       layersRefused: Boolean = false
@@ -522,7 +523,7 @@ final class PathStateStorage(
       case None => throw new StateUnavailable(s"the state of block ${block.show} is not held: there is no state anchor")
       case Some(`block`) => new StateView(block, epoch, clock, rows)
       case Some(anchor) =>
-        notTheAnchor()
+        notTheAnchor(anchor)
         val made =
           try
             windowFor(anchor, epoch).map { behind =>
@@ -607,56 +608,82 @@ final class PathStateStorage(
     */
   def readOnlyForPeer(block: BlockRef): MptStorage = readOnlyBehind(block, Reader.Peer)
 
-  /** How many BLOCKS behind the anchor callers of the JSON-RPC may have in flight: a permit for each distinct block. */
-  private val readsBehind = new Semaphore(settings.maxReadsBehindHead)
-
-  /** For each block behind the anchor that some scope reads right now, how many scopes read it. The first takes the
-    * block's permit and the last gives it back; every other shares it (B-598). Both are done under `compute`, so a last
-    * give-back cannot run between a new reader's look at the count and its increment, and the semaphore is only ever
-    * asked without waiting (`tryAcquire`) and released inside it.
+  /** The permits of the reads behind the anchor that one class of them shares out: a permit for each distinct block.
+    *
+    * For each block that some scope reads right now, how many scopes read it. The first takes the block's permit and
+    * the last gives it back; every other shares it (B-598). Both are done under `compute`, so a last give-back cannot
+    * run between a new reader's look at the count and its increment, and the semaphore is only ever asked without
+    * waiting (`tryAcquire`) and released inside it.
     */
-  private val behindReaders = new ConcurrentHashMap[ByteString, Integer]
+  final private class BehindPool(blocks: Int, sharers: Int):
+    private val permits = new Semaphore(blocks)
+    private val readers = new ConcurrentHashMap[ByteString, Integer]
 
-  /** The permit of `block`'s reads, taken for one more scope: how it is given back, or `None` when `block` is read by
-    * no scope yet and every permit is taken, or is read by as many scopes as may share it. Never waits.
-    */
-  private def takeBehind(block: ByteString): Option[() => Unit] =
-    var took = false
-    behindReaders.compute(
-      block,
-      (_, count) =>
-        if count != null then
-          // the scopes of one block each hold an index of their own when the disk moved between them, so they are
-          // bounded too: one more than may share the block is refused, to ask again
-          if count.intValue >= settings.maxSharersPerBlockBehindHead then count
-          else
+    /** The permit of `block`'s reads, taken for one more scope: how it is given back, or `None` when `block` is read by
+      * no scope yet and every permit is taken, or is read by as many scopes as may share it. Never waits.
+      */
+    def take(block: ByteString): Option[() => Unit] =
+      var took = false
+      readers.compute(
+        block,
+        (_, count) =>
+          if count != null then
+            // the scopes of one block each hold an index of their own when the disk moved between them, so they are
+            // bounded too: one more than may share the block is refused, to ask again
+            if count.intValue >= sharers then count
+            else
+              took = true
+              Integer.valueOf(count.intValue + 1)
+          else if permits.tryAcquire() then
             took = true
-            Integer.valueOf(count.intValue + 1)
-        else if readsBehind.tryAcquire() then
-          took = true
-          Integer.valueOf(1)
-        else null
-    )
-    Option.when(took) {
-      val returned = new AtomicBoolean(false)
-      () => if returned.compareAndSet(false, true) then giveBackBehind(block)
-    }
+            Integer.valueOf(1)
+          else null
+      )
+      Option.when(took) {
+        val returned = new AtomicBoolean(false)
+        () => if returned.compareAndSet(false, true) then giveBack(block)
+      }
 
-  private def giveBackBehind(block: ByteString): Unit =
-    behindReaders.computeIfPresent(
-      block,
-      (_, count) =>
-        if count.intValue <= 1 then
-          readsBehind.release()
-          null
-        else Integer.valueOf(count.intValue - 1)
-    )
-    ()
+    private def giveBack(block: ByteString): Unit =
+      readers.computeIfPresent(
+        block,
+        (_, count) =>
+          if count.intValue <= 1 then
+            permits.release()
+            null
+          else Integer.valueOf(count.intValue - 1)
+      )
+      ()
+
+    def inFlight: Int = blocks - permits.availablePermits
+
+  /** The reads of blocks DEEP behind the anchor: `maxReadsBehindHead` distinct blocks at once. Each may hold a reverse
+    * index of as many blocks' changes as it is behind, up to `maxReverseIndexBytes` (B-598).
+    */
+  private val deepReads = new BehindPool(settings.maxReadsBehindHead, settings.maxSharersPerBlockBehindHead)
+
+  /** The reads of blocks within `nearHeadBlocks` of the anchor, which is where a trace of the head's block reads (it is
+    * executed on its parent's state), and where a catch-up's head is while a trace runs. Their index is of a handful of
+    * blocks' changes, so they are not weighed against the deep ones: counted apart (B-616), `maxReadsNearHead` distinct
+    * blocks at once, so that neither starves the other and neither is unbounded.
+    */
+  private val nearReads = new BehindPool(settings.maxReadsNearHead, settings.maxSharersPerBlockBehindHead)
+
+  /** Whether `block` is within `nearHeadBlocks` behind `anchor`, by number alone. A block of that number on another
+    * chain is counted as near too, but a reader is refused it before an index is built for it ([[viewBehind]]: by the
+    * forward layers that lead to it, or by the anchor's window not holding it), so its near permit costs no walk.
+    */
+  private def isNearHead(anchor: BlockRef, block: BlockRef): Boolean =
+    val behind = anchor.number - block.number
+    behind >= 1 && behind <= settings.nearHeadBlocks
 
   /** How many blocks behind the anchor are read in the scopes of JSON-RPC callers right now: the permits taken, one for
     * each distinct block however many scopes read it.
     */
-  def readsBehindInFlight: Int = settings.maxReadsBehindHead - readsBehind.availablePermits
+  def readsBehindInFlight: Int = deepReads.inFlight
+
+  /** How many blocks within `nearHeadBlocks` of the anchor are read in scopes right now (B-616). */
+  def readsNearHeadInFlight: Int = nearReads.inFlight
 
   /** [[readOnlyBehind]] for a caller of the JSON-RPC, and for anyone whose reads are not one at a time: '''the state of
     * a block behind the anchor is handed out only inside a [[ReadScope]], and for no more than `maxReadsBehindHead`
@@ -687,23 +714,26 @@ final class PathStateStorage(
   def throwawayInScope(block: BlockRef): MptStorage = PathMptStorage.throwaway(viewInScope(block))
 
   private def viewInScope(block: BlockRef): StateView =
-    def counted(): Unit = ReadScope.ambient match
+    def counted(anchor: BlockRef): Unit = ReadScope.ambient match
       case None =>
         throw new StateUnavailable(
           s"the state of block ${block.show} is not the state the disk holds, and this caller reads no other"
         )
       case Some(scope) =>
-        val has = scope.leave(this, block.hash) {
-          takeBehind(block.hash)
+        val (pool, cap) =
+          if isNearHead(anchor, block) then (nearReads, settings.maxReadsNearHead)
+          else (deepReads, settings.maxReadsBehindHead)
+        val has = scope.leave(pool, block.hash) {
+          pool.take(block.hash)
         }
         if !has then
           told("a read behind the head that was refused")(settings.observer.readRefused())
           // A scope that holds a permit of its own for every block there is: it reads more distinct blocks behind the
           // head at once than anyone may, whatever it shares, and asking again does not help it.
-          if scope.holds(this) >= settings.maxReadsBehindHead then
+          if scope.holds(pool) >= cap then
             throw new StateUnavailable(
               s"the state of block ${block.show} is not read: one request reads the states of more than " +
-                s"${settings.maxReadsBehindHead} blocks behind the head at once"
+                s"$cap blocks behind the head at once"
             )
           throw new StateUnavailable(
             s"the state of block ${block.show} is not available right now: as many states behind the head as may " +
@@ -712,13 +742,13 @@ final class PathStateStorage(
           )
     // Counted when the view finds the block is not the one the disk holds, and before it reads a record for it: one
     // more than may be is refused before it costs a walk.
-    viewBehind(block, Reader.Rpc, () => counted())
+    viewBehind(block, Reader.Rpc, counted)
 
   /** The view of the anchor, or of a block behind it on its own chain, for a reader. A block that forward layers lead
     * to is refused when they are found, before any index is built for it (B-239): on a fork that index would be built
     * for a view the reader is never handed.
     */
-  private def viewBehind(block: BlockRef, reader: Reader, notTheAnchor: () => Unit = () => ()): StateView =
+  private def viewBehind(block: BlockRef, reader: Reader, notTheAnchor: BlockRef => Unit = _ => ()): StateView =
     val view = viewOf(block, Some(reader), notTheAnchor = notTheAnchor, layersRefused = true)
     // refused in viewOf already; checked again so that no view through a layer is ever handed to a reader
     if view.layers.nonEmpty then
@@ -2601,6 +2631,11 @@ object PathStateStorage:
       // How many scopes may share one block's permit (`state.overlay.max-sharers-per-block-behind-head`): the index of
       // a block is shared only while the disk stays where it was, so each sharer may hold an index of its own.
       maxSharersPerBlockBehindHead: Int = 16,
+      // A read of a block no more than this many behind the anchor is counted apart from the deep ones, against
+      // `maxReadsNearHead` (`state.overlay.near-head-blocks`, `max-reads-near-head`; B-616). 0 counts every read behind
+      // the anchor as a deep one.
+      nearHeadBlocks: Int = 0,
+      maxReadsNearHead: Int = 16,
       // The wall clock, in milliseconds: what the age of an attempt that holds the records is read by (B-462).
       nowMillis: () => Long = () => System.currentTimeMillis(),
       // How long an attempt may hold the records before a writer it refuses says so at WARN, once (B-462).
@@ -2610,6 +2645,9 @@ object PathStateStorage:
   object CommitSettings:
     /** The most blocks behind the head that may be read at once: more would hold the memory of as many indexes. */
     val MaxReadsBehindHeadBound: Int = 64
+
+    /** The most blocks behind the anchor that a read may be and still count as near it. */
+    val NearHeadBlocksBound: Int = 64
 
     def of(config: StateConfig, finalized: () => Option[FinalizedBlock], observer: CommitObserver): CommitSettings =
       require(
@@ -2628,6 +2666,16 @@ object PathStateStorage:
           config.overlay.maxSharersPerBlockBehindHead <= MaxReadsBehindHeadBound,
         s"state.overlay.max-sharers-per-block-behind-head (${config.overlay.maxSharersPerBlockBehindHead}) is not " +
           s"between 1 and $MaxReadsBehindHeadBound"
+      )
+      require(
+        config.overlay.nearHeadBlocks >= 0 && config.overlay.nearHeadBlocks <= NearHeadBlocksBound,
+        s"state.overlay.near-head-blocks (${config.overlay.nearHeadBlocks}) is not between 0 and $NearHeadBlocksBound: " +
+          "a read that near the anchor is cheap, a read further is not"
+      )
+      require(
+        config.overlay.maxReadsNearHead >= 1 && config.overlay.maxReadsNearHead <= MaxReadsBehindHeadBound,
+        s"state.overlay.max-reads-near-head (${config.overlay.maxReadsNearHead}) is not between 1 and " +
+          s"$MaxReadsBehindHeadBound"
       )
       CommitSettings(
         config.changeset.maxEntriesPerOwnerDelete,
@@ -2657,7 +2705,9 @@ object PathStateStorage:
         maxReverseIndexBytes = (config.overlay.maxBytes / 2).min(64L * 1024 * 1024),
         maxReversePoolBytes = config.overlay.maxBytes / 2,
         maxReadsBehindHead = config.overlay.maxReadsBehindHead,
-        maxSharersPerBlockBehindHead = config.overlay.maxSharersPerBlockBehindHead
+        maxSharersPerBlockBehindHead = config.overlay.maxSharersPerBlockBehindHead,
+        nearHeadBlocks = config.overlay.nearHeadBlocks,
+        maxReadsNearHead = config.overlay.maxReadsNearHead
       )
 
   /** Why a block's record is a tombstone: it has no entries, and no head move may cross it (data-model 3.6). */

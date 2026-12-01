@@ -164,8 +164,9 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
         val header = onPositions.blockchainReader.getBlockHeaderByNumber(number).get
         BlockRef(header.hash.value, header.number.value, header.stateRoot.value)
       val top = head.header.number.value
-      val shared = top - 1
-      val distinct = Seq(shared) ++ Seq(top - 2, top - 3, top - 4)
+      // deep blocks: more than state.overlay.near-head-blocks (8) behind the head, which are counted apart (B-616)
+      val shared = top - 10
+      val distinct = Seq(shared) ++ Seq(top - 11, top - 12, top - 13)
       val reading = new CountDownLatch(8 + 3)
       val letGo = new CountDownLatch(1)
       // eight scopes of one block, and one each of three more: four permits, the way a catch-up's traces take them.
@@ -196,14 +197,14 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
         // a fifth block is refused at once, with the code and a text that says the retry is short
         // eth_call and eth_simulateV1 read through the same door and say the same
         val call = JObject("from" -> address, "to" -> address, "data" -> JString("0x"))
-        (ask(onPositions, "eth_call", call, hex(top - 5)) \ "error" \ "code") shouldBe JInt(-32005)
+        (ask(onPositions, "eth_call", call, hex(top - 14)) \ "error" \ "code") shouldBe JInt(-32005)
         val transfer = s"""{"from":"${accounts.head}","to":"${accounts(1)}","value":"0x1"}"""
         // the service lets the refusal escape, as every method does, and the backstop of the controllers answers it
         val escaped = the[StateUnavailable] thrownBy
-          simulate(onPositions, s"""{"blockStateCalls":[{"calls":[$transfer]}]}""", hex(top - 5))
+          simulate(onPositions, s"""{"blockStateCalls":[{"calls":[$transfer]}]}""", hex(top - 14))
         escaped.askAgain shouldBe true
         StateRead.unavailable(escaped) shouldBe JsonRpcError.StateBusy
-        val refused = ask(onPositions, "eth_getBalance", address, hex(top - 5))
+        val refused = ask(onPositions, "eth_getBalance", address, hex(top - 14))
         (refused \ "error" \ "code") shouldBe JInt(-32005)
         (refused \ "error" \ "message") shouldBe
           JString("too many reads of states behind the head are in flight, ask again shortly")
@@ -211,7 +212,7 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
       readers.foreach(_.ended.get)
       state.readsBehindInFlight shouldBe 0
       // the last of the readers gave the permits back: the block that was refused is answered now
-      (ask(onPositions, "eth_getBalance", address, hex(top - 5)) \ "error") shouldBe JNothing
+      (ask(onPositions, "eth_getBalance", address, hex(top - 14)) \ "error") shouldBe JNothing
       state.readsBehindInFlight shouldBe 0
     }
 
@@ -409,14 +410,19 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
   it should "be told to ask again, over JSON-RPC and over GraphQL, while as many read behind the head as may" taggedAs
     UnitTest in {
       val headers =
-        (1 to 5).map(back => onHashes.blockchainReader.getBlockHeaderByNumber(head.header.number.value - back).get)
+        // deep: more than state.overlay.near-head-blocks behind the head, which are counted apart (B-616)
+        (10 to 14).map(back => onHashes.blockchainReader.getBlockHeaderByNumber(head.header.number.value - back).get)
       val reading = new java.util.concurrent.CountDownLatch(4)
       val letGo = new java.util.concurrent.CountDownLatch(1)
       // four requests in flight, each on a block of its own behind the head
-      val inFlight = headers.take(4).map { header =>
+      // each enters after the one before it is in: the store builds no more than two reverse indexes at once (B-598)
+      val entered = Vector.fill(4)(new java.util.concurrent.CountDownLatch(1))
+      val inFlight = headers.take(4).zipWithIndex.map { (header, i) =>
         RecordReads.onThread(s"a request on block ${header.number.value}") {
+          if i > 0 then entered(i - 1).await(60, java.util.concurrent.TimeUnit.SECONDS)
           StateRead.scoped {
             onPositions.blockchainReader.stateAt(header)
+            entered(i).countDown()
             reading.countDown()
             letGo.await(60, java.util.concurrent.TimeUnit.SECONDS)
           }
@@ -457,7 +463,8 @@ class RpcReadersBehindHeadSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
   it should "be refused the fifth block of one scope, for good: a range reads its blocks one at a time" taggedAs
     UnitTest in {
       val headers =
-        (1 to 5).map(back => onHashes.blockchainReader.getBlockHeaderByNumber(head.header.number.value - back).get)
+        // deep: more than state.overlay.near-head-blocks behind the head, which are counted apart (B-616)
+        (10 to 14).map(back => onHashes.blockchainReader.getBlockHeaderByNumber(head.header.number.value - back).get)
       StateRead.scoped {
         headers.take(4).foreach(onPositions.blockchainReader.stateAt)
         state.readsBehindInFlight shouldBe 4
