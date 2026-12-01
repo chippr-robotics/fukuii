@@ -191,6 +191,38 @@ independently computed expected result.
 
 ---
 
+### User Story 6 - Operators run the service from the TUI and Grafana (Priority: P2)
+
+An operator watches and operates the stratum service and the rewards service day to day, in fukuii's terminal dashboard
+and in Grafana. They see whether miners are connected and working, whether work reaches them quickly, whether shares
+are going bad, whether blocks found are holding, whether the event stream is being consumed, and whether payouts and
+reserves are healthy. They are alerted when one of these goes wrong, and can act (ban, unban, drain for a restart)
+without leaving the dashboard.
+
+**Why this priority**: A public stratum endpoint, or a pool holding funds, cannot be run blind. The node's existing
+operations tooling (TUI views and alerts, Grafana dashboards under `ops/grafana`) has to cover the new service the
+day it ships.
+
+**Independent Test**: On a Mordor node with stratum on and a rewards service attached, open the TUI Mining view and
+both Grafana dashboards. Drive the scenarios in `quickstart.md` (flood, orphan, consumer kill) and confirm each shows
+and alerts where `contracts/observability.md` says.
+
+**Acceptance Scenarios**:
+
+1. **Given** stratum is enabled on an ETC node, **When** the operator opens the TUI, **Then** a Mining view lists
+   listeners, the current job and its latency, shares by outcome, verification load, workers, found blocks, bans and
+   the event outbox. On an ETH node the view does not exist.
+2. **Given** invalid shares exceed the threshold or verification refuses shares as busy, **When** it happens,
+   **Then** the TUI alert row and health bar show it, and the Grafana panels cross the same threshold.
+3. **Given** a found block is orphaned, **When** its status changes, **Then** the TUI alerts and both dashboards show
+   it.
+4. **Given** the operator bans a client or drains the service from the TUI Ops view, **When** the action runs,
+   **Then** it takes effect as the matching admin RPC would, and is listed in the action log.
+5. **Given** a rewards service with a PPS reserve below its floor, **When** the operator opens the rewards dashboard,
+   **Then** accrual is shown as paused with the reserve and floor values.
+
+---
+
 ### Edge Cases
 
 - A head change arrives while shares for the previous job are in flight: shares within the stale window are judged
@@ -289,6 +321,27 @@ independently computed expected result.
 - **FR-040**: Publishing a Merkle root of each payout window's credits so miners can verify their share is out of
   R2 scope and left to a later spec; R2's settlement interface MUST NOT preclude it.
 
+### Operations: TUI and Grafana
+
+- **FR-060**: On ETC chains with stratum enabled, the TUI MUST provide a Mining view showing listeners, the current job
+  and head-to-work latency, shares by outcome, verification load, workers (with a per-worker detail), found blocks and
+  their status, bans and the event outbox, at every TUI size tier. The view MUST NOT exist on ETH-family chains.
+- **FR-061**: The TUI Overview's mining panel MUST carry a one-row stratum summary (sessions, pool hashrate, shares per
+  minute, stale share, last found block).
+- **FR-062**: The TUI MUST raise alerts, and the mining health bar MUST include checks, for: a configured listener
+  not bound, head-to-work latency above threshold, bad-share ratio above threshold, verification refusing shares,
+  a found block orphaned, and an event consumer gap or lag. Thresholds MUST be configurable and validated at start
+  like the existing alert thresholds.
+- **FR-063**: The TUI Ops view MUST offer ban, unban, kick-session, drain and resume actions, which behave as the
+  equivalent admin RPC.
+- **FR-064**: The project MUST ship a Grafana dashboard for stratum operations (node) and one for the rewards service,
+  provisioned alongside the existing dashboards, whose panels colour at the same thresholds as the TUI alerts.
+- **FR-065**: Every metric a shipped dashboard queries MUST be one the node or the rewards service exposes, enforced
+  by the existing dashboard metric-name test. Per-miner metrics MUST be off by default and capped when enabled.
+- **FR-066**: The rewards service MUST expose its own metrics endpoint, with the node's TLS options.
+- **FR-067**: The metrics, TUI panels, alerts, actions and dashboards are specified in `contracts/observability.md`; a
+  slice that adds a capability MUST add its metrics and TUI rows in the same PR.
+
 ### Cross-cutting
 
 - **FR-050**: No code may be ported from open-etc-pool (GPL-3.0) into fukuii (Apache-2.0). Implementations are written
@@ -331,6 +384,11 @@ independently computed expected result.
 - **SC-008**: R2: replaying a recorded event stream through each scheme produces credits equal to an independent
   reference calculation, and no interrupted payout cycle results in a double payment.
 
+- **SC-009**: On a Mordor node with stratum enabled and a rewards service attached, every panel of both Grafana
+  dashboards shows data, and the TUI Mining view renders at all three size tiers.
+- **SC-010**: Each failure drill in `quickstart.md` (share flood, orphaned block, consumer kill, reserve below floor)
+  raises its TUI alert within one minute and is visible on the matching dashboard panel.
+
 ## Assumptions
 
 - dev-node has GPU access or can host an external miner against a low-difficulty dev chain; Mordor testing uses a
@@ -338,7 +396,8 @@ independently computed expected result.
 - The node's existing block template, light-cache verification (including ECIP-1099), DAG generation, reward
   calculation and WebSocket subscription mechanisms are reused rather than replaced.
 - EthereumStratum/2.0 is out of scope (little Etchash use).
-- A web frontend for pool statistics is out of scope; the node exposes data, and any frontend is a separate project.
+- A public web frontend for miners is out of scope; operator observability is the TUI and Grafana (FR-060..067), and
+  any miner-facing site is a separate project.
 - The R2 rewards service lives in a separate process; whether it lives in this repository or its own is decided at
   planning.
 - An ETH validator pool is a possible future consumer of R2's interfaces; it is recorded, not built.

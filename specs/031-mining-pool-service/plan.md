@@ -110,7 +110,8 @@ specs/031-mining-pool-service/
 │   ├── stratum.md           # wire protocol, both dialects
 │   ├── events-v1.md         # node → rewards contract
 │   ├── pool-rpc.md          # pool_* and admin_* additions
-│   └── config.md            # fukuii.mining.stratum, rewards.conf
+│   ├── config.md            # fukuii.mining.stratum, rewards.conf
+│   └── observability.md     # metrics, TUI Mining view, alerts, actions, Grafana dashboards
 ├── research/design-input.md
 ├── phase0-report.md         # written by B-606
 └── checklists/requirements.md
@@ -146,7 +147,7 @@ src/main/scala/com/chipprbots/ethereum/
 │   │   ├── PoolEvent.scala               # S7: ADT + v1 codec
 │   │   ├── EventOutbox.scala             # S7: RocksDB instance, group commit
 │   │   └── PoolEventsPublisher.scala     # S7: Topic + WS subscription
-│   └── StratumMetrics.scala              # S3..S8
+│   └── StratumMetrics.scala              # S3..S7: each slice adds its metrics (FR-067)
 ├── jsonrpc/
 │   ├── PoolService.scala                 # S7
 │   ├── PoolJsonMethodsImplicits.scala    # S7
@@ -154,7 +155,12 @@ src/main/scala/com/chipprbots/ethereum/
 │   └── server/http/JsonRpcWsServer.scala # S7: pool_subscribe interception
 ├── tls/TlsProfile.scala, TlsConfig.scala, BindPolicy.scala   # S3: ListenerId.Stratum
 ├── nodebuilder/NodeBuilder.scala         # S2/S3/S7: wiring, Apis.Pool
-├── console/panels/MiningPanel.scala      # S8
+├── console/
+│   ├── TuiView.scala                     # S8: Mining view, key 0, ETC only
+│   ├── panels/StratumPanels.scala        # S8: listeners, job, shares, verification, workers, blocks, abuse, outbox
+│   ├── panels/MiningPanel.scala          # S8: Overview stratum row
+│   ├── Alerts.scala, AlertThresholds.scala   # S8: stratum alerts + health-bar checks
+│   └── ops/StratumActions.scala          # S8: ban/unban/kick/drain/resume
 └── rewards/                              # R2, run as `fukuii rewards`
     ├── Rewards.scala, RewardsConfig.scala          # S9
     ├── ingest/EventConsumer.scala                  # S9: pool_events + pool_subscribe, cursors
@@ -163,6 +169,10 @@ src/main/scala/com/chipprbots/ethereum/
     ├── scheme/{PayoutScheme, Pplns, Pps, Fpps, Prop}.scala   # S11
     └── payout/{Payer, Signer, LocalKeystoreSigner, RemoteSigner}.scala  # S12
 src/main/resources/conf/base/mining.conf  # S3: stratum block
+src/main/resources/conf/base/tui.conf     # S8: stratum alert thresholds
+ops/grafana/ETC Mining/fukuii-stratum.json, fukuii-pool-rewards.json          # S8, S12
+ops/barad-dur/grafana/dashboards/ETC Mining/ (mirror)                          # S8, S12
+src/test/.../metrics/ExposedMetricNames + GrafanaDashboardMetricNamesSpec      # S8, S12: covers both registries
 src/main/resources/conf/rewards.conf      # S9
 docs/runbooks/stratum.md, docs/runbooks/rewards.md   # S8, S12
 changelog.d/<B-id>.added.md               # per slice
@@ -182,16 +192,16 @@ Each slice is a PR to `staging` with its own backlog item, `sbt pp` + `formatChe
 | **P0** | Phase 0 runs and `phase0-report.md` (B-606) | — | eye; forge on findings | Gate recorded in spec status |
 | S1 | `EthashCacheProvider` (two epochs, cache built outside the CAS), `EthashDatasetProvider` (current + next epoch) | P0 | **forge**, vault (DAG files) | Seal validator specs unchanged; golden Etchash vectors across ECIP-1099 |
 | S2 | `JobManager` on `blockTopic` + recommit; own job registry; `TemplateCache` per (head, coinbase) with cap; `eth_getWork` unchanged | S1 | **forge** (parity, R-03), loom/pekko style | Head→job latency and per-coinbase build time measured on Mordor |
-| S3 | `StratumServer` (Tcp, framing, TLS, `BindPolicy` row), EthProxy codec, config + `ConfigValidator`, sessions, metrics skeleton | S2 | **flow**, conduit, prism (security lens) | Q1, Q8; EthProxy miner mines a dev chain through it |
+| S3 | `StratumServer` (Tcp, framing, TLS, `BindPolicy` row), EthProxy codec, config + `ConfigValidator`, sessions, `StratumMetrics` with the listener/session/job metrics of `contracts/observability.md` | S2 | **flow**, conduit, prism (security lens) | Q1, Q8; EthProxy miner mines a dev chain through it |
 | S4 | `ShareValidator` (light/full, dedicated runtime, busy), difficulty units, vardiff, verified block submission | S3 | **forge** (PoW check), flow | Q5, Q6, Q7; measured shares/s/thread recorded |
 | S5 | ES/1.0.0 codec: subscribe/authorize/extranonce/set_difficulty/notify/submit | S4 | conduit, herald (interop habits) | Q2 with a NiceHash-dialect client |
 | S6 | Solo mode end-to-end (login → coinbase), abuse policy, worker stats, `admin_stratumBan/Unban` | S5 | prism (security), conduit | Q4, Q10 |
 | S7 | Event outbox (RocksDB), `FoundBlockTracker`, `pool` namespace, `pool_subscribe`, contract fixture | S6 | **vault**, conduit | Q9 |
-| S8 | TUI rows, runbook `docs/runbooks/stratum.md` (incl. farm failover, ASIC/NiceHash sizing), changelog | S7 | prism, crier (release note) | **R1 release gate**: Q1–Q12 incl. Q11 ASIC + NiceHash on Mordor |
+| S8 | **Operations**: TUI Mining view (key `0`, ETC only) with worker detail, Overview stratum row, alerts + health-bar checks, Ops actions (ban/unban/kick/drain/resume), Grafana `ETC Mining/fukuii-stratum.json` (+ barad-dur mirror), `console-ui.md` rows, runbook `docs/runbooks/stratum.md` (farm failover, ASIC/NiceHash sizing), changelog | S7 | **prism** (owns `console/`), conduit (actions → admin RPC), crier (release note) | Golden frames S/M/L × both glyph sets; `GrafanaDashboardMetricNamesSpec` green; Q13–Q15; **R1 release gate**: Q1–Q15 incl. Q11 ASIC + NiceHash on Mordor |
 | S9 | `fukuii rewards` skeleton, config, event consumer with cursors, ledger store | S7 | vault, conduit | Q24 |
 | S10 | Block lifecycle (immature/mature/reversed, uncle), reward reads via `BlockRewardCalculator` + receipts | S9 | **forge** (reward amounts, Olympia fees) | Q21 |
 | S11 | Schemes PPLNS/PPS/FPPS/PROP, fee, reserve floor, reference calculator | S10 | forge (FPPS fee basis), prism | Q20, Q22 |
-| S12 | Payer + signer interface (local keystore, remote), reconciliation, runbook `rewards.md` | S11 | prism (security), vault | **R2 release gate**: Q20–Q24 on Mordor |
+| S12 | Payer + signer interface (local keystore, remote), reconciliation, rewards `/metrics` listener (`ListenerId.RewardsMetrics`), Grafana `ETC Mining/fukuii-pool-rewards.json`, runbook `rewards.md` | S11 | prism (security), vault, conduit (listener/TLS) | Rewards registry in `ExposedMetricNames`; Q25; **R2 release gate**: Q20–Q25 on Mordor |
 | S13 (opt.) | Multisend contract settlement | S12 | contract audit | — |
 | S14 (opt.) | Kafka bridge in `fukuii rewards` | S12 | marshal (dependency) | — |
 
@@ -207,6 +217,7 @@ merged, in parallel with S8.
 | Public port DoS reaches import | Dedicated runtime + bounded queue; Q7 flood test is an exit criterion |
 | Epoch boundary breaks in-flight jobs | Providers hold current + next epoch; golden vectors across the boundary |
 | Phase 0 finds getwork/submit defects | Gate holds R1; defects filed; fixes land before S2 |
+| Operators run the service blind, or dashboards drift from the code | Observability is a contract (FR-060..067); each slice ships its metrics; the dashboard metric-name test fails the build on drift |
 | ETC deep reorg after maturity (2020 history) | Maturity is a documented risk setting; credits only, no clawback after payout; runbook states it |
 
 ## Complexity Tracking
