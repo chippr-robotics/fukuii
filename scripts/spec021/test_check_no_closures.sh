@@ -53,6 +53,14 @@ case_ planted-capturing-lambda 1 'UInt256:public final class UInt256 {
 case_ planted-lambda-in-nested-kernels 1 "$clean" 'UInt256Kernels$Inner:final class UInt256Kernels$Inner {
   Runnable r() { return () -> {}; }
 }'
+# The widened globs (T037, mithril C7): an anonymous or synthetic class of the companion, and top-level definitions.
+case_ planted-lambda-in-anonymous-class 1 "$clean" "$cleanObject" 'UInt256$$anon$1:final class UInt256$$anon$1 {
+  Runnable r() { return () -> {}; }
+}'
+case_ planted-lambda-in-package-object 1 "$clean" 'UInt256$package$:final class UInt256$package$ {
+  Runnable r() { return () -> {}; }
+}'
+case_ clean-anonymous-class 0 "$clean" "$cleanObject" 'UInt256$$anon$1:final class UInt256$$anon$1 { int x() { return 1; } }'
 
 # Planted lazy-val markers (the names Scala 3 and Scala 2 generate): each must fail.
 case_ planted-lzy-field 1 'UInt256:public final class UInt256 { private volatile Object bytes$lzy1; }'

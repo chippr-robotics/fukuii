@@ -9,7 +9,9 @@
 #
 # Classes checked, relative to the classes directory (CLASS_GLOBS; T068 adds vm/Stack*.class and the arithmetic
 # opcode classes ADD$ ... CLZ$ at S3):
-#   com/chipprbots/ethereum/domain/UInt256.class, UInt256$.class, UInt256Kernels*.class
+#   com/chipprbots/ethereum/domain/UInt256.class, UInt256$*.class (the companion and any synthetic or anonymous
+#   class, UInt256$$anon$N), UInt256$package*.class (top-level definitions) and UInt256Kernels*.class. Widened at
+#   T037 (mithril C7), so no generated class escapes the check.
 #
 # The count it prints per class is research.md §B row 3 ("javap LambdaMetafactory count").
 #
@@ -47,7 +49,8 @@ fi
 
 CLASS_GLOBS=(
   'com/chipprbots/ethereum/domain/UInt256.class'
-  'com/chipprbots/ethereum/domain/UInt256$.class'
+  'com/chipprbots/ethereum/domain/UInt256$*.class'
+  'com/chipprbots/ethereum/domain/UInt256$package*.class'
   'com/chipprbots/ethereum/domain/UInt256Kernels*.class'
 )
 
