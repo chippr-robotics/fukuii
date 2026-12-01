@@ -87,7 +87,7 @@ class HistoryPrunerWritesSpec extends AnyFlatSpec with Matchers:
     // each batch: one asynchronous write, the deletes and the cursor in it
     var steps = 0
     var step = pruner.step()
-    while step.isInstanceOf[HistoryPruner.Step.Pruned] do
+    BoundedLoop.whileDo(step.isInstanceOf[HistoryPruner.Step.Pruned]) {
       steps += 1
       val batch = ds.writes.last
       ds.writes.size shouldBe before + 1 + steps
@@ -98,6 +98,7 @@ class HistoryPrunerWritesSpec extends AnyFlatSpec with Matchers:
           u.toUpsert.map(kv => new String(kv._1.toArray, "UTF-8"))
       }.flatten shouldBe Seq(AppStateStorage.Keys.HistoryPruneCursor)
       step = pruner.step()
+    }
     steps shouldBe 3 // blocks 1 to 5, two at a time
     step shouldBe HistoryPruner.Step.Reached
 
