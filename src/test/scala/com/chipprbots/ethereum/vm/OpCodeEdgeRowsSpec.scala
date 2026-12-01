@@ -506,7 +506,10 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
             (u(1), u(pow2(32))),
             (u(pow2(31) - 1), u(1))
           )
-        do withClue(s"(${offset.toHexString}, ${size.toHexString}): ")(config.calcMemCost(0, offset, size) shouldBe Sentinel)
+        do
+          withClue(s"(${offset.toHexString}, ${size.toHexString}): ")(
+            config.calcMemCost(0, offset, size) shouldBe Sentinel
+          )
         config.calcMemCost(0, u(pow2(31) - 33), u(32)) shouldBe BigInt("8796294348800") // ends at 2^31 - 1 exactly
       }
   }

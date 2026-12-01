@@ -109,7 +109,6 @@ object UInt256:
   /** The lowercase hex digits, for `toHexQuantity`. */
   private[domain] val HexDigits: String = "0123456789abcdef"
 
-
 /** Represents 256 bit unsigned integers with standard arithmetic, byte-wise operation and EVM-specific extensions.
   *
   * Spec 021: four little-endian `Long` limbs, value = u(w0) + u(w1)·2^64 + u(w2)·2^128 + u(w3)·2^192, each limb read
@@ -397,9 +396,9 @@ final class UInt256 private[domain] (
     "0x" + extraZero + hex
   // DC-3 end
 
-  /** `"0x"` and the minimal lowercase hex digits: `"0x0"` for zero (data-model §1.5; C08). Equal to
-    * `"0x" + toBigInt.toString(16)`, built from the limbs: every limb below the most significant non-zero one gives
-    * exactly 16 digits. The structLog stack and vmTrace's `push` render with it (S2, T053).
+  /** `"0x"` and the minimal lowercase hex digits: `"0x0"` for zero (data-model §1.5; C08). Equal to `"0x" +
+    * toBigInt.toString(16)`, built from the limbs: every limb below the most significant non-zero one gives exactly 16
+    * digits. The structLog stack and vmTrace's `push` render with it (S2, T053).
     */
   def toHexQuantity: String =
     if isZero then "0x0"

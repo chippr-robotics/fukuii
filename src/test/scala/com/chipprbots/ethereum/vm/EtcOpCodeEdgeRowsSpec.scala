@@ -113,7 +113,11 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
     * EIP-2929 warm set and the access recorder as the same slot, so a second access to it is warm: `SLOAD k; SLOAD k`
     * and `SLOAD k; SSTORE k` on ETC Magneto, with keys on the sign bit and above it in every limb.
     */
-  test("F10 SLOAD then SLOAD, and SLOAD then SSTORE, on ETC Magneto: cold then warm, keys 2^63, 2^255, 2^256-1", UnitTest, VMTest) {
+  test(
+    "F10 SLOAD then SLOAD, and SLOAD then SSTORE, on ETC Magneto: cold then warm, keys 2^63, 2^255, 2^256-1",
+    UnitTest,
+    VMTest
+  ) {
     val era = EtcForkMatrix.Magneto
     val stored = u(pow2(255) + 0xabcd) // a value with the sign bit set
     for key <- Seq(u(pow2(63)), u(pow2(255)), Max) do

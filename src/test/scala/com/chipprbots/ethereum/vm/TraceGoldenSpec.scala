@@ -26,8 +26,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
   *   - a CALL whose child halts without REVERT, and one whose child reverts;
   *   - a mixed program: full-range arithmetic, memory, SHA3, storage, LOG, a nested CALL with input and output,
   *     BALANCE;
-  *   - (RP-3, beacon) stack words 2^64, 2^128 + 1 and one with an inner limb 0x00ff..., which `toHexQuantity` (S2)
-  *     must render exactly as `"0x" + toBigInt.toString(16)` did, in structLog and vmTrace.
+  *   - (RP-3, beacon) stack words 2^64, 2^128 + 1 and one with an inner limb 0x00ff..., which `toHexQuantity` (S2) must
+  *     render exactly as `"0x" + toBigInt.toString(16)` did, in structLog and vmTrace.
   *
   * Each fixture runs on ETH mainnet at Osaka and on ETC at Spiral (the Amsterdam ones on Sepolia at Amsterdam), once
   * per format: structLog with memory capture off and on, callTracer, prestateTracer (default and diff mode), and the

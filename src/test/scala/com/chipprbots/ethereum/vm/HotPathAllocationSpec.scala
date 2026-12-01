@@ -15,8 +15,8 @@ import com.chipprbots.ethereum.testing.Tags.*
   *     JUMP to destination 4 does (a `BigInt` of 4 is `BigInt`'s cache; one of 5000 is two objects);
   *   - `calcMemCost` with no expansion and with size zero: nothing;
   *   - `wordsForBytes` of a word below 2^15 (so its result is in `BigInt`'s cache): nothing;
-  *   - one structLog stack render, per stack word: below the budget of the snapshot, the hex string and its JSON
-  *     node. `toBigInt` and `BigInteger.toString(16)` on a full-range word add more than the budget's slack.
+  *   - one structLog stack render, per stack word: below the budget of the snapshot, the hex string and its JSON node.
+  *     `toBigInt` and `BigInteger.toString(16)` on a full-range word add more than the budget's slack.
   *
   * '''Failing-first''' (T045): every budget here was over on S1's tip, where each path went through `toBigInt` or the
   * `uint256ToBigInt` conversion (measured there: `isJumpDestination(5000)` 24 bytes, JUMP 5000 24 bytes over JUMP 4,
@@ -25,9 +25,9 @@ import com.chipprbots.ethereum.testing.Tags.*
   *
   * '''The class histogram''' that tasks.md names is not used: `GC.class_histogram` counts the whole heap, so another
   * thread of the forked test JVM allocating a `BigInteger` would make it flaky, and it cannot tell this thread's
-  * allocations from the rest. The per-thread byte budget is deterministic, and each budget is smaller than the
-  * smallest `BigInt` (24 bytes: a `Long`-valued `BigInt` holds no `BigInteger`), so a single conversion per call fails
-  * it. The harness control at the end measures that conversion.
+  * allocations from the rest. The per-thread byte budget is deterministic, and each budget is smaller than the smallest
+  * `BigInt` (24 bytes: a `Long`-valued `BigInt` holds no `BigInteger`), so a single conversion per call fails it. The
+  * harness control at the end measures that conversion.
   *
   * `AllocationTest`: the Coverage run excludes it (scoverage's probes allocate), as for `UInt256AllocationSpec`.
   */
@@ -92,7 +92,9 @@ class HotPathAllocationSpec extends AnyFunSuite:
 
   test("JUMP: isJumpDestination of a valid destination above 1024 allocates nothing", VMTest, AllocationTest) {
     assert(OpCode.isJumpDestination(program, farDest))
-    budget("isJumpDestination(5000)", NoBigInt)(_ => if OpCode.isJumpDestination(program, farDest) then farDest else null)
+    budget("isJumpDestination(5000)", NoBigInt)(_ =>
+      if OpCode.isJumpDestination(program, farDest) then farDest else null
+    )
   }
 
   test("JUMP to 5000 allocates what JUMP to 4 does: no BigInt for the destination", VMTest, AllocationTest) {
@@ -152,11 +154,11 @@ class HotPathAllocationSpec extends AnyFunSuite:
     tracer.getResult
 
   /** Per word, the snapshot's cell (24) and the rendered list's cell (24), the hex string (a 66-character Latin-1
-    * `String`, 24 + 16 + 66 bytes, rounded to 112) and its `JString` (16), plus the builder's 66-character buffer
-    * (16 + 132, rounded to 152): 328 bytes. Plus 32 of slack for what a non-empty stack adds once per render (the
-    * JSON array's own nodes), spread over the 16 words: 338.7 measured at T053. A full-range `toBigInt` alone is about
-    * 150 bytes more per word (its 32-byte array, a `BigInteger` and its `int[8]`, the `BigInt`), before
-    * `BigInteger.toString(16)`; S1's renderer measured 2,985.
+    * `String`, 24 + 16 + 66 bytes, rounded to 112) and its `JString` (16), plus the builder's 66-character buffer (16 +
+    * 132, rounded to 152): 328 bytes. Plus 32 of slack for what a non-empty stack adds once per render (the JSON
+    * array's own nodes), spread over the 16 words (T053: 338.7 and 343.4 in single passes, 328.0 as the minimum of
+    * rounds). A full-range `toBigInt` alone is about 150 bytes more per word (its 32-byte array, a `BigInteger` and its
+    * `int[8]`, the `BigInt`), before `BigInteger.toString(16)`; S1's renderer measured 2,985.
     */
   private val RenderPerWord: Double = 24 + 24 + 112 + 16 + 152 + 32
 
