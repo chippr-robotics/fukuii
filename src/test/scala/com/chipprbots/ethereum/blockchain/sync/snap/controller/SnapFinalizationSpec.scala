@@ -39,6 +39,9 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+import com.chipprbots.ethereum.db.storage.history.HistoryPolicy
 import com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -125,8 +128,11 @@ private[snap] class StubSnapFinalizationState(
     with SnapStopApi:
 
   // SnapFinalizationState (chainDownloaderReplyAdapter is a constructor val)
+  // the answers to this sync's history intents, as the controller's message adapter would take them
+  val historyAnswers: TestInbox[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded] =
+    TestInbox[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]()
   def historyIntentAdapter: ActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded] =
-    notUsed("historyIntentAdapter")
+    historyAnswers.ref
   var chainDownloadComplete: Boolean = false
   var headerHold: Option[ByteString] = None
   var pathPublish: Option[(BigInt, ByteString)] = None
@@ -607,4 +613,57 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
 
     h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
     h.factories.calls shouldBe empty
+  }
+
+  // ── `pivot`'s history cutoff at the hand-off (spec 018 C9 d1a): the hold for a re-SNAP's raise ─────────────────────
+
+  private val historyHeaders: IndexedSeq[BlockHeader] =
+    com.chipprbots.ethereum.blockchain.sync.snap.PowHeaderFixtures.fromGenesis.take(23) // blocks 0..22
+
+  /** A datadir whose `pivot` cutoff was recorded at a hand-off at 10, with nothing held above it: a re-SNAP to 22
+    * raises it to 23, anchored on 22. Returns the pivot and the raised cutoff.
+    */
+  private def raiseAt22(h: Harness): (BlockHeader, HistoryCutoff) =
+    historyHeaders.foreach(header => h.module.blockchainWriter.storeBlockHeader(header).commit())
+    val appState = h.module.appStateStorage
+    appState.recordHistoryCutoff(HistoryCutoff(11, historyHeaders(10).hash.value, anchored = true)).commit()
+    appState.setHistoryPolicy(HistoryPolicy.Pivot)
+    val pivot = historyHeaders(22)
+    (pivot, HistoryCutoff(23, pivot.hash.value, anchored = true))
+
+  private def settled(h: Harness, pivot: BlockHeader): Boolean =
+    var result = false
+    h.call(m => result = m.historySettled(pivot))
+    result
+
+  "SnapFinalization's hold for a history intent" should "end the header hold, and cancel its timer, when the sync writes the unanswered intent itself" taggedAs UnitTest in {
+    val h = new Harness()
+    val (pivot, raised) = raiseAt22(h)
+
+    settled(h, pivot) shouldBe false
+    h.parent.receiveAll() shouldBe Seq(SyncProtocol.RecordHistoryCutoff(raised, h.module.historyIntentAdapter))
+    h.module.headerHold shouldBe Some(pivot.hash.value)
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe true
+    // unanswered: sent again on each tick, up to the bound
+    (1 until SnapFinalization.IntentTicks).foreach(_ => settled(h, pivot) shouldBe false)
+    h.module.appStateStorage.getHistoryCutoff() should not be Some(raised)
+
+    // no chain downloader: the sync writes it itself, and the hold it kept ends with its tick
+    settled(h, pivot) shouldBe true
+    h.module.appStateStorage.getHistoryCutoff() shouldBe Some(raised)
+    h.module.headerHold shouldBe None
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe false
+  }
+
+  it should "end the header hold, and cancel its timer, when the intent is answered" taggedAs UnitTest in {
+    val h = new Harness()
+    val (pivot, raised) = raiseAt22(h)
+    settled(h, pivot) shouldBe false
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe true
+
+    // the route wrote it (a chain downloader, between its stores)
+    HistoryIntent.write(h.module.appStateStorage, raised, "test").refusal shouldBe None
+    settled(h, pivot) shouldBe true
+    h.module.headerHold shouldBe None
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe false
   }

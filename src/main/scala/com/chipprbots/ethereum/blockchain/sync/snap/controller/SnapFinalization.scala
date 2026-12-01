@@ -142,6 +142,8 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
   // spec 018 C9 d1a: a re-SNAP's raise of the history cutoff, sent through the intent and not yet on disk, and the hold
   // ticks it has waited. The hand-off waits for it (historySettled).
   private var cutoffIntent: Option[(HistoryCutoff, Int)] = None
+  // Whether the header hold's tick is kept for history (an intent above), so that every way out of it ends that hold
+  private var historyHeld: Boolean = false
   // What the hand-off writes of history, decided once per pivot (PivotCutoff.HandOff)
   private lazy val historyHandOff = new PivotCutoff.HandOff(stateIngest.appState, stateIngest.chainReader)
 
@@ -256,9 +258,12 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     finalizeSnapSync(pivot, pathPublished = pathPublishedFor.contains(pivot))
 
   private def leaveHeaderHold(): Unit =
-    // every hold ends here, the hand-off's hold for the window below the pivot with it (the unified state layout)
+    // every hold ends here, the hand-off's hold for the window below the pivot with it (the unified state layout), and
+    // the hold for history: an intent still unanswered when the hand-off is given up is the next attempt's to send
     windowHeldFor = None
     windowRestarts = 0
+    historyHeld = false
+    cutoffIntent = None
     if headerHold.isDefined then
       headerHold = None
       timers.cancel(SNAPSyncController.HeaderHoldTimerKey)
@@ -268,7 +273,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     * hand-off is held for the window below the pivot, whose tick it then is ([[holdForTheWindow]]).
     */
   private def headersReachedThePivot(): Unit =
-    if windowHeldFor.isEmpty && cutoffIntent.isEmpty then leaveHeaderHold()
+    if windowHeldFor.isEmpty && !historyHeld then leaveHeaderHold()
 
   /** During the hold, state is complete and regular sync has not started, so every peer is free: the downloader gets
     * `chain-download-boosted-concurrent-requests` instead of the SNAP-era budget, and its dispatch tick drops from 2 s
@@ -762,7 +767,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     * what is on disk and sends the intent again; after [[SnapFinalization.IntentTicks]] unanswered ticks the sync
     * writes it itself, at ERROR (a route that lost it is a fault to see, not a reason to hold the hand-off for ever).
     */
-  private def historySettled(pivotHeader: BlockHeader): Boolean =
+  private[snap] def historySettled(pivotHeader: BlockHeader): Boolean =
     historyHandOff.decide(pivotHeader) match
       case PivotCutoff.AtHandOff.Raise(cutoff) =>
         cutoffIntent match
@@ -771,14 +776,17 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
               s"[HISTORY] the intent to raise the history cutoff to ${cutoff.describe} was not answered in $ticks " +
                 "hold ticks: the SNAP sync writes it itself before its hand-off"
             )
-            cutoffIntent = None
+            // the hold for it stays until it is settled, so that the settled path below ends it (and its timer)
             historyHandOff.write(cutoff, SnapFinalization.IntentWriter).refusal match
-              case None    => historySettled(pivotHeader)
-              case Some(_) => true // never lowered: what is recorded stands, and the hand-off records nothing more
+              case None => historySettled(pivotHeader)
+              case Some(_) =>
+                // never lowered: what is recorded stands, and the hand-off records nothing more
+                releaseHistoryHold()
+                true
           case Some((pending, ticks)) if pending == cutoff =>
             cutoffIntent = Some((cutoff, ticks + 1))
             syncController ! SyncProtocol.RecordHistoryCutoff(cutoff, historyIntentAdapter)
-            holdForTheIntent(pivotHeader.hash.value)
+            holdForHistory(pivotHeader.hash.value)
             false
           case _ =>
             ctx.log.info(
@@ -788,17 +796,14 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
             )
             cutoffIntent = Some((cutoff, 0))
             syncController ! SyncProtocol.RecordHistoryCutoff(cutoff, historyIntentAdapter)
-            holdForTheIntent(pivotHeader.hash.value)
+            holdForHistory(pivotHeader.hash.value)
             false
       case _ =>
-        // a raise that was waited for is on disk: the hold it kept ends here, unless the window still holds it
-        if cutoffIntent.isDefined then
-          cutoffIntent = None
-          if windowHeldFor.isEmpty then leaveHeaderHold()
+        releaseHistoryHold()
         true
 
-  /** The header hold's tick, for an intent the hand-off waits on (as [[holdForTheWindow]] keeps it for the window). */
-  private def holdForTheIntent(pivotHash: ByteString): Unit =
+  /** The header hold's tick, for history the hand-off waits on (as [[holdForTheWindow]] keeps it for the window). */
+  private def holdForHistory(pivotHash: ByteString): Unit =
     if headerHold.isEmpty then
       timers.startTimerWithFixedDelay(
         SNAPSyncController.HeaderHoldTimerKey,
@@ -806,6 +811,17 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
         SNAPSyncController.HeaderHoldTickInterval
       )
     headerHold = Some(pivotHash)
+    historyHeld = true
+
+  /** History is settled: a hold kept for it ends here, its timer with it, unless the window below the pivot still
+    * holds the hand-off (whose own end leaves it). Every settled path comes here: the intent acknowledged, written by
+    * the sync itself, or refused as lower than what is recorded.
+    */
+  private def releaseHistoryHold(): Unit =
+    cutoffIntent = None
+    if historyHeld then
+      historyHeld = false
+      if windowHeldFor.isEmpty then leaveHeaderHold()
 
   /** The answer to this sync's intent: finalisation again at once if it is the one the hand-off waits on. */
   private[snap] def onHistoryCutoffRecorded(recorded: HistoryIntent.Recorded): Behavior[Command] =
