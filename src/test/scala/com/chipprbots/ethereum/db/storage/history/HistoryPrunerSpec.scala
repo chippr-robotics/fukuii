@@ -169,7 +169,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       p.begin()
       p.acknowledged()
       var step: Step = p.step()
-      while step.isInstanceOf[HistoryPruner.Step.Pruned] do step = p.step()
+      BoundedLoop.whileDo(step.isInstanceOf[HistoryPruner.Step.Pruned]) { step = p.step() }
       step shouldBe HistoryPruner.Step.Waiting(cursor = 5, ceiling = 5)
       blocks.slice(1, 5).foreach(b => hasBody(b) shouldBe false)
       blocks.drop(5).foreach(b => hasBody(b) shouldBe true)
@@ -182,7 +182,7 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       // the head moves on: the prune goes on, and ends
       appState.putBestBlockInfo(BlockInfo(ByteString(Array.fill[Byte](32)(9)), head)).commit()
       step = p.step()
-      while step.isInstanceOf[HistoryPruner.Step.Pruned] do step = p.step()
+      BoundedLoop.whileDo(step.isInstanceOf[HistoryPruner.Step.Pruned]) { step = p.step() }
       step shouldBe HistoryPruner.Step.Reached
       p.finish() shouldBe true
       blocks.slice(1, CutoffNumber).foreach(b => hasBody(b) shouldBe false)

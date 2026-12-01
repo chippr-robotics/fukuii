@@ -52,7 +52,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
 
     def runToIdle(win: TxIndexWindow): Unit =
       var step = win.step()
-      while step != TxIndexWindow.Step.Idle do step = win.step()
+      BoundedLoop.whileDo(step != TxIndexWindow.Step.Idle) { step = win.step() }
 
     def lookup(b: SeededBlock): Option[CanonicalTxLookup.Found] =
       CanonicalTxLookup(stores.txMapping, blockchainReader, b.txs.head.hash.value)

@@ -41,10 +41,11 @@ class HistoryCompactionSpec extends AnyFlatSpec with Matchers:
       val seen = Vector.newBuilder[Next]
       var next = m.runOnce()
       seen += next
-      while next != Next.After(99.seconds) do
+      BoundedLoop.whileDo(next != Next.After(99.seconds)) {
         if next == Next.AwaitAcknowledgement then m.acknowledged()
         next = m.runOnce()
         seen += next
+      }
       seen.result()
 
     def slices: Seq[(Int, Int)] =
@@ -93,7 +94,7 @@ class HistoryCompactionSpec extends AnyFlatSpec with Matchers:
       next shouldBe Next.AwaitAcknowledgement
       appState.getHistoryCompactionPending() shouldBe Some(CompactionSlice.First)
       m.acknowledged()
-      while appState.getHistoryPruneCursor().isDefined do m.runOnce()
+      BoundedLoop.whileDo(appState.getHistoryPruneCursor().isDefined)(m.runOnce())
       // no slice yet: compaction waits for the prune's end write
       recording.compactions shouldBe empty
       appState.getHistoryCompactionPending() shouldBe Some(CompactionSlice.First)
@@ -137,13 +138,14 @@ class HistoryCompactionSpec extends AnyFlatSpec with Matchers:
     it should s"change no row: compaction rewrites files, not data $tag" taggedAs UnitTest in new Node(pathLive):
       cutoffAt(blocks(6), BigInt(6) + HistoryPruner.ImmutabilityThreshold)
       val m: HistoryMaintenance = maintenance()
-      while appState.getHistoryCompactionPending().isEmpty || appState.getHistoryPruneCursor().isDefined do
+      BoundedLoop.whileDo(appState.getHistoryCompactionPending().isEmpty || appState.getHistoryPruneCursor().isDefined) {
         m.runOnce() match
           case Next.AwaitAcknowledgement => m.acknowledged()
           case _                         => ()
+      }
       val pruned: Map[(Seq[Byte], Seq[Byte]), Seq[Byte]] =
         rows(Namespaces.BodyNamespace, Namespaces.ReceiptsNamespace, Namespaces.TransactionMappingNamespace)
-      while appState.getHistoryCompactionPending().isDefined do m.runOnce()
+      BoundedLoop.whileDo(appState.getHistoryCompactionPending().isDefined)(m.runOnce())
       sameRows(
         pruned,
         rows(Namespaces.BodyNamespace, Namespaces.ReceiptsNamespace, Namespaces.TransactionMappingNamespace)

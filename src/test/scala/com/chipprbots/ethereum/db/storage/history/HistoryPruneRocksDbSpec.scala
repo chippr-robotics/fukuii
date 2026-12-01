@@ -93,10 +93,11 @@ class HistoryPruneRocksDbSpec extends AnyFlatSpec with Matchers:
       )
       var next = maintenance.runOnce()
       var slices = 0
-      while next != HistoryMaintenance.Next.After(99.seconds) do
+      BoundedLoop.whileDo(next != HistoryMaintenance.Next.After(99.seconds)) {
         if next == HistoryMaintenance.Next.AwaitAcknowledgement then maintenance.acknowledged()
         if next == HistoryMaintenance.Next.After(1.milli) then slices += 1
         next = maintenance.runOnce()
+      }
 
       def bodyOf(n: Int) = ds.get(Namespaces.BodyNamespace, headers(n).hash.value.toIndexedSeq)
       def rowsOf(n: Int) = txs(n).count(tx => stores.txMapping.get(tx.hash.value).exists(_.blockHash == headers(n).hash.value))

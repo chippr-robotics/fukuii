@@ -193,7 +193,7 @@ abstract class HistoryExpiryNode(chain: String, layout: Boolean) extends EphemOn
       case HistoryPruner.Begin.Begun(_, _, _) => pruner.acknowledged()
       case other                              => fail(s"the prune did not begin: $other")
     var next = pruner.step()
-    while next.isInstanceOf[HistoryPruner.Step.Pruned] do next = pruner.step()
+    BoundedLoop.whileDo(next.isInstanceOf[HistoryPruner.Step.Pruned]) { next = pruner.step() }
     assert(next == HistoryPruner.Step.Reached, s"the prune ended at $next")
     assert(pruner.finish(), "the end write was not made")
 

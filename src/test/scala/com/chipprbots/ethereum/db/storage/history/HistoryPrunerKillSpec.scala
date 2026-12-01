@@ -59,7 +59,7 @@ class HistoryPrunerKillSpec extends AnyFlatSpec with Matchers:
         case HistoryPruner.Begin.Begun(_, _, _) =>
           p.acknowledged()
           var step = p.step()
-          while step.isInstanceOf[HistoryPruner.Step.Pruned] do step = p.step()
+          BoundedLoop.whileDo(step.isInstanceOf[HistoryPruner.Step.Pruned]) { step = p.step() }
           step shouldBe HistoryPruner.Step.Reached
           p.finish() shouldBe true
         case HistoryPruner.Begin.Idle(_) => ()
