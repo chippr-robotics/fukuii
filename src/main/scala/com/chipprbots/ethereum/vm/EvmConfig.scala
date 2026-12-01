@@ -336,6 +336,8 @@ case class EvmConfig(
       else memCostOf(memNeeded) - memCostOf(memSize)
 
   /** See YP H.1 (222): G_memory · a + a² / 512 for a = ceil(m / 32), with 0 <= m < 2^31 (a < 2^26, so a² fits a Long).
+    * `calcMemCost` reaches it only when memSize < memNeeded <= MaxMemory, so both arguments are below 2^31 even though
+    * its `memSize` parameter is a `Long` (a larger memSize returns 0 one step earlier).
     */
   private def memCostOf(m: Long): BigInt =
     val a = if m == 0L then 0L else (m - 1) / UInt256.Size + 1
