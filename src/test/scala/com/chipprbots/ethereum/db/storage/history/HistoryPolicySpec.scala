@@ -20,10 +20,9 @@ import com.chipprbots.ethereum.utils.HistoryPoint
   * GenesisHash`); a named mode a chain has no point for, and a malformed custom point, are refused with a message
   * naming the value.
   *
-  * The ETC `spiral` points (T329, signed 2026-11-30) are written into the ETC and Mordor chain files by PR4 (tasks.md
-  * T302 places the ETC half there): until then `spiral` is "no point on this chain" on ETC and Mordor, by the
-  * decision-1 rule, not a stub. The mechanism they use (the number read from `spiral-block-number`, F-W1) is pinned
-  * here already.
+  * The ETC `spiral` points (T329, signed by forge 2026-11-30 in `baselines/c9-etc-history-points.md`) are in the ETC
+  * and Mordor chain files (PR4, T302's ETC half): the hash only, the number read from `spiral-block-number` (F-W1).
+  * `spiral` resolves there and nowhere else.
   */
 class HistoryPolicySpec extends AnyFlatSpec with Matchers:
 
@@ -151,6 +150,43 @@ class HistoryPolicySpec extends AnyFlatSpec with Matchers:
     conf should include("go-ethereum's merge point: block 15537393 is the terminal proof-of-work block")
   }
 
+  /** T329's signed points (`baselines/c9-etc-history-points.md`): the first block kept, its hash, on each chain. */
+  private val spiralPoints: Map[String, (BigInt, String)] = Map(
+    "etc" -> (BigInt(19250000), "0xf302cfb92fd618dac5c69ba85acc945e55d1df63ad60b02d58e217af2b909a68"),
+    "mordor" -> (BigInt(9957000), "0x159fd662290149137adfc05f6080ba0939e3814c9ee5dbe1eab8761ab4145724")
+  )
+
+  "The ETC and Mordor chain files" should "hold exactly T329's signed spiral point, and no other" taggedAs UnitTest in {
+    spiralPoints.foreach { case (chain, (n, hash)) =>
+      withClue(s"$chain: ") {
+        shipped(chain).historyPoints shouldBe Map("spiral" -> HistoryPoint(n, h(hash)))
+      }
+    }
+  }
+
+  it should "take the number from spiral-block-number: the file holds the hash only (F-W1)" taggedAs UnitTest in {
+    spiralPoints.foreach { case (chain, (n, _)) =>
+      withClue(s"$chain: ") {
+        val raw = rawChain(chain)
+        raw.hasPath("history-cutoffs.spiral.number") shouldBe false
+        BigInt(raw.getString("spiral-block-number")) shouldBe n
+        shipped(chain).forkBlockNumbers.spiralBlockNumber shouldBe n
+      }
+    }
+  }
+
+  it should "resolve spiral to that point, on ETC and Mordor only" taggedAs UnitTest in {
+    spiralPoints.foreach { case (chain, (n, hash)) =>
+      withClue(s"$chain: ") {
+        resolved("spiral", chain) shouldBe Right(HistoryPolicy.Point(HistoryCutoff(n, h(hash)), Some("spiral")))
+        resolved("Spiral", chain) shouldBe Right(HistoryPolicy.Point(HistoryCutoff(n, h(hash)), Some("spiral")))
+      }
+    }
+    Seq("eth", "sepolia", "hoodi", "gorgoroth").foreach { chain =>
+      withClue(s"$chain: ")(refusal("spiral", chain) should include(s"no spiral point on this chain ($chain"))
+    }
+  }
+
   "A named mode a chain has no point for" should "be refused, with one rule for every chain" taggedAs UnitTest in {
     val cases = Seq(
       "merge" -> "hoodi",
@@ -163,9 +199,8 @@ class HistoryPolicySpec extends AnyFlatSpec with Matchers:
       "merge" -> "gorgoroth",
       "prague" -> "gorgoroth",
       "spiral" -> "gorgoroth",
-      // the ETC spiral points are PR4's (T302's ETC half): until then, no point on these chains
-      "spiral" -> "etc",
-      "spiral" -> "mordor"
+      "spiral" -> "hoodi",
+      "prague" -> "mordor"
     )
     cases.foreach { case (raw, chain) =>
       withClue(s"$raw on $chain: ") {
