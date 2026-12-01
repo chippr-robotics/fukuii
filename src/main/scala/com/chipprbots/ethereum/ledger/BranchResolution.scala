@@ -509,18 +509,28 @@ class BranchResolution(
   /** What a gap in this node's chain leaves undecided: a hole in this node's datadir, not a verdict. Said at ERROR
     * above the SNAP pivot, where every block is to be stored whole. At or below it the backfill may not have brought
     * the block yet, and a peer re-serves the same batch until it does: said at WARN, once a minute at most (beacon).
+    * The same below the history cutoff and 90,000 blocks below the head, where a prune leaves a gap by design.
     */
   private def logGap(what: String, firstMissing: BigInt, headers: List[BlockHeader]): Unit =
     val message =
       s"$what: block $firstMissing of this node's chain is not stored, so its blocks above it cannot be set against " +
         s"the headers ${headers.headOption.fold("-")(_.number.toString)}-${headers.lastOption.fold("-")(_.number.toString)}; " +
         "no chain switch (B-395)"
-    if blockchainReader.getSnapSyncPivotBlock.exists(firstMissing <= _) then
+    if blockchainReader.getSnapSyncPivotBlock.exists(firstMissing <= _) || prunedAway(firstMissing) then
       val now = System.nanoTime()
       val last = lastGapWarnNanos.get()
       val due = last == Long.MinValue || now - last >= BranchResolution.GapWarnEveryNanos
       if due && lastGapWarnNanos.compareAndSet(last, now) then log.warn(message)
     else log.error(message)
+
+  /** A block below the history cutoff and more than [[com.chipprbots.ethereum.db.storage.history.HistoryPruner]]'s
+    * 90,000 blocks below the head: its body is expected to be gone, pruned by the history expiry (spec 018 C9 d5,
+    * F-N1), so a gap there is no fault of this datadir.
+    */
+  private def prunedAway(number: BigInt): Boolean =
+    number < blockchainReader.historyRange.current.cutoff &&
+      number < blockchainReader.getBestBlockNumber -
+      com.chipprbots.ethereum.db.storage.history.HistoryPruner.ImmutabilityThreshold
 
   // when a gap at or below the SNAP pivot was last said; Long.MinValue: never
   private val lastGapWarnNanos = new java.util.concurrent.atomic.AtomicLong(Long.MinValue)

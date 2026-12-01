@@ -485,7 +485,17 @@ object SyncController:
       checkpointHttpClient: () => Either[String, java.net.http.HttpClient] = () =>
         Right(com.chipprbots.ethereum.blockchain.checkpoint.CheckpointDownloader.defaultHttpClient),
       // The head the tx pool was last reset to, the node's one, shared with the Engine API's fork choice (B-515).
-      txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead = new com.chipprbots.ethereum.transactions.TxPoolHead
+      txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead = new com.chipprbots.ethereum.transactions.TxPoolHead,
+      // Spec 018 C9a PR5: the stores the history prune and the transaction-index window work on, and their settings.
+      // None where nothing prunes (unit fixtures): no maintenance is ever started.
+      historyStores: Option[com.chipprbots.ethereum.db.storage.history.HistoryStores] = None,
+      historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings =
+        com.chipprbots.ethereum.db.storage.history.HistorySettings.Default,
+      // Test seam: the behavior of the standalone backfill resumer, given the ref it reports `Done` to. None (always, in
+      // production) spawns the real `ChainDownloader`.
+      resumerBehavior: Option[
+        TypedActorRef[snap.ChainDownloader.Done.type] => Behavior[snap.ChainDownloader.Command]
+      ] = None
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -521,7 +531,10 @@ object SyncController:
           stateEscalation,
           pathLiveSync,
           checkpointHttpClient,
-          txPoolHead
+          txPoolHead,
+          historyStores,
+          historySettings,
+          resumerBehavior
         )
         impl.setup()
         impl.withPostStop(impl.idle())
@@ -569,7 +582,10 @@ object SyncController:
       stateEscalation: Option[StateEscalationPort],
       pathLiveSync: Option[PathLiveSyncPort],
       checkpointHttpClient: () => Either[String, java.net.http.HttpClient],
-      txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead
+      txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead,
+      historyStores: Option[com.chipprbots.ethereum.db.storage.history.HistoryStores],
+      historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings,
+      resumerBehavior: Option[TypedActorRef[snap.ChainDownloader.Done.type] => Behavior[snap.ChainDownloader.Command]]
   ):
     // scalastyle:on parameter.number
 
@@ -727,6 +743,7 @@ object SyncController:
     private def onPostStop(): Unit =
       forkChoiceManagerOpt.foreach(_.clearListener())
       stopChainWeightReconcile()
+      stopHistoryMaintenance()
 
     /** Wrap a behavior with what runs in every state: the shared `PostStop` cleanup, so listener deregistration runs
       * from every state, and the routing of a history intent (spec 018 C9 d5 (a), V-B6), which may come in any of them
@@ -1495,6 +1512,7 @@ object SyncController:
           ctx.stop(regularSync)
           stopRegularSyncPeersClient()
           stopBackgroundAudit()
+          stopHistoryMaintenance()
           // Un-done until the recovery finishes: if the node stops part-way, the next start resumes the scan. A checkpoint
           // a failed scan left goes: this scan is after code the best state needs, and `recoveryScanRoot` would keep that
           // scan's older root while it can be read, which may never have held this code.
@@ -1511,8 +1529,11 @@ object SyncController:
           Behaviors.same
         case StateEscalationDue(record, givenUpFor, why) =>
           stateEscalation match
-            case None => Behaviors.same
+            case None       => Behaviors.same
             case Some(port) =>
+              // spec 018 C9 d5: the history prune does not run through an escalation; it begins again with the next
+              // regular sync, from its cursor
+              stopHistoryMaintenance()
               log.error(
                 "[STATE-ESCALATION] This node cannot follow the chain with the state it has ({}): {}. Its state is " +
                   "given up: the import stops, the state is cleared, and it is synced again from the network. The " +
@@ -1726,10 +1747,12 @@ object SyncController:
             log.info("SNAP background backfill complete; shutting down SNAPSyncController.")
             ctx.unwatch(snapSync)
             ctx.stop(snapSync)
+            startHistoryMaintenance()
             runningRegularSync(regularSync)
 
           case SnapSyncTerminated(actor) if actor == snapSync =>
             log.warn("SNAPSyncController died while regular sync was running; chain backfill aborted.")
+            startHistoryMaintenance()
             runningRegularSync(regularSync)
 
           case RegularSyncTerminated(actor) if actor == regularSync =>
@@ -1773,6 +1796,7 @@ object SyncController:
             ctx.stop(regularSync)
             stopRegularSyncPeersClient()
             stopBackgroundAudit()
+            stopHistoryMaintenance()
             port.escalated(record.kind)
             // On proof of work the pivot is taken no lower than the first block of the refused branch above its fork
             // (the block the two chains have in common, plus one): never from the old head, since a heavier chain may
@@ -1914,6 +1938,7 @@ object SyncController:
       ctx.stop(regularSync)
       stopRegularSyncPeersClient()
       stopBackgroundAudit()
+      stopHistoryMaintenance()
       branch.foreach(holdTheResnapToTheBranch)
       appStateStorage.clearSnapSyncDone().commitSync() // spec 022 D7: with the invariant marker
       appStateStorage.clearFastSyncDone().commit()
@@ -2889,6 +2914,8 @@ object SyncController:
       given scala.concurrent.ExecutionContext = ctx.executionContext
       log.info("Starting SNAP sync mode")
       syncGeneration += 1
+      // spec 018 C9 d5: never while SNAP runs
+      stopHistoryMaintenance()
       txGossipGate.stateSyncStarted()
       withdrawChainWeightInvariant("SNAP is starting; the pivot carries an estimate until the headers reach it")
 
@@ -3111,6 +3138,9 @@ object SyncController:
       val nextBehavior =
         if resumeBackfill then maybeStartBackfillResume(regularSync).getOrElse(runningRegularSync(regularSync))
         else runningRegularSync(regularSync)
+      // spec 018 C9 d5: the history prune and the transaction-index window run beside regular sync. Not when SNAP's own
+      // downloader is alive (`resumeBackfill = false`: the SnapSyncFinalized path): they start when it is done.
+      if resumeBackfill then startHistoryMaintenance() else stopHistoryMaintenance()
       (regularSync, nextBehavior)
 
     // On the unified layout the audit walks the position store from the anchor's root and repairs a hole by position
@@ -3300,6 +3330,46 @@ object SyncController:
             if outcomes.exists(_.isInstanceOf[ChainWeightSeed.Outcome.Applied]) then stopChainWeightReconcile()
       }
 
+    // Spec 018 C9 d5 (V-B6): the history maintenance this controller owns, and the downloader whose acknowledgement the
+    // prune waits for: the standalone resumer, with the end of its death-watch. SNAP's own downloader is not routed to:
+    // the maintenance starts when it is done.
+    private val historyAck = new DownloaderAck
+    private var historyRunner: Option[HistoryPruneRunner] = None
+
+    /** Asks the resumer to answer after the messages it has now. */
+    private def askResumerForAnswer(resumer: TypedActorRef[ChainDownloader.Command])(): scala.concurrent.Future[Unit] =
+      import org.apache.pekko.actor.typed.scaladsl.AskPattern.*
+      given ec: scala.concurrent.ExecutionContext = ctx.executionContext
+      given org.apache.pekko.util.Timeout = org.apache.pekko.util.Timeout(HistoryPruneRunner.AckTimeout)
+      given org.apache.pekko.actor.typed.Scheduler = ctx.system.scheduler
+      resumer.ask[ChainDownloader.Progress](ChainDownloader.GetProgress(_)).map(_ => ())
+
+    /** Starts the history prune, its compaction and the transaction-index window, if any is owed (the default, `none`,
+      * owes none and starts nothing); replaces a running one.
+      */
+    private def startHistoryMaintenance(): Unit =
+      stopHistoryMaintenance()
+      historyStores.filter(_ => HistoryPruneRunner.owed(appStateStorage)).foreach { stores =>
+        import com.chipprbots.ethereum.db.storage.history.*
+        val lock = new HistoryLock:
+          def held[A](what: String)(body: => A): A = blockchainWriter.underTheHeadMoveLock(what)(body)
+        val maintenance = new HistoryMaintenance(
+          new HistoryPruner(stores, lock),
+          new HistoryCompaction(stores.appState, stores.dataSource),
+          new TxIndexWindow(stores, () => stores.appState.txIndexWindow, lock),
+          stores.appState,
+          historySettings
+        )
+        val runner = new HistoryPruneRunner(maintenance, () => historyAck.acknowledge())(using IORuntime.global)
+        log.info("[HISTORY-PRUNE] history maintenance starts (prune, compaction, transaction-index window)")
+        runner.start()
+        historyRunner = Some(runner)
+      }
+
+    private def stopHistoryMaintenance(): Unit =
+      historyRunner.foreach(_.stop())
+      historyRunner = None
+
     /** Spawn a standalone `ChainDownloader` to resume background chain backfill from persisted cursors. Returns
       * `Some(runningRegularSyncWithStandaloneBackfill)` when a resumer is spawned; `None` when SNAP has not completed,
       * no `BackfillTarget` was persisted, or all cursors have already reached the target (caller then enters plain
@@ -3327,19 +3397,21 @@ object SyncController:
           .spawn(
             Behaviors
               .supervise(
-                ChainDownloader(
-                  blockchainReader = blockchainReader,
-                  blockchainWriter = blockchainWriter,
-                  appStateStorage = appStateStorage,
-                  networkPeerManager = networkPeerManager,
-                  peerEventBus = peerEventBus,
-                  syncConfig = syncConfig,
-                  replyTo = chainDownloaderAdapter,
-                  maxConcurrentRequests = snapSyncConfig.chainBackfillConcurrentRequests,
-                  requestTimeout = snapSyncConfig.chainDownloadTimeout,
-                  headerChainCheck = snapHeaderChainCheck,
-                  sharedBlacklist = Some(blacklist)
-                )
+                resumerBehavior.fold(
+                  ChainDownloader(
+                    blockchainReader = blockchainReader,
+                    blockchainWriter = blockchainWriter,
+                    appStateStorage = appStateStorage,
+                    networkPeerManager = networkPeerManager,
+                    peerEventBus = peerEventBus,
+                    syncConfig = syncConfig,
+                    replyTo = chainDownloaderAdapter,
+                    maxConcurrentRequests = snapSyncConfig.chainBackfillConcurrentRequests,
+                    requestTimeout = snapSyncConfig.chainDownloadTimeout,
+                    headerChainCheck = snapHeaderChainCheck,
+                    sharedBlacklist = Some(blacklist)
+                  )
+                )(_(chainDownloaderAdapter))
               )
               // PR #1378: ChainDownloader must run until backfill completes — backoff, no cap.
               .onFailure[Throwable](SupervisorStrategy.restartWithBackoff(500.millis, 10.seconds, 0.2)),
@@ -3349,6 +3421,7 @@ object SyncController:
         ctx.watchWith(resumer, ResumerTerminated(resumer))
         historyResumer = Some(resumer)
         resumer ! ChainDownloader.Start(target)
+        historyAck.attach(askResumerForAnswer(resumer))
         Some(runningRegularSyncWithStandaloneBackfill(regularSync, resumer))
       else None
 
@@ -3367,6 +3440,7 @@ object SyncController:
             log.info("Standalone chain backfill resume complete.")
             ctx.unwatch(resumer)
             ctx.stop(resumer)
+            historyAck.ended()
             runningRegularSync(regularSync)
 
           case progress: com.chipprbots.ethereum.blockchain.sync.snap.ChainDownloader.Progress =>
@@ -3381,12 +3455,14 @@ object SyncController:
 
           case ResumerTerminated(actor) if actor == resumer =>
             log.warn("Standalone backfill resumer died; chain backfill aborted (cursors persist for next restart).")
+            historyAck.ended()
             runningRegularSync(regularSync)
 
           case m if isRestartTrigger(m) =>
             log.info("Restart triggered while standalone backfill was running; poison-pilling backfill resumer first.")
             ctx.unwatch(resumer)
             ctx.stop(resumer)
+            historyAck.ended()
             ctx.self ! cmd // Re-deliver the original Command so the new state handles it.
             runningRegularSync(regularSync)
 

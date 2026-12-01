@@ -796,6 +796,290 @@ class SyncControllerSpec
     storagesInstance.storages.appStateStorage.getPivotOnBranch() shouldBe None
   }
 
+  // Spec 018 C9a PR5 (T297, V-B6): SyncController owns the history prune. It starts with regular sync, on a node with no
+  // SNAP hand-off (a full sync prunes too), only when work is owed; it never runs while SNAP does, and stops on an
+  // escalation and on a re-SNAP.
+  private def seededForPrune(
+      testSetup: TestSetup,
+      head: BigInt
+  ): Vector[com.chipprbots.ethereum.db.storage.history.SeededBlock] =
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.history.*
+    val chain = HistoryChain.seed(blockchainWriter, blockchainConfig.chainId.value, 12)
+    val appState = storagesInstance.storages.appStateStorage
+    appState.recordHistoryCutoff(HistoryCutoff(6, chain(6).hash)).commitSync()
+    appState
+      .putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(chain(12).hash, head))
+      .commit()
+    historyStores = Some(HistoryStores(storagesInstance.storages))
+    chain
+
+  it should "prune beside regular sync on a node with no SNAP hand-off, and start nothing when none is owed (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val before = HistoryPruneRunner.running
+    // history.chain = none: the stores are given, no work is owed, nothing starts
+    historyStores = Some(com.chipprbots.ethereum.db.storage.history.HistoryStores(storagesInstance.storages))
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    someTimePasses()
+    HistoryPruneRunner.running shouldBe before
+    stopNode(syncController)
+  }
+
+  it should "run the prune beside regular sync on a full-synced node, to the end (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val appState = storagesInstance.storages.appStateStorage
+    val chain = seededForPrune(testSetup, head = BigInt(6) + 90000)
+    appState.fastSyncDone().commit()
+    chain.slice(1, 6).foreach(b => storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    eventually {
+      someTimePasses()
+      assert(chain.slice(1, 6).forall(b => storagesInstance.storages.blockBodiesStorage.get(b.hash).isEmpty))
+      assert(appState.getHistoryPruneCursor().isEmpty)
+      // the compaction follows, paced by the configured pause (1 ms here; the default 2 s would take 25 minutes)
+      assert(appState.getHistoryCompactionPending().isEmpty)
+    }
+    storagesInstance.storages.blockBodiesStorage.get(chain(0).hash) shouldBe defined // the genesis body
+    chain.drop(6).foreach(b => storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
+    appState.getHistoryEarliestHash() shouldBe Some(chain(6).hash)
+    stopNode(syncController)
+  }
+
+  it should "take the lock of the canonical index for the intent and every batch: nothing is written while another writer holds it (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val appState = storagesInstance.storages.appStateStorage
+    val chain = seededForPrune(testSetup, head = BigInt(6) + 90000)
+    appState.fastSyncDone().commit()
+    // another writer of the canonical index, on its own thread, holds the head's lock (the one the node's writers take)
+    val held = new java.util.concurrent.CountDownLatch(1)
+    val release = new java.util.concurrent.CountDownLatch(1)
+    val writer = new Thread(() =>
+      blockchainWriter.underTheHeadMoveLock("a competing writer of the canonical index") {
+        held.countDown()
+        val _ = release.await(30, java.util.concurrent.TimeUnit.SECONDS)
+      }
+    )
+    writer.start()
+    held.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    // a bounded wait in real time: the maintenance runs on its own thread and is queued behind the writer's hold
+    new java.util.concurrent.CountDownLatch(1).await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+    appState.getHistoryPruneCursor() shouldBe None // not even the intent
+    chain.slice(1, 6).foreach(b => storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
+    release.countDown()
+    writer.join(10000)
+    eventually {
+      someTimePasses()
+      assert(chain.slice(1, 6).forall(b => storagesInstance.storages.blockBodiesStorage.get(b.hash).isEmpty))
+      assert(appState.getHistoryPruneCursor().isEmpty)
+    }
+    stopNode(syncController)
+  }
+
+  /** A backfill resumer that answers nothing on its own: each `GetProgress` it is asked is handed to `asked`, and the
+    * ref it reports `Done` to is handed to `doneTo`, for the test to answer or end it on cue.
+    */
+  private def withheldResumer(
+      asked: java.util.concurrent.LinkedBlockingQueue[TypedActorRef[snap.ChainDownloader.Progress]],
+      doneTo: java.util.concurrent.atomic.AtomicReference[TypedActorRef[snap.ChainDownloader.Done.type]]
+  ): TypedActorRef[snap.ChainDownloader.Done.type] => org.apache.pekko.actor.typed.Behavior[
+    snap.ChainDownloader.Command
+  ] =
+    replyTo =>
+      doneTo.set(replyTo)
+      org.apache.pekko.actor.typed.scaladsl.Behaviors.receiveMessage {
+        case snap.ChainDownloader.GetProgress(to) =>
+          asked.put(to)
+          org.apache.pekko.actor.typed.scaladsl.Behaviors.same
+        case _ => org.apache.pekko.actor.typed.scaladsl.Behaviors.same
+      }
+
+  /** A SNAP-synced node whose backfill is owed, so regular sync spawns the standalone resumer, with a prune owed. */
+  private def seededForPruneWithResumer(
+      testSetup: TestSetup
+  ): Vector[com.chipprbots.ethereum.db.storage.history.SeededBlock] =
+    import testSetup.*
+    val chain = seededForPrune(testSetup, head = BigInt(6) + 90000)
+    val appState = storagesInstance.storages.appStateStorage
+    // the head is a stored block (a best block with no header sends the start to SNAP's recovery, clearing done)
+    val tip = chain(12).header.copy(number = BlockNumber(BigInt(6) + 90000))
+    blockchainWriter.storeBlockHeader(tip).commit()
+    appState
+      .putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(tip.hash.value, BigInt(6) + 90000))
+      .commit()
+    // SNAP done and sound (the invariant stamped, no recovery owed), a backfill owed: regular sync spawns the resumer
+    appState.snapSyncDone().and(appState.putBackfillTarget(50)).commit()
+    appState.bytecodeRecoveryDone().and(appState.storageRecoveryDone()).and(appState.stampSnapHealInvariant()).commit()
+    appState.putSnapSyncStateRoot(recoveryFakeStateRoot).and(appState.putSnapSyncPivotBlock(BigInt(100))).commit()
+    chain
+
+  private def bodiesBelowTheCutoff(
+      testSetup: TestSetup,
+      chain: Vector[com.chipprbots.ethereum.db.storage.history.SeededBlock]
+  ): Seq[Boolean] =
+    chain.slice(1, 6).map(b => testSetup.storagesInstance.storages.blockBodiesStorage.get(b.hash).isDefined)
+
+  it should "delete nothing until the standalone resumer it asked has answered (C9a PR5, V-B6)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val asked = new java.util.concurrent.LinkedBlockingQueue[TypedActorRef[snap.ChainDownloader.Progress]]()
+    resumerBehavior = Some(withheldResumer(asked, new java.util.concurrent.atomic.AtomicReference(null)))
+    val appState = storagesInstance.storages.appStateStorage
+    val chain = seededForPruneWithResumer(testSetup)
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    // the intent is written, and the live downloader is asked: that is the acknowledgement
+    val answer = asked.poll(10, java.util.concurrent.TimeUnit.SECONDS)
+    withClue("the resumer was asked for its answer: ")(answer should not be null)
+    appState.getHistoryPruneCursor() shouldBe defined
+    // a bounded wait in real time: it has not answered, so nothing is deleted
+    new java.util.concurrent.CountDownLatch(1).await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+    bodiesBelowTheCutoff(testSetup, chain) shouldBe Seq.fill(5)(true)
+    // it answers: the prune runs to its end
+    answer ! snap.ChainDownloader.Progress(0, 0, 0, 50)
+    eventually {
+      someTimePasses()
+      assert(bodiesBelowTheCutoff(testSetup, chain) == Seq.fill(5)(false))
+      assert(appState.getHistoryPruneCursor().isEmpty)
+    }
+    stopNode(syncController)
+  }
+
+  it should "stop waiting for a resumer that ends without answering (C9a PR5, V-B6)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val asked = new java.util.concurrent.LinkedBlockingQueue[TypedActorRef[snap.ChainDownloader.Progress]]()
+    val doneTo = new java.util.concurrent.atomic.AtomicReference[TypedActorRef[snap.ChainDownloader.Done.type]](null)
+    resumerBehavior = Some(withheldResumer(asked, doneTo))
+    val chain = seededForPruneWithResumer(testSetup)
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    withClue("the resumer was asked for its answer: ")(
+      asked.poll(10, java.util.concurrent.TimeUnit.SECONDS) should not be null
+    )
+    bodiesBelowTheCutoff(testSetup, chain) shouldBe Seq.fill(5)(true)
+    // the backfill ends, no answer ever given: the wait ends with it, well inside the 10 s the ask has
+    doneTo.get() ! snap.ChainDownloader.Done
+    eventually(timeout(scaled(6.seconds))) {
+      someTimePasses()
+      assert(bodiesBelowTheCutoff(testSetup, chain) == Seq.fill(5)(false))
+    }
+    stopNode(syncController)
+  }
+
+  it should "stop the prune on a re-SNAP, and not run it while SNAP runs (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val before = HistoryPruneRunner.running
+    // a head only 20 deep: the guard holds the prune, the maintenance polls
+    seededForPrune(testSetup, head = BigInt(20))
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    eventually {
+      someTimePasses()
+      assert(HistoryPruneRunner.running == before + 1)
+    }
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(BigInt(500), "deadbeef"))
+    eventually {
+      someTimePasses()
+      assert(syncController.children.exists(_.path.name.startsWith("snap-sync")))
+      assert(HistoryPruneRunner.running == before)
+    }
+    stopNode(syncController)
+  }
+
+  it should "not start the prune while SNAP's own downloader lives, and start it when that is done (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val before = HistoryPruneRunner.running
+    seededForPrune(testSetup, head = BigInt(20))
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    eventually {
+      someTimePasses()
+      assert(HistoryPruneRunner.running == before + 1)
+    }
+    // a re-SNAP stops it; SNAP hands off, and keeps its downloader for the backfill: the prune does not start
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.RegularSyncStuck(BigInt(500), "deadbeef"))
+    eventually {
+      someTimePasses()
+      assert(syncController.children.exists(_.path.name.startsWith("snap-sync")))
+      assert(HistoryPruneRunner.running == before)
+    }
+    syncController ! SyncController.WrappedExternal(SNAPSyncController.SnapSyncFinalized(BigInt(1)))
+    regularSyncChild(testSetup)
+    someTimePasses()
+    HistoryPruneRunner.running shouldBe before
+    // the downloader is done: the prune starts
+    syncController ! SyncController.WrappedExternal(SNAPSyncController.Done)
+    eventually {
+      someTimePasses()
+      assert(HistoryPruneRunner.running == before + 1)
+    }
+    stopNode(syncController)
+  }
+
+  it should "stop the prune when the state is given up, before the clear (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
+    import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
+    import com.chipprbots.ethereum.db.storage.pathstate.StateEscalation
+    val before = HistoryPruneRunner.running
+    val record =
+      StateEscalation(1763236800000L, EscalationKind.Unreachable, ByteString(Array.fill[Byte](32)(0x21)), 4001)
+    val port = new EscalationPort(
+      EscalationHandler.Outcome.Escalate(record, Some(GivenUpBranch(4001, record.headHash)), "unreachable")
+    )
+    // the clear is held: the prune is already stopped while the state is being given up
+    val held = new java.util.concurrent.CountDownLatch(1)
+    port.holdTheClear = Some(held)
+    stateEscalation = Some(port)
+    seededForPrune(testSetup, head = BigInt(20))
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    eventually {
+      someTimePasses()
+      assert(HistoryPruneRunner.running == before + 1)
+    }
+    syncControllerErrorsDuring {
+      syncController ! SyncController.WrappedSyncProtocol(escalationRequest)
+      eventually {
+        someTimePasses()
+        assert(HistoryPruneRunner.running == before)
+        assert(port.cleared.isEmpty) // the clear has not finished: it is held
+      }
+    }
+    held.countDown()
+    stopNode(syncController)
+  }
+
   /** B-351: the block a heavier chain leaves this one at (B-346), in the index, and an earlier sync's header download
     * well above it: the stores a hash-layout node has when the importer escalates such a chain.
     */
@@ -4220,10 +4504,27 @@ class SyncControllerSpec
           chainWeightReconcileOn = false,
           stateEscalation = stateEscalation,
           pathLiveSync = pathLiveSync,
-          checkpointHttpClient = checkpointHttpClient
+          checkpointHttpClient = checkpointHttpClient,
+          historyStores = historyStores,
+          historySettings = historySettings,
+          resumerBehavior = resumerBehavior
         )
       )
     )
+
+    /** The stores the history prune works on (spec 018 C9a PR5): None, as in the fixtures that prune nothing; set
+      * before the controller is first used.
+      */
+    var historyStores: Option[com.chipprbots.ethereum.db.storage.history.HistoryStores] = None
+
+    /** The standalone backfill resumer, where a test stands in for it (None: the real `ChainDownloader`). */
+    var resumerBehavior: Option[
+      TypedActorRef[snap.ChainDownloader.Done.type] => org.apache.pekko.actor.typed.Behavior[
+        snap.ChainDownloader.Command
+      ]
+    ] = None
+    var historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings =
+      com.chipprbots.ethereum.db.storage.history.HistorySettings(BigInt(0), 1.milli)
 
     /** What the controller gives the state up with (spec 018 C5a part 7b): set before the controller is first used. */
     var stateEscalation: Option[SyncController.StateEscalationPort] = None

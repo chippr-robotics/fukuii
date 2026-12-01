@@ -123,9 +123,9 @@ object HistoryRange:
   /** The current range, held for the readers that must not read AppState on every send (herald H1: every eth/69+
     * `Status` and `BlockRangeUpdate` reads it at send time; the range methods of JSON-RPC read it per request).
     * Refreshed by the writers that change L: the start ([[deriveAtStart]]), the end of a backfill, a checkpoint import,
-    * and the start of regular sync after a SNAP hand-off; PR5's pruner will be one too. A refresh never sends anything:
-    * a change of the earliest block alone triggers no message (go-ethereum's `shouldSend` looks only at the latest
-    * block).
+    * and the start of regular sync after a SNAP hand-off, and the end of a prune ([[HistoryPruner.finish]]). A refresh
+    * never sends anything: a change of the earliest block alone triggers no message (go-ethereum's `shouldSend` looks
+    * only at the latest block).
     *
     * One per [[AppStateStorage]], which is one per datadir, so every reader and writer of a node shares it.
     */

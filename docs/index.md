@@ -109,6 +109,7 @@ This documentation is organized by audience:
 - **[For Operators/SRE](for-operators/index.md)** — Production deployment and monitoring
 - **[Sync Lifecycle](operations/sync-lifecycle.md)** — Phase-by-phase guide from empty datadir to chain tip
 - **[State Healing Guide](operations/state-healing-operations.md)** — Operating the post-SNAP healing phase
+- **[History Expiry](operations/history-expiry.md)** — Keeping less history: the cutoff, the prune and the transaction-index window
 - **[Metrics Reference](operations/metrics-reference.md)** — Prometheus metric catalog
 - **[For Developers](for-developers/index.md)** — Architecture, contributing, and API docs
 - **[Blog](blog/index.md)** — Release notes and spec write-ups

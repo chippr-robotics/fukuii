@@ -345,6 +345,11 @@ class BlockchainReader(
     */
   def historyRange: com.chipprbots.ethereum.db.storage.history.HistoryRange.Live = appStateStorage.historyRange
 
+  /** `fukuii.history.transactions` (spec 018 C9 d10): how many recent blocks keep their transactions in the index; 0 is
+    * every held block. For `eth_capabilities`.
+    */
+  def txIndexWindow: BigInt = appStateStorage.txIndexWindow
+
   /** Whether this node's state came from a completed SNAP sync. */
   def isSnapSyncDone: Boolean = appStateStorage.isSnapSyncDone()
 

@@ -1380,7 +1380,14 @@ class ChainDownloader private (
     val kept = matched.filter { case (hash, _) => storableAboveTheFloor(hash, mayBeWindow = true) }
     if kept.nonEmpty then
       kept
-        .map { case (hash, body) => blockchainWriter.storeBlockBody(BlockHash(hash), body) }
+        .map { case (hash, body) =>
+          // spec 018 C9 d4 (V-W8): below the transaction-index window (`fukuii.history.transactions`) the rows are not
+          // written; the number is the validated header's, which the match above found
+          blockchainReader.getBlockHeaderByHash(BlockHash(hash)) match
+            case Some(header) =>
+              blockchainWriter.storeBackfilledBlockBody(BlockHash(hash), header.number.value, body)
+            case None => blockchainWriter.storeBlockBody(BlockHash(hash), body)
+        }
         .reduce(_.and(_))
         .commit()
       bodiesDownloaded += kept.size

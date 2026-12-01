@@ -22,8 +22,14 @@ import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason.BlockHe
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
+import com.chipprbots.ethereum.consensus.validators.std.MptListValidator
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.ArchiveNodeStorage
+import com.chipprbots.ethereum.db.storage.NodeStorage
+import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.RemoteStatus
@@ -85,6 +91,34 @@ class ChainDownloaderCutoffSpec
       BlockBody.empty
     )
 
+  /** Each block's body is one transfer, and its header commits to that (and to no ommers). */
+  private def oneTransfer(b: Block): Block =
+    val tx = SignedTransaction.sign(
+      LegacyTransaction(
+        nonce = b.header.number.value,
+        gasPrice = GasPrice(1),
+        gasLimit = GasAmount(21000),
+        receivingAddress = Some(Address(1)),
+        value = 1,
+        payload = ByteString.empty
+      ),
+      BlockHelpers.keyPair,
+      None
+    )
+    val storage = new SerializingMptStorage(new ArchiveNodeStorage(new NodeStorage(EphemDataSource())))
+    val root = MerklePatriciaTrie[Int, SignedTransaction](storage)(using
+      MptListValidator.intByteArraySerializable,
+      SignedTransaction.byteArraySerializable
+    ).put(0, tx).getRootHash
+    Block(
+      b.header.copy(
+        transactionsRoot = TrieRoot(ByteString(root)),
+        ommersHash = BlockHash(BlockHeader.EmptyOmmers),
+        receiptsRoot = TrieRoot(BlockHeader.EmptyMpt)
+      ),
+      BlockBody(List(tx), Nil)
+    )
+
   final private case class Sent(requestId: BigInt, hashes: Seq[ByteString], kind: String, from: BigInt = 0)
 
   /** A downloader over the genesis and, with `headersStored`, the headers of blocks 1..`length` (no body, no receipt).
@@ -93,13 +127,17 @@ class ChainDownloaderCutoffSpec
       layout: Boolean,
       length: Int,
       headersStored: Boolean,
-      cutoff: Option[Harness => HistoryCutoff] = None
+      cutoff: Option[Harness => HistoryCutoff] = None,
+      withTransactions: Boolean = false
   ):
     val blacklist = new RecordingBlacklist
     val storage: EphemOnLayout = new EphemOnLayout:
       def pathLive: Boolean = layout
     val genesis: Block = emptyBodied(BlockHelpers.genesis)
-    val chain: Vector[Block] = genesis +: BlockHelpers.generateChain(length, genesis, emptyBodied).toVector
+    val chain: Vector[Block] =
+      genesis +: BlockHelpers
+        .generateChain(length, genesis, if withTransactions then oneTransfer else emptyBodied)
+        .toVector
     def hashOf(n: Int): ByteString = chain(n).hash.value
     def hashesOf(ns: Range): Seq[ByteString] = ns.map(hashOf)
 
@@ -317,6 +355,36 @@ class ChainDownloaderCutoffSpec
       h.replyTo.expectMsg(5.seconds, ChainDownloader.Done)
       h.blacklist.addedReasons shouldBe empty
       h.appState.getBackfillBestHeader() shouldBe BigInt(12)
+      h.stop()
+    }
+
+    // ── the transaction-index window (T335, V-W8) ────────────────────────────────────────────────────────────────────
+
+    it should s"store a body below head + 1 - W without its transaction-index rows, and one inside the window with them ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true, withTransactions = true)
+      h.appState.setTxIndexWindow(4) // the head is 12: blocks 9 to 12 are the window
+      h.appState.putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(h.hashOf(12), 12)).commit()
+      h.start()
+      (1 to 4).foreach(_ => h.answerBodies(h.nextRequest()))
+      eventually((1 to 12).foreach(n => h.bodyStored(n) shouldBe true))
+      def row(n: Int): Option[com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation] =
+        h.storage.storagesInstance.storages.transactionMappingStorage
+          .get(h.chain(n).body.transactionList.head.hash.value)
+      (1 to 8).foreach(n => withClue(s"block $n: ")(row(n) shouldBe None))
+      (9 to 12).foreach(n => withClue(s"block $n: ")(row(n).map(_.blockHash) shouldBe Some(h.hashOf(n))))
+      h.stop()
+    }
+
+    it should s"store every body with its rows when no window is set (today's) ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true, withTransactions = true)
+      h.start()
+      (1 to 4).foreach(_ => h.answerBodies(h.nextRequest()))
+      eventually((1 to 12).foreach(n => h.bodyStored(n) shouldBe true))
+      (1 to 12).foreach(n =>
+        h.storage.storagesInstance.storages.transactionMappingStorage
+          .get(h.chain(n).body.transactionList.head.hash.value)
+          .map(_.blockHash) shouldBe Some(h.hashOf(n))
+      )
       h.stop()
     }
 

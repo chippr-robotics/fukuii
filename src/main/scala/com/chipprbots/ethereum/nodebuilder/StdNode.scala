@@ -1083,6 +1083,8 @@ abstract class BaseNode extends Node:
     * ([[StdNode.startupRefusal]]), so the caller reports one line and exits 1.
     */
   def checkHistoryAtStart(): Unit =
+    // spec 018 C9 d10: the transaction-index window, before any writer of bodies runs
+    storagesInstance.storages.appStateStorage.setTxIndexWindow(historySettings.transactions)
     StdNode
       .historyRefusal(
         instanceConfig.config,

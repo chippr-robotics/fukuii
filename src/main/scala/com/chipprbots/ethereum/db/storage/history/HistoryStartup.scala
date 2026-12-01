@@ -107,7 +107,7 @@ object HistoryStartup:
         .when(holdsBelow)(
           s"[HISTORY] the history cutoff is now ${cutoff.describe}; this datadir already holds bodies and receipts " +
             "below it: they are answered 4444 \"pruned history unavailable\" from now on, and stay on disk until the " +
-            "prune (spec 018 C9a PR5) deletes them"
+            "background history prune (docs/operations/history-expiry.md) deletes them"
         )
         .toSeq ++ Option
         .when(consensusClientWarning)(this.consensusClientWarning(s"the history cutoff ${cutoff.describe}", older))
