@@ -757,6 +757,9 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       case Seq(i: SyncProtocol.RecordHistoryCutoff) => i
       case other                                    => fail(s"no intent: $other")
     intent.cutoff shouldBe anchoredOn(22)
+    // its answer goes to the sync's own message adapter, a child of the sync: what SyncController reads the sender by
+    // when it drops an intent of a SNAP sync it has replaced (SyncController.intentOfAnotherSnapSync)
+    intent.replyTo.path.parent shouldBe snap.path
     // nothing is written before the intent is routed
     appStateStorage.getHistoryCutoff() shouldBe Some(anchoredOn(10))
     appStateStorage.isSnapSyncDone() shouldBe false

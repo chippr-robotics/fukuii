@@ -575,6 +575,63 @@ class SyncControllerSpec
     storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(cutoff)
   }
 
+  it should "drop a history intent from a SNAP sync it has replaced, and route every other sender's" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    import org.apache.pekko.actor.Address
+    import org.apache.pekko.actor.RootActorPath
+    val controller = RootActorPath(Address("pekko", "fukuii")) / "user" / "sync-controller"
+    val live = controller / s"${SyncController.SnapSyncChildPrefix}4"
+    val replaced = controller / s"${SyncController.SnapSyncChildPrefix}3"
+    // a SNAP sync's intent is answered to its message adapter, a child of the sync (PivotCutoffHandOffSpec pins that)
+    SyncController.intentOfAnotherSnapSync(replaced / "$$a-adapter", controller, Some(live)) shouldBe true
+    SyncController.intentOfAnotherSnapSync(replaced / "$$a-adapter", controller, None) shouldBe true
+    SyncController.intentOfAnotherSnapSync(live / "$$b-adapter", controller, Some(live)) shouldBe false
+    // not a SNAP sync of this controller's: another controller's, or any other sender, is routed as before
+    val other = RootActorPath(Address("pekko", "fukuii")) / "user" / "other-controller"
+    SyncController.intentOfAnotherSnapSync(other / "snap-sync-3" / "$$a-adapter", controller, Some(live)) shouldBe false
+    SyncController.intentOfAnotherSnapSync(controller / "pruner" / "$$a-adapter", controller, Some(live)) shouldBe false
+    SyncController.intentOfAnotherSnapSync(RootActorPath(Address("pekko", "fukuii")) / "system" / "testProbe-1", controller, None) shouldBe false
+  }
+
+  it should "drop a history intent answered to a SNAP sync it has replaced, and still route the live sync's" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withRecoveryTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+    import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    def snapChild(): ActorRef =
+      eventually {
+        someTimePasses()
+        syncController.children.find(_.path.name.startsWith(SyncController.SnapSyncChildPrefix)).get
+      }
+    val replaced = snapChild()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.HealingImpossible)
+    eventually {
+      someTimePasses()
+      snapChild().path.name should not be replaced.path.name
+    }
+    // the replaced sync's intent, answered to its message adapter as its hand-off sends it; above the live one's, so
+    // that, routed, it would be written and the live one refused as lower
+    val replacedAdapter = system
+      .asInstanceOf[org.apache.pekko.actor.ExtendedActorSystem]
+      .provider
+      .resolveActorRef(replaced.path / "$$a-adapter")
+      .toTyped[HistoryIntent.Recorded]
+    val stale = HistoryCutoff(41, ByteString(Array.fill[Byte](32)(0x41)), anchored = true)
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.RecordHistoryCutoff(stale, replacedAdapter))
+    val answers = TestProbe()
+    val live = HistoryCutoff(31, ByteString(Array.fill[Byte](32)(0x31)), anchored = true)
+    syncController ! SyncController.WrappedSyncProtocol(
+      SyncProtocol.RecordHistoryCutoff(live, answers.ref.toTyped[HistoryIntent.Recorded])
+    )
+    answers.expectMsg(HistoryIntent.Recorded(live, "snap-sync", None))
+    storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(live)
+  }
+
   it should "clear both done flags and restart SNAP when HealingImpossible is received" taggedAs (
     UnitTest,
     SyncTest

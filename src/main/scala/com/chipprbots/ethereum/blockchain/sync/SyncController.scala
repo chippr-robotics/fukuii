@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.blockchain.sync
 
+import org.apache.pekko.actor.ActorPath
 import org.apache.pekko.actor.Scheduler
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
 import org.apache.pekko.actor.typed.Behavior
@@ -91,6 +92,18 @@ object SyncController:
 
   /** How an intent this controller wrote itself, with no chain downloader alive, is answered (spec 018 C9 d5 (a)). */
   val IntentWriter: String = "sync-controller"
+
+  /** The name of every SNAP sync this controller spawns, before its generation. */
+  private[sync] val SnapSyncChildPrefix: String = "snap-sync-"
+
+  /** Whether a history intent answered to `replyTo` was sent by a SNAP sync of the controller at `controller` that is
+    * not its live one (`liveSnap`): one it has replaced or stopped. A SNAP sync's intent is answered to its own message
+    * adapter, a child of the sync's actor, so the adapter's parent names the sync. Such an intent is dropped: it raises
+    * the cutoff for a sync that did not ask (beacon W4). Any other sender is routed as before.
+    */
+  def intentOfAnotherSnapSync(replyTo: ActorPath, controller: ActorPath, liveSnap: Option[ActorPath]): Boolean =
+    val owner = replyTo.parent
+    owner.parent == controller && owner.name.startsWith(SnapSyncChildPrefix) && !liveSnap.contains(owner)
 
   /** How many messages wait while a state that is given up is cleared. */
   private val ClearingStashSize = 256
@@ -748,21 +761,31 @@ object SyncController:
     /** The intent write of a history cutoff, to the chain downloader that is alive (spec 018 C9 d5 (a), V-B6): the SNAP
       * sync's (it hands it to its downloader, or writes it with none), else this controller's backfill resumer; with
       * neither alive, written here. This actor spawns both, so with neither a live child no downloader can be storing
-      * meanwhile: no check-then-act race. The answer goes to `replyTo` from whichever writes it.
+      * meanwhile: no check-then-act race. The answer goes to `replyTo` from whichever writes it. An intent from a SNAP
+      * sync that is not the live one is dropped, unanswered: its sender is gone or going ([[SyncController.intentOfAnotherSnapSync]]).
       */
     private def routeHistoryIntent(
         cutoff: com.chipprbots.ethereum.db.storage.history.HistoryCutoff,
         replyTo: TypedActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]
     ): Unit =
       def alive(ref: TypedActorRef[?]): Boolean = ctx.children.exists(_.path == ref.path)
-      historySnapSync.filter(alive) match
-        case Some(snapSync) => snapSync ! SNAPSyncController.RecordHistoryCutoff(cutoff, replyTo)
-        case None =>
-          historyResumer.filter(alive) match
-            case Some(resumer) => resumer ! snap.ChainDownloader.RecordHistoryCutoff(cutoff, replyTo)
-            case None =>
-              replyTo ! com.chipprbots.ethereum.db.storage.history.HistoryIntent
-                .write(appStateStorage, cutoff, SyncController.IntentWriter)
+      val liveSnap = historySnapSync.filter(alive)
+      if SyncController.intentOfAnotherSnapSync(replyTo.path, ctx.self.path, liveSnap.map(_.path)) then
+        log.warn(
+          "[HISTORY] dropped the intent to record the history cutoff {} from {}, a SNAP sync this controller has " +
+            "replaced or stopped: it is not written for the sync that runs now",
+          cutoff.describe,
+          replyTo.path.parent.name
+        )
+      else
+        liveSnap match
+          case Some(snapSync) => snapSync ! SNAPSyncController.RecordHistoryCutoff(cutoff, replyTo)
+          case None =>
+            historyResumer.filter(alive) match
+              case Some(resumer) => resumer ! snap.ChainDownloader.RecordHistoryCutoff(cutoff, replyTo)
+              case None =>
+                replyTo ! com.chipprbots.ethereum.db.storage.history.HistoryIntent
+                  .write(appStateStorage, cutoff, SyncController.IntentWriter)
 
     /** Classic scheduler passed to SNAPSyncController, which manages its own scheduled callbacks. Inline `scheduleOnce`
       * calls use `ctx.system.scheduler` directly. Self-Command timers use `timers`.
@@ -2891,7 +2914,7 @@ object SyncController:
             peerScoringManager = peerScoringManager,
             handoff = pathLiveSync.map(_.handoff)
           ),
-          s"snap-sync-$syncGeneration",
+          s"${SyncController.SnapSyncChildPrefix}$syncGeneration",
           DispatcherSelector.fromConfig("sync-dispatcher")
         )
 
