@@ -10,5 +10,6 @@ object BoundedLoop:
     var steps = 0
     while cond do
       steps += 1
-      if steps > MaxSteps then throw new AssertionError(s"the loop did not end in $MaxSteps steps: the work does not advance")
+      if steps > MaxSteps then
+        throw new AssertionError(s"the loop did not end in $MaxSteps steps: the work does not advance")
       body

@@ -80,7 +80,9 @@ class HistoryPruneRocksDbSpec extends AnyFlatSpec with Matchers:
       }
       stores.appState.recordHistoryCutoff(HistoryCutoff(25, headers(25).hash.value)).commitSync()
       stores.appState
-        .putBestBlockInfo(BlockInfo(ByteString(Array.fill[Byte](32)(9)), BigInt(25) + HistoryPruner.ImmutabilityThreshold))
+        .putBestBlockInfo(
+          BlockInfo(ByteString(Array.fill[Byte](32)(9)), BigInt(25) + HistoryPruner.ImmutabilityThreshold)
+        )
         .commitSync()
 
       val maintenance = new HistoryMaintenance(
@@ -100,7 +102,8 @@ class HistoryPruneRocksDbSpec extends AnyFlatSpec with Matchers:
       }
 
       def bodyOf(n: Int) = ds.get(Namespaces.BodyNamespace, headers(n).hash.value.toIndexedSeq)
-      def rowsOf(n: Int) = txs(n).count(tx => stores.txMapping.get(tx.hash.value).exists(_.blockHash == headers(n).hash.value))
+      def rowsOf(n: Int) =
+        txs(n).count(tx => stores.txMapping.get(tx.hash.value).exists(_.blockHash == headers(n).hash.value))
       (1 until 25).foreach { n =>
         withClue(s"block $n: ") {
           bodyOf(n) shouldBe None

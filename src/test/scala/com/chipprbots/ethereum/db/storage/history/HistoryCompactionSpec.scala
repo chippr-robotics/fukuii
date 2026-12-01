@@ -138,7 +138,9 @@ class HistoryCompactionSpec extends AnyFlatSpec with Matchers:
     it should s"change no row: compaction rewrites files, not data $tag" taggedAs UnitTest in new Node(pathLive):
       cutoffAt(blocks(6), BigInt(6) + HistoryPruner.ImmutabilityThreshold)
       val m: HistoryMaintenance = maintenance()
-      BoundedLoop.whileDo(appState.getHistoryCompactionPending().isEmpty || appState.getHistoryPruneCursor().isDefined) {
+      BoundedLoop.whileDo(
+        appState.getHistoryCompactionPending().isEmpty || appState.getHistoryPruneCursor().isDefined
+      ) {
         m.runOnce() match
           case Next.AwaitAcknowledgement => m.acknowledged()
           case _                         => ()
