@@ -38,6 +38,8 @@ import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.RecordHistoryCutoff
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
+import com.chipprbots.ethereum.blockchain.sync.snap.HeaderChainCheck
+import com.chipprbots.ethereum.blockchain.sync.snap.PosHeaderFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.Command
@@ -707,7 +709,10 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
 
     def exactWeight(n: Int): BigInt = chain.take(n + 1).map(_.header.difficulty.value).sum
 
-    def startSnap(pivot: Int): org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command] =
+    def startSnap(
+        pivot: Int,
+        headerChainCheck: HeaderChainCheck = HeaderChainCheck.LinkOnly
+    ): org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command] =
       appStateStorage
         .putSnapSyncAccountsComplete(true)
         .and(appStateStorage.putSnapSyncStorageComplete(true))
@@ -730,7 +735,8 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
           SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true),
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
-          parent.ref
+          parent.ref,
+          headerChainCheck = headerChainCheck
         )
       )
       snap ! SNAPSyncController.Start
@@ -763,6 +769,19 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     // F-B1: every header from genesis, and the weight at the pivot is the exact one
     (0 to 12).foreach(n => blockchainReader.getBlockHeaderByNumber(n).map(_.hash) shouldBe Some(chain(n).hash))
     blockchainReader.getChainWeightByHash(chain(12).hash).map(_.totalDifficulty.value) shouldBe Some(exactWeight(12))
+
+  it should "write (P + 1, anchored on P) at a proof-of-stake pivot the consensus layer pinned [hash layout]" taggedAs UnitTest in new Fixture:
+    headersFromGenesis(12)
+    PivotCutoffPoS.pin(appStateStorage, chain(12).header)
+    appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
+    startSnap(12, PivotCutoffPoS.check)
+    awaitFinalized(12)
+    appStateStorage.getHistoryCutoff() shouldBe Some(anchoredOn(12))
+    appStateStorage.get(Keys.BackfillBestBody) shouldBe Some("12")
+    appStateStorage.get(Keys.BackfillBestReceipt) shouldBe Some("12")
+    // the pin stays the pivot's identity: the cutoff is anchored on the pinned hash
+    appStateStorage.getSnapSyncPivotHash() shouldBe Some(chain(12).hash.value)
+    recording.synced.asScala.find(_.contains(Keys.HistoryCutoff)).exists(_.contains(Keys.SnapSyncDone)) shouldBe true
 
   it should "write nothing of history with none [hash layout]" taggedAs UnitTest in new Fixture:
     headersFromGenesis(12)
@@ -930,7 +949,7 @@ class PivotCutoffUnifiedHandOffSpec
         Some(weight)
       }: Unit
 
-    def handOffAt(pivot: Int): Unit =
+    def handOffAt(pivot: Int, headerChainCheck: HeaderChainCheck = HeaderChainCheck.LinkOnly): Unit =
       appStateStorage
         .putSnapSyncAccountsComplete(true)
         .and(appStateStorage.putSnapSyncStorageComplete(true))
@@ -958,6 +977,7 @@ class PivotCutoffUnifiedHandOffSpec
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
           parent.ref,
+          headerChainCheck = headerChainCheck,
           handoff = Some(handoff)
         )
       )
@@ -986,3 +1006,28 @@ class PivotCutoffUnifiedHandOffSpec
     handOffAt(12)
     appStateStorage.isSnapSyncDone() shouldBe true
     appStateStorage.getHistoryCutoff() shouldBe None
+
+  it should "write (P + 1, anchored on P) at a proof-of-stake pivot the consensus layer pinned [unified layout]" taggedAs UnitTest in new Fixture:
+    chainTo(12)
+    PivotCutoffPoS.pin(appStateStorage, chain(12).header)
+    appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
+    handOffAt(12, PivotCutoffPoS.check)
+    storages.pathStateStorage.get.anchor.map(_.number) shouldBe Some(BigInt(12))
+    appStateStorage.getHistoryCutoff() shouldBe Some(HistoryCutoff(13, chain(12).hash.value, anchored = true))
+    appStateStorage.get(Keys.BackfillBestBody) shouldBe Some("12")
+    appStateStorage.get(Keys.BackfillBestReceipt) shouldBe Some("12")
+
+/** A pivot the consensus layer chose, as a post-merge SNAP sync finds it at its hand-off: the header download reached
+  * it (cursor and target at the pivot) and its hash is pinned. The hand-off checks it with the proof-of-stake header
+  * check (`trustsPinnedPivot`), whose anchor is the pin, not the downloaded chain.
+  */
+object PivotCutoffPoS:
+  def check: HeaderChainCheck = new HeaderChainCheck.ProofOfStake(PosHeaderFixtures.sepoliaConfig, BigInt(0))
+
+  def pin(appState: AppStateStorage, pivot: BlockHeader): Unit =
+    appState
+      .putBackfillBestHeader(pivot.number.value)
+      .and(appState.putBackfillBestHeaderHash(pivot.hash.value))
+      .and(appState.putBackfillTargetHash(pivot.hash.value))
+      .and(appState.putSnapSyncPivotHash(pivot.hash.value))
+      .commit()
