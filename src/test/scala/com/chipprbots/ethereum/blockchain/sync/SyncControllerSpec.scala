@@ -736,10 +736,47 @@ class SyncControllerSpec
       someTimePasses()
       assert(chain.slice(1, 6).forall(b => storagesInstance.storages.blockBodiesStorage.get(b.hash).isEmpty))
       assert(appState.getHistoryPruneCursor().isEmpty)
+      // the compaction follows, paced by the configured pause (1 ms here; the default 2 s would take 25 minutes)
+      assert(appState.getHistoryCompactionPending().isEmpty)
     }
     storagesInstance.storages.blockBodiesStorage.get(chain(0).hash) shouldBe defined // the genesis body
     chain.drop(6).foreach(b => storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
     appState.getHistoryEarliestHash() shouldBe Some(chain(6).hash)
+    stopNode(syncController)
+  }
+
+  it should "take the lock of the canonical index for the intent and every batch: nothing is written while another writer holds it (C9a PR5)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    val appState = storagesInstance.storages.appStateStorage
+    val chain = seededForPrune(testSetup, head = BigInt(6) + 90000)
+    appState.fastSyncDone().commit()
+    // another writer of the canonical index, on its own thread, holds the head's lock (the one the node's writers take)
+    val held = new java.util.concurrent.CountDownLatch(1)
+    val release = new java.util.concurrent.CountDownLatch(1)
+    val writer = new Thread(() =>
+      blockchainWriter.underTheHeadMoveLock("a competing writer of the canonical index") {
+        held.countDown()
+        val _ = release.await(30, java.util.concurrent.TimeUnit.SECONDS)
+      }
+    )
+    writer.start()
+    held.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    regularSyncChild(testSetup)
+    // a bounded wait in real time: the maintenance runs on its own thread and is queued behind the writer's hold
+    new java.util.concurrent.CountDownLatch(1).await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+    appState.getHistoryPruneCursor() shouldBe None // not even the intent
+    chain.slice(1, 6).foreach(b => storagesInstance.storages.blockBodiesStorage.get(b.hash) shouldBe defined)
+    release.countDown()
+    writer.join(10000)
+    eventually {
+      someTimePasses()
+      assert(chain.slice(1, 6).forall(b => storagesInstance.storages.blockBodiesStorage.get(b.hash).isEmpty))
+      assert(appState.getHistoryPruneCursor().isEmpty)
+    }
     stopNode(syncController)
   }
 
