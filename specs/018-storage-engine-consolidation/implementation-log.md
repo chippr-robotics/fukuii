@@ -4473,3 +4473,52 @@ Review B, beacon, conduit and herald:
 - T293 ticked. **New: T343** (EG-12's harness asserts `none`). T338's test file renamed to `BelowCutoffArrivalSpec.scala`
   (it now also covers `engine_newPayload`). Every C9a task names its PR (PR1 to PR5).
 - C9a's size set again: about 1,850 main / 2,200 test lines (round 2 plus about 15%).
+
+## C9a PR4, `pivot` (T334, T342, T329, T343; the ETC half of T302 and T294), 2026-11-30
+
+Branch `chore/b552-c9a-pivot-cutoff`, on PR3 (#2192, `c4c9bf6066`). Bucket C, alone.
+
+**What it does.**
+- **The record.** `PivotCutoff.atHandOff` decides what a hand-off at P writes; `PivotCutoff.handOffRecords` writes it in
+  the hand-off's own synced batch, last, so its cursors stand: on the hash layout the batch that sets `SnapSyncDone`, on
+  the unified layout `SyncHandoff.commit`'s, and for a checkpoint import the importer's final batch
+  (`SyncHandoff.commitCheckpoint` on the unified layout). The policy in force is held per datadir in memory
+  (`AppStateStorage.historyPolicy`, set by `HistoryStartup.run`): a mode is the operator's for each run, so it is never
+  stored.
+- **The re-SNAP rule.** Held from the cutoff to P2 is judged by a walk of parent hashes down from P2, stopping at the
+  first block not held. Held: the number stays, the anchor moves to P2's chain. Not held, with `pivot`: the cutoff rises
+  to P2 + 1 through the intent, before the hand-off; the hand-off holds on the header hold's tick until it is on disk.
+  The decision is taken once per pivot (a held range is walked once, not on every hold tick). With `none` a hand-off
+  writes nothing of history (d11): nothing reads an anchor then, and the walk to it could be the whole chain since.
+- **The intent primitive** (`HistoryIntent.write`, V-B6). `SyncProtocol.RecordHistoryCutoff` goes to `SyncController`,
+  which routes it, from any state (an interceptor around every behaviour), to the live SNAP sync (which hands it to its
+  chain downloader, or writes it with none), else to its backfill resumer, else writes it itself. The downloader writes it
+  in its own message. Every writer answers `HistoryIntent.Recorded`; a lower cutoff is refused and said so. The
+  hand-off's wait is bounded: the answer re-enters at once, each tick resends, and after `IntentTicks` (3) unanswered
+  ticks SNAP writes it itself at ERROR.
+- **Start.** `pivot` on a datadir with no hand-off starts and records nothing; so does one killed inside the hash
+  layout's hand-off (it writes the best block, the pivot, before its synced write of the flags and the cutoff), whose
+  SNAP resumes and records it. Full sync certain now means SNAP off *and*
+  no checkpoint import. A proof-of-work fallback to genesis (no snap peer within `pow-snap-peer-wait`; or SNAP off and no
+  checkpoint import happened) turns this run to `none` with one WARN (`HistoryStartup.pivotFallsBackToGenesis`).
+- **`spiral`** on ETC and Mordor: the hash only in `history-cutoffs`, the number from `spiral-block-number` (F-W1), the
+  values of `baselines/c9-etc-history-points.md`.
+- **T343.** `run-eg12.sh` starts every node with `-Dfukuii.history.chain=none`, refuses another value or another config
+  file in `--extra-java-opts` before anything starts, and stops the run when a node's start line is not
+  `[HISTORY] policy none: every body and receipt is kept`. Self-test: `scripts/etc-mainnet-sync/test_run_eg12.sh`.
+
+**Where the tasks' text met the code (forge, for the user's confirmation).**
+1. **PR3 refused an anchored cutoff in the header download** (`HeaderChainCheck.offTheCutoff`, and PR3's
+   `ChainDownloaderCutoffSpec` case "refuse, with pivot, a header chain whose block at the anchor has another hash").
+   T334 and d1a require a re-SNAP onto a branch that forks below P + 1 to complete its hand-off and re-anchor; its header
+   download passes the anchor's height first, so the refusal blacklists every peer serving the heavier chain and the
+   hand-off waits for ever. An anchored cutoff is the node's own record, not a configured point: the header download no
+   longer checks it (a configured point still refuses), and PR3's case now pins that the branch is followed.
+2. **The same at start:** a restart in the middle of such a re-SNAP (SNAP not done, a pivot chosen, the index at the
+   anchor naming the new branch) is no longer refused; it starts with one WARN, and the hand-off re-anchors. A datadir
+   whose SNAP is done, or with no SNAP under way, is still refused on a contradicting anchor.
+3. **A re-SNAP pivot below the anchor** (proof of work: "a heavier chain may be the shorter one", SyncController's
+   escalation). The number is never lowered, and the anchor P's block on the new chain is not known yet. The cutoff keeps
+   its number and is anchored on P2 itself (`HistoryCutoff.anchorAt`, encoded `:anchor@<height>`); the next hand-off at
+   or above the cutoff moves it back under the cutoff. Lowering the cutoff to P2 + 1 would also be truthful there (the
+   node imports P2 + 1 onwards with bodies); d1a says never, and that is kept.
