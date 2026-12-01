@@ -142,10 +142,8 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
   // spec 018 C9 d1a: a re-SNAP's raise of the history cutoff, sent through the intent and not yet on disk, and the hold
   // ticks it has waited. The hand-off waits for it (historySettled).
   private var cutoffIntent: Option[(HistoryCutoff, Int)] = None
-  // The last decision of what the hand-off writes of history, and what it was decided on (the pivot's hash, the
-  // recorded cutoff, the policy): taken once per pivot, not on every hold tick, since a held range is walked block by
-  // block. Anything it was decided on that changes (the intent's write among them) decides again.
-  private var historyDecision: Option[((ByteString, Option[HistoryCutoff], AnyRef), PivotCutoff.AtHandOff)] = None
+  // What the hand-off writes of history, decided once per pivot (PivotCutoff.HandOff)
+  private lazy val historyHandOff = new PivotCutoff.HandOff(stateIngest.appState, stateIngest.chainReader)
 
   def completed(): Behavior[Command] =
     Behaviors
@@ -524,7 +522,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
       .and(appState.removePivotOnBranch())
       .and(history)
       .commitSync()
-    historyRecorded(history)
+    historyHandOff.written(history)
 
     warnOfWhatIsWithheld(completion)
 
@@ -680,7 +678,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
               stateRoot.exists(r => r.value == healingCleanWalkRoot.get() || r.value == healingDecidedRoot.get()),
             history = Some(history)
           )
-          historyRecorded(history)
+          historyHandOff.written(history)
           if unmarked then
             ctx.log.warn("[HEAL-INVARIANT] Handed off with no clean decision on this root: marker removed")
           warnOfWhatIsWithheld(completion)
@@ -765,7 +763,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     * writes it itself, at ERROR (a route that lost it is a fault to see, not a reason to hold the hand-off for ever).
     */
   private def historySettled(pivotHeader: BlockHeader): Boolean =
-    decideHistory(pivotHeader) match
+    historyHandOff.decide(pivotHeader) match
       case PivotCutoff.AtHandOff.Raise(cutoff) =>
         cutoffIntent match
           case Some((pending, ticks)) if pending == cutoff && ticks + 1 >= SnapFinalization.IntentTicks =>
@@ -774,7 +772,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
                 "hold ticks: the SNAP sync writes it itself before its hand-off"
             )
             cutoffIntent = None
-            HistoryIntent.write(stateIngest.appState, cutoff, SnapFinalization.IntentWriter).refusal match
+            historyHandOff.write(cutoff, SnapFinalization.IntentWriter).refusal match
               case None    => historySettled(pivotHeader)
               case Some(_) => true // never lowered: what is recorded stands, and the hand-off records nothing more
           case Some((pending, ticks)) if pending == cutoff =>
@@ -785,7 +783,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
           case _ =>
             ctx.log.info(
               s"[HISTORY] re-SNAP at pivot ${pivotHeader.number}: the history from the recorded cutoff " +
-                s"${stateIngest.appState.getHistoryCutoff().fold("none")(_.describe)} to the pivot is not held, so " +
+                s"${historyHandOff.recorded.fold("none")(_.describe)} to the pivot is not held, so " +
                 s"the cutoff rises to ${cutoff.describe}, through the intent, before the hand-off"
             )
             cutoffIntent = Some((cutoff, 0))
@@ -798,17 +796,6 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
           cutoffIntent = None
           if windowHeldFor.isEmpty then leaveHeaderHold()
         true
-
-  /** What the hand-off at this pivot writes of history ([[PivotCutoff.atHandOff]]), decided once for what it reads. */
-  private def decideHistory(pivotHeader: BlockHeader): PivotCutoff.AtHandOff =
-    val appState = stateIngest.appState
-    val key = (pivotHeader.hash.value, appState.getHistoryCutoff(), appState.historyPolicy: AnyRef)
-    historyDecision match
-      case Some((decidedOn, decision)) if decidedOn == key => decision
-      case _ =>
-        val decision = PivotCutoff.atHandOff(appState, pivotHeader, stateIngest.chainReader)
-        historyDecision = Some((key, decision))
-        decision
 
   /** The header hold's tick, for an intent the hand-off waits on (as [[holdForTheWindow]] keeps it for the window). */
   private def holdForTheIntent(pivotHash: ByteString): Unit =
@@ -830,31 +817,21 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
       case _ => Behaviors.same
 
   /** The hand-off's write of history at this pivot ([[PivotCutoff.handOffRecords]]): `pivot`'s first cutoff, or a
-    * re-SNAP's new anchor; empty otherwise. Decided again here, from what is on disk, so that it is the write's own.
+    * re-SNAP's new anchor; empty otherwise. Decided from what is on disk, so that it is the write's own.
     */
-  private def historyAtHandOff(
-      pivot: BigInt,
-      pivotHeader: BlockHeader
-  ): com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate =
-    val appState = stateIngest.appState
-    val decision = decideHistory(pivotHeader)
-    decision match
+  private def historyAtHandOff(pivot: BigInt, pivotHeader: BlockHeader) =
+    historyHandOff.decide(pivotHeader) match
       case PivotCutoff.AtHandOff.Record(cutoff) =>
         ctx.log.info(s"[HISTORY] the hand-off at pivot $pivot records the history cutoff ${cutoff.describe}")
       case _ => ()
-    PivotCutoff.handOffRecords(appState, decision, pivot)
-
-  /** After the hand-off's write: the range the node advertises and answers moves with it. */
-  private def historyRecorded(history: com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate): Unit =
-    if history.updates.nonEmpty then
-      val _ = stateIngest.appState.historyRange.refresh()
+    historyHandOff.records(pivotHeader)
 
   /** An intent SyncController routed to this sync ([[SNAPSyncController.RecordHistoryCutoff]]): to its chain
     * downloader, which writes it between its own stores; written here when it has none. Answered either way.
     */
   def routeHistoryIntent(cutoff: HistoryCutoff, replyTo: TypedActorRef[HistoryIntent.Recorded]): Unit =
     if chainDownloader.isDefined then chainDownloader.tell(ChainDownloader.RecordHistoryCutoff(cutoff, replyTo))
-    else replyTo ! HistoryIntent.write(stateIngest.appState, cutoff, SnapFinalization.IntentWriter)
+    else replyTo ! historyHandOff.write(cutoff, SnapFinalization.IntentWriter)
 
   /** `behavior`, with an intent routed in every state of the sync (spec 018 C9 d5 (a), V-B6): bootstrapping, syncing
     * (held or not), dormant, completed with its backfill or not. No state may drop it: the sender waits for its answer.

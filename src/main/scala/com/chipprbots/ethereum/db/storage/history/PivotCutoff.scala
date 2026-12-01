@@ -145,3 +145,36 @@ object PivotCutoff:
       hash => reader.getBlockHeaderByHash(com.chipprbots.ethereum.domain.BlockHash(hash)),
       header => reader.getBlockBodyByHash(header.hash).isDefined && reader.hasReceipts(header.hash)
     )
+
+  /** One SNAP sync's view of history at its hand-off, over the node's AppState and chain reader: the decision, taken
+    * once for what it is decided on (the pivot's hash, the recorded cutoff, the policy), since a held range is walked
+    * block by block and the hand-off is retried on every hold tick; the hand-off's write; the intent's write.
+    */
+  final class HandOff(appState: AppStateStorage, reader: com.chipprbots.ethereum.domain.BlockchainReader):
+    private var decided: Option[((ByteString, Option[HistoryCutoff], HistoryPolicy), AtHandOff)] = None
+
+    /** The cutoff the datadir recorded, if any. */
+    def recorded: Option[HistoryCutoff] = appState.getHistoryCutoff()
+
+    /** [[atHandOff]] at `pivot`, decided again only when what it is decided on changes (the intent's write among it).
+      */
+    def decide(pivot: BlockHeader): AtHandOff =
+      val key = (pivot.hash.value, recorded, appState.historyPolicy)
+      decided match
+        case Some((on, decision)) if on == key => decision
+        case _ =>
+          val decision = atHandOff(appState, pivot, reader)
+          decided = Some((key, decision))
+          decision
+
+    /** [[handOffRecords]] of the decision at `pivot`, for the hand-off's synced write. */
+    def records(pivot: BlockHeader): DataSourceBatchUpdate =
+      handOffRecords(appState, decide(pivot), pivot.number.value)
+
+    /** After the hand-off's write of `records`: the range the node advertises and answers moves with it. */
+    def written(records: DataSourceBatchUpdate): Unit =
+      if records.updates.nonEmpty then
+        val _ = appState.historyRange.refresh()
+
+    /** The intent, written here ([[HistoryIntent.write]]). */
+    def write(cutoff: HistoryCutoff, by: String): HistoryIntent.Recorded = HistoryIntent.write(appState, cutoff, by)
