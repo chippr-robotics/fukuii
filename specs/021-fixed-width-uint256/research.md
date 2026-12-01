@@ -712,7 +712,7 @@ excludes `DifferentialTest` (T039, RP-2).
 | 6 | (a) `LegacyPreByzantiumBlockchainTestsSpec` with `FUKUII_LEGACY_TESTS_NETWORK_TYPE=ETC` | ETC | `IntegrationTest / testOnly` | **forge** |
 | 7 | (b) pre-Spiral ethereum/tests | ETC | row 1's suites for the fork names up to Shanghai, run through the one shared EVM | **forge** |
 | 8 | (c) Mordor fixed range 17,207,612–17,212,611 (spec 020) | ETC | `differential.sh mordor` | **forge** |
-| 9 | (c) Mordor from genesis to ≥ 10,000,000: Agharta 301,243; Phoenix 999,983; Magneto 3,985,893; Mystique 5,520,000; Spiral 9,957,000 | ETC | **prerequisite P-2**: `fukuii mordor export` from the stopped Mordor node, then a strict import into a fresh datadir | **forge** |
+| 9 | (c) Mordor from genesis to ≥ 10,000,000: Agharta 301,243; Phoenix 999,983; Magneto 3,985,893; Mystique 5,520,000; Spiral 9,957,000 | ETC | **prerequisite P-2**: a fukuii export (`mordor export`) from a fukuii datadir holding the range, never another client's raw blocks *(user decision, 2026-12-01)*; P-2 is made by a jar-A strict import of core-geth's raw blocks (input only) and a byte-identical re-export, and that import is this row's jar-A leg. Then a strict import into a fresh datadir with jar B | **forge** |
 | 10 | (d) ETC mainnet 0–5,100,000 from genesis: Homestead 1,150,000; EIP-150 2,500,000; EIP-155/160 3,000,000; the ECIP-1017 era boundary 5,000,000. Pre-Atlantis receipts commit per-transaction intermediate state roots, so receipt-root validation covers them | ETC | **prerequisite P-3** (present): `~/fukuii-artifacts/etc-0-5100000.rlp.gz` on `fukuii-fc` (SHA-256 `8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8`; on the NFS share later), read from that copy only, never from a node's tree; strict import (`.gz` is read directly, `ChainImporter`). Its wall time is recorded at the S0 baseline (A) and at each slice tip (B); not a gate (C8) | **forge** |
 | 10b | **ETC mainnet head window** (forge C3): a strict import of blocks H+1..H+5,000 into a copy of P-6's datadir (state at H, root verified), jar B. The header is the oracle; 0 failed. A gate **from S1 on** | ETC | **prerequisite P-6**: on a planned stop of the `fukuii-fc` node, copy its datadir; at a later planned stop, export H+1..H+5,000. Never copy a live datadir | **forge** |
 | 11 | spec 017's differential set | both | only if 017 has reopened (spec GT-3) | — |
@@ -875,6 +875,7 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 7 | `[IMPORT-TIMING]` p50 / p99, Mordor fixed range (S8: judged at S2, re-judged at S3 and S4) | | | | | |
 | 7b | `[IMPORT-TIMING]` p50 / p99, ETC head window, row 10b (S8, the same tips) | | | | | |
 | 7c | Row 10 (ETC 0–5.1M) wall time; optionally p50 / p99 over 2.2M–2.5M (C8, not gated) | | | | | |
+| 7d | Row 9 (Mordor 0–10M) wall time and `[IMPORT-TIMING]` p50 / p99; the S0 cell is P-2's jar-A import (recorded, not gated) | | | | | |
 | 8 | `[IMPORT-TIMING]` p50 / p99, Ephemery and the post-Amsterdam range | | | | | |
 | 9 | Storage boundary: conversions per SLOAD / SSTORE (R-8) | | | | | |
 | 10 | Storage boundary: share of interpreter allocation | | | | | |

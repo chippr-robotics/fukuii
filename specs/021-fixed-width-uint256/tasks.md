@@ -71,7 +71,7 @@ description: "Task list for spec 021: the fixed-width UInt256, the in-place word
 **Purpose**: the data sources and decisions the gates need. T006 and T008 **block S1**.
 
 - [ ] T001 [P] Freeze P-1, a post-Amsterdam ETH range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia; N = 2,000 with ≥ 200 blocks of ≥ 30 Mgas, per spec 020 R-4. Record the bounds, the parent hash, the state root, the frozen datadir and the SHA-256 in D/research.md §B, and add the range's case to scripts/spec021/differential.sh (a copy of scripts/spec020/differential.sh with the Ephemery, Mordor and P-1 cases)
-- [ ] T002 [P] Produce P-2 on the stopped Mordor node: `java -jar <jar> mordor export mordor-0-10000000.rlp.gz 0 10000000`. Record its SHA-256, and whether it includes genesis, in D/research.md §B
+- [ ] T002 [P] Produce P-2, a **fukuii** export (quickstart P-2; user decision 2026-12-01, B-047): pull Mordor 0–10,000,000 from core-geth with `debug_getRawBlock` as input only, strict-import it with jar A into a fresh datadir (row 9's jar-A leg, with `differential.sh`'s flags and `[IMPORT-TIMING]`), then `java -jar <jarA> mordor export mordor-0-10000000.rlp.gz 0 10000000` from that datadir. The export must be byte-identical to the input, with the fork-block and 10,000,000 hashes checked against core-geth. Record its SHA-256 (also on B-047), whether it includes genesis, and the jar-A wall time and `[IMPORT-TIMING]` p50/p99 in D/research.md §B. Runs after T004 frees the disk
 - [ ] T003 [P] Check P-3 on fukuii-fc: `sha256sum ~/fukuii-artifacts/etc-0-5100000.rlp.gz` = `8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8`. Record whether the file includes genesis (quickstart §4.2 VERIFY) in D/research.md §B
 - [ ] T004 [forge] P-6 step 1: at a **planned stop** of the fukuii-fc ETC node, copy its datadir: state at head H, root verified, never a live copy. Record H, the root and the copy's path in D/research.md §B
 - [ ] T005 P-6 step 2: at a later planned stop, run `java -jar <jar> etc export etc-head-<H+1>-<H+5000>.rlp.gz <H+1> <H+5000>`, and record the range and its SHA-256 in D/research.md §B (depends on T004)
@@ -509,7 +509,7 @@ unchanged.
 ```bash
 # Phase 1 and S0 together (different hosts and files):
 Task: "T001 Freeze P-1 (post-Amsterdam ETH range)"           # measurement host
-Task: "T002 Mordor export 0–10M"                              # Mordor host, node stopped
+Task: "T002 Mordor import + fukuii export 0–10M"               # jar A, fresh datadir; after T004
 Task: "T004 P-6 step 1 on fukuii-fc"                          # planned stop only
 Task: "T012 Codec goldens in T/domain/UInt256GoldenBytesSpec.scala"
 Task: "T013 O rows in T/vm/OpCodeEdgeRowsSpec.scala"
