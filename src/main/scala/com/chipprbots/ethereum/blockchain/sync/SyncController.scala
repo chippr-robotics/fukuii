@@ -3325,19 +3325,21 @@ object SyncController:
           .spawn(
             Behaviors
               .supervise(
-                resumerBehavior.fold(ChainDownloader(
-                  blockchainReader = blockchainReader,
-                  blockchainWriter = blockchainWriter,
-                  appStateStorage = appStateStorage,
-                  networkPeerManager = networkPeerManager,
-                  peerEventBus = peerEventBus,
-                  syncConfig = syncConfig,
-                  replyTo = chainDownloaderAdapter,
-                  maxConcurrentRequests = snapSyncConfig.chainBackfillConcurrentRequests,
-                  requestTimeout = snapSyncConfig.chainDownloadTimeout,
-                  headerChainCheck = snapHeaderChainCheck,
-                  sharedBlacklist = Some(blacklist)
-                ))(_(chainDownloaderAdapter))
+                resumerBehavior.fold(
+                  ChainDownloader(
+                    blockchainReader = blockchainReader,
+                    blockchainWriter = blockchainWriter,
+                    appStateStorage = appStateStorage,
+                    networkPeerManager = networkPeerManager,
+                    peerEventBus = peerEventBus,
+                    syncConfig = syncConfig,
+                    replyTo = chainDownloaderAdapter,
+                    maxConcurrentRequests = snapSyncConfig.chainBackfillConcurrentRequests,
+                    requestTimeout = snapSyncConfig.chainDownloadTimeout,
+                    headerChainCheck = snapHeaderChainCheck,
+                    sharedBlacklist = Some(blacklist)
+                  )
+                )(_(chainDownloaderAdapter))
               )
               // PR #1378: ChainDownloader must run until backfill completes — backoff, no cap.
               .onFailure[Throwable](SupervisorStrategy.restartWithBackoff(500.millis, 10.seconds, 0.2)),

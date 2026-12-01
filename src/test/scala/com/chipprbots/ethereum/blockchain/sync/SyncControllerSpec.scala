@@ -799,7 +799,9 @@ class SyncControllerSpec
       }
 
   /** A SNAP-synced node whose backfill is owed, so regular sync spawns the standalone resumer, with a prune owed. */
-  private def seededForPruneWithResumer(testSetup: TestSetup): Vector[com.chipprbots.ethereum.db.storage.history.SeededBlock] =
+  private def seededForPruneWithResumer(
+      testSetup: TestSetup
+  ): Vector[com.chipprbots.ethereum.db.storage.history.SeededBlock] =
     import testSetup.*
     val chain = seededForPrune(testSetup, head = BigInt(6) + 90000)
     val appState = storagesInstance.storages.appStateStorage
@@ -860,7 +862,9 @@ class SyncControllerSpec
     val chain = seededForPruneWithResumer(testSetup)
     syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
     regularSyncChild(testSetup)
-    withClue("the resumer was asked for its answer: ")(asked.poll(10, java.util.concurrent.TimeUnit.SECONDS) should not be null)
+    withClue("the resumer was asked for its answer: ")(
+      asked.poll(10, java.util.concurrent.TimeUnit.SECONDS) should not be null
+    )
     bodiesBelowTheCutoff(testSetup, chain) shouldBe Seq.fill(5)(true)
     // the backfill ends, no answer ever given: the wait ends with it, well inside the 10 s the ask has
     doneTo.get() ! snap.ChainDownloader.Done
