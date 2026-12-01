@@ -10,8 +10,8 @@
 #   ...
 #   // DC-3 end
 # The allow-list (R-15): toBigInt, apply(BigInt), the toUInt256 extension and uint256ToBigInt (conversions that
-# stay, DC-2), the string renderers, equals' cooperative branch, and toSign with the constant it uses (S1 to T054
-# only: removed with SAR's move to isNegative). Each fence names its member.
+# stay, DC-2), the string renderers and equals' cooperative branch. Each fence names its member. (toSign was on it
+# from S1 to T054, which retired it with SAR's move to isNegative; see the sunset below.)
 #
 # Comments are not usage: whole-line comments (`//`, `/*`, `*`) and a trailing ` // ...` are ignored. A fence that is
 # unnamed, nested, unterminated or closed without an opening is itself a failure.

@@ -485,6 +485,10 @@ case object STOP extends OpCode(0x00, 0, 0, _.G_zero) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.withReturnData(ByteString.empty).halt
 
+// Spec 021 DC-3 (R-15, T055): from UnaryOp to CLZ, the arithmetic opcodes compute on the limb members only. No
+// BigInt, BigInteger, toBigInt or toSign inside this fence (scripts/spec021/check_uint256_bigint.sh); gas is out of
+// scope, so `FeeSchedule => BigInt` and a gas signature's `: BigInt` are allowed.
+// DC-3 arithmetic
 sealed abstract class UnaryOp(code: Int, baseGasFn: FeeSchedule => BigInt)(val f: UInt256 => UInt256)
     extends OpCode(code, 1, 1, baseGasFn)
     with ConstGas
@@ -601,6 +605,7 @@ case object SAR extends OpCode(0x1d, 2, 1, _.G_verylow) with ConstGas with Stack
   * the zero input, result is 256. ETH Osaka and ETC Olympia share it (E31).
   */
 case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(v.numberOfLeadingZeros)) with ConstGas
+// DC-3 end
 
 case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
