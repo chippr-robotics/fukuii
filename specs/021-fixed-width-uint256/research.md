@@ -8,7 +8,9 @@ checks it.*
 **Inputs**: [spec.md](./spec.md) and its Clarifications of 2026-11-07, which are binding: one end-state design, three
 code slices, no measure-then-decide gate, D1–D4, DC-1 to DC-8, FR-001 to FR-011. Also GT-1 part A
 ([gt1-impact-analysis-part-a.md](./gt1-impact-analysis-part-a.md): the 62-row table, §3, §6) and GT-1 part B (forge),
-added before GT-2. forge reviewed this plan on 2026-11-07, and its changes C1–C17 are applied here.
+added before GT-2. forge reviewed this plan on 2026-11-07, and its changes C1–C17 are applied here. RP-2 (T022,
+2026-12-01: beacon, forge and mithril SIGN WITH CHANGES) amended R-1 to R-8, R-12, R-14, R-15 and R-16; re-sign
+pending (plan, Gates).
 
 **Resolved here**:
 - OQ-1 (R-1), OQ-2 (R-2), OQ-3 (R-8) and OQ-5 (R-9);
@@ -34,6 +36,9 @@ OQ-4 was resolved in the spec. Technical Context has no NEEDS CLARIFICATION left
   - `UInt256` instantiates the continuation as `new UInt256(_, _, _, _)`. The word stack instantiates it as four array
     stores into the destination slot.
   - Scala 3 beta-reduces an inline lambda argument at the call site, so no closure exists at run time.
+  - *(mithril C5, RP-2.)* Kernels do not pass lambdas to other kernels. A continuation may not assign to a captured
+    `var`, and kernels use no `boundary`, by-name argument or `for`. T033 records each member's `javap -c` bytecode
+    length in §B (a note about the 325-bytecode inline threshold, not a gate).
 - The heavy operations are DIV, SDIV, MOD, SMOD, ADDMOD, MULMOD and EXP. Each is an ordinary method over
   `(Array[Long], offset)` operands with a fixed-size caller-provided scratch array.
   - The word stack passes its own operands and scratch.
@@ -65,8 +70,9 @@ OQ-4 was resolved in the spec. Technical Context has no NEEDS CLARIFICATION left
 **Verification (S1, before the swap commit merges).**
 - Check: `javap -c -p` on `UInt256.class`, `UInt256$.class` and `UInt256Kernels*.class`, and after S3 on `Stack.class`
   and the arithmetic opcode classes, shows no `invokedynamic` bootstrapped by `LambdaMetafactory`.
-- **If the check fails**, all kernels become array kernels: the fallback above. The choice is recorded in §B, and
-  mithril reviews it.
+- **If the check fails**: the wholesale fallback to array kernels applies only if a continuation lambda survives
+  compilation. Any other closure is fixed at its site. The choice is recorded in §B, and mithril reviews it.
+  *(Reworded at RP-2, mithril C6.)*
 - Scala 3.4+ `@publicInBinary` may stand in for the accessors the inliner would otherwise generate for private
   members.
 
@@ -83,7 +89,8 @@ OQ-4 was resolved in the spec. Technical Context has no NEEDS CLARIFICATION left
   gives exactly `BigInteger.modPow(e, 2^256)` for every `e ≥ 0`.
 - `modPow` returns `1 mod m` = 1 for exponent 0, and 0 for base 0 with `e > 0`.
 - The modulus is a power of two, so a 512-bit intermediate adds nothing: its high half is discarded either way.
-- A truncated multiply needs 10 limb products (4 of them `unsignedMultiplyHigh`) where a full one needs 16.
+- A truncated multiply needs 10 low products and 6 `unsignedMultiplyHigh`, where a full product needs 16 of each
+  *(corrected at RP-2, forge change 5)*.
 - The worst case is 256 squarings and 256 multiplies. EXP's gas (`G_expbyte · byteSize`, E22) already prices the
   exponent length.
 
@@ -113,6 +120,11 @@ OQ-4 was resolved in the spec. Technical Context has no NEEDS CLARIFICATION left
   - a one-limb divisor → a chain of 2-by-1 divisions.
 - **The shift trap.** The JVM masks shift distances to 6 bits, so `x >>> 64 == x`. Normalising by `s = 0` (divisor
   top bit already set) must not OR in `u >>> (64 - s)`. Rows L01 and L09 pin it.
+- *(forge change 3, RP-2.)* Every comparison in `divlu`, in D3's test and in D4's borrow is unsigned
+  (`Long.compareUnsigned`; `Math.unsignedMultiplyHigh`). D3's test q̂·v[n−2] > r̂·2⁶⁴ + u[j+n−2] is a 128-bit
+  comparison, and the correction loop stops once r̂ ≥ 2⁶⁴. Row L12 forces that stop.
+- **Remainder-only** *(RP-2)*. Only `div` and `sdiv` store quotient digits. `mod`, `smod` and the reductions inside
+  `addmod` and `mulmod` use each q̂ in D4–D6 and never store it (data-model §2.2).
 - **Signed division.**
   - Take |a| and |b| as unsigned 256-bit values. |−2²⁵⁵| = 2²⁵⁵ fits.
   - Divide unsigned.
@@ -134,7 +146,8 @@ correction and add-back steps are where the bugs live, and both can be forced by
 **MULMOD decision.**
 1. Form the full 512-bit product as 8 little-endian limbs in scratch. This is a schoolbook 4 × 4: `lo = a*b` and
    `hi = Math.unsignedMultiplyHigh(a, b)` per limb pair, with carries.
-2. Reduce it by Algorithm D, 8 limbs by n limbs, keeping the remainder.
+2. Reduce it by Algorithm D, 8 limbs by n limbs, keeping the remainder only: an 8-by-n reduction has up to 9 − n
+   quotient digits, and none is stored (data-model §2.2; E17 is the 8-by-1 case).
 
 Fast paths:
 - N = 0 → 0 (E18);
@@ -151,6 +164,8 @@ E17 (MaxValue · MaxValue mod 12 = 9) discriminates against wrap-first, which gi
 - a′ + b′ < 2N, so one subtraction suffices.
 - With a carry out, the true sum is s + 2²⁵⁶, and s + 2²⁵⁶ − N < N, so the wrapped `s − N` is exact.
 - E14 (MaxValue + 1 mod MaxValue = 1), E15 (MaxValue + 2 mod 3 = 2) and E16 pin it; wrap-first gives 0 and 1.
+- L11 forces the carry branch (forge, RP-2): addmod(2²⁵⁶−2, 2²⁵⁶−2, 2²⁵⁶−1) = 2²⁵⁶−3 and
+  addmod(2²⁵⁵, 2²⁵⁵, 2²⁵⁵+1) = 2²⁵⁵−1.
 
 **Alternatives.**
 - A 5-limb sum then Algorithm D: also exact, but it needs a 5-limb dividend path.
@@ -168,13 +183,20 @@ The full table, with each member's limb rule and the rows that pin it, is in
 These members no longer agree with the oracle above 255. GT-2 compares the members on shifts 0–255 only, and the
 opcode wrappers (SHL, SHR, SAR) on every shift. E29 and E30 are recorded as unreachable from EVM paths.
 
+*(Amended at RP-2, 2026-12-01, beacon and forge.)* Above 255 the members are compared against the oracle wrapped with
+the EIP-145 guard (R-12), so E29 and E30 stop being exclusions. The member and the opcode share one inline ≥ 256
+predicate (data-model §1.4). L10 pins the wide shifts at member and opcode level, and F08 implements "the opcode
+wrappers on every shift" on ETH Osaka and the ETC eras from Agharta on. Neither existed before RP-2: the generator's
+shifts stopped at 255, and no row had an upper limb set with w0 below 256 (2⁶⁴+1).
+
 **Limb-boundary rows.** The `BigInt` representation had no limb boundaries, so GT-1's table has no rows for them. A
-fixed-width one does. This plan adds rows L01–L09 (data-model §9) for:
+fixed-width one does. This plan adds rows L01–L09 (data-model §9), and RP-2 adds L10–L12, for:
 - shifts by exactly 64, 128 and 192;
 - carry and borrow chains across limbs;
 - compares where only a lower limb's top bit differs;
-- the D3 and D6 steps of Algorithm D;
-- normalisation by 0.
+- the D3 and D6 steps of Algorithm D, and D3's r̂ ≥ 2⁶⁴ stop (L12);
+- normalisation by 0;
+- shifts with an upper limb set (L10) and ADDMOD's carry branch (L11).
 
 ## R-6 Conversions, codecs and identity (FR-009; forge S1, S3, S6)
 
@@ -183,17 +205,17 @@ fixed-width one does. This plan adds rows L01–L09 (data-model §9) for:
 | `apply(Long)` | `(n, s, s, s)` with `s = n >> 63`: sign extension, exactly as today | C06, P01, P02 |
 | implicits `int2UInt256`, `long2UInt256`, `byte2UInt256`, `bool2UInt256`, `uint256ToBigInt`, `toUInt256` | unchanged; they compile every caller (DC-2) | test tree's 709 `int2UInt256` sites |
 | `apply(BigInt)` | limb k = `n.bigInteger.shiftRight(64·k).longValue()`. `longValue` is the low 64 bits of the two's-complement form and `shiftRight` is arithmetic, so the result is n mod 2²⁵⁶ for every integer, negative or ≥ 2²⁵⁶ (**S3: masking preserved exactly**) | C05, P03 |
-| `apply(ByteString)`, `apply(Array[Byte])` | `require(length <= 32)` stays: D3, input validation and the only throw. Then a big-endian fold into limbs, with no `BigInt` (GT-1: today it is a per-byte `BigInt` fold on every MLOAD and CALLDATALOAD) | C04, P04 |
-| `toBigInt` | the 32-byte big-endian magnitude, then `new BigInteger(1, mag)`. **Non-negative by construction (S1).** Never `BigInt(w3) << 192 \| …` from signed longs: a set top bit would make it negative and silently change storage-trie keys. Not memoised (S8, R-14) | P05; every GT-2 word asserts `signum >= 0`, `bitLength <= 256` |
-| `bytes` | 32 bytes big-endian from the limbs, built per call. The `lazy val` goes: it is outside DC-5's subset and costs a volatile field | C07, P06 |
+| `apply(ByteString)`, `apply(Array[Byte])` | D3 is `if bytes.length > Size then tooLong(bytes.length)`: an explicit, non-inline `tooLong(n)` in the companion throws `new IllegalArgumentException("requirement failed: Input byte array cannot be longer than " + Size + ": " + n)`, keeping today's type and exact message (part B's H3 suggests the throw is reachable). No `require`, `assert`, by-name argument or `Array.fill` in `UInt256*.scala` (T031). *(Corrected at RP-2, B-541 a: this row said "`require(length <= 32)` stays", which T031 rejects.)* Then a big-endian fold into limbs, with no `BigInt` (GT-1: today it is a per-byte `BigInt` fold on every MLOAD and CALLDATALOAD) | C04, P04 |
+| `toBigInt` | the 32-byte big-endian magnitude, then `new BigInteger(1, mag)`. **Non-negative by construction (S1).** Never `BigInt(w3) << 192 \| …` from signed longs: a set top bit would make it negative and silently change storage-trie keys. Not memoised (S8, R-14) | P05, P18 (the storage-boundary property); every GT-2 word asserts `signum >= 0`, `bitLength <= 256` |
+| `bytes` | 32 bytes big-endian from the limbs, built per call into an `Array[Byte](32)` and wrapped with `ByteString.fromArrayUnsafe` (one copy fewer than `ByteString(array)`; safe because the array is never retained, mithril C8). The `lazy val` goes: it is outside DC-5's subset and costs a volatile field. `Zeros` and its `Array.fill` go with it | C07, P06, P17 |
 | `toInt`, `toLong` | the low 31 bits and the low 63 bits of `w0`, exactly as today's `intValue & Int.MaxValue` and `longValue & Long.MaxValue` | C01, C02, P10 |
-| `toByte` (new member, FR-009 / D5) | `w0.toByte`, equal to `BigInt.toByte`. It now wins over the implicit at MSTORE8 | C03 |
+| `toByte` (new member, FR-009 / D5) | `w0.toByte`, equal to `BigInt.toByte`. It now wins over the implicit at MSTORE8. *(mithril C4, RP-2.)* `toByte` and S2's `isValidInt` shadow the `BigInt` members of the same name reached through `uint256ToBigInt`; the results are equal (C03, O04), but it is a selection change, so the affected call sites are listed in spec 020's `dc3-sites.md` (T035) | C03 |
 | `toHexString`, `toString`, `toDecString`, `toSignedDecString` | rendered through `toBigInt`, on cold paths only, inside the DC-3 allow-list (R-15) | C08, C09, P08, P09 |
 | `toHexQuantity` (new member, S2) | `"0x"` + minimal lowercase hex, rendered from the limbs, with `"0x0"` for zero. Equal to `"0x" + toBigInt.toString(16)`. structLog uses it | S0 trace goldens |
 | `equals` | limbwise for a `UInt256`. **The cooperative branch is kept** as `other == this.toBigInt`: S6's first option, so `UInt256(0) == 0` stays true and the 709-site test tree needs no migration. Main has no cross-type compare (GT-1), so it allocates only in tests | P11, StackSpec:29 |
 | `hashCode` | **`BigInt.hashCode`, reproduced from the limbs without allocation** (S6's first option). For value v ≥ 0: v < 2³¹ → `v.toInt`; v < 2⁶³ → `(v ^ (v >>> 32)).toInt`; otherwise `BigInteger.hashCode`'s fold `h = 31·h + (m & 0xffffffffL)` over the big-endian 32-bit magnitude words without leading zeros. **VERIFY** the formula against the Scala 3.9 standard library source at S1; P11's ≥ 10⁷-case property (`hashCode == oracle.hashCode`) catches any slip | P11 |
-| `toSign` | **retired in S2.** Its only caller is SAR's `value.toSign >= 0` (part A row 47), which becomes `isNegative`, a test of the top bit of `w3`. It is a `BigInt` round trip the caller does not need (NG-2) | E28 |
-| `/` | **retired in S1 (D1).** Its one caller, `vm/EvmConfig.scala:322` (`UInt256.MaxValue / 2`, the memory-cost sentinel 2²⁵⁵−1), becomes a constant computed with `div` | P15 |
+| `toSign` | **retired in S2.** Its only caller is SAR's `value.toSign >= 0` (part A row 47), which becomes `isNegative`, a test of the top bit of `w3`. It is a `BigInt` round trip the caller does not need (NG-2). From S1 to T054 it is fenced `// DC-3 allow: toSign` with the constants it uses, and listed with a sunset in R-15 (RP-2) | E28 |
+| `/` | **retired in S1 (D1).** Its one caller, `vm/EvmConfig.scala:322` (`UInt256.MaxValue / 2`, the memory-cost sentinel 2²⁵⁵−1), becomes a constant computed with `div`. Before deletion it is marked `@compileTimeOnly` and every hit is fixed (T032, mithril C3), because a leftover `a / b` would compile through `uint256ToBigInt` as `BigInt./` | P15 |
 | `MaxValue`, `Zero`, `One`, `Two`, `Size` | shared instances; `apply(Boolean)` returns `One`/`Zero` | — |
 
 **Codecs are unchanged in code.** `UInt256RLPImplicits` uses `bytes.dropWhile(_ == 0)`, JSON uses `toBigInt`, and
@@ -206,13 +228,17 @@ are the same (S2).
 - Keep `extends Ordered[UInt256]`. Its operators are public members (DC-2), and every `<` and `>=` in `vm/` and
   `ledger/` uses them.
 - `compare` is the unsigned limb compare from data-model §1.3.
-- DC-4's `given Ordering[UInt256]` is added to the companion **only if** two compile checks hold:
-  - `summon[Ordering[UInt256]]` resolves to it without ambiguity against `Ordering.ordered`;
-  - `-Wconf:id=E205:error` stays silent.
-- If either fails, no given is added. `Ordering.ordered` then supplies the instance through `compare`, still unsigned,
-  and the deviation from DC-4's wording is recorded here and reviewed by mithril.
-- `derives CanEqual` is added. It has no effect without `-language:strictEquality`, which the build does not set.
-  This is recorded so that nobody infers stricter equality from it.
+- **Default: no `given Ordering[UInt256]`** *(amended at RP-2, mithril C1 and C2)*. `Ordering.ordered` supplies the
+  instance through `compare`, still unsigned, which P12 and the BlockAccessList sort pin.
+  - An alias `given` in an `object` compiles to a lazy val (`Difficulty$package$Difficulty$` shows
+    `given_Ordering_Difficulty$lzy1`), and `Ordering.by` or `fromLessThan` allocates a closure. Both fail T031 and
+    R-16. The default outcome is no given; T036 records which.
+  - Ambiguity is not the problem: `Ordering.ordered` is a generic, low-priority candidate, and `-Wconf:id=E205:error`
+    is already in build.sbt.
+- `derives CanEqual` is added **only if** `javap` on `UInt256$.class` shows no `$lzy` or `$lzyINIT` member and no
+  LambdaMetafactory site; otherwise it is dropped. It has no effect without `-language:strictEquality`, which the build
+  does not set, and the cooperative `equals` accepts cross-type compares a derived `CanEqual` would reject. This is
+  recorded so that nobody infers stricter equality from it.
 
 **Pins**: P12 (2²⁵⁵ > 2²⁵⁵−1), and the EIP-7928 block access list sort (`ledger/BlockAccessListBuilder.scala:96,99`),
 which must stay unsigned.
@@ -226,7 +252,8 @@ which must stay unsigned.
 - S2's T-005 item 2 converts each word to `BigInt` once **per method** instead of once per use (forge C12).
   `baseGas`/`varGas` and `exec` are separate calls:
   - SLOAD: 3 forward conversions → 2;
-  - SSTORE: about 9 to 12 → 4 (GT-1's counts).
+  - SSTORE: 9–11 per executed SSTORE at Phoenix and later (6 before; 11 ETC-reachable sites) → 4 *(GT-1 part B's
+    re-derived figure, refreshed at RP-2; it said "about 9 to 12")*.
 
   That one `BigInt` goes to `load`, `store`, `StorageKey`, `addressAndKey` and `BlockAccessRecorder.slot`. Row F03
   pins the ETC SSTORE paths.
@@ -582,11 +609,14 @@ input size.
    carry, borrow and signed-limb generator;
 4. anchors k ± δ, δ ∈ 0..64, k ∈ {0, 1, 2⁶⁴, 2¹²⁸, 2¹⁹², 2²⁵⁵, 2²⁵⁶−1}, each also negated in two's complement;
 5. small values: shift amounts 0..300, SIGNEXTEND and BYTE indices 0..40, and divisors and moduli of 0 and 1 at 1/8
-   weight;
+   weight; for the shift members, shift amounts are also drawn from the full-word generators above (RP-2);
 6. `apply(BigInt)` inputs uniform in [−2⁶⁰⁰, 2⁶⁰⁰], and `apply(ByteString)` lengths 0..33 with leading zeros.
 
 **Exclusions (named).**
-- `<<`, `>>` and `sshift` are compared on shifts 0–255 only (E29, E30; D2).
+- `<<`, `>>` and `sshift` above 255: the members are compared against the EVM-guarded oracle ("s ≥ 256 → `Zero`, or
+  the sign fill for `sshift`; else oracle(s)"), on full-word shift generators. E29 and E30 stop being exclusions and
+  become "the oracle is wrapped with the EIP-145 guard" *(amended at RP-2, beacon and forge; it said "compared on
+  shifts 0–255 only")*.
 - `apply` of 33+ bytes compares "both throw `IllegalArgumentException`" (D3).
 - `/` has no case (D1).
 - Nothing else is excluded: every other member is total on both sides.
@@ -599,13 +629,16 @@ input size.
   `BigInt` oracle, that is 8 to 15 CPU-minutes, or 2 to 5 minutes on four workers. Measured at S1 (§B row 1).
 
 **Named rows.**
-- Type level (S1): part A E01–E35 and C01–C12, the P rows P01–P16, and the limb rows L01–L09
-  (data-model §9).
+- Type level (S1): part A E01–E35 (E10 split into E10a and E10b) and C01–C12, the P rows P01–P16 and P18–P22, and
+  the limb rows L01–L12 (data-model §9).
 - Opcode level (S0):
   - part A O01–O15 and FR-010's truncation invariants: JUMP `isValidInt`, BLOBHASH bounds, `sliceBytes`
     min-before-truncate, CALL's requested gas, RETURNDATACOPY saturation;
   - forge's F01–F07: every S7 vector, ETC SSTORE across Phoenix and Magneto, pre-EIP-150 CALL gas, the Olympia
-    opcodes on the ETC table, the opcode-table golden, and state-gas zero on ETC.
+    opcodes on the ETC table, the opcode-table golden, and state-gas zero on ETC;
+  - RP-2's opcode-level rows, green on today's tree and landing in S1's tests-first commit: F08 (the shift opcodes on
+    every shift), F09 (EXP gas across the ETC eras), L10's opcode half, P17 (SNAP slim-account bytes), P23 (ETC
+    header words) and P25 (ETH header words).
 - Word stack (S3): W01–W10.
 - Every generated and named word also asserts `toBigInt.signum >= 0` and `bitLength <= 256` (S1).
 
@@ -619,12 +652,18 @@ input size.
   add-back statements covered by the named rows.
 
 **Coverage target.** 100% of the statements and branches in `UInt256.scala` and `UInt256Kernels.scala`, from GT-2
-alone (§B row 2).
+alone (§B row 2). The scoverage run uses the fast differential suite plus the named rows, because the Coverage job
+excludes `DifferentialTest` (T039, RP-2).
 
 **Tags.**
 - The fast suite carries `VMTest`, so it runs in Tier 1.
 - The full suite carries a new `DifferentialTest` tag. That tag is excluded from `testEssential` and `testStandard`
   and run by a CI step: nightly, and on PRs that touch `domain/UInt256*` or `vm/`.
+- *(RP-2, beacon, forge and mithril.)* The allocation budgets (`UInt256AllocationSpec`) carry `VMTest, AllocationTest`.
+  `AllocationTest` is a new tag in `Tags.scala`, excluded only from ci.yml's Coverage root run (`-l AllocationTest`):
+  scoverage's per-statement probe (`Invoker.invoked`) would be counted as allocation. The budgets stay in
+  `testEssential` and `testStandard`, which are not instrumented. No run-time `assume` or property guard: it would
+  hide the test silently. `check_no_closures.sh` never reads the Coverage job's instrumented classes.
 - Both are deterministic (constitution III).
 
 **S4's memory differential (FR-012).**
@@ -717,8 +756,9 @@ sign-off condition. It is judged as follows.
    dropped, the median of two.
 
 **S8 (forge).**
-- S1 alone may move ETC import time either way: arithmetic allocates less, but `toBigInt` at the 59 hot implicit sites
-  now allocates (GT-1).
+- S1 alone may move ETC import time either way: arithmetic allocates less, but `toBigInt` at the hot implicit sites
+  now allocates: 81 on all chains, 69 on ETC at Olympia, 60 on ETC today; S8's exposure is the ETC figure *(GT-1
+  part B's per-opcode count, refreshed at RP-2; it said 59)*.
 - S1's figure is **recorded**.
 - **S8 is judged at S2's tip** (forge C5): jar A = the pre-S1 tree, jar B = the S2 tip, on **both** the Mordor fixed
   range and the ETC head window (row 10b). The condition is `p50_B ≤ 1.10·p50_A` and `p99_B ≤ 1.10·p99_A` on each.
@@ -774,6 +814,11 @@ copies the whole materialised memory. §B row 4's memory-dense fixture shows tha
   (DC-2), and their signatures name `BigInt`.
 - The string renderers.
 - `equals`' cooperative branch.
+- `toSign` (S1 to T054 only; removed with SAR's move to `isNegative`). *(Added at RP-2.)* It is fenced
+  `// DC-3 allow: toSign` … `// DC-3 end` at T037, and the fence also covers the constants it uses (`Modulus`,
+  `MaxSignedValue`). Any other `BigInt` constant left outside a fence (`Modulus`, `Mask`) fails the domain half, so
+  it goes with the limb rewrite of `apply(BigInt)`. The opcode-half check (T046) fails if any `toSign` fence or this
+  allow-list entry remains after T054.
 
 Gas (`FeeSchedule`), storage (NG-3) and the tracers are out of scope, as DC-3 says.
 
@@ -785,12 +830,20 @@ Gas (`FeeSchedule`), storage (NG-3) and the tracers are out of scope, as DC-3 sa
 ## R-16 DC-5: inside spec 019's subset by construction
 
 - No `lazy val`: `bytes` and `signedN` go.
-- No exception on the arithmetic path. The only `require` is in `apply(ByteString)` and `apply(Array[Byte])`, which is
-  input validation (D3).
-- No closure: the inline continuations disappear at compile time (R-1).
+- No exception on the arithmetic path. The only throw is an explicit `throw new IllegalArgumentException` in
+  `apply(ByteString)` and `apply(Array[Byte])` (D3), through the non-inline `tooLong(n)` (R-6). No `require`,
+  `assert`, by-name parameter, `Array.fill` (use `new Array[Long](n)`), `for` over a `Range` (use `while`) or
+  `boundary` in `UInt256*` (T031). *(Corrected at RP-2: it said "the only `require`".)* The throw's message is built
+  with `+`; `s"..."` would also pass (`StringConcatFactory` is not a closure).
+- No closure: the inline continuations disappear at compile time (R-1). `Zeros` (`Array.fill`) goes with `bytes`.
+- No `given` alias in the companion unless it passes T031 (R-7). The implicit conversions stay `implicit def` (the S3
+  exemption in scala3-style.md): a `given Conversion` would be a lazy val plus a lambda.
+- T031's `CLASS_GLOBS` also cover `UInt256$*.class` and `UInt256$package*.class`, so a synthetic or anonymous class
+  cannot escape the check (mithril C7, T037).
 - Fixed-size arrays only. Scratch sizes are constants:
-  - Algorithm D needs 9 + 4 + 5 limbs;
-  - MULMOD needs 8 product limbs;
+  - Algorithm D and the 512-bit operations use one fixed scratch of `UInt256Kernels.ScratchLimbs` = 26 limbs at fixed
+    offsets: `un` 9, `vn` 4, `qt` 5, `prod` 8 (data-model §2.2; the quotient region is written by `div` and `sdiv`
+    only, and every other reduction is remainder-only);
   - the checkpoint needs 7 × 4.
 - No reflection.
 

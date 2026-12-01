@@ -152,8 +152,16 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
 
 **Before code**:
 - [ ] T022 **BEFORE CODE (RP-2)** [beacon] [forge] [mithril]: sign D/data-model.md §1–§3 (limb rules, kernels, the 512-bit operations), D/research.md R-2 to R-7, and GT-2's named exclusions; mithril signs the DC-4 shape. Record in D/plan.md Gates
+  - **Reviewed 2026-12-01** (SIGN WITH CHANGES from all three). The changes are applied in the docs PR on `docs/021-rp2-changes`, and the conflicts the main session resolved are named in D/plan.md Gates. Open: the three re-signs of the applied text; tick this task only then, with their dates.
 
 ### Pin tests (green on the `BigInt` type and unchanged after the swap)
+
+**RP-2 additions (2026-12-01).** RP-2 added named rows to D/data-model.md §9. They are pin tests, green on the `BigInt` type, and they land in S1's tests-first commit (S0 has merged, so the S0-level ones land here too). T039 and T042 check that each is present and green:
+- type level, in T/domain/UInt256DifferentialRows.scala: E10a and E10b (replacing E10's fourth pair), L10's member half, L11, L12 (checked with the base-2⁶⁴ `divmnu` model, as L07 and L08), P18–P22 (P20 with balance = x and balance 2⁶⁴ with x = 1; P21 marked as pinning today's lenient decode);
+- the shift members above 255 against the EIP-145-guarded oracle on full-word shift generators: E29 and E30 leave `Exclusions` (D/research.md R-12);
+- opcode level, S0 level: L10's opcode half and F08 (the shift opcodes on ETH Osaka and every `EtcForkMatrix` era from Agharta on, the named set plus a `wordGen` × `wordGen` property, ≥ 10⁴ fast and ≥ 10⁷ full) in T/vm/OpCodeEdgeRowsSpec.scala and T/vm/EtcOpCodeEdgeRowsSpec.scala; F09 (EXP gas over `EtcForkMatrix.eras`) and P23 (ETC header words) in T/vm/EtcOpCodeEdgeRowsSpec.scala; P25 (ETH header words: CHAINID, SLOTNUM, BASEFEE, BLOBBASEFEE) in T/vm/OpCodeEdgeRowsSpec.scala;
+- P17 (SNAP slim-account integers, equal to `u.bytes.dropWhile(_ == 0)`) in T/domain/UInt256GoldenBytesSpec.scala;
+- the security forward-port's regression specs and the trace goldens at b864d46f1c stay unchanged (D/plan.md S0).
 
 - [x] T023 [P] [US1] Copy today's M/domain/UInt256.scala verbatim, renamed, to T/domain/oracle/BigIntUInt256.scala
   - **Done (2026-11-25, `fix/spec021-s1-preswap`):** copied from staging c78c128d13 with `UInt256` → `BigIntUInt256` and the package → `domain.oracle`, nothing else; a header comment names the source commit and the exclusions.
@@ -163,8 +171,8 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
   - the generator strata from research R-12: uniform, bit-length, limb patterns, anchors ± δ, small values, `apply` inputs;
   - the rows E01–E35, C01–C12, P01–P06, P10–P16 and L01–L09, with L07 and L08 constructed per R-12.
   - **Done (2026-11-25, `fix/spec021-s1-preswap`):** 57 operations (every member but `/`; `Boolean` and `Byte` inputs enumerated), fixed seeds from the operation name over 16 fixed chunks (the case set does not depend on the core count), no shrinking. Each row asserts GT-1's literal result on both sides. Notes:
-    - E06, E29 and E30 are the named exclusions (`Exclusions`). E31 has no member until S2, so it is pinned at the CLZ opcode on ETH Osaka and ETC Olympia; T044 adds the `numberOfLeadingZeros` member rows.
-    - E10's fourth pair is ambiguous in part A ("2^255−1, −2^255 → −1"): truncation gives −1 for (−2^255) / (2^255−1) and 0 for the reverse. Both orders are pinned.
+    - E06, E29 and E30 are the named exclusions (`Exclusions`). *(RP-2: E29 and E30 leave `Exclusions`; see the RP-2 additions above.)* E31 has no member until S2, so it is pinned at the CLZ opcode on ETH Osaka and ETC Olympia; T044 adds the `numberOfLeadingZeros` member rows.
+    - E10's fourth pair was transposed in part A (corrected at RP-2): truncation gives −1 for (−2^255) / (2^255−1) and 0 for the reverse. Both orders are pinned; RP-2 names them E10a and E10b (D/data-model.md §9).
     - L07 is HD's add-back case scaled to 64-bit digits; L08 starts from HD's "qhat = b + 1" case. A base-2⁶⁴ model of `divmnu` confirmed that L07 and its neighbours take D6 and that L08's cases take D3's correction twice. The kernels' scoverage at T039 is still the VERIFY.
     - P15 calls `calcMemCost` on ETH Osaka and ETC Spiral, and P16 reads a balance through `MockWorldState`.
 - [x] T026 [US1] Two suites, each asserting `signum >= 0` and `bitLength <= 256` on every word (S1) (depends on T024, T025):
@@ -184,6 +192,10 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
   - **Partly done (2026-11-25, `fix/spec021-s1-preswap`):**
     - The full GT-2 suite: in ci.yml, a path-filtered step for PRs (`domain/UInt256*`, `vm/`, and the suite and its oracle); nightly, as the `uint256-differential` job of ethereum-tests-nightly.yml. Both are green on the `BigInt` type.
     - The DC-3 check: only its self-test, `test_check_uint256_bigint.sh`, runs in ci.yml now. That cannot fail before the swap. **T037 adds the check itself** (`scripts/spec021/check_uint256_bigint.sh`) beside the self-test, in the same commit as the fences that turn it green. Until then it is red by design (15 references in today's UInt256.scala).
+  - **Open from RP-2 (2026-12-01, mithril C16), for the S1 code PR:**
+    - Widen the full-suite step's path regex to include `scripts/spec021/` and `UInt256AllocationSpec`.
+    - Record in this task that the step is PR-only, so a direct push to `staging` is not covered; the nightly `uint256-differential` job is the backstop.
+    - Record the added PR time: up to ~8 minutes on every PR touching `vm/` or `UInt256*`, in the required job. Accepted.
 
 ### Failing-first tests (red on the `BigInt` type)
 
@@ -195,21 +207,28 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
     - **T035 turns it on** by removing every `pendingUntilFixed` in UInt256AllocationSpec.
     - Two harness controls, an identity at 0 bytes and an `Array[Long](4)` at 48, are ordinary tests.
     - The 64-byte ceiling fits the field form (48 bytes, R-1). If a scratch layout over 26 limbs is needed, that is a data-model change for RP-2, not a looser number.
+  - **Open from RP-2 (2026-12-01), for the S1 code PR:**
+    - Reference `UInt256Kernels.ScratchLimbs`, never the literal 26 (D/data-model.md §2.2). If T034 needs more scratch, it stops: the layout is a data-model change that needs a re-sign, and the budget is recomputed as 48 + 16 + 8 × limbs, never loosened.
+    - Assert mithril's three checks: (i) the kernels run on an array of exactly `ScratchLimbs` limbs over the worst-case shapes (8-by-1, 8-by-2 and 8-by-4 mulmod; 4-by-1; 4-by-4; normalisation shift 0 and 63; L07's add-back), so any out-of-bounds index throws and fails; (ii) a scratch pre-filled with garbage gives the same results as a fresh one; (iii) 48 + 224 = 272 ≤ 288.
+    - Tag every budget test `VMTest, AllocationTest` (`AllocationTest` added in T/testing/Tags.scala), and add `-l AllocationTest` to ci.yml's Coverage root run only, next to `-l DifferentialTest`. It stays in `testEssential` and `testStandard`. No run-time `assume` or property guard (D/research.md R-12).
 - [x] T030 [P] [US3] The DC-3 usage check, `domain/` half: scripts/spec021/check_uint256_bigint.sh, with its self-test scripts/spec021/test_check_uint256_bigint.sh, in which planted references must fail. It is red on today's M/domain/UInt256.scala
   - **Done (2026-11-25, `fix/spec021-s1-preswap`):** the self-test has 16 cases: planted references, fenced forms, comments, malformed fences, and a missing file (exit 2). It also runs as `check_uint256_bigint.sh --self-test`, the quickstart form. Comment lines are not usage. `UInt256Kernels.scala` is checked when it exists. The check reports 15 references on today's file (exit 1). **T037 turns it on** in ci.yml (see T028).
 - [x] T031 [P] [US3] The bytecode check scripts/spec021/check_no_closures.sh: no `LambdaMetafactory` invokedynamic and no lazy-val initialisers in the `UInt256` classes (R-1, R-16). It is red today, because of the by-name `zeroCheck` and the lazy `bytes` and `signedN`
   - **Done (2026-11-25, `fix/spec021-s1-preswap`):** it counts each `invokedynamic` whose bootstrap is `LambdaMetafactory` (§B row 3's figure), and finds Scala 3 `$lzy`/`$lzyINIT` members, `LazyVals` and Scala 2 `$lzycompute`. Its self-test compiles Java fixtures with `javac` (10 cases); `--self-test` runs it.
     - **Red today:** `UInt256.class` has 7 lambda sites (6 `zeroCheck` by-names, the constructor's `require`) plus the lazy `bytes` and `signedN`; `UInt256$.class` has 2 (`apply(ByteString)`'s `require`, and `Array.fill` for `Zeros`).
-    - **Not in CI.** It reads compiled classes, and its gate is S1's exit (T037, T039). T037 decides whether it joins ci.yml after the compile step.
+    - **Not in CI.** It reads compiled classes, and its gate is S1's exit (T037, T039). T037 decides whether it joins ci.yml after the compile step. *(RP-2 decided: yes, and its class globs widen; both are T037's.)*
 
 ### Implementation
 
 - [ ] T032 [US1] D1: retire `/`. Replace `UInt256.MaxValue / 2` with a constant built with `div` (P15: exactly 2²⁵⁵−1) in M/vm/EvmConfig.scala, and remove `/` from M/domain/UInt256.scala
+  - **RP-2 (mithril C3):** before deleting `/`, mark it `@scala.annotation.compileTimeOnly("retired, use div")` and run `sbt compile-all`. That must also compile the IntegrationTest, Benchmark and RpcTest sources. Fix every hit with `div`, then delete the member. Without this, a leftover `a / b` compiles through `uint256ToBigInt` as `BigInt./`.
 - [ ] T033 [US1] Inline kernels with inline continuations, per D/data-model.md §1.4 and §2.1, in M/domain/UInt256Kernels.scala: add, sub, truncated mul, neg, not, and, or, xor, shl, shr, sar, signExtend, byte, lt, gt, slt, sgt, eq, isZero, numberOfLeadingZeros, fillingAdd
+  - **RP-2:** the shift members and the shift opcodes share one inline ≥ 256 predicate (beacon). The kernel-shape rules of D/data-model.md §2.1 apply (mithril C5): no lambda passed between kernels, no continuation assigning a captured `var`, no `boundary`, by-name argument or `for`. Record each member's `javap -c` bytecode length in D/research.md §B (a note about the 325-bytecode inline threshold, not a gate).
 - [ ] T034 [US1] Array kernels per research R-2 to R-4 and D/data-model.md §2.2–§3, in M/domain/UInt256Kernels.scala (after T033: same file):
   - Algorithm D `udivrem`: the `divlu` 2-by-1 step, D3 correction, D6 add-back, normalisation by 0;
   - div, mod, sdiv, smod;
   - addmod (reduce first), mulmod (8-limb product), exp (square-and-multiply).
+  - **RP-2 (forge change 1, mithril C13):** one scratch, `Array[Long](UInt256Kernels.ScratchLimbs)` with `ScratchLimbs = 26`, at `un` [0, 9), `vn` [9, 13), `qt` [13, 18), `prod` [18, 26). `qt` is written only by `div` and `sdiv`; `mod`, `smod` and the reductions inside `addmod` and `mulmod` are remainder-only (each q̂ used in D4–D6, never stored). Short division by a 1-limb divisor uses the 2-by-1 chain with no scratch; `**` uses locals or `un` [0, 8). Every comparison in `divlu`, D3 and D4 is unsigned, and D3's loop stops at r̂ ≥ 2⁶⁴ (L12). If more scratch is needed, stop: that is a data-model change that needs the three reviewers to re-sign.
 - [ ] T035 [US1] Rewrite M/domain/UInt256.scala on four limbs, per D/data-model.md §1 and D/contracts/uint256-api.md (depends on T032–T034):
   - constants;
   - the `apply` overloads: sign-extending `Long`, masking `BigInt`, the `ByteString` fold with its > 32-byte throw;
@@ -219,22 +238,28 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
   - the string renderers;
   - the shift members with EVM semantics (D2);
   - no `lazy val`.
-  - **Note from T029/T031 (2026-11-25):**
-    - Remove every `pendingUntilFixed` in T/domain/UInt256AllocationSpec.scala in this commit. Its eight budgets must then be green; under scoverage (the Coverage job) they may not be, so check that job.
-    - `require(cond, message)` compiles to `Predef.require(Boolean, Function0)`, a `LambdaMetafactory` closure, so T031 rejects R-16's `require` in `apply(ByteString)`. Write D3 as an explicit `throw new IllegalArgumentException(...)`. C04 and P04 compare only the exception type.
-    - `Array.fill(n)(elem)` is by-name too.
+  - **Note from T029/T031 (2026-11-25), amended at RP-2 (2026-12-01):**
+    - Remove every `pendingUntilFixed` in T/domain/UInt256AllocationSpec.scala in this commit. Its eight budgets must then be green in `testEssential`. The Coverage job does not run them: they carry `AllocationTest`, which its root run excludes (T029; D/research.md R-12).
+    - `require(cond, message)` compiles to `Predef.require(Boolean, Function0)`, a `LambdaMetafactory` closure, so T031 rejects it. D3 is `if bytes.length > Size then tooLong(bytes.length)`. `tooLong` is a private, non-inline method in the companion. It throws `new IllegalArgumentException("requirement failed: Input byte array cannot be longer than " + Size + ": " + n)`. The message keeps `require`'s prefix, so type and text are what callers see today. An `inline` guard helper is acceptable but not used (one site). (mithril C10; D/research.md R-6.)
+    - No `require`, `assert`, by-name parameter, `Array.fill` (use `new Array[Long](n)` or a `while` loop), `for` over a `Range`, or `boundary` in `UInt256*` (D/research.md R-16). `Zeros` goes with `bytes`, which builds an `Array[Byte](32)` wrapped with `ByteString.fromArrayUnsafe`.
+    - The new members `toByte` and `isValidInt` shadow the `BigInt` members of the same name reached through `uint256ToBigInt`. Each has an equal result (C03, O04). List the affected call sites in specs/020-scala-3-9-lts-migration/dc3-sites.md (spec 020 DC-3), as a selection change made explicit (mithril C4).
 - [ ] T036 [US1] Ordering and `CanEqual` per research R-7 in M/domain/UInt256.scala: add the `given Ordering[UInt256]` only if `summon` resolves without ambiguity and E205 stays silent; record the outcome in D/research.md R-7
+  - **RP-2 (mithril C1, C2):** an alias `given` in an `object` compiles to a lazy val (`Difficulty$package$Difficulty$` shows `given_Ordering_Difficulty$lzy1`), and `Ordering.by` or `fromLessThan` allocates a closure. The default outcome is no given: `Ordering.ordered` supplies the unsigned instance through `compare`. Keep `derives CanEqual` only if `javap -p` on `UInt256$.class` shows no `$lzy`/`$lzyINIT` member and no LambdaMetafactory site; otherwise drop it. T036 records which.
 - [ ] T037 [US3] Add the DC-3 allow-list fences to M/domain/UInt256.scala and M/domain/UInt256Kernels.scala, so that T030 and T031 turn green. If T031 cannot pass, record R-1's fallback (array kernels) in D/research.md §B row 3, and have mithril review it
   - **Note from T028/T030 (2026-11-25):**
     - Add the `scripts/spec021/check_uint256_bigint.sh` step to ci.yml, beside its self-test.
     - Make `UInt256Kernels.scala` a required file in the check.
-    - `toSign` returns `BigInt` and lives until T054, but R-15's allow-list does not name it. Either fence it (`// DC-3 allow: toSign`, removed at T054) or amend R-15 at RP-2.
-    - Decide whether `check_no_closures.sh` runs in ci.yml after the compile.
+    - `toSign` returns `BigInt` and lives until T054, but R-15's allow-list does not name it. Either fence it (`// DC-3 allow: toSign`, removed at T054) or amend R-15 at RP-2. **RP-2 decided both:** fence `toSign` as `// DC-3 allow: toSign` … `// DC-3 end`, including the constants it uses (`Modulus`, `MaxSignedValue`); R-15's allow-list carries "`toSign` (S1 to T054 only; removed with SAR's move to `isNegative`)".
+    - Decide whether `check_no_closures.sh` runs in ci.yml after the compile. **RP-2 decided: yes** (mithril C15).
+  - **Open from RP-2 (2026-12-01), for the S1 code PR (script and ci.yml changes; the docs PR does not touch them):**
+    - ci.yml: the `check_uint256_bigint.sh` step before the compile step; `check_no_closures.sh` after "Compile all modules" and before formatCheck, in the required "Test and Build" job (C15). It never runs in the Coverage job, whose classes are instrumented.
+    - Widen `check_no_closures.sh`'s `CLASS_GLOBS` to `com/chipprbots/ethereum/domain/UInt256$*.class` and `UInt256$package*.class`, so an anonymous or synthetic class cannot escape (C7).
 - [ ] T038 [P] Write the ADR docs/adr/vm/VM-NNN-fixed-width-uint256.md (next free number): the representation, the kernel sharing, and the word stack and memory to come. Add its rows to docs/adr/vm/README.md and docs/adr/README.md
 
 ### Exit gate
 
 - [ ] T039 [US1] GT-2 full: 0 differences at ≥ 10⁷ per operation; scoverage 100% of M/domain/UInt256*.scala statements and branches from GT-2, with L07 reaching D6. Record D/research.md §B rows 1–3
+  - **RP-2:** the scoverage figure comes from the fast differential suite plus the named rows under `coverage`, not from the 10⁷-case suite, because the Coverage job excludes `DifferentialTest`. It must also show L12 reaching D3's r̂ ≥ 2⁶⁴ stop. The RP-2 rows (the Pin tests note above) are present and green, and E29 and E30 are no longer in `Exclusions`.
 - [ ] T040 [US1] GT-3 rows 1–10b at S1's tip, per D/quickstart.md §4. [forge] signs ETC and [beacon] ETH; record §B row 13:
   - ETH: the `ethereum-tests-nightly`, `eest-amsterdam` and `hive-consensus` dispatches; the Ephemery and P-1 differentials;
   - ETC: the ETC-typed legacy suite, Mordor fixed and from genesis, ETC 0–5.1M, and row 10b.
@@ -264,6 +289,7 @@ S0's O and F rows and its trace goldens (T013–T018) already pin every call sit
 - [ ] T044 [P] [US1] GT-2 rows and properties for the new members `isValidInt`, `isNegative`, `numberOfLeadingZeros` and `toHexQuantity`, at ≥ 10⁷ each in the full suite, in T/domain/UInt256DifferentialRows.scala
 - [ ] T045 [P] [US2] Hot-path allocation in T/vm/HotPathAllocationSpec.scala (`ThreadMXBean` and a class histogram): JUMP to a valid destination, `calcMemCost` and `wordsForBytes` on small operands, and one structLog stack render allocate no `BigInt` or `BigInteger`
 - [ ] T046 [P] [US3] The DC-3 check, opcode half: add the arithmetic-region rule to scripts/spec021/check_uint256_bigint.sh and its self-test. It is red while CLZ uses `toBigInt` and SAR uses `toSign`
+  - **RP-2:** the check also fails if any `// DC-3 allow: toSign` fence in M/domain/UInt256.scala, or R-15's `toSign` allow-list entry, remains after T054. Add a planted-fence case to the self-test.
 
 ### Implementation (one commit each, with its bench measurement in the commit message)
 
@@ -281,9 +307,9 @@ S0's O and F rows and its trace goldens (T013–T018) already pin every call sit
 - [ ] T053 [US2] Render structLog stacks and VmTracer's `exPush` with `toHexQuantity`, in M/vm/StructLogTracer.scala and M/vm/VmTracer.scala, and correct the stale "toSeq = underlying.reverse" comment
 - [ ] T054 [US1] In M/vm/OpCode.scala and M/domain/UInt256.scala:
   - CLZ via `numberOfLeadingZeros`;
-  - SAR via `isNegative`, and retire `toSign`;
+  - SAR via `isNegative`, and retire `toSign`, with its `// DC-3 allow: toSign` fence and its constants (`Modulus`, `MaxSignedValue`), and remove R-15's `toSign` entry in D/research.md (RP-2);
   - BLOBHASH bounds via `isValidInt` (O05).
-- [ ] T055 [US3] Add the arithmetic-region fence to M/vm/OpCode.scala, so that T046 turns green
+- [ ] T055 [US3] Add the arithmetic-region fence to M/vm/OpCode.scala, so that T046 turns green (it stays red while any `toSign` fence or allow-list entry remains, RP-2)
 
 ### Exit gate
 
