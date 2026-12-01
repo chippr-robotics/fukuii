@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.blockchain.sync
 
+import org.apache.pekko.actor.ActorPath
 import org.apache.pekko.actor.Scheduler
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
 import org.apache.pekko.actor.typed.Behavior
@@ -88,6 +89,21 @@ import com.chipprbots.ethereum.utils.NetworkType
   * callers; the OQ-5 Classic ask path (sender retrieval via the Classic context) has been eliminated.
   */
 object SyncController:
+
+  /** How an intent this controller wrote itself, with no chain downloader alive, is answered (spec 018 C9 d5 (a)). */
+  val IntentWriter: String = "sync-controller"
+
+  /** The name of every SNAP sync this controller spawns, before its generation. */
+  private[sync] val SnapSyncChildPrefix: String = "snap-sync-"
+
+  /** Whether a history intent answered to `replyTo` was sent by a SNAP sync of the controller at `controller` that is
+    * not its live one (`liveSnap`): one it has replaced or stopped. A SNAP sync's intent is answered to its own message
+    * adapter, a child of the sync's actor, so the adapter's parent names the sync. Such an intent is dropped: it raises
+    * the cutoff for a sync that did not ask (beacon W4). Any other sender is routed as before.
+    */
+  def intentOfAnotherSnapSync(replyTo: ActorPath, controller: ActorPath, liveSnap: Option[ActorPath]): Boolean =
+    val owner = replyTo.parent
+    owner.parent == controller && owner.name.startsWith(SnapSyncChildPrefix) && !liveSnap.contains(owner)
 
   /** How many messages wait while a state that is given up is cleared. */
   private val ClearingStashSize = 256
@@ -564,6 +580,10 @@ object SyncController:
     // (context.stop is async — new actors can race with still-stopping ones).
     private var bootstrapGeneration: Long = 0
     private var syncGeneration: Long = 0
+    // Spec 018 C9 d5 (a), V-B6: the chain downloaders a history intent is routed to, as they were spawned; each is used
+    // only while it is a live child of this actor (routeHistoryIntent)
+    private var historySnapSync: Option[TypedActorRef[SNAPSyncController.Command]] = None
+    private var historyResumer: Option[TypedActorRef[snap.ChainDownloader.Command]] = None
 
     // B-015: the peers client of the regular sync that runs, or ran last. Each start spawns its own, named by its
     // generation, and nothing stopped it with its regular sync: one leaked per restart, each subscribed to the peer
@@ -708,16 +728,27 @@ object SyncController:
       forkChoiceManagerOpt.foreach(_.clearListener())
       stopChainWeightReconcile()
 
-    /** Wrap a behavior with the shared `PostStop` cleanup so listener deregistration runs from every state.
+    /** Wrap a behavior with what runs in every state: the shared `PostStop` cleanup, so listener deregistration runs
+      * from every state, and the routing of a history intent (spec 018 C9 d5 (a), V-B6), which may come in any of them
+      * and must never be dropped by one that does not know it ([[routeHistoryIntent]]). Every other message passes
+      * through to the state's own behavior unchanged.
       *
-      * MIGRATION (W10): replaced the full `BehaviorInterceptor` (whose `aroundReceive` was a pure identity
-      * pass-through) with `BehaviorSignalInterceptor` — a built-in Pekko helper that only intercepts signals and lets
-      * all messages pass through unmodified (no `aroundReceive` override needed). This eliminates ~15 lines and the
-      * unnecessary identity `aroundReceive` allocation.
+      * MIGRATION (W10) had narrowed this to a `BehaviorSignalInterceptor` while `aroundReceive` was an identity
+      * pass-through; it intercepts that one message now.
       */
     def withPostStop(b: Behavior[Command]): Behavior[Command] =
       Behaviors.intercept(() =>
-        new org.apache.pekko.actor.typed.BehaviorSignalInterceptor[Command]():
+        new org.apache.pekko.actor.typed.BehaviorInterceptor[Command, Command]:
+          override def aroundReceive(
+              c: org.apache.pekko.actor.typed.TypedActorContext[Command],
+              msg: Command,
+              target: org.apache.pekko.actor.typed.BehaviorInterceptor.ReceiveTarget[Command]
+          ): Behavior[Command] =
+            unwrap(msg) match
+              case SyncProtocol.RecordHistoryCutoff(cutoff, replyTo) =>
+                routeHistoryIntent(cutoff, replyTo)
+                Behaviors.same
+              case _ => target(c, msg)
           override def aroundSignal(
               c: org.apache.pekko.actor.typed.TypedActorContext[Command],
               signal: org.apache.pekko.actor.typed.Signal,
@@ -726,6 +757,36 @@ object SyncController:
             if signal == PostStop then onPostStop()
             target(c, signal)
       )(b)
+
+    /** The intent write of a history cutoff, to the chain downloader that is alive (spec 018 C9 d5 (a), V-B6): the SNAP
+      * sync's (it hands it to its downloader, or writes it with none), else this controller's backfill resumer; with
+      * neither alive, written here. This actor spawns both, so with neither a live child no downloader can be storing
+      * meanwhile: no check-then-act race. The answer goes to `replyTo` from whichever writes it. An intent from a SNAP
+      * sync that is not the live one is dropped, unanswered: its sender is gone or going
+      * ([[SyncController.intentOfAnotherSnapSync]]).
+      */
+    private def routeHistoryIntent(
+        cutoff: com.chipprbots.ethereum.db.storage.history.HistoryCutoff,
+        replyTo: TypedActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]
+    ): Unit =
+      def alive(ref: TypedActorRef[?]): Boolean = ctx.children.exists(_.path == ref.path)
+      val liveSnap = historySnapSync.filter(alive)
+      if SyncController.intentOfAnotherSnapSync(replyTo.path, ctx.self.path, liveSnap.map(_.path)) then
+        log.warn(
+          "[HISTORY] dropped the intent to record the history cutoff {} from {}, a SNAP sync this controller has " +
+            "replaced or stopped: it is not written for the sync that runs now",
+          cutoff.describe,
+          replyTo.path.parent.name
+        )
+      else
+        liveSnap match
+          case Some(snapSync) => snapSync ! SNAPSyncController.RecordHistoryCutoff(cutoff, replyTo)
+          case None =>
+            historyResumer.filter(alive) match
+              case Some(resumer) => resumer ! snap.ChainDownloader.RecordHistoryCutoff(cutoff, replyTo)
+              case None =>
+                replyTo ! com.chipprbots.ethereum.db.storage.history.HistoryIntent
+                  .write(appStateStorage, cutoff, SyncController.IntentWriter)
 
     /** Classic scheduler passed to SNAPSyncController, which manages its own scheduled callbacks. Inline `scheduleOnce`
       * calls use `ctx.system.scheduler` directly. Self-Command timers use `timers`.
@@ -2444,6 +2505,12 @@ object SyncController:
             case Left(err) =>
               log.error("[CHECKPOINT IMPORT] failed: {} — falling through to SNAP/Regular", err)
         }
+        // spec 018 C9 d1a: with SNAP off, a node whose import did not happen (no file, a failed download or import)
+        // syncs from genesis, which has no pivot: `pivot` records nothing and this run goes on as none
+        if !syncConfig.doSnapSync && !appStateStorage.isSnapSyncDone() then
+          com.chipprbots.ethereum.db.storage.history.HistoryStartup
+            .pivotFallsBackToGenesis(appStateStorage)
+            .foreach(w => log.warn(w))
 
       val checkpointDue = appStateStorage.getBestBlockNumber() == 0 && !appStateStorage.isSnapSyncDone()
       val checkpointConfigured = syncConfig.checkpointSyncFile.isDefined || syncConfig.checkpointSyncUrl.isDefined
@@ -2691,6 +2758,10 @@ object SyncController:
                   "state it then holds: to sync by SNAP, start again on a fresh datadir with a snap-serving peer " +
                   "(static-nodes.json or sync.snap-sync.snap-server-peers)."
               )
+              // spec 018 C9 d1a: a full sync has no pivot; `pivot` records nothing and this run goes on as none
+              com.chipprbots.ethereum.db.storage.history.HistoryStartup
+                .pivotFallsBackToGenesis(appStateStorage)
+                .foreach(w => log.warn(w))
               waiting.unstashAll(startRegularSync()._2)
         Behaviors.receive { (_, cmd) =>
           unwrap(cmd) match
@@ -2844,7 +2915,7 @@ object SyncController:
             peerScoringManager = peerScoringManager,
             handoff = pathLiveSync.map(_.handoff)
           ),
-          s"snap-sync-$syncGeneration",
+          s"${SyncController.SnapSyncChildPrefix}$syncGeneration",
           DispatcherSelector.fromConfig("sync-dispatcher")
         )
 
@@ -2852,6 +2923,7 @@ object SyncController:
       // silently corrupting in-flight session state. Replaced by the benign SnapSyncTerminated watch when SNAP finalises
       // into background backfill; unwatched before each intentional ctx.stop(snapSync).
       ctx.watchWith(snapSync, SnapSyncCriticalFailure)
+      historySnapSync = Some(snapSync)
 
       // Register SNAPSyncController with NetworkPeerManagerActor for message routing
       networkPeerManager ! com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -3275,6 +3347,7 @@ object SyncController:
             DispatcherSelector.fromConfig("sync-dispatcher")
           )
         ctx.watchWith(resumer, ResumerTerminated(resumer))
+        historyResumer = Some(resumer)
         resumer ! ChainDownloader.Start(target)
         Some(runningRegularSyncWithStandaloneBackfill(regularSync, resumer))
       else None

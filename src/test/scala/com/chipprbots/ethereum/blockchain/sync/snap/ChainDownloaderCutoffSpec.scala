@@ -301,7 +301,11 @@ class ChainDownloaderCutoffSpec
       h.stop()
     }
 
-    it should s"refuse, with pivot, a header chain whose block at the anchor has another hash ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+    // spec 018 T334 (PR4, d1a): a pivot cutoff's anchor is this node's own record of where its last hand-off was, not a
+    // point the operator configured. A re-SNAP onto a heavier branch that forks below it downloads that branch's headers
+    // through the anchor's height before its hand-off can re-anchor the cutoff: refusing them would blacklist every peer
+    // that serves the heavier chain, and the hand-off would wait for the headers for ever.
+    it should s"follow, with pivot, a header chain whose block at the anchor has another hash: the hand-off re-anchors it ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
       val h = new Harness(
         pathLive,
         12,
@@ -310,8 +314,9 @@ class ChainDownloaderCutoffSpec
       )
       h.start(target = 12)
       h.answerHeaders(h.nextRequest(), h.chain.tail.map(_.header))
-      eventually(h.blacklist.addedReasons should not be empty)
-      h.appState.getBackfillBestHeader() shouldBe BigInt(11)
+      h.replyTo.expectMsg(5.seconds, ChainDownloader.Done)
+      h.blacklist.addedReasons shouldBe empty
+      h.appState.getBackfillBestHeader() shouldBe BigInt(12)
       h.stop()
     }
 
@@ -332,6 +337,30 @@ class ChainDownloaderCutoffSpec
       h.nextRequest()
       h.bodyStored(4) shouldBe false
       h.bodyStored(6) shouldBe true // at the cutoff: kept
+      h.stop()
+    }
+
+    // spec 018 T334 / T342 (C9a PR4; d5 (a), V-B6): the intent, written in the downloader's own message and answered
+    it should s"write a history intent in its own message, answer it, and drop a body answered below it after ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true)
+      h.start()
+      val asked = h.nextRequest()
+      asked.hashes shouldBe h.hashesOf(1 to 3)
+      val answers = TestProbe()
+      val cutoff = atBlock(6)(h)
+      h.downloader ! ChainDownloader.RecordHistoryCutoff(
+        cutoff,
+        answers.ref.toTyped[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]
+      )
+      answers.expectMsg(
+        5.seconds,
+        com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded(cutoff, ChainDownloader.IntentWriter, None)
+      )
+      h.appState.getHistoryCutoff() shouldBe Some(cutoff)
+      h.appState.getBackfillBestBody() shouldBe BigInt(5)
+      h.answerBodies(asked)
+      h.nextRequest().hashes shouldBe h.hashesOf(4 to 6)
+      (1 to 3).foreach(n => h.bodyStored(n) shouldBe false)
       h.stop()
     }
 

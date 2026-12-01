@@ -527,6 +527,115 @@ class SyncControllerSpec
     blockchainReader.getCanonicalHashByNumber(100).map(_.value) shouldBe Some(snapHeader.hash.value)
   }
 
+  // spec 018 T334 / T342 (C9a PR4; d5 (a), V-B6): the intent write of a history cutoff, routed by SyncController to the
+  // chain downloader that is alive, from whatever state it is in; written by SyncController itself with none alive
+  it should "write a history intent itself when no sync is alive, and never lower a recorded cutoff" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withRecoveryTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+    import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+    val answers = TestProbe()
+    val cutoff = HistoryCutoff(21, ByteString(Array.fill[Byte](32)(0x21)), anchored = true)
+    // not started: idle, with no child at all
+    syncController ! SyncController.WrappedSyncProtocol(
+      SyncProtocol.RecordHistoryCutoff(cutoff, answers.ref.toTyped[HistoryIntent.Recorded])
+    )
+    answers.expectMsg(HistoryIntent.Recorded(cutoff, SyncController.IntentWriter, None))
+    storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(cutoff)
+    storagesInstance.storages.appStateStorage.historyFloor shouldBe BigInt(21)
+    val lower = HistoryCutoff(11, ByteString(Array.fill[Byte](32)(0x11)), anchored = true)
+    syncController ! SyncController.WrappedSyncProtocol(
+      SyncProtocol.RecordHistoryCutoff(lower, answers.ref.toTyped[HistoryIntent.Recorded])
+    )
+    answers.expectMsgType[HistoryIntent.Recorded].refusal.getOrElse(fail("lowered")) should include("never lowered")
+    storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(cutoff)
+  }
+
+  it should "route a history intent to the SNAP sync that is alive, which writes it with no chain downloader yet" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withRecoveryTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+    import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    eventually {
+      someTimePasses()
+      assert(syncController.children.exists(_.path.name.startsWith("snap-sync")))
+    }
+    val answers = TestProbe()
+    val cutoff = HistoryCutoff(31, ByteString(Array.fill[Byte](32)(0x31)), anchored = true)
+    syncController ! SyncController.WrappedSyncProtocol(
+      SyncProtocol.RecordHistoryCutoff(cutoff, answers.ref.toTyped[HistoryIntent.Recorded])
+    )
+    // the SNAP sync has no pivot, so no chain downloader: it writes the intent itself, not SyncController
+    answers.expectMsg(HistoryIntent.Recorded(cutoff, "snap-sync", None))
+    storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(cutoff)
+  }
+
+  it should "drop a history intent from a SNAP sync it has replaced, and route every other sender's" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    import org.apache.pekko.actor.Address
+    import org.apache.pekko.actor.RootActorPath
+    val controller = RootActorPath(Address("pekko", "fukuii")) / "user" / "sync-controller"
+    val live = controller / s"${SyncController.SnapSyncChildPrefix}4"
+    val replaced = controller / s"${SyncController.SnapSyncChildPrefix}3"
+    // a SNAP sync's intent is answered to its message adapter, a child of the sync (PivotCutoffHandOffSpec pins that)
+    SyncController.intentOfAnotherSnapSync(replaced / "$$a-adapter", controller, Some(live)) shouldBe true
+    SyncController.intentOfAnotherSnapSync(replaced / "$$a-adapter", controller, None) shouldBe true
+    SyncController.intentOfAnotherSnapSync(live / "$$b-adapter", controller, Some(live)) shouldBe false
+    // not a SNAP sync of this controller's: another controller's, or any other sender, is routed as before
+    val other = RootActorPath(Address("pekko", "fukuii")) / "user" / "other-controller"
+    SyncController.intentOfAnotherSnapSync(other / "snap-sync-3" / "$$a-adapter", controller, Some(live)) shouldBe false
+    SyncController.intentOfAnotherSnapSync(controller / "pruner" / "$$a-adapter", controller, Some(live)) shouldBe false
+    SyncController.intentOfAnotherSnapSync(
+      RootActorPath(Address("pekko", "fukuii")) / "system" / "testProbe-1",
+      controller,
+      None
+    ) shouldBe false
+  }
+
+  it should "drop a history intent answered to a SNAP sync it has replaced, and still route the live sync's" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withRecoveryTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+    import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    def snapChild(): ActorRef =
+      eventually {
+        someTimePasses()
+        syncController.children.find(_.path.name.startsWith(SyncController.SnapSyncChildPrefix)).get
+      }
+    val replaced = snapChild()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.HealingImpossible)
+    eventually {
+      someTimePasses()
+      snapChild().path.name should not be replaced.path.name
+    }
+    // the replaced sync's intent, answered to its message adapter as its hand-off sends it; above the live one's, so
+    // that, routed, it would be written and the live one refused as lower
+    val replacedAdapter = system
+      .asInstanceOf[org.apache.pekko.actor.ExtendedActorSystem]
+      .provider
+      .resolveActorRef(replaced.path / "$$a-adapter")
+      .toTyped[HistoryIntent.Recorded]
+    val stale = HistoryCutoff(41, ByteString(Array.fill[Byte](32)(0x41)), anchored = true)
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.RecordHistoryCutoff(stale, replacedAdapter))
+    val answers = TestProbe()
+    val live = HistoryCutoff(31, ByteString(Array.fill[Byte](32)(0x31)), anchored = true)
+    syncController ! SyncController.WrappedSyncProtocol(
+      SyncProtocol.RecordHistoryCutoff(live, answers.ref.toTyped[HistoryIntent.Recorded])
+    )
+    answers.expectMsg(HistoryIntent.Recorded(live, "snap-sync", None))
+    storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(live)
+  }
+
   it should "clear both done flags and restart SNAP when HealingImpossible is received" taggedAs (
     UnitTest,
     SyncTest

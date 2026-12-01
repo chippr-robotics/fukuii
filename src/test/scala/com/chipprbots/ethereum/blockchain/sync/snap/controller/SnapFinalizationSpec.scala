@@ -39,6 +39,9 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+import com.chipprbots.ethereum.db.storage.history.HistoryPolicy
 import com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -125,6 +128,11 @@ private[snap] class StubSnapFinalizationState(
     with SnapStopApi:
 
   // SnapFinalizationState (chainDownloaderReplyAdapter is a constructor val)
+  // the answers to this sync's history intents, as the controller's message adapter would take them
+  val historyAnswers: TestInbox[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded] =
+    TestInbox[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]()
+  def historyIntentAdapter: ActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded] =
+    historyAnswers.ref
   var chainDownloadComplete: Boolean = false
   var headerHold: Option[ByteString] = None
   var pathPublish: Option[(BigInt, ByteString)] = None
@@ -605,4 +613,105 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
 
     h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
     h.factories.calls shouldBe empty
+  }
+
+  // ── `pivot`'s history cutoff at the hand-off (spec 018 C9 d1a): the hold for a re-SNAP's raise ─────────────────────
+
+  private val historyHeaders: IndexedSeq[BlockHeader] =
+    com.chipprbots.ethereum.blockchain.sync.snap.PowHeaderFixtures.fromGenesis.take(23) // blocks 0..22
+
+  /** A datadir whose `pivot` cutoff was recorded at a hand-off at 10, with nothing held above it: a re-SNAP to 22
+    * raises it to 23, anchored on 22. Returns the pivot and the raised cutoff.
+    */
+  private def raiseAt22(h: Harness): (BlockHeader, HistoryCutoff) =
+    historyHeaders.foreach(header => h.module.blockchainWriter.storeBlockHeader(header).commit())
+    val appState = h.module.appStateStorage
+    appState.recordHistoryCutoff(HistoryCutoff(11, historyHeaders(10).hash.value, anchored = true)).commit()
+    appState.setHistoryPolicy(HistoryPolicy.Pivot)
+    val pivot = historyHeaders(22)
+    (pivot, HistoryCutoff(23, pivot.hash.value, anchored = true))
+
+  private def settled(h: Harness, pivot: BlockHeader): Boolean =
+    var result = false
+    h.call(m => result = m.historySettled(pivot))
+    result
+
+  "SnapFinalization's hold for a history intent" should "end the header hold, and cancel its timer, when the sync writes the unanswered intent itself" taggedAs UnitTest in {
+    val h = new Harness()
+    val (pivot, raised) = raiseAt22(h)
+
+    settled(h, pivot) shouldBe false
+    h.parent.receiveAll() shouldBe Seq(SyncProtocol.RecordHistoryCutoff(raised, h.module.historyIntentAdapter))
+    h.module.headerHold shouldBe Some(pivot.hash.value)
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe true
+    // unanswered: sent again on each tick, up to the bound
+    (1 until SnapFinalization.IntentTicks).foreach(_ => settled(h, pivot) shouldBe false)
+    h.module.appStateStorage.getHistoryCutoff() should not be Some(raised)
+
+    // no chain downloader: the sync writes it itself, and the hold it kept ends with its tick
+    settled(h, pivot) shouldBe true
+    h.module.appStateStorage.getHistoryCutoff() shouldBe Some(raised)
+    h.module.headerHold shouldBe None
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe false
+  }
+
+  it should "end the header hold, and cancel its timer, when the intent is answered" taggedAs UnitTest in {
+    val h = new Harness()
+    val (pivot, raised) = raiseAt22(h)
+    settled(h, pivot) shouldBe false
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe true
+
+    // the route wrote it (a chain downloader, between its stores)
+    HistoryIntent.write(h.module.appStateStorage, raised, "test").refusal shouldBe None
+    settled(h, pivot) shouldBe true
+    h.module.headerHold shouldBe None
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe false
+  }
+
+  it should "never write it over a live chain downloader: it asks the downloader again and keeps holding, and writes it once the downloader has stopped" taggedAs UnitTest in {
+    val h = new Harness()
+    val (pivot, raised) = raiseAt22(h)
+    h.module.pivotBlock = Some(BigInt(22))
+    h.call(_.startChainDownloader())
+    val downloader = h.kit.childInbox[ChainDownloader.Command]("chain-downloader-1")
+    downloader.receiveAll() shouldBe Seq(ChainDownloader.Start(BigInt(22)))
+
+    (1 to SnapFinalization.IntentTicks).foreach(_ => settled(h, pivot) shouldBe false)
+    // past the bound, twice: the downloader stores in its own messages, so it is asked directly and the hand-off waits
+    settled(h, pivot) shouldBe false
+    settled(h, pivot) shouldBe false
+    h.module.appStateStorage.getHistoryCutoff() should not be Some(raised)
+    downloader.receiveAll() shouldBe Seq.fill(2)(
+      ChainDownloader.RecordHistoryCutoff(raised, h.module.historyIntentAdapter)
+    )
+    h.module.headerHold shouldBe Some(pivot.hash.value)
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe true
+
+    // the recorded downloader stopped (its ref is still held): nothing stores, so the sync writes it, bounded as before
+    h.call(m => m.ctx.stop(downloader.ref))
+    h.module.chainDownloader.isDefined shouldBe true
+    settled(h, pivot) shouldBe true
+    h.module.appStateStorage.getHistoryCutoff() shouldBe Some(raised)
+    h.module.headerHold shouldBe None
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe false
+  }
+
+  it should "route a parent's intent to the live chain downloader, and write it itself when the one recorded has stopped" taggedAs UnitTest in {
+    val h = new Harness()
+    val (_, raised) = raiseAt22(h)
+    h.module.pivotBlock = Some(BigInt(22))
+    h.call(_.startChainDownloader())
+    val downloader = h.kit.childInbox[ChainDownloader.Command]("chain-downloader-1")
+    downloader.receiveAll()
+    val answers = TestInbox[HistoryIntent.Recorded]()
+
+    h.call(_.routeHistoryIntent(raised, answers.ref))
+    downloader.receiveAll() shouldBe Seq(ChainDownloader.RecordHistoryCutoff(raised, answers.ref))
+    answers.hasMessages shouldBe false
+    h.module.appStateStorage.getHistoryCutoff() should not be Some(raised)
+
+    h.call(m => m.ctx.stop(downloader.ref))
+    h.call(_.routeHistoryIntent(raised, answers.ref))
+    answers.receiveAll() shouldBe Seq(HistoryIntent.Recorded(raised, SnapFinalization.IntentWriter, None))
+    h.module.appStateStorage.getHistoryCutoff() shouldBe Some(raised)
   }
