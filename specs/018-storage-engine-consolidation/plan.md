@@ -44,7 +44,7 @@ read/write lock, so T-010 (the close-fence, OQ-7) has not shipped.
 | C7 | B-068 (open); B-393 (in progress) | in progress: live gates | #1969, #1972, #1974, #1975 (11-20: T248's results and `baselines/c7-gate-report.md`). No soak build cut (T250) |
 | C8a | B-069 (open) | not started; waits for C7 and EG-12 | none |
 | C8b | B-070 (open) | not started; waits for C8a | none |
-| C9a | B-552 (in progress, P1) | designed 2026-11-27; before-code review T293 signed with changes 2026-11-30 and applied; five PRs ("C9a in five PRs" below): PR1 to PR4 merged (PR4 as #2195 and #2196), PR5 in review (#2198); independent of C7, C8a and C8b | #2185, #2182, #2192 (11-30); #2195, #2196 (12-01) |
+| C9a | B-552 (in progress, P1) | designed 2026-11-27; before-code review T293 signed with changes 2026-11-30 and applied; five PRs ("C9a in five PRs" below): all five merged (PR4 as #2195 and #2196, PR5 as #2198, 2026-12-01): code complete, live runs T313, T339, T340 left; independent of C7, C8a and C8b | #2185, #2182, #2192 (11-30); #2195, #2196, #2198 (12-01) |
 | C9b | B-552 (open, P1) | not started; after C9a; operator opt-in | none |
 
 **What remains**, by what it waits for:
