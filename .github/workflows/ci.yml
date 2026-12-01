@@ -317,7 +317,9 @@ jobs:
         # The root run uses the testStandard exclusions from build.sbt plus -l SlowTest: scoverage's per-statement
         # Invoker makes the Ethash hot loops effectively never finish (EthashNonceSearchSpec ran >2 h), and the
         # gating job runs SlowTest uninstrumented. -l DifferentialTest likewise: spec 021's full GT-2 suites run
-        # 10^7 cases per operation, uninstrumented, in their own step; their fast siblings are measured here. It is a
+        # 10^7 cases per operation, uninstrumented, in their own step; their fast siblings are measured here.
+        # -l AllocationTest: spec 021's allocation budgets (UInt256AllocationSpec) would count scoverage's probes as
+        # allocation; they run uninstrumented in testEssential and testStandard (research R-12, T029). It is a
         # superset of the root half of testEssential, so testEssential is not run again. Test failures (instrumented
         # runs are several times slower and expose timing-sensitive specs) must not stop the report, so this step is
         # continue-on-error; pass/fail is gated by the uninstrumented job. -XX:-ReduceAllocationMerges comes from
@@ -327,7 +329,7 @@ jobs:
         run: |
           rc=0
           sbt -v "clean; coverage; rlp / test; bytes / test; crypto / test; scalanetDiscovery / test" 2>&1 | tee /tmp/sbt-coverage-submodules.log || rc=1
-          sbt -v "coverage; testOnly -- -l BenchmarkTest -l EthereumTest -l SyncTest -l DisabledTest -l SlowTest -l DifferentialTest" 2>&1 | tee /tmp/sbt-coverage-root.log || rc=1
+          sbt -v "coverage; testOnly -- -l BenchmarkTest -l EthereumTest -l SyncTest -l DisabledTest -l SlowTest -l DifferentialTest -l AllocationTest" 2>&1 | tee /tmp/sbt-coverage-root.log || rc=1
           exit $rc
         env:
           FUKUII_DEV: true
