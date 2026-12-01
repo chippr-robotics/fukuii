@@ -4,9 +4,9 @@
 
 **Created**: 2026-10-17
 
-**Status**: Active (2026-11-30). Track C slices C1 to C6 are merged behind the `fukuii.state.path-live` guard, and C7, the live exit gate, is in progress: the T248 Mordor rehearsal and EG-6's Mordor half passed, EG-12's ETC mainnet sync passed and is in its 24 h follow on dev-node, the Sepolia gates wait for a GCP VM, and the Platåberget gate is dropped (2026-11-25); C0's pinned-jar comparisons and the destructive slices C8a and C8b remain; **C9, history expiry (C9a, with a `pivot` cutoff for small devices) and the tiered freezer (C9b), one design for every chain, ETC included, was added as P1 on 2026-11-27 (B-552); C9a's before-code review passed on 2026-11-30 and it is built in five PRs**; Tracks E, F, H and R are planned only. Per-slice state and PRs: [tasks.md](./tasks.md).
+**Status**: Active (2026-11-30). Track C slices C1 to C6 are merged behind the `fukuii.state.path-live` guard, and C7, the live exit gate, is in progress: the T248 Mordor rehearsal, EG-6's Mordor half and EG-4's 24 h Sepolia follow passed, EG-12's ETC mainnet sync passed every node-side criterion and awaits the user's verdict on one harness-scored row, EG-5 and the EG-16 rerun are pending, and the Platåberget gate is dropped (2026-11-25); C0's pinned-jar comparisons and the destructive slices C8a and C8b remain; **C9, history expiry (C9a, with a `pivot` cutoff for small devices) and the tiered freezer (C9b), one design for every chain, ETC included, was added as P1 on 2026-11-27 (B-552); C9a is built in five PRs: PR1 to PR3 merged on 2026-11-30 (#2185, #2182, #2192), PR4 on 2026-12-01 (#2195, #2196), and PR5 is in review (#2198)**; Tracks E, F, H and R are planned only. Per-slice state and PRs: [tasks.md](./tasks.md).
 
-**In flight**: `dev-node` (B-393): the C7 live gates (EG-12 in its 24 h follow; the Sepolia gates on a GCP VM next)
+**In flight**: `dev-node` (B-393): the C7 live gates (EG-5, the EG-9 Sepolia and EG-16 reruns); `cloud-dc960fdc` (B-552): C9a PR5 (#2198)
 
 **Plan**: [plan.md](./plan.md) (design), [data-model.md](./data-model.md), [tasks.md](./tasks.md) (Track C),
 [research.md](./research.md) (the Phase 0 evaluation), [implementation-log.md](./implementation-log.md) (the dated

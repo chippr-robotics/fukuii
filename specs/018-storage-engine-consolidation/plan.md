@@ -37,14 +37,14 @@ read/write lock, so T-010 (the close-fence, OQ-7) has not shipped.
 | C4c | — | withdrawn (`inmemory` retired, 2026-11-06) | none |
 | C4d | B-062 (done) | done; T156's crash test open (B-255) | #1830–#1832 (11-13); #1833, #1838, #1840, #1841, #1843 (11-14) |
 | C4e | B-063 (done) | done, with its carried gates B-293, B-295, B-296, B-297, B-300 | #1846 (11-14); #1849–#1853 (11-15); gates #1872, #1874, #1876 (11-16), #1882, #1908, #1909 (11-17) |
-| C5a | B-064 (blocked) | code done; T209 and EG-4 (fresh Sepolia sync plus 24 h) open | parts 1 to 7b #1855–#1864 (11-15); #1865–#1876, #1878, and #1880 (part 10, refusals lifted) (11-16); follow-ups #1887, #1896–#1898, #1900, #1910 (11-17), #1922 (11-18). v0.12.0 was cut after part 10 (B-312) |
+| C5a | B-064 (done) | done; T209 done 2026-11-30 (`dc14-C5a.md` from EG-4's 24 h follow, #2178); EG-4's other rows open (T256) | parts 1 to 7b #1855–#1864 (11-15); #1865–#1876, #1878, and #1880 (part 10, refusals lifted) (11-16); follow-ups #1887, #1896–#1898, #1900, #1910 (11-17), #1922 (11-18). v0.12.0 was cut after part 10 (B-312) |
 | C5b | B-065 (done) | done; B-373, B-375 open | #1921, #1929, #1930 (11-18); follow-ups #1945, #1947, #1950 (11-18), #1948 (11-19), #1962, #1963 (11-20) |
 | C5c | B-066 (done) | done; B-377, B-379, T233 (M9), T234 (user) open | #1931, #1932, #1935 (11-18); follow-ups #1939, #1944 (11-18), #1976 (11-20) |
 | C6 | B-067 (done) | code done; live gates in B-393 | #1936, #1937, #1938, #1940, #1942 (11-18); follow-ups #1943, #1946, #1949 (11-18), #1965, #1966, #1971 (11-20), #1977 (11-21) |
 | C7 | B-068 (open); B-393 (in progress) | in progress: live gates | #1969, #1972, #1974, #1975 (11-20: T248's results and `baselines/c7-gate-report.md`). No soak build cut (T250) |
 | C8a | B-069 (open) | not started; waits for C7 and EG-12 | none |
 | C8b | B-070 (open) | not started; waits for C8a | none |
-| C9a | B-552 (open, P1) | designed 2026-11-27; before-code review T293 signed with changes 2026-11-30 and applied; five PRs ("C9a in five PRs" below), PR2 (peer range) in progress; independent of C7, C8a and C8b | none |
+| C9a | B-552 (in progress, P1) | designed 2026-11-27; before-code review T293 signed with changes 2026-11-30 and applied; five PRs ("C9a in five PRs" below): PR1 to PR4 merged (PR4 as #2195 and #2196), PR5 in review (#2198); independent of C7, C8a and C8b | #2185, #2182, #2192 (11-30); #2195, #2196 (12-01) |
 | C9b | B-552 (open, P1) | not started; after C9a; operator opt-in | none |
 
 **What remains**, by what it waits for:
@@ -54,8 +54,8 @@ read/write lock, so T-010 (the close-fence, OQ-7) has not shipped.
 - **Jar comparisons of done slices**: B-203 (T025, T033, T034 and the other DC-14 figures), B-207 (T026), B-212 (T052),
   B-375 (T214), B-381 (T238). Each needs the pinned jar; B-203 and B-381 also need a live host.
 - **C7 live gates** (B-068, B-393): T248 passed on dev-node on 2026-11-20 (the Mordor rehearsal passed every node-side
-  criterion); the Mordor half of EG-6 has run on dev-node since 2026-11-21; EG-12 (T264) waits for the NVMe drive
-  (user, 2026-11-20); EG-6's private Olympia net was skipped (user, 2026-11-20); EG-4 (B-064), EG-9, EG-14 and the other
+  criterion); the Mordor half of EG-6 has run on dev-node since 2026-11-21; EG-12 (T264) ran on dev-node on 2026-11-25 to 26 and
+  passed every node-side criterion (`baselines/c7-gate-report.md`; one row awaits the user's verdict, #2146); EG-6's private Olympia net was skipped (user, 2026-11-20); EG-4 (B-064), EG-9, EG-14 and the other
   EG rows have not run. Also live: B-073 (Mordor gate runs and the archive to the NAS), B-255 (T156), B-314 (hive engine
   re-org suites with the guard on), B-379 (pinned checkpoint hashes, from EG-9 and EG-12 archives).
 - **C8a** (B-069), after C7 and EG-12; **C8b** (B-070), after C8a. B-292 (fault injection for reverse-then-commit at the
@@ -1442,7 +1442,7 @@ the "Decision log".
    genesis with `do-snap-sync = false`, as PoW does (B-314).
 4. **Hosts for the live gates, and the Ethash DAG on the miners. Decided 2026-11-30.** EG-6's Mordor half runs on dev-node
    (since 2026-11-21); EG-6's private ETC-config PoW net is skipped (the user, 2026-11-20: no Olympia core-geth on the host);
-   EG-12 waits for the NVMe drive (the user, 2026-11-20). EG-12 runs on dev-node (started 2026-11-24). The Sepolia gates (EG-4, EG-5, EG-9's Sepolia half, EG-16, and C5a's
+   EG-12 ran on dev-node (2026-11-24 to 26; it had waited for the NVMe drive, the user, 2026-11-20). The Sepolia gates (EG-4, EG-5, EG-9's Sepolia half, EG-16, and C5a's
    fresh Sepolia sync) run on a GCP VM that is shut down after each test (the user, 2026-11-25). EG-15 is dropped:
    Platåberget was retired on 2026-10-28 (the user, 2026-11-25). EG-14, the Kurtosis consensus-client devnet, runs on
    dev-node, and the miners' Ethash DAG is not needed, because the private Olympia net and EG-15 were dropped (the user,
