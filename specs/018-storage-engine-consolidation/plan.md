@@ -54,8 +54,8 @@ read/write lock, so T-010 (the close-fence, OQ-7) has not shipped.
 - **Jar comparisons of done slices**: B-203 (T025, T033, T034 and the other DC-14 figures), B-207 (T026), B-212 (T052),
   B-375 (T214), B-381 (T238). Each needs the pinned jar; B-203 and B-381 also need a live host.
 - **C7 live gates** (B-068, B-393): T248 passed on dev-node on 2026-11-20 (the Mordor rehearsal passed every node-side
-  criterion); the Mordor half of EG-6 has run on dev-node since 2026-11-21; EG-12 (T264) waits for the NVMe drive
-  (user, 2026-11-20); EG-6's private Olympia net was skipped (user, 2026-11-20); EG-4 (B-064), EG-9, EG-14 and the other
+  criterion); the Mordor half of EG-6 has run on dev-node since 2026-11-21; EG-12 (T264) ran on dev-node on 2026-11-25 to 26 and
+  passed every node-side criterion (`baselines/c7-gate-report.md`; one row awaits the user's verdict, #2146); EG-6's private Olympia net was skipped (user, 2026-11-20); EG-4 (B-064), EG-9, EG-14 and the other
   EG rows have not run. Also live: B-073 (Mordor gate runs and the archive to the NAS), B-255 (T156), B-314 (hive engine
   re-org suites with the guard on), B-379 (pinned checkpoint hashes, from EG-9 and EG-12 archives).
 - **C8a** (B-069), after C7 and EG-12; **C8b** (B-070), after C8a. B-292 (fault injection for reverse-then-commit at the
@@ -1442,7 +1442,7 @@ the "Decision log".
    genesis with `do-snap-sync = false`, as PoW does (B-314).
 4. **Hosts for the live gates, and the Ethash DAG on the miners. Decided 2026-11-30.** EG-6's Mordor half runs on dev-node
    (since 2026-11-21); EG-6's private ETC-config PoW net is skipped (the user, 2026-11-20: no Olympia core-geth on the host);
-   EG-12 waits for the NVMe drive (the user, 2026-11-20). EG-12 runs on dev-node (started 2026-11-24). The Sepolia gates (EG-4, EG-5, EG-9's Sepolia half, EG-16, and C5a's
+   EG-12 ran on dev-node (2026-11-24 to 26; it had waited for the NVMe drive, the user, 2026-11-20). The Sepolia gates (EG-4, EG-5, EG-9's Sepolia half, EG-16, and C5a's
    fresh Sepolia sync) run on a GCP VM that is shut down after each test (the user, 2026-11-25). EG-15 is dropped:
    Platåberget was retired on 2026-10-28 (the user, 2026-11-25). EG-14, the Kurtosis consensus-client devnet, runs on
    dev-node, and the miners' Ethash DAG is not needed, because the private Olympia net and EG-15 were dropped (the user,
