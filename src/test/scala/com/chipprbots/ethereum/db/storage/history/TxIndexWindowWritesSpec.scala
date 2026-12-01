@@ -56,7 +56,10 @@ class TxIndexWindowWritesSpec extends AnyFlatSpec with Matchers:
   /** What one write did to `namespace`: (keys removed, keys put). */
   private def effect(write: Seq[com.chipprbots.ethereum.db.dataSource.DataUpdate], namespace: IndexedSeq[Byte]) =
     val ofNamespace = write.collect { case u: DataSourceUpdate if u.namespace == namespace => u }
-    (ofNamespace.flatMap(_.toRemove).size, ofNamespace.flatMap(_.toUpsert).map(kv => new String(kv._1.toArray, "UTF-8")))
+    (
+      ofNamespace.flatMap(_.toRemove).size,
+      ofNamespace.flatMap(_.toUpsert).map(kv => new String(kv._1.toArray, "UTF-8"))
+    )
 
   private def appStateKeys(write: Seq[com.chipprbots.ethereum.db.dataSource.DataUpdate]) =
     val (removed, put) = effect(write, Namespaces.AppStateNamespace)
