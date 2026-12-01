@@ -667,3 +667,51 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
     h.module.headerHold shouldBe None
     h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe false
   }
+
+  it should "never write it over a live chain downloader: it asks the downloader again and keeps holding, and writes it once the downloader has stopped" taggedAs UnitTest in {
+    val h = new Harness()
+    val (pivot, raised) = raiseAt22(h)
+    h.module.pivotBlock = Some(BigInt(22))
+    h.call(_.startChainDownloader())
+    val downloader = h.kit.childInbox[ChainDownloader.Command]("chain-downloader-1")
+    downloader.receiveAll() shouldBe Seq(ChainDownloader.Start(BigInt(22)))
+
+    (1 to SnapFinalization.IntentTicks).foreach(_ => settled(h, pivot) shouldBe false)
+    // past the bound, twice: the downloader stores in its own messages, so it is asked directly and the hand-off waits
+    settled(h, pivot) shouldBe false
+    settled(h, pivot) shouldBe false
+    h.module.appStateStorage.getHistoryCutoff() should not be Some(raised)
+    downloader.receiveAll() shouldBe Seq.fill(2)(
+      ChainDownloader.RecordHistoryCutoff(raised, h.module.historyIntentAdapter)
+    )
+    h.module.headerHold shouldBe Some(pivot.hash.value)
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe true
+
+    // the recorded downloader stopped (its ref is still held): nothing stores, so the sync writes it, bounded as before
+    h.call(m => m.ctx.stop(downloader.ref))
+    h.module.chainDownloader.isDefined shouldBe true
+    settled(h, pivot) shouldBe true
+    h.module.appStateStorage.getHistoryCutoff() shouldBe Some(raised)
+    h.module.headerHold shouldBe None
+    h.module.timers.isTimerActive(SNAPSyncController.HeaderHoldTimerKey) shouldBe false
+  }
+
+  it should "route a parent's intent to the live chain downloader, and write it itself when the one recorded has stopped" taggedAs UnitTest in {
+    val h = new Harness()
+    val (_, raised) = raiseAt22(h)
+    h.module.pivotBlock = Some(BigInt(22))
+    h.call(_.startChainDownloader())
+    val downloader = h.kit.childInbox[ChainDownloader.Command]("chain-downloader-1")
+    downloader.receiveAll()
+    val answers = TestInbox[HistoryIntent.Recorded]()
+
+    h.call(_.routeHistoryIntent(raised, answers.ref))
+    downloader.receiveAll() shouldBe Seq(ChainDownloader.RecordHistoryCutoff(raised, answers.ref))
+    answers.hasMessages shouldBe false
+    h.module.appStateStorage.getHistoryCutoff() should not be Some(raised)
+
+    h.call(m => m.ctx.stop(downloader.ref))
+    h.call(_.routeHistoryIntent(raised, answers.ref))
+    answers.receiveAll() shouldBe Seq(HistoryIntent.Recorded(raised, SnapFinalization.IntentWriter, None))
+    h.module.appStateStorage.getHistoryCutoff() shouldBe Some(raised)
+  }

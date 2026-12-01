@@ -603,7 +603,8 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
 /** Spec 018 T334, the hand-off itself on the hash layout: a SNAP controller ends a sync with `pivot` in force and
   * writes the cutoff in the final synced write with the done flag; a re-SNAP that must raise sends the intent through
   * its parent (SyncController routes it back to the sync's chain downloader), waits for it, and hands off after; an
-  * intent that is never answered ends in a write of its own, bounded.
+  * intent the parent never routes goes to the sync's live chain downloader directly (with none alive the sync writes
+  * it itself, bounded: `SnapFinalizationSpec`).
   */
 class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike with Matchers with Eventually:
 
@@ -770,7 +771,7 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     val doneAt: Int = writes.indexWhere(_.contains(Keys.SnapSyncDone))
     withClue(s"synced writes: $writes")(intentAt should ((be >= 0).and(be < doneAt)))
 
-  it should "end an intent that is never answered with a write of its own, and hand off [hash layout]" taggedAs UnitTest in new Fixture:
+  it should "end an intent the parent never routes by asking its live chain downloader directly, and hand off [hash layout]" taggedAs UnitTest in new Fixture:
     headersFromGenesis(22)
     appStateStorage.recordHistoryCutoff(anchoredOn(10)).commit()
     appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
@@ -782,14 +783,15 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     logger.addAppender(appender)
     try
       startSnap(22)
-      // the parent never routes the intent: SNAP sends it again, then writes it itself
+      // the parent never routes the intent: SNAP sends it again, then, its chain downloader being alive, asks that
+      // downloader directly (it never writes over a live one, V-B6)
       parent.fishForMessage(30.seconds) {
         case SNAPSyncController.SnapSyncFinalized(p) if p == 22 => FishingOutcomes.complete
         case SyncProtocol.HealingImpossible                     => FishingOutcomes.fail("finalisation aborted")
         case _                                                  => FishingOutcomes.continueAndIgnore
       }
       appStateStorage.getHistoryCutoff() shouldBe Some(anchoredOn(22))
-      appender.list.asScala.exists(_.getFormattedMessage.contains("[HISTORY]")) shouldBe true
+      appender.list.asScala.exists(_.getFormattedMessage.contains("chain downloader is alive")) shouldBe true
     finally
       logger.detachAppender(appender)
       logger.setLevel(before)

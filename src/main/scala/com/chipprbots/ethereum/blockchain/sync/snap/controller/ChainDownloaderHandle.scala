@@ -17,6 +17,9 @@ final private[snap] class ChainDownloaderHandle(stopChild: TypedActorRef[Nothing
 
   def isEmpty: Boolean = ref.isEmpty
 
+  /** The downloader recorded, if any; it may have stopped since (a handle is cleared only by [[stop]]). */
+  def current: Option[TypedActorRef[ChainDownloader.Command]] = ref
+
   /** Record a freshly spawned downloader. */
   def attach(downloader: TypedActorRef[ChainDownloader.Command]): Unit =
     ref = Some(downloader)

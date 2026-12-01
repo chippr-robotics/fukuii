@@ -91,6 +91,10 @@ private[snap] object SnapFinalization:
     */
   val IntentTicks: Int = 3
 
+  /** While a live chain downloader leaves the intent unanswered, the ERROR that says so comes once in this many ticks.
+    */
+  val IntentErrorEveryTicks: Int = 30
+
   /** How the sync answers an intent it wrote itself, with no chain downloader alive. */
   val IntentWriter: String = "snap-sync"
 
@@ -763,26 +767,47 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     * for on the header hold's tick until it is on disk. So a kill between the intent and the hand-off leaves a datadir
     * that resumes: the cutoff raised, SNAP not done, and the next hand-off at this pivot finds nothing more to write.
     *
-    * '''The wait is bounded''': the acknowledgement ([[onHistoryCutoffRecorded]]) re-enters at once; every tick reads
-    * what is on disk and sends the intent again; after [[SnapFinalization.IntentTicks]] unanswered ticks the sync
-    * writes it itself, at ERROR (a route that lost it is a fault to see, not a reason to hold the hand-off for ever).
+    * '''The wait''': the acknowledgement ([[onHistoryCutoffRecorded]]) re-enters at once; every tick reads what is on
+    * disk and sends the intent again. After [[SnapFinalization.IntentTicks]] unanswered ticks, at ERROR:
+    *   - with this sync's chain downloader alive, it is sent to the downloader directly, and the hand-off keeps waiting.
+    *     A write from here could land between that downloader's read of the floor and its store (V-B6);
+    *   - with none alive (none recorded, or the one recorded has stopped), nothing stores meanwhile, and the sync writes
+    *     it itself: a route that lost it is a fault to see, not a reason to hold the hand-off for ever.
     */
   private[snap] def historySettled(pivotHeader: BlockHeader): Boolean =
     historyHandOff.decide(pivotHeader) match
       case PivotCutoff.AtHandOff.Raise(cutoff) =>
         cutoffIntent match
           case Some((pending, ticks)) if pending == cutoff && ticks + 1 >= SnapFinalization.IntentTicks =>
-            ctx.log.error(
-              s"[HISTORY] the intent to raise the history cutoff to ${cutoff.describe} was not answered in $ticks " +
-                "hold ticks: the SNAP sync writes it itself before its hand-off"
-            )
-            // the hold for it stays until it is settled, so that the settled path below ends it (and its timer)
-            historyHandOff.write(cutoff, SnapFinalization.IntentWriter).refusal match
-              case None => historySettled(pivotHeader)
-              case Some(_) =>
-                // never lowered: what is recorded stands, and the hand-off records nothing more
-                releaseHistoryHold()
-                true
+            liveChainDownloader match
+              case Some(downloader) =>
+                // V-B6: a live downloader stores bodies and receipts in its own messages, reading the floor in each;
+                // a write from here could land between its read and its store. So it is asked again, directly, and
+                // the hand-off keeps waiting: it is never written over a downloader that is alive
+                if (ticks + 1 - SnapFinalization.IntentTicks) % SnapFinalization.IntentErrorEveryTicks == 0 then
+                  ctx.log.error(
+                    s"[HISTORY] the intent to raise the history cutoff to ${cutoff.describe} was not answered in " +
+                      s"${ticks + 1} hold ticks, and this sync's chain downloader is alive: sent to it again, and " +
+                      "the hand-off waits for it"
+                  )
+                cutoffIntent = Some((cutoff, ticks + 1))
+                downloader ! ChainDownloader.RecordHistoryCutoff(cutoff, historyIntentAdapter)
+                holdForHistory(pivotHeader.hash.value)
+                false
+              case None =>
+                // no downloader alive, so none stores meanwhile: the sync writes it itself, and the wait is bounded
+                ctx.log.error(
+                  s"[HISTORY] the intent to raise the history cutoff to ${cutoff.describe} was not answered in " +
+                    s"$ticks hold ticks, and this sync has no chain downloader alive: the SNAP sync writes it " +
+                    "itself before its hand-off"
+                )
+                // the hold for it stays until it is settled, so that the settled path below ends it (and its timer)
+                historyHandOff.write(cutoff, SnapFinalization.IntentWriter).refusal match
+                  case None => historySettled(pivotHeader)
+                  case Some(_) =>
+                    // never lowered: what is recorded stands, and the hand-off records nothing more
+                    releaseHistoryHold()
+                    true
           case Some((pending, ticks)) if pending == cutoff =>
             cutoffIntent = Some((cutoff, ticks + 1))
             syncController ! SyncProtocol.RecordHistoryCutoff(cutoff, historyIntentAdapter)
@@ -843,11 +868,18 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     historyHandOff.records(pivotHeader)
 
   /** An intent SyncController routed to this sync ([[SNAPSyncController.RecordHistoryCutoff]]): to its chain
-    * downloader, which writes it between its own stores; written here when it has none. Answered either way.
+    * downloader, which writes it between its own stores; written here when it has none alive. Answered either way.
     */
   def routeHistoryIntent(cutoff: HistoryCutoff, replyTo: TypedActorRef[HistoryIntent.Recorded]): Unit =
-    if chainDownloader.isDefined then chainDownloader.tell(ChainDownloader.RecordHistoryCutoff(cutoff, replyTo))
-    else replyTo ! historyHandOff.write(cutoff, SnapFinalization.IntentWriter)
+    liveChainDownloader match
+      case Some(downloader) => downloader ! ChainDownloader.RecordHistoryCutoff(cutoff, replyTo)
+      case None             => replyTo ! historyHandOff.write(cutoff, SnapFinalization.IntentWriter)
+
+  /** This sync's chain downloader while it is a live child of this actor: a recorded ref that has stopped (and was not
+    * cleared by [[ChainDownloaderHandle.stop]]) answers nothing, and stores nothing either.
+    */
+  private def liveChainDownloader: Option[TypedActorRef[ChainDownloader.Command]] =
+    chainDownloader.current.filter(ref => ctx.children.exists(_.path == ref.path))
 
   /** `behavior`, with an intent routed in every state of the sync (spec 018 C9 d5 (a), V-B6): bootstrapping, syncing
     * (held or not), dormant, completed with its backfill or not. No state may drop it: the sender waits for its answer.
