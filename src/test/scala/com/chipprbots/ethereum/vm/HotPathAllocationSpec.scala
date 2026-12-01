@@ -99,9 +99,16 @@ class HotPathAllocationSpec extends AnyFunSuite:
     assumeMeasurable()
     assert(JUMP.execute(farJump).pc == 5000)
     assert(JUMP.execute(nearJump).pc == 4)
-    val far = bytesPerCall(_ => JUMP.execute(farJump))
-    val near = bytesPerCall(_ => JUMP.execute(nearJump))
-    info(f"JUMP 5000: $far%.1f, JUMP 4: $near%.1f bytes per call")
+    // Alternated over rounds, the minimum of each: a single pass of each in turn measures the JIT's progress as well
+    // (the second loop runs better-compiled code), which is not what is asked.
+    var far = Double.MaxValue
+    var near = Double.MaxValue
+    var round = 0
+    while round < 4 do
+      far = far.min(bytesPerCall(_ => JUMP.execute(farJump)))
+      near = near.min(bytesPerCall(_ => JUMP.execute(nearJump)))
+      round += 1
+    info(f"JUMP 5000: $far%.1f, JUMP 4: $near%.1f bytes per call (minimum of 4 alternating rounds)")
     assert(far - near <= NoBigInt, f"JUMP to 5000 allocates ${far - near}%.1f bytes more than JUMP to 4")
   }
 

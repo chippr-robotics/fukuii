@@ -215,18 +215,18 @@ object OpCode:
     */
   private[vm] val NoGas: BigInt = BigInt(0)
 
-  /** Whether `pos` is a valid JUMP/JUMPI destination of `program`.
-    *
-    * This was `pos == UInt256(pos.toInt) && program.validJumpDestinations.contains(pos.toInt)`. `toInt` keeps the low
-    * 31 bits, so the round trip holds exactly when pos <= Int.MaxValue, i.e. when pos, which is never negative, is a
-    * valid Int — tested here without building a UInt256 to compare against. The bit set is then queried with an unboxed
-    * Int.
-    */
   /** A word's size in bytes, 32, as a word: MLOAD's and MSTORE's memory operand, allocated once. */
   private[vm] val WordBytes: UInt256 = UInt256(UInt256.Size)
 
+  /** Whether `pos` is a valid JUMP/JUMPI destination of `program`.
+    *
+    * This was `pos == UInt256(pos.toInt) && program.validJumpDestinations.contains(pos.toInt)`, then
+    * `pos.toBigInt.isValidInt && ...`. `toInt` keeps the low 31 bits, so it is exact only when pos < 2^31; that is
+    * `isValidInt`, tested first on every limb from the word itself (spec 021 S2, RP-3; O04), so 2^31 + d, 2^63 + d,
+    * 2^128 + d or 2^192 + d never alias d. The bit set is then queried with an unboxed Int.
+    */
   private[vm] def isJumpDestination(program: Program, pos: UInt256): Boolean =
-    pos.toBigInt.isValidInt && program.validJumpDestinations.contains(pos.toInt)
+    pos.isValidInt && program.validJumpDestinations.contains(pos.toInt)
 
   def sliceBytes(bytes: ByteString, offset: UInt256, size: UInt256): ByteString =
     val start = offset.min(bytes.size).toInt
