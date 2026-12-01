@@ -499,18 +499,30 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
 
   // ── F08 and L10 (RP-2): SHL, SHR and SAR on every shift, on ETH Osaka ─────────────────────────────────────────────
 
-  test("F08 SHL, SHR and SAR on ETH Osaka: the shift set x F08's values against EIP-145's guarded model", UnitTest, VMTest) {
+  test(
+    "F08 SHL, SHR and SAR on ETH Osaka: the shift set x F08's values against EIP-145's guarded model",
+    UnitTest,
+    VMTest
+  ) {
     val fails = ShiftOpcodeRows.f08Rows(Seq(ShiftOpcodeRows.ethOsaka))
     assert(fails.isEmpty, fails.mkString("\n  ", "\n  ", ""))
   }
 
-  test("F08 SHL, SHR and SAR on ETH Osaka: >= 10^4 generated (shift, value) words against the model", UnitTest, VMTest) {
+  test(
+    "F08 SHL, SHR and SAR on ETH Osaka: >= 10^4 generated (shift, value) words against the model",
+    UnitTest,
+    VMTest
+  ) {
     val result = com.chipprbots.ethereum.domain.UInt256DifferentialRows.runOp(ShiftOpcodeRows.f08PropertyEth, 10_000L)
     assert(result.failures.isEmpty, result.failures.mkString("\n  ", "\n  ", ""))
     assert(result.cases >= 10_000L, s"${result.cases} cases ran")
   }
 
-  test("L10 SHL, SHR and SAR on ETH Osaka: a shift of 256 or more gives 0, or -1 for SAR of a negative", UnitTest, VMTest) {
+  test(
+    "L10 SHL, SHR and SAR on ETH Osaka: a shift of 256 or more gives 0, or -1 for SAR of a negative",
+    UnitTest,
+    VMTest
+  ) {
     val fails = ShiftOpcodeRows.l10OpcodeRows(Seq(ShiftOpcodeRows.ethOsaka))
     assert(fails.isEmpty, fails.mkString("\n  ", "\n  ", ""))
   }

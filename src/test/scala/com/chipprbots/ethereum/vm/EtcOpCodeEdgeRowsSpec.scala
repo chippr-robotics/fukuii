@@ -199,17 +199,27 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
 
   test("F08 the eras from Agharta on are Agharta, Phoenix, Magneto, Mystique, Spiral and Olympia", UnitTest, VMTest) {
     import EtcForkMatrix.*
-    ShiftOpcodeRows.etcFromAgharta.map(_.name) shouldBe Seq(Agharta, Phoenix, Magneto, Mystique, Spiral, Olympia).map(_.toString)
+    ShiftOpcodeRows.etcFromAgharta.map(_.name) shouldBe Seq(Agharta, Phoenix, Magneto, Mystique, Spiral, Olympia).map(
+      _.toString
+    )
     // Before Agharta the table has no shift opcodes (EIP-145 came to ETC with ECIP-1056).
     for op <- ShiftOpcodeRows.ShiftOps do EtcForkMatrix.Atlantis.evmConfig.opCodeFor(op.code) shouldBe None
   }
 
-  test("F08 SHL, SHR and SAR on ETC from Agharta: the shift set x F08's values against EIP-145's model", UnitTest, VMTest) {
+  test(
+    "F08 SHL, SHR and SAR on ETC from Agharta: the shift set x F08's values against EIP-145's model",
+    UnitTest,
+    VMTest
+  ) {
     val fails = ShiftOpcodeRows.f08Rows(ShiftOpcodeRows.etcFromAgharta)
     assert(fails.isEmpty, fails.mkString("\n  ", "\n  ", ""))
   }
 
-  test("F08 SHL, SHR and SAR on ETC from Agharta: >= 10^4 generated (shift, value) words against the model", UnitTest, VMTest) {
+  test(
+    "F08 SHL, SHR and SAR on ETC from Agharta: >= 10^4 generated (shift, value) words against the model",
+    UnitTest,
+    VMTest
+  ) {
     val result = com.chipprbots.ethereum.domain.UInt256DifferentialRows.runOp(ShiftOpcodeRows.f08PropertyEtc, 10_000L)
     assert(result.failures.isEmpty, result.failures.mkString("\n  ", "\n  ", ""))
     assert(result.cases >= 10_000L, s"${result.cases} cases ran")
@@ -237,7 +247,9 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
       Max -> 32
     )
     val perByte: Map[EtcForkMatrix.Era, BigInt] =
-      EtcForkMatrix.eras.map(e => e -> BigInt(if e == EtcForkMatrix.Frontier || e == EtcForkMatrix.Homestead then 10 else 50)).toMap
+      EtcForkMatrix.eras
+        .map(e => e -> BigInt(if e == EtcForkMatrix.Frontier || e == EtcForkMatrix.Homestead then 10 else 50))
+        .toMap
     val base = u(3)
     for
       era <- EtcForkMatrix.eras
@@ -283,7 +295,15 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
         ("ETC Spiral", spiral, BigInt(61), pow2(63), pow2(64) - 1, pow2(255)),
         ("ETC Olympia (test block)", olympia, BigInt(61), olympia.block, BigInt(8_000_000), BigInt("2900000000000000"))
       ).map((c, era, id, n, g, d) => (c, era.evmConfig, era.header, id, n, g, d)) ++ Seq(
-        ("Mordor", mordorConfig, EtcForkMatrix.Spiral.header, BigInt(63), mordorBlock, BigInt(8_000_000), BigInt(245_000)),
+        (
+          "Mordor",
+          mordorConfig,
+          EtcForkMatrix.Spiral.header,
+          BigInt(63),
+          mordorBlock,
+          BigInt(8_000_000),
+          BigInt(245_000)
+        ),
         ("Mordor", mordorConfig, EtcForkMatrix.Spiral.header, BigInt(63), pow2(64) - 1, pow2(63), pow2(64) + 1)
       )
     for (chain, config, base, chainId, number, gasLimit, difficulty) <- cases do

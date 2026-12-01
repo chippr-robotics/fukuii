@@ -30,7 +30,11 @@ class UInt256DifferentialFullSpec extends AnyFunSuite:
 
   // F08 (RP-2): the shift opcodes on every shift, at >= 10^7 generated (shift, value) words each on ETH Osaka and on the
   // ETC eras from Agharta on, against EIP-145's guarded model (vm/ShiftOpcodeRows).
-  for op <- Seq(com.chipprbots.ethereum.vm.ShiftOpcodeRows.f08PropertyEth, com.chipprbots.ethereum.vm.ShiftOpcodeRows.f08PropertyEtc) do
+  for op <- Seq(
+      com.chipprbots.ethereum.vm.ShiftOpcodeRows.f08PropertyEth,
+      com.chipprbots.ethereum.vm.ShiftOpcodeRows.f08PropertyEtc
+    )
+  do
     test(s"GT-2 full: ${op.name} against the guarded model on >= 10^7 cases", DifferentialTest) {
       val start = System.nanoTime()
       val result = runOp(op, CasesPerOp)

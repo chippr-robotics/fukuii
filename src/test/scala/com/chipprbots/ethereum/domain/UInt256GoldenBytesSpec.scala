@@ -13,12 +13,12 @@ import com.chipprbots.ethereum.db.storage.ArchiveNodeStorage
 import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.jsonrpc.JsonMethodsImplicits
-import com.chipprbots.ethereum.network.snapserver.SnapServer
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
+import com.chipprbots.ethereum.network.snapserver.SnapServer
 import com.chipprbots.ethereum.rlp
-import com.chipprbots.ethereum.rlp.UInt256RLPImplicits.*
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
+import com.chipprbots.ethereum.rlp.UInt256RLPImplicits.*
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.vm.InvalidJump

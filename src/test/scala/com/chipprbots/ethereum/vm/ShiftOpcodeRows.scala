@@ -63,9 +63,9 @@ object ShiftOpcodeRows:
     val s = BigIntUInt256(shift)
     val v = BigIntUInt256(value)
     op match
-      case SHL => if shift >= 256 then 0 else (v << s).toBigInt
-      case SHR => if shift >= 256 then 0 else (v >> s).toBigInt
-      case SAR => if shift >= 256 then (if value.testBit(255) then MaxWord else 0) else v.sshift(s).toBigInt
+      case SHL   => if shift >= 256 then 0 else (v << s).toBigInt
+      case SHR   => if shift >= 256 then 0 else (v >> s).toBigInt
+      case SAR   => if shift >= 256 then (if value.testBit(255) then MaxWord else 0) else v.sshift(s).toBigInt
       case other => throw new IllegalArgumentException(s"not a shift: $other")
 
   /** The table's instruction for `op` at this chain, or a failure if the fork does not have it. */
