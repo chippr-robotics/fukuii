@@ -119,14 +119,16 @@ class HistoryStartupRefusalSpec extends AnyFlatSpec with Matchers:
     it should s"refuse pivot on a synced datadir that recorded no pivot ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
       val d = new Datadir(pathLive, best = 12)
       refused(d.checked("pivot"), "records no SNAP hand-off", "best block is 12")
-      // a checkpoint import records no pivot in this build either
+      // a checkpoint import that recorded no cutoff (one older than C9a PR4) has no anchor either
       d.appState.snapSyncDone().commit()
-      refused(d.checked("pivot"), "checkpoint import")
+      refused(d.checked("pivot"), "checkpoint import", "recorded no history cutoff")
     }
 
-    it should s"refuse pivot on a fresh datadir: the hand-off does not record its cutoff in this build ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+    it should s"start pivot on a fresh datadir, record nothing, and leave the cutoff to the hand-off (PR4) ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
       val d = new Datadir(pathLive, best = 0)
-      refused(d.checked("pivot"), "no SNAP hand-off is recorded yet", "PR4")
+      d.checked("pivot") shouldBe None
+      d.appState.getHistoryCutoff() shouldBe None
+      d.appState.historyPolicy shouldBe HistoryPolicy.Pivot
     }
 
     it should s"refuse a datadir pruned beyond the configured cutoff ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {

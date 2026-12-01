@@ -12,12 +12,25 @@ import com.chipprbots.ethereum.utils.Hex
   * custom point, and the block under it for `pivot` (`anchored`): its cutoff is P + 1 and its identity is P's hash,
   * because P + 1 is not stored at the hand-off and an ordinary PoW reorg can replace it while P stays (F-B2).
   */
-final case class HistoryCutoff(number: BigInt, hash: ByteString, anchored: Boolean = false):
+final case class HistoryCutoff(
+    number: BigInt,
+    hash: ByteString,
+    anchored: Boolean = false,
+    anchorAt: Option[BigInt] = None
+):
   require(number >= 1, s"a history cutoff is above the genesis block, not $number")
   require(hash.length == 32, s"a history cutoff's hash is 32 bytes, not ${hash.length}")
+  require(anchorAt.isEmpty || anchored, "only an anchored cutoff has an anchor height")
+  require(
+    anchorAt.forall(a => a >= 1 && a < number - 1),
+    s"an anchor height is below the block under the cutoff ($number), not ${anchorAt.getOrElse(0)}"
+  )
 
-  /** The block whose canonical hash must equal [[hash]]. */
-  def checkAt: BigInt = if anchored then number - 1 else number
+  /** The block whose canonical hash must equal [[hash]]: the cutoff block for a named or custom point; for `pivot`, the
+    * block under it (P), or, after a re-SNAP whose pivot P2 lies below P, P2 ([[anchorAt]]; spec 018 C9 d1a: the number
+    * is never lowered, and P's hash on the chain the node is now on is not known until it imports P).
+    */
+  def checkAt: BigInt = if anchored then anchorAt.getOrElse(number - 1) else number
 
   /** Whether `header` is at [[checkAt]] with another hash than [[hash]]: the chain it is on is not the one this cutoff
     * names (go-ethereum checks the header at the cutoff so, `beaconsync.go:277-295`, `blockchain.go:742-823`). The one
@@ -27,8 +40,12 @@ final case class HistoryCutoff(number: BigInt, hash: ByteString, anchored: Boole
   def contradictedBy(header: com.chipprbots.ethereum.domain.BlockHeader): Boolean =
     header.number.value == checkAt && header.hash.value != hash
 
-  /** As stored in AppState under `history.cutoff`: `<number>:<hash>`, with `:anchor` for `pivot`'s. */
-  def encode: String = s"$number:0x${Hex.toHexString(hash.toArray)}" + (if anchored then ":anchor" else "")
+  /** As stored in AppState under `history.cutoff`: `<number>:<hash>`, with `:anchor` for `pivot`'s, and
+    * `:anchor@<height>` for one anchored below the block under it.
+    */
+  def encode: String =
+    s"$number:0x${Hex.toHexString(hash.toArray)}" + (if anchored then ":anchor" + anchorAt.fold("")(a => s"@$a")
+                                                     else "")
 
   /** How it is named in a log line or a refusal. */
   def describe: String =
@@ -41,12 +58,19 @@ object HistoryCutoff:
     * cutoff that cannot be read is no cutoff to guess at.
     */
   def decode(raw: String): HistoryCutoff =
-    def broken = new IllegalStateException(s"AppState history.cutoff is not <number>:<hash>[:anchor]: '$raw'")
+    def broken = new IllegalStateException(
+      s"AppState history.cutoff is not <number>:<hash>[:anchor[@<height>]]: '$raw'"
+    )
     raw.split(':').toList match
-      case number :: hash :: rest if rest.isEmpty || rest == List("anchor") =>
+      case number :: hash :: rest if rest.isEmpty || rest.sizeIs == 1 && rest.head.startsWith("anchor") =>
         val n = Try(BigInt(number)).toOption.filter(_ >= 1).getOrElse(throw broken)
         val h = HistoryPolicy.parseHash(hash).getOrElse(throw broken)
-        HistoryCutoff(n, h, anchored = rest.nonEmpty)
+        val anchorAt = rest.headOption.map(_.stripPrefix("anchor")) match
+          case None | Some("") => None
+          case Some(at) if at.startsWith("@") =>
+            Some(Try(BigInt(at.drop(1))).toOption.filter(a => a >= 1 && a < n - 1).getOrElse(throw broken))
+          case Some(_) => throw broken
+        HistoryCutoff(n, h, anchored = rest.nonEmpty, anchorAt = anchorAt)
       case _ => throw broken
 
 /** `fukuii.history.chain` (spec 018 C9, decision 1), resolved against the chain a node runs.

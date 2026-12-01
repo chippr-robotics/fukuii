@@ -527,6 +527,54 @@ class SyncControllerSpec
     blockchainReader.getCanonicalHashByNumber(100).map(_.value) shouldBe Some(snapHeader.hash.value)
   }
 
+  // spec 018 T334 / T342 (C9a PR4; d5 (a), V-B6): the intent write of a history cutoff, routed by SyncController to the
+  // chain downloader that is alive, from whatever state it is in; written by SyncController itself with none alive
+  it should "write a history intent itself when no sync is alive, and never lower a recorded cutoff" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withRecoveryTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+    import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+    val answers = TestProbe()
+    val cutoff = HistoryCutoff(21, ByteString(Array.fill[Byte](32)(0x21)), anchored = true)
+    // not started: idle, with no child at all
+    syncController ! SyncController.WrappedSyncProtocol(
+      SyncProtocol.RecordHistoryCutoff(cutoff, answers.ref.toTyped[HistoryIntent.Recorded])
+    )
+    answers.expectMsg(HistoryIntent.Recorded(cutoff, SyncController.IntentWriter, None))
+    storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(cutoff)
+    storagesInstance.storages.appStateStorage.historyFloor shouldBe BigInt(21)
+    val lower = HistoryCutoff(11, ByteString(Array.fill[Byte](32)(0x11)), anchored = true)
+    syncController ! SyncController.WrappedSyncProtocol(
+      SyncProtocol.RecordHistoryCutoff(lower, answers.ref.toTyped[HistoryIntent.Recorded])
+    )
+    answers.expectMsgType[HistoryIntent.Recorded].refusal.getOrElse(fail("lowered")) should include("never lowered")
+    storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(cutoff)
+  }
+
+  it should "route a history intent to the SNAP sync that is alive, which writes it with no chain downloader yet" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withRecoveryTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+    import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    eventually {
+      someTimePasses()
+      assert(syncController.children.exists(_.path.name.startsWith("snap-sync")))
+    }
+    val answers = TestProbe()
+    val cutoff = HistoryCutoff(31, ByteString(Array.fill[Byte](32)(0x31)), anchored = true)
+    syncController ! SyncController.WrappedSyncProtocol(
+      SyncProtocol.RecordHistoryCutoff(cutoff, answers.ref.toTyped[HistoryIntent.Recorded])
+    )
+    // the SNAP sync has no pivot, so no chain downloader: it writes the intent itself, not SyncController
+    answers.expectMsg(HistoryIntent.Recorded(cutoff, "snap-sync", None))
+    storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe Some(cutoff)
+  }
+
   it should "clear both done flags and restart SNAP when HealingImpossible is received" taggedAs (
     UnitTest,
     SyncTest
