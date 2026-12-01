@@ -140,10 +140,10 @@ They do not change this plan's structure.
 
 | Principle | Pre-design | Post-design |
 |---|---|---|
-| **I. Consensus determinism** | Engaged at its core: the type decides gas, state roots and receipts on both chains; memory decides LOG data, return data and deployed code. | **PASS by design.** <ul><li>GT-2 compares every member with the `BigInt` oracle; the exclusions are named and E29/E30 are unreachable from EVM paths.</li><li>S4's GT-2 compares memory with today's `Memory`, including escape isolation.</li><li>GT-3 runs on both chains before every merge, and the header is the oracle.</li><li>The before-code reviews RP-1 to RP-5 come first, then a forge (ETC) and beacon (ETH) sign-off per slice.</li><li>ETC and ETH paths stay separate in configuration: no fork-table, `forBlock` or `forTimestamp` change.</li><li>The shared type is one code path by the user's rule, not a mixing of chain logic.</li></ul> |
-| **II. Spec-driven** | PASS: spec, GT-1 and Clarifications precede this plan. | PASS. Mutable memory entered by a user decision recorded in the spec (Clarifications, G-6, FR-012), not by the plan. Deviations are recorded for review rather than taken silently: R-7 (a conditional `given Ordering`), R-10 (stack capacity growth). |
+| **I. Consensus determinism** | Engaged at its core: the type decides gas, state roots and receipts on both chains; memory decides LOG data, return data and deployed code. | **PASS by design.** <ul><li>GT-2 compares every member with the `BigInt` oracle; the exclusions are named, and above 255 the shift members are compared against the EIP-145-guarded oracle (RP-2; E29/E30 are unreachable from EVM paths).</li><li>S4's GT-2 compares memory with today's `Memory`, including escape isolation.</li><li>GT-3 runs on both chains before every merge, and the header is the oracle.</li><li>The before-code reviews RP-1 to RP-5 come first, then a forge (ETC) and beacon (ETH) sign-off per slice.</li><li>ETC and ETH paths stay separate in configuration: no fork-table, `forBlock` or `forTimestamp` change.</li><li>The shared type is one code path by the user's rule, not a mixing of chain logic.</li></ul> |
+| **II. Spec-driven** | PASS: spec, GT-1 and Clarifications precede this plan. | PASS. Mutable memory entered by a user decision recorded in the spec (Clarifications, G-6, FR-012), not by the plan. Deviations are recorded for review rather than taken silently: R-7 (no `given Ordering` by default; `derives CanEqual` only if `javap` stays clean; RP-2), R-10 (stack capacity growth). |
 | **III. Tests and coverage** | Engaged: the differential, the goldens, the test migration. | PASS. Every slice's first commit is tests that pass on the pre-slice tree, and those tests are unchanged after it. Fixed seeds. No `Thread.sleep`. The kernels reach 100% from GT-2. Coverage ≥ 70% holds (the new code is covered). ethereum/tests on both chains. |
-| **IV. Formatted Scala 3** | Engaged: `inline`, `final class`, `derives CanEqual`. | PASS. Scala 3.9 only; `scalafmtAll` and `formatCheck` green; explicit result types; no `return`; mithril reviews DC-4's shape at RP-2. |
+| **IV. Formatted Scala 3** | Engaged: `inline`, `final class`, a conditional `derives CanEqual` (R-7). | PASS. Scala 3.9 only; `scalafmtAll` and `formatCheck` green; explicit result types; no `return`; mithril reviews DC-4's shape at RP-2. |
 | **V. Quality gates** | Engaged: a new CI step and a new tag. | PASS. The DC-3 check is a step inside `ci.yml`'s existing job, with no new required context. `DifferentialTest` is excluded from Tiers 1 and 2 and run as a CI step. Tier 1 stays under its budget. No gate is lowered. |
 | **VI. Security** | Low: no crypto, key or network-surface change. | PASS. GT-4's trace profiling binds JSON-RPC to `localhost` only, on datadir copies. |
 | **VII. Versioning and ADRs** | Engaged: an architecturally significant consensus change. | PASS. S1 adds an ADR under `docs/adr/vm/` (next free number) recording the representation, the kernel sharing and the word stack; S3 and S4 amend it. Conventional commits; PATCH bumps per merge. The release rule: no release, image or deployment from `staging` with S1 and without S2, otherwise S1 is reverted (S8, C6). |
@@ -166,7 +166,7 @@ They do not change this plan's structure.
 |---|---|---|---|
 | GT-1 | impact analysis signed | done 2026-11-06; conditions FR-009 to FR-011 are carried into S0 to S3. Memory has no separate GT-1: research R-11 does that analysis for S4 from part A §3 and the code, and RP-5 reviews it | part A; GT-1 part B (forge), added before GT-2; research R-11 |
 | RP-1 | forge and beacon sign the S0 golden list, the O rows and forge's rows F01–F07 (C10, C12, C13, C15, C16, C17) | before S0's tests are written | data-model §9. **Signed.** beacon: the whole S0 list (the codec goldens, O01–O15, F01–F07), as its author (this plan, 2026-11-07). forge: F01–F07 (forge plan review 2026-11-07 (re-check), R3: "SIGN as written"); the codec goldens (its own condition S2, mapped to S0's `UInt256GoldenBytesSpec` in that review's §6, with C1–C17 re-checked "as intended" in R4); O01–O15 as a set (forge, T010 review 2026-11-07: "SIGN". The chain-neutral rows run on ETH Osaka and ETC Spiral; the ETH-only rows are covered on ETC by F05 and F06, or are not reachable there; O12's vectors equal EIP-1014's examples) |
-| RP-2 | beacon and forge sign the limb rules (data-model §1–§3), research R-2 to R-7 and GT-2's exclusions; mithril signs the DC-4 shape. The P rows need GT-1 part B (forge), added before GT-2 | before S1's swap commit | data-model, research |
+| RP-2 | beacon and forge sign the limb rules (data-model §1–§3), research R-2 to R-7 and GT-2's exclusions; mithril signs the DC-4 shape. The P rows need GT-1 part B (forge), added before GT-2 | before S1's swap commit | data-model, research. **RP-2 reviewed 2026-12-01: beacon, forge, mithril SIGN WITH CHANGES; changes applied in this PR; **re-signed 2026-12-01: beacon SIGN (the remainder-only layout accepted; ADDMOD's a′ and b′ in `prod`, data-model §3.2); forge SIGN (with corrections A, §3.2's a′/b′ placement, and B, R-15's `Modulus` wording, both applied); mithril SIGN (the `AllocationTest` tag alone accepted, the guard withdrawn; a local-coverage line added to quickstart).** Conflicts the main session resolved: <ul><li>**The scratch layout**: beacon proposed `qt` = 8 limbs; forge's and mithril's layout was taken (`ScratchLimbs` = 26 at `un` [0,9), `vn` [9,13), `qt` [13,18), `prod` [18,26)), with `qt` written only by `div` and `sdiv` and every other reduction remainder-only (data-model §2.2). beacon re-signs it.</li><li>**`toSign`**: mithril wanted a fence only and beacon and forge an R-15 allow-list entry; both apply, with a sunset at T054, and T046's check fails if either remains after T054 (R-15).</li><li>**The allocation budgets under scoverage**: mithril also proposed a run-time `assume` behind a coverage property; beacon objected that it hides the test silently, so only the `AllocationTest` tag and ci.yml's Coverage exclusion apply (R-12).</li><li>**Row IDs**: forge's "L10" and "L11" collided with beacon's L10, so they are renumbered: L10 (beacon, wide shifts), L11 (forge, ADDMOD's carry), L12 (forge, D3's r̂ overflow); forge's shift opcode rows and EXP gas rows are F08 and F09.</li></ul> Flag-only items are routed outside 021 (spec, Routed outside 021). T022 is ticked once the three reviewers re-sign the applied text |
 | RP-3 | forge signs the S7 rewrite (`calcMemCost` in today's order with the exact sentinel, C9; `wordsForBytes`' `Long` threshold n < 2⁶³, C11) and the SLOAD/SSTORE conversions once per method (C12); beacon signs JUMP, BLOBHASH, CLZ, SAR and the tracers | before S2's code | the S2 commit list below |
 | RP-4 | beacon presents three tables: the 64 pop sites (peek or consume), the 22 `withError` sites (the stack each returns) and the tracer contract. forge signs the ETC-only paths: pre-EIP-150 CALL gas read unbounded through `peek` (C13), the pre-Phoenix SSTORE path, the Olympia opcodes, and W04–W06 over the ETC (config, block) matrix (C14) | before S3's code | contracts/word-stack.md §1–§6 |
 | RP-5 | beacon presents three tables and an audit. **The memory escape table**: per site, view (in-step, or for the duration of `vm.call`) or owned copy, and **what pays for each owned copy's bytes** (R-11.3 (c); forge R1-c). **The memory path table**: for every memory-touching path, error paths included, the `size` and bytes it leaves today (Rule M5), on the ETH forks and the pre-Atlantis ETC eras (R1-b). **The tracer capability** (`readsPreStepMemory`). **The `toArrayUnsafe` audit** (Rule M7). forge signs the ETC paths: pre-Byzantium CALL failures expanding in and out, Frontier and Homestead CREATE, LOG data into pre-Atlantis receipts | before S4's code | contracts/memory.md, research R-11 |
@@ -214,6 +214,16 @@ Consensus code follows bucket C of the risk-stratified commit protocol: it is ne
   These pin DC-8 for S2 and S3, and FR-012's tracer view for S4.
 - `BlockchainTestBench` gains an allocated-bytes column (test tree), so GT-4 has a baseline.
 
+*(RP-2 additions, 2026-12-01; S0 merged as #1737, so these land as pins in S1's tests-first commit.)*
+- **Trace-golden baseline = b864d46f1c** (B-609). The goldens were re-captured on the `BigInt` tree after B-609, so
+  "unchanged through S1–S4" means unchanged against b864d46f1c, and GT-4's trace re-execution is measured on a tree
+  that contains it (quickstart §5.2).
+- **The security forward-port's regression specs** (d181cb783c) are pins, unchanged through S1–S4:
+  `AccessListStorageKeyWidthSpec`, `AccessListStorageKeyWarmthSpec`, `SetCodeAuthorizationWidthSpec`,
+  `NonCanonicalTransactionEncodingSpec`, `BlockHeaderCanonicalIntegerSpec`, `RLPCanonicalDecodeSpec`,
+  `CanonicalIntSpec` (forge change 6f).
+- The S0-level rows RP-2 added, green on today's tree: F08 and F09 (forge), P17, P23 and P25 (data-model §9).
+
 **Gate**: green on `staging`, with the GT-4 baseline recorded at S0's tip (§B, column one), including row 10's wall
 time with jar A (C8). **Reviewers**: RP-1 (forge, beacon), eye.
 
@@ -221,8 +231,9 @@ time with jar A (C8). **Reviewers**: RP-1 (forge, beacon), eye.
 
 **Tests first** (commit 1, green against the `BigInt` type):
 - the oracle copy `domain/oracle/BigIntUInt256.scala`;
-- `UInt256DifferentialSpec` (fast) and `UInt256DifferentialFullSpec` (full, `DifferentialTest`), with E01–E35,
-  C01–C12, P01–P06, P10–P16 and L01–L09;
+- `UInt256DifferentialSpec` (fast) and `UInt256DifferentialFullSpec` (full, `DifferentialTest`), with E01–E35
+  (E10a and E10b), C01–C12, P01–P06, P10–P16, P18–P22 and L01–L12, and the shift members above 255 against the
+  EIP-145-guarded oracle (RP-2);
 - `UInt256Spec`'s gaps found by GT-1:
   - direct tests for `<<`, `>>`, `sshift`, `toLong`, `toHexString`, `toString`, `hashCode`, the non-`UInt256` `equals`,
     `max`, `apply(Boolean)`, negative `apply(Long)` and `byte2UInt256`;
@@ -230,20 +241,26 @@ time with jar A (C8). **Reviewers**: RP-1 (forge, beacon), eye.
   - SDIV(−2²⁵⁵, −1);
   - its `"/"` test, which exercises `*`, is replaced;
 - `build.sbt` adds `-l DifferentialTest` to the `testEssential` and `testStandard` aliases, and a CI step runs the full
-  suite.
+  suite;
+- `UInt256AllocationSpec`'s budgets carry `VMTest, AllocationTest`, and ci.yml's Coverage root run adds
+  `-l AllocationTest` (RP-2; research R-12).
 
 **Code.**
-1. D1: retire `/`. `EvmConfig`'s sentinel becomes a constant built with `div` (P15).
+1. D1: retire `/`. `EvmConfig`'s sentinel becomes a constant built with `div` (P15). `/` is first marked
+   `@compileTimeOnly` and every hit across `compile-all` fixed, then deleted (T032).
 2. The swap:
    - `domain/UInt256.scala` on four limbs, and `domain/UInt256Kernels.scala` (research R-1 to R-6);
    - the `lazy val`s go;
    - the shift members take EVM semantics for every shift (D2);
    - `toByte` is added (FR-009);
    - `hashCode` stays equal to `BigInt.hashCode` and the cooperative `equals` is kept (S6);
-   - the `given Ordering` is added only if it resolves cleanly (R-7);
+   - no `given Ordering` by default, and `derives CanEqual` only if `javap` on `UInt256$.class` stays clean (R-7);
+   - D3 is an explicit, non-inline `tooLong(n)` throw with today's type and message (R-6);
+   - the heavy kernels use one `ScratchLimbs` = 26 scratch, remainder-only except `div` and `sdiv` (data-model §2.2);
    - `apply(BigInt)` masking and `apply(Long)` sign extension are preserved exactly (S3).
-3. The DC-3 check, `domain/` half: the fences, `scripts/spec021/check_uint256_bigint.sh` with its self-test, and a
-   step in `ci.yml` (R-15).
+3. The DC-3 check, `domain/` half: the fences (including the transitional `toSign` fence),
+   `scripts/spec021/check_uint256_bigint.sh` with its self-test, and a step in `ci.yml` (R-15).
+   `check_no_closures.sh` joins ci.yml after "Compile all modules", with its class globs widened (T037).
 4. The ADR under `docs/adr/vm/`.
 
 **Gate**:
@@ -275,8 +292,8 @@ S7 vector in S0 (C10).
    4. `memNeeded <= memSize` → 0;
    5. otherwise `c(memNeeded) − c(memSize)`.
 
-   The sentinel is a **value**, the exact `BigInt` 2²⁵⁵ − 1, not just an OutOfGas trigger: structLog prints it as
-   `gasCost`. P15, F01 and every O07 vector assert it exactly. It is never a wrapping `UInt256` `+`: F01's
+   The sentinel is a **value**, the exact `BigInt` 2²⁵⁵ − 1, not just an OutOfGas trigger. P15, F01 and every O07
+   vector assert it exactly. It is never a wrapping `UInt256` `+`: F01's
    (2³¹, 2²⁵⁶ − 2³¹) wraps to exactly 0.
 2. SLOAD and SSTORE (C12): convert `offset` and `newValue` to `BigInt` **once per method**. `baseGas`/`varGas` and
    `exec` are separate calls, so the counts become 2 per SLOAD and 4 per SSTORE. That one `BigInt` goes to `load`,
@@ -475,7 +492,7 @@ src/main/scala/com/chipprbots/ethereum/vm/EvmConfig.scala                       
 src/test/scala/com/chipprbots/ethereum/domain/oracle/BigIntUInt256.scala        # new: the oracle, verbatim
 src/test/scala/com/chipprbots/ethereum/domain/UInt256Differential*Spec.scala    # new: GT-2, fast and full
 src/test/scala/com/chipprbots/ethereum/domain/UInt256Spec.scala                 # gaps filled
-src/test/scala/com/chipprbots/ethereum/testing/Tags.scala                       # DifferentialTest
+src/test/scala/com/chipprbots/ethereum/testing/Tags.scala                       # DifferentialTest; AllocationTest (RP-2)
 build.sbt; .github/workflows/ci.yml                                             # tag exclusions; check and full-suite steps
 scripts/spec021/check_uint256_bigint.sh (+ self-test)                           # new (R-15)
 docs/adr/vm/VM-NNN-fixed-width-uint256.md (+ index rows)                        # new ADR
@@ -519,7 +536,7 @@ only in the test tree.
 | 5d | A memory failure path that expands or writes when today's does not, or the reverse | Rule M5, commit order refactored on the immutable class first (S4 step 1), RP-5's path table | M10, M13, the trace goldens with memory capture |
 | 5e | Opcode tables changed by S3's rewrite of `OpCode.scala` (forge S5) | the tables are not edited | F06's golden |
 | 6 | Scala does not beta-reduce the inline continuation, so closures allocate | the `javap` check | S1 (fallback: array kernels, R-1) |
-| 7 | `given Ordering` is ambiguous under `-source:3.9` | added only if it compiles cleanly (R-7) | compile, at S1 |
+| 7 | A `given Ordering` or `derives CanEqual` compiles to a lazy val or a closure (an alias given is a lazy val) | no given by default; `derives CanEqual` only if `javap` stays clean (R-7, RP-2) | T031, at S1 |
 | 8 | Test churn (709 `int2UInt256` sites, the cooperative `equals`) | the implicits and the cooperative branch are kept (DC-2, S6) | compile |
 | 9 | ETC mainnet coverage gap between 5,100,000 and the head window | declared, signed by forge; the rules are covered by rows 7–10b; closed by EG-12 or a state-free replay to 19,260,000 (R-13) | sign-off |
 | 10 | GT-2's runtime in CI | two suites, a tag, measured at S1 | §B row 1 |
