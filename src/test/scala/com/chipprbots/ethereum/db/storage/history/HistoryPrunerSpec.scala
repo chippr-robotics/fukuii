@@ -7,6 +7,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.blockchain.sync.HistoryPruneRunner
+import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.db.storage.history.HistoryPruner.Step
@@ -229,6 +230,38 @@ class HistoryPrunerSpec extends AnyFlatSpec with Matchers:
       // the window bodies below the pivot went with the rest (the head is 90,000 past them), and 16 on is kept
       blocks.slice(1, 16).foreach(b => hasBody(b) shouldBe false)
       blocks.drop(16).foreach(b => hasBody(b) shouldBe true)
+
+    it should s"write no namespace but b, r, l and AppState: a row seeded in every other one is as it was $tag" taggedAs UnitTest in new Node(
+      chain,
+      pathLive
+    ):
+      val written = Set(
+        Namespaces.BodyNamespace,
+        Namespaces.ReceiptsNamespace,
+        Namespaces.TransactionMappingNamespace,
+        Namespaces.AppStateNamespace
+      )
+      val others = Namespaces.nsSeq.filterNot(written.contains)
+      others.foreach { ns =>
+        val key: IndexedSeq[Byte] = ByteString("seeded-row")
+        stores.dataSource.update(Seq(DataSourceUpdate(ns, Nil, Seq(key -> ByteString(ns.head, 1.toByte)))))
+      }
+      val before = rows(others*)
+      before.size should be >= others.size
+      prune(pruner())
+      // state, code, flat and path-keyed rows, the headers and the indexes: the prune reaches none of them
+      sameRows(before, rows(others*))
+
+    it should s"hold the range its readers hold current when it ends, whatever they held before the cutoff $tag" taggedAs UnitTest in {
+      val node = new HistoryExpiryNode(chain, pathLive) {}
+      import node.*
+      val seeded = seed(Last)
+      appState.historyRange.current.cutoff shouldBe BigInt(0) // held before any cutoff was recorded
+      cutoffAt(seeded(CutoffNumber), BigInt(CutoffNumber) + HistoryPruner.ImmutabilityThreshold)
+      prune(new HistoryPruner(stores, lock, Small))
+      appState.historyRange.current.cutoff shouldBe BigInt(CutoffNumber)
+      appState.historyRange.current.earliest shouldBe BigInt(CutoffNumber)
+    }
 
     it should s"never lower a marker a checkpoint import or a backfill recorded above the cutoff $tag" taggedAs UnitTest in new Node(
       chain,
