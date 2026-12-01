@@ -13,6 +13,11 @@ import org.scalacheck.Gen
 import org.scalacheck.rng.Seed
 
 import com.chipprbots.ethereum.domain.oracle.BigIntUInt256
+import com.chipprbots.ethereum.rlp
+import com.chipprbots.ethereum.rlp.RLPImplicits
+import com.chipprbots.ethereum.rlp.RLPList
+import com.chipprbots.ethereum.rlp.RLPValue
+import com.chipprbots.ethereum.rlp.UInt256RLPImplicits.*
 import com.chipprbots.ethereum.vm.CLZ
 import com.chipprbots.ethereum.vm.EtcForkMatrix
 import com.chipprbots.ethereum.vm.MockWorldState
@@ -398,6 +403,30 @@ object UInt256DifferentialRows:
       b => word(BigIntUInt256(b.toArray))
     )
 
+  /** P18 (GT-1 part B §11, data-model §9): the storage-trie key bytes. The world state hashes a slot through
+    * `byteArrayBigIntSerializer.toBytes(u.toBigInt)` (domain/package.scala), which must be the 32 bytes of the word.
+    */
+  val StorageKeyBytes: Op[BigInt] = unaryValue("storageKeyBytes", wordGen)(
+    x => bytesOut(ByteString(EthereumUInt256Mpt.byteArrayBigIntSerializer.toBytes(x.toBigInt))),
+    x => bytesOut(x.bytes)
+  )
+
+  /** P19 (GT-1 part B §11, data-model §9): a storage value for u ≠ 0 is stored as `rlp.encode[BigInt](u.toBigInt)`
+    * (domain/package.scala), which must equal the word's own RLP. Zero is never stored (an SSTORE of 0 deletes), and the
+    * `BigInt` codec writes 0 as `0x00`, not `0x80`, so the operand is never 0.
+    */
+  val StorageValueRlp: Op[BigInt] = unaryValue("storageValueRlp", wordGen.map(x => if x == 0 then BigInt(1) else x))(
+    x =>
+      bytesOut(
+        ByteString(rlp.encode[BigInt](x.toBigInt)(using RLPImplicits.bigIntEncDec)) ++ ByteString("|") ++
+          ByteString(rlp.encode(x.toRLPEncodable))
+      ),
+    x => {
+      val b = ByteString(rlp.encode[BigInt](x.toBigInt)(using RLPImplicits.bigIntEncDec))
+      bytesOut(b ++ ByteString("|") ++ b)
+    }
+  )
+
   /** Every operation, in the order the suites run them. `/` has none (D1). */
   val ops: Seq[Op[?]] = Seq(
     Add,
@@ -456,7 +485,9 @@ object UInt256DifferentialRows:
     ApplyBoolean,
     Bool2UInt256,
     ApplyByteString,
-    ApplyArray
+    ApplyArray,
+    StorageKeyBytes,
+    StorageValueRlp
   )
 
   // ── The runner ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -521,7 +552,9 @@ object UInt256DifferentialRows:
   private val MinSigned: BigInt = pow2(255) // -2^255 as a word
   private val MaxSigned: BigInt = pow2(255) - 1
   private val minus1: BigInt = MaxWord
-  private val x0: BigInt = BigInt("123456789abcdef0fedcba9876543210", 16) * pow2(100) + 12345
+
+  /** A word with bits set in every limb, below 2^255. */
+  val x0: BigInt = BigInt("123456789abcdef0fedcba9876543210", 16) * pow2(100) + 12345
 
   private def sdivModel(a: BigInt, b: BigInt): BigInt =
     if b == 0 then 0 else signed(toSigned(a) / toSigned(b)) // BigInt `/` truncates toward zero
@@ -553,10 +586,10 @@ object UInt256DifferentialRows:
     row("E10", Sdiv, (MinSigned, BigInt(1)), w(MinSigned)),
     row("E10", Sdiv, (MinSigned, MinSigned), w(1)),
     row("E10", Sdiv, (BigInt(1), MinSigned), w(0)),
-    // Part A lists "2^255−1, −2^255 → −1"; truncation toward zero gives −1 for (−2^255) / (2^255−1) and 0 for the
-    // reverse, so both orders are pinned.
-    row("E10", Sdiv, (MinSigned, MaxSigned), w(signed(-1))),
-    row("E10", Sdiv, (MaxSigned, MinSigned), w(0)),
+    // E10's fourth pair, split at RP-2 (data-model §9). Part A listed "2^255−1, −2^255 → −1" with the pair transposed
+    // (erratum in part A §5): truncation toward zero gives −1 for (−2^255) / (2^255−1) and 0 for the reverse.
+    row("E10a", Sdiv, (MinSigned, MaxSigned), w(signed(-1))),
+    row("E10b", Sdiv, (MaxSigned, MinSigned), w(0)),
     row("E11", Mod, (x0, BigInt(0)), w(0)),
     row("E11", Mod, (MaxWord, BigInt(1)), w(0)),
     row("E11", Mod, (x0, MaxWord), w(x0)),
@@ -794,7 +827,85 @@ object UInt256DifferentialRows:
       yield s"balance ${hex(n)} read back as ${hex(got.toBigInt)}"
       Option.when(fails.nonEmpty)(fails.mkString("; "))
     }
-  ) ++ (for n <- Anchors ++ Seq(x0, pow2(63), pow2(255) - 1) yield row("P16", RoundTrip, n, w(n)))
+  ) ++ (for n <- Anchors ++ Seq(x0, pow2(63), pow2(255) - 1) yield row("P16", RoundTrip, n, w(n))) ++
+    p18to22Rows
+
+  /** The words P18 and P19 name as rows, besides their generated operations. */
+  private lazy val codecWords: Seq[BigInt] =
+    Seq(BigInt(1), BigInt(0x7f), BigInt(0x80), BigInt(0xff), BigInt(0x100), pow2(64) - 1, pow2(64), x0) ++
+      Seq(pow2(128), pow2(192), pow2(255), MaxWord)
+
+  /** An account leaf whose nonce and balance strings are the given bytes, with the empty storage root and code hash.
+    */
+  private def accountLeaf(nonce: Array[Byte], balance: Array[Byte]): Array[Byte] =
+    rlp.encode(
+      RLPList(
+        RLPValue(nonce),
+        RLPValue(balance),
+        RLPValue(Account.EmptyStorageRootHash.value.toArray),
+        RLPValue(Account.EmptyCodeHash.value.toArray)
+      )
+    )
+
+  // P18–P22 (GT-1 part B §11, entered at RP-2; data-model §9). P17 and P23 are S0-level rows elsewhere
+  // (UInt256GoldenBytesSpec, EtcOpCodeEdgeRowsSpec); P24 is reserved for the H1 fix and is not a 021 row.
+  private lazy val p18to22Rows: Seq[Row] =
+    (for n <- BigInt(0) +: codecWords yield row("P18", StorageKeyBytes, n, bytesOut(bytes32(n)))) ++
+      (for n <- codecWords yield
+        // The independent RLP string: the minimal big-endian bytes, behind 0x80 + length (one byte < 0x80 is itself).
+        val minimal = bytes32(n).dropWhile(_ == 0)
+        val enc = if minimal.length == 1 && (minimal.head & 0xff) < 0x80 then minimal else ByteString((0x80 + minimal.length).toByte) ++ minimal
+        row("P19", StorageValueRlp, n, bytesOut(enc ++ ByteString("|") ++ enc))) ++ Seq(
+        custom("P20", "subtraction by masking: increaseBalance(UInt256(-x)) is b - x, the borrow crossing limbs") {
+          val b = MaxWord
+          val xs = Seq(BigInt(0), BigInt(1), pow2(255), b)
+          val cases: Seq[(BigInt, BigInt, BigInt)] =
+            xs.map(x => (b, x, b - x)) ++ xs.map(x => (x, x, BigInt(0))) :+ ((pow2(64), BigInt(1), pow2(64) - 1))
+          val fails = for
+            (balance, x, expected) <- cases
+            got = Account(balance = UInt256(balance)).increaseBalance(UInt256(-x)).balance.toBigInt
+            if got != expected
+          yield s"balance ${hex(balance)} increased by UInt256(-${hex(x)}) = ${hex(got)}, expected ${hex(expected)}"
+          Option.when(fails.nonEmpty)(fails.mkString("; "))
+        },
+        // P21 pins TODAY's lenient decode (data-model §9): geth's RLP decoder rejects a uint256 with a leading zero or
+        // more than 32 bytes. Whether SNAP and state decoding should too is a herald/vault item outside spec 021.
+        custom("P21", "Account decode of nonce and balance strings of length 0, 1, 31, 32 and 33: mod 2^256, no throw") {
+          val x31 = bytes32(x0).drop(1).toArray // x0 < 2^248: a 31-byte string
+          val x32 = bytes32(pow2(255) + x0).toArray
+          val strings: Seq[(String, Array[Byte], BigInt)] = Seq(
+            ("length 0", Array.emptyByteArray, BigInt(0)),
+            ("length 1, 0x00", Array[Byte](0), BigInt(0)),
+            ("length 31", x31, BigInt(1, x31)),
+            ("length 32", x32, BigInt(1, x32)),
+            ("length 33, 0x01 lead", Array[Byte](1) ++ x32, BigInt(1, x32)) // 2^256 + v, mod 2^256
+          )
+          val fails = for
+            (label, nonce, nonceValue) <- strings
+            (_, balance, balanceValue) <- strings
+            problem <- scala.util.Try(Account.accountSerializer.fromBytes(accountLeaf(nonce, balance))) match
+              case scala.util.Failure(e) => Some(s"nonce $label: threw $e")
+              case scala.util.Success(a) =>
+                Option.when(a.nonce.toBigInt != nonceValue || a.balance.toBigInt != balanceValue)(
+                  s"nonce $label: decoded (${hex(a.nonce.toBigInt)}, ${hex(a.balance.toBigInt)}), " +
+                    s"expected (${hex(nonceValue)}, ${hex(balanceValue)})"
+                )
+          yield problem
+          Option.when(fails.nonEmpty)(fails.mkString("; "))
+        },
+        custom("P22", "Address(BigInt) and Address(Long) keep the low 160 bits of the word, negatives masked") {
+          val a = BigInt("00a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3", 16)
+          val ff = ByteString(Array.fill[Byte](20)(-1))
+          val cases: Seq[(String, Address, ByteString)] = Seq(
+            ("Address(2^160 + a)", Address(pow2(160) + a), bytes32(a).drop(12)),
+            ("Address(2^255 + 2^160 + a)", Address(pow2(255) + pow2(160) + a), bytes32(a).drop(12)),
+            ("Address(BigInt(-1))", Address(BigInt(-1)), ff),
+            ("Address(-1L)", Address(-1L), ff)
+          )
+          val fails = for (label, got, expected) <- cases if got.bytes != expected yield s"$label = ${got.bytes}"
+          Option.when(fails.nonEmpty)(fails.mkString("; "))
+        }
+      )
 
   /** L07's and L08's operands, as little-endian limbs (data-model §9, research R-12). L07 is Hacker's Delight's
     * add-back example from `divmnu`, scaled from 32-bit to 64-bit digits, and its neighbours; L08's force D3's
@@ -913,9 +1024,65 @@ object UInt256DifferentialRows:
       same("L09", MulMod, (a, MaxWord, d)),
       same("L09", AddMod, (a, MaxWord, d))
     )
-  yield r)
+  yield r) ++ Seq(
+    // L11 (forge, RP-2): ADDMOD's carry branch (data-model §3.2): a + b overflows 2^256 and the reduction must keep it.
+    row("L11", AddMod, (MaxWord - 1, MaxWord - 1, MaxWord), w(MaxWord - 2)),
+    row("L11", AddMod, (pow2(255), pow2(255), pow2(255) + 1), w(pow2(255) - 1))
+  ) ++ l12Rows ++ divmnuModelRows
 
-  /** Every named row: E01–E35, C01–C12, P01–P06, P10–P16 and L01–L09. */
+  /** L12's operands (forge, RP-2), as little-endian limbs: D3 corrects q̂ once and r̂ then reaches 2^64, so D3 must
+    * stop. A 64-bit r̂ wraps to a small value there, the test passes a second time, q̂ ends one too small, and no add-back
+    * repairs an undershoot. Built from a divisor whose top digit is 2^64 − 1 (after normalisation), with r̂ = 1 before
+    * the correction: two-, three- and four-limb divisors, and normalisation shifts 0 and 1. Each is checked with
+    * [[DivmnuModel]] (`l12ModelRows`).
+    */
+  private lazy val L12Cases: Seq[(BigInt, BigInt)] = Seq(
+    (fromLimbs(0, 3, -3, 0), fromLimbs(-1, -1, 0, 0)), // q̂ = 2^64 − 2, r̂ = 1; corrected to 2^64 − 3, r̂ = 2^64
+    (fromLimbs(5, 3, -3, 0), fromLimbs(-1, -1, 0, 0)),
+    (fromLimbs(-1, 3, -3, 0), fromLimbs(-1, -1, 0, 0)),
+    (fromLimbs(0, 3, -3, 0), fromLimbs(-2, -1, 0, 0)),
+    (fromLimbs(7, 0, 3, -3), fromLimbs(0, -1, -1, 0)), // three limbs
+    (fromLimbs(0, 0, 3, -3), fromLimbs(1, -1, -1, 0)),
+    (fromLimbs(0, 0, H, -1), fromLimbs(0, -1, -1, Long.MaxValue)), // four limbs, normalisation shift 1
+    (fromLimbs(1, 2, H, -1), fromLimbs(5, -1, -1, Long.MaxValue))
+  )
+
+  /** L12's neighbour: the same shape with r̂ ending below 2^64 after its one correction (D3 tests a second time). */
+  private lazy val L12Neighbours: Seq[(BigInt, BigInt)] = Seq((fromLimbs(0, 2, -3, 0), fromLimbs(-1, -1, 0, 0)))
+
+  private def l12Rows: Seq[Row] =
+    for
+      (a, b) <- L12Cases ++ L12Neighbours
+      r <- Seq(
+        row("L12", Div, (a, b), w(a / b)),
+        row("L12", Mod, (a, b), w(a % b)),
+        row("L12", Sdiv, (a, b), w(sdivModel(a, b))),
+        row("L12", Smod, (a, b), w(smodModel(a, b))),
+        same("L12", MulMod, (a, a, b)),
+        same("L12", AddMod, (a, a, b))
+      )
+    yield r
+
+  /** The base-2^64 `divmnu` model confirms each constructed case reaches the step its row names: L07 D6's add-back,
+    * L08 D3's second correction, L12 D3's stop at r̂ ≥ 2^64 after the first correction (and its neighbour not).
+    */
+  private def divmnuModelRows: Seq[Row] = Seq(
+    ("L07", L07Cases, "D6 add-back", (t: DivmnuModel.Trace) => t.addBack),
+    ("L08", L08Cases, "D3 double correction", (t: DivmnuModel.Trace) => t.doubleCorrection),
+    ("L12", L12Cases, "D3 stop at r̂ ≥ 2^64 after one correction", (t: DivmnuModel.Trace) => t.overflowAfterFirstCorrection),
+    ("L12", L12Neighbours, "one correction, r̂ < 2^64", (t: DivmnuModel.Trace) => !t.overflowAfterFirstCorrection && t.steps.exists(_.corrections == 1))
+  ).map { (id, cases, step, reached) =>
+    custom(id, s"divmnu model: $step") {
+      val fails = for
+        (a, b) <- cases
+        trace = DivmnuModel.divmnu(a, b)
+        if !reached(trace)
+      yield s"${hex(a)} / ${hex(b)} does not reach $step in the model: $trace"
+      Option.when(fails.nonEmpty)(fails.mkString("; "))
+    }
+  }
+
+  /** Every named row: E01–E35 (E10 with E10a and E10b), C01–C12, P01–P06, P10–P16, P18–P22, L01–L09, L11 and L12. */
   val rows: Seq[Row] = eRows ++ cRows ++ pRows ++ lRows
 
   /** The named exclusions, documented (R-12). They have no case. */

@@ -37,8 +37,9 @@ class UInt256DifferentialSpec extends AnyFunSuite:
     val ids = rows.map(_.id).toSet
     val expected: Set[String] =
       ((1 to 35).map(i => f"E$i%02d").toSet -- Exclusions.map(_._1)) ++
+        Set("E10a", "E10b") ++ // E10's fourth pair, split at RP-2
         (1 to 12).filterNot(_ == 10).map(i => f"C$i%02d") ++ // C10 is E22
-        ((1 to 6) ++ (10 to 16)).map(i => f"P$i%02d") ++
-        (1 to 9).map(i => f"L$i%02d")
+        ((1 to 6) ++ (10 to 16) ++ (18 to 22)).map(i => f"P$i%02d") ++ // P17, P23, P25: S0 level; P24 reserved
+        ((1 to 9) ++ (11 to 12)).map(i => f"L$i%02d") // L10's member half lands with the shift members (T035)
     assert(expected -- ids == Set.empty[String], "named rows with no case")
   }
