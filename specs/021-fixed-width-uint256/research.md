@@ -891,6 +891,10 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | | |
 | 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | | |
 
+*(P-6, T004, 2026-12-01.)* Step 1 ran on dev-node, not fukuii-fc (which the user allowed to stop for B-046), on a
+stopped copy of the EG-12 ETC mainnet datadir with jar A (v0.13.30): **H = 25,839,698**. The root and the copy's path
+are on B-046. Step 2 (T005, the H+1..H+5,000 export) is scheduled on dev-node for ~00:30Z on 2026-12-02.
+
 *(T033, 2026-12-01, a note, not a gate.)* `javap -c` bytecode length of each `UInt256` member after T035, on Scala
 3.9.0 (HotSpot inlines a hot method up to `FreqInlineSize` = 325 bytes): `+` 159, `-` 171, **`*` 364**, `&` / `|` / `^`
 58, `unary_-` 106, `unary_~` 52, `<<` / `>>` 255, `sshift` 309, `signExtend` 256, `getByte` 134, `fillingAdd` 213,
