@@ -358,6 +358,36 @@ object UInt256DifferentialRows:
   val ToSignedDecString: Op[BigInt] =
     unaryValue("toSignedDecString", wordGen)(x => str(x.toSignedDecString), x => str(x.toSignedDecString))
 
+  // ── S2's members (T044): each against the expression it replaces at its call site ─────────────────────────────
+
+  /** Words around the `Int` boundary and the limb boundaries, where a guard on 31 bits or on w0 alone goes wrong. */
+  private val intBoundaryGen: Gen[BigInt] =
+    for
+      k <- Gen.oneOf(pow2(31), pow2(32), pow2(63), pow2(64), pow2(128), pow2(192))
+      d <- Gen.choose(-64, 64)
+      low <- Gen.oneOf(BigInt(0), BigInt(4), pow2(31) - 1)
+    yield ((k + d) + (if k >= pow2(64) then low else BigInt(0))).mod(TwoPow256)
+
+  private val validIntGen: Gen[BigInt] = Gen.frequency(2 -> wordGen, 1 -> intBoundaryGen)
+
+  /** JUMP, JUMPI and BLOBHASH tested `toBigInt.isValidInt` (O04, O05). */
+  val IsValidInt: Op[BigInt] =
+    unaryValue("isValidInt", validIntGen)(x => bool(x.isValidInt), x => bool(x.toBigInt.isValidInt))
+
+  /** The sign bit: SAR's `toSign < 0` before S1, `w3 < 0` from S1 (E28). */
+  val IsNegative: Op[BigInt] =
+    unaryValue("isNegative", wordGen)(x => bool(x.isNegative), x => bool(x.toBigInt.testBit(255)))
+
+  /** CLZ's `256 - toBigInt.bitLength` (E31, L02). */
+  val NumberOfLeadingZeros: Op[BigInt] = unaryValue("numberOfLeadingZeros", wordGen)(
+    x => int(x.numberOfLeadingZeros),
+    x => int(256 - x.toBigInt.bitLength)
+  )
+
+  /** The structLog stack's and vmTrace push's `"0x" + toBigInt.toString(16)` (beacon, RP-3). */
+  val ToHexQuantity: Op[BigInt] =
+    unaryValue("toHexQuantity", wordGen)(x => str(x.toHexQuantity), x => str("0x" + x.toBigInt.toString(16)))
+
   /** `toSign` is retired at S2 (T054); this operation goes with it. */
   val ToSign: Op[BigInt] = unaryValue("toSign", wordGen)(x => big(x.toSign), x => big(x.toSign))
   val HashCode: Op[BigInt] = unaryValue("hashCode", wordGen)(x => int(x.hashCode), x => int(x.hashCode))
@@ -474,6 +504,10 @@ object UInt256DifferentialRows:
     ToStringOp,
     ToDecString,
     ToSignedDecString,
+    IsValidInt,
+    IsNegative,
+    NumberOfLeadingZeros,
+    ToHexQuantity,
     ToSign,
     HashCode,
     RoundTrip,
@@ -746,8 +780,8 @@ object UInt256DifferentialRows:
     row("E30", SarWide, (x0, pow2(31)), w(0)),
     row("E30", SarWide, (neg(x0), pow2(32) - 1), w(MaxWord)),
     row("E30", SarWide, (neg(x0), pow2(31)), w(MaxWord)),
-    // E31 has no UInt256 member until S2 (`numberOfLeadingZeros`, T044, adds its member rows), so it is pinned here
-    // at the opcode, on ETH Osaka and ETC Olympia: 256 - bitLength, across the limb boundaries.
+    // E31 at the opcode, on ETH Osaka and ETC Olympia: 256 - bitLength, across the limb boundaries. The member,
+    // `numberOfLeadingZeros` (S2), has its own E31 rows in `s2MemberRows`.
     custom("E31", "CLZ (EIP-7939) across the limb boundaries") {
       val vectors = Seq(
         BigInt(0) -> 256,
@@ -791,7 +825,44 @@ object UInt256DifferentialRows:
     row("E34", Neg, pow2(255), w(pow2(255))),
     row("E35", Le, (pow2(255), MaxSigned), bool(false)),
     row("E35", Gt, (pow2(255), BigInt(0)), bool(true))
-  )
+  ) ++ s2MemberRows
+
+  /** S2's member rows (T044; RP-3). E31: `numberOfLeadingZeros` across the limb boundaries (beacon). E28: `isNegative`
+    * is bit 255 (beacon). O04 and O05: `isValidInt` is below 2^31, with every limb above w0 tested (beacon). C08:
+    * `toHexQuantity` is `"0x" + toString(16)`, inner limbs padded to 16 digits (beacon).
+    */
+  private def s2MemberRows: Seq[Row] =
+    Seq(
+      BigInt(0) -> 256,
+      BigInt(1) -> 255,
+      pow2(63) -> 192,
+      (pow2(64) - 1) -> 192,
+      pow2(64) -> 191,
+      (pow2(64) + 1) -> 191,
+      (pow2(128) - 1) -> 128,
+      pow2(128) -> 127,
+      (pow2(192) - 1) -> 64,
+      pow2(192) -> 63,
+      pow2(255) -> 0,
+      MaxWord -> 0
+    ).map((x, n) => row("E31", NumberOfLeadingZeros, x, int(n))) ++
+      Seq(BigInt(0), pow2(63), pow2(191), pow2(255) - 1).map(x => row("E28", IsNegative, x, bool(false))) ++
+      Seq(pow2(255), MaxWord).map(x => row("E28", IsNegative, x, bool(true))) ++
+      Seq(BigInt(0), BigInt(4), pow2(31) - 1).map(x => row("O04", IsValidInt, x, bool(true))) ++
+      Seq(pow2(31), pow2(31) + 4, pow2(32) + 4, pow2(63) + 4, pow2(64) + 4, pow2(128) + 4, pow2(192) + 4, MaxWord)
+        .map(x => row("O04", IsValidInt, x, bool(false))) ++
+      Seq(pow2(63), pow2(128), pow2(192), pow2(255)).map(x => row("O05", IsValidInt, x, bool(false))) ++
+      Seq(
+        BigInt(0) -> "0x0",
+        BigInt(0xa) -> "0xa",
+        pow2(64) -> ("0x1" + "0" * 16),
+        (pow2(64) + 0xff) -> ("0x1" + "0" * 14 + "ff"),
+        (pow2(128) + 1) -> ("0x1" + "0" * 31 + "1"),
+        pow2(192) -> ("0x1" + "0" * 48),
+        pow2(255) -> ("0x8" + "0" * 63),
+        (pow2(192) + (BigInt("00ff00ff00ff00ff", 16) << 128) + 0xf) -> ("0x100ff00ff00ff00ff" + "0" * 31 + "f"),
+        MaxWord -> ("0x" + "f" * 64)
+      ).map((x, h) => row("C08", ToHexQuantity, x, str(h)))
 
   // C01–C12 (GT-1 part A §5; C10 is E22)
   private val cRows: Seq[Row] = Seq(
@@ -1073,7 +1144,11 @@ object UInt256DifferentialRows:
   yield r) ++ (for
     k <- 1 to 3
     n <- Seq(pow2(64 * k) - 1, pow2(64 * k), pow2(64 * k) + 1)
-  yield row("L02", ByteSize, n, int((n.bitLength + 7) / 8))) ++ Seq(
+    r <- Seq(
+      row("L02", ByteSize, n, int((n.bitLength + 7) / 8)),
+      row("L02", NumberOfLeadingZeros, n, int(256 - n.bitLength)) // T044
+    )
+  yield r) ++ Seq(
     row("L03", Add, (pow2(64) - 1, BigInt(1)), w(pow2(64))),
     row("L03", Add, (pow2(128) - 1, BigInt(1)), w(pow2(128))),
     row("L03", Add, (pow2(192) - 1, BigInt(1)), w(pow2(192))),

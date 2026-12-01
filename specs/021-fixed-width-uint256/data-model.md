@@ -98,6 +98,7 @@ predicate** for this check, so the two cannot drift apart (beacon, RP-2).
 | `fillingAdd` | add with carry; a carry out → `MaxValue` | C11 |
 | `slt`, `sgt`, `isZero`, `compare` | §1.3 | E32, E33, P12 |
 | `isValidInt` (new, S2) | `w1 == 0 && w2 == 0 && w3 == 0 && (w0 >>> 31) == 0` | O04, O05 |
+| `isNegative` (new, S2) | `w3 < 0L` (bit 255; RP-3, beacon). SAR's sign read; `toSign` is retired with it (T054) | E28 |
 | `toInt` | `w0.toInt & Int.MaxValue` (low 31 bits) | C01, P10 |
 | `toLong` | `w0 & Long.MaxValue` (low 63 bits) | C02, P10 |
 | `toByte` (new, S1) | `w0.toByte` | C03 |
@@ -113,7 +114,7 @@ predicate** for this check, so the two cannot drift apart (beacon, RP-2).
 | `toBigInt`, `uint256ToBigInt` | 32-byte big-endian magnitude → `new BigInteger(1, mag)` → `BigInt`; never negative | P05 |
 | `bytes` | 32 bytes, big-endian, from w3 down to w0, built per call into an `Array[Byte](32)` wrapped with `ByteString.fromArrayUnsafe` (the array is never retained; mithril C8) | C07, P06, P17 |
 | `toHexString` | `"0x"` + lowercase hex padded to an even length (0 → `"0x00"`) | C08, P08 |
-| `toHexQuantity` (new, S2) | `"0x"` + minimal lowercase hex (0 → `"0x0"`) | S0 trace goldens |
+| `toHexQuantity` (new, S2) | `"0x"` + minimal lowercase hex (0 → `"0x0"`); every limb below the most significant non-zero one is exactly 16 digits (RP-3, beacon) | C08 (T044's member rows), S0 trace goldens, `wide-limbs` (RP-3) |
 | `toString` = `toSignedDecString`, `toDecString` | signed or unsigned decimal through `toBigInt` | C09, P09 |
 
 *(Added at RP-2, forge change 6f.)* `apply(BigInt)`, `toUInt256` and `apply(ByteString)` mask or accept leading zeros.
