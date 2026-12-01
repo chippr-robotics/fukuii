@@ -833,11 +833,12 @@ case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
 case object SLOAD extends OpCode(0x54, 1, 1, _.G_sload) with StorageAccessGas with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val (offset, stack1) = state.stack.pop()
-    // EIP-7928: read once the access cost is paid, which is all SLOAD costs.
+    val key = offset.toBigInt // the storage boundary is BigInt (NG-3): converted once per method (spec 021 C12)
+    // EIP-7928: read once the access cost is paid, which is all SLOAD costs. The recorder takes the word.
     BlockAccessRecorder.slot(state.env.accessRecorder, state.ownAddress, offset)
-    val value = state.storage.load(offset)
+    val value = state.storage.load(key)
     val stack2 = stack1.push(UInt256(value))
-    state.withStack(stack2).addAccessedStorageKey(state.ownAddress, StorageKey(offset.toBigInt)).step()
+    state.withStack(stack2).addAccessedStorageKey(state.ownAddress, StorageKey(key)).step()
 
   protected def addressAndKey[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
@@ -866,15 +867,19 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     val eip1283Enabled = isEip1283Enabled(ethFork)
 
     val (Seq(offset, newValue), stack1) = state.stack.pop(2)
+    // The storage boundary is BigInt (NG-3): the key and the value are converted once per method (spec 021 C12).
+    val key = offset.toBigInt
+    val newBig = newValue.toBigInt
     // EIP-7928: the current-value read. Reaching `exec` means the full charge was paid, the pre-state part included.
+    // The recorder takes the word.
     BlockAccessRecorder.slot(state.env.accessRecorder, state.ownAddress, offset)
-    val currentValue = state.storage.load(offset)
+    val currentValue = state.storage.load(key)
 
     val refund: BigInt =
-      if state.config.amsterdamEnabled then amsterdamRefund(state, offset, newValue, currentValue)
+      if state.config.amsterdamEnabled then amsterdamRefund(state, key, newValue, newBig, currentValue)
       else if eip2200Enabled || eip1283Enabled then
-        val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
-        if currentValue != newValue.toBigInt then
+        val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
+        if currentValue != newBig then
           if originalValue == currentValue then // fresh slot
             if originalValue != 0 && newValue.isZero then state.config.feeSchedule.R_sclear
             else 0
@@ -887,7 +892,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
               else BigInt(0)
 
             val reset =
-              if originalValue == newValue.toBigInt then
+              if originalValue == newBig then
                 if UInt256(originalValue).isZero then state.config.feeSchedule.G_sset - state.config.feeSchedule.G_sload
                 else state.config.feeSchedule.G_sreset - state.config.feeSchedule.G_sload
               else BigInt(0)
@@ -895,9 +900,9 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
         else BigInt(0)
       else if newValue.isZero && !UInt256(currentValue).isZero then state.config.feeSchedule.R_sclear
       else 0
-    val updatedStorage = state.storage.store(offset, newValue)
+    val updatedStorage = state.storage.store(key, newBig)
     state
-      .addAccessedStorageKey(state.ownAddress, StorageKey(offset.toBigInt))
+      .addAccessedStorageKey(state.ownAddress, StorageKey(key))
       .withStack(stack1)
       .withStorage(updatedStorage)
       .refundGas(refund)
@@ -905,7 +910,9 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val (Seq(offset, newValue), _) = state.stack.pop(2)
-    val currentValue = state.storage.load(offset)
+    val key = offset.toBigInt // once per method (spec 021 C12)
+    val newBig = newValue.toBigInt
+    val currentValue = state.storage.load(key)
 
     val currentBlockNumber = state.env.blockHeader.number.value
     val etcFork = state.config.blockchainConfig.etcForkForBlockNumber(currentBlockNumber)
@@ -914,8 +921,8 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     val eip2200Enabled = isEip2200Enabled(etcFork, ethFork)
     val eip1283Enabled = isEip1283Enabled(ethFork)
 
-    if state.config.amsterdamEnabled then amsterdamVarGas(state, offset, newValue, currentValue)
-    else amsterdamFreeVarGas(state, offset, newValue, currentValue, eip2200Enabled, eip1283Enabled)
+    if state.config.amsterdamEnabled then amsterdamVarGas(state, key, newBig, currentValue)
+    else amsterdamFreeVarGas(state, key, newValue, newBig, currentValue, eip2200Enabled, eip1283Enabled)
 
   /** EIP-8038 SSTORE pricing: three independent components, of which only the first two are execution gas.
     *
@@ -931,18 +938,18 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     */
   private def amsterdamVarGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
-      offset: UInt256,
-      newValue: UInt256,
+      key: BigInt,
+      newBig: BigInt,
       currentValue: BigInt
   ): BigInt =
     if state.gas <= state.config.feeSchedule.G_callstipend then
       state.config.feeSchedule.G_callstipend + 1 // forces the OutOfGas branch in OpCode.execute
     else
-      val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
+      val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
       val writeCost: BigInt =
-        if newValue.toBigInt != currentValue && currentValue == originalValue then AmsterdamGas.StorageWrite
+        if newBig != currentValue && currentValue == originalValue then AmsterdamGas.StorageWrite
         else BigInt(0)
-      val accessCost = OpCode.storageAccessCost(state, state.ownAddress, StorageKey(offset.toBigInt))(
+      val accessCost = OpCode.storageAccessCost(state, state.ownAddress, StorageKey(key))(
         _ => 0,
         _.G_cold_sload,
         _.G_warm_storage_read
@@ -960,11 +967,12 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     */
   private def amsterdamRefund[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
-      offset: UInt256,
+      key: BigInt,
       newValue: UInt256,
+      newBig: BigInt,
       currentValue: BigInt
   ): BigInt =
-    val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
+    val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
     val newIsZero = newValue.isZero
     val currentIsZero = currentValue == 0
     val originalIsZero = originalValue == 0
@@ -975,7 +983,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       else BigInt(0)
 
     val writeRefund: BigInt =
-      if newValue.toBigInt == originalValue && newValue.toBigInt != currentValue then AmsterdamGas.StorageWrite
+      if newBig == originalValue && newBig != currentValue then AmsterdamGas.StorageWrite
       else BigInt(0)
 
     clearRefund + writeRefund
@@ -996,16 +1004,18 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     if !state.config.amsterdamEnabled then BigInt(0)
     else
       val (Seq(offset, newValue), _) = state.stack.pop(2)
-      val currentValue = state.storage.load(offset)
-      val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
+      val key = offset.toBigInt // once per method (spec 021 C12)
+      val currentValue = state.storage.load(key)
+      val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
       if originalValue == 0 && currentValue == 0 && !newValue.isZero then AmsterdamGas.GasStorageSet
       else if originalValue == 0 && currentValue != 0 && newValue.isZero then -AmsterdamGas.GasStorageSet
       else BigInt(0)
 
   private def amsterdamFreeVarGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
-      offset: UInt256,
+      key: BigInt,
       newValue: UInt256,
+      newBig: BigInt,
       currentValue: BigInt,
       eip2200Enabled: Boolean,
       eip1283Enabled: Boolean
@@ -1014,10 +1024,10 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       if eip2200Enabled && state.gas <= state.config.feeSchedule.G_callstipend then
         state.config.feeSchedule.G_callstipend + 1 // Out of gas error
       else if eip2200Enabled || eip1283Enabled then
-        if currentValue == newValue.toBigInt then // no-op
+        if currentValue == newBig then // no-op
           state.config.feeSchedule.G_sload
         else
-          val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
+          val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
           if originalValue == currentValue then // fresh slot
             if originalValue == 0 then state.config.feeSchedule.G_sset
             else state.config.feeSchedule.G_sreset
@@ -1027,7 +1037,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       else if UInt256(currentValue).isZero && !newValue.isZero then state.config.feeSchedule.G_sset
       else state.config.feeSchedule.G_sreset
 
-    originalCharge + OpCode.storageAccessCost(state, state.ownAddress, StorageKey(offset.toBigInt))(
+    originalCharge + OpCode.storageAccessCost(state, state.ownAddress, StorageKey(key))(
       _ => 0,
       _.G_cold_sload,
       _ => 0
