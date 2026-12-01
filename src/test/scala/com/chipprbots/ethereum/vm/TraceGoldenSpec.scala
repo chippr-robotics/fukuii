@@ -25,7 +25,9 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
   *   - the EIP-8037 shortfall on a CALL, and on an SSTORE after `exec` (the path S3's checkpoint restores);
   *   - a CALL whose child halts without REVERT, and one whose child reverts;
   *   - a mixed program: full-range arithmetic, memory, SHA3, storage, LOG, a nested CALL with input and output,
-  *     BALANCE.
+  *     BALANCE;
+  *   - (RP-3, beacon) stack words 2^64, 2^128 + 1 and one with an inner limb 0x00ff..., which `toHexQuantity` (S2)
+  *     must render exactly as `"0x" + toBigInt.toString(16)` did, in structLog and vmTrace.
   *
   * Each fixture runs on ETH mainnet at Osaka and on ETC at Spiral (the Amsterdam ones on Sepolia at Amsterdam), once
   * per format: structLog with memory capture off and on, callTracer, prestateTracer (default and diff mode), and the
@@ -126,6 +128,17 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
     Seq(PUSH1, 192, PUSH1, 0, RETURN)
   )
 
+  /** RP-3 (beacon): stack words whose hex quantity crosses the limbs. 2^64 and 2^128 + 1 have zero inner limbs, and the
+    * third word's w2 is 0x00ff00ff00ff00ff: an inner limb with leading zero digits that `toHexQuantity` must pad to 16.
+    */
+  private val innerLimb: BigInt = pow2(192) + (BigInt("00ff00ff00ff00ff", 16) << 128) + 0x0f
+  private val wideLimbs = program(
+    Seq(PUSH9, word(pow2(64)).drop(23)),
+    Seq(PUSH17, word(pow2(128) + 1).drop(15)),
+    Seq(PUSH32, word(innerLimb)),
+    Seq(ADD, ADD, PUSH1, 0, MSTORE, STOP)
+  )
+
   private val createPreflightOog = program(Seq(PUSH1, 0, PUSH1, 0, PUSH1, 0, CREATE, STOP))
 
   /** A value-bearing CALL to a dead account: EIP-8037's account-creation charge cannot be met. */
@@ -180,7 +193,8 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
         Fixture("create-initcode-limit", chain, config, hdr, createInitCodeLimit, gas = 1_000_000),
         Fixture("call-child-halts", chain, config, hdr, callChildHalts, gas = 200_000),
         Fixture("call-child-reverts", chain, config, hdr, callChildReverts, gas = 200_000),
-        Fixture("mixed", chain, config, hdr, mixed(hasMcopy), gas = 1_000_000, input = input64)
+        Fixture("mixed", chain, config, hdr, mixed(hasMcopy), gas = 1_000_000, input = input64),
+        Fixture("wide-limbs", chain, config, hdr, wideLimbs, gas = 100_000)
       )
     } ++ Seq(
       Fixture("create-preflight-oog", "eth-amsterdam", amsterdam, amsterdamHeader, createPreflightOog, gas = 100_000),
@@ -269,6 +283,7 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
         errorOf("call-child-halts", chain) shouldBe None
         errorOf("call-child-reverts", chain) shouldBe None
         errorOf("mixed", chain) shouldBe None
+        errorOf("wide-limbs", chain) shouldBe None
       }
     errorOf("create-preflight-oog", "eth-amsterdam") shouldBe Some("OutOfGas")
     errorOf("call-state-gas-shortfall", "eth-amsterdam") shouldBe Some("OutOfGas")

@@ -755,7 +755,10 @@ object UInt256DifferentialRows:
         pow2(63) -> 192,
         (pow2(64) - 1) -> 192,
         pow2(64) -> 191,
+        (pow2(64) + 1) -> 191, // RP-3 (beacon)
+        (pow2(128) - 1) -> 128, // RP-3
         pow2(128) -> 127,
+        (pow2(192) - 1) -> 64, // RP-3
         pow2(192) -> 63,
         pow2(255) -> 0,
         MaxWord -> 0

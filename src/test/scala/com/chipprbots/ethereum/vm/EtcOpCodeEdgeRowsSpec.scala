@@ -29,6 +29,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *   - F09: EXP's charged gas on every era, 10 per exponent byte to Homestead and 50 from EIP-160 on;
   *   - P23: NUMBER, GASLIMIT, DIFFICULTY, CHAINID and BASEFEE at ETC mainnet and Mordor magnitudes.
   *
+  * RP-3 added F10 (forge C12): SLOAD then SLOAD, and SLOAD then SSTORE, at Magneto, cold then warm.
+  *
   * Pins: today's values, captured on the pre-swap tree, unchanged through S1 to S4.
   */
 // scalastyle:off magic.number
@@ -103,6 +105,42 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
   test("F03 SSTORE on ETC below Phoenix, at Phoenix and at Magneto: gas, refund and storage root", UnitTest, VMTest) {
     EtcForkMatrix.Agharta.block should be < EtcForkMatrix.Phoenix.block
     assertGolden("spec021/etc-sstore.golden", sstoreTable)
+  }
+
+  // ── F10 (RP-3, forge C12) ─────────────────────────────────────────────────────────────────────────────────────
+
+  /** F10: S2 converts SLOAD's and SSTORE's key to `BigInt` once per method (C12). The key must reach the storage, the
+    * EIP-2929 warm set and the access recorder as the same slot, so a second access to it is warm: `SLOAD k; SLOAD k`
+    * and `SLOAD k; SSTORE k` on ETC Magneto, with keys on the sign bit and above it in every limb.
+    */
+  test("F10 SLOAD then SLOAD, and SLOAD then SSTORE, on ETC Magneto: cold then warm, keys 2^63, 2^255, 2^256-1", UnitTest, VMTest) {
+    val era = EtcForkMatrix.Magneto
+    val stored = u(pow2(255) + 0xabcd) // a value with the sign bit set
+    for key <- Seq(u(pow2(63)), u(pow2(255)), Max) do
+      val in = state(era.evmConfig, era.header, operands(key), world = withSlot(key, stored))
+      val first = SLOAD.execute(in)
+      withClue(s"SLOAD ${key.toHexString}, cold: ") {
+        first.error shouldBe None
+        words(first.stack) shouldBe Seq(stored)
+        (StartGas - first.gas) shouldBe 2100 // G_cold_sload
+        first.accessedStorageKeys should contain((Owner, StorageKey(key.toBigInt)))
+      }
+      withClue(s"SLOAD ${key.toHexString} again, warm: ") {
+        val second = SLOAD.execute(first.withStack(operands(key)))
+        second.error shouldBe None
+        words(second.stack) shouldBe Seq(stored)
+        (first.gas - second.gas) shouldBe 100 // G_warm_storage_read
+      }
+      withClue(s"SSTORE ${key.toHexString} after the SLOAD, warm: ") {
+        val written = SSTORE.execute(first.withStack(operands(key, u(1))))
+        written.error shouldBe None
+        (first.gas - written.gas) shouldBe 2900 // G_sreset = 5000 - G_cold_sload, no cold surcharge
+        written.gasRefund shouldBe 0
+        written.storage.load(key.toBigInt) shouldBe BigInt(1)
+        val reread = SLOAD.execute(written.withStack(operands(key)))
+        words(reread.stack) shouldBe Seq(u(1))
+        (written.gas - reread.gas) shouldBe 100
+      }
   }
 
   // ── F04 ────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -196,6 +196,24 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
         words(out.stack) shouldBe Seq(u(pow2(32) + 4), u(1))
         gasUsed(out) shouldBe 10
       }
+    // RP-3 (beacon): `isJumpDestination` tests `isValidInt` before `toInt`. Each of these reads 4 (or 2^31 - 1) in its
+    // low 31 bits or its low limb, so a guard on 31 bits, on w0 alone or a `>>> 32` slip would alias it to a
+    // destination; none is one. 2^31 - 1 is a valid Int but past the code.
+    for dest <- Seq(u(pow2(31) + 4), u(pow2(63) + 4), u(pow2(128) + 4), u(pow2(192) + 4), u(pow2(31) - 1)) do
+      for (chain, config, hdr) <- neutral do
+        def run(op: OpCode, stack: Stack): PS = op.execute(state(config, hdr, stack, code = code))
+        withClue(s"$chain, JUMP ${dest.toHexString} (RP-3): ") {
+          val out = run(JUMP, operands(dest))
+          out.error shouldBe Some(InvalidJump(dest))
+          words(out.stack) shouldBe Seq(dest)
+          gasUsed(out) shouldBe 8
+        }
+        withClue(s"$chain, JUMPI (${dest.toHexString}, 1) (RP-3): ") {
+          val out = run(JUMPI, operands(dest, u(1)))
+          out.error shouldBe Some(InvalidJump(dest))
+          words(out.stack) shouldBe Seq(dest, u(1))
+          gasUsed(out) shouldBe 10
+        }
     // The error's rendering, which structLog and the RPC error carry.
     InvalidJump(u(pow2(32) + 4)).toString shouldBe "InvalidJump(0x0100000004)"
     InvalidJump(Max).toString shouldBe "InvalidJump(0x" + "ff" * 32 + ")"
@@ -211,7 +229,8 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
     val first = blobhash(Zero)
     words(first.stack) shouldBe Seq(UInt256(hash))
     gasUsed(first) shouldBe 3
-    for index <- Seq(u(1), u(pow2(31)), u(pow2(32)), u(pow2(64)), Max) do
+    // 2^63, 2^128 and 2^192 (RP-3, beacon): the bound is `isValidInt` first, so no limb above w0 can alias index 0.
+    for index <- Seq(u(1), u(pow2(31)), u(pow2(32)), u(pow2(63)), u(pow2(64)), u(pow2(128)), u(pow2(192)), Max) do
       withClue(s"index ${index.toHexString}: ") {
         val out = blobhash(index)
         words(out.stack) shouldBe Seq(Zero)
@@ -477,6 +496,18 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
         config.calcMemCost(0, Zero, u(32)) shouldBe 3
         config.calcMemCost(0, Zero, u(1)) shouldBe 3
         config.calcMemCost(0, Zero, u(1024 * 1024)) shouldBe BigInt(3 * 32768 + 32768L * 32768 / 512)
+        // RP-3 (forge C9): an operand counts as >= 2^31 only by `!isValidInt`. A signed compare on w0, or a
+        // truncating `toInt`/`toLong`, reads 2^63 as negative or 0 and 2^32 as 0: each of these must stay the sentinel.
+        for (offset, size) <- Seq(
+            (u(pow2(63)), u(1)),
+            (u(1), u(pow2(63))),
+            (u(pow2(64) - 1), u(1)),
+            (u(pow2(32)), u(1)),
+            (u(1), u(pow2(32))),
+            (u(pow2(31) - 1), u(1))
+          )
+        do withClue(s"(${offset.toHexString}, ${size.toHexString}): ")(config.calcMemCost(0, offset, size) shouldBe Sentinel)
+        config.calcMemCost(0, u(pow2(31) - 33), u(32)) shouldBe BigInt("8796294348800") // ends at 2^31 - 1 exactly
       }
   }
 
