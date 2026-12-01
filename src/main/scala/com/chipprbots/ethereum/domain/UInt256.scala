@@ -107,7 +107,7 @@ object UInt256:
   implicit def bool2UInt256(b: Boolean): UInt256 = UInt256(b)
 
   /** The lowercase hex digits, for `toHexQuantity`. */
-  private[domain] val HexDigits: String = "0123456789abcdef"
+  private val HexDigits: String = "0123456789abcdef"
 
 /** Represents 256 bit unsigned integers with standard arithmetic, byte-wise operation and EVM-specific extensions.
   *

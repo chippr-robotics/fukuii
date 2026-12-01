@@ -2129,7 +2129,7 @@ case object MCOPY extends OpCode(0x5e, 3, 0, _.G_verylow):
     else
       // Word copy cost: G_copy (3) * ceil(size / 32)
       val copyCost = state.config.feeSchedule.G_copy * wordsForBytes(size)
-      // Memory expansion to max(src, dst) + size, computed in unbounded BigInt. `src + size` on UInt256 wraps
+      // Memory expansion to max(src, dst) + size, in a Long after the limb checks. `src + size` on UInt256 wraps
       // modulo 2^256: MCOPY(dst = 0, src = 2^256 - 1, size = 1) then priced as an expansion to 1 byte, the frame
       // did not run out of gas, and `memory.load` was handed an offset no Int can hold (EEST
       // `MCOPY_memory_expansion_cost[huge_*]`). go-ethereum: `memoryMcopy` → calcMemSize64(max(dst, src), size),

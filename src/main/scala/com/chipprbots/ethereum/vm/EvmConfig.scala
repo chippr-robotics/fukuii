@@ -33,7 +33,7 @@ object EvmConfig:
   private[vm] val MemCostSentinelBigInt: BigInt = MemCostSentinel.toBigInt
 
   /** [[MaxMemory]] as a `Long`, for `calcMemCost`'s sum. */
-  private val MaxMemoryLong: Long = Int.MaxValue.toLong
+  private val MaxMemoryLong: Long = MaxMemory.toLong
 
   /** returns the evm config that should be used for given block
     */
@@ -323,7 +323,7 @@ case class EvmConfig(
     *   gas cost
     */
   def calcMemCost(memSize: Long, offset: UInt256, dataSize: UInt256): BigInt =
-    // Spec 021 S7 (RP-3, forge C9), in the order the BigInt form had: (1) size zero, on the whole word, needs no
+    // Spec 021 S2 (RP-3, forge C9), in the order the BigInt form had: (1) size zero, on the whole word, needs no
     // memory; (2) an operand of 2^31 or more needs more than MaxMemory, decided by `isValidInt` on every limb (a
     // signed compare on w0 or a truncating `toInt` would read 2^63 or 2^32 as small, and a wrapping UInt256 `+`
     // turns (2^31, 2^256 - 2^31) into 0); (3) otherwise the sum fits a Long, and more than MaxMemory is the

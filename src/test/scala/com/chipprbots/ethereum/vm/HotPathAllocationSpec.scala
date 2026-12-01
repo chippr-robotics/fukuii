@@ -44,11 +44,15 @@ class HotPathAllocationSpec extends AnyFunSuite:
   /** Less than the smallest `BigInt`, 24 bytes (a `Long`-valued one, with no `BigInteger`): one conversion fails it. */
   private val NoBigInt: Double = 8.0
 
-  private val mx: com.sun.management.ThreadMXBean =
-    ManagementFactory.getThreadMXBean.asInstanceOf[com.sun.management.ThreadMXBean]
+  /** None on a JVM without HotSpot's bean (OpenJ9): the tests are then cancelled, not aborted at class load. */
+  private val mxOpt: Option[com.sun.management.ThreadMXBean] = ManagementFactory.getThreadMXBean match
+    case b: com.sun.management.ThreadMXBean => Some(b)
+    case _                                  => None
+
+  private def mx: com.sun.management.ThreadMXBean = mxOpt.get
 
   private def assumeMeasurable(): Unit =
-    assume(mx.isThreadAllocatedMemorySupported, "this JVM cannot measure per-thread allocation")
+    assume(mxOpt.exists(_.isThreadAllocatedMemorySupported), "this JVM cannot measure per-thread allocation")
     mx.setThreadAllocatedMemoryEnabled(true)
 
   /** Allocated bytes per call of `c`, over `n` calls after one warm-up pass. Results go to a sink. */
@@ -65,6 +69,25 @@ class HotPathAllocationSpec extends AnyFunSuite:
       i += 1
     val after = mx.getCurrentThreadAllocatedBytes
     (after - before).toDouble / n
+
+  /** The smallest per-call excess of `a` over `b` across `rounds` adjacent pairs, the order alternating each round.
+    * Comparing adjacent samples, not two independent minimums, keeps a JIT tier change between the last two samples
+    * from favouring one side: such a change costs one pair, and the minimum discards it.
+    */
+  private def pairedExcess(a: Call, b: Call, n: Int, rounds: Int): Double =
+    var best = Double.MaxValue
+    var round = 0
+    while round < rounds do
+      val diff =
+        if round % 2 == 0 then
+          val x = bytesPerCall(a, n)
+          x - bytesPerCall(b, n)
+        else
+          val y = bytesPerCall(b, n)
+          bytesPerCall(a, n) - y
+      best = best.min(diff)
+      round += 1
+    best
 
   private def budget(name: String, limit: Double)(c: Call): Unit =
     assumeMeasurable()
@@ -101,17 +124,11 @@ class HotPathAllocationSpec extends AnyFunSuite:
     assumeMeasurable()
     assert(JUMP.execute(farJump).pc == 5000)
     assert(JUMP.execute(nearJump).pc == 4)
-    // Alternated over rounds, the minimum of each: a single pass of each in turn measures the JIT's progress as well
-    // (the second loop runs better-compiled code), which is not what is asked.
-    var far = Double.MaxValue
-    var near = Double.MaxValue
-    var round = 0
-    while round < 4 do
-      far = far.min(bytesPerCall(_ => JUMP.execute(farJump)))
-      near = near.min(bytesPerCall(_ => JUMP.execute(nearJump)))
-      round += 1
-    info(f"JUMP 5000: $far%.1f, JUMP 4: $near%.1f bytes per call (minimum of 4 alternating rounds)")
-    assert(far - near <= NoBigInt, f"JUMP to 5000 allocates ${far - near}%.1f bytes more than JUMP to 4")
+    // Paired rounds, the order alternating: a single pass of each in turn measures the JIT's progress as well (the
+    // second loop runs better-compiled code), which is not what is asked.
+    val excess = pairedExcess(_ => JUMP.execute(farJump), _ => JUMP.execute(nearJump), Ops, rounds = 4)
+    info(f"JUMP 5000 over JUMP 4: $excess%.1f bytes per call (minimum of 4 paired rounds)")
+    assert(excess <= NoBigInt, f"JUMP to 5000 allocates $excess%.1f bytes more than JUMP to 4")
   }
 
   // ── calcMemCost ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -155,25 +172,19 @@ class HotPathAllocationSpec extends AnyFunSuite:
 
   /** Per word, the snapshot's cell (24) and the rendered list's cell (24), the hex string (a 66-character Latin-1
     * `String`, 24 + 16 + 66 bytes, rounded to 112) and its `JString` (16), plus the builder's 66-character buffer (16 +
-    * 132, rounded to 152): 328 bytes. Plus 32 of slack for what a non-empty stack adds once per render (the JSON
-    * array's own nodes), spread over the 16 words (T053: 338.7 and 343.4 in single passes, 328.0 as the minimum of
-    * rounds). A full-range `toBigInt` alone is about 150 bytes more per word (its 32-byte array, a `BigInteger` and its
-    * `int[8]`, the `BigInt`), before `BigInteger.toString(16)`; S1's renderer measured 2,985.
+    * 132, rounded to 152): 328 bytes. Plus 32 bytes of slack per word, about 10%, for what a non-empty stack adds once
+    * per render (the JSON array's own nodes), so the budget is 360 (T053: 338.7 and 343.4 in single passes, 328.0 as
+    * the minimum of rounds). A full-range `toBigInt` alone is about 150 bytes more per word (its 32-byte array, a
+    * `BigInteger` and its `int[8]`, the `BigInt`), before `BigInteger.toString(16)`; S1's renderer measured 2,985.
     */
-  private val RenderPerWord: Double = 24 + 24 + 112 + 16 + 152 + 32
+  private val RenderPerWord: Double = 328 + 32
 
   test("one structLog stack render: no BigInt per stack word", VMTest, AllocationTest) {
     assumeMeasurable()
     val n = Ops / 10
-    // The minimum of each over alternating rounds, as for JUMP: steady-state code, not the JIT's progress.
-    var full = Double.MaxValue
-    var empty = Double.MaxValue
-    var round = 0
-    while round < 3 do
-      full = full.min(bytesPerCall(_ => renderOneStep(fullStackState), n))
-      empty = empty.min(bytesPerCall(_ => renderOneStep(emptyStackState), n))
-      round += 1
-    val perWord = (full - empty) / fullWords.size
+    // Paired rounds, as for JUMP: steady-state code, not the JIT's progress.
+    val excess = pairedExcess(_ => renderOneStep(fullStackState), _ => renderOneStep(emptyStackState), n, rounds = 4)
+    val perWord = excess / fullWords.size
     info(f"structLog render: $perWord%.1f bytes per stack word (budget $RenderPerWord%.1f)")
     assert(perWord <= RenderPerWord, f"a structLog stack word costs $perWord%.1f bytes, over $RenderPerWord%.1f")
   }

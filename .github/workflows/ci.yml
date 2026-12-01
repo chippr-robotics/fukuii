@@ -118,6 +118,14 @@ jobs:
           scripts/spec021/test_check_no_closures.sh
           scripts/spec021/check_no_closures.sh
 
+      # Spec 021 DC-3, the bytecode half of the opcode check (S2 review): javap on ADD$ to CLZ$ and the op classes finds
+      # no BigInt outside baseGas and varGas. It catches the implicit UInt256 => BigInt conversion, which has no name in
+      # the source for check_uint256_bigint.sh to see. Its self-test (javac fixtures) runs first.
+      - name: Check the arithmetic opcodes reach no BigInt in bytecode (spec 021 DC-3)
+        run: |
+          scripts/spec021/test_check_opcode_no_bigint.sh
+          scripts/spec021/check_opcode_no_bigint.sh
+
       # The `formatCheck` alias in build.sbt (spec 020 PR 6b, #1656): scalafmtCheckAll on every module
       # (root, bytes, crypto, rlp, scalanet, scalanetDiscovery) and scalafixAll --check on root, bytes,
       # crypto and rlp. The root project does not aggregate the others, so a bare scalafmtCheckAll

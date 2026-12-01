@@ -173,6 +173,23 @@ $arithDecls
 // DC-3 end"
 case_ opcode-end-without-open 1 "$clean" "$cleanKernels" "$cleanOpCode
 // DC-3 end"
+# The S2 review bypasses (mithril 1a, 1b; beacon): a split fence, a fenced body that runs past `// DC-3 end`, and
+# the implicit conversion's name. (The nameless implicit form is the bytecode half's: check_opcode_no_bigint.sh.)
+case_ opcode-fence-split 1 "$clean" "$cleanKernels" "package com.chipprbots.ethereum.vm
+// DC-3 arithmetic
+$(printf '%s\n' "$arithDecls" | grep -v 'case object CLZ')
+// DC-3 end
+val between = 1
+// DC-3 arithmetic
+case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(v.numberOfLeadingZeros))
+// DC-3 end"
+case_ opcode-body-past-end 1 "$clean" "$cleanKernels" "package com.chipprbots.ethereum.vm
+// DC-3 arithmetic
+$(printf '%s\n' "$arithDecls" | grep -v 'case object CLZ')
+case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(v.numberOfLeadingZeros)):
+// DC-3 end
+  val big = BigInt(5).bitLength"
+case_ opcode-uint256ToBigInt 1 "$clean" "$cleanKernels" "$(inFence '  val bits = value.uint256ToBigInt.bitLength')"
 case_ stack-fenced-BigInt 1 "$clean" "$cleanKernels" "$cleanOpCode" "" "package com.chipprbots.ethereum.vm
 // DC-3 arithmetic
   def addInPlace(i: Int): Unit = words(i) = UInt256(words(i).toBigInt + 1)

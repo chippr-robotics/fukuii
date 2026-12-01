@@ -22,7 +22,10 @@
 #   src/main/scala/com/chipprbots/ethereum/vm/Stack.scala    (optional; its in-place kernels are fenced at S3)
 # opened by `// DC-3 arithmetic` and closed by `// DC-3 end`. In OpCode.scala the declarations of UnaryOp, BinaryOp,
 # TernaryOp and ShiftingOp, and the case objects ADD to CLZ, must each be inside such a region; one that is missing or
-# outside is a failure, so the fence cannot be dropped or shrunk. Gas is out of DC-3's scope (FeeSchedule's types are
+# outside is a failure; OpCode.scala has exactly one such fence, and an indented line after `// DC-3 end` that
+# continues a fenced declaration's body is a failure, so the fence cannot be dropped, split or shrunk. `uint256ToBigInt`
+# is caught like `toBigInt`. An implicit conversion has no name in the source, so the bytecode half
+# (check_opcode_no_bigint.sh) checks the compiled classes. Gas is out of DC-3's scope (FeeSchedule's types are
 # `BigInt`), so two gas forms are not usage: the type `FeeSchedule => BigInt`, and the `: BigInt` result of a
 # `baseGas` or `varGas` signature line. A body is never exempt.
 #
@@ -72,7 +75,7 @@ for f in "${files[@]}"; do
       }
       if (line ~ /^[[:space:]]*(\/\/|\/\*|\*)/) next          # a whole-line comment
       sub(/[[:space:]]\/\/.*$/, "", line)                     # a trailing comment
-      if (!open && (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /toBigInt/))
+      if (!open && (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /[tT]oBigInt/))
         fail("BigInt outside a DC-3 allow fence: " $0)
     }
     END {
@@ -115,6 +118,8 @@ for f in "${arith_files[@]}"; do
       line = $0
       if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 arithmetic[[:space:]]*$/) {
         if (open) fail("DC-3 arithmetic fence opened inside the fence opened at line " openAt)
+        fences++
+        if (n > 0 && fences > 1) fail("a second DC-3 arithmetic fence: OpCode.scala has exactly one, UnaryOp to CLZ")
         open = 1; openAt = NR; next
       }
       if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 end[[:space:]]*$/) {
@@ -123,6 +128,11 @@ for f in "${arith_files[@]}"; do
       }
       if (line ~ /^[[:space:]]*(\/\/|\/\*|\*)/) next          # a whole-line comment
       sub(/[[:space:]]\/\/.*$/, "", line)                     # a trailing comment
+      # The body of a declaration must not run past the fence that holds it: a column-0 line starts a
+      # declaration, and an indented line after `// DC-3 end` that belongs to a fenced declaration is a failure.
+      if (line ~ /^[^[:space:]]/) declFenced = open
+      else if (line !~ /^[[:space:]]*$/ && !open && declFenced)
+        fail("the body of a fenced declaration continues after DC-3 end: " $0)
       for (i = 1; i <= n; i++) {
         d = names[i]
         if (index(line, d) && match(line, "(^|[^A-Za-z0-9_])" d "([^A-Za-z0-9_]|$)")) {
@@ -134,7 +144,7 @@ for f in "${arith_files[@]}"; do
       # Gas is out of scope (DC-3): the base-gas function type, and a gas signature line, are not usage.
       gsub(/FeeSchedule[[:space:]]*=>[[:space:]]*BigInt/, "", line)
       if (line ~ /def[[:space:]]+(baseGas|varGas)[^A-Za-z0-9_]/) sub(/:[[:space:]]*BigInt[[:space:]]*=[[:space:]]*$/, ":=", line)
-      if (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /toBigInt/ ||
+      if (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /[tT]oBigInt/ ||
           line ~ /(^|[^A-Za-z0-9_])toSign([^A-Za-z0-9_]|$)/)
         fail("BigInt inside a DC-3 arithmetic fence: " $0)
     }

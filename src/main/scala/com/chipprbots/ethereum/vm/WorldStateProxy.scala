@@ -84,7 +84,7 @@ trait WorldStateProxy[WS <: WorldStateProxy[WS, S], S <: Storage[S]]:
     * word (spec 021 S2, P16).
     */
   def getBalance(address: Address): UInt256 =
-    getAccount(address).map(a => a.balance).getOrElse(UInt256.Zero)
+    getAccount(address).map(_.balance).getOrElse(UInt256.Zero)
 
   def transfer(from: Address, to: Address, value: UInt256): WS =
     if from == to || isZeroValueTransferToNonExistentAccount(to, value) then touchAccounts(from)
