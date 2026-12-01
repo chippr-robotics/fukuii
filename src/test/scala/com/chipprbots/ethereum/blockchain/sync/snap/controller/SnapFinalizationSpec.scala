@@ -125,6 +125,8 @@ private[snap] class StubSnapFinalizationState(
     with SnapStopApi:
 
   // SnapFinalizationState (chainDownloaderReplyAdapter is a constructor val)
+  def historyIntentAdapter: ActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded] =
+    notUsed("historyIntentAdapter")
   var chainDownloadComplete: Boolean = false
   var headerHold: Option[ByteString] = None
   var pathPublish: Option[(BigInt, ByteString)] = None

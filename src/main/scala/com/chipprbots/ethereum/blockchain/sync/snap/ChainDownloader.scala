@@ -242,6 +242,12 @@ class ChainDownloader private (
     case FetchBodies(hashes) =>
       fetchBodiesNow(hashes)
       Some(Behaviors.same)
+    // spec 018 C9 d5 (a), V-B6: the intent, written in this actor's own message, between its stores, which read the
+    // floor in theirs: nothing this downloader stores after it lands below the new floor
+    case RecordHistoryCutoff(cutoff, replyTo) =>
+      replyTo ! com.chipprbots.ethereum.db.storage.history.HistoryIntent
+        .write(appStateStorage, cutoff, ChainDownloader.IntentWriter)
+      Some(Behaviors.same)
     case _ => None
 
   /** Queues `hashes` at the front of the body queue, deferred or not, and dispatches soon: the bodies of the window
@@ -1905,6 +1911,14 @@ object ChainDownloader:
     * queued or on its way is passed over.
     */
   final case class FetchBodies(hashes: Seq[ByteString]) extends Command
+
+  /** Write a history cutoff, with the cursors raised (spec 018 C9 d5 (a), V-B6): on this actor's thread, so that no
+    * store of this downloader lands below the new floor after it, and acknowledged to `replyTo`.
+    */
+  final case class RecordHistoryCutoff(
+      cutoff: com.chipprbots.ethereum.db.storage.history.HistoryCutoff,
+      replyTo: TypedActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]
+  ) extends Command
   case class GetProgress(replyTo: TypedActorRef[Progress]) extends Command
 
   /** Discard the stored headers above `forkPoint`, a header of the stored chain, and download them again from there:
@@ -1939,6 +1953,9 @@ object ChainDownloader:
 
   // The all-peers-blacklisted warning at most once a minute.
   private val AllBlacklistedWarnIntervalMs: Long = 60000L
+
+  /** How an intent this downloader wrote is answered ([[RecordHistoryCutoff]]). */
+  val IntentWriter: String = "chain-downloader"
 
   // Internal — timer ticks
   private case object Dispatch extends Command

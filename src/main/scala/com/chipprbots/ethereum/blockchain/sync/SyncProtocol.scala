@@ -136,6 +136,16 @@ object SyncProtocol:
     */
   case object PivotOffTheBranch extends SyncProtocolMsg with SyncControllerReply
 
+  /** The intent write of a history cutoff (spec 018 C9 d5 (a), V-B6): SyncController routes it to the backfill
+    * downloader that is alive (SNAP's, through SNAPSyncController, or its own resumer), which writes it in its own
+    * message, between its stores; with none alive it writes it itself. `replyTo` hears when it is written, or why not.
+    */
+  final case class RecordHistoryCutoff(
+      cutoff: com.chipprbots.ethereum.db.storage.history.HistoryCutoff,
+      replyTo: org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]
+  ) extends SyncProtocolMsg
+      with SyncControllerReply
+
   /** Sent by NetworkPeerManagerActor to SyncController when a TD-PROXY-GAP is detected at peer handshake.
     * SyncController uses the peer's STATUS-message TD and block number to interpolate and write the correct cumulative
     * TD for the current best block, replacing the genesis-proxy value stored by SNAP finalization when no ETH68 peers

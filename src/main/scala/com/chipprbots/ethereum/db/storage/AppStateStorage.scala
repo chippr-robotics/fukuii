@@ -1229,6 +1229,27 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
       .and(put(Keys.BackfillBestBody, getBigInt(Keys.BackfillBestBody).max(under).toString))
       .and(put(Keys.BackfillBestReceipt, getBigInt(Keys.BackfillBestReceipt).max(under).toString))
 
+  /** The write that records a cutoff at a hand-off at `pivot` (spec 018 C9 d1a), for the hand-off's own batch, after
+    * its other cursor writes: the body and receipt cursors are no higher than the pivot and no lower than the block
+    * under the cutoff (V-B5), whatever an earlier write of the same batch set.
+    */
+  def recordPivotCutoff(cutoff: history.HistoryCutoff, pivot: BigInt): DataSourceBatchUpdate =
+    val under = cutoff.number - 1
+    def cursor(key: String): String = getBigInt(key).min(pivot).max(under).toString
+    put(Keys.HistoryCutoff, cutoff.encode)
+      .and(put(Keys.BackfillBestBody, cursor(Keys.BackfillBestBody)))
+      .and(put(Keys.BackfillBestReceipt, cursor(Keys.BackfillBestReceipt)))
+
+  @volatile private var historyPolicyInForce: history.HistoryPolicy = history.HistoryPolicy.KeepAll
+
+  /** The history policy this run resolved at start ([[history.HistoryStartup]]), `none` until then: what a SNAP
+    * hand-off and a checkpoint import read to know whether to record the pivot as the cutoff. Not stored: a datadir
+    * keeps its recorded cutoff, and the mode is the operator's for each run.
+    */
+  def historyPolicy: history.HistoryPolicy = historyPolicyInForce
+
+  def setHistoryPolicy(policy: history.HistoryPolicy): Unit = historyPolicyInForce = policy
+
   /** Clear all backfill cursors + target. A full reset — no code currently calls this on the "backfill just finished,
     * still-alive downloader may run again" path (see `removeBackfillTarget`); this remains for a genuine fresh-start
     * reset (e.g. a future admin/debug entry point).

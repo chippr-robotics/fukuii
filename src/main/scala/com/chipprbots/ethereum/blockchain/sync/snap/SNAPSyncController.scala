@@ -607,6 +607,11 @@ private class SNAPSyncControllerImpl(
   val chainDownloaderReplyAdapter: TypedActorRef[ChainDownloader.Done.type] =
     ctx.messageAdapter[ChainDownloader.Done.type](_ => ChainDownloaderDone)
 
+  /** Spec 018 C9 d1a: the answer to the history intent a re-SNAP's hand-off sent (`SnapFinalization.historySettled`).
+    */
+  val historyIntentAdapter: TypedActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded] =
+    ctx.messageAdapter[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded](HistoryCutoffRecorded.apply)
+
   def onStop(): Unit =
     stopSnapOnlySchedules()
     stopHeapWatchdog()
@@ -932,6 +937,10 @@ private class SNAPSyncControllerImpl(
     */
   def syncing(): Behavior[Command] =
     val syncingGuardArms: PartialFunction[Command, Behavior[Command]] = {
+      // spec 018 C9 d1a: before every guard, as the hand-off may be held for this very answer (the intent itself is
+      // routed in every state, by `withHistoryIntent`)
+      case HistoryCutoffRecorded(recorded) =>
+        onHistoryCutoffRecorded(recorded)
       // Path publish in flight: only its own messages and status/progress queries are served; stale SNAP responses,
       // tickers and peer churn are dropped (the publish is terminal — nothing here can change the anchored state).
       case PathPublishProgress(a, st) =>
@@ -1238,6 +1247,19 @@ object SNAPSyncController:
     * specific block, so re-SNAP can't re-select the same pivot that caused the stall.
     */
   final case class MinPivotBlock(minBlock: BigInt) extends Command
+
+  /** The intent write of a history cutoff, as SyncController routes it (spec 018 C9 d5 (a), V-B6): handed to this
+    * sync's chain downloader when it has one, written here otherwise; `replyTo` is told either way.
+    */
+  final case class RecordHistoryCutoff(
+      cutoff: com.chipprbots.ethereum.db.storage.history.HistoryCutoff,
+      replyTo: org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]
+  ) extends Command
+
+  /** The acknowledgement of the intent this sync's hand-off sent ([[SyncProtocol.RecordHistoryCutoff]]). */
+  final private[snap] case class HistoryCutoffRecorded(
+      recorded: com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded
+  ) extends Command
 
   /** Bootstrap-by-hash variant of `StartRegularSyncBootstrap`. Used when the CL drives sync and we know the head hash
     * but not its block number — `PivotHeaderBootstrap` then fetches by `GetBlockHeaders(Right(hash))`. Closes #1207.
@@ -1571,7 +1593,7 @@ object SNAPSyncController:
   )(implicit ec: ExecutionContext): Behavior[Command] =
     Behaviors.setup[Command] { ctx =>
       Behaviors.withTimers[Command] { timers =>
-        new SNAPSyncControllerImpl(
+        val impl = new SNAPSyncControllerImpl(
           ctx,
           timers,
           blockchainReader,
@@ -1597,7 +1619,8 @@ object SNAPSyncController:
           headerChainCheck,
           peerScoringManager,
           handoff
-        ).start() // #1378: start() arms the 5s PollHandshakedPeers timer that populates the
+        )
+        impl.withHistoryIntent(impl.start()) // #1378: start() arms the 5s PollHandshakedPeers timer that populates the
         //          controller's peerListHelper. Calling startSnapSync() directly bypasses it,
         //          leaving snapPeersForPivot permanently empty → pivot never selected.
         //          Reverted by #1384's stale-base clobber; restored.

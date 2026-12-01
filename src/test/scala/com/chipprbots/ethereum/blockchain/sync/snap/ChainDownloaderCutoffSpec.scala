@@ -340,6 +340,30 @@ class ChainDownloaderCutoffSpec
       h.stop()
     }
 
+    // spec 018 T334 / T342 (C9a PR4; d5 (a), V-B6): the intent, written in the downloader's own message and answered
+    it should s"write a history intent in its own message, answer it, and drop a body answered below it after ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
+      val h = new Harness(pathLive, 12, headersStored = true)
+      h.start()
+      val asked = h.nextRequest()
+      asked.hashes shouldBe h.hashesOf(1 to 3)
+      val answers = TestProbe()
+      val cutoff = atBlock(6)(h)
+      h.downloader ! ChainDownloader.RecordHistoryCutoff(
+        cutoff,
+        answers.ref.toTyped[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]
+      )
+      answers.expectMsg(
+        5.seconds,
+        com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded(cutoff, ChainDownloader.IntentWriter, None)
+      )
+      h.appState.getHistoryCutoff() shouldBe Some(cutoff)
+      h.appState.getBackfillBestBody() shouldBe BigInt(5)
+      h.answerBodies(asked)
+      h.nextRequest().hashes shouldBe h.hashesOf(4 to 6)
+      (1 to 3).foreach(n => h.bodyStored(n) shouldBe false)
+      h.stop()
+    }
+
     it should s"keep a body asked for ahead of the rest (the ancestor window) and the pivot's body below the floor ${EphemOnLayout.name(pathLive)}" taggedAs UnitTest in {
       val h = new Harness(pathLive, 12, headersStored = true)
       // the window below the pivot (12), asked for ahead of the queue (FetchBodies, as SNAP's finalisation sends it)

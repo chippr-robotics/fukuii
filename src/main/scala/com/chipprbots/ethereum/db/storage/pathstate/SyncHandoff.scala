@@ -83,6 +83,10 @@ final class SyncHandoff(
     * @param cleanDecision
     *   whether the heal decided cleanly on the pivot's root. Without that, the marker that says "present means
     *   complete" goes, in the same write (spec 022 T043)
+    * @param history
+    *   `pivot`'s history cutoff and its cursors (spec 018 C9 d1a,
+    *   [[com.chipprbots.ethereum.db.storage.history .PivotCutoff.handOffRecords]]), written last in the same synced
+    *   write
     * @return
     *   whether the marker stood and was removed
     * @throws IllegalStateException
@@ -94,7 +98,8 @@ final class SyncHandoff(
       weight: ChainWeight,
       storageRecoveryDone: Boolean,
       bytecodeRecoveryDone: Boolean,
-      cleanDecision: Boolean
+      cleanDecision: Boolean,
+      history: Option[DataSourceBatchUpdate] = None
   ): Boolean =
     val hash = pivot.hash.value
     val number = pivot.number.value
@@ -111,7 +116,9 @@ final class SyncHandoff(
       // the sync after an escalation took its pivot where it was to (B-307): the next sync is bound by nothing
       .and(appState.removePivotOnBranch())
     val unmarked = !cleanDecision && appState.isSnapHealInvariantPresent()
-    val batch = if unmarked then records.and(appState.clearSnapHealInvariant()) else records
+    val marked = if unmarked then records.and(appState.clearSnapHealInvariant()) else records
+    // `pivot`'s history cutoff (spec 018 C9 d1a), last: its cursors are the ones that stand
+    val batch = history.fold(marked)(marked.and(_))
     state.commitHandoff(BlockRef(hash, number, pivot.stateRoot.value), Some(batch))
     unmarked
 
@@ -130,8 +137,14 @@ final class SyncHandoff(
     * @throws IllegalStateException
     *   as [[PathStateStorage.commitHandoff]]
     */
-  def commitCheckpoint(c: BlockHeader, records: DataSourceBatchUpdate): Unit =
+  def commitCheckpoint(
+      c: BlockHeader,
+      records: DataSourceBatchUpdate,
+      history: Option[DataSourceBatchUpdate] = None
+  ): Unit =
     trimIndexAbove(c.number.value)
-    // the header download's cursors of a SNAP run this import replaced go no higher than the checkpoint, as for a pivot
-    val withCursors = records.and(appState.backfillCursorsAtMost(c.number.value, c.hash.value))
+    // the header download's cursors of a SNAP run this import replaced go no higher than the checkpoint, as for a pivot;
+    // `pivot`'s history cutoff (spec 018 C9 d1a) last, so its cursors are the ones that stand
+    val clamped = records.and(appState.backfillCursorsAtMost(c.number.value, c.hash.value))
+    val withCursors = history.fold(clamped)(clamped.and(_))
     state.commitHandoff(BlockRef(c.hash.value, c.number.value, c.stateRoot.value), Some(withCursors))

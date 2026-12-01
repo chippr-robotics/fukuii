@@ -1090,7 +1090,10 @@ abstract class BaseNode extends Node:
         blockchainConfig,
         storagesInstance.storages.appStateStorage,
         n => blockchainReader.getBlockHeaderByNumber(n),
-        fullSyncCertain = !syncConfig.doSnapSync
+        fullSyncCertain = StdNode.fullSyncCertain(
+          syncConfig.doSnapSync,
+          checkpointImport = syncConfig.checkpointSyncFile.isDefined || syncConfig.checkpointSyncUrl.isDefined
+        )
       )
       .foreach(message => throw StdNode.startupRefusal(message))
 
@@ -1212,6 +1215,11 @@ object StdNode:
           nowSeconds = nowSeconds
         )
         HistoryStartup.run(policy, appState, facts)
+
+  /** Whether this node is certain to sync from genesis, so that `pivot` has no pivot (spec 018 C9 d1a): SNAP off and no
+    * checkpoint import configured (an import records its block as the pivot).
+    */
+  def fullSyncCertain(doSnapSync: Boolean, checkpointImport: Boolean): Boolean = !doSnapSync && !checkpointImport
 
   /** The refusal to start, for the caller (`Fukuii.run`, or one instance of the multi-instance runtime) to report. */
   def startupRefusal(message: String): EngineApiStartupRefusal = new EngineApiStartupRefusal(message)
