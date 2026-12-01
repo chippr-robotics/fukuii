@@ -115,7 +115,7 @@ object HeaderChainCheck:
     * An anchored cutoff (`pivot`'s, or a checkpoint import's) is not a configured point but this node's record of where
     * its last hand-off was (spec 018 C9 d1a): a re-SNAP onto a heavier branch that forks below it downloads that
     * branch's headers through the anchor's height before its hand-off re-anchors it
-    * ([[com.chipprbots.ethereum.db.storage.history .PivotCutoff]]). Fork choice decides the chain, not the record:
+    * ([[com.chipprbots.ethereum.db.storage.history.PivotCutoff]]). Fork choice decides the chain, not the record:
     * refusing those headers would blacklist every peer that serves the heavier chain and hold the hand-off for ever. So
     * it is never off an anchored cutoff.
     */

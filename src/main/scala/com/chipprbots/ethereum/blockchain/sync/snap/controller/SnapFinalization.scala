@@ -752,8 +752,8 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
 
   // ---- `pivot`'s history cutoff at the hand-off (spec 018 C9 decision 1a) ----
 
-  /** Whether the history cutoff the hand-off at this pivot depends on is settled. A raise ([[PivotCutoff.AtHandOff
-    * .Raise]]: a re-SNAP whose range from the recorded cutoff to this pivot is not held, with `pivot`) is written
+  /** Whether the history cutoff the hand-off at this pivot depends on is settled. A raise
+    * ([[PivotCutoff.AtHandOff.Raise]]: a re-SNAP whose range from the recorded cutoff to this pivot is not held, with `pivot`) is written
     * first, through the intent: sent to the parent, which routes it to this sync's chain downloader (V-B6), and held
     * for on the header hold's tick until it is on disk. So a kill between the intent and the hand-off leaves a datadir
     * that resumes: the cutoff raised, SNAP not done, and the next hand-off at this pivot finds nothing more to write.

@@ -85,7 +85,7 @@ final class SyncHandoff(
     *   complete" goes, in the same write (spec 022 T043)
     * @param history
     *   `pivot`'s history cutoff and its cursors (spec 018 C9 d1a,
-    *   [[com.chipprbots.ethereum.db.storage.history .PivotCutoff.handOffRecords]]), written last in the same synced
+    *   [[com.chipprbots.ethereum.db.storage.history.PivotCutoff.handOffRecords]]), written last in the same synced
     *   write
     * @return
     *   whether the marker stood and was removed
