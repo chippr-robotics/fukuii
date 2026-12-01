@@ -9,8 +9,8 @@ package com.chipprbots.ethereum.domain
   * '''Inline kernels''' (§2.1) take limbs and hand the four result limbs to an `inline` continuation `k`, which Scala 3
   * beta-reduces at the call site: `UInt256` passes `new UInt256(_, _, _, _)`, the word stack four array stores. No
   * closure survives compilation (R-1, checked by `scripts/spec021/check_no_closures.sh`). Kernel-shape rules (mithril
-  * C5): a kernel never passes a lambda to another kernel, a continuation never assigns a captured `var`, and no kernel
-  * uses `boundary`, a by-name argument or `for`.
+  * C5): an inline kernel never passes a lambda to another kernel, a continuation never assigns a captured `var`, and no
+  * kernel uses `boundary`, a by-name argument or `for`.
   *
   * '''Array kernels''' (§2.2, §3) are ordinary methods over one fixed scratch of [[ScratchLimbs]] limbs: Knuth's
   * Algorithm D and the 512-bit MULMOD, ADDMOD and EXP built on it and on the inline kernels.
@@ -252,7 +252,7 @@ private[ethereum] object UInt256Kernels:
   inline def sgt(a0: Long, a1: Long, a2: Long, a3: Long, b0: Long, b1: Long, b2: Long, b3: Long): Boolean =
     compareS(a0, a1, a2, a3, b0, b1, b2, b3) > 0
 
-  inline def eq(a0: Long, a1: Long, a2: Long, a3: Long, b0: Long, b1: Long, b2: Long, b3: Long): Boolean =
+  inline def eqLimbs(a0: Long, a1: Long, a2: Long, a3: Long, b0: Long, b1: Long, b2: Long, b3: Long): Boolean =
     a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3
 
   inline def isZero(a0: Long, a1: Long, a2: Long, a3: Long): Boolean = (a0 | a1 | a2 | a3) == 0L
@@ -491,6 +491,17 @@ private[ethereum] object UInt256Kernels:
     s(Vn + 1) = v1
     s(Vn + 2) = v2
     s(Vn + 3) = v3
+
+  /** Writes the two's-complement negation of a0..a3 into s[off, off + 4): the |a| of SDIV and SMOD. An ordinary method,
+    * so the continuation below is the only lambda and is beta-reduced into it.
+    */
+  def setNeg(s: Array[Long], off: Int, a0: Long, a1: Long, a2: Long, a3: Long): Unit =
+    neg(a0, a1, a2, a3) { (r0, r1, r2, r3) =>
+      s(off) = r0
+      s(off + 1) = r1
+      s(off + 2) = r2
+      s(off + 3) = r3
+    }
 
   /** Writes a dividend into `un` [0, 4). */
   inline def setDividend(s: Array[Long], u0: Long, u1: Long, u2: Long, u3: Long): Unit =

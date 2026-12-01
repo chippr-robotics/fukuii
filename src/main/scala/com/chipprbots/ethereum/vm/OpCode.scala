@@ -589,7 +589,7 @@ case object SAR extends OpCode(0x1d, 2, 1, _.G_verylow) with ConstGas with Stack
     val (Seq(shift, value), remainingStack) = state.stack.pop(2)
 
     val result =
-      if shift.isWideShift then if value.toSign >= 0 then Zero else UInt256(-1)
+      if shift.isWideShift then if value.w3 >= 0L then Zero else UInt256(-1)
       else value.sshift(shift)
 
     remainingStack.push(result)

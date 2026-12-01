@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.domain
 
 import org.apache.pekko.util.ByteString
 
+import scala.annotation.compileTimeOnly
 import scala.language.implicitConversions
 
 // scalastyle:off number.of.methods
@@ -215,6 +216,13 @@ final class UInt256 private[domain] (
 
   // EVM-specific arithmetic
 
+  /** Retired (spec 021 D1, P15): use [[div]]. Kept as a compile-time error so a leftover `a / b` on two words cannot
+    * resolve through the implicit conversion to `BigInt./`, which neither wraps mod 2^256 nor gives `Zero` on a zero
+    * divisor.
+    */
+  @compileTimeOnly("UInt256./ is retired (spec 021 D1): use div, which gives Zero on a zero divisor")
+  def /(that: UInt256): UInt256 = div(that)
+
   /** DIV: divisor zero gives `Zero` (E04, E05, E11, L07–L09, L12). */
   def div(that: UInt256): UInt256 =
     if that.isZero then Zero
@@ -235,21 +243,9 @@ final class UInt256 private[domain] (
       val negB = that.w3 < 0L
       val un = UInt256Kernels.Un
       val vn = UInt256Kernels.Vn
-      if negA then
-        UInt256Kernels.neg(w0, w1, w2, w3) { (r0, r1, r2, r3) =>
-          s(un) = r0
-          s(un + 1) = r1
-          s(un + 2) = r2
-          s(un + 3) = r3
-        }
+      if negA then UInt256Kernels.setNeg(s, un, w0, w1, w2, w3)
       else UInt256Kernels.setDividend(s, w0, w1, w2, w3)
-      if negB then
-        UInt256Kernels.neg(that.w0, that.w1, that.w2, that.w3) { (r0, r1, r2, r3) =>
-          s(vn) = r0
-          s(vn + 1) = r1
-          s(vn + 2) = r2
-          s(vn + 3) = r3
-        }
+      if negB then UInt256Kernels.setNeg(s, vn, that.w0, that.w1, that.w2, that.w3)
       else UInt256Kernels.setDivisor(s, that.w0, that.w1, that.w2, that.w3)
       UInt256Kernels.udivrem(s, un, 4, storeQ = true)
       val q = UInt256Kernels.Qt
@@ -273,21 +269,9 @@ final class UInt256 private[domain] (
       val negA = w3 < 0L
       val un = UInt256Kernels.Un
       val vn = UInt256Kernels.Vn
-      if negA then
-        UInt256Kernels.neg(w0, w1, w2, w3) { (r0, r1, r2, r3) =>
-          s(un) = r0
-          s(un + 1) = r1
-          s(un + 2) = r2
-          s(un + 3) = r3
-        }
+      if negA then UInt256Kernels.setNeg(s, un, w0, w1, w2, w3)
       else UInt256Kernels.setDividend(s, w0, w1, w2, w3)
-      if that.w3 < 0L then
-        UInt256Kernels.neg(that.w0, that.w1, that.w2, that.w3) { (r0, r1, r2, r3) =>
-          s(vn) = r0
-          s(vn + 1) = r1
-          s(vn + 2) = r2
-          s(vn + 3) = r3
-        }
+      if that.w3 < 0L then UInt256Kernels.setNeg(s, vn, that.w0, that.w1, that.w2, that.w3)
       else UInt256Kernels.setDivisor(s, that.w0, that.w1, that.w2, that.w3)
       UInt256Kernels.udivrem(s, un, 4, storeQ = false)
       if negA then UInt256Kernels.neg(s(un), s(un + 1), s(un + 2), s(un + 3))(new UInt256(_, _, _, _))
@@ -363,7 +347,7 @@ final class UInt256 private[domain] (
   // standard methods
   override def equals(that: Any): Boolean = // §3h: FORGE-confirmed — java.lang.Object.equals signature is fixed by JVM
     that match
-      case that: UInt256 => UInt256Kernels.eq(w0, w1, w2, w3, that.w0, that.w1, that.w2, that.w3)
+      case that: UInt256 => UInt256Kernels.eqLimbs(w0, w1, w2, w3, that.w0, that.w1, that.w2, that.w3)
       // DC-3 allow: equals
       case other => other == toBigInt // the cooperative branch, asymmetric, as before spec 021 (S6)
       // DC-3 end
