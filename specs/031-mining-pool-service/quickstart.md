@@ -45,6 +45,9 @@ Gate: every case passes, or its defect is filed and judged non-blocking. Record 
 | Q10 | US3 | Two workers for 1 h | `pool_workers` counts match miner-side counts within one interval |
 | Q11 | SC-002 | Mordor: one Etchash ASIC and one NiceHash rental pointed at the node, no proxy | Shares accepted from both; any found block pays the login address |
 | Q12 | SC-007 | `testEssential` with stratum off | Baseline unchanged |
+| Q13 | FR-060/061, SC-009 | Open the TUI on the Q2 node at 80×24, 100×32 and 140×45; open it on a Sepolia node | Mining view (key `0`) at every tier; Overview stratum row; no Mining view on Sepolia |
+| Q14 | FR-062/064, SC-010 | Repeat Q7 (flood) and inject an orphan on a dev chain (a competing longer branch) | TUI alerts within 1 min; `fukuii-stratum.json` share and block panels cross the same thresholds |
+| Q15 | FR-063 | From the Ops view: ban the flooder, kick a session, drain, then resume | Same effect as `admin_stratumBan`; drain refuses new connections while sessions finish; each in the action log |
 
 ## R2 scenarios
 
@@ -55,3 +58,4 @@ Gate: every case passes, or its defect is filed and judged non-blocking. Record 
 | Q22 | FR-036 | PPS with reserve below the floor | Accrual refused with a reason; resumes when funded |
 | Q23 | FR-037 | Kill `fukuii rewards` after signing, before the receipt (Mordor) | On restart, reconciled by nonce/receipt; no double payment |
 | Q24 | FR-030/031 | Two stratum nodes feed one rewards service; restart either | No double count; per-node cursors resume |
+| Q25 | FR-064/066, SC-009/010 | Rewards service with `/metrics` scraped; kill its consumer; set PPS reserve below floor | `fukuii-pool-rewards.json` shows the lag, then accrual paused with reserve and floor; every panel has data |

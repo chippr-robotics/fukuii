@@ -261,7 +261,14 @@ facts.
   - ban count.
 - Per-worker metrics are **not** labelled by worker; label cardinality would explode. Per-worker data is served via
   `pool_workers`.
-- The TUI `MiningPanel` (`console/panels/MiningPanel.scala`) gains stratum rows via `MiningSample`.
+- The TUI `MiningPanel` (`console/panels/MiningPanel.scala`) gains a stratum summary row via `MiningSample`.
+- A dedicated TUI Mining view (key `0`, which is unbound today) carries the detail, and Grafana gets two dashboards.
+  The full list of metrics, panels, alerts and actions is `contracts/observability.md`.
+- Per-login series are opt-in and capped (default 200, overflow folded into `other`) for farms that want per-rig
+  Grafana charts.
+- The TUI reads the node in-process like its other readers (`TuiStatusProbe`), not over `pool_*` RPC.
+- R2's metrics are served by its own listener and added to `ExposedMetricNames`, so
+  `GrafanaDashboardMetricNamesSpec` covers both dashboards.
 
 ## R-17 R2 packaging: same jar, separate process
 
