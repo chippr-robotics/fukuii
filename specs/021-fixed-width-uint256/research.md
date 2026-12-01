@@ -243,6 +243,11 @@ are the same (S2).
 **Pins**: P12 (2²⁵⁵ > 2²⁵⁵−1), and the EIP-7928 block access list sort (`ledger/BlockAccessListBuilder.scala:96,99`),
 which must stay unsigned.
 
+**Outcome (T036, 2026-12-01).** No `given Ordering[UInt256]`: `Ordering.ordered` supplies the unsigned instance
+through `compare`, and the BlockAccessList sorts (`sortBy(_._1)`, `.sorted`) compile and resolve to it. **`derives
+CanEqual` is dropped**: on Scala 3.9.0, `javap -p` on `UInt256$.class` showed `derived$CanEqual$lzy1`,
+`derived$CanEqual$lzyINIT1` and a `LazyVals` handle, and `check_no_closures.sh` failed on them. The class has neither.
+
 ## R-8 OQ-3: the storage boundary stays `BigInt`, and is measured
 
 **Decision.**
@@ -815,8 +820,8 @@ copies the whole materialised memory. §B row 4's memory-dense fixture shows tha
 - The string renderers.
 - `equals`' cooperative branch.
 - `toSign` (S1 to T054 only; removed with SAR's move to `isNegative`). *(Added at RP-2.)* It is fenced
-  `// DC-3 allow: toSign` … `// DC-3 end` at T037, and the fence also covers the constants it uses (`Modulus`,
-  `MaxSignedValue`). Any `BigInt` constant left outside a fence (for example `Mask`, or `Modulus` if anything other than `toSign` still uses it) fails the domain half, so
+  `// DC-3 allow: toSign` … `// DC-3 end` at T037, and the fence also covers the constants it uses (`Modulus`; T035's
+  `toSign` reads the sign bit, so `MaxSignedValue` went with `signedN`). Any `BigInt` constant left outside a fence (for example `Mask`, or `Modulus` if anything other than `toSign` still uses it) fails the domain half, so
   it goes with the limb rewrite of `apply(BigInt)`. The opcode-half check (T046) fails if any `toSign` fence or this
   allow-list entry remains after T054.
 
@@ -885,5 +890,12 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 14 | S4 memory differential: sequences / operations / differences / wall time | — | — | — | — | |
 | 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | | |
 | 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | | |
+
+*(T033, 2026-12-01, a note, not a gate.)* `javap -c` bytecode length of each `UInt256` member after T035, on Scala
+3.9.0 (HotSpot inlines a hot method up to `FreqInlineSize` = 325 bytes): `+` 159, `-` 171, **`*` 364**, `&` / `|` / `^`
+58, `unary_-` 106, `unary_~` 52, `<<` / `>>` 255, `sshift` 309, `signExtend` 256, `getByte` 134, `fillingAdd` 213,
+`compare` 106, `slt` / `sgt` 119, `isZero` 30, `byteSize` 95, `div` 91, `mod` 90, `**` 75, `addmod` / `mulmod` 110,
+**`sdiv` 566**, **`smod` 548**, `equals` 89, `hashCode` 154, `toBigInt` 64, `bytes` 11 (+ `toByteArray` 89). The three
+over 325 are candidates for S2's measurement, not for a change here.
 
 *(Reading the 2026-11-30 Sepolia catch-up profile, GT-1 part B §8a and §13 item 6, recorded at RP-2 on 2026-12-01: its `ByteUtils.toBigInt` and `BigInt <<` frames from `UInt256.apply(ByteString)` (MLOAD, CALLDATALOAD, SHA3, EXTCODEHASH, `Address.toUInt256`) are **S1's own target** (R-6's big-endian limb fold), not a T-005 item, so rows 4–8 at S1's tip include that saving. The same frames from the precompiles and `Fp` are NG-6, the RLP decoder's fold is outside 021, and `ProgramState.copy` is R-17's residual cost (row 11). The profile is Sepolia; S8 is judged on the ETC ranges.)*

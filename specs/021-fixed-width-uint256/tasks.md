@@ -186,7 +186,7 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
   - an `smod` property, and SDIV(−2²⁵⁵, −1);
   - replace the `"/"` test, which exercises `*`.
   - **Done (2026-11-25, `fix/spec021-s1-preswap`):** the `"/"` test is replaced by `MaxValue.div(2)` = 2²⁵⁵−1, the P15 constant that T032 puts in place of `MaxValue / 2`. `/` itself stays untested: it is retired at T032 (D1).
-- [ ] T028 [US1] Add two CI steps to .github/workflows/ci.yml (depends on T026, T030):
+- [x] T028 [US1] Add two CI steps to .github/workflows/ci.yml (depends on T026, T030):
   - the full GT-2 suite, nightly and on PRs touching M/domain/UInt256* or M/vm/;
   - `scripts/spec021/check_uint256_bigint.sh`, on every PR.
   - **Partly done (2026-11-25, `fix/spec021-s1-preswap`):**
@@ -196,6 +196,9 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
     - Widen the full-suite step's path regex to include `scripts/spec021/` and `UInt256AllocationSpec`.
     - Record in this task that the step is PR-only, so a direct push to `staging` is not covered; the nightly `uint256-differential` job is the backstop.
     - Record the added PR time: up to ~8 minutes on every PR touching `vm/` or `UInt256*`, in the required job. Accepted.
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** the path regex also matches `UInt256AllocationSpec` and
+    `scripts/spec021/`; the ci.yml comment says the step is PR-only, with the nightly `uint256-differential` job as the
+    backstop for a direct push to `staging`.
 
 ### Failing-first tests (red on the `BigInt` type)
 
@@ -211,6 +214,11 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
     - Reference `UInt256Kernels.ScratchLimbs`, never the literal 26 (D/data-model.md §2.2). If T034 needs more scratch, it stops: the layout is a data-model change that needs a re-sign, and the budget is recomputed as 48 + 16 + 8 × limbs, never loosened.
     - Assert mithril's three checks: (i) the kernels run on an array of exactly `ScratchLimbs` limbs over the worst-case shapes (8-by-1, 8-by-2 and 8-by-4 mulmod; 4-by-1; 4-by-4; normalisation shift 0 and 63; L07's add-back), so any out-of-bounds index throws and fails; (ii) a scratch pre-filled with garbage gives the same results as a fresh one; (iii) 48 + 224 = 272 ≤ 288.
     - Tag every budget test `VMTest, AllocationTest` (`AllocationTest` added in T/testing/Tags.scala), and add `-l AllocationTest` to ci.yml's Coverage root run only, next to `-l DifferentialTest`. It stays in `testEssential` and `testStandard`. No run-time `assume` or property guard (D/research.md R-12).
+  - **Done (2026-12-01, `fix/b049-s1-limbs`, in T035's commit):** `ScratchLimbs` comes from `UInt256Kernels`; the
+    three checks run the array kernels directly on an exact-size scratch over the named shapes (8-by-1, 8-by-2 and
+    8-by-4 MULMOD, 4-by-1 and 4-by-4 division, shifts 0 and 63, L07, L11, a full EXP), on four garbage fills against a
+    fresh scratch, and on 2,000 generated operand sets on a random-garbage scratch against `BigInt`; and 272 ≤ 288 is
+    asserted. The eight budgets carry `AllocationTest`, and ci.yml's Coverage root run excludes it.
 - [x] T030 [P] [US3] The DC-3 usage check, `domain/` half: scripts/spec021/check_uint256_bigint.sh, with its self-test scripts/spec021/test_check_uint256_bigint.sh, in which planted references must fail. It is red on today's M/domain/UInt256.scala
   - **Done (2026-11-25, `fix/spec021-s1-preswap`):** the self-test has 16 cases: planted references, fenced forms, comments, malformed fences, and a missing file (exit 2). It also runs as `check_uint256_bigint.sh --self-test`, the quickstart form. Comment lines are not usage. `UInt256Kernels.scala` is checked when it exists. The check reports 15 references on today's file (exit 1). **T037 turns it on** in ci.yml (see T028).
 - [x] T031 [P] [US3] The bytecode check scripts/spec021/check_no_closures.sh: no `LambdaMetafactory` invokedynamic and no lazy-val initialisers in the `UInt256` classes (R-1, R-16). It is red today, because of the by-name `zeroCheck` and the lazy `bytes` and `signedN`
@@ -220,16 +228,31 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
 
 ### Implementation
 
-- [ ] T032 [US1] D1: retire `/`. Replace `UInt256.MaxValue / 2` with a constant built with `div` (P15: exactly 2²⁵⁵−1) in M/vm/EvmConfig.scala, and remove `/` from M/domain/UInt256.scala
+- [x] T032 [US1] D1: retire `/`. Replace `UInt256.MaxValue / 2` with a constant built with `div` (P15: exactly 2²⁵⁵−1) in M/vm/EvmConfig.scala, and remove `/` from M/domain/UInt256.scala
   - **RP-2 (mithril C3):** before deleting `/`, mark it `@scala.annotation.compileTimeOnly("retired, use div")` and run `sbt compile-all`. That must also compile the IntegrationTest, Benchmark and RpcTest sources. Fix every hit with `div`, then delete the member. Without this, a leftover `a / b` compiles through `uint256ToBigInt` as `BigInt./`.
-- [ ] T033 [US1] Inline kernels with inline continuations, per D/data-model.md §1.4 and §2.1, in M/domain/UInt256Kernels.scala: add, sub, truncated mul, neg, not, and, or, xor, shl, shr, sar, signExtend, byte, lt, gt, slt, sgt, eq, isZero, numberOfLeadingZeros, fillingAdd
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** with `/` marked, a `clean compile-all` (main, Test, IntegrationTest,
+    RpcTest, Benchmark) found nine hits: `EvmConfig.calcMemCost` and eight test sites (OpCodeGasSpec ×4, CallOpcodesSpec
+    ×3, CallOpFixture, MinerSpecSetup, BlockExecutionSpec; a grep found only five of them). Each now uses `div`. The
+    sentinel is `EvmConfig.MemCostSentinel = UInt256.MaxValue.div(UInt256.Two)`, still a `UInt256`.
+- [x] T033 [US1] Inline kernels with inline continuations, per D/data-model.md §1.4 and §2.1, in M/domain/UInt256Kernels.scala: add, sub, truncated mul, neg, not, and, or, xor, shl, shr, sar, signExtend, byte, lt, gt, slt, sgt, eq, isZero, numberOfLeadingZeros, fillingAdd
   - **RP-2:** the shift members and the shift opcodes share one inline ≥ 256 predicate (beacon). The kernel-shape rules of D/data-model.md §2.1 apply (mithril C5): no lambda passed between kernels, no continuation assigning a captured `var`, no `boundary`, by-name argument or `for`. Record each member's `javap -c` bytecode length in D/research.md §B (a note about the 325-bytecode inline threshold, not a gate).
-- [ ] T034 [US1] Array kernels per research R-2 to R-4 and D/data-model.md §2.2–§3, in M/domain/UInt256Kernels.scala (after T033: same file):
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** `UInt256Kernels.isWideShift` is the shared predicate: the members call
+    it, and `ShiftingOp` and `SAR` in M/vm/OpCode.scala now test `shift.isWideShift` in place of
+    `shift >= UInt256(256)` (the same result; F08 and L10 pin it, and a w0-only mutation turns F08 red). The bytecode
+    lengths are under D/research.md §B: `*` (364), `sdiv` and `smod` exceed 325. EXP's array kernel instantiates `mul`
+    with array-store continuations (the word stack's form, §2.1); no kernel forwards its own continuation.
+- [x] T034 [US1] Array kernels per research R-2 to R-4 and D/data-model.md §2.2–§3, in M/domain/UInt256Kernels.scala (after T033: same file):
   - Algorithm D `udivrem`: the `divlu` 2-by-1 step, D3 correction, D6 add-back, normalisation by 0;
   - div, mod, sdiv, smod;
   - addmod (reduce first), mulmod (8-limb product), exp (square-and-multiply).
   - **RP-2 (forge change 1, mithril C13):** one scratch, `Array[Long](UInt256Kernels.ScratchLimbs)` with `ScratchLimbs = 26`, at `un` [0, 9), `vn` [9, 13), `qt` [13, 18), `prod` [18, 26). `qt` is written only by `div` and `sdiv`; `mod`, `smod` and the reductions inside `addmod` and `mulmod` are remainder-only (each q̂ used in D4–D6, never stored). Short division by a 1-limb divisor uses the 2-by-1 chain with no scratch; `**` uses locals or `un` [0, 8). Every comparison in `divlu`, D3 and D4 is unsigned, and D3's loop stops at r̂ ≥ 2⁶⁴ (L12). If more scratch is needed, stop: that is a data-model change that needs the three reviewers to re-sign.
-- [ ] T035 [US1] Rewrite M/domain/UInt256.scala on four limbs, per D/data-model.md §1 and D/contracts/uint256-api.md (depends on T032–T034):
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** 26 limbs suffice, at the signed offsets. The signature is simpler than
+    data-model §2.2's sketch: `udivrem(s, src, len, storeQ)` takes the dividend at `s[src, src + len)` (`un` or
+    `prod`) and the divisor in `vn`, and leaves the remainder in `un` [0, 4) and the quotient in `qt` [13, 17);
+    `divmod`, `mulmod`, `addmod` and `exp` take the operands as limbs. The 1-limb path reads the dividend in place and
+    writes only `un` (and `qt` for `div`). `vn` is normalised in place, so ADDMOD rewrites it before b's reduction. EXP
+    keeps the base in `un` [0, 4) and the accumulator in `un` [4, 8).
+- [x] T035 [US1] Rewrite M/domain/UInt256.scala on four limbs, per D/data-model.md §1 and D/contracts/uint256-api.md (depends on T032–T034):
   - constants;
   - the `apply` overloads: sign-extending `Long`, masking `BigInt`, the `ByteString` fold with its > 32-byte throw;
   - an unsigned `toBigInt`, `bytes` built per call, `toInt`/`toLong`/`toByte`;
@@ -243,9 +266,23 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
     - `require(cond, message)` compiles to `Predef.require(Boolean, Function0)`, a `LambdaMetafactory` closure, so T031 rejects it. D3 is `if bytes.length > Size then tooLong(bytes.length)`. `tooLong` is a private, non-inline method in the companion. It throws `new IllegalArgumentException("requirement failed: Input byte array cannot be longer than " + Size + ": " + n)`. The message keeps `require`'s prefix, so type and text are what callers see today. An `inline` guard helper is acceptable but not used (one site). (mithril C10; D/research.md R-6.)
     - No `require`, `assert`, by-name parameter, `Array.fill` (use `new Array[Long](n)` or a `while` loop), `for` over a `Range`, or `boundary` in `UInt256*` (D/research.md R-16). `Zeros` goes with `bytes`, which builds an `Array[Byte](32)` wrapped with `ByteString.fromArrayUnsafe`.
     - The new members `toByte` and `isValidInt` shadow the `BigInt` members of the same name reached through `uint256ToBigInt`. Each has an equal result (C03, O04). List the affected call sites in specs/020-scala-3-9-lts-migration/dc3-sites.md (spec 020 DC-3), as a selection change made explicit (mithril C4).
-- [ ] T036 [US1] Ordering and `CanEqual` per research R-7 in M/domain/UInt256.scala: add the `given Ordering[UInt256]` only if `summon` resolves without ambiguity and E205 stays silent; record the outcome in D/research.md R-7
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** the swap. Before the wrappers were lifted, all 11 failing-first tests
+    reported "fixed" (the cheap members at 48 bytes, `div`, `mulmod` and `**` at 272, the three wide-shift
+    operations); pending in the UInt256 and opcode-row suites went from 18 to 0. E29 and E30 left `Exclusions` and
+    have named rows against the guarded oracle. `toByte`'s three selection sites (MSTORE8 and two tests) are in
+    `dc3-sites.md`, found by a one-off `@deprecated` probe in a `clean compile-all`.
+    - **Correction to the S1 tests-first commit:** L10's member rows were built on `Shl`, `Shr` and `Sar`, whose
+      oracle side is the raw `BigInt` member. Above 255 that side reads the shift through `toInt`, so the rows could
+      not go green on any type (62, 50 and 54 of 91 failed after the swap). They now use the guarded operations
+      (D/data-model.md §4, R-12), with the same literal expectations and names.
+    - A six-mutation check of the kernels (no D6 add-back; no `r == 0` spill guard; D3 without its r̂ ≥ 2⁶⁴ stop,
+      which hangs; the ≥ 256 guard on w0 only; a dropped carry in `*`; ADDMOD's carry ignored) turned named rows red
+      each time.
+- [x] T036 [US1] Ordering and `CanEqual` per research R-7 in M/domain/UInt256.scala: add the `given Ordering[UInt256]` only if `summon` resolves without ambiguity and E205 stays silent; record the outcome in D/research.md R-7
   - **RP-2 (mithril C1, C2):** an alias `given` in an `object` compiles to a lazy val (`Difficulty$package$Difficulty$` shows `given_Ordering_Difficulty$lzy1`), and `Ordering.by` or `fromLessThan` allocates a closure. The default outcome is no given: `Ordering.ordered` supplies the unsigned instance through `compare`. Keep `derives CanEqual` only if `javap -p` on `UInt256$.class` shows no `$lzy`/`$lzyINIT` member and no LambdaMetafactory site; otherwise drop it. T036 records which.
-- [ ] T037 [US3] Add the DC-3 allow-list fences to M/domain/UInt256.scala and M/domain/UInt256Kernels.scala, so that T030 and T031 turn green. If T031 cannot pass, record R-1's fallback (array kernels) in D/research.md §B row 3, and have mithril review it
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** no given, and `derives CanEqual` dropped: it compiled to
+    `derived$CanEqual$lzy1` and `$lzyINIT1` in `UInt256$.class`. Recorded in D/research.md R-7.
+- [x] T037 [US3] Add the DC-3 allow-list fences to M/domain/UInt256.scala and M/domain/UInt256Kernels.scala, so that T030 and T031 turn green. If T031 cannot pass, record R-1's fallback (array kernels) in D/research.md §B row 3, and have mithril review it
   - **Note from T028/T030 (2026-11-25):**
     - Add the `scripts/spec021/check_uint256_bigint.sh` step to ci.yml, beside its self-test.
     - Make `UInt256Kernels.scala` a required file in the check.
@@ -254,6 +291,12 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
   - **Open from RP-2 (2026-12-01), for the S1 code PR (script and ci.yml changes; the docs PR does not touch them):**
     - ci.yml: the `check_uint256_bigint.sh` step before the compile step; `check_no_closures.sh` after "Compile all modules" and before formatCheck, in the required "Test and Build" job (C15). It never runs in the Coverage job, whose classes are instrumented.
     - Widen `check_no_closures.sh`'s `CLASS_GLOBS` to `com/chipprbots/ethereum/domain/UInt256$*.class` and `UInt256$package*.class`, so an anonymous or synthetic class cannot escape (C7).
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** the fences landed with T035, and `check_uint256_bigint.sh` is green on
+    them; `UInt256Kernels.scala` is required (its self-test gained a missing-kernels case). `check_no_closures.sh`
+    passes with 0 LambdaMetafactory sites and no lazy val in `UInt256`, `UInt256$`, `UInt256Kernels` and
+    `UInt256Kernels$`, so R-1's fallback is not taken. Its globs are widened, with self-test cases for an anonymous
+    class and a `$package` class. ci.yml runs the DC-3 check after its self-test, before the compile, and the DC-5 check
+    with its self-test after "Compile all modules", before formatCheck, in the required job.
 - [ ] T038 [P] Write the ADR docs/adr/vm/VM-NNN-fixed-width-uint256.md (next free number): the representation, the kernel sharing, and the word stack and memory to come. Add its rows to docs/adr/vm/README.md and docs/adr/README.md
 
 ### Exit gate
