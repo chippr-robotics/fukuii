@@ -127,6 +127,9 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
 
     def record(c: HistoryCutoff): Unit = appState.recordHistoryCutoff(c).commit()
 
+    /** The SNAP hand-off's view of history over this datadir, as SnapFinalization builds it. */
+    def handOff: PivotCutoff.HandOff = new PivotCutoff.HandOff(appState, reader)
+
   private def anchoredOn(chain: Vector[Block], n: Int): HistoryCutoff =
     HistoryCutoff(n + 1, chain(n).hash.value, anchored = true)
 
@@ -275,6 +278,38 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
       val d = new Datadir(pathLive)
       an[IllegalStateException] should be thrownBy
         PivotCutoff.handOffRecords(d.appState, AtHandOff.Raise(anchoredOn(main, 20)), 20)
+    }
+
+    // ── the hand-off's view (PivotCutoff.HandOff, what SnapFinalization calls) ──────────────────────────────────────────
+
+    "The hand-off's view of history" should s"move the range the node holds once its write is on disk $on" taggedAs UnitTest in {
+      val d = new Datadir(pathLive)
+      d.headers(main, P)
+      // the range is held from before the hand-off, as a running node's is: only a refresh moves it
+      d.appState.historyRange.current.cutoff should not be BigInt(P + 1)
+      d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
+      val handOff = d.handOff
+      val records = handOff.records(main(P).header)
+      records.commit()
+      handOff.written(records)
+      d.appState.getHistoryCutoff() shouldBe Some(anchoredOn(main, P))
+      d.appState.historyRange.current.cutoff shouldBe BigInt(P + 1)
+    }
+
+    it should s"hold the cursors at the pivot header's number on a re-anchor, never above it $on" taggedAs UnitTest in {
+      val d = new Datadir(pathLive)
+      val branch = branchFrom(6, 20)
+      d.headers(main, 25)
+      d.sideHeaders(branch, 7, 26)
+      d.record(anchoredOn(main, P))
+      d.held(branch, P + 1, 24)
+      // cursors above the re-SNAP's pivot (a stale run): the record holds them at the pivot
+      d.appState.putBackfillBestBody(30).and(d.appState.putBackfillBestReceipt(30)).commit()
+      d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
+      d.handOff.records(branch(24).header).commit()
+      d.appState.getHistoryCutoff() shouldBe Some(anchoredOn(branch, P))
+      d.appState.get(Keys.BackfillBestBody) shouldBe Some("24")
+      d.appState.get(Keys.BackfillBestReceipt) shouldBe Some("24")
     }
 
     // ── the intent write (V-B6) ─────────────────────────────────────────────────────────────────────────────────────────
