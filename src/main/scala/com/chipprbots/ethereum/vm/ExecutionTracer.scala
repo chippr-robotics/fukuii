@@ -25,16 +25,34 @@ import com.chipprbots.ethereum.domain.Address
   *   - VmTracer: Parity/OpenEthereum vmTrace format
   *
   * All methods have default no-op implementations so each tracer only overrides what it needs.
+  *
+  * '''The stack (spec 021 S3, contracts/word-stack.md §5).''' A frame's stack is mutable and shared by every copy of
+  * its `ProgramState`, so what a hook may do with `state.stack` depends on the hook:
+  *   - In `onStepStart`, `state.stack` is the live pre-step stack. It is valid during the call only, and read-only.
+  *   - In `onStep`, `prevState.stack` is a snapshot of the pre-step stack, taken by `VM.exec` before the opcode ran. A
+  *     tracer may keep it.
+  *   - In `onStep`, `nextState.stack` is the live stack. It is valid only during the call and must not be retained;
+  *     keep a `toSeq` copy instead.
+  *   - A tracer never calls a `Stack` mutator (push, pop, drop, dup, swap, the in-place kernels, checkpoint). The
+  *     mutators are `private[vm]` and the tracers live in package `vm`, so a check in `scripts/spec021/`, landing with
+  *     the swap (T070), enforces it.
+  *   - `toSeq` returns an owned copy, and `peek(i)` and `toSeq` return `UInt256`s independent of the stack's storage.
+  *     StructLogTracer and VmTracer keep `toSeq` results and PrestateTracer keeps words in a set, which is safe only
+  *     because of that.
+  *   - Child frames of a CALL or CREATE fire their own hooks inside the parent's step; the parent's `prevState` is a
+  *     snapshot, so they cannot disturb it.
   */
 trait ExecutionTracer:
 
   /** Called before each opcode executes, with the state it runs on: where go-ethereum's tracers see an opcode
-    * (`OnOpcode`), before any frame it opens. A structLog step is ordered from here (B-026).
+    * (`OnOpcode`), before any frame it opens. A structLog step is ordered from here (B-026). `state.stack` is the live
+    * pre-step stack: read it during the call, never mutate or retain it.
     */
   def onStepStart[W <: WorldStateProxy[W, S], S <: Storage[S]](opCode: OpCode, state: ProgramState[W, S]): Unit = ()
 
   /** Called after each opcode execution in the VM exec loop. Corresponds to Besu's tracePostExecution. prevState gives
-    * the pre-execution view.
+    * the pre-execution view; its stack is a snapshot the tracer may keep. nextState's stack is live and valid only
+    * during the call.
     */
   def onStep[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
