@@ -846,7 +846,9 @@ trait PendingSourceBuilder:
             IORuntime.global,
             blockTopic = Some(blockTopic),
             syncing = syncingProbe,
-            workNotifyTls = notifyTls
+            workNotifyTls = notifyTls,
+            // B-627, B-650: the pool's new transactions are built into the template again
+            pendingTxTopic = Some(pendingTxTopic)
           )
         )(PendingSource.Unavailable)
       // B-624: go-ethereum >= 1.14's `Miner.getPending`: a block built on demand on the head by the Engine API's own
@@ -860,7 +862,9 @@ trait PendingSourceBuilder:
             com.chipprbots.ethereum.jsonrpc.EnginePendingSource
               .pendingFeeRecipient(coinbaseProvider.ownBlocksEtherbase(miningEnabled = false)),
           blockchainConfig,
-          IORuntime.global
+          IORuntime.global,
+          // go-ethereum's `miner.ExtraData` (B-631)
+          extraData = miningConfig.headerExtraData
         )
 
 trait FilterManagerBuilder:
@@ -1329,7 +1333,9 @@ trait EngineApiBuilder extends Logger:
       stateHeldInPlace = storagesInstance.storages.pathStateStorage.map(state => () => state.anchor.map(_.hash)),
       stateRecovery = stateRecovery,
       escalationWatch = escalationWatch,
-      txPoolHead = txPoolHead
+      txPoolHead = txPoolHead,
+      // go-ethereum's `miner.ExtraData` for payloads (B-666): mining.header-extra-data, "fukuii" unless configured
+      builderExtraData = mining.config.generic.headerExtraData
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which

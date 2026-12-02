@@ -261,7 +261,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
           onPositions.allButCode shouldBe before
           pathState.anchor shouldBe anchor
           pathState.clock.epoch shouldBe epoch
-          onPositions.generator.getPendingBlockAndState.map(_.pendingBlock.block.header.hash) shouldBe
+          onPositions.generator.getPendingBlock.map(_.block.header.hash) shouldBe
             Some(prepared.header.hash)
           // import executes it again, to the root it carries, and commits it
           onHashes.importOne(reference) shouldBe None
@@ -444,7 +444,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
         tombstones shouldBe 0
       }
 
-  // The generator keeps the last blocks it prepared, each with the world its preparation left, and that cache is no
+  // The generator keeps the last blocks it prepared (the blocks, and no world: B-661), and that cache is no
   // longer where "pending" is read from (B-624): it is the node's PendingSource, which keeps one block built on the
   // head, and only while the head and its generation are those it was built on. That holds on either layout, so the
   // pending block is the source's on both, with its world; and with none it is no block, never the head.

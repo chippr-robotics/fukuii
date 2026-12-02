@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.mining.ifEthash
+import com.chipprbots.ethereum.consensus.pow.EthashUtils
 import com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator
 import com.chipprbots.ethereum.consensus.pow.PoWMiningTestAccess
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
@@ -934,6 +935,152 @@ class EthMiningServiceSpec
       syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
     )
 
+  // B-639: core-geth's sealer answers true to a valid solution it is sent again (the works map still holds the block),
+  // and the worker's resultLoop skips a result for a block it holds ("duplicate result caused by resubmitting"): the
+  // block is imported once, and counted as mined once for a sealhash
+  it should "answer true again for a solution sent again, and import it once and count it once (B-639)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    blockGenerator.getPrepared.expects(powHash).returning(Some(PendingBlock(block, Nil))).anyNumberOfTimes()
+    val req: SubmitWorkRequest = SubmitWorkRequest(ByteString("nonce"), powHash, ByteString(Hex.decode("01" * 32)))
+
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+    syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
+    minedCount.get shouldBe 1
+
+    // the pool sends it again, and again: answered true each time, and neither imported nor counted again
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+    syncingController.expectNoMessage(300.millis)
+    minedCount.get shouldBe 1
+  )
+
+  it should "import each different solution for a sealhash, and count the block mined once for the sealhash (B-639)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    blockGenerator.getPrepared.expects(powHash).returning(Some(PendingBlock(block, Nil))).anyNumberOfTimes()
+    val mix: ByteString = ByteString(Hex.decode("01" * 32))
+
+    // two nonces, two blocks: core-geth's worker imports the second, as a block beside the first
+    ethMiningService.submitWork(SubmitWorkRequest(ByteString("nonce a"), powHash, mix)).unsafeRunSync() shouldEqual
+      Right(SubmitWorkResponse(true))
+    ethMiningService.submitWork(SubmitWorkRequest(ByteString("nonce b"), powHash, mix)).unsafeRunSync() shouldEqual
+      Right(SubmitWorkResponse(true))
+    syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
+    syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
+    minedCount.get shouldBe 1
+  )
+
+  it should "not import a solution for a block the chain already holds (B-639)" taggedAs (UnitTest, RPCTest) in
+    (new TestSetup:
+      blockGenerator.getPrepared.expects(powHash).returning(Some(PendingBlock(block, Nil))).anyNumberOfTimes()
+      val req: SubmitWorkRequest = SubmitWorkRequest(ByteString("nonce"), powHash, ByteString(Hex.decode("01" * 32)))
+      // the block the solution seals is the one the chain holds: it came in by another way (the importer's, a peer's)
+      val solved: BlockHeader = block.header.copy(nonce = req.nonce, mixHash = BlockHash(req.mixHash))
+      blockchainWriter.save(
+        parentBlock,
+        Nil,
+        ChainWeight.totalDifficultyOnly(parentBlock.header.difficulty.value),
+        true
+      )
+      blockchainWriter.save(
+        block.copy(header = solved),
+        Nil,
+        ChainWeight.totalDifficultyOnly(solved.difficulty.value),
+        true
+      )
+
+      // best is the block of the work, so the work for it is in the stale window: it is taken, and answered true
+      ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+      syncingController.expectNoMessage(300.millis)
+    )
+
+  // B-642, B-625, B-639: with the protocol's own header check, a solution that fails the seal answers false and takes
+  // nothing from the work, the right one for the same sealhash is then taken, and sent again it is answered true and
+  // is not imported again. The work is of difficulty 1, which every nonce meets, so that the one hash of the epoch's
+  // light cache that makes the seal's mix hash is all it takes to produce a real seal.
+  it should "take the valid solution for work after one that failed its seal, once, as the Ethash check has it (B-642, B-625, B-639)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    override def realSealCheck: Boolean = true
+
+    val easy: Block = block.copy(header = block.header.copy(difficulty = Difficulty(1)))
+    val easyHash: ByteString = ByteString(kec256(getEncodedWithoutNonce(easy.header)))
+    val nonce: ByteString = ByteString(Hex.decode("0000000000000007"))
+    val ecip1099: Long = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+    val mix: ByteString =
+      EthashUtils
+        .hashimotoLight(
+          easyHash.toArray,
+          nonce.toArray,
+          EthashUtils.dagSize(0L),
+          EthashUtils.makeCache(0L, EthashUtils.seed(1L, ecip1099))
+        )
+        .mixHash
+
+    blockGenerator.getPrepared.expects(easyHash).returning(Some(PendingBlock(easy, Nil))).anyNumberOfTimes()
+    val wrong: SubmitWorkRequest = SubmitWorkRequest(nonce, easyHash, ByteString(Hex.decode("18" * 32)))
+    val right: SubmitWorkRequest = SubmitWorkRequest(nonce, easyHash, mix)
+
+    // the right nonce with a wrong mix hash is no solution: false, nothing imported, nothing counted
+    ethMiningService.submitWork(wrong).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(false))
+    syncingController.expectNoMessage(200.millis)
+    minedCount.get shouldBe 0
+
+    // the work was not taken from the miner by it: the right solution is taken, and the sealed block is imported
+    ethMiningService.submitWork(right).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+    syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg match
+      case SyncProtocol.MinedBlock(minedBlock) =>
+        minedBlock.header.nonce shouldBe nonce
+        minedBlock.header.mixHash shouldBe BlockHash(mix)
+        minedBlock.header.difficulty shouldBe Difficulty(1)
+      case other => fail(s"not a mined block: $other")
+    minedCount.get shouldBe 1
+
+    // sent again: true, and the block is not imported or counted again
+    ethMiningService.submitWork(right).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+    syncingController.expectNoMessage(300.millis)
+    minedCount.get shouldBe 1
+  )
+
+  // B-627: the pending source builds its template again for new transactions while a miner works on it, and it learns of
+  // the miner from the answer to eth_getWork
+  it should "tell the pending source that a miner works on its template when it gives work, and not when it refuses (B-627)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    val made: PendingBlockAndState = PendingBlockAndState(PendingBlock(block, Nil), fakeWorld)
+    val recording = new RecordingPendingSource(made)
+    override lazy val pendingSource: PendingSource = recording
+
+    // syncing: no work, and no miner at work
+    nodeSyncing.set(true)
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldEqual
+      Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+    recording.toldActiveFor shouldBe None
+
+    // not syncing: the work is given, and the source is told, for the time the service takes a miner as active
+    nodeSyncing.set(false)
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync().isRight shouldBe true
+    recording.toldActiveFor shouldBe Some(minerActiveTimeout)
+  )
+
+  it should "not tell the pending source of a miner when it has no etherbase to give work for (B-627, B-648)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    override lazy val coinbaseProvider = new CoinbaseProvider(MiningConfig.DefaultCoinbase, initiallyChosen = false)
+    val recording = new RecordingPendingSource(PendingBlockAndState(PendingBlock(block, Nil), fakeWorld))
+    override lazy val pendingSource: PendingSource = recording
+
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldEqual
+      Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+    recording.toldActiveFor shouldBe None
+  )
+
   it should "set and get the etherbase address" taggedAs (UnitTest, RPCTest) in new TestSetup:
     // Get initial coinbase
     val response1: ServiceResponse[GetCoinbaseResponse] = ethMiningService.getCoinbase(GetCoinbaseRequest())
@@ -1012,6 +1159,15 @@ class EthMiningServiceSpec
     ethMiningService.startMiner(StartMinerRequest()).unsafeRunSync() shouldEqual Right(StartMinerResponse(true))
     // no best block on an empty datadir: no block is generated, and the answer is the hash layout's
     ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldBe Left(JsonRpcError.InternalError)
+
+  /** A pending source of one fixed block that records what it is told of the miners (B-627). */
+  final private class RecordingPendingSource(made: PendingBlockAndState) extends PendingSource:
+    @volatile var toldActiveFor: Option[FiniteDuration] = None
+    def peek(): Option[PendingBlock] = Some(made.pendingBlock)
+    def pending(): Option[PendingBlockAndState] = Some(made)
+    def template: IO[Either[String, PendingBlockAndState]] = IO.pure(Right(made))
+    override def servesWork: Boolean = true
+    override def minerActive(activeFor: FiniteDuration): Unit = toldActiveFor = Some(activeFor)
 
   // NOTE TestSetup uses Ethash consensus; check `consensusConfig`.
   class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup with ApisBuilder:
@@ -1097,6 +1253,9 @@ class EthMiningServiceSpec
     // the clock of the log of a refusal for want of an etherbase
     @volatile var clock: Long = 0L
 
+    // how many blocks the service counted as mined (B-639)
+    val minedCount = new java.util.concurrent.atomic.AtomicInteger(0)
+
     lazy val ethMiningService = new EthMiningService(
       blockchainReader,
       mining,
@@ -1106,7 +1265,8 @@ class EthMiningServiceSpec
       coinbaseProvider,
       pendingSource,
       syncingProbe,
-      () => clock
+      () => clock,
+      () => (minedCount.incrementAndGet(): Unit)
     )
 
     // a reader of the `pending` tag on the same source as eth_getWork: they are asked for the one block (B-624)

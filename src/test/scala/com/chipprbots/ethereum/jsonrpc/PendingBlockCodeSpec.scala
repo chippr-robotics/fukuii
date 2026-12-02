@@ -1,11 +1,17 @@
 package com.chipprbots.ethereum.jsonrpc
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+
 import org.apache.pekko.util.ByteString
 import org.apache.pekko.util.Timeout
 
+import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 
+import scala.annotation.unused
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 import com.typesafe.config.ConfigFactory
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
@@ -15,12 +21,17 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.crypto.keyPairFromPrvKey
+import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.MptStorageDecorator
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
 import com.chipprbots.ethereum.jsonrpc.EthInfoService.*
@@ -29,6 +40,7 @@ import com.chipprbots.ethereum.jsonrpc.EthUserService.*
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
+import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -107,17 +119,17 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
     /** The node's pending block is the one built (B-624): the readers take it from the source, not the generator. */
     val pendingSource: PendingSource = FixedPendingSource(built)
 
-    lazy val ethUserService =
+    def userServiceOver(source: PendingSource): EthUserService =
       new EthUserService(
         blockchain,
         blockchainReader,
         mining,
         storagesInstance.storages.evmCodeStorage,
         this,
-        pendingSource = pendingSource
+        pendingSource = source
       )
     // keyStore, sync controller and scheduler are never reached: every request names `from`
-    lazy val ethInfoService = new EthInfoService(
+    def infoServiceOver(source: PendingSource): EthInfoService = new EthInfoService(
       blockchain,
       blockchainReader,
       mordor,
@@ -128,10 +140,95 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
       Capability.ETH68,
       Timeout(5.seconds),
       null,
-      pendingSource = pendingSource
+      pendingSource = source
     )
+    lazy val ethUserService: EthUserService = userServiceOver(pendingSource)
+    lazy val ethInfoService: EthInfoService = infoServiceOver(pendingSource)
+
+    def debugServiceOver(source: PendingSource): DebugTracingService =
+      new DebugTracingService(
+        blockchain,
+        blockchainReader,
+        mining,
+        stxLedger,
+        storagesInstance.storages.transactionMappingStorage,
+        chainConfig = mordor,
+        pendingSource = source
+      )
+    def traceServiceOver(source: PendingSource): TraceService =
+      new TraceService(
+        blockchain,
+        blockchainReader,
+        mining,
+        stxLedger,
+        storagesInstance.storages.transactionMappingStorage,
+        chainConfig = mordor,
+        pendingSource = source
+      )
+    def simulateServiceOver(source: PendingSource): EthSimulateService =
+      new EthSimulateService(
+        blockchain,
+        blockchainReader,
+        storagesInstance.storages.evmCodeStorage,
+        mining.blockPreparator,
+        mining,
+        mordor,
+        pendingSource = source
+      )
+
+    /** The pending world with `storage` for its state: the same root, rules and code, over another store. */
+    def worldOver(storage: MptStorage): InMemoryWorldStateProxy =
+      val pending = built.worldState
+      InMemoryWorldStateProxy(
+        pending.evmCodeStorage,
+        storage,
+        pending.getBlockByNumber,
+        pending.accountStartNonce,
+        pending.stateRootHash,
+        pending.noEmptyAccountsCond,
+        pending.ethCompatibleStorage
+      ).withDeployedCode(pending.deployedCode)
 
   private val callArgs: TxArgs = TxArgs(from = Some(Sender), to = Some(Contract))
+
+  /** A pending source that serves one block and records the worlds it is told to let go (B-659). */
+  final private class RecordingSource(served: PendingBlockAndState) extends PendingSource:
+    val discarded = new ConcurrentLinkedQueue[InMemoryWorldStateProxy]()
+    def peek(): Option[PendingBlock] = Some(served.pendingBlock)
+    def pending(): Option[PendingBlockAndState] = Some(served)
+    def template: IO[Either[String, PendingBlockAndState]] = IO.pure(Right(served))
+    override def discard(world: InMemoryWorldStateProxy): Unit =
+      discarded.add(world)
+      ()
+
+  /** A state storage whose view has gone stale: every read says so, as a view the disk has moved away from does
+    * (B-659).
+    */
+  final private class StaleStorage extends MptStorage:
+    private def stale: StaleStateViewException =
+      new StaleStateViewException(
+        BlockRef(ByteString(new Array[Byte](32)), BigInt(1), ByteString(new Array[Byte](32))),
+        1L,
+        9L,
+        "a view of the test"
+      )
+    override def get(@unused nodeId: Array[Byte]): MptNode = throw stale
+    override def updateNodesInStorage(
+        @unused newRoot: Option[MptNode],
+        @unused toRemove: Seq[MptNode]
+    ): Option[MptNode] = throw stale
+    override def persist(): Unit = ()
+
+  /** A storage that counts the tries written into it, and passes everything on (B-662). */
+  final private class CountingStorage(protected val underlying: MptStorage, val updates: AtomicInteger)
+      extends MptStorageDecorator:
+    override protected def decorate(scoped: MptStorage): MptStorage = new CountingStorage(scoped, updates)
+    override protected def update(
+        newRoot: Option[MptNode],
+        removals: MptStorageDecorator.Removals
+    ): Option[MptNode] =
+      updates.incrementAndGet()
+      super.update(newRoot, removals)
 
   "A contract the pending block deploys" should "be in the pending block's world only: the code store does not have it" taggedAs (
     UnitTest,
@@ -235,5 +332,134 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
 
     // at the head the contract does not exist
     simulate(BlockParam.Latest).map(_.blocks.head.calls.map(_.returnData)) shouldBe Right(Seq(ByteString.empty))
+  }
+
+  // B-659: the pending block's world reads through the view its build was made on, which the disk moves away from. A
+  // reader that finds it stale is answered as geth answers a node with no pending state, where it was answered "state
+  // moved, ask again" after three tries on the same stale world, and the source is told to let the block go.
+  "A pending block whose state went stale" should "be answered as pending state not available by every method that executes on it, and be let go" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val node = new Node
+    val stale = node.worldOver(new StaleStorage)
+    val source = new RecordingSource(PendingBlockAndState(node.built.pendingBlock, stale))
+    val info = node.infoServiceOver(source)
+    val notAvailable = Left(ResolveBlock.PendingNotAvailable)
+
+    info.call(CallRequest(callArgs, BlockParam.Pending)).unsafeRunSync() shouldBe notAvailable
+    info.estimateGas(CallRequest(callArgs, BlockParam.Pending)).unsafeRunSync() shouldBe notAvailable
+    info.createAccessList(CreateAccessListRequest(callArgs, BlockParam.Pending)).unsafeRunSync() shouldBe notAvailable
+    // each told the source which world it found stale
+    source.discarded.size shouldBe 3
+    source.discarded.asScala.forall(_ eq stale) shouldBe true
+  }
+
+  it should "be answered so by the traces and the simulation that run on it, and be let go" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val node = new Node
+    val stale = node.worldOver(new StaleStorage)
+    val source = new RecordingSource(PendingBlockAndState(node.built.pendingBlock, stale))
+    val notAvailable = Left(ResolveBlock.PendingNotAvailable)
+    val debug = node.debugServiceOver(source)
+    val trace = node.traceServiceOver(source)
+
+    debug
+      .traceCall(DebugTracingService.TraceCallRequest(callArgs, BlockParam.Pending))
+      .unsafeRunSync() shouldBe notAvailable
+    debug
+      .traceCallMany(
+        DebugTracingService.TraceCallManyRequest(Seq((callArgs, DebugTracingService.TraceConfig())), BlockParam.Pending)
+      )
+      .unsafeRunSync() shouldBe notAvailable
+    trace
+      .traceCall(TraceService.TraceCallRequest(callArgs, TraceService.TraceOptions(), BlockParam.Pending))
+      .unsafeRunSync() shouldBe notAvailable
+    trace
+      .traceCallMany(
+        TraceService.TraceCallManyRequest(Seq((callArgs, TraceService.TraceOptions())), BlockParam.Pending)
+      )
+      .unsafeRunSync() shouldBe notAvailable
+    node
+      .simulateServiceOver(source)
+      .ethSimulate(EthSimulateRequest(Seq(BlockStateCall(calls = Some(Seq(callArgs)))), blockTag = BlockParam.Pending))
+      .unsafeRunSync() shouldBe notAvailable
+    source.discarded.size shouldBe 5
+    source.discarded.asScala.forall(_ eq stale) shouldBe true
+  }
+
+  it should "be answered so by the readers of its accounts, storage and code, and be let go" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val node = new Node
+    val stale = node.worldOver(new StaleStorage)
+    val source = new RecordingSource(PendingBlockAndState(node.built.pendingBlock, stale))
+    val user = node.userServiceOver(source)
+    val notAvailable = Left(ResolveBlock.PendingNotAvailable)
+
+    user.getBalance(GetBalanceRequest(Sender, BlockParam.Pending)).unsafeRunSync() shouldBe notAvailable
+    user.getTransactionCount(GetTransactionCountRequest(Sender, BlockParam.Pending)).unsafeRunSync() shouldBe
+      notAvailable
+    user
+      .getStorageAt(GetStorageAtRequest(Contract, BigInt(0), BlockParam.Pending))
+      .unsafeRunSync() shouldBe notAvailable
+    user.getCode(GetCodeRequest(Contract, BlockParam.Pending)).unsafeRunSync() shouldBe notAvailable
+    source.discarded.size shouldBe 4
+    source.discarded.asScala.forall(_ eq stale) shouldBe true
+  }
+
+  it should "leave a stale view of any other block to whoever retries it, and tell no one" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val node = new Node
+    val stale = node.worldOver(new StaleStorage)
+    val source = new RecordingSource(PendingBlockAndState(node.built.pendingBlock, stale))
+    // the head's state is read through the stores, and no stale pending world is asked: it answers, and tells no one
+    node.userServiceOver(source).getBalance(GetBalanceRequest(Sender, BlockParam.Latest)).unsafeRunSync() shouldBe
+      Right(GetBalanceResponse(BigInt(10).pow(19)))
+    source.discarded.size shouldBe 0
+
+    // a stale view met while reading a block that is not the pending one is thrown, for the retry of `StateRead`
+    val stored = ResolvedHeader(node.built.pendingBlock.block.header, pendingState = None)
+    a[StaleStateViewException] should be thrownBy
+      StateRead.guardingPending[Unit](source, stored) {
+        new StaleStorage().get(Array.emptyByteArray)
+        Right(())
+      }
+    source.discarded.size shouldBe 0
+  }
+
+  // B-662: a call persists the worlds it makes into the storage of the world it runs on, and the pending block's world is
+  // the node's, read by everyone: each call ran on that one world, and wrote into its storage (on the hash layout the
+  // build's buffer, which is shared and not thread-safe)
+  "A call on the pending block" should "write nothing into the pending world's storage, and answer as before" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val node = new Node
+    val updates = new AtomicInteger(0)
+    val counted = node.worldOver(new CountingStorage(node.built.worldState.stateStorage, updates))
+    val source = new RecordingSource(PendingBlockAndState(node.built.pendingBlock, counted))
+    val info = node.infoServiceOver(source)
+
+    info.call(CallRequest(callArgs, BlockParam.Pending)).unsafeRunSync() shouldBe Right(CallResponse(FortyTwo))
+    info.estimateGas(CallRequest(callArgs, BlockParam.Pending)).unsafeRunSync() match
+      case Right(EstimateGasResponse(gas)) => gas should be > BigInt(21_000)
+      case other                           => fail(s"eth_estimateGas on pending: $other")
+    info.createAccessList(CreateAccessListRequest(callArgs, BlockParam.Pending)).unsafeRunSync().isRight shouldBe true
+    // a transfer too: it changes accounts, and the call persists them
+    val transfer = TxArgs(from = Some(Sender), to = Some(Address(0xbeef)), value = Some(BigInt(1)))
+    info.call(CallRequest(transfer, BlockParam.Pending)).unsafeRunSync() shouldBe Right(CallResponse(ByteString.empty))
+    updates.get shouldBe 0
+
+    // the counter sees a write: what a call did before, persisting into the world it ran on
+    InMemoryWorldStateProxy.persistState(
+      counted.saveAccount(Address(0xbeef), Account(nonce = mordor.accountStartNonce, balance = UInt256(1)))
+    )
+    updates.get should be > 0
   }
 // scalastyle:on magic.number

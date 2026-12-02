@@ -29,6 +29,7 @@ import com.chipprbots.ethereum.jsonrpc.FilterManager.LogFilterLogs
 import com.chipprbots.ethereum.jsonrpc.FilterManager.LogsReply
 import com.chipprbots.ethereum.jsonrpc.FilterManager.LogsUnavailable
 import com.chipprbots.ethereum.jsonrpc.FilterManager.NewFilterResponse
+import com.chipprbots.ethereum.jsonrpc.FilterManager.NewLogFilterReply
 import com.chipprbots.ethereum.jsonrpc.TraceService.*
 import com.chipprbots.ethereum.keystore.KeyStore
 import com.chipprbots.ethereum.ledger.BloomFilter as LedgerBloomFilter
@@ -134,9 +135,11 @@ class FilterManagerExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       probe.receiveMessage()
 
     def newFilter(from: BigInt, to: BlockParam): BigInt =
-      val probe = createTestProbe[NewFilterResponse]()
+      val probe = createTestProbe[NewLogFilterReply]()
       filterManager ! FilterManager.NewLogFilter(Some(BlockParam.WithNumber(from)), Some(to), None, Nil, probe.ref)
-      probe.receiveMessage().id
+      probe.receiveMessage() match
+        case NewFilterResponse(id) => id
+        case other                 => fail(s"expected a filter to be created, got $other")
 
     def filterLogs(id: BigInt): FilterLogs =
       val probe = createTestProbe[FilterLogs]()

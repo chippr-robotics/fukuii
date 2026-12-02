@@ -249,7 +249,10 @@ class PoWPendingSourceSpec
     eventually(peeked(source) shouldBe Some(ByteString("second")))
     source.pending().flatMap(served) shouldBe Some(ByteString("second"))
 
-  it should "build nothing while the node is syncing, and keep the last block (B-649)" taggedAs (
+  // B-649, B-657, B-640: core-geth's commitWork builds nothing while the downloader runs, and the snapshot it would keep
+  // is stale and holds the state view it was built on: it is let go at the first refusal, and no reader waits for a
+  // build that will not come
+  it should "build nothing while the node is syncing, let go of the last block, and answer none at once (B-649, B-657, B-640)" taggedAs (
     UnitTest,
     RPCTest
   ) in new TestSetup:
@@ -267,10 +270,14 @@ class PoWPendingSourceSpec
     importHead(first)
     pendingTransactions.expectNoMessage(300.millis)
     ommers.expectNoMessage(50.millis)
-    // the readers are given the last block, and none of them builds one
-    peeked(source) shouldBe Some(ByteString("first"))
-    source.pending().map(_.pendingBlock.block.header.extraData) shouldBe Some(ByteString("first"))
-    source.template.unsafeRunSync().isRight shouldBe true
+    // the refusal let go of the block kept, which the head had left
+    eventually(peeked(source) shouldBe None)
+    // the readers are answered none at once, and none of them builds one
+    val began: Long = System.nanoTime()
+    source.pending() shouldBe None
+    source.template.unsafeRunSync() shouldBe Left(PoWPendingSource.Syncing)
+    source.work.unsafeRunSync() shouldBe Left(PoWPendingSource.Syncing)
+    (System.nanoTime() - began) should be < 2.seconds.toNanos
     pendingTransactions.expectNoMessage(200.millis)
 
     // the sync ends, and the next head is built on
@@ -279,15 +286,36 @@ class PoWPendingSourceSpec
     answerPools()
     eventually(peeked(source) shouldBe Some(ByteString("second")))
 
+  it should "let go of the last block when a reader finds the node syncing, with no head told (B-657)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    expectBuild(miningConfig.coinbase, madeOn(genesis, "first"))
+    val source: PoWPendingSource = newSource(withTopic = false)
+    val read: Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+    answerPools()
+    made(Await.result(read, 10.seconds)) shouldBe Some(ByteString("first"))
+
+    // the head moves and the node syncs, with no word to the source: the first reader that finds the block stale is
+    // refused, and the block is let go
+    blockchainWriter.save(first, Nil, weight, true)
+    nodeSyncing = true
+    source.pending() shouldBe None
+    peeked(source) shouldBe None
+    pendingTransactions.expectNoMessage(200.millis)
+
   it should "have no pending block, and build none, while the node syncs before its first block (B-649)" taggedAs (
     UnitTest,
     RPCTest
   ) in new TestSetup:
     nodeSyncing = true
     val source: PoWPendingSource = newSource(withTopic = false)
+    val began: Long = System.nanoTime()
     source.pending() shouldBe None
     source.peek() shouldBe None
     source.template.unsafeRunSync() shouldBe Left(PoWPendingSource.Syncing)
+    // B-640: none of them waited for a build
+    (System.nanoTime() - began) should be < 2.seconds.toNanos
     pendingTransactions.expectNoMessage(200.millis)
 
   it should "give the block the zero address for coinbase while the node has no etherbase, and build it again once one is set (B-648)" taggedAs (
