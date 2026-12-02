@@ -558,8 +558,7 @@ case object MULMOD extends TernaryOp(0x09, _.G_mid)(_.mulmod(_, _)) with ConstGa
 
 case object EXP extends BinaryOp(0x0a, _.G_exp)(_ ** _):
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(_, m: UInt256), _) = state.stack.pop(2)
-    state.config.feeSchedule.G_expbyte * m.byteSize
+    state.config.feeSchedule.G_expbyte * state.stack.byteSizeAt(1)
 
 case object SIGNEXTEND extends BinaryOp(0x0b, _.G_low)((a, b) => b.signExtend(a)) with ConstGas
 
@@ -620,7 +619,8 @@ case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
     state.withStack(stack2).withMemory(mem1).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(offset, size), _) = state.stack.pop(2)
+    val offset = state.stack.peek(0)
+    val size = state.stack.peek(1)
     val memCost = state.config.calcMemCost(state.memory.size, offset, size)
     val shaCost = state.config.feeSchedule.G_sha3word * wordsForBytes(size)
     memCost + shaCost
@@ -638,8 +638,7 @@ case object BALANCE extends OpCode(0x31, 1, 1, _.G_balance) with AddrAccessGas w
     state.withStack(stack2).addAccessedAddress(addr).step()
 
   protected def address[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Address =
-    val (accountAddress, _) = state.stack.pop()
-    Address(accountAddress)
+    state.stack.addressAt(0)
 
 case object EXTCODEHASH extends OpCode(0x3f, 1, 1, _.G_balance) with AddrAccessGas with ConstGas:
 
@@ -674,8 +673,7 @@ case object EXTCODEHASH extends OpCode(0x3f, 1, 1, _.G_balance) with AddrAccessG
     state.withStack(stack2).addAccessedAddress(address).step()
 
   protected def address[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Address =
-    val (accountAddress, _) = state.stack.pop()
-    Address(accountAddress)
+    state.stack.addressAt(0)
 
 case object ORIGIN extends ConstOp(0x32)(_.env.originAddr.toUInt256)
 
@@ -700,7 +698,8 @@ case object CALLDATACOPY extends OpCode(0x37, 3, 0, _.G_verylow):
     state.withStack(stack1).withMemory(mem1).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(offset, _, size), _) = state.stack.pop(3)
+    val offset = state.stack.peek(0)
+    val size = state.stack.peek(2)
     val memCost = state.config.calcMemCost(state.memory.size, offset, size)
     val copyCost = state.config.feeSchedule.G_copy * wordsForBytes(size)
     memCost + copyCost
@@ -715,7 +714,8 @@ case object CODECOPY extends OpCode(0x39, 3, 0, _.G_verylow):
     state.withStack(stack1).withMemory(mem1).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(offset, _, size), _) = state.stack.pop(3)
+    val offset = state.stack.peek(0)
+    val size = state.stack.peek(2)
     val memCost = state.config.calcMemCost(state.memory.size, offset, size)
     val copyCost = state.config.feeSchedule.G_copy * wordsForBytes(size)
     memCost + copyCost
@@ -737,8 +737,7 @@ case object EXTCODESIZE extends OpCode(0x3b, 1, 1, _.G_extcode) with AddrAccessG
     state.withStack(stack2).addAccessedAddress(addr).step()
 
   protected def address[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Address =
-    val (accountAddress, _) = state.stack.pop()
-    Address(accountAddress)
+    state.stack.addressAt(0)
 
 case object EXTCODECOPY extends OpCode(0x3c, 4, 0, _.G_extcode) with AddrAccessGas:
   // The account access (AddrAccessGas), plus EIP-8038's code-read surcharge from Amsterdam on.
@@ -755,14 +754,14 @@ case object EXTCODECOPY extends OpCode(0x3c, 4, 0, _.G_extcode) with AddrAccessG
     state.withStack(stack1).withMemory(mem1).addAccessedAddress(addr).step()
 
   override protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(_, memOffset, _, size), _) = state.stack.pop(4)
+    val memOffset = state.stack.peek(1)
+    val size = state.stack.peek(3)
     val memCost = state.config.calcMemCost(state.memory.size, memOffset, size)
     val copyCost = state.config.feeSchedule.G_copy * wordsForBytes(size)
     memCost + copyCost
 
   protected def address[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Address =
-    val (Seq(accountAddress, _, _, _), _) = state.stack.pop(4)
-    Address(accountAddress)
+    state.stack.addressAt(0)
 
 case object RETURNDATASIZE extends ConstOp(0x3d)(_.returnData.size)
 
@@ -776,7 +775,8 @@ case object RETURNDATACOPY extends OpCode(0x3e, 3, 0, _.G_verylow):
       state.withStack(stack1).withMemory(mem1).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(offset, _, size), _) = state.stack.pop(3)
+    val offset = state.stack.peek(0)
+    val size = state.stack.peek(2)
     val memCost = state.config.calcMemCost(state.memory.size, offset, size)
     val copyCost = state.config.feeSchedule.G_copy * wordsForBytes(size)
     memCost + copyCost
@@ -823,8 +823,7 @@ case object MLOAD extends OpCode(0x51, 1, 1, _.G_verylow):
     state.withStack(stack2).withMemory(mem1).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, OpCode.WordBytes)
+    state.config.calcMemCost(state.memory.size, state.stack.peek(0), OpCode.WordBytes)
 
 case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -833,8 +832,7 @@ case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
     state.withStack(stack1).withMemory(updatedMem).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, OpCode.WordBytes)
+    state.config.calcMemCost(state.memory.size, state.stack.peek(0), OpCode.WordBytes)
 
 case object SLOAD extends OpCode(0x54, 1, 1, _.G_sload) with StorageAccessGas with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -849,8 +847,7 @@ case object SLOAD extends OpCode(0x54, 1, 1, _.G_sload) with StorageAccessGas wi
   protected def addressAndKey[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): (Address, StorageKey) =
-    val (offset, _) = state.stack.pop()
-    (state.ownAddress, StorageKey(offset.toBigInt))
+    (state.ownAddress, StorageKey(state.stack.peek(0).toBigInt))
 
 case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -860,8 +857,7 @@ case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow):
     state.withStack(stack1).withMemory(updatedMem).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, UInt256.One)
+    state.config.calcMemCost(state.memory.size, state.stack.peek(0), UInt256.One)
 
 case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -915,8 +911,8 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       .step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(offset, newValue), _) = state.stack.pop(2)
-    val key = offset.toBigInt // once per method (spec 021 C12)
+    val key = state.stack.peek(0).toBigInt // once per method (spec 021 C12)
+    val newValue = state.stack.peek(1)
     val newBig = newValue.toBigInt
     val currentValue = state.storage.load(key)
 
@@ -1009,8 +1005,8 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   ): BigInt =
     if !state.config.amsterdamEnabled then BigInt(0)
     else
-      val (Seq(offset, newValue), _) = state.stack.pop(2)
-      val key = offset.toBigInt // once per method (spec 021 C12)
+      val key = state.stack.peek(0).toBigInt // once per method (spec 021 C12)
+      val newValue = state.stack.peek(1)
       val currentValue = state.storage.load(key)
       val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
       if originalValue == 0 && currentValue == 0 && !newValue.isZero then AmsterdamGas.GasStorageSet
@@ -1060,7 +1056,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   override protected[vm] def recordReadsBeforeOutOfGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): Unit =
-    val (offset, _) = state.stack.pop()
+    val offset = state.stack.peek(0)
     val access = OpCode.storageAccessCost(state, state.ownAddress, StorageKey(offset.toBigInt))(
       _ => 0,
       _.G_cold_sload,
@@ -1286,8 +1282,8 @@ sealed abstract class LogOp(code: Int, val i: Int) extends OpCode(code, i + 2, 0
     state.withStack(stack1).withMemory(memory).withLog(logEntry).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (stack1Items, _) = state.stack.pop(delta: Int)
-    val (offset +: size +: _) = stack1Items: @unchecked
+    val offset = state.stack.peek(0)
+    val size = state.stack.peek(1)
     val memCost = state.config.calcMemCost(state.memory.size, offset, size)
     val logCost = state.config.feeSchedule.G_logdata * size + i * state.config.feeSchedule.G_logtopic
     memCost + logCost
@@ -1474,7 +1470,8 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
 
 case object CREATE extends CreateOp(0xf0, 3):
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(_, inOffset, inSize), _) = state.stack.pop(3)
+    val inOffset = state.stack.peek(1)
+    val inSize = state.stack.peek(2)
     val memCost = state.config.calcMemCost(state.memory.size, inOffset, inSize)
     val initCodeGasCost: BigInt = if state.config.eip3860Enabled then
       val words = wordsForBytes(inSize)
@@ -1484,7 +1481,8 @@ case object CREATE extends CreateOp(0xf0, 3):
 
 case object CREATE2 extends CreateOp(0xf5, 4):
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(_, inOffset, inSize), _) = state.stack.pop(3)
+    val inOffset = state.stack.peek(1)
+    val inSize = state.stack.peek(2)
     val memCost = state.config.calcMemCost(state.memory.size, inOffset, inSize)
     val hashCost = state.config.feeSchedule.G_sha3word * wordsForBytes(inSize)
     val initCodeGasCost: BigInt = if state.config.eip3860Enabled then
@@ -1512,7 +1510,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     else BigInt(0)
 
   private def callTarget[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): (Address, UInt256) =
-    val (Seq(_, to, callValue, _, _, _, _), _) = getParams(state)
+    val Seq(_, to, callValue, _, _, _, _) = peekParams(state): @unchecked
     val endowment = if this == DELEGATECALL || this == STATICCALL then UInt256.Zero else callValue
     (Address(to), endowment)
 
@@ -1531,7 +1529,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     * the delegation access plus the child's grant.
     */
   private def recordCallTargets[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
-    val (Seq(_, to, callValue, inOffset, inSize, outOffset, outSize), _) = getParams(state)
+    val Seq(_, to, callValue, inOffset, inSize, outOffset, outSize) = peekParams(state): @unchecked
     val target = Address(to)
     val endowment = if this == DELEGATECALL || this == STATICCALL then UInt256.Zero else callValue
     val transferCost: BigInt = if endowment.isZero then BigInt(0) else state.config.feeSchedule.G_callvalue
@@ -1730,7 +1728,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     InternalTransaction(this, from, Some(to), startGas, inputData, endowment)
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(gas, to, callValue, inOffset, inSize, outOffset, outSize), _) = getParams(state)
+    val Seq(gas, to, callValue, inOffset, inSize, outOffset, outSize) = peekParams(state): @unchecked
     val endowment = if this == DELEGATECALL || this == STATICCALL then UInt256.Zero else callValue
 
     val memCost = calcMemCost(state, inOffset, inSize, outOffset, outSize)
@@ -1738,7 +1736,9 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     val delegationCost: BigInt = delegationAccessCost(state, Address(to))
 
     val gExtra: BigInt = gasExtra(state, endowment, Address(to))
-    val gCap: BigInt = gasCap(state, gas, gExtra + memCost + delegationCost)
+    // The requested gas is read whole, as a BigInt, never through int31At or toLong: before EIP-150 `gasCap` returns
+    // the raw request, and 2^64 + 5 must not become 5 (spec 021 C13, forge-1; F04).
+    val gCap: BigInt = gasCap(state, gas.toBigInt, gExtra + memCost + delegationCost)
     memCost + gCap + gExtra + delegationCost
 
   /** The call's own execution charge: everything `varGas` charges except the gas forwarded to the child — memory
@@ -1747,7 +1747,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     * `execute`).
     */
   private def ownExecutionCost[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(_, to, callValue, inOffset, inSize, outOffset, outSize), _) = getParams(state)
+    val Seq(_, to, callValue, inOffset, inSize, outOffset, outSize) = peekParams(state): @unchecked
     val endowment = if this == DELEGATECALL || this == STATICCALL then UInt256.Zero else callValue
     calcMemCost(state, inOffset, inSize, outOffset, outSize) + gasExtra(state, endowment, Address(to)) +
       delegationAccessCost(state, Address(to))
@@ -1764,6 +1764,18 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     val memCostOut = state.config.calcMemCost(state.memory.size, outOffset, outSize)
     memCostIn.max(memCostOut)
 
+  /** The call's seven parameters, read without consuming them (spec 021 RP-4 §1 rows 48 to 50, Rule P): gas, to, value
+    * (DELEGATECALL and STATICCALL take `env.value`, not the stack), inOffset, inSize, outOffset, outSize. For `varGas`,
+    * `callTarget`, `recordCallTargets`, `ownExecutionCost` and the checks in `execute`; `exec` consumes them with
+    * [[getParams]].
+    */
+  protected def peekParams[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Seq[UInt256] =
+    val stack = state.stack
+    if this == DELEGATECALL || this == STATICCALL then
+      Seq(stack.peek(0), stack.peek(1), state.env.value, stack.peek(2), stack.peek(3), stack.peek(4), stack.peek(5))
+    else Seq(stack.peek(0), stack.peek(1), stack.peek(2), stack.peek(3), stack.peek(4), stack.peek(5), stack.peek(6))
+
+  /** The consume form of [[peekParams]], for `exec` only. */
   protected def getParams[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): (Seq[UInt256], Stack) =
@@ -1784,7 +1796,8 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     // `makeCallVariantGasCallEIP7702` spends it from `contract.Gas` BEFORE `callGas` runs. Leaving it out here
     // forwarded more gas to the child than the caller was charged, and the child's unused gas then came back as a
     // net credit (EEST `test_nonce_validity[nonce=2**64-2]`: 2,559 short).
-    val gCap = gasCap(state, gas, gExtra + memCost + delegationAccessCost(state, Address(to)))
+    // the request read whole, never int31At or toLong (C13, forge-1)
+    val gCap = gasCap(state, gas.toBigInt, gExtra + memCost + delegationAccessCost(state, Address(to)))
     if endowment.isZero then gCap else gCap + state.config.feeSchedule.G_callstipend
 
   /** EIP-7702: the extra access charge for calling an account whose code is a delegation indicator — the delegation
@@ -1843,11 +1856,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
 
 case object CALL extends CallOp(0xf1, 7, 1):
   override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]
-      : ProgramState[W, S] => Boolean = state =>
-    !state.staticCtx || {
-      val (Seq(_, _, callValue), _) = state.stack.pop(3)
-      callValue.isZero
-    }
+      : ProgramState[W, S] => Boolean = state => !state.staticCtx || state.stack.isZeroAt(2)
 case object STATICCALL extends CallOp(0xfa, 6, 1)
 case object CALLCODE extends CallOp(0xf2, 7, 1)
 case object DELEGATECALL extends CallOp(0xf4, 6, 1)
@@ -1859,8 +1868,7 @@ case object RETURN extends OpCode(0xf3, 2, 0, _.G_zero):
     state.withStack(stack1).withReturnData(ret).withMemory(mem1).halt
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(offset, size), _) = state.stack.pop(2)
-    state.config.calcMemCost(state.memory.size, offset, size)
+    state.config.calcMemCost(state.memory.size, state.stack.peek(0), state.stack.peek(1))
 
 case object REVERT extends OpCode(0xfd, 2, 0, _.G_zero):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -1869,8 +1877,7 @@ case object REVERT extends OpCode(0xfd, 2, 0, _.G_zero):
     state.withStack(stack1).withMemory(mem1).revert(ret)
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(memory_offset, memory_length), _) = state.stack.pop(2)
-    state.config.calcMemCost(state.memory.size, memory_offset, memory_length)
+    state.config.calcMemCost(state.memory.size, state.stack.peek(0), state.stack.peek(1))
 
 case object INVALID extends OpCode(0xfe, 0, 0, _.G_zero) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -1966,8 +1973,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val isValueTransfer = state.ownBalance > 0
 
-    val (refundAddr, _) = state.stack.pop()
-    val refundAddress = Address(refundAddr)
+    val refundAddress = state.stack.addressAt(0)
 
     def postEip161CostCondition: Boolean =
       state.config.chargeSelfDestructForNewAccount &&
@@ -2006,11 +2012,9 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
       state: ProgramState[W, S]
   ): BigInt =
     if !state.config.amsterdamEnabled then BigInt(0)
-    else
-      val (refundAddr, _) = state.stack.pop()
-      if state.ownBalance > UInt256.Zero && state.world.isAccountDead(Address(refundAddr)) then
-        AmsterdamGas.GasNewAccount
-      else BigInt(0)
+    else if state.ownBalance > UInt256.Zero && state.world.isAccountDead(state.stack.addressAt(0)) then
+      AmsterdamGas.GasNewAccount
+    else BigInt(0)
 
   override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]
       : ProgramState[W, S] => Boolean = !_.staticCtx
@@ -2022,8 +2026,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
   override protected[vm] def recordReadsBeforeOutOfGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): Unit =
-    val (refundAddr, _) = state.stack.pop()
-    val beneficiary = Address(refundAddr)
+    val beneficiary = state.stack.addressAt(0)
     val preStateCost =
       baseGas(state) + OpCode.addressAccessCost(state, beneficiary)(_ => 0, _.G_cold_account_access, _ => 0)
     if state.gas >= preStateCost then BlockAccessRecorder.account(state.env.accessRecorder, beneficiary)
@@ -2125,7 +2128,9 @@ case object MCOPY extends OpCode(0x5e, 3, 0, _.G_verylow):
       state.withStack(stack1).withMemory(mem2).step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(dst, src, size), _) = state.stack.pop(3)
+    val dst = state.stack.peek(0)
+    val src = state.stack.peek(1)
+    val size = state.stack.peek(2)
     if size.isZero then 0
     else
       // Word copy cost: G_copy (3) * ceil(size / 32)

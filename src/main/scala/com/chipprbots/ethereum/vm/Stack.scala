@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.vm
 
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.UInt256
 
 object Stack:
@@ -10,6 +11,9 @@ object Stack:
 
   def empty(maxSize: Int = DefaultMaxSize): Stack =
     new Stack(Nil, 0, maxSize)
+
+  /** A stack holding `words`, the LAST on top: the order `push(Seq)` takes. For tests and fixtures. */
+  def of(words: UInt256*): Stack = empty().push(words)
 
 /** Stack for the EVM. Instruction pop their arguments from it and push their results to it. The Stack doesn't handle
   * overflow and underflow errors. Any operations that trascend given stack bounds will return the stack unchanged. Pop
@@ -76,6 +80,32 @@ class Stack private (private val underlying: List[UInt256], val size: Int, val m
         if k == j then atI :: rest.tail
         else (if k == i then atJ else rest.head) :: rebuild(rest.tail, k + 1)
       new Stack(rebuild(underlying, 0), size, maxSize)
+
+  // ── Read-only accessors (spec 021 S3, contracts/word-stack.md §1): pre-instruction reads, never a mutation ──────
+  //
+  // Depth i: 0 is the top. Out of range (i < 0 or i >= size) reads as zero, as `pop(n)` on a short stack does: a
+  // static frame asks CALL's `availableInContext` before the underflow check, so its value word may be missing.
+
+  /** The word at depth `i`. */
+  def peek(i: Int): UInt256 = if i >= 0 && i < size then underlying(i) else UInt256.Zero
+
+  /** The word at depth `i` is zero (the full word). */
+  def isZeroAt(i: Int): Boolean = peek(i).isZero
+
+  /** `toInt` of the word at depth `i`: its low 31 bits. */
+  def int31At(i: Int): Int = peek(i).toInt
+
+  /** The word at depth `i` is below 2^31. */
+  def isValidIntAt(i: Int): Boolean = peek(i).isValidInt
+
+  /** `byteSize` of the word at depth `i` (EXP's gas). */
+  def byteSizeAt(i: Int): Int = peek(i).byteSize
+
+  /** The address in the low 20 bytes of the word at depth `i`. */
+  def addressAt(i: Int): Address = Address(peek(i))
+
+  /** A separate stack holding the same words. */
+  def snapshot(): Stack = new Stack(underlying, size, maxSize)
 
   /** @return
     *   the elements of the stack as a sequence, with the top-most element of the stack as the first element in the
