@@ -7246,7 +7246,7 @@ existing object. It is fixed only in JDK 28. We reproduced it on Temurin 25.0.4.
 <td>explicit flags</td>
 </tr>
 <tr>
-<td>sbt, and forked test JVMs</td>
+<td>sbt, and forked test JVMs (IntegrationTest's per-suite forks too, since B-634)</td>
 <td><code>.jvmopts</code>, <code>build.sbt</code> <code>Test / javaOptions</code></td>
 </tr>
 </tbody>

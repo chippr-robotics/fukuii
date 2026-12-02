@@ -6152,6 +6152,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#how-work-is-built" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How work is built
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#submit-hashrate" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6477,6 +6488,26 @@
 <td><code>60s</code></td>
 </tr>
 <tr>
+<td><code>mining.recommit-interval</code></td>
+<td>How often the pending block is built again for new transactions while a miner works on it (<a href="#how-work-is-built">How work is built</a>); not less than <code>1s</code></td>
+<td><code>2s</code></td>
+</tr>
+<tr>
+<td><code>mining.stale-threshold</code></td>
+<td>How many blocks behind the work being made a solution is still taken</td>
+<td><code>7</code></td>
+</tr>
+<tr>
+<td><code>mining.block-cache-size</code></td>
+<td>How many of the last blocks prepared are kept, as blocks and not with their state (not the work <code>eth_submitWork</code> finds)</td>
+<td><code>30</code></td>
+</tr>
+<tr>
+<td><code>mining.notify-urls</code></td>
+<td>HTTP endpoints told of each new work package; with an etherbase set, the node counts as serving work to miners that only listen to them (<a href="#how-work-is-built">How work is built</a>)</td>
+<td>none</td>
+</tr>
+<tr>
 <td><code>pow.ethash-dir</code></td>
 <td>Directory of the built-in miner's DAG file</td>
 <td><code>~/.ethash</code></td>
@@ -6670,6 +6701,41 @@ and work with the defaults.</p>
 1. Nonce (8 bytes)
 2. Header hash (32 bytes)
 3. Mix digest (32 bytes)</p>
+<h3 id="how-work-is-built">How work is built<a class="headerlink" href="#how-work-is-built" title="Permanent link">&para;</a></h3>
+<p>The work <code>eth_getWork</code> gives is the node's pending block, the one the <code>pending</code> tag shows, built as core-geth's miner
+worker (<code>miner/worker.go</code>) builds it:</p>
+<ul>
+<li><strong>One template for each head.</strong> It is built when the node starts and on each new head the importer announces, with no
+  miner asking, and the last one built is kept until the next is made. <code>eth_getWork</code> and <code>pending</code> read that one block.</li>
+<li><strong>Built again for new transactions, while work is served.</strong> Work is served when <code>eth_getWork</code> was read within
+  <code>miner-active-timeout</code> (30 s by default), the built-in miner is mining, or <code>mining.notify-urls</code> is set and the node has
+  an etherbase (core-geth's <code>notifyWork</code> pushes every new work, recommits included, so a miner that only listens to the
+  URLs and never reads <code>eth_getWork</code> is served as one that polls). Then the template is built again at
+  <code>mining.recommit-interval</code> (core-geth's <code>--miner.recommit</code>), but only if the pool took in transactions since it was
+  built (core-geth's timer does nothing when <code>newTxs</code> is 0), and with the timestamp, and so the difficulty, of the first
+  template built on that head. Each such template is new work: the notify URLs are told of it, once for a sealhash.
+  An interval below <code>1s</code> is raised to <code>1s</code>, as core-geth does; <code>0s</code> does not switch recommits off.</li>
+<li><strong>Refreshed for <code>pending</code>, while none is.</strong> With no work served (no notify URLs, or no etherbase, and no miner that
+  polls), the transactions the pool takes in are built into the pending block, on the same head with the same timestamp,
+  so that readers of <code>pending</code> see them (core-geth applies each batch to its pending block when it is not sealing). A
+  build is the whole block over, so this happens at most once in 500 ms.</li>
+<li><strong>Not while the node is syncing.</strong> As core-geth's <code>commitWork</code>, no template is built while the sync controller says the
+  node is syncing (<code>eth_syncing</code>). The last block is then let go, as it is stale and holds the state it was built on, and
+  <code>pending</code> answers <code>null</code> (<code>-32000 pending state is not available</code> for the methods that read state) at once, with no
+  wait, until the node is at the head and builds the next. <code>eth_getWork</code> answers <code>-32000 no mining work available yet</code>.</li>
+<li><strong>The pending block's state is read through the view its build was made on.</strong> On the unified state layout the disk
+  moves away from a view (<code>state.overlay.max-view-age-moves</code>, 8): a reader of <code>pending</code> that finds the view stale is
+  answered <code>-32000 pending state is not available</code>, as geth answers a node with no pending state, and the block is let
+  go, so that the next reader is given one built on a fresh view. Calls on <code>pending</code> (<code>eth_call</code>, <code>eth_estimateGas</code>,
+  <code>eth_createAccessList</code>, the trace calls) run on a world of their own over that state and write nothing into it.</li>
+<li><strong>A failed build is not begun again for each reader.</strong> A build that makes no block (the head is not settled, a pool did
+  not answer, the execution failed) is remembered for a second, for the head it was made on, and answered as it was to
+  the readers that come meanwhile. A build for new transactions waits the same time after a failure.</li>
+</ul>
+<p><code>eth_submitWork</code> finds the work by its header hash for as long as a solution for it can be taken: until the work being
+made is <code>mining.stale-threshold</code> blocks above it (core-geth's <code>works</code> map is cut by block number, not by count), however
+many times each head was built again. A solution that fails the Ethash seal answers <code>false</code> and takes nothing from the
+work. A valid solution sent again answers <code>true</code> and is imported once; <code>pow_blocks_mined_total</code> counts a sealhash once.</p>
 <h3 id="submit-hashrate">Submit Hashrate<a class="headerlink" href="#submit-hashrate" title="Permanent link">&para;</a></h3>
 <p>External miners should report their hashrate:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8546<span class="w"> </span><span class="se">\</span>
