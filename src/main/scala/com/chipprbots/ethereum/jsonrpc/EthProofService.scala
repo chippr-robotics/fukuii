@@ -196,7 +196,7 @@ class EthProofService(
       val blockNumber = header.number.value
       // The account, its proof and its storage proofs come from one state: a proof is of one block.
       StateRead
-        .of(blockchainReader, resolved) { state =>
+        .of(blockchainReader, resolved, pendingSource) { state =>
           for accountProof <- Either.fromOption(
               blockchainReader.accountProofIn(state, header, address).map(_.map(asRlpSerializedNode)),
               noAccountProof(address, blockNumber)

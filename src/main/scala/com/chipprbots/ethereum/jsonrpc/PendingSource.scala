@@ -19,6 +19,7 @@ import com.chipprbots.ethereum.consensus.pow.miners.SettledHeadBuild
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.utils.Logger
 
 /** The block "pending" names: one block for one head, shared by `eth_getWork` and every reader of the `pending` tag
@@ -70,6 +71,20 @@ trait PendingSource:
     */
   def servesWork: Boolean = false
 
+  /** An external miner has just been given work by `eth_getWork` and is to be taken as active for `activeFor` (the
+    * service's `miner-active-timeout`): the PoW source builds its template again for new pool transactions at
+    * core-geth's recommit interval while a miner works on it (B-627), and only refreshes it for the readers of
+    * `pending` at a shorter, bounded rate when none does (B-650). A source with no such difference ignores it.
+    */
+  def minerActive(@unused activeFor: FiniteDuration): Unit = ()
+
+  /** A reader found the state of the pending block whose world is `world` gone stale (the view it was built on has been
+    * moved away from, B-659) and answered "pending state is not available": the source lets that block go, so that the
+    * next reader is given a block built on a fresh view, or none, and not the same stale one again. A source that keeps
+    * no block ignores it.
+    */
+  def discard(@unused world: InMemoryWorldStateProxy): Unit = ()
+
 object PendingSource:
 
   /** How long a synchronous reader waits for a build: the head's wait to settle (a second), the two asks of the pools
@@ -97,11 +112,16 @@ object PendingSource:
   * A block built on a head stands on it while the head is that block and the head's generation is the one the build was
   * kept under: on the unified state layout the generation moves with every step of a head through blocks it may not
   * stay on (spec 018 B-293, `SettledHeadBuild`), and a block built before it is a block built on a head that has been
-  * left. The `ttl` is core-geth's `--miner.recommit` for the PoW source, and geth 1.14's `pendingTTL` (2 s) for an
-  * on-demand source; 0 is no limit.
+  * left. The `ttl` is geth 1.14's `pendingTTL` (2 s) for an on-demand source; 0 is no limit. The PoW source has none:
+  * core-geth's `--miner.recommit` does not age a block out, it builds it again for the pool's new transactions
+  * ([[rebuildKept]], B-627).
   *
   * A build is single-flight: callers that find none take part in the one under way, and it runs on a fiber of its own,
   * so that a caller that gives up (a cancelled request, a reader that timed out) strands none of the others.
+  *
+  * A build that makes no block (the head is not settled, or it failed) is remembered for `failureBackoff`, for the head
+  * and generation it was made on, and answered again as it was to the callers that come in that time: readers that find
+  * none do not each begin a build that fails the same way (B-644). A move of the head ends it.
   *
   * Two ways a protocol can have it work, by [[servesLastSnapshot]]:
   *   - on demand (the default, geth >= 1.14's `getPending`): a block the head has left is let go at once, and a reader
@@ -123,6 +143,8 @@ object PendingSource:
   *   the clock of the `ttl`
   * @param snapshotWait
   *   how long a reader of a snapshot source waits for the rebuild of a stale block
+  * @param failureBackoff
+  *   how long a build that made no block is remembered, for the head it was made on; 0 remembers none
   */
 abstract class HeadBoundPendingSource(
     reader: BlockchainReader,
@@ -130,7 +152,8 @@ abstract class HeadBoundPendingSource(
     runtime: IORuntime,
     readerWait: FiniteDuration = PendingSource.ReaderWait,
     nanoTime: () => Long = () => System.nanoTime(),
-    snapshotWait: FiniteDuration = PendingSource.SnapshotWait
+    snapshotWait: FiniteDuration = PendingSource.SnapshotWait,
+    failureBackoff: FiniteDuration = HeadBoundPendingSource.FailureBackoff
 ) extends PendingSource
     with Logger:
   import HeadBoundPendingSource.*
@@ -139,6 +162,24 @@ abstract class HeadBoundPendingSource(
     * raised. The one part a protocol supplies.
     */
   protected def build: IO[Either[String, Built]]
+
+  /** A block built again on the head the block kept stands on (the PoW source's recommit, [[rebuildKept]]): by default
+    * a build as any other.
+    */
+  protected def rebuild: IO[Either[String, Built]] = build
+
+  /** Why no block is to be built now, if there is a reason (the PoW source's: the node is syncing). It is asked before
+    * a block is built, for a reader or for a head that moved, and a refusal builds nothing and waits for nothing: the
+    * caller is answered `Left(why)` at once (core-geth's `commitWork` returns before it builds while its downloader
+    * runs).
+    */
+  protected def refusal: IO[Option[String]] = IO.pure(None)
+
+  /** Whether the block kept is let go when a build is refused. A snapshot that is kept holds the state view it was
+    * built on, and on the unified layout that holds a layer for as long as it is kept: a sync that refuses every build
+    * for its whole length would have the node keep the last one, which is stale anyway (B-657).
+    */
+  protected def refusalDropsLastBlock: Boolean = false
 
   /** Whether the last block built is kept after the head has left it, and served while the next is built (core-geth's
     * pending snapshot), [[peek]] too. Off: a block the head has left is let go at once (geth >= 1.14).
@@ -159,6 +200,12 @@ abstract class HeadBoundPendingSource(
 
   private val held = new AtomicReference[Option[Held]](None)
   private val inflight = new AtomicReference[Option[Deferred[IO, Outcome]]](None)
+
+  // the last build that made no block, remembered for `failureBackoff` (B-644)
+  private val failure = new AtomicReference[Option[Failure]](None)
+
+  // what a build that made no block ended in, the head and generation it was made on, and when
+  final private case class Failure(outcome: Outcome, generation: Long, head: Option[BlockHash], at: Long)
 
   // the head has moved since the last round of rebuilding began; a round of rebuilding is under way (see headMoved)
   private val moved = new AtomicBoolean(false)
@@ -200,7 +247,30 @@ abstract class HeadBoundPendingSource(
     */
   final protected def headMoved(): Unit =
     moved.set(true)
+    // a build that failed on the head that was left says nothing of this one
+    failure.set(None)
     startRebuilding()
+
+  /** The block kept is let go if it is the one whose world is `world`: a reader found its state gone stale (B-659). The
+    * next reader builds a block on a fresh view, as for a head that moved, or is answered none.
+    */
+  override def discard(world: InMemoryWorldStateProxy): Unit =
+    val kept = held.get
+    if kept.exists(_.built.block.worldState eq world) && held.compareAndSet(kept, None) then
+      log.info("The pending block is let go: the state it was built on has moved on, and a reader found it stale")
+
+  /** The last block built, kept for the readers, whether or not it stands on the head now. */
+  final protected def lastBuilt: Option[Built] = held.get.map(_.built)
+
+  /** The block kept, when it stands on the head now, and how long ago it was kept (by the source's clock). */
+  final protected def keptOnTheHead: Option[(Built, FiniteDuration)] =
+    onTheHeadNow().map(h => (h.built, (nanoTime() - h.at).nanos))
+
+  /** The block kept built again on the head, with [[rebuild]], whatever its age: the block kept is served until the new
+    * one is made, and then it is the one served. The build is the one under way if there is one, and a refusal or the
+    * failure it remembers answers as it does a reader. Nothing is waited for by a reader.
+    */
+  final protected def rebuildKept(): IO[Either[String, PendingBlockAndState]] = begin(force = true)
 
   /** The block served now: built on the head, not older than the `ttl`, and still current. */
   private def fresh(): Option[PendingBlockAndState] =
@@ -224,45 +294,96 @@ abstract class HeadBoundPendingSource(
   private def withinTtl(h: Held): Boolean =
     ttl.toNanos <= 0 || nanoTime() - h.at < ttl.toNanos
 
-  private def joinOrBuild: IO[Either[String, PendingBlockAndState]] =
+  private def joinOrBuild: IO[Either[String, PendingBlockAndState]] = begin(force = false)
+
+  /** A build for the caller, unless the source refuses to build now ([[refusal]]): then it is answered at once, and the
+    * block kept is let go if the source says so ([[refusalDropsLastBlock]]). `force` builds again where a block is kept
+    * that would be served ([[rebuildKept]]).
+    */
+  private def begin(force: Boolean): IO[Either[String, PendingBlockAndState]] =
+    refusal.flatMap {
+      case Some(why) => refused(why)
+      case None      => single(force)
+    }
+
+  private def refused(why: String): IO[Either[String, PendingBlockAndState]] =
+    IO {
+      if refusalDropsLastBlock && held.getAndSet(None).nonEmpty then
+        log.debug("The pending block kept is let go, as no block is built now: {}", why)
+      Left(why)
+    }
+
+  private def single(force: Boolean): IO[Either[String, PendingBlockAndState]] =
     IO.defer {
       val mine = Deferred.unsafe[IO, Outcome]
       inflight.getAndUpdate(_.orElse(Some(mine))) match
         case Some(running) => running.get.rethrow
         case None          =>
-          // a build that ended between the caller's look and its claim is not made again; the block is kept before the
-          // build is let go, so that a caller that comes after it finds the block
+          // a build that ended between the caller's look and its claim is not made again, unless this one is to build
+          // again whatever is kept; the block is kept before the build is let go, so that a caller that comes after it
+          // finds the block
           val building = IO
-            .defer(fresh().fold(buildAndKeep)(block => IO.pure(Right(Right(block)))))
+            .defer(
+              if force then buildAndKeep(rebuild)
+              else fresh().fold(buildAndKeep(build))(block => IO.pure(Right(Right(block))))
+            )
             .flatMap(outcome => IO(inflight.set(None)) *> mine.complete(outcome))
           building.start *> mine.get.rethrow
     }
 
   /** A snapshot source's block is stale: the rebuild is joined (and begun, when none is under way) for at most
     * `snapshotWait`, and the last block built is what is served when it does not come, fails, or is not made (the node
-    * is syncing, the head is not settled): core-geth serves its previous snapshot while the worker builds the next.
+    * is syncing, the head is not settled): core-geth serves its previous snapshot while the worker builds the next. A
+    * source that let the block go on a refusal has none to serve, and the answer is the refusal.
     */
   private def rebuiltOrLast: IO[Either[String, PendingBlockAndState]] =
-    def last: Either[String, PendingBlockAndState] =
-      held.get.map(h => Right(h.built.block)).getOrElse(Left("there is no pending block"))
+    def last(why: String): Either[String, PendingBlockAndState] =
+      held.get.map(h => Right(h.built.block)).getOrElse(Left(why))
     joinOrBuild
-      .timeoutTo(snapshotWait, IO(last))
+      .timeoutTo(snapshotWait, IO(last("there is no pending block")))
       .flatMap {
         case Left(why) =>
-          IO(log.debug("The pending block was not rebuilt, the last one is served: {}", why)).as(last)
+          IO(log.debug("The pending block was not rebuilt, the last one is served: {}", why)).as(last(why))
         case built => IO.pure(built)
       }
       .handleErrorWith(fault =>
-        IO(log.warn("The pending block could not be rebuilt, the last one is served", fault)).as(last)
+        IO(log.warn("The pending block could not be rebuilt, the last one is served", fault))
+          .as(last("there is no pending block"))
       )
 
-  /** A build, and the block it made kept. */
-  private def buildAndKeep: IO[Outcome] =
-    build.attempt.flatMap { attempt =>
-      IO(attempt.foreach(_.foreach { built =>
-        held.set(Some(Held(built, nanoTime())))
-        told(built)
-      })).as(attempt.map(_.map(_.block)))
+  /** A build, and the block it made kept. One that made no block is remembered, and answered again as it was to the
+    * callers that come within `failureBackoff` while the head and its generation are those it was made on (B-644).
+    */
+  private def buildAndKeep(make: IO[Either[String, Built]]): IO[Outcome] =
+    IO.defer {
+      remembered() match
+        case Some(failed) => IO.pure(failed.outcome)
+        case None         =>
+          // read as the build begins, as the build reads them
+          val generation = reader.headGeneration
+          val head = reader.getBestBlockHeader.map(_.hash)
+          make.attempt.flatMap { attempt =>
+            IO {
+              attempt match
+                case Right(Right(built)) =>
+                  held.set(Some(Held(built, nanoTime())))
+                  failure.set(None)
+                  told(built)
+                case other =>
+                  if failureBackoff.toNanos > 0 then
+                    failure.set(Some(Failure(other.map(_.map(_.block)), generation, head, nanoTime())))
+            }.as(attempt.map(_.map(_.block)))
+          }
+    }
+
+  /** The failure of a build that is still to be answered: made on the head and generation there are, within the
+    * backoff.
+    */
+  private def remembered(): Option[Failure] =
+    failure.get.filter { failed =>
+      nanoTime() - failed.at < failureBackoff.toNanos &&
+      reader.headGeneration == failed.generation &&
+      reader.getBestBlockHeader.map(_.hash) == failed.head
     }
 
   private def told(built: Built): Unit =
@@ -321,18 +442,32 @@ object HeadBoundPendingSource:
   /** How many rounds of building a move of the head sets going at most in a row, with the head moving under them. */
   private val RebuildRounds: Int = 5
 
+  /** How long a build that made no block is remembered (B-644): readers that come in that time are answered as it was,
+    * and begin no build of their own. Short, as the failures are of a moment (the head moving, a pool that did not
+    * answer in time), and a move of the head ends it.
+    */
+  val FailureBackoff: FiniteDuration = 1.second
+
   /** A block built on `parent`, the head of the generation `generation` (`BlockchainReader.headGeneration`, read as the
     * build began, and kept only if it was still the one when the build ended).
     *
     * @param madeFor
     *   what the block was made for that can change under it while the head stays: the etherbase of a PoW block
     *   ([[HeadBoundPendingSource.isCurrent]] reads it); none where nothing can
+    * @param poolMark
+    *   how many pool announcements the source had seen when the build began (the PoW source's), to tell whether others
+    *   came since; 0 where it counts none
+    * @param announce
+    *   whether the block is told to the work notifiers ([[HeadBoundPendingSource.onNewTemplate]] reads it): a block
+    *   made only to show the readers of `pending` the pool's new transactions is not new work
     */
   final case class Built(
       parent: BlockHash,
       generation: Long,
       block: PendingBlockAndState,
-      madeFor: Option[Address] = None
+      madeFor: Option[Address] = None,
+      poolMark: Long = 0L,
+      announce: Boolean = true
   )
 
   /** A [[Built]] block and when it was built, by the source's clock. */

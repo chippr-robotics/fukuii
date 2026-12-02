@@ -114,11 +114,15 @@ class EthashMinerSpec extends AnyFlatSpec with Matchers with org.scalamock.scala
     )
 
     val dagManager = new EthashDAGManager(blockCreator)
+    // B-626: the miner seals the template it is given; here the block creator's, on the parent of the test
+    @volatile var templateParent: Block = origin
     val miner = new EthashMiner(
       dagManager,
       blockCreator,
       sync.ref,
-      ethMiningService
+      ethMiningService,
+      () => blockCreator.getBlockForMining(templateParent).map(Right(_)),
+      () => Some(coinbaseProvider.get())
     )
 
     // Implement abstract expectation methods
@@ -176,6 +180,7 @@ class EthashMinerSpec extends AnyFlatSpec with Matchers with org.scalamock.scala
       checkAssertions(minedBlock, parentBlock)
 
     def startMining(parentBlock: Block): Block =
+      templateParent = parentBlock
       eventually {
         miner.processMining(parentBlock).map {
           case MiningSuccessful   => true

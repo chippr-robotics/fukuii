@@ -87,6 +87,10 @@ jobs:
           echo "Full results available in artifacts"
         env:
           FUKUII_DEV: true
+          # Each IntegrationTest suite runs in its own fork with Test / javaOptions (B-634), so its heap is
+          # FUKUII_TEST_HEAP (3g by default). 4g is the heap these suites had before, the JVM's default on this runner;
+          # they have not been measured at 3g.
+          FUKUII_TEST_HEAP: 4g
         continue-on-error: true
 
       # Spec 018 T117 (B-220): the sequential runner with the unified layout's guard on, over the same vectors
@@ -97,6 +101,7 @@ jobs:
         env:
           FUKUII_DEV: true
           FUKUII_ETHTEST_LAYOUT: unified
+          FUKUII_TEST_HEAP: 4g # the heap it had before B-634; see the step above
         continue-on-error: true
       
       - name: Generate Test Report
@@ -239,8 +244,10 @@ jobs:
           FUKUII_LEGACY_TESTS_DIRS: ${{ github.workspace }}/legacytests/Constantinople/BlockchainTests:${{ github.workspace }}/legacytests/Cancun/BlockchainTests
           FUKUII_LEGACY_TESTS_REPORT: ${{ github.workspace }}/legacy-tests-failures.txt
           # randomStatetest94 expands EVM memory to ~1.5 GB (the spec's HeapBound). The spec runs in IntegrationTest's own
-          # per-suite fork, which gets the JVM's defaults (a quarter of the runner's RAM, about 4 GB), not SBT_OPTS or
-          # Test / javaOptions; SBT_OPTS reached only sbt, and a -Xmx there overrode .jvmopts (B-632), so it is gone.
+          # per-suite fork, which takes Test / javaOptions (B-634) and so FUKUII_TEST_HEAP; before B-634 it got the JVM's
+          # default, a quarter of the runner's RAM (about 4 GB), and 4g keeps that. SBT_OPTS reaches only sbt, and a -Xmx
+          # there overrode .jvmopts (B-632), so it is not used.
+          FUKUII_TEST_HEAP: 4g
 
       - name: Summary
         if: always()

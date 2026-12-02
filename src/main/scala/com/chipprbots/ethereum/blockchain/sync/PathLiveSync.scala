@@ -141,19 +141,39 @@ object PathLiveSync:
 
   /** The peers at SNAP's start: handshaked, those on this chain that advertise snap, and how many of those the operator
     * declared.
+    *
+    * @param ahead
+    *   how many peers on this chain, snap-capable or not, are ahead of this node's head ([[PeerAhead]], B-664); None
+    *   when it was not judged (no head was given), which the verdict takes as some
     */
-  final case class SnapPeerCount(connected: Int, snapCapable: Int, declaredSnapCapable: Int):
+  final case class SnapPeerCount(
+      connected: Int,
+      snapCapable: Int,
+      declaredSnapCapable: Int,
+      ahead: Option[Int] = None
+  ):
     def describe: String =
       s"$snapCapable snap-capable peer(s) on this chain ($declaredSnapCapable of them declared by the operator, " +
-        s"static-nodes.json, sync.snap-sync.snap-server-peers or admin_addPeer), of $connected connected"
+        s"static-nodes.json, sync.snap-sync.snap-server-peers or admin_addPeer), of $connected connected" +
+        ahead.fold("")(n => s"; $n peer(s) ahead of this node's head")
 
-  /** The handshaked peers counted: a peer whose fork was not accepted is of another chain, and is not counted. */
+    /** Some peer is ahead of the head, or it was not judged. */
+    def anyAhead: Boolean = ahead.forall(_ > 0)
+
+  /** The handshaked peers counted: a peer whose fork was not accepted is of another chain, and is not counted.
+    *
+    * @param head
+    *   this node's head, its number and its stored weight if any: the peers ahead of it are counted (B-664)
+    */
   def countSnapPeers(
       peers: Iterable[(Option[ByteString], com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo)],
-      declared: Set[ByteString]
+      declared: Set[ByteString],
+      head: Option[(BigInt, Option[com.chipprbots.ethereum.domain.ChainWeight])] = None
   ): SnapPeerCount =
-    val snap = peers.filter((_, info) => info.forkAccepted && info.remoteStatus.supportsSnap)
-    SnapPeerCount(peers.size, snap.size, snap.count((nodeId, _) => nodeId.exists(declared.contains)))
+    val onChain = peers.filter((_, info) => info.forkAccepted)
+    val snap = onChain.filter((_, info) => info.remoteStatus.supportsSnap)
+    val ahead = head.map((number, weight) => onChain.count((_, info) => PeerAhead.of(info, number, weight)))
+    SnapPeerCount(peers.size, snap.size, snap.count((nodeId, _) => nodeId.exists(declared.contains)), ahead)
 
   /** What the precondition says at SNAP's start. */
   enum SnapPeerVerdict:
@@ -173,6 +193,11 @@ object PathLiveSync:
     * sync to resume, an escalation's clear) begins at once: its genesis state is gone, and SNAP's own wait for peers is
     * what follows.
     *
+    * SNAP begins only when some peer is ahead of the genesis head (B-664): SNAP clears the genesis state, and with no
+    * peer further on there is nothing to sync from (core-geth starts no download, `eth/sync.go` `nextSyncOp`). The
+    * fresh nodes of a private net, snap-capable and all at their genesis, used to begin SNAP, clear their genesis state
+    * and wait, dormant, for good; none mined. Now they wait out `powWait` and regular-sync from the genesis, and mine.
+    *
     * @param count
     *   the last count, if one was made
     * @param waitOver
@@ -189,9 +214,9 @@ object PathLiveSync:
     if !proofOfWork || !holdsOnlyGenesis then Begin
     else
       count match
-        case Some(c) if c.snapCapable >= minSnapPeers.max(1) => Begin
-        case _ if !waitOver                                  => Wait
-        case Some(c) if c.snapCapable > 0                    => Begin
-        case Some(_)                                         => RegularSyncFromGenesis
+        case Some(c) if c.snapCapable >= minSnapPeers.max(1) && c.anyAhead => Begin
+        case _ if !waitOver                                                => Wait
+        case Some(c) if c.snapCapable > 0 && c.anyAhead                    => Begin
+        case Some(_)                                                       => RegularSyncFromGenesis
         // no count was ever made: what SNAP's own wait does is what is left, as before the precondition
         case None => Begin

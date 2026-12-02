@@ -69,8 +69,9 @@ If the Metals language server doesn't start automatically:
 
 If you encounter OOM errors during build:
 1. `.jvmopts` gives sbt up to 8 GB of heap, because compiling the root module's test sources peaks at about 5.8 GB.
-   The forked test JVM gets 3 GB (`Test / javaOptions` in `build.sbt`). sbt at its peak plus a test run needs a
-   machine with 16 GB of memory.
+   The forked test JVM gets 3 GB (`Test / javaOptions` in `build.sbt`; `FUKUII_TEST_HEAP` overrides it), and so does
+   each IntegrationTest suite's fork, which runs one at a time. sbt at its peak plus a test run needs a machine with
+   16 GB of memory.
 2. Check that `SBT_OPTS` does not set `-Xmx`: the sbt launcher applies `SBT_OPTS` after `.jvmopts`, so a smaller
    `-Xmx` there wins. (`JAVA_OPTS` comes before `.jvmopts`, so the devcontainer's `-Xmx4g` does not reach sbt.)
 

@@ -232,11 +232,16 @@ class DebugTracingService(
       .reading {
         for
           resolved <- resolveBlock(req.block).left.map(blockNotFound(req.block))
-          prepared <- prepareCall(req.call, resolved, req.stateOverrides, req.blockOverrides)
-          (msg, world) = prepared
-          tracer = selectTracer(req.config, resolved.pendingState, tracedTx(req.call, msg, world))
-          _ <- runTracedCall(msg, world, tracer)
-        yield TraceCallResponse(tracer.getResult)
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          response <- StateRead.guardingPending(pendingSource, resolved) {
+            for
+              prepared <- prepareCall(req.call, resolved, req.stateOverrides, req.blockOverrides)
+              (msg, world) = prepared
+              tracer = selectTracer(req.config, resolved.pendingState, tracedTx(req.call, msg, world))
+              _ <- runTracedCall(msg, world, tracer)
+            yield TraceCallResponse(tracer.getResult)
+          }
+        yield response
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
@@ -252,19 +257,23 @@ class DebugTracingService(
   def traceCallMany(req: TraceCallManyRequest): ServiceResponse[TraceCallManyResponse] =
     StateRead
       .reading {
-        for resolved <- resolveBlock(req.block)
-        yield
-          // Execute calls sequentially. World state is not threaded (each call sees
-          // the block's state), matching core-geth TraceCallMany behaviour.
-          val results: Seq[JValue] = req.calls.map { case (callTx, config) =>
-            prepareCall(callTx, resolved, None, None)
-              .flatMap { case (msg, world) =>
-                val tracer = selectTracer(config, resolved.pendingState, tracedTx(callTx, msg, world))
-                runTracedCall(msg, world, tracer).map(_ => tracer.getResult)
-              }
-              .getOrElse(org.json4s.JNull)
+        for
+          resolved <- resolveBlock(req.block)
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          response <- StateRead.guardingPending(pendingSource, resolved) {
+            // Execute calls sequentially. World state is not threaded (each call sees
+            // the block's state), matching core-geth TraceCallMany behaviour.
+            val results: Seq[JValue] = req.calls.map { case (callTx, config) =>
+              prepareCall(callTx, resolved, None, None)
+                .flatMap { case (msg, world) =>
+                  val tracer = selectTracer(config, resolved.pendingState, tracedTx(callTx, msg, world))
+                  runTracedCall(msg, world, tracer).map(_ => tracer.getResult)
+                }
+                .getOrElse(org.json4s.JNull)
+            }
+            Right(TraceCallManyResponse(results))
           }
-          TraceCallManyResponse(results)
+        yield response
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)

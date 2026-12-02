@@ -76,11 +76,14 @@ object CallTxBuilder:
       gas: BigInt,
       skipExecutionGasCap: Boolean
   )(using blockchainConfig: BlockchainConfig): Either[JsonRpcError, (CallMessage, InMemoryWorldStateProxy)] =
+    // The pending block's world is the node's, shared by every reader of it, and a call persists the worlds it makes
+    // into the storage of the world it runs on: each call runs on a world of its own over the same state (B-662).
+    val pendingScratch = pendingState.map(PendingScratch.over)
     for
       overridden <- stateOverrides match
-        case None => Right((pendingState, Map.empty[Address, Address]))
+        case None => Right((pendingScratch, Map.empty[Address, Address]))
         case Some(overrides) =>
-          val base = pendingState.getOrElse(stxLedger.worldAt(header))
+          val base = pendingScratch.getOrElse(stxLedger.worldAt(header))
           val active = EthSimulateService.activePrecompiles(applyBlockOverrides(header, blockOverrides))
           EthSimulateService
             .applyStateOverrides(base, overrides, active, blockchainConfig.accountStartNonce)

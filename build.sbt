@@ -135,8 +135,8 @@ def commonSettings(projectName: String): Seq[sbt.Def.Setting[_]] = Seq(
   // the SlowTest suites: live heap 0.3-0.45 GB, with one transient peak of 1.46 GB (humongous arrays late in the
   // jsonrpc/db/ledger/vm/mpt/domain suites). 3g is twice that peak. RocksDB's native memory is outside the heap: the fork's
   // RSS reached 4 GB with a 3 GB heap. A job that needs more (a large fixture corpus) sets FUKUII_TEST_HEAP, e.g. `4g`.
-  // G1 by name: the JVM picks Serial on a host with one CPU or under 1792 MB. IntegrationTest's per-suite forks build
-  // their own ForkOptions below and do not get these options.
+  // G1 by name: the JVM picks Serial on a host with one CPU or under 1792 MB. Test / javaOptions is the one list of
+  // forked test JVM options: IntegrationTest copies it and passes it to its per-suite forks (B-634, `val node` below).
   Test / javaOptions ++= Seq(
     s"-Xmx${sys.env.getOrElse("FUKUII_TEST_HEAP", "3g")}",
     "-XX:+UseG1GC"
@@ -374,15 +374,23 @@ lazy val node = {
         Defaults.testSettings
           ++ org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Integration)
           :+ (parallelExecution := false)
+          // B-634: each suite runs in its own fork. Its ForkOptions used to carry only FUKUII_TEST_ID, so the fork got
+          // none of Test / javaOptions: no JDK-8385993 C2 workaround, no Pekko shutdown flags, no
+          // -Dfukuii.head-lock.order-check=fail, and the JVM's default heap (a quarter of the host's RAM). The
+          // config's options are Test's, set here rather than left to delegation, and every fork gets them, so an
+          // IntegrationTest fork has the same heap (FUKUII_TEST_HEAP, default 3g) and flags as the Test fork.
+          // parallelExecution := false runs the forks one after another, so one test heap is live at a time.
+          :+ (javaOptions := (Test / javaOptions).value)
           :+ (testGrouping := {
             val tests = (definedTests).value
+            val jvmOptions = javaOptions.value.toVector
             tests.map { test =>
               Tests.Group(
                 name = test.name,
                 tests = Seq(test),
                 runPolicy = Tests.SubProcess(
                   ForkOptions().withRunJVMOptions(
-                    Vector(s"-DFUKUII_TEST_ID=${System.currentTimeMillis()}-${test.name.hashCode.abs}")
+                    jvmOptions :+ s"-DFUKUII_TEST_ID=${System.currentTimeMillis()}-${test.name.hashCode.abs}"
                   )
                 )
               )

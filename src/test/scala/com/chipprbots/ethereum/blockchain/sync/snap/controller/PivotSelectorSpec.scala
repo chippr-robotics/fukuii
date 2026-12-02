@@ -37,6 +37,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
+import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
@@ -52,6 +53,8 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.TrieRoot
+import com.chipprbots.ethereum.mpt.LeafNode
+import com.chipprbots.ethereum.mpt.MptTraversals
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.RemoteStatus
@@ -282,6 +285,24 @@ class PivotSelectorSpec extends AnyFlatSpec with Matchers:
       kit.retrieveAllEffects().collect { case t: Effect.TimerScheduled[?] =>
         (t.key, t.msg.asInstanceOf[Command], t.delay)
       }
+
+    /** Stores a block 0 as the best block (B-656): its weight, and, with `withState`, a state root node the store
+      * holds, so that regular sync could build on it.
+      */
+    def storeHead(withState: Boolean = true): Block =
+      val node = MptTraversals.encodeNode(
+        LeafNode(ByteString(Array.fill[Byte](4)(1.toByte)), ByteString(Array.fill[Byte](40)(2.toByte)))
+      )
+      val root = ByteString(kec256(node))
+      if withState then chain.storagesInstance.storages.stateStorage.saveNode(root, node, 0)
+      val head = Block(Fixtures.Blocks.Genesis.header.copy(stateRoot = TrieRoot(root)), BlockBody.empty)
+      chain.blockchainWriter.save(
+        head,
+        Nil,
+        ChainWeight.totalDifficultyOnly(head.header.difficulty.value),
+        saveAsBestBlock = true
+      )
+      head
 
   private def peer(id: String, best: BigInt, snap: Boolean = true): (PeerId, PeerListSupportNg.PeerWithInfo) =
     val p = Peer(PeerId(id), new InetSocketAddress("127.0.0.1", 1), TestInbox[PeerActor.Command]().ref, false)
@@ -818,4 +839,129 @@ class PivotSelectorSpec extends AnyFlatSpec with Matchers:
     h.module.snapSyncStarts shouldBe 0
     h.module.pivotBlock shouldBe Some(BigInt(50))
     h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(real.hash.value)
+  }
+
+  // ── B-656: nothing to sync from (a private chain, a fresh private net) ──────────────────────────────────────────────
+
+  private def peerInfo(td: BigInt, best: BigInt): PeerInfo =
+    val status = RemoteStatus(
+      capability = Capability.ETH68,
+      networkId = 1,
+      chainWeight = ChainWeight.totalDifficultyOnly(td),
+      bestHash = ByteString("head"),
+      genesisHash = ByteString("genesis")
+    )
+    PeerInfo(status, status.chainWeight, forkAccepted = true, maxBlockNumber = best, bestBlockHash = status.bestHash)
+
+  it should "hand a node with no peer over to regular sync on its chain when the wait for peers ends (B-656)" taggedAs UnitTest in {
+    val h = new Harness()
+    h.storeHead()
+    h.module.bootstrapRetryCount = 9
+
+    h.startSteps() shouldBe false
+
+    h.parent.receiveAll() shouldBe Seq(Done)
+    h.module.dormantEntries shouldBe empty
+    h.scheduledTimers() shouldBe empty
+    h.module.pivotBlock shouldBe None
+    h.module.appStateStorage.getSnapSyncPivotBlock() shouldBe None
+  }
+
+  it should "hand over too when every peer is at the node's own height, as fresh nodes of a private net are (B-656)" taggedAs UnitTest in {
+    val h = new Harness()
+    val head = h.storeHead()
+    // a snap peer and one that serves no snap, both at block 0 with the head's total difficulty
+    h.module.peers = Map(peer("snap-at-genesis", 0), peer("eth-at-genesis", 0, snap = false)).view.mapValues { p =>
+      p.copy(peerInfo = peerInfo(head.header.difficulty.value, 0))
+    }.toMap
+    h.module.bootstrapRetryCount = 9
+
+    h.startSteps() shouldBe false
+
+    h.parent.receiveAll() shouldBe Seq(Done)
+    h.module.dormantEntries shouldBe empty
+  }
+
+  it should "only back off before the wait for peers ends, as before (B-656)" taggedAs UnitTest in {
+    val h = new Harness()
+    h.storeHead()
+    h.module.bootstrapRetryCount = 3
+
+    h.startSteps() shouldBe false
+
+    h.parent.hasMessages shouldBe false
+    h.module.bootstrapRetryCount shouldBe 4
+    h.scheduledTimers().map(_._2) shouldBe Seq(RetrySnapSyncStart)
+  }
+
+  it should "keep waiting, dormant, while any peer is ahead, even one that serves no snap (B-656)" taggedAs UnitTest in {
+    val h = new Harness()
+    h.storeHead()
+    h.module.peers = Map(peer("eth-ahead", 10, snap = false))
+    h.module.bootstrapRetryCount = 9
+
+    h.startSteps() shouldBe false
+
+    h.parent.hasMessages shouldBe false
+    h.module.dormantEntries.size shouldBe 1
+  }
+
+  it should "keep waiting, dormant, when the node does not hold its head's state (B-656)" taggedAs UnitTest in {
+    val h = new Harness()
+    h.storeHead(withState = false)
+    h.module.bootstrapRetryCount = 9
+
+    h.startSteps() shouldBe false
+
+    h.parent.hasMessages shouldBe false
+    h.module.dormantEntries.size shouldBe 1
+  }
+
+  it should "keep waiting, dormant, when the chain is known to be further on: a pivot floor or a bootstrap checkpoint (B-656)" taggedAs UnitTest in {
+    val floored = new Harness()
+    floored.storeHead()
+    floored.module.minPivotHint = BigInt(10)
+    floored.module.bootstrapRetryCount = 9
+
+    floored.startSteps() shouldBe false
+
+    floored.parent.hasMessages shouldBe false
+    floored.module.dormantEntries.size shouldBe 1
+
+    val checkpointed = new Harness()
+    checkpointed.storeHead()
+    checkpointed.module.appStateStorage
+      .putBootstrapPivotBlock(BigInt(1_000_000), ByteString(Array.fill[Byte](32)(7)))
+      .commit()
+    checkpointed.module.bootstrapRetryCount = 9
+
+    checkpointed.startSteps() shouldBe false
+
+    checkpointed.parent.hasMessages shouldBe false
+    checkpointed.module.dormantEntries.size shouldBe 1
+  }
+
+  it should "never hand over on a post-merge chain (B-656)" taggedAs UnitTest in {
+    val h = new Harness()
+    h.storeHead()
+    h.module.posChain = true
+
+    h.module.nothingToSnapFrom() shouldBe false
+  }
+
+  "PivotSelector.noPeerAhead" should "find no peer ahead with none, or with peers no higher and no heavier (B-656)" taggedAs UnitTest in {
+    val heavy = Some(ChainWeight.totalDifficultyOnly(1000))
+    PivotSelector.noPeerAhead(Nil, 5, heavy) shouldBe true
+    PivotSelector.noPeerAhead(Seq(peerInfo(1000, 5), peerInfo(10, 0)), 5, heavy) shouldBe true
+    // weight unknown (an eth/69 peer met at genesis): its height decides
+    PivotSelector.noPeerAhead(Seq(peerInfo(0, 5)), 5, heavy) shouldBe true
+  }
+
+  it should "find a peer ahead by a higher block or by more total difficulty (B-656)" taggedAs UnitTest in {
+    val heavy = Some(ChainWeight.totalDifficultyOnly(1000))
+    PivotSelector.noPeerAhead(Seq(peerInfo(10, 6)), 5, heavy) shouldBe false
+    PivotSelector.noPeerAhead(Seq(peerInfo(1001, 5)), 5, heavy) shouldBe false
+    PivotSelector.noPeerAhead(Seq(peerInfo(0, 6)), 5, heavy) shouldBe false
+    // no head weight: blocks alone
+    PivotSelector.noPeerAhead(Seq(peerInfo(1_000_000, 5)), 5, None) shouldBe true
   }
