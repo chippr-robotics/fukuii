@@ -880,7 +880,7 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 7 | `[IMPORT-TIMING]` p50 / p99, Mordor fixed range (S8: judged at S2, re-judged at S3 and S4) | | | | | |
 | 7b | `[IMPORT-TIMING]` p50 / p99, ETC head window, row 10b (S8, the same tips) | 0.50 ms / 131.10 ms (jar A v0.13.30, blocks 25,839,699–25,844,698, 4,800 after a 200-block warm-up; T006, 2026-12-02) | | | | |
 | 7c | Row 10 (ETC 0–5.1M) wall time; optionally p50 / p99 over 2.2M–2.5M (C8, not gated) | | | | | |
-| 7d | Row 9 (Mordor 0–10M) wall time and `[IMPORT-TIMING]` p50 / p99; the S0 cell is P-2's jar-A import (recorded, not gated) | | | | | |
+| 7d | Row 9 (Mordor 0–10M) wall time and `[IMPORT-TIMING]` p50 / p99; the S0 cell is P-2's jar-A import (recorded, not gated) | 56,682 s; 0.30 ms / 7.60 ms (jar A v0.13.30, 9,999,800 blocks after the warm-up; T002, 2026-12-02) | | | | |
 | 8 | `[IMPORT-TIMING]` p50 / p99, Ephemery and the post-Amsterdam range | | | | | |
 | 9 | Storage boundary: conversions per SLOAD / SSTORE (R-8) | | | | | |
 | 10 | Storage boundary: share of interpreter allocation | | | | | |
