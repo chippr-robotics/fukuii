@@ -58,7 +58,8 @@ class ChainImporter(
     * through the node's fork choice. An operator restoring a chain wants the opposite — stop at the first problem —
     * which is [[importChainFileStrict]].
     *
-    * A decode error ends the import; the blocks before it stay imported.
+    * A block whose item is complete but does not decode is counted as failed, like one that does not validate, and the
+    * import goes on (B-658). A framing error ends the import; the blocks before it stay imported.
     *
     * A block refused because another writer holds the head ([[StateBusy]], B-462) ends the import there too, as the
     * strict import ends on it (B-487): nothing of that block was written, it is no verdict on it and no fault of this
@@ -102,6 +103,11 @@ class ChainImporter(
 
       while !done do
         reader.next() match
+          case Left(err) if err.recoverable =>
+            // A complete block that does not decode (B-658): a failed block, as one that does not validate is. hive's
+            // fixtures place such blocks before valid ones (bc4895-withdrawalsAmountBounds), which must still import.
+            log.warn(s"Chain import: block not decodable — ${err.describe}; counted as failed, continuing")
+            failed += 1
           case Left(err) =>
             log.error(s"Chain import: RLP decode error — ${err.describe}; stopping")
             done = true
