@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.consensus.blocks
 
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.util.ByteString
@@ -39,7 +40,11 @@ abstract class BlockGeneratorSkeleton(
 
   protected val blockCacheSize = miningConfig.blockCacheSize
 
-  protected val cache: AtomicReference[List[PendingBlockAndState]] = new AtomicReference(Nil)
+  // the last blocks prepared, newest first: blocks and their receipts, and no state (B-661)
+  protected val cache: AtomicReference[List[PendingBlock]] = new AtomicReference(Nil)
+
+  // the state the last block prepared left, held weakly: whoever serves the block holds it (B-661)
+  private val lastPrepared: AtomicReference[Option[WeakReference[PendingBlockAndState]]] = new AtomicReference(None)
 
   protected def newBlockBody(transactions: Seq[SignedTransaction], x: X): BlockBody
 
@@ -97,6 +102,10 @@ abstract class BlockGeneratorSkeleton(
   )(implicit blockchainConfig: BlockchainConfig): BlockHeader
 
   // scalastyle:off parameter.number
+  /** Prepares the block on `parent`. Its timestamp is the clock's second, or `timestamp` where one is given: a block
+    * built again for the same head keeps the timestamp of the first (core-geth's `newWorkLoop` reuses the `timestamp`
+    * of the head on each recommit), so that its difficulty is the same.
+    */
   protected def prepareBlock(
       evmCodeStorage: EvmCodeStorage,
       parent: Block,
@@ -105,10 +114,11 @@ abstract class BlockGeneratorSkeleton(
       blockNumber: BigInt,
       blockPreparator: BlockPreparator,
       x: X,
-      initialWorldStateBeforeExecution: Option[InMemoryWorldStateProxy]
+      initialWorldStateBeforeExecution: Option[InMemoryWorldStateProxy],
+      timestamp: Option[Timestamp] = None
   )(implicit blockchainConfig: BlockchainConfig): PendingBlockAndState =
 
-    val blockTimestamp = Timestamp(blockTimestampProvider.getEpochSecond)
+    val blockTimestamp = timestamp.getOrElse(Timestamp(blockTimestampProvider.getEpochSecond))
     val header = prepareHeader(blockNumber, parent, beneficiary, blockTimestamp, x)
     val nextBlockBaseFee = com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator.calcBaseFee(
       parent.header,
@@ -229,12 +239,29 @@ abstract class BlockGeneratorSkeleton(
 
   def blockTimestampProvider: BlockTimestampProvider = _blockTimestampProvider
 
+  /** The clock's second, by this generator's timestamp provider. */
+  protected def clockSecond: Long = blockTimestampProvider.getEpochSecond
+
   /** This function returns the block currently being mined block with highest timestamp
     */
   def getPendingBlock: Option[PendingBlock] =
-    getPendingBlockAndState.map(_.pendingBlock)
-
-  def getPendingBlockAndState: Option[PendingBlockAndState] =
     val pendingBlocks = cache.get()
     if pendingBlocks.isEmpty then None
-    else Some(pendingBlocks.maxBy(_.pendingBlock.block.header.unixTimestamp))
+    else Some(pendingBlocks.maxBy(_.block.header.unixTimestamp))
+
+  /** The block prepared last with the state its preparation left, for as long as something else holds that state: the
+    * node's pending source keeps the world of the block it serves, and a generator that kept every one it made would
+    * hold the layer each was built on, and what it wrote, for as long as it kept the block (B-661). A block whose state
+    * nobody holds is no longer answered here, and is still in [[getPendingBlock]].
+    */
+  def getPendingBlockAndState: Option[PendingBlockAndState] =
+    lastPrepared.get.flatMap(ref => Option(ref.get))
+
+  /** Keeps a block just prepared: the last `block-cache-size` of them, as blocks and receipts, which are all that
+    * [[getPendingBlock]] reads, and the state of the last one weakly ([[getPendingBlockAndState]]). The state of a
+    * block is a world over a layer of its build's own, and the readers of the pending block read it from the source
+    * that serves the block, which holds it for as long as it serves it (B-661).
+    */
+  protected def remember(prepared: PendingBlockAndState): Unit =
+    cache.updateAndGet((t: List[PendingBlock]) => (prepared.pendingBlock :: t).take(blockCacheSize))
+    lastPrepared.set(Some(new WeakReference(prepared)))

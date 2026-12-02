@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.SignedTransaction
+import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.ledger.BlockPreparator
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -38,12 +39,13 @@ class RestrictedPoWBlockGeneratorImpl(
       blockTimestampProvider
     ):
 
-  override def generateBlock(
+  override protected def generate(
       parent: Block,
       transactions: Seq[SignedTransaction],
       beneficiary: Address,
       ommers: Ommers,
-      initialWorldStateBeforeExecution: Option[InMemoryWorldStateProxy]
+      initialWorldStateBeforeExecution: Option[InMemoryWorldStateProxy],
+      timestamp: Option[Timestamp]
   )(implicit blockchainConfig: BlockchainConfig): PendingBlockAndState =
     MiningMetrics.RestrictedPoWBlockGeneratorTiming.record { () =>
       val pHeader = parent.header
@@ -60,7 +62,9 @@ class RestrictedPoWBlockGeneratorImpl(
         blockNumber.value,
         blockPreparator,
         validatedOmmers,
-        initialWorldStateBeforeExecution
+        initialWorldStateBeforeExecution,
+        // as `PoWBlockGeneratorImpl`: never a second not past the parent's (B-671)
+        Some(PoWBlockGeneratorImpl.workTimestamp(clockSecond, timestamp, pHeader))
       )
       val preparedHeader = prepared.pendingBlock.block.header
       val headerWithAdditionalExtraData = RestrictedPoWSigner.signHeader(preparedHeader, minerKeyPair)
@@ -68,9 +72,7 @@ class RestrictedPoWBlockGeneratorImpl(
         prepared.pendingBlock.copy(block = prepared.pendingBlock.block.copy(header = headerWithAdditionalExtraData))
       )
 
-      cache.updateAndGet { (t: List[PendingBlockAndState]) =>
-        (modifiedPrepared :: t).take(blockCacheSize)
-      }
+      keep(modifiedPrepared)
 
       modifiedPrepared
     }

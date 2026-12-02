@@ -53,23 +53,28 @@ class EthUserService(
 
   def getCode(req: GetCodeRequest): ServiceResponse[GetCodeResponse] =
     IO {
-      resolveHeader(req.block).flatMap {
-        // The pending block's world: the code its build deployed is there and nowhere else, since a build writes no
-        // code (B-230). Read over the stores by the pending header, a contract the pending block creates is missing.
-        case ResolvedHeader(_, Some(pendingWorld)) => Right(GetCodeResponse(pendingWorld.getCode(req.address)))
-        case ResolvedHeader(header, None) =>
-          StateRead.at(blockchainReader, header) { state =>
-            val world = InMemoryWorldStateProxy(
-              evmCodeStorage,
-              state,
-              (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
-              blockchainConfig.accountStartNonce,
-              header.stateRoot.value,
-              noEmptyAccounts = false,
-              ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
-            )
-            GetCodeResponse(world.getCode(req.address))
-          }
+      resolveHeader(req.block).flatMap { resolved =>
+        // the pending block's world reads through the view its build was made on, which may have gone stale (B-659)
+        StateRead.guardingPending(pendingSource, resolved) {
+          resolved match
+            // The pending block's world: the code its build deployed is there and nowhere else, since a build writes no
+            // code (B-230). Read over the stores by the pending header, a contract the pending block creates is
+            // missing.
+            case ResolvedHeader(_, Some(pendingWorld)) => Right(GetCodeResponse(pendingWorld.getCode(req.address)))
+            case ResolvedHeader(header, None) =>
+              StateRead.at(blockchainReader, header) { state =>
+                val world = InMemoryWorldStateProxy(
+                  evmCodeStorage,
+                  state,
+                  (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
+                  blockchainConfig.accountStartNonce,
+                  header.stateRoot.value,
+                  noEmptyAccounts = false,
+                  ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
+                )
+                GetCodeResponse(world.getCode(req.address))
+              }
+        }
       }
     }.recover { case _: MissingNodeException =>
       Left(JsonRpcError.NodeNotFound)
@@ -111,7 +116,7 @@ class EthUserService(
       resolveHeader(req.block).flatMap { resolved =>
         val header = resolved.header
         // one state for every account and slot of the request
-        StateRead.of(blockchainReader, resolved) { state =>
+        StateRead.of(blockchainReader, resolved, pendingSource) { state =>
           val values = req.entries.map { entry =>
             val account = blockchainReader
               .accountIn(state, header, entry.address)
@@ -145,7 +150,7 @@ class EthUserService(
   ): ServiceResponse[T] =
     IO {
       resolveHeader(blockParam).flatMap { resolved =>
-        StateRead.of(blockchainReader, resolved) { state =>
+        StateRead.of(blockchainReader, resolved, pendingSource) { state =>
           val account = blockchainReader
             .accountIn(state, resolved.header, address)
             .getOrElse(Account.empty(blockchainConfig.accountStartNonce))

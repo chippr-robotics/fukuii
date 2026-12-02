@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.consensus.mining
 
+import java.nio.charset.StandardCharsets
+
 import org.apache.pekko.util.ByteString
 
 import scala.concurrent.duration.FiniteDuration
@@ -79,8 +81,18 @@ object MiningConfig extends Logger:
     val protocol = readProtocol(config)
     val coinbase = Address(config.getString(Keys.Coinbase))
 
-    val headerExtraData = ByteString(config.getString(Keys.HeaderExtraData).getBytes)
-      .take(BlockHeaderValidator.MaxExtraDataSize)
+    // go-ethereum / core-geth `makeExtraData`: an extra data longer than a header holds is warned of and left out (nil),
+    // not cut; UTF-8 whatever the platform's charset (beacon review: it reaches the Engine payloads now, B-666)
+    val configuredExtraData = ByteString(config.getString(Keys.HeaderExtraData).getBytes(StandardCharsets.UTF_8))
+    val headerExtraData =
+      if configuredExtraData.length <= BlockHeaderValidator.MaxExtraDataSize then configuredExtraData
+      else
+        log.warn(
+          "mining.header-extra-data is {} bytes, more than the {} a header holds: no extra data is set",
+          configuredExtraData.length,
+          BlockHeaderValidator.MaxExtraDataSize
+        )
+        ByteString.empty
     val blockCacheSize = config.getInt(Keys.BlockCacheSize)
     val miningEnabled = config.getBoolean(Keys.MiningEnabled)
     val gasLimitTarget =

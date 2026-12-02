@@ -34,7 +34,7 @@ object FilterManager:
       toBlock: Option[BlockParam],
       address: Option[Seq[Address]],
       topics: Seq[Seq[ByteString]],
-      replyTo: ActorRef[NewFilterResponse]
+      replyTo: ActorRef[NewLogFilterReply]
   ) extends Command
   case class NewBlockFilter(replyTo: ActorRef[NewFilterResponse]) extends Command
   case class NewPendingTransactionFilter(replyTo: ActorRef[NewFilterResponse]) extends Command
@@ -66,7 +66,15 @@ object FilterManager:
 
   // ── Responses ───────────────────────────────────────────────────────────────
 
-  case class NewFilterResponse(id: BigInt)
+  /** What `NewLogFilter` is answered with: the filter's id, or why the filter cannot be installed. */
+  sealed trait NewLogFilterReply
+  case class NewFilterResponse(id: BigInt) extends NewLogFilterReply
+
+  /** A log filter whose range is refused when it is created, as go-ethereum's `SubscribeLogs` refuses it to
+    * `eth_newFilter` (B-653): a range that names `pending` where this node serves no pending logs, or `pending` as the
+    * start of a range that does not end there.
+    */
+  case class NewLogFilterRefused(error: JsonRpcError) extends NewLogFilterReply
   case object UninstallFilterResponse
 
   case class TxLog(
@@ -98,16 +106,74 @@ object FilterManager:
   /** What `GetLogs` is answered with: the logs, or why they cannot be answered whole. */
   sealed trait LogsReply
 
-  /** The logs of a log filter's range cannot be answered whole: a block of it is not held (spec 018 C9 d7). Answered
-    * instead of a short list, to `eth_getLogs`, `eth_getFilterLogs` and `eth_getFilterChanges` alike.
+  /** The logs of a log filter's range cannot be answered whole: a block of it is not held (spec 018 C9 d7), or the
+    * range names `pending` where it may not (B-653, [[logSpan]]). Answered instead of a short list, to `eth_getLogs`,
+    * `eth_getFilterLogs` and `eth_getFilterChanges` alike.
     */
   case class LogsUnavailable(error: JsonRpcError) extends FilterLogs with FilterChanges with LogsReply
+
+  // ── Pending in a log range (B-653) ──────────────────────────────────────────
+
+  /** A node that serves no pending logs is asked for them: go-ethereum >= 1.14 (`errPendingLogsUnsupported`, in
+    * `eth_getLogs`, `eth_newFilter` and the logs subscription alike). Its code is -32602 from v1.17
+    * (`invalidParamsErr`) and -32000 before.
+    */
+  val PendingLogsUnsupported: JsonRpcError = JsonRpcError.InvalidParams("pending logs are not supported")
+
+  /** A range that starts at `pending` and does not end there, on a PoW (ETC) node: core-geth's `errInvalidBlockRange`
+    * (`Filter.Logs`, `SubscribeLogs`), with its words and its code, a plain error, -32000 (the user's decision: ETC
+    * answers as core-geth does; ETH, which has no pending logs, answers [[PendingLogsUnsupported]] as go-ethereum).
+    */
+  val InvalidBlockRange: JsonRpcError = JsonRpcError.LogicError("invalid block range params")
+
+  /** What of the chain a log filter's range reaches (core-geth `Filter.Logs`). */
+  private[jsonrpc] enum LogSpan:
+    /** Blocks only: no end of the range is `pending`. */
+    case Mined
+
+    /** `from` .. `pending`: the blocks up to the head, and the logs of the pending block after them. */
+    case MinedAndPending
+
+    /** `pending` .. `pending`: the logs of the pending block, and no block's. */
+    case PendingOnly
+
+  /** What `fromBlock` .. `toBlock` reaches, or why it is refused. Decided by what the node's pending block source is,
+    * and not by the chain:
+    *   - a source that serves work (the proof-of-work miner's, core-geth's `miner.PendingBlockAndReceipts`) serves
+    *     pending logs: `pending`..`pending` is the pending block's logs alone, `from`..`pending` is the blocks to the
+    *     head and then those, and `pending` as the start of any other range is [[InvalidBlockRange]];
+    *   - any other (the Engine API's, go-ethereum >= 1.14) serves none: `pending` at either end is
+    *     [[PendingLogsUnsupported]].
+    *
+    * `pendingLogsServed` is read only when the range names `pending`.
+    */
+  private[jsonrpc] def logSpan(
+      fromBlock: Option[BlockParam],
+      toBlock: Option[BlockParam],
+      pendingLogsServed: => Boolean
+  ): Either[JsonRpcError, LogSpan] =
+    val fromPending = fromBlock.contains(BlockParam.Pending)
+    val toPending = toBlock.contains(BlockParam.Pending)
+    if !fromPending && !toPending then Right(LogSpan.Mined)
+    else if !pendingLogsServed then Left(PendingLogsUnsupported)
+    else if !fromPending then Right(LogSpan.MinedAndPending)
+    else if toPending then Right(LogSpan.PendingOnly)
+    else Left(InvalidBlockRange)
+
+  /** A pending log as a filter has been handed it: by what it says and the transaction it is of, and not where the
+    * pending block put it, which moves when the block is built again.
+    */
+  private type PendingLogKey = (ByteString, Address, Seq[ByteString], ByteString)
+
+  private def pendingLogKey(log: TxLog): PendingLogKey = (log.transactionHash, log.address, log.topics, log.data)
 
   // ── Behavior ────────────────────────────────────────────────────────────────
 
   def apply(
       blockchainReader: BlockchainReader,
-      // the pending block's logs, as it stands (`peek`: the actor never waits for a build); B-624
+      // the pending block's logs, as it stands (`peek`: the actor never waits for a build); B-624. Whether pending logs
+      // are served at all is the source's to say (`servesWork`: core-geth's miner serves them, go-ethereum >= 1.14 does
+      // not); B-653
       pendingSource: PendingSource,
       keyStore: KeyStore,
       pendingTransactionsManager: ActorRef[PendingTransactionsManager.Command],
@@ -127,6 +193,9 @@ object FilterManager:
     var lastCheckBlocks: Map[BigInt, BigInt] = Map.empty
     var lastCheckTimestamps: Map[BigInt, Long] = Map.empty
     var filterTimeouts: Map[BigInt, Cancellable] = Map.empty
+    // the pending logs each log filter has been handed by `eth_getFilterChanges` (B-653): core-geth sends a pending log
+    // once, when its transaction is added, and a poll that finds the same pending block must not hand them out again
+    var handedPendingLogs: Map[BigInt, Set[PendingLogKey]] = Map.empty
 
     def generateId(): BigInt = BigInt(Random.nextLong()).abs
 
@@ -145,6 +214,7 @@ object FilterManager:
       filters -= id
       lastCheckBlocks -= id
       lastCheckTimestamps -= id
+      handedPendingLogs -= id
       filterTimeouts.get(id).foreach(_.cancel())
       filterTimeouts -= id
       replyTo ! UninstallFilterResponse
@@ -200,13 +270,14 @@ object FilterManager:
         case BlockParam.Finalized => bestBlockNumber
         case BlockParam.Pending   => bestBlockNumber
 
-    /** The logs of `filter`'s range, or why they cannot be answered whole (spec 018 C9 d7, conduit C5 and C6). The
-      * range is checked up front against the held range: one that reaches the blocks not held yet is refused whole,
-      * whatever the filter, before any block is read. Above that, a block whose header, receipts or body is missing is
-      * a hole and refuses the range too: an answer is never cut short or skips a block. The range ends at the best
-      * block: above it the chain has no block yet, which is no hole (a filter may name a block not mined).
+    /** The logs of the blocks of `filter`'s range, or why they cannot be answered whole (spec 018 C9 d7, conduit C5 and
+      * C6). The range is checked up front against the held range: one that reaches the blocks not held yet is refused
+      * whole, whatever the filter, before any block is read. Above that, a block whose header, receipts or body is
+      * missing is a hole and refuses the range too: an answer is never cut short or skips a block. The range ends at
+      * the best block: above it the chain has no block yet, which is no hole (a filter may name a block not mined). A
+      * `pending` end of the range is the best block here; the pending block's own logs are [[pendingLogsOf]].
       */
-    def getLogs(filter: LogFilter, startingBlockNumber: Option[BigInt] = None): Either[JsonRpcError, Seq[TxLog]] =
+    def minedLogs(filter: LogFilter, startingBlockNumber: Option[BigInt]): Either[JsonRpcError, Seq[TxLog]] =
       val bytesToCheckInBloomFilter = filter.address.map(_.map(_.bytes)).getOrElse(Nil) ++ filter.topics.flatten
 
       def notHeld(number: BigInt, what: String): Left[JsonRpcError, Nothing] =
@@ -248,16 +319,50 @@ object FilterManager:
         )
       val toBlockNumber =
         resolveBlockNumber(filter.toBlock.getOrElse(BlockParam.Latest), bestBlockNumber).min(bestBlockNumber)
-      val logs = HistoryGate
+      HistoryGate
         .checkRange(historyRange(), fromBlockNumber, toBlockNumber)
         .flatMap(_ => recur(fromBlockNumber, toBlockNumber, Nil))
 
-      // The pending block, as ResolveBlock has it (B-624): the one built on the head now. The source keeps it only while
-      // the head and its generation are those it was built on, which is what a block a miner threw away for a move of
-      // the head, or built on a head that has moved since, was not (spec 018 B-293, forge). With none, no logs of it.
-      if filter.toBlock.contains(BlockParam.Pending) then
-        logs.map(_ ++ pendingSource.peek().map(p => getLogsFromBlock(filter, p.block, p.receipts)).getOrElse(Nil))
-      else logs
+    /** The matching logs of the pending block, as ResolveBlock has it (B-624): the one built on the head now. The
+      * source keeps it only while the head and its generation are those it was built on, which is what a block a miner
+      * threw away for a move of the head, or built on a head that has moved since, was not (spec 018 B-293, forge).
+      * With none, no logs of it. Core-geth's `Filter.pendingLogs`.
+      */
+    def pendingLogsOf(filter: LogFilter): Seq[TxLog] =
+      pendingSource.peek().map(p => getLogsFromBlock(filter, p.block, p.receipts)).getOrElse(Nil)
+
+    def spanOf(filter: LogFilter): Either[JsonRpcError, LogSpan] =
+      logSpan(filter.fromBlock, filter.toBlock, pendingSource.servesWork)
+
+    /** The logs of `filter`'s range, or why they cannot be answered (B-653, core-geth `Filter.Logs`): the blocks', the
+      * pending block's, or both, by [[logSpan]].
+      */
+    def getLogs(filter: LogFilter, startingBlockNumber: Option[BigInt] = None): Either[JsonRpcError, Seq[TxLog]] =
+      spanOf(filter).flatMap {
+        case LogSpan.Mined       => minedLogs(filter, startingBlockNumber)
+        case LogSpan.PendingOnly => Right(pendingLogsOf(filter))
+        case LogSpan.MinedAndPending =>
+          minedLogs(filter, startingBlockNumber).map(_ ++ pendingLogsOf(filter))
+      }
+
+    /** What `eth_getFilterChanges` answers a log filter with: the logs of the blocks since `lastCheckBlock`, and the
+      * pending block's logs that the filter has not been handed (core-geth sends each pending log once, as its
+      * transaction is added).
+      */
+    def logChanges(id: BigInt, filter: LogFilter, lastCheckBlock: BigInt): Either[JsonRpcError, Seq[TxLog]] =
+      spanOf(filter).flatMap { span =>
+        val mined: Either[JsonRpcError, Seq[TxLog]] =
+          if span == LogSpan.PendingOnly then Right(Nil) else minedLogs(filter, Some(lastCheckBlock + 1))
+        mined.map { blockLogs =>
+          if span == LogSpan.Mined then blockLogs
+          else
+            val current: Seq[TxLog] = pendingLogsOf(filter)
+            val keys: Seq[PendingLogKey] = current.map(pendingLogKey)
+            val handed: Set[PendingLogKey] = handedPendingLogs.getOrElse(id, Set.empty)
+            handedPendingLogs += (id -> keys.toSet[PendingLogKey])
+            blockLogs ++ current.zip(keys).collect { case (log, key) if !handed.contains(key) => log }
+        }
+      }
 
     def getBlockHashesAfter(blockNumber: BigInt): Seq[ByteString] =
       val bestBlock = blockchainReader.getBestBlockNumber
@@ -322,7 +427,7 @@ object FilterManager:
 
       filterOpt match
         case Some(logFilter: LogFilter) =>
-          replyTo ! getLogs(logFilter, Some(lastCheckBlock + 1)).fold(LogsUnavailable(_), LogFilterChanges(_))
+          replyTo ! logChanges(id, logFilter, lastCheckBlock).fold(LogsUnavailable(_), LogFilterChanges(_))
 
         case Some(_: BlockFilter) =>
           replyTo ! BlockFilterChanges(getBlockHashesAfter(lastCheckBlock).takeRight(maxBlockHashesChanges))
@@ -341,7 +446,13 @@ object FilterManager:
 
     Behaviors.receiveMessage {
       case NewLogFilter(fromBlock, toBlock, address, topics, replyTo) =>
-        addFilterAndSendResponse(LogFilter(generateId(), fromBlock, toBlock, address, topics), replyTo)
+        // refused when it is created, as go-ethereum's `SubscribeLogs` refuses it to `eth_newFilter` (B-653)
+        logSpan(fromBlock, toBlock, pendingSource.servesWork) match
+          case Left(error) =>
+            ctx.log.debug("Log filter refused: {}", error.message)
+            replyTo ! NewLogFilterRefused(error)
+          case Right(_) =>
+            addFilterAndSendResponse(LogFilter(generateId(), fromBlock, toBlock, address, topics), replyTo)
         Behaviors.same
 
       case NewBlockFilter(replyTo) =>

@@ -31,6 +31,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** B-624: the pending block of an Engine-API node ([[EnginePendingSource]]), go-ethereum >= 1.14's `Miner.getPending`
   * (miner/miner.go) and `pendingTTL` (miner/pending.go): built on the head by the Engine API's proposer path with the
@@ -58,16 +59,25 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
   /** A chain of one block (`genesisTimestamp`, `genesisExtraFields`), a pool the test fills, an Engine API service over
     * the real block execution, and the source over it with a clock and a ttl clock the test sets.
     */
-  abstract private class Setup(genesisTimestamp: Long, genesisExtraFields: HeaderExtraFields)
-      extends EphemBlockchainTestSetup:
+  abstract private class Setup(
+      genesisTimestamp: Long,
+      genesisExtraFields: HeaderExtraFields,
+      genesisDifficulty: Difficulty = Difficulty.Zero,
+      terminalTotalDifficulty: Option[BigInt] = None,
+      // an ETH chain (no ECIP-1111 treasury to pay): the proof-of-work block reward is paid only on these
+      eth: Boolean = false
+  ) extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
-      initBlockchainConfig.withUpdatedForkBlocks(
-        _.copy(
-          olympiaBlockNumber = BigInt(1),
-          olympiaGasLimitElasticity = Some(BaseFeeCalculator.ElasticityMultiplier)
+      val config = initBlockchainConfig
+        .withUpdatedForkBlocks(
+          _.copy(
+            olympiaBlockNumber = BigInt(1),
+            olympiaGasLimitElasticity = Some(BaseFeeCalculator.ElasticityMultiplier)
+          )
         )
-      )
+        .copy(terminalTotalDifficulty = terminalTotalDifficulty)
+      if eth then config.copy(networkType = NetworkType.ETH) else config
 
     override lazy val vm: VMImpl = new VMImpl
     override lazy val validators: com.chipprbots.ethereum.consensus.validators.Validators = powValidators
@@ -162,7 +172,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       transactionsRoot = TrieRoot(BlockHeader.EmptyMpt),
       receiptsRoot = TrieRoot(BlockHeader.EmptyMpt),
       logsBloom = BloomFilter.Empty,
-      difficulty = Difficulty.Zero,
+      difficulty = genesisDifficulty,
       number = BlockNumber(0),
       gasLimit = GasAmount(30_000_000),
       gasUsed = GasAmount(0),
@@ -216,6 +226,13 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
         )
       )
 
+  /** A chain before the merge: a genesis with a difficulty, before London and Shanghai, on the test chain, which
+    * declares no terminal total difficulty (or `ttd`) and no merge netsplit block.
+    */
+  private val PreMergeTs: Long = 1000L
+  private class PreMergeSetup(ttd: Option[BigInt] = None)
+      extends Setup(PreMergeTs, HefEmpty, Difficulty(BigInt(131072)), ttd, eth = true)
+
   "The Engine-API pending block source" should {
 
     "build the block above the head, with go-ethereum's pending header fields" taggedAs (
@@ -236,6 +253,63 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       // Cancun: go-ethereum passes no beacon root; this node's Cancun header carries the zero hash in its place
       block.header.parentBeaconBlockRoot.map(_.value) shouldBe Some(zero32)
       block.header.baseFee shouldBe Some(BaseFeeCalculator.calcBaseFee(genesisHeader, blockchainConfig))
+      // miner.ExtraData: the source's default is what mining.conf ships
+      block.header.extraData shouldBe ByteString("fukuii".getBytes)
+
+    "carry the node's mining.header-extra-data, go-ethereum's miner.ExtraData (B-631)" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new CancunSetup:
+      val configured: EnginePendingSource = new EnginePendingSource(
+        blockchainReader,
+        engineApi,
+        () => feeRecipient,
+        blockchainConfig,
+        IORuntime.global,
+        extraData = ByteString("my-pool".getBytes),
+        epochSecond = () => epoch
+      )
+      configured.pending().map(_.pendingBlock.block.header.extraData) shouldBe Some(ByteString("my-pool".getBytes))
+
+    "be no block when not even the empty block can be executed (go-ethereum's getPending answers nil)" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new CancunSetup:
+      // a Prague block on a genesis without the EIP-7002 / EIP-7251 predeploys: every block there is invalid
+      epoch = 9999999998L
+      poolContents.set(Seq(transfer(0) -> 1L))
+      source.pending() shouldBe None
+      source.template.unsafeRunSync()(using IORuntime.global) shouldBe
+        Left("the pending block on block 0 could not be executed")
+
+    "before the merge, be ethash's block: its difficulty, and the block reward paid to its coinbase (B-629)" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new PreMergeSetup():
+      epoch = PreMergeTs + 10
+      blockchainConfig.isPostMerge(BigInt(1), Timestamp(epoch)) shouldBe false
+      val built: PendingBlockAndState = pendingNow()
+      val header: BlockHeader = built.pendingBlock.block.header
+      header.difficulty shouldBe com.chipprbots.ethereum.consensus.difficulty.DifficultyCalculator
+        .calculateDifficulty(BigInt(1), Timestamp(epoch), genesisHeader)(using blockchainConfig)
+      header.difficulty should not be Difficulty.Zero
+      // London (the olympia block on this chain) from block 1: the base fee, and nothing of Shanghai or Cancun
+      header.extraFields shouldBe HefPostOlympia(BaseFeeCalculator.calcBaseFee(genesisHeader, blockchainConfig))
+      built.pendingBlock.block.body.withdrawals shouldBe None
+      built.pendingBlock.block.body.uncleNodesList shouldBe empty
+      // ethash's Finalize: the test chain's first-era reward, go-ethereum's FrontierBlockReward (5 ether)
+      built.worldState.getAccount(feeRecipient).map(_.balance) shouldBe
+        Some(UInt256(BigInt("5000000000000000000")))
+      built.worldState.stateRootHash shouldBe header.stateRoot.value
+
+    "after the merge by the configuration (terminal total difficulty 0), be a proof-of-stake block (B-629)" taggedAs (
+      UnitTest,
+      RPCTest
+    ) in new PreMergeSetup(ttd = Some(BigInt(0))):
+      epoch = PreMergeTs + 10
+      val built: PendingBlockAndState = pendingNow()
+      built.pendingBlock.block.header.difficulty shouldBe Difficulty.Zero
+      built.worldState.getAccount(feeRecipient) shouldBe None
 
     "take the clock's second, or the head's + 1 when the clock is not past it" taggedAs (
       UnitTest,

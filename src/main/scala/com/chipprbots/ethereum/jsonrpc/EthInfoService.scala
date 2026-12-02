@@ -455,14 +455,25 @@ class EthInfoService(
     StateRead
       .reading {
         for
-          // eth_call: geth applyMessage sets SkipExecutionGasCapCheck
-          prepared <- prepareCall(req, CallTxBuilder.callGas(req.tx, gasCap), skipExecutionGasCap = true)
-          (msg, world) = prepared
-          r <- stxLedger
-            .simulateCall(msg.stx, msg.header, world, msg.options, tracer = None)
-            .left
-            .map(callPreCheckError(msg.stx.tx.tx.gasLimit.value))
-        yield r
+          resolved <- resolveHeader(req.block)
+          // a pending block whose state went stale is "pending state is not available", not a state that moved (B-659)
+          outcome <- StateRead.guardingPending(pendingSource, resolved) {
+            for
+              // eth_call: geth applyMessage sets SkipExecutionGasCapCheck
+              prepared <- prepareCall(
+                req,
+                resolved,
+                CallTxBuilder.callGas(req.tx, gasCap),
+                skipExecutionGasCap = true
+              )
+              (msg, world) = prepared
+              r <- stxLedger
+                .simulateCall(msg.stx, msg.header, world, msg.options, tracer = None)
+                .left
+                .map(callPreCheckError(msg.stx.tx.tx.gasLimit.value))
+            yield r
+          }
+        yield outcome
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
@@ -474,15 +485,20 @@ class EthInfoService(
       .reading {
         for
           resolved <- resolveHeader(req.block)
-          hi = CallTxBuilder.estimateGasCeiling(req.tx, resolved.header, gasCap)(using blockchainConfig)
-          // the estimator does not skip the execution gas cap (gasestimator)
-          prepared <- prepareCall(req, resolved, hi, skipExecutionGasCap = false)
-          (msg, world) = prepared
-          gas <- stxLedger.estimateCallGas(msg.stx, msg.header, world, msg.options).left.map {
-            case StxLedger.CallEstimateFailure.Reverted(data) => revertError(data)
-            case StxLedger.CallEstimateFailure.PreCheck(msg)  => JsonRpcError.LogicError(msg)
-            case StxLedger.CallEstimateFailure.Failed(error) =>
-              JsonRpcError.LogicError(CallErrors.vmErrorMessage(error))
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          gas <- StateRead.guardingPending(pendingSource, resolved) {
+            val hi = CallTxBuilder.estimateGasCeiling(req.tx, resolved.header, gasCap)(using blockchainConfig)
+            for
+              // the estimator does not skip the execution gas cap (gasestimator)
+              prepared <- prepareCall(req, resolved, hi, skipExecutionGasCap = false)
+              (msg, world) = prepared
+              gas <- stxLedger.estimateCallGas(msg.stx, msg.header, world, msg.options).left.map {
+                case StxLedger.CallEstimateFailure.Reverted(data) => revertError(data)
+                case StxLedger.CallEstimateFailure.PreCheck(msg)  => JsonRpcError.LogicError(msg)
+                case StxLedger.CallEstimateFailure.Failed(error) =>
+                  JsonRpcError.LogicError(CallErrors.vmErrorMessage(error))
+              }
+            yield gas
           }
         yield EstimateGasResponse(gas)
       }
@@ -516,33 +532,45 @@ class EthInfoService(
         for
           _ <- req.tx.validateForCall.left.map(_.toJsonRpcError)
           resolved <- resolveHeader(req.block)
-          header = resolved.header
-          base = resolved.pendingState.getOrElse(stxLedger.worldAt(header))
-          // geth applies the overrides straight after loading the state, before reading the sender's nonce, and with no
-          // precompiles (`Apply(db, nil)`, api.go:1366): no move is possible and no precompile is deleted, so the
-          // relocations that come back are always empty
-          overridden <- req.stateOverrides.fold[Either[JsonRpcError, (InMemoryWorldStateProxy, Map[Address, Address])]](
-            Right((base, Map.empty[Address, Address]))
-          )(
-            EthSimulateService.applyStateOverrides(base, _, Set.empty, blockchainConfig.accountStartNonce)
-          )
-          (world, relocations) = overridden
-          gas = CallTxBuilder.callGas(req.tx, gasCap)
-          first <- CallTxBuilder.build(req.tx, header, None, defaultFrom, gas, relocations, false)(using
-            blockchainConfig
-          )
-          sender = first.stx.senderAddress
-          // geth `AccessList` reads the sender's nonce from the state when the call gives none; only the hash that a
-          // refused run reports sees it
-          args = req.tx
-            .copy(nonce = req.tx.nonce.orElse(Some(world.getAccount(sender).fold(BigInt(0))(_.nonce.toBigInt))))
-          excluded = accessListExclusions(args, sender, first.header, world)
-          result <- accessListFixedPoint(args, header, gas, world, relocations, excluded)
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          result <- StateRead.guardingPending(pendingSource, resolved)(accessListOn(req, resolved))
         yield result
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
       }
+
+  /** [[createAccessList]] on the block `resolved` names. */
+  private def accessListOn(
+      req: CreateAccessListRequest,
+      resolved: ResolvedHeader
+  ): Either[JsonRpcError, CreateAccessListResponse] =
+    val header = resolved.header
+    // the pending block's world is the node's and is shared: the call runs on a world of its own over its state, so that
+    // the worlds it persists are not written into the pending block's storage (B-662)
+    val base = resolved.pendingState.map(PendingScratch.over).getOrElse(stxLedger.worldAt(header))
+    for
+      // geth applies the overrides straight after loading the state, before reading the sender's nonce, and with no
+      // precompiles (`Apply(db, nil)`, api.go:1366): no move is possible and no precompile is deleted, so the
+      // relocations that come back are always empty
+      overridden <- req.stateOverrides.fold[Either[JsonRpcError, (InMemoryWorldStateProxy, Map[Address, Address])]](
+        Right((base, Map.empty[Address, Address]))
+      )(
+        EthSimulateService.applyStateOverrides(base, _, Set.empty, blockchainConfig.accountStartNonce)
+      )
+      (world, relocations) = overridden
+      gas = CallTxBuilder.callGas(req.tx, gasCap)
+      first <- CallTxBuilder.build(req.tx, header, None, defaultFrom, gas, relocations, false)(using
+        blockchainConfig
+      )
+      sender = first.stx.senderAddress
+      // geth `AccessList` reads the sender's nonce from the state when the call gives none; only the hash that a
+      // refused run reports sees it
+      args = req.tx
+        .copy(nonce = req.tx.nonce.orElse(Some(world.getAccount(sender).fold(BigInt(0))(_.nonce.toBigInt))))
+      excluded = accessListExclusions(args, sender, first.header, world)
+      result <- accessListFixedPoint(args, header, gas, world, relocations, excluded)
+    yield result
 
   private def accessListFixedPoint(
       args: TxArgs,
@@ -611,17 +639,11 @@ class EthInfoService(
     val authorities = args.authorizationList.getOrElse(Nil).flatMap(stxLedger.recoverAuthority)
     Set(sender, recipient) ++ EthSimulateService.activePrecompiles(header)(using blockchainConfig) ++ authorities
 
-  /** Resolve the block, apply the overrides and build the message, with the world the call runs on: the pending
-    * block's, or the resolved block's state with the state overrides applied. The world is taken from the resolved
-    * block's own header; the message's header, which the call runs under, is not the header of any block.
+  /** Apply the overrides and build the message for the block `resolved`, with the world the call runs on: one of its
+    * own over the pending block's state ([[PendingScratch]]), or the resolved block's state with the state overrides
+    * applied. The world is taken from the resolved block's own header; the message's header, which the call runs under,
+    * is not the header of any block.
     */
-  private def prepareCall(
-      req: CallRequest,
-      gas: BigInt,
-      skipExecutionGasCap: Boolean
-  ): Either[JsonRpcError, (CallTxBuilder.CallMessage, InMemoryWorldStateProxy)] =
-    resolveHeader(req.block).flatMap(prepareCall(req, _, gas, skipExecutionGasCap))
-
   private def prepareCall(
       req: CallRequest,
       resolved: ResolvedHeader,

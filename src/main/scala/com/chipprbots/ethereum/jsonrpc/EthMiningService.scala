@@ -123,6 +123,8 @@ object EthMiningService:
   *   test
   * @param nanoTime
   *   the clock of the log of a refusal for want of an etherbase
+  * @param onBlockMined
+  *   told once for each sealhash a solution was taken for (B-639): the node's counter of the blocks mined
   */
 class EthMiningService(
     blockchainReader: BlockchainReader,
@@ -133,7 +135,8 @@ class EthMiningService(
     coinbaseProvider: CoinbaseProvider,
     pendingSource: PendingSource,
     syncing: SyncingProbe = SyncingProbe.Never,
-    nanoTime: () => Long = () => System.nanoTime()
+    nanoTime: () => Long = () => System.nanoTime(),
+    onBlockMined: () => Unit = () => PoWMiningMetrics.recordBlockMined(0L) // duration tracked at coordinator level
 ) extends Logger:
   import configBuilder.*
   import EthMiningService.*
@@ -143,6 +146,12 @@ class EthMiningService(
 
   // when the refusal for want of an etherbase was last logged, by `nanoTime`
   private val noEtherbaseLoggedAt = new AtomicReference[Option[Long]](None)
+
+  // The solutions taken, each with the number of its block, so that one is taken once (B-639): core-geth's worker skips
+  // a result for a block the chain holds (`HasBlock`, "duplicate result caused by resubmitting"), and a sealhash is
+  // counted as mined once. They are let go with the work, when it can no longer be taken (the stale threshold).
+  private val takenSolutions = new TrieMap[ByteString, BigInt]()
+  private val countedWork = new TrieMap[ByteString, BigInt]()
 
   def getMining(@unused req: GetMiningRequest): ServiceResponse[GetMiningResponse] =
     mining.ifEthash[ServiceResponse[GetMiningResponse]] { ethash =>
@@ -161,10 +170,11 @@ class EthMiningService(
   def submitWork(req: SubmitWorkRequest): ServiceResponse[SubmitWorkResponse] = workSubmitted(req)
 
   // The work is the pending block (B-624; core-geth: the block handed to `Seal` is the worker's pending block): the one
-  // block built on each head, which the `pending` tag shows too, and again after `mining.recommit-interval` where that is
-  // set, not on every call. `eth_submitWork` finds it in the generator's cache by its header hash, as it found each of
-  // the blocks built on every call. How it is built on the head read under its generation (spec 018 B-293), and the
-  // notify URLs told of it once for each new template (B-652, core-geth's `notifyWork`), is the source's.
+  // block built on each head, which the `pending` tag shows too, and built again, with its timestamp, at
+  // `mining.recommit-interval` while a miner works on it and the pool has new transactions (B-627), not on every call.
+  // `eth_submitWork` finds it in the generator's prepared work by its header hash, for as long as work on it can be taken
+  // (B-637). How it is built on the head read under its generation (spec 018 B-293), and the notify URLs told of it
+  // once for each new template (B-652, core-geth's `notifyWork`), is the source's.
   private def workFor(@unused req: GetWorkRequest): ServiceResponse[GetWorkResponse] =
     mining.ifEthash[ServiceResponse[GetWorkResponse]] { _ =>
       PoWMiningMetrics.recordGetWork()
@@ -191,6 +201,8 @@ class EthMiningService(
             )
           case false =>
             reportActive()
+            // a miner works on the template now: it is built again for new transactions at the recommit interval (B-627)
+            pendingSource.minerActive(jsonRpcConfig.minerActiveTimeout)
             pendingSource.work
               .map {
                 case Left(why) =>
@@ -266,15 +278,35 @@ class EthMiningService(
                   PoWMiningMetrics.recordStaleShare()
                   Right(SubmitWorkResponse(false))
                 else
-                  syncingController ! SyncController.WrappedSyncProtocol(
-                    SyncProtocol.MinedBlock(block.copy(header = sealedHeader))
-                  )
-                  PoWMiningMetrics.recordBlockMined(0L) // duration tracked at coordinator level
+                  // a solution sent again is answered true, as core-geth answers it (the works map still holds the
+                  // block), and is neither imported nor counted again (B-639): the import is told once for a sealed
+                  // block, the block mined once for a sealhash
+                  val number = sealedHeader.number.value
+                  forgetStaleSolutions(currentWorkNumber, staleThreshold)
+                  val first = takenSolutions.putIfAbsent(sealedHeader.hash.value, number).isEmpty &&
+                    blockchainReader.getBlockHeaderByHash(sealedHeader.hash).isEmpty
+                  if first then
+                    syncingController ! SyncController.WrappedSyncProtocol(
+                      SyncProtocol.MinedBlock(block.copy(header = sealedHeader))
+                    )
+                  else
+                    log.debug(
+                      "Work submitted again for block {} (sealhash {}): taken once",
+                      sealedHeader.number,
+                      ByteStringUtils.hash2string(req.powHeaderHash)
+                    )
+                  if countedWork.putIfAbsent(req.powHeaderHash, number).isEmpty then onBlockMined()
                   Right(SubmitWorkResponse(true))
           case _ =>
             Right(SubmitWorkResponse(false))
       }
     }(IO.pure(Left(JsonRpcError.MiningIsNotEthash)))
+
+  // the solutions of work that can no longer be taken are let go: core-geth prunes its works the same way
+  private def forgetStaleSolutions(currentWorkNumber: BigInt, staleThreshold: Int): Unit =
+    def stale(number: BigInt): Boolean = number + staleThreshold <= currentWorkNumber
+    takenSolutions.filterInPlace((_, number) => !stale(number))
+    countedWork.filterInPlace((_, number) => !stale(number))
 
   def getCoinbase(@unused req: GetCoinbaseRequest): ServiceResponse[GetCoinbaseResponse] =
     IO.pure(Right(GetCoinbaseResponse(coinbaseProvider.get())))
