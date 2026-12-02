@@ -27,6 +27,13 @@ import com.chipprbots.ethereum.utils.Logger
   * the node is not syncing. A sync that has stopped for good ([[SyncProtocol.Status.Stopped]]) is not a node at the
   * head either.
   *
+  * Whether the node is downloading toward a chain heavier than its own is decided where the status is made, so that
+  * `eth_syncing`, this probe and the built-in miner agree: on proof of work, regular sync says it is syncing only while
+  * a peer it would sync from has more total difficulty than its head (B-655, core-geth's `nextSyncOp`), and a SNAP sync
+  * with no peer ahead of a head whose state it holds hands over to regular sync when its wait for peers ends (B-656).
+  * Every other state of the sync controller (SNAP, its recoveries, a checkpoint import) imports no mined block, and
+  * stays syncing here.
+  *
   * @param status
   *   the sync controller's status, asked afresh at each run
   * @param cacheFor

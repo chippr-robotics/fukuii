@@ -60,12 +60,17 @@ object BlockBroadcasterActor:
   private[regular] def staleAmong(head: BlockHeader, candidates: Map[PeerId, PeerWithInfo]): Map[PeerId, PeerWithInfo] =
     candidates.filter { case (_, PeerWithInfo(_, info)) => info.maxBlockNumber < head.number.value }
 
+  /** @param onSyncPeers
+    *   told the peers regular sync would download from (fork accepted, not blacklisted) each time the list is refreshed
+    *   or a peer leaves: RegularSync reads their chain weights for its status (B-655)
+    */
   def apply(
       broadcast: BlockBroadcast,
       peerEventBus: TypedActorRef[PeerEventBusCommand],
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
       blacklist: Blacklist,
-      syncConfig: SyncConfig
+      syncConfig: SyncConfig,
+      onSyncPeers: Iterable[PeerInfo] => Unit = _ => ()
   ): Behavior[BroadcasterMsg] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -87,7 +92,14 @@ object BlockBroadcasterActor:
         networkPeerManager ! NetworkPeerManagerActor.GetHandshakedPeersCmd(handshakedPeersAdapter)
         timers.startTimerWithFixedDelay(ScanKey, ScanPeers, syncConfig.peersScanInterval)
 
-        running(peerListHelper, broadcast, networkPeerManager, handshakedPeersAdapter, latestCanonicalHead = None)
+        running(
+          peerListHelper,
+          broadcast,
+          networkPeerManager,
+          handshakedPeersAdapter,
+          latestCanonicalHead = None,
+          onSyncPeers
+        )
       }
     }
 
@@ -96,8 +108,10 @@ object BlockBroadcasterActor:
       broadcast: BlockBroadcast,
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
       handshakedPeersAdapter: TypedActorRef[NetworkPeerManagerActor.HandshakedPeers],
-      latestCanonicalHead: Option[BlockHeader]
+      latestCanonicalHead: Option[BlockHeader],
+      onSyncPeers: Iterable[PeerInfo] => Unit
   ): Behavior[BroadcasterMsg] =
+    def tellSyncPeers(): Unit = onSyncPeers(peerListHelper.peersToDownloadFrom.values.map(_.peerInfo).toVector)
     Behaviors.receiveMessage {
       case ScanPeers =>
         networkPeerManager ! NetworkPeerManagerActor.GetHandshakedPeersCmd(handshakedPeersAdapter)
@@ -119,10 +133,12 @@ object BlockBroadcasterActor:
           if stalePeers.nonEmpty then
             broadcast.announceCanonicalHead(head, stalePeers, throttleBlockRangeUpdate = false)
         }
+        tellSyncPeers()
         Behaviors.same
 
       case WrappedPeerDisconnected(event) =>
         peerListHelper.handlePeerDisconnected(event.peerId)
+        tellSyncPeers()
         Behaviors.same
 
       case BroadcastBlock(newBlock) =>
@@ -141,7 +157,8 @@ object BlockBroadcasterActor:
           broadcast,
           networkPeerManager,
           handshakedPeersAdapter,
-          latestCanonicalHead = Some(header)
+          latestCanonicalHead = Some(header),
+          onSyncPeers
         )
     }
 

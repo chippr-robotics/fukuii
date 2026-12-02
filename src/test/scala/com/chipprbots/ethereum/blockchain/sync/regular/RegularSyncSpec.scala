@@ -4866,6 +4866,59 @@ class RegularSyncSpec
           status <- getSyncStatus
         yield assert(status === Status.SyncDone)
       }
+
+      // B-655: a block announced by peers none of which has more total difficulty than the head is no sync, as
+      // core-geth's chain syncer starts no download toward such a peer: eth_getWork and the miner are not held by it
+      "return NotSyncing below an announced block when no peer it would sync from is heavier than its head (B-655)" in testCaseT {
+        fixture =>
+          import fixture.*
+
+          for
+            _ <- testBlocks
+              .take(5)
+              .traverse(block =>
+                IO(blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(10000), saveAsBestBlock = true))
+              )
+            _ <- IO {
+              // the head's weight can be compared: the node's weights hold their invariant
+              storagesInstance.storages.appStateStorage.markChainWeightInvariant().commit()
+              // every peer regular sync would download from has total difficulty 1, below the head's 10000
+              networkPeerManager.setAutoPilot(
+                new AutoPilot:
+                  def run(sender: ActorRef, msg: Any): AutoPilot = msg match
+                    case cmd: GetHandshakedPeersCmd =>
+                      cmd.replyTo ! HandshakedPeers(handshakedPeers)
+                      this
+                    case _ => this
+              )
+
+              regularSync ! SyncProtocol.Start
+
+              // a peer tells of block 20, far above the head (block 5)
+              val sub = peerEventBus.expectMsgType[SubscribeCmd]
+              sub.subscriber ! MessageFromPeer(
+                NewBlock(
+                  testBlocks.last,
+                  ChainWeight.totalDifficultyOnly(testBlocks.last.number.value).totalDifficulty.value
+                ),
+                defaultPeer.id
+              )
+              // blocks 6 and 7, which follow the head
+              peersClient.expectMsgEq(blockHeadersRequest(6)).replyTo ! PeersClient.Response(
+                defaultPeer,
+                BlockHeaders(BigInt(0), testBlocks.slice(5, 7).map(_.header))
+              )
+              // the fetcher's next request: it has taken the headers in, so regular sync was told fetching began
+              // (and of block 20) before the asks below
+              val _ = peersClient.fishForMessage(5.seconds) {
+                case _: PeersClient.Request[?] => true
+                case _                         => false
+              }
+              ()
+            }
+            status <- pollForStatus(_ == Status.NotSyncing)
+          yield assert(status === Status.NotSyncing)
+      }
     }
 
     // RS-1: ProgressState.toStatus guard — bestKnownNetworkBlock=0 must not produce SyncDone
@@ -4899,6 +4952,122 @@ class RegularSyncSpec
         val state =
           ProgressState(startedFetching = true, initialBlock = 0, currentBlock = 50, bestKnownNetworkBlock = 50)
         Future.successful(assert(state.toStatus === Status.SyncDone))
+      }
+
+      // B-655: behind the block announced, with no peer heavier than the head: not syncing, and not caught up either
+      "return NotSyncing, not SyncDone, when behind but no peer is ahead (B-655)" taggedAs (UnitTest, SyncTest) in {
+        val state =
+          ProgressState(startedFetching = true, initialBlock = 5, currentBlock = 10, bestKnownNetworkBlock = 100)
+        Future.successful {
+          assert(state.toStatusWith(peerAhead = false) === Status.NotSyncing)
+          assert(state.toStatusWith(peerAhead = true) === Status.Syncing(5, Progress(10, 100), None))
+        }
+      }
+
+      "say caught up and not started whatever the peers (B-655)" taggedAs (UnitTest, SyncTest) in {
+        val caughtUp =
+          ProgressState(startedFetching = true, initialBlock = 0, currentBlock = 50, bestKnownNetworkBlock = 50)
+        val notStarted =
+          ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
+        Future.successful {
+          assert(caughtUp.toStatusWith(peerAhead = false) === Status.SyncDone)
+          assert(notStarted.toStatusWith(peerAhead = false) === Status.NotSyncing)
+          assert(!caughtUp.behindAnnounced && !notStarted.behindAnnounced)
+        }
+      }
+    }
+
+    // B-655: whether a peer regular sync would download from is heavier than the head (core-geth's `nextSyncOp`)
+    "RegularSync.peerAhead" should {
+      import scala.concurrent.Future
+
+      def peerInfo(td: BigInt, best: BigInt, capability: Capability = Capability.ETH68): PeerInfo =
+        val status = NetworkPeerManagerActor.RemoteStatus(
+          capability,
+          1,
+          ChainWeight.totalDifficultyOnly(td),
+          ByteString("best"),
+          ByteString("genesis")
+        )
+        PeerInfo(
+          status,
+          status.chainWeight,
+          forkAccepted = true,
+          maxBlockNumber = best,
+          bestBlockHash = status.bestHash
+        )
+
+      val head: Option[(BigInt, ChainWeight)] = Some(BigInt(100) -> ChainWeight.totalDifficultyOnly(5000))
+
+      "be true for a peer with more total difficulty than the head" taggedAs (UnitTest, SyncTest) in {
+        Future.successful(RegularSync.peerAhead(Some(Seq(peerInfo(5001, 0))), head) shouldBe true)
+      }
+
+      "be false when the peers that claim higher blocks are no heavier than the head" taggedAs (UnitTest, SyncTest) in {
+        Future.successful {
+          RegularSync.peerAhead(Some(Seq(peerInfo(5000, 1_000_000), peerInfo(1, 999))), head) shouldBe false
+          RegularSync.peerAhead(Some(Nil), head) shouldBe false
+        }
+      }
+
+      "judge a peer of unknown weight by the block it claims" taggedAs (UnitTest, SyncTest) in {
+        Future.successful {
+          RegularSync.peerAhead(Some(Seq(peerInfo(0, 101))), head) shouldBe true
+          RegularSync.peerAhead(Some(Seq(peerInfo(0, 100))), head) shouldBe false
+        }
+      }
+
+      "be true, as before, with no list of the peers yet or no head weight to compare" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        Future.successful {
+          RegularSync.peerAhead(None, head) shouldBe true
+          RegularSync.peerAhead(Some(Seq(peerInfo(1, 0))), None) shouldBe true
+        }
+      }
+
+      // B-663: an eth/69 peer's weight is an estimate from the block it claims; a false BlockRangeUpdate sets it
+      "not count an eth/69 peer's claimed block, whatever its estimated weight, with no download under way (B-663)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        val liar = peerInfo(td = BigInt(10).pow(30), best = 1_000_000_000, capability = Capability.ETH69)
+        Future.successful {
+          RegularSync.peerAhead(Some(Seq(liar)), head, storedWeight = _ => None, downloading = false) shouldBe false
+          withClue("a download that delivers keeps the node syncing: ") {
+            RegularSync.peerAhead(Some(Seq(liar)), head, storedWeight = _ => None, downloading = true) shouldBe true
+          }
+          withClue("the claim of a block no higher than the head never counts: ") {
+            val level = peerInfo(td = BigInt(10).pow(30), best = 100, capability = Capability.ETH69)
+            RegularSync.peerAhead(Some(Seq(level)), head, storedWeight = _ => None, downloading = true) shouldBe false
+          }
+        }
+      }
+
+      "count an eth/69 peer by the weight this node stores for the block it claims (B-663)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        val peer = peerInfo(td = 0, best = 150, capability = Capability.ETH69)
+        def stored(td: Int): ByteString => Option[ChainWeight] =
+          hash => Option.when(hash == peer.bestBlockHash)(ChainWeight.totalDifficultyOnly(td))
+        Future.successful {
+          RegularSync.peerAhead(Some(Seq(peer)), head, stored(5001), downloading = false) shouldBe true
+          RegularSync.peerAhead(Some(Seq(peer)), head, stored(5000), downloading = true) shouldBe false
+        }
+      }
+
+      "take a download as under way for a minute after a full batch of headers (B-663)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        val t0 = 1_000_000_000L
+        Future.successful {
+          RegularSync.downloading(RegularSync.NeverDownloaded, t0) shouldBe false
+          RegularSync.downloading(t0, t0 + 59.seconds.toNanos) shouldBe true
+          RegularSync.downloading(t0, t0 + 60.seconds.toNanos) shouldBe false
+        }
       }
     }
   }
