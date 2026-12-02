@@ -130,6 +130,17 @@ def commonSettings(projectName: String): Seq[sbt.Def.Setting[_]] = Seq(
     "-XX:+UnlockDiagnosticVMOptions",
     "-XX:-ReduceAllocationMerges"
   ),
+  // B-632: the forked test JVM's heap is set here, not left to the JVM, whose default is a quarter of the host's RAM (3 GB
+  // in a 12 GB WSL, 4 GB on a GitHub runner, 16 GB on a 64 GB workstation). Measured 2026-12-02 over most of Tier 1 and
+  // the SlowTest suites: live heap 0.3-0.45 GB, with one transient peak of 1.46 GB (humongous arrays late in the
+  // jsonrpc/db/ledger/vm/mpt/domain suites). 3g is twice that peak. RocksDB's native memory is outside the heap: the fork's
+  // RSS reached 4 GB with a 3 GB heap. A job that needs more (a large fixture corpus) sets FUKUII_TEST_HEAP, e.g. `4g`.
+  // G1 by name: the JVM picks Serial on a host with one CPU or under 1792 MB. IntegrationTest's per-suite forks build
+  // their own ForkOptions below and do not get these options.
+  Test / javaOptions ++= Seq(
+    s"-Xmx${sys.env.getOrElse("FUKUII_TEST_HEAP", "3g")}",
+    "-XX:+UseG1GC"
+  ),
   // Scoverage's statement/branch instrumentation slows forked test JVMs several-fold; the 3 s TestKit expectMsg
   // defaults in BlockFetcherSpec then time out (observed: 3 failures only when the root module is instrumented).
   // (Classic TestKit and the typed ActorTestKit use separate timefactor keys.) Scale timeouts only while `sbt coverage` is active; normal runs are unchanged.

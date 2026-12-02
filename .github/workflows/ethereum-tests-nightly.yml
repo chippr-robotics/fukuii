@@ -238,8 +238,9 @@ jobs:
           FUKUII_LEGACY_TESTS_REQUIRED: '1'
           FUKUII_LEGACY_TESTS_DIRS: ${{ github.workspace }}/legacytests/Constantinople/BlockchainTests:${{ github.workspace }}/legacytests/Cancun/BlockchainTests
           FUKUII_LEGACY_TESTS_REPORT: ${{ github.workspace }}/legacy-tests-failures.txt
-          # randomStatetest94 expands EVM memory to ~1.5 GB (the spec's HeapBound); 1024-deep call fixtures need the stack
-          SBT_OPTS: -Xmx6g -Xss4M
+          # randomStatetest94 expands EVM memory to ~1.5 GB (the spec's HeapBound). The spec runs in IntegrationTest's own
+          # per-suite fork, which gets the JVM's defaults (a quarter of the runner's RAM, about 4 GB), not SBT_OPTS or
+          # Test / javaOptions; SBT_OPTS reached only sbt, and a -Xmx there overrode .jvmopts (B-632), so it is gone.
 
       - name: Summary
         if: always()
