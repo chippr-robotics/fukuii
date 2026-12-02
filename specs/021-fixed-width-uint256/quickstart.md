@@ -178,8 +178,10 @@ gh workflow run eest-amsterdam.yml   --repo chippr-robotics/fukuii --ref <branch
 gh workflow run hive-consensus.yml   --repo chippr-robotics/fukuii --ref <branch>     # 40–80 min per suite
 
 # import differentials (measurement host, nodes stopped)
-scripts/spec020/differential.sh ephemery <jarB> s<k>        # 135,638–147,609 (N = 11,972)
-# the P-1 range: a new case in the same script (or a spec021 copy), added when P-1 is frozen
+# P-1, the post-Amsterdam range (row 8 since 2026-12-02): Ephemery-166 blocks H+1..H+2,000 into a copy of the datadir
+# frozen at H, jar A and jar B on the same base and file (the P-6 recipe). It replaces the Ephemery-164 range
+# 135,638–147,609, retired by the user on 2026-12-02: its file was deleted and cannot be rebuilt past #137593 (B-654).
+FUKUII_CONF_DIR=<conf-pointing-at-a-copy-of-P-1's-datadir> java -Xss8M -jar <jar> ephemery import ephemery-166-<H+1>-<H+2000>.rlp.gz
 ```
 
 **Pass.**

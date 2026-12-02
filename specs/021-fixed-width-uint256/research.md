@@ -712,8 +712,8 @@ excludes `DifferentialTest` (T039, RP-2).
 | 1 | ethereum/tests GeneralStateTests, VMTests, BlockchainTests (ETH type; Frontier through the current fork names) | ETH, and ETC's shared EVM | `ethereum-tests-nightly.yml` dispatch on the branch, or `IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.*` | beacon |
 | 2 | EEST Amsterdam fixtures | ETH | `eest-amsterdam.yml` dispatch | beacon |
 | 3 | hive consensus | ETH | `hive-consensus.yml` dispatch (40–80 min per suite) | beacon |
-| 4 | Ephemery-164 range 135,638–147,609 (spec 020 §B row 8; Prague/Osaka, blobs) | ETH | `scripts/spec020/differential.sh ephemery` | beacon |
-| 5 | A post-Amsterdam range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia (spec 020 F-13 rule). EIP-8024, EIP-8037 and EIP-7928 paths, which the word stack touches | ETH | **prerequisite P-1**: freeze per spec 020 R-4, then the same script with a new case | beacon |
+| 4 | ~~Ephemery-164 range 135,638–147,609~~ **Retired 2026-12-02 (user):** its file was deleted, and it cannot be rebuilt past #137593, whose stored body lost its withdrawals (B-654). Row 5, P-1, takes its place | ETH | — | beacon |
+| 5 | A post-Amsterdam range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia (spec 020 F-13 rule). EIP-8024, EIP-8037 and EIP-7928 paths, which the word stack touches **Since 2026-12-02 (user): Ephemery-166 (Amsterdam at genesis), with the ≥ 200 blocks of ≥ 30 Mgas rule relaxed. No host had a qualifying range: Hoodi has no Amsterdam scheduled, and Ephemery-166 is nearly empty, with at most 20.5 Mgas a block. So P-1 covers the post-Amsterdam rules but not heavy blocks. Frozen the P-6 way; jar A and jar B on the same base and file.** | ETH | **prerequisite P-1**: freeze per spec 020 R-4, then the same script with a new case | beacon |
 | 6 | (a) `LegacyPreByzantiumBlockchainTestsSpec` with `FUKUII_LEGACY_TESTS_NETWORK_TYPE=ETC` | ETC | `IntegrationTest / testOnly` | **forge** |
 | 7 | (b) pre-Spiral ethereum/tests | ETC | row 1's suites for the fork names up to Shanghai, run through the one shared EVM | **forge** |
 | 8 | (c) Mordor fixed range 17,207,612–17,212,611 (spec 020) | ETC | `differential.sh mordor` | **forge** |
@@ -877,11 +877,11 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 4 | Bench allocation per opcode, bytes (loopMul / arith / memory / divmod) | | | | | |
 | 5 | `BigInteger` allocation samples on the arithmetic path (SC-003) | | | | | |
 | 6 | Trace re-execution: allocation per block, p50 / p99 ms (per range; with and without memory capture from S4) | | | | | |
-| 7 | `[IMPORT-TIMING]` p50 / p99, Mordor fixed range (S8: judged at S2, re-judged at S3 and S4) | | | | | |
+| 7 | `[IMPORT-TIMING]` p50 / p99, Mordor fixed range (S8: judged at S2, re-judged at S3 and S4). The range file was rebuilt on 2026-12-02 from core-geth (`debug_getRawBlock`, SHA-256 d43183f4…b5c4; the spec 020 file was deleted), so jar A is re-run on it and spec 020's A figure is not compared | | | | | |
 | 7b | `[IMPORT-TIMING]` p50 / p99, ETC head window, row 10b (S8, the same tips) | 0.50 ms / 131.10 ms (jar A v0.13.30, blocks 25,839,699–25,844,698, 4,800 after a 200-block warm-up; T006, 2026-12-02) | | | | |
 | 7c | Row 10 (ETC 0–5.1M) wall time; optionally p50 / p99 over 2.2M–2.5M (C8, not gated) | | | | | |
 | 7d | Row 9 (Mordor 0–10M) wall time and `[IMPORT-TIMING]` p50 / p99; the S0 cell is P-2's jar-A import (recorded, not gated) | 56,682 s; 0.30 ms / 7.60 ms (jar A v0.13.30, 9,999,800 blocks after the warm-up; T002, 2026-12-02) | | | | |
-| 8 | `[IMPORT-TIMING]` p50 / p99, Ephemery and the post-Amsterdam range | | | | | |
+| 8 | `[IMPORT-TIMING]` p50 / p99, P-1 (Ephemery-166, post-Amsterdam; jar A and jar B on the same frozen base and file). The Ephemery-164 cell is retired (B-654) | | | | | |
 | 9 | Storage boundary: conversions per SLOAD / SSTORE (R-8) | | | | | |
 | 10 | Storage boundary: share of interpreter allocation | | | | | |
 | 11 | `ProgramState` copy and gas `BigInt`: share of interpreter allocation (R-17) | | | | | |
