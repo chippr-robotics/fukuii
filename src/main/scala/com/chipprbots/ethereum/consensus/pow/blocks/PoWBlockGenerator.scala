@@ -1,7 +1,5 @@
 package com.chipprbots.ethereum.consensus.pow.blocks
 
-import java.util.function.UnaryOperator
-
 import org.apache.pekko.util.ByteString
 
 import com.chipprbots.ethereum.consensus.blocks.*
@@ -55,16 +53,14 @@ class PoWBlockGeneratorImpl(
   /** An empty `X` */
   def emptyX: Ommers = Nil
 
+  /** The block prepared for `powHeaderHash`, left in the cache. core-geth's `remoteSealer.submitWork` reads
+    * `works[sealhash]` without deleting it, and prunes the works only when they go stale; a submit whose seal fails no
+    * longer takes the work from the miner still solving it (B-625). The cache's own bound (`block-cache-size`) ages it
+    * out.
+    */
   def getPrepared(powHeaderHash: ByteString): Option[PendingBlock] =
     MiningMetrics.MinedBlockEvaluationTimer.record { () =>
-      cache
-        .getAndUpdate(
-          new UnaryOperator[List[PendingBlockAndState]]:
-            override def apply(t: List[PendingBlockAndState]): List[PendingBlockAndState] =
-              t.filterNot(pbs =>
-                ByteString(kec256(BlockHeader.getEncodedWithoutNonce(pbs.pendingBlock.block.header))) == powHeaderHash
-              )
-        )
+      cache.get
         .find { pbs =>
           ByteString(kec256(BlockHeader.getEncodedWithoutNonce(pbs.pendingBlock.block.header))) == powHeaderHash
         }

@@ -110,7 +110,9 @@ class TraceService(
     gasCap: BigInt = CallTxBuilder.DefaultGasCap,
     // the rules of the chain the blocks are replayed under: the node's, unless a caller serves another chain
     chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
@@ -436,13 +438,14 @@ class TraceService(
     * The ends are resolved by header (spec 018 C9 d7, conduit C7): an end whose body is not held is named, and the
     * range check answers for it, where resolving through the body made it -32602. A range that reaches the blocks not
     * held yet is refused whole, and a block of the range that is missing refuses it too: the answer is never cut short.
-    * The range ends at the best block ("pending" names the block above it, which has nothing to trace).
+    * The range ends at the best block ("pending" names the block above it, which has nothing to trace: as an end of the
+    * range it is the head, and needs no pending block, B-624).
     */
   def traceFilter(req: TraceFilterRequest): ServiceResponse[TraceFilterResponse] =
     IO {
       for
         fromResolved <- resolveHeader(req.fromBlock)
-        toResolved <- resolveHeader(req.toBlock)
+        toResolved <- resolveHeader(if req.toBlock == BlockParam.Pending then BlockParam.Latest else req.toBlock)
         fromNum = fromResolved.header.number.toLong
         toNum = toResolved.header.number.toLong
         _ <- Either.cond(fromNum <= toNum, (), JsonRpcError.InvalidParams("fromBlock must be <= toBlock"))

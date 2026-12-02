@@ -82,7 +82,9 @@ class EthTxService(
     val rpcTxSubmission: RpcTxSubmission = RpcTxSubmission.Default,
     // NodeBuilder passes the node's one oracle (shared with EthBlocksService); tests get their own
     gasPriceOracleOpt: Option[GasPriceOracle] = None,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 )(implicit val blockchainConfig: BlockchainConfig)
     extends TransactionPicker
     with ResolveBlock

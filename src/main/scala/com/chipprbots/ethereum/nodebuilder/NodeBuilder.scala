@@ -804,9 +804,48 @@ object TransactionHistoryServiceBuilder:
         classicSystem.toTyped.scheduler
       )
 
+/** The node's one pending block source (B-624): the block `eth_getWork` serves and every reader of the `pending` tag
+  * shows, built once for a head. Chosen by the mining protocol, one code path for each of the two chain families.
+  */
+trait PendingSourceBuilder:
+  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
+    PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EngineApiBuilder =>
+
+  lazy val pendingSource: PendingSource =
+    import com.chipprbots.ethereum.consensus.mining.Protocol
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    miningConfig.protocol match
+      case Protocol.PoW | Protocol.MockedPow | Protocol.RestrictedPoW =>
+        mining.ifEthash[PendingSource](ethash =>
+          new PoWPendingSource(
+            blockchainReader,
+            ethash,
+            ommersPool,
+            pendingTransactionsManager,
+            txPoolConfig.getTransactionFromPoolTimeout,
+            coinbaseProvider,
+            classicSystem,
+            blockchainConfig,
+            IORuntime.global
+          )
+        )(PendingSource.Unavailable)
+      // B-624: go-ethereum >= 1.14's `Miner.getPending`: a block built on demand on the head by the Engine API's own
+      // proposer path, on scratch state, served for `pendingTTL` = 2 s or until the head moves. Its fee recipient is
+      // go-ethereum's `PendingFeeRecipient`: the etherbase an operator chose, else the zero address.
+      case Protocol.EngineApi =>
+        new com.chipprbots.ethereum.jsonrpc.EnginePendingSource(
+          blockchainReader,
+          engineApiService,
+          () =>
+            com.chipprbots.ethereum.jsonrpc.EnginePendingSource
+              .pendingFeeRecipient(coinbaseProvider.ownBlocksEtherbase(miningEnabled = false)),
+          blockchainConfig,
+          IORuntime.global
+        )
+
 trait FilterManagerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & StorageBuilder & KeyStoreBuilder & PendingTransactionsManagerBuilder &
-    FilterConfigBuilder & TxPoolConfigBuilder & MiningBuilder =>
+    FilterConfigBuilder & TxPoolConfigBuilder & MiningBuilder & PendingSourceBuilder =>
 
   lazy val filterManager: org.apache.pekko.actor.typed.ActorRef[FilterManager.Command] =
     classicSystem.spawn(
@@ -814,7 +853,7 @@ trait FilterManagerBuilder:
         .supervise(
           FilterManager(
             blockchainReader,
-            mining.blockGenerator,
+            pendingSource,
             keyStore,
             pendingTransactionsManager,
             filterConfig,
@@ -834,12 +873,13 @@ trait DebugServiceBuilder:
   lazy val debugService = new DebugService(peerManager, networkPeerManager)(using classicSystem.toTyped.scheduler)
 
 trait EthProofServiceBuilder:
-  self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & EthBlocksServiceBuilder =>
+  self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & EthBlocksServiceBuilder &
+    PendingSourceBuilder =>
 
   lazy val ethProofService: ProofService = new EthProofService(
     blockchain,
     blockchainReader,
-    mining.blockGenerator,
+    pendingSource,
     blockchainConfig.ethCompatibleStorage,
     forkChoiceManagerForRpc
   )
@@ -847,7 +887,7 @@ trait EthProofServiceBuilder:
 trait EthInfoServiceBuilder:
   self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StxLedgerBuilder &
     KeyStoreBuilder & SyncControllerBuilder & AsyncConfigBuilder & InstanceConfigProvider & ActorSystemBuilder &
-    EthBlocksServiceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder =>
 
   lazy val ethInfoService = new EthInfoService(
     blockchain,
@@ -862,7 +902,8 @@ trait EthInfoServiceBuilder:
     classicSystem.toTyped.scheduler,
     com.chipprbots.ethereum.jsonrpc.CallTxBuilder.gasCapFrom(instanceConfig.config),
     () => stateAdoptionForRpc(),
-    forkChoiceManagerForRpc
+    forkChoiceManagerForRpc,
+    pendingSource
   )
 
   /** The adoption of a long branch under way on the unified layout, for `eth_syncing` (spec 018 C4d part 4b).
@@ -871,7 +912,8 @@ trait EthInfoServiceBuilder:
   def stateAdoptionForRpc: () => Option[com.chipprbots.ethereum.ledger.StateRecovery.Progress] = () => None
 
 trait EthSimulateServiceBuilder:
-  self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & EthBlocksServiceBuilder =>
+  self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & EthBlocksServiceBuilder &
+    PendingSourceBuilder =>
 
   lazy val ethSimulateService = new com.chipprbots.ethereum.jsonrpc.EthSimulateService(
     blockchain,
@@ -880,25 +922,24 @@ trait EthSimulateServiceBuilder:
     mining.blockPreparator,
     mining,
     blockchainConfig,
-    forkChoiceManagerForRpc
+    forkChoiceManagerForRpc,
+    pendingSource
   )
 
 trait EthMiningServiceBuilder:
-  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & JSONRpcConfigBuilder & OmmersPoolBuilder &
-    SyncControllerBuilder & PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder &
-    SecureRandomBuilder & InstanceConfigProvider =>
+  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & JSONRpcConfigBuilder & SyncControllerBuilder &
+    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder =>
 
   lazy val ethMiningService = new EthMiningService(
     blockchainReader,
     mining,
     jsonRpcConfig,
-    ommersPool,
     syncController,
-    pendingTransactionsManager,
-    txPoolConfig.getTransactionFromPoolTimeout,
     this,
     coinbaseProvider,
     classicSystem,
+    // the work is the pending block: the same one the `pending` tag shows (B-624)
+    pendingSource,
     // the work notifier's client context (spec 030 FR-044); a profile that does not load stops the start
     com.chipprbots.ethereum.tls.OutboundTls
       .forSite(instanceConfig.config, "mining.notify-tls-profile", secureRandom)
@@ -920,7 +961,7 @@ trait GasPriceOracleBuilder:
 trait EthTxServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & PendingTransactionsManagerBuilder & MiningBuilder &
     TxPoolConfigBuilder & StorageBuilder & ActorSystemBuilder & InstanceConfigProvider & GasPriceOracleBuilder &
-    EthBlocksServiceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder =>
 
   lazy val ethTxService = new EthTxService(
     blockchain,
@@ -932,12 +973,13 @@ trait EthTxServiceBuilder:
     classicSystem.toTyped.scheduler,
     com.chipprbots.ethereum.jsonrpc.RpcTxSubmission.fromConfig(instanceConfig.config),
     gasPriceOracleOpt = Some(gasPriceOracle),
-    _forkChoiceManagerOpt = forkChoiceManagerForRpc
+    _forkChoiceManagerOpt = forkChoiceManagerForRpc,
+    pendingSource = pendingSource
   )
 
 trait EthBlocksServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & BlockQueueBuilder & StorageBuilder &
-    GasPriceOracleBuilder =>
+    GasPriceOracleBuilder & PendingSourceBuilder =>
 
   /** Override in subtraits that have access to ForkChoiceManager (e.g. EngineApiBuilder) */
   def forkChoiceManagerForRpc: Option[com.chipprbots.ethereum.consensus.engine.ForkChoiceManager] = None
@@ -952,11 +994,13 @@ trait EthBlocksServiceBuilder:
       storagesInstance.pruningMode,
       // This node's chain config, not the constructor's global default: it renders every transaction object.
       blockchainConfig,
-      gasPriceOracleOpt = Some(gasPriceOracle)
+      gasPriceOracleOpt = Some(gasPriceOracle),
+      pendingSource = pendingSource
     )
 
 trait EthUserServiceBuilder:
-  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StorageBuilder & EthBlocksServiceBuilder =>
+  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StorageBuilder & EthBlocksServiceBuilder &
+    PendingSourceBuilder =>
 
   lazy val ethUserService = new EthUserService(
     blockchain,
@@ -964,7 +1008,8 @@ trait EthUserServiceBuilder:
     mining,
     storagesInstance.storages.evmCodeStorage,
     this,
-    forkChoiceManagerForRpc
+    forkChoiceManagerForRpc,
+    pendingSource
   )
 
 trait EthFilterServiceBuilder:
@@ -1102,7 +1147,7 @@ trait TxPoolServiceBuilder:
 
 trait DebugTracingServiceBuilder:
   this: BlockchainBuilder & StxLedgerBuilder & StorageBuilder & MiningBuilder & InstanceConfigProvider &
-    EthBlocksServiceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder =>
 
   lazy val debugTracingService: com.chipprbots.ethereum.jsonrpc.DebugTracingService =
     new com.chipprbots.ethereum.jsonrpc.DebugTracingService(
@@ -1112,12 +1157,13 @@ trait DebugTracingServiceBuilder:
       stxLedger,
       storagesInstance.storages.transactionMappingStorage,
       com.chipprbots.ethereum.jsonrpc.CallTxBuilder.gasCapFrom(instanceConfig.config),
-      _forkChoiceManagerOpt = forkChoiceManagerForRpc
+      _forkChoiceManagerOpt = forkChoiceManagerForRpc,
+      pendingSource = pendingSource
     )
 
 trait TraceServiceBuilder:
   this: BlockchainBuilder & StxLedgerBuilder & StorageBuilder & MiningBuilder & InstanceConfigProvider &
-    EthBlocksServiceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder =>
 
   lazy val traceService: com.chipprbots.ethereum.jsonrpc.TraceService =
     new com.chipprbots.ethereum.jsonrpc.TraceService(
@@ -1127,7 +1173,8 @@ trait TraceServiceBuilder:
       stxLedger,
       storagesInstance.storages.transactionMappingStorage,
       com.chipprbots.ethereum.jsonrpc.CallTxBuilder.gasCapFrom(instanceConfig.config),
-      _forkChoiceManagerOpt = forkChoiceManagerForRpc
+      _forkChoiceManagerOpt = forkChoiceManagerForRpc,
+      pendingSource = pendingSource
     )
 
 trait JSONRpcConfigBuilder:
@@ -1918,6 +1965,7 @@ trait Node
     with EthProofServiceBuilder
     with EthSimulateServiceBuilder
     with EthMiningServiceBuilder
+    with PendingSourceBuilder
     with GasPriceOracleBuilder
     with EthBlocksServiceBuilder
     with EthTxServiceBuilder

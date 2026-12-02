@@ -141,8 +141,9 @@ class NodeJsonRpcHealthChecker(
       .askForTyped[SyncProtocol.Status](replyTo => SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo)))
       .flatMap {
         case NotSyncing | SyncDone =>
+          // the head, not the pending block: a node with no pending block (B-624) is not an unhealthy one
           ethBlocksService
-            .getBlockByNumber(BlockByNumberRequest(BlockParam.Pending, fullTxs = true))
+            .getBlockByNumber(BlockByNumberRequest(BlockParam.Latest, fullTxs = true))
             .map(_.map(_.blockResponse.map(_.number)))
         case Syncing(_, progress, _) => IO.pure(Right(Some(progress.current)))
       }

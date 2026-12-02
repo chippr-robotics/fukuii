@@ -140,7 +140,9 @@ class EthBlocksService(
     // class (TransactionReceiptResponse, SignedTransaction.getSender) that require one in scope.
     val blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
     // NodeBuilder passes the node's one oracle (shared with EthTxService); tests get their own
-    gasPriceOracleOpt: Option[GasPriceOracle] = None
+    gasPriceOracleOpt: Option[GasPriceOracle] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source; a test that needs none has none
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock:
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
   import EthBlocksService.*
@@ -395,7 +397,9 @@ class EthBlocksService(
 
   def feeHistory(req: FeeHistoryRequest): ServiceResponse[FeeHistoryResponse] = IO {
     val bestBlock = blockchainReader.getBestBlockNumber
-    val newestBlockNum = resolveHeader(req.newestBlock).toOption.map(_.header.number.value).getOrElse(bestBlock)
+    // the history ends at the head: "pending" names the block above it, which is not part of it (B-624)
+    val newestTag = if req.newestBlock == BlockParam.Pending then BlockParam.Latest else req.newestBlock
+    val newestBlockNum = resolveHeader(newestTag).toOption.map(_.header.number.value).getOrElse(bestBlock)
     // go-ethereum `Oracle.FeeHistory`: at most MaxHeaderHistory blocks, MaxBlockHistory when rewards are requested
     val maxHistory =
       if req.rewardPercentiles.exists(_.nonEmpty) then gasPriceOracle.config.maxBlockHistory

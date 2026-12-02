@@ -331,6 +331,12 @@ class JsonRpcControllerEthSpec
     val mixHash: String = s"""0x${"01" * 32}"""
     val headerPowHash: String = "02" * 32
 
+    // eth_submitWork checks the seal first (B-621); this test records the call, so the seal passes
+    (() => validators.blockHeaderValidator)
+      .expects()
+      .returns(com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed.blockHeaderValidator)
+      .anyNumberOfTimes()
+
     blockGenerator.getPreparedFn = hash =>
       if hash == ByteString(Hex.decode(headerPowHash)) then
         Some(PendingBlock(Block(blockHeader, BlockBody(Nil, Nil)), Nil))

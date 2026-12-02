@@ -5,7 +5,6 @@ import org.apache.pekko.util.ByteString
 import cats.effect.IO
 import cats.implicits.*
 
-import com.chipprbots.ethereum.consensus.blocks.BlockGenerator
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.domain.Account
@@ -162,7 +161,8 @@ trait ProofService:
 class EthProofService(
     blockchain: Blockchain,
     val blockchainReader: BlockchainReader,
-    blockGenerator: BlockGenerator,
+    // where "pending" comes from (B-624)
+    val pendingSource: PendingSource,
     ethCompatibleStorage: Boolean,
     private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
 ) extends ProofService
@@ -171,7 +171,6 @@ class EthProofService(
   // The block is named as every other state read names it (ResolveHeader): "safe" and "finalized" are the consensus
   // client's, not the head
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
-  override protected def pendingBlockGenerator: BlockGenerator = blockGenerator
 
   def getProof(req: GetProofRequest): ServiceResponse[GetProofResponse] =
     getProofAccount(req.address, req.storageKeys, req.blockNumber)

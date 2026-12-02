@@ -19,7 +19,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
-import com.chipprbots.ethereum.consensus.blocks.BlockGenerator
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.db.storage.history.HistoryRange
 import com.chipprbots.ethereum.domain.*
@@ -113,7 +112,7 @@ class FilterManagerExpirySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     val filterManager: ActorRef[FilterManager.Command] = testKit.spawn(
       FilterManager(
         blockchainReader,
-        mock[BlockGenerator],
+        PendingSource.Unavailable,
         mock[KeyStore],
         createTestProbe[PendingTransactionsManager.Command]().ref,
         filterConfig,

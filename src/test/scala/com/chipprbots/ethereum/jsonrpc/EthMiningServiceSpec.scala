@@ -30,6 +30,7 @@ import com.chipprbots.ethereum.consensus.mining.CoinbaseProvider
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
+import com.chipprbots.ethereum.consensus.mining.ifEthash
 import com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator
 import com.chipprbots.ethereum.consensus.pow.PoWMiningTestAccess
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
@@ -205,6 +206,98 @@ class EthMiningServiceSpec
 
     response shouldEqual Right(GetWorkResponse(powHash, seedHash, target, block.header.number.value))
 
+  // B-624 (core-geth: the block handed to Seal is the worker's pending block): one block is built for a head, and the
+  // second eth_getWork and a reader of "pending" are given that block, not a block of their own. Before, every
+  // eth_getWork built a block (a new timestamp, a new header hash), and "pending" was whatever was built last.
+  it should "give the one block built for the head to a second eth_getWork and to a reader of pending" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    // the generator is a mock that expects one build: a second would fail the test
+    (blockGenerator
+      .generateBlock(
+        _: Block,
+        _: Seq[SignedTransaction],
+        _: Address,
+        _: Seq[BlockHeader],
+        _: Option[InMemoryWorldStateProxy]
+      )(using _: BlockchainConfig))
+      .expects(parentBlock, *, *, *, *, *)
+      .returning(PendingBlockAndState(PendingBlock(block, Nil), fakeWorld))
+      .once()
+    blockchainWriter.save(parentBlock, Nil, ChainWeight.totalDifficultyOnly(parentBlock.header.difficulty.value), true)
+
+    import scala.concurrent.Await
+    val firstWork: Future[Either[JsonRpcError, GetWorkResponse]] =
+      ethMiningService.getWork(GetWorkRequest()).unsafeToFuture()
+    replyPTM(PendingTransactionsManager.PendingTransactionsResponse(Nil))
+    ommersPool.expectMsgPF() {
+      case OmmersPool.GetOmmers(hash, replyTo) if hash == parentBlock.hash.value =>
+        replyTo ! OmmersPool.Ommers(Nil)
+    }
+    val first: Either[JsonRpcError, GetWorkResponse] = Await.result(firstWork, 10.seconds)
+    first shouldEqual Right(GetWorkResponse(powHash, seedHash, target, block.header.number.value))
+
+    // the second asks nobody, and builds nothing: it is given the work of the first
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldEqual first
+    pendingTransactionsManager.expectNoMessage(200.millis)
+    ommersPool.expectNoMessage(200.millis)
+
+    // "pending" is that block: the number of the work, and the difficulty its target is made of
+    val pending: BaseBlockResponse = ethBlocksService
+      .getBlockByNumber(EthBlocksService.BlockByNumberRequest(BlockParam.Pending, fullTxs = false))
+      .unsafeRunSync()
+      .toOption
+      .flatMap(_.blockResponse)
+      .getOrElse(fail("no pending block"))
+    pending.number shouldEqual block.header.number.value
+    pending.difficulty shouldEqual block.header.difficulty.value
+    EthMiningService.workTarget(pending.difficulty) shouldEqual target
+    // as geth shows a pending block: with no hash, no nonce and no miner
+    pending.hash shouldBe None
+
+  it should "build another block, and give that work, once the head has moved" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val next: Block =
+      block.copy(header = block.header.copy(number = BlockNumber(2), parentHash = block.header.hash))
+    (blockGenerator
+      .generateBlock(
+        _: Block,
+        _: Seq[SignedTransaction],
+        _: Address,
+        _: Seq[BlockHeader],
+        _: Option[InMemoryWorldStateProxy]
+      )(using _: BlockchainConfig))
+      .expects(parentBlock, *, *, *, *, *)
+      .returning(PendingBlockAndState(PendingBlock(block, Nil), fakeWorld))
+    (blockGenerator
+      .generateBlock(
+        _: Block,
+        _: Seq[SignedTransaction],
+        _: Address,
+        _: Seq[BlockHeader],
+        _: Option[InMemoryWorldStateProxy]
+      )(using _: BlockchainConfig))
+      .expects(block, *, *, *, *, *)
+      .returning(PendingBlockAndState(PendingBlock(next, Nil), fakeWorld))
+    blockchainWriter.save(parentBlock, Nil, ChainWeight.totalDifficultyOnly(parentBlock.header.difficulty.value), true)
+
+    import scala.concurrent.Await
+    def work(parent: Block): Either[JsonRpcError, GetWorkResponse] =
+      val asked = ethMiningService.getWork(GetWorkRequest()).unsafeToFuture()
+      replyPTM(PendingTransactionsManager.PendingTransactionsResponse(Nil))
+      ommersPool.expectMsgPF() {
+        case OmmersPool.GetOmmers(hash, replyTo) if hash == parent.hash.value => replyTo ! OmmersPool.Ommers(Nil)
+      }
+      Await.result(asked, 10.seconds)
+
+    work(parentBlock).map(_.blockNumber) shouldEqual Right(BigInt(1))
+    // the head moves to the block the work was for: the work built on its parent is no longer the pending block
+    blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(block.header.difficulty.value), true)
+    work(block).map(_.blockNumber) shouldEqual Right(BigInt(2))
+
   it should "generate and submit work when generating block for mining with restricted ethash generator" taggedAs (
     UnitTest,
     RPCTest
@@ -253,6 +346,30 @@ class EthMiningServiceSpec
 
     val response: ServiceResponse[SubmitWorkResponse] = ethMiningService.submitWork(req)
     response.unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+
+  // core-geth: remoteSealer.submitWork verifies the seal and answers false before the block is taken (B-621, spec 031
+  // Phase 0 P0-4: a random nonce and mix answered true, and import rejected the block later without a word)
+  it should "reject a submitted solution whose seal fails, and not forward the block" taggedAs (UnitTest, RPCTest) in
+    (new TestSetup:
+      override def realSealCheck: Boolean = true
+
+      blockGenerator.getPrepared.expects(powHash).returning(Some(PendingBlock(block, Nil)))
+
+      val req: SubmitWorkRequest =
+        SubmitWorkRequest(ByteString(Hex.decode("f73f4401f2abdd21")), powHash, ByteString(Hex.decode("18" * 32)))
+
+      ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(false))
+      syncingController.expectNoMessage(300.millis)
+    )
+
+  it should "give the work target as 32 bytes, as core-geth's BytesToHash does" taggedAs (UnitTest, RPCTest) in {
+    EthMiningService.workTarget(BigInt(131072)) shouldEqual ByteString(Hex.decode("000080" + "00" * 29))
+    EthMiningService.workTarget(BigInt(2)) shouldEqual ByteString(Hex.decode("80" + "00" * 31))
+    EthMiningService.workTarget(BigInt(3)).length shouldBe 32
+    // 2^256 / 1 has 33 bytes; BytesToHash crops from the left, leaving 32 zero bytes
+    EthMiningService.workTarget(BigInt(1)) shouldEqual ByteString(Array.fill[Byte](32)(0))
+    EthMiningService.workTarget(BigInt(2).pow(256)) shouldEqual ByteString(Hex.decode("00" * 31 + "01"))
+  }
 
   it should "reject submitted correct PoW when header is no longer taggedAs (UnitTest, RPCTest) in cache" in new TestSetup:
 
@@ -442,6 +559,52 @@ class EthMiningServiceSpec
     val wrapped: WrappedSyncProtocol = syncingController.expectMsgType[SyncController.WrappedSyncProtocol]
     wrapped.msg shouldBe a[SyncProtocol.MinedBlock]
 
+  // An Engine-API node's pending block is proof-of-stake: eth_getWork answers before anything is built, so no pool is
+  // asked and no block executed (beacon review of B-624)
+  it should "answer eth_getWork with no work, building nothing, where the pending block is not proof-of-work" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    override lazy val pendingSource: PendingSource = PendingSource.Unavailable
+
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldEqual
+      Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+    pendingTransactionsManager.expectNoMessage(200.millis)
+    ommersPool.expectNoMessage(50.millis)
+  )
+
+  // core-geth sealer.go: a solution is taken while number + staleThreshold > currentBlock.number, the latest work being
+  // on the head (head + 1). With threshold 1 and the head at 1, work for block 1 is too old and work for block 2 is not;
+  // the former `best - number > threshold` took block 1 (forge, Phase 0 review).
+  it should "take a solution on core-geth's stale boundary, and not one block below it" taggedAs (UnitTest, RPCTest) in
+    (new TestSetup:
+      override lazy val miningConfig: MiningConfig = MiningConfigs.miningConfig.copy(staleThreshold = 1)
+
+      blockchainWriter.save(
+        parentBlock,
+        Nil,
+        ChainWeight.totalDifficultyOnly(parentBlock.header.difficulty.value),
+        true
+      )
+      blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(block.header.difficulty.value), true)
+      val onTheHead: Block = block.copy(header = block.header.copy(number = BlockNumber(2)))
+
+      blockGenerator.getPrepared.expects(*).returning(Some(PendingBlock(block, Nil)))
+      blockGenerator.getPrepared.expects(*).returning(Some(PendingBlock(onTheHead, Nil)))
+
+      def submit(): Either[JsonRpcError, SubmitWorkResponse] =
+        ethMiningService
+          .submitWork(
+            SubmitWorkRequest(ByteString("nonce"), ByteString(Hex.decode("01" * 32)), ByteString(Hex.decode("01" * 32)))
+          )
+          .unsafeRunSync()
+
+      submit() shouldEqual Right(SubmitWorkResponse(false))
+      syncingController.expectNoMessage(100.millis)
+      submit() shouldEqual Right(SubmitWorkResponse(true))
+      syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
+    )
+
   it should "set and get the etherbase address" taggedAs (UnitTest, RPCTest) in new TestSetup:
     // Get initial coinbase
     val response1: ServiceResponse[GetCoinbaseResponse] = ethMiningService.getCoinbase(GetCoinbaseRequest())
@@ -524,7 +687,13 @@ class EthMiningServiceSpec
   // NOTE TestSetup uses Ethash consensus; check `consensusConfig`.
   class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup with ApisBuilder:
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
-    override lazy val mining: TestMining = buildTestMining().withBlockGenerator(blockGenerator)
+    // eth_submitWork checks the seal (B-621): the plumbing tests submit made-up nonces, so their seals always pass.
+    // The test of the check itself uses the protocol's own validators (`realSealCheck`).
+    def realSealCheck: Boolean = false
+    override lazy val mining: TestMining =
+      val built = buildTestMining()
+      (if realSealCheck then built else built.withValidators(MockValidatorsAlwaysSucceed))
+        .withBlockGenerator(blockGenerator)
     override lazy val miningConfig = MiningConfigs.miningConfig
 
     val syncingController: TestProbe = TestProbe()
@@ -564,18 +733,35 @@ class EthMiningServiceSpec
 
     override lazy val coinbaseProvider = new CoinbaseProvider(miningConfig.coinbase)
 
+    // the node's pending block source, built as NodeBuilder.PendingSourceBuilder builds it, over the probes (B-624)
+    lazy val pendingSource: PendingSource = mining.ifEthash[PendingSource](ethash =>
+      new PoWPendingSource(
+        blockchainReader,
+        ethash,
+        ommersPool.ref.toTyped[OmmersPool.Command],
+        pendingTransactionsManager.ref.toTyped[PendingTransactionsManager.Command],
+        getTransactionFromPoolTimeout,
+        coinbaseProvider,
+        system,
+        blockchainConfig,
+        runtime
+      )
+    )(PendingSource.Unavailable)
+
     lazy val ethMiningService = new EthMiningService(
       blockchainReader,
       mining,
       jsonRpcConfig,
-      ommersPool.ref.toTyped[OmmersPool.Command],
       syncingController.ref,
-      pendingTransactionsManager.ref.toTyped[PendingTransactionsManager.Command],
-      getTransactionFromPoolTimeout,
       this,
       coinbaseProvider,
-      system
+      system,
+      pendingSource
     )
+
+    // a reader of the `pending` tag on the same source as eth_getWork: they are asked for the one block (B-624)
+    lazy val ethBlocksService =
+      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, pendingSource = pendingSource)
 
     def replyPTM(response: PendingTransactionsManager.PendingTransactionsResponse): Unit =
       pendingTransactionsManager.expectMsgPF() { case req: PendingTransactionsManager.GetPendingTransactionsReq =>
@@ -629,7 +815,8 @@ class EthMiningServiceSpec
     )
     val seedHash: ByteString = ByteString(Hex.decode("00" * 32))
     val powHash: ByteString = ByteString(kec256(getEncodedWithoutNonce(block.header)))
-    val target: ByteString = ByteString((BigInt(2).pow(256) / difficulty).toByteArray)
+    // 2^256 / 131072 = 2^239: 0x80 followed by 29 zero bytes, left-padded to 32 as core-geth's BytesToHash (B-623)
+    val target: ByteString = ByteString(Hex.decode("000080" + "00" * 29))
 
     val fakeWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,

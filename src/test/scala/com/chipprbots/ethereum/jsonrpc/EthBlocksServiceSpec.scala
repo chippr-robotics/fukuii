@@ -141,9 +141,8 @@ class EthBlocksServiceSpec
     UnitTest,
     RPCTest
   ) in new TestSetup:
-    (() => blockGenerator.getPendingBlockAndState)
-      .expects()
-      .returns(Some(PendingBlockAndState(PendingBlock(blockToRequest, Nil), fakeWorld)))
+    override def pendingSource: PendingSource =
+      FixedPendingSource(PendingBlockAndState(PendingBlock(blockToRequest, Nil), fakeWorld))
 
     val request: BlockByNumberRequest = BlockByNumberRequest(BlockParam.Pending, fullTxs = true)
     val response: BlockByNumberResponse = ethBlocksService.getBlockByNumber(request).unsafeRunSync().toOption.get
@@ -156,7 +155,9 @@ class EthBlocksServiceSpec
     blockResponse.miner shouldBe None
     blockResponse.number shouldBe blockToRequest.header.number.value
 
-  it should "answer eth_getBlockByNumber with the latest block pending block is requested and there are no pending ones" taggedAs (
+  // B-624, geth `BlockByNumber`: with no pending block "pending" is null, never the latest block (D-4 of spec 031
+  // Phase 0: it was the head, one block behind what a pool mines on)
+  it should "answer eth_getBlockByNumber with null when the pending block is requested and there is none, not the latest block" taggedAs (
     UnitTest,
     RPCTest
   ) in new TestSetup:
@@ -166,11 +167,38 @@ class EthBlocksServiceSpec
       .commit()
     blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.header.number.value)
 
-    (() => blockGenerator.getPendingBlockAndState).expects().returns(None)
-
     val request: BlockByNumberRequest = BlockByNumberRequest(BlockParam.Pending, fullTxs = true)
-    val response: BlockByNumberResponse = ethBlocksService.getBlockByNumber(request).unsafeRunSync().toOption.get
-    response.blockResponse.get.hash.get shouldEqual blockToRequest.header.hash
+    ethBlocksService.getBlockByNumber(request).unsafeRunSync() shouldEqual Right(BlockByNumberResponse(None))
+    // the latest block is there, and is what "latest" answers
+    ethBlocksService
+      .getBlockByNumber(BlockByNumberRequest(BlockParam.Latest, fullTxs = true))
+      .unsafeRunSync()
+      .toOption
+      .get
+      .blockResponse
+      .get
+      .hash
+      .get shouldEqual blockToRequest.header.hash
+
+  it should "answer eth_getHeaderByNumber with null, and the block-content methods with no block, for pending when there is none" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.header.number.value)
+
+    ethBlocksService
+      .getHeaderByNumber(HeaderByNumberRequest(BlockParam.Pending))
+      .unsafeRunSync() shouldEqual Right(HeaderByNumberResponse(None))
+    // the methods that need the block itself have no block to count: geth's -32000 for the state it cannot give
+    ethBlocksService
+      .getBlockTransactionCountByNumber(GetBlockTransactionCountByNumberRequest(BlockParam.Pending))
+      .unsafeRunSync() shouldEqual Left(ResolveBlock.PendingNotAvailable)
+    // eth_feeHistory ends at the head: "pending" is no block of its history
+    ethBlocksService
+      .feeHistory(FeeHistoryRequest(1, BlockParam.Pending, None))
+      .unsafeRunSync()
+      .map(_.oldestBlock) shouldEqual Right(blockToRequest.header.number.value)
 
   it should "answer eth_getBlockByNumber with None when the requested block isn't taggedAs (UnitTest, RPCTest) in the blockchain" in new TestSetup:
     val request: BlockByNumberRequest =
@@ -557,11 +585,15 @@ class EthBlocksServiceSpec
     override lazy val mining: TestMining = buildTestMining().withBlockGenerator(blockGenerator)
     override lazy val miningConfig = MiningConfigs.miningConfig
 
+    // no pending block, unless a test overrides it (B-624)
+    def pendingSource: PendingSource = PendingSource.Unavailable
+
     lazy val ethBlocksService = new EthBlocksService(
       blockchain,
       blockchainReader,
       mining,
-      blockQueue
+      blockQueue,
+      pendingSource = pendingSource
     )
 
     val blockToRequest: Block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)

@@ -15,6 +15,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
@@ -100,10 +101,21 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
       Some(mordor.chainId.value)
     )
     private val generator = mining.blockGenerator
-    generator.generateBlock(parent, Seq(deploy), Address(0xa11ce), generator.emptyX, None)
+    val built: PendingBlockAndState =
+      generator.generateBlock(parent, Seq(deploy), Address(0xa11ce), generator.emptyX, None)
+
+    /** The node's pending block is the one built (B-624): the readers take it from the source, not the generator. */
+    val pendingSource: PendingSource = FixedPendingSource(built)
 
     lazy val ethUserService =
-      new EthUserService(blockchain, blockchainReader, mining, storagesInstance.storages.evmCodeStorage, this)
+      new EthUserService(
+        blockchain,
+        blockchainReader,
+        mining,
+        storagesInstance.storages.evmCodeStorage,
+        this,
+        pendingSource = pendingSource
+      )
     // keyStore, sync controller and scheduler are never reached: every request names `from`
     lazy val ethInfoService = new EthInfoService(
       blockchain,
@@ -115,7 +127,8 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
       null,
       Capability.ETH68,
       Timeout(5.seconds),
-      null
+      null,
+      pendingSource = pendingSource
     )
 
   private val callArgs: TxArgs = TxArgs(from = Some(Sender), to = Some(Contract))
@@ -125,7 +138,7 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
     RPCTest
   ) in {
     val node = new Node
-    val pending = node.mining.blockGenerator.getPendingBlockAndState.getOrElse(fail("no pending block"))
+    val pending = node.built
     pending.pendingBlock.block.body.transactionList shouldBe Seq(node.deploy)
     pending.worldState.deployedCode.get(kec256(Runtime)) shouldBe Some(Runtime)
     node.storagesInstance.storages.evmCodeStorage.get(kec256(Runtime)) shouldBe None
@@ -164,7 +177,7 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
       case Right(paid) => paid should ((be > BigInt(0)).and(be < BigInt(10).pow(19)))
       case other       => fail(s"eth_getBalance on pending: $other")
     // the contract the pending block deploys is an account there, with its code's hash
-    val pendingWorld = node.mining.blockGenerator.getPendingBlockAndState.get.worldState
+    val pendingWorld = node.built.worldState
     node.ethUserService
       .getStorageRoot(GetStorageRootRequest(Contract, BlockParam.Pending))
       .unsafeRunSync()
@@ -173,7 +186,7 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
     val proofs = new EthProofService(
       node.blockchain,
       node.blockchainReader,
-      node.mining.blockGenerator,
+      node.pendingSource,
       mordor.ethCompatibleStorage
     )
     val proved = proofs
@@ -197,13 +210,14 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
       node.storagesInstance.storages.evmCodeStorage,
       node.mining.blockPreparator,
       node.mining,
-      mordor
+      mordor,
+      pendingSource = node.pendingSource
     )
     def simulate(at: BlockParam) =
       service
         .ethSimulate(EthSimulateRequest(Seq(BlockStateCall(calls = Some(Seq(callArgs)))), blockTag = at))
         .unsafeRunSync()
-    val pending = node.mining.blockGenerator.getPendingBlockAndState.getOrElse(fail("no pending block"))
+    val pending = node.built
 
     val onPending = simulate(BlockParam.Pending).fold(err => fail(s"eth_simulateV1 on pending: $err"), identity)
     val block = onPending.blocks.head

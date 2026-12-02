@@ -148,7 +148,9 @@ class EthInfoService(
     // On the unified state layout, the adoption of a long branch under way (spec 018 C4d part 4b): the head walks down
     // to the fork and up the branch meanwhile, and this node is syncing to it. None elsewhere.
     adoption: () => Option[com.chipprbots.ethereum.ledger.StateRecovery.Progress] = () => None,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)

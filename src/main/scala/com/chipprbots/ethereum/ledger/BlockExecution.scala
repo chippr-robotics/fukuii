@@ -279,6 +279,24 @@ class BlockExecution(
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockResult] =
     executeBlock(block, isProposer = true)
 
+  /** [[executeForProposer]] for a block that is never imported: an Engine-API node's pending block (B-624; go-ethereum
+    * `Miner.getPending`, whose statedb is never committed). The same execution, on scratch state: on the hash store the
+    * read-only buffer over it (`getReadOnlyMptStorage`, which the PoW generator and `eth_call` execute on), so nothing
+    * the execution persists reaches the store, where [[executeForProposer]] writes the trie nodes of every build
+    * through to it. A pending block is built on demand for RPC readers, as often as every two seconds, and its nodes
+    * would be written for no block. On the unified layout [[buildInitialWorld]] already gives a proposer a layer of its
+    * own.
+    *
+    * The returned world reads the post-execution state from that buffer for as long as its holder keeps it. No existing
+    * caller's execution changes: this is a separate entry point.
+    */
+  def executeForPending(
+      block: Block
+  )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockResult] =
+    val scratch =
+      Option.unless(blockchainReader.holdsStateInPlace)(StagedBlockState.direct(blockchain.getReadOnlyMptStorage()))
+    executeBlock(block, isProposer = true, staged = scratch)
+
   /** Executes a block (executes transactions and pays rewards), logging where its time went at INFO. */
   private def executeBlock(
       block: Block,

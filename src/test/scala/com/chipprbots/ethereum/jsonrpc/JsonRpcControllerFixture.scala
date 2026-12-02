@@ -27,6 +27,7 @@ import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.mining.CoinbaseProvider
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
+import com.chipprbots.ethereum.consensus.mining.ifEthash
 import com.chipprbots.ethereum.consensus.pow.blocks.*
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
@@ -193,17 +194,30 @@ class JsonRpcControllerFixture(implicit
 
   override lazy val coinbaseProvider = new CoinbaseProvider(mining.config.generic.coinbase)
 
+  // the node's pending block source, built as the node's is (NodeBuilder.PendingSourceBuilder) over the probes (B-624)
+  val pendingSource: PendingSource = mining.ifEthash[PendingSource](ethash =>
+    new PoWPendingSource(
+      blockchainReader,
+      ethash,
+      ommersPool.ref.toTyped[OmmersPool.Command],
+      pendingTransactionsManager.ref.toTyped[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command],
+      getTransactionFromPoolTimeout,
+      coinbaseProvider,
+      system,
+      blockchainConfig,
+      cats.effect.unsafe.IORuntime.global
+    )
+  )(PendingSource.Unavailable)
+
   val ethMiningService = new EthMiningService(
     blockchainReader,
     mining,
     config,
-    ommersPool.ref.toTyped[OmmersPool.Command],
     syncingController.ref.toTyped[com.chipprbots.ethereum.blockchain.sync.SyncController.Command],
-    pendingTransactionsManager.ref.toTyped[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command],
-    getTransactionFromPoolTimeout,
     this,
     coinbaseProvider,
-    system
+    system,
+    pendingSource
   )
 
   val ethBlocksService = new EthBlocksService(blockchain, blockchainReader, mining, blockQueue)

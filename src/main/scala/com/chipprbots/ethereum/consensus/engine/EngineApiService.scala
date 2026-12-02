@@ -1900,6 +1900,66 @@ class EngineApiService(
         )
       )
 
+  /** [[executeProposerBlock]] for the node's pending block (B-624): on the scratch state of
+    * [[com.chipprbots.ethereum.ledger.BlockExecution.executeForPending]], which writes nothing to the node store, and
+    * with the world it left, which the `pending` tag's state readers read.
+    */
+  private def executePendingBlock(
+      block: Block
+  ): Either[com.chipprbots.ethereum.ledger.BlockExecutionError, ProposerExecution] =
+    blockExecution
+      .executeForPending(block)
+      .map(r =>
+        ProposerExecution(
+          r.receipts,
+          r.gasUsed,
+          r.worldState.stateRootHash,
+          r.executionRequests,
+          r.blockAccessList,
+          r.worldState.deployedCode,
+          world = Some(r.worldState)
+        )
+      )
+
+  /** The node's pending block on `parent` (B-624): go-ethereum's `Miner.getPending` → `generateWork` (miner/miner.go,
+    * miner/worker.go), the block every reader of the `pending` tag sees when no consensus client is building one.
+    *
+    * The proposer path engine_forkchoiceUpdated builds a payload by — the pool's transactions selected as
+    * [[selectMempoolTransactions]] selects them, the gas limit of [[enginePayloadGasLimit]], the header of
+    * [[sealProposerBlock]] and the lenient handling of a failed transaction — but nothing of a payload is touched: no
+    * payload id, no map of this service, its own record of raising transactions, no blobs bundle (no reader of the
+    * pending block serves one), and the block is executed on scratch state ([[executePendingBlock]]), not on the node
+    * store, so an RPC caller that asks for "pending" every two seconds writes no trie nodes.
+    *
+    * `attrs` are the pending block's (`EnginePendingSource.attributesOn`); they must name a slot from Amsterdam on, as
+    * every proposer build's must.
+    *
+    * @return
+    *   the block, with its post-execution world in [[BuiltBlock.world]]; with none when not even the empty block could
+    *   be executed (go-ethereum's `generateWork` then answers an error, and `getPending` no block). A fault of this
+    *   node's own state is raised.
+    */
+  def buildPendingBlock(parent: Block, attrs: PayloadAttributes): IO[BuiltBlock] =
+    if amsterdamSlotMissing(attrs) then
+      IO.raiseError(new IllegalArgumentException(EngineApiService.AmsterdamSlotNumberMissing))
+    else
+      pendingPoolTransactions.flatMap { pool =>
+        // block execution and the parent-state reads of the selection read the store: a blocking thread
+        IO.blocking {
+          val (transactions, _) =
+            selectFromPool(pool, parent.header, Timestamp(attrs.timestamp), attrs.withdrawals)
+          buildLeniently(
+            parent,
+            attrs,
+            transactions,
+            ByteString("fukuii".getBytes),
+            enginePayloadGasLimit(parent.header, attrs),
+            executor = executePendingBlock,
+            raisingRecord = pendingRaisingTransactions
+          )
+        }
+      }
+
   /** `engine_forkchoiceUpdated`'s build: always a payload, and one that executes.
     *
     * A transaction the execution rejects (go-ethereum's `commitTransactions` default arm) is dropped, together with its
@@ -1925,7 +1985,12 @@ class EngineApiService(
       attrs: PayloadAttributes,
       transactions: Seq[SignedTransaction],
       extraData: ByteString,
-      gasLimit: GasAmount
+      gasLimit: GasAmount,
+      // The node's pending block (B-624) passes its own executor and its own record of raising transactions; every
+      // payload build takes these defaults, as it did before the parameters existed.
+      executor: Block => Either[com.chipprbots.ethereum.ledger.BlockExecutionError, ProposerExecution] =
+        executeProposerBlock,
+      raisingRecord: RaisingTransactions = raisingTransactions
   ): BuiltBlock =
     import com.chipprbots.ethereum.ledger.BlockExecutionError.TxsExecutionError
     // One attempt, made again on a fresh view, with the list it had, when the view went stale under it (the unified
@@ -1934,7 +1999,7 @@ class EngineApiService(
     // can be built on a state that is not held, and the caller answers that no payload was built.
     val views = new FreshViews(parent.header, "build")
     def attemptOn(txs: Seq[SignedTransaction]) =
-      onFreshViews(views)(sealProposerBlock(parent, attrs, txs, extraData, gasLimit)(executeProposerBlock))
+      onFreshViews(views)(sealProposerBlock(parent, attrs, txs, extraData, gasLimit)(executor))
     // An exception no transaction is named in, from an attempt that is not a fault of this node's own state
     // ([[transactionAttributable]]): Left, for the bisection below to find the transaction that raised it.
     def attemptCatching(
@@ -1959,7 +2024,7 @@ class EngineApiService(
         Some(raising - 1)
     // The transactions an earlier build on this parent found raising, and their senders' later ones, left out up front
     // so no rebuild pays the bisection for them again.
-    val knownRaising = raisingTransactions.on(parent.header.hash.value)
+    val knownRaising = raisingRecord.on(parent.header.hash.value)
     val (start, skipped) =
       if knownRaising.isEmpty then (transactions, Nil)
       else
@@ -2001,7 +2066,7 @@ class EngineApiService(
             case None => throw thrown
             case Some(failedAt) =>
               val failed = txs(failedAt)
-              raisingTransactions.add(parent.header.hash.value, failed.hash.value)
+              raisingRecord.add(parent.header.hash.value, failed.hash.value)
               val remaining =
                 if retriesLeft > 0 then
                   val sender = SignedTransaction.getSender(failed)
@@ -2078,7 +2143,15 @@ class EngineApiService(
   /** The transactions a lenient build found raising an exception, by the parent block they were built on: only the
     * latest parent's are kept, which is the one every rebuild of a payload builds on.
     */
-  private object raisingTransactions:
+  private val raisingTransactions = new RaisingTransactions
+
+  /** [[raisingTransactions]] for the node's pending block (B-624): a set of its own, so that a pending build, which
+    * runs on RPC demand with its own header (timestamp, fee recipient, zero randao), never adds to or replaces what a
+    * payload build leaves out up front: engine_getPayload's contents do not depend on whether anyone read "pending".
+    */
+  private val pendingRaisingTransactions = new RaisingTransactions
+
+  final private class RaisingTransactions:
     private val held =
       new java.util.concurrent.atomic.AtomicReference[(ByteString, Set[ByteString])]((ByteString.empty, Set.empty))
 
@@ -2114,7 +2187,10 @@ class EngineApiService(
       // EIP-7928: the access list execution built (`BlockResult.blockAccessList`), Some exactly for an Amsterdam block.
       blockAccessList: Option[BlockAccessList],
       // The code the build deployed, by its hash: a build writes none (B-230).
-      deployedCode: Map[ByteString, ByteString] = Map.empty
+      deployedCode: Map[ByteString, ByteString] = Map.empty,
+      // The world execution left: set by the pending block's executor alone ([[executePendingBlock]], B-624), and
+      // carried into [[BuiltBlock.world]]. Never read by the header derivation.
+      world: Option[com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy] = None
   )
 
   /** Derive the proposer's header for exactly `transactions`, in order, executing the skeleton block with `execute`.
@@ -2275,8 +2351,15 @@ class EngineApiService(
     import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
     import com.chipprbots.ethereum.domain.Receipt
     execute(skeletonBlock).map { executed =>
-      val ProposerExecution(receipts, gasUsedTotal, finalStateRoot, executionRequests, blockAccessList, deployedCode) =
-        executed
+      val ProposerExecution(
+        receipts,
+        gasUsedTotal,
+        finalStateRoot,
+        executionRequests,
+        blockAccessList,
+        deployedCode,
+        world
+      ) = executed
 
       val receiptsLogs =
         BloomFilter.Empty.toArray +: receipts.map(_.logsBloomFilter.toArray)
@@ -2353,7 +2436,14 @@ class EngineApiService(
         gasUsed = GasAmount(gasUsedTotal),
         extraFields = finalExtraFields
       )
-      BuiltBlock(skeletonBlock.copy(header = updatedHeader), receipts, executionRequests, blockAccessList, deployedCode)
+      BuiltBlock(
+        skeletonBlock.copy(header = updatedHeader),
+        receipts,
+        executionRequests,
+        blockAccessList,
+        deployedCode,
+        world
+      )
     }
 
   /** Writes the code a build deployed to the code store, in a write of its own: for a replay that keeps the build's own

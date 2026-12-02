@@ -14,7 +14,6 @@ import scala.annotation.tailrec
 import scala.concurrent.ExecutionContext
 import scala.util.Random
 
-import com.chipprbots.ethereum.consensus.blocks.BlockGenerator
 import com.chipprbots.ethereum.db.storage.history.HistoryRange
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
@@ -108,7 +107,8 @@ object FilterManager:
 
   def apply(
       blockchainReader: BlockchainReader,
-      blockGenerator: BlockGenerator,
+      // the pending block's logs, as it stands (`peek`: the actor never waits for a build); B-624
+      pendingSource: PendingSource,
       keyStore: KeyStore,
       pendingTransactionsManager: ActorRef[PendingTransactionsManager.Command],
       filterConfig: FilterConfig,
@@ -252,12 +252,11 @@ object FilterManager:
         .checkRange(historyRange(), fromBlockNumber, toBlockNumber)
         .flatMap(_ => recur(fromBlockNumber, toBlockNumber, Nil))
 
-      // On the unified layout "pending" is the head, as ResolveBlock has it: a cached build may be one a miner threw away
-      // for a move of the head, or built on a head that has moved since (spec 018 B-293, forge)
-      if filter.toBlock.contains(BlockParam.Pending) && !blockchainReader.holdsStateInPlace then
-        logs.map(
-          _ ++ blockGenerator.getPendingBlock.map(p => getLogsFromBlock(filter, p.block, p.receipts)).getOrElse(Nil)
-        )
+      // The pending block, as ResolveBlock has it (B-624): the one built on the head now. The source keeps it only while
+      // the head and its generation are those it was built on, which is what a block a miner threw away for a move of
+      // the head, or built on a head that has moved since, was not (spec 018 B-293, forge). With none, no logs of it.
+      if filter.toBlock.contains(BlockParam.Pending) then
+        logs.map(_ ++ pendingSource.peek().map(p => getLogsFromBlock(filter, p.block, p.receipts)).getOrElse(Nil))
       else logs
 
     def getBlockHashesAfter(blockNumber: BigInt): Seq[ByteString] =

@@ -7,6 +7,8 @@ import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.testkit.TestProbe
 import org.apache.pekko.util.ByteString
 
+import cats.effect.IO
+
 import scala.concurrent.duration.*
 
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
@@ -17,8 +19,8 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.Timeouts
-import com.chipprbots.ethereum.consensus.blocks.BlockGenerator
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
+import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.generateKeyPair
 import com.chipprbots.ethereum.domain.*
@@ -312,8 +314,6 @@ class FilterManagerSpec
     val topics: Seq[Seq[ByteString]] = Seq(Seq(), Seq(ByteString(Hex.decode("4567"))))
 
     (() => blockchainReader.getBestBlockNumber).expects().returning(3)
-    // the hash layout's pending block (on the unified layout "pending" is the head, spec 018 B-293)
-    (() => blockchainReader.holdsStateInPlace).expects().returning(false).anyNumberOfTimes()
 
     val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewFilterResponse] =
       testKit.createTestProbe[NewFilterResponse]()
@@ -394,23 +394,21 @@ class FilterManagerSpec
       )
     )
     val block2: Block = Block(bh2, BlockBody(blockTransactions2, Nil))
-    (() => blockGenerator.getPendingBlock)
-      .expects()
-      .returning(
-        Some(
-          PendingBlock(
-            block2,
-            Seq(
-              LegacyReceipt.withHashOutcome(
-                postTransactionStateHash = ByteString(),
-                cumulativeGasUsed = 0,
-                logsBloomFilter = BloomFilter(LedgerBloomFilter.create(logs2)),
-                logs = logs2
-              )
-            )
+    // the pending block of the node, as its source holds it (B-624): on either state layout, since the source keeps it
+    // only while it stands on the head
+    pendingBlock = Some(
+      PendingBlock(
+        block2,
+        Seq(
+          LegacyReceipt.withHashOutcome(
+            postTransactionStateHash = ByteString(),
+            cumulativeGasUsed = 0,
+            logsBloomFilter = BloomFilter(LedgerBloomFilter.create(logs2)),
+            logs = logs2
           )
         )
       )
+    )
 
     val logsProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterLogs] =
       testKit.createTestProbe[FilterLogs]()
@@ -576,13 +574,19 @@ class FilterManagerSpec
     val blockchainReader: BlockchainReader = mock[BlockchainReader]
     val blockchain: BlockchainImpl = mock[BlockchainImpl]
     val keyStore: KeyStore = mock[KeyStore]
-    val blockGenerator: BlockGenerator = mock[BlockGenerator]
+    // The pending block the filter manager reads the logs of (B-624). It asks `peek`: the actor never waits for a
+    // build. A test that has one sets it before it asks.
+    @volatile var pendingBlock: Option[PendingBlock] = None
+    val pendingSource: PendingSource = new PendingSource:
+      def peek(): Option[PendingBlock] = pendingBlock
+      def pending(): Option[PendingBlockAndState] = None
+      def template: IO[Either[String, PendingBlockAndState]] = IO.pure(Left("no pending block"))
     val ptmProbe: TestProbe = TestProbe()(using testKit.system.classicSystem)
 
     val filterManager: ActorRef[FilterManager.Command] = testKit.spawn(
       FilterManager(
         blockchainReader,
-        blockGenerator,
+        pendingSource,
         keyStore,
         ptmProbe.ref.toTyped[PendingTransactionsManager.Command],
         filterConfig,

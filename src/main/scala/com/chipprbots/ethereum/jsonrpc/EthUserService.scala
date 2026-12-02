@@ -41,7 +41,9 @@ class EthUserService(
     val mining: Mining,
     evmCodeStorage: EvmCodeStorage,
     configBuilder: BlockchainConfigBuilder,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
