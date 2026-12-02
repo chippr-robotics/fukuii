@@ -10,7 +10,7 @@ scheduled behind a storage gate. GT-1 reported 2026-11-06, and the Clarification
 interpreter design (fixed-width type plus an in-place word stack). The Gates and Design constraints sections are
 binding on the implementation.
 
-**In flight**: cloud-dc960fdc (B-049): RP-2 signed 2026-12-01; S1 next (tests first), its swap gated on P-6 (B-046) and P-2 (B-047)
+**In flight**: cloud-dc960fdc (B-049): S1 tests first merged (#2204); the swap (T032–T037) is open as #2205, its datasets all in (P-2, B-047, and P-6, B-046, on 2026-12-02: T002, T005, T006); its merge waits on GT-3 and GT-4 at S1's tip (T040, T041) and T042
 
 **Release**: 0.14.0 (moved out of 0.13.0 on 2026-11-26 at the user's decision: 86 of 104 tasks are open, and the S1 swap waits on T008, T022 and the B-046/B-047 datasets, whose planned stops follow the spec 018 live gates). The S1 pre-swap tests (T023–T031) merged in #2129.
 

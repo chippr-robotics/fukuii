@@ -463,3 +463,18 @@ repository root. Types and given names drop the `com.chipprbots.ethereum.` prefi
 | `src/test/scala/com/chipprbots/ethereum/transactions/PendingTransactionsManagerPoolRulesSpec.scala:274:39` | `RLPEncoder[BigInt]` | `bigIntEncDec` | `given_RLPEncoder_BigInt` | yes: both are `bigIntCodec` | (c) anonymous duplicate removed; resolves to `bigIntEncDec` | forge + beacon |
 | `src/test/scala/com/chipprbots/ethereum/transactions/PendingTransactionsManagerPoolRulesSpec.scala:274:71` | `RLPEncoder[Array[Byte]]` | `byteArrayEncDec` | `given_RLPEncoder_Array` | yes: both are `byteArrayCodec` | (c) anonymous duplicate removed; resolves to `byteArrayEncDec` | forge + beacon |
 | `src/test/scala/com/chipprbots/ethereum/transactions/PendingTransactionsManagerPoolRulesSpec.scala:274:96` | `RLPEncoder[BigInt]` | `bigIntEncDec` | `given_RLPEncoder_BigInt` | yes: both are `bigIntCodec` | (c) anonymous duplicate removed; resolves to `bigIntEncDec` | forge + beacon |
+
+## Spec 021: member selections made explicit (`UInt256.toByte`)
+
+*Added 2026-12-01 by spec 021 T035 (mithril C4, RP-2).* Not an E205 site. Spec 021 S1 adds the member
+`UInt256.toByte`. Before it, `x.toByte` on a `UInt256` compiled through the implicit view `uint256ToBigInt` to
+`BigInt.toByte`; now it selects the member. Both give the low 8 bits, signed (spec 021 row C03), so no value changes.
+The sites were found by a one-off `@deprecated` probe on the new member in a `clean compile-all` (`FUKUII_DEV=true`:
+main, Test, IntegrationTest, RpcTest, Benchmark), reverted after. S2's `isValidInt` gets the same treatment when T047
+adds it.
+
+| Site | Before | After | Same value? | Reviewer |
+|---|---|---|---|---|
+| `src/main/scala/com/chipprbots/ethereum/vm/OpCode.scala:848:37` (MSTORE8, `value.mod(256).toByte`) | `BigInt.toByte` via `uint256ToBigInt` | `UInt256.toByte` | yes: C03 | forge + beacon |
+| `src/test/scala/com/chipprbots/ethereum/domain/UInt256DifferentialRows.scala:348:69` (GT-2's `toByte` operation, the `UInt256` side) | `BigInt.toByte` via `uint256ToBigInt` | `UInt256.toByte` | yes: the GT-2 operation compares it with the oracle's `BigInt.toByte` | mithril |
+| `src/test/scala/com/chipprbots/ethereum/vm/OpCodeFunSpec.scala:424:34` (MSTORE8's expectation) | `BigInt.toByte` via `uint256ToBigInt` | `UInt256.toByte` | yes: C03 | beacon |

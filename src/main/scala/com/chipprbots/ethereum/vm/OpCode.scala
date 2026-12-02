@@ -526,7 +526,8 @@ sealed abstract class ShiftingOp(code: Int, f: (UInt256, UInt256) => UInt256)
     with StackOnlyOp:
   protected def nextStack[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Stack =
     val (Seq(shift: UInt256, value: UInt256), remainingStack) = state.stack.pop(2)
-    val result = if shift >= UInt256(256) then Zero else f(value, shift)
+    // EIP-145: the >= 256 guard the shift members share (UInt256Kernels.isWideShift; spec 021 data-model §1.4).
+    val result = if shift.isWideShift then Zero else f(value, shift)
     remainingStack.push(result)
 
 case object ADD extends BinaryOp(0x01, _.G_verylow)(_ + _) with ConstGas
@@ -588,7 +589,7 @@ case object SAR extends OpCode(0x1d, 2, 1, _.G_verylow) with ConstGas with Stack
     val (Seq(shift, value), remainingStack) = state.stack.pop(2)
 
     val result =
-      if shift >= UInt256(256) then if value.toSign >= 0 then Zero else UInt256(-1)
+      if shift.isWideShift then if value.w3 >= 0L then Zero else UInt256(-1)
       else value.sshift(shift)
 
     remainingStack.push(result)

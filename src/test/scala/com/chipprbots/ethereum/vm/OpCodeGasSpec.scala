@@ -84,7 +84,7 @@ class OpCodeGasSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     val testData = Table[UInt256, UInt256, UInt256, BigInt](
       ("memSize", "offset", "dataSize", "expectedCost"),
       (0, 0, 0, 0),
-      (0, -15, 32, UInt256.MaxValue / 2),
+      (0, -15, 32, UInt256.MaxValue.div(2)),
       (256, 128, 128, 0),
       (128, 1024, 0, 0),
       (123, 122, 1, 0),
@@ -92,8 +92,8 @@ class OpCodeGasSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       (64000, 128000, 2000, G_memory * 2063 + 24430),
       (1, 1, 1, 0),
       (Two ** 30, Two ** 30 - 1, 1, 0),
-      (Two ** 30, Two ** 30, 1, G_memory + (Two ** 25 * 2 + 1) / 512),
-      (0, Two ** 64, 1, UInt256.MaxValue / 2),
+      (Two ** 30, Two ** 30, 1, G_memory + (Two ** 25 * 2 + 1).div(512)),
+      (0, Two ** 64, 1, UInt256.MaxValue.div(2)),
       (4225664, 1, 8421505, G_memory * 4015841 + 89561265)
     )
 
@@ -110,7 +110,7 @@ class OpCodeGasSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
         G_memory * a + a * a / 512
 
       val expectedCost: BigInt =
-        if memNeeded > EvmConfig.MaxMemory then UInt256.MaxValue / 2
+        if memNeeded > EvmConfig.MaxMemory then UInt256.MaxValue.div(2)
         else if memSize > memNeeded then 0
         else c(memNeeded) - c(memSize)
 

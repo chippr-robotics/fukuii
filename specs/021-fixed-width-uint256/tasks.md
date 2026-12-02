@@ -70,12 +70,12 @@ description: "Task list for spec 021: the fixed-width UInt256, the in-place word
 
 **Purpose**: the data sources and decisions the gates need. T006 and T008 **block S1**.
 
-- [ ] T001 [P] Freeze P-1, a post-Amsterdam ETH range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia; N = 2,000 with ≥ 200 blocks of ≥ 30 Mgas, per spec 020 R-4. Record the bounds, the parent hash, the state root, the frozen datadir and the SHA-256 in D/research.md §B, and add the range's case to scripts/spec021/differential.sh (a copy of scripts/spec020/differential.sh with the Ephemery, Mordor and P-1 cases)
-- [ ] T002 [P] Produce P-2, a **fukuii** export (quickstart P-2; user decision 2026-12-01, B-047): pull Mordor 0–10,000,000 from core-geth with `debug_getRawBlock` as input only, strict-import it with jar A into a fresh datadir (row 9's jar-A leg, with `differential.sh`'s flags and `[IMPORT-TIMING]`), then `java -jar <jarA> mordor export mordor-0-10000000.rlp.gz 0 10000000` from that datadir. The export must be byte-identical to the input, with the fork-block and 10,000,000 hashes checked against core-geth. Record its SHA-256 (also on B-047), whether it includes genesis, and the jar-A wall time and `[IMPORT-TIMING]` p50/p99 in D/research.md §B. Runs after T004 frees the disk
-- [ ] T003 [P] Check P-3 on fukuii-fc: `sha256sum ~/fukuii-artifacts/etc-0-5100000.rlp.gz` = `8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8`. Record whether the file includes genesis (quickstart §4.2 VERIFY) in D/research.md §B
-- [ ] T004 [forge] P-6 step 1: at a **planned stop** of the fukuii-fc ETC node, copy its datadir: state at head H, root verified, never a live copy. Record H, the root and the copy's path in D/research.md §B
-- [ ] T005 P-6 step 2: at a later planned stop, run `java -jar <jar> etc export etc-head-<H+1>-<H+5000>.rlp.gz <H+1> <H+5000>`, and record the range and its SHA-256 in D/research.md §B (depends on T004)
-- [ ] T006 **S1 blocker.** P-6 step 3 (forge R4-a): run gate row 10b **once with jar A** (the pre-S1 tree) into a fresh copy of T004's datadir. It must report `5000 imported, 0 already present`. Record its `[IMPORT-TIMING]` p50/p99 as S8's A figure in D/research.md §B row 7b (depends on T005)
+- [ ] T001 [P] *(User decision 2026-12-02, relayed by dev-node: no host has a post-Amsterdam range that meets the gas rule. Hoodi has no Amsterdam scheduled; Ephemery-166 has Amsterdam at genesis but is nearly empty, with 19 of 77,943 blocks carrying transactions and at most 20.5 Mgas. The ≥ 30 Mgas rule is relaxed and P-1 comes from Ephemery-166 (fukuii jar A + Lighthouse), frozen the P-6 way, before the ~12-17 reset. §B records that P-1 covers the post-Amsterdam rules, not heavy blocks. Row 8's Ephemery-164 range cannot be rebuilt past #137593: that block's stored body lost its withdrawals (B-654, an earlier SNAP pivot stored by a pre-CQ-020-07 version), and its re-baseline is the user's call.)* Freeze P-1, a post-Amsterdam ETH range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia; N = 2,000 with ≥ 200 blocks of ≥ 30 Mgas, per spec 020 R-4. Record the bounds, the parent hash, the state root, the frozen datadir and the SHA-256 in D/research.md §B, and add the range's case to scripts/spec021/differential.sh (a copy of scripts/spec020/differential.sh with the Ephemery, Mordor and P-1 cases)
+- [x] T002 [P] *(dev-node, done 2026-12-02: jar A v0.13.30 imported the core-geth pull `mordor-0-10000000.rlp.gz` (SHA-256 fbadfd3e…0b5b) into a fresh datadir, `10000000 imported, 0 already present`, exit 0, 56,682 s; the file includes genesis, which the importer skips uncounted. `[IMPORT-TIMING]` p50 0.30 ms / p99 7.60 ms over 9,999,800 blocks after the warm-up. `mordor export 0 10000000`: rc 0, 1,365 s, `/chipprbots/blockchain/exports/p2-mordor/fukuii-mordor-0-10000000.rlp.gz`, 1,602,805,493 B, SHA-256 `fc0d506ad123308cc10722e051e45973acf1f6c8d80c474e71a26a8145ddd71f`, 10,000,001 blocks; uncompressed it is byte-identical to the input (SHA-256 2874bf51…82cf). Hashes at 301243, 999983, 3985893, 5520000, 9957000 and 10000000 match core-geth and a public Mordor RPC. The fukuii file is P-2; recorded on B-047.)* Produce P-2, a **fukuii** export (quickstart P-2; user decision 2026-12-01, B-047): pull Mordor 0–10,000,000 from core-geth with `debug_getRawBlock` as input only, strict-import it with jar A into a fresh datadir (row 9's jar-A leg, with `differential.sh`'s flags and `[IMPORT-TIMING]`), then `java -jar <jarA> mordor export mordor-0-10000000.rlp.gz 0 10000000` from that datadir. The export must be byte-identical to the input, with the fork-block and 10,000,000 hashes checked against core-geth. Record its SHA-256 (also on B-047), whether it includes genesis, and the jar-A wall time and `[IMPORT-TIMING]` p50/p99 in D/research.md §B. Runs after T004 frees the disk
+- [ ] T003 [P] Check P-3 on the host that holds the artifact copy (fukuii-fc held it until 2026-12-01 and is offline for B-046; its home since 2026-12-01 is dev-node's NAS, `/chipprbots/blockchain/exports/p3-etc/etc-0-5100000.rlp.gz`, 3,126,739,512 bytes, verified by dev-node and recorded on B-046): `sha256sum /chipprbots/blockchain/exports/p3-etc/etc-0-5100000.rlp.gz` = `8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8`. Record whether the file includes genesis (quickstart §4.2 VERIFY) in D/research.md §B
+- [x] T004 [forge] P-6 step 1: at a **planned stop** of the fukuii-fc ETC node, copy its datadir: state at head H, root verified, never a live copy. Record H, the root and the copy's path in D/research.md §B. *Done 2026-12-01 on dev-node, on a stopped copy of the EG-12 datadir (jar A, v0.13.30): H = 25,839,698; the root and the copy's path are on B-046 (§B note "P-6").*
+- [x] T005 P-6 step 2 (dev-node; done 2026-12-02 01:14Z, a clean stop at 25,844,827: `etc-head-25839699-25844698.rlp.gz`, 5,000 contiguous blocks, 1,667,016 B, SHA-256 `090d1d2bc2ba64f7077a03239bed5cc989b6bdbfecbe00c10d0fd28529467c9e`, first and last hashes checked against an explorer; on the NAS under `/chipprbots/blockchain/b046/`): at a later planned stop, run `java -jar <jar> etc export etc-head-<H+1>-<H+5000>.rlp.gz <H+1> <H+5000>`, and record the range and its SHA-256 in D/research.md §B (depends on T004)
+- [x] T006 **S1 blocker.** (dev-node, PASS 2026-12-02 02:14Z: jar A v0.13.30 into a fresh copy, `5000 imported, 0 already present`, 249 s; p50 0.50 ms / p99 131.10 ms over 4,800 blocks after a 200-block warm-up, §B row 7b) P-6 step 3 (forge R4-a): run gate row 10b **once with jar A** (the pre-S1 tree) into a fresh copy of T004's datadir. It must report `5000 imported, 0 already present`. Record its `[IMPORT-TIMING]` p50/p99 as S8's A figure in D/research.md §B row 7b (depends on T005)
 - [ ] T007 [P] Check P-4: the last 64 blocks of each fixed range have state in the differentials' final datadirs. If they do not, record the N that do, in D/research.md §B
 - [x] T008 **S1 blocker (before GT-2).** Add GT-1 part B (forge) to the spec folder as D/gt1-impact-analysis-part-b.md, redacted per the user's private-until-released decision. forge prepares the redacted copy; the user approves it before it is committed *(Done 2026-12-01: regenerated by forge on staging `a6ddd9600` (the 2026-11-06 original was not kept); the redacted copy is `gt1-impact-analysis-part-b.md`, published after the fix release v0.13.25 and the four advisories (GHSA-mc9c-xh2h-84w3, GHSA-934q-p7v4-7crp, GHSA-xgrh-7vgh-5465, GHSA-c5w7-4v2m-4v73), per the user's decision (redacted, not full). The full copy stays private. Its §13 inputs (P17–P23, the per-opcode counts, R-8's SSTORE figure) go to RP-2, T022.)*
 - [ ] T009 [P] Resolve the VERIFY items RP-2 needs and record them in D/research.md:
@@ -186,7 +186,7 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
   - an `smod` property, and SDIV(−2²⁵⁵, −1);
   - replace the `"/"` test, which exercises `*`.
   - **Done (2026-11-25, `fix/spec021-s1-preswap`):** the `"/"` test is replaced by `MaxValue.div(2)` = 2²⁵⁵−1, the P15 constant that T032 puts in place of `MaxValue / 2`. `/` itself stays untested: it is retired at T032 (D1).
-- [ ] T028 [US1] Add two CI steps to .github/workflows/ci.yml (depends on T026, T030):
+- [x] T028 [US1] Add two CI steps to .github/workflows/ci.yml (depends on T026, T030):
   - the full GT-2 suite, nightly and on PRs touching M/domain/UInt256* or M/vm/;
   - `scripts/spec021/check_uint256_bigint.sh`, on every PR.
   - **Partly done (2026-11-25, `fix/spec021-s1-preswap`):**
@@ -196,6 +196,9 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
     - Widen the full-suite step's path regex to include `scripts/spec021/` and `UInt256AllocationSpec`.
     - Record in this task that the step is PR-only, so a direct push to `staging` is not covered; the nightly `uint256-differential` job is the backstop.
     - Record the added PR time: up to ~8 minutes on every PR touching `vm/` or `UInt256*`, in the required job. Accepted.
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** the path regex also matches `UInt256AllocationSpec` and
+    `scripts/spec021/`; the ci.yml comment says the step is PR-only, with the nightly `uint256-differential` job as the
+    backstop for a direct push to `staging`.
 
 ### Failing-first tests (red on the `BigInt` type)
 
@@ -211,6 +214,11 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
     - Reference `UInt256Kernels.ScratchLimbs`, never the literal 26 (D/data-model.md §2.2). If T034 needs more scratch, it stops: the layout is a data-model change that needs a re-sign, and the budget is recomputed as 48 + 16 + 8 × limbs, never loosened.
     - Assert mithril's three checks: (i) the kernels run on an array of exactly `ScratchLimbs` limbs over the worst-case shapes (8-by-1, 8-by-2 and 8-by-4 mulmod; 4-by-1; 4-by-4; normalisation shift 0 and 63; L07's add-back), so any out-of-bounds index throws and fails; (ii) a scratch pre-filled with garbage gives the same results as a fresh one; (iii) 48 + 224 = 272 ≤ 288.
     - Tag every budget test `VMTest, AllocationTest` (`AllocationTest` added in T/testing/Tags.scala), and add `-l AllocationTest` to ci.yml's Coverage root run only, next to `-l DifferentialTest`. It stays in `testEssential` and `testStandard`. No run-time `assume` or property guard (D/research.md R-12).
+  - **Done (2026-12-01, `fix/b049-s1-limbs`, in T035's commit):** `ScratchLimbs` comes from `UInt256Kernels`; the
+    three checks run the array kernels directly on an exact-size scratch over the named shapes (8-by-1, 8-by-2 and
+    8-by-4 MULMOD, 4-by-1 and 4-by-4 division, shifts 0 and 63, L07, L11, a full EXP), on four garbage fills against a
+    fresh scratch, and on 2,000 generated operand sets on a random-garbage scratch against `BigInt`; and 272 ≤ 288 is
+    asserted. The eight budgets carry `AllocationTest`, and ci.yml's Coverage root run excludes it.
 - [x] T030 [P] [US3] The DC-3 usage check, `domain/` half: scripts/spec021/check_uint256_bigint.sh, with its self-test scripts/spec021/test_check_uint256_bigint.sh, in which planted references must fail. It is red on today's M/domain/UInt256.scala
   - **Done (2026-11-25, `fix/spec021-s1-preswap`):** the self-test has 16 cases: planted references, fenced forms, comments, malformed fences, and a missing file (exit 2). It also runs as `check_uint256_bigint.sh --self-test`, the quickstart form. Comment lines are not usage. `UInt256Kernels.scala` is checked when it exists. The check reports 15 references on today's file (exit 1). **T037 turns it on** in ci.yml (see T028).
 - [x] T031 [P] [US3] The bytecode check scripts/spec021/check_no_closures.sh: no `LambdaMetafactory` invokedynamic and no lazy-val initialisers in the `UInt256` classes (R-1, R-16). It is red today, because of the by-name `zeroCheck` and the lazy `bytes` and `signedN`
@@ -220,16 +228,31 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
 
 ### Implementation
 
-- [ ] T032 [US1] D1: retire `/`. Replace `UInt256.MaxValue / 2` with a constant built with `div` (P15: exactly 2²⁵⁵−1) in M/vm/EvmConfig.scala, and remove `/` from M/domain/UInt256.scala
+- [x] T032 [US1] D1: retire `/`. Replace `UInt256.MaxValue / 2` with a constant built with `div` (P15: exactly 2²⁵⁵−1) in M/vm/EvmConfig.scala, and remove `/` from M/domain/UInt256.scala
   - **RP-2 (mithril C3):** before deleting `/`, mark it `@scala.annotation.compileTimeOnly("retired, use div")` and run `sbt compile-all`. That must also compile the IntegrationTest, Benchmark and RpcTest sources. Fix every hit with `div`, then delete the member. Without this, a leftover `a / b` compiles through `uint256ToBigInt` as `BigInt./`.
-- [ ] T033 [US1] Inline kernels with inline continuations, per D/data-model.md §1.4 and §2.1, in M/domain/UInt256Kernels.scala: add, sub, truncated mul, neg, not, and, or, xor, shl, shr, sar, signExtend, byte, lt, gt, slt, sgt, eq, isZero, numberOfLeadingZeros, fillingAdd
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** with `/` marked, a `clean compile-all` (main, Test, IntegrationTest,
+    RpcTest, Benchmark) found nine hits: `EvmConfig.calcMemCost` and eight test sites (OpCodeGasSpec ×4, CallOpcodesSpec
+    ×3, CallOpFixture, MinerSpecSetup, BlockExecutionSpec; a grep found only five of them). Each now uses `div`. The
+    sentinel is `EvmConfig.MemCostSentinel = UInt256.MaxValue.div(UInt256.Two)`, still a `UInt256`.
+- [x] T033 [US1] Inline kernels with inline continuations, per D/data-model.md §1.4 and §2.1, in M/domain/UInt256Kernels.scala: add, sub, truncated mul, neg, not, and, or, xor, shl, shr, sar, signExtend, byte, lt, gt, slt, sgt, eq, isZero, numberOfLeadingZeros, fillingAdd
   - **RP-2:** the shift members and the shift opcodes share one inline ≥ 256 predicate (beacon). The kernel-shape rules of D/data-model.md §2.1 apply (mithril C5): no lambda passed between kernels, no continuation assigning a captured `var`, no `boundary`, by-name argument or `for`. Record each member's `javap -c` bytecode length in D/research.md §B (a note about the 325-bytecode inline threshold, not a gate).
-- [ ] T034 [US1] Array kernels per research R-2 to R-4 and D/data-model.md §2.2–§3, in M/domain/UInt256Kernels.scala (after T033: same file):
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** `UInt256Kernels.isWideShift` is the shared predicate: the members call
+    it, and `ShiftingOp` and `SAR` in M/vm/OpCode.scala now test `shift.isWideShift` in place of
+    `shift >= UInt256(256)` (the same result; F08 and L10 pin it, and a w0-only mutation turns F08 red). The bytecode
+    lengths are under D/research.md §B: `*` (364), `sdiv` and `smod` exceed 325. EXP's array kernel instantiates `mul`
+    with array-store continuations (the word stack's form, §2.1); no kernel forwards its own continuation.
+- [x] T034 [US1] Array kernels per research R-2 to R-4 and D/data-model.md §2.2–§3, in M/domain/UInt256Kernels.scala (after T033: same file):
   - Algorithm D `udivrem`: the `divlu` 2-by-1 step, D3 correction, D6 add-back, normalisation by 0;
   - div, mod, sdiv, smod;
   - addmod (reduce first), mulmod (8-limb product), exp (square-and-multiply).
   - **RP-2 (forge change 1, mithril C13):** one scratch, `Array[Long](UInt256Kernels.ScratchLimbs)` with `ScratchLimbs = 26`, at `un` [0, 9), `vn` [9, 13), `qt` [13, 18), `prod` [18, 26). `qt` is written only by `div` and `sdiv`; `mod`, `smod` and the reductions inside `addmod` and `mulmod` are remainder-only (each q̂ used in D4–D6, never stored). Short division by a 1-limb divisor uses the 2-by-1 chain with no scratch; `**` uses locals or `un` [0, 8). Every comparison in `divlu`, D3 and D4 is unsigned, and D3's loop stops at r̂ ≥ 2⁶⁴ (L12). If more scratch is needed, stop: that is a data-model change that needs the three reviewers to re-sign.
-- [ ] T035 [US1] Rewrite M/domain/UInt256.scala on four limbs, per D/data-model.md §1 and D/contracts/uint256-api.md (depends on T032–T034):
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** 26 limbs suffice, at the signed offsets. The signature is simpler than
+    data-model §2.2's sketch: `udivrem(s, src, len, storeQ)` takes the dividend at `s[src, src + len)` (`un` or
+    `prod`) and the divisor in `vn`, and leaves the remainder in `un` [0, 4) and the quotient in `qt` [13, 17);
+    `divmod`, `mulmod`, `addmod` and `exp` take the operands as limbs. The 1-limb path reads the dividend in place and
+    writes only `un` (and `qt` for `div`). `vn` is normalised in place, so ADDMOD rewrites it before b's reduction. EXP
+    keeps the base in `un` [0, 4) and the accumulator in `un` [4, 8).
+- [x] T035 [US1] Rewrite M/domain/UInt256.scala on four limbs, per D/data-model.md §1 and D/contracts/uint256-api.md (depends on T032–T034):
   - constants;
   - the `apply` overloads: sign-extending `Long`, masking `BigInt`, the `ByteString` fold with its > 32-byte throw;
   - an unsigned `toBigInt`, `bytes` built per call, `toInt`/`toLong`/`toByte`;
@@ -243,9 +266,23 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
     - `require(cond, message)` compiles to `Predef.require(Boolean, Function0)`, a `LambdaMetafactory` closure, so T031 rejects it. D3 is `if bytes.length > Size then tooLong(bytes.length)`. `tooLong` is a private, non-inline method in the companion. It throws `new IllegalArgumentException("requirement failed: Input byte array cannot be longer than " + Size + ": " + n)`. The message keeps `require`'s prefix, so type and text are what callers see today. An `inline` guard helper is acceptable but not used (one site). (mithril C10; D/research.md R-6.)
     - No `require`, `assert`, by-name parameter, `Array.fill` (use `new Array[Long](n)` or a `while` loop), `for` over a `Range`, or `boundary` in `UInt256*` (D/research.md R-16). `Zeros` goes with `bytes`, which builds an `Array[Byte](32)` wrapped with `ByteString.fromArrayUnsafe`.
     - The new members `toByte` and `isValidInt` shadow the `BigInt` members of the same name reached through `uint256ToBigInt`. Each has an equal result (C03, O04). List the affected call sites in specs/020-scala-3-9-lts-migration/dc3-sites.md (spec 020 DC-3), as a selection change made explicit (mithril C4).
-- [ ] T036 [US1] Ordering and `CanEqual` per research R-7 in M/domain/UInt256.scala: add the `given Ordering[UInt256]` only if `summon` resolves without ambiguity and E205 stays silent; record the outcome in D/research.md R-7
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** the swap. Before the wrappers were lifted, all 11 failing-first tests
+    reported "fixed" (the cheap members at 48 bytes, `div`, `mulmod` and `**` at 272, the three wide-shift
+    operations); pending in the UInt256 and opcode-row suites went from 18 to 0. E29 and E30 left `Exclusions` and
+    have named rows against the guarded oracle. `toByte`'s three selection sites (MSTORE8 and two tests) are in
+    `dc3-sites.md`, found by a one-off `@deprecated` probe in a `clean compile-all`.
+    - **Correction to the S1 tests-first commit:** L10's member rows were built on `Shl`, `Shr` and `Sar`, whose
+      oracle side is the raw `BigInt` member. Above 255 that side reads the shift through `toInt`, so the rows could
+      not go green on any type (62, 50 and 54 of 91 failed after the swap). They now use the guarded operations
+      (D/data-model.md §4, R-12), with the same literal expectations and names.
+    - A six-mutation check of the kernels (no D6 add-back; no `r == 0` spill guard; D3 without its r̂ ≥ 2⁶⁴ stop,
+      which hangs; the ≥ 256 guard on w0 only; a dropped carry in `*`; ADDMOD's carry ignored) turned named rows red
+      each time.
+- [x] T036 [US1] Ordering and `CanEqual` per research R-7 in M/domain/UInt256.scala: add the `given Ordering[UInt256]` only if `summon` resolves without ambiguity and E205 stays silent; record the outcome in D/research.md R-7
   - **RP-2 (mithril C1, C2):** an alias `given` in an `object` compiles to a lazy val (`Difficulty$package$Difficulty$` shows `given_Ordering_Difficulty$lzy1`), and `Ordering.by` or `fromLessThan` allocates a closure. The default outcome is no given: `Ordering.ordered` supplies the unsigned instance through `compare`. Keep `derives CanEqual` only if `javap -p` on `UInt256$.class` shows no `$lzy`/`$lzyINIT` member and no LambdaMetafactory site; otherwise drop it. T036 records which.
-- [ ] T037 [US3] Add the DC-3 allow-list fences to M/domain/UInt256.scala and M/domain/UInt256Kernels.scala, so that T030 and T031 turn green. If T031 cannot pass, record R-1's fallback (array kernels) in D/research.md §B row 3, and have mithril review it
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** no given, and `derives CanEqual` dropped: it compiled to
+    `derived$CanEqual$lzy1` and `$lzyINIT1` in `UInt256$.class`. Recorded in D/research.md R-7.
+- [x] T037 [US3] Add the DC-3 allow-list fences to M/domain/UInt256.scala and M/domain/UInt256Kernels.scala, so that T030 and T031 turn green. If T031 cannot pass, record R-1's fallback (array kernels) in D/research.md §B row 3, and have mithril review it
   - **Note from T028/T030 (2026-11-25):**
     - Add the `scripts/spec021/check_uint256_bigint.sh` step to ci.yml, beside its self-test.
     - Make `UInt256Kernels.scala` a required file in the check.
@@ -254,11 +291,17 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
   - **Open from RP-2 (2026-12-01), for the S1 code PR (script and ci.yml changes; the docs PR does not touch them):**
     - ci.yml: the `check_uint256_bigint.sh` step before the compile step; `check_no_closures.sh` after "Compile all modules" and before formatCheck, in the required "Test and Build" job (C15). It never runs in the Coverage job, whose classes are instrumented.
     - Widen `check_no_closures.sh`'s `CLASS_GLOBS` to `com/chipprbots/ethereum/domain/UInt256$*.class` and `UInt256$package*.class`, so an anonymous or synthetic class cannot escape (C7).
-- [ ] T038 [P] Write the ADR docs/adr/vm/VM-NNN-fixed-width-uint256.md (next free number): the representation, the kernel sharing, and the word stack and memory to come. Add its rows to docs/adr/vm/README.md and docs/adr/README.md
+  - **Done (2026-12-01, `fix/b049-s1-limbs`):** the fences landed with T035, and `check_uint256_bigint.sh` is green on
+    them; `UInt256Kernels.scala` is required (its self-test gained a missing-kernels case). `check_no_closures.sh`
+    passes with 0 LambdaMetafactory sites and no lazy val in `UInt256`, `UInt256$`, `UInt256Kernels` and
+    `UInt256Kernels$`, so R-1's fallback is not taken. Its globs are widened, with self-test cases for an anonymous
+    class and a `$package` class. ci.yml runs the DC-3 check after its self-test, before the compile, and the DC-5 check
+    with its self-test after "Compile all modules", before formatCheck, in the required job.
+- [x] T038 [P] Write the ADR docs/adr/vm/VM-NNN-fixed-width-uint256.md (next free number): the representation, the kernel sharing, and the word stack and memory to come. Add its rows to docs/adr/vm/README.md and docs/adr/README.md. *Done 2026-12-01: [VM-009](../../docs/adr/vm/VM-009-fixed-width-uint256.md).*
 
 ### Exit gate
 
-- [ ] T039 [US1] GT-2 full: 0 differences at ≥ 10⁷ per operation; scoverage 100% of M/domain/UInt256*.scala statements and branches from GT-2, with L07 reaching D6. Record D/research.md §B rows 1–3
+- [x] T039 [US1] *(Done 2026-12-01: research.md §B rows 1–3 and the T039 note.)* GT-2 full: 0 differences at ≥ 10⁷ per operation; scoverage 100% of M/domain/UInt256*.scala statements and branches from GT-2, with L07 reaching D6. Record D/research.md §B rows 1–3
   - **RP-2:** the scoverage figure comes from the fast differential suite plus the named rows under `coverage`, not from the 10⁷-case suite, because the Coverage job excludes `DifferentialTest`. It must also show L12 reaching D3's r̂ ≥ 2⁶⁴ stop. The RP-2 rows (the Pin tests note above) are present and green, and E29 and E30 are no longer in `Exclusions`.
 - [ ] T040 [US1] GT-3 rows 1–10b at S1's tip, per D/quickstart.md §4. [forge] signs ETC and [beacon] ETH; record §B row 13:
   - ETH: the `ethereum-tests-nightly`, `eest-amsterdam` and `hive-consensus` dispatches; the Ephemery and P-1 differentials;
@@ -276,7 +319,7 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
 judge S8 (FR-006, FR-010).
 
 **Before code**:
-- [ ] T043 **BEFORE CODE (RP-3)** Record both sign-offs in D/plan.md Gates:
+- [x] T043 **BEFORE CODE (RP-3)** *(Signed with conditions 2026-12-01; the conditions and the rows they add are in D/plan.md Gates, RP-3, and bind T044–T054.)* Record both sign-offs in D/plan.md Gates:
   - [forge] signs `calcMemCost` in today's order with the exact sentinel (C9), `wordsForBytes`' `Long` path iff n < 2⁶³ (C11), and SLOAD/SSTORE converting once per method (C12);
   - [beacon] signs JUMP, BLOBHASH, CLZ, SAR and the tracer rendering.
 
@@ -300,7 +343,7 @@ S0's O and F rows and its trace goldens (T013–T018) already pin every call sit
   3. the `Long` sum, and > 2³¹−1 → the sentinel;
   4. ≤ memSize → 0;
   5. otherwise `c(m) − c(memSize)`.
-- [ ] T049 [US1] SLOAD and SSTORE in M/vm/OpCode.scala: one `toBigInt` per method, passed to `load`, `store`, `StorageKey`, `addressAndKey` and `BlockAccessRecorder.slot`. The reverse conversions are unchanged
+- [ ] T049 [US1] SLOAD and SSTORE in M/vm/OpCode.scala: one `toBigInt` per method, passed to `load`, `store`, `StorageKey` and `addressAndKey`; `BlockAccessRecorder.slot` keeps the `UInt256` offset (RP-3, forge C12). The reverse conversions are unchanged
 - [ ] T050 [US1] JUMP and JUMPI: `isJumpDestination` via `isValidInt`, in M/vm/OpCode.scala (after T049: same file)
 - [ ] T051 [US1] `wordsForBytes(UInt256)` in M/vm/package.scala, with its callers in M/vm/OpCode.scala: the `Long` path iff w1 = w2 = w3 = 0 and w0 ≥ 0, the `BigInt` path otherwise
 - [ ] T052 [P] [US1] In M/vm/WorldStateProxy.scala, `getBalance`'s `UInt256(a.balance)` becomes `a.balance` (P16)
@@ -510,7 +553,7 @@ unchanged.
 # Phase 1 and S0 together (different hosts and files):
 Task: "T001 Freeze P-1 (post-Amsterdam ETH range)"           # measurement host
 Task: "T002 Mordor import + fukuii export 0–10M"               # jar A, fresh datadir; after T004
-Task: "T004 P-6 step 1 on fukuii-fc"                          # planned stop only
+Task: "T004 P-6 step 1 on dev-node (EG-12 datadir copy)"      # done 2026-12-01
 Task: "T012 Codec goldens in T/domain/UInt256GoldenBytesSpec.scala"
 Task: "T013 O rows in T/vm/OpCodeEdgeRowsSpec.scala"
 Task: "T016 Opcode-table golden in T/vm/OpCodeTableGoldenSpec.scala"
@@ -530,7 +573,7 @@ Task: "T060 W04"  Task: "T061 W05"  Task: "T062 W06"  Task: "T063 W07"  Task: "T
 Host rules (quickstart §0) serialise the measurement work:
 - no sbt beside a running node;
 - the import differentials and trace profiles run with every node stopped, one at a time;
-- P-6 only at planned stops of fukuii-fc.
+- P-6 only from a stopped datadir copy (dev-node's copy of the EG-12 datadir since 2026-12-01; never a live node).
 
 ---
 

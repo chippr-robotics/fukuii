@@ -157,7 +157,7 @@ trait CallOpCodesBehaviors extends Matchers:
   def callMoreGasProvided(fxt: CallOpFixture): Unit =
     def call(config: EvmConfig): fxt.ExecuteCall =
       val context: PC = fxt.context.copy(evmConfig = config)
-      fxt.ExecuteCall(op = CALL, context = context, gas = UInt256.MaxValue / 2)
+      fxt.ExecuteCall(op = CALL, context = context, gas = UInt256.MaxValue.div(2))
 
     def callVarMemCost(config: EvmConfig): fxt.ExecuteCall =
 
@@ -547,7 +547,7 @@ class CallOpcodesSpec extends AnyWordSpec with CallOpCodesBehaviors with Matcher
     "more gas than available is provided" should {
       def call(config: EvmConfig): fxt.ExecuteCall =
         val context: PC = fxt.context.copy(evmConfig = config)
-        fxt.ExecuteCall(op = CALLCODE, context = context, gas = UInt256.MaxValue / 2)
+        fxt.ExecuteCall(op = CALLCODE, context = context, gas = UInt256.MaxValue.div(2))
 
       "go OOG before EIP-150" in {
         call(EvmConfig.HomesteadConfigBuilder(blockchainConfig)).stateOut.error shouldEqual Some(OutOfGas)
@@ -657,7 +657,7 @@ class CallOpcodesSpec extends AnyWordSpec with CallOpCodesBehaviors with Matcher
     "more gas than available is provided" should {
       def call(config: EvmConfig): fxt.ExecuteCall =
         val context: PC = fxt.context.copy(evmConfig = config)
-        fxt.ExecuteCall(op = DELEGATECALL, context = context, gas = UInt256.MaxValue / 2)
+        fxt.ExecuteCall(op = DELEGATECALL, context = context, gas = UInt256.MaxValue.div(2))
 
       "go OOG before EIP-150" in {
         call(EvmConfig.HomesteadConfigBuilder(blockchainConfig)).stateOut.error shouldEqual Some(OutOfGas)

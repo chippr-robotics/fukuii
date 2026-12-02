@@ -4,13 +4,14 @@
 #
 # It fails on `BigInt` (as a word), `BigInteger` or `toBigInt` in
 #   src/main/scala/com/chipprbots/ethereum/domain/UInt256.scala          (required)
-#   src/main/scala/com/chipprbots/ethereum/domain/UInt256Kernels.scala   (checked when present; created at T033)
+#   src/main/scala/com/chipprbots/ethereum/domain/UInt256Kernels.scala   (required since T037)
 # outside fenced allow-list regions:
 #   // DC-3 allow: <member>
 #   ...
 #   // DC-3 end
 # The allow-list (R-15): toBigInt, apply(BigInt), the toUInt256 extension and uint256ToBigInt (conversions that
-# stay, DC-2), the string renderers, and equals' cooperative branch. Each fence names its member.
+# stay, DC-2), the string renderers, equals' cooperative branch, and toSign with the constant it uses (S1 to T054
+# only: removed with SAR's move to isNegative). Each fence names its member.
 #
 # Comments are not usage: whole-line comments (`//`, `/*`, `*`) and a trailing ` // ...` are ignored. A fence that is
 # unnamed, nested, unterminated or closed without an opening is itself a failure.
@@ -30,8 +31,7 @@ fi
 root="${1:-$(cd "$here/../.." && pwd)}"
 domain="$root/src/main/scala/com/chipprbots/ethereum/domain"
 
-required=("$domain/UInt256.scala")
-optional=("$domain/UInt256Kernels.scala")
+required=("$domain/UInt256.scala" "$domain/UInt256Kernels.scala")
 
 files=()
 for f in "${required[@]}"; do
@@ -40,9 +40,6 @@ for f in "${required[@]}"; do
     exit 2
   fi
   files+=("$f")
-done
-for f in "${optional[@]}"; do
-  if [ -f "$f" ]; then files+=("$f"); else echo "note: $f not present (created at T033), skipped"; fi
 done
 
 found=0

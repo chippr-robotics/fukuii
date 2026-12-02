@@ -214,7 +214,7 @@ fixed-width one does. This plan adds rows L01–L09 (data-model §9), and RP-2 a
 | `toHexQuantity` (new member, S2) | `"0x"` + minimal lowercase hex, rendered from the limbs, with `"0x0"` for zero. Equal to `"0x" + toBigInt.toString(16)`. structLog uses it | S0 trace goldens |
 | `equals` | limbwise for a `UInt256`. **The cooperative branch is kept** as `other == this.toBigInt`: S6's first option, so `UInt256(0) == 0` stays true and the 709-site test tree needs no migration. Main has no cross-type compare (GT-1), so it allocates only in tests | P11, StackSpec:29 |
 | `hashCode` | **`BigInt.hashCode`, reproduced from the limbs without allocation** (S6's first option). For value v ≥ 0: v < 2³¹ → `v.toInt`; v < 2⁶³ → `(v ^ (v >>> 32)).toInt`; otherwise `BigInteger.hashCode`'s fold `h = 31·h + (m & 0xffffffffL)` over the big-endian 32-bit magnitude words without leading zeros. **VERIFY** the formula against the Scala 3.9 standard library source at S1; P11's ≥ 10⁷-case property (`hashCode == oracle.hashCode`) catches any slip | P11 |
-| `toSign` | **retired in S2.** Its only caller is SAR's `value.toSign >= 0` (part A row 47), which becomes `isNegative`, a test of the top bit of `w3`. It is a `BigInt` round trip the caller does not need (NG-2). From S1 to T054 it is fenced `// DC-3 allow: toSign` with the constants it uses, and listed with a sunset in R-15 (RP-2) | E28 |
+| `toSign` | **retired in S2.** Its only caller was SAR's `value.toSign >= 0` (part A row 47); #2205 (S1) already reads the sign from `w3` there, so S2's `isNegative` is a rename and `toSign` has no caller in main. It is a `BigInt` round trip the caller does not need (NG-2). From S1 to T054 it is fenced `// DC-3 allow: toSign` with the constants it uses, and listed with a sunset in R-15 (RP-2) | E28 |
 | `/` | **retired in S1 (D1).** Its one caller, `vm/EvmConfig.scala:322` (`UInt256.MaxValue / 2`, the memory-cost sentinel 2²⁵⁵−1), becomes a constant computed with `div`. Before deletion it is marked `@compileTimeOnly` and every hit is fixed (T032, mithril C3), because a leftover `a / b` would compile through `uint256ToBigInt` as `BigInt./` | P15 |
 | `MaxValue`, `Zero`, `One`, `Two`, `Size` | shared instances; `apply(Boolean)` returns `One`/`Zero` | — |
 
@@ -243,6 +243,11 @@ are the same (S2).
 **Pins**: P12 (2²⁵⁵ > 2²⁵⁵−1), and the EIP-7928 block access list sort (`ledger/BlockAccessListBuilder.scala:96,99`),
 which must stay unsigned.
 
+**Outcome (T036, 2026-12-01).** No `given Ordering[UInt256]`: `Ordering.ordered` supplies the unsigned instance
+through `compare`, and the BlockAccessList sorts (`sortBy(_._1)`, `.sorted`) compile and resolve to it. **`derives
+CanEqual` is dropped**: on Scala 3.9.0, `javap -p` on `UInt256$.class` showed `derived$CanEqual$lzy1`,
+`derived$CanEqual$lzyINIT1` and a `LazyVals` handle, and `check_no_closures.sh` failed on them. The class has neither.
+
 ## R-8 OQ-3: the storage boundary stays `BigInt`, and is measured
 
 **Decision.**
@@ -255,7 +260,7 @@ which must stay unsigned.
   - SSTORE: 9–11 per executed SSTORE at Phoenix and later (6 before; 11 ETC-reachable sites) → 4 *(GT-1 part B's
     re-derived figure, refreshed at RP-2; it said "about 9 to 12")*.
 
-  That one `BigInt` goes to `load`, `store`, `StorageKey`, `addressAndKey` and `BlockAccessRecorder.slot`. Row F03
+  That one `BigInt` goes to `load`, `store`, `StorageKey` and `addressAndKey`; `BlockAccessRecorder.slot` takes the `UInt256` (RP-3). Row F03
   pins the ETC SSTORE paths.
 - The reverse conversions (`UInt256(value)` and the `UInt256(currentValue).isZero` tests) stay as written.
 - GT-4 measures the remaining conversion cost after S2 and after S3: allocation by frame under `Storage`/`StorageKey`,
@@ -707,8 +712,8 @@ excludes `DifferentialTest` (T039, RP-2).
 | 1 | ethereum/tests GeneralStateTests, VMTests, BlockchainTests (ETH type; Frontier through the current fork names) | ETH, and ETC's shared EVM | `ethereum-tests-nightly.yml` dispatch on the branch, or `IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.*` | beacon |
 | 2 | EEST Amsterdam fixtures | ETH | `eest-amsterdam.yml` dispatch | beacon |
 | 3 | hive consensus | ETH | `hive-consensus.yml` dispatch (40–80 min per suite) | beacon |
-| 4 | Ephemery-164 range 135,638–147,609 (spec 020 §B row 8; Prague/Osaka, blobs) | ETH | `scripts/spec020/differential.sh ephemery` | beacon |
-| 5 | A post-Amsterdam range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia (spec 020 F-13 rule). EIP-8024, EIP-8037 and EIP-7928 paths, which the word stack touches | ETH | **prerequisite P-1**: freeze per spec 020 R-4, then the same script with a new case | beacon |
+| 4 | ~~Ephemery-164 range 135,638–147,609~~ **Retired 2026-12-02 (user):** its file was deleted, and it cannot be rebuilt past #137593, whose stored body lost its withdrawals (B-654). Row 5, P-1, takes its place | ETH | — | beacon |
+| 5 | A post-Amsterdam range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia (spec 020 F-13 rule). EIP-8024, EIP-8037 and EIP-7928 paths, which the word stack touches **Since 2026-12-02 (user): Ephemery-166 (Amsterdam at genesis), with the ≥ 200 blocks of ≥ 30 Mgas rule relaxed. No host had a qualifying range: Hoodi has no Amsterdam scheduled, and Ephemery-166 is nearly empty, with at most 20.5 Mgas a block. So P-1 covers the post-Amsterdam rules but not heavy blocks. Frozen the P-6 way; jar A and jar B on the same base and file.** | ETH | **prerequisite P-1**: freeze per spec 020 R-4, then the same script with a new case | beacon |
 | 6 | (a) `LegacyPreByzantiumBlockchainTestsSpec` with `FUKUII_LEGACY_TESTS_NETWORK_TYPE=ETC` | ETC | `IntegrationTest / testOnly` | **forge** |
 | 7 | (b) pre-Spiral ethereum/tests | ETC | row 1's suites for the fork names up to Shanghai, run through the one shared EVM | **forge** |
 | 8 | (c) Mordor fixed range 17,207,612–17,212,611 (spec 020) | ETC | `differential.sh mordor` | **forge** |
@@ -815,8 +820,8 @@ copies the whole materialised memory. §B row 4's memory-dense fixture shows tha
 - The string renderers.
 - `equals`' cooperative branch.
 - `toSign` (S1 to T054 only; removed with SAR's move to `isNegative`). *(Added at RP-2.)* It is fenced
-  `// DC-3 allow: toSign` … `// DC-3 end` at T037, and the fence also covers the constants it uses (`Modulus`,
-  `MaxSignedValue`). Any `BigInt` constant left outside a fence (for example `Mask`, or `Modulus` if anything other than `toSign` still uses it) fails the domain half, so
+  `// DC-3 allow: toSign` … `// DC-3 end` at T037, and the fence also covers the constants it uses (`Modulus`; T035's
+  `toSign` reads the sign bit, so `MaxSignedValue` went with `signedN`). Any `BigInt` constant left outside a fence (for example `Mask`, or `Modulus` if anything other than `toSign` still uses it) fails the domain half, so
   it goes with the limb rewrite of `apply(BigInt)`. The opcode-half check (T046) fails if any `toSign` fence or this
   allow-list entry remains after T054.
 
@@ -866,17 +871,17 @@ rows 9 to 12), so that the next spec starts from numbers.
 
 | # | What | S0 tip (baseline) | S1 | S2 | S3 | S4 |
 |---|---|---|---|---|---|---|
-| 1 | GT-2 full suite: cases per op / differences / wall time | — | | | | |
-| 2 | scoverage of `UInt256*.scala` from GT-2 (statements / branches) | — | | | | |
-| 3 | `javap` LambdaMetafactory count in UInt256*, Stack and the arithmetic opcodes (R-1) | — | | | | |
+| 1 | GT-2 full suite: cases per op / differences / wall time | — | 10⁷ / 0 / 535 s (64 ops, 4 cores; #2205) | | | |
+| 2 | scoverage of `UInt256*.scala` from GT-2 (statements / branches) | — | `UInt256Kernels` 391/391, 40/40; `UInt256` 380/384 → 100% after T039's fix, 72/72 (fast suites + named rows, `-l DifferentialTest -l AllocationTest`) | | | |
+| 3 | `javap` LambdaMetafactory count in UInt256*, Stack and the arithmetic opcodes (R-1) | — | 0 in `UInt256`, `UInt256$`, `UInt256Kernels`, `UInt256Kernels$`; no lazy val (DC-5 check in CI) | | | |
 | 4 | Bench allocation per opcode, bytes (loopMul / arith / memory / divmod) | | | | | |
 | 5 | `BigInteger` allocation samples on the arithmetic path (SC-003) | | | | | |
 | 6 | Trace re-execution: allocation per block, p50 / p99 ms (per range; with and without memory capture from S4) | | | | | |
-| 7 | `[IMPORT-TIMING]` p50 / p99, Mordor fixed range (S8: judged at S2, re-judged at S3 and S4) | | | | | |
-| 7b | `[IMPORT-TIMING]` p50 / p99, ETC head window, row 10b (S8, the same tips) | | | | | |
+| 7 | `[IMPORT-TIMING]` p50 / p99, Mordor fixed range (S8: judged at S2, re-judged at S3 and S4). The range file was rebuilt on 2026-12-02 from core-geth (`debug_getRawBlock`, SHA-256 d43183f4…b5c4; the spec 020 file was deleted), so jar A is re-run on it and spec 020's A figure is not compared | | | | | |
+| 7b | `[IMPORT-TIMING]` p50 / p99, ETC head window, row 10b (S8, the same tips) | 0.50 ms / 131.10 ms (jar A v0.13.30, blocks 25,839,699–25,844,698, 4,800 after a 200-block warm-up; T006, 2026-12-02) | | | | |
 | 7c | Row 10 (ETC 0–5.1M) wall time; optionally p50 / p99 over 2.2M–2.5M (C8, not gated) | | | | | |
-| 7d | Row 9 (Mordor 0–10M) wall time and `[IMPORT-TIMING]` p50 / p99; the S0 cell is P-2's jar-A import (recorded, not gated) | | | | | |
-| 8 | `[IMPORT-TIMING]` p50 / p99, Ephemery and the post-Amsterdam range | | | | | |
+| 7d | Row 9 (Mordor 0–10M) wall time and `[IMPORT-TIMING]` p50 / p99; the S0 cell is P-2's jar-A import (recorded, not gated) | 56,682 s; 0.30 ms / 7.60 ms (jar A v0.13.30, 9,999,800 blocks after the warm-up; T002, 2026-12-02) | | | | |
+| 8 | `[IMPORT-TIMING]` p50 / p99, P-1 (Ephemery-166, post-Amsterdam; jar A and jar B on the same frozen base and file). The Ephemery-164 cell is retired (B-654) | | | | | |
 | 9 | Storage boundary: conversions per SLOAD / SSTORE (R-8) | | | | | |
 | 10 | Storage boundary: share of interpreter allocation | | | | | |
 | 11 | `ProgramState` copy and gas `BigInt`: share of interpreter allocation (R-17) | | | | | |
@@ -885,5 +890,23 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 14 | S4 memory differential: sequences / operations / differences / wall time | — | — | — | — | |
 | 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | | |
 | 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | | |
+
+*(T039, 2026-12-01.)* Row 2's run: `sbt clean coverage "testOnly UInt256Spec UInt256DifferentialSpec
+UInt256GoldenBytesSpec OpCodeEdgeRowsSpec EtcOpCodeEdgeRowsSpec -- -l DifferentialTest -l AllocationTest" coverageReport`
+on #2205 (abc0b2a72a). Every branch of both files was reached, so L07 reaches D6's add-back and L12 reaches D3's
+r̂ ≥ 2⁶⁴ stop (beacon's mutation runs on #2205 confirm that removing either branch fails these inputs). The four
+statements missed were `fromLimbs` (no caller until S3; now pinned by a `UInt256Spec` test) and the `@compileTimeOnly`
+`/` stub (unreachable by construction; fenced `$COVERAGE-OFF$`).
+
+*(P-6, T004, 2026-12-01.)* Step 1 ran on dev-node, not fukuii-fc (which the user allowed to stop for B-046), on a
+stopped copy of the EG-12 ETC mainnet datadir with jar A (v0.13.30): **H = 25,839,698**. The root and the copy's path
+are on B-046. Step 2 (T005, the H+1..H+5,000 export) is scheduled on dev-node for ~00:30Z on 2026-12-02.
+
+*(T033, 2026-12-01, a note, not a gate.)* `javap -c` bytecode length of each `UInt256` member after T035, on Scala
+3.9.0 (HotSpot inlines a hot method up to `FreqInlineSize` = 325 bytes): `+` 159, `-` 171, **`*` 364**, `&` / `|` / `^`
+58, `unary_-` 106, `unary_~` 52, `<<` / `>>` 255, `sshift` 309, `signExtend` 256, `getByte` 134, `fillingAdd` 213,
+`compare` 106, `slt` / `sgt` 119, `isZero` 30, `byteSize` 95, `div` 91, `mod` 90, `**` 75, `addmod` / `mulmod` 110,
+**`sdiv` 566**, **`smod` 548**, `equals` 89, `hashCode` 154, `toBigInt` 64, `bytes` 11 (+ `toByteArray` 89). The three
+over 325 are candidates for S2's measurement, not for a change here.
 
 *(Reading the 2026-11-30 Sepolia catch-up profile, GT-1 part B §8a and §13 item 6, recorded at RP-2 on 2026-12-01: its `ByteUtils.toBigInt` and `BigInt <<` frames from `UInt256.apply(ByteString)` (MLOAD, CALLDATALOAD, SHA3, EXTCODEHASH, `Address.toUInt256`) are **S1's own target** (R-6's big-endian limb fold), not a T-005 item, so rows 4–8 at S1's tip include that saving. The same frames from the precompiles and `Fp` are NG-6, the RLP decoder's fold is outside 021, and `ProgramState.copy` is R-17's residual cost (row 11). The profile is Sepolia; S8 is judged on the ETC ranges.)*
