@@ -285,8 +285,9 @@ One `Stack` object and a 64-long array (512 bytes) per frame. The heavy-kernel s
 | `calcGas`, `baseGas`, `varGas`, `stateGasDelta`, `recordReadsBeforeOutOfGas`, `availableInContext`, `address()`, `addressAndKey`, CALL's helpers, CREATE2's salt read | `state.stack`'s read-only accessors (`peek`, `isZeroAt`, `int31At`, `isValidIntAt`, `byteSizeAt`, `addressAt`) | the call | **no** | W04 (contract test over every opcode of every table) |
 | `exec` / `execAndSpendGas` | the live stack: readers, then mutators, after every check that returns the pre-instruction stack | the step | yes | W05, the S0 trace goldens |
 | `OpCode.execute` (EIP-8037) | `checkpoint` / `rollback` | the step | yes | W07 |
-| Tracers' `prevState.stack` | a **snapshot**, a separate `Stack` with the pre-step words, taken by `VM.exec` only when a tracer is set | as long as the tracer wants | no (it is a copy) | W06, the S0 trace goldens |
-| Tracers' `nextState.stack` | the live stack | **only during `onStep`**; never retained | no | contract doc; the four tracers checked (R-10 (d)) |
+| Tracers' `prevState.stack` | a **snapshot**, a separate `Stack` with the pre-step words, taken by `VM.exec` once, before `execute`, only when a tracer is set, and shared by both hooks | as long as the tracer wants | no (it is a copy) | W06, the S0 trace goldens |
+| Tracers' `state.stack` in `onStepStart` (StructLogTracer's `stack` column; CallTracer's CREATE and CREATE2 operands) | the live pre-step stack | **only during `onStepStart`** | no | contract §5; the no-mutator check landing with T070 |
+| Tracers' `nextState.stack` | the live stack. What a tracer keeps from it is a `toSeq` copy (VmTracer's `exPush`, StructLogTracer's `FrameSnap`) | **only during `onStep`**; kept only as an owned copy | no | contract §5; the five tracers (rp4-stack-tables.md §3.1); the no-mutator check landing with T070 |
 | `VM.exec`'s `log.trace` | the live stack, formatted synchronously | the call | no | — |
 | Tracers' `prevState.memory` (S4) | a **snapshot** (`Memory.snapshot()`), taken by `VM.exec` only when an active tracer has `readsPreStepMemory` (StructLogTracer with `enableMemory`); otherwise the live buffer | as long as the tracer wants | no | M11, the S0 trace goldens with memory capture on |
 | Tracers' `nextState.memory` (S4) | the live buffer, read through `copyOut` during `onStep` (VmTracer, after MSTORE and MSTORE8) | only during `onStep` | no | the S0 vmTrace goldens |
@@ -298,7 +299,9 @@ One `Stack` object and a 64-long array (512 bytes) per frame. The heavy-kernel s
 *(RP-2 note, 2026-12-01, for RP-4 and RP-5.)* B-609 (b864d46f1c) added tracer reads that this table does not list yet:
 StructLogTracer reads `nextState.stack` on every step into a per-frame `FrameSnap` (a copy), and the callTracer reads
 CREATE2 initcode from memory in `onStepStart`, before the opcode is charged. RP-4 re-audits the stack reads (R-10 (d)'s
-line references are stale) and RP-5 the memory read; each adds its row here.
+line references are stale) and RP-5 the memory read; each adds its row here. *(RP-4, 2026-12-02: the stack rows are
+added above. Five tracers read the stack. The `toSeq` and `peek` results are owned `UInt256`s, which is what makes
+StructLogTracer's and VmTracer's retained copies, and PrestateTracer's set of words, safe. rp4-stack-tables.md §3.)*
 
 ## 7. `ProgramState` (`vm/ProgramState.scala`)
 
@@ -472,13 +475,13 @@ cross-checked against an independent source where one exists):
 
 | ID | Case |
 |---|---|
-| W01 | PUSH1..PUSH32 truncated by the end of the code: the missing low-order bytes read as zero, as today (`vm/Program.scala:22-23`) |
+| W01 | PUSH1..PUSH32 truncated by the end of the code: the missing low-order bytes read as zero, as today (`Program.immediate`). go-ethereum right-pads the push data |
 | W02 | DUP then mutate the copy: the source is unchanged |
 | W03 | DUP16, SWAP16, DUPN, SWAPN and EXCHANGE at the depths EIP-8024 allows |
 | W04 | `calcGas`, `stateGasDelta`, `recordReadsBeforeOutOfGas` and `availableInContext` leave the stack bit-identical, for every opcode of every table, on full-range words (GT-2's anchors), over the ETH builders **and the ETC (config, block) matrix** (C14) |
-| W05 | each of the 22 `withError` sites returns the stack it returns today (RP-4 table), over the same matrix |
-| W06 | tracers' `prevState.stack` is the pre-step stack for SLOAD, SSTORE, BALANCE, EXTCODE*, SELFDESTRUCT, MSTORE, MSTORE8, TLOAD, TSTORE and MCOPY (C15), over the same matrix |
-| W07 | EIP-8037 shortfall after `exec`: `nextState.stack` is the pre-instruction stack |
+| W05 | each of the 24 error states returns the stack it returns today (rp4-stack-tables.md §2): the 22 `withError` sites, `VM.scala:329`'s undefined opcode and REVERT's state, over the same matrix. CREATE2's initcode limit leaves the salt under the `Zero` (ETH Shanghai+, ETC Spiral+). VmTracer's `exPush` is asserted on every alpha > 0 row |
+| W06 | tracers' `prevState.stack` is the pre-step stack for SLOAD, SSTORE, BALANCE, EXTCODE*, SELFDESTRUCT, MSTORE, MSTORE8, CALL, CALLCODE, DELEGATECALL and STATICCALL, with AccessListTracer run beside the four golden tracers, over the same matrix (RP-4 §4 row 2) |
+| W07 | EIP-8037 shortfall after `exec`: `nextState.stack` is the pre-instruction stack, for SSTORE and SELFDESTRUCT (the only two that reach it) |
 | W08 | `equals`, `hashCode` and `toString` against StackSpec's `Vector` model over random operation sequences |
 | W09 | growth across 16, 32, …, 1024 words; overflow at `maxSize` |
 | W10 | lenient behaviour as today: pop of an empty stack yields `Zero`; push onto a full stack is ignored |

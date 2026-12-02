@@ -254,8 +254,8 @@ design. It changes `Stack`, `Memory` and every opcode's data flow, so it lands i
 Each slice passes GT-2 and GT-3 on its own. GT-4 measures every slice but gates none.
 
 **DC-8 — What the word stack must preserve** *(added 2026-11-07, from GT-1 part A §6)*.
-- **Peek before pop.** `OpCode.scala` has 64 `stack.pop(...)` sites, and many of them read the *pre-instruction* stack
-  without consuming it:
+- **Peek before pop.** `OpCode.scala` has 64 `.pop(` sites (60 `stack.pop`, 4 chained), and many of them read the
+  *pre-instruction* stack without consuming it:
   - the `varGas` of the memory and copy ops;
   - the `address()` reads of BALANCE, EXTCODE*, SLOAD's `addressAndKey` and `stateGasDelta`;
   - `recordReadsBeforeOutOfGas`;
@@ -264,8 +264,9 @@ Each slice passes GT-2 and GT-3 on its own. GT-4 measures every slice but gates 
 
   `OpCode.execute` runs `calcGas`, then `stateGasDelta`, then `execAndSpendGas` on the same pre-instruction state. The
   word stack must give these sites a read-only peek that leaves the state intact.
-- **Tracers.** `StructLogTracer`, `VmTracer`, `PrestateTracer` and `AccessListTracer` read `prevState.stack` after the
-  step. A ring shared by the old and new state would show them the post-op stack, so tracing must snapshot or copy
+- **Tracers.** `StructLogTracer`, `VmTracer`, `CallTracer`, `PrestateTracer` and `AccessListTracer` read
+  `prevState.stack` after the step, and StructLogTracer and CallTracer also read the live stack in `onStepStart`
+  (RP-4). A ring shared by the old and new state would show them the post-op stack, so tracing must snapshot or copy
   first. `debug_trace*` output stays byte-identical.
 - **Observable behaviour.** `equals`, `hashCode` and `toString` of `Stack` keep their observable behaviour wherever tests
   or tracers rely on it.

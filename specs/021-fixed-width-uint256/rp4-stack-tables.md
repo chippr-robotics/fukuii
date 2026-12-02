@@ -2,8 +2,9 @@
 
 *Produced 2026-12-02 by `beacon` (ETH), read-only, against `fix/b049-s3-wordstack` at S2's tip `0a2e1b756e` (the
 four-limb `UInt256`, S2's hot paths, the `List`-backed `Stack` unchanged). No Scala was changed and nothing was run;
-every row was read from the source by eye. Line numbers are that tree's. The forge section at the end is for forge
-to complete and sign.*
+every row was read from the source by eye. Line numbers are that tree's. forge checked and signed the ETC section
+(§6) the same day. **RP-4 is signed**: beacon and forge SIGN WITH CHANGES. The design-doc corrections of §4 are
+applied, and both reviewers' conditions are in tasks.md T060–T075.*
 
 Inputs: tasks.md T059–T080; plan.md §S3 and the RP-4 row; data-model.md §5–§7 and §9 (W01–W10);
 contracts/word-stack.md §1–§6; research.md R-10; spec.md FR-007, DC-7, DC-8.
@@ -317,55 +318,146 @@ Nothing in the ETH paths is refused. The peek/consume split of §1 is complete f
 
 ---
 
-## 6. forge (ETC): to sign
+## 6. forge (ETC): sign-off
 
-*Facts below are beacon's reading of this tree, for forge to check. The sign line is forge's.*
+*Checked by `forge` on 2026-12-02, read-only, against the same tree (`0a2e1b756e`) and core-geth `master`
+(`core/vm/gas.go`, `gas_table.go`, `instructions.go`, `stack.go`). beacon drafted §6.1 to §6.4, and forge checked
+each fact in them. Where forge changed or added a fact, the text says so.*
 
-### 6.1 Pre-EIP-150 CALL gas read unbounded (C13)
+**Counts checked.** `OC` has 64 `.pop(` sites and 22 `withError` sites, at the lines §1 and §2 give. forge found no
+other `Stack` read in `M/`. Every tracer stack read in §3.1 is at the line given.
 
-- Configs with `subGasCapDivisor = None`: `EvmConfig.scala:151` (Frontier) and `:162` (Homestead); on ETC, blocks
-  below 2,500,000 (EtcForkMatrix `Frontier` at 1,000,000 and `Homestead` at 2,000,000).
-- The word: `OC` 1769 (`getParams`, depth 0). Its consumers: `varGas` 1740 → `gasCap` 1810–1817, which returns `g`
-  unchanged when the divisor is absent; `calcStartGas` 1786 in `exec`. `EvmConfig.gasCap` (446–447) is the identity
-  without a divisor.
-- In place: `varGas` and `ownExecutionCost` read it with `peek(0).toBigInt`; `exec` may consume it but converts with
-  `toBigInt`. `int31At` and `toLong` are forbidden here (F04: 2⁶⁴ + 5 and `MaxValue` on ETC Homestead; O08 with
-  EIP-150).
-- withError sites on this path: 1549, 1550, 1555 (all pre). Nothing in `exec` returns an error.
+### 6.1 Pre-EIP-150 CALL gas, read unbounded (C13): verified
 
-### 6.2 Pre-Phoenix SSTORE
+- The configs with `subGasCapDivisor = None` are `EvmConfig.scala:151` (Frontier) and `:162` (Homestead). On ETC
+  these are blocks below 2,500,000 (`eip150-block-number`, `etc-chain.conf:26`). EtcForkMatrix's `Frontier`
+  (1,000,000) and `Homestead` (2,000,000) fall in that range.
+- The gas word is read at `OC` 1769 (`getParams`, depth 0). It reaches `gasCap` from `varGas` (1740) and from
+  `calcStartGas` (1786, in `exec`). With no divisor, `CallOp.gasCap` (1810) returns `g` unchanged.
+- **Consensus parity with core-geth.** core-geth's `callGas` (`gas.go:37-53`), before EIP-150, returns
+  `ErrGasUintOverflow` for a request of 2⁶⁴ or more, and fukuii returns `OutOfGas` from `calcGas`. Both are
+  exceptional halts that consume the frame's gas, so the outcome is the same. Only the error's name differs, and only
+  in a trace. S3 keeps fukuii's `OutOfGas`. F04 pins it.
+- core-geth reads the word with `stack.Back(0)` in the gas function and pops it in `opCall`, which is the peek/consume
+  split of §1 row 48.
+- The `withError` sites on this path are 1549, 1550 and 1555, all returning the pre stack. 1548 cannot be reached
+  before Atlantis, because no static frame exists before STATICCALL. `exec` returns no error. A depth or balance
+  failure is `InvalidCall`, and its stack is post-pop plus `Zero`.
 
-- Sites: `exec` 874 (CONSUME; on ETC there is no state gas, so no checkpoint and no error after the pop) and `varGas`
-  917 (PEEK). 1011 and 1062 are Amsterdam-only and return without reading the stack on ETC (1009; no recorder).
-- Pre-Phoenix pricing: `amsterdamFreeVarGas` 1042–1043 (`G_sset`/`G_sreset`, no stipend check because
-  `eip2200Enabled` is false); refund 906 (`R_sclear`). Phoenix+: the EIP-2200 stipend check at 1029–1030, inside
-  `varGas`, so its failure is site 4 (330, pre stack). Magneto+: the EIP-2929 access cost at 1045, dispatched by
-  `etcForkForBlockNumber` on the header's block number (C14), not by the builder.
-- withError sites: 319 (static, pre), 330 (OOG, pre). None in `exec`.
+### 6.2 Pre-Phoenix SSTORE: verified, with one fact added
 
-### 6.3 The Olympia opcodes
+- The sites are `exec` at 874 (CONSUME) and `varGas` at 917 (PEEK). On ETC, `stateGasDelta` (1011) returns at its
+  `amsterdamEnabled` guard (1009) without reading the stack. `recordReadsBeforeOutOfGas` (1062) is not called, because
+  ETC has no access recorder.
+- **Added by forge.** EIP-1283 never activates on ETC. `isEip1283Enabled` (1072) keys on `ethFork == Constantinople`.
+  `ethForkForBlockNumber` (`BlockchainConfigForEvm.scala:119`) returns `BeforeByzantium` on every ETC block, because
+  every ETH fork number in `etc-chain.conf` is 10¹⁸. So Agharta prices SSTORE with the legacy rule, as core-geth's
+  Agharta does: Petersburg, with no EIP-1283.
+- Pricing by era:
+  - Frontier to Agharta: `amsterdamFreeVarGas` 1042–1043 (`G_sset`/`G_sreset`), with the refund at 906 (`R_sclear`).
+  - Phoenix on: the EIP-2200 stipend check at 1029–1030, inside `varGas`. Its failure is site 4 (330), which returns
+    the pre stack.
+  - Magneto on: EIP-2929 at 1045, dispatched by `etcForkForBlockNumber` on the header's block number (C14).
+  - Mystique on: EIP-3529's `R_sclear`, taken from the builder's fee schedule.
+- `exec` reads `etcForkForBlockNumber` from the header as well. So a W row that pairs a config with a header at a
+  different block tests a state that cannot occur on the chain. Every ETC row must use an `Era`'s own header.
+- The `withError` sites are 319 (static, Atlantis on, pre stack) and 330 (OOG, pre stack). `exec` has none. ETC has no
+  state gas, so no checkpoint is ever armed (F07).
 
-- `EtcOlympiaOpCodes` (`OC` 177–178) = CLZ, BASEFEE, TLOAD, TSTORE, MCOPY on Spiral's table. BLOBHASH and BLOBBASEFEE
-  are not on it.
-- Pop sites: CLZ via `UnaryOp` (row 1, CONSUME); TLOAD 2094 (CONSUME); TSTORE 2103 (CONSUME); MCOPY 2118 (CONSUME)
-  and 2127 (PEEK). BASEFEE pops nothing.
-- None has a `withError` site of its own; TSTORE's static error is 319 (pre). `stateGasDelta` is 0 on every one (F07),
-  so the checkpoint is never taken on ETC.
+### 6.3 Olympia: the opcodes, and two changed paths that §6.3 left out
+
+- `EtcOlympiaOpCodes` (`OC` 177–178) holds CLZ, BASEFEE, TLOAD, TSTORE and MCOPY, on top of Spiral's table. BLOBHASH
+  and BLOBBASEFEE are not on it, and neither are DUPN, SWAPN and EXCHANGE (0xe6–0xe8). Verified.
+- The pop sites are:
+  - CLZ through `UnaryOp` (row 1, CONSUME);
+  - TLOAD 2094, TSTORE 2103 and MCOPY 2118 (CONSUME);
+  - MCOPY's `varGas` at 2127 (PEEK).
+
+  BASEFEE pops nothing. None of these opcodes has a `withError` site of its own. TSTORE's static error is 319, with
+  the pre stack. `stateGasDelta` is 0 for each of them (F07).
 - MCOPY's `varGas` keeps C9: `calcMemCost(memSize, max(dst, src), size)`, never `UInt256(maxEnd)`.
+- **Added by forge.** `OlympiaConfigBuilder` (`EvmConfig.scala:249-254`) also turns on EIP-7702 and EIP-6780 on ETC
+  (ECIP-1121). Both change paths that run through pop sites:
+  - **EIP-7702**: `delegationAccessCost` reads `to` from `getParams` in `varGas` (1740) and `calcStartGas` (PEEK).
+    `exec` reads the callee's code, after the consume, to warm the delegation target. On ETC these code paths run
+    only at Olympia.
+  - **EIP-6780**: SELFDESTRUCT's `exec` (1893, CONSUME) now branches on `createdInThisTx`. It has no error arm.
 
-### 6.4 W04–W06 over the ETC (config, block) matrix (C14)
+  The Olympia rows of W04 to W06 must include a CALL to a delegated account and SELFDESTRUCT, for both a pre-existing
+  contract and a contract created in the same transaction (condition forge-3).
 
-- The matrix exists: `src/test/scala/com/chipprbots/ethereum/vm/EtcForkMatrix.scala` (Frontier 1,000,000; Homestead
-  2,000,000; EIP-150/160 5,000,000; Atlantis; Agharta; Phoenix; Magneto; Mystique; Spiral; Olympia at test block
-  20,000,000).
-- `withError` sites reachable on ETC: 319, 320, 321, 330, 771 (Atlantis+), 1089, 1104, 1314–1316, 1319, 1329
-  (Spiral+, `eip3860Enabled` at `EvmConfig.scala:233`, including CREATE2's salt-retained stack), 1548–1550, 1555,
-  1876, and `VM.scala:329`. Not reachable on ETC: 346, 1244, 1372, 1569; 1578's error is unreachable on every chain.
-- PEEK rows by ETC era: DELEGATECALL Homestead+; REVERT, STATICCALL, RETURNDATACOPY Atlantis+; EXTCODEHASH, CREATE2,
-  SHL, SHR, SAR Agharta+; CHAINID, SELFBALANCE Phoenix+; PUSH0 Spiral+; the Olympia set at Olympia.
-- W06 on ETC: the same tracer reads as §3.1, including AccessListTracer's CALL-family read (beacon condition 1).
-- Per-frame cost: S8 is re-judged at S3's tip (T078); pre-EIP-150 ETC makes 1024-deep recursion cheap.
+### 6.4 W04–W06 over the ETC (config, block) matrix (C14): verified, with one correction
 
-### 6.5 Sign line
+- The matrix is `src/test/scala/com/chipprbots/ethereum/vm/EtcForkMatrix.scala`, with ten eras. Its `require` fails if
+  the shipped config moves a boundary past one of its picks.
+- The `withError` sites reachable on ETC:
 
-`forge: ____ (SIGN / SIGN WITH CHANGES / REFUSE), date ____, conditions: ____`
+  | Sites | Reachable from |
+  |---|---|
+  | 320, 321, 330, 1089, 1104, 1315, 1316, 1319, 1549, 1550, 1555, 1876, and `VM.scala:329` | Frontier |
+  | 319, 1314, 1548 (static frame) | Atlantis |
+  | 771 | Atlantis |
+  | 1329 | Spiral (`eip3860Enabled`, `EvmConfig.scala:233`), for CREATE and CREATE2 (the salt stays under the `Zero`) |
+
+  Never reachable on ETC: 346, 1244, 1372 and 1569. 1578's error cannot be reached on any chain.
+- **Corrected by forge.** beacon's draft listed CHAINID, SELFBALANCE and PUSH0 as PEEK rows. They pop nothing, so they
+  are era gates for W04's generator, not pop sites. The pop-site rows gated by ETC era are:
+  - DELEGATECALL: Homestead on;
+  - REVERT, STATICCALL and RETURNDATACOPY: Atlantis on;
+  - EXTCODEHASH, CREATE2, SHL, SHR and SAR: Agharta on;
+  - CLZ, TLOAD, TSTORE and MCOPY: Olympia;
+  - the EIP-7702 delegation read in CALL's helpers and the EIP-6780 branch in SELFDESTRUCT: Olympia.
+- An opcode is undefined in an era before its own. Its step there is `VM.scala:329`, with the pre stack and no
+  `onStepStart` or `onStep`. On Olympia, 0x49, 0x4a and 0xe6–0xe8 are undefined. These ETC-undefined bytes are
+  W05's `VM.scala:329` rows on ETC.
+- W06 on ETC reads the tracers as §3.1 does. That includes AccessListTracer's read of the CALL family's callee
+  (beacon's condition 1). `eth_createAccessList` serves ETC from Magneto on.
+- Per-frame cost: S8 is judged again at S3's tip (T078). Before EIP-150, ETC makes 1024-deep recursion cheap.
+
+### 6.5 Where forge differs from beacon
+
+- **W06's list.** In §4 row 2, beacon keeps TLOAD, TSTORE and MCOPY in W06 "as defence". This review takes the main
+  session's correction and drops them. C15 is forge's own condition, and it concerns their results and gas, which F05
+  pins on ETC Olympia. No tracer reads `prevState.stack` for them, and the snapshot is taken for every opcode alike, so
+  a W06 row for them would test nothing more. W04 still covers MCOPY's `varGas` peek.
+- **§2 site 14 against core-geth (Note, trace-only, not S3's to change).** core-geth checks EIP-3860 in the gas
+  function (`gasCreate2Eip3860`, `gas_table.go:330-338`, `stack.Back(2)`). It halts with `ErrGasUintOverflow` on the
+  pre stack, before any pop. fukuii halts with `InitCodeSizeLimit` on post-pop(3) plus `Zero`, and then `.step()`s.
+  The two halts are the same in consensus, because each consumes the frame's gas. Only vmTrace's push and the error
+  text differ. S3 must keep fukuii's stack byte for byte (W05, and the new golden). Aligning it with core-geth would be
+  a separate trace change, outside spec 021.
+- **R-10's citation.** Confirmed: core-geth's `core/vm/stack.go:25-29` is the `sync.Pool` of capacity-16 stacks.
+- Everything else in §1 to §3 holds for ETC as written.
+
+### 6.6 forge's conditions (bind S3; folded into tasks.md T060–T075)
+
+- **forge-1 (C13).** CALL's gas word is read with `peek(0).toBigInt` in `varGas` and `calcStartGas`, and `int31At`
+  and `toLong` are not used anywhere in CALL's gas.
+  - F04 stays green, unchanged, before and after T069 and T070, and gains the Frontier era (CALL and CALLCODE).
+  - A consume-side row is added. On ETC Homestead, a CALL with no value requesting 2³¹+5 gas, with 2³² available,
+    forwards exactly 2³¹+5. A truncating `int31At` in `exec` would forward 5.
+- **forge-2 (pre-Phoenix SSTORE).** W04 and W05 run SSTORE on every era as (config, header) pairs from `EtcForkMatrix`,
+  never on a builder alone. F07 runs again at S3's tip: no checkpoint is ever armed on ETC.
+- **forge-3 (Olympia).** W04 to W06 at Olympia cover:
+  - CLZ, TLOAD, TSTORE and MCOPY;
+  - TSTORE in a static frame (319, pre stack);
+  - a CALL, CALLCODE, DELEGATECALL and STATICCALL to an EIP-7702-delegated account;
+  - SELFDESTRUCT of a pre-existing contract and of one created in the same transaction (EIP-6780).
+- **forge-4 (undefined bytes).** W05's `VM.scala:329` row runs on ETC with bytes that are undefined there:
+  - 0x49, 0x4a and 0xe6 at Olympia;
+  - 0x5c and 0x1e at Spiral;
+  - 0x5f at Mystique.
+
+  The stack is the pre stack. StructLogTracer's entry for that step comes from `FrameSnap`.
+- **forge-5 (the matrix).** Every W04, W05 and W06 row runs on each of the ten eras where its opcode is defined.
+  §6.4's reachability table is the assertion set for W05 on ETC. beacon's condition 8 (static-frame states) applies
+  from ETC Atlantis on.
+- **forge-6 (the new golden).** The CREATE2 `InitCodeSizeLimit` trace golden (beacon's condition 9) is captured on
+  ETC Spiral **and** ETC Olympia, as well as ETH Osaka. It lands in S3's tests-first commit, before the swap. It
+  asserts vmTrace's `0x0` push and a stack 2 shorter than before the step.
+
+### 6.7 Sign line
+
+`forge: SIGN WITH CHANGES, 2026-12-02, conditions: forge-1 to forge-6 (§6.6), and beacon's 1 to 10, which forge
+endorses for ETC. Before T069's commit: the design-doc corrections applied (§4 rows 1–10), and the conditions in
+tasks.md T060–T075.`

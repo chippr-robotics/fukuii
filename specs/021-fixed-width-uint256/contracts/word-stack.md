@@ -1,7 +1,7 @@
 # Contract: the word stack and the frame interfaces around it (spec 021, slice S3)
 
 *Spec 021, Phase 1, 2026-11-07. Scope: `vm/Stack.scala`, and the parts of `vm/ProgramState.scala`, `vm/VM.scala`,
-`vm/OpCode.scala` and the four stack-reading tracers that depend on it. Layout and invariants are in
+`vm/OpCode.scala` and the five stack-reading tracers that depend on it. Layout and invariants are in
 [data-model.md §5–§7](../data-model.md#5-the-word-stack-vmstackscala-slice-s3), and the reasons in
 [research.md R-10](../research.md#r-10-the-word-stack-against-dc-8). `Memory` (slice S4) has its own contract,
 [memory.md](./memory.md).*
@@ -51,9 +51,15 @@ Every mutator returns `Unit`, so a persistent-style use (`val (a, s1) = stack.po
 **Rule V (validate before mutate).**
 - An `exec` reads its operands with §1's accessors, then runs every check whose error state carries the
   pre-instruction stack, and only then calls a mutator.
-- The error paths that carry a post-pop stack today keep it, by keeping today's order of operations. These are
-  RETURNDATACOPY's overflow and CREATE's initcode limit.
-- RP-4's table lists the 22 `withError` sites and the stack each returns. Row W05 asserts them.
+- The error paths that carry a post-pop stack today keep it, by keeping today's order of operations:
+  - RETURNDATACOPY's overflow: post-pop(3);
+  - REVERT's `RevertOccurs` state (not a `withError`): post-pop(2);
+  - the EIP-3860 initcode limit in `CreateOp.exec`: post-pop(3), plus `Zero`, then `.step()`, so pc advances on the
+    halted state. For CREATE (delta 3) the stack ends 2 words shorter. For **CREATE2** (delta 4) the salt **stays
+    under the `Zero`**, so the stack is also 2 shorter, not 3. The exec does `drop(3)` then `push(Zero)`, never
+    `drop(delta)`.
+- RP-4's table (rp4-stack-tables.md §2) lists 24 error states and the stack each returns: the 22 `withError` sites in
+  `OpCode.scala`, the undefined-opcode halt at `VM.scala:329` (pre stack), and REVERT's state. Row W05 asserts all 24.
 
 ## 3. `Stack`: identity and construction
 
@@ -76,19 +82,38 @@ Every mutator returns `Unit`, so a persistent-style use (`val (a, s1) = stack.po
 ## 5. `VM.exec` and the tracers
 
 ```text
+tracer.foreach(_.onStepStart(opCode, state))          // live pre-step stack, as today
+state.env.tracer.foreach(_.onStepStart(opCode, state))
 val traced  = tracer.isDefined || state.env.tracer.isDefined
-val before  = if traced then state.withStack(state.stack.snapshot()) else state
+val before  = if traced then state.withStack(state.stack.snapshot()) else state   // once, before execute
 val after   = opCode.execute(state)
-tracer.foreach(_.onStep(opCode, before, after))
+tracer.foreach(_.onStep(opCode, before, after))         // the same `before` for both hooks
 state.env.tracer.foreach(_.onStep(opCode, before, after))
 ```
 
-`ExecutionTracer.onStep`'s signature does not change. Its contract gains two sentences:
-- `prevState.stack` is a snapshot the tracer may keep.
-- `nextState.stack` is the live stack; it is valid only during `onStep` and must not be retained.
+The hooks' signatures do not change. The `ExecutionTracer` contract gains these sentences:
+- In `onStepStart`, `state.stack` is the live pre-step stack. It is valid during the call only, and it is read-only.
+- `prevState.stack` in `onStep` is a snapshot the tracer may keep.
+- `nextState.stack` is the live stack. It is valid only during `onStep` and must not be retained.
+- A tracer never calls a `Stack` mutator. A grep check in `scripts/spec021/` enforces this for `vm/*Tracer.scala`, or
+  a read-only view type does, and it lands with the swap (T070). The mutators are `private[vm]`, and the tracers live
+  in package `vm`, so the compiler does not prevent it.
+- `toSeq` returns an owned copy, and `peek(i)` and `toSeq` return `UInt256` instances independent of the stack's
+  array. This is load-bearing: StructLogTracer and VmTracer keep `toSeq` results, and PrestateTracer keeps the words
+  in a set. No view over the array may escape.
 
-StructLogTracer, VmTracer, PrestateTracer and AccessListTracer already comply (research R-10 (d)). The S0 trace
-goldens prove that `debug_trace*` and `trace_*` output is byte-identical (DC-8).
+Five tracers read the stack (rp4-stack-tables.md §3.1):
+
+| Tracer | Reads |
+|---|---|
+| StructLogTracer | the structLog `stack` column from `onStepStart`; a `toSeq` copy of `nextState.stack` into `FrameSnap`; SLOAD and SSTORE's key and value from `prevState` and `nextState` |
+| VmTracer | `nextState.stack.toSeq.take(alpha)` (`exPush`), error steps included; MSTORE, MSTORE8 and SSTORE from `prevState` |
+| CallTracer | CREATE and CREATE2's operands from the live stack in `onStepStart`; SELFDESTRUCT's beneficiary from `prevState` |
+| PrestateTracer | the top word of `prevState` for SLOAD, SSTORE, BALANCE, EXTCODE\* and SELFDESTRUCT, kept in a set |
+| AccessListTracer | the top word of `prevState` for SLOAD, SSTORE, BALANCE, EXTCODE\* and SELFDESTRUCT; **the callee at depth 1 for CALL, CALLCODE, DELEGATECALL and STATICCALL** |
+
+All five comply once the snapshot and the copying `toSeq` exist. The S0 trace goldens prove that `debug_trace*` and
+`trace_*` output is byte-identical (DC-8). AccessListTracer (`eth_createAccessList`) has no golden, so W06 runs it.
 
 ## 6. `OpCode.execute`
 
@@ -99,6 +124,26 @@ goldens prove that `debug_trace*` and `trace_*` output is byte-identical (DC-8).
 4. `execAndSpendGas`: Rule V.
 5. On the EIP-8037 shortfall: `stack.rollback()`, then `state.copy(gas = 0).withError(OutOfGas)` (W07). Otherwise
    unchanged.
+
+The checkpoint is armed only here, and only when `stateGas > 0`, which is SSTORE and SELFDESTRUCT on ETH Amsterdam.
+`checkpoint` overwrites any earlier one. `rollback` runs only on step 5's arm, in the same step. If `exec` throws (a
+missing trie node), the frame's `Stack` is discarded with the frame, so a stale checkpoint cannot be observed. It is
+never armed on ETC (F07).
+
+**`CreateOp.execute` and `CallOp.execute`** override `execute`. They are not covered by the checkpoint, and they have
+their own shortfall exits:
+- `CreateOp.execute`: static, underflow, overflow and out-of-gas checks, each returning the pre stack. Then, inside
+  `exec`, the EIP-3860 initcode limit (post-pop(3) plus `Zero`, §2) and the EIP-8037 shortfall, which returns the
+  **pre** stack.
+- `CallOp.execute`: static, underflow, overflow and out-of-gas checks, then the EIP-8037 shortfall, then the
+  out-of-gas check after `chargeStateGas`. Each returns the pre stack.
+
+They need no checkpoint because nothing is mutated before those exits:
+- `CreateOp.exec` reads endowment, inOffset, inSize and CREATE2's salt by **peek**. On the 3860 arm it does `drop(3)`
+  then `push(Zero)`. Before the shortfall check it mutates nothing. The drop of all `delta` words and the result push
+  come only after that check, and the salt is read once by peek and consumed after it.
+- CALL's `getParams` splits into a peek form, used by `varGas`, `callTarget`, `recordCallTargets`, `ownExecutionCost`
+  and the `execute` checks, and a consume form for `exec`.
 
 Fork dispatch, the opcode tables (`EtcOlympiaOpCodes`, `OsakaOpCodes`, `AmsterdamOpCodes` and their peers),
 `forBlock` and `forTimestamp` are untouched (forge S5). Row F06's opcode-table golden, captured in S0, tests this
