@@ -1039,14 +1039,13 @@ class RpcApiTests extends AnyFlatSpec with Matchers with Logger:
     val workResponse: EthGetWork = service.ethGetWork().send()
     val pendingBlockR: Block = service.ethGetBlockByNumber(pendingBlock, false).send().getBlock
 
+    // the pending block is built on the head, one per head (B-624, B-652), with or without an etherbase
     pendingBlockR.getNumber.asBigInt shouldEqual currentBlock.getNumber.asBigInt + 1
 
-    Thread.sleep(2000)
-
-    val workResponse1: EthGetWork = service.ethGetWork().send()
-    val pendingBlockR1: Block = service.ethGetBlockByNumber(pendingBlock, false).send().getBlock
-    (workResponse.getCurrentBlockHeaderPowHash should not).equal(workResponse1.getCurrentBlockHeaderPowHash)
-    (pendingBlockR.getTimestamp.asBigInt should not).equal(pendingBlockR1.getTimestamp.asBigInt)
+    // the private net runs on the shipped default coinbase, which no one owns: no work is given until an etherbase
+    // is set, as core-geth refuses to mine without one (B-648)
+    workResponse.hasError shouldBe true
+    workResponse.getError.getMessage shouldEqual "no mining work available yet"
 
     val submitResponse: EthSubmitWork =
       service.ethSubmitWork(currentBlock.getNonceRaw, currentBlock.getHash, currentBlock.getHash).send()

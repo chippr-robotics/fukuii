@@ -809,14 +809,31 @@ object TransactionHistoryServiceBuilder:
   */
 trait PendingSourceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
-    PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EngineApiBuilder =>
+    PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EngineApiBuilder &
+    EventTopicsBuilder & SyncControllerRefBuilder & SecureRandomBuilder & InstanceConfigProvider =>
+
+  /** Whether the node is syncing, as `eth_syncing` says it (B-649): the PoW pending block builds nothing while it is,
+    * and `eth_getWork` gives no work. One probe for both, which keeps its answer for a second.
+    */
+  lazy val syncingProbe: SyncingProbe = SyncingProbe.fromController(syncController, classicSystem.toTyped.scheduler)
+
+  /** The work notifier's client context (spec 030 FR-044); a profile that does not load stops the start, whatever the
+    * protocol: `pendingSource` reads it first.
+    */
+  lazy val workNotifyTls: org.apache.pekko.http.scaladsl.HttpsConnectionContext =
+    com.chipprbots.ethereum.tls.OutboundTls
+      .forSite(instanceConfig.config, "mining.notify-tls-profile", secureRandom)
+      .fold(e => throw new IllegalStateException(e.message), com.chipprbots.ethereum.tls.OutboundTls.pekkoHttpsContext)
 
   lazy val pendingSource: PendingSource =
     import com.chipprbots.ethereum.consensus.mining.Protocol
     import com.chipprbots.ethereum.consensus.mining.ifEthash
+    val notifyTls = workNotifyTls
     miningConfig.protocol match
       case Protocol.PoW | Protocol.MockedPow | Protocol.RestrictedPoW =>
         mining.ifEthash[PendingSource](ethash =>
+          // B-652, core-geth's worker: a block is built on every new head the importer announces, and kept as the
+          // pending snapshot; nothing is built while the node is syncing (B-649)
           new PoWPendingSource(
             blockchainReader,
             ethash,
@@ -826,7 +843,10 @@ trait PendingSourceBuilder:
             coinbaseProvider,
             classicSystem,
             blockchainConfig,
-            IORuntime.global
+            IORuntime.global,
+            blockTopic = Some(blockTopic),
+            syncing = syncingProbe,
+            workNotifyTls = notifyTls
           )
         )(PendingSource.Unavailable)
       // B-624: go-ethereum >= 1.14's `Miner.getPending`: a block built on demand on the head by the Engine API's own
@@ -937,13 +957,11 @@ trait EthMiningServiceBuilder:
     syncController,
     this,
     coinbaseProvider,
-    classicSystem,
-    // the work is the pending block: the same one the `pending` tag shows (B-624)
+    // the work is the pending block: the same one the `pending` tag shows (B-624); it tells the notify URLs of each new
+    // one (B-652)
     pendingSource,
-    // the work notifier's client context (spec 030 FR-044); a profile that does not load stops the start
-    com.chipprbots.ethereum.tls.OutboundTls
-      .forSite(instanceConfig.config, "mining.notify-tls-profile", secureRandom)
-      .fold(e => throw new IllegalStateException(e.message), com.chipprbots.ethereum.tls.OutboundTls.pekkoHttpsContext)
+    // no work while the node is syncing (B-649)
+    syncingProbe
   )
 
 /** The node's one gas price oracle (go-ethereum `eth/gasprice`), shared by eth_gasPrice, eth_maxPriorityFeePerGas,

@@ -8,10 +8,15 @@ import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 import cats.syntax.parallel.*
 
+import scala.annotation.unused
 import scala.concurrent.duration.*
 
+import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.Millis
+import org.scalatest.time.Seconds
+import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
@@ -23,17 +28,26 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 /** B-624: the mechanics every pending block source shares ([[HeadBoundPendingSource]]): one block for a head, built
   * once for the callers that ask at once, built again when the head moves or, with a `ttl`, when it is that old, and
-  * never another block in its place when there is none.
+  * never another block in its place when there is none. B-652: a source that serves its last block (core-geth's pending
+  * snapshot) builds on a head it is told of, keeps the last block while the next is built, and tells of each new one;
+  * the work `eth_getWork` is given is never that last block.
   */
-class PendingSourceSpec extends AnyFlatSpec with Matchers:
+class PendingSourceSpec extends AnyFlatSpec with Matchers with Eventually:
 
   implicit val runtime: IORuntime = IORuntime.global
 
-  /** A chain of one block, a clock the test sets, and a source whose builds are counted. */
+  implicit override val patienceConfig: PatienceConfig =
+    PatienceConfig(timeout = Span(5, Seconds), interval = Span(25, Millis))
+
+  /** A chain of one block, a clock the test sets, and a source whose builds are counted. `snapshot` makes the source
+    * one that serves its last block (B-652).
+    */
   private class Setup(
       ttl: FiniteDuration = 0.seconds,
       buildTime: FiniteDuration = 0.seconds,
-      readerWait: FiniteDuration = 5.seconds
+      readerWait: FiniteDuration = 5.seconds,
+      snapshot: Boolean = false,
+      snapshotWait: FiniteDuration = 5.seconds
   ) extends EphemBlockchainTestSetup:
     val weight: ChainWeight = ChainWeight.totalDifficultyOnly(1)
     val head: Block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)
@@ -42,7 +56,11 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers:
     @volatile var clock: Long = 0L
     @volatile var buildFails: Boolean = false
     @volatile var notBuilt: Option[String] = None
+    @volatile var buildDelay: FiniteDuration = buildTime
+    // whether a block built on the head is still the one to serve (what it was built for has not changed: the etherbase)
+    @volatile var blockIsCurrent: Boolean = true
     val builds = new AtomicInteger(0)
+    val told = new AtomicInteger(0)
 
     val world: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
@@ -55,29 +73,44 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers:
     )
 
     /** A block on the head now; each build is told from the others by its extra data. */
-    val source: HeadBoundPendingSource =
-      new HeadBoundPendingSource(blockchainReader, ttl, runtime, readerWait, () => clock):
-        protected def build: IO[Either[String, HeadBoundPendingSource.Built]] =
-          IO.defer {
-            val n = builds.incrementAndGet()
-            val parent = blockchainReader.getBestBlockHeader.getOrElse(throw new IllegalStateException("no head"))
-            val generation = blockchainReader.headGeneration
-            val pendingHeader =
-              parent.copy(number = parent.number + 1, parentHash = parent.hash, extraData = ByteString(s"build $n"))
-            val built = HeadBoundPendingSource.Built(
-              parent.hash,
-              generation,
-              PendingBlockAndState(PendingBlock(Block(pendingHeader, BlockBody.empty), Nil), world)
-            )
-            IO.sleep(buildTime) *>
-              (if buildFails then IO.raiseError(new RuntimeException("the build failed"))
-               else IO.pure(notBuilt.toLeft(built)))
-          }
+    class TestSource
+        extends HeadBoundPendingSource(blockchainReader, ttl, runtime, readerWait, () => clock, snapshotWait):
+      override protected def servesLastSnapshot: Boolean = snapshot
+      override protected def isCurrent(@unused built: HeadBoundPendingSource.Built): Boolean = blockIsCurrent
+      override protected def onNewTemplate(@unused built: HeadBoundPendingSource.Built): Unit = told.incrementAndGet()
+
+      /** What the owner of a source does when the chain tells it of a new head. */
+      def tellHeadMoved(): Unit = headMoved()
+
+      protected def build: IO[Either[String, HeadBoundPendingSource.Built]] =
+        IO.defer {
+          // the head is read before the build is counted: a test that sees the count knows which head it is on
+          val parent = blockchainReader.getBestBlockHeader.getOrElse(throw new IllegalStateException("no head"))
+          val generation = blockchainReader.headGeneration
+          val n = builds.incrementAndGet()
+          val pendingHeader =
+            parent.copy(number = parent.number + 1, parentHash = parent.hash, extraData = ByteString(s"build $n"))
+          val built = HeadBoundPendingSource.Built(
+            parent.hash,
+            generation,
+            PendingBlockAndState(PendingBlock(Block(pendingHeader, BlockBody.empty), Nil), world)
+          )
+          IO.sleep(buildDelay) *>
+            (if buildFails then IO.raiseError(new RuntimeException("the build failed"))
+             else IO.pure(notBuilt.toLeft(built)))
+        }
+
+    val source: TestSource = new TestSource
 
     /** The head moves to a block on it. */
     def moveHead(): Unit =
-      val next = head.copy(header = head.header.copy(number = head.header.number + 1, parentHash = head.header.hash))
+      val current = blockchainReader.getBestBlock.getOrElse(head)
+      val next =
+        current.copy(header = current.header.copy(number = current.header.number + 1, parentHash = current.header.hash))
       blockchainWriter.save(next, Nil, weight, true)
+
+    /** The extra data of the pending block now, which says which build made it. */
+    def peeked: Option[ByteString] = source.peek().map(_.block.header.extraData)
 
   "A pending source" should "build one block for a head, and give it to every reader" taggedAs (
     UnitTest,
@@ -174,8 +207,238 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers:
     builds.get shouldBe 1
     source.pending() shouldBe joined.toOption
 
+  it should "tell of a block once, when it is built, and not when it is read (B-638)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup:
+    source.pending().isDefined shouldBe true
+    told.get shouldBe 1
+    source.pending()
+    source.peek()
+    source.template.unsafeRunSync().isRight shouldBe true
+    told.get shouldBe 1
+
+    moveHead()
+    source.pending().isDefined shouldBe true
+    told.get shouldBe 2
+    // a build that makes no block tells of none
+    moveHead()
+    notBuilt = Some("the head is still being moved")
+    source.pending() shouldBe None
+    told.get shouldBe 2
+
+  // B-652: core-geth's pending snapshot, which `pending()` is none before the first build and is never none after
+  "A source that serves its last block" should "answer none before its first block is built, and build it for a reader" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(snapshot = true):
+    notBuilt = Some("the node is syncing")
+    source.peek() shouldBe None
+    source.pending() shouldBe None
+    source.template.unsafeRunSync() shouldBe Left("the node is syncing")
+
+    notBuilt = None
+    source.pending().isDefined shouldBe true
+    builds.get shouldBe 3
+
+  it should "keep the block the head has left, and serve it while the next is built" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(snapshot = true, snapshotWait = 100.millis):
+    val first: PendingBlockAndState = source.pending().getOrElse(fail("no pending block"))
+    moveHead()
+    buildDelay = 800.millis
+
+    // the head has left it, and no reader is given none: not the one that does not wait, nor the ones that wait for the
+    // next block for a while and are given the last one when it does not come
+    source.peek() shouldBe Some(first.pendingBlock)
+    source.pending() shouldBe Some(first)
+    source.template.unsafeRunSync() shouldBe Right(first)
+    // the readers joined the one build they began, as they do for a head with no block
+    builds.get shouldBe 2
+
+    // and the next block is the one served when it is built
+    eventually(peeked shouldBe Some(ByteString("build 2")))
+    source.pending().map(_.pendingBlock.block.header.extraData) shouldBe Some(ByteString("build 2"))
+    builds.get shouldBe 2
+    told.get shouldBe 2
+
+  it should "serve the new block to a reader that comes while it is built, if it is built within the wait" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(snapshot = true, snapshotWait = 5.seconds):
+    val first: PendingBlockAndState = source.pending().getOrElse(fail("no pending block"))
+    moveHead()
+    buildDelay = 150.millis
+    val second: PendingBlockAndState = source.pending().getOrElse(fail("no pending block"))
+    second should not be first
+    second.pendingBlock.block.header.extraData shouldBe ByteString("build 2")
+
+  it should "serve the last block, and not none, when the next cannot be built" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(
+    snapshot = true
+  ):
+    val first: PendingBlockAndState = source.pending().getOrElse(fail("no pending block"))
+    moveHead()
+
+    // the head is not settled, or the node is syncing: the block is not made, and the last one stays
+    notBuilt = Some("the node is syncing")
+    source.pending() shouldBe Some(first)
+    source.template.unsafeRunSync() shouldBe Right(first)
+    source.peek() shouldBe Some(first.pendingBlock)
+
+    // the build fails: the same, and the failure is not what a reader is given
+    notBuilt = None
+    buildFails = true
+    source.pending() shouldBe Some(first)
+    source.template.unsafeRunSync() shouldBe Right(first)
+
+    buildFails = false
+    source.pending() should not be Some(first)
+
+  it should "build on a head it is told of, with no reader asking, and keep that block" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(snapshot = true):
+    val first: PendingBlockAndState = source.pending().getOrElse(fail("no pending block"))
+    builds.get shouldBe 1
+
+    moveHead()
+    source.tellHeadMoved()
+    eventually(peeked shouldBe Some(ByteString("build 2")))
+    builds.get shouldBe 2
+    told.get shouldBe 2
+    // the block is on the head now, and a reader is given it with no build
+    source.pending().map(_.pendingBlock.block.header.extraData) shouldBe Some(ByteString("build 2"))
+    source.pending() should not be Some(first)
+    builds.get shouldBe 2
+
+    // told again with the head where it is: nothing is built
+    source.tellHeadMoved()
+    source.tellHeadMoved()
+    source.template.unsafeRunSync().isRight shouldBe true
+    builds.get shouldBe 2
+
+  it should "build again when told of a head while it builds on the one before" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(
+    snapshot = true
+  ):
+    buildDelay = 300.millis
+    source.tellHeadMoved()
+    // the first build has read the head it builds on
+    eventually(builds.get shouldBe 1)
+    moveHead()
+    source.tellHeadMoved()
+    source.tellHeadMoved()
+
+    // one more build, on the head the first did not see: the two that were told while it ran are one
+    eventually(peeked shouldBe Some(ByteString("build 2")))
+    builds.get shouldBe 2
+    told.get shouldBe 2
+    source.pending().map(_.pendingBlock.block.header.number) shouldBe
+      Some(blockchainReader.getBestBlockHeader.map(_.number + 1).get)
+
+  // forge's review of B-652: `work`, which eth_getWork is given, is the block built on the head now and for what the node
+  // mines for now, never the last block a snapshot source keeps for the readers of `pending`
+  "The work of a source" should "be the block built on the head, built for a miner that finds none, and the one block for the readers of pending" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup:
+    val first: PendingBlockAndState = source.work.unsafeRunSync().toOption.getOrElse(fail("no work"))
+    builds.get shouldBe 1
+    source.work.unsafeRunSync() shouldBe Right(first)
+    source.pending() shouldBe Some(first)
+    source.template.unsafeRunSync() shouldBe Right(first)
+    builds.get shouldBe 1
+
+    // the head moves: the block of the head that was left is no work
+    moveHead()
+    val second: PendingBlockAndState = source.work.unsafeRunSync().toOption.getOrElse(fail("no work"))
+    second should not be first
+    builds.get shouldBe 2
+
+  it should "never be the last block of a source that serves its last block, while the next is built" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(snapshot = true, snapshotWait = 100.millis, readerWait = 400.millis):
+    val first: PendingBlockAndState = source.pending().getOrElse(fail("no pending block"))
+    moveHead()
+    buildDelay = 3.seconds
+
+    // the readers of pending wait for the snapshot wait, and are given the last block
+    source.pending() shouldBe Some(first)
+    source.template.unsafeRunSync() shouldBe Right(first)
+    // a miner waits for the reader wait, and is given none: not the block of the head that was left
+    source.work.unsafeRunSync().isLeft shouldBe true
+    // the readers joined the one build, and so did the miner
+    builds.get shouldBe 2
+    peeked shouldBe Some(ByteString("build 1"))
+
+    // the build goes on, and the next call of the miner is given its block
+    eventually(
+      source.work.unsafeRunSync().toOption.map(_.pendingBlock.block.header.extraData) shouldBe Some(
+        ByteString("build 2")
+      )
+    )
+    builds.get shouldBe 2
+    peeked shouldBe Some(ByteString("build 2"))
+
+  it should "be none where the next block is not made, and the fault of a build, and not the last block" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(snapshot = true):
+    val first: PendingBlockAndState = source.pending().getOrElse(fail("no pending block"))
+    moveHead()
+
+    // the head is not settled, or the node is syncing: the readers of pending are given the last block, a miner none
+    notBuilt = Some("the node is syncing")
+    source.work.unsafeRunSync() shouldBe Left("the node is syncing")
+    source.pending() shouldBe Some(first)
+
+    // the build fails: the fault is raised to the miner, as it is for a source with no last block
+    notBuilt = None
+    buildFails = true
+    source.work.attempt.unsafeRunSync().left.map(_.getMessage) shouldBe Left("the build failed")
+    source.pending() shouldBe Some(first)
+
+    buildFails = false
+    source.work.unsafeRunSync().isRight shouldBe true
+    source.work.unsafeRunSync().toOption should not be Some(first)
+
+  it should "be none for a block that is no longer the one to serve when its build ends, and be it again once it is" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(snapshot = true):
+    // the block is built for what the node mines for no longer: the etherbase was changed while it was built
+    blockIsCurrent = false
+    source.work.unsafeRunSync().isLeft shouldBe true
+    builds.get shouldBe 1
+    // the readers of pending have it, and no other block is built for the miner's sake
+    peeked shouldBe Some(ByteString("build 1"))
+
+    blockIsCurrent = true
+    source.work.unsafeRunSync().toOption.map(_.pendingBlock.block.header.extraData) shouldBe Some(
+      ByteString("build 1")
+    )
+    builds.get shouldBe 1
+
+  it should "be none for a miner that waits too long, and be the block the build went on to make for the next call" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(buildTime = 1000.millis, readerWait = 100.millis):
+    source.work.unsafeRunSync().isLeft shouldBe true
+    builds.get shouldBe 1
+    // the build under way is joined, not begun again
+    eventually(source.work.unsafeRunSync().isRight shouldBe true)
+    builds.get shouldBe 1
+
   "A node with no pending source" should "have no pending block, and no work" taggedAs (UnitTest, RPCTest) in {
     PendingSource.Unavailable.peek() shouldBe None
     PendingSource.Unavailable.pending() shouldBe None
     PendingSource.Unavailable.template.unsafeRunSync().isLeft shouldBe true
+    PendingSource.Unavailable.work.unsafeRunSync().isLeft shouldBe true
   }

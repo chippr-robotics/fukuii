@@ -4,7 +4,6 @@ import java.time.Duration
 import java.util.Date
 import java.util.concurrent.atomic.AtomicReference
 
-import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
 import org.apache.pekko.util.ByteString
 
@@ -13,6 +12,8 @@ import cats.effect.IO
 import scala.annotation.unused
 import scala.collection.concurrent.Map as ConcurrentMap
 import scala.collection.concurrent.TrieMap
+import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.FiniteDuration
 
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
@@ -37,13 +38,23 @@ import com.chipprbots.ethereum.utils.Logger
 
 object EthMiningService:
 
-  /** What `eth_getWork` answers while the head is moved and no block could be built on a settled one (spec 018 B-293):
-    * geth's and core-geth's words for work not there yet, which pool software takes as passing.
+  /** What `eth_getWork` answers while the head is moved and no block could be built on a settled one (spec 018 B-293),
+    * while the node is syncing (B-649) and while it has no etherbase (B-648): geth's and core-geth's words for work not
+    * there yet, which pool software takes as passing.
     */
   val NoWorkYet: String = "no mining work available yet"
 
-  /** Why there is no work on a node whose pending block is not proof-of-work (an Engine-API node). */
-  private[jsonrpc] val NoProofOfWork: String = "this node's pending block is not proof-of-work"
+  /** The coinbase of a pending block built while no etherbase is set (B-648): work for it is refused. */
+  private[jsonrpc] val ZeroCoinbase: ByteString = ByteString(new Array[Byte](20))
+
+  /** Why there is no work on a node with no etherbase (B-648): core-geth's "Refusing to mine without etherbase", in the
+    * words of this node's two ways of setting one. Logged, not sent: the pool is told [[NoWorkYet]].
+    */
+  private[jsonrpc] val NoEtherbase: String =
+    "Refusing to give mining work without an etherbase: set mining.coinbase or call miner_setEtherbase"
+
+  /** How often the refusal for want of an etherbase is logged at most: a pool asks for work several times a second. */
+  private[jsonrpc] val NoEtherbaseLogEvery: FiniteDuration = 1.minute
 
   private val Two256: BigInt = BigInt(2).pow(256)
 
@@ -54,6 +65,17 @@ object EthMiningService:
   def workTarget(difficulty: BigInt): ByteString =
     val bytes = ByteString(ByteUtils.bigIntToUnsignedByteArray(Two256 / difficulty))
     ByteUtils.padLeft(bytes, 32).takeRight(32)
+
+  /** The work package of a template: what `eth_getWork` answers and the notify URLs are posted (core-geth's
+    * `makeWork`): the hash of the header without its nonce, the seed of its epoch, the target and its number.
+    */
+  def workPackage(header: BlockHeader, ecip1099BlockNumber: Long): WorkNotifier.WorkPackage =
+    WorkNotifier.WorkPackage(
+      powHeaderHash = ByteString(kec256(BlockHeader.getEncodedWithoutNonce(header))),
+      dagSeed = EthashUtils.seed(header.number.value.toLong, ecip1099BlockNumber),
+      target = workTarget(header.difficulty.value),
+      blockNumber = header.number.value
+    )
 
   case class GetMiningRequest()
   case class GetMiningResponse(isMining: Boolean)
@@ -91,7 +113,16 @@ object EthMiningService:
   case class SetEtherbaseResponse(success: Boolean)
 
 /** The mining RPC. The work it gives is the pending block of the node ([[PendingSource]], B-624): the pool's
-  * transactions and the ommers pool's ommers are the source's, which builds it once for a head.
+  * transactions and the ommers pool's ommers are the source's, which builds it on each new head, and tells the notify
+  * URLs of it (B-652).
+  *
+  * It gives work only to a node that has an etherbase (B-648) and is not syncing (B-649), as core-geth does.
+  *
+  * @param syncing
+  *   whether the node is syncing, as `eth_syncing` says it; a node that is never taken as syncing is the default of a
+  *   test
+  * @param nanoTime
+  *   the clock of the log of a refusal for want of an etherbase
   */
 class EthMiningService(
     blockchainReader: BlockchainReader,
@@ -100,10 +131,9 @@ class EthMiningService(
     syncingController: TypedActorRef[SyncController.Command],
     configBuilder: BlockchainConfigBuilder,
     coinbaseProvider: CoinbaseProvider,
-    system: ActorSystem,
     pendingSource: PendingSource,
-    workNotifyTls: org.apache.pekko.http.scaladsl.HttpsConnectionContext =
-      com.chipprbots.ethereum.tls.OutboundTls.pekkoHttpsContext(javax.net.ssl.SSLContext.getDefault)
+    syncing: SyncingProbe = SyncingProbe.Never,
+    nanoTime: () => Long = () => System.nanoTime()
 ) extends Logger:
   import configBuilder.*
   import EthMiningService.*
@@ -111,9 +141,8 @@ class EthMiningService(
   val hashRate: ConcurrentMap[ByteString, (BigInt, Date)] = new TrieMap[ByteString, (BigInt, Date)]()
   val lastActive = new AtomicReference[Option[Date]](None)
 
-  // The work package last told to the notify URLs: the work is one block for a head now, and a miner that asks again
-  // is given the same one, which is not told again (core-geth's notifyWork runs once for each new work)
-  private val lastNotified = new AtomicReference[ByteString](ByteString.empty)
+  // when the refusal for want of an etherbase was last logged, by `nanoTime`
+  private val noEtherbaseLoggedAt = new AtomicReference[Option[Long]](None)
 
   def getMining(@unused req: GetMiningRequest): ServiceResponse[GetMiningResponse] =
     mining.ifEthash[ServiceResponse[GetMiningResponse]] { ethash =>
@@ -132,62 +161,80 @@ class EthMiningService(
   def submitWork(req: SubmitWorkRequest): ServiceResponse[SubmitWorkResponse] = workSubmitted(req)
 
   // The work is the pending block (B-624; core-geth: the block handed to `Seal` is the worker's pending block): the one
-  // block built on the head, which the `pending` tag shows too. Built once for a head, and again after
-  // `mining.recommit-interval` where that is set, not on every call. `eth_submitWork` finds it in the generator's cache
-  // by its header hash, as it found each of the blocks built on every call. How it is built on the head read under its
-  // generation (spec 018 B-293) is the source's.
+  // block built on each head, which the `pending` tag shows too, and again after `mining.recommit-interval` where that is
+  // set, not on every call. `eth_submitWork` finds it in the generator's cache by its header hash, as it found each of
+  // the blocks built on every call. How it is built on the head read under its generation (spec 018 B-293), and the
+  // notify URLs told of it once for each new template (B-652, core-geth's `notifyWork`), is the source's.
   private def workFor(@unused req: GetWorkRequest): ServiceResponse[GetWorkResponse] =
-    mining.ifEthash { ethash =>
+    mining.ifEthash[ServiceResponse[GetWorkResponse]] { _ =>
       PoWMiningMetrics.recordGetWork()
-      reportActive()
-      // An Engine-API (proof-of-stake) node runs on the PoW mining infrastructure (its `mining` is Ethash's), but its
-      // pending block is a proof-of-stake block (B-624, EnginePendingSource): there is no work to seal, and go-ethereum
-      // has no eth_getWork after the merge. Answered before anything is built (beacon review), as such a node answered
-      // before it had a pending block.
-      val template =
-        if pendingSource.servesWork then pendingSource.template
-        else IO.pure(Left(EthMiningService.NoProofOfWork))
-      template
-        .map {
-          case Left(EthMiningService.NoProofOfWork) =>
-            Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
-          case Left(why) =>
-            log.info("No work is given: {}", why)
-            Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
-          case Right(PendingBlockAndState(pb, _)) =>
-            val powHeaderHash = ByteString(kec256(BlockHeader.getEncodedWithoutNonce(pb.block.header)))
-            val dagSeed = EthashUtils
-              .seed(
-                pb.block.header.number.value.toLong,
-                blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
-              )
-            val target = EthMiningService.workTarget(pb.block.header.difficulty.value)
-            val blockNumber = pb.block.header.number.value
-            val workResponse = GetWorkResponse(powHeaderHash, dagSeed, target, blockNumber)
-            // only for work that is kept, and that is new
-            val notifyUrls = ethash.config.generic.notifyUrls
-            if notifyUrls.nonEmpty && lastNotified.getAndSet(powHeaderHash) != powHeaderHash then
-              WorkNotifier.notify(
-                notifyUrls,
-                WorkNotifier.WorkPackage(powHeaderHash, dagSeed, target, blockNumber),
-                workNotifyTls
-              )(using system)
-            Right(workResponse)
-        }
-        .handleErrorWith {
-          // only the missing best block (forge): another fault of the build is raised as it was
-          case _: com.chipprbots.ethereum.consensus.pow.miners.SettledHeadBuild.NoBestBlock =>
-            log.error("Getting current best block failed")
-            IO.pure(Left(JsonRpcError.InternalError))
-          case other => IO.raiseError(other)
+      if !pendingSource.servesWork then
+        // An Engine-API (proof-of-stake) node runs on the PoW mining infrastructure (its `mining` is Ethash's), but its
+        // pending block is a proof-of-stake block (B-624, EnginePendingSource): there is no work to seal, and go-ethereum
+        // has no eth_getWork after the merge. Answered before anything is built (beacon review), as such a node answered
+        // before it had a pending block.
+        reportActive()
+        IO.pure(Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet)))
+      else if coinbaseProvider.ownBlocksEtherbase(miningEnabled = false).isEmpty then
+        // core-geth refuses to mine without an etherbase, and gives no work (B-648): no one is to be paid for a block
+        // found for the shipped default, which no one owns, or the zero address. Only an etherbase the operator set
+        // counts, whether or not the built-in miner runs (the user's decision, 2026-12-02). Not counted as a miner
+        // being active.
+        warnNoEtherbase()
+        IO.pure(Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet)))
+      else
+        syncing.isSyncing.flatMap {
+          case true =>
+            // core-geth's commitWork returns early while its downloader syncs, and OpenEthereum answers no_work (B-649)
+            IO(log.debug("No work is given while the node is syncing")).as(
+              Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+            )
+          case false =>
+            reportActive()
+            pendingSource.work
+              .map {
+                case Left(why) =>
+                  log.info("No work is given: {}", why)
+                  Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+                case Right(PendingBlockAndState(pb, _)) =>
+                  val work =
+                    EthMiningService.workPackage(
+                      pb.block.header,
+                      blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+                    )
+                  Right(GetWorkResponse(work.powHeaderHash, work.dagSeed, work.target, work.blockNumber))
+              }
+              .handleErrorWith {
+                // only the missing best block (forge): another fault of the build is raised as it was
+                case _: com.chipprbots.ethereum.consensus.pow.miners.SettledHeadBuild.NoBestBlock =>
+                  log.error("Getting current best block failed")
+                  IO.pure(Left(JsonRpcError.InternalError))
+                case other => IO.raiseError(other)
+              }
         }
     }(IO.pure(Left(JsonRpcError.MiningIsNotEthash)))
+
+  // the refusal for want of an etherbase, logged once a minute: a pool asks for work several times a second
+  private def warnNoEtherbase(): Unit =
+    val now = nanoTime()
+    val last = noEtherbaseLoggedAt.get
+    val due = last.forall(at => now - at >= EthMiningService.NoEtherbaseLogEvery.toNanos)
+    if due && noEtherbaseLoggedAt.compareAndSet(last, Some(now)) then log.warn(EthMiningService.NoEtherbase)
 
   private def workSubmitted(req: SubmitWorkRequest): ServiceResponse[SubmitWorkResponse] =
     mining.ifEthash[ServiceResponse[SubmitWorkResponse]] { ethash =>
       reportActive()
       IO {
         ethash.blockGenerator.getPrepared(req.powHeaderHash) match
+          case Some(pendingBlock) if pendingBlock.block.header.beneficiary == EthMiningService.ZeroCoinbase =>
+            // a pending block built while no etherbase was set pays the zero address; it is never handed out as work,
+            // and core-geth's works map holds only blocks its miner sealed for an etherbase (forge review of B-652)
+            log.warn(
+              "Work submitted for block {} with no etherbase (sealhash {}): refused",
+              pendingBlock.block.header.number,
+              ByteStringUtils.hash2string(req.powHeaderHash)
+            )
+            Right(SubmitWorkResponse(false))
           case Some(pendingBlock) =>
             import pendingBlock.*
             val sealedHeader = block.header.copy(nonce = req.nonce, mixHash = BlockHash(req.mixHash))

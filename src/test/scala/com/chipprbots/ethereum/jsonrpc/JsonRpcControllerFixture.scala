@@ -152,6 +152,11 @@ class JsonRpcControllerFixture(implicit
       .expects()
       .returns(null)
       .anyNumberOfTimes()
+    // eth_submitWork checks the seal first (B-621): the controller tests record the calls, so every seal passes
+    (() => v.blockHeaderValidator)
+      .expects()
+      .returns(com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed.blockHeaderValidator)
+      .anyNumberOfTimes()
     v
 
   override lazy val mining: TestMining = buildTestMining()
@@ -216,7 +221,6 @@ class JsonRpcControllerFixture(implicit
     syncingController.ref.toTyped[com.chipprbots.ethereum.blockchain.sync.SyncController.Command],
     this,
     coinbaseProvider,
-    system,
     pendingSource
   )
 

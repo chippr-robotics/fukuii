@@ -200,6 +200,34 @@ class EthBlocksServiceSpec
       .unsafeRunSync()
       .map(_.oldestBlock) shouldEqual Right(blockToRequest.header.number.value)
 
+  // B-651, core-geth `setAsPending`: the pending header is marshalled as the pending block is, its hash, nonce and miner
+  // nulled and the rest kept; it is null only when there is no pending block at all
+  it should "answer eth_getHeaderByNumber for pending with the pending header, its hash, nonce and miner null (B-651)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    override def pendingSource: PendingSource =
+      FixedPendingSource(PendingBlockAndState(PendingBlock(blockToRequest, Nil), fakeWorld))
+
+    val response: HeaderByNumberResponse =
+      ethBlocksService.getHeaderByNumber(HeaderByNumberRequest(BlockParam.Pending)).unsafeRunSync().toOption.get
+    val header: BaseBlockResponse = response.headerResponse.getOrElse(fail("no pending header"))
+    header.hash shouldBe None
+    header.nonce shouldBe None
+    header.miner shouldBe None
+    header.number shouldBe blockToRequest.header.number.value
+
+    // as the JSON object: the three are null, not left out, and the rest is the header's, with no member of a body
+    val json: org.json4s.JValue = EthBlocksJsonMethodsImplicits.eth_getHeaderByNumber.encodeJson(response)
+    val encoded: Map[String, org.json4s.JValue] = json match
+      case org.json4s.JsonAST.JObject(fields) => fields.toMap
+      case other                              => fail(s"not an object: $other")
+    encoded("hash") shouldBe org.json4s.JsonAST.JNull
+    encoded("nonce") shouldBe org.json4s.JsonAST.JNull
+    encoded("miner") shouldBe org.json4s.JsonAST.JNull
+    encoded("number") shouldBe org.json4s.JsonAST.JString("0x" + blockToRequest.header.number.value.toString(16))
+    encoded.keySet.intersect(Set("size", "transactions", "uncles", "withdrawals", "totalDifficulty")) shouldBe empty
+
   it should "answer eth_getBlockByNumber with None when the requested block isn't taggedAs (UnitTest, RPCTest) in the blockchain" in new TestSetup:
     val request: BlockByNumberRequest =
       BlockByNumberRequest(BlockParam.WithNumber(blockToRequestNumber), fullTxs = true)

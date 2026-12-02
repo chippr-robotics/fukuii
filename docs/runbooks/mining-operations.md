@@ -369,16 +369,25 @@ consensus {
 
 ### No Work Available
 
-**Symptom:** `eth_getWork` returns an error
+**Symptom:** `eth_getWork` returns `-32000 no mining work available yet`
 
 **Possible Causes:**
-1. Node not synced
-2. Mining not started
-3. No pending transactions
+1. The node is syncing: it gives no work, and builds no new pending block, until the sync controller says it is not
+   (`eth_syncing`).
+2. The node has no etherbase: like core-geth, it refuses to give work without one. `mining.coinbase` still at its
+   shipped default (`0x0011223344556677889900112233445566778899`) counts as none, and the node logs
+   "Refusing to give mining work without an etherbase" at WARN once a minute. Set `mining.coinbase`, or call
+   `miner_setEtherbase` (the `miner` API must be enabled).
+3. The head is still being moved (briefly, after a reorganization or while a long branch is adopted).
 
 **Solutions:**
 ```bash
-# Start mining first
+# Set an etherbase when there is none
+curl -X POST http://localhost:8546 \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "miner_setEtherbase", "params": ["0xYourEthereumAddress"]}'
+
+# Or start the built-in miner
 curl -X POST http://localhost:8546 \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc": "2.0", "id": 1, "method": "miner_start", "params": []}'
