@@ -7,11 +7,20 @@
 #     Scala 2 style `$lzycompute` (R-16: `bytes` and `signedN` go).
 # String concatenation (StringConcatFactory) and other bootstraps are not closures and pass.
 #
-# Classes checked, relative to the classes directory (CLASS_GLOBS; T068 adds vm/Stack*.class and the arithmetic
-# opcode classes ADD$ ... CLZ$ at S3):
+# Classes checked, relative to the classes directory (CLASS_GLOBS):
 #   com/chipprbots/ethereum/domain/UInt256.class, UInt256$*.class (the companion and any synthetic or anonymous
 #   class, UInt256$$anon$N), UInt256$package*.class (top-level definitions) and UInt256Kernels*.class. Widened at
 #   T037 (mithril C7), so no generated class escapes the check.
+#   From S3 (T068), when the classes directory has a com/chipprbots/ethereum/vm directory: the word stack,
+#   vm/Stack.class and vm/Stack$*.class (required: Stack.class), and the arithmetic opcode classes, vm/UnaryOp,
+#   BinaryOp, TernaryOp and ShiftingOp, and vm/ADD$.class to vm/CLZ$.class with each <NAME>.class that exists
+#   (required: the four base classes and every <NAME>$.class), the set DC-3's fence holds.
+#
+# The opcode classes are checked on their execution path only. A case object is built once, and Scala 3 passes its
+# super-constructor arguments (the base-gas function `_.G_low`, the value-level `f`) from synthetic static methods
+# `<NAME>$$superArg$<N>`, called from the constructor; those lambdas are allocated once per JVM, not per instruction,
+# so the constructor, the static initialiser and the `$$superArg$` methods are not counted. Every other method is, and
+# `vm/Stack*` and the UInt256 classes have no exemption at all.
 #
 # The count it prints per class is research.md §B row 3 ("javap LambdaMetafactory count").
 #
@@ -53,6 +62,8 @@ CLASS_GLOBS=(
   'com/chipprbots/ethereum/domain/UInt256$package*.class'
   'com/chipprbots/ethereum/domain/UInt256Kernels*.class'
 )
+ARITH_OPS=(ADD MUL SUB DIV SDIV MOD SMOD ADDMOD MULMOD EXP SIGNEXTEND LT GT SLT SGT EQ ISZERO AND OR XOR NOT BYTE SHL
+  SHR SAR CLZ)
 
 shopt -s nullglob
 targets=()
@@ -64,46 +75,79 @@ for g in "${CLASS_GLOBS[@]}"; do
     if [ -f "$m" ]; then targets+=("$m"); fi
   done
 done
+# The word stack and the arithmetic opcodes (T068), whenever the vm package is there; each listed class is required.
+opcodeTargets=()
+vm="$classes/com/chipprbots/ethereum/vm"
+if [ -d "$vm" ]; then
+  if [ ! -f "$vm/Stack.class" ]; then echo "ERROR: $vm/Stack.class is missing" >&2; exit 2; fi
+  for m in "$vm"/Stack.class "$vm"/Stack\$*.class; do
+    if [ -f "$m" ]; then targets+=("$m"); fi
+  done
+  for b in UnaryOp BinaryOp TernaryOp ShiftingOp; do
+    if [ ! -f "$vm/$b.class" ]; then echo "ERROR: $vm/$b.class is missing" >&2; exit 2; fi
+    opcodeTargets+=("$vm/$b.class")
+  done
+  for o in "${ARITH_OPS[@]}"; do
+    if [ ! -f "$vm/$o\$.class" ]; then echo "ERROR: $vm/$o\$.class is missing" >&2; exit 2; fi
+    opcodeTargets+=("$vm/$o\$.class")
+    if [ -f "$vm/$o.class" ]; then opcodeTargets+=("$vm/$o.class"); fi
+  done
+fi
 shopt -u nullglob
-if [ "${#targets[@]}" -eq 0 ]; then
+if [ "$((${#targets[@]} + ${#opcodeTargets[@]}))" -eq 0 ]; then
   echo "ERROR: no class under $classes matches ${CLASS_GLOBS[*]}" >&2
   exit 2
 fi
 
 found=0
-for c in "${targets[@]}"; do
+# check <class file> <1 to exempt the construction-time methods of an opcode object>
+check() {
+  local c="$1" exempt="$2" out lambdas lazies name fqcn
   out="$(javap -v -p "$c" 2>/dev/null)"
+  name="${c#"$classes"/}"
+  fqcn="$(printf '%s' "${name%.class}" | tr '/' '.')"
   # Bootstrap entries ("  0: #117 REF_invokeStatic java/lang/invoke/LambdaMetafactory.altMetafactory:...") give the
-  # lambda indices; each "invokedynamic ... // InvokeDynamic #<index>:" using one of them is one closure site.
-  lambdas="$(printf '%s\n' "$out" | awk '
+  # lambda indices; each "invokedynamic ... // InvokeDynamic #<index>:" using one of them is one closure site, counted
+  # unless it is in an exempt method. A method header is a two-space-indented line ending in ");" (or "static {};").
+  lambdas="$(printf '%s\n' "$out" | awk -v exempt="$exempt" -v fqcn="$fqcn" '
     /^BootstrapMethods:/ { inBsm = 1; next }
     inBsm && /^[[:space:]]+[0-9]+: #[0-9]+ REF_invokeStatic java\/lang\/invoke\/LambdaMetafactory\./ {
       idx = $1; sub(/:$/, "", idx); lmf[idx] = 1
     }
     { lines[NR] = $0 }
     END {
-      n = 0
+      n = 0; skip = 0
       for (i = 1; i <= NR; i++) {
-        if (lines[i] ~ /invokedynamic/ && match(lines[i], /InvokeDynamic #[0-9]+:/)) {
-          ref = substr(lines[i], RSTART + 15, RLENGTH - 16)
+        l = lines[i]
+        if (l ~ /^  static \{\};$/) { skip = (exempt == 1); continue }
+        if (l ~ /^  [^ #].*\(.*\);$/) {
+          m = l; sub(/\(.*$/, "", m); k = split(m, parts, " "); mname = parts[k]
+          skip = (exempt == 1) && (mname == fqcn || mname ~ /\$\$superArg\$[0-9]+$/)
+          continue
+        }
+        if (!skip && l ~ /invokedynamic/ && match(l, /InvokeDynamic #[0-9]+:/)) {
+          ref = substr(l, RSTART + 15, RLENGTH - 16)
           if (ref in lmf) n++
         }
       }
       print n
     }')"
   lazies="$(printf '%s\n' "$out" | grep -oE '[A-Za-z0-9_]+\$lzy[0-9]+|[A-Za-z0-9_]+\$lzyINIT[0-9]+|[A-Za-z0-9_]+\$lzycompute|scala/runtime/LazyVals' | sort -u | tr '\n' ' ' || true)"
-  name="${c#"$classes"/}"
   if [ "$lambdas" -ne 0 ] || [ -n "$lazies" ]; then
     echo "$name: $lambdas LambdaMetafactory invokedynamic site(s); lazy-val markers: ${lazies:-none}"
     found=1
   else
     echo "$name: 0 LambdaMetafactory invokedynamic sites; no lazy val"
   fi
-done
+}
+for c in ${targets[@]+"${targets[@]}"}; do check "$c" 0; done
+for c in ${opcodeTargets[@]+"${opcodeTargets[@]}"}; do check "$c" 1; done
+total=$((${#targets[@]} + ${#opcodeTargets[@]}))
 
 if [ "$found" -ne 0 ]; then
-  echo "ERROR: DC-5: a closure or a lazy val in the UInt256 classes (spec 021 R-1, R-16). Use inline kernels with" >&2
-  echo "       inline continuations, no by-name arguments (require's message is one), and no lazy val." >&2
+  echo "ERROR: DC-5: a closure or a lazy val in the UInt256, word-stack or arithmetic opcode classes (spec 021 R-1," >&2
+  echo "       R-16, T068). Use inline kernels with inline continuations, no by-name arguments (require's message is" >&2
+  echo "       one, and so is Seq.fill's element), and no lazy val." >&2
   exit 1
 fi
-echo "OK: DC-5: no closure and no lazy val in ${#targets[@]} class(es)."
+echo "OK: DC-5: no closure and no lazy val in $total class(es)."

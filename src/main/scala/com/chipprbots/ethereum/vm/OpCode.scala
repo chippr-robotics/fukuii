@@ -358,7 +358,8 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
   final protected def stackOverflow(stack: Stack): StackOverflow =
     StackOverflow(stack.size, stack.maxSize + delta - alpha)
 
-  protected def calcGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
+  // protected[vm], not protected: OpCodeContractSpec's W04 (spec 021 S3) calls it and checks the stack is unchanged.
+  protected[vm] def calcGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     baseGas(state) + varGas(state)
 
   /** EIP-8037 state-gas charged (positive) or refilled (negative) by this opcode, computed from the state BEFORE
@@ -452,7 +453,7 @@ sealed trait ConstGas:
 
   // `baseGas(state) + varGas(state)` with the variable part known to be zero: the same value, without the call, the
   // BigInt addition and its small-value cache lookup on every constant-gas instruction.
-  override protected def calcGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
+  override protected[vm] def calcGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     baseGas(state)
 
 /** An instruction whose whole effect is a new stack and a program-counter advance. It writes no memory, world, return

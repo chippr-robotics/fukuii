@@ -22,6 +22,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
   *   - out of gas, an invalid jump (to 2^32 + d), a stack underflow;
   *   - RETURNDATACOPY's overflow (offset 2^256 - 1);
   *   - CREATE's EIP-3860 initcode limit, and (Amsterdam) its EIP-8037 preflight out of gas;
+  *   - (S3, beacon 9 and forge-6) CREATE2's initcode limit, which leaves the salt under the pushed zero, on ETH Osaka,
+  *     ETC Spiral and ETC Olympia: vmTrace pushes `0x0`;
   *   - the EIP-8037 shortfall on a CALL, and on an SSTORE after `exec` (the path S3's checkpoint restores);
   *   - a CALL whose child halts without REVERT, and one whose child reverts;
   *   - a mixed program: full-range arithmetic, memory, SHA3, storage, LOG, a nested CALL with input and output,
@@ -96,6 +98,14 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
 
   /** CREATE of 49,153 bytes: one past EIP-3860's 49,152. */
   private val createInitCodeLimit = program(Seq(PUSH3, ByteString(0x00, 0xc0, 0x01), PUSH1, 0, PUSH1, 0, CREATE, STOP))
+
+  /** CREATE2 of 49,153 bytes (spec 021 S3, beacon 9, forge-6): the salt stays under the pushed zero, so the stack is
+    * two words shorter, not three. A word below the operands shows what is left.
+    */
+  private val create2InitCodeLimit = program(
+    Seq(PUSH1, 0x77, PUSH32, word(pow2(255) + 0x5a17)),
+    Seq(PUSH3, ByteString(0x00, 0xc0, 0x01), PUSH1, 0, PUSH1, 0, CREATE2, STOP)
+  )
 
   private val callChildHalts = program(
     call(Thrower, 0, 0, 0, 0, 32),
@@ -191,12 +201,21 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
         Fixture("stack-underflow", chain, config, hdr, stackUnderflow, gas = 100_000),
         Fixture("returndatacopy-overflow", chain, config, hdr, returnDataCopyOverflow, gas = 200_000),
         Fixture("create-initcode-limit", chain, config, hdr, createInitCodeLimit, gas = 1_000_000),
+        Fixture("create2-initcode-limit", chain, config, hdr, create2InitCodeLimit, gas = 1_000_000),
         Fixture("call-child-halts", chain, config, hdr, callChildHalts, gas = 200_000),
         Fixture("call-child-reverts", chain, config, hdr, callChildReverts, gas = 200_000),
         Fixture("mixed", chain, config, hdr, mixed(hasMcopy), gas = 1_000_000, input = input64),
         Fixture("wide-limbs", chain, config, hdr, wideLimbs, gas = 100_000)
       )
     } ++ Seq(
+      Fixture(
+        "create2-initcode-limit",
+        "etc-olympia",
+        EtcForkMatrix.Olympia.evmConfig,
+        EtcForkMatrix.Olympia.header,
+        create2InitCodeLimit,
+        gas = 1_000_000
+      ),
       Fixture("create-preflight-oog", "eth-amsterdam", amsterdam, amsterdamHeader, createPreflightOog, gas = 100_000),
       Fixture("call-state-gas-shortfall", "eth-amsterdam", amsterdam, amsterdamHeader, callStateGasShortfall, 100_000),
       Fixture(
@@ -280,11 +299,13 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
         errorOf("stack-underflow", chain) shouldBe Some("StackUnderflow")
         errorOf("returndatacopy-overflow", chain) shouldBe Some("ReturnDataOverflow")
         errorOf("create-initcode-limit", chain) shouldBe Some("InitCodeSizeLimit")
+        errorOf("create2-initcode-limit", chain) shouldBe Some("InitCodeSizeLimit")
         errorOf("call-child-halts", chain) shouldBe None
         errorOf("call-child-reverts", chain) shouldBe None
         errorOf("mixed", chain) shouldBe None
         errorOf("wide-limbs", chain) shouldBe None
       }
+    errorOf("create2-initcode-limit", "etc-olympia") shouldBe Some("InitCodeSizeLimit")
     errorOf("create-preflight-oog", "eth-amsterdam") shouldBe Some("OutOfGas")
     errorOf("call-state-gas-shortfall", "eth-amsterdam") shouldBe Some("OutOfGas")
     errorOf("sstore-state-gas-shortfall", "eth-amsterdam") shouldBe Some("OutOfGas")

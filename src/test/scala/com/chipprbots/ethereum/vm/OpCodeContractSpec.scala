@@ -5,9 +5,13 @@ import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
+import com.chipprbots.ethereum.domain.Account
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.Generators.*
+import com.chipprbots.ethereum.vm.MockWorldState.PS
 
 import Fixtures.blockchainConfig
 
@@ -137,4 +141,127 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
     forAll(getProgramStateGen(evmConfig = amsterdam)) { state =>
       SSTORE.stateGasDelta(state.withStack(createSlot)) should be > BigInt(0)
     }
+  }
+
+  // ── W04 (spec 021 S3, RP-4 Rule P; beacon 8, forge-1, forge-2, forge-3, forge-5) ─────────────────────────────────
+  //
+  // `calcGas`, `stateGasDelta`, `recordReadsBeforeOutOfGas` and `availableInContext` run before an instruction is
+  // committed, so under the word stack they may only peek. Each is called on generated states and the stack is
+  // compared, word for word and by size, with what it held before. A halt `execute` returns before `exec` (a static
+  // refusal, an underflow, out of gas) must carry the pre-instruction stack as well. Over every opcode of every table:
+  // the ETH builders (with static frames, and Amsterdam with a block-access recorder, so CALL's `availableInContext`,
+  // the two `recordReadsBeforeOutOfGas` overrides and the CALL family's `recordCallTargets` run) and the ETC (config,
+  // header) matrix, from Atlantis on with static frames. Full-range words as well as small ones. Green on S2's tip,
+  // where the stack cannot change; it is the S3 swap it guards.
+
+  /** The stack's words, top first, and its size. */
+  private def observed(stack: Stack): (List[UInt256], Int) = (stack.toSeq.toList, stack.size)
+
+  private def withVariant(state: PS, static: Boolean, recorder: Boolean): PS =
+    val s1 = if static then state.copy(staticCtx = true) else state
+    if recorder then s1.copy(env = s1.env.copy(accessRecorder = Some(new BlockAccessRecorder))) else s1
+
+  /** Runs the four read-only hooks on `state`, then `execute` if it must halt before `exec`, checking the stack after
+    * each.
+    */
+  private def assertReadOnly(op: OpCode, state: PS): Unit =
+    val before = observed(state.stack)
+    def check(hook: String): Unit = withClue(s"$op, $hook: ")(observed(state.stack) shouldBe before)
+    val gas = op.calcGas(state)
+    check("calcGas")
+    op.stateGasDelta(state)
+    check("stateGasDelta")
+    op.recordReadsBeforeOutOfGas(state)
+    check("recordReadsBeforeOutOfGas")
+    val refused = state.staticCtx && !op.availableInContext(state)
+    check("availableInContext")
+    if state.stack.size < op.delta || refused || gas > state.gas then
+      val out = op.execute(state)
+      withClue(s"$op, a halt before exec: ") {
+        out.halted shouldBe true
+        out.error should not be empty
+        observed(out.stack) shouldBe before
+      }
+
+  private val w04Gas: Gen[BigInt] =
+    Gen.oneOf(Gen.const(UInt256.MaxValue.toBigInt), Gen.choose(0, 30_000).map(BigInt(_)))
+
+  private val w04Stacks: Gen[Stack] = Gen.oneOf(
+    getStackGen(minElems = 7, maxElems = 10, valueGen = getUInt256Gen(max = UInt256(64))),
+    getStackGen(minElems = 7, maxElems = 10, valueGen = fullRangeWords),
+    getStackGen(minElems = 0, maxElems = 6, valueGen = fullRangeWords)
+  )
+
+  private val (ethCancunConfig, _) = PinHarness.ethCancun
+  private val (ethOsakaConfig, _) = PinHarness.ethOsaka
+  private val (ethAmsterdamConfig, _) = PinHarness.sepoliaAmsterdam
+
+  test("W04 the read-only hooks leave the stack bit-identical: every ETH table and builder", UnitTest, VMTest) {
+    val configs = preAmsterdamConfigs ++ Seq(ethCancunConfig, ethOsakaConfig, ethAmsterdamConfig)
+    for
+      config <- configs
+      static <- Seq(false, true)
+      recorder <- if config.amsterdamEnabled then Seq(false, true) else Seq(false)
+    do
+      forAll(getProgramStateGen(stackGen = w04Stacks, evmConfig = config, gasGen = w04Gas)) { generated =>
+        val state = withVariant(generated, static, recorder)
+        for op <- config.opCodeList.opCodes do assertReadOnly(op, state)
+      }
+  }
+
+  test("W04 the read-only hooks leave the stack bit-identical: ETC, every era (forge-2, forge-5)", UnitTest, VMTest) {
+    for era <- EtcForkMatrix.eras do
+      withClue(s"$era: ") {
+        val statics = if era.block >= EtcForkMatrix.Atlantis.block then Seq(false, true) else Seq(false)
+        for static <- statics do
+          val stateGen = getProgramStateGen(
+            stackGen = w04Stacks,
+            evmConfig = era.evmConfig,
+            blockNumberGen = Gen.const(UInt256(era.block)),
+            isTopHeader = true,
+            gasGen = w04Gas
+          )
+          forAll(stateGen) { generated =>
+            generated.env.blockHeader.number.value shouldBe era.block
+            val state = withVariant(generated, static, recorder = false)
+            // SSTORE is on every era's table, so the pre-Phoenix, EIP-2200 and EIP-2929 SSTORE paths are all read.
+            era.evmConfig.opCodeList.opCodes should contain(SSTORE)
+            for op <- era.evmConfig.opCodeList.opCodes do assertReadOnly(op, state)
+          }
+      }
+  }
+
+  test("W04 the CALL family to an EIP-7702-delegated account: ETC Olympia and ETH Osaka (forge-3)", UnitTest, VMTest) {
+    val Delegated = Address(0xde1e)
+    val Target = Address(0x7a29)
+    val world = PinHarness
+      .world()
+      .saveAccount(Delegated, Account.empty())
+      .saveCode(Delegated, SetCodeTransaction.addressToDelegation(Target))
+      .saveAccount(Target, Account.empty())
+    val delegated = UInt256(Delegated.bytes)
+    val olympia = EtcForkMatrix.Olympia
+    val chains = Seq(
+      ("ETC Olympia", olympia.evmConfig, olympia.header),
+      ("ETH Osaka", ethOsakaConfig, PinHarness.ethOsaka._2)
+    )
+    for
+      (name, config, hdr) <- chains
+      op <- Seq(CALL, CALLCODE, DELEGATECALL, STATICCALL)
+      request <- Seq(UInt256(50_000), UInt256(BigInt(2).pow(64) + 5), UInt256.MaxValue)
+      gas <- Seq(BigInt(0), BigInt(2_700), BigInt(1_000_000))
+      static <- Seq(false, true)
+      recorder <- Seq(false, true)
+    do
+      config.eip7702Enabled shouldBe true
+      val params =
+        if op == DELEGATECALL || op == STATICCALL then
+          Seq(request, delegated, UInt256(1), UInt256(2), UInt256(3), UInt256(4))
+        else Seq(request, delegated, UInt256.Zero, UInt256(1), UInt256(2), UInt256(3), UInt256(4))
+      // a word below the operands, so a read past them would show
+      val stack = PinHarness.operands((params :+ UInt256(0x5e))*)
+      val base = PinHarness.state(config, hdr, stack, gas = gas, world = world)
+      withClue(s"$name, $op, request ${request.toHexString}, gas $gas, static $static, recorder $recorder: ") {
+        assertReadOnly(op, withVariant(base, static, recorder))
+      }
   }
