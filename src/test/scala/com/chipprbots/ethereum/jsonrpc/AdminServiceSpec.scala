@@ -117,22 +117,35 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     info.listenAddr shouldBe None
     info.ports shouldBe empty
 
+  // changeLogLevel sets the levels of the JVM's logback context, which the other suites of this test JVM share: each
+  // test puts them back, or every suite after it logs at DEBUG (2.3 GB of log and a Tier 1 timeout in CI, B-692)
+  private def restoringLogLevels[A](body: => A): A =
+    try body
+    finally
+      val _ = AdminService.resetLogLevels()
+
   "AdminService.changeLogLevel" should "accept valid log level INFO" taggedAs UnitTest in new TestSetup:
-    val result: Either[JsonRpcError, AdminChangeLogLevelResponse] =
+    val result: Either[JsonRpcError, AdminChangeLogLevelResponse] = restoringLogLevels {
       service.changeLogLevel(AdminService.AdminChangeLogLevelRequest("INFO", None)).unsafeRunSync()
+    }
     result shouldBe a[Right[?, ?]]
 
   it should "accept valid log level DEBUG with package filter" taggedAs UnitTest in new TestSetup:
-    val result: Either[JsonRpcError, AdminChangeLogLevelResponse] = service
-      .changeLogLevel(
-        AdminService.AdminChangeLogLevelRequest("DEBUG", Some(List("com.chipprbots")))
-      )
-      .unsafeRunSync()
+    val result: Either[JsonRpcError, AdminChangeLogLevelResponse] = restoringLogLevels {
+      service
+        .changeLogLevel(
+          AdminService.AdminChangeLogLevelRequest("DEBUG", Some(List("com.chipprbots")))
+        )
+        .unsafeRunSync()
+    }
     result shouldBe a[Right[?, ?]]
+    org.slf4j.LoggerFactory.getLogger("com.chipprbots").isDebugEnabled shouldBe false
 
   it should "reject invalid log level" taggedAs UnitTest in new TestSetup:
     val result: Either[JsonRpcError, AdminChangeLogLevelResponse] =
-      service.changeLogLevel(AdminService.AdminChangeLogLevelRequest("VERBOSE", None)).unsafeRunSync()
+      restoringLogLevels(
+        service.changeLogLevel(AdminService.AdminChangeLogLevelRequest("VERBOSE", None)).unsafeRunSync()
+      )
     result shouldBe a[Left[?, ?]]
 
   "AdminService.blockIP / unblockIP / listBlockedIPs" should "manage blocklist correctly" taggedAs UnitTest in new TestSetup:
