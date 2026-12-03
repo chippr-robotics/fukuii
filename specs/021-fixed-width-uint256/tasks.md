@@ -380,14 +380,14 @@ tracer snapshots, and arithmetic opcodes with no per-opcode word allocation (FR-
 
 ### Pin tests (green on S2's tip, unchanged after)
 
-- [ ] T060 [P] [US1] W04 in T/vm/OpCodeContractSpec.scala: `calcGas`, `stateGasDelta`, `recordReadsBeforeOutOfGas` and `availableInContext` leave the stack bit-identical. This holds for every opcode of every table, on full-range words, over the ETH builders and T011's ETC matrix
+- [x] T060 [P] [US1] W04 in T/vm/OpCodeContractSpec.scala: `calcGas`, `stateGasDelta`, `recordReadsBeforeOutOfGas` and `availableInContext` leave the stack bit-identical. This holds for every opcode of every table, on full-range words, over the ETH builders and T011's ETC matrix *(Done 2026-12-03, a7de9c7c4b: OpCodeContractSpec W04 over every ETH builder (static frames; Amsterdam with a recorder), every ETC era as (config, header), and the CALL family to a delegated account at ETC Olympia and ETH Osaka; F04 gains Frontier and the consume-side row (2^31+5 forwarded exactly). F04's stack asserts now compare words captured before the step, so they keep their meaning in place. `calcGas` widened to `protected[vm]` (visibility only) for it)*
   - the generator includes `staticCtx = true` states, so CALL's `availableInContext` peek runs (on ETC from Atlantis) (beacon 8);
   - it includes Amsterdam states with an access recorder, so the two `recordReadsBeforeOutOfGas` overrides and `recordCallTargets` run (beacon 8);
   - each ETC row is an `EtcForkMatrix` era's (config, header) pair, never a builder alone; SSTORE on all ten eras (forge-2, forge-5);
   - at Olympia: a CALL, CALLCODE, DELEGATECALL and STATICCALL to an EIP-7702-delegated account (forge-3);
   - F04 in T/vm/EtcOpCodeEdgeRowsSpec.scala gains the Frontier era, for CALL and CALLCODE (forge-1);
   - F04 gains a consume-side row: on ETC Homestead, a CALL with no value requesting 2³¹+5 gas, with 2³² available, forwards exactly 2³¹+5 (forge-1).
-- [ ] T061 [P] [US1] W05 in T/vm/ErrorPathStackSpec.scala: each of the 24 error states of RP-4 §2 returns today's stack, on both sets of configs:
+- [x] T061 [P] [US1] W05 in T/vm/ErrorPathStackSpec.scala: each of the 24 error states of RP-4 §2 returns today's stack, on both sets of configs: *(Done 2026-12-03, a7de9c7c4b: ErrorPathStackSpec, VmTracer's push on every row; the CREATE2 golden on eth-osaka, etc-spiral, etc-olympia (vmTrace `0x0`). Sites 1316 and 1550 (overflow in `CreateOp`/`CallOp.execute`) are unreachable on any chain, alpha < delta, so §2.1's "all" is wrong for them: the spec asserts alpha < delta instead)*
   - the 22 `withError` sites, `VM.scala:329`'s undefined opcode and REVERT's state (beacon 2);
   - CREATE2's `InitCodeSizeLimit` leaves the salt under the `Zero` (size − 2), on ETH Shanghai+ and ETC Spiral and Olympia (beacon 2, forge-5);
   - DUPN's and EXCHANGE's `Left` arms return the pre stack on Amsterdam (beacon 2);
@@ -395,50 +395,50 @@ tracer snapshots, and arithmetic opcodes with no per-opcode word allocation (FR-
   - on ETC, `VM.scala:329` with ETC-undefined bytes: 0x49, 0x4a and 0xe6 at Olympia; 0x5c and 0x1e at Spiral; 0x5f at Mystique (forge-4);
   - on ETC, the sites reachable per era are RP-4 §6.4's table; TSTORE in a static frame at Olympia (forge-3, forge-5);
   - a new trace golden in T/vm/TraceGoldenSpec.scala: a CREATE2 `InitCodeSizeLimit` step on ETH Osaka, ETC Spiral and ETC Olympia, captured on S2's tip in this tests-first commit, before the swap (vmTrace pushes `0x0`) (beacon 9, forge-6).
-- [ ] T062 [P] [US2] W06 in T/vm/TracerPreStepStackSpec.scala: the tracers' `prevState.stack` is the pre-step stack for SLOAD, SSTORE, BALANCE, EXTCODE*, SELFDESTRUCT, MSTORE, MSTORE8, CALL, CALLCODE, DELEGATECALL and STATICCALL, on both sets of configs
+- [x] T062 [P] [US2] W06 in T/vm/TracerPreStepStackSpec.scala: the tracers' `prevState.stack` is the pre-step stack for SLOAD, SSTORE, BALANCE, EXTCODE*, SELFDESTRUCT, MSTORE, MSTORE8, CALL, CALLCODE, DELEGATECALL and STATICCALL, on both sets of configs *(Done 2026-12-03, a7de9c7c4b: TracerPreStepStackSpec, a probe plus the five tracers at once over a fan-out tracer)*
   - AccessListTracer runs beside StructLogTracer, VmTracer, CallTracer and PrestateTracer; it has no golden (beacon 1);
   - at Olympia: SELFDESTRUCT of a pre-existing contract and of one created in the same transaction (EIP-6780), and the CALL family to a delegated account (forge-3).
-- [ ] T063 [P] [US2] W07 in T/vm/StateGasShortfallStackSpec.scala: after an EIP-8037 shortfall following `exec`, `nextState.stack` equals the pre-instruction stack
+- [x] T063 [P] [US2] W07 in T/vm/StateGasShortfallStackSpec.scala: after an EIP-8037 shortfall following `exec`, `nextState.stack` equals the pre-instruction stack *(Done 2026-12-03, a7de9c7c4b: StateGasShortfallStackSpec, with the ample-gas arm (operands consumed); F07 green at S3's tip)*
   - one row for SSTORE and one for SELFDESTRUCT, the only two that reach it (beacon 5);
   - F07 re-runs at S3's tip: no checkpoint is armed on any ETC era (forge-2).
-- [ ] T064 [P] [US1] W01 in T/vm/PushImmediateSpec.scala: PUSH1..PUSH32 truncated by the end of the code read the missing low-order bytes as zero
+- [x] T064 [P] [US1] W01 in T/vm/PushImmediateSpec.scala: PUSH1..PUSH32 truncated by the end of the code read the missing low-order bytes as zero *(Done 2026-12-03, a7de9c7c4b: PushImmediateSpec, every n and every truncation, ETH Osaka and ETC Spiral)*
 
 ### Failing-first tests (red on S2's tip)
 
-- [ ] T065 [P] [US1] W02, W03 and W08–W10 in T/vm/StackSpec.scala, against the `Vector` model, through the new API: `Stack.of`, `peek`, mutators returning `Unit`, `snapshot`, DUP copy independence, growth from 16 to 1024, lenient pop and push
+- [x] T065 [P] [US1] W02, W03 and W08–W10 in T/vm/StackSpec.scala, against the `Vector` model, through the new API: `Stack.of`, `peek`, mutators returning `Unit`, `snapshot`, DUP copy independence, growth from 16 to 1024, lenient pop and push *(Done 2026-12-03, with T070 in 0461b10022: the new API does not compile on S2's tip, so it landed with the swap (as T044 did with T047); compile failure on S2's tip is its red run)*
   - a `toSeq` result and a `peek` result are unchanged by later mutation of the stack (beacon 6).
-- [ ] T066 [P] [US2] The stack-vs-value kernel differential: each in-place kernel against the `UInt256` member, on GT-2's generators. Fast (`VMTest`) in T/vm/WordStackKernelDifferentialSpec.scala; full (`DifferentialTest`, ≥ 10⁷ per op) in T/vm/WordStackKernelDifferentialFullSpec.scala
-- [ ] T067 [P] [US2] Allocation in T/vm/WordStackAllocationSpec.scala: ADD, MUL, DIV, MULMOD, EXP, SHL, DUP, SWAP and PUSH32 on the word stack allocate 0 bytes inside `Stack`, excluding `ProgramState`'s copy
-- [ ] T068 [P] [US3] Extend scripts/spec021/check_no_closures.sh to M/vm/Stack*.class and the arithmetic opcode classes (`ADD$` … `CLZ$`)
+- [x] T066 [P] [US2] The stack-vs-value kernel differential: each in-place kernel against the `UInt256` member, on GT-2's generators. Fast (`VMTest`) in T/vm/WordStackKernelDifferentialSpec.scala; full (`DifferentialTest`, ≥ 10⁷ per op) in T/vm/WordStackKernelDifferentialFullSpec.scala *(Done 2026-12-03, with T074 in f856f00e10 (the kernels did not exist before it): WordStackKernelRows on GT-2's generators, a per-thread stack reused across cases (garbage scratch), plus `pushImmediate` against `Program.immediate`; the full suite joins the GT-2 CI steps)*
+- [x] T067 [P] [US2] Allocation in T/vm/WordStackAllocationSpec.scala: ADD, MUL, DIV, MULMOD, EXP, SHL, DUP, SWAP and PUSH32 on the word stack allocate 0 bytes inside `Stack`, excluding `ProgramState`'s copy *(Done 2026-12-03, a7de9c7c4b: measured through `execute` as balanced sequences over as many JUMPDESTs, so it compiles and is red on S2's tip: ADD 336, MUL 336, DIV 560, MULMOD 632, EXP 656, SHL 336, DUP1 96, SWAP1 144, PUSH32 520 B; all 0.0 at T074)*
+- [x] T068 [P] [US3] Extend scripts/spec021/check_no_closures.sh to M/vm/Stack*.class and the arithmetic opcode classes (`ADD$` … `CLZ$`) *(Done 2026-12-03, a7de9c7c4b: also UnaryOp..ShiftingOp; an opcode object's construction-time `$superArg$` lambdas are exempt, Stack has no exemption; green at T074 (f856f00e10, which also fixed the single-`$` superArg name of an abstract class))*
 
 ### Implementation
 
-- [ ] T069 [US1] Add the read-only accessors (`peek`, `isZeroAt`, `int31At`, `isValidIntAt`, `byteSizeAt`, `addressAt`, `toSeq`, `snapshot`) to the current list-backed M/vm/Stack.scala, and move every pop-as-peek site of T059's table to them in M/vm/OpCode.scala. CALL's gas word is read with `peek(i).toBigInt` (C13)
+- [x] T069 [US1] Add the read-only accessors (`peek`, `isZeroAt`, `int31At`, `isValidIntAt`, `byteSizeAt`, `addressAt`, `toSeq`, `snapshot`) to the current list-backed M/vm/Stack.scala, and move every pop-as-peek site of T059's table to them in M/vm/OpCode.scala. CALL's gas word is read with `peek(i).toBigInt` (C13) *(Done 2026-12-03, 14e047f447: 27 Rule-P sites and `peekParams`; accessors lenient out of range (Zero), as `pop(n)` was, because CALL's `availableInContext` runs before the underflow check; `.pop(` 64 → 37. The exec-side peeks (rows 39, 40, 43, 44) moved with the swap)*
   - no `int31At` or `toLong` anywhere in CALL's gas: `varGas`, `calcStartGas`, `gasCap` (beacon 3, forge-1);
   - F04 is green, unchanged, before and after this commit and T070 (forge-1).
-- [ ] T070 [US1] The swap:
+- [x] T070 [US1] The swap: *(Done 2026-12-03, 0461b10022, one commit with T072 and T073 as plan.md S3 step 2 has it: no smaller split compiles and stays green. `check_tracer_no_mutator.sh` (14 self-test cases) in ci.yml. StructLogTracer takes `toSeqBottomFirst`; HotPathAllocationSpec's render budget 360 → 408 (the owned word, 48 B, moved from the opcode to the tracer; 359.0 measured))*
   - M/vm/Stack.scala on the word array (D/data-model.md §5): mutators returning `Unit`, checkpoint and rollback, `equals`/`hashCode`/`toString` as today;
   - the sharing documentation in M/vm/ProgramState.scala;
   - `stepWithStack` and `jumpWithStack` without the stack parameter;
   - a check in scripts/spec021/ that M/vm/*Tracer.scala calls no `Stack` mutator (or a read-only view type for the hooks), landing in this commit, not after it (beacon 7).
-- [ ] T071 [US2] The pre-step stack snapshot in M/vm/VM.scala, taken when any tracer is set, and the `onStep` contract text in M/vm/ExecutionTracer.scala
+- [x] T071 [US2] The pre-step stack snapshot in M/vm/VM.scala, taken when any tracer is set, and the `onStep` contract text in M/vm/ExecutionTracer.scala *(Done 2026-12-03, 6978ce3e0b: landed before the swap (green on the List stack). The optional CallTracer peek is not taken)*
   - the snapshot is taken once, before `execute`, and the same `prevState` goes to both hooks (beacon 6);
   - `toSeq` returns an owned copy, and `peek` and `toSeq` return `UInt256`s independent of the array; no view escapes (beacon 6);
   - the contract text covers `onStepStart`'s live, read-only stack as well as `prevState` and `nextState` (contract §5) (beacon 6);
   - optional: CallTracer's `onStepStart` may use `peek` in place of `toSeq.take(4)`; output unchanged (beacon 6).
-- [ ] T072 [US1] In M/vm/OpCode.scala: every `exec` follows Rule V, and `OpCode.execute` takes the EIP-8037 checkpoint and rolls it back
+- [x] T072 [US1] In M/vm/OpCode.scala: every `exec` follows Rule V, and `OpCode.execute` takes the EIP-8037 checkpoint and rolls it back *(Done 2026-12-03, in 0461b10022 (the swap))*
   - the checkpoint is armed only in the base `execute` and only when `stateGas > 0`; `rollback` runs only on the shortfall arm of the same step (beacon 5);
   - CALL's `getParams` splits: a peek form for `varGas`, `callTarget`, `recordCallTargets`, `ownExecutionCost` and the `execute` checks, and a consume form for `exec` (beacon 3);
   - `CreateOp.exec` peeks endowment, inOffset, inSize and CREATE2's salt; mutates nothing before the EIP-8037 shortfall exit; on the EIP-3860 arm does `drop(3)` then `push(Zero)`, never `drop(delta)` (beacon 4);
   - CREATE2's salt is read once, by peek, and consumed after the shortfall check (beacon 4);
   - JUMP, JUMPI and the EIP-8024 ops peek, check, then mutate on the success arm only; RETURNDATACOPY and REVERT keep pop-then-check (RP-4 §2.3).
-- [ ] T073 [US1] Migrate the vm test files to `Stack.of` and snapshot-before-execute: T/vm/Generators.scala, OpCodeFunSpec, OpCodeGasSpec, OpCodeGasSpecPostEip2929, ShiftingOpCodeSpec, Push0Spec, CreateOpcodeSpec, CallOpFixture, OpCodeContractSpec, LargeMemoryExpansionSpec, BlockAccessRecordingSpec, AmsterdamOpCodesSpec, AmsterdamCodeReadSurchargeSpec, StructLogTracerSpec
-- [ ] T074 [US2] In-place data flow, in M/vm/OpCode.scala, M/vm/Stack.scala and M/vm/Program.scala:
+- [x] T073 [US1] Migrate the vm test files to `Stack.of` and snapshot-before-execute: T/vm/Generators.scala, OpCodeFunSpec, OpCodeGasSpec, OpCodeGasSpecPostEip2929, ShiftingOpCodeSpec, Push0Spec, CreateOpcodeSpec, CallOpFixture, OpCodeContractSpec, LargeMemoryExpansionSpec, BlockAccessRecordingSpec, AmsterdamOpCodesSpec, AmsterdamCodeReadSurchargeSpec, StructLogTracerSpec *(Done 2026-12-03, in 0461b10022: plus HotPathAllocationSpec (its JUMP rows passed vacuously on a drained stack), Push0Spec, StackOnlyTransitionSpec, StackErrorCountsSpec, Eip4844BlobOpcodeSpec, ShiftingOpCodeSpec, LargeMemoryExpansionSpec, CallOpcodesSpec; test-only `PersistentStack` for expectations; no expected value changed)*
+- [x] T074 [US2] In-place data flow, in M/vm/OpCode.scala, M/vm/Stack.scala and M/vm/Program.scala: *(Done 2026-12-03, f856f00e10: every T067 row 0.0 B)*
   - arithmetic through `UInt256Kernels`: UnaryOp, BinaryOp, TernaryOp, ShiftingOp, SAR, CLZ, BYTE, SIGNEXTEND, EXP, and DIV/MOD/SDIV/SMOD/ADDMOD/MULMOD;
   - PUSHn bytes written straight into the slot;
   - DUP, SWAP and EXCHANGE as limb copies.
-- [ ] T075 [US3] Extend the DC-3 fence over the in-place region in M/vm/OpCode.scala and M/vm/Stack.scala, so that T068 turns green
-- [ ] T076 [P] Amend docs/adr/vm/VM-NNN-fixed-width-uint256.md with the word stack
+- [x] T075 [US3] Extend the DC-3 fence over the in-place region in M/vm/OpCode.scala and M/vm/Stack.scala, so that T068 turns green *(Done 2026-12-03, 95ce7f3c06: the OpCode fence already held every `inPlace`; Stack's fence enforced by check_uint256_bigint.sh (6 self-test cases))*
+- [x] T076 [P] Amend docs/adr/vm/VM-NNN-fixed-width-uint256.md with the word stack *(Done 2026-12-03: VM-009 §6, Consequences and Validation)*
 
 ### Exit gate
 

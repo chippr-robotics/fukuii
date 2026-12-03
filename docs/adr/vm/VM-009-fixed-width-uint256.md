@@ -1,6 +1,6 @@
 # VM-009: Fixed-width UInt256 on four `Long` limbs
 
-**Status**: Accepted (S1 and S2, 2026-12-01). S3 and S4 are planned; this record is extended when each lands.
+**Status**: Accepted (S1 and S2, 2026-12-01; S3, 2026-12-03). S4 is planned; this record is extended when it lands.
 
 **Date**: December 2026
 
@@ -87,10 +87,36 @@ forge (C9, C11, C12) and beacon before any code.
   digits. Every trace golden is byte-identical.
 - **`toSign`, `Modulus` and `MaxSignedValue` are gone**; `isNegative` and the sign bit replace them.
 
-### 6. What comes next
+### 6. S3: the word stack (RP-4)
 
-- **S3: the word stack.** It is a mutable `Array[Long]` of four limbs per slot, growing to at most 32 KiB at
-  depth 1,024. Opcodes read and write slots through the same inline kernels, so a word allocates only where it escapes.
+S3 replaced the `List[UInt256]` stack with a mutable word stack. The design was signed at RP-4 by beacon (conditions
+1–10) and forge (forge-1 to forge-6) before any code; `rp4-stack-tables.md` holds the 64 pop sites, the 24 error
+states and the tracer contract they were checked against.
+
+- **Layout:** one `Array[Long]`, four limbs per slot, slot 0 the bottom; 16 words at first, doubling to at most
+  `maxSize` (1,024 words, 32 KiB). Growth instead of a preallocated 32 KiB, because pre-EIP-150 ETC makes 1,024-deep
+  recursion cheap and every frame owns a stack.
+- **Mutable and shared:** every copy of a frame's `ProgramState` holds the same stack, and `exec` changes it in place.
+  The mutators are `private[vm]` and return `Unit`, so the old persistent style does not compile.
+- **Rule P:** gas functions, `availableInContext`, the EIP-7928 pre-OOG reads and CALL's helpers only peek. CALL's
+  parameters split into a peek form and a consume form for `exec`; its gas word is read whole (`toBigInt`), never
+  truncated, because before EIP-150 the raw request is the charge (forge C13).
+- **Rule V:** `exec` reads, runs every check whose error carries the pre-instruction stack, then mutates. JUMP,
+  JUMPI, EIP-8024's ops and CREATE's preflight therefore peek first. The two error paths that have always returned a
+  popped stack keep it: RETURNDATACOPY's overflow and REVERT; and EIP-3860's initcode limit stays post-pop(3) plus a
+  zero, so CREATE2's salt remains under it, as the new `create2-initcode-limit` golden pins.
+- **The one failure after a mutation:** EIP-8037's state-gas shortfall follows `exec`. `OpCode.execute` checkpoints
+  the operands when the state-gas delta is positive (SSTORE and SELFDESTRUCT from Amsterdam) and rolls back on that
+  arm only. It is never armed on ETC, whose delta is zero in every era (F07).
+- **Tracers:** `VM.exec` gives tracers a snapshot of the pre-step stack as `prevState`, once, only when a tracer is
+  set. `toSeq` and `peek` return owned words, which is what makes the words StructLogTracer, VmTracer and
+  PrestateTracer keep safe. A script check (`check_tracer_no_mutator.sh`) keeps tracers from calling a mutator.
+- **In-place arithmetic:** the 26 arithmetic opcodes run `UInt256Kernels` on the stack's slots, the heavy ones on
+  the stack's own scratch; PUSHn writes its bytes straight into a slot; DUP, SWAP and EXCHANGE copy limbs. Each
+  opcode keeps its value-level `f` as the definition the in-place kernel is tested against.
+
+### 7. What comes next
+
 - **S4: mutable `Memory`.** It is a per-frame growable byte buffer that removes today's copy on every store; only
   slices that escape the frame are copied (R-11).
 
@@ -102,6 +128,8 @@ forge (C9, C11, C12) and beacon before any code.
 - The heavy operations allocate one scratch array per call, with no `BigInteger` intermediates.
 - No closure and no lazy val in `UInt256`/`UInt256Kernels`, checked on the bytecode in the required CI job.
 - The type is ready for the word stack, because the kernels already write to an arbitrary destination.
+- S3: an arithmetic opcode, DUP, SWAP or PUSH allocates nothing on the stack. The word stack is checked for closures,
+  `BigInt` and fence placement in CI like the type.
 
 **Negative / costs**
 
@@ -115,6 +143,13 @@ forge (C9, C11, C12) and beacon before any code.
   that S2 removes, so S1 is not released on its own.
 - S2's allocation budgets (T045) are per-thread byte counts from `ThreadMXBean`, not a heap histogram, because other
   threads in the test JVM make a whole-heap count unstable.
+- S3: a state value no longer freezes its stack. Code that needs the stack from before a step after it takes a
+  `snapshot()`: the VM does for tracers, and the vm tests do (snapshot-before-execute).
+- S3: a tracer now pays for the words it keeps. The `List` stack lent it the `UInt256`s the opcodes had allocated;
+  the word stack holds limbs, so `toSeq` builds owned words (a structLog stack word: 359 bytes, from S2's 328). The
+  opcodes no longer allocate them, traced or not.
+- S3: the heavy kernels' scratch is now one per frame instead of one per operation, allocated on the frame's first
+  heavy operation and reused without clearing; T029 showed a garbage-filled scratch gives the same results.
 
 ## Validation
 
@@ -122,6 +157,11 @@ forge (C9, C11, C12) and beacon before any code.
   new members add 10⁷ cases each, also with 0 differences.
 - **S2 allocation:** on small operands `calcMemCost`, `wordsForBytes` and the JUMP check allocate nothing, and a
   structLog stack word costs 328 bytes, down from 2,985.
+- **S3 allocation:** ADD, MUL, DIV, MULMOD, EXP, SHL, DUP1, SWAP1 and PUSH32 allocate 0 bytes on the stack, per
+  step, against S2's 96 to 656 bytes for the same balanced sequences (`WordStackAllocationSpec`).
+- **S3 stack-vs-value:** each in-place kernel against its `UInt256` member at 10⁷ cases per operation, and the
+  word stack against the old `Vector` model over random operation sequences; the pins W01–W10 of data-model §9, the
+  ETC (config, header) matrix included, and every trace golden byte-identical.
 - **beacon:** an independent model of go-ethereum's uint256 semantics on 300,000 generated cases, with 0
   failures. It also built inputs that force the D3 correction, the D6 add-back and the r̂ overflow, and broke each
   branch on purpose to show the inputs reach it.
