@@ -209,6 +209,41 @@ case_ research-without-toSign 0 "$clean" "$cleanKernels" "$cleanOpCode" "## R-15
 - the string renderers.
 | \`toSign\` | **retired in S2** |"
 
+# The word stack (T075): Stack.scala's in-place kernels must sit inside a DC-3 arithmetic fence.
+stackHead='package com.chipprbots.ethereum.vm
+final class Stack private (private var words: Array[Long], private var top: Int, val maxSize: Int):
+  def size: Int = top
+  def peek(i: Int): UInt256 = UInt256.fromLimbs(words(0), words(1), words(2), words(3))'
+stackFenced="$stackHead
+  // DC-3 arithmetic
+  private[vm] def addInPlace(): Unit =
+    val a = at(0)
+    top -= 1
+  private[vm] def pushImmediate(program: Program, from: Int, n: Int): Unit =
+    pushLimbs(0L, 0L, 0L, 0L)
+  // DC-3 end
+
+  override def toString: String = toSeq.mkString(\"Stack(\", \",\", \")\")"
+case_ stack-fenced 0 "$clean" "$cleanKernels" "$cleanOpCode" "" "$stackFenced"
+case_ stack-kernel-outside 1 "$clean" "$cleanKernels" "$cleanOpCode" "" "$stackFenced
+  private[vm] def mulInPlace(): Unit =
+    top -= 1"
+case_ stack-pushImmediate-outside 1 "$clean" "$cleanKernels" "$cleanOpCode" "" "$stackHead
+  private[vm] def pushImmediate(program: Program, from: Int, n: Int): Unit = ()"
+case_ stack-body-past-fence 1 "$clean" "$cleanKernels" "$cleanOpCode" "" "$stackHead
+  // DC-3 arithmetic
+  private[vm] def addInPlace(): Unit =
+    val a = at(0)
+  // DC-3 end
+    top -= 1"
+case_ stack-BigInt-in-fence 1 "$clean" "$cleanKernels" "$cleanOpCode" "" "$stackHead
+  // DC-3 arithmetic
+  private[vm] def divInPlace(): Unit =
+    val q = peek(0).toBigInt / peek(1).toBigInt
+  // DC-3 end"
+case_ stack-BigInt-outside-fence 0 "$clean" "$cleanKernels" "$cleanOpCode" "" "$stackFenced
+  def debug: String = peek(0).toBigInt.toString"
+
 # A missing UInt256.scala or UInt256Kernels.scala is an error of its own (both required since T037).
 mkdir -p "$tmp/empty/src/main/scala/com/chipprbots/ethereum/domain" "$tmp/empty/src/main/scala/com/chipprbots/ethereum/vm"
 printf '%s\n' "$cleanKernels" > "$tmp/empty/src/main/scala/com/chipprbots/ethereum/domain/UInt256Kernels.scala"

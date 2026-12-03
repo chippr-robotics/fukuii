@@ -219,13 +219,14 @@ final class Stack private (private var words: Array[Long], private var top: Int,
 
   // ── In-place arithmetic (T074; data-model §2.3, §5.3): the UInt256Kernels on the stack's own slots ────────────────
   //
-  // DC-3: no BigInt, BigInteger, toBigInt or toSign here (check_uint256_bigint.sh). DC-5: no closure
+  // DC-3: no BigInt, BigInteger, toBigInt or toSign inside the fence (check_uint256_bigint.sh, T075). DC-5: no closure
   // (check_no_closures.sh on vm/Stack*): every kernel takes an inline continuation, beta-reduced into the method, and
   // the kernels' by-value operands are read before the continuation writes. The operands are the opcode's, in its pop
   // order: `a` at depth 0, `b` at depth 1, `c` at depth 2. The result goes to the deepest operand's slot, and `top`
   // drops by the operand count less one. Each method mirrors its `UInt256` member line for line;
   // WordStackKernelDifferentialSpec checks every one against the member. `OpCode.execute` has checked the depth.
 
+  // DC-3 arithmetic
   /** The heavy kernels' scratch, `UInt256Kernels.ScratchLimbs` longs, allocated on this frame's first DIV, SDIV, MOD,
     * SMOD, ADDMOD, MULMOD or EXP. Reused without clearing: a garbage-prefilled scratch gives the same results (T029).
     */
@@ -682,6 +683,7 @@ final class Stack private (private var words: Array[Long], private var top: Int,
         case _ => w3 |= v
       k += 1
     pushLimbs(w0, w1, w2, w3)
+  // DC-3 end
 
   // ── Identity ─────────────────────────────────────────────────────────────────────────────────────────────────
 

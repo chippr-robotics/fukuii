@@ -19,7 +19,7 @@
 # The opcode half (S2, T046; R-15): it fails on `BigInt`, `BigInteger`, `toBigInt` or `toSign` INSIDE fenced
 # arithmetic regions of
 #   src/main/scala/com/chipprbots/ethereum/vm/OpCode.scala   (required)
-#   src/main/scala/com/chipprbots/ethereum/vm/Stack.scala    (optional; its in-place kernels are fenced at S3)
+#   src/main/scala/com/chipprbots/ethereum/vm/Stack.scala    (its in-place kernels, fenced since S3, T075)
 # opened by `// DC-3 arithmetic` and closed by `// DC-3 end`. In OpCode.scala the declarations of UnaryOp, BinaryOp,
 # TernaryOp and ShiftingOp, and the case objects ADD to CLZ, must each be inside such a region; one that is missing or
 # outside is a failure; OpCode.scala has exactly one such fence, and an indented line after `// DC-3 end` that
@@ -28,6 +28,10 @@
 # (check_opcode_no_bigint.sh) checks the compiled classes. Gas is out of DC-3's scope (FeeSchedule's types are
 # `BigInt`), so two gas forms are not usage: the type `FeeSchedule => BigInt`, and the `: BigInt` result of a
 # `baseGas` or `varGas` signature line. A body is never exempt.
+#
+# The word stack (S3, T075): in Stack.scala every in-place kernel, `def <name>InPlace` and `def pushImmediate`, must be
+# inside a `// DC-3 arithmetic` fence, and the first code line after a `// DC-3 end` must not be indented deeper than a
+# member (two spaces), so a kernel's body cannot run past the fence that holds its `def`.
 #
 # The `toSign` sunset (RP-2): after T054 there is no `toSign`, so a `// DC-3 allow: toSign` fence in UInt256.scala,
 # or R-15's `toSign` allow-list entry in specs/021-fixed-width-uint256/research.md, is a failure.
@@ -107,8 +111,10 @@ arith_files=("$opcode")
 [ -f "$vm/Stack.scala" ] && arith_files+=("$vm/Stack.scala")
 for f in "${arith_files[@]}"; do
   req=""
+  inp=0
   [ "$f" = "$opcode" ] && req="$required_decls"
-  if ! awk -v file="$f" -v required="$req" '
+  [ "$f" = "$vm/Stack.scala" ] && inp=1
+  if ! awk -v file="$f" -v required="$req" -v inplace="$inp" '
     function fail(msg) { printf "%s:%d: %s\n", file, NR, msg; bad = 1 }
     BEGIN {
       n = split(required, names, ",")
@@ -124,10 +130,18 @@ for f in "${arith_files[@]}"; do
       }
       if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 end[[:space:]]*$/) {
         if (!open) fail("DC-3 end without an opening arithmetic fence")
-        open = 0; next
+        open = 0; justClosed = 1; next
       }
       if (line ~ /^[[:space:]]*(\/\/|\/\*|\*)/) next          # a whole-line comment
       sub(/[[:space:]]\/\/.*$/, "", line)                     # a trailing comment
+      # The word stack (T075): every in-place kernel inside a fence, and no kernel body past one.
+      if (inplace && line !~ /^[[:space:]]*$/) {
+        if (justClosed && match(line, /^ */) && RLENGTH > 2)
+          fail("the body of a fenced in-place kernel continues after DC-3 end: " $0)
+        justClosed = 0
+        if (!open && line ~ /def[[:space:]]+([A-Za-z0-9_]+InPlace|pushImmediate)[[:space:]]*\(/)
+          fail("an in-place kernel outside the DC-3 arithmetic fence: " $0)
+      }
       # The body of a declaration must not run past the fence that holds it: a column-0 line starts a
       # declaration, and an indented line after `// DC-3 end` that belongs to a fenced declaration is a failure.
       if (line ~ /^[^[:space:]]/) declFenced = open
