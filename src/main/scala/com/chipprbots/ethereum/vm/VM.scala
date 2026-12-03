@@ -121,6 +121,10 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
               // buffer, and the caller's next write would change what RETURNDATACOPY reads; before Byzantium and
               // Atlantis the CALL output write-back would copy the buffer into itself (M15 (a), forge-3). Copied here,
               // for every precompile on every fork, so no precompile changes (NG-6); paid by each precompile's gas.
+              // A failure's `PreCompiledContractFail(input)` keeps the input VIEW on purpose (S4 review, N2): it is
+              // read only inside this call (`onCallExit`'s error text in the `finally` below), and the callers of
+              // `call` compare the error and drop it. Copying it would cost O(input) per failing call while a failure
+              // costs the precompile's constant gas: the per-call copy Rule M7 exists to prevent.
               val ran = PrecompiledContracts.run(context1)
               val precompileResult =
                 if ran.returnData.isEmpty then ran

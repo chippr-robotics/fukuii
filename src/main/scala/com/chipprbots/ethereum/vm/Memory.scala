@@ -15,7 +15,9 @@ object Memory:
   /** The "no buffer yet" array: zero-length, so the first write always allocates, and nothing ever views it. */
   private val NoBytes: Array[Byte] = new Array[Byte](0)
 
-  /** The largest array the JVM allocates. A write past it is unreachable: it needs about 2^63 gas (part A §5a). */
+  /** The largest array the JVM allocates. A write past it is unreachable: memory near 2^31 bytes costs about 2^43 gas
+    * (8.8 · 10^12; part A §5a).
+    */
   private val MaxArrayLength: Int = Int.MaxValue - 8
 
   /** The smallest buffer a write allocates. */
@@ -117,10 +119,10 @@ final class Memory private (private var buf: Array[Byte], private var written: I
   // ── Commits ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** `size = max(size, end)`. Callers skip it for a size-zero region (M04). */
-  def expand(end: Int): Unit = if end > _size then _size = end
+  private[vm] def expand(end: Int): Unit = if end > _size then _size = end
 
   /** Writes `data` at `offset`; an empty `data` is a no-op at any offset (M01). */
-  def write(offset: Int, data: ByteString): Unit =
+  private[vm] def write(offset: Int, data: ByteString): Unit =
     val n = data.length
     if n > 0 then
       val end = offset + n
@@ -131,7 +133,7 @@ final class Memory private (private var buf: Array[Byte], private var written: I
   /** MSTORE: the word at depth `depth` of `stack`, as 32 big-endian bytes from its limbs, at `offset`. No `UInt256` and
     * no 32-byte `ByteString` (spec 021 S4, word transfer).
     */
-  def storeWordFrom(offset: Int, stack: Stack, depth: Int): Unit =
+  private[vm] def storeWordFrom(offset: Int, stack: Stack, depth: Int): Unit =
     val end = offset + UInt256.Size
     materialise(end)
     putLong(offset, stack.limbAt(depth, 3))
@@ -141,7 +143,7 @@ final class Memory private (private var buf: Array[Byte], private var written: I
     expand(end)
 
   /** MSTORE8. */
-  def storeByte(offset: Int, b: Byte): Unit =
+  private[vm] def storeByte(offset: Int, b: Byte): Unit =
     materialise(offset + 1)
     buf(offset) = b
     expand(offset + 1)
@@ -150,7 +152,7 @@ final class Memory private (private var buf: Array[Byte], private var written: I
     * over the rest of `[offset, offset + size)`: the padding overwrites earlier bytes and materialises up to the end
     * (M14), as storing the padded slice did. `size` 0 is a no-op at any offset.
     */
-  def writePadded(offset: Int, size: Int, src: ByteString, from: Int, len: Int): Unit =
+  private[vm] def writePadded(offset: Int, size: Int, src: ByteString, from: Int, len: Int): Unit =
     if size > 0 then
       val n = math.max(0, math.min(math.min(len, size), src.length - from))
       val end = offset + size
@@ -163,7 +165,7 @@ final class Memory private (private var buf: Array[Byte], private var written: I
     * (`System.arraycopy` is specified so), with zeros written where the source lay at or past `written`. `size` covers
     * both regions, as the load-then-store did (M05). n = 0 is a no-op.
     */
-  def move(dst: Int, src: Int, n: Int): Unit =
+  private[vm] def move(dst: Int, src: Int, n: Int): Unit =
     if n > 0 then
       val stored = written // the source bytes at or past this are zero, whatever the destination's write grows
       val end = dst + n
@@ -184,7 +186,7 @@ final class Memory private (private var buf: Array[Byte], private var written: I
   /** MLOAD: the word at `offset`, zeros past `written`, straight into a new top slot of `stack` (word transfer, no
     * `UInt256`); `size` grows to cover it (MLOAD commits within its own step, Rule M5, M13).
     */
-  def loadWordInto(offset: Int, stack: Stack): Unit =
+  private[vm] def loadWordInto(offset: Int, stack: Stack): Unit =
     stack.pushLimbs(longAt(offset + 24), longAt(offset + 16), longAt(offset + 8), longAt(offset))
     expand(offset + UInt256.Size)
 
@@ -218,7 +220,7 @@ final class Memory private (private var buf: Array[Byte], private var written: I
     * and `size` unchanged. Valid only while nothing writes this memory: CALL-family input for the duration of `vm.call`
     * (Rule M7), and in-step reads that keep nothing. Never full-length: `buf.length > written` (B7).
     */
-  def view(offset: Int, n: Int): ByteString =
+  private[vm] def view(offset: Int, n: Int): ByteString =
     if n <= 0 then ByteString.empty
     else
       val end = offset + n

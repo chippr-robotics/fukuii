@@ -86,6 +86,11 @@ The reasons are in [research.md R-11](../research.md#r-11-mutable-memory-slice-s
       (B4);
     - `onCallEnter`'s `input` is passed as the view; **the tracer that keeps it copies it** (CallTracer). No VM-side
       copy is made for tracers: it would make `debug_trace*` of a CALL loop O(input) per CALL (B5).
+  - **A precompile failure keeps the view** (S4 review, N2): `PreCompiledContractFail(this, input)` holds the input
+    view, and is read only inside `vm.call`, by `onCallExit`'s error text in its `finally`; `CallOp` and `CreateOp`
+    compare the error and drop it, and a top-level failure's input is the transaction's data, not memory. It is not
+    copied, because a failing precompile costs constant gas whatever its input size: a copy there would be the
+    per-call O(input) copy this rule rejects for CALL input.
   - **Precompile output is always owned.** The VM's precompile-call wrapper copies `returnData` before it leaves
     `vm.call`. The identity precompile returns its input, and without the copy RETURNDATA would alias the caller's
     buffer (M15 (a)), and before Byzantium and Atlantis the CALL output write-back would copy the buffer into itself

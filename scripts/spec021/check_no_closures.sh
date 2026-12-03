@@ -17,6 +17,9 @@
 #   (required: the four base classes and every <NAME>$.class), the set DC-3's fence holds. Since the S3 review
 #   (mithril M3) also the classes every step goes through: vm/OpCode, StackOnlyOp, PushOp, DupOp and SwapOp, and the
 #   module classes JUMP$, JUMPI$, POP$ and PUSH0$ (all required), checked like the opcode classes.
+#   From the S4 review (mithril M3) also the memory opcodes MLOAD$, MSTORE$, MSTORE8$, MCOPY$, SHA3$, CALLDATACOPY$,
+#   CODECOPY$, EXTCODECOPY$, RETURNDATACOPY$, RETURN$ and REVERT$, and the OpCode$ companion (the helpers every step
+#   calls: copyPadded, sliceBytes, isJumpDestination), all required and checked like the arithmetic opcode classes.
 #   From S4 (T094) the frame's memory buffer, vm/Memory.class and vm/Memory$*.class (required: Memory.class), checked
 #   as the word stack is: no exemption, captured-variable boxes fail, and so does any vm/Memory$$anon$<N>.class.
 #
@@ -73,6 +76,8 @@ CLASS_GLOBS=(
 )
 ARITH_OPS=(ADD MUL SUB DIV SDIV MOD SMOD ADDMOD MULMOD EXP SIGNEXTEND LT GT SLT SGT EQ ISZERO AND OR XOR NOT BYTE SHL
   SHR SAR CLZ)
+# The memory opcodes (S4 review, mithril M3): their exec runs on the buffer every step.
+MEMORY_OPS=(MLOAD MSTORE MSTORE8 MCOPY SHA3 CALLDATACOPY CODECOPY EXTCODECOPY RETURNDATACOPY RETURN REVERT)
 
 shopt -s nullglob
 targets=()
@@ -97,7 +102,7 @@ if [ -d "$vm" ]; then
     if [ ! -f "$vm/$b.class" ]; then echo "ERROR: $vm/$b.class is missing" >&2; exit 2; fi
     opcodeTargets+=("$vm/$b.class")
   done
-  for b in OpCode StackOnlyOp PushOp DupOp SwapOp 'JUMP$' 'JUMPI$' 'POP$' 'PUSH0$'; do
+  for b in OpCode 'OpCode$' StackOnlyOp PushOp DupOp SwapOp 'JUMP$' 'JUMPI$' 'POP$' 'PUSH0$'; do
     if [ ! -f "$vm/$b.class" ]; then echo "ERROR: $vm/$b.class is missing" >&2; exit 2; fi
     opcodeTargets+=("$vm/$b.class")
   done
@@ -112,7 +117,7 @@ if [ -d "$vm" ]; then
   for a in "$vm"/Memory\$\$anon\$*.class; do
     if [ -f "$a" ]; then echo "${a#"$classes"/}: an anonymous class of the memory buffer"; anon=1; fi
   done
-  for o in "${ARITH_OPS[@]}"; do
+  for o in "${ARITH_OPS[@]}" "${MEMORY_OPS[@]}"; do
     if [ ! -f "$vm/$o\$.class" ]; then echo "ERROR: $vm/$o\$.class is missing" >&2; exit 2; fi
     opcodeTargets+=("$vm/$o\$.class")
     if [ -f "$vm/$o.class" ]; then opcodeTargets+=("$vm/$o.class"); fi

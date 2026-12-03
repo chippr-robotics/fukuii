@@ -70,6 +70,8 @@ case_ planted-lzycompute 1 'UInt256:public final class UInt256 { private Object 
 # ── T068: the word stack and the arithmetic opcode classes, under com/chipprbots/ethereum/vm ──────────────────────
 vmpkg='package com.chipprbots.ethereum.vm;'
 ops="ADD MUL SUB DIV SDIV MOD SMOD ADDMOD MULMOD EXP SIGNEXTEND LT GT SLT SGT EQ ISZERO AND OR XOR NOT BYTE SHL SHR SAR CLZ"
+# the memory opcodes (S4 review, mithril M3), required like the arithmetic ones
+ops="$ops MLOAD MSTORE MSTORE8 MCOPY SHA3 CALLDATACOPY CODECOPY EXTCODECOPY RETURNDATACOPY RETURN REVERT"
 
 # vm_case <name> <expected exit> <omit> <file:java-source>...: the clean domain classes, a clean Stack and a clean
 # module class per arithmetic opcode, except <omit> (a class name, or -), then the given vm sources over them.
@@ -92,6 +94,9 @@ vm_case() {
   done
   if [ "StackOnlyOp" != "$omit" ]; then
     printf '%s\ninterface StackOnlyOp { }\n' "$vmpkg" > "$src/vm/StackOnlyOp.java"
+  fi
+  if [ "OpCode\$" != "$omit" ]; then
+    printf '%s\nfinal class OpCode$ { static final OpCode$ MODULE$ = new OpCode$(); }\n' "$vmpkg" > "$src/vm/OpCode\$.java"
   fi
   for o in JUMP JUMPI POP PUSH0; do
     if [ "$o\$" != "$omit" ]; then
@@ -141,6 +146,17 @@ vm_case vm-opcode-companion-lambda 1 - 'CLZ:final class CLZ { static Runnable ex
 vm_case vm-missing-opcode 2 CLZ
 vm_case vm-missing-stack 2 Stack
 vm_case vm-missing-memory 2 Memory
+vm_case vm-missing-MSTORE 2 MSTORE
+vm_case vm-missing-RETURNDATACOPY 2 RETURNDATACOPY
+vm_case vm-missing-OpCode-companion 2 'OpCode$'
+vm_case vm-mstore-lambda 1 - 'MSTORE$:final class MSTORE$ { static final MSTORE$ MODULE$ = new MSTORE$();
+  Runnable exec() { return () -> {}; } }'
+vm_case vm-sha3-lambda 1 - 'SHA3$:final class SHA3$ { static final SHA3$ MODULE$ = new SHA3$();
+  Runnable exec() { return () -> {}; } }'
+vm_case vm-opcode-companion-lambda 1 - 'OpCode$:final class OpCode$ { static final OpCode$ MODULE$ = new OpCode$();
+  Runnable copyPadded() { return () -> {}; } }'
+vm_case vm-opcode-companion-static-init 0 - 'OpCode$:final class OpCode$ { static final OpCode$ MODULE$ = new OpCode$();
+  static final Runnable R = () -> {}; }'
 vm_case vm-missing-base-class 2 BinaryOp
 # An abstract base class's super-argument method has one `$`: ShiftingOp$superArg$1, the base-gas function.
 vm_case vm-base-class-superarg 0 - 'ShiftingOp:abstract class ShiftingOp {

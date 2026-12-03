@@ -460,8 +460,8 @@ and memory never shrinks within a frame, so a fresh capacity region is already z
 - The first array is allocated on the first write, so a frame that never writes memory allocates no buffer.
 - **Only writes materialise.** Loads, `expand` and SHA3 move `size` only. That is today's rule and the
   `randomStatetest94` fix.
-- A write whose end exceeds the array limit fails as today's `new Array[Byte](newLen)` does. Gas makes it unreachable
-  below 2⁶³ gas (part A §5a).
+- A write whose end exceeds the array limit fails as today's `new Array[Byte](newLen)` does. Gas makes it unreachable:
+  memory near 2³¹ bytes costs about 2⁴³ gas (8.8 · 10¹², part A §5a; corrected at the S4 review, N1).
 - go-ethereum resizes its slice to the exact rounded size on every expansion. That is not copied, because fukuii's
   `size` is unrounded and the zero tail is lazy.
 
