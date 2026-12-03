@@ -67,6 +67,53 @@ object EthBlocksService:
       blobGasUsedRatio: Seq[Double]
   )
 
+  object FeeHistoryResponse:
+    /** The answer for no block: go-ethereum's `FeeHistory` returns `common.Big0` and nothing else for a block count of
+      * 0, a range `resolveBlockRange` gives up (`blocks == 0`), and one whose first block cannot be fetched
+      * (`firstMissing == 0`). The encoder writes it as `{"oldestBlock":"0x0","gasUsedRatio":null}` (B-683).
+      */
+    val Empty: FeeHistoryResponse = FeeHistoryResponse(BigInt(0), Seq.empty, Seq.empty, None, Seq.empty, Seq.empty)
+
+  /** The most reward percentiles one `eth_feeHistory` may ask for on an ETH chain: go-ethereum's `maxQueryLimit`
+    * (`eth/gasprice/feehistory.go`, master). core-geth at 4720ac33 has no such limit, so an ETC chain has none.
+    */
+  val MaxRewardPercentiles: Int = 100
+
+  /** The reward percentiles of a request, as `Oracle.FeeHistory` checks them (go-ethereum `eth/gasprice/feehistory.go`,
+    * the same in core-geth at 4720ac33), after the block count and before the block range:
+    *   - more than [[MaxRewardPercentiles]], when `queryLimited` (an ETH chain): `invalid reward percentile: over the
+    *     query limit 100` (go-ethereum master only; core-geth has no limit)
+    *   - one outside 0 to 100: `invalid reward percentile: %f`
+    *   - one not above the one before it: `invalid reward percentile: #%d:%f >= #%d:%f`
+    *
+    * They are plain errors there, so the RPC layer's default code `-32000`. The first found is the answer, the checks
+    * made element by element. An empty list is no request for rewards: `None`, as `len(rewardPercentiles) != 0`.
+    */
+  def validatedPercentiles(
+      requested: Option[Seq[Double]],
+      queryLimited: Boolean
+  ): Either[JsonRpcError, Option[Seq[Double]]] =
+    val wanted: Vector[Double] = requested.getOrElse(Seq.empty).toVector
+    def invalid(detail: String): JsonRpcError = JsonRpcError.LogicError(s"invalid reward percentile: $detail")
+    def problemAt(i: Int): Option[JsonRpcError] =
+      val p = wanted(i)
+      if p < 0 || p > 100 then Some(invalid(goFloat(p)))
+      else if i > 0 && p <= wanted(i - 1) then
+        Some(invalid(s"#${i - 1}:${goFloat(wanted(i - 1))} >= #$i:${goFloat(p)}"))
+      else None
+    val overTheLimit: Boolean = queryLimited && wanted.size > MaxRewardPercentiles
+    val problem: Option[JsonRpcError] =
+      if overTheLimit then Some(invalid(s"over the query limit $MaxRewardPercentiles"))
+      else wanted.indices.iterator.flatMap(problemAt).nextOption()
+    problem.toLeft(Some(wanted).filter(_.nonEmpty))
+
+  /** A float as Go's `fmt` prints it with `%f`: the exact value to 6 decimals, rounded half to even. */
+  private def goFloat(d: Double): String =
+    if d.isNaN then "NaN"
+    else if d.isPosInfinity then "+Inf"
+    else if d.isNegInfinity then "-Inf"
+    else new java.math.BigDecimal(d).setScale(6, java.math.RoundingMode.HALF_EVEN).toPlainString
+
   /** Gas-weighted percentile of effective priority fees within one block (go-ethereum `eth/gasprice/feehistory.go`).
     *
     * Transactions are ordered by tip ascending; for each percentile `p` the result is the tip of the first transaction
@@ -448,27 +495,84 @@ class EthBlocksService(
     *
     * `baseFeePerGas` and `baseFeePerBlobGas` have one entry more than the blocks answered: the fees of the block after
     * the newest, worked out from its header when no header of that block is stored, as go-ethereum does (B-667).
+    *
+    * With no block to answer for the response is [[FeeHistoryResponse.Empty]] (B-683), and `reward` is there only when
+    * a non-empty list of percentiles was asked for, as in go-ethereum.
+    *
+    * The checks are go-ethereum's `Oracle.FeeHistory`, in its order: a block count below 1 is the empty answer whatever
+    * else was asked; then the percentiles ([[validatedPercentiles]]); then the end of the range ([[feeHistoryEnd]]: a
+    * number above the head is an error, as `resolveBlockRange`'s `errRequestBeyondHead`, and a block that a tag or hash
+    * names and that is not there is an error, not the head).
+    *
+    * The blob fields, `baseFeePerBlobGas` and `blobGasUsedRatio`, are there on an ETH chain only: core-geth's
+    * `feeHistoryResult` has no such fields (`internal/ethapi/api.go` at 4720ac33), go-ethereum's has both.
     */
   def feeHistory(req: FeeHistoryRequest): ServiceResponse[FeeHistoryResponse] = IO {
-    val bestBlock = blockchainReader.getBestBlockNumber
+    if req.blockCount < 1 then Right(FeeHistoryResponse.Empty)
+    else
+      for
+        percentiles <- validatedPercentiles(req.rewardPercentiles, blockchainConfig.networkType == NetworkType.ETH)
+        upTo <- feeHistoryEnd(req.newestBlock)
+        response <- feeHistoryOf(req.blockCount, percentiles, upTo)
+      yield response
+  }
+
+  /** Where the range of an `eth_feeHistory` ends: the newest block, and the pending block when that is the end. */
+  private case class FeeHistoryEnd(number: BigInt, pending: Option[PendingBlockAndState], pendingGivenUp: Boolean)
+
+  /** The end of the range `newest` names, as go-ethereum's `resolveBlockRange` resolves it. A number above the head is
+    * `-32000 request beyond head block: requested N, head M` (`errRequestBeyondHead`, wrapped with the numbers), the
+    * check made before any tag is looked at. A block number above `MaxInt64` is the RPC layer's own `-32602 invalid
+    * argument 1: block number larger than int64`. "pending" ends at the pending block when there is one built on the
+    * head, else at the head with one block fewer (`blocks--`, B-645). The other tags and a hash name a block, or are an
+    * error: `safe block not found`, `finalized block not found` (`HeaderByNumber`), the resolver's own for the rest.
+    * This once took the head for any of them, and answered the head's history.
+    */
+  private def feeHistoryEnd(newest: BlockParam): Either[JsonRpcError, FeeHistoryEnd] =
+    val head: BigInt = blockchainReader.getBestBlockNumber
+    def headerNumberOf(tag: BlockParam): Either[JsonRpcError, BigInt] =
+      resolveHeader(tag).map(_.header.number.value).left.map { notResolved =>
+        tag match
+          case BlockParam.Safe      => JsonRpcError.LogicError("safe block not found")
+          case BlockParam.Finalized => JsonRpcError.LogicError("finalized block not found")
+          case _                    => notResolved
+      }
+    def beyondHead(requested: BigInt): JsonRpcError =
+      JsonRpcError.LogicError(s"request beyond head block: requested $requested, head $head")
+    newest match
+      case BlockParam.WithNumber(n) if n > BigInt(Long.MaxValue) =>
+        Left(JsonRpcError.InvalidParams("invalid argument 1: block number larger than int64"))
+      case BlockParam.WithNumber(n) if n > head => Left(beyondHead(n))
+      case BlockParam.Pending =>
+        pendingOnTheHead() match
+          case Some(built) =>
+            Right(FeeHistoryEnd(built.pendingBlock.block.header.number.value, Some(built), pendingGivenUp = false))
+          case None => headerNumberOf(BlockParam.Latest).map(FeeHistoryEnd(_, None, pendingGivenUp = true))
+      // a block named by hash may be one of a branch above the head: no more the history's end than a number above it
+      case tag =>
+        headerNumberOf(tag).flatMap(n =>
+          Either.cond(n <= head, FeeHistoryEnd(n, None, pendingGivenUp = false), beyondHead(n))
+        )
+
+  /** The history of `blockCount` blocks to `upTo`, once the request is checked: its blocks, rewards and fees. */
+  private def feeHistoryOf(
+      blockCount: BigInt,
+      percentiles: Option[Seq[Double]],
+      upTo: FeeHistoryEnd
+  ): Either[JsonRpcError, FeeHistoryResponse] =
     // go-ethereum `Oracle.FeeHistory`: at most MaxHeaderHistory blocks, MaxBlockHistory when rewards are requested
     val maxHistory =
-      if req.rewardPercentiles.exists(_.nonEmpty) then gasPriceOracle.config.maxBlockHistory
+      if percentiles.isDefined then gasPriceOracle.config.maxBlockHistory
       else gasPriceOracle.config.maxHeaderHistory
-    val requested = req.blockCount.min(maxHistory).toInt
-    val atPending = req.newestBlock == BlockParam.Pending
-    val pending: Option[PendingBlockAndState] = if atPending then pendingOnTheHead() else None
-    val count = if atPending && pending.isEmpty then requested - 1 else requested
-    val newestBlockNum = pending match
-      case Some(built) => built.pendingBlock.block.header.number.value
-      case None =>
-        val newestTag = if atPending then BlockParam.Latest else req.newestBlock
-        resolveHeader(newestTag).toOption.map(_.header.number.value).getOrElse(bestBlock)
+    val requested = blockCount.min(maxHistory).toInt
+    val pending: Option[PendingBlockAndState] = upTo.pending
+    val count = if upTo.pendingGivenUp then requested - 1 else requested
+    val newestBlockNum = upTo.number
     val oldestBlock = (newestBlockNum - count + 1).max(0)
     // With reward percentiles every block's body and receipts are read: a range from below the history cutoff is
     // refused with 4444, as go-ethereum's block lookup answers (spec 018 C9 d7). Without them, headers only.
     val rewardsBelowTheCutoff =
-      req.rewardPercentiles.exists(_.nonEmpty) && count > 0 && oldestBlock < historyCutoff
+      percentiles.isDefined && count > 0 && oldestBlock < historyCutoff
 
     // The pending block is no block of the chain: its header, body and receipts are the source's, and the base fee of
     // the block after it is worked out, as no stored header gives it.
@@ -505,29 +609,40 @@ class EthBlocksService(
         .getOrElse(0.0)
     }.toSeq
 
-    val blobBaseFees = (oldestBlock.toLong to afterNewest).map { num =>
-      if worksOutAfterNewest(num) then newestHeader.fold(BigInt(0))(nextBlobBaseFee)
-      else headerAt(num).fold(BigInt(0))(blobFeeOf)
-    }.toSeq
+    // The blob fields are go-ethereum's. core-geth's `feeHistoryResult` and `processedFees` have none (api.go and
+    // feehistory.go at 4720ac33), and an ETC chain has no blob transactions: there they are left empty, which the
+    // encoder leaves out, and an ETH chain answers them as go-ethereum does.
+    val blobFields: Boolean = blockchainConfig.networkType == NetworkType.ETH
 
-    val blobGasUsedRatios = (oldestBlock.toLong to newestBlockNum.toLong).map { num =>
-      headerAt(num)
-        .map { h =>
-          h.blobGasUsed
-            .map { used =>
-              val max = com.chipprbots.ethereum.consensus.engine.BlobGasUtils
-                .maxBlobGasPerBlock(h.unixTimestamp, blockchainConfig)
-              if used > 0 && max > 0 then used.toDouble / max.toDouble else 0.0
+    val blobBaseFees: Seq[BigInt] =
+      if !blobFields then Seq.empty
+      else
+        (oldestBlock.toLong to afterNewest).map { num =>
+          if worksOutAfterNewest(num) then newestHeader.fold(BigInt(0))(nextBlobBaseFee)
+          else headerAt(num).fold(BigInt(0))(blobFeeOf)
+        }.toSeq
+
+    val blobGasUsedRatios: Seq[Double] =
+      if !blobFields then Seq.empty
+      else
+        (oldestBlock.toLong to newestBlockNum.toLong).map { num =>
+          headerAt(num)
+            .map { h =>
+              h.blobGasUsed
+                .map { used =>
+                  val max = com.chipprbots.ethereum.consensus.engine.BlobGasUtils
+                    .maxBlobGasPerBlock(h.unixTimestamp, blockchainConfig)
+                  if used > 0 && max > 0 then used.toDouble / max.toDouble else 0.0
+                }
+                .getOrElse(0.0)
             }
             .getOrElse(0.0)
-        }
-        .getOrElse(0.0)
-    }.toSeq
+        }.toSeq
 
     // Rewards need the body and the receipts. As in geth's `Oracle.FeeHistory`, the history is cut short at the first
     // block that cannot be fetched (a header-only block below a SNAP pivot, or one past the head): the blocks before
     // it are answered, the rest dropped from every field, and no error is raised.
-    val rewardsPrefix: Option[List[Seq[BigInt]]] = req.rewardPercentiles.map { percentiles =>
+    val rewardsPrefix: Option[List[Seq[BigInt]]] = percentiles.map { wanted =>
       (oldestBlock.toLong to newestBlockNum.toLong).iterator
         .map { num =>
           for
@@ -546,7 +661,7 @@ class EthBlocksService(
                 }
               }
               .getOrElse(Seq.empty)
-            percentileRewards(txTipsAndGas, header.gasUsed.value, percentiles)
+            percentileRewards(txTipsAndGas, header.gasUsed.value, wanted)
         }
         .takeWhile(_.isDefined)
         .flatten
@@ -554,23 +669,24 @@ class EthBlocksService(
     }
     val returned: Int = rewardsPrefix.fold(gasUsedRatios.size)(_.size)
 
-    if count < 1 then
-      // go-ethereum `FeeHistory`: no block to answer for (a count of 0, or the one block of a count of 1 that "pending"
-      // gives up for want of a pending block) is oldest block 0 and nothing else, not an error
-      Right(FeeHistoryResponse(BigInt(0), Seq.empty, Seq.empty, None, Seq.empty, Seq.empty))
-    else if rewardsBelowTheCutoff then Left(JsonRpcError.PrunedHistory)
+    if rewardsBelowTheCutoff then Left(JsonRpcError.PrunedHistory)
+    else if count < 1 || returned == 0 then
+      // go-ethereum `FeeHistory`: no block to answer for is oldest block 0 and nothing else, not an error, whatever
+      // made it so: a count of 0, the one block of a count of 1 that "pending" gives up for want of a pending block
+      // (`resolveBlockRange`'s `blocks == 0`), or a first block that cannot be fetched (`firstMissing == 0`). It is
+      // not the range's oldest block with empty lists (B-683).
+      Right(FeeHistoryResponse.Empty)
     else
       Right(
         FeeHistoryResponse(
           oldestBlock = oldestBlock,
-          baseFeePerGas = if returned == 0 then Seq.empty else baseFees.take(returned + 1),
+          baseFeePerGas = baseFees.take(returned + 1),
           gasUsedRatio = gasUsedRatios.take(returned),
           reward = rewardsPrefix,
-          baseFeePerBlobGas = if returned == 0 then Seq.empty else blobBaseFees.take(returned + 1),
+          baseFeePerBlobGas = blobBaseFees.take(returned + 1),
           blobGasUsedRatio = blobGasUsedRatios.take(returned)
         )
       )
-  }
 
   def maxPriorityFeePerGas(@unused req: MaxPriorityFeePerGasRequest): ServiceResponse[MaxPriorityFeePerGasResponse] =
     // go-ethereum / core-geth `EthereumAPI.MaxPriorityFeePerGas`: the oracle's suggested tip, on every chain. Where

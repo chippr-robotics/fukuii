@@ -45,6 +45,7 @@ import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.NetworkType
 
 class EthBlocksServiceSpec
     extends ScalaTestWithActorTestKit
@@ -213,9 +214,7 @@ class EthBlocksServiceSpec
       .map(_.oldestBlock) shouldEqual Right(blockToRequest.header.number.value)
     ethBlocksService
       .feeHistory(FeeHistoryRequest(1, BlockParam.Pending, None))
-      .unsafeRunSync() shouldEqual Right(
-      FeeHistoryResponse(BigInt(0), Seq.empty, Seq.empty, None, Seq.empty, Seq.empty)
-    )
+      .unsafeRunSync() shouldEqual Right(FeeHistoryResponse.Empty)
 
   // B-651, core-geth `setAsPending`: the pending header is marshalled as the pending block is, its hash, nonce and miner
   // nulled and the rest kept; it is null only when there is no pending block at all
@@ -678,8 +677,9 @@ class EthBlocksServiceSpec
     // the head's receipts are not stored: its transactions are not weighed, and its row is zeros; the pending block's
     // one transaction pays its price less the base fee
     response.reward shouldEqual Some(Seq(Seq(BigInt(0)), Seq(gasPrice - baseFee)))
-    response.baseFeePerBlobGas shouldEqual Seq(BigInt(0), BigInt(0), BigInt(0))
-    response.blobGasUsedRatio shouldEqual Seq(0.0, 0.0)
+    // an ETC chain has no blob fields, as core-geth's `feeHistoryResult` has none: empty here, and left out of the JSON
+    response.baseFeePerBlobGas shouldBe empty
+    response.blobGasUsedRatio shouldBe empty
 
     // without percentiles, the same blocks and no rewards
     val withoutRewards: FeeHistoryResponse =
@@ -715,8 +715,11 @@ class EthBlocksServiceSpec
     UnitTest,
     RPCTest
   ) in new TestSetup:
+    // an ETH chain: the blob fields are go-ethereum's, and only an ETH chain answers them (B-687)
     val olympia: BlockchainConfig =
-      Config.blockchains.blockchainConfig.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0))
+      Config.blockchains.blockchainConfig
+        .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0))
+        .copy(networkType = NetworkType.ETH)
     val baseFee: BigInt = BigInt(1_000_000_000)
     val excessBlobGas: BigInt = BigInt(20_000_000)
     // a post-Cancun head, fuller than its gas target, with blob gas used and a large excess
@@ -761,7 +764,191 @@ class EthBlocksServiceSpec
     val response: FeeHistoryResponse =
       ethBlocksService.feeHistory(FeeHistoryRequest(1, BlockParam.Latest, None)).unsafeRunSync().toOption.value
     response.baseFeePerGas shouldEqual Seq(BigInt(0), BigInt(0))
-    response.baseFeePerBlobGas shouldEqual Seq(BigInt(0), BigInt(0))
+    // and an ETC chain has no blob fields at all (core-geth's `feeHistoryResult`, B-687): empty, so left out
+    response.baseFeePerBlobGas shouldBe empty
+    response.blobGasUsedRatio shouldBe empty
+    val etcKeys: Set[String] = EthBlocksJsonMethodsImplicits.eth_feeHistory.encodeJson(response) match
+      case org.json4s.JsonAST.JObject(fields) => fields.map(_._1).toSet
+      case _                                  => Set.empty
+    etcKeys shouldEqual Set("oldestBlock", "baseFeePerGas", "gasUsedRatio")
+
+    // an ETH chain answers go-ethereum's: zeros before Cancun, a ratio and a fee for each block, one fee more
+    val ethService: EthBlocksService = new EthBlocksService(
+      blockchain,
+      blockchainReader,
+      mining,
+      blockQueue,
+      blockchainConfig = Config.blockchains.blockchainConfig.copy(networkType = NetworkType.ETH)
+    )
+    val ethResponse: FeeHistoryResponse =
+      ethService.feeHistory(FeeHistoryRequest(1, BlockParam.Latest, None)).unsafeRunSync().toOption.value
+    ethResponse.baseFeePerBlobGas shouldEqual Seq(BigInt(0), BigInt(0))
+    ethResponse.blobGasUsedRatio shouldEqual Seq(0.0)
+
+  // B-683, go-ethereum `FeeHistory` (`return common.Big0, nil, nil, nil, nil, nil, nil` for no block) and
+  // `feeHistoryResult`: with no block to answer for the answer is oldest block 0 and a null `gasUsedRatio`, and nothing
+  // else: not the newest block's number, and no empty lists
+  it should "answer eth_feeHistory for no block with oldest block 0 and a null gasUsedRatio only (B-683)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+
+    def onTheWire(request: FeeHistoryRequest): String =
+      val response: FeeHistoryResponse = ethBlocksService.feeHistory(request).unsafeRunSync().toOption.value
+      org.json4s.native.JsonMethods.compact(
+        org.json4s.native.JsonMethods.render(EthBlocksJsonMethodsImplicits.eth_feeHistory.encodeJson(response))
+      )
+
+    val noBlock: String = """{"oldestBlock":"0x0","gasUsedRatio":null}"""
+    // a block count of 0, with and without percentiles
+    ethBlocksService
+      .feeHistory(FeeHistoryRequest(0, BlockParam.Latest, None))
+      .unsafeRunSync() shouldEqual Right(FeeHistoryResponse.Empty)
+    onTheWire(FeeHistoryRequest(0, BlockParam.Latest, None)) shouldEqual noBlock
+    onTheWire(FeeHistoryRequest(0, BlockParam.Latest, Some(Seq(25.0, 75.0)))) shouldEqual noBlock
+    // "pending" with no pending block gives up its one block (core-geth `blocks--`, `blocks == 0`)
+    onTheWire(FeeHistoryRequest(1, BlockParam.Pending, None)) shouldEqual noBlock
+    onTheWire(FeeHistoryRequest(1, BlockParam.Pending, Some(Seq(50.0)))) shouldEqual noBlock
+
+  // B-683, go-ethereum `Oracle.FeeHistory`: rewards are asked for when `len(rewardPercentiles) != 0`, and `reward` is
+  // `omitempty`: an empty list of percentiles gives an answer without it, as no list at all does
+  it should "leave reward out of eth_feeHistory for an empty list of percentiles (B-683)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+
+    def feeHistoryFor(percentiles: Option[Seq[Double]]): FeeHistoryResponse =
+      ethBlocksService
+        .feeHistory(FeeHistoryRequest(1, BlockParam.Latest, percentiles))
+        .unsafeRunSync()
+        .toOption
+        .value
+    def keysOnTheWire(response: FeeHistoryResponse): Set[String] =
+      EthBlocksJsonMethodsImplicits.eth_feeHistory.encodeJson(response) match
+        case org.json4s.JsonAST.JObject(fields) => fields.map(_._1).toSet
+        case _                                  => Set.empty
+
+    val withoutPercentiles: FeeHistoryResponse = feeHistoryFor(None)
+    withoutPercentiles.reward shouldEqual None
+    feeHistoryFor(Some(Seq.empty)) shouldEqual withoutPercentiles
+    // an ETC chain, which has no blob fields (core-geth's `feeHistoryResult`)
+    val noReward: Set[String] = Set("oldestBlock", "baseFeePerGas", "gasUsedRatio")
+    keysOnTheWire(withoutPercentiles) shouldEqual noReward
+    keysOnTheWire(feeHistoryFor(Some(Seq.empty))) shouldEqual noReward
+
+    // a non-empty list is what asks for them: a row per block, an entry per percentile (the head's receipts are not
+    // stored here, so its transactions are not weighed and its row is zeros)
+    val withPercentiles: FeeHistoryResponse = feeHistoryFor(Some(Seq(25.0, 75.0)))
+    withPercentiles.reward shouldEqual Some(Seq(Seq(BigInt(0), BigInt(0))))
+    keysOnTheWire(withPercentiles) shouldEqual (noReward + "reward")
+
+  // B-684, go-ethereum `Oracle.FeeHistory` (eth/gasprice/feehistory.go; core-geth at 4720ac33 is the same, the query
+  // limit is master's): the percentiles are checked after the block count and before the range, as plain errors, so
+  // -32000, in Go's `%f` text (six decimals)
+  it should "refuse eth_feeHistory percentiles out of range, unordered or too many, in go-ethereum's words" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+
+    def feeHistoryOf(
+        percentiles: Seq[Double],
+        count: BigInt = 1,
+        newest: BlockParam = BlockParam.Latest
+    ): Either[JsonRpcError, FeeHistoryResponse] =
+      ethBlocksService.feeHistory(FeeHistoryRequest(count, newest, Some(percentiles))).unsafeRunSync()
+    def invalid(detail: String): Either[JsonRpcError, FeeHistoryResponse] =
+      Left(JsonRpcError.LogicError(s"invalid reward percentile: $detail"))
+
+    feeHistoryOf(Seq(-1.0)) shouldEqual invalid("-1.000000")
+    feeHistoryOf(Seq(101.0)) shouldEqual invalid("101.000000")
+    feeHistoryOf(Seq(50.0, 50.0)) shouldEqual invalid("#0:50.000000 >= #1:50.000000")
+    feeHistoryOf(Seq(75.0, 25.0)) shouldEqual invalid("#0:75.000000 >= #1:25.000000")
+    feeHistoryOf(Seq(0.5, 0.25)) shouldEqual invalid("#0:0.500000 >= #1:0.250000")
+    // the first one found, element by element: the order of the second is wrong before the third is out of range
+    feeHistoryOf(Seq(10.0, 5.0, 150.0)) shouldEqual invalid("#0:10.000000 >= #1:5.000000")
+    // the value is printed to six places, as Go's %f does
+    feeHistoryOf(Seq(100.0000004)) shouldEqual invalid("100.000000")
+    feeHistoryOf(Seq(0.0078125, 0.0078125)) shouldEqual invalid("#0:0.007812 >= #1:0.007812")
+    feeHistoryOf(Seq(Double.PositiveInfinity)) shouldEqual invalid("+Inf")
+    // a plain Go error: the RPC layer's default code
+    feeHistoryOf(Seq(101.0)).left.map(_.code) shouldEqual Left(-32000)
+
+    // more than 100 percentiles, each in range and above the last: go-ethereum master's `maxQueryLimit`, so on an ETH
+    // chain only. core-geth has no limit, so an ETC chain (the default of these tests) answers them
+    val over: Seq[Double] = (0 to 100).map(_ * 0.99)
+    over.size shouldEqual 101
+    feeHistoryOf(over).isRight shouldBe true
+    val ethService: EthBlocksService = new EthBlocksService(
+      blockchain,
+      blockchainReader,
+      mining,
+      blockQueue,
+      blockchainConfig = Config.blockchains.blockchainConfig.copy(networkType = NetworkType.ETH)
+    )
+    def onEth(percentiles: Seq[Double]): Either[JsonRpcError, FeeHistoryResponse] =
+      ethService.feeHistory(FeeHistoryRequest(1, BlockParam.Latest, Some(percentiles))).unsafeRunSync()
+    onEth(over) shouldEqual invalid("over the query limit 100")
+    onEth(over.take(100)).isRight shouldBe true
+    // the other checks are the same on both
+    onEth(Seq(101.0)) shouldEqual invalid("101.000000")
+
+    // the ends of the range, and a list of one, are valid
+    feeHistoryOf(Seq(0.0, 100.0)).isRight shouldBe true
+    feeHistoryOf(Seq(42.5)).isRight shouldBe true
+
+    // the order of the checks: a block count of 0 answers before the percentiles are read, and they are read before
+    // the range is
+    feeHistoryOf(Seq(101.0), count = 0) shouldEqual Right(FeeHistoryResponse.Empty)
+    feeHistoryOf(Seq(101.0), newest = BlockParam.WithNumber(blockToRequestNumber + 1)) shouldEqual invalid("101.000000")
+
+    // a list that is empty is no request for rewards, and valid
+    EthBlocksService.validatedPercentiles(Some(Seq.empty), queryLimited = true) shouldEqual Right(None)
+    EthBlocksService.validatedPercentiles(None, queryLimited = false) shouldEqual Right(None)
+    EthBlocksService.validatedPercentiles(Some(Seq(1.0, 2.0)), queryLimited = true) shouldEqual
+      Right(Some(Seq(1.0, 2.0)))
+
+  // B-686, go-ethereum `resolveBlockRange`: a block number above the head is `errRequestBeyondHead`, and a block that
+  // a tag or a hash names and that is not there is an error: it was the head's history, answered as if it were the
+  // block asked for (core-geth at 4720ac33 `HeaderByNumber`: "safe block not found", "finalized block not found")
+  it should "refuse eth_feeHistory ending above the head or at a missing block, and not give the head's" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    val head: BigInt = blockToRequestNumber
+
+    def endingAt(newest: BlockParam, count: BigInt = 1): Either[JsonRpcError, FeeHistoryResponse] =
+      ethBlocksService.feeHistory(FeeHistoryRequest(count, newest, None)).unsafeRunSync()
+
+    endingAt(BlockParam.WithNumber(head + 1)) shouldEqual
+      Left(JsonRpcError.LogicError(s"request beyond head block: requested ${head + 1}, head $head"))
+    endingAt(BlockParam.WithNumber(head + 1000)) shouldEqual
+      Left(JsonRpcError.LogicError(s"request beyond head block: requested ${head + 1000}, head $head"))
+    // a plain Go error: the RPC layer's default code
+    endingAt(BlockParam.WithNumber(head + 1)).left.map(_.code) shouldEqual Left(-32000)
+    // the head itself is not beyond it
+    endingAt(BlockParam.WithNumber(head)).map(_.oldestBlock) shouldEqual Right(head)
+    endingAt(BlockParam.Latest).map(_.oldestBlock) shouldEqual Right(head)
+    // a block count of 0 is answered before the range is looked at
+    endingAt(BlockParam.WithNumber(head + 1), count = 0) shouldEqual Right(FeeHistoryResponse.Empty)
+    // above MaxInt64 the RPC layer refuses the number itself, -32602
+    endingAt(BlockParam.WithNumber(BigInt(Long.MaxValue) + 1)) shouldEqual
+      Left(JsonRpcError.InvalidParams("invalid argument 1: block number larger than int64"))
+
+    // tags and hashes that name no block are errors, as core-geth's `HeaderByNumber` and `HeaderByNumberOrHash` give
+    endingAt(BlockParam.Safe) shouldEqual Left(JsonRpcError.LogicError("safe block not found"))
+    endingAt(BlockParam.Finalized) shouldEqual Left(JsonRpcError.LogicError("finalized block not found"))
+    val unknownHash: ByteString = ByteString(Array.fill[Byte](32)(7))
+    endingAt(BlockParam.WithHash(unknownHash)) shouldEqual Left(ResolveBlock.HeaderForHashNotFound)
+    // "pending" with no pending block is not an error: the history ends at the head, one block fewer (B-645)
+    endingAt(BlockParam.Pending, count = 2).map(_.oldestBlock) shouldEqual Right(head)
 
   class TestSetup() extends EphemBlockchainTestSetup:
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]

@@ -78,6 +78,19 @@ trait PendingSource:
     */
   def minerActive(@unused activeFor: FiniteDuration): Unit = ()
 
+  /** The built-in miner was started by `miner_start` (B-688): core-geth's `worker.start` sends `startCh`, and its
+    * `newWorkLoop` takes the clock for the timestamp as it does for a new head and commits a new block at once. The PoW
+    * source does the same, and tells the work notifiers of it. A source that serves no work ignores it.
+    */
+  def minerStarted(): Unit = ()
+
+  /** The node's etherbase was set by `miner_setEtherbase`, and the source is to see whether that begins work to be
+    * served (B-688): a node with `mining.notify-urls` gives work to the miners that listen to them as soon as it has an
+    * etherbase to give it for. The PoW source then makes a new block at once, with the clock's timestamp, as core-geth
+    * does when its worker starts. A source that serves no work ignores it.
+    */
+  def etherbaseChanged(): Unit = ()
+
   /** A reader found the state of the pending block whose world is `world` gone stale (the view it was built on has been
     * moved away from, B-659) and answered "pending state is not available": the source lets that block go, so that the
     * next reader is given a block built on a fresh view, or none, and not the same stale one again. A source that keeps
@@ -187,12 +200,15 @@ abstract class HeadBoundPendingSource(
   protected def servesLastSnapshot: Boolean = false
 
   /** Whether a block built on the head is still the one to serve: false once what it was built for has changed (the PoW
-    * source's etherbase, [[HeadBoundPendingSource.Built.madeFor]]), so that it is built again as it is for a head that
-    * has moved.
+    * source's etherbase, [[HeadBoundPendingSource.Built.madeFor]], or its beginning to serve work again,
+    * [[HeadBoundPendingSource.Built.epoch]]), so that it is built again as it is for a head that has moved.
     */
   protected def isCurrent(@unused built: Built): Boolean = true
 
-  /** A block was built and kept: a new template, told once. A fault of it is logged, and is not the build's. */
+  /** A block was built and kept, and stands on the head: a new template, told once. A block whose build ended on a head
+    * that has been left is kept (a snapshot source serves it to the readers of `pending` until the next) and is told of
+    * to no one: it is no work to give (B-680). A fault of it is logged, and is not the build's.
+    */
   protected def onNewTemplate(@unused built: Built): Unit = ()
 
   // what a build ended in, for the callers that joined it
@@ -366,9 +382,15 @@ abstract class HeadBoundPendingSource(
             IO {
               attempt match
                 case Right(Right(built)) =>
-                  held.set(Some(Held(built, nanoTime())))
+                  val kept = Held(built, nanoTime())
+                  held.set(Some(kept))
                   failure.set(None)
-                  told(built)
+                  // The head is looked at as the block is kept, and not only by the build: on the hash layout the
+                  // head's generation never moves, so a build that ended on a head left meanwhile is kept as a good
+                  // one (B-680). That block is no new template, and is not told: the one built on the head there is
+                  // now is.
+                  if onTheHead(kept) then told(built)
+                  else log.debug("The block built is kept, and not told: the head has moved on since the build began")
                 case other =>
                   if failureBackoff.toNanos > 0 then
                     failure.set(Some(Failure(other.map(_.map(_.block)), generation, head, nanoTime())))
@@ -460,6 +482,10 @@ object HeadBoundPendingSource:
     * @param announce
     *   whether the block is told to the work notifiers ([[HeadBoundPendingSource.onNewTemplate]] reads it): a block
     *   made only to show the readers of `pending` the pool's new transactions is not new work
+    * @param epoch
+    *   how many times the source had begun to serve work when the build began (the PoW source's, B-688): a block built
+    *   under an earlier one carries a timestamp that was left behind when it began, and is built again
+    *   ([[HeadBoundPendingSource.isCurrent]] reads it); 0 where the source counts none
     */
   final case class Built(
       parent: BlockHash,
@@ -467,7 +493,8 @@ object HeadBoundPendingSource:
       block: PendingBlockAndState,
       madeFor: Option[Address] = None,
       poolMark: Long = 0L,
-      announce: Boolean = true
+      announce: Boolean = true,
+      epoch: Long = 0L
   )
 
   /** A [[Built]] block and when it was built, by the source's clock. */

@@ -222,13 +222,11 @@ class StateReadByHeaderSpec
     response.gasUsedRatio shouldEqual Seq(header.gasUsed.value.toDouble / header.gasLimit.value.toDouble)
     response.reward shouldEqual None
 
-    // geth: the only block cannot be fetched, so nothing is answered, and it is not an error
+    // geth `FeeHistory`, `firstMissing == 0`: the only block cannot be fetched, so nothing is answered, and it is not
+    // an error. The answer is oldest block 0 and nothing else, as for a block count of 0 (B-683): not the block's
+    // number with empty lists, and no `reward`
     val withRewards: FeeHistoryRequest = FeeHistoryRequest(1, BlockParam.Latest, Some(Seq(50.0)))
-    val truncated: FeeHistoryResponse = ethBlocksService.feeHistory(withRewards).unsafeRunSync().toOption.value
-    truncated.oldestBlock shouldEqual header.number.value
-    truncated.gasUsedRatio shouldBe empty
-    truncated.baseFeePerGas shouldBe empty
-    truncated.reward shouldEqual Some(Seq.empty)
+    ethBlocksService.feeHistory(withRewards).unsafeRunSync() shouldEqual Right(FeeHistoryResponse.Empty)
     // with the body stored the same request answers
     blockchainWriter.storeBlockBody(header.hash, body).commit()
     ethBlocksService.feeHistory(withRewards).unsafeRunSync().map(_.reward.map(_.size)) shouldEqual Right(Some(1))
@@ -252,6 +250,10 @@ class StateReadByHeaderSpec
     response.reward.map(_.size) shouldEqual Some(1)
     response.gasUsedRatio.size shouldEqual 1
     response.baseFeePerGas.size shouldEqual 2
+
+    // the header-only block first: the child after it is not answered either, so nothing is, as for no block (B-683)
+    val fromTheHeaderOnly: FeeHistoryRequest = FeeHistoryRequest(2, BlockParam.Latest, Some(Seq(50.0)))
+    ethBlocksService.feeHistory(fromTheHeaderOnly).unsafeRunSync() shouldEqual Right(FeeHistoryResponse.Empty)
 
   it should "resolve by header what resolveBlock cannot, and agree with it when the body is there" taggedAs (
     UnitTest,
