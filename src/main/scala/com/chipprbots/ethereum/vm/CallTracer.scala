@@ -117,7 +117,10 @@ class CallTracer(
           scala.util.Try(state.world.increaseNonce(state.env.ownerAddr).createAddress(state.env.ownerAddr)).toOption
       case CREATE2 if state.stack.size >= 4 =>
         pendingCreate = scala.util.Try {
-          val Seq(_, offset, size, salt) = state.stack.toSeq.take(4): @unchecked
+          // peek, not toSeq: the three words, not a copy of the whole stack (spec 021 S3 review, M5)
+          val offset = state.stack.peek(1)
+          val size = state.stack.peek(2)
+          val salt = state.stack.peek(3)
           // The opcode has not paid for its memory yet: a size that the frame's gas cannot expand memory to (3 per
           // word plus words^2 / 512) halts it out of gas and creates nothing, and must not be read (a size near 2^31
           // would allocate gigabytes here).
@@ -211,7 +214,7 @@ class CallTracer(
         case SELFDESTRUCT if prevState.stack.size >= 1 && !onlyTopCall =>
           val frame = callStack.top
           val ownAddress = prevState.env.ownerAddr
-          val beneficiary = Address(prevState.stack.toSeq.head)
+          val beneficiary = prevState.stack.addressAt(0)
           val selfdestruct = CallFrame(
             opCode = "SELFDESTRUCT",
             parent = Some(frame),

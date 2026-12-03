@@ -55,10 +55,14 @@ final class Stack private (private var words: Array[Long], private var top: Int,
 
   def size: Int = top
 
-  /** The first long of the word at depth `i`. */
-  private inline def at(i: Int): Int = (top - 1 - i) << 2
+  // Plain private methods, not `private inline`, here and for the slot writers `put`, `putBool` and `putFrom` below
+  // (S3 review, M10): an inline method that reads private state makes the compiler emit a public `inline$` accessor
+  // for it. They are small enough for the JIT to inline at every caller (WordStackAllocationSpec stays at 0 bytes).
 
-  private inline def inRange(i: Int): Boolean = i >= 0 && i < top
+  /** The first long of the word at depth `i`. */
+  private def at(i: Int): Int = (top - 1 - i) << 2
+
+  private def inRange(i: Int): Boolean = i >= 0 && i < top
 
   // ── Read-only accessors (contracts/word-stack.md §1) ────────────────────────────────────────────────────────────
 
@@ -125,7 +129,7 @@ final class Stack private (private var words: Array[Long], private var top: Int,
   // ── Mutators (`exec`, `execAndSpendGas` and `OpCode.execute` only; contracts/word-stack.md §2) ─────────────────
 
   /** Room for `n` words. */
-  private inline def ensure(n: Int): Unit =
+  private def ensure(n: Int): Unit =
     if 4 * n > words.length then grow(n)
 
   private def grow(n: Int): Unit =
@@ -217,6 +221,10 @@ final class Stack private (private var words: Array[Long], private var top: Int,
       top = ckptTop
       ckptTop = -1
 
+  /** Disarms the checkpoint: `OpCode.execute` once the state charge it guarded is met (beacon B3). */
+  private[vm] def clearCheckpoint(): Unit =
+    ckptTop = -1
+
   // ── In-place arithmetic (T074; data-model §2.3, §5.3): the UInt256Kernels on the stack's own slots ────────────────
   //
   // DC-3: no BigInt, BigInteger, toBigInt or toSign inside the fence (check_uint256_bigint.sh, T075). DC-5: no closure
@@ -236,16 +244,16 @@ final class Stack private (private var words: Array[Long], private var top: Int,
     if scratch.length == 0 then scratch = new Array[Long](UInt256Kernels.ScratchLimbs)
     scratch
 
-  private inline def put(d: Int, r0: Long, r1: Long, r2: Long, r3: Long): Unit =
+  private def put(d: Int, r0: Long, r1: Long, r2: Long, r3: Long): Unit =
     words(d) = r0
     words(d + 1) = r1
     words(d + 2) = r2
     words(d + 3) = r3
 
-  private inline def putBool(d: Int, v: Boolean): Unit = put(d, if v then 1L else 0L, 0L, 0L, 0L)
+  private def putBool(d: Int, v: Boolean): Unit = put(d, if v then 1L else 0L, 0L, 0L, 0L)
 
   /** The four limbs at `src` of the scratch, into the slot at `d`. */
-  private inline def putFrom(d: Int, s: Array[Long], src: Int): Unit =
+  private def putFrom(d: Int, s: Array[Long], src: Int): Unit =
     put(d, s(src), s(src + 1), s(src + 2), s(src + 3))
 
   /** ISZERO. */
@@ -694,7 +702,7 @@ final class Stack private (private var words: Array[Long], private var top: Int,
         that.top == top && java.util.Arrays.equals(words, 0, top << 2, that.words, 0, top << 2)
       case _ => false
 
-  // Bottom-first, as the Vector the List-backed stack replaced was held: the same value as before for the same words.
+  // Bottom first: the value the List-backed stack (and the Vector-backed one before it) gave for the same words.
   override def hashCode(): Int = toSeqBottomFirst.hashCode
 
   override def toString: String =

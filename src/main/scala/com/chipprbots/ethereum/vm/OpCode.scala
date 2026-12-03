@@ -228,6 +228,12 @@ object OpCode:
   private[vm] def isJumpDestination(program: Program, pos: UInt256): Boolean =
     pos.isValidInt && program.validJumpDestinations.contains(pos.toInt)
 
+  /** [[isJumpDestination]] of the word at depth `i` of `stack`, read on the slot: `isValidIntAt` first, then `int31At`,
+    * which is `toInt` there, so it is the same test and allocates no word (spec 021 S3 review, M7).
+    */
+  private[vm] def isJumpDestinationAt(program: Program, stack: Stack, i: Int): Boolean =
+    stack.isValidIntAt(i) && program.validJumpDestinations.contains(stack.int31At(i))
+
   def sliceBytes(bytes: ByteString, offset: UInt256, size: UInt256): ByteString =
     val start = offset.min(bytes.size).toInt
     val end = (offset + size).min(bytes.size).toInt
@@ -350,7 +356,11 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
           // the transaction consumes its whole limit having written nothing.
           state.stack.rollback()
           state.copy(gas = 0, opcodeGasCost = gas).withError(OutOfGas)
-        else executed.chargeStateGas(stateGas)
+        else
+          // The charge is met: the checkpoint this step armed is not needed (beacon B3). Disarmed here so that no
+          // later rollback can restore it.
+          state.stack.clearCheckpoint()
+          executed.chargeStateGas(stateGas)
 
   /** The stack is shallower than the `delta` items this instruction pops: go-ethereum's `ErrStackUnderflow{stackLen,
     * required: minStack}` (core/vm/interpreter.go:204-205), `minStack` being the pops.
@@ -425,8 +435,11 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     * frame only. `execute` relies on it and asks only inside one; OpCodeContractSpec checks it for every opcode of
     * every opcode table.
     */
-  protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]: ProgramState[W, S] => Boolean =
-    _ => true
+  // A method, not a method returning a function (spec 021 S3 review, M3): the result is the same, and no closure is
+  // left in OpCode.class for check_no_closures.sh to find.
+  protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      @unused state: ProgramState[W, S]
+  ): Boolean = true
 
 trait AddrAccessGas:
   self: OpCode =>
@@ -1093,8 +1106,9 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       _ => 0
     )
 
-  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]
-      : ProgramState[W, S] => Boolean = !_.staticCtx
+  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): Boolean = !state.staticCtx
 
   /** EIP-7928: execution-specs `sstore` checks `max(access, CALL_STIPEND + 1)` and then reads the slot's current value,
     * BEFORE the write charge that value decides. fukuii's full charge includes that write charge, so a frame that can
@@ -1129,12 +1143,13 @@ case object JUMP extends OpCode(0x56, 1, 0, _.G_mid) with ConstGas:
       state: ProgramState[W, S],
       gas: BigInt
   ): ProgramState[W, S] =
-    // Peek, check, then drop on the taken jump only: InvalidJump carries the pre stack (RP-4 §2 site 7, Rule V).
-    val pos = state.stack.peek(0)
-    if OpCode.isJumpDestination(state.program, pos) then
-      state.stack.drop(1)
-      state.jumpAndSpendGas(pos.toInt, gas)
-    else state.withError(InvalidJump(pos)).spendGas(gas)
+    // Read, check, then drop on the taken jump only: InvalidJump carries the pre stack (RP-4 §2 site 7, Rule V).
+    val stack = state.stack
+    if OpCode.isJumpDestinationAt(state.program, stack, 0) then
+      val dest = stack.int31At(0)
+      stack.drop(1)
+      state.jumpAndSpendGas(dest, gas)
+    else state.withError(InvalidJump(stack.peek(0))).spendGas(gas)
 
 case object JUMPI extends OpCode(0x57, 2, 0, _.G_high) with ConstGas:
   // The transition is written once, in execAndSpendGas; exec is its zero-charge case.
@@ -1150,12 +1165,11 @@ case object JUMPI extends OpCode(0x57, 2, 0, _.G_high) with ConstGas:
     if stack.isZeroAt(1) then
       stack.drop(2)
       state.stepAndSpendGas(1, gas)
-    else
-      val pos = stack.peek(0)
-      if OpCode.isJumpDestination(state.program, pos) then
-        stack.drop(2)
-        state.jumpAndSpendGas(pos.toInt, gas)
-      else state.withError(InvalidJump(pos)).spendGas(gas)
+    else if OpCode.isJumpDestinationAt(state.program, stack, 0) then
+      val dest = stack.int31At(0)
+      stack.drop(2)
+      state.jumpAndSpendGas(dest, gas)
+    else state.withError(InvalidJump(stack.peek(0))).spendGas(gas)
 
 case object PC extends ConstOp(0x58)(_.pc)
 
@@ -1359,8 +1373,9 @@ sealed abstract class LogOp(code: Int, val i: Int) extends OpCode(code, i + 2, 0
     val logCost = state.config.feeSchedule.G_logdata * size + i * state.config.feeSchedule.G_logtopic
     memCost + logCost
 
-  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]
-      : ProgramState[W, S] => Boolean = !_.staticCtx
+  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): Boolean = !state.staticCtx
 
 case object LOG0 extends LogOp(0xa0)
 case object LOG1 extends LogOp(0xa1)
@@ -1542,8 +1557,9 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
               .copy(transientStorage = result.transientStorage)
               .step()
 
-  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]
-      : ProgramState[W, S] => Boolean = !_.staticCtx
+  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): Boolean = !state.staticCtx
 
 case object CREATE extends CreateOp(0xf0, 3):
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
@@ -1933,8 +1949,9 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     callCost + c_xfer + c_new
 
 case object CALL extends CallOp(0xf1, 7, 1):
-  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]
-      : ProgramState[W, S] => Boolean = state => !state.staticCtx || state.stack.isZeroAt(2)
+  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): Boolean = !state.staticCtx || state.stack.isZeroAt(2)
 case object STATICCALL extends CallOp(0xfa, 6, 1)
 case object CALLCODE extends CallOp(0xf2, 7, 1)
 case object DELEGATECALL extends CallOp(0xf4, 6, 1)
@@ -2096,8 +2113,9 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
       AmsterdamGas.GasNewAccount
     else BigInt(0)
 
-  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]
-      : ProgramState[W, S] => Boolean = !_.staticCtx
+  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): Boolean = !state.staticCtx
 
   /** EIP-7928: execution-specs `selfdestruct` checks `SELFDESTRUCT base + cold access` and then reads the beneficiary,
     * BEFORE the EIP-8038 account-write charge that read decides. fukuii's full charge includes that charge, so a frame
@@ -2194,8 +2212,9 @@ case object TSTORE extends OpCode(0x5d, 2, 0, _.G_warm_storage_read) with ConstG
     )
     state.copy(transientStorage = updatedTransient).step()
 
-  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]]
-      : ProgramState[W, S] => Boolean = !_.staticCtx
+  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): Boolean = !state.staticCtx
 
 /** EIP-5656: MCOPY — memory-to-memory copy with proper overlap handling. Gas: G_verylow (3) + 3 * ceil(size/32) +
   * memory expansion cost.

@@ -223,9 +223,9 @@ class StructLogTracer(
       def word(v: BigInt): String = "0x" + v.toString(16).reverse.padTo(64, '0').reverse
       val entry: Option[(String, String)] = opCode match
         case SLOAD if prevState.stack.size >= 1 =>
-          Some(word(prevState.stack.toSeq.head.toBigInt) -> word(nextState.stack.toSeq.head.toBigInt))
+          Some(word(prevState.stack.peek(0).toBigInt) -> word(nextState.stack.peek(0).toBigInt))
         case SSTORE if prevState.stack.size >= 2 =>
-          Some(word(prevState.stack.toSeq(0).toBigInt) -> word(prevState.stack.toSeq(1).toBigInt))
+          Some(word(prevState.stack.peek(0).toBigInt) -> word(prevState.stack.peek(1).toBigInt))
         case _ => None
       entry.map { kv =>
         val contract = prevState.env.ownerAddr

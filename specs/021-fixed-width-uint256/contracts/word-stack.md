@@ -8,15 +8,18 @@
 
 ## 1. `Stack`: read-only accessors (pre-instruction reads; never mutate)
 
-Depth `i`: 0 is the top. Every accessor requires `0 <= i < size`; `OpCode.execute` has already checked `delta`.
+Depth `i`: 0 is the top. Every accessor requires `0 <= i < size`; `OpCode.execute` has already checked `delta`. Out of range an accessor reads
+the word as `Zero`, as `pop(n)` on a short stack did, because a static frame asks CALL's `availableInContext` before the
+underflow check. JUMP and JUMPI test their destination with `isValidIntAt` then `int31At` (`OpCode.isJumpDestinationAt`),
+the same test as `isValidInt` then `toInt` on the word, without allocating it (S3 review, M7).
 
 | Accessor | Returns | Allocates | Replaces today's |
 |---|---|---|---|
 | `size: Int`, `maxSize: Int` | as today | no | — |
 | `peek(i): UInt256` | the word at depth i | one `UInt256` | `stack.pop(n)._1(i)` used as a peek |
 | `isZeroAt(i): Boolean` | the word is zero (full word) | no | `pop…isZero` |
-| `int31At(i): Int` | `toInt` semantics: the low 31 bits | no | `pop…toInt` |
-| `isValidIntAt(i): Boolean` | the word ≤ `Int.MaxValue` | no | `pos.toBigInt.isValidInt` |
+| `int31At(i): Int` | `toInt` semantics: the low 31 bits | no | `pop…toInt`; JUMP and JUMPI's destination |
+| `isValidIntAt(i): Boolean` | the word ≤ `Int.MaxValue` | no | `pos.toBigInt.isValidInt`; JUMP and JUMPI's destination |
 | `byteSizeAt(i): Int` | `byteSize` of the word | no | EXP's `varGas` |
 | `addressAt(i): Address` | the low 20 bytes | one `Address` | `Address(pop…)` |
 | `toSeq: Seq[UInt256]` | top first, a fresh copy | yes | as today (tracers, tests) |

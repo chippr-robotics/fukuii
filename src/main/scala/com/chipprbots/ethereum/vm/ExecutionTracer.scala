@@ -34,8 +34,8 @@ import com.chipprbots.ethereum.domain.Address
   *   - In `onStep`, `nextState.stack` is the live stack. It is valid only during the call and must not be retained;
   *     keep a `toSeq` copy instead.
   *   - A tracer never calls a `Stack` mutator (push, pop, drop, dup, swap, the in-place kernels, checkpoint). The
-  *     mutators are `private[vm]` and the tracers live in package `vm`, so a check in `scripts/spec021/`, landing with
-  *     the swap (T070), enforces it.
+  *     mutators are `private[vm]` and the tracers live in package `vm`, so `scripts/spec021/check_tracer_no_mutator.sh`
+  *     enforces it, reading the mutators from Stack.scala's `private[vm] def`s.
   *   - `toSeq` returns an owned copy, and `peek(i)` and `toSeq` return `UInt256`s independent of the stack's storage.
   *     StructLogTracer and VmTracer keep `toSeq` results and PrestateTracer keeps words in a set, which is safe only
   *     because of that.
