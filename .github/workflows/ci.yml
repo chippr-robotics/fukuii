@@ -111,6 +111,14 @@ jobs:
           scripts/spec021/test_check_tracer_no_mutator.sh
           scripts/spec021/check_tracer_no_mutator.sh
 
+      # Spec 021 S4 (T093, RP-5 B9, contracts/memory.md §4): the frame's memory is one mutable buffer, and onStep's
+      # prevState shares it with nextState, so it is post-step: no vm/*Tracer.scala may read prevState.memory (or an
+      # alias, or after importing it). Source-only, so it runs before the compile.
+      - name: Check no tracer reads the pre-step state's memory (spec 021 S4)
+        run: |
+          scripts/spec021/test_check_tracer_no_prestate_memory.sh
+          scripts/spec021/check_tracer_no_prestate_memory.sh
+
       # sbt-retry.sh runs sbt again only when it failed to download something (sbt's launcher or a dependency
       # answered 429, 5xx or a reset); a compile, format or test failure fails at once (B-417).
       - name: Compile all modules

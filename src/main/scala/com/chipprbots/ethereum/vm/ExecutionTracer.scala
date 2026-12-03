@@ -41,6 +41,19 @@ import com.chipprbots.ethereum.domain.Address
   *     because of that.
   *   - Child frames of a CALL or CREATE fire their own hooks inside the parent's step; the parent's `prevState` is a
   *     snapshot, so they cannot disturb it.
+  *
+  * '''The memory (spec 021 S4, contracts/memory.md §4, RP-5 §3.2).''' A frame's memory is one mutable buffer, shared by
+  * every copy of its `ProgramState` and written in place by `exec`. `VM.exec` takes NO memory snapshot for tracers
+  * (B9), so:
+  *   1. In `onStepStart`, `state.memory` is the live buffer, which is exactly the pre-step memory. It is read-only and
+  *      valid during the call: a tracer renders it (StructLogTracer's memory capture) or `copyOut`s what it keeps
+  *      before returning. A read must not expand it: `copyOut` and `view` never change `size` (CallTracer's CREATE2
+  *      address). 2. In `onStep`, `nextState.memory` is the live post-step buffer, read through `copyOut` during the
+  *      call (VmTracer's MSTORE and MSTORE8 bytes). `prevState.memory` is the SAME live buffer (`prevState` replaces
+  *      only the stack), so it is post-step too, and a tracer must not read it:
+  *      `scripts/spec021/check_tracer_no_prestate_memory.sh` enforces that. 3. `onCallEnter`'s `input` may be a view of
+  *      the caller's buffer, valid during the call only; a tracer that keeps it copies it (CallTracer). `onCallExit`'s
+  *      `output` is always owned (RETURN and REVERT copy, and the VM copies a precompile's output).
   */
 trait ExecutionTracer:
 
@@ -51,8 +64,9 @@ trait ExecutionTracer:
   def onStepStart[W <: WorldStateProxy[W, S], S <: Storage[S]](opCode: OpCode, state: ProgramState[W, S]): Unit = ()
 
   /** Called after each opcode execution in the VM exec loop. Corresponds to Besu's tracePostExecution. prevState gives
-    * the pre-execution view; its stack is a snapshot the tracer may keep. nextState's stack is live and valid only
-    * during the call.
+    * the pre-execution view of everything but the memory; its stack is a snapshot the tracer may keep. nextState's
+    * stack is live and valid only during the call. Both states' memory is the live post-step buffer: read
+    * `nextState.memory` through `copyOut`, never `prevState.memory` (memory rule 2 above).
     */
   def onStep[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
@@ -82,7 +96,9 @@ trait ExecutionTracer:
     * @param value
     *   ETH value transferred
     * @param input
-    *   call data or init code
+    *   call data or init code. Call data may be a view of the caller's memory, valid during this call only: a tracer
+    *   that keeps it takes a copy (memory rule 3 above). The VM makes none for tracers, so a `debug_trace*` of a CALL
+    *   loop does not copy each call's input (RP-5 B5).
     */
   def onCallEnter(
       opCode: String,

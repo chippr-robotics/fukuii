@@ -121,12 +121,14 @@ class CallTracer(
           val offset = state.stack.peek(1)
           val size = state.stack.peek(2)
           val salt = state.stack.peek(3)
-          // The opcode has not paid for its memory yet: a size that the frame's gas cannot expand memory to (3 per
-          // word plus words^2 / 512) halts it out of gas and creates nothing, and must not be read (a size near 2^31
-          // would allocate gigabytes here).
-          val words = (size.toBigInt + 31) / 32
-          if words * 3 + words * words / 512 > state.gas then throw new IllegalStateException("not payable")
-          val initCode = state.memory.load(offset, size)._1
+          // The opcode has not paid for its memory yet (this is onStepStart). A region whose memory charge the frame
+          // cannot pay halts it out of gas and creates nothing, so it is not read: the guard is the memory charge itself,
+          // which covers the offset as well as the size (spec 021 S4, RP-5 B2). A region that passes it ends below 2^31,
+          // so the Ints are exact. The read is a `view`: in-step, it keeps nothing and never expands the live buffer
+          // (ExecutionTracer memory rule 1); the hash copies what it needs.
+          if state.config.calcMemCost(state.memory.size, offset, size) > state.gas then
+            throw new IllegalStateException("not payable")
+          val initCode = state.memory.view(offset.toInt, size.toInt)
           state.world.create2Address(state.env.ownerAddr, salt, initCode)
         }.toOption
       case _ => ()

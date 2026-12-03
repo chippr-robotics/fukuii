@@ -84,14 +84,18 @@ class VmTracer extends ExecutionTracer:
         if opCode.alpha > 0 then List.tabulate(math.min(opCode.alpha, nextState.stack.size))(nextState.stack.peek)
         else Seq.empty
 
+      // The bytes the instruction wrote, from the live post-step buffer (ExecutionTracer memory rule 2) as an owned
+      // `copyOut`, since the frame is kept to getResult (spec 021 S4, RP-5 B3). The offset is the word's `toInt` and the
+      // end an Int sum, as before: after a halted MSTORE at 2^31 - 32 .. 2^31 - 1 or 2^256 - 1 the end overflows and
+      // nothing is read, and at 2^31 the bytes at 0 are (TracerMemoryGoldenSpec pins every one).
       val exMem: Option[(BigInt, ByteString)] = opCode match
         case MSTORE if prevState.stack.size >= 2 =>
           val offset = prevState.stack.peek(0)
-          val data = nextState.memory.load(offset, UInt256(32))._1
+          val data = nextState.memory.copyOut(offset.toInt, UInt256.Size)
           Some((offset.toBigInt, data))
         case MSTORE8 if prevState.stack.size >= 2 =>
           val offset = prevState.stack.peek(0)
-          val data = nextState.memory.load(offset, UInt256(1))._1
+          val data = nextState.memory.copyOut(offset.toInt, 1)
           Some((offset.toBigInt, data))
         case _ =>
           None
