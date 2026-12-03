@@ -5,7 +5,9 @@ in-place `Array[Long]` word stack; `Memory` still immutable). No Scala was chang
 from reading the source. Line numbers are this tree's. The go-ethereum references are `ethereum/go-ethereum` master
 `84f3aa3cc3` (`core/vm/instructions.go`, `memory.go`, `contracts.go`, `interpreter.go`). The Pekko facts were checked
 by disassembling `pekko-actor_3-1.6.0.jar` (`ByteString$ByteString1`), the version `project/Dependencies.scala:6` pins.
-**forge (§7) has not signed yet.***
+**Signed 2026-12-03: beacon SIGN WITH CHANGES (§6, B1–B12), forge SIGN WITH CHANGES (§7, forge-1 to forge-7).** The
+corrections of §5 are applied to the design documents in the same commit as forge's §7, and the conditions are in
+tasks.md T082–T095. forge's corrections to beacon's text are marked "(forge)" where they are made.*
 
 Inputs: tasks.md T081–T099; plan.md §S4, the RP-5 row and risks 5b–5f; data-model.md §8 and §9 (M01–M15);
 contracts/memory.md; research.md R-11; spec.md G-6, FR-012, NG-6; rp4-stack-tables.md.
@@ -72,7 +74,7 @@ of R1-a would be about 10,500 B/gas (1 MiB per 100-gas warm CALL).
 | 6 | CREATE/CREATE2 initcode, `OC:1427` | shared slice, O(1) | the child's `Program.code` (`VM:252-254`), then `JumpDestAnalysis` (row A1 of §4); `create2Address` (`OC:1451` Amsterdam preflight, `VM:217`); `InternalTransaction` (`OC:1530-1538`, flag-gated); `onCallEnter` (`VM:178`); **VmTracer keeps `env.program.code`** for the frame (`VMT:77`) | **owned (A)**: the caller goes on writing its buffer, and VmTracer keeps the code | ETH Shanghai on and ETC Spiral on: EIP-3860's 2 gas/word plus the cap (49,152 bytes; 131,072 at Amsterdam, `AmsterdamGas.scala:149`), so ≤ 16 B/gas. CREATE2 from ETH Constantinople / ETC Agharta: `G_sha3word` 6/word. **Before EIP-3860, a CREATE pays nothing per byte**: only `G_create` (32,000; 12,000 at Amsterdam). The worst case is about 71 B/gas (§1.3) | `GetCopy`, `instructions.go:639, 694`: the same copy, unpaid before Shanghai |
 | 7 | RETURN, `OC:1963` | shared slice | `returnData` → the caller's RETURNDATA and output write-back; deployed code (`VM:421, 487` `world.saveCode`); the transaction's output; `onCallExit` / `onTxEnd`; StructLogTracer's `returnData` | **owned (R)**: only the written overlap is copied, the tail stays zero-page views | the returning frame's own expansion (≥ 3 gas/word) and the writes that materialised it: ≤ 10.7 B/gas. Deployed bytes also pay `G_codedeposit` 200/byte (8037's CPSB at Amsterdam) | `GetCopy`, `instructions.go:885` |
 | 8 | REVERT, `OC:1974` (Byzantium / Atlantis on) | shared slice | `returnData` → the caller (`OC:1754-1755, 1769`); CREATE's caller (`OC:1511`); `RevertReason`; tracers | **owned (R)** | as row 7 | `GetCopy`, `instructions.go:892` |
-| 9 | LOG0–LOG4 data, `OC:1364` | shared slice | `TxLogEntry.data` → `ProgramResult.logs` → receipts, the bloom and the receipts root. Before Byzantium / Atlantis the receipts carry intermediate state roots | **owned (A)**: the frame goes on running | `G_logdata` 8/byte: 0.125 B/gas | `GetCopy`, `instructions.go:1115` |
+| 9 | LOG0–LOG4 data, `OC:1364` | shared slice | `TxLogEntry.data` → `ProgramResult.logs` → receipts and the receipts root. *(forge: not the bloom, which takes the address and topics only, `ledger/BloomFilter.scala:39`, and not a state root: logs are not in the state trie. Before Byzantium / Atlantis the receipt carries an intermediate state root beside the logs; a wrong `data` changes the receipts root only)* | **owned (A)**: the frame goes on running | `G_logdata` 8/byte: 0.125 B/gas | `GetCopy`, `instructions.go:1115` |
 | 10 | SHA3, `OC:672-673` (`loadZeroPadded`, then `storedPrefix.toArray`) | prefix copied, tail streamed | the digest only | **in-step** (`hashRegion`); the prefix copy stays because `kec256ZeroPadded` takes a whole array (contract §5: no `crypto/` change) | 6/word (for the prefix copy) | `GetPtr`, `instructions.go:234` |
 | 11 | MLOAD, `OC:879` | slice → `UInt256(ByteString)` | the stack | **in-step** (`loadWordInto`) | — | `GetPtr` → `SetBytes`, `instructions.go:475` |
 | 12 | StructLogTracer memory capture, `SLT:90` → `SLT:195-212` | `load(i, 32)` per word, rendered to hex | `StructLog.memory: Seq[String]` | **in-step** in `onStepStart`, reading the live buffer, which is the **pre-step** memory. The output is owned `String`s | the trace request (pre-existing O(size) per step) | `OnOpcode` copies `scope.MemoryData()` |
@@ -96,13 +98,17 @@ gas. B is largest at `a² + 1024a = 512L/3`:
 | Era | L (illustrative) | a (words) | Region | CREATEs | Copied per block |
 |---|---|---|---|---|---|
 | ETH Frontier–Paris (no EIP-3860) | 30 M | 71,044 | 2.27 MB | 622 | **≈ 1.4 GB** |
-| ETC Frontier–Mystique (< 19,250,000) | 8 M (**VERIFY**, forge) | 36,442 | 1.17 MB | 165 | **≈ 0.19 GB** |
+| ETC Frontier–Mystique (< 19,250,000), at the usual 8 M | 8 M (measured, §7.3) | 36,442 | 1.17 MB | 165 | **≈ 0.19 GB** |
+| ETC Frontier–Mystique, at the sampled peak (forge) | 10,009,678 (block 14,450,000) | 40,822 | 1.31 MB | 207 | **≈ 0.27 GB** |
+| Mordor Atlantis–Mystique (< 9,957,000), at the sampled peak (forge) | 100,000,000 (blocks 8,250,000–8,350,000) | 130,128 | 4.16 MB | 2,079 | **≈ 8.7 GB** |
 | ETH Shanghai–Osaka (cap 49,152 bytes, 2/word) | 60 M | — | 48 KiB | ≈ 1,710 | ≈ 84 MB |
 | ETH Amsterdam (cap 128 KiB, 12,000 + 2/word) | 60 M | — | 128 KiB | ≈ 2,970 | ≈ 390 MB, at 6.5 B/gas |
 
 Every live chain (ETH mainnet, Sepolia, Hoodi, Platåberget; ETC Spiral on; Mordor from 9,957,000) is past EIP-3860.
 The unpaid case exists only when replaying history. go-ethereum's `opCreate` makes the same copy. **beacon accepts
 the owned copy for ETH on parity grounds (§6 B11).** ETC replay of Frontier to Mystique is forge's call (§7).
+*(forge: decided in §7.2, owned on every ETC era. The Mordor row is the largest bound on either ETC chain; the sampled
+100 Mgas blocks have `gasUsed` 0, so the bound was not reached in the recorded history that replay re-executes.)*
 
 ---
 
@@ -321,7 +327,11 @@ All of these read or copy; none writes and none keeps the array:
 | 11 | R-11 **VERIFY** items: go-ethereum `GetPtr` for CALL input; `dataCopy` copies | unverified | verified at master `84f3aa3cc3`: `instructions.go:746, 792, 828, 860` (`GetPtr`); `contracts.go:406-407` (`CopyBytes`); also `GetCopy` for CREATE (`:639, 694`), RETURN and REVERT (`:885, 892`) and LOG (`:1115`) | close the VERIFYs |
 | 12 | R-11 and contract line citations | `:1547, :1297, :1819, :1829, :1245, :592, :797, :2083, :1615-1633, :1670, :1290-1292, :1334, :748, :1388-1394, :1075`; `SLT:56-67`; `VMT:87-94`; `PS:93, 295-296`; `EvmConfig.scala:142, 153` | now `OC:1677, 1427, 1963, 1974, 1364, 672, 879, 2230, 1745-1798, 1417-1422 / 1402 / 1460-1463, 831, 1519-1522, 1176`; `SLT:90, 195-212`; `VMT:87-96`; `PS:96, 299-300`; `EvmConfig.scala:153, 164` | refresh at T090 |
 | 13 | plan §S4 "Scope": "13 `calcMemCost` users … about 20 `withMemory` uses … 6 escaping loads" | — | 16 direct plus 4 through `CallOp.calcMemCost`; 16 `withMemory`; 4 paid `copyOut`s in `OC` (initcode, RETURN, REVERT, LOG) plus VmTracer's 2 | cosmetic |
-| 14 | R-11.3 (c): "an ETC block of about 8 Mgas (**VERIFY**)" | — | not verified here | forge (§7) |
+| 14 | R-11.3 (c): "an ETC block of about 8 Mgas (**VERIFY**)" | — | not verified here | forge (§7): measured 8,000,000 on both ETC chains on 2026-12-03 (§7.3); recorded in R-11.3 (c) and T009 |
+
+**Applied 2026-12-03 (T081, with forge's §7):** rows 1–10 and 14 to contracts/memory.md, research.md R-11,
+data-model.md §6, §8 and §9, plan.md and spec.md FR-012; row 11's VERIFYs closed in R-11; row 12's line references
+refreshed in R-11 and the contract where they are cited, the rest at T090 as beacon set; row 13 is cosmetic and left.
 
 ---
 
@@ -470,4 +480,107 @@ them and decides the items marked DECIDE.*
 7. **MCOPY at Olympia**: §2.1 row 5 on the ETC table (F05's vectors), M05 on an Olympia config.
 8. **R-11's ETC gas-limit VERIFY** (§5 row 14).
 
-`forge: ________ (SIGN / SIGN WITH CHANGES / REFUSE), date ________, conditions ________.`
+### 7.1 forge's check of the facts above
+
+*forge, 2026-12-03, read-only on this tree (the code is S3's tip `3949a5e004`). No Scala was changed and no test was
+run. core-geth is `etclabscore/core-geth` master as raw.githubusercontent.com served it on 2026-12-03
+(`core/vm/instructions.go`, `contracts.go`, `interpreter.go`, `gas_table.go`, `memory.go`); the raw endpoint serves the
+branch tip, so its line numbers are that day's. Block gas limits were read with `eth_getBlockByNumber` from the public
+endpoints `etc.etcdesktop.com` (ETC) and `rpc.mordor.etccooperative.org` (Mordor).*
+
+| # | Item | Verdict | Evidence |
+|---|---|---|---|
+| 1 | pre-Atlantis CALL outcomes (§2.2 on Frontier, Homestead, EIP-150) | **confirmed** | `OC:1749-1771`: on any error the stack gets 0, and memory gets `mem2` only for `RevertOccurs`, else `mem1.expand(out)`; `InvalidCall` refunds `startGas`. core-geth resizes memory for both regions before `execute` on every outcome that paid its gas (`interpreter.go:228-229`), and `opCall` and its siblings write back only when `err == nil \|\| err == ErrExecutionReverted` (`instructions.go:685, 718, 747, 776`). Before Atlantis no child can revert, so output is written on success only. A failed pre-Atlantis CALL's `returnData` reaches no consensus consumer (no RETURNDATASIZE or RETURNDATACOPY below 8,772,000) |
+| 2 | CREATE before Atlantis (§2.3, item 2) | **confirmed** | Frontier shortfall: `error = None`, `codeDepositShortfall = true`, no code saved (`VM:457-479`); from Homestead `CodeStoreOutOfGas` (`VM:443-456`). Both arms `withMemory(memory1)` (`OC:1508-1558`). core-geth `opCreate` gates the same on EIP-2 (`instructions.go:600`). The caller's memory is identical; the stack and the world differ |
+| 3 | LOG data into pre-Atlantis receipts (item 3) | **confirmed, wording corrected** | Owned, 8 per byte. The data reaches the receipt's `logs`, so the **receipts root** only: the bloom takes the address and topics (`ledger/BloomFilter.scala:39`) and logs are not in the state trie, so the intermediate state root does not move. A missed copy is a receipts-root mismatch on import: the block is rejected and the node stops following the chain. Critical either way; §1.1 row 9 is corrected |
+| 4 | ETC precompiles per era (item 4) | **confirmed** | `PC:194-221`: 0x01–0x04 below Atlantis; `byzantiumAtlantisContracts` from 8,772,000 (Mordor 0); `istanbulPhoenixContracts` from 10,500,839 (Mordor 999,983); EIP-2565 from Magneto (`PC:438`; 13,189,133, Mordor 3,985,893); Olympia adds BLS 0x0b–0x11, P256VERIFY, EIP-7823 and EIP-7883 (`PC:208-211, 357, 435`), no KZG. Identity is `Some(inputData)` (`PC:326-328`) on every era; core-geth `dataCopy.Run` is `common.CopyBytes(in)` (`contracts.go:207`) |
+| 5 | identity output through the CALL write-back before Atlantis (item 4) | **confirmed; forge-3** | Before Atlantis the write-back is the only consensus consumer. Were the output a view, the write-back's source would be the destination's own buffer: right through `System.arraycopy` (memmove), wrong through a forward byte loop when `inOffset < outOffset < inOffset + n`, and wrong if the view were re-taken after the write grows the buffer. The wrapper's owned copy removes the case; forge-3 pins it |
+| 6 | memory gas on every ETC era (item 5) | **confirmed** | `FrontierFeeSchedule` sets `G_memory` 3, `G_logdata` 8, `G_sha3word` 6 and `G_copy` 3 (`EvmConfig.scala:500, 506, 509, 510`); no schedule from `HomesteadFeeSchedule` (`:523`) to `OlympiaFeeSchedule` (`:565`) overrides them; `calcMemCost` and `memCostOf` read `G_memory` only (`:325-344`). `G_initcode_word` 2 is set from `MystiqueFeeSchedule` (`:563`) and charged only under `eip3860Enabled` (`:470`; Spiral) |
+| 7 | B1 on ETC | **confirmed; scope narrowed (forge-1)** | `calcStartGas` (`OC:1881-1895`) reads `state.memory.size` through `CallOp.calcMemCost` (`OC:1854-1855`) and feeds `gasCap` (`OC:1918-1923`). Before EIP-150 `subGasCapDivisor` is `None` (`EvmConfig.scala:151, 162`), so `gasCap` returns the raw request and the memory term never reaches the forwarded gas: **a B1 slip cannot be seen on ETC Frontier or Homestead**. It can from 2,500,000 on. core-geth fixes `CallGasTemp` in `gasCall` from `contract.Gas` with the memory gas included (`gas_table.go:390-399`), before `mem.Resize` (`interpreter.go:218-229`) |
+| 8 | CREATE's forwarded gas | **no live-size reader** | `startGas = gasCap(state.gas − state.opcodeGasCost)` (`OC:1470`), fixed before `exec` reads memory. CALL is the only B1 site on ETC, as beacon says |
+| 9 | era labels (item 1) | **corrected** | EIP-150 is at 2,500,000; EIP-155 and EIP-160 at 3,000,000 (`etc-chain.conf:26, 32, 36`); ETC never takes EIP-161 as such (Atlantis brings `noEmptyAccounts`). No memory effect; `EtcForkMatrix.PostEip150` (5,000,000) is past both |
+| 10 | MCOPY at Olympia (item 7) | **confirmed** | MCOPY is in `EtcOlympiaOpCodes` only on ETC; F05's vectors and M05 at `EtcForkMatrix.Olympia` (forge-5) |
+
+### 7.2 DECIDE: initcode before Spiral → (a), owned on every ETC era
+
+1. **Reference parity.** core-geth's `opCreate` and `opCreate2` take `scope.Memory.GetCopy` (`instructions.go:584,
+   628`) on every fork. The ETC reference has replayed this history with the same copy.
+2. **The unpaid window is closed history.** EIP-3860 is active from 19,250,000 on ETC and 9,957,000 on Mordor, and the
+   heads were 25,851,681 and 17,513,684 on 2026-12-03. No new block can carry an unpaid initcode copy. Replay cost is
+   set by the recorded blocks, and S8 already replays them: P-2 (Mordor 0–10,000,000) covers Mordor's whole
+   pre-Spiral window, its 100 Mgas blocks included; P-3 covers ETC 0–5,100,000.
+3. **(b) is the riskier invariant.** Its view outlives the step it is taken in and lives through a frame that runs
+   arbitrary code, with three retention points. The third, VmTracer's `frame.code` (`VMT:77`), keeps the code for the
+   frame's whole trace, and a miss there corrupts a trace with no gate to catch it.
+4. **The cost is new, and bounded.** Today a CREATE whose initcode is STOP copies nothing: the slice is O(1), and
+   `JumpDestAnalysis` runs lazily, on the first JUMP (`Program.scala:68-73`). So (a) adds O(initcode) per pre-Spiral
+   CREATE. The bound per block is §1.3's (0.19–0.27 GB on ETC, 8.7 GB on Mordor). The 100 Mgas Mordor blocks sampled
+   have `gasUsed` 0.
+
+Condition forge-4 records the figure; it does not gate.
+
+### 7.3 DECIDE: the ETC block gas limit (R-11.3 (c), T009)
+
+**Measured, 2026-12-03, `eth_getBlockByNumber`:**
+
+| Chain | Block | `gasLimit` |
+|---|---|---|
+| ETC head | 25,851,681 | 8,000,000 |
+| Mordor head | 17,513,684 | 8,000,000 |
+| ETC, sampled 0 to 22,000,000 (about 50 blocks) | 1,150,000: 4,712,388; 3,000,000–5,000,000: ~4.7 M; from 7,000,000: ~8 M; 12,970,000–14,460,000: 9.7–10.0 M; from 14,470,000 (Mystique and Spiral): 8,000,000 | sampled maximum **10,009,678** at 14,450,000 |
+| Mordor, sampled 0 to 15,000,000 (about 45 blocks) | mostly 8,000,000; 64,000,000 at 4,000,000; 30 M from 8,450,000 to Spiral; 12,000,000 and 15,000,000: 8,000,000 | sampled maximum **100,000,000** at 8,250,000–8,350,000 |
+
+- **No rule fixes it.** ETC's limit is miner-voted, ±1/1024 of the parent per block. Neither chain config sets
+  `spiral-gas-target` or `olympia-gas-target` (`BlockchainConfig.scala:363-365`), and the client defaults differ from
+  the chain: core-geth's `GasCeil` default is 30,000,000 (`miner/miner.go:65`) and fukuii's `mining.gas-limit-target`
+  is 60,000,000 (`mining.conf:30`). The pools vote 8 M.
+- **So R-11's DoS figure takes L as a parameter.** At 8 Mgas the per-CALL copy is about 15 GB per block, as R-11
+  says. At Olympia's 60 Mgas target (EIP-7935, ECIP-1122) it is about 7.5 times that. That strengthens R1-a; the
+  design does not change.
+- **To measure it again:** `eth_getBlockByNumber("latest", false).gasLimit` on any synced node of the chain (fukuii-fc
+  for ETC). For the pre-Spiral maximum, take `max(gasLimit)` over the headers of P-2 and P-3 when they are imported. The
+  sampled maxima above are lower bounds.
+
+### 7.4 Where forge disagrees with beacon's tables
+
+1. **§1.1 row 9 and §7 item 3.** LOG data reaches the receipts root only: not the bloom, not a state root. Corrected
+   in place. The severity is unchanged.
+2. **B1's ETC eras.** "ETC Homestead and Magneto": Homestead cannot fail on a B1 slip (§7.1 row 7). The pin needs an
+   ETC era from 2,500,000 on (forge-1). Homestead and Frontier stay as non-regression rows.
+3. **§1.3's ETC row.** 8 M is today's limit, not the pre-Spiral history's. Mainnet's pre-Spiral window reached about
+   10 M, and Mordor's reached at least 100 M. Rows added.
+4. **§7 item 1's labels.** EIP-160 is at 3,000,000, not 2,500,000. No memory effect.
+5. **B12's parity note.** core-geth (the ETC reference) returns RETURN and REVERT data with `GetPtr`
+   (`instructions.go:787, 794`); only go-ethereum takes `GetCopy` there. B12's owned copy rests on reason (R) alone,
+   which is enough. forge agrees with B12.
+
+forge accepts B1–B12 for ETC, B1 as narrowed by forge-1 and B11 extended to ETC by forge-4.
+
+### 7.5 forge's conditions
+
+- **forge-1 (B1 on ETC; T090).** B1's pin runs on `EtcForkMatrix` PostEip150, Atlantis, Magneto and Olympia, for CALL
+  and DELEGATECALL:
+  - the request is at least the 63/64 cap (`MaxValue`), and the in region's expansion costs at least 64 gas;
+  - the child's GAS equals today's.
+
+  Frontier and Homestead run as non-regression rows: the child receives exactly the request.
+- **forge-2 (LOG; T084).** M06's pre-Atlantis row runs on the Frontier and PostEip150 eras. It compares the receipt's
+  RLP bytes and the receipts root after the frame rewrites the logged region.
+- **forge-3 (identity before Atlantis; T085).** M15 (a) gains an ETC Homestead and PostEip150 variant:
+  - an identity CALL with `outOffset = inOffset + 1` (the forward overlap a byte loop smears);
+  - an identity CALL whose out region ends past the buffer's capacity, so the write-back grows the buffer;
+  - the caller's MLOAD of the out region equals today's.
+- **forge-4 (initcode; T087, T092).** Initcode is owned on every ETC era (§7.2). M15 (c)'s fixture gains a CREATE loop
+  on `EtcForkMatrix` Mystique (the last unpaid era) and Spiral, recorded in §B row 16, not gated. S8 on P-2 is the gate
+  that sees a real regression.
+- **forge-5 (eras as (config, header); T084, T085).** Every ETC row of M05, M06, M10, M13, M15 and forge-1 is an
+  `EtcForkMatrix` era's (config, header) pair, never a builder alone: the precompile set and ModExp's pricing dispatch
+  on the header's block number (`PC:194-221`). M05 runs at `EtcForkMatrix.Olympia` with F05's MCOPY vectors.
+- **forge-6 (no dispatch change; T097).** S4's diff touches no `EvmConfig` builder, `FeeSchedule`,
+  `PrecompiledContracts.getContracts` or chain `.conf`. F06 and F09 stay unchanged. forge checks this when it signs
+  T097.
+- **forge-7 (L as a parameter; applied in this commit).** R-11.3 (c) and §1.3 state the gas limit they assume, with the
+  measured values of §7.3.
+
+**forge: SIGN WITH CHANGES, 2026-12-03.** Conditions forge-1 to forge-7; B1–B12 accepted for ETC as stated in §7.4.
+With beacon's SIGN WITH CHANGES and the §5 corrections applied, RP-5 is signed.
