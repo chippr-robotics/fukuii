@@ -160,7 +160,8 @@ jobs:
         timeout-minutes: 25  # Tier 1 runs ~11–15 min on GitHub runners (incl. ~1.5 min for scalanetDiscovery / test, B-416); 15 left no headroom (spec 016 S0d, #1514)
 
       # Spec 021 T028: GT-2's full differential, UInt256DifferentialFullSpec (tag DifferentialTest, >= 10^7 cases per
-      # operation against the BigInt oracle), on PRs that touch UInt256, vm/, the suite and its oracle, the allocation
+      # operation against the BigInt oracle), with S3's word-stack and S4's memory differentials (>= 10^6 sequences
+      # against vm.oracle.ImmutableMemory), on PRs that touch UInt256, vm/, the suite and its oracle, the allocation
       # budgets, or scripts/spec021/. Tiers 1 and 2 exclude the tag. PR-only: a direct push to staging is not covered
       # here, and the nightly uint256-differential job in ethereum-tests-nightly.yml is the backstop.
       - name: Detect UInt256 or vm/ changes (spec 021 GT-2)
@@ -170,7 +171,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if git diff --name-only "origin/$BASE_REF...HEAD" \
-               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^src/test/scala/com/chipprbots/ethereum/vm/WordStack|^scripts/spec021/'; then
+               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^src/test/scala/com/chipprbots/ethereum/vm/(WordStack|MemoryDifferential|SubjectMemory|oracle/)|^scripts/spec021/'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -180,7 +181,7 @@ jobs:
         if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
         run: |
           set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
+          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
         env:
           FUKUII_DEV: true
         timeout-minutes: 30  # about 8 min on 4 cores before the swap (2026-11-25)
