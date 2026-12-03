@@ -758,21 +758,12 @@ class GraphQLServiceSpec
         Right("0x5208")
     }
 
-  // B-669, go-ethereum `Pending.TransactionCount` / `Pending.Transactions` (graphql/graphql.go): both read the pool's
-  // `GetPoolTransactions`, its executable ("pending") set, and neither reads the pending block. Per sender that is
-  // the run of consecutive nonces from the account's nonce at the head, every one of them: not the lowest nonce only,
-  // and not a nonce-gapped ("queued") one.
-  it should "answer { pending { transactionCount transactions } } with the pool's executable transactions (B-669)" in new GraphQLTestSetup:
+  // B-689 (user decision; B-669 had given these fields go-ethereum's view): `Pending.transactionCount` and
+  // `Pending.transactions` list the pool's transaction with the lowest nonce of each sender, in nonce order, and
+  // neither reads the pending block. go-ethereum lists the pool's executable run of each sender instead, which leaves
+  // out a nonce-gapped transaction, and fails hive's `35_graphql_pending` for that (see the next test).
+  it should "answer { pending { transactionCount transactions } } with the lowest-nonce pool transaction of each sender (B-689)" in new GraphQLTestSetup:
     import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
-    // a head over the empty state: every sender's nonce there is the start nonce, 0
-    val emptyStateBlock: Block = block.copy(header =
-      block.header.copy(stateRoot = TrieRoot(ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash)))
-    )
-    blockchainWriter
-      .storeBlock(emptyStateBlock)
-      .and(blockchainWriter.storeChainWeight(emptyStateBlock.header.hash, weight))
-      .commit()
-    blockchainWriter.saveBestKnownBlocks(emptyStateBlock.hash, emptyStateBlock.number.value)
     val alice: AsymmetricCipherKeyPair = com.chipprbots.ethereum.crypto.keyPairFromPrvKey(BigInt(0xa11ce))
     val bob: AsymmetricCipherKeyPair = com.chipprbots.ethereum.crypto.keyPairFromPrvKey(BigInt(0xb0b))
     def pooled(key: AsymmetricCipherKeyPair, nonce: Int): PendingTransaction =
@@ -782,8 +773,8 @@ class GraphQLServiceSpec
         None
       )
       PendingTransaction(SignedTransactionWithSender(stx, Address(key)), System.currentTimeMillis)
-    // alice has 0, 1 and 3 pooled: the run from her nonce 0 is 0 and 1, and 3 waits on the gap at 2; bob's only
-    // transaction is at 5, a gap from his nonce 0
+    // alice has 1, 3 and 0 pooled and bob only 5, whatever their nonces at the head: each is listed by its lowest, by
+    // nonce
     val pool: Seq[PendingTransaction] = Seq(pooled(alice, 1), pooled(bob, 5), pooled(alice, 3), pooled(alice, 0))
 
     val result: Future[(Int, Json)] =
@@ -804,36 +795,116 @@ class GraphQLServiceSpec
         .toOption
         .get
         .map(_.hcursor.downField("nonce").as[String].toOption.get)
-      nonces shouldBe List("0x0", "0x1")
+      nonces shouldBe List("0x0", "0x5")
     }
 
-  it should "answer an error for { pending { transactionCount } } when the head's state cannot be read, not a count (B-668)" in new GraphQLTestSetup:
+  // hive `ethereum/graphql` 35_graphql_pending (B-689): the sender's nonce at the head is 34 (0x22, what hive's
+  // `32_eth_getTransactionCount` reads) and the one transaction in the pool, the one test 34 sends, has nonce 50
+  // (0x32): a gap. The fixture counts it, `transactionCount` 0x1 and `transactions` [{ nonce 0x32, gas 0xfffff }].
+  // go-ethereum answers 0x0 and [] for it (its pool keeps the transaction as "queued"), and fails the test; this node
+  // answers the fixture's (user decision).
+  it should "list a pooled transaction whose nonce is above the sender's nonce at the head, as hive's 35_graphql_pending expects (B-689)" in new GraphQLTestSetup:
     import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
-    // the fixture's state root is not in the store
-    blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
-    val key: AsymmetricCipherKeyPair = com.chipprbots.ethereum.crypto.keyPairFromPrvKey(BigInt(0xa11ce))
+    val key: AsymmetricCipherKeyPair = com.chipprbots.ethereum.crypto.keyPairFromPrvKey(BigInt(0xa94f))
+    val sender: Address = Address(key)
+    // a head whose state holds the sender with nonce 34
+    val headWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy.persistState(
+      InMemoryWorldStateProxy(
+        storagesInstance.storages.evmCodeStorage,
+        blockchain.getBackingMptStorage(-1),
+        (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
+        UInt256.Zero,
+        ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
+        noEmptyAccounts = false,
+        ethCompatibleStorage = true
+      ).saveAccount(sender, Account(nonce = UInt256(BigInt(34)), balance = UInt256(BigInt(0x09184e72a000L))))
+    )
+    val headBlock: Block =
+      block.copy(header = block.header.copy(stateRoot = TrieRoot(headWorld.stateRootHash)))
+    blockchainWriter
+      .storeBlock(headBlock)
+      .and(blockchainWriter.storeChainWeight(headBlock.header.hash, weight))
+      .commit()
+    blockchainWriter.saveBestKnownBlocks(headBlock.hash, headBlock.number.value)
+    val (nonceStatus, nonceBody) = service
+      .execute(s"""{ block { account(address: "${sender.toString}") { transactionCount } } }""", None, None)
+      .unsafeRunSync()
+    withClue(nonceBody.toString) {
+      nonceStatus shouldBe 200
+      nonceBody.hcursor
+        .downField("data")
+        .downField("block")
+        .downField("account")
+        .downField("transactionCount")
+        .as[String]
+        .toOption shouldBe Some("0x22")
+    }
+
     val stx: SignedTransaction = SignedTransaction.sign(
-      LegacyTransaction(0, GasPrice(10), GasAmount(21_000), Some(Address(1)), 0, ByteString.empty),
+      LegacyTransaction(50, GasPrice(100_000_000_000L), GasAmount(0xfffff), None, 0, ByteString(1, 2, 3)),
       key,
       None
     )
     val pool: Seq[PendingTransaction] =
-      Seq(PendingTransaction(SignedTransactionWithSender(stx, Address(key)), System.currentTimeMillis))
+      Seq(PendingTransaction(SignedTransactionWithSender(stx, sender), System.currentTimeMillis))
 
     val result: Future[(Int, Json)] =
-      service.execute("{ pending { transactionCount } }", None, None).unsafeToFuture()
-    pendingTxProbe.expectMsgPF() { case req: GetPendingTransactionsReq =>
-      req.replyTo ! PendingTransactionsResponse(pool)
-    }
+      service.execute("{ pending { transactionCount transactions { nonce gas } } }", None, None).unsafeToFuture()
+    for _ <- 1 to 2 do
+      pendingTxProbe.expectMsgPF() { case req: GetPendingTransactionsReq =>
+        req.replyTo ! PendingTransactionsResponse(pool)
+      }
     val (status, body) = result.futureValue
     withClue(body.toString) {
-      status shouldBe 400
-      val errors = body.hcursor.downField("errors").as[List[Json]].toOption.get
-      errors should not be empty
-      errors.head.hcursor.downField("message").as[String].toOption.get should include("missing trie node")
-      body.hcursor.downField("data").downField("pending").focus.forall(_.isNull) shouldBe true
+      status shouldBe 200
+      val pending: ACursor = body.hcursor.downField("data").downField("pending")
+      pending.downField("transactionCount").as[String].toOption shouldBe Some("0x1")
+      val listed: List[(String, String)] = pending
+        .downField("transactions")
+        .as[List[Json]]
+        .toOption
+        .get
+        .map(tx =>
+          (tx.hcursor.downField("nonce").as[String].toOption.get, tx.hcursor.downField("gas").as[String].toOption.get)
+        )
+      listed shouldBe List(("0x32", "0xfffff"))
     }
+
+  // B-668, go-ethereum `GetPoolTransactions` returns the error of the pool, and a field answers it as one: it was a
+  // count of 0 and a null list
+  it should "answer an error for { pending { transactionCount transactions } } when the pool answers an error, not a count (B-668)" in new GraphQLTestSetup:
+    import com.chipprbots.ethereum.transactions.PendingTransactionsManager
+    val failingTx: EthTxService = new EthTxService(
+      blockchain,
+      blockchainReader,
+      mining,
+      pendingTxProbe.ref.toTyped[PendingTransactionsManager.Command],
+      1.second,
+      transactionMappingStorage,
+      system.scheduler
+    ):
+      override def ethPendingTransactions(
+          @unused req: EthTxService.EthPendingTransactionsRequest
+      ): ServiceResponse[EthTxService.EthPendingTransactionsResponse] =
+        IO.pure(Left(JsonRpcError.LogicError("the pool did not answer: for the test")))
+    val failing: GraphQLService = new GraphQLService(
+      ctx.copy(ethTxService = failingTx),
+      maxQueryDepth = maxDepth,
+      executionTimeout = 10.seconds
+    )
+
+    for selection <- List("transactionCount", "transactions { nonce }") do
+      val (status, body) = failing.execute(s"{ pending { $selection } }", None, None).unsafeRunSync()
+      withClue(s"$selection: $body") {
+        status shouldBe 400
+        val errors = body.hcursor.downField("errors").as[List[Json]].toOption.get
+        errors should not be empty
+        errors.head.hcursor.downField("message").as[String].toOption.get should include("the pool did not answer")
+        // a non-null field nulls its parent; a nullable one (transactions) is null itself
+        val pending = body.hcursor.downField("data").downField("pending")
+        val field = selection.takeWhile(_ != ' ')
+        (pending.focus.forall(_.isNull) || pending.downField(field).focus.forall(_.isNull)) shouldBe true
+      }
 
   // B-668, go-ethereum `DoEstimateGas` returns its error, and a field answers it as one: it was a gas of 0
   it should "answer an error, not 0, for estimateGas of a message that is refused (B-668)" in new GraphQLTestSetup:

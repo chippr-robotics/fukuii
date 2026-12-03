@@ -66,7 +66,6 @@ import com.chipprbots.ethereum.mpt.NibblePath
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
-import com.chipprbots.ethereum.transactions.TxAdmission
 
 /** Sangria schema implementing EIP-1767, adapted from geth's `graphql/schema.go`.
   *
@@ -240,45 +239,40 @@ object GraphQLSchema:
       )
     }
 
-  /** What `Pending.transactions` and `Pending.transactionCount` list (B-669): the pool's executable transactions, as
-    * go-ethereum's `GetPoolTransactions` gives them to its `Pending` resolvers (core-geth's too). Neither reads the
-    * pending block: `TransactionCount` is the length of that list and `Transactions` is the list. It is the pool's
-    * `Pending()` set, per sender the run of consecutive nonces from the account's nonce at the head; a nonce-gapped
-    * transaction (go-ethereum's "queued" one) is not in it, and every transaction of the run is, where this view kept
-    * only the lowest nonce of each sender. The same cut as `eth_pendingTransactions` makes of the pool
-    * (`EthTxService.pendingTransactionsFrom`). An error of the pool, or a head state that cannot be read, is an error
-    * of the field, as go-ethereum returns it, and not an empty list or a count of 0 (B-668).
+  /** What `Pending.transactions` and `Pending.transactionCount` list (B-689): the pool's transaction with the lowest
+    * nonce of each sender, in nonce order, whether or not it can be included next from the sender's account nonce at
+    * the head. Neither reads the pending block: `transactionCount` is the length of that list and `transactions` is the
+    * list.
+    *
+    * This matches hive's `35_graphql_pending` fixture (it comes from Besu): its sender's nonce at the head is 34, its
+    * one pooled transaction has nonce 50, and the fixture counts that transaction. go-ethereum does not: its `Pending`
+    * resolvers read `GetPoolTransactions`, the pool's executable set (per sender the run of consecutive nonces from the
+    * account's nonce at the head), so a nonce-gapped ("queued") transaction is not listed and it answers a count of 0
+    * and no transactions for that input (it fails test 35 that way, in hive.ethpandaops.io's runs of Geth
+    * v1.17.11-unstable). The view here is the fixture's by the user's decision (B-689), over the go-ethereum one that
+    * B-669 had given it.
+    *
+    * An error of the pool is an error of the field, as go-ethereum returns it, and not an empty list or a count of 0
+    * (B-668).
     */
   private def poolTransactions(ctx: GraphQLContext): IO[Seq[PendingTransaction]] =
     ctx.ethTxService
       .ethPendingTransactions(com.chipprbots.ethereum.jsonrpc.EthTxService.EthPendingTransactionsRequest())
       .flatMap {
-        case Right(resp) => IO(executableOf(ctx, resp.pendingTransactions))
+        case Right(resp) => IO.pure(lowestNoncePerSender(resp.pendingTransactions))
         case Left(error) => IO.raiseError(GraphQLUserError(error.message))
       }
 
-  /** `pooled` cut to the transactions each sender can have included next: the run of consecutive nonces from its
-    * account's nonce at the head (the start nonce for an account the head does not hold). By sender, in the order the
-    * pool lists them first, and by nonce within a sender, as the batches of go-ethereum's `Pending()` are.
+  /** `pooled` cut to the transaction with the lowest nonce of each sender, ordered by nonce (senders with the same
+    * lowest nonce in the order the pool lists them first).
     */
-  private def executableOf(ctx: GraphQLContext, pooled: Seq[PendingTransaction]): Seq[PendingTransaction] =
-    stateRead {
-      val head = ctx.blockchainReader.getBestBlockHeader
-      def stateNonce(sender: Address): BigInt =
-        head
-          .flatMap(header => ctx.blockchainReader.accountAt(header, sender))
-          .map(_.nonce.toBigInt)
-          .getOrElse(ctx.blockchainConfig.accountStartNonce.toBigInt)
-      val executable: Map[Address, Set[BigInt]] = pooled
-        .groupBy(_.stx.senderAddress)
-        .map { case (sender, txs) =>
-          sender -> TxAdmission.executableRun(txs.map(_.stx.tx.tx), stateNonce(sender)).map(_.nonce).toSet
-        }
-      val rank: Map[Address, Int] = pooled.map(_.stx.senderAddress).distinct.zipWithIndex.toMap
-      pooled
-        .filter(pt => executable.get(pt.stx.senderAddress).exists(_.contains(pt.stx.tx.tx.nonce)))
-        .sortBy(pt => (rank(pt.stx.senderAddress), pt.stx.tx.tx.nonce))
-    }
+  private def lowestNoncePerSender(pooled: Seq[PendingTransaction]): Seq[PendingTransaction] =
+    val bySender: Map[Address, Seq[PendingTransaction]] = pooled.groupBy(_.stx.senderAddress)
+    pooled
+      .map(_.stx.senderAddress)
+      .distinct
+      .map(sender => bySender(sender).minBy(_.stx.tx.tx.nonce))
+      .sortBy(_.stx.tx.tx.nonce)
 
   /** A service's answer as the value of a field, or its error as an error of the field (B-670): for a resolver whose
     * go-ethereum counterpart returns the error of the backend it asks. Not for a not-found, which a service answers
@@ -1037,7 +1031,8 @@ object GraphQLSchema:
     () =>
       fields[GraphQLContext, GPending.type](
         // go-ethereum's `Pending.TransactionCount` and `Pending.Transactions` read the pool, not the pending block, and
-        // return its error: see `poolTransactions` (B-668, B-669)
+        // return its error: see `poolTransactions` (B-668), which also says where this node's list differs from
+        // go-ethereum's (B-689)
         Field(
           "transactionCount",
           LongType,
