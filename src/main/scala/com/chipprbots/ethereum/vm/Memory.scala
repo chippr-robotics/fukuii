@@ -4,6 +4,7 @@ import org.apache.pekko.util.ByteString
 
 import org.bouncycastle.util.encoders.Hex
 
+import com.chipprbots.ethereum.crypto.kec256ZeroPadded
 import com.chipprbots.ethereum.domain.UInt256
 
 object Memory:
@@ -127,14 +128,16 @@ final class Memory private (private var buf: Array[Byte], private var written: I
       data.copyToArray(buf, offset, n)
       expand(end)
 
-  /** MSTORE: the word's 32 bytes, big-endian, at `offset`. */
-  def storeWord(offset: Int, word: UInt256): Unit =
+  /** MSTORE: the word at depth `depth` of `stack`, as 32 big-endian bytes from its limbs, at `offset`. No `UInt256` and
+    * no 32-byte `ByteString` (spec 021 S4, word transfer).
+    */
+  def storeWordFrom(offset: Int, stack: Stack, depth: Int): Unit =
     val end = offset + UInt256.Size
     materialise(end)
-    putLong(offset, word.w3)
-    putLong(offset + 8, word.w2)
-    putLong(offset + 16, word.w1)
-    putLong(offset + 24, word.w0)
+    putLong(offset, stack.limbAt(depth, 3))
+    putLong(offset + 8, stack.limbAt(depth, 2))
+    putLong(offset + 16, stack.limbAt(depth, 1))
+    putLong(offset + 24, stack.limbAt(depth, 0))
     expand(end)
 
   /** MSTORE8. */
@@ -142,6 +145,33 @@ final class Memory private (private var buf: Array[Byte], private var written: I
     materialise(offset + 1)
     buf(offset) = b
     expand(offset + 1)
+
+  /** CALLDATACOPY, CODECOPY, EXTCODECOPY, RETURNDATACOPY: `src[from, from + len)` clipped to `size`, then zeros WRITTEN
+    * over the rest of `[offset, offset + size)`: the padding overwrites earlier bytes and materialises up to the end
+    * (M14), as storing the padded slice did. `size` 0 is a no-op at any offset.
+    */
+  def writePadded(offset: Int, size: Int, src: ByteString, from: Int, len: Int): Unit =
+    if size > 0 then
+      val n = math.max(0, math.min(math.min(len, size), src.length - from))
+      val end = offset + size
+      materialise(end)
+      if n > 0 then src.slice(from, from + n).copyToArray(buf, offset, n)
+      java.util.Arrays.fill(buf, offset + n, end, 0.toByte)
+      expand(end)
+
+  /** MCOPY (EIP-5656): memmove of `[src, src + n)` to `[dst, dst + n)`, as if through an intermediate buffer
+    * (`System.arraycopy` is specified so), with zeros written where the source lay at or past `written`. `size` covers
+    * both regions, as the load-then-store did (M05). n = 0 is a no-op.
+    */
+  def move(dst: Int, src: Int, n: Int): Unit =
+    if n > 0 then
+      val stored = written // the source bytes at or past this are zero, whatever the destination's write grows
+      val end = dst + n
+      materialise(end)
+      val avail = math.max(0, math.min(src + n, stored) - src)
+      if avail > 0 then System.arraycopy(buf, src, buf, dst, avail)
+      java.util.Arrays.fill(buf, dst + avail, end, 0.toByte)
+      expand(math.max(end, src + n))
 
   private def putLong(at: Int, v: Long): Unit =
     var k = 0
@@ -151,13 +181,12 @@ final class Memory private (private var buf: Array[Byte], private var written: I
 
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** MLOAD: the word at `offset`, zeros past `written`; `size` grows to cover it (MLOAD commits within its own step,
-    * Rule M5, M13).
+  /** MLOAD: the word at `offset`, zeros past `written`, straight into a new top slot of `stack` (word transfer, no
+    * `UInt256`); `size` grows to cover it (MLOAD commits within its own step, Rule M5, M13).
     */
-  def loadWord(offset: Int): UInt256 =
-    val w = UInt256.fromLimbs(longAt(offset + 24), longAt(offset + 16), longAt(offset + 8), longAt(offset))
+  def loadWordInto(offset: Int, stack: Stack): Unit =
+    stack.pushLimbs(longAt(offset + 24), longAt(offset + 16), longAt(offset + 8), longAt(offset))
     expand(offset + UInt256.Size)
-    w
 
   private def longAt(at: Int): Long =
     var v = 0L
@@ -199,17 +228,16 @@ final class Memory private (private var buf: Array[Byte], private var written: I
       else if offset >= written then zeros(n)
       else ByteString.fromArrayUnsafe(buf, offset, written - offset) ++ zeros(end - written)
 
-  /** The stored part of `[offset, offset + n)` as a view, and the count of zero bytes after it, `size` unchanged: for
-    * SHA3, which streams the zero tail into the digest instead of materialising it (`randomStatetest94`).
+  /** SHA3: Keccak-256 of `[offset, offset + n)`, `size` unchanged. The stored overlap is copied into the digest's input
+    * (`kec256ZeroPadded` takes an array; no `crypto/` change) and the zero tail is streamed, never materialised: a
+    * paid-for gigabyte-scale SHA3 (`randomStatetest94`) hashes instead of exhausting the heap.
     */
-  def zeroPadded(offset: Int, n: Int): (ByteString, Int) =
-    if n <= 0 then (ByteString.empty, 0)
+  def hashRegion(offset: Int, n: Int): Array[Byte] =
+    if n <= 0 then kec256ZeroPadded(Memory.NoBytes, 0)
     else
-      val end = offset + n
-      val prefix =
-        if offset >= written then ByteString.empty
-        else ByteString.fromArrayUnsafe(buf, offset, math.min(end, written) - offset)
-      (prefix, n - prefix.length)
+      val stored = if offset >= written then 0 else math.min(offset + n, written) - offset
+      val prefix = if stored == 0 then Memory.NoBytes else java.util.Arrays.copyOfRange(buf, offset, offset + stored)
+      kec256ZeroPadded(prefix, n - stored)
 
   /** An independent memory with a copy of `[0, written)` and the same `size`. For tests: `VM.exec` takes none (contract
     * §4, B9).
@@ -217,56 +245,6 @@ final class Memory private (private var buf: Array[Byte], private var written: I
   def snapshot(): Memory =
     if written == 0 then new Memory(Memory.NoBytes, 0, _size)
     else new Memory(java.util.Arrays.copyOf(buf, written + 1), written, _size)
-
-  // ── The UInt256-typed API, until its last caller goes (T094) ───────────────────────────────────────────────────
-  //
-  // These keep the immutable class's meaning, for the tests and tracers not yet migrated: they never change this
-  // memory, and return a new one (a snapshot with the change applied) where the immutable class returned an updated
-  // copy. Not for `exec`: an opcode mutates through the API above.
-
-  def store(offset: UInt256, b: Byte): Memory = updated(_.storeByte(offset.toInt, b))
-
-  def store(offset: UInt256, uint: UInt256): Memory = updated(_.storeWord(offset.toInt, uint))
-
-  def store(offset: UInt256, bytes: Array[Byte]): Memory = store(offset, ByteString(bytes))
-
-  def store(offset: UInt256, data: ByteString): Memory =
-    if data.isEmpty then this else updated(_.write(offset.toInt, data))
-
-  def load(offset: UInt256): (UInt256, Memory) =
-    val (bs, m) = load(offset, UInt256(UInt256.Size))
-    (UInt256(bs), m)
-
-  def load(offset: UInt256, size: UInt256): (ByteString, Memory) =
-    val n = size.toInt
-    if n <= 0 then (ByteString.empty, this)
-    else
-      val start = offset.toInt
-      (copyOut(start, n), expandedTo(start + n))
-
-  def loadZeroPadded(offset: UInt256, size: UInt256): (ByteString, Int, Memory) =
-    val n = size.toInt
-    if n <= 0 then (ByteString.empty, 0, this)
-    else
-      val start = offset.toInt
-      val (prefix, zeroTail) = zeroPadded(start, n)
-      (ByteString(prefix.toArray), zeroTail, expandedTo(start + n))
-
-  def expand(offset: UInt256, size: UInt256): Memory =
-    val totalSize = (offset + size).toInt
-    if this._size >= totalSize || size.isZero then this else expandedTo(totalSize)
-
-  private def updated(change: Memory => Unit): Memory =
-    val m = snapshot()
-    change(m)
-    m
-
-  private def expandedTo(end: Int): Memory =
-    if end <= _size then this
-    else
-      val m = snapshot()
-      m.expand(end)
-      m
 
   // ── Identity ────────────────────────────────────────────────────────────────────────────────────────────────────
 

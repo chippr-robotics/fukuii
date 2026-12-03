@@ -20,6 +20,7 @@ import com.chipprbots.ethereum.vm.Generators.*
 import com.chipprbots.ethereum.vm.PersistentStack.*
 
 import Fixtures.blockchainConfig
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaCheckPropertyChecks:
 
@@ -147,7 +148,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(offset, size), _) = stateIn.stack.popped(2)
-        val (data, mem1) = stateIn.memory.load(offset, size)
+        val (data, mem1) = stateIn.memory.loaded(offset, size)
         val (result, _) = stateOut.stack.popped()
         result shouldEqual UInt256(kec256(data.toArray))
 
@@ -242,7 +243,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(memOffset, dataOffset, size), _) = stateIn.stack.popped(3)
         val data = OpCode.sliceBytes(stateIn.inputData, dataOffset, size)
-        val (storedInMem, _) = stateOut.memory.load(memOffset, size)
+        val (storedInMem, _) = stateOut.memory.loaded(memOffset, size)
         data shouldEqual storedInMem
 
         val expectedState = stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
@@ -264,7 +265,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(memOffset, codeOffset, size), _) = stateIn.stack.popped(3)
         val code = OpCode.sliceBytes(stateIn.program.code, codeOffset, size)
-        val (storedInMem, _) = stateOut.memory.load(memOffset, size)
+        val (storedInMem, _) = stateOut.memory.loaded(memOffset, size)
         code shouldEqual storedInMem
 
         val expectedState = stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
@@ -326,7 +327,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(addr, memOffset, codeOffset, size), _) = stateIn.stack.popped(4)
         val code = OpCode.sliceBytes(stateIn.world.getCode(Address(addr)), codeOffset, size)
-        val (storedInMem, _) = stateOut.memory.load(memOffset, size)
+        val (storedInMem, _) = stateOut.memory.loaded(memOffset, size)
         code shouldEqual storedInMem
 
         val expectedState =
@@ -384,7 +385,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       withStackVerification(op, stateIn, stateOut) {
         val (offset, _) = stateIn.stack.popped()
         val (result, _) = stateOut.stack.popped()
-        val (data, _) = stateIn.memory.load(offset)
+        val (data, _) = stateIn.memory.loadedWord(offset)
         result shouldEqual data
 
         stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
@@ -403,7 +404,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(offset, value), _) = stateIn.stack.popped(2)
-        val (data, _) = stateOut.memory.load(offset)
+        val (data, _) = stateOut.memory.loadedWord(offset)
         value shouldEqual data
 
         stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
@@ -422,7 +423,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(offset, value), _) = stateIn.stack.popped(2)
-        val (data, _) = stateOut.memory.load(offset, 1)
+        val (data, _) = stateOut.memory.loaded(offset, 1)
         ByteString(value.mod(256).toByte) shouldEqual data
 
         stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
@@ -691,7 +692,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(offset, size, topics*), stack1) = stateIn.stack.popped(op.delta): @unchecked
-        val (data, mem1) = stateIn.memory.load(offset, size)
+        val (data, mem1) = stateIn.memory.loaded(offset, size)
         val logEntry = TxLogEntry(stateIn.env.ownerAddr, topics.map(_.bytes), data)
         val expectedState = stateIn.withStack(stack1).withMemory(mem1).withLog(logEntry).step()
 
@@ -712,7 +713,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(offset, size), _) = stateIn.stack.popped(2)
-        val (data, mem1) = stateIn.memory.load(offset, size)
+        val (data, mem1) = stateIn.memory.loaded(offset, size)
 
         if size.isZero then mem1.size shouldBe stateIn.memory.size
         else mem1.size should be >= (offset + size).toInt
@@ -738,8 +739,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
         if offset + size > stateIn.returnData.size then
           stateOut shouldEqual stateIn.withStack(stateOut.stack).withError(ReturnDataOverflow)
         else
-          val (data, _) = stateIn.memory.load(offset, size)
-          val (storedInMem, _) = stateOut.memory.load(memOffset, size)
+          val (data, _) = stateIn.memory.loaded(offset, size)
+          val (storedInMem, _) = stateOut.memory.loaded(memOffset, size)
 
           data shouldEqual storedInMem
           stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
@@ -758,7 +759,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       withStackVerification(op, stateIn, stateOut) {
         val (Seq(offset, size), _) = stateIn.stack.popped(2)
-        val (data, mem1) = stateIn.memory.load(offset, size)
+        val (data, mem1) = stateIn.memory.loaded(offset, size)
 
         if size.isZero then mem1.size shouldBe stateIn.memory.size
         else mem1.size should be >= (offset + size).toInt

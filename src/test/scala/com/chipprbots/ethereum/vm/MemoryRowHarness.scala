@@ -195,7 +195,7 @@ object MemoryRowHarness:
   def bytesOf(m: Memory, n: Int): ByteString = m.copyOut(0, n)
 
   /** A memory holding `bytes` from offset 0. */
-  def memoryOf(bytes: ByteString): Memory = PinHarness.memoryOf(bytes)
+  def memoryOf(bytes: ByteString): Memory = MemoryTestOps.memoryOf(bytes)
 
   val OwnerFunds: UInt256 = OwnerBalance
   val Funded: Address = Eoa

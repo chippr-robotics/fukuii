@@ -23,6 +23,7 @@ import com.chipprbots.ethereum.vm.MockWorldState.TestVM
 import com.chipprbots.ethereum.vm.PersistentStack.*
 
 import Fixtures.blockchainConfig
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 class OpCodeGasSpecPostMagneto extends OpCodeGasSpecPostEip2929:
   override val config: EvmConfig = EvmConfig.MagnetoConfigBuilder(blockchainConfig)
@@ -101,7 +102,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       val addr =
         getUInt256Gen(max = 1000).map(Address(_)).retryUntil(!initState.accessedAddresses.contains(_)).sample.get
       val stackIn = Stack.of(Seq(size, Zero, Zero, addr.toUInt256)*)
-      val memIn = Memory.empty.store(addr.toUInt256, Array.fill[Byte](size.toInt)(-1))
+      val memIn = Memory.empty.stored(addr.toUInt256, Array.fill[Byte](size.toInt)(-1))
       val stateIn = initState.withStack(stackIn).withMemory(memIn).copy(gas = expectedGas)
 
       val stateOut =

@@ -11,6 +11,7 @@ import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.Generators.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers:
 
@@ -30,13 +31,13 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
       // We need this additional check.
       // Otherwise ScalaCheck generates negative numbers during shrinking.
       whenever(initialMemorySize >= 0 && idx >= 0) {
-        val memory = Memory.empty.store(0, zeros(initialMemorySize)).store(idx, b)
+        val memory = Memory.empty.stored(0, zeros(initialMemorySize)).stored(idx, b)
 
         val expectedSize = math.max(initialMemorySize, idx + 1)
         val expectedContents = zeros(expectedSize).updated(idx, b)
 
         memory.size shouldEqual expectedSize
-        memory.load(0, memory.size)._1 shouldEqual expectedContents
+        memory.loaded(0, memory.size)._1 shouldEqual expectedContents
       }
     }
   }
@@ -44,13 +45,13 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
   test("Store an UInt256", UnitTest, VMTest) {
     forAll(choose(10, 100), getUInt256Gen(), choose(0, 200)) { (initialMemorySize, uint, idx) =>
       whenever(initialMemorySize >= 0 && idx >= 0) {
-        val memory = Memory.empty.store(0, zeros(initialMemorySize)).store(idx, uint)
+        val memory = Memory.empty.stored(0, zeros(initialMemorySize)).stored(idx, uint)
 
         val expectedSize = math.max(initialMemorySize, idx + UInt256.Size)
         val expectedContents = zeros(idx) ++ uint.bytes ++ zeros(memory.size - idx - UInt256.Size)
 
         memory.size shouldEqual expectedSize
-        memory.load(0, memory.size)._1 shouldEqual expectedContents
+        memory.loaded(0, memory.size)._1 shouldEqual expectedContents
       }
     }
   }
@@ -58,7 +59,7 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
   test("Store an Array[Byte]", UnitTest, VMTest) {
     forAll(choose(10, 100), randomSizeByteArrayGen(0, 100), choose(0, 200)) { (initialMemorySize, arr, idx) =>
       whenever(initialMemorySize >= 0 && idx >= 0) {
-        val memory = Memory.empty.store(0, zeros(initialMemorySize)).store(idx, arr)
+        val memory = Memory.empty.stored(0, zeros(initialMemorySize)).stored(idx, arr)
 
         val requiredSize = if arr.length == 0 then 0 else idx + arr.length
         val expectedSize = math.max(initialMemorySize, requiredSize)
@@ -67,7 +68,7 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
           else zeros(idx) ++ ByteString(arr) ++ zeros(memory.size - idx - arr.length)
 
         memory.size shouldEqual expectedSize
-        memory.load(0, memory.size)._1 shouldEqual expectedContents
+        memory.loaded(0, memory.size)._1 shouldEqual expectedContents
       }
     }
   }
@@ -76,7 +77,7 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
     forAll(choose(10, 100), randomSizeByteArrayGen(0, 100), choose(0, 200)) { (initialMemorySize, arr, idx) =>
       whenever(initialMemorySize >= 0 && idx >= 0) {
         val bs = ByteString(arr)
-        val memory = Memory.empty.store(0, zeros(initialMemorySize)).store(idx, bs)
+        val memory = Memory.empty.stored(0, zeros(initialMemorySize)).stored(idx, bs)
 
         val requiredSize = if bs.isEmpty then 0 else idx + bs.length
         val expectedSize = math.max(initialMemorySize, requiredSize)
@@ -85,7 +86,7 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
           else zeros(idx) ++ ByteString(arr) ++ zeros(memory.size - idx - bs.size)
 
         memory.size shouldEqual expectedSize
-        memory.load(0, memory.size)._1 shouldEqual expectedContents
+        memory.loaded(0, memory.size)._1 shouldEqual expectedContents
       }
     }
   }
@@ -93,8 +94,8 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
   test("Load an UInt256", UnitTest, VMTest) {
     forAll(choose(0, 100), choose(0, 200)) { (initialMemorySize, idx) =>
       whenever(initialMemorySize >= 0 && idx >= 0) {
-        val initialMemory = Memory.empty.store(0, consecutiveBytes(initialMemorySize))
-        val (uint, memory) = initialMemory.load(idx)
+        val initialMemory = Memory.empty.stored(0, consecutiveBytes(initialMemorySize))
+        val (uint, memory) = initialMemory.loadedWord(idx)
 
         val expectedMemorySize = math.max(initialMemorySize, idx + UInt256.Size)
         val expectedContents = consecutiveBytes(initialMemorySize) ++ zeros(expectedMemorySize - initialMemorySize)
@@ -106,7 +107,7 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
         )
 
         memory.size shouldEqual expectedMemorySize
-        memory.load(0, memory.size)._1 shouldEqual expectedContents
+        memory.loaded(0, memory.size)._1 shouldEqual expectedContents
         uint shouldEqual expectedResult
       }
     }
@@ -115,8 +116,8 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
   test("Load a ByteString", UnitTest, VMTest) {
     forAll(choose(0, 100), choose(0, 200), choose(1, 100)) { (initialMemorySize, idx, size) =>
       whenever(initialMemorySize >= 0 && idx >= 0 && size > 0) {
-        val initialMemory = Memory.empty.store(0, consecutiveBytes(initialMemorySize))
-        val (bs, memory) = initialMemory.load(idx, size)
+        val initialMemory = Memory.empty.stored(0, consecutiveBytes(initialMemorySize))
+        val (bs, memory) = initialMemory.loaded(idx, size)
 
         val requiredSize = if size == 0 then 0 else idx + size
         val expectedMemorySize = math.max(initialMemorySize, requiredSize)
@@ -128,7 +129,7 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
           else consecutiveBytes(size, idx)
 
         memory.size shouldEqual expectedMemorySize
-        memory.load(0, memory.size)._1 shouldEqual expectedContents
+        memory.loaded(0, memory.size)._1 shouldEqual expectedContents
         bs shouldEqual expectedResult
       }
     }
@@ -148,8 +149,8 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
     )
 
     forAll(table) { (initialSize, offset, dataSize, expectedDelta) =>
-      val initMem = Memory.empty.store(0, zeros(initialSize))
-      val updatedMem = initMem.store(offset, consecutiveBytes(dataSize))
+      val initMem = Memory.empty.stored(0, zeros(initialSize))
+      val updatedMem = initMem.stored(offset, consecutiveBytes(dataSize))
       (updatedMem.size - initMem.size) shouldEqual expectedDelta
     }
 
@@ -169,8 +170,8 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
     )
 
     forAll(table) { (initialSize, offset, dataSize, expectedDelta) =>
-      val initMem = Memory.empty.store(0, zeros(initialSize))
-      val updatedMem = initMem.load(offset, dataSize)._2
+      val initMem = Memory.empty.stored(0, zeros(initialSize))
+      val updatedMem = initMem.loaded(offset, dataSize)._2
       (updatedMem.size - initMem.size) shouldEqual expectedDelta
     }
   }
@@ -189,8 +190,8 @@ class MemorySpec extends AnyFunSuite with ScalaCheckPropertyChecks with Matchers
     )
 
     forAll(table) { (initialSize, offset, dataSize, expectedDelta) =>
-      val initMem = Memory.empty.store(0, zeros(initialSize))
-      val updatedMem = initMem.expand(offset, dataSize)
+      val initMem = Memory.empty.stored(0, zeros(initialSize))
+      val updatedMem = initMem.expanded(offset, dataSize)
       (updatedMem.size - initMem.size) shouldEqual expectedDelta
     }
   }

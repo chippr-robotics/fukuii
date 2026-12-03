@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.ByteStringUtils.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 class CallOpFixture(val config: EvmConfig, val startState: MockWorldState):
   import config.feeSchedule.*
@@ -209,7 +210,7 @@ class CallOpFixture(val config: EvmConfig, val startState: MockWorldState):
     private val paramsForDelegate = params.take(4) ++ params.drop(5)
 
     private val stack = Stack.of((if op == DELEGATECALL then paramsForDelegate else params)*)
-    private val mem = Memory.empty.store(UInt256.Zero, inputData)
+    private val mem = Memory.empty.stored(UInt256.Zero, inputData)
 
     val baseStateIn: PS = ProgramState(vm, context, env).withStack(stack).withMemory(mem)
     val stateIn: PS = if toAlreadyAccessed then baseStateIn.addAccessedAddress(to) else baseStateIn

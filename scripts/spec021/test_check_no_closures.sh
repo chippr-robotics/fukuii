@@ -81,6 +81,9 @@ vm_case() {
   if [ "$omit" != "Stack" ]; then
     printf '%s\n%s\n' "$vmpkg" 'final class Stack { long[] words = new long[64]; int top; void drop(int n) { top -= n; } }' > "$src/vm/Stack.java"
   fi
+  if [ "$omit" != "Memory" ]; then
+    printf '%s\n%s\n' "$vmpkg" 'final class Memory { byte[] buf = new byte[0]; int written; void expand(int e) { written = e; } }' > "$src/vm/Memory.java"
+  fi
   local o
   for o in UnaryOp BinaryOp TernaryOp ShiftingOp OpCode PushOp DupOp SwapOp; do
     if [ "$o" != "$omit" ]; then
@@ -137,6 +140,7 @@ vm_case vm-opcode-companion-lambda 1 - 'CLZ:final class CLZ { static Runnable ex
 # A missing class is an error of its own: the set cannot shrink by a rename.
 vm_case vm-missing-opcode 2 CLZ
 vm_case vm-missing-stack 2 Stack
+vm_case vm-missing-memory 2 Memory
 vm_case vm-missing-base-class 2 BinaryOp
 # An abstract base class's super-argument method has one `$`: ShiftingOp$superArg$1, the base-gas function.
 vm_case vm-base-class-superarg 0 - 'ShiftingOp:abstract class ShiftingOp {
@@ -172,6 +176,14 @@ vm_case vm-opcode-LongRef 1 - 'MUL$:final class MUL$ {
 }'
 vm_case vm-domain-IntRef-not-strict 0 - 'Helper:final class Helper { }'
 vm_case vm-stack-anon-class 1 - 'Stack$$anon$1:final class Stack$$anon$1 { int x() { return 1; } }'
+# The memory buffer (S4, T094): checked as the word stack is.
+vm_case vm-memory-lambda 1 - 'Memory:final class Memory { Runnable r() { return () -> {}; } }'
+vm_case vm-memory-companion-lambda 1 - 'Memory$:final class Memory$ { Runnable r() { return () -> {}; } }'
+vm_case vm-memory-lazy 1 - 'Memory:final class Memory { private volatile Object buf$lzy1; }'
+vm_case vm-memory-IntRef 1 - 'Memory:final class Memory {
+  int f() { scala.runtime.IntRef r = new scala.runtime.IntRef(0); return r.elem; } }'
+vm_case vm-memory-anon-class 1 - 'Memory$$anon$1:final class Memory$$anon$1 { int x() { return 1; } }'
+vm_case vm-memory-clean-concat 0 - 'Memory:final class Memory { String s(int n) { return "Memory(" + n + ")"; } }'
 vm_case vm-base-class-lambda 1 - 'TernaryOp:abstract class TernaryOp { Runnable nextStack() { return () -> {}; } }'
 
 # No matching class is an error of its own.

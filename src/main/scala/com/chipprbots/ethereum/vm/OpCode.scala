@@ -5,7 +5,6 @@ import org.apache.pekko.util.ByteString
 import scala.annotation.unused
 
 import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.crypto.kec256ZeroPadded
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.SetCodeTransaction
@@ -233,6 +232,23 @@ object OpCode:
     */
   private[vm] def isJumpDestinationAt(program: Program, stack: Stack, i: Int): Boolean =
     stack.isValidIntAt(i) && program.validJumpDestinations.contains(stack.int31At(i))
+
+  /** The copy opcodes' write (spec 021 S4, T094): `[dataOffset, dataOffset + size)` of `src` into memory at
+    * `memOffset`, zero-padded to `size`, in place. The source bounds are [[sliceBytes]]'s, min before truncate (T06),
+    * so a source offset of any width is clipped to `src` before it becomes an Int; the slice is not built. Size 0
+    * writes nothing; a non-empty region was charged, so `memOffset` and `size` are exact Ints (Rule M1).
+    */
+  private[vm] def copyPadded(
+      memory: Memory,
+      memOffset: UInt256,
+      dataOffset: UInt256,
+      size: UInt256,
+      src: ByteString
+  ): Unit =
+    if !size.isZero then
+      val from = dataOffset.min(src.size).toInt
+      val end = (dataOffset + size).min(src.size).toInt
+      memory.writePadded(memOffset.toInt, size.toInt, src, from, end - from)
 
   def sliceBytes(bytes: ByteString, offset: UInt256, size: UInt256): ByteString =
     val start = offset.min(bytes.size).toInt
@@ -672,11 +688,9 @@ case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
     val offset = stack.int31At(0)
     val size = stack.int31At(1)
     stack.drop(2)
-    // Stream the never-written tail of the region into the digest instead of materialising it: a paid-for
+    // hashRegion streams the never-written tail of the region into the digest instead of materialising it: a paid-for
     // gigabyte-scale SHA3 (ethereum/tests randomStatetest94) must hash, not exhaust the heap. Same bytes, same hash.
-    val (storedPrefix, zeroTail) = if empty then (ByteString.empty, 0) else state.memory.zeroPadded(offset, size)
-    val hash = kec256ZeroPadded(storedPrefix.toArray, zeroTail)
-    stack.push(UInt256(hash))
+    stack.push(UInt256(state.memory.hashRegion(offset, if empty then 0 else size)))
     if !empty then state.memory.expand(offset + size)
     state.step()
 
@@ -753,9 +767,7 @@ case object CALLDATACOPY extends OpCode(0x37, 3, 0, _.G_verylow):
     val memOffset = state.stack.pop()
     val dataOffset = state.stack.pop()
     val size = state.stack.pop()
-    val data = OpCode.sliceBytes(state.inputData, dataOffset, size)
-    // an empty `data` (size 0) writes nothing at any offset; else the region was charged (Rule M1)
-    state.memory.write(memOffset.toInt, data)
+    OpCode.copyPadded(state.memory, memOffset, dataOffset, size, state.inputData)
     state.step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
@@ -772,8 +784,7 @@ case object CODECOPY extends OpCode(0x39, 3, 0, _.G_verylow):
     val memOffset = state.stack.pop()
     val codeOffset = state.stack.pop()
     val size = state.stack.pop()
-    val bytes = OpCode.sliceBytes(state.program.code, codeOffset, size)
-    state.memory.write(memOffset.toInt, bytes)
+    OpCode.copyPadded(state.memory, memOffset, codeOffset, size, state.program.code)
     state.step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
@@ -813,8 +824,7 @@ case object EXTCODECOPY extends OpCode(0x3c, 4, 0, _.G_extcode) with AddrAccessG
     val size = state.stack.pop()
     // EIP-7928: read once access, code-read, memory and copy costs are paid, which is all EXTCODECOPY costs.
     BlockAccessRecorder.account(state.env.accessRecorder, addr)
-    val codeCopy = OpCode.sliceBytes(state.world.getCode(addr), codeOffset, size)
-    state.memory.write(memOffset.toInt, codeCopy)
+    OpCode.copyPadded(state.memory, memOffset, codeOffset, size, state.world.getCode(addr))
     state.addAccessedAddress(addr).step()
 
   override protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
@@ -837,8 +847,7 @@ case object RETURNDATACOPY extends OpCode(0x3e, 3, 0, _.G_verylow):
     val size = state.stack.pop()
     if dataOffset.fillingAdd(size) > state.returnData.size then state.withError(ReturnDataOverflow)
     else
-      val data = OpCode.sliceBytes(state.returnData, dataOffset, size)
-      state.memory.write(memOffset.toInt, data)
+      OpCode.copyPadded(state.memory, memOffset, dataOffset, size, state.returnData)
       state.step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
@@ -887,7 +896,7 @@ case object MLOAD extends OpCode(0x51, 1, 1, _.G_verylow):
     // failure path after its gas check: it expands within its own step (Rule M5, M13).
     val offset = state.stack.int31At(0)
     state.stack.drop(1)
-    state.stack.push(state.memory.loadWord(offset))
+    state.memory.loadWordInto(offset, state.stack) // word transfer: the bytes into the new top slot's limbs
     state.step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
@@ -896,9 +905,8 @@ case object MLOAD extends OpCode(0x51, 1, 1, _.G_verylow):
 case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val offset = state.stack.int31At(0) // charged for [offset, offset + 32): exact (Rule M1)
-    val value = state.stack.peek(1)
+    state.memory.storeWordFrom(offset, state.stack, 1) // word transfer: the value's limbs, read on its slot
     state.stack.drop(2)
-    state.memory.storeWord(offset, value)
     state.step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
@@ -922,9 +930,8 @@ case object SLOAD extends OpCode(0x54, 1, 1, _.G_sload) with StorageAccessGas wi
 case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val offset = state.stack.int31At(0) // charged for [offset, offset + 1): exact (Rule M1)
-    val value = state.stack.peek(1)
+    val valueToByte = state.stack.limbAt(1, 0).toByte // value mod 256: the low byte of the low limb
     state.stack.drop(2)
-    val valueToByte = value.mod(256).toByte
     state.memory.storeByte(offset, valueToByte)
     state.step()
 
@@ -2288,12 +2295,9 @@ case object MCOPY extends OpCode(0x5e, 3, 0, _.G_verylow):
     val size = state.stack.pop()
     if size.isZero then state.step()
     else
-      // Read the source, then commit: `size` covers the source and the destination regions, as the load-then-store did
-      // (Rule M5). Charged for max(dst, src) + size, so the Ints are exact (Rule M1).
-      val n = size.toInt
-      val data = state.memory.copyOut(src.toInt, n)
-      state.memory.expand(src.toInt + n)
-      state.memory.write(dst.toInt, data)
+      // memmove in place (EIP-5656); `size` covers the source and the destination regions, as the load-then-store
+      // did (Rule M5). Charged for max(dst, src) + size, so the Ints are exact (Rule M1).
+      state.memory.move(dst.toInt, src.toInt, size.toInt)
       state.step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =

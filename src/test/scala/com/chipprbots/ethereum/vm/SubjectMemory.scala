@@ -2,7 +2,6 @@ package com.chipprbots.ethereum.vm
 
 import org.apache.pekko.util.ByteString
 
-import com.chipprbots.ethereum.crypto.kec256ZeroPadded
 import com.chipprbots.ethereum.domain.UInt256
 
 /** Spec 021 S4 (T083): the memory under test, driven through S4's API (contracts/memory.md §2), whatever `Memory` is.
@@ -25,16 +24,20 @@ final class SubjectMemory private (private val m: Memory):
 
   /** `src[from, from + len)` clipped to `size`, then zeros over the rest of `[offset, offset + size)`. */
   def writePadded(offset: Int, size: Int, src: ByteString, from: Int, len: Int): Unit =
-    if size > 0 then
-      val data = src.slice(from, from + math.min(len, size))
-      m.write(offset, data ++ ByteString(new Array[Byte](size - data.length)))
+    m.writePadded(offset, size, src, from, len)
 
-  def storeWord(offset: Int, word: UInt256): Unit = m.storeWord(offset, word)
+  /** MSTORE through a stack slot (word transfer). */
+  def storeWord(offset: Int, word: UInt256): Unit =
+    val stack = Stack.of(word)
+    m.storeWordFrom(offset, stack, 0)
 
   def storeByte(offset: Int, b: Byte): Unit = m.storeByte(offset, b)
 
   /** MLOAD: the word at `offset`; `size` grows to cover it. */
-  def loadWord(offset: Int): UInt256 = m.loadWord(offset)
+  def loadWord(offset: Int): UInt256 =
+    val stack = Stack.empty()
+    m.loadWordInto(offset, stack)
+    stack.peek(0)
 
   /** An owned copy of the region; `size` unchanged. */
   def copyOut(offset: Int, n: Int): ByteString = m.copyOut(offset, n)
@@ -43,18 +46,12 @@ final class SubjectMemory private (private val m: Memory):
   def view(offset: Int, n: Int): ByteString = m.view(offset, n)
 
   /** Keccak-256 of the region, the zero tail streamed; `size` unchanged. */
-  def hashRegion(offset: Int, n: Int): Array[Byte] =
-    val (prefix, zeroTail) = m.zeroPadded(offset, n)
-    kec256ZeroPadded(prefix.toArray, zeroTail)
+  def hashRegion(offset: Int, n: Int): Array[Byte] = m.hashRegion(offset, n)
 
   def expand(end: Int): Unit = m.expand(end)
 
   /** MCOPY: memmove; `size` covers both regions. n = 0 changes nothing. */
-  def move(dst: Int, src: Int, n: Int): Unit =
-    if n > 0 then
-      val data = m.copyOut(src, n)
-      m.expand(src + n)
-      m.write(dst, data)
+  def move(dst: Int, src: Int, n: Int): Unit = m.move(dst, src, n)
 
   /** An independent memory with the same content. */
   def snapshot(): Memory = m.snapshot()

@@ -101,6 +101,11 @@ final class Stack private (private var words: Array[Long], private var top: Int,
   /** The address in the low 20 bytes of the word at depth `i`. */
   def addressAt(i: Int): Address = Address(peek(i))
 
+  /** Limb `k` (0 = least significant, 3 = most) of the word at depth `i`, `0` out of range: how memory reads a word
+    * from its slot without a `UInt256` (MSTORE, MSTORE8; spec 021 S4, `Memory.storeWordFrom`).
+    */
+  def limbAt(i: Int, k: Int): Long = if inRange(i) && k >= 0 && k < 4 then words(at(i) + k) else 0L
+
   /** The words, top first, as an owned copy: later changes to the stack do not show in it. */
   def toSeq: Seq[UInt256] =
     var acc: List[UInt256] = Nil

@@ -200,7 +200,9 @@ class StructLogTracer(
       // geth's `memory` is omitted while the memory is empty
       if mem.size > 0 then
         val words = (0 until mem.size by 32).map { offset =>
-          val word = mem.load(UInt256(offset), UInt256(32))._1
+          // The live pre-step buffer (ExecutionTracer memory rule 1), read as an in-step view: rendered to hex here and
+          // never kept, and it never expands the buffer (spec 021 S4). Zeros past the stored part, as before.
+          val word = mem.view(offset, 32)
           // Schema (execution-apis src/schemas/opcode-tracer.yaml, StructLog.memory.items): each
           // chunk is a 0x-prefixed bytes32 (^0x[0-9a-f]{64}$). The un-prefixed hex below was
           // previously emitted bare and failed that pattern — see StructLogTracerSpec.

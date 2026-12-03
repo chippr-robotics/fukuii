@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.domain.UInt256
 
 import MockWorldState.*
 import Fixtures.blockchainConfig
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 // scalastyle:off method.length
 class CreateOpcodeSpec extends AnyWordSpec with Matchers with ScalaCheckPropertyChecks:
@@ -194,7 +195,7 @@ class CreateOpcodeSpec extends AnyWordSpec with Matchers with ScalaCheckProperty
     val vm = new TestVM
     val env: ExecEnv = ExecEnv(context, ByteString.empty, ownerAddress)
 
-    val mem: Memory = Memory.empty.store(0, createCode)
+    val mem: Memory = Memory.empty.stored(0, createCode)
     val stack: Stack = opcode match
       case CREATE  => Stack.of(Seq[UInt256](createCode.size, 0, value)*)
       case CREATE2 => Stack.of(Seq[UInt256](salt, createCode.size, 0, value)*)

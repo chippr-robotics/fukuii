@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 import Fixtures.blockchainConfig
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 // scalastyle:off magic.number
 object Generators extends ObjectGenerators:
@@ -64,7 +65,7 @@ object Generators extends ObjectGenerators:
     getStackGen(valueGen = getUInt256Gen(max = maxWord), maxSize = testStackMaxSize)
 
   def getMemoryGen(maxSize: Int = 0): Gen[Memory] =
-    getByteStringGen(0, maxSize).map(Memory.empty.store(0, _))
+    getByteStringGen(0, maxSize).map(Memory.empty.stored(0, _))
 
   def getStorageGen(maxSize: Int = 0, uint256Gen: Gen[UInt256] = getUInt256Gen()): Gen[MockStorage] =
     getListGen(0, maxSize, uint256Gen).map(MockStorage.fromSeq)

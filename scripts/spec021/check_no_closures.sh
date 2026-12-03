@@ -17,6 +17,8 @@
 #   (required: the four base classes and every <NAME>$.class), the set DC-3's fence holds. Since the S3 review
 #   (mithril M3) also the classes every step goes through: vm/OpCode, StackOnlyOp, PushOp, DupOp and SwapOp, and the
 #   module classes JUMP$, JUMPI$, POP$ and PUSH0$ (all required), checked like the opcode classes.
+#   From S4 (T094) the frame's memory buffer, vm/Memory.class and vm/Memory$*.class (required: Memory.class), checked
+#   as the word stack is: no exemption, captured-variable boxes fail, and so does any vm/Memory$$anon$<N>.class.
 #
 # For the word stack and the opcode classes the check also fails on a captured-variable box, a reference to
 # scala/runtime/IntRef, LongRef, BooleanRef or ObjectRef (a closure over a `var`, or a `var` a by-name argument
@@ -102,6 +104,14 @@ if [ -d "$vm" ]; then
   for a in "$vm"/Stack\$\$anon\$*.class; do
     if [ -f "$a" ]; then echo "${a#"$classes"/}: an anonymous class of the word stack"; anon=1; fi
   done
+  # The frame's memory buffer (S4, T094): MSTORE, MLOAD, the copy opcodes and MCOPY run through it on every step.
+  if [ ! -f "$vm/Memory.class" ]; then echo "ERROR: $vm/Memory.class is missing" >&2; exit 2; fi
+  for m in "$vm"/Memory.class "$vm"/Memory\$*.class; do
+    if [ -f "$m" ]; then targets+=("$m"); fi
+  done
+  for a in "$vm"/Memory\$\$anon\$*.class; do
+    if [ -f "$a" ]; then echo "${a#"$classes"/}: an anonymous class of the memory buffer"; anon=1; fi
+  done
   for o in "${ARITH_OPS[@]}"; do
     if [ ! -f "$vm/$o\$.class" ]; then echo "ERROR: $vm/$o\$.class is missing" >&2; exit 2; fi
     opcodeTargets+=("$vm/$o\$.class")
@@ -119,7 +129,7 @@ found=0
 check() {
   local c="$1" exempt="$2" out lambdas lazies refs name fqcn strict=0
   # the word stack and the opcode classes: captured-variable boxes fail too
-  case "$c" in */com/chipprbots/ethereum/vm/Stack*.class) strict=1 ;; esac
+  case "$c" in */com/chipprbots/ethereum/vm/Stack*.class | */com/chipprbots/ethereum/vm/Memory*.class) strict=1 ;; esac
   [ "$exempt" = 1 ] && strict=1
   out="$(javap -v -p "$c" 2>/dev/null)"
   name="${c#"$classes"/}"
@@ -167,8 +177,8 @@ for c in ${opcodeTargets[@]+"${opcodeTargets[@]}"}; do check "$c" 1; done
 total=$((${#targets[@]} + ${#opcodeTargets[@]}))
 
 if [ "$found" -ne 0 ] || [ "$anon" -ne 0 ]; then
-  echo "ERROR: DC-5: a closure or a lazy val in the UInt256, word-stack or arithmetic opcode classes (spec 021 R-1," >&2
-  echo "       R-16, T068). Use inline kernels with inline continuations, no by-name arguments (require's message is" >&2
+  echo "ERROR: DC-5: a closure or a lazy val in the UInt256, word-stack, memory or arithmetic opcode classes (spec 021" >&2
+  echo "       R-1, R-16, T068, T094). Use inline kernels with inline continuations, no by-name arguments (require's message is" >&2
   echo "       one, and so is Seq.fill's element), and no lazy val." >&2
   exit 1
 fi

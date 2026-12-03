@@ -10,6 +10,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 /** A paid-for gigabyte-scale memory expansion must execute, not exhaust the heap.
   *
@@ -50,21 +51,21 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
   test("SHA3 over a partly written region hashes the written bytes followed by the zero tail", UnitTest, VMTest) {
     val written = ByteString((1 to 100).map(_.toByte).toArray)
     val base = stateWith(Seq(UInt256(300), UInt256(10)))
-    val in = base.withMemory(Memory.empty.store(UInt256(0), written))
+    val in = base.withMemory(Memory.empty.stored(UInt256(0), written))
     val out = SHA3.execute(in)
 
     val expected = kec256((written ++ ByteString(new Array[Byte](210))).drop(10).take(300).toArray)
     out.stack.peek(0) shouldBe UInt256(expected)
     out.memory.size shouldBe 310
-    out.memory.load(UInt256(0), UInt256(310))._1 shouldBe written ++ ByteString(new Array[Byte](210))
+    out.memory.loaded(UInt256(0), UInt256(310))._1 shouldBe written ++ ByteString(new Array[Byte](210))
   }
 
   test("expansion without a write (CALL output region) does not allocate the region", UnitTest, VMTest) {
     val big = UInt256(BigInt(1500000000))
-    val expanded = Memory.empty.expand(UInt256(0), big)
+    val expanded = Memory.empty.expanded(UInt256(0), big)
     expanded.size shouldBe big.toInt
-    expanded.load(big - UInt256(32))._1 shouldBe UInt256.Zero
-    expanded shouldBe Memory.empty.store(UInt256(0), ByteString.empty).expand(UInt256(0), big)
+    expanded.loadedWord(big - UInt256(32))._1 shouldBe UInt256.Zero
+    expanded shouldBe Memory.empty.stored(UInt256(0), ByteString.empty).expanded(UInt256(0), big)
   }
 
   // Bytes allocated by this thread (HotSpot); deterministic, unlike heap occupancy.
@@ -81,10 +82,10 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
     // ethereum/tests static_Call1MB1024Calldepth: every level of a ~550-deep STATICCALL recursion loads 1,000,000
     // never-written bytes as its callee's input, and each input stays live while the callee runs.
     val size = UInt256(64 * 1024 * 1024)
-    val memory = Memory.empty.store(UInt256(0), UInt256(1)).expand(UInt256(0), size)
-    memory.load(UInt256(0), size) // warm-up: class loading and the shared zero page are not the region
+    val memory = Memory.empty.stored(UInt256(0), UInt256(1)).expanded(UInt256(0), size)
+    memory.loaded(UInt256(0), size) // warm-up: class loading and the shared zero page are not the region
     var loaded = ByteString.empty
-    val allocated = allocatedBy { loaded = memory.load(UInt256(0), size)._1 }
+    val allocated = allocatedBy { loaded = memory.loaded(UInt256(0), size)._1 }
     loaded.length shouldBe size.toInt
     allocated should be < 1024L * 1024
   }
@@ -92,7 +93,7 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
   test("a load returns the stored bytes followed by zeros, across zero-page boundaries", UnitTest, VMTest) {
     val page = 1 << 20
     val written = ByteString((1 to 100).map(_.toByte).toArray)
-    val memory = Memory.empty.store(UInt256(50), written) // stored: [0, 150)
+    val memory = Memory.empty.stored(UInt256(50), written) // stored: [0, 150)
     val eager = ByteString(new Array[Byte](50)) ++ written
     def expected(offset: Int, size: Int): ByteString =
       val stored = eager.slice(offset, offset + size)
@@ -102,7 +103,7 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
       offset <- Seq(0, 49, 50, 149, 150, 151, page - 1, page, page + 1)
       size <- Seq(0, 1, 31, 32, 100, 101, page - 150, page - 1, page, page + 1, 2 * page + 7)
     do
-      val (bytes, after) = memory.load(UInt256(offset), UInt256(size))
+      val (bytes, after) = memory.loaded(UInt256(offset), UInt256(size))
       withClue(s"offset=$offset size=$size: ") {
         bytes shouldBe expected(offset, size)
         bytes.toArray.toSeq shouldBe expected(offset, size).toArray.toSeq
@@ -115,10 +116,10 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
     // A load of exactly one page of unwritten memory must therefore not be a full-length view of the shared page, or
     // a caller writing into that array would corrupt every later zero run in the process.
     val page = 1 << 20
-    val memory = Memory.empty.expand(UInt256(0), UInt256(2 * page))
+    val memory = Memory.empty.expanded(UInt256(0), UInt256(2 * page))
     for (offset, size) <- Seq((0, page), (page, page), (0, page - 1), (0, 2 * page)) do
-      val first = memory.load(UInt256(offset), UInt256(size))._1
-      val second = memory.load(UInt256(offset), UInt256(size))._1
+      val first = memory.loaded(UInt256(offset), UInt256(size))._1
+      val second = memory.loaded(UInt256(offset), UInt256(size))._1
       withClue(s"offset=$offset size=$size: ") {
         (first.toArrayUnsafe() eq second.toArrayUnsafe()) shouldBe false
         (first.compact.toArrayUnsafe() eq second.compact.toArrayUnsafe()) shouldBe false
