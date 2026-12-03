@@ -325,6 +325,87 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
       }
   }
 
+  // forge-4's last clause (forge N2): StructLogTracer's entry for an undefined-opcode step on ETC, per era. The interpreter
+  // announces no step for an undefined byte; StructLogTracer builds one from FrameSnap, the copy of the frame's stack it
+  // took after the last completed step, but only when the frame's error text is go-ethereum's "opcode 0x.. not defined".
+  // That text is `OpCode.String()` (ProgramErrorText.opCodeName), which names every opcode go-ethereum knows whatever
+  // the fork: so ETC's bytes that are undefined in an era but named (BLOBHASH, BLOBBASEFEE and DUPN at Olympia, TLOAD
+  // and CLZ at Spiral, PUSH0 at Mystique) halt with "invalid opcode: <NAME>", and StructLogTracer logs no step for them.
+  // Both behaviours are pinned as they are today (S3 changes no trace output, DC-8); whether the named case should log
+  // a step, as go-ethereum's interpreter may, is a trace question outside spec 021, reported with this row.
+
+  /** Runs PUSH1 0x2a, PUSH32 MaxValue, `byte` on `era` under a StructLogTracer: the result, and the tracer. */
+  private def traceUndefined(era: EtcForkMatrix.Era, byte: Int): (MockWorldState.PR, StructLogTracer) =
+    val code = ByteString(PUSH1.code, 0x2a) ++ ByteString(PUSH32.code) ++ Max.bytes ++ ByteString(byte.toByte)
+    val world = PinHarness.world(code)
+    val tracer = new StructLogTracer()
+    val context: MockWorldState.PC = ProgramContext(
+      callerAddr = Caller,
+      originAddr = Caller,
+      recipientAddr = Some(Owner),
+      gasPrice = UInt256.One,
+      startGas = 100_000,
+      inputData = ByteString.empty,
+      value = UInt256.Zero,
+      endowment = UInt256.Zero,
+      doTransfer = true,
+      blockHeader = era.header,
+      callDepth = 0,
+      world = world,
+      initialAddressesToDelete = Set(),
+      evmConfig = era.evmConfig,
+      originalWorld = world,
+      warmAddresses = Set.empty,
+      warmStorage = Set.empty
+    )
+    tracer.onTxStart(Caller, Some(Owner), 100_000, 0, ByteString.empty)
+    val result = new VM[MockWorldState, MockStorage](Some(tracer)).run(context)
+    tracer.onTxEnd(100_000 - result.gasRemaining, result.returnData, result.error.map(ProgramErrorText.vmErrorMessage))
+    (result, tracer)
+
+  test(
+    "W05 forge-4: on ETC, an unnamed undefined byte's structLog step comes from FrameSnap, every era",
+    UnitTest,
+    VMTest
+  ) {
+    for era <- Seq(EtcForkMatrix.Olympia, EtcForkMatrix.Spiral, EtcForkMatrix.Mystique, EtcForkMatrix.Frontier) do
+      withClue(s"$era, byte 0x0c: ") {
+        val (result, tracer) = traceUndefined(era, 0x0c)
+        result.error shouldBe Some(InvalidOpCode(0x0c.toByte))
+        tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", "PUSH32", "opcode 0xc not defined")
+        val halted = tracer.getSteps.last
+        halted.pc shouldBe 35 // PUSH1 (2 bytes) and PUSH32 (33)
+        halted.stack shouldBe Seq(u(0x2a), Max) // bottom first: the frame's stack after PUSH32, from FrameSnap
+        halted.gasCost shouldBe 0
+        halted.depth shouldBe 1
+        halted.error shouldBe Some("invalid opcode: opcode 0xc not defined")
+        halted.gas shouldBe tracer.getSteps(1).gas - 3
+      }
+  }
+
+  test(
+    "W05 forge-4: on ETC, a named but undefined byte halts with its name and logs no step (pinned)",
+    UnitTest,
+    VMTest
+  ) {
+    val rows: Seq[(EtcForkMatrix.Era, Int, String)] = Seq(
+      (EtcForkMatrix.Olympia, 0x49, "BLOBHASH"),
+      (EtcForkMatrix.Olympia, 0x4a, "BLOBBASEFEE"),
+      (EtcForkMatrix.Olympia, 0xe6, "DUPN"),
+      (EtcForkMatrix.Spiral, 0x5c, "TLOAD"),
+      (EtcForkMatrix.Spiral, 0x1e, "CLZ"),
+      (EtcForkMatrix.Mystique, 0x5f, "PUSH0")
+    )
+    for (era, byte, name) <- rows do
+      withClue(f"$era, byte 0x$byte%02x: ") {
+        era.evmConfig.opCodeFor(byte.toByte) shouldBe None
+        val (result, tracer) = traceUndefined(era, byte)
+        result.error shouldBe Some(InvalidOpCode(byte.toByte))
+        ProgramErrorText.vmErrorMessage(result.error.get) shouldBe s"invalid opcode: $name"
+        tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", "PUSH32")
+      }
+  }
+
   /** Counts the step hooks a VM fires. */
   final private class StepProbe extends ExecutionTracer:
     var steps: Int = 0

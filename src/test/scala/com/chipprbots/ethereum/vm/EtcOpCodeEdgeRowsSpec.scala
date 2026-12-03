@@ -223,9 +223,11 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
     for (dst, src) <- Seq((Zero, Max), (Max, Zero)) do
       withClue(s"MCOPY dst ${dst.toHexString}, src ${src.toHexString}, size 1: ") {
         val stack = operands(dst, src, u(1))
+        // the words before the step: `out.stack` IS `stack` since S3 (shared, in place), so compare the words (forge N1)
+        val pre = words(stack)
         val out = run(MCOPY, stack, gas = 10_000_000)
         out.error shouldBe Some(OutOfGas)
-        out.stack shouldBe stack
+        words(out.stack) shouldBe pre
         out.memory.size shouldBe 0
       }
     val none = run(MCOPY, operands(Max, Max, Zero))
