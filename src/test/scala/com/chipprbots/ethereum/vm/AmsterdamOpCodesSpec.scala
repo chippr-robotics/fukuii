@@ -200,7 +200,7 @@ class AmsterdamOpCodesSpec extends AnyFlatSpec with Matchers:
   }
 
   "DUPN, SWAPN and EXCHANGE" should "cost 3 and move pc past the immediate" taggedAs (UnitTest, VMTest) in {
-    val full = (1 to 40).foldLeft(Stack.empty())((s, i) => s.push(UInt256(i)))
+    val full = Stack.of((1 to 40).map(i => UInt256(i))*)
     for (op, imm) <- Seq((DUPN, 0x80), (SWAPN, 0x80), (EXCHANGE, 0x8f)) do
       withClue(s"$op: ") {
         val in = stateFor(amsterdam, ByteString(op.code, imm.toByte)).withStack(full)
@@ -213,13 +213,13 @@ class AmsterdamOpCodesSpec extends AnyFlatSpec with Matchers:
 
   it should "halt on a missing stack item, and DUPN on a full stack" taggedAs (UnitTest, VMTest) in {
     // SWAPN 17 needs 18 items; EXCHANGE 1 29 needs 30.
-    val seventeen = (1 to 17).foldLeft(Stack.empty())((s, i) => s.push(UInt256(i)))
+    val seventeen = Stack.of((1 to 17).map(i => UInt256(i))*)
     SWAPN.execute(stateFor(amsterdam, ByteString(0xe7.toByte, 0x80.toByte)).withStack(seventeen)).error shouldBe
       Some(StackUnderflow(17, 18))
-    val twentyNine = (1 to 29).foldLeft(Stack.empty())((s, i) => s.push(UInt256(i)))
+    val twentyNine = Stack.of((1 to 29).map(i => UInt256(i))*)
     EXCHANGE.execute(stateFor(amsterdam, ByteString(0xe8.toByte, 0x8f.toByte)).withStack(twentyNine)).error shouldBe
       Some(StackUnderflow(29, 30))
-    val full = (1 to 1024).foldLeft(Stack.empty())((s, i) => s.push(UInt256(i)))
+    val full = Stack.of((1 to 1024).map(i => UInt256(i))*)
     DUPN.execute(stateFor(amsterdam, ByteString(0xe6.toByte, 0x80.toByte)).withStack(full)).error shouldBe
       Some(StackOverflow(1024, 1023))
   }

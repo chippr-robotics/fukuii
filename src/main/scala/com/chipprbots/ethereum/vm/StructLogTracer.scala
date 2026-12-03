@@ -83,11 +83,10 @@ class StructLogTracer(
         gas = state.gas,
         gasCost = 0,
         depth = state.env.callDepth + 1, // go-ethereum uses 1-based depth
-        // go-ethereum's structLog stack is bottom-first (oldest push first). Stack.toSeq is
-        // top-first (Stack.scala: toSeq is the backing list, top at its head), so it must be reversed
-        // here to avoid a schema-valid-but-wrong-order response. The words are rendered at getResult
-        // with toHexQuantity, without a BigInt (spec 021 S2).
-        stack = state.stack.toSeq.reverse,
+        // go-ethereum's structLog stack is bottom-first (oldest push first); Stack.toSeq is top-first, so the
+        // bottom-first copy is taken. It is an owned copy of the live stack (spec 021 S3: the stack is mutable and
+        // shared). The words are rendered at getResult with toHexQuantity, without a BigInt (spec 021 S2).
+        stack = state.stack.toSeqBottomFirst,
         memory = memorySnapshot(state),
         storage = None,
         error = None,
@@ -155,7 +154,7 @@ class StructLogTracer(
       val snap = frames.top
       snap.pc = nextState.pc
       snap.gas = nextState.gas
-      snap.stack = nextState.stack.toSeq.reverse
+      snap.stack = nextState.stack.toSeqBottomFirst // an owned copy: nextState.stack is live (spec 021 S3)
     if open.nonEmpty then
       val (index, handedBack) = open.pop()
       if index >= 0 then

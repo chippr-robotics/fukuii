@@ -132,7 +132,7 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
             val state: ProgramState[MockWorldState, MockStorage] = prepareProgramState(assemblyCode, arg1, arg2)
 
             val result: ProgramState[MockWorldState, MockStorage] = SHL.execute(state)
-            result.stack.pop()._1 shouldBe UInt256(expectedResult)
+            result.stack.peek(0) shouldBe UInt256(expectedResult)
       }
 
       SHRTable.foreach { case (index, assemblyCode, arg1, arg2, expectedResult) =>
@@ -141,7 +141,7 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
             val state: ProgramState[MockWorldState, MockStorage] = prepareProgramState(assemblyCode, arg1, arg2)
 
             val result: ProgramState[MockWorldState, MockStorage] = SHR.execute(state)
-            result.stack.pop()._1 shouldBe UInt256(expectedResult)
+            result.stack.peek(0) shouldBe UInt256(expectedResult)
       }
 
       SARTable.foreach { case (index, assemblyCode, arg1, arg2, expectedResult) =>
@@ -150,7 +150,7 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
             val state: ProgramState[MockWorldState, MockStorage] = prepareProgramState(assemblyCode, arg1, arg2)
 
             val result: ProgramState[MockWorldState, MockStorage] = SAR.execute(state)
-            result.stack.pop()._1 shouldBe UInt256(expectedResult)
+            result.stack.peek(0) shouldBe UInt256(expectedResult)
       }
     }
   }
@@ -211,5 +211,5 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
       val initStack: Seq[UInt256] = Seq(UInt256(arg1), UInt256(arg2))
 
       ProgramState(vm, context, env)
-        .withStack(Stack.empty().push(initStack))
+        .withStack(Stack.of(initStack*))
         .withMemory(initMemory)

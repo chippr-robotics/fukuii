@@ -51,7 +51,7 @@ object PinHarness:
       .saveCode(Owner, code)
 
   /** A stack holding `words` with the FIRST on top: the order an instruction pops its operands. */
-  def operands(words: UInt256*): Stack = Stack.empty().push(words.reverse)
+  def operands(words: UInt256*): Stack = Stack.of((words.reverse)*)
 
   /** The stack's words, top first. */
   def words(stack: Stack): Seq[UInt256] = stack.toSeq

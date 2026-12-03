@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.UInt256.*
 import com.chipprbots.ethereum.vm.Generators.*
+import com.chipprbots.ethereum.vm.PersistentStack.*
 
 import Fixtures.blockchainConfig
 
@@ -28,7 +29,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
   def executeOp(op: OpCode, stateIn: PS): PS =
     // gas is not tested in this spec
-    op.execute(stateIn).copy(gas = stateIn.gas, gasRefund = stateIn.gasRefund)
+    op.execute(stateIn.withStack(stateIn.stack.snapshot())).copy(gas = stateIn.gas, gasRefund = stateIn.gasRefund)
 
   def withStackVerification(op: OpCode, stateIn: PS, stateOut: PS)(body: => Any): Any =
     if stateIn.stack.size < op.delta then
@@ -41,8 +42,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
         val expectedStackSize = stateIn.stack.size - op.delta + op.alpha
         stateOut.stack.size shouldEqual expectedStackSize
 
-        val (_, stack1) = stateIn.stack.pop(op.delta)
-        val (_, stack2) = stateOut.stack.pop(op.alpha)
+        val (_, stack1) = stateIn.stack.popped(op.delta)
+        val (_, stack2) = stateOut.stack.popped(op.alpha)
         stack1 shouldEqual stack2
       body
 
@@ -63,8 +64,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (a, _) = stateIn.stack.pop()
-        val (result, _) = stateOut.stack.pop()
+        val (a, _) = stateIn.stack.popped()
+        val (result, _) = stateOut.stack.popped()
         result shouldEqual op.f(a)
 
         val expectedState = stateIn.withStack(stateOut.stack).step()
@@ -78,8 +79,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(a, b), _) = stateIn.stack.pop(2)
-        val (result, _) = stateOut.stack.pop()
+        val (Seq(a, b), _) = stateIn.stack.popped(2)
+        val (result, _) = stateOut.stack.popped()
         result shouldEqual op.f(a, b)
 
         val expectedState = stateIn.withStack(stateOut.stack).step()
@@ -93,8 +94,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(a, b, c), _) = stateIn.stack.pop(3)
-        val (result, _) = stateOut.stack.pop()
+        val (Seq(a, b, c), _) = stateIn.stack.popped(3)
+        val (result, _) = stateOut.stack.popped()
         result shouldEqual op.f(a, b, c)
 
         val expectedState = stateIn.withStack(stateOut.stack).step()
@@ -108,7 +109,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (result, _) = stateOut.stack.pop()
+        val (result, _) = stateOut.stack.popped()
         result shouldEqual op.f(stateIn)
 
         val expectedState = stateIn.withStack(stateOut.stack).step()
@@ -127,7 +128,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       withStackVerification(op, stateIn, stateOut) {
         val expectedSize = wordsForBytes(stateIn.memory.size) * 32
-        val expectedState = stateIn.withStack(stateIn.stack.push(expectedSize.toUInt256)).step()
+        val expectedState = stateIn.withStack(stateIn.stack.pushed(expectedSize.toUInt256)).step()
 
         stateOut shouldEqual expectedState
       }
@@ -144,9 +145,9 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(offset, size), _) = stateIn.stack.pop(2)
+        val (Seq(offset, size), _) = stateIn.stack.popped(2)
         val (data, mem1) = stateIn.memory.load(offset, size)
-        val (result, _) = stateOut.stack.pop()
+        val (result, _) = stateOut.stack.popped()
         result shouldEqual UInt256(kec256(data.toArray))
 
         val expectedState = stateIn.withStack(stateOut.stack).withMemory(mem1).step()
@@ -157,14 +158,14 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
   test(BALANCE) { op =>
     forAll(getProgramStateGen(), getUInt256Gen()) { (stateIn, accountBalance) =>
-      val (addr, _) = stateIn.stack.pop()
+      val (addr, _) = stateIn.stack.popped()
       val stateOut = executeOp(op, stateIn)
       withStackVerification(op, stateIn, stateOut) {
-        val (_, stack1) = stateIn.stack.pop()
-        stateOut shouldEqual stateIn.addAccessedAddress(Address(addr)).withStack(stack1.push(UInt256.Zero)).step()
+        val (_, stack1) = stateIn.stack.popped()
+        stateOut shouldEqual stateIn.addAccessedAddress(Address(addr)).withStack(stack1.pushed(UInt256.Zero)).step()
       }
 
-      val (_, stack1) = stateIn.stack.pop()
+      val (_, stack1) = stateIn.stack.popped()
 
       val account = Account(balance = accountBalance)
       val world1 = stateIn.world.saveAccount(Address(addr.mod(UInt256(BigInt(2).pow(160)))), account)
@@ -173,7 +174,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOutWithAccount = executeOp(op, stateInWithAccount)
 
       withStackVerification(op, stateInWithAccount, stateOutWithAccount) {
-        val stack2 = stack1.push(accountBalance)
+        val stack2 = stack1.pushed(accountBalance)
         stateOutWithAccount shouldEqual stateInWithAccount.addAccessedAddress(Address(addr)).withStack(stack2).step()
       }
     }
@@ -181,14 +182,14 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
   test(EXTCODEHASH) { op =>
     forAll(getProgramStateGen(), getByteStringGen(0, 256)) { (stateIn, extCode) =>
-      val (addr, _) = stateIn.stack.pop()
+      val (addr, _) = stateIn.stack.popped()
       val stateOut = executeOp(op, stateIn)
       withStackVerification(op, stateIn, stateOut) {
-        val (_, stack1) = stateIn.stack.pop()
-        stateOut shouldEqual stateIn.addAccessedAddress(Address(addr)).withStack(stack1.push(UInt256.Zero)).step()
+        val (_, stack1) = stateIn.stack.popped()
+        stateOut shouldEqual stateIn.addAccessedAddress(Address(addr)).withStack(stack1.pushed(UInt256.Zero)).step()
       }
 
-      val (_, stack1) = stateIn.stack.pop()
+      val (_, stack1) = stateIn.stack.popped()
       val codeHash = kec256(extCode)
 
       val account = Account(codeHash = CodeHash(codeHash))
@@ -201,7 +202,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       withStackVerification(op, stateInWithAccount, stateOutWithAccount) {
         // if account is empty we should push 0 onto stack
         val toPushOnStack = if codeHash == Account.EmptyCodeHash.value then UInt256.Zero else UInt256(codeHash)
-        val stack2 = stack1.push(toPushOnStack)
+        val stack2 = stack1.pushed(toPushOnStack)
         stateOutWithAccount shouldEqual stateInWithAccount.addAccessedAddress(Address(addr)).withStack(stack2).step()
       }
     }
@@ -217,8 +218,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (offset, _) = stateIn.stack.pop()
-        val (data, _) = stateOut.stack.pop()
+        val (offset, _) = stateIn.stack.popped()
+        val (data, _) = stateOut.stack.popped()
         data shouldEqual UInt256(OpCode.sliceBytes(stateIn.inputData, offset, 32))
 
         val expectedState = stateIn.withStack(stateOut.stack).step()
@@ -238,7 +239,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(memOffset, dataOffset, size), _) = stateIn.stack.pop(3)
+        val (Seq(memOffset, dataOffset, size), _) = stateIn.stack.popped(3)
         val data = OpCode.sliceBytes(stateIn.inputData, dataOffset, size)
         val (storedInMem, _) = stateOut.memory.load(memOffset, size)
         data shouldEqual storedInMem
@@ -260,7 +261,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(memOffset, codeOffset, size), _) = stateIn.stack.pop(3)
+        val (Seq(memOffset, codeOffset, size), _) = stateIn.stack.popped(3)
         val code = OpCode.sliceBytes(stateIn.program.code, codeOffset, size)
         val (storedInMem, _) = stateOut.memory.load(memOffset, size)
         code shouldEqual storedInMem
@@ -278,14 +279,14 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     val codeGen = getByteStringGen(0, 512)
 
     forAll(stateGen, codeGen) { (stateIn, extCode) =>
-      val (addr, _) = stateIn.stack.pop()
+      val (addr, _) = stateIn.stack.popped()
       val stateOut = executeOp(op, stateIn)
       withStackVerification(op, stateIn, stateOut) {
-        val (_, stack1) = stateIn.stack.pop()
-        stateOut shouldEqual stateIn.addAccessedAddress(Address(addr)).withStack(stack1.push(UInt256.Zero)).step()
+        val (_, stack1) = stateIn.stack.popped()
+        stateOut shouldEqual stateIn.addAccessedAddress(Address(addr)).withStack(stack1.pushed(UInt256.Zero)).step()
       }
 
-      val (_, stack1) = stateIn.stack.pop()
+      val (_, stack1) = stateIn.stack.popped()
       val program = Program(extCode)
       val world1 = stateIn.world.saveCode(Address(addr), program.code)
 
@@ -293,7 +294,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOutWithExtCode = executeOp(op, stateInWithExtCode)
 
       withStackVerification(op, stateInWithExtCode, stateOutWithExtCode) {
-        val stack2 = stack1.push(UInt256(extCode.size))
+        val stack2 = stack1.pushed(UInt256(extCode.size))
         stateOutWithExtCode shouldEqual stateInWithExtCode.addAccessedAddress(Address(addr)).withStack(stack2).step()
       }
     }
@@ -311,7 +312,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       doSave <- Gen.oneOf(false, true, true)
 
-      addr = Address(stateIn.stack.pop()._1)
+      addr = Address(stateIn.stack.peek(0))
       hash = kec256(extCode)
       world =
         if doSave then stateIn.world.saveAccount(addr, Account.empty().copy(codeHash = CodeHash(hash)))
@@ -322,7 +323,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(addr, memOffset, codeOffset, size), _) = stateIn.stack.pop(4)
+        val (Seq(addr, memOffset, codeOffset, size), _) = stateIn.stack.popped(4)
         val code = OpCode.sliceBytes(stateIn.world.getCode(Address(addr)), codeOffset, size)
         val (storedInMem, _) = stateOut.memory.load(memOffset, size)
         code shouldEqual storedInMem
@@ -346,7 +347,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (blockHeaderNumber, stack1) = stateIn.stack.pop()
+        val (blockHeaderNumber, stack1) = stateIn.stack.popped()
 
         val withinLimits =
           stateIn.env.blockHeader.number.value - blockHeaderNumber.toBigInt <= 256 &&
@@ -354,7 +355,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
         val hash = stateIn.world.getBlockHash(blockHeaderNumber).filter(_ => withinLimits).getOrElse(UInt256.Zero)
 
-        val expectedState = stateIn.withStack(stack1.push(hash)).step()
+        val expectedState = stateIn.withStack(stack1.pushed(hash)).step()
         stateOut shouldBe expectedState
       }
     }
@@ -380,8 +381,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (offset, _) = stateIn.stack.pop()
-        val (result, _) = stateOut.stack.pop()
+        val (offset, _) = stateIn.stack.popped()
+        val (result, _) = stateOut.stack.popped()
         val (data, _) = stateIn.memory.load(offset)
         result shouldEqual data
 
@@ -400,7 +401,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(offset, value), _) = stateIn.stack.pop(2)
+        val (Seq(offset, value), _) = stateIn.stack.popped(2)
         val (data, _) = stateOut.memory.load(offset)
         value shouldEqual data
 
@@ -419,7 +420,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(offset, value), _) = stateIn.stack.pop(2)
+        val (Seq(offset, value), _) = stateIn.stack.popped(2)
         val (data, _) = stateOut.memory.load(offset, 1)
         ByteString(value.mod(256).toByte) shouldEqual data
 
@@ -438,9 +439,9 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (offset, _) = stateIn.stack.pop()
+        val (offset, _) = stateIn.stack.popped()
         val data = stateIn.storage.load(offset)
-        val (result, _) = stateOut.stack.pop()
+        val (result, _) = stateOut.stack.popped()
         result.toBigInt shouldEqual data
 
         stateOut shouldEqual stateIn
@@ -461,7 +462,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(offset, value), _) = stateIn.stack.pop(2)
+        val (Seq(offset, value), _) = stateIn.stack.popped(2)
         val data = stateOut.storage.load(offset)
         data shouldEqual value.toBigInt
 
@@ -498,7 +499,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (dest, _) = stateIn.stack.pop()
+        val (dest, _) = stateIn.stack.popped()
         if dest <= UInt256(Int.MaxValue) && stateIn.program.validJumpDestinations.contains(dest.toInt) then
           stateOut shouldEqual stateIn.withStack(stateOut.stack).goto(dest.toInt)
         else stateOut shouldEqual stateIn.withError(InvalidJump(dest))
@@ -534,7 +535,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     )
 
     forAll(table) { (destination, isValid) =>
-      val stackIn = Stack.empty().push(destination)
+      val stackIn = Stack.of(destination)
       val stateSample = getProgramStateGen().sample.get
       val stateIn = stateWithCode(stateSample.copy(stack = stackIn), code)
       val stateOut = executeOp(op, stateIn)
@@ -573,7 +574,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(dest, cond), _) = stateIn.stack.pop(2)
+        val (Seq(dest, cond), _) = stateIn.stack.popped(2)
         val expectedState =
           if cond.isZero then stateIn.withStack(stateOut.stack).step()
           else if dest <= UInt256(Int.MaxValue) && stateIn.program.validJumpDestinations.contains(dest.toInt) then
@@ -615,7 +616,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     )
 
     forAll(table) { (destination, cond, isValid) =>
-      val stackIn = Stack.empty().push(List(cond, destination))
+      val stackIn = Stack.of((List(cond, destination))*)
       val stateSample = getProgramStateGen().sample.get
       val stateIn = stateWithCode(stateSample.copy(stack = stackIn), code)
       val stateOut = executeOp(op, stateIn)
@@ -647,7 +648,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
       withStackVerification(op, stateIn, stateOut) {
         val bytes = stateIn.program.getBytes(stateIn.pc + 1, op.i + 1)
-        val expectedStack = stateIn.stack.push(UInt256(bytes))
+        val expectedStack = stateIn.stack.pushed(UInt256(bytes))
         val expectedState = stateIn.withStack(expectedStack).step(op.i + 2)
         stateOut shouldEqual expectedState
       }
@@ -659,7 +660,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val expectedStack = stateIn.stack.dup(op.i)
+        val expectedStack = stateIn.stack.dupped(op.i)
         val expectedState = stateIn.withStack(expectedStack).step()
         stateOut shouldEqual expectedState
       }
@@ -671,7 +672,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val expectedStack = stateIn.stack.swap(op.i + 1)
+        val expectedStack = stateIn.stack.swapped(op.i + 1)
         val expectedState = stateIn.withStack(expectedStack).step()
         stateOut shouldEqual expectedState
       }
@@ -688,7 +689,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(offset, size, topics*), stack1) = stateIn.stack.pop(op.delta): @unchecked
+        val (Seq(offset, size, topics*), stack1) = stateIn.stack.popped(op.delta): @unchecked
         val (data, mem1) = stateIn.memory.load(offset, size)
         val logEntry = TxLogEntry(stateIn.env.ownerAddr, topics.map(_.bytes), data)
         val expectedState = stateIn.withStack(stack1).withMemory(mem1).withLog(logEntry).step()
@@ -709,7 +710,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(offset, size), _) = stateIn.stack.pop(2)
+        val (Seq(offset, size), _) = stateIn.stack.popped(2)
         val (data, mem1) = stateIn.memory.load(offset, size)
 
         if size.isZero then mem1.size shouldBe stateIn.memory.size
@@ -731,7 +732,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(memOffset, offset, size), _) = stateIn.stack.pop(3)
+        val (Seq(memOffset, offset, size), _) = stateIn.stack.popped(3)
 
         if offset + size > stateIn.returnData.size then
           stateOut shouldEqual stateIn.withStack(stateOut.stack).withError(ReturnDataOverflow)
@@ -755,7 +756,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
 
       withStackVerification(op, stateIn, stateOut) {
-        val (Seq(offset, size), _) = stateIn.stack.pop(2)
+        val (Seq(offset, size), _) = stateIn.stack.popped(2)
         val (data, mem1) = stateIn.memory.load(offset, size)
 
         if size.isZero then mem1.size shouldBe stateIn.memory.size
@@ -785,7 +786,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     forAll(stateGen) { stateIn =>
       val stateOut = executeOp(op, stateIn)
       withStackVerification(op, stateIn, stateOut) {
-        val (refundAddr, stack1) = stateIn.stack.pop()
+        val (refundAddr, stack1) = stateIn.stack.popped()
         val world1 = stateIn.world
           .transfer(stateIn.ownAddress, Address(refundAddr), stateIn.ownBalance)
         val expectedState = stateIn
@@ -807,7 +808,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     )
 
     forAll(table) { case (refundAddr, initialEther, transferredEther) =>
-      val stackIn = Stack.empty().push(refundAddr.toUInt256)
+      val stackIn = Stack.of(refundAddr.toUInt256)
       val stateSample = getProgramStateGen().sample.get
       val initialWorld = stateSample.world
         .saveAccount(refundAddr, Account.empty())
@@ -831,7 +832,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       val stateOut = executeOp(op, stateIn)
       val balance = stateOut.ownBalance
       withStackVerification(op, stateIn, stateOut) {
-        stateOut shouldEqual stateIn.withStack(stateIn.stack.push(balance)).step()
+        stateOut shouldEqual stateIn.withStack(stateIn.stack.pushed(balance)).step()
       }
     }
   }

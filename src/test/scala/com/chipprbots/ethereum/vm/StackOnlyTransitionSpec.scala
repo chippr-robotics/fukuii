@@ -11,8 +11,9 @@ import com.chipprbots.ethereum.vm.Generators.*
 
 import Fixtures.blockchainConfig
 
-/** The one-copy transitions that the stack-only instructions and JUMP/JUMPI use, against the three-step composition
-  * they replace (`withStack`, then `step`/`goto`, then `spendGas`).
+/** The one-copy transitions that the stack-only instructions and JUMP/JUMPI use, against the two-step composition they
+  * replace (`step`/`goto`, then `spendGas`). Since spec 021 S3 the stack changes in place, so the transitions no longer
+  * carry it.
   *
   * The per-instruction results themselves are pinned by OpCodeFunSpec (every field but gas) and OpCodeGasSpec (gas),
   * which predate the one-copy path and run unchanged against it.
@@ -21,15 +22,19 @@ class StackOnlyTransitionSpec extends AnyFunSuite with Matchers with ScalaCheckP
 
   private val gasGen: Gen[BigInt] = getBigIntGen(0, UInt256.MaxValue.toBigInt)
 
-  test("stepWithStack is withStack, then step, then spendGas", UnitTest, VMTest) {
-    forAll(getProgramStateGen(), getStackGen(), Gen.choose(0, 33), gasGen) { (state, stack, pcIncrement, gas) =>
-      state.stepWithStack(stack, pcIncrement, gas) shouldEqual state.withStack(stack).step(pcIncrement).spendGas(gas)
+  test("stepAndSpendGas is step, then spendGas, sharing the stack", UnitTest, VMTest) {
+    forAll(getProgramStateGen(), Gen.choose(0, 33), gasGen) { (state, pcIncrement, gas) =>
+      val out = state.stepAndSpendGas(pcIncrement, gas)
+      out shouldEqual state.step(pcIncrement).spendGas(gas)
+      (out.stack eq state.stack) shouldBe true
     }
   }
 
-  test("jumpWithStack is withStack, then goto, then spendGas", UnitTest, VMTest) {
-    forAll(getProgramStateGen(), getStackGen(), Gen.choose(0, 1 << 20), gasGen) { (state, stack, dest, gas) =>
-      state.jumpWithStack(stack, dest, gas) shouldEqual state.withStack(stack).goto(dest).spendGas(gas)
+  test("jumpAndSpendGas is goto, then spendGas, sharing the stack", UnitTest, VMTest) {
+    forAll(getProgramStateGen(), Gen.choose(0, 1 << 20), gasGen) { (state, dest, gas) =>
+      val out = state.jumpAndSpendGas(dest, gas)
+      out shouldEqual state.goto(dest).spendGas(gas)
+      (out.stack eq state.stack) shouldBe true
     }
   }
 
@@ -52,12 +57,14 @@ class StackOnlyTransitionSpec extends AnyFunSuite with Matchers with ScalaCheckP
       )
       for op <- stackOnly do
         forAll(stateGen) { stateIn =>
+          // snapshot-before-execute: the step changes the stack in place
+          val before = stateIn.withStack(stateIn.stack.snapshot())
           val stateOut = op.execute(stateIn)
           stateOut.error shouldBe None
           val pcIncrement = op match
             case push: PushOp => push.i + 2
             case _            => 1
           stateOut.pc shouldEqual stateIn.pc + pcIncrement
-          stateOut shouldEqual stateIn.stepWithStack(stateOut.stack, pcIncrement, stateIn.gas - stateOut.gas)
+          stateOut shouldEqual before.withStack(stateOut.stack).stepAndSpendGas(pcIncrement, before.gas - stateOut.gas)
         }
     }

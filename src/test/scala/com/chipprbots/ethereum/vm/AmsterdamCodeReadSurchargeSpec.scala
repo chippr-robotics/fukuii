@@ -46,11 +46,12 @@ class AmsterdamCodeReadSurchargeSpec extends AnyFunSuite with Matchers:
     out.error shouldBe None
     in.gas - out.gas
 
-  private val addressOnly = Stack.empty().push(target.toUInt256)
+  // a def: each execution consumes its operand from the frame's live stack (spec 021 S3)
+  private def addressOnly = Stack.of(target.toUInt256)
 
   /** EXTCODECOPY(target, memOffset 0, codeOffset 0, size). */
   private def copyStack(size: Int) =
-    Stack.empty().push(Seq(UInt256(size), UInt256.Zero, UInt256.Zero, target.toUInt256))
+    Stack.of((Seq(UInt256(size), UInt256.Zero, UInt256.Zero, target.toUInt256))*)
 
   test("EXTCODESIZE pays the access plus 100 at Amsterdam: 3,100 cold, 200 warm", UnitTest, VMTest) {
     gasCharged(EXTCODESIZE, amsterdam, addressOnly, warm = false) shouldBe BigInt(3100)

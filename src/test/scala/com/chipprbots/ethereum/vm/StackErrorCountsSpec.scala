@@ -36,7 +36,7 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
       amsterdamEnabled = true
     )
 
-  private def stackOf(depth: Int): Stack = (1 to depth).foldLeft(Stack.empty())((s, i) => s.push(UInt256(i)))
+  private def stackOf(depth: Int): Stack = Stack.of((1 to depth).map(i => UInt256(i))*)
 
   private def stateFor(config: EvmConfig, code: ByteString, depth: Int): PS =
     Generators

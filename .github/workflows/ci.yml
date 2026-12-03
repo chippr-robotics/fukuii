@@ -103,6 +103,14 @@ jobs:
       - name: Check UInt256 arithmetic is BigInt-free (spec 021 DC-3)
         run: scripts/spec021/check_uint256_bigint.sh
 
+      # Spec 021 S3 (beacon 7, contracts/word-stack.md §5): the frame's stack is mutable and shared, and the tracers
+      # live in package `vm`, where its `private[vm]` mutators are visible: no vm/*Tracer.scala may call one.
+      # Source-only, so it runs before the compile.
+      - name: Check no tracer mutates the EVM stack (spec 021 S3)
+        run: |
+          scripts/spec021/test_check_tracer_no_mutator.sh
+          scripts/spec021/check_tracer_no_mutator.sh
+
       # sbt-retry.sh runs sbt again only when it failed to download something (sbt's launcher or a dependency
       # answered 429, 5xx or a reset); a compile, format or test failure fails at once (B-417).
       - name: Compile all modules
