@@ -118,6 +118,11 @@ class PoWBlockGeneratorWorksSpec extends AnyFlatSpec with Matchers with Eventual
       clock.now = now
       generator.generateBlock(parent, Nil, miner, Nil, None)
 
+    /** The block built on `parent` with the clock at `now`, paying `beneficiary`. */
+    def buildPaying(parent: Block, now: Long, beneficiary: Address): PendingBlockAndState =
+      clock.now = now
+      generator.generateBlock(parent, Nil, beneficiary, Nil, None)
+
     /** The block built on `parent` with the timestamp `at`, whatever the clock says. */
     def buildAt(parent: Block, now: Long, at: Timestamp): PendingBlockAndState =
       clock.now = now
@@ -243,6 +248,39 @@ class PoWBlockGeneratorWorksSpec extends AnyFlatSpec with Matchers with Eventual
       node.generator.getPrepared(made.pendingBlock.block.header.hash.value) shouldBe None
     }
 
+    // B-678: the pending block of a node with no etherbase pays the zero address, and its work is never given out nor
+    // taken
+    it should "keep no work and no cached block for a block that pays the zero address, and keep every other as before (B-678)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val node = new Node(restricted, cacheBlocks = 2)
+      val head = node.parentOfNumber(0)
+      val genesisTime = node.genesisBlock.header.unixTimestamp.toLong
+
+      val paid = node.build(head, genesisTime + 15)
+      // built as ever, and returned, and no work for it
+      val unpaid = node.buildPaying(head, genesisTime + 16, Address(0))
+      unpaid.pendingBlock.block.header.beneficiary shouldBe PoWBlockGeneratorImpl.ZeroCoinbase
+      node.prepared(unpaid) shouldBe None
+      // the work for the block that pays is where it was, and the block cache is not one block the less for the
+      // refresh: the newest block it names is the paid one, though the block that pays no one is a second newer
+      node.prepared(paid) shouldBe Some(paid.pendingBlock)
+      node.generator.getPendingBlock shouldBe Some(paid.pendingBlock)
+      node.generator.getPendingBlockAndState shouldBe Some(paid)
+
+      // however many refreshes there are, none of them displaces the blocks of a miner
+      (1 to 5).foreach(i => node.buildPaying(head, genesisTime + 20 + i, Address(0)))
+      node.prepared(paid) shouldBe Some(paid.pendingBlock)
+      node.generator.getPendingBlock shouldBe Some(paid.pendingBlock)
+
+      // an address that is not the zero address is work, as is the miner's again once an etherbase is set
+      val other = node.buildPaying(head, genesisTime + 30, Address(1))
+      node.prepared(other) shouldBe Some(other.pendingBlock)
+      val again = node.build(head, genesisTime + 31)
+      node.prepared(again) shouldBe Some(again.pendingBlock)
+    }
+
     s"$generatorName builds" should
       "give a block the timestamp it is asked for, and keep it as work as any other (B-627)" taggedAs (
         UnitTest,
@@ -302,6 +340,154 @@ class PoWBlockGeneratorWorksSpec extends AnyFlatSpec with Matchers with Eventual
           node.blockchainConfig
         )
     }
+
+  /** The work number `tag` for the block `number`: told from the others by its extra data, so by its hash. */
+  private def work(number: Int, tag: Int): PoWBlockGeneratorImpl.Work =
+    val header = com.chipprbots.ethereum.Fixtures.Blocks.Genesis.header
+      .copy(number = BlockNumber(number), extraData = ByteString(s"work $tag"))
+    PoWBlockGeneratorImpl.Work(
+      PoWBlockGeneratorImpl.sealHash(header),
+      BigInt(number),
+      PendingBlock(Block(header, BlockBody.empty), Nil)
+    )
+
+  /** The works of the numbers `numbers`, `each` of them for each, newest first as the generator keeps them. */
+  private def worksOf(numbers: Seq[Int], each: Int): List[PoWBlockGeneratorImpl.Work] =
+    numbers.sorted.reverse.flatMap(n => (1 to each).reverse.map(i => work(n, i))).toList
+
+  // B-679: core-geth prunes its works by block number alone; a count bound for all of them reached the works of the
+  // older numbers of the stale window on a slow chain, where there are many builds for each number
+  "The works of a window" should "all be kept, however many builds each number has, so long as it is not beyond the bound for a number (B-679)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // seven numbers of the window, 80 works each: 560, more than the 512 that were the count bound for all of them
+    val works = worksOf(100 to 106, each = 80)
+    works should have size 560
+    PoWBlockGeneratorImpl.pruned(works, BigInt(106), staleThreshold = 7) shouldBe works
+
+    // and the most the bounds allow with no backstop: the head at the bound for a number, and each number below it at
+    // what a chain that keeps a block a minute makes of one, 1927 works in all
+    val most = worksOf(Seq(106), each = PoWBlockGeneratorImpl.MaxWorksPerNumber) ++
+      worksOf(100 to 105, each = PoWBlockGeneratorImpl.WorksPerOlderNumber)
+    most.size should be <= PoWBlockGeneratorImpl.maxWorks(7)
+    val kept = PoWBlockGeneratorImpl.prune(most, BigInt(106), staleThreshold = 7)
+    kept.works shouldBe most
+    kept.backstopped shouldBe false
+  }
+
+  it should "bound the works of one number, keep its newest, and take none of another number's (B-679)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val max = PoWBlockGeneratorImpl.MaxWorksPerNumber
+    // a head that has stood far longer than a block takes, built for over and over, and the number below it
+    val stood = worksOf(Seq(106), each = max + 50)
+    val before = worksOf(Seq(105), each = 3)
+    val kept = PoWBlockGeneratorImpl.pruned(stood ++ before, BigInt(106), staleThreshold = 7)
+
+    kept.filter(_.number == BigInt(106)) shouldBe stood.take(max)
+    kept.filter(_.number == BigInt(105)) shouldBe before
+    // the oldest of the head's are the ones let go
+    kept.filter(_.number == BigInt(106)).map(_.block.block.header.extraData).last shouldBe ByteString("work 51")
+  }
+
+  it should "still go with the window, by number alone (B-637, B-679)" taggedAs (UnitTest, ConsensusTest) in {
+    val works = worksOf(98 to 106, each = 2)
+    // block 106 being made, with a threshold of 7: the work for 99 is let go (99 + 7 = 106), and for 100 it is not
+    val kept = PoWBlockGeneratorImpl.pruned(works, BigInt(106), staleThreshold = 7)
+    kept.map(_.number.toInt).distinct.sorted shouldBe (100 to 106).toList
+    kept should have size 14
+    // and the work of the number being made is kept whatever the threshold
+    PoWBlockGeneratorImpl.pruned(works, BigInt(106), staleThreshold = 0).map(_.number).distinct shouldBe
+      List(BigInt(106))
+  }
+
+  it should "have a bound for a number that covers ten minutes of builds at the shortest gap, and more than the old count bound (B-679)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val covered = PoWBlockGeneratorImpl.ShortestBuildGap * PoWBlockGeneratorImpl.MaxWorksPerNumber.toLong
+    covered.toMillis should be >= PoWBlockGeneratorImpl.SlowestBlockInterval.toMillis
+    // 512 was the bound for the whole window, and the bound for one number is above it
+    PoWBlockGeneratorImpl.MaxWorksPerNumber should be > 512
+  }
+
+  // B-679, forge's review: with no count bound on the whole, a window of heads that each stood for the bound of a number
+  // held 7 * 1201 works. The backstop is what a window of a chain that keeps its minute makes of it
+  it should "have a bound in all that is the head's number at its bound and each other number of the window at a minute's builds (B-679)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val older = PoWBlockGeneratorImpl.WorksPerOlderNumber
+    val covered = PoWBlockGeneratorImpl.ShortestBuildGap * older.toLong
+    covered.toMillis should be >= PoWBlockGeneratorImpl.RealisticBlockInterval.toMillis
+    PoWBlockGeneratorImpl.maxWorks(7) shouldBe PoWBlockGeneratorImpl.MaxWorksPerNumber + 7 * older
+    PoWBlockGeneratorImpl.maxWorks(7) shouldBe 2048
+    // never below what the head's number may hold, whatever the threshold
+    PoWBlockGeneratorImpl.maxWorks(0) shouldBe PoWBlockGeneratorImpl.MaxWorksPerNumber
+    PoWBlockGeneratorImpl.maxWorks(-3) shouldBe PoWBlockGeneratorImpl.MaxWorksPerNumber
+    PoWBlockGeneratorImpl.maxWorks(100) shouldBe PoWBlockGeneratorImpl.MaxWorksPerNumber + 100 * older
+  }
+
+  it should "take the excess of the oldest numbers first, down to a minute's builds each, and the head's number none (B-679)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val max = PoWBlockGeneratorImpl.MaxWorksPerNumber
+    val older = PoWBlockGeneratorImpl.WorksPerOlderNumber
+    val cap = PoWBlockGeneratorImpl.maxWorks(7)
+    // every number of the window stalled for the bound of a number: 8407 works, and the head's own is 1201 of them
+    val head = worksOf(Seq(106), each = max)
+    val below = worksOf(100 to 105, each = max)
+    val pruning = PoWBlockGeneratorImpl.prune(head ++ below, BigInt(106), staleThreshold = 7)
+
+    pruning.backstopped shouldBe true
+    pruning.works should have size cap
+    // the head's number is as it was
+    pruning.works.filter(_.number == BigInt(106)) shouldBe head
+    // the oldest numbers are cut to what a minute's builds make, and the excess came out of them first: 6359 of it,
+    // which the five oldest numbers (1080 over the floor each) and 959 of the sixth hold
+    (100 to 104).foreach { n =>
+      pruning.works.count(_.number == BigInt(n)) shouldBe older
+    }
+    pruning.works.count(_.number == BigInt(105)) shouldBe max - 959
+    // and it was the oldest works of each that went, so that the newest are the ones that stay
+    pruning.works.filter(_.number == BigInt(100)) shouldBe below.filter(_.number == BigInt(100)).take(older)
+    pruning.works.filter(_.number == BigInt(105)) shouldBe below.filter(_.number == BigInt(105)).take(max - 959)
+    // the order is the one it had
+    pruning.works shouldBe (head ++ below).filter(pruning.works.toSet)
+  }
+
+  it should "take a number to none only where cutting every other to its floor is not enough, and never the head's (B-679)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val max = PoWBlockGeneratorImpl.MaxWorksPerNumber
+    // a threshold of 0 holds the head's number alone, and the numbers above it that a reorg left stay (they are no older
+    // than the head): the head's 1201 are all the bound allows
+    val head = worksOf(Seq(106), each = max)
+    val above = worksOf(Seq(107, 108), each = 5)
+    val pruning = PoWBlockGeneratorImpl.prune(head ++ above, BigInt(106), staleThreshold = 0)
+
+    pruning.backstopped shouldBe true
+    pruning.works shouldBe head
+  }
+
+  it should "not apply the backstop to a window that is within its bound, whatever the numbers hold (B-679)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val max = PoWBlockGeneratorImpl.MaxWorksPerNumber
+    // the head's number over its own bound is cut by it, which is not the backstop
+    val pruning = PoWBlockGeneratorImpl.prune(worksOf(Seq(106), each = max + 10), BigInt(106), staleThreshold = 7)
+    pruning.works should have size max
+    pruning.backstopped shouldBe false
+    // and nothing at all is cut from a window that holds less
+    val few = worksOf(100 to 106, each = 3)
+    PoWBlockGeneratorImpl.prune(few, BigInt(106), staleThreshold = 7) shouldBe
+      PoWBlockGeneratorImpl.Pruned(few, backstopped = false)
+  }
 
   "PoWBlockGeneratorImpl.workTimestamp" should "be max(given or clock, parent + 1) (B-671)" taggedAs (
     UnitTest,

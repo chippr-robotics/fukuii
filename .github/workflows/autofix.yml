@@ -91,8 +91,8 @@ jobs:
         # Use sbt's quoted multi-command syntax. The bare `sbt scalafmtAll scalafmtSbt`
         # form is mis-parsed by sbt (it reads the two space-separated tasks as one
         # selector and fails with "Expected '/'"), which had this job red on every PR.
-        # The root project does not aggregate the other modules, so a bare scalafmtAll formats
-        # root alone; each module is named here, the same set ci.yml's formatCheck checks.
+        # The root project aggregates only its own test units (B-633), so a bare scalafmtAll formats
+        # the root's sources, all of them; each other module is named here, the same set ci.yml's formatCheck checks.
         # Two passes: scalafmt 3.8.3 is not always idempotent in one (some braced `else { ... }` blocks lose their
         # braces only on the second, B-082), and the verify step below re-checks, so one pass would fail it there.
         # sbt-scalafmt caches by modification time and skips a file it wrote itself, so the second pass is a second

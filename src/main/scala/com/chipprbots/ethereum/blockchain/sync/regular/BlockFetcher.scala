@@ -602,7 +602,7 @@ class BlockFetcher(
         .withPeerForBlocks(peerId, Seq(newBlockNr))
         .handedOver(newBlockNr)
       state.importer ! ImportNewBlock(block, peerId)
-      supervisor ! ProgressProtocol.GotNewBlock(newState.knownTop)
+      supervisor ! ProgressProtocol.GotNewBlock(newState.knownTop, announcedParentAtTop(block, newState))
       processFetchCommands(newState)
     else
       log.debug(
@@ -624,8 +624,17 @@ class BlockFetcher(
       state.isOnTop
     )
     val newState = state.withPossibleNewTopAt(block.number.value)
-    supervisor ! ProgressProtocol.GotNewBlock(newState.knownTop)
+    supervisor ! ProgressProtocol.GotNewBlock(newState.knownTop, announcedParentAtTop(block, newState))
     fetchBlocks(newState)
+
+  /** The parent hash of the announced `block` when it is the known top: regular sync's status asks whether the top is
+    * built on its head (B-682). None when the top is another block, of which only the number is known.
+    */
+  private def announcedParentAtTop(
+      block: Block,
+      state: BlockFetcherState
+  ): Option[com.chipprbots.ethereum.domain.BlockHash] =
+    Option.when(state.knownTop == block.number.value)(block.header.parentHash)
 
   private def handlePickedBlocks(
       state: BlockFetcherState,

@@ -482,6 +482,37 @@ class EthMiningServiceSpec
     response.unsafeRunSync() shouldEqual Right(StopMinerResponse(true))
     coordinator.expectMessage(PoWMiningCoordinator.StopMining)
 
+  // B-688: core-geth's worker.start takes the clock for the template and commits at once; the pending source is told of the
+  // start, and of an etherbase that may make the node push its work, and not of a start that was refused
+  it should "tell the pending source that the miner was started, and that an etherbase was set (B-688)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    val recording = new RecordingPendingSource(PendingBlockAndState(PendingBlock(block, Nil), fakeWorld))
+    override lazy val pendingSource: PendingSource = recording
+
+    // no built-in miner: the start is refused, and the source is told nothing
+    ethMiningService.startMiner(StartMinerRequest()).unsafeRunSync().isLeft shouldBe true
+    recording.minerStartedCount.get shouldBe 0
+
+    PoWMiningTestAccess.attachCoordinator(
+      mining,
+      testKit.createTestProbe[PoWMiningCoordinator.CoordinatorProtocol]().ref
+    )
+    ethMiningService.startMiner(StartMinerRequest()).unsafeRunSync() shouldEqual Right(StartMinerResponse(true))
+    recording.minerStartedCount.get shouldBe 1
+    // a stop tells it nothing
+    ethMiningService.stopMiner(StopMinerRequest()).unsafeRunSync() shouldEqual Right(StopMinerResponse(true))
+    recording.minerStartedCount.get shouldBe 1
+
+    ethMiningService
+      .setEtherbase(EthMiningService.SetEtherbaseRequest(testEtherbaseAddress))
+      .unsafeRunSync() shouldEqual Right(EthMiningService.SetEtherbaseResponse(true))
+    recording.etherbaseChangedCount.get shouldBe 1
+    // the source was told after the etherbase was set: it reads the new one
+    coinbaseProvider.ownBlocksEtherbase(miningEnabled = false) shouldBe Some(testEtherbaseAddress)
+  )
+
   it should "refuse miner_start and miner_stop on a node that runs no built-in miner (B-279)" taggedAs (
     UnitTest,
     RPCTest
@@ -1168,6 +1199,11 @@ class EthMiningServiceSpec
     def template: IO[Either[String, PendingBlockAndState]] = IO.pure(Right(made))
     override def servesWork: Boolean = true
     override def minerActive(activeFor: FiniteDuration): Unit = toldActiveFor = Some(activeFor)
+    // how often it was told the built-in miner was started, and that an etherbase was set (B-688)
+    val minerStartedCount = new java.util.concurrent.atomic.AtomicInteger(0)
+    val etherbaseChangedCount = new java.util.concurrent.atomic.AtomicInteger(0)
+    override def minerStarted(): Unit = minerStartedCount.incrementAndGet()
+    override def etherbaseChanged(): Unit = etherbaseChangedCount.incrementAndGet()
 
   // NOTE TestSetup uses Ethash consensus; check `consensusConfig`.
   class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup with ApisBuilder:
