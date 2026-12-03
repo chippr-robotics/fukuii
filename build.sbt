@@ -81,7 +81,19 @@ val scala3Options = Seq(
   "-Xmax-inlines:64" // Increase inline depth limit for complex boopickle/circe derivations
 )
 
-def commonSettings(projectName: String): Seq[sbt.Def.Setting[_]] = Seq(
+def commonSettings(projectName: String): Seq[sbt.Def.Setting[_]] = fukuiiBaseSettings(projectName) ++ Seq(
+  // The `it` config extends Test, so without this it inherits the `-l IntegrationTest` exclusion in
+  // fukuiiBaseSettings and silently skips every suite tagged IntegrationTest — `IntegrationTest / test`, `pp`,
+  // `testStandard` and `testComprehensive` were running only the untagged suites (EthSmokeSpec). Keep every other
+  // Test option; drop only that exclusion.
+  (Integration / testOptions) := (Test / testOptions).value.filterNot {
+    case Tests.Argument(_, args) => args == List("-l", "IntegrationTest")
+    case _                       => false
+  }
+)
+
+// commonSettings without the `it` config's line: for the root's test units (B-633), which have no `it` config.
+def fukuiiBaseSettings(projectName: String): Seq[sbt.Def.Setting[_]] = Seq(
   name := projectName,
   organization := "com.chipprbots",
   scalaVersion := `scala-3`,
@@ -93,13 +105,6 @@ def commonSettings(projectName: String): Seq[sbt.Def.Setting[_]] = Seq(
     .Argument(TestFrameworks.ScalaTest, "-l", "EthashMinerSpec"), // miner tests disabled by default
   (Test / testOptions) += Tests
     .Argument(TestFrameworks.ScalaTest, "-l", "IntegrationTest"), // network-dependent tests excluded by default
-  // The `it` config extends Test, so without this it inherits the `-l IntegrationTest` exclusion above and silently
-  // skips every suite tagged IntegrationTest — `IntegrationTest / test`, `pp`, `testStandard` and `testComprehensive`
-  // were running only the untagged suites (EthSmokeSpec). Keep every other Test option; drop only that exclusion.
-  (Integration / testOptions) := (Test / testOptions).value.filterNot {
-    case Tests.Argument(_, args) => args == List("-l", "IntegrationTest")
-    case _                       => false
-  },
   // Configure scalacOptions for Scala 3
   scalacOptions := {
     val base = baseScalacOptions
@@ -337,6 +342,11 @@ lazy val node = {
     .configs(Integration, Benchmark, Evm, Rpc)
     .enablePlugins(BuildInfoPlugin)
     .dependsOn(bytes, crypto, rlp, scalanet, scalanetDiscovery)
+    // B-633: the root's test units (project/TestUnits.scala). Which tasks reach them is set in the root's settings
+    // below: test tasks, formatting, scalafix and clean do; packaging, run, publish and the other configs do not.
+    // By id, not by the lazy vals: each unit depends on `node`, so naming them here would make `node`'s initializer
+    // re-enter itself (a StackOverflowError when the build loads).
+    .aggregate(TestUnits.units.map(u => LocalProject(TestUnits.projectId(u.id))): _*)
     .settings(
       buildInfoKeys ++= Seq[BuildInfoKey](
         name,
@@ -360,6 +370,34 @@ lazy val node = {
       (Compile / buildInfoOptions) += BuildInfoOption.ToMap
     )
     .settings(commonSettings("fukuii"): _*)
+    .settings(
+      // B-633: the root's Test compiles the shared fixtures and the suites no test unit takes; each rootTests* project
+      // compiles its own suites (project/TestUnits.scala has the rule).
+      Test / unmanagedSources := {
+        val base = baseDirectory.value
+        val log = streams.value.log
+        TestUnits
+          .missingSharedSuites(base)
+          .foreach(rel => log.warn(s"B-633: TestUnits.sharedSuites lists $rel, which does not exist; remove it"))
+        (Test / unmanagedSources).value.filter(f => TestUnits.unitOf(base, f).isEmpty)
+      },
+      // Aggregation is opt-in, so a task the units must not run stays the root's alone, as before B-633: assembly,
+      // dist, the Universal and Docker packages, run, publish, dependencyTree, coverageReport, and the it, benchmark,
+      // evm and rpcTest configs (they extend Test, so each is switched off by name).
+      aggregate := false,
+      Test / aggregate := true, // test, testOnly, testQuick, Test / compile: every unit runs them too
+      Test / run / aggregate := false, // Test / runMain runs the oracle seeders, which are root fixtures
+      Test / runMain / aggregate := false,
+      Test / console / aggregate := false,
+      Integration / aggregate := false,
+      Benchmark / aggregate := false,
+      Evm / aggregate := false,
+      Rpc / aggregate := false,
+      clean / aggregate := true,
+      scalafmtAll / aggregate := true, // so formatAll, formatCheck, pp and autofix cover the units
+      scalafmtCheckAll / aggregate := true,
+      scalafixAll / aggregate := true
+    )
     .settings(inConfig(Integration)(scalafixConfigSettings(Integration)))
     .settings(inConfig(Evm)(scalafixConfigSettings(Evm)))
     .settings(inConfig(Rpc)(scalafixConfigSettings(Rpc)))
@@ -482,10 +520,71 @@ lazy val node = {
 
 }
 
+// B-633: a test unit compiles the root's suites under some package directories in its own compiler run, so no run holds
+// all the root's test sources (project/TestUnits.scala has the rule, the sizes and how to split further). It has no
+// sources of its own: its Test sources are the root's src/test/scala filtered to its unit. It depends on the root's
+// Test, which keeps the shared fixtures, and gets the same test settings and forked-JVM options (fukuiiBaseSettings:
+// heap, G1, the JDK-8385993 workaround, the Pekko shutdown flags, the tag exclusions). The root aggregates every unit,
+// so `test`, `testOnly *Foo*`, `Test / compile`, the test tiers, scalafmt and scalafix at the root cover them all.
+def rootTestUnit(id: String): Project =
+  Project(TestUnits.projectId(id), file("test-units") / id)
+    .dependsOn(node % "compile->compile;test->test")
+    .settings(fukuiiBaseSettings(s"fukuii-tests-$id"))
+    .settings(
+      Test / unmanagedSourceDirectories := TestUnits.sourceDirs((node / baseDirectory).value, id),
+      Test / unmanagedSources := {
+        val base = (node / baseDirectory).value
+        val mine = (Test / unmanagedSources).value.filter(f => TestUnits.unitOf(base, f).contains(id))
+        // Fail loudly: an empty unit means the rule matched nothing, and the root would be the only one compiling.
+        if (mine.isEmpty) sys.error(s"B-633: test unit '$id' has no sources; check project/TestUnits.scala")
+        mine
+      },
+      // The suites read repo-relative paths (src/main/scala, hive/fukuii, specs/, scripts/), so the forked test JVM
+      // runs in the repository root, as the root's own fork does; by default it would run in test-units/<id>.
+      // testGrouping is what `test` and `testOnly` fork from (IntegrationTest's per-suite forks above use it too).
+      Test / testGrouping := {
+        val rootDir = (node / baseDirectory).value
+        (Test / testGrouping).value.map { group =>
+          group.runPolicy match {
+            case Tests.SubProcess(opts) => group.withRunPolicy(Tests.SubProcess(opts.withWorkingDirectory(rootDir)))
+            case _                      => group
+          }
+        }
+      },
+      // JUnit XML goes where the root's goes (target/test-reports), which snap-synctest.yml and windows-bls.yml read.
+      // Suite names are unique across units, so the files do not collide.
+      Test / testReportsDirectory := (node / Test / testReportsDirectory).value,
+      (Test / testOptions) += {
+        val reportsDir = (node / Test / testReportsDirectory).value
+        Tests.Setup(_ => IO.createDirectory(reportsDir))
+      }
+    )
+
+lazy val rootTestsSnap = rootTestUnit("snap")
+lazy val rootTestsBlockchain = rootTestUnit("blockchain")
+lazy val rootTestsConsensus = rootTestUnit("consensus")
+lazy val rootTestsVm = rootTestUnit("vm")
+lazy val rootTestsJsonrpc = rootTestUnit("jsonrpc")
+lazy val rootTestsNetwork = rootTestUnit("network")
+lazy val rootTestsDb = rootTestUnit("db")
+lazy val rootTestsConsole = rootTestUnit("console")
+
+// B-633: with the root's tests in several projects, an aggregated task would otherwise run them side by side.
+// - Two compiler runs at a time: the sbt heap peak is then the two largest units (about 2 GB live by B-632's
+//   per-file slope), not every unit at once. 1 is the strict bound; 2 keeps some parallelism on a cold build.
+// - One forked test JVM at a time, as before the split: each takes FUKUII_TEST_HEAP (3g) plus RocksDB's native memory,
+//   and suites in different forks would race for fixed ports and shared paths under target/.
+Global / concurrentRestrictions ++= Seq(
+  Tags.limit(Tags.Compile, 2),
+  Tags.limit(Tags.ForkedTestGroup, 1)
+)
+
 // Coverage-only aggregator. The root project does not `aggregate` the sub-modules (it only dependsOn them), so
 // `coverageAggregate` on the root found just the root's scoverage-data. CI runs `coverageAgg/coverageAggregate`
 // to merge root + bytes/crypto/rlp/scalanet/scalanetDiscovery into coverageAgg/target/scala-*/scoverage-report/.
-// It has no sources and is not published; no other task is routed through it.
+// It has no sources and is not published; no other task is routed through it. The root's test units (B-633) need no
+// entry: they have no main sources, and the root's instrumented classes record into the root's scoverage-data from
+// whichever fork runs them.
 lazy val coverageAgg = (project
   .in(file(".coverage-agg")))
   .aggregate(node, bytes, crypto, rlp, scalanet, scalanetDiscovery)
@@ -510,6 +609,8 @@ coverageExcludedFiles := Seq(
   ".*/target/.*/src_managed/.*" // Target managed sources
 ).mkString(";")
 
+// `Test / compile`, `testOnly`, `test`, `testQuick`, scalafmtAll, scalafmtCheckAll and scalafixAll at the root also run
+// in each of the root's test units (B-633), so the aliases below cover every root test source without naming the units.
 addCommandAlias(
   "compile-all",
   """; bytes / compile
