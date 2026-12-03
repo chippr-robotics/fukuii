@@ -185,7 +185,9 @@ class CallTracer(
         case "STATICCALL"   => None
         case "DELEGATECALL" => Some(contextValue)
         case _              => Some(value),
-      input = input,
+      // `input` may be a view of the caller's memory, valid only during this call (ExecutionTracer rule 3): the frame
+      // is rendered at getResult, so it keeps an owned copy (spec 021 S4, RP-5 B5). The VM copies nothing for tracers.
+      input = ByteString.fromArrayUnsafe(input.toArray),
       context = context,
       contextValue = contextValue
     )

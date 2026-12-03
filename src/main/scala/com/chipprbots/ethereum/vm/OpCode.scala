@@ -1376,7 +1376,9 @@ sealed abstract class LogOp(code: Int, val i: Int) extends OpCode(code, i + 2, 0
     while k < i do
       topics += stack.pop().bytes // the stack's order: the first topic was nearest the top
       k += 1
-    // read without expanding, then commit the expansion with the log (Rule M5)
+    // Read without expanding, then commit the expansion with the log (Rule M5). An owned copy (Rule M4, reason (A)):
+    // the frame goes on running and may write the region again, and the data reaches the receipts root. Paid by
+    // G_logdata, 8 gas per byte.
     val data = if empty then ByteString.empty else state.memory.copyOut(offset, size)
     val logEntry = TxLogEntry(state.env.ownerAddr, topics.result(), data)
     if !empty then state.memory.expand(offset + size)
@@ -1443,7 +1445,11 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
       // Spec 021 S4 (Rule M5, RP-5 B6): the initcode is read without expanding memory. The expansion over [inOffset,
       // inOffset + inSize) is committed only on the outcomes the caller sees, below, after the EIP-3860 check above and
       // the EIP-8037 shortfall check, which halts with the memory as it was. inSize = 0 reads and expands nothing; a
-      // non-empty region was charged, so the Ints are exact (Rules M1, M2).
+      // non-empty region was charged, so the Ints are exact (Rules M1, M2). The initcode is an owned copy (Rule M4,
+      // reason (A)), taken before `vm.create` on every fork of both chains: the caller goes on writing its buffer, and
+      // the code is kept (the child's program, `InternalTransaction`, VmTracer's frame code). Before EIP-3860 nothing
+      // pays per byte for it; that is accepted on go-ethereum and core-geth parity (`GetCopy`), with its bound in
+      // rp5-memory-tables.md §1.3 (B11; forge's ruling, §7.2).
       val initEnd = if inSize.isZero then 0 else inOffset.toInt + inSize.toInt
       val initCode = if inSize.isZero then ByteString.empty else state0.memory.copyOut(inOffset.toInt, inSize.toInt)
       val world1 = state0.world.increaseNonce(state0.ownAddress)
@@ -1700,9 +1706,13 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     // a non-empty one was charged, so its Ints are exact.
     val inEnd = if inSize.isZero then 0 else inOffset.toInt + inSize.toInt
     val outEnd = if outSize.isZero then 0 else outOffset.toInt + outSize.toInt
-    // An owned copy in the swap commit (T091): a view of the now-mutable buffer is safe only with the retention copies
-    // T092 adds (internal transactions, CallTracer, the precompile output), so it waits for them.
-    val inputData = if inSize.isZero then ByteString.empty else state.memory.copyOut(inOffset.toInt, inSize.toInt)
+    // Rule M7 (forge R1-a): the input is a VIEW of this frame's buffer, not a copy. A CALL costs a constant once its
+    // region is paid for, so a per-call copy would make a CALL loop copy O(input) bytes per call: a liveness DoS no gate
+    // sees (MemoryAllocationSpec M15 (c)). The view is valid for the duration of `vm.call`: this frame is suspended and
+    // no other frame writes its buffer (Rule M6). Where the input outlives the call, an owned copy is taken there:
+    // `InternalTransaction.data` below, and the `input` CallTracer keeps (CallTracer.onCallEnter). The precompile
+    // output, which for the identity precompile IS the input, is copied in `VM.call`'s precompile wrapper.
+    val inputData = if inSize.isZero then ByteString.empty else state.memory.view(inOffset.toInt, inSize.toInt)
     val (owner, caller, value, endowment, doTransfer, static) = this match
       case CALL =>
         (toAddr, state.ownAddress, callValue, callValue, true, state.staticCtx)
@@ -1805,7 +1815,13 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
 
       case None =>
         state.stack.push(UInt256.One)
-        val internalTx = internalTransaction(state.env, to, startGas, inputData, endowment)
+        // RP-5 B4: the recorded input outlives the call, so it is an owned copy, taken only when internal transactions
+        // are traced (no main config sets it) and BEFORE the output write-back below, which may overwrite the in
+        // region (Solidity's usual in/out overlap).
+        val recordedInput =
+          if !state.config.traceInternalTransactions || inSize.isZero then ByteString.empty
+          else state.memory.copyOut(inOffset.toInt, inSize.toInt)
+        val internalTx = internalTransaction(state.env, to, startGas, recordedInput, endowment)
         state.memory.write(outOffset.toInt, result.returnData.take(outSize.min(result.returnData.size).toInt))
         state.memory.expand(outEnd)
 
@@ -1997,6 +2013,9 @@ case object RETURN extends OpCode(0xf3, 2, 0, _.G_zero):
     val offset = stack.int31At(0)
     val size = stack.int31At(1)
     stack.drop(2)
+    // An owned copy, for reason (R), retention (RP-5 B12): this frame is ending, so a view could not alias, but it
+    // would pin the whole buffer for as long as the bytes live (the caller's RETURNDATA, deployed code in the code
+    // cache, the transaction's output). Keep it a copy: no later change may turn it into a view.
     val ret = if empty then ByteString.empty else state.memory.copyOut(offset, size)
     if !empty then state.memory.expand(offset + size)
     state.withReturnData(ret).halt
@@ -2012,6 +2031,7 @@ case object REVERT extends OpCode(0xfd, 2, 0, _.G_zero):
     val offset = stack.int31At(0)
     val size = stack.int31At(1)
     stack.drop(2)
+    // An owned copy, for reason (R), retention, as RETURN's (RP-5 B12): no later change may turn it into a view.
     val ret = if empty then ByteString.empty else state.memory.copyOut(offset, size)
     if !empty then state.memory.expand(offset + size)
     state.revert(ret)
