@@ -265,3 +265,45 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
         assertReadOnly(op, withVariant(base, static, recorder))
       }
   }
+
+  // ── B2 (S3 review): the EIP-8037 checkpoint's reach ──────────────────────────────────────────────────────────────
+  //
+  // `OpCode.execute` checkpoints `delta` words when the state-gas delta is non-zero and positive, and nothing else
+  // restores the stack. So only instructions that run the base `execute` may have a delta at all, and their `delta`
+  // must cover every word their `exec` consumes. The allow-list is SSTORE (delta 2) and SELFDESTRUCT (delta 1); CREATE,
+  // CREATE2 and the CALL family override `execute` and charge their state gas there, before any mutation (W05 sites 15
+  // and 20). A new instruction with a state-gas delta fails here until its checkpoint is reviewed.
+
+  private val CheckpointAllowList: Set[OpCode] = Set(SSTORE, SELFDESTRUCT)
+
+  test("B2 a non-zero state-gas delta under the base execute is SSTORE or SELFDESTRUCT only", UnitTest, VMTest) {
+    val amsterdamStates = getProgramStateGen(
+      stackGen = w04Stacks,
+      evmConfig = ethAmsterdamConfig,
+      gasGen = w04Gas,
+      storageGen = getStorageGen(maxSize = 8, uint256Gen = getUInt256Gen(max = UInt256(8)))
+    )
+    val seen = scala.collection.mutable.Set.empty[OpCode]
+    forAll(amsterdamStates, minSuccessful(200)) { generated =>
+      // a funded owner, so SELFDESTRUCT to a dead beneficiary has a delta to report
+      val state = generated.withWorld(generated.world.saveAccount(generated.ownAddress, Account(balance = UInt256(1))))
+      for op <- ethAmsterdamConfig.opCodeList.opCodes do
+        val delta = op.stateGasDelta(state)
+        if delta != 0 then
+          seen += op
+          withClue(s"$op has state-gas delta $delta: ")(CheckpointAllowList should contain(op))
+    }
+    // not vacuous: both members of the list do report a delta on the generated states
+    seen shouldBe CheckpointAllowList
+    for op <- CheckpointAllowList do
+      op match
+        case _: CreateOp | _: CallOp => fail(s"$op overrides execute: the base execute's checkpoint does not cover it")
+        case _                       => op.delta should be <= 7 // Stack.CheckpointWords
+  }
+
+  test("B2 SSTORE and SELFDESTRUCT consume exactly their delta, which is what the checkpoint saves", UnitTest, VMTest) {
+    SSTORE.delta shouldBe 2
+    SSTORE.alpha shouldBe 0
+    SELFDESTRUCT.delta shouldBe 1
+    SELFDESTRUCT.alpha shouldBe 0
+  }

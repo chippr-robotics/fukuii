@@ -93,34 +93,49 @@ class WordStackAllocationSpec extends AnyFunSuite:
   private val Max: UInt256 = UInt256.MaxValue
   private val Wide: UInt256 = UInt256(BigInt(2).pow(255) + BigInt(2).pow(130) + 12345)
 
-  /** (name, the ops of one balanced sequence, the operands, the code). */
-  private val cases: Seq[(String, Seq[OpCode], Seq[UInt256], ByteString)] = Seq(
-    ("ADD", Seq(DUP2, DUP2, ADD, POP), Seq(Max, Wide), ByteString.empty),
-    ("MUL", Seq(DUP2, DUP2, MUL, POP), Seq(Max, Wide), ByteString.empty),
-    ("DIV", Seq(DUP2, DUP2, DIV, POP), Seq(Max, UInt256(BigInt(2).pow(70) + 3)), ByteString.empty),
-    ("MULMOD", Seq(DUP3, DUP3, DUP3, MULMOD, POP), Seq(Max, Max, UInt256(12)), ByteString.empty),
-    ("EXP", Seq(DUP2, DUP2, EXP, POP), Seq(Wide, UInt256(0xff)), ByteString.empty),
-    ("SHL", Seq(DUP2, DUP2, SHL, POP), Seq(UInt256(77), Wide), ByteString.empty),
-    ("DUP1", Seq(DUP1, POP), Seq(Wide), ByteString.empty),
-    ("SWAP1", Seq(SWAP1, SWAP1), Seq(Max, Wide), ByteString.empty),
-    ("PUSH32", Seq(PUSH32, POP), Seq(Wide), ByteString(PUSH32.code) ++ Wide.bytes)
+  private val Divisor: UInt256 = UInt256(BigInt(2).pow(70) + 3)
+
+  /** (name, the ops of one balanced sequence, the operands, the code, and what the step before the last leaves on top:
+    * the instruction's result, from the `UInt256` member, so a sequence that halted or computed the wrong word cannot
+    * pass as "allocates nothing").
+    */
+  private val cases: Seq[(String, Seq[OpCode], Seq[UInt256], ByteString, UInt256)] = Seq(
+    ("ADD", Seq(DUP2, DUP2, ADD, POP), Seq(Max, Wide), ByteString.empty, Max + Wide),
+    ("MUL", Seq(DUP2, DUP2, MUL, POP), Seq(Max, Wide), ByteString.empty, Max * Wide),
+    ("DIV", Seq(DUP2, DUP2, DIV, POP), Seq(Max, Divisor), ByteString.empty, Max.div(Divisor)),
+    ("MULMOD", Seq(DUP3, DUP3, DUP3, MULMOD, POP), Seq(Max, Max, UInt256(12)), ByteString.empty, Max.mulmod(Max, 12)),
+    ("EXP", Seq(DUP2, DUP2, EXP, POP), Seq(Wide, UInt256(0xff)), ByteString.empty, Wide ** UInt256(0xff)),
+    ("SHL", Seq(DUP2, DUP2, SHL, POP), Seq(UInt256(77), Wide), ByteString.empty, Wide << UInt256(77)),
+    ("DUP1", Seq(DUP1, POP), Seq(Wide), ByteString.empty, Wide),
+    ("SWAP1", Seq(SWAP1, SWAP1), Seq(Max, Wide), ByteString.empty, Wide),
+    ("PUSH32", Seq(PUSH32, POP), Seq(Wide), ByteString(PUSH32.code) ++ Wide.bytes, Wide)
   )
 
-  for (name, ops, operandWords, code) <- cases do
+  for (name, ops, operandWords, code, result) <- cases do
     test(s"$name on the word stack allocates nothing inside Stack", VMTest, AllocationTest) {
       assumeMeasurable()
       val st = state(osaka, osakaHeader, operands(operandWords*), gas = 1_000_000_000L, code = code)
       val before = words(st.stack)
+      // One pass, step by step, before measuring (S3 review M4): every step succeeds, and the step before the last
+      // leaves its result on top, one word deeper than the operands (SWAP1 leaves the depth as it is).
+      for (op, k) <- ops.zipWithIndex do
+        val out = op.execute(st)
+        assert(out.error.isEmpty, s"$name: step $k, $op, halted with ${out.error}")
+        if k == ops.size - 2 then
+          assert(st.stack.peek(0) == result, s"$name: $op left ${st.stack.peek(0)}, expected $result")
+          val depth = if op == SWAP1 then before.size else before.size + 1
+          assert(st.stack.size == depth, s"$name: $op left ${st.stack.size} words, expected $depth")
+      assert(words(st.stack) == before, s"$name's sequence must leave the stack as it found it")
       val run = sequence(st, ops.toArray)
       val baseline = sequence(st, Array.fill[OpCode](ops.size)(JUMPDEST))
-      run(0)
-      assert(words(st.stack) == before, s"$name's sequence must leave the stack as it found it")
       val excess = pairedExcess(run, baseline, Ops, rounds = 4)
       info(f"$name (${ops.mkString(", ")}): $excess%.1f bytes per sequence over as many JUMPDESTs")
       assert(
         excess <= NoAllocation,
         f"$name allocates $excess%.1f bytes per sequence in the stack, over the budget of $NoAllocation%.1f"
       )
+      // A large negative excess means the baseline allocated what the sequence did not: the comparison is broken.
+      assert(excess > -NoAllocation, f"$name: excess $excess%.1f, the baseline is not comparable")
       assert(words(st.stack) == before)
     }
 

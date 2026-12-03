@@ -51,7 +51,7 @@ class AmsterdamCodeReadSurchargeSpec extends AnyFunSuite with Matchers:
 
   /** EXTCODECOPY(target, memOffset 0, codeOffset 0, size). */
   private def copyStack(size: Int) =
-    Stack.of((Seq(UInt256(size), UInt256.Zero, UInt256.Zero, target.toUInt256))*)
+    Stack.of(UInt256(size), UInt256.Zero, UInt256.Zero, target.toUInt256)
 
   test("EXTCODESIZE pays the access plus 100 at Amsterdam: 3,100 cold, 200 warm", UnitTest, VMTest) {
     gasCharged(EXTCODESIZE, amsterdam, addressOnly, warm = false) shouldBe BigInt(3100)

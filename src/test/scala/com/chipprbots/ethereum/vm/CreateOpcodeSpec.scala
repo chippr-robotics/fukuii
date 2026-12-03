@@ -196,8 +196,8 @@ class CreateOpcodeSpec extends AnyWordSpec with Matchers with ScalaCheckProperty
 
     val mem: Memory = Memory.empty.store(0, createCode)
     val stack: Stack = opcode match
-      case CREATE  => Stack.of((Seq[UInt256](createCode.size, 0, value))*)
-      case CREATE2 => Stack.of((Seq[UInt256](salt, createCode.size, 0, value))*)
+      case CREATE  => Stack.of(Seq[UInt256](createCode.size, 0, value)*)
+      case CREATE2 => Stack.of(Seq[UInt256](salt, createCode.size, 0, value)*)
     val stateIn: PS = ProgramState(vm, context, env).withStack(stack).withMemory(mem)
     val stateOut: PS = opcode.execute(stateIn)
 

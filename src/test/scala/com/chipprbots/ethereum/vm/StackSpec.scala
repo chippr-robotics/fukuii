@@ -192,9 +192,8 @@ class StackSpec extends AnyFunSuite with Matchers with ScalaCheckPropertyChecks:
       val source = stack.peek(i)
       stack.dup(i)
       stack.peek(0) shouldBe source
-      // overwrite the copy (as an in-place kernel would) and pop it
-      stack.drop(1)
-      stack.push(~source)
+      // overwrite the copy with an in-place kernel (NOT): the source slot keeps its word
+      stack.notInPlace()
       stack.peek(0) shouldBe ~source
       stack.peek(i + 1) shouldBe source
       stack.drop(1)

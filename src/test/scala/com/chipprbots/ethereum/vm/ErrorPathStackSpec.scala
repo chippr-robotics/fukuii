@@ -22,9 +22,13 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   * "post-pop(n)" drops the first n. VmTracer's `push`, which is the top `alpha` words of the step's resulting stack,
   * error steps included, is checked on every row through the tracer itself.
   *
-  * Two sites of §2.1 cannot be reached on any chain, and the rows say so rather than test them: 1316 and 1550, the
-  * overflow checks of `CreateOp.execute` and `CallOp.execute`, because both push one word and pop three or more, so
-  * `size - delta + alpha` never exceeds `maxSize` (the same holds for 1578, as §2.1 notes).
+  * Three sites of §2.1 cannot be reached on any chain, and a structural row says why rather than testing a state that
+  * cannot occur:
+  *   - sites 12 and 18 (1316 and 1550), the overflow checks of `CreateOp.execute` and `CallOp.execute`: each pushes one
+  *     word and pops three or more, so `size - delta + alpha` never exceeds `maxSize`;
+  *   - site 21 (1578), `CallOp.execute`'s out-of-gas check after `chargeStateGas`: the EIP-8037 shortfall check before
+  *     it leaves at least the call's own charge in `gas`, and the forwarded part of the recomputed charge is capped by
+  *     the gas left, so the recomputed charge always fits (beacon B1).
   *
   * Pins: green on S2's tip, where the stack is immutable, and unchanged through S3's in-place stack.
   */
@@ -59,13 +63,15 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
 
   /** Runs `op` once and checks the error, the resulting stack (top first) and VmTracer's `push` for the step. */
   private def check(op: OpCode, st: PS, error: ProgramError, expected: Seq[UInt256]): PS =
+    // the tracer's prevState is a snapshot taken before the step, as VM.exec takes it (S3 review M6)
+    val before = st.withStack(st.stack.snapshot())
     val out = op.execute(st)
     out.error shouldBe Some(error)
     out.halted shouldBe true
     words(out.stack) shouldBe expected
     val tracer = new VmTracer
     tracer.onTxStart(Caller, Some(Owner), 0, 0, ByteString.empty)
-    tracer.onStep(op, st, out)
+    tracer.onStep(op, before, out)
     val ops = tracer.getResult \ "ops"
     ops match
       case JArray(List(step)) =>
@@ -245,6 +251,40 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
     val call = Seq(Zero, u(0xdead), u(1), Zero, Zero, Zero, Zero, S)
     val gas = CALL.calcGas(stateOn(c, operands(call*)))
     check(CALL, stateOn(c, operands(call*), gas = gas), OutOfGas, call).gas shouldBe 0
+  }
+
+  // ── 21: CallOp.execute's out of gas after chargeStateGas: unreachable (beacon B1) ──────────────────────────────
+
+  test("W05 site 21: after the EIP-8037 shortfall check, the recomputed CALL charge always fits", UnitTest, VMTest) {
+    // The check before it: stateGasShortfall(stateGas) <= gas - ownExecutionCost, where ownExecutionCost is the charge
+    // less the forwarded gas, so it is calcGas with a request of zero. Swept over the gas left, the reservoir and the
+    // request, for a value CALL to a dead account on Amsterdam (the only CALL with a state charge): wherever that check
+    // passes, calcGas on the charged state is at most the charged state's gas, so site 21's error cannot be returned.
+    val c = ethAmsterdam
+    val dead = u(0xdead)
+    def callWith(request: UInt256, gas: BigInt, reservoir: BigInt): PS =
+      stateOn(c, operands(request, dead, u(1), Zero, Zero, Zero, Zero, S), gas = gas)
+        .copy(stateGasReservoir = reservoir)
+    var passed = 0
+    for
+      request <- Seq(Zero, u(1_000), u(100_000), u(pow2(64) + 5), Max)
+      reservoir <- Seq(BigInt(0), BigInt(10_000), BigInt(150_000), BigInt(1_000_000))
+      gas <- Seq[BigInt](9_000, 11_600, 12_000, 50_000, 150_000, 200_000, 1_000_000, 10_000_000)
+    do
+      val s0 = callWith(request, gas, reservoir)
+      val ownExecutionCost = CALL.calcGas(callWith(Zero, gas, reservoir))
+      val stateGas = AmsterdamGas.GasNewAccount
+      if CALL.calcGas(s0) <= s0.gas && s0.stateGasShortfall(stateGas) <= s0.gas - ownExecutionCost then
+        passed += 1
+        val s1 = s0.chargeStateGas(stateGas)
+        withClue(s"request ${request.toHexString}, gas $gas, reservoir $reservoir: ") {
+          val charge = CALL.calcGas(s1)
+          assert(charge <= s1.gas, s"the recomputed charge $charge exceeds the charged state's gas ${s1.gas}")
+        }
+    passed should be > 0
+    // And with no state charge (every ETC CALL, every CALL before Amsterdam) the charge is the same state's.
+    val noCharge = callWith(u(1_000), 1_000_000, 0)
+    (noCharge.chargeStateGas(0) eq noCharge) shouldBe true
   }
 
   // ── 22: INVALID ──────────────────────────────────────────────────────────────────────────────────────────────────

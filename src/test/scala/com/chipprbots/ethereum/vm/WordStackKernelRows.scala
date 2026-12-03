@@ -71,6 +71,14 @@ object WordStackKernelRows:
       { case (a, b, c) => word(member(u(a), u(b), u(c))) }
     )
 
+  /** EQ of the second operand with a copy of itself: the top word is dropped, the second duplicated, and EQ run on the
+    * two equal words (the `a == b` arm the random pairs almost never reach).
+    */
+  private def eqOfSecondWithItself(s: Stack): Unit =
+    s.drop(1)
+    s.dup(0)
+    s.eqInPlace()
+
   /** The immediate's bytes as code: `n` of them wanted at `from`, the code ending `cut` bytes early (0 = all there). */
   private val pushGen: Gen[(Int, Int, Int, Seq[Byte])] =
     for
@@ -111,12 +119,7 @@ object WordStackKernelRows:
     binary("SLT", wordGen, wordGen)(_.sltInPlace(), (a, b) => UInt256(a.slt(b))),
     binary("SGT", wordGen, wordGen)(_.sgtInPlace(), (a, b) => UInt256(a.sgt(b))),
     binary("EQ", wordGen, Gen.oneOf(wordGen, Gen.const(BigInt(0))))(_.eqInPlace(), (a, b) => UInt256(a == b)),
-    binary("EQ (equal operands)", wordGen, wordGen)(
-      s =>
-        s.drop(1); s.dup(0); s.eqInPlace()
-      ,
-      (a, _) => UInt256(a == a)
-    ),
+    binary("EQ (equal operands)", wordGen, wordGen)(eqOfSecondWithItself, (_, b) => UInt256(b == b)),
     binary("AND", wordGen, wordGen)(_.andInPlace(), _ & _),
     binary("OR", wordGen, wordGen)(_.orInPlace(), _ | _),
     binary("XOR", wordGen, wordGen)(_.xorInPlace(), _ ^ _),

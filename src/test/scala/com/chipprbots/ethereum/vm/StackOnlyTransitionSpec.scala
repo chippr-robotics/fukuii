@@ -13,7 +13,9 @@ import Fixtures.blockchainConfig
 
 /** The one-copy transitions that the stack-only instructions and JUMP/JUMPI use, against the two-step composition they
   * replace (`step`/`goto`, then `spendGas`). Since spec 021 S3 the stack changes in place, so the transitions no longer
-  * carry it.
+  * carry it. In the two transition tests both sides share the input's stack, so their equality says nothing about the
+  * stack: the substantive check there is the `eq` one, that the transition keeps the same live stack object rather than
+  * copying it.
   *
   * The per-instruction results themselves are pinned by OpCodeFunSpec (every field but gas) and OpCodeGasSpec (gas),
   * which predate the one-copy path and run unchanged against it.

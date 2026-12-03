@@ -27,7 +27,7 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
   private def stateWith(stack: Seq[UInt256]): MockWorldState.PS =
     Generators
       .getProgramStateGen(
-        stackGen = Gen.const(Stack.of((stack)*)),
+        stackGen = Gen.const(Stack.of(stack*)),
         memGen = Gen.const(Memory.empty),
         evmConfig = EvmConfig.FrontierConfigBuilder(Fixtures.blockchainConfig)
       )

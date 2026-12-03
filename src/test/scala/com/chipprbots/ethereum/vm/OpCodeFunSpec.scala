@@ -616,7 +616,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     )
 
     forAll(table) { (destination, cond, isValid) =>
-      val stackIn = Stack.of((List(cond, destination))*)
+      val stackIn = Stack.of(List(cond, destination)*)
       val stateSample = getProgramStateGen().sample.get
       val stateIn = stateWithCode(stateSample.copy(stack = stackIn), code)
       val stateOut = executeOp(op, stateIn)

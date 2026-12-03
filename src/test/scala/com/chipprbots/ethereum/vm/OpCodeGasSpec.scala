@@ -334,7 +334,7 @@ class OpCodeGasSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     )
 
     forAll(table) { (size, expectedGas) =>
-      val stackIn = Stack.of((Seq(size, Zero, Zero, Zero))*)
+      val stackIn = Stack.of(Seq(size, Zero, Zero, Zero)*)
       val memIn = Memory.empty.store(Zero, Array.fill[Byte](size.toInt)(-1))
       val stateIn = getProgramStateGen().sample.get.withStack(stackIn).withMemory(memIn).copy(gas = expectedGas)
       val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()))
@@ -480,7 +480,7 @@ class OpCodeGasSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
     forAll(table) { (size, expectedGas) =>
       val topics = Seq.fill(op.delta - 2)(Zero)
-      val stackIn = Stack.of(((topics) ++ Seq(size) ++ Seq(Zero))*)
+      val stackIn = Stack.of((topics ++ Seq(size, Zero))*)
       val memIn = Memory.empty.store(Zero, Array.fill[Byte](size.toInt)(-1))
       val stateIn = getProgramStateGen().sample.get.withStack(stackIn).withMemory(memIn).copy(gas = expectedGas)
       val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()))
