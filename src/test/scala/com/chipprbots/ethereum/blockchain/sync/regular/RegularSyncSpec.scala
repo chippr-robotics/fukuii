@@ -207,6 +207,13 @@ class RegularSyncSpec
     importerSupervisor.expectMsgClass(3.seconds, classOf[RegularSync.ProgressProtocol.StartingFrom])
     if recoveryStarted then importer ! BlockImporter.StartForkRecovery(failedAt)
 
+    /** How long a message the importer is sure to send is waited for. The importer sends it on its own thread with no
+      * wait, so a passing run returns as soon as it arrives; the bound is generous because a large batch run starves
+      * the dispatcher, where 5 s timed out once (B-676). Dilated by the TestKit's time factor, as every `fish` bound
+      * is.
+      */
+    val willArrive: FiniteDuration = 20.seconds
+
     /** What the fetcher, and the supervisor, were sent that no assertion has taken yet: until neither is sent more. */
     def toTheFetcher(): Seq[Any] = importerFetcher.receiveWhile(max = 2.seconds, idle = 300.millis) { case m => m }
     def toTheSupervisor(): Seq[Any] = importerSupervisor.receiveWhile(max = 2.seconds, idle = 300.millis) { case m =>
@@ -318,6 +325,65 @@ class RegularSyncSpec
       val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
       while importLock.waiting == 0 && System.nanoTime() < deadline do Thread.onSpinWait()
       importLock.waiting > 0
+
+  /** A node at the head, block 20 imported, stored as its best block and the best block told (B-682). Every peer it
+    * would sync from is heavier than its head by far, as the peer that announces a block 21 is; and the import of any
+    * block 21 (`newBlock`, on the head, or `siblingTop`, on a sibling of block 20) is held until `release` is
+    * completed.
+    */
+  abstract class HeavierPeerAtTheHead extends OnTopFixture:
+    val release: cats.effect.Deferred[IO, Unit] = cats.effect.Deferred.unsafe[IO, Unit]
+    override def announcedImportWaitsFor(block: Block): IO[Unit] =
+      if block.number.value == newBlock.number.value then release.get else IO.unit
+
+    /** A block 21 that is not built on the head: its parent is a sibling of block 20. */
+    val siblingTop: Block =
+      val head = testBlocks.last
+      BlockHelpers.generateBlock(head.copy(header = head.header.copy(extraData = ByteString("a sibling of block 20"))))
+
+    /** `io`, run on the calling thread. */
+    def now[A](io: IO[A]): A = io.unsafeRunSync()(using IORuntime.global)
+
+    private val heavierPeers: Map[Peer, PeerInfo] = handshakedPeers.map((peer, info) =>
+      peer -> info.copy(
+        chainWeight = ChainWeight.totalDifficultyOnly(BigInt(10).pow(30)),
+        maxBlockNumber = newBlock.number.value
+      )
+    )
+    networkPeerManager.setAutoPilot(
+      new AutoPilot:
+        def run(sender: ActorRef, msg: Any): AutoPilot = msg match
+          case cmd: GetHandshakedPeersCmd =>
+            cmd.replyTo ! HandshakedPeers(heavierPeers)
+            this
+          case _ => this
+    )
+
+    goToTop()
+    withClue("at the head before the announce: ")(now(pollForStatus(_ == Status.SyncDone)) shouldBe Status.SyncDone)
+    // the imports are stubbed and store nothing: block 20 is made this node's head, whose hash the status reads
+    blockchainWriter.save(
+      block = testBlocks.last,
+      receipts = Nil,
+      weight = ChainWeight.totalDifficultyOnly(20000),
+      saveAsBestBlock = true
+    )
+    blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(testBlocks.last.hash)
+    siblingTop.header.parentHash should not be testBlocks.last.hash
+    newBlock.header.parentHash shouldBe testBlocks.last.hash
+
+    /** The status once regular sync has been told of the announced block: the first that is not SyncDone. Nothing
+      * imports that block before the test releases it, so nothing makes the status SyncDone again before then.
+      */
+    def toldOfTheNewBlock(): SyncProtocol.Status =
+      now(fishForStatus { case status if status != Status.SyncDone => status })
+
+    /** `status` is a sync from the head, block 20, toward block 21, with no state download. */
+    def syncingTowardBlock21(status: SyncProtocol.Status): Assertion = status match
+      case syncing: Status.Syncing =>
+        syncing.blocksProgress shouldBe Progress(20, 21)
+        syncing.stateNodesProgress shouldBe None
+      case other => fail(s"expected the node syncing toward block 21, got $other")
 
   /** An importer on the unified state layout whose every import of block 15 fails as an invalid block: the importer
     * starts the fork recovery itself (B-300).
@@ -964,7 +1030,7 @@ class RegularSyncSpec
         )
         peersClient.expectMsgAllOfEq(
           blockHeadersChunkRequest(1),
-          blockBodiesRequest(testBlocksChunked.head.hashes)
+          blockBodiesRequest(testBlocksChunked.head)
         )
       )
 
@@ -1365,7 +1431,7 @@ class RegularSyncSpec
         ) in sync(
           new SyncForkRewindUnderTheImportLock(s"unweighed-$i"):
             importer ! BlockImporter.BranchResolverMsg(answer)
-            val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
+            val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(willArrive) {
               case m: BlockFetcher.InvalidateBlocksFrom => m
             }
             invalidate.fromBlock shouldBe capturedBest + 1
@@ -1376,7 +1442,7 @@ class RegularSyncSpec
             toTheSupervisor().collect { case stuck: SyncProtocol.RegularSyncStuck => stuck } shouldBe Nil
             // the importer runs again at once
             importer ! BlockImporter.PickBlocks
-            importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.PickBlocks => m }
+            importerFetcher.fishForSpecificMessage(willArrive) { case m: BlockFetcher.PickBlocks => m }
             testKit.stop(importer)
         )
 
@@ -1391,7 +1457,7 @@ class RegularSyncSpec
           importer ! BlockImporter.BranchResolverMsg(
             FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
           )
-          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
+          val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(willArrive) {
             case m: BlockFetcher.InvalidateBlocksFrom => m
           }
           invalidate.fromBlock shouldBe capturedBest + 1
@@ -4919,6 +4985,52 @@ class RegularSyncSpec
             status <- pollForStatus(_ == Status.NotSyncing)
           yield assert(status === Status.NotSyncing)
       }
+
+      // B-682: a block a heavier peer announces on top of the head is told to regular sync before it is imported. For
+      // that import the node said "syncing" at every network block: the built-in miner paused at each, eth_syncing
+      // flickered (eth_getWork and the PoW pending block, through SyncingProbe's own one-block bound, did not). It is
+      // the node following the head, as core-geth's fetcher imports such a block with no download
+      "say NotSyncing, never Syncing, for a block a heavier peer announces on the head while it is imported (B-682)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new HeavierPeerAtTheHead:
+          // block 21, announced on top of the head (20) by a peer heavier than it; its import is held
+          sendNewBlock()
+          awaitCond(importedNewBlock)
+          // told of block 21, not yet imported: the status leaves SyncDone, for following, not syncing
+          toldOfTheNewBlock() shouldBe Status.NotSyncing
+          now(getSyncStatus) shouldBe Status.NotSyncing
+          // imported: caught up again
+          now(release.complete(())) shouldBe true
+          now(pollForStatus(_ == Status.SyncDone)) shouldBe Status.SyncDone
+      )
+
+      // B-682 (forge): a block 21 on another parent than the head (a sibling of block 20 under it) leaves the heavier
+      // peer heavier at its parent: core-geth downloads, and its miner waits. Here the peers decide, as further behind
+      "say Syncing for a block a heavier peer announces one above the head on another parent (B-682)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new HeavierPeerAtTheHead:
+          sendNewBlock(siblingTop)
+          syncingTowardBlock21(toldOfTheNewBlock())
+          syncingTowardBlock21(now(getSyncStatus))
+      )
+
+      // B-682: a block told by its hash alone has no parent known here: the peers decide (B-655). A heavier peer is
+      // ahead; at the head, the peers that announce by hash weigh what their last NewBlock or status said
+      "say Syncing for a block one above the head that a heavier peer announces by hash alone (B-682)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new HeavierPeerAtTheHead:
+          blockFetcher ! MessageFromPeer(
+            NewBlockHashes(List(BlockHash(newBlock.hash.value, newBlock.number.value))),
+            defaultPeer.id
+          )
+          syncingTowardBlock21(toldOfTheNewBlock())
+      )
     }
 
     // RS-1: ProgressState.toStatus guard — bestKnownNetworkBlock=0 must not produce SyncDone
@@ -4961,6 +5073,41 @@ class RegularSyncSpec
         Future.successful {
           assert(state.toStatusWith(peerAhead = false) === Status.NotSyncing)
           assert(state.toStatusWith(peerAhead = true) === Status.Syncing(5, Progress(10, 100), None))
+        }
+      }
+
+      // B-682: one block below the best block told, that block announced whole on the head, is following the head
+      "return NotSyncing one block below a block announced on the head, whatever the peers; else weigh them (B-682)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        def hash(name: String) = com.chipprbots.ethereum.domain.BlockHash(ByteString(name))
+        val head = Some(hash("head"))
+        val oneBehind =
+          ProgressState(startedFetching = true, initialBlock = 0, currentBlock = 20, bestKnownNetworkBlock = 21)
+        val onTheHead = oneBehind.copy(topParents = Set(hash("head")))
+        val onASibling = oneBehind.copy(topParents = Set(hash("sibling")))
+        val bothAnnounced = oneBehind.copy(topParents = Set(hash("head"), hash("sibling")))
+        val twoBehind = oneBehind.copy(bestKnownNetworkBlock = 22, topParents = Set(hash("head")))
+        val syncing21 = Status.Syncing(0, Progress(20, 21), None)
+        Future.successful {
+          // on the head: following, whatever the peers; not caught up (`onCaughtUp` waits for SyncDone)
+          assert(onTheHead.followingTheHead(head))
+          assert(onTheHead.toStatusWith(peerAhead = true, head) === Status.NotSyncing)
+          assert(onTheHead.toStatusWith(peerAhead = false, head) === Status.NotSyncing)
+          assert(onTheHead.toStatus != Status.SyncDone)
+          // a sibling on another parent, both blocks announced, the parent unknown (by hash alone) or the head not
+          // read: the peers decide (B-655)
+          for state <- Seq(onASibling, bothAnnounced, oneBehind) do
+            assert(!state.followingTheHead(head))
+            assert(state.toStatusWith(peerAhead = true, head) === syncing21)
+            assert(state.toStatusWith(peerAhead = false, head) === Status.NotSyncing)
+          assert(!onTheHead.followingTheHead(None))
+          assert(onTheHead.toStatusWith(peerAhead = true, None) === syncing21)
+          // a block further on is a download, decided by the peers as before (B-655)
+          assert(!twoBehind.oneBehindAnnouncedTop && !twoBehind.followingTheHead(head))
+          assert(twoBehind.toStatusWith(peerAhead = true, head) === Status.Syncing(0, Progress(20, 22), None))
+          assert(twoBehind.toStatusWith(peerAhead = false, head) === Status.NotSyncing)
         }
       }
 

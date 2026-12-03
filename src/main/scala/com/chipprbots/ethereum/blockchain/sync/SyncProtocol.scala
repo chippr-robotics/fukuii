@@ -31,7 +31,16 @@ object SyncProtocol:
   object ProgressProtocol:
     case object StartedFetching extends ProgressProtocol
     case class StartingFrom(blockNumber: BigInt) extends ProgressProtocol
-    case class GotNewBlock(blockNumber: BigInt) extends ProgressProtocol
+
+    /** The best block the network is known to have reached is `blockNumber`. `announcedParent`: the parent hash of that
+      * block, when it was announced whole (NewBlock) and is that block; None when only its number is known (a hash
+      * announce, a BlockRangeUpdate, a header batch). Regular sync's status reads it one block below that block: built
+      * on its head, the node is following the head (B-682).
+      */
+    case class GotNewBlock(
+        blockNumber: BigInt,
+        announcedParent: Option[com.chipprbots.ethereum.domain.BlockHash] = None
+    ) extends ProgressProtocol
     case class ImportedBlock(blockNumber: BigInt, internally: Boolean) extends ProgressProtocol
 
   sealed trait SyncProtocolMsg
