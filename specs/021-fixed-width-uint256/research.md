@@ -396,7 +396,7 @@ reworked once. S3 leaves `Memory` and its `UInt256`-typed API as they are.*
 `vm/Memory.scala` is `class Memory private (underlying: ByteString, size: Int)`, immutable.
 
 **`size` and the materialised prefix.**
-- `size` is the EVM memory size in bytes: the highest end touched, **not rounded to 32**. MSIZE (`OpCode.scala:1075`)
+- `size` is the EVM memory size in bytes: the highest end touched, **not rounded to 32**. MSIZE (`OpCode.scala:1182`)
   and `calcMemCost` round it at the point of use with `wordsForBytes`.
 - Only `underlying`, the prefix up to the highest end **written**, is materialised. Every byte in
   `[underlying.length, size)` is zero and is never allocated.
@@ -534,23 +534,24 @@ owned though nothing pays per byte, on go-ethereum and core-geth parity, with it
 
 An owned copy has one of two reasons (RP-5 §1): **(A) aliasing**, the producing frame is alive and will write its
 buffer again; **(R) retention**, the producing frame is dead, but a view would pin its whole buffer for as long as the
-bytes live (deployed code in the code cache, for example). Line references are S3's tip; RP-5 §1.1 has all 14
-escape sites.
+bytes live (deployed code in the code cache, for example). Line references to `OpCode.scala` were refreshed at T090
+(S4's commit-order refactor, RP-5 §5 row 12); those to `Memory.scala` are S3's tip, the immutable class R-11.1
+describes. RP-5 §1.1 has all 14 escape sites.
 
 | Site (`OpCode.scala`) | Today | Escapes to | S4: view or owned copy | What pays for the bytes |
 |---|---|---|---|---|
-| CALL-family input (`:1677`) | `load` (shared slice) | the child's `ExecEnv.inputData` and precompile input, for the duration of `vm.call` | **view** | nothing per byte, so no copy (R1-a) |
+| CALL-family input (`:1697`) | `load` (shared slice) | the child's `ExecEnv.inputData` and precompile input, for the duration of `vm.call` | **view** | nothing per byte, so no copy (R1-a) |
 | — `PreCompiledContractFail` input (`PrecompiledContracts.scala:256`) | (shared slice) | the error text, read in `VM.call`'s `finally` | **view**, read inside `vm.call` only | — |
 | — retained input: `InternalTransaction.data` | (shared slice) | `internalTxs`, only when `traceInternalTransactions` | **owned copy (A)**, at retention, before the output write-back (B4) | an opt-in tracing mode, off on import |
 | — retained input: `onCallEnter` | (shared slice) | CallTracer's `CallFrame.input` only | **view to the hook; CallTracer copies what it keeps** (B5) | the trace request |
 | Precompile output (VM wrapper, `VM.scala:118-121`) | shared (identity returns its input) | the caller's RETURNDATA; CALL output write-back on every era | **owned copy (A)** in the wrapper | the precompile's per-word gas (identity 3 per word) |
-| CREATE/CREATE2 initcode (`:1427`) | `load` | the child's program code; `create2Address`; `InternalTransaction`; `onCallEnter`; VmTracer's `frame.code`. The deployed code comes from the child's RETURN | **owned copy (A)**, on every fork of both chains (B11; forge's ruling, RP-5 §7.2) | from ETH Shanghai and ETC Spiral: EIP-3860's 2 per word and its cap (≤ 16 B/gas); CREATE2 from ETH Constantinople and ETC Agharta: 6 per word. **Before EIP-3860 nothing pays per byte** for CREATE: the bound is RP-5 §1.3 (ETC ≈ 0.27 GB per block at its sampled pre-Spiral peak, Mordor ≈ 8.7 GB at 100 Mgas). Accepted on go-ethereum and core-geth parity (`GetCopy`); that window is closed history on every live chain |
-| RETURN (`:1963`), REVERT (`:1974`) | `load` | `returnData`: the caller's RETURNDATA buffer, deployed contract code (state), transaction output | **owned copy (R)**: the frame is dead, so a view could not alias, but it would pin the whole buffer (B12). No later optimisation may turn these into views | the returning frame's own memory expansion (only written bytes are copied; the tail is zero-page views) |
-| LOG0..LOG4 data (`:1364`) | `load` | `TxLogEntry.data`: receipts and the receipts root (not the bloom, which takes the address and topics; not a state root) | **owned copy (A)** | `G_logdata`, 8 gas per byte |
-| SHA3 (`:672-673`) | `loadZeroPadded`, then `prefix.toArray` | the digest only (within the step) | the overlap copied into the digest input, as today's `toArray` does; the tail streamed. A zero-copy digest overload would touch `crypto/` and is not in this spec | 6 gas per word |
-| MLOAD (`:879`) | `load` → `UInt256(ByteString)` | the stack (within the step) | in-step read into the new top slot's limbs (word transfer) | — |
-| MCOPY source (`:2230`) | `load` then `store` | none | in place: (e) | — |
-| CALL output write-back (`:1745-1747`, used at `:1755` and `:1798`) | `store(outOffset, output).expand(...)` | none (writes) | `write` of `min(outSize, len)` bytes, **never `writePadded`**: the rest of the out region is untouched (B8; go-ethereum and core-geth `Memory.Set`). The source is the child's `returnData`, always owned (RETURN's copy, REVERT's, or the precompile wrapper's) | the out region's expansion |
+| CREATE/CREATE2 initcode (`:1442`) | `load` | the child's program code; `create2Address`; `InternalTransaction`; `onCallEnter`; VmTracer's `frame.code`. The deployed code comes from the child's RETURN | **owned copy (A)**, on every fork of both chains (B11; forge's ruling, RP-5 §7.2) | from ETH Shanghai and ETC Spiral: EIP-3860's 2 per word and its cap (≤ 16 B/gas); CREATE2 from ETH Constantinople and ETC Agharta: 6 per word. **Before EIP-3860 nothing pays per byte** for CREATE: the bound is RP-5 §1.3 (ETC ≈ 0.27 GB per block at its sampled pre-Spiral peak, Mordor ≈ 8.7 GB at 100 Mgas). Accepted on go-ethereum and core-geth parity (`GetCopy`); that window is closed history on every live chain |
+| RETURN (`:1995`), REVERT (`:2010`) | `load` | `returnData`: the caller's RETURNDATA buffer, deployed contract code (state), transaction output | **owned copy (R)**: the frame is dead, so a view could not alias, but it would pin the whole buffer (B12). No later optimisation may turn these into views | the returning frame's own memory expansion (only written bytes are copied; the tail is zero-page views) |
+| LOG0..LOG4 data (`:1374`) | `load` | `TxLogEntry.data`: receipts and the receipts root (not the bloom, which takes the address and topics; not a state root) | **owned copy (A)** | `G_logdata`, 8 gas per byte |
+| SHA3 (`:677-678`) | `loadZeroPadded`, then `prefix.toArray` | the digest only (within the step) | the overlap copied into the digest input, as today's `toArray` does; the tail streamed. A zero-copy digest overload would touch `crypto/` and is not in this spec | 6 gas per word |
+| MLOAD (`:885`) | `load` → `UInt256(ByteString)` | the stack (within the step) | in-step read into the new top slot's limbs (word transfer) | — |
+| MCOPY source (`:2268-2270`) | `load` then `store` | none | in place: (e) | — |
+| CALL output write-back (`:1771`, then `:1779-1782` (revert) and `:1825-1827` (success)) | `store(outOffset, output).expand(...)` | none (writes) | `write` of `min(outSize, len)` bytes, **never `writePadded`**: the rest of the out region is untouched (B8; go-ethereum and core-geth `Memory.Set`). The source is the child's `returnData`, always owned (RETURN's copy, REVERT's, or the precompile wrapper's) | the out region's expansion |
 | StructLogTracer memory capture | `load(i, 32)` per word, in `onStepStart` | owned `String`s | **in-step** read of the live (pre-step) buffer | the trace request |
 | VmTracer `exMem` | `nextState.memory.load` | `VmOp.exMem`, kept to `getResult` | **owned copy (A)**, `copyOut` during `onStep` (B3) | the trace request (≤ 32 bytes) |
 | CallTracer CREATE2 initcode | `load`, expanded `Memory` discarded | the address hash | **in-step `view`**, non-expanding and guarded (B2) | — |
@@ -566,9 +567,9 @@ input size.
 
 **(d) Region reads never expand; expansion commits with the operation.**
 - Today a `load` returns a new, expanded `Memory`, and a path that fails attaches the *old* memory instead. Examples:
-  - CREATE's EIP-3860 initcode limit (`:1417-1422`), its preflight out-of-gas (`:1402`) and its EIP-8037 shortfall
-    (`:1460-1463`) return the unexpanded memory;
-  - RETURNDATACOPY's overflow stores nothing (`:831`).
+  - CREATE's EIP-3860 initcode limit (`:1427-1432`), its preflight out-of-gas (`:1412`) and its EIP-8037 shortfall
+    (`:1475-1478`) return the unexpanded memory;
+  - RETURNDATACOPY's overflow stores nothing (`:834`).
 - **These all halt their own frame**, and a halted frame's memory is never read again by consensus
   (`ProgramState.toResult` carries none). They are trace-visible only. The consensus-visible failure cases are CALL's
   and CREATE's outcomes in the **caller**, which goes on running (RP-5 §0, §2.2, §2.3). M10 asserts the halting rows at
@@ -579,11 +580,11 @@ input size.
 - Every other opcode calls `expand(end)` or writes **at the point where today's code attaches the expanded memory to
   its result**:
   - CREATE: `copyOut` of the initcode before `vm.create`; `expand` only on the caller-visible outcomes, after the
-    EIP-3860 check **and the EIP-8037 shortfall check** (RP-5 B6). The comment at `:1519-1522` records why it expands
+    EIP-3860 check **and the EIP-8037 shortfall check** (RP-5 B6). The comment at `:1534-1537` records why it expands
     on failure (go-ethereum resizes before `opCreate`; Platåberget block 319,453 tx 3);
-  - CALL expands in and out on every outcome and writes its output only on success or revert (`:1745-1798`);
+  - CALL expands in and out on every outcome and writes its output only on success or revert (`:1771-1837`);
   - the copy opcodes write only after their checks.
-- **CALL's forwarded gas reads the pre-expansion size (RP-5 B1, Critical).** `calcStartGas` (`:1696`) recomputes the
+- **CALL's forwarded gas reads the pre-expansion size (RP-5 B1, Critical).** `calcStartGas` (`:1720`) recomputes the
   memory cost from `state.memory.size` inside `exec`, and the 63/64 cap (`gasCap`) depends on it. With a mutable buffer,
   expanding the in region before that line changes the gas the child receives. So `calcStartGas` runs before any
   `expand` or write in the step, or takes a `size` captured at the start of `exec`. go-ethereum and core-geth fix

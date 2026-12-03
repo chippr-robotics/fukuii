@@ -68,7 +68,7 @@ The reasons are in [research.md R-11](../research.md#r-11-mutable-memory-slice-s
   - the copy opcodes: after their checks.
 
   **Every reader of `state.memory.size` inside an `exec` sees the pre-expansion size (B1, Critical).** In this tree
-  that is CALL's `calcStartGas` (`OpCode.scala:1696`), whose memory term sets the 63/64 cap of the gas forwarded to the
+  that is CALL's `calcStartGas` (`OpCode.scala:1720` at T090; `:1696` at S3's tip), whose memory term sets the 63/64 cap of the gas forwarded to the
   child. It runs before any `expand` or write in the step, or takes a `size` captured at the start of `exec`.
 
   A path that fails a check before writing leaves `size` and the bytes as they were (M10, FR-012). The paths that halt

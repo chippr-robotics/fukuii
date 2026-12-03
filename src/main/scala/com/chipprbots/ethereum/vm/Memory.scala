@@ -132,6 +132,37 @@ class Memory private (private val underlying: ByteString, val size: Int):
     if this.size >= totalSize || size.isZero then this
     else new Memory(underlying, totalSize)
 
+  // ── The Int-typed API (spec 021 S4, T090; contracts/memory.md §2) ──────────────────────────────────────────────
+  //
+  // Offsets and sizes are Ints: an opcode converts a word with `toInt` (its low 31 bits) only after `calcGas` has
+  // charged for the region, and a non-empty region then ends at or below 2^31 - 1 (`calcMemCost`'s sentinel), so the
+  // conversion is exact; a size-zero test reads the full word (Rules M1-M3). Region reads never change `size`; an
+  // opcode commits the expansion with `expand(end)` where it attaches the memory to the state it returns (Rule M5).
+
+  /** The bytes of `[offset, offset + n)`, `size` unchanged. Empty for n <= 0, whatever the offset. */
+  def copyOut(offset: Int, n: Int): ByteString = doLoad(UInt256(offset), n)._1
+
+  /** As [[copyOut]]: a read-only view for CALL-family input (on this immutable class the two are the same slice). */
+  def view(offset: Int, n: Int): ByteString = doLoad(UInt256(offset), n)._1
+
+  /** The stored prefix of `[offset, offset + n)` and the count of zero bytes after it, `size` unchanged (SHA3). */
+  def zeroPadded(offset: Int, n: Int): (ByteString, Int) =
+    val (prefix, zeroTail, _) = loadZeroPadded(UInt256(offset), UInt256(n))
+    (prefix, zeroTail)
+
+  /** MLOAD: the word at `offset`, and the memory with `size` covering it (MLOAD commits within its own step). */
+  def loadWord(offset: Int): (UInt256, Memory) = load(UInt256(offset))
+
+  /** `size = max(size, end)`. Callers skip it for a size-zero region (M04). */
+  def expand(end: Int): Memory = if end <= size then this else new Memory(underlying, end)
+
+  /** Writes `data` at `offset`; an empty `data` is a no-op (M01). */
+  def write(offset: Int, data: ByteString): Memory = store(UInt256(offset), data)
+
+  def storeWord(offset: Int, word: UInt256): Memory = store(UInt256(offset), word)
+
+  def storeByte(offset: Int, b: Byte): Memory = store(UInt256(offset), b)
+
   /** Equality is on CONTENT (size and bytes), not on how much of it happens to be materialised. */
   override def equals(that: Any): Boolean = // §3h: FORGE-confirmed — java.lang.Object.equals signature is fixed by JVM
     that match
