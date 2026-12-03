@@ -472,12 +472,12 @@ tracer snapshots, and arithmetic opcodes with no per-opcode word allocation (FR-
 
 ### Pin tests (green on S3's tip, unchanged after)
 
-- [ ] T082 [P] [US1] Copy today's M/vm/Memory.scala verbatim, renamed, to T/vm/oracle/ImmutableMemory.scala
-- [ ] T083 [US1] Memory differential generators and rows M01–M05, M09, M12 and M14 (operation sequences per research R-12, with isolation for `copyOut` results and snapshots), in two suites (depends on T082):
+- [x] T082 [P] [US1] Copy today's M/vm/Memory.scala verbatim, renamed, to T/vm/oracle/ImmutableMemory.scala *(Done 2026-12-03, d0cd26aa0b: vm/oracle/ImmutableMemory.scala; scalafmt reflowed three scaladoc paragraphs, no code differs)*
+- [x] T083 [US1] Memory differential generators and rows M01–M05, M09, M12 and M14 (operation sequences per research R-12, with isolation for `copyOut` results and snapshots), in two suites (depends on T082): *(Done 2026-12-03, d0cd26aa0b: MemoryDifferentialRows (generators over S4's API, isolation, M12 identity), SubjectMemory (the one file the slice migrates), fast and full suites, the full one in ci.yml's GT-2 step and the nightly; M14 and B8's sibling on ETH Frontier/Byzantium/Osaka and ETC Frontier/Atlantis/Olympia)*
   - fast: T/vm/MemoryDifferentialSpec.scala, ≥ 10³ sequences, `VMTest`;
   - full: T/vm/MemoryDifferentialFullSpec.scala, ≥ 10⁶ sequences, `DifferentialTest`;
   - M14's sibling: a CALL returning 10 bytes into a 32-byte out region over written memory leaves bytes 10–31 unchanged, and `size` covers the region; ETH Frontier on and ETC Frontier on (B8).
-- [ ] T084 [P] [US1] M06, M10 and M13 in T/vm/MemoryPathRowsSpec.scala:
+- [x] T084 [P] [US1] M06, M10 and M13 in T/vm/MemoryPathRowsSpec.scala: *(Done 2026-12-03, d0cd26aa0b: MemoryPathRowsSpec and its golden spec021/memory-path-rows.txt (265 rows), captured on S3's tip; pre-EIP-150 CREATE halt and the Frontier/Homestead deposit shortfall at the opcode level, since the child takes all the gas there)*
   - M06: isolation of LOG data, RETURN, REVERT and CREATE initcode;
   - M06 on the ETC Frontier and PostEip150 eras compares the receipt's RLP bytes and the receipts root, not a state root or the bloom (forge-2);
   - M10 and M13: over the ETH forks and the pre-Atlantis ETC eras, with forge R1-b's cases;
@@ -485,30 +485,30 @@ tracer snapshots, and arithmetic opcodes with no per-opcode word allocation (FR-
   - M10's CREATE rows: `size` and bytes for `InvalidCall`, revert, halt and success, on ETH Frontier, Homestead, Shanghai and Amsterdam (B6);
   - M10's CREATE EIP-8037 shortfall row (Amsterdam): memory unexpanded (B6);
   - every ETC row is an `EtcForkMatrix` era's (config, header) pair, never a builder alone (forge-5).
-- [ ] T085 [P] [US1] M15 in T/vm/CallInputViewSpec.scala:
+- [x] T085 [P] [US1] M15 in T/vm/CallInputViewSpec.scala: *(Done 2026-12-03, d0cd26aa0b: CallInputViewSpec; T092's mutation runs show (a) and both (b) rows fail when their copy is removed)*
   - (a) the identity precompile's output is owned: RETURNDATACOPY and StructLogTracer's `returnData` show the original bytes after the caller rewrites R;
   - (a) before Atlantis, on ETC Homestead and PostEip150: an identity CALL with `outOffset = inOffset + 1`, and one whose out region ends past the buffer's capacity; the caller's MLOAD of the out region equals today's (forge-3);
   - (b) under `traceInternalTransactions`: the recorded input is unchanged after the caller rewrites R, including an in/out overlap the call writes back (B4);
   - (b) under callTracer: the kept `input` is unchanged after the caller rewrites R (B5);
   - ETC rows as (config, header) pairs (forge-5).
-- [ ] T086 [P] [US2] M11 in T/vm/TracerPreStepMemorySpec.scala: structLog with memory capture sees the pre-step memory for MSTORE, MSTORE8, MCOPY, CALLDATACOPY, RETURNDATACOPY and CALL. It reads through `onStepStart` on today's tree and must pass unchanged after the swap (B9)
+- [x] T086 [P] [US2] M11 in T/vm/TracerPreStepMemorySpec.scala: structLog with memory capture sees the pre-step memory for MSTORE, MSTORE8, MCOPY, CALLDATACOPY, RETURNDATACOPY and CALL. It reads through `onStepStart` on today's tree and must pass unchanged after the swap (B9) *(Done 2026-12-03, d0cd26aa0b: TracerPreStepMemorySpec on ETH Osaka, ETC Atlantis and Olympia)*
   - MCOPY's row also runs at `EtcForkMatrix.Olympia` with F05's vectors (forge-5).
-- [ ] T087 [P] [US2] Bench runs (record S3's-tip figures in §B rows 15–16):
+- [x] T087 [P] [US2] Bench runs (record S3's-tip figures in §B rows 15–16): *(Done 2026-12-03, d0cd26aa0b, with a change: M15 (c) and the CREATE loops are measured at the VM level in MemoryAllocationSpec (AllocationTest), not by a BlockchainTest fixture in src/it/resources (one needs a signed tx, a linked genesis and reference post-state roots); S3's-tip figures in §B row 16. M07/M08 were run at S4's tip only (§B row 15), not at S3's)*
   - M07 and M08 (`randomStatetest94`, `static_Call1MB1024Calldepth`, under 512 MB);
   - the M15 (c) fixture, a warm value-free CALL loop with 1 KiB and 1 MiB written inputs, in src/it/resources/spec021/m15-call-input-bt.json;
   - beside it, recorded and not gated: a CREATE loop on an ETH Frontier-rules config (B11), and on the ETC Mystique and Spiral eras (forge-4).
 
 ### Failing-first tests (red on S3's tip)
 
-- [ ] T088 [P] [US2] Allocation in T/vm/MemoryAllocationSpec.scala: with 1 MiB of written memory, MSTORE and MLOAD allocate < 1 KiB per operation, i.e. no copy-on-store
-- [ ] T089 [US2] Add the differential's heap check and the new API rows to T/vm/MemoryDifferentialSpec.scala (after T083):
+- [x] T088 [P] [US2] Allocation in T/vm/MemoryAllocationSpec.scala: with 1 MiB of written memory, MSTORE and MLOAD allocate < 1 KiB per operation, i.e. no copy-on-store *(Done 2026-12-03, d0cd26aa0b red (MSTORE 1,048,904 and MSTORE8 1,049,104 bytes per op; MLOAD 464 was already under), green from T091; 160 bytes each at T094)*
+- [x] T089 [US2] Add the differential's heap check and the new API rows to T/vm/MemoryDifferentialSpec.scala (after T083): *(Done 2026-12-03, d0cd26aa0b red (the immutable class has no buffer), green at T091 (8b1df90ee4); the API rows were green through SubjectMemory's emulation)*
   - the heap check keeps capacity ≤ 1.5 × written + 1 KiB (B7);
   - it also asserts `buf.length > written` after every operation (B7);
   - the API rows: `view` equals `copyOut` when taken; `writePadded`, `move`, `hashRegion`.
 
 ### Implementation
 
-- [ ] T090 [US1] Commit-order refactor on the immutable `Memory`, in M/vm/Memory.scala and M/vm/OpCode.scala:
+- [x] T090 [US1] Commit-order refactor on the immutable `Memory`, in M/vm/Memory.scala and M/vm/OpCode.scala: *(Done 2026-12-03, B1 pin 263f5e248f (CallForwardedGasSpec, golden spec021/call-forwarded-gas.txt), refactor 1a6b3fdeb2)*
   - an `Int`-typed API;
   - every memory site restructured to check → read (no expansion; MLOAD expands in its own step) → commit (Rule M5; Rules M1–M3);
   - **CALL's `calcStartGas` sees the pre-expansion `size`**: it runs before any `expand` or write in the step, or takes a `size` captured at the start of `exec`; the same for any other reader of `state.memory.size` inside an `exec` (B1, Critical);
@@ -517,13 +517,13 @@ tracer snapshots, and arithmetic opcodes with no per-opcode word allocation (FR-
   - ETC Frontier and Homestead run it as non-regression rows: the child receives exactly the request, which no memory term reaches (forge-1);
   - CREATE: expansion only on the caller-visible outcomes, after the EIP-3860 check and the EIP-8037 shortfall check (B6);
   - refresh the line references in research R-11 and contracts/memory.md (RP-5 §5 row 12).
-- [ ] T091 [US1] The swap:
+- [x] T091 [US1] The swap: *(Done 2026-12-03, 8b1df90ee4: CALL input an owned copy in this commit so no commit has an unprotected view (M15 (c) red until T092); the snapshot-before-execute part of T095 that the gas and fun specs needed to stay green landed here)*
   - M/vm/Memory.scala as the per-frame buffer (D/data-model.md §8): 1.5× growth, the lazy zero tail, zero-page views, `copyOut`, `view`, `snapshot`;
   - growth to `max(e + 1, len + len/2, 1024)`, so `buf.length > written` always and no view of `buf` is full-length (B7);
   - T089's heap check, `buf.length > written` included, is green in this commit (B7);
   - the sharing documentation in M/vm/ProgramState.scala;
   - the `withMemory` uses removed from M/vm/OpCode.scala.
-- [ ] T092 [US1] Escapes per Rules M4 and M7, in M/vm/OpCode.scala and M/vm/VM.scala:
+- [x] T092 [US1] Escapes per Rules M4 and M7, in M/vm/OpCode.scala and M/vm/VM.scala: *(Done 2026-12-03, a9ff6cfa96: CallTracer's copy of its kept input (listed under T093) landed here with the view)*
   - `copyOut` for initcode, before `vm.create`, on every fork of both chains (B6, B11, forge-4);
   - `copyOut` for RETURN and REVERT, with reason (R) in a comment, so no later change makes them views (B12);
   - `copyOut` for LOG data;
@@ -532,30 +532,30 @@ tracer snapshots, and arithmetic opcodes with no per-opcode word allocation (FR-
   - `onCallEnter` receives the view; no VM-side copy for tracers (B5);
   - precompile output copied in the VM's precompile-call wrapper, for every precompile and every era;
   - the CALL output write-back is `write` of `returnData.take(min(outSize, len))`, never `writePadded` (B8).
-- [ ] T093 [US2] The tracers' memory rules (RP-5 §3.2 option 1, B9):
+- [x] T093 [US2] The tracers' memory rules (RP-5 §3.2 option 1, B9): *(Done 2026-12-03, 0eadec3bbd: check_tracer_no_prestate_memory.sh + self-test (16 cases) in ci.yml; goldens spec021/vmtrace-halted-mstore.txt and spec021/calltracer-create2-offsets.txt captured before the change. B2's charge-based guard can show a CREATE2 frame's `to` where the old size-only guard refused a payable read (trace only))*
   - no pre-step memory snapshot in M/vm/VM.scala, and no `readsPreStepMemory` member;
   - M/vm/ExecutionTracer.scala's scaladoc states rule 1 (`onStepStart`: live, pre-step, read-only, valid during the call), rule 2 (`onStep`: `nextState.memory` live post-step via `copyOut`; `prevState.memory` is the same buffer and is not read) and rule 3 (`onCallEnter`'s `input` valid during the call, copied by a tracer that keeps it; `onCallExit`'s `output` owned);
   - a check in scripts/spec021/ that fails on `prevState.memory` or `before.memory` in M/vm/*Tracer.scala, with self-test cases, wired into ci.yml in this commit;
   - VmTracer's `exMem` through `copyOut` on `nextState.memory`, byte-identical to today on a halted MSTORE and MSTORE8, pinned by a vmTrace golden at offsets 2³¹−32 … 2³¹−1, 2³¹ and 2²⁵⁶−1 (B3);
   - CallTracer copies the `input` it keeps (B5);
   - CallTracer's CREATE2 read as a non-expanding `view`, guarded by `calcMemCost(size, offset, size) <= state.gas`, the `Try` kept; a callTracer row at offsets 2³¹−1, 2³¹ and 2²⁵⁶−1 with size 32 equals today's output (B2).
-- [ ] T094 [US2] In-place data flow in M/vm/OpCode.scala and M/vm/Memory.scala, then remove the `UInt256`-typed `Memory` methods:
+- [x] T094 [US2] In-place data flow in M/vm/OpCode.scala and M/vm/Memory.scala, then remove the `UInt256`-typed `Memory` methods: *(Done 2026-12-03, 7700aadfed: Stack.limbAt for word transfer; test-only MemoryTestOps replaces the removed UInt256 API in the specs; check_no_closures.sh now covers vm/Memory*.class (self-test 43 cases))*
   - `loadWordInto` and `storeWordFrom` (MLOAD, MSTORE, MSTORE8);
   - `move` (MCOPY);
   - `writePadded` (CALLDATACOPY, CODECOPY, EXTCODECOPY, RETURNDATACOPY);
   - `hashRegion` (SHA3);
   - the CALL output write-back through `write`, not `writePadded` (B8).
-- [ ] T095 [US1] Migrate memory-state comparisons to `snapshot()`: T/vm/MemorySpec.scala, OpCodeFunSpec, OpCodeGasSpec, LargeMemoryExpansionSpec, CallOpFixture, CreateOpcodeSpec, OlympiaMcopySpec, StructLogTracerSpec
+- [x] T095 [US1] Migrate memory-state comparisons to `snapshot()`: T/vm/MemorySpec.scala, OpCodeFunSpec, OpCodeGasSpec, LargeMemoryExpansionSpec, CallOpFixture, CreateOpcodeSpec, OlympiaMcopySpec, StructLogTracerSpec *(Done 2026-12-03, a3e68f39a5: MemorySpec on the buffer's API; CallOpFixture and CreateOpcodeSpec execute on a memory snapshot; LargeMemoryExpansionSpec gains B7's no-full-length-view rows; OpCodeContractSpec B10; OlympiaMcopySpec needed no change)*
   - a state compared before and after `execute` takes `snapshot()` first, since every `copy` shares the buffer (RP-5 §4 A6);
   - `OpCodeContractSpec` asserts that every opcode whose `stateGasDelta` can be positive (SSTORE, SELFDESTRUCT) touches no memory: the EIP-8037 checkpoint does not cover memory (B10).
-- [ ] T096 [P] Amend docs/adr/vm/VM-NNN-fixed-width-uint256.md with mutable memory
+- [x] T096 [P] Amend docs/adr/vm/VM-NNN-fixed-width-uint256.md with mutable memory *(Done 2026-12-03, f7f06988c5: VM-009 §7 and §8, Consequences, Validation; changelog.d/B-049-s4.changed.md)*
 
 ### Exit gate
 
-- [ ] T097 [US1] The memory differential, full: 0 differences over ≥ 10⁶ sequences plus M01–M15. The UInt256 suites are green, and S0's pins unchanged (the trace goldens with memory capture). GT-3 rows 1–10b; [forge] and [beacon] sign. Record D/research.md §B rows 13–14
+- [ ] T097 [US1] The memory differential, full: 0 differences over ≥ 10⁶ sequences plus M01–M15. The UInt256 suites are green, and S0's pins unchanged (the trace goldens with memory capture). GT-3 rows 1–10b; [forge] and [beacon] sign. Record D/research.md §B rows 13–14 *(Local part done 2026-12-03 at a3e68f39a5: memory differential full 10^6 sequences, 32,496,204 ops, 0 differences, 1,330 s on 4 cores (§B row 14); UInt256 and word-stack full suites green (98 tests in the run); M01-M15 and B1 green; S0's pins, every trace golden, F06 and F09 unchanged; every scripts/spec021 check and self-test green (66, 27, 16, 19, 43 cases); formatAll then formatCheck green (9f30e1b68d); snap-split verify OK and its tests; assemble.py --check OK. forge-6 (forge): S4's diff touches no EvmConfig builder, FeeSchedule, PrecompiledContracts or chain .conf, and OpCode's gas functions only in comments. **Pending for dev-node:** GT-3 rows 1-10b, forge's and beacon's GT-3 signatures, §B row 13)*
   - [forge] checks that S4's diff touches no `EvmConfig` builder, `FeeSchedule`, `PrecompiledContracts.getContracts` or chain `.conf`, and that F06 and F09 are unchanged (forge-6).
-- [ ] T098 [US2] M07 and M08 pass under 512 MB, and M15 (c)'s allocated bytes per CALL do not depend on the input size; a dependence fails S4. **S8 re-judged** at S4's tip. GT-4: §B rows 4, 6, 12, 15 and 16
-- [ ] T099 S4 exit: `testEssential` once and `sbt formatCheck` green; the PR merged
+- [ ] T098 [US2] M07 and M08 pass under 512 MB, and M15 (c)'s allocated bytes per CALL do not depend on the input size; a dependence fails S4. **S8 re-judged** at S4's tip. GT-4: §B rows 4, 6, 12, 15 and 16 *(Local part done 2026-12-03: M07 and M08 PASS under -Xmx512m, heap at GC <= 91 MB (§B row 15); M15 (c) per CALL 1 KiB vs 1 MiB: ETH Osaka 14,650 / 14,654, ETC Olympia 14,320 / 14,344, ETC EIP-150 12,320 / 12,320 (§B row 16). **Pending for dev-node:** S8 re-judged at S4's tip, GT-4 §B rows 4, 6 and 12)*
+- [ ] T099 S4 exit: `testEssential` once and `sbt formatCheck` green; the PR merged *(testEssential once at f7f06988c5: 13,929 root, 59, 11, 80 and 208, 0 failed (3 canceled), 17 min 47 s; formatCheck green at 9f30e1b68d. The merge is not this task's: no PR opened)*
 
 **Checkpoint**: MSTORE, MLOAD, MCOPY, the copy opcodes and RETURN copy nothing O(memory) (G-6), and consensus outputs are
 unchanged.

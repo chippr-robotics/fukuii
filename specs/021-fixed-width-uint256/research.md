@@ -968,9 +968,15 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 11 | `ProgramState` copy and gas `BigInt`: share of interpreter allocation (R-17) | | | | | |
 | 12 | `Memory`: share of interpreter allocation (copy-on-store until S4; escaped copies after) (R-11) | | | | | |
 | 13 | GT-3 rows 1–10b: pass / fail, with the run reference (10b from S1 on) | — | | | | |
-| 14 | S4 memory differential: sequences / operations / differences / wall time | — | — | — | — | |
-| 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | | |
-| 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | | |
+| 14 | S4 memory differential: sequences / operations / differences / wall time | — | — | — | — | 10⁶ / 32,496,204 / 0 / 1,330 s on 4 cores, heap check after every op (`MemoryDifferentialFullSpec`, at a3e68f39a5) |
+| 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | not taken (the immutable class's lazy tail passed both in hive) | PASS, Berlin and Istanbul cases; heap at GC ≤ 91 MB and ≤ 78 MB, 128 MB committed (`-Xmx512m`, hive's flags; JDK 21, so `-XX:-ReduceAllocationMerges` ignored) |
+| 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | ETH Osaka 16,513 / 15,830; ETC Olympia 15,727 / 15,357; ETC EIP-150 13,409 / 13,352 (a slice). CREATE over STOP initcode, 1 KiB / 1 MiB (48 KiB at Spiral), not gated: ETH Frontier 14,379 / 14,349; ETC Mystique 15,618 / 15,618; ETC Spiral 15,857 / 15,977 | ETH Osaka 14,650 / 14,654; ETC Olympia 14,320 / 14,344; ETC EIP-150 12,320 / 12,320: no dependence. CREATE, not gated (owned initcode, RP-5 §7.2): ETH Frontier 14,294 / 1,061,827; ETC Mystique 15,356 / 1,062,908; ETC Spiral 15,636 / 63,884 (`MemoryAllocationSpec`, VM level) |
+
+*(T097, T098, 2026-12-03, at S4's tip.)* Rows 14–16's S4 cells were measured locally. Row 16 is measured at the VM
+level by `MemoryAllocationSpec` (per-thread allocated bytes of a frame running the loop, two loop counts, the difference
+over the count difference), not by the `m15-call-input-bt.json` bench fixture T087 names: a BlockchainTest fixture needs
+a signed transaction, a genesis whose hash links to the block, and the post-state roots computed by a reference client,
+and a VM-level figure isolates the CALL. Rows 4, 6, 7, 7b and 12 at S4's tip, GT-3 (row 13) and S8 are dev-node's.
 
 *(T039, 2026-12-01.)* Row 2's run: `sbt clean coverage "testOnly UInt256Spec UInt256DifferentialSpec
 UInt256GoldenBytesSpec OpCodeEdgeRowsSpec EtcOpCodeEdgeRowsSpec -- -l DifferentialTest -l AllocationTest" coverageReport`
