@@ -72,7 +72,7 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
   private val code = ByteString(0x60, 0x02, 0x60, 0x03, 0x01, 0x00)
 
   // PUSH1 0x02, PUSH1 0x00, MSTORE, PUSH1 0x00, STOP — writes the word 0x02 to memory offset 0,
-  // then a trailing PUSH1/STOP so a post-MSTORE step exists whose prevState.memory is non-empty.
+  // then a trailing PUSH1/STOP so a post-MSTORE step exists whose (pre-step, onStepStart) memory is non-empty.
   private val memoryWriteCode = ByteString(0x60, 0x02, 0x60, 0x00, 0x52, 0x60, 0x00, 0x00)
 
   private def runTopLevelCall(

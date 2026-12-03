@@ -301,6 +301,37 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
         case _                       => op.delta should be <= 7 // Stack.CheckpointWords
   }
 
+  // Spec 021 S4, RP-5 B10: the EIP-8037 checkpoint saves stack words only. Memory is a mutable buffer from S4, so an
+  // instruction with a state charge that wrote memory would keep its writes on the shortfall arm, which returns the
+  // pre-instruction state. So every instruction whose state-gas delta can be positive (the allow-list above, which the
+  // first B2 test shows is exactly the set that reports one) must touch no memory: not its size, not a byte. Checked
+  // on generated Amsterdam states with written memory, on the success arm and on the shortfall arm (little gas).
+  test("B10 the instructions with a state-gas delta (SSTORE, SELFDESTRUCT) touch no memory", UnitTest, VMTest) {
+    val amsterdamStates = getProgramStateGen(
+      stackGen = w04Stacks,
+      memGen = getMemoryGen(256),
+      evmConfig = ethAmsterdamConfig,
+      gasGen = w04Gas,
+      storageGen = getStorageGen(maxSize = 8, uint256Gen = getUInt256Gen(max = UInt256(8)))
+    )
+    var positive = 0
+    forAll(amsterdamStates, minSuccessful(200)) { generated =>
+      val funded = generated.withWorld(generated.world.saveAccount(generated.ownAddress, Account(balance = UInt256(1))))
+      for op <- CheckpointAllowList do
+        // its own stack and memory: `execute` changes both in place
+        val state = funded.withStack(funded.stack.snapshot()).withMemory(funded.memory.snapshot())
+        if op.stateGasDelta(state) > 0 then positive += 1
+        val before = state.memory.snapshot()
+        val out = op.execute(state)
+        withClue(s"$op (error ${out.error}): ") {
+          out.memory.size shouldBe before.size
+          out.memory shouldBe before
+          out.memory.toString shouldBe before.toString // the stored bytes too, not only the content
+        }
+    }
+    positive should be > 0 // not vacuous: some generated states charge state gas
+  }
+
   test("B2 SSTORE and SELFDESTRUCT consume exactly their delta, which is what the checkpoint saves", UnitTest, VMTest) {
     SSTORE.delta shouldBe 2
     SSTORE.alpha shouldBe 0

@@ -214,7 +214,9 @@ class CallOpFixture(val config: EvmConfig, val startState: MockWorldState):
 
     val baseStateIn: PS = ProgramState(vm, context, env).withStack(stack).withMemory(mem)
     val stateIn: PS = if toAlreadyAccessed then baseStateIn.addAccessedAddress(to) else baseStateIn
-    val stateOut: PS = op.execute(stateIn)
+    // Executed on a snapshot of the memory (spec 021 S4, T095): the buffer is changed in place, and `stateIn` must stay
+    // the pre-call state that the specs compute their expectations from.
+    val stateOut: PS = op.execute(stateIn.withMemory(stateIn.memory.snapshot()))
     val world: MockWorldState = stateOut.world
 
     val ownBalance: UInt256 = world.getBalance(env.ownerAddr)
