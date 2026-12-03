@@ -43,6 +43,7 @@ import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.mining.ifEthash
 import com.chipprbots.ethereum.consensus.pow.blocks.Ommers
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
+import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl
 import com.chipprbots.ethereum.consensus.pow.blocks.TimestampedBlockGenerator
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
@@ -89,6 +90,8 @@ class PoWPendingSourceRecommitSpec extends ScalaTestWithActorTestKit with AnyFla
     @volatile var clock: Long = 1000L
     @volatile var sameBlock: Boolean = false
     @volatile var failWith: Option[RuntimeException] = None
+    // what happens while a build runs, after the generator is entered: a head that moves under it (B-680)
+    @volatile var duringBuild: () => Unit = () => ()
     val calls = new ConcurrentLinkedQueue[Call]()
     // the name of the thread each build ran on (B-660)
     val threads = new ConcurrentLinkedQueue[String]()
@@ -102,6 +105,7 @@ class PoWPendingSourceRecommitSpec extends ScalaTestWithActorTestKit with AnyFla
     ): PendingBlockAndState =
       calls.add(Call(parent.header.number.value, transactions.size, at))
       threads.add(Thread.currentThread().getName)
+      duringBuild()
       failWith.foreach(fault => throw fault)
       val tag = if sameBlock then "same" else s"build ${built.incrementAndGet()}"
       val header = parent.header.copy(
@@ -232,7 +236,8 @@ class PoWPendingSourceRecommitSpec extends ScalaTestWithActorTestKit with AnyFla
         gap: FiniteDuration = 100.millis,
         withTopics: Boolean = true,
         builtInMinerRuns: Option[() => Boolean] = None,
-        sourceRuntime: IORuntime = runtime
+        sourceRuntime: IORuntime = runtime,
+        clock: () => Long = () => System.nanoTime()
     ): PoWPendingSource =
       mining.ifEthash[PoWPendingSource](ethash =>
         new PoWPendingSource(
@@ -249,6 +254,7 @@ class PoWPendingSourceRecommitSpec extends ScalaTestWithActorTestKit with AnyFla
           syncing = syncingProbe,
           pendingTxTopic = if withTopics then Some(txTopic) else None,
           pendingRefreshGap = gap,
+          nanoTime = clock,
           builtInMinerRuns = builtInMinerRuns
         )
       )(throw new IllegalStateException("the test mining is not Ethash"))
@@ -542,6 +548,318 @@ class PoWPendingSourceRecommitSpec extends ScalaTestWithActorTestKit with AnyFla
         pendingTransactions.expectNoMessage(300.millis)
         endpoint.posts shouldBe 0
     finally endpoint.stop()
+  }
+
+  // B-680: on the hash layout the head's generation never moves, so a build that ended on a head left meanwhile is kept
+  // as a good one. It is kept for the readers of `pending`, and is no new work: the notify URLs are told of the block
+  // built on the head there is.
+  it should "tell the notify URLs nothing of a template whose build ended on a head that was left, and tell of the next (B-680)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val endpoint = NotifyEndpoint.start()
+    try
+      new TestSetup:
+        override def notifyUrls: Seq[String] = Seq(endpoint.url)
+        val source: PoWPendingSource = newSource(withTopics = false)
+
+        // the head moves while the generator builds, once
+        def moveHeadOnce(): Unit =
+          generator.duringBuild = () => ()
+          blockchainWriter.save(first, Nil, weight, true)
+        generator.duringBuild = () => moveHeadOnce()
+        val begun: Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+        answerPools()
+        scala.concurrent.Await.result(begun, 10.seconds).isRight shouldBe true
+        calledWith shouldBe List((genesis.header.number.value, None))
+
+        // the block is kept for the readers of `pending`, and no one is told of it, however long they are given
+        peeked(source) shouldBe Some(ByteString("build 1"))
+        pendingTransactions.expectNoMessage(600.millis)
+        endpoint.posts shouldBe 0
+
+        // the next build is on the head there is, and it is told
+        val next: Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+        answerPools()
+        scala.concurrent.Await.result(next, 10.seconds).isRight shouldBe true
+        eventually(endpoint.posts shouldBe 1)
+        endpoint.bodies.head should include(sealhash(source))
+        peeked(source) shouldBe Some(ByteString("build 2"))
+        calledWith.map(_._1) shouldBe List(genesis.header.number.value, first.header.number.value)
+    finally endpoint.stop()
+  }
+
+  // B-681: core-geth's newWorkLoop reads the clock when a head comes, and every commit on it takes that timestamp
+  it should "build again with the head's first timestamp after the block was let go, and for another etherbase (B-681)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val source: PoWPendingSource = newSource(withTopics = false)
+    val etherbase: Address = Address("0x1234567890123456789012345678901234567890")
+
+    def readTemplate(): Either[String, PendingBlockAndState] =
+      val future: Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+      answerPools()
+      scala.concurrent.Await.result(future, 10.seconds)
+    def stamp: Option[Timestamp] = source.peek().map(_.block.header.unixTimestamp)
+
+    // the first block on the head takes the clock's second
+    generator.clock = 1000L
+    readTemplate().isRight shouldBe true
+    stamp shouldBe Some(Timestamp(1000L))
+
+    // the clock moves on and the block is let go (a reader found its state stale): the next is built with the head's
+    generator.clock = 1013L
+    source.discard(world)
+    source.peek() shouldBe None
+    readTemplate().isRight shouldBe true
+    stamp shouldBe Some(Timestamp(1000L))
+
+    // an operator sets another etherbase: the block is built for it, with the head's again
+    generator.clock = 1020L
+    coinbaseProvider.update(etherbase)
+    readTemplate().isRight shouldBe true
+    source.peek().map(_.block.header.beneficiary) shouldBe Some(etherbase.bytes)
+    stamp shouldBe Some(Timestamp(1000L))
+
+    calledWith shouldBe List(
+      (genesis.header.number.value, None),
+      (genesis.header.number.value, Some(Timestamp(1000L))),
+      (genesis.header.number.value, Some(Timestamp(1000L)))
+    )
+
+  it should "keep the head's timestamp through the recommits and refreshes, and take the clock's for a head that comes, a block it was built on before too (B-681)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val source: PoWPendingSource = newSource(gap = 100.millis)
+    awaitWatching()
+    generator.clock = 1000L
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("build 1")))
+    source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1000L))
+
+    // a new head: the clock's second, and a refresh of that block for a new transaction has it too
+    generator.clock = 1500L
+    importHead(first)
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("build 2")))
+    source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1500L))
+    generator.clock = 1520L
+    poolTxs = Seq(tx(0))
+    announce(tx(0))
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("build 3")))
+    source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1500L))
+
+    // the head is again the block the first was built on: it is a head that comes, and takes the clock's second, not
+    // the timestamp the first block on that block had
+    generator.clock = 1700L
+    importHead(genesis)
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("build 4")))
+    source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1700L))
+    calledWith shouldBe List(
+      (genesis.header.number.value, None),
+      (first.header.number.value, None),
+      (first.header.number.value, Some(Timestamp(1500L))),
+      (genesis.header.number.value, None)
+    )
+
+  // B-688: core-geth's worker.start sends startCh, whose handler takes the clock for the timestamp as a new head does, and
+  // commits a block at once
+  it should "take the clock's second again, and build at once, when the built-in miner is started (B-688)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val source: PoWPendingSource = newSource()
+    awaitWatching()
+    generator.clock = 1000L
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("build 1")))
+    source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1000L))
+
+    // `miner_start`, a long while after the head's first block: the clock has moved on
+    generator.clock = 1500L
+    source.minerStarted()
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("build 2")))
+    source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1500L))
+    calledWith shouldBe List((genesis.header.number.value, None), (genesis.header.number.value, None))
+
+    // that block is the one served, with no build of its own, and a refresh for a new transaction keeps its timestamp
+    source.work.unsafeRunSync().map(_.pendingBlock.block.header.extraData) shouldBe Right(ByteString("build 2"))
+    pendingTransactions.expectNoMessage(200.millis)
+    generator.clock = 1520L
+    poolTxs = Seq(tx(0))
+    announce(tx(0))
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("build 3")))
+    source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1500L))
+
+  it should "tell the notify URLs of the block built when the built-in miner is started (B-688)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val endpoint = NotifyEndpoint.start()
+    try
+      new TestSetup:
+        override def notifyUrls: Seq[String] = Seq(endpoint.url)
+        val source: PoWPendingSource = newSource()
+        awaitWatching()
+        generator.clock = 1000L
+        answerPools()
+        eventually(endpoint.posts shouldBe 1)
+
+        generator.clock = 1500L
+        source.minerStarted()
+        answerPools()
+        // the block of the clock's second is new work: a sealhash of its own
+        eventually(endpoint.posts shouldBe 2)
+        endpoint.bodies(1) should include(sealhash(source))
+        source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1500L))
+    finally endpoint.stop()
+  }
+
+  // B-688: a node with notify URLs gives work to the miners that listen to them once it has an etherbase to give it for: the
+  // start of a worker for them
+  it should "take the clock's second again, and push the new block, when an etherbase makes a node with notify URLs push its work (B-688)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val endpoint = NotifyEndpoint.start()
+    try
+      new TestSetup:
+        override def notifyUrls: Seq[String] = Seq(endpoint.url)
+        override lazy val coinbaseProvider: CoinbaseProvider =
+          new CoinbaseProvider(MiningConfig.DefaultCoinbase, initiallyChosen = false)
+        val etherbase: Address = Address("0x1234567890123456789012345678901234567890")
+        val source: PoWPendingSource = newSource()
+        awaitWatching()
+        generator.clock = 1000L
+        answerPools()
+        eventually(peeked(source) shouldBe Some(ByteString("build 1")))
+        // no etherbase: no work is pushed, and a call that sets none begins nothing
+        source.servingWork shouldBe false
+        source.etherbaseChanged()
+        pendingTransactions.expectNoMessage(400.millis)
+        endpoint.posts shouldBe 0
+
+        // `miner_setEtherbase`: the node pushes its work now, with the clock's second
+        generator.clock = 1500L
+        coinbaseProvider.update(etherbase)
+        source.etherbaseChanged()
+        answerPools()
+        eventually(endpoint.posts shouldBe 1)
+        source.servingWork shouldBe true
+        source.peek().map(_.block.header.unixTimestamp) shouldBe Some(Timestamp(1500L))
+        source.peek().map(_.block.header.beneficiary) shouldBe Some(etherbase.bytes)
+        endpoint.bodies.head should include(sealhash(source))
+
+        // another call, with the node pushing already: nothing is begun
+        source.etherbaseChanged()
+        pendingTransactions.expectNoMessage(400.millis)
+        calledWith shouldBe List((genesis.header.number.value, None), (genesis.header.number.value, None))
+    finally endpoint.stop()
+  }
+
+  it should "build nothing for an etherbase on a node with no notify URLs, and give the next reader the head's timestamp (B-688, B-681)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val etherbase: Address = Address("0x1234567890123456789012345678901234567890")
+    val source: PoWPendingSource = newSource()
+    awaitWatching()
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("build 1")))
+
+    // no notify URLs: an etherbase is not the start of a worker, and the block is built for it by the next reader, with
+    // the head's timestamp
+    generator.clock = 1500L
+    coinbaseProvider.update(etherbase)
+    source.etherbaseChanged()
+    pendingTransactions.expectNoMessage(400.millis)
+    generator.calls.size shouldBe 1
+    val read: Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+    answerPools()
+    scala.concurrent.Await.result(read, 10.seconds).isRight shouldBe true
+    calledWith shouldBe List((genesis.header.number.value, None), (genesis.header.number.value, Some(Timestamp(1000L))))
+
+  // B-688: a miner that reads eth_getWork when none was served for its window is the start of work to serve; a miner that
+  // comes while one works is given the block as it is. The clock is the test's.
+  it should "give a miner that comes when none was served the clock's second, and one that comes while a miner works the block as it is (B-688)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    var nanos: Long = 0L
+    val source: PoWPendingSource = newSource(withTopics = false, clock = () => nanos)
+    def built(): Unit =
+      val read: Future[Either[String, PendingBlockAndState]] = source.work.unsafeToFuture()
+      answerPools()
+      scala.concurrent.Await.result(read, 10.seconds).isRight shouldBe true
+    def served(): Option[ByteString] =
+      source.work.unsafeRunSync().toOption.map(_.pendingBlock.block.header.extraData)
+    def stamp: Option[Timestamp] = source.peek().map(_.block.header.unixTimestamp)
+
+    // the first block on the head, built for a reader of `pending`
+    generator.clock = 1000L
+    val firstRead: Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+    answerPools()
+    scala.concurrent.Await.result(firstRead, 10.seconds).isRight shouldBe true
+    stamp shouldBe Some(Timestamp(1000L))
+
+    // a minute on, the first miner comes: the head's timestamp is a minute old, and the block it is given has the clock's
+    nanos += 60.seconds.toNanos
+    generator.clock = 1060L
+    source.minerActive(30.seconds)
+    built()
+    stamp shouldBe Some(Timestamp(1060L))
+
+    // ten seconds on, within the miner's window, it comes again: the block as it is, and nothing is built
+    nanos += 10.seconds.toNanos
+    generator.clock = 1070L
+    source.minerActive(30.seconds)
+    served() shouldBe Some(ByteString("build 2"))
+    pendingTransactions.expectNoMessage(200.millis)
+    generator.calls.size shouldBe 2
+
+    // it is gone for longer than its window, and comes back: the clock's second again
+    nanos += 60.seconds.toNanos
+    generator.clock = 1130L
+    source.minerActive(30.seconds)
+    built()
+    stamp shouldBe Some(Timestamp(1130L))
+    calledWith shouldBe List(
+      (genesis.header.number.value, None),
+      (genesis.header.number.value, None),
+      (genesis.header.number.value, None)
+    )
+
+  it should "leave a timestamp fixed less than a second ago to the miner that comes, as it is the clock's second already (B-688)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    var nanos: Long = 0L
+    val source: PoWPendingSource = newSource(withTopics = false, clock = () => nanos)
+    generator.clock = 1000L
+    val firstRead: Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+    answerPools()
+    scala.concurrent.Await.result(firstRead, 10.seconds).isRight shouldBe true
+
+    nanos += 500.millis.toNanos
+    generator.clock = 1001L
+    source.minerActive(30.seconds)
+    source.work.unsafeRunSync().toOption.map(_.pendingBlock.block.header.extraData) shouldBe Some(ByteString("build 1"))
+    pendingTransactions.expectNoMessage(200.millis)
+    generator.calls.size shouldBe 1
+
+  // B-679: the generator's bound for the works of a block number assumes no build is made more often than this
+  it should "make no build for new transactions more often than the bound for the works of a number assumes (B-679)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    PoWPendingSource.PendingRefreshGap.toMillis should be >= PoWBlockGeneratorImpl.ShortestBuildGap.toMillis
+    PoWPendingSource.MinRecommitInterval.toMillis should be >= PoWBlockGeneratorImpl.ShortestBuildGap.toMillis
   }
 
   it should "tell the notify URLs once for a sealhash: a template built again to the same header is not told again (B-642)" taggedAs (

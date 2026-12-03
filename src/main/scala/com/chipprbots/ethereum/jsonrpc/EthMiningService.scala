@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.consensus.mining.ifEthash
 import com.chipprbots.ethereum.consensus.pow.EthashUtils
 import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
 import com.chipprbots.ethereum.consensus.pow.WorkNotifier
+import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl
 import com.chipprbots.ethereum.consensus.pow.miners.MinerProtocol
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Address
@@ -44,8 +45,11 @@ object EthMiningService:
     */
   val NoWorkYet: String = "no mining work available yet"
 
-  /** The coinbase of a pending block built while no etherbase is set (B-648): work for it is refused. */
-  private[jsonrpc] val ZeroCoinbase: ByteString = ByteString(new Array[Byte](20))
+  /** The coinbase of a pending block built while no etherbase is set (B-648): work for it is refused. The generator
+    * keeps no work for such a block (B-678), so a solution for it finds none; the refusal in `eth_submitWork` is for a
+    * generator that does.
+    */
+  private[jsonrpc] val ZeroCoinbase: ByteString = PoWBlockGeneratorImpl.ZeroCoinbase
 
   /** Why there is no work on a node with no etherbase (B-648): core-geth's "Refusing to mine without etherbase", in the
     * words of this node's two ways of setting one. Logged, not sent: the pool is told [[NoWorkYet]].
@@ -240,7 +244,8 @@ class EthMiningService(
         ethash.blockGenerator.getPrepared(req.powHeaderHash) match
           case Some(pendingBlock) if pendingBlock.block.header.beneficiary == EthMiningService.ZeroCoinbase =>
             // a pending block built while no etherbase was set pays the zero address; it is never handed out as work,
-            // and core-geth's works map holds only blocks its miner sealed for an etherbase (forge review of B-652)
+            // and core-geth's works map holds only blocks its miner sealed for an etherbase (forge review of B-652).
+            // The node's generator keeps no work for one (B-678): this refusal is for a generator that does
             log.warn(
               "Work submitted for block {} with no etherbase (sealhash {}): refused",
               pendingBlock.block.header.number,
@@ -342,6 +347,8 @@ class EthMiningService(
         if !ethash.hasInternalMiner then Left(noInternalMiner(ethash))
         else
           ethash.sendMiner(MinerProtocol.StartMining)
+          // core-geth's worker.start: the clock's timestamp for the template, and a block built at once (B-688)
+          pendingSource.minerStarted()
           log.info("Mining started via RPC")
           Right(StartMinerResponse(true))
       }
@@ -392,6 +399,8 @@ class EthMiningService(
   def setEtherbase(req: SetEtherbaseRequest): ServiceResponse[SetEtherbaseResponse] =
     ifEthash(req) { request =>
       coinbaseProvider.update(request.address)
+      // a node with notify URLs that now has an etherbase begins to push its work: the start of a worker (B-688)
+      pendingSource.etherbaseChanged()
       log.info("Updated miner coinbase to {}", request.address)
       SetEtherbaseResponse(success = true)
     }

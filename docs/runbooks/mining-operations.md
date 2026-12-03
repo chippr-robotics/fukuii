@@ -316,6 +316,14 @@ worker (`miner/worker.go`) builds it:
   polls), the transactions the pool takes in are built into the pending block, on the same head with the same timestamp,
   so that readers of `pending` see them (core-geth applies each batch to its pending block when it is not sealing). A
   build is the whole block over, so this happens at most once in 500 ms.
+- **One timestamp for each head.** As core-geth's `newWorkLoop`, which reads the clock when a head comes and hands that
+  `timestamp` to every commit on it, the first block built on a head fixes the timestamp (and so the difficulty) of every
+  later block built on it, whatever the reason: new transactions, a recommit, the block let go (below), or a new
+  etherbase from `miner_setEtherbase`. A head that comes takes the clock's second again, and so does work serving when it
+  begins, as core-geth's worker does when it starts: `miner_start`, a `miner_setEtherbase` that makes a node with
+  `mining.notify-urls` push its work, and the first `eth_getWork` after none was read for `miner-active-timeout`. The
+  block is then built again at once (if the head's timestamp is a second old or more, for `eth_getWork`), and the notify
+  URLs are told of it. A timestamp is never at or before its parent's: it is raised to one second past it.
 - **Not while the node is syncing.** As core-geth's `commitWork`, no template is built while the sync controller says the
   node is syncing (`eth_syncing`). The last block is then let go, as it is stale and holds the state it was built on, and
   `pending` answers `null` (`-32000 pending state is not available` for the methods that read state) at once, with no
@@ -331,8 +339,13 @@ worker (`miner/worker.go`) builds it:
 
 `eth_submitWork` finds the work by its header hash for as long as a solution for it can be taken: until the work being
 made is `mining.stale-threshold` blocks above it (core-geth's `works` map is cut by block number, not by count), however
-many times each head was built again. A solution that fails the Ethash seal answers `false` and takes nothing from the
-work. A valid solution sent again answers `true` and is imported once; `pow_blocks_mined_total` counts a sealhash once.
+many times each head was built again. Only a head that has stood for more than ten minutes reaches a safety bound of 1201
+works for one block number, and then its oldest are let go, and no other number's. A backstop on the whole (1201 plus 121
+for each other block of the window: 2048 at the default threshold) is reached only where blocks have been far slower than
+a minute for the whole window; it takes the oldest blocks' excess first, down to 121 works each, never the head's own,
+and logs a warning once when it begins to. No work is kept for a block that pays
+the zero address, which is what the node builds while it has no etherbase. A solution that fails the Ethash seal answers
+`false` and takes nothing from the work. A valid solution sent again answers `true` and is imported once; `pow_blocks_mined_total` counts a sealhash once.
 
 ### Submit Hashrate
 

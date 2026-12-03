@@ -31,6 +31,7 @@ import com.chipprbots.ethereum.consensus.pow.blocks.TimestampedBlockGenerator
 import com.chipprbots.ethereum.consensus.pow.miners.SettledHeadBuild
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
+import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.SignedTransaction
@@ -59,6 +60,15 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *     were announced since the template began, with the template's timestamp and so its difficulty (B-627). While it
   *     is not it is done so that a reader of `pending` sees them (core-geth's `mainLoop` applies each batch to its
   *     pending block), at most once in [[PoWPendingSource.PendingRefreshGap]] (B-650);
+  *   - every block built on a head has the timestamp of the first (B-681): core-geth's `newWorkLoop` reads the clock
+  *     when a head comes (or the worker starts) and hands that `timestamp` to every commit on it, so that the template
+  *     built again for new transactions, after the block was let go (B-659) or for another etherbase, and the one a
+  *     reader builds, all have the first's difficulty. A new head takes the clock's second, and no block is dated at or
+  *     before its parent (B-671);
+  *   - the clock's second is taken again when work serving begins (B-688), as core-geth's worker does on `startCh`:
+  *     when the built-in miner is started (`miner_start`), when `miner_setEtherbase` makes a node with notify URLs push
+  *     its work, and when a miner reads `eth_getWork` where none was served for `miner-active-timeout` (and the head's
+  *     timestamp is a second old or more). The block kept is then built again, and the notify URLs are told of it;
   *   - a build that fails is remembered for a second, for the head it was made on, so that the readers that come
   *     meanwhile are answered as it was and do not each begin one that fails the same way (B-644);
   *   - the work notifiers (`mining.notify-urls`) are told of each new template, once (`notifyWork` runs when new work
@@ -153,17 +163,38 @@ final class PoWPendingSource(
   // when an external miner was last given work, and for how long it counts as active
   private val minerSeen = new AtomicReference[Option[PoWPendingSource.MinerSeen]](None)
 
-  /** An `eth_getWork` was answered: a miner works on the template, for `activeFor`. */
+  // The timestamp of the first block built on the head, core-geth's `timestamp` of `newWorkLoop` (B-681): set when a
+  // head comes and by the first build on it, and kept through every build on that head, whatever the reason (the block
+  // let go, the etherbase changed, new transactions, the recommit). It is the timestamp the generator gave the first
+  // block, so one already past its parent's (B-671).
+  private val headTimestamp = new AtomicReference[Option[PoWPendingSource.HeadTimestamp]](None)
+
+  // How many times work serving began since the source did (B-688): the miner was started, an etherbase made the node
+  // push its work, a miner came when none was served. A block built under an earlier count is not the one to serve
+  // (see isCurrent), and the head's timestamp of an earlier count is not taken.
+  private val workStarts = new AtomicLong(0L)
+
+  /** An `eth_getWork` was answered: a miner works on the template, for `activeFor`. A miner that comes when work was
+    * not served (the first one, or the first after the last one's `activeFor` lapsed) begins the serving, as the start
+    * of core-geth's worker does (B-688): the template it is given has the clock's timestamp, and not the one of the
+    * head's first block, however long ago that was (see [[refreshStaleTimestamp]]).
+    */
   override def minerActive(activeFor: FiniteDuration): Unit =
-    minerSeen.set(Some(PoWPendingSource.MinerSeen(nanoTime(), activeFor)))
+    val now = nanoTime()
+    // atomic, so that of two miners that come together only the first finds none served
+    val before = minerSeen.getAndSet(Some(PoWPendingSource.MinerSeen(now, activeFor)))
+    if !(servedWithoutPolling || before.exists(seen => now - seen.at < seen.window.toNanos)) then
+      refreshStaleTimestamp(now)
 
   /** Whether work is served, core-geth's `isRunning`: the built-in miner is mining, an external miner has been given
     * work lately (`eth_getWork`), or the node pushes its work to `mining.notify-urls` (B-672).
     */
   private[jsonrpc] def servingWork: Boolean =
-    pushesWork ||
-      builtInMinerRuns.fold(ethash.hasInternalMiner && PoWMiningMetrics.isMinerRunning)(runs => runs()) ||
-      minerSeen.get.exists(seen => nanoTime() - seen.at < seen.window.toNanos)
+    servedWithoutPolling || minerSeen.get.exists(seen => nanoTime() - seen.at < seen.window.toNanos)
+
+  // work is served whether or not a miner reads `eth_getWork`: the built-in miner mines, or the node pushes its work
+  private def servedWithoutPolling: Boolean =
+    pushesWork || builtInMinerRuns.fold(ethash.hasInternalMiner && PoWMiningMetrics.isMinerRunning)(runs => runs())
 
   /** Whether the node pushes the work it makes to miners that never read `eth_getWork` (B-672): it has notify URLs and
     * an etherbase to give work for. core-geth's `notifyWork` posts each new work to its `--miner.notify` endpoints, the
@@ -179,12 +210,54 @@ final class PoWPendingSource(
     */
   def etherbase: Option[Address] = coinbaseProvider.ownBlocksEtherbase(miningEnabled = false)
 
+  // whether the node pushed its work when it started, or when an etherbase was last set: that beginning is the start of
+  // a worker for the miners that only listen to the notify URLs (B-688)
+  private val wasPushing = new AtomicBoolean(pushesWork)
+
   // the coinbase of the pending block: the etherbase, else the zero address (core-geth's snapshot has a coinbase only
   // when it mines)
   private def pendingCoinbase: Address = etherbase.getOrElse(Address(0))
 
-  // the block built for an etherbase is not the one to serve once the etherbase is another (miner_setEtherbase)
-  override protected def isCurrent(built: Built): Boolean = built.madeFor.forall(_ == pendingCoinbase)
+  // the block built for an etherbase is not the one to serve once the etherbase is another (miner_setEtherbase), nor
+  // once work serving began again (B-688)
+  override protected def isCurrent(built: Built): Boolean =
+    built.madeFor.forall(_ == pendingCoinbase) && built.epoch == workStarts.get
+
+  /** `miner_start` (B-688): core-geth's `worker.start` sends `startCh`, whose handler is that of a new head: the
+    * clock's timestamp and a commit at once. So here: the head's timestamp is not taken again, the block kept is not
+    * the one to serve, and a block is built, and told to the work notifiers.
+    */
+  override def minerStarted(): Unit = workStarted()
+
+  /** `miner_setEtherbase` (B-688): where it makes a node with `mining.notify-urls` push its work, for want of an
+    * etherbase until now, that is the start of a worker for the miners that listen to the URLs, and it is as
+    * `miner_start`. An etherbase set on a node that served work already changes the block's coinbase only, with the
+    * head's timestamp (B-681), as it does in core-geth.
+    */
+  override def etherbaseChanged(): Unit =
+    val pushes = pushesWork
+    if wasPushing.getAndSet(pushes) != pushes && pushes then workStarted()
+
+  // The start of the worker: the count moves, and with it the head's timestamp is no longer the one to take, and the
+  // block kept is no longer the one to serve; the build on the head is begun, and takes the clock's second.
+  private def workStarted(): Unit =
+    workStarts.incrementAndGet()
+    headMoved()
+
+  /** The clock's second for the block a miner is given, when it comes to a source that served none (B-688). The count
+    * moves, so that the head's timestamp is not taken and the block built with it is not the one to serve, unless that
+    * timestamp was fixed less than [[PoWPendingSource.TimestampStaleAfter]] ago: it is then the clock's second as it
+    * is, and a block built again would carry it. The build is the call for work that follows, which waits for it.
+    */
+  private def refreshStaleTimestamp(now: Long): Unit =
+    val epoch = workStarts.get
+    val stale = headTimestamp.get
+      .filter(_.epoch == epoch)
+      .exists(h => now - h.fixedAt >= PoWPendingSource.TimestampStaleAfter.toNanos)
+    // the count is moved from the one read, so that of two miners that come together only one moves it
+    if stale then
+      workStarts.compareAndSet(epoch, epoch + 1)
+      ()
 
   // core-geth's commitWork returns early while the downloader syncs: no build is begun, for a head or for a reader, and
   // the block kept is let go (B-640, B-657)
@@ -193,26 +266,31 @@ final class PoWPendingSource(
 
   override protected def refusalDropsLastBlock: Boolean = true
 
-  protected def build: IO[Either[String, Built]] = buildOnTheHead(reuseTimestamp = false, announce = true)
+  // a block for a reader, or for a head: it is told to the work notifiers
+  protected def build: IO[Either[String, Built]] = buildOnTheHead(announce = true)
 
-  // core-geth's recommit builds again with the timestamp of the head; the block is told to the work notifiers only where
-  // work is served, and is otherwise made for the readers of `pending`
+  // core-geth's recommit; the block is told to the work notifiers only where work is served, and is otherwise made for
+  // the readers of `pending`
   override protected def rebuild: IO[Either[String, Built]] =
-    IO.defer(buildOnTheHead(reuseTimestamp = true, announce = servingWork))
+    IO.defer(buildOnTheHead(announce = servingWork))
 
-  private def buildOnTheHead(reuseTimestamp: Boolean, announce: Boolean): IO[Either[String, Built]] =
+  // Every block built on a head takes the head's timestamp once there is one, as every commit of core-geth's
+  // `newWorkLoop` does (B-681): a block built again after `discard` or an etherbase change took the clock's second, and
+  // so a difficulty other than the one the miners were given.
+  private def buildOnTheHead(announce: Boolean): IO[Either[String, Built]] =
     IO.defer {
       // read before the pool is asked: a transaction announced after it may not be in this block
       val mark = newTxs.get
+      // read before the head's timestamp is: the timestamp of an earlier count is not used (B-688)
+      val epoch = workStarts.get
       settledHead { parent =>
         // read as the build begins: SettledHeadBuild keeps the build only if the head is still on this generation
         val generation = blockchainReader.headGeneration
         val coinbase = pendingCoinbase
-        // the timestamp of the block last built on this head, for a block built on it again
+        // the timestamp of the first block built on this head since work serving began, if one was; the generator raises
+        // it to past the parent's where it is not (B-671), which the one it gave the first block is already
         val timestamp: Option[Timestamp] =
-          if reuseTimestamp then
-            lastBuilt.filter(_.parent == parent.hash).map(_.block.pendingBlock.block.header.unixTimestamp)
-          else None
+          headTimestamp.get.filter(h => h.parent == parent.hash && h.epoch == epoch).map(_.at)
         // the ommers and the transactions are those of the parent the build is made on (forge)
         (getOmmersFromPool(parent.hash.value), getTransactionsFromPool).parTupled.flatMap { case (ommers, pendingTxs) =>
           // The build executes the block and reads the node's stores, and waits on them (the state layers' locks, the
@@ -227,9 +305,36 @@ final class PoWPendingSource(
           )
         }
       }.map(_.map { case (parent, (generation, coinbase, block)) =>
-        Built(parent.hash, generation, block, madeFor = Some(coinbase), poolMark = mark, announce = announce)
+        // only a block kept fixes the head's timestamp: the first one kept on it, the clock's, and the others its own
+        fixTimestamp(parent.hash, block.pendingBlock.block.header.unixTimestamp, epoch)
+        Built(
+          parent.hash,
+          generation,
+          block,
+          madeFor = Some(coinbase),
+          poolMark = mark,
+          announce = announce,
+          epoch = epoch
+        )
       })
     }
+
+  // The head `parent` has the timestamp `at` for every block built on it from now on, under the count `epoch`, unless it
+  // has one already: one of the same count or a later is kept, so that a build begun before work serving began and ended
+  // after it does not give the old timestamp back (B-688).
+  private def fixTimestamp(parent: BlockHash, at: Timestamp, epoch: Long): Unit =
+    headTimestamp.updateAndGet(
+      _.filter(h => h.parent == parent && h.epoch >= epoch)
+        .orElse(Some(PoWPendingSource.HeadTimestamp(parent, at, epoch, nanoTime())))
+    )
+    ()
+
+  /** The importer told of a new head, or the source began: the next block built is the first on a head, and takes the
+    * clock's second (core-geth's `newWorkLoop` reads the clock when a head comes), and the build on it begins.
+    */
+  private def newHead(): Unit =
+    headTimestamp.set(None)
+    headMoved()
 
   // with the timestamp given, where the generator can take one, and the clock's otherwise
   private def generate(
@@ -345,10 +450,10 @@ final class PoWPendingSource(
   // (a test kit's, which refuses top-level actors from outside) both allow
   blockTopic.foreach { topic =>
     system.toTyped.systemActorOf(
-      PoWPendingSource.HeadWatcher(topic, () => headMoved()),
+      PoWPendingSource.HeadWatcher(topic, () => newHead()),
       s"pow-pending-source-heads-${java.util.UUID.randomUUID()}"
     )
-    headMoved()
+    newHead()
   }
 
 object PoWPendingSource:
@@ -375,6 +480,17 @@ object PoWPendingSource:
 
   /** An external miner was given work at `at` (the source's clock), and counts as active for `window`. */
   final private[jsonrpc] case class MinerSeen(at: Long, window: FiniteDuration)
+
+  /** The timestamp `at` of the first block built on the head `parent` since work serving began for the `epoch`th time,
+    * which every block built on it takes (B-681, B-688); `fixedAt` is when it was fixed, by the source's clock.
+    */
+  final private[jsonrpc] case class HeadTimestamp(parent: BlockHash, at: Timestamp, epoch: Long, fixedAt: Long)
+
+  /** How old the head's timestamp is when a miner comes to a source that served none before it is let go for the
+    * clock's (B-688). The timestamps are whole seconds: one fixed less than a second ago is the clock's second, bar the
+    * turn of it, and no block built again would carry another.
+    */
+  val TimestampStaleAfter: FiniteDuration = 1.second
 
   /** Tells `onTx` of each transaction the pool takes in. */
   private[jsonrpc] object TxWatcher:

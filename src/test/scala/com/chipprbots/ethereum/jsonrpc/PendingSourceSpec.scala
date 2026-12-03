@@ -259,6 +259,25 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers with Eventually:
     source.pending() shouldBe None
     told.get shouldBe 2
 
+  // B-680: on the hash layout the head's generation never moves, so a build that ended on a head left meanwhile is kept
+  // by the build as a good one; it is no new template, and is not told of
+  it should "not tell of a block whose build ended on a head that was left, and tell of the one built on the head there is (B-680)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Setup(buildTime = 300.millis):
+    val read: scala.concurrent.Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+    // the build has read the head it builds on
+    eventually(builds.get shouldBe 1)
+    moveHead()
+    // the caller that began it is given its block, which is on the head that was left, and no one is told of it
+    scala.concurrent.Await.result(read, 5.seconds).isRight shouldBe true
+    told.get shouldBe 0
+
+    // the next reader is given the block of the head there is, and that is told of
+    source.pending().isDefined shouldBe true
+    builds.get shouldBe 2
+    told.get shouldBe 1
+
   // B-652: core-geth's pending snapshot, which `pending()` is none before the first build and is never none after
   "A source that serves its last block" should "answer none before its first block is built, and build it for a reader" taggedAs (
     UnitTest,
@@ -375,7 +394,8 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers with Eventually:
     // one more build, on the head the first did not see: the two that were told while it ran are one
     eventually(peeked shouldBe Some(ByteString("build 2")))
     builds.get shouldBe 2
-    told.get shouldBe 2
+    // and it is the only one told of: the first ended on the head that moved during it (B-680)
+    eventually(told.get shouldBe 1)
     source.pending().map(_.pendingBlock.block.header.number) shouldBe
       Some(blockchainReader.getBestBlockHeader.map(_.number + 1).get)
 
