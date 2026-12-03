@@ -19,6 +19,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgress
 import com.chipprbots.ethereum.consensus.engine.PoSBlockHeaderValidator
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
+import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
@@ -432,6 +433,58 @@ private[snap] trait PivotSelector
         )
       None
 
+  /** The give-up of the wait for a peer to choose a pivot from (no SNAP peer with a height): into dormancy, as
+    * [[checkBootstrapRetryTimeout]], unless there is nothing to sync from at all ([[nothingToSnapFrom]]). Then SNAP
+    * hands the node to regular sync on the chain it holds (B-656): with no peer, or only peers no further on than this
+    * node (a private chain, two fresh nodes of a private net), SNAP waited for good, its status said syncing, and the
+    * node never mined nor gave `eth_getWork`; a block mined meanwhile had no importer. core-geth starts no download
+    * then (`eth/sync.go` `nextSyncOp`: no peer with more total difficulty) and mines on its genesis. Regular sync with
+    * no peer ahead says it is not syncing, so the built-in miner and `eth_getWork` run, and the blocks mined are
+    * imported.
+    */
+  private[snap] def giveUpWaitingForPeers(context: String): Option[Behavior[Command]] =
+    if bootstrapRetryCount >= MaxBootstrapRetries && nothingToSnapFrom() then Some(standDownToRegularSync(context))
+    else checkBootstrapRetryTimeout(context)
+
+  /** Whether SNAP has nothing to do on this node (B-656): a proof-of-work chain; SNAP holds nothing here (no pivot
+    * committed or saved, accounts not complete, no header bootstrap target) and was not started to get past a stuck
+    * regular sync (no pivot floor), for a branch (no branch requirement), or toward a bootstrap checkpoint, all of
+    * which say the chain is further on than this node; the node holds its head block and the head's state, so regular
+    * sync can build on it; and no handshaked peer is ahead of the head, by block or by total difficulty
+    * ([[PivotSelector.noPeerAhead]]). Any peer ahead, snap-capable or not, keeps SNAP waiting as before.
+    */
+  private[snap] def nothingToSnapFrom(): Boolean =
+    val appState = stateIngest.appState
+    val reader = stateIngest.chainReader
+    val snapHoldsNothing =
+      pivotBlock.isEmpty && appState.getSnapSyncPivotBlock().isEmpty && !accountsComplete &&
+        !appState.isSnapSyncAccountsComplete() && appState.getSnapSyncBootstrapTarget().isEmpty
+    val chainNotKnownFurther =
+      minPivotHint <= 0 && appState.getBootstrapPivotBlock() <= 0 &&
+        scala.util.Try(appState.getPivotOnBranch()).toOption.flatten.isEmpty
+    !isPoSChain && snapHoldsNothing && chainNotKnownFurther &&
+    reader.getBestBlock.exists { head =>
+      reader.holdsStateOf(head.header) &&
+      PivotSelector.noPeerAhead(
+        handshakedPeers.values.map(_.peerInfo),
+        head.header.number.value,
+        reader.getChainWeightByHash(head.header.hash)
+      )
+    }
+
+  private def standDownToRegularSync(context: String): Behavior[Command] =
+    val head = stateIngest.appState.getBestBlockNumber()
+    ctx.log.warn(
+      s"[SNAP] Nothing to sync from after $bootstrapRetryCount pivot attempts ($context): no peer is ahead of this " +
+        s"node's head (block $head, ${handshakedPeers.size} peer(s) connected) and SNAP holds nothing here. Handing " +
+        "over to regular sync on the chain this node holds: it mines and gives work, and it follows any peer that " +
+        "comes with a heavier chain by importing blocks (B-656). For SNAP on a network whose peers are slow to come, " +
+        "set a bootstrap checkpoint (sync.bootstrap-checkpoints)."
+    )
+    timers.cancel(BootstrapCheckKey)
+    syncController ! Done
+    bootstrapping()
+
   def currentNetworkBestFromSnapPeers(): Option[BigInt] =
     val bootstrapPivotBlock = stateIngest.appState.getBootstrapPivotBlock()
     // Peers whose STATUS hasn't arrived yet have maxBlockNumber=0 — exclude them, otherwise
@@ -759,7 +812,7 @@ private[snap] trait PivotSelector
           break(bootstrapping())
         case LocalPivot =>
           bootstrapRetryCount += 1
-          checkBootstrapRetryTimeout("no peers, network height unknown") match
+          giveUpWaitingForPeers("no peers, network height unknown") match
             case Some(b) => break(b); case None =>
           val delay = bootstrapRetryDelay
           ctx.log.warn(
@@ -845,7 +898,7 @@ private[snap] trait PivotSelector
         case LocalPivot =>
           // No peers available - schedule retry with backoff
           bootstrapRetryCount += 1
-          checkBootstrapRetryTimeout("no peers for pivot selection") match
+          giveUpWaitingForPeers("no peers for pivot selection") match
             case Some(b) => break(b); case None =>
           val delay = bootstrapRetryDelay
           ctx.log.warn(s"No peers available for pivot selection. Retrying in $delay (attempt $bootstrapRetryCount)")
@@ -951,3 +1004,14 @@ private[snap] trait PivotSelector
               timers.startSingleTimer(BootstrapCheckKey, RetrySnapSyncStart, delay)
 
               break(bootstrapping())
+
+private[snap] object PivotSelector:
+
+  /** Whether no peer is ahead of this node's head (B-656): none claims a higher block, and none whose total difficulty
+    * is known (above zero) is heavier than the head. A head with no stored weight is judged by blocks alone.
+    *
+    * @param peers
+    *   every handshaked peer, whatever its capabilities: a peer ahead that serves no snap is still a chain to follow
+    */
+  def noPeerAhead(peers: Iterable[PeerInfo], headNumber: BigInt, headWeight: Option[ChainWeight]): Boolean =
+    peers.forall(info => !com.chipprbots.ethereum.blockchain.sync.PeerAhead.of(info, headNumber, headWeight))
