@@ -103,6 +103,12 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     shippedChain("sepolia").forkTimestamps.amsterdamTimestamp shouldBe Some(1791294816L)
   }
 
+  it should "declare Amsterdam on Hoodi at exactly its published activation" taggedAs (UnitTest) in {
+    // 2026-12-15 19:12:24 UTC, Gloas epoch 143616: eth-clients/hoodi metadata/genesis.json `amsterdamTime`,
+    // go-ethereum v1.17.11 params/chainspecs/hoodi.json, Besu 26.11.3 hoodi.json (B-691).
+    shippedChain("hoodi").forkTimestamps.amsterdamTimestamp shouldBe Some(1797361944L)
+  }
+
   it should "declare Amsterdam on Platåberget at exactly its published activation" taggedAs (UnitTest) in {
     // 2026-08-20 07:50:24 UTC, Gloas epoch 1536: ethpandaops/glamsterdam-devnets devnet-8 genesis.json.
     val plataberget = shippedChain("plataberget")

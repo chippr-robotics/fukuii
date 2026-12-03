@@ -91,6 +91,7 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
     hoodi.blobParamsAt(Timestamp(1761677592L)) shouldBe Some(BlobParams(6, 9, BigInt(5007716))) // Osaka inherits
     hoodi.blobParamsAt(Timestamp(1762365720L)) shouldBe Some(BlobParams(10, 15, BigInt(8346193))) // BPO1
     hoodi.blobParamsAt(Timestamp(1762955544L)) shouldBe Some(BlobParams(14, 21, BigInt(11684671))) // BPO2
+    hoodi.blobParamsAt(Timestamp(1797361944L)) shouldBe Some(BlobParams(14, 21, BigInt(11684671))) // Amsterdam inherits
   }
 
   "the shipped hive chain conf" should "resolve to the pre-#1637 values under any fork schedule hive can set" taggedAs (
