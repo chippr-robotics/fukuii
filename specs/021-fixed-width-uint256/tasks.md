@@ -442,9 +442,9 @@ tracer snapshots, and arithmetic opcodes with no per-opcode word allocation (FR-
 
 ### Exit gate
 
-- [ ] T077 [US1] GT-2 plus the stack-vs-value full suite at 0 differences; S0's pins unchanged (the trace goldens, F06); GT-3 rows 1–10b; [forge] and [beacon] sign. Record D/research.md §B row 13
-- [ ] T078 [US2] **S8 re-judged** at S3's tip on Mordor and the ETC head window; a breach blocks the merge. GT-4: SC-003 and the residual shares (§B rows 4–12)
-- [ ] T079 S3 exit: `testEssential` once and `sbt formatCheck` green; the PR merged
+- [ ] T077 [US1] GT-2 plus the stack-vs-value full suite at 0 differences; S0's pins unchanged (the trace goldens, F06); GT-3 rows 1–10b; [forge] and [beacon] sign. Record D/research.md §B row 13 *(Local part done 2026-12-03 at 62e5e06c70, after the S3 review round (beacon B1–B3, mithril M1–M10, fixed in 953c2c4700, 53d118ace9, 69ada4a3b5): GT-2 full and the stack-vs-value full suite 97 suites, 0 failures, every op at 10^7 cases, 11 min 20 s on 4 cores; S0's pins, every trace golden and F06 unchanged (vm package 1,236 passed); every scripts/spec021 check green and their self-tests (36, 19, 27, 66 cases); formatAll then formatCheck green; snap-split verify OK and its tests; assemble.py --check OK. **Pending for dev-node:** GT-3 rows 1–10b, forge's and beacon's GT-3 signatures, and §B row 13. Box left open until then)*
+- [ ] T078 [US2] **S8 re-judged** at S3's tip on Mordor and the ETC head window; a breach blocks the merge. GT-4: SC-003 and the residual shares (§B rows 4–12) *(Pending for dev-node: not run here)*
+- [ ] T079 S3 exit: `testEssential` once and `sbt formatCheck` green; the PR merged *(testEssential once at 62e5e06c70: 13,878 root, 59, 11, 80 and 208, 0 failed (3 canceled), 17 min 44 s; formatCheck green. The merge is not this task's: no PR opened)*
 - [ ] T080 [US1] Optional, not gating [forge]: close the ETC declared gap with a state-free strict replay of a fukuii-fc export of blocks 0–19,260,000 at S3's tip, or mark it closed by spec 018 EG-12. Record in D/research.md R-13
 
 **Checkpoint**: the interpreter's arithmetic allocates no words (US2), and the user-visible trace output is unchanged.
