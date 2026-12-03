@@ -15,8 +15,9 @@ import com.chipprbots.ethereum.vm.MemoryDifferentialRows.MemOp.*
   * oracle, and the named rows M01–M05, M09, M12 and M14 (data-model §9). The full suite, MemoryDifferentialFullSpec,
   * runs >= 10^6 sequences.
   *
-  * Pins (T083): green on S3's tip, where [[SubjectMemory]] drives the immutable `Memory` (the oracle against itself),
-  * and unchanged after the swap. Failing-first (T089): the heap check, red until T091 gives `Memory` a buffer.
+  * [[SubjectMemory]] drives the per-frame buffer. History: the pins (T083) were green on S3's tip, where it drove the
+  * immutable `Memory` (the oracle against itself), and are unchanged since; the heap check (T089) was red there and has
+  * been green since T091 gave `Memory` a buffer.
   */
 // scalastyle:off magic.number
 class MemoryDifferentialSpec extends AnyFunSuite with Matchers:

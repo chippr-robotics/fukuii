@@ -48,9 +48,9 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
 
   private def run(op: OpCode, depth: Int, config: EvmConfig = etcOlympia, immediate: Option[Int] = None): (PS, PS) =
     val in = stateFor(config, ByteString(op.code) ++ ByteString(immediate.map(_.toByte).toArray), depth)
-    // `in` is returned with a snapshot of its stack: `execute` works on the live one, which `out` shares, so comparing
-    // `out` with `in` would otherwise compare a stack with itself (forge N1).
-    (in.withStack(in.stack.snapshot()), op.execute(in))
+    // `in` is returned with a snapshot of its stack and memory: `execute` works on the live ones, which `out` shares,
+    // so comparing `out` with `in` would otherwise compare a stack or a memory with itself (forge N1; S4 review M2).
+    (MemoryTestOps.frozen(in), op.execute(in))
 
   "Every instruction that pops" should "report (depth <=> pops) one item short, before its gas" taggedAs (
     UnitTest,

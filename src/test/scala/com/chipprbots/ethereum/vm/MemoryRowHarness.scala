@@ -36,6 +36,7 @@ object MemoryRowHarness:
   lazy val EthTangerineWhistle: Chain = ethAt("ETH Tangerine Whistle", 2_500_000)
   lazy val EthByzantium: Chain = ethAt("ETH Byzantium", 5_000_000)
   lazy val EthBerlin: Chain = ethAt("ETH Berlin", 12_500_000)
+  lazy val EthLondon: Chain = ethAt("ETH London", 13_000_000)
   lazy val EthShanghai: Chain =
     ethAt("ETH Shanghai", PinHarness.EthPostMergeBlock, PinHarness.ethTimestamp("shanghai"))
   lazy val EthCancun: Chain = ethAt("ETH Cancun", PinHarness.EthPostMergeBlock, PinHarness.ethTimestamp("cancun"))
@@ -152,7 +153,8 @@ object MemoryRowHarness:
       callDepth: Int = 0,
       tracer: Option[ExecutionTracer] = None,
       config: EvmConfig => EvmConfig = identity,
-      worldOf: ByteString => MockWorldState = world
+      worldOf: ByteString => MockWorldState = world,
+      reservoir: BigInt = 0
   ): PR =
     val w = worldOf(code)
     val context: PC = ProgramContext(
@@ -172,7 +174,8 @@ object MemoryRowHarness:
       evmConfig = config(chain.config),
       originalWorld = w,
       warmAddresses = Set.empty,
-      warmStorage = Set.empty
+      warmStorage = Set.empty,
+      stateGasReservoir = reservoir
     )
     tracer.foreach(_.onTxStart(Caller, Some(Owner), gas, 0, input))
     val result = new VM[MockWorldState, MockStorage](tracer).run(context)

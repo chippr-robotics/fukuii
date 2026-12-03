@@ -30,7 +30,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
   def executeOp(op: OpCode, stateIn: PS): PS =
     // gas is not tested in this spec
-    op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
+    op.execute(MemoryTestOps.frozen(stateIn))
       .copy(gas = stateIn.gas, gasRefund = stateIn.gasRefund)
 
   def withStackVerification(op: OpCode, stateIn: PS, stateOut: PS)(body: => Any): Any =
@@ -385,10 +385,11 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
       withStackVerification(op, stateIn, stateOut) {
         val (offset, _) = stateIn.stack.popped()
         val (result, _) = stateOut.stack.popped()
-        val (data, _) = stateIn.memory.loadedWord(offset)
+        val (data, expectedMemory) = stateIn.memory.loadedWord(offset)
         result shouldEqual data
 
-        stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
+        // the expected memory is built from stateIn (MLOAD expands to cover the word), never from stateOut (M2)
+        stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(expectedMemory).step()
       }
     }
   }
@@ -407,7 +408,7 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
         val (data, _) = stateOut.memory.loadedWord(offset)
         value shouldEqual data
 
-        stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
+        stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(stateIn.memory.stored(offset, value)).step()
       }
     }
   }
@@ -426,7 +427,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
         val (data, _) = stateOut.memory.loaded(offset, 1)
         ByteString(value.mod(256).toByte) shouldEqual data
 
-        stateOut shouldEqual stateIn.withStack(stateOut.stack).withMemory(stateOut.memory).step()
+        stateOut shouldEqual
+          stateIn.withStack(stateOut.stack).withMemory(stateIn.memory.stored(offset, value.mod(256).toByte)).step()
       }
     }
   }

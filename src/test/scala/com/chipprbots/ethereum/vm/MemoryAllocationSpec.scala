@@ -49,8 +49,13 @@ class MemoryAllocationSpec extends AnyFunSuite:
 
   private def mx: com.sun.management.ThreadMXBean = mxOpt.get
 
+  /** Cancels on a JVM that cannot count per-thread allocation, except in CI (`CI` set), where it fails: a gate that
+    * silently cancels there is no gate (S4 review, M4).
+    */
   private def assumeMeasurable(): Unit =
-    assume(mxOpt.exists(_.isThreadAllocatedMemorySupported), "this JVM cannot measure per-thread allocation")
+    val measurable = mxOpt.exists(_.isThreadAllocatedMemorySupported)
+    if !measurable && sys.env.contains("CI") then fail("CI's JVM cannot measure per-thread allocation")
+    assume(measurable, "this JVM cannot measure per-thread allocation")
     mx.setThreadAllocatedMemoryEnabled(true)
 
   /** The last result, so the calls are not dead code. Not an array of them: on S3's tip every MSTORE result holds its
@@ -135,22 +140,58 @@ class MemoryAllocationSpec extends AnyFunSuite:
       Seq(JUMPI, STOP)
     )
 
-  /** Bytes the thread allocates running `code` on `chain`: the least of `rounds` runs, after a warm-up run. */
-  private def allocated(chain: Chain, code: ByteString, gas: BigInt, rounds: Int = 3): Long =
-    val warm = runFrame(chain, code, gas = gas)
-    assert(warm.error.isEmpty, s"the frame halted: ${warm.error}")
-    var best = Long.MaxValue
-    for _ <- 1 to rounds do
-      val before = mx.getCurrentThreadAllocatedBytes
-      runFrame(chain, code, gas = gas)
-      best = math.min(best, mx.getCurrentThreadAllocatedBytes - before)
-    best
+  /** Bytes the thread allocates running `code` on `chain` once. */
+  private def allocatedOnce(chain: Chain, code: ByteString, gas: BigInt): Long =
+    val before = mx.getCurrentThreadAllocatedBytes
+    val r = runFrame(chain, code, gas = gas)
+    val bytes = mx.getCurrentThreadAllocatedBytes - before
+    assert(r.error.isEmpty, s"the frame halted: ${r.error}")
+    bytes
 
-  /** Allocated bytes per iteration of `loop`: two loop counts, the difference over the count difference. */
-  private def perIteration(chain: Chain, inputSize: Int, loop: Seq[ByteCode], gas: BigInt, n1: Int, n2: Int): Double =
-    val a = allocated(chain, loopFrame(inputSize, n1, loop), gas)
-    val b = allocated(chain, loopFrame(inputSize, n2, loop), gas)
-    (b - a).toDouble / (n2 - n1)
+  /** Allocated bytes per iteration of `loop`, for a small and a large written region side by side (S4 review, M4). Each
+    * size runs its loop at counts n1 and n2; per iteration is the difference over the count difference, so the frame's
+    * set-up (the region's write) cancels. Every frame runs once first and that pass is discarded (JIT and class
+    * loading), then the frames are measured in an alternating order, forward then backward (ABBA), twice, and each
+    * frame keeps its least figure, so a drift in the JVM's state cannot favour one size.
+    */
+  private def perIterationPair(
+      chain: Chain,
+      sizes: (Int, Int),
+      loop: Int => Seq[ByteCode],
+      gas: BigInt,
+      n1: Int,
+      n2: Int
+  ): (Double, Double) =
+    val frames = Vector(
+      loopFrame(sizes._1, n1, loop(sizes._1)),
+      loopFrame(sizes._1, n2, loop(sizes._1)),
+      loopFrame(sizes._2, n1, loop(sizes._2)),
+      loopFrame(sizes._2, n2, loop(sizes._2))
+    )
+    frames.foreach(allocatedOnce(chain, _, gas)) // the discarded warm-up pass
+    val best = Array.fill(frames.size)(Long.MaxValue)
+    val forward = frames.indices
+    for order <- Seq(forward, forward.reverse, forward, forward.reverse); i <- order do
+      best(i) = math.min(best(i), allocatedOnce(chain, frames(i), gas))
+    ((best(1) - best(0)).toDouble / (n2 - n1), (best(3) - best(2)).toDouble / (n2 - n1))
+
+  // ── The harness can see a copy (positive control) ───────────────────────────────────────────────────────────────
+
+  test(
+    "the harness sees a 1 MiB snapshot() as more than 0.9 MiB of excess (positive control)",
+    VMTest,
+    AllocationTest
+  ) {
+    assumeMeasurable()
+    val memory = memoryOf(written)
+    val copy = new Call:
+      def apply(i: Int): AnyRef = memory.snapshot()
+    val none = new Call:
+      def apply(i: Int): AnyRef = memory
+    val excess = pairedExcess(copy, none, 50, rounds = 4)
+    info(f"snapshot of 1 MiB written: $excess%.1f bytes over none")
+    assert(excess > 0.9 * MiB, f"the harness saw $excess%.1f bytes for a 1 MiB copy")
+  }
 
   private def callLoop(inputSize: Int): Seq[ByteCode] =
     callOp(CALL, PinHarness.Eoa, 0, inputSize, 0, 0, gas = 0) :+ POP
@@ -162,9 +203,10 @@ class MemoryAllocationSpec extends AnyFunSuite:
   ) {
     assumeMeasurable()
     for chain <- Seq(EthOsaka, EtcOlympia, EtcPostEip150) do
-      val small = perIteration(chain, 1024, callLoop(1024), 50_000_000, 200, 1200)
-      val large = perIteration(chain, MiB, callLoop(MiB), 50_000_000, 200, 1200)
+      val (small, large) = perIterationPair(chain, (1024, MiB), callLoop, 50_000_000, 200, 1200)
       info(f"M15 (c) $chain: $small%.1f bytes per CALL with a 1 KiB input, $large%.1f with 1 MiB")
+      // not vacuous: a CALL builds a frame, a context and a result, so a figure near zero means the harness is blind
+      assert(small > 4096.0, f"$chain: $small%.1f bytes per CALL is too small to be a measurement")
       assert(math.abs(large - small) <= 1024.0, f"$chain: per CALL $large%.1f with 1 MiB vs $small%.1f with 1 KiB")
   }
 
@@ -179,7 +221,6 @@ class MemoryAllocationSpec extends AnyFunSuite:
     assumeMeasurable()
     for (chain, large) <- Seq((EthFrontier, MiB), (EtcMystique, MiB), (EtcSpiral, 48 * 1024)) do
       // zero-filled initcode is STOP: the child halts at once; the MSTORE at the region's end is part of the initcode
-      val small = perIteration(chain, 1024, createLoop(1024), 100_000_000, 20, 120)
-      val big = perIteration(chain, large, createLoop(large), 100_000_000, 20, 120)
+      val (small, big) = perIterationPair(chain, (1024, large), createLoop, 100_000_000, 20, 120)
       info(f"CREATE $chain: $small%.1f bytes per CREATE with 1 KiB of initcode, $big%.1f with ${large / 1024} KiB")
   }

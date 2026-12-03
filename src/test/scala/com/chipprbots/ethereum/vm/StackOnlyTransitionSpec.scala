@@ -59,8 +59,9 @@ class StackOnlyTransitionSpec extends AnyFunSuite with Matchers with ScalaCheckP
       )
       for op <- stackOnly do
         forAll(stateGen) { stateIn =>
-          // snapshot-before-execute: the step changes the stack in place
-          val before = stateIn.withStack(stateIn.stack.snapshot())
+          // snapshot-before-execute: the step changes the stack and memory in place; `before` keeps both, so the
+          // comparison below also shows a stack-only instruction leaves memory as it was
+          val before = MemoryTestOps.frozen(stateIn)
           val stateOut = op.execute(stateIn)
           stateOut.error shouldBe None
           val pcIncrement = op match

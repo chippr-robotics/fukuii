@@ -9,10 +9,10 @@ import com.chipprbots.ethereum.domain.UInt256
   * The memory differential and the M rows call only this class, so the slice's commits migrate the memory construction
   * here, once, and never the generators, the oracle or an expected value (as PinHarness does for the opcode pins).
   *
-  * '''From T091''' `Memory` is the per-frame mutable buffer and this class drives it directly. `writePadded`, `move`
-  * and `hashRegion` are written out on the buffer's API (a padded write; a read, an expansion over the source and a
-  * write; the stored prefix streamed with its zero count) until T094 gives the buffer its own. `heap` reports (written,
-  * capacity) for T089's heap check.
+  * `Memory` is the per-frame mutable buffer with its whole S4 API (T094), and this class drives it directly: the word
+  * store and load go through a stack slot (word transfer), and `writePadded`, `move` and `hashRegion` are the buffer's
+  * own. `heap` reports (written, capacity) for T089's heap check. (On S3's tip, in S4's tests-first commit, this class
+  * threaded the immutable `Memory` through a `var`, so the differential ran the oracle against itself.)
   */
 final class SubjectMemory private (private val m: Memory):
 

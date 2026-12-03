@@ -2,6 +2,9 @@ package com.chipprbots.ethereum.vm
 
 import org.apache.pekko.util.ByteString
 
+import org.json4s.JsonAST.JArray
+import org.json4s.JsonAST.JString
+import org.json4s.jvalue2monadic
 import org.json4s.native.JsonMethods.compact
 import org.json4s.native.JsonMethods.render
 import org.scalatest.funsuite.AnyFunSuite
@@ -10,6 +13,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.Assembly.*
+import com.chipprbots.ethereum.vm.MockWorldState.PR
 import com.chipprbots.ethereum.vm.oracle.ImmutableMemory
 
 /** Spec 021 S4 (T093): the two tracer reads of memory whose operands are not yet paid for, pinned byte for byte.
@@ -91,4 +95,62 @@ class TracerMemoryGoldenSpec extends AnyFunSuite with Matchers:
       r.error shouldBe None
       val created = hex(r.returnData.takeRight(20))
       json(tracer) should include("\"to\":\"0x" + created + "\"")
+  }
+
+  // ── B2, beacon W2: the reads only the charge-based guard takes ──────────────────────────────────────────────────
+
+  /** A frame that writes the last byte of a `w`-word region (so memory is already that large), then runs CREATE2 over
+    * the region (STOP initcode: byte 0 is zero) with `slack` gas over the instruction's charge, and returns the new
+    * address. The old guard priced `3w + w^2 / 512`, the expansion from an EMPTY memory, and refused the read when that
+    * exceeded the gas left; here memory is already expanded, so the instruction pays no expansion and succeeds. Each
+    * row asserts it sits where the old guard refused, so the row is the one beacon's W2 asks for.
+    */
+  private def create2AfterExpansion(chain: Chain, w: Int, slack: Int, reservoir: BigInt): (PR, CallTracer) =
+    val size = w * 32
+    val fee = chain.config.feeSchedule
+    val memCost = chain.config.calcMemCost(0, UInt256.Zero, UInt256(size))
+    val initWords = if chain.config.eip3860Enabled then fee.G_initcode_word * w else BigInt(0)
+    val charge = fee.G_create + fee.G_sha3word * w + initWords
+    val oldGuard = BigInt(w) * 3 + BigInt(w) * w / 512
+    assert(oldGuard > charge + slack, s"$chain: w=$w is outside the window (old guard $oldGuard, charge $charge)")
+    def push3(n: Int): Seq[ByteCode] = Seq[ByteCode](PUSH3, ByteString((n >>> 16).toByte, (n >>> 8).toByte, n.toByte))
+    val code = program(
+      Seq(PUSH1, 1),
+      push3(size - 1),
+      Seq(MSTORE8, PUSH1, 7),
+      push3(size),
+      Seq(PUSH1, 0, PUSH1, 0, CREATE2, PUSH1, 0, MSTORE, PUSH1, 32, PUSH1, 0, RETURN)
+    )
+    val beforeCreate2 = memCost + 9 + 12 // PUSH1, PUSH3, MSTORE8, then the four operand pushes
+    val tracer = new CallTracer()
+    val r = runFrame(chain, code, gas = beforeCreate2 + charge + slack, tracer = Some(tracer), reservoir = reservoir)
+    (r, tracer)
+
+  private def createdTo(chain: Chain, w: Int, slack: Int, reservoir: BigInt = 0): Unit =
+    withClue(s"$chain, w=$w: ") {
+      val (r, tracer) = create2AfterExpansion(chain, w, slack, reservoir)
+      r.error shouldBe None
+      val created = "0x" + hex(r.returnData.takeRight(20))
+      created should not be "0x" + "00" * 20
+      val calls = tracer.getResult \ "calls" match
+        case JArray(frames) => frames
+        case other          => fail(s"no calls in $other")
+      calls.map(_ \ "type") shouldBe List(JString("CREATE2"))
+      calls.map(_ \ "to") shouldBe List(JString(created))
+    }
+
+  test("B2 (W2): ETH London, 256 KiB expanded, about 100,000 gas left: CREATE2's `to` is the created address", VMTest) {
+    createdTo(EthLondon, w = 8192, slack = 100_000 - 81_152)
+  }
+
+  test("B2 (W2): ETC Mystique (CREATE2, no EIP-3860), the same row: `to` is the created address", VMTest) {
+    createdTo(EtcMystique, w = 8192, slack = 100_000 - 81_152)
+  }
+
+  test(
+    "B2 (W2): Amsterdam's window, w = 4,096 (charge 44,768, old guard 45,056): `to` is the created address",
+    VMTest
+  ) {
+    // the account's EIP-8037 state charge is drawn from the reservoir
+    createdTo(EthAmsterdam, w = 4096, slack = 150, reservoir = 1_000_000)
   }
