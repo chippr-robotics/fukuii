@@ -8,6 +8,8 @@ import scala.annotation.unused
 
 import org.bouncycastle.util.encoders.Hex
 
+import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.mining.Mining
 import com.chipprbots.ethereum.domain.*
@@ -140,7 +142,9 @@ class EthBlocksService(
     // class (TransactionReceiptResponse, SignedTransaction.getSender) that require one in scope.
     val blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
     // NodeBuilder passes the node's one oracle (shared with EthTxService); tests get their own
-    gasPriceOracleOpt: Option[GasPriceOracle] = None
+    gasPriceOracleOpt: Option[GasPriceOracle] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source; a test that needs none has none
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock:
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
   import EthBlocksService.*
@@ -393,50 +397,121 @@ class EthBlocksService(
     cutoffFirst(req.block).map(_ => GetBlockReceiptsResponse(result))
   }
 
+  /** The pending block `eth_feeHistory(.., "pending")` ends at (B-645): the source's block, when it is built on the
+    * head now (the next block of the head, on its hash). One the head has moved from is not the pending block of this
+    * head, and is not used: the history then ends at the head, as it does for no block at all.
+    */
+  private def pendingOnTheHead(): Option[PendingBlockAndState] =
+    pendingSource.pending().filter { built =>
+      val header = built.pendingBlock.block.header
+      blockchainReader.getBestBlockHeader.exists(best =>
+        header.number.value == best.number.value + 1 && header.parentHash == best.hash
+      )
+    }
+
+  /** The base fee of the block after `header`, as go-ethereum's `processBlock` takes it (`CalcBaseFee` when that block
+    * is past the activation, else 0): `eth_baseFee`'s rule, which gives 0 on an ETC chain before Olympia.
+    */
+  private def nextBaseFee(header: BlockHeader): BigInt =
+    if header.number.value + 1 >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber then
+      com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator.calcBaseFee(header, blockchainConfig)
+    else BigInt(0)
+
+  /** The blob base fee of `header`'s own block: its excess blob gas priced at its timestamp, 0 for a header with none
+    * (before Cancun, and on ETC).
+    */
+  private def blobFeeOf(header: BlockHeader): BigInt =
+    header.excessBlobGas.fold(BigInt(0))(excess =>
+      BlobGasUtils.getBlobGasPrice(excess, header.unixTimestamp, blockchainConfig)
+    )
+
+  /** The blob base fee of the block after `header`, as go-ethereum's `processBlock` takes it: the excess blob gas that
+    * block would carry (`CalcExcessBlobGas(config, header, header.Time)`: the blob parameters, and the EIP-7918 rule
+    * from Osaka, read at the header's own time), priced at that time too. 0 for a header with no excess blob gas.
+    */
+  private def nextBlobBaseFee(header: BlockHeader): BigInt =
+    header.excessBlobGas.fold(BigInt(0)) { excess =>
+      val next = BlobGasUtils.expectedExcessBlobGas(
+        excess,
+        header.blobGasUsed.getOrElse(BigInt(0)),
+        header.baseFee.getOrElse(BigInt(0)),
+        header.unixTimestamp,
+        blockchainConfig
+      )
+      BlobGasUtils.getBlobGasPrice(next, header.unixTimestamp, blockchainConfig)
+    }
+
+  /** `eth_feeHistory`. With `"pending"` as the newest block the history ends at the pending block, with its receipts
+    * (its gas used ratio, the rewards of its transactions, its base fee and the next block's), when the source has one
+    * built on the head; with none it ends at the head with one block fewer, as core-geth's `resolveBlockRange` does
+    * (`blocks--`, "pending block not supported by backend, process only until latest block"). B-645.
+    *
+    * `baseFeePerGas` and `baseFeePerBlobGas` have one entry more than the blocks answered: the fees of the block after
+    * the newest, worked out from its header when no header of that block is stored, as go-ethereum does (B-667).
+    */
   def feeHistory(req: FeeHistoryRequest): ServiceResponse[FeeHistoryResponse] = IO {
     val bestBlock = blockchainReader.getBestBlockNumber
-    val newestBlockNum = resolveHeader(req.newestBlock).toOption.map(_.header.number.value).getOrElse(bestBlock)
     // go-ethereum `Oracle.FeeHistory`: at most MaxHeaderHistory blocks, MaxBlockHistory when rewards are requested
     val maxHistory =
       if req.rewardPercentiles.exists(_.nonEmpty) then gasPriceOracle.config.maxBlockHistory
       else gasPriceOracle.config.maxHeaderHistory
-    val count = req.blockCount.min(maxHistory).toInt
+    val requested = req.blockCount.min(maxHistory).toInt
+    val atPending = req.newestBlock == BlockParam.Pending
+    val pending: Option[PendingBlockAndState] = if atPending then pendingOnTheHead() else None
+    val count = if atPending && pending.isEmpty then requested - 1 else requested
+    val newestBlockNum = pending match
+      case Some(built) => built.pendingBlock.block.header.number.value
+      case None =>
+        val newestTag = if atPending then BlockParam.Latest else req.newestBlock
+        resolveHeader(newestTag).toOption.map(_.header.number.value).getOrElse(bestBlock)
     val oldestBlock = (newestBlockNum - count + 1).max(0)
     // With reward percentiles every block's body and receipts are read: a range from below the history cutoff is
     // refused with 4444, as go-ethereum's block lookup answers (spec 018 C9 d7). Without them, headers only.
     val rewardsBelowTheCutoff =
       req.rewardPercentiles.exists(_.nonEmpty) && count > 0 && oldestBlock < historyCutoff
 
-    val baseFees = (oldestBlock.toLong to (newestBlockNum + 1).toLong).map { num =>
-      blockchainReader.getBlockHeaderByNumber(num).flatMap(_.baseFee).getOrElse(BigInt(0))
+    // The pending block is no block of the chain: its header, body and receipts are the source's, and the base fee of
+    // the block after it is worked out, as no stored header gives it.
+    val pendingHeader: Option[BlockHeader] = pending.map(_.pendingBlock.block.header)
+    def headerAt(num: Long): Option[BlockHeader] =
+      pendingHeader.filter(_.number.value == BigInt(num)).orElse(blockchainReader.getBlockHeaderByNumber(num))
+    def blockAndReceiptsOf(header: BlockHeader): Option[(Block, Option[Seq[Receipt]])] =
+      pending match
+        case Some(built) if built.pendingBlock.block.header.number.value == header.number.value =>
+          Some((built.pendingBlock.block, Some(built.pendingBlock.receipts)))
+        case _ =>
+          blockchainReader
+            .getBlockByHash(header.hash)
+            .map(block => (block, blockchainReader.getReceiptsByHash(header.hash)))
+
+    // The history has one entry past its newest block: the fees of the block after it (B-667, B-645), always worked out
+    // from the newest header as go-ethereum does (`processBlock`: CalcBaseFee, and the blob fee of the excess that block
+    // would carry, at the newest header's own time), whether or not that block is stored: its stored blob fee may be
+    // priced by a fork's new parameters, which the newest header's rules do not know (beacon review).
+    val afterNewest: Long = (newestBlockNum + 1).toLong
+    val newestHeader: Option[BlockHeader] = headerAt(newestBlockNum.toLong)
+    def worksOutAfterNewest(num: Long): Boolean = num == afterNewest
+
+    val baseFees = (oldestBlock.toLong to afterNewest).map { num =>
+      if worksOutAfterNewest(num) then newestHeader.fold(BigInt(0))(nextBaseFee)
+      else headerAt(num).flatMap(_.baseFee).getOrElse(BigInt(0))
     }.toSeq
 
     val gasUsedRatios = (oldestBlock.toLong to newestBlockNum.toLong).map { num =>
-      blockchainReader
-        .getBlockHeaderByNumber(num)
+      headerAt(num)
         .map { h =>
           if h.gasLimit > GasAmount.Zero then h.gasUsed.value.toDouble / h.gasLimit.value.toDouble else 0.0
         }
         .getOrElse(0.0)
     }.toSeq
 
-    val blobBaseFees = (oldestBlock.toLong to (newestBlockNum + 1).toLong).map { num =>
-      blockchainReader
-        .getBlockHeaderByNumber(num)
-        .map { h =>
-          h.excessBlobGas
-            .map(eg =>
-              com.chipprbots.ethereum.consensus.engine.BlobGasUtils
-                .getBlobGasPrice(eg, h.unixTimestamp, blockchainConfig)
-            )
-            .getOrElse(BigInt(0))
-        }
-        .getOrElse(BigInt(0))
+    val blobBaseFees = (oldestBlock.toLong to afterNewest).map { num =>
+      if worksOutAfterNewest(num) then newestHeader.fold(BigInt(0))(nextBlobBaseFee)
+      else headerAt(num).fold(BigInt(0))(blobFeeOf)
     }.toSeq
 
     val blobGasUsedRatios = (oldestBlock.toLong to newestBlockNum.toLong).map { num =>
-      blockchainReader
-        .getBlockHeaderByNumber(num)
+      headerAt(num)
         .map { h =>
           h.blobGasUsed
             .map { used =>
@@ -456,11 +531,11 @@ class EthBlocksService(
       (oldestBlock.toLong to newestBlockNum.toLong).iterator
         .map { num =>
           for
-            header <- blockchainReader.getBlockHeaderByNumber(num)
-            block <- blockchainReader.getBlockByHash(header.hash)
+            header <- headerAt(num)
+            blockAndReceipts <- blockAndReceiptsOf(header)
           yield
-            val txTipsAndGas: Seq[(BigInt, BigInt)] = blockchainReader
-              .getReceiptsByHash(header.hash)
+            val (block, receiptsOpt) = blockAndReceipts
+            val txTipsAndGas: Seq[(BigInt, BigInt)] = receiptsOpt
               .map { receipts =>
                 val cumulative = receipts.map(_.cumulativeGasUsed)
                 val perTxGas = cumulative.zip(BigInt(0) +: cumulative).map((cum, prev) => cum - prev)
@@ -479,7 +554,11 @@ class EthBlocksService(
     }
     val returned: Int = rewardsPrefix.fold(gasUsedRatios.size)(_.size)
 
-    if rewardsBelowTheCutoff then Left(JsonRpcError.PrunedHistory)
+    if count < 1 then
+      // go-ethereum `FeeHistory`: no block to answer for (a count of 0, or the one block of a count of 1 that "pending"
+      // gives up for want of a pending block) is oldest block 0 and nothing else, not an error
+      Right(FeeHistoryResponse(BigInt(0), Seq.empty, Seq.empty, None, Seq.empty, Seq.empty))
+    else if rewardsBelowTheCutoff then Left(JsonRpcError.PrunedHistory)
     else
       Right(
         FeeHistoryResponse(

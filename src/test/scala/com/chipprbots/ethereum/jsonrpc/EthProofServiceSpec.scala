@@ -19,7 +19,6 @@ import com.chipprbots.ethereum.*
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
-import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.BlockParam.WithHash
 import com.chipprbots.ethereum.jsonrpc.EthUserService.GetBalanceRequest
@@ -202,7 +201,7 @@ class EthProofServiceSpec
     val withForkChoice = new EthProofService(
       blockchain,
       blockchainReader,
-      blockGenerator,
+      PendingSource.Unavailable,
       blockchainConfig.ethCompatibleStorage,
       Some(forkChoice)
     )
@@ -356,7 +355,6 @@ class EthProofServiceSpec
     )
 
   class TestSetup() extends EphemBlockchainTestSetup with ApisBuilder:
-    val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     val address: Address = Address(ByteString(Hex.decode("abbb6bebfa05aa13e908eaa492bd7a8343760477")))
     val balance: UInt256 = UInt256(0)
     val nonce = 0
@@ -397,7 +395,12 @@ class EthProofServiceSpec
     blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
 
     val ethGetProof =
-      new EthProofService(blockchain, blockchainReader, blockGenerator, blockchainConfig.ethCompatibleStorage)
+      new EthProofService(
+        blockchain,
+        blockchainReader,
+        PendingSource.Unavailable,
+        blockchainConfig.ethCompatibleStorage
+      )
 
     val storageKeys: Seq[StorageProofKey] = Seq(StorageProofKey(key))
     val blockNumber = BlockParam.Latest

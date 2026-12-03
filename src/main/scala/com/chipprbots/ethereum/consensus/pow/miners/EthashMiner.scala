@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.consensus.pow.miners
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
 import org.apache.pekko.util.ByteString
 
+import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.Future
@@ -16,25 +17,38 @@ import com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator
 import com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator.CoordinatorProtocol
 import com.chipprbots.ethereum.consensus.pow.miners.MinerProtocol.*
 import com.chipprbots.ethereum.crypto
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.jsonrpc.EthMiningService
 import com.chipprbots.ethereum.utils.BigIntExtensionMethods.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.utils.Logger
 
 /** Implementation of Ethash CPU mining worker. Could be started by switching configuration flag "mining.mining-enabled"
   * to true Implementation explanation at https://eth.wiki/concepts/ethash/ethash
+  *
+  * It seals the node's one template (B-626): the block the pending source builds on the head, which `eth_getWork`
+  * serves and the `pending` tag shows. core-geth's worker hands the block it committed to its sealer (`miner/worker.go`
+  * `taskLoop` → `engine.Seal`), the same block its remote sealer gives as work; the built-in miner built a block of its
+  * own, with another coinbase and another timestamp, beside the template. The pending source builds on a settled head
+  * (spec 018 B-293), on the node's etherbase, and builds nothing while the node syncs.
+  *
+  * @param work
+  *   the template to seal now: the pending source's `work`, a block on the head now for the node's etherbase, or why
+  *   there is none
+  * @param etherbase
+  *   the etherbase an operator chose, if any: the template is sealed only if it was made for it
   */
 class EthashMiner(
     dagManager: EthashDAGManager,
     blockCreator: PoWBlockCreator,
     syncController: TypedActorRef[com.chipprbots.ethereum.blockchain.sync.SyncController.Command],
     ethMiningService: EthMiningService,
-    // spec 018 B-293: the head is read, and the block built on it, under the head's generation; none builds on the
-    // block it is handed, as unit suites do
-    settledHead: Option[SettledHeadBuild] = None
+    work: () => IO[Either[String, PendingBlockAndState]],
+    etherbase: () => Option[Address]
 )(implicit scheduler: IORuntime)
     extends Miner
     with Logger:
@@ -44,18 +58,17 @@ class EthashMiner(
   def processMining(
       bestBlock: Block
   )(implicit blockchainConfig: BlockchainConfig): Future[CoordinatorProtocol] =
-    val built = settledHead.fold(blockCreator.getBlockForMining(bestBlock).map(made => Right((bestBlock, made))))(
-      _(blockCreator.getBlockForMining(_))
-    )
-    built
+    work()
       .map {
         case Left(why) =>
-          // before the nonce search, so no work is lost (forge): the coordinator asks again at once
-          log.info("No block is mined this turn: {}", why)
-          PoWMiningCoordinator.MiningUnsuccessful
-        case Right((parent, PendingBlockAndState(PendingBlock(block, _), _))) =>
-          log.debug("Mining on parent block {}", parent.number)
-          minedOn(block)
+          // before the nonce search, so no work is lost (forge): the coordinator waits for a turn
+          PoWMiningCoordinator.NoTemplate(why)
+        case Right(PendingBlockAndState(PendingBlock(block, _), _)) =>
+          sealable(block, etherbase()) match
+            case Some(why) => PoWMiningCoordinator.NoTemplate(why)
+            case None =>
+              log.debug("Mining block {} on parent {}", block.number, bestBlock.number)
+              minedOn(block)
       }
       .handleError { ex =>
         log.error("Error occurred while mining: ", ex)
@@ -102,6 +115,24 @@ class EthashMiner(
 
 object EthashMiner:
   final val BlockForgerDispatcherId = "fukuii.async.dispatchers.block-forger"
+
+  /** Why `template` is not sealed, if it is not (B-626, B-648): no etherbase is chosen (core-geth: "Refusing to mine
+    * without etherbase"), or the template was made for another coinbase (a `miner_setEtherbase` that came after it was
+    * built).
+    */
+  def sealable(template: Block, etherbase: Option[Address]): Option[String] =
+    etherbase match
+      case None => Some(NoEtherbase)
+      case Some(base) if template.header.beneficiary != base.bytes =>
+        Some(
+          s"the template was made for coinbase ${ByteStringUtils.hash2string(template.header.beneficiary)} and the " +
+            s"etherbase is now $base"
+        )
+      case Some(_) => None
+
+  /** Why the built-in miner does not mine with no etherbase chosen. */
+  final val NoEtherbase: String =
+    "no etherbase is chosen: refusing to mine without etherbase (set mining.coinbase, or miner_setEtherbase)"
 
   // scalastyle:off magic.number
   final val MaxNounce: BigInt = BigInt(2).pow(64) - 1

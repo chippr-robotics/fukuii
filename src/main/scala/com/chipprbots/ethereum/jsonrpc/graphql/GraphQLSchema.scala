@@ -23,6 +23,8 @@ import sangria.schema.fields
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.MptStorageDecorator
+import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.domain.AccessListItem
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
@@ -45,10 +47,13 @@ import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
 import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.Withdrawal
+import com.chipprbots.ethereum.domain.branch.Branch
 import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.EthInfoService
 import com.chipprbots.ethereum.jsonrpc.HistoryGate
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
+import com.chipprbots.ethereum.jsonrpc.ResolveBlock
+import com.chipprbots.ethereum.jsonrpc.ResolvedHeader
 import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.jsonrpc.TxArgs
 import com.chipprbots.ethereum.jsonrpc.graphql.GraphQLScalars.*
@@ -56,8 +61,11 @@ import com.chipprbots.ethereum.jsonrpc.graphql.GraphQLTypes.*
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
+import com.chipprbots.ethereum.mpt.MptNode
+import com.chipprbots.ethereum.mpt.NibblePath
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPList
+import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 
 /** Sangria schema implementing EIP-1767, adapted from geth's `graphql/schema.go`.
   *
@@ -175,17 +183,48 @@ object GraphQLSchema:
       case FailureOutcome => Some(0L)
       case HashOutcome(_) => None
 
+  /** The receipt of a transaction, with where it stands among its block's receipts: none for a transaction that is not
+    * mined, as go-ethereum's `Transaction.getReceipt` answers nil for a pending one (graphql.go:450-461, `block ==
+    * nil`). A mined transaction whose block's receipts are not held is an error of the field, as go-ethereum's is where
+    * `GetReceipts` gives none and `receipts[t.index]` fails (graphql.go:460, B-674), and never a null, which says the
+    * transaction has no receipt.
+    */
   private def receiptBundle(ctx: GraphQLContext, gtx: GTransaction): Option[GReceiptBundle] =
-    for
-      info <- gtx.blockInfo
-      receipts <- ctx.blockchainReader.getReceiptsByHash(info.block.header.hash)
-      receipt <- receipts.lift(info.txIndex)
-    yield
+    gtx.blockInfo.map { info =>
+      val header = info.block.header
+      val receipts = ctx.blockchainReader.getReceiptsByHash(header.hash).getOrElse(throw receiptsNotFound(header))
+      val receipt = receipts.lift(info.txIndex).getOrElse(throw receiptsNotFound(header))
       val gasUsed =
         if info.txIndex == 0 then receipt.cumulativeGasUsed
         else receipt.cumulativeGasUsed - receipts(info.txIndex - 1).cumulativeGasUsed
       val baseLogIndex = receipts.take(info.txIndex).map(_.logs.size).sum
       GReceiptBundle(info.block, info.txIndex, receipt, gasUsed, receipt.cumulativeGasUsed, baseLogIndex)
+    }
+
+  /** The block's receipts are not held, or do not reach the transaction: in the words go-ethereum's filter system uses
+    * for the logs it cannot read of a block (`cachedLogElem`: "failed to get logs for block #N (0xabcdef…123456)", the
+    * hash cut to its first and last three bytes, as `Hash.TerminalString` does).
+    */
+  private def receiptsNotFound(header: BlockHeader): GraphQLUserError =
+    val hash = Hex.toHexString(header.hash.value.toArray[Byte])
+    GraphQLUserError(
+      s"failed to get receipts for block #${header.number.value} (0x${hash.take(6)}…${hash.takeRight(6)})"
+    )
+
+  /** The block at `number` on `branch`, or none where the branch has no block at that height: go-ethereum's `Blocks`
+    * resolver finds the header (`block.resolveHeader`, graphql.go:1376) and takes a height with none to be the end of
+    * the chain. A header whose body is not held is an error and not a block left out (B-673).
+    */
+  private def blockAtHeight(ctx: GraphQLContext, branch: Branch, number: BigInt): Option[Block] =
+    ctx.blockchainReader
+      .getHashByBlockNumber(branch, number)
+      .flatMap(hash => ctx.blockchainReader.getBlockHeaderByHash(hash))
+      .map { header =>
+        ctx.blockchainReader
+          .getBlockBodyByHash(header.hash)
+          .map(body => Block(header, body))
+          .getOrElse(throw GraphQLDataFetchingError.blockBodyNotFound("blocks"))
+      }
 
   private def worldStateAt(ctx: GraphQLContext, blockNumber: BigInt): Option[InMemoryWorldStateProxy] =
     ctx.blockchainReader.getBlockByNumber(ctx.blockchainReader.getBestBranch, blockNumber).map { b =>
@@ -200,20 +239,60 @@ object GraphQLSchema:
       )
     }
 
-  /** For `Pending.transactions` / `Pending.transactionCount`, surface only the lowest-nonce tx per sender — the one
-    * that is "next in line" to be included. The mempool stores every queued tx (including future-nonce ones), but
-    * hive's graphql test 35 expects the geth-style view where each sender contributes at most one "pending" entry.
-    * Mirrors `eth_pendingTransactions` behaviour in geth / besu.
+  /** What `Pending.transactions` and `Pending.transactionCount` list (B-689): the pool's transaction with the lowest
+    * nonce of each sender, in nonce order, whether or not it can be included next from the sender's account nonce at
+    * the head. Neither reads the pending block: `transactionCount` is the length of that list and `transactions` is the
+    * list.
+    *
+    * This matches hive's `35_graphql_pending` fixture (it comes from Besu): its sender's nonce at the head is 34, its
+    * one pooled transaction has nonce 50, and the fixture counts that transaction. go-ethereum does not: its `Pending`
+    * resolvers read `GetPoolTransactions`, the pool's executable set (per sender the run of consecutive nonces from the
+    * account's nonce at the head), so a nonce-gapped ("queued") transaction is not listed and it answers a count of 0
+    * and no transactions for that input (it fails test 35 that way, in hive.ethpandaops.io's runs of Geth
+    * v1.17.11-unstable). The view here is the fixture's by the user's decision (B-689), over the go-ethereum one that
+    * B-669 had given it.
+    *
+    * An error of the pool is an error of the field, as go-ethereum returns it, and not an empty list or a count of 0
+    * (B-668).
     */
-  private def readyPendingTxs(
-      all: Seq[com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction]
-  ): Seq[com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction] =
-    all
-      .groupBy(_.stx.senderAddress)
-      .values
-      .map(_.minBy(_.stx.tx.tx.nonce))
-      .toSeq
+  private def poolTransactions(ctx: GraphQLContext): IO[Seq[PendingTransaction]] =
+    ctx.ethTxService
+      .ethPendingTransactions(com.chipprbots.ethereum.jsonrpc.EthTxService.EthPendingTransactionsRequest())
+      .flatMap {
+        case Right(resp) => IO.pure(lowestNoncePerSender(resp.pendingTransactions))
+        case Left(error) => IO.raiseError(GraphQLUserError(error.message))
+      }
+
+  /** `pooled` cut to the transaction with the lowest nonce of each sender, ordered by nonce (senders with the same
+    * lowest nonce in the order the pool lists them first).
+    */
+  private def lowestNoncePerSender(pooled: Seq[PendingTransaction]): Seq[PendingTransaction] =
+    val bySender: Map[Address, Seq[PendingTransaction]] = pooled.groupBy(_.stx.senderAddress)
+    pooled
+      .map(_.stx.senderAddress)
+      .distinct
+      .map(sender => bySender(sender).minBy(_.stx.tx.tx.nonce))
       .sortBy(_.stx.tx.tx.nonce)
+
+  /** A service's answer as the value of a field, or its error as an error of the field (B-670): for a resolver whose
+    * go-ethereum counterpart returns the error of the backend it asks. Not for a not-found, which a service answers
+    * with an empty `Right` and a field with null.
+    */
+  private def orRaise[A](answer: IO[Either[JsonRpcError, A]]): IO[A] =
+    answer.flatMap {
+      case Right(value) => IO.pure(value)
+      case Left(error)  => IO.raiseError(GraphQLUserError(error.message))
+    }
+
+  /** A message call's gas estimate as the value of a field: the estimate, or the error go-ethereum's `DoEstimateGas`
+    * returns, as an error of the field (B-668). Never 0 for an estimate that failed: a gas of 0 for a message that was
+    * refused is a wrong answer.
+    */
+  private def estimatedGas(estimate: IO[Either[JsonRpcError, EthInfoService.EstimateGasResponse]]): IO[Long] =
+    executing(estimate).flatMap {
+      case Right(response) => IO.pure(response.gas.toLong)
+      case Left(error)     => IO.raiseError(GraphQLUserError(error.message))
+    }
 
   private def logMatches(
       log: TxLogEntry,
@@ -316,8 +395,10 @@ object GraphQLSchema:
     * A frame that failed (a revert, out of gas, any VM error) has `status` 0, as geth's `result.Failed()` sets it, with
     * the frame's output and the gas it used, as geth's `result.ReturnData` and `result.UsedGas`: a revert reason
     * reaches the client. One difference: geth's `UsedGas` is never below the calldata floor (EIP-7623 / EIP-7976) and
-    * this is the gas execution took. A successful frame keeps the estimate of the same message as `gasUsed`. A
-    * pre-check failure is null.
+    * this is the gas execution took. A successful frame keeps the estimate of the same message as `gasUsed`, and the
+    * gas the frame took when that estimate cannot be made (geth has no estimate here: its `UsedGas` is the frame's, and
+    * it never answers 0 for a frame that ran). A refusal before the frame ran (a pre-check failure, a block that is not
+    * there) is an error of the field, as `DoCall` returns it (B-670), and not a null.
     *
     * A pre-Homestead creation that cannot pay its code deposit is failed too, as go-ethereum's `ErrCodeStoreOutOfGas`
     * makes it there: status 0 with the frame's output and gas.
@@ -327,10 +408,10 @@ object GraphQLSchema:
       gas: Either[JsonRpcError, EthInfoService.EstimateGasResponse]
   ): Option[GCallResult] =
     (call.map(o => (o.txResult, o.txResult.vmError.isDefined || o.codeDepositShortfall)), gas) match
+      case (Left(error), _)                 => throw GraphQLUserError(error.message)
       case (Right((r, true)), _)            => Some(GCallResult(r.vmReturnData, r.gasUsed.toLong, 0L))
       case (Right((r, false)), Right(resp)) => Some(GCallResult(r.vmReturnData, resp.gas.toLong, 1L))
-      case (Right((r, false)), Left(_))     => Some(GCallResult(r.vmReturnData, 0L, 1L))
-      case (Left(_), _)                     => None
+      case (Right((r, false)), Left(_))     => Some(GCallResult(r.vmReturnData, r.gasUsed.toLong, 1L))
 
   // cast: dynamic GraphQL argument map returns Any; callers supply the expected type A
   private def asOption[A](v: Any): Option[A] = v match
@@ -402,8 +483,7 @@ object GraphQLSchema:
         Field(
           "balance",
           BigIntType,
-          resolve = c =>
-            resolveAccount(c.ctx, c.value.address, c.value.blockNumber).map(_.balance.toBigInt).getOrElse(BigInt(0))
+          resolve = c => resolveAccount(c.ctx, c.value).map(_.balance.toBigInt).getOrElse(BigInt(0))
         ),
         Field(
           "transactionCount",
@@ -415,12 +495,12 @@ object GraphQLSchema:
                 .poolNonceAtHead(Address(c.value.address))
                 .flatMap {
                   case Right(nonce) => cats.effect.IO.pure(nonce.toLong)
-                  case Left(error)  => cats.effect.IO.raiseError(new IllegalStateException(error.message))
+                  case Left(error)  => cats.effect.IO.raiseError(GraphQLUserError(error.message))
                 }
                 .unsafeToFuture()
             else
               Future.successful(
-                resolveAccount(c.ctx, c.value.address, c.value.blockNumber)
+                resolveAccount(c.ctx, c.value)
                   .map(_.nonce.toBigInt.toLong)
                   .getOrElse(0L)
               )
@@ -429,11 +509,17 @@ object GraphQLSchema:
           "code",
           BytesType,
           resolve = c =>
-            stateRead {
-              worldStateAt(c.ctx, c.value.blockNumber)
-                .map(_.getCode(Address(c.value.address)))
-                .getOrElse(ByteString.empty)
-            }
+            if c.value.pending then
+              // the code the pending block's build deployed is in its world and nowhere else (B-230)
+              val (_, world) = pendingBlockOf(c.ctx)
+              try world.getCode(Address(c.value.address))
+              catch case _: StaleStateViewException => throw pendingGone(c.ctx, world)
+            else
+              stateRead {
+                worldStateAt(c.ctx, c.value.blockNumber)
+                  .map(_.getCode(Address(c.value.address)))
+                  .getOrElse(ByteString.empty)
+              }
         ),
         Field(
           "storage",
@@ -442,7 +528,7 @@ object GraphQLSchema:
           resolve = c =>
             val slotBytes = c.arg(SlotArg)
             val slotBigInt = BigInt(1, slotBytes.toArray[Byte])
-            stateRead(resolveAccountIn(c.ctx, c.value.address, c.value.blockNumber) match
+            stateRead(resolveAccountIn(c.ctx, c.value) match
               case Some((state, acct)) =>
                 val v = c.ctx.blockchain.getAccountStorageAt(
                   state,
@@ -466,10 +552,59 @@ object GraphQLSchema:
 
   private def resolveAccount(
       ctx: GraphQLContext,
-      address: ByteString,
-      blockNumber: BigInt
+      account: GAccount
   ): Option[com.chipprbots.ethereum.domain.Account] =
-    stateRead(resolveAccountIn(ctx, address, blockNumber).map(_._2))
+    stateRead(resolveAccountIn(ctx, account).map(_._2))
+
+  /** The pending block `Pending.account` reads, with its world: the block and state `eth_getBalance` and the other
+    * state methods read at `pending` (B-624), go-ethereum's `StateAndHeaderByNumberOrHash` under the pending block
+    * number. An error of the field when there is none ("pending state is not available"), as go-ethereum's resolvers
+    * answer, and never the head's state, which would give an account of the block before it.
+    */
+  private def pendingBlockOf(ctx: GraphQLContext): (BlockHeader, InMemoryWorldStateProxy) =
+    ctx.ethBlocksService.resolveHeader(BlockParam.Pending) match
+      case Right(ResolvedHeader(header, Some(world))) => (header, world)
+      case Right(_)    => throw GraphQLUserError(ResolveBlock.PendingNotAvailable.message)
+      case Left(error) => throw GraphQLUserError(error.message)
+
+  /** The account of `account` in its block's state, with that state: the block `account` names, or the pending block's,
+    * in its own world, which holds nodes its build wrote and no store has (B-646).
+    */
+  private def resolveAccountIn(
+      ctx: GraphQLContext,
+      account: GAccount
+  ): Option[(MptStorage, com.chipprbots.ethereum.domain.Account)] =
+    if account.pending then
+      val (header, world) = pendingBlockOf(ctx)
+      // read through the view the build was made on, which may have gone stale: that is "pending state is not
+      // available", for the account and for the storage read from the same state (B-659)
+      val state = new PendingReads(world.stateStorage, ctx, world)
+      ctx.blockchainReader
+        .accountIn(state, header, Address(account.address))
+        .map(found => (state, found))
+    else resolveAccountIn(ctx, account.address, account.blockNumber)
+
+  /** What a field is answered when the state of the pending block it reads has gone stale: an error of the field,
+    * "pending state is not available", as go-ethereum's resolvers answer a node with no pending state; and the source
+    * lets the block go, so that the next field is given another or none (B-659). It is no state that moved, which
+    * [[stateRead]] would ask for again on the same stale world.
+    */
+  private def pendingGone(ctx: GraphQLContext, world: InMemoryWorldStateProxy): GraphQLUserError =
+    ctx.ethBlocksService.pendingSource.discard(world)
+    GraphQLUserError(ResolveBlock.PendingNotAvailable.message)
+
+  /** The state storage of the pending block's world, for a field that reads through it: a view gone stale ends the read
+    * with [[pendingGone]].
+    */
+  final private class PendingReads(
+      protected val underlying: MptStorage,
+      ctx: GraphQLContext,
+      world: InMemoryWorldStateProxy
+  ) extends MptStorageDecorator:
+    override protected def decorate(scoped: MptStorage): MptStorage = new PendingReads(scoped, ctx, world)
+    override protected def read(hash: Array[Byte], path: NibblePath | Null): MptNode =
+      try super.read(hash, path)
+      catch case _: StaleStateViewException => throw pendingGone(ctx, world)
 
   /** A field's read of a block's state: in one scope of reads (the state of a block behind the head is handed out in no
     * other way), run again on a fresh state when the state moved under it, and, when it cannot be read, an error of the
@@ -482,8 +617,11 @@ object GraphQLSchema:
     */
   private def executing[A](run: IO[Either[JsonRpcError, A]]): IO[Either[JsonRpcError, A]] =
     StateRead.request(run).flatMap {
-      case Left(error) if StateRead.isStateError(error) => IO.raiseError(GraphQLUserError(error.message))
-      case answered                                     => IO.pure(answered)
+      // `Pending.call` with no pending block is an error of the field too: go-ethereum's `DoCall` returns it (B-646),
+      // and a field that answers null for it, as it does for a refused message, would tell a caller nothing
+      case Left(error) if StateRead.isStateError(error) || error == ResolveBlock.PendingNotAvailable =>
+        IO.raiseError(GraphQLUserError(error.message))
+      case answered => IO.pure(answered)
     }
 
   private def stateRead[A](read: => A): A =
@@ -644,12 +782,14 @@ object GraphQLSchema:
           "createdContract",
           OptionType(AccountType),
           arguments = List(BlockNumberArg),
+          // go-ethereum reads the receipt first (`getReceipt`, graphql.go:527-531): a mined transaction whose receipts
+          // are not held is an error here too, though the address is worked out from the sender and the nonce (B-674)
           resolve = c =>
-            c.value.blockInfo.flatMap { bi =>
+            receiptBundle(c.ctx, c.value).flatMap { rb =>
               if c.value.stx.tx.isContractInit then
                 SignedTransaction.getSender(c.value.stx)(using c.ctx.blockchainConfig).map { sender =>
                   val createdAddress = createContractAddress(sender, c.value.stx.tx.nonce)
-                  val blockNum = c.arg(BlockNumberArg).map(BigInt(_)).getOrElse(bi.block.header.number.value)
+                  val blockNum = c.arg(BlockNumberArg).map(BigInt(_)).getOrElse(rb.block.header.number.value)
                   GAccount(createdAddress.bytes, blockNum)
                 }
               else None
@@ -864,12 +1004,7 @@ object GraphQLSchema:
           resolve = c =>
             val callTx = toTxArgs(c.arg(CallDataArg))
             val req = EthInfoService.CallRequest(callTx, BlockParam.WithNumber(c.value.number))
-            executing(c.ctx.ethInfoService.estimateGas(req))
-              .map {
-                case Right(r) => r.gas.toLong
-                case Left(_)  => 0L
-              }
-              .unsafeToFuture()
+            estimatedGas(c.ctx.ethInfoService.estimateGas(req)).unsafeToFuture()
         ),
         Field("rawHeader", BytesType, resolve = c => rlpEncodeHeader(c.value.header)),
         Field("raw", BytesType, resolve = c => rlpEncodeBlock(c.value.block)),
@@ -895,35 +1030,31 @@ object GraphQLSchema:
     "Pending",
     () =>
       fields[GraphQLContext, GPending.type](
+        // go-ethereum's `Pending.TransactionCount` and `Pending.Transactions` read the pool, not the pending block, and
+        // return its error: see `poolTransactions` (B-668), which also says where this node's list differs from
+        // go-ethereum's (B-689)
         Field(
           "transactionCount",
           LongType,
-          resolve = c =>
-            c.ctx.ethTxService
-              .ethPendingTransactions(com.chipprbots.ethereum.jsonrpc.EthTxService.EthPendingTransactionsRequest())
-              .map {
-                case Right(resp) => readyPendingTxs(resp.pendingTransactions).size.toLong
-                case Left(_)     => 0L
-              }
-              .unsafeToFuture()
+          resolve = c => poolTransactions(c.ctx).map(_.size.toLong).unsafeToFuture()
         ),
         Field(
           "transactions",
           OptionType(ListType(TransactionType)),
           resolve = c =>
-            c.ctx.ethTxService
-              .ethPendingTransactions(com.chipprbots.ethereum.jsonrpc.EthTxService.EthPendingTransactionsRequest())
-              .map {
-                case Right(resp) =>
-                  Some(readyPendingTxs(resp.pendingTransactions).map(p => GTransaction(p.stx.tx, None)))
-                case Left(_) => None
-              }
+            poolTransactions(c.ctx)
+              .map(txs => Option(txs.map(p => GTransaction(p.stx.tx, None))))
               .unsafeToFuture()
         ),
         Field(
           "account",
           AccountType,
           arguments = List(AddressArg),
+          // read from the pending block's state, as go-ethereum's `Pending.Account` does
+          // (`StateAndHeaderByNumberOrHash` under the pending block number): `balance`, `code` and `storage` are those
+          // of the pending state, or an error when there is none. `transactionCount` is the pool's nonce, and needs no
+          // pending block. The block number is the head's, and is not read: a pending account reads the pending state
+          // (B-646).
           resolve = c => GAccount(c.arg(AddressArg), c.ctx.blockchainReader.getBestBlockNumber, pending = true)
         ),
         Field(
@@ -945,13 +1076,11 @@ object GraphQLSchema:
           arguments = List(CallDataArg),
           resolve = c =>
             val callTx = toTxArgs(c.arg(CallDataArg))
-            val req = EthInfoService.CallRequest(callTx, BlockParam.Pending)
-            executing(c.ctx.ethInfoService.estimateGas(req))
-              .map {
-                case Right(r) => r.gas.toLong
-                case Left(_)  => 0L
-              }
-              .unsafeToFuture()
+            // go-ethereum's `Pending.EstimateGas` (core-geth's too) estimates on the LATEST block, not the pending one:
+            // `DoEstimateGas(.., latestBlockNr, ..)` (B-646). So it answers when there is no pending block, where
+            // `call` and `account` answer an error, and it was a silent 0 here when the source had none.
+            val req = EthInfoService.CallRequest(callTx, BlockParam.Latest)
+            estimatedGas(c.ctx.ethInfoService.estimateGas(req)).unsafeToFuture()
         )
       )
   )
@@ -1012,19 +1141,33 @@ object GraphQLSchema:
         "blocks",
         ListType(BlockType),
         arguments = List(FromArg, ToArg),
+        // go-ethereum's `Resolver.Blocks` (graphql.go:1348-1389): `from` is required, `to` is the head's number when
+        // left out, and the blocks run from `from` to the first height that has none ("Blocks after must be
+        // non-existent too, break", :1379-1382); a block in the middle is never skipped (B-673)
         resolve = c =>
           val reader = c.ctx.blockchainReader
-          val best = reader.getBestBlockNumber
-          val from = c.arg(FromArg).map(BigInt(_)).getOrElse(BigInt(0))
-          val to = c.arg(ToArg).map(BigInt(_)).getOrElse(best)
+          val from = c
+            .arg(FromArg)
+            .map(BigInt(_))
+            .getOrElse(throw GraphQLUserError("from block number must be specified"))
+          val to = c.arg(ToArg).map(BigInt(_)).getOrElse(reader.getBestBlockNumber)
           // Hive test 43 (byWrongRange): `to < from` is Invalid params, not an empty list.
           if to < from then throw GraphQLDataFetchingError.invalidParams("blocks")
           // spec 018 C9 d7: a range from below the history cutoff is refused whole, as eth_getLogs's
           if from < reader.historyRange.current.cutoff then throw GraphQLDataFetchingError.prunedHistory("blocks")
-          val count = (to - from + 1).min(MaxBlocksPerRange).toInt
-          (0 until count).flatMap { i =>
-            reader.getBlockByNumber(reader.getBestBranch, from + i).map(b => buildGBlock(c.ctx, b))
-          }
+          val branch = reader.getBestBranch
+          // one more than the limit is read, to tell a range that is too long from one that is just as long
+          val found: List[Block] = Iterator
+            .iterate(from)(_ + 1)
+            .takeWhile(_ <= to)
+            .map(number => blockAtHeight(c.ctx, branch, number))
+            .takeWhile(_.isDefined)
+            .flatten
+            .take(MaxBlocksPerRange + 1)
+            .toList
+          // refused, never cut short: every block of the answer is read in full
+          if found.size > MaxBlocksPerRange then throw GraphQLDataFetchingError.rangeTooLong("blocks")
+          found.map(b => buildGBlock(c.ctx, b))
       ),
       Field("pending", PendingType, resolve = _ => GPending),
       Field(
@@ -1033,38 +1176,36 @@ object GraphQLSchema:
         arguments = List(TxHashArg),
         resolve = c =>
           val hash = c.arg(TxHashArg)
-          val fut = c.ctx.ethTxService
-            .getTransactionByHash(com.chipprbots.ethereum.jsonrpc.EthTxService.GetTransactionByHashRequest(hash))
-            .flatMap {
-              case Right(resp) =>
-                resp.txResponse match
-                  case None => cats.effect.IO.pure(None)
-                  case Some(tr) =>
-                    (tr.blockHash, tr.transactionIndex) match
-                      case (Some(bh), Some(idx)) =>
-                        cats.effect.IO.pure(
-                          c.ctx.blockchainReader.getBlockByHash(BlockHash(bh)).flatMap { b =>
-                            b.body.transactionList.lift(idx.toInt).map { stx =>
-                              GTransaction(stx, Some(GTxBlockInfo(b, idx.toInt)))
-                            }
-                          }
-                        )
-                      case _ =>
-                        // Pending tx — compose getRawTransactionByHash in IO before the edge
-                        c.ctx.blockchainReader.getBestBlock match
-                          case None => cats.effect.IO.pure(None)
-                          case Some(_) =>
-                            c.ctx.ethTxService
-                              .getRawTransactionByHash(
-                                com.chipprbots.ethereum.jsonrpc.EthTxService.GetTransactionByHashRequest(hash)
-                              )
-                              .map {
-                                case Right(r) => r.transactionResponse.map(stx => GTransaction(stx, None))
-                                case Left(_)  => None
-                              }
-              case Left(_) => cats.effect.IO.pure(None)
-            }
-            .unsafeToFuture()
+          // go-ethereum's `Resolver.Transaction` answers nil for a transaction it does not have, and has no other
+          // answer: a service that fails is an error of the field here, never "not found" (B-670)
+          val fut: Future[Option[GTransaction]] = orRaise(
+            c.ctx.ethTxService
+              .getTransactionByHash(com.chipprbots.ethereum.jsonrpc.EthTxService.GetTransactionByHashRequest(hash))
+          ).flatMap[Option[GTransaction]] { resp =>
+            resp.txResponse match
+              case None => cats.effect.IO.pure(None)
+              case Some(tr) =>
+                (tr.blockHash, tr.transactionIndex) match
+                  case (Some(bh), Some(idx)) =>
+                    cats.effect.IO.pure(
+                      c.ctx.blockchainReader.getBlockByHash(BlockHash(bh)).flatMap { b =>
+                        b.body.transactionList.lift(idx.toInt).map { stx =>
+                          GTransaction(stx, Some(GTxBlockInfo(b, idx.toInt)))
+                        }
+                      }
+                    )
+                  case _ =>
+                    // Pending tx — compose getRawTransactionByHash in IO before the edge
+                    c.ctx.blockchainReader.getBestBlock match
+                      case None => cats.effect.IO.pure(None)
+                      case Some(_) =>
+                        orRaise(
+                          c.ctx.ethTxService
+                            .getRawTransactionByHash(
+                              com.chipprbots.ethereum.jsonrpc.EthTxService.GetTransactionByHashRequest(hash)
+                            )
+                        ).map(r => r.transactionResponse.map(stx => GTransaction(stx, None)))
+          }.unsafeToFuture()
           fut
       ),
       Field(
@@ -1140,53 +1281,43 @@ object GraphQLSchema:
         // 07_eth_gasPrice.json is a known-stale expectation predating that chain's EIP-1559
         // extension -- see .claude/agent-protocols/devp2p-hive-tool-interop-quirks.md before
         // "fixing" this to match it.
+        // B-670: go-ethereum returns the error of `SuggestGasTipCap`; a gas price of 0 for a failed one is wrong
         resolve = c =>
-          c.ctx.ethTxService
-            .getGetGasPrice(com.chipprbots.ethereum.jsonrpc.EthTxService.GetGasPriceRequest())
-            .map {
-              case Right(r) => r.price
-              case Left(_)  => BigInt(0)
-            }
-            .unsafeToFuture()
+          orRaise(
+            c.ctx.ethTxService.getGetGasPrice(com.chipprbots.ethereum.jsonrpc.EthTxService.GetGasPriceRequest())
+          ).map(_.price).unsafeToFuture()
       ),
       Field(
         "maxPriorityFeePerGas",
         BigIntType,
+        // go-ethereum's `Resolver.MaxPriorityFeePerGas` returns the error of `SuggestGasTipCap` too (B-670)
         resolve = c =>
-          c.ctx.ethBlocksService
-            .maxPriorityFeePerGas(com.chipprbots.ethereum.jsonrpc.EthBlocksService.MaxPriorityFeePerGasRequest())
-            .map {
-              case Right(r) => r.maxPriorityFeePerGas
-              case Left(_)  => BigInt(0)
-            }
-            .unsafeToFuture()
+          orRaise(
+            c.ctx.ethBlocksService
+              .maxPriorityFeePerGas(com.chipprbots.ethereum.jsonrpc.EthBlocksService.MaxPriorityFeePerGasRequest())
+          ).map(_.maxPriorityFeePerGas).unsafeToFuture()
       ),
       Field(
         "syncing",
         OptionType(SyncStateType),
+        // go-ethereum's `Resolver.Syncing` has no error: null is "not syncing". Here a sync that has stopped is an
+        // error of `eth_syncing` (B-319: neither syncing nor synced), and null would say the node is at the head
+        // (B-670)
         resolve = c =>
-          c.ctx.ethInfoService
-            .syncing(com.chipprbots.ethereum.jsonrpc.EthInfoService.SyncingRequest())
-            .map {
-              case Right(resp) =>
-                resp.syncStatus.map(s =>
-                  GSyncState(s.startingBlock.toLong, s.currentBlock.toLong, s.highestBlock.toLong)
-                )
-              case Left(_) => None
-            }
-            .unsafeToFuture()
+          orRaise(
+            c.ctx.ethInfoService.syncing(com.chipprbots.ethereum.jsonrpc.EthInfoService.SyncingRequest())
+          ).map { resp =>
+            resp.syncStatus.map(s => GSyncState(s.startingBlock.toLong, s.currentBlock.toLong, s.highestBlock.toLong))
+          }.unsafeToFuture()
       ),
       Field(
         "chainID",
         BigIntType,
+        // go-ethereum's `Resolver.ChainID` has no error path; none of ours answers one (B-670)
         resolve = c =>
-          c.ctx.ethInfoService
-            .chainId(com.chipprbots.ethereum.jsonrpc.EthInfoService.ChainIdRequest())
-            .map {
-              case Right(r) => r.value
-              case Left(_)  => BigInt(0)
-            }
-            .unsafeToFuture()
+          orRaise(
+            c.ctx.ethInfoService.chainId(com.chipprbots.ethereum.jsonrpc.EthInfoService.ChainIdRequest())
+          ).map(_.value).unsafeToFuture()
       )
     )
   )
@@ -1209,7 +1340,7 @@ object GraphQLSchema:
           // Parse and classify errors locally so hive sees the right errorCode / message: decode and
           // signature errors are Invalid params (-32602), a stale nonce is Nonce too low (-32001).
           // EthTxService then applies pool admission (TxAdmission.validateLocal, #1629 S0); any
-          // refusal there surfaces as Invalid params below.
+          // refusal there is the error of the field, with its own words and code (B-670).
           val parsed = scala.util.Try(raw.toArray.toSignedTransactionWithSidecar).toOption
           parsed match
             case None =>
@@ -1235,8 +1366,8 @@ object GraphQLSchema:
 
               if stx.tx.nonce < currentNonce then throw GraphQLDataFetchingError.nonceTooLow("sendRawTransaction")
 
-              // Forward to the pool via the existing service. Any remaining failure path from
-              // EthTxService (e.g. EIP-3860 initcode-too-large) surfaces as Invalid params.
+              // Forward to the pool via the existing service. A failure path from EthTxService (e.g. EIP-3860
+              // initcode-too-large, a pool refusal) is the error of the field, with its own words and code.
               // Then synchronise: the service sends `AddOrOverrideTransaction` via `tell`, so
               // the returned hash doesn't guarantee the tx is in the cache yet. hive runs
               // tests in parallel — `pending.transactions` queried by a concurrent test may
@@ -1267,8 +1398,10 @@ object GraphQLSchema:
                       )
                       .map(_ => resp.transactionHash)
                       .handleError(_ => resp.transactionHash)
-                  case Left(_) =>
-                    cats.effect.IO.raiseError(GraphQLDataFetchingError.invalidParams("sendRawTransaction"))
+                  // go-ethereum's `SendRawTransaction` returns the error of `SubmitTransaction` as it is: its words and
+                  // its code, where this answered "Invalid params" whatever the pool had refused (B-670)
+                  case Left(error) =>
+                    cats.effect.IO.raiseError(GraphQLDataFetchingError.fromJsonRpc("sendRawTransaction", error))
                 }
               io.unsafeToFuture()
       )
@@ -1345,13 +1478,19 @@ object GraphQLDataFetchingError:
     val e = JsonRpcError.PrunedHistory
     GraphQLDataFetchingError(fieldPath, e.message, errorCode = Some(e.code), errorMessage = Some(e.message))
 
-  /** -32602 "exceed maximum block range N": a root `logs` range longer than [[GraphQLSchema.MaxBlocksPerRange]], in
-    * go-ethereum's words for its range limit (`invalidParamsErr("exceed maximum block range %d")`). Refused, where the
-    * range used to be cut short without a word.
+  /** -32602 "exceed maximum block range N": a root `logs` or `blocks` range longer than
+    * [[GraphQLSchema.MaxBlocksPerRange]], in go-ethereum's words for its range limit (`invalidParamsErr("exceed maximum
+    * block range %d")`). Refused, where the range used to be cut short unsaid.
     */
   def rangeTooLong(fieldPath: String): GraphQLDataFetchingError =
     val message = s"exceed maximum block range ${GraphQLSchema.MaxBlocksPerRange}"
     GraphQLDataFetchingError(fieldPath, message, errorCode = Some(Codes.InvalidParams), errorMessage = Some(message))
+
+  /** A JSON-RPC error of a service as the error of a field, with its message and its code (B-670): for a resolver whose
+    * go-ethereum counterpart returns the error of the call it makes (`sendRawTransaction`'s `SubmitTransaction`).
+    */
+  def fromJsonRpc(fieldPath: String, error: JsonRpcError): GraphQLDataFetchingError =
+    GraphQLDataFetchingError(fieldPath, error.message, errorCode = Some(error.code), errorMessage = Some(error.message))
 
   /** "Nonce too low" — EIP-1474 -32001. Used by `sendRawTransaction` when the account nonce has already been consumed.
     */

@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.EthProofService
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.jsonrpc.PendingSource
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofRequest
 import com.chipprbots.ethereum.jsonrpc.ProofService.StorageProofKey
 import com.chipprbots.ethereum.jsonrpc.ResolveBlock
@@ -186,7 +187,7 @@ class RpcReadsAboveBestSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     new EthProofService(
       node.blockchain,
       node.blockchainReader,
-      node.mining.blockGenerator,
+      PendingSource.Unavailable,
       node.blockchainConfig.ethCompatibleStorage
     ).getProof(
       GetProofRequest(Address(Hex.decode(address.stripPrefix("0x"))), (0 to 2).map(slot => StorageProofKey(slot)), at)

@@ -162,33 +162,6 @@ object EthSimulateService:
         removals: MptStorageDecorator.Removals
     ): Option[com.chipprbots.ethereum.mpt.MptNode] = super.update(newRoot, removals.none)
 
-  /** The simulation's trie-node store on the PENDING block (B-458): reads fall through to the pending world's own
-    * store, and every node the simulation writes stays here.
-    *
-    * A pending block's state is in its build's buffer and nowhere else (B-210, B-230), so a store taken by the pending
-    * header does not have it ("State node doesn't exist"). The build's buffer is shared and not thread-safe, so the
-    * simulation must never write into it: it reads it, and keeps its own nodes in this request's map. As
-    * [[RetainingMptStorage]], a removal is ignored (nodes are content-addressed, and the access list reads a world
-    * after the next one persisted) and nothing is ever persisted anywhere.
-    */
-  final private[jsonrpc] class PendingOverlayMptStorage(pending: MptStorage) extends MptStorage:
-    private val written = mutable.HashMap.empty[ByteString, Array[Byte]]
-
-    override def get(nodeId: Array[Byte]): com.chipprbots.ethereum.mpt.MptNode =
-      written.get(ByteString(nodeId)) match
-        case Some(encoded) => MptStorage.decodeNode(encoded, nodeId)
-        case None          => pending.get(nodeId)
-
-    override def updateNodesInStorage(
-        newRoot: Option[com.chipprbots.ethereum.mpt.MptNode],
-        toRemove: Seq[com.chipprbots.ethereum.mpt.MptNode]
-    ): Option[com.chipprbots.ethereum.mpt.MptNode] =
-      val (collapsed, toUpsert) = MptStorage.collapseNode(newRoot)
-      toUpsert.foreach((hash, encoded) => written.update(hash, encoded))
-      collapsed
-
-    override def persist(): Unit = ()
-
   /** The address a contract creation by `sender` at account nonce `nonce` deploys to (yellow paper equation 82), as
     * [[com.chipprbots.ethereum.vm.WorldStateProxy.createAddress]] derives it after the nonce increment.
     */
@@ -366,7 +339,9 @@ class EthSimulateService(
     blockPreparator: BlockPreparator,
     val mining: Mining,
     blockchainConfig: BlockchainConfig,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock
     with Logger:
 
@@ -416,6 +391,15 @@ class EthSimulateService(
       case Left(_)         =>
         // Return -32000 for block not found (not -32602)
         break(Left(JsonRpcError.LogicError(s"header not found")))
+    // the pending block's world reads through the view its build was made on, which may have gone stale (B-659)
+    StateRead.guardingPending(pendingSource, resolved)(simulateOn(req, resolved))
+  }
+
+  /** [[doSimulate]] from the base block `resolved`, which its request limits and its resolution have passed. */
+  private def simulateOn(
+      req: EthSimulateRequest,
+      resolved: ResolvedHeader
+  ): Either[JsonRpcError, EthSimulateResponse] = boundary {
     val baseHeader = resolved.header
 
     // Pre-validate block number/timestamp ordering
@@ -435,9 +419,10 @@ class EthSimulateService(
     //   - The pending block (B-458): its state is in its build's buffer, not in the stores, so it is read from the
     //     pending world, as eth_call, eth_estimateGas and the traces read it (`ResolvedHeader.pendingState`), under an
     //     overlay that keeps the simulation's writes out of that shared buffer; and the code the build deployed is in
-    //     that world alone (B-230). Reading it by the pending header gave "State node doesn't exist".
+    //     that world alone (B-230). Reading it by the pending header gave "State node doesn't exist". The overlay
+    //     reads as the pending world does, by position where the store is position-keyed (B-675).
     val (baseStorage, baseRoot) = resolved.pendingState match
-      case Some(pending) => (new PendingOverlayMptStorage(pending.stateStorage), pending.stateRootHash)
+      case Some(pending) => (PendingScratch.storageOver(pending.stateStorage), pending.stateRootHash)
       case None => (new RetainingMptStorage(blockchainReader.scratchStateAt(baseHeader)), baseHeader.stateRoot.value)
     var world = InMemoryWorldStateProxy(
       evmCodeStorage = evmCodeStorage,

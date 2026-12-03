@@ -31,6 +31,8 @@ import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.CallErrors
+import com.chipprbots.ethereum.jsonrpc.FixedPendingSource
+import com.chipprbots.ethereum.jsonrpc.PendingSource
 import com.chipprbots.ethereum.jsonrpc.ResolveBlock
 import com.chipprbots.ethereum.ledger.BlockExecutionError
 import com.chipprbots.ethereum.ledger.BlockQueue
@@ -259,7 +261,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
           onPositions.allButCode shouldBe before
           pathState.anchor shouldBe anchor
           pathState.clock.epoch shouldBe epoch
-          onPositions.generator.getPendingBlockAndState.map(_.pendingBlock.block.header.hash) shouldBe
+          onPositions.generator.getPendingBlock.map(_.block.header.hash) shouldBe
             Some(prepared.header.hash)
           // import executes it again, to the root it carries, and commits it
           onHashes.importOne(reference) shouldBe None
@@ -442,30 +444,33 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
         tombstones shouldBe 0
       }
 
-  // The generator keeps the last blocks it prepared, each with the world its preparation left. On the unified layout
-  // that world reads through a view of a state the disk moves away from, and nothing holds the pending block's own
-  // state: "pending" is the head there.
-  "The pending block" should "be the head on the unified layout, and the generator's last block on the hash store" taggedAs
+  // The generator keeps the last blocks it prepared (the blocks, and no world: B-661), and that cache is no
+  // longer where "pending" is read from (B-624): it is the node's PendingSource, which keeps one block built on the
+  // head, and only while the head and its generation are those it was built on. That holds on either layout, so the
+  // pending block is the source's on both, with its world; and with none it is no block, never the head.
+  "The pending block" should "be the source's block on both layouts, and no block, not the head, when there is none" taggedAs
     UnitTest in {
       Seq(false, true).foreach { guard =>
         withClue(s"guard = $guard: ") {
           val node = new Node(EphemDataSource(), guard)
-          val resolver = new ResolveBlock:
+          def resolver(source: PendingSource): ResolveBlock = new ResolveBlock:
             override def blockchain: Blockchain = node.blockchain
             override def blockchainReader: BlockchainReader = node.blockchainReader
             override def mining = node.mining
-          // with nothing prepared, pending is the head on both
-          resolver.resolveBlock(BlockParam.Pending).map(_.block.header.hash) shouldBe Right(node.head.header.hash)
+            override def pendingSource: PendingSource = source
+          // with no pending block, "pending" is no block on both: not the head
+          resolver(PendingSource.Unavailable).resolveBlock(BlockParam.Pending) shouldBe
+            Left(ResolveBlock.PendingNotAvailable)
           given BlockchainConfig = node.blockchainConfig
           val mined = node.mining.blockGenerator
-          val pending = mined.generateBlock(node.head, Nil, miner, mined.emptyX, None).pendingBlock.block
-          val resolved = resolver.resolveBlock(BlockParam.Pending).toOption.get
-          if guard then
-            resolved.block.header.hash shouldBe node.head.header.hash
-            resolved.pendingState shouldBe None
-          else
-            resolved.block.header.hash shouldBe pending.header.hash
-            resolved.pendingState should not be empty
+          val built = mined.generateBlock(node.head, Nil, miner, mined.emptyX, None)
+          // what the generator holds is not what "pending" is
+          resolver(PendingSource.Unavailable).resolveBlock(BlockParam.Pending) shouldBe
+            Left(ResolveBlock.PendingNotAvailable)
+          val resolved = resolver(FixedPendingSource(built)).resolveBlock(BlockParam.Pending).toOption.get
+          resolved.block.header.hash shouldBe built.pendingBlock.block.header.hash
+          resolved.block.header.hash should not be node.head.header.hash
+          resolved.pendingState should not be empty
         }
       }
     }

@@ -63,6 +63,10 @@ mining {
 | `mining.coinbase` | Address to receive mining rewards | Required |
 | `mining.ethash.mine-rounds` | Number of mining rounds per iteration | `100000` |
 | `mining.ethash.ommerPoolQueryTimeout` | Timeout for ommer pool queries | `60s` |
+| `mining.recommit-interval` | How often the pending block is built again for new transactions while a miner works on it ([How work is built](#how-work-is-built)); not less than `1s` | `2s` |
+| `mining.stale-threshold` | How many blocks behind the work being made a solution is still taken | `7` |
+| `mining.block-cache-size` | How many of the last blocks prepared are kept, as blocks and not with their state (not the work `eth_submitWork` finds) | `30` |
+| `mining.notify-urls` | HTTP endpoints told of each new work package; with an etherbase set, the node counts as serving work to miners that only listen to them ([How work is built](#how-work-is-built)) | none |
 | `pow.ethash-dir` | Directory of the built-in miner's DAG file | `~/.ethash` |
 
 ### The DAG and memory (built-in CPU miner only)
@@ -293,6 +297,43 @@ curl -X POST http://localhost:8546 \
 2. Header hash (32 bytes)
 3. Mix digest (32 bytes)
 
+### How work is built
+
+The work `eth_getWork` gives is the node's pending block, the one the `pending` tag shows, built as core-geth's miner
+worker (`miner/worker.go`) builds it:
+
+- **One template for each head.** It is built when the node starts and on each new head the importer announces, with no
+  miner asking, and the last one built is kept until the next is made. `eth_getWork` and `pending` read that one block.
+- **Built again for new transactions, while work is served.** Work is served when `eth_getWork` was read within
+  `miner-active-timeout` (30 s by default), the built-in miner is mining, or `mining.notify-urls` is set and the node has
+  an etherbase (core-geth's `notifyWork` pushes every new work, recommits included, so a miner that only listens to the
+  URLs and never reads `eth_getWork` is served as one that polls). Then the template is built again at
+  `mining.recommit-interval` (core-geth's `--miner.recommit`), but only if the pool took in transactions since it was
+  built (core-geth's timer does nothing when `newTxs` is 0), and with the timestamp, and so the difficulty, of the first
+  template built on that head. Each such template is new work: the notify URLs are told of it, once for a sealhash.
+  An interval below `1s` is raised to `1s`, as core-geth does; `0s` does not switch recommits off.
+- **Refreshed for `pending`, while none is.** With no work served (no notify URLs, or no etherbase, and no miner that
+  polls), the transactions the pool takes in are built into the pending block, on the same head with the same timestamp,
+  so that readers of `pending` see them (core-geth applies each batch to its pending block when it is not sealing). A
+  build is the whole block over, so this happens at most once in 500 ms.
+- **Not while the node is syncing.** As core-geth's `commitWork`, no template is built while the sync controller says the
+  node is syncing (`eth_syncing`). The last block is then let go, as it is stale and holds the state it was built on, and
+  `pending` answers `null` (`-32000 pending state is not available` for the methods that read state) at once, with no
+  wait, until the node is at the head and builds the next. `eth_getWork` answers `-32000 no mining work available yet`.
+- **The pending block's state is read through the view its build was made on.** On the unified state layout the disk
+  moves away from a view (`state.overlay.max-view-age-moves`, 8): a reader of `pending` that finds the view stale is
+  answered `-32000 pending state is not available`, as geth answers a node with no pending state, and the block is let
+  go, so that the next reader is given one built on a fresh view. Calls on `pending` (`eth_call`, `eth_estimateGas`,
+  `eth_createAccessList`, the trace calls) run on a world of their own over that state and write nothing into it.
+- **A failed build is not begun again for each reader.** A build that makes no block (the head is not settled, a pool did
+  not answer, the execution failed) is remembered for a second, for the head it was made on, and answered as it was to
+  the readers that come meanwhile. A build for new transactions waits the same time after a failure.
+
+`eth_submitWork` finds the work by its header hash for as long as a solution for it can be taken: until the work being
+made is `mining.stale-threshold` blocks above it (core-geth's `works` map is cut by block number, not by count), however
+many times each head was built again. A solution that fails the Ethash seal answers `false` and takes nothing from the
+work. A valid solution sent again answers `true` and is imported once; `pow_blocks_mined_total` counts a sealhash once.
+
 ### Submit Hashrate
 
 External miners should report their hashrate:
@@ -369,16 +410,25 @@ consensus {
 
 ### No Work Available
 
-**Symptom:** `eth_getWork` returns an error
+**Symptom:** `eth_getWork` returns `-32000 no mining work available yet`
 
 **Possible Causes:**
-1. Node not synced
-2. Mining not started
-3. No pending transactions
+1. The node is syncing: it gives no work, and builds no new pending block, until the sync controller says it is not
+   (`eth_syncing`).
+2. The node has no etherbase: like core-geth, it refuses to give work without one. `mining.coinbase` still at its
+   shipped default (`0x0011223344556677889900112233445566778899`) counts as none, and the node logs
+   "Refusing to give mining work without an etherbase" at WARN once a minute. Set `mining.coinbase`, or call
+   `miner_setEtherbase` (the `miner` API must be enabled).
+3. The head is still being moved (briefly, after a reorganization or while a long branch is adopted).
 
 **Solutions:**
 ```bash
-# Start mining first
+# Set an etherbase when there is none
+curl -X POST http://localhost:8546 \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "miner_setEtherbase", "params": ["0xYourEthereumAddress"]}'
+
+# Or start the built-in miner
 curl -X POST http://localhost:8546 \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc": "2.0", "id": 1, "method": "miner_start", "params": []}'

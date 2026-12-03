@@ -53,7 +53,9 @@ class BlockFetcher(
     val syncConfig: SyncConfig,
     val blockValidator: BlockValidator,
     context: ActorContext[BlockFetcher.FetchCommand],
-    timers: TimerScheduler[BlockFetcher.FetchCommand]
+    timers: TimerScheduler[BlockFetcher.FetchCommand],
+    // B-663: told each time a full batch of headers that follows the queue is taken in, a download under way
+    val onFullHeaderBatch: () => Unit = () => ()
 ) extends AbstractBehavior[BlockFetcher.FetchCommand](context):
 
   import BlockFetcher.*
@@ -289,6 +291,7 @@ class BlockFetcher(
                     // concurrent slots, also drain any other in-flight windows (they'd fail
                     // chain validation anyway since the chain ends at lastHeader).
                     val finalState = if orderedHeaders.size.toLong >= syncConfig.blockHeadersPerRequest then
+                      onFullHeaderBatch()
                       val lastHeader = orderedHeaders.maxBy(_.number)
                       updatedState.withPossibleNewTopAt((lastHeader.number + 1L).value)
                     else
@@ -775,11 +778,21 @@ object BlockFetcher:
       peerEventBus: ActorRef[PeerEventBusCommand],
       supervisor: ActorRef[RegularSync.ProgressProtocol],
       syncConfig: SyncConfig,
-      blockValidator: BlockValidator
+      blockValidator: BlockValidator,
+      onFullHeaderBatch: () => Unit = () => ()
   ): Behavior[FetchCommand] =
     Behaviors.setup(context =>
       Behaviors.withTimers(timers =>
-        new BlockFetcher(peersClient, peerEventBus, supervisor, syncConfig, blockValidator, context, timers)
+        new BlockFetcher(
+          peersClient,
+          peerEventBus,
+          supervisor,
+          syncConfig,
+          blockValidator,
+          context,
+          timers,
+          onFullHeaderBatch
+        )
       )
     )
 

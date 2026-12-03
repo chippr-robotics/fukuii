@@ -441,6 +441,8 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
     val root = writeThrough(onHashes.storages.stateStorage.getBackingStorage(1), onHashes)
     onHashes.reader.holdsStateOf(headerOf(1, root)) shouldBe true
     onHashes.reader.holdsStateOf(headerOf(1, ByteString(kec256("a root nobody holds".getBytes)))) shouldBe false
+    // the empty trie has no node to hold: a genesis that allocates nothing still has its state (B-677)
+    onHashes.reader.holdsStateOf(headerOf(0, BlockchainReader.EmptyStateRoot)) shouldBe true
 
     // on the unified layout: the block whose state the disk holds, and no other, whatever the hash store has
     val f = new OnPositions

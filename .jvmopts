@@ -1,9 +1,34 @@
+# Memory of the sbt JVM (B-632). Sized from measurements, 2026-12-02: JDK 25.0.4.1, sbt 1.13.0, 1,188 root test sources.
+# - The peak is the root module's `Test / compile`, one compiler run over every test source. Scala 3 runs each phase
+#   over all units before the next, so the trees of all 1,188 files are live together through the transform and
+#   backend phases. Live heap (histogram after full GC): 2.2 GB through typer, 4.7 GB in the backend, about 5.3 GB at
+#   the end. In one `compile-all` JVM G1 cannot get below 5.8 GB at that point (live, plus the waste G1 leaves in old
+#   regions). Every other step of compile-all stays under 1.8 GB, and the steps run one after another.
+# - So the heap needs 5.8 GB plus room for G1 to work in (young generation and evacuation, about 1.2 GB): 7 GB. At 6g
+#   (B-297, PR #1874) compile-all ran at 90-95% occupancy. 8g adds 1 GB for growth.
+# - The peak grows with the root's test sources, about 4.5 MB per file, and they grow fast (497 files in late September,
+#   991 on 2026-11-16, 1,188 on 2026-12-02). 1 GB is about 220 files. No heap size bounds this; compiling the root's
+#   test sources in more than one compiler run does (B-632 follow-up). Until then, re-measure (B-632 has the method)
+#   before the root passes about 1,400 test sources.
+# - Peak RSS of this JVM is the committed heap plus about 0.8 GB (G1's own structures 0.2 GB, metaspace, code cache).
 -Xms1g
-# 6g: the root's test sources (991 files) no longer compile in 4g (OOM in the backend on CI and locally,
-# staging included at the margin; B-297, PR #1874)
--Xmx6g
--XX:ReservedCodeCacheSize=1024m
--XX:MaxMetaspaceSize=1g
+-Xmx8g
+# G1 by name: the JVM picks Serial on a host with one CPU or under 1792 MB, and Serial would pause for seconds at 5 GB.
+-XX:+UseG1GC
+# Give the compile peak back (JEP 346). After `Test / compile` the live heap is about 0.5 GB, but the 7 GB G1 took stays
+# committed: an idle shell (waiting for input, or tests running in the fork) allocates too little for the mixed
+# collections that would empty its old regions, and a concurrent cycle frees only regions that are already empty
+# (measured: 4.9 GB still occupied after an idle concurrent cycle). So after 60 s with no GC, G1 runs a full,
+# compacting GC and uncommits down to the default MaxHeapFreeRatio (70% free). On an idle heap that costs well under
+# a second a minute; a busy JVM collects anyway and never reaches it.
+-XX:G1PeriodicGCInterval=60000
+-XX:-G1PeriodicGCInvokesConcurrent
+# Measured peaks: code cache 137 MB used (main compile), metaspace 235 MB (formatCheck, with scalafix loaded). These are
+# ceilings, not allocations; 512m is two to four times the measurement. A cap on metaspace also bounds what repeated
+# `reload`s leak in a long shell.
+-XX:ReservedCodeCacheSize=512m
+-XX:MaxMetaspaceSize=512m
+# Scala 3's typer and the inliner recurse deeply on large expressions (circe and boopickle derivations).
 -Xss4M
 # WORKAROUND: a HotSpot C2 miscompile on JDK 23+ (incl. Temurin 25.0.4.1):
 # ReduceAllocationMerges can null a field read through a phi that merges a fresh

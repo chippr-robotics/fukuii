@@ -319,6 +319,11 @@
          cancelled, refused or failed, one INFO line each. Kept at INFO whatever the root level is. -->
     <logger name="fukuii.tui.ops" level="INFO" />
     <logger name="com.chipprbots.ethereum.jsonrpc" level="ERROR" />
+    <!-- Remote mining: a solution refused for its seal or its age, at WARN as core-geth logs "Invalid proof-of-work
+         submitted" and "Work submitted is too old" (B-621, B-636); a pending build that failed (B-624). -->
+    <logger name="com.chipprbots.ethereum.jsonrpc.EthMiningService" level="WARN" />
+    <logger name="com.chipprbots.ethereum.jsonrpc.PoWPendingSource" level="WARN" />
+    <logger name="com.chipprbots.ethereum.jsonrpc.EnginePendingSource" level="WARN" />
     <logger name="com.chipprbots.ethereum.jsonrpc.JsonRpcController" level="ERROR" />
     <logger name="com.chipprbots.ethereum.jsonrpc.server.http" level="ERROR" />
     

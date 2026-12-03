@@ -5,12 +5,10 @@ import org.apache.pekko.util.ByteString
 import cats.effect.unsafe.implicits.global
 
 import org.bouncycastle.util.encoders.Hex
-import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.consensus.blocks.BlockGenerator
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.DataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
@@ -42,7 +40,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   * every position-store spec uses, in which `alice` and `bob` hold the same storage trie, node for node, so that a
   * storage proof has to be read under the right account.
   */
-class EthProofPositionStoreSpec extends AnyFlatSpec with Matchers with MockFactory:
+class EthProofPositionStoreSpec extends AnyFlatSpec with Matchers:
 
   import PathStateTestKit.*
 
@@ -68,7 +66,7 @@ class EthProofPositionStoreSpec extends AnyFlatSpec with Matchers with MockFacto
       )
       .commit()
 
-    val service = new EthProofService(blockchain, reader, mock[BlockGenerator], ethCompatibleStorage = true)
+    val service = new EthProofService(blockchain, reader, PendingSource.Unavailable, ethCompatibleStorage = true)
 
     def proof(address: Address, slots: Seq[Int], at: BlockParam): Either[JsonRpcError, ProofAccount] =
       service
@@ -137,15 +135,19 @@ class EthProofPositionStoreSpec extends AnyFlatSpec with Matchers with MockFacto
       }
     }
 
-  // Spec 018 Track C, C3c: the pending block's state is held nowhere on the unified layout, so "pending" is the head
-  // there. The generator is a mock that expects no call: what it last prepared is not asked for.
-  it should "answer for the head when asked for the pending block on the unified layout" taggedAs UnitTest in {
-    val f = new Fixture
-    val (address, slots) = asked.head
-    val pending = f.onPositions.proof(address, slots, BlockParam.Pending)
-    pending.isRight shouldBe true
-    pending shouldBe f.onPositions.proof(address, slots, BlockParam.Latest)
-  }
+  // B-624, geth `StateAndHeaderByNumber`: a node with no pending block has no state to prove at "pending", on either
+  // layout, and says so. It is no longer the head's (spec 018 Track C, C3c had it so on the unified layout, where the
+  // pending block's state is held nowhere; the pending source keeps its block only while the head it was built on is
+  // the head).
+  it should "say that the pending state is not available when there is no pending block, on either layout" taggedAs
+    UnitTest in {
+      val f = new Fixture
+      val (address, slots) = asked.head
+      f.onPositions.proof(address, slots, BlockParam.Pending) shouldBe Left(ResolveBlock.PendingNotAvailable)
+      f.onHashes.proof(address, slots, BlockParam.Pending) shouldBe Left(ResolveBlock.PendingNotAvailable)
+      // the head is there, and proves
+      f.onPositions.proof(address, slots, BlockParam.Latest).isRight shouldBe true
+    }
 
   // Frozen. A change here is a change to what a light client verifies against a state root.
   private val golden: Map[Address, String] = Map(

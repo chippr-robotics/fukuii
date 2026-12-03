@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.utils.Logger
 
 /** A read of a block's state from behind an RPC (spec 018 Track C, C2b).
@@ -45,11 +46,57 @@ object StateRead extends Logger:
   /** `read` on the state of the block `resolved` names. The pending block's state is in its build's own buffer and
     * nowhere else, so it is read from the pending block's world (B-210, as B-230 does for its code): read over the
     * stores by the pending header, the nodes its build wrote are not there. Any other block's through [[at]].
+    *
+    * The pending block's world is read through the view its build was made on, which the disk moves away from: a view
+    * that has gone stale is not asked again (it would be stale again, [[Attempts]] times, and answer "state moved"):
+    * the answer is geth's, "pending state is not available", and the source lets the block go ([[guardingPending]],
+    * B-659).
     */
-  def of[A](reader: BlockchainReader, resolved: ResolvedHeader)(read: MptStorage => A): Either[JsonRpcError, A] =
+  def of[A](reader: BlockchainReader, resolved: ResolvedHeader, pendingSource: PendingSource)(
+      read: MptStorage => A
+  ): Either[JsonRpcError, A] =
     resolved.pendingState match
-      case Some(world) => Right(read(world.stateStorage))
+      case Some(world) => guardingPending(pendingSource, resolved)(Right(read(world.stateStorage)))
       case None        => at(reader, resolved.header)(read)
+
+  /** `body`, which reads the state of the pending block `resolved` names, or executes on it, with the staleness of that
+    * state answered as geth answers a node that has no pending state: [[ResolveBlock.PendingNotAvailable]] (B-659).
+    *
+    * The pending block's world keeps the view of the state its build was made on. When the disk has moved more than a
+    * view reaches back, it says so ([[StaleStateViewException]]) and says it on every read after: the retry of
+    * [[request]] and [[attempting]] makes a fresh view of a stored block and reads the same stale world of the pending
+    * block again. Here the exception ends the read, and `pendingSource` is told to let go of the block
+    * ([[PendingSource.discard]]), so that the next reader builds another or is given none. A block that is not the
+    * pending one is `body` as it is, retried by whoever retries it.
+    */
+  def guardingPending[A](pendingSource: PendingSource, resolved: ResolvedHeader)(
+      body: => Either[JsonRpcError, A]
+  ): Either[JsonRpcError, A] =
+    guardingWorld(pendingSource, resolved.pendingState)(body)
+
+  /** [[guardingPending]] for a method that resolves a whole block ([[ResolveBlock.resolveBlock]]) and executes on its
+    * world: the traces and the simulation.
+    */
+  def guardingPending[A](pendingSource: PendingSource, resolved: ResolvedBlock)(
+      body: => Either[JsonRpcError, A]
+  ): Either[JsonRpcError, A] =
+    guardingWorld(pendingSource, resolved.pendingState)(body)
+
+  /** [[guardingPending]] for the world of the pending block itself, where there is one: for a reader that holds the
+    * world and not the block that was resolved.
+    */
+  def guardingWorld[A](pendingSource: PendingSource, pending: Option[InMemoryWorldStateProxy])(
+      body: => Either[JsonRpcError, A]
+  ): Either[JsonRpcError, A] =
+    pending match
+      case None => body
+      case Some(world) =>
+        try body
+        catch
+          case stale: StaleStateViewException =>
+            log.info(s"The state of the pending block is stale, and is answered as not available: ${stale.getMessage}")
+            pendingSource.discard(world)
+            Left(ResolveBlock.PendingNotAvailable)
 
   /** `read` on the state of `header`'s block, for an execution that commits nothing: each attempt gets a scratch state
     * of its own, so what a stale attempt persisted is dropped with it.

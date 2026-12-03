@@ -18,16 +18,27 @@ import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
+import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
+import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockNumber
+import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
+import com.chipprbots.ethereum.domain.GasAmount
+import com.chipprbots.ethereum.domain.GasPrice
+import com.chipprbots.ethereum.domain.LegacyReceipt
+import com.chipprbots.ethereum.domain.LegacyTransaction
+import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.*
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
@@ -141,9 +152,8 @@ class EthBlocksServiceSpec
     UnitTest,
     RPCTest
   ) in new TestSetup:
-    (() => blockGenerator.getPendingBlockAndState)
-      .expects()
-      .returns(Some(PendingBlockAndState(PendingBlock(blockToRequest, Nil), fakeWorld)))
+    override def pendingSource: PendingSource =
+      FixedPendingSource(PendingBlockAndState(PendingBlock(blockToRequest, Nil), fakeWorld))
 
     val request: BlockByNumberRequest = BlockByNumberRequest(BlockParam.Pending, fullTxs = true)
     val response: BlockByNumberResponse = ethBlocksService.getBlockByNumber(request).unsafeRunSync().toOption.get
@@ -156,7 +166,9 @@ class EthBlocksServiceSpec
     blockResponse.miner shouldBe None
     blockResponse.number shouldBe blockToRequest.header.number.value
 
-  it should "answer eth_getBlockByNumber with the latest block pending block is requested and there are no pending ones" taggedAs (
+  // B-624, geth `BlockByNumber`: with no pending block "pending" is null, never the latest block (D-4 of spec 031
+  // Phase 0: it was the head, one block behind what a pool mines on)
+  it should "answer eth_getBlockByNumber with null when the pending block is requested and there is none, not the latest block" taggedAs (
     UnitTest,
     RPCTest
   ) in new TestSetup:
@@ -166,11 +178,72 @@ class EthBlocksServiceSpec
       .commit()
     blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.header.number.value)
 
-    (() => blockGenerator.getPendingBlockAndState).expects().returns(None)
-
     val request: BlockByNumberRequest = BlockByNumberRequest(BlockParam.Pending, fullTxs = true)
-    val response: BlockByNumberResponse = ethBlocksService.getBlockByNumber(request).unsafeRunSync().toOption.get
-    response.blockResponse.get.hash.get shouldEqual blockToRequest.header.hash
+    ethBlocksService.getBlockByNumber(request).unsafeRunSync() shouldEqual Right(BlockByNumberResponse(None))
+    // the latest block is there, and is what "latest" answers
+    ethBlocksService
+      .getBlockByNumber(BlockByNumberRequest(BlockParam.Latest, fullTxs = true))
+      .unsafeRunSync()
+      .toOption
+      .get
+      .blockResponse
+      .get
+      .hash
+      .get shouldEqual blockToRequest.header.hash
+
+  it should "answer eth_getHeaderByNumber with null, and the block-content methods with no block, for pending when there is none" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.header.number.value)
+
+    ethBlocksService
+      .getHeaderByNumber(HeaderByNumberRequest(BlockParam.Pending))
+      .unsafeRunSync() shouldEqual Right(HeaderByNumberResponse(None))
+    // the methods that need the block itself have no block to count: geth's -32000 for the state it cannot give
+    ethBlocksService
+      .getBlockTransactionCountByNumber(GetBlockTransactionCountByNumberRequest(BlockParam.Pending))
+      .unsafeRunSync() shouldEqual Left(ResolveBlock.PendingNotAvailable)
+    // eth_feeHistory with no pending block ends at the head with one block fewer, as core-geth's `resolveBlockRange`
+    // does (B-645): of two blocks asked for, the head; of one, none, which is oldest block 0 and nothing else
+    ethBlocksService
+      .feeHistory(FeeHistoryRequest(2, BlockParam.Pending, None))
+      .unsafeRunSync()
+      .map(_.oldestBlock) shouldEqual Right(blockToRequest.header.number.value)
+    ethBlocksService
+      .feeHistory(FeeHistoryRequest(1, BlockParam.Pending, None))
+      .unsafeRunSync() shouldEqual Right(
+      FeeHistoryResponse(BigInt(0), Seq.empty, Seq.empty, None, Seq.empty, Seq.empty)
+    )
+
+  // B-651, core-geth `setAsPending`: the pending header is marshalled as the pending block is, its hash, nonce and miner
+  // nulled and the rest kept; it is null only when there is no pending block at all
+  it should "answer eth_getHeaderByNumber for pending with the pending header, its hash, nonce and miner null (B-651)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    override def pendingSource: PendingSource =
+      FixedPendingSource(PendingBlockAndState(PendingBlock(blockToRequest, Nil), fakeWorld))
+
+    val response: HeaderByNumberResponse =
+      ethBlocksService.getHeaderByNumber(HeaderByNumberRequest(BlockParam.Pending)).unsafeRunSync().toOption.get
+    val header: BaseBlockResponse = response.headerResponse.getOrElse(fail("no pending header"))
+    header.hash shouldBe None
+    header.nonce shouldBe None
+    header.miner shouldBe None
+    header.number shouldBe blockToRequest.header.number.value
+
+    // as the JSON object: the three are null, not left out, and the rest is the header's, with no member of a body
+    val json: org.json4s.JValue = EthBlocksJsonMethodsImplicits.eth_getHeaderByNumber.encodeJson(response)
+    val encoded: Map[String, org.json4s.JValue] = json match
+      case org.json4s.JsonAST.JObject(fields) => fields.toMap
+      case other                              => fail(s"not an object: $other")
+    encoded("hash") shouldBe org.json4s.JsonAST.JNull
+    encoded("nonce") shouldBe org.json4s.JsonAST.JNull
+    encoded("miner") shouldBe org.json4s.JsonAST.JNull
+    encoded("number") shouldBe org.json4s.JsonAST.JString("0x" + blockToRequest.header.number.value.toString(16))
+    encoded.keySet.intersect(Set("size", "transactions", "uncles", "withdrawals", "totalDifficulty")) shouldBe empty
 
   it should "answer eth_getBlockByNumber with None when the requested block isn't taggedAs (UnitTest, RPCTest) in the blockchain" in new TestSetup:
     val request: BlockByNumberRequest =
@@ -550,6 +623,146 @@ class EthBlocksServiceSpec
     EthBlocksService.percentileRewards(Seq.empty, BigInt(0), Seq(25.0, 75.0)) shouldBe Seq(BigInt(0), BigInt(0))
   }
 
+  // B-645, core-geth `resolveBlockRange` and `FeeHistory` (eth/gasprice/feehistory.go): with "pending" as the newest
+  // block the pending block and its receipts are the last block of the history, and the base fee that follows it is
+  // worked out from its header
+  it should "end eth_feeHistory at the pending block: its ratio, rewards, base fee and the next block's" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+
+    val olympia: BlockchainConfig =
+      Config.blockchains.blockchainConfig.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0))
+    val head: BlockHeader = blockToRequest.header
+    val baseFee: BigInt = BigInt(1_000_000_000)
+    val gasPrice: BigInt = BigInt(3_000_000_000L)
+    val pendingTx: SignedTransaction = SignedTransaction(
+      tx = LegacyTransaction(0, GasPrice(gasPrice), GasAmount(30000), Some(Address(1)), 0, ByteString.empty),
+      signature = ECDSASignature(0, 0, 27)
+    )
+    // built on the head, fuller than its target (half its gas limit): the base fee that follows it rises
+    val pendingHeader: BlockHeader = head.copy(
+      parentHash = head.hash,
+      number = BlockNumber(head.number.value + 1),
+      gasLimit = GasAmount(42000),
+      gasUsed = GasAmount(30000),
+      extraFields = BlockHeader.HeaderExtraFields.HefPostOlympia(baseFee)
+    )
+    val receipt: LegacyReceipt = LegacyReceipt.withHashOutcome(
+      postTransactionStateHash = ByteString(),
+      cumulativeGasUsed = 30000,
+      logsBloomFilter = BloomFilter.Empty,
+      logs = Nil
+    )
+    val built: PendingBlockAndState =
+      PendingBlockAndState(PendingBlock(Block(pendingHeader, BlockBody(Seq(pendingTx), Nil)), Seq(receipt)), fakeWorld)
+    val service: EthBlocksService = new EthBlocksService(
+      blockchain,
+      blockchainReader,
+      mining,
+      blockQueue,
+      blockchainConfig = olympia,
+      pendingSource = FixedPendingSource(built)
+    )
+
+    val response: FeeHistoryResponse =
+      service.feeHistory(FeeHistoryRequest(2, BlockParam.Pending, Some(Seq(50.0)))).unsafeRunSync().toOption.value
+    val nextBaseFee: BigInt = BaseFeeCalculator.calcBaseFee(pendingHeader, olympia)
+    nextBaseFee should be > baseFee
+    response.oldestBlock shouldEqual head.number.value
+    // the head has no base fee, the pending block its own, and one more for the block after it
+    response.baseFeePerGas shouldEqual Seq(BigInt(0), baseFee, nextBaseFee)
+    response.gasUsedRatio shouldEqual Seq(head.gasUsed.value.toDouble / head.gasLimit.value.toDouble, 30000.0 / 42000.0)
+    // the head's receipts are not stored: its transactions are not weighed, and its row is zeros; the pending block's
+    // one transaction pays its price less the base fee
+    response.reward shouldEqual Some(Seq(Seq(BigInt(0)), Seq(gasPrice - baseFee)))
+    response.baseFeePerBlobGas shouldEqual Seq(BigInt(0), BigInt(0), BigInt(0))
+    response.blobGasUsedRatio shouldEqual Seq(0.0, 0.0)
+
+    // without percentiles, the same blocks and no rewards
+    val withoutRewards: FeeHistoryResponse =
+      service.feeHistory(FeeHistoryRequest(2, BlockParam.Pending, None)).unsafeRunSync().toOption.value
+    withoutRewards.reward shouldEqual None
+    withoutRewards.baseFeePerGas shouldEqual response.baseFeePerGas
+    withoutRewards.gasUsedRatio shouldEqual response.gasUsedRatio
+
+    // "latest" is the history to the head: the pending block is not in it
+    val toTheHead: FeeHistoryResponse =
+      service.feeHistory(FeeHistoryRequest(1, BlockParam.Latest, None)).unsafeRunSync().toOption.value
+    toTheHead.gasUsedRatio shouldEqual Seq(head.gasUsed.value.toDouble / head.gasLimit.value.toDouble)
+
+  it should "not end eth_feeHistory at a pending block that is not built on the head" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    // a block of the head's own height: not the block after the head, as a block built on a head since left is not
+    override def pendingSource: PendingSource =
+      FixedPendingSource(PendingBlockAndState(PendingBlock(blockToRequest, Nil), fakeWorld))
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+
+    // as for no pending block at all: the head, with one block fewer
+    val response: FeeHistoryResponse =
+      ethBlocksService.feeHistory(FeeHistoryRequest(2, BlockParam.Pending, None)).unsafeRunSync().toOption.value
+    response.oldestBlock shouldEqual blockToRequest.header.number.value
+    response.gasUsedRatio.size shouldEqual 1
+
+  // B-667, go-ethereum `processBlock`: the entry past the newest block is the base fee of the block after it, worked
+  // out from the newest header when that block is not stored, which is the head's
+  it should "end eth_feeHistory at latest with the fees of the block after the head, worked out (B-667)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val olympia: BlockchainConfig =
+      Config.blockchains.blockchainConfig.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0))
+    val baseFee: BigInt = BigInt(1_000_000_000)
+    val excessBlobGas: BigInt = BigInt(20_000_000)
+    // a post-Cancun head, fuller than its gas target, with blob gas used and a large excess
+    val head: BlockHeader = blockToRequest.header.copy(
+      gasLimit = GasAmount(42000),
+      gasUsed = GasAmount(30000),
+      extraFields = BlockHeader.HeaderExtraFields.HefPostCancun(
+        baseFee = baseFee,
+        withdrawalsRoot = ByteString(Array.fill[Byte](32)(1)),
+        blobGasUsed = BigInt(786432),
+        excessBlobGas = excessBlobGas,
+        parentBeaconBlockRoot = ByteString(Array.fill[Byte](32)(2))
+      )
+    )
+    blockchainWriter.storeBlock(Block(head, BlockBody.empty)).commit()
+    blockchainWriter.saveBestKnownBlocks(head.hash, head.number.value)
+    val service: EthBlocksService =
+      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, blockchainConfig = olympia)
+
+    val response: FeeHistoryResponse =
+      service.feeHistory(FeeHistoryRequest(1, BlockParam.Latest, None)).unsafeRunSync().toOption.value
+    val nextBaseFee: BigInt = BaseFeeCalculator.calcBaseFee(head, olympia)
+    nextBaseFee should be > baseFee
+    response.baseFeePerGas shouldEqual Seq(baseFee, nextBaseFee)
+
+    // the excess the block after the head carries, priced at the head's time (go-ethereum `CalcExcessBlobGas`)
+    val nextExcess: BigInt =
+      BlobGasUtils.expectedExcessBlobGas(excessBlobGas, BigInt(786432), baseFee, head.unixTimestamp, olympia)
+    val blobFee: BigInt = BlobGasUtils.getBlobGasPrice(excessBlobGas, head.unixTimestamp, olympia)
+    val nextBlobFee: BigInt = BlobGasUtils.getBlobGasPrice(nextExcess, head.unixTimestamp, olympia)
+    nextBlobFee should be > BigInt(0)
+    response.baseFeePerBlobGas shouldEqual Seq(blobFee, nextBlobFee)
+
+  it should "answer zeros for the block after the head before Olympia and before Cancun, as on ETC (B-667)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    // the default config of the tests has no Olympia block, and the fixture head has neither a base fee nor blob fields
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+
+    val response: FeeHistoryResponse =
+      ethBlocksService.feeHistory(FeeHistoryRequest(1, BlockParam.Latest, None)).unsafeRunSync().toOption.value
+    response.baseFeePerGas shouldEqual Seq(BigInt(0), BigInt(0))
+    response.baseFeePerBlobGas shouldEqual Seq(BigInt(0), BigInt(0))
+
   class TestSetup() extends EphemBlockchainTestSetup:
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     val appStateStorage: AppStateStorage = mock[AppStateStorage]
@@ -557,11 +770,15 @@ class EthBlocksServiceSpec
     override lazy val mining: TestMining = buildTestMining().withBlockGenerator(blockGenerator)
     override lazy val miningConfig = MiningConfigs.miningConfig
 
+    // no pending block, unless a test overrides it (B-624)
+    def pendingSource: PendingSource = PendingSource.Unavailable
+
     lazy val ethBlocksService = new EthBlocksService(
       blockchain,
       blockchainReader,
       mining,
-      blockQueue
+      blockQueue,
+      pendingSource = pendingSource
     )
 
     val blockToRequest: Block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)
