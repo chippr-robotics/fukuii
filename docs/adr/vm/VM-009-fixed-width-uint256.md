@@ -1,6 +1,6 @@
 # VM-009: Fixed-width UInt256 on four `Long` limbs
 
-**Status**: Accepted (S1 and S2, 2026-12-01; S3, 2026-12-03). S4 is planned; this record is extended when it lands.
+**Status**: Accepted (S1 and S2, 2026-12-01; S3, 2026-12-03; S4, 2026-12-03).
 
 **Date**: December 2026
 
@@ -115,10 +115,39 @@ states and the tracer contract they were checked against.
   the stack's own scratch; PUSHn writes its bytes straight into a slot; DUP, SWAP and EXCHANGE copy limbs. Each
   opcode keeps its value-level `f` as the definition the in-place kernel is tested against.
 
-### 7. What comes next
+### 7. S4: mutable memory (RP-5)
 
-- **S4: mutable `Memory`.** It is a per-frame growable byte buffer that removes today's copy on every store; only
-  slices that escape the frame are copied (R-11).
+S4 replaced the immutable `Memory`, which copied its whole stored prefix on every store, with a per-frame mutable
+buffer. The design was signed at RP-5 by beacon (B1–B12) and forge (forge-1 to forge-7) before any code;
+`rp5-memory-tables.md` holds the 14 escape sites, the path table (every memory-touching outcome on the ETH forks and
+the ETC eras), the tracer capability and the `toArrayUnsafe` audit.
+
+- **Layout:** `buf`, `written` and `size`. No array until the first write; growth to `max(end + 1, len + len/2, 1024)`,
+  so `buf.length > written` always and no view of `buf` is ever the whole array (B7): Pekko's `toArrayUnsafe`,
+  `compact`, `asInputStream` and `++` can never hand `buf` out. The lazy zero tail and the shared zero page stay, so a
+  paid-for gigabyte of never-written memory still costs no heap (`randomStatetest94`, `static_Call1MB1024Calldepth`).
+- **Commit order:** every memory site reads without expanding, then commits `expand` or a write where the immutable
+  code attached the expanded memory (Rule M5), so every failure path leaves `size` and the bytes it left before.
+  CALL fixes its forwarded gas from the pre-step size before anything expands (B1): its 63/64 cap depends on it, from
+  EIP-150 on both chains. CREATE expands only on the outcomes the caller sees, after the EIP-3860 and EIP-8037 checks.
+- **Escapes:** an owned copy only where something pays per byte, or where the bytes are retained: initcode (on every
+  fork of both chains; before EIP-3860 nothing pays per byte, accepted on go-ethereum and core-geth parity), LOG data,
+  RETURN and REVERT data (retention: no later change may make them views), a precompile's output (copied in the VM's
+  wrapper; the identity precompile returns its input), and, under internal-transaction tracing, the recorded input,
+  taken before the output write-back. CALL-family input is a **view**, valid for the duration of the call: a CALL costs
+  a constant, so a per-call copy would make a CALL loop copy O(input) per call, a liveness DoS no other gate sees.
+- **Word transfer and in place:** MLOAD and MSTORE move limbs between the buffer and the stack's slot (`loadWordInto`,
+  `storeWordFrom`); MCOPY is memmove (`move`); the copy opcodes write the overlap and then zeros (`writePadded`); SHA3
+  hashes the stored prefix and streams the zero tail (`hashRegion`). The CALL output write-back writes `min(outSize,
+  len)` bytes with no padding.
+- **Tracers:** no memory snapshot. StructLogTracer reads the live pre-step buffer in `onStepStart`; VmTracer reads
+  `nextState.memory` with `copyOut` in `onStep`; CallTracer's CREATE2 address read is a guarded, non-expanding view and
+  it copies the `input` it keeps. `prevState.memory` is the same live buffer as `nextState.memory`, so no tracer reads
+  it (`check_tracer_no_prestate_memory.sh`).
+
+### 8. What comes next
+
+- The final GT-3 and GT-4 records and spec 021's closure (tasks T100–T104).
 
 ## Consequences
 
@@ -150,6 +179,13 @@ states and the tracer contract they were checked against.
   opcodes no longer allocate them, traced or not.
 - S3: the heavy kernels' scratch is now one per frame instead of one per operation, allocated on the frame's first
   heavy operation and reused without clearing; T029 showed a garbage-filled scratch gives the same results.
+- S4: a state value no longer freezes its memory either; tests that compare a state before and after a step take
+  `memory.snapshot()` first. A test that builds an expected memory uses `MemoryTestOps` (snapshot, then change).
+- S4: before EIP-3860, a CREATE now copies its initcode (O(initcode), paid by nothing per byte), where the immutable
+  slice was O(1). The bound per block is in `rp5-memory-tables.md` §1.3; the window is closed history on every live
+  chain, and replay of it is what S8 measures.
+- S4: a CALL's input is a view, so whatever keeps it must copy it. Three places do (internal-transaction tracing,
+  CallTracer, the precompile wrapper), each pinned by a row that fails when its copy is removed.
 
 ## Validation
 
@@ -162,6 +198,13 @@ states and the tracer contract they were checked against.
 - **S3 stack-vs-value:** each in-place kernel against its `UInt256` member at 10⁷ cases per operation, and the
   word stack against the old `Vector` model over random operation sequences; the pins W01–W10 of data-model §9, the
   ETC (config, header) matrix included, and every trace golden byte-identical.
+- **S4 memory:** the memory differential against `vm.oracle.ImmutableMemory` (S3's class, verbatim): 10⁶ generated
+  operation sequences, 32.5 million operations, 0 differences (22 minutes on 4 cores), with the heap bound (capacity
+  > written, ≤ 1.5 × written + 1 KiB) checked after every operation; `randomStatetest94` and
+  `static_Call1MB1024Calldepth` pass under a 512 MB heap; the rows M01–M15 on the ETH forks and the ETC eras, including the CALL forwarded-gas
+  pin (B1) and the receipt bytes and receipts root of a pre-Atlantis LOG; every trace golden byte-identical. With
+  1 MiB written, MSTORE, MSTORE8 and MLOAD allocate 160 bytes per operation over a JUMPDEST (MSTORE was 1,048,904),
+  and a warm CALL allocates the same bytes with a 1 KiB or a 1 MiB input.
 - **beacon:** an independent model of go-ethereum's uint256 semantics on 300,000 generated cases, with 0
   failures. It also built inputs that force the D3 correction, the D6 add-back and the r̂ overflow, and broke each
   branch on purpose to show the inputs reach it.
