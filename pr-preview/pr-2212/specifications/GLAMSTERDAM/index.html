@@ -6275,7 +6275,7 @@ proposer-builder separation (<a href="https://eips.ethereum.org/EIPS/eip-7732">E
 access lists (<a href="https://eips.ethereum.org/EIPS/eip-7928">EIP-7928</a>, EL).</p>
 <div class="admonition warning">
 <p class="admonition-title">ETH-family only</p>
-<p>Glamsterdam applies to Ethereum networks (mainnet, Sepolia, Platåberget, hive). It does <strong>not</strong> apply to
+<p>Glamsterdam applies to Ethereum networks (mainnet, Sepolia, Hoodi, Platåberget, hive). It does <strong>not</strong> apply to
 Ethereum Classic, Mordor or Gorgoroth. Amsterdam rules are reachable only through the timestamp fork
 <code>amsterdam-timestamp</code>, which no ETC-family chain config declares — <code>ChainConfigMatrixSpec</code> fails the build
 if one ever does. ETC's own upgrade path is Olympia (ECIP-1111/1112/1121).</p>
@@ -6316,10 +6316,10 @@ if one ever does. ETC's own upgrade path is Olympia (ECIP-1111/1112/1121).</p>
 <tr>
 <td>Hoodi</td>
 <td>560048</td>
-<td>not scheduled</td>
-<td>—</td>
-<td>—</td>
-<td>not a fukuii network</td>
+<td><strong>2026-12-15 19:12:24</strong></td>
+<td><code>1797361944</code></td>
+<td>143616</td>
+<td><code>conf/base/chains/hoodi-chain.conf</code></td>
 </tr>
 <tr>
 <td>Mainnet</td>
@@ -6334,12 +6334,16 @@ if one ever does. ETC's own upgrade path is Olympia (ECIP-1111/1112/1121).</p>
 <p>Sources: the EIP-7773 activation table; <a href="https://github.com/eth-clients/sepolia">eth-clients/sepolia</a>
 <code>metadata/genesis.json</code> (<code>amsterdamTime</code>) and <code>metadata/config.yaml</code> (<code>GLOAS_FORK_EPOCH: 353024</code>); go-ethereum
 <code>params.SepoliaChainConfig.AmsterdamTime</code>; ethpandaops
-<a href="https://github.com/ethpandaops/glamsterdam-devnets">glamsterdam-devnets</a> <code>network-configs/devnet-8</code> for Platåberget.</p>
-<p>Neither network adds a blob-parameter fork at Amsterdam: blob target/max/update-fraction stay at BPO2's
-14 / 21 / 11684671 (Platåberget's <code>eth_config</code> reports exactly this).</p>
+<a href="https://github.com/ethpandaops/glamsterdam-devnets">glamsterdam-devnets</a> <code>network-configs/devnet-8</code> for Platåberget.
+Hoodi (B-691, checked 2026-12-03): <a href="https://github.com/eth-clients/hoodi">eth-clients/hoodi</a> <code>metadata/genesis.json</code>
+(<code>amsterdamTime</code>, 2026-11-28), go-ethereum v1.17.11 <code>params/chainspecs/hoodi.json</code> and Besu 26.11.3 <code>hoodi.json</code>; Gloas
+epoch 143616 = beacon genesis 1742213400 + 143616 × 384 s.</p>
+<p>No network adds a blob-parameter fork at Amsterdam: blob target/max/update-fraction stay at BPO2's
+14 / 21 / 11684671 (Platåberget's <code>eth_config</code> reports exactly this; Hoodi's upstream <code>blobSchedule</code> has no
+<code>amsterdam</code> entry).</p>
 <h3 id="fork-identifiers-eip-2124-eip-6122">Fork identifiers (EIP-2124 / EIP-6122)<a class="headerlink" href="#fork-identifiers-eip-2124-eip-6122" title="Permanent link">&para;</a></h3>
 <p>A node that disagrees on these is refused at the <code>Status</code> handshake, so they are pinned in tests
-(<code>ForkIdSepoliaSpec</code>, <code>ForkIdPlatabergetSpec</code>).</p>
+(<code>ForkIdSepoliaSpec</code>, <code>ForkIdHoodiSpec</code>, <code>ForkIdPlatabergetSpec</code>).</p>
 <table>
 <thead>
 <tr>
@@ -6364,6 +6368,20 @@ if one ever does. ETC's own upgrade path is Olympia (ECIP-1111/1112/1121).</p>
 <td><code>0x6c1d9423</code></td>
 <td><code>0</code></td>
 <td>go-ethereum <code>core/forkid/forkid_test.go</code></td>
+</tr>
+<tr>
+<td>Hoodi</td>
+<td>BPO2 … Amsterdam − 1</td>
+<td><code>0x23aa1351</code></td>
+<td><code>1797361944</code></td>
+<td>go-ethereum v1.17.11 <code>core/forkid/forkid_test.go</code></td>
+</tr>
+<tr>
+<td>Hoodi</td>
+<td>Amsterdam onward</td>
+<td><code>0x3ae0b2e6</code></td>
+<td><code>0</code></td>
+<td>go-ethereum v1.17.11 <code>core/forkid/forkid_test.go</code>, CRC32 recomputed</td>
 </tr>
 <tr>
 <td>Platåberget</td>
