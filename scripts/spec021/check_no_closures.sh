@@ -14,7 +14,13 @@
 #   From S3 (T068), when the classes directory has a com/chipprbots/ethereum/vm directory: the word stack,
 #   vm/Stack.class and vm/Stack$*.class (required: Stack.class), and the arithmetic opcode classes, vm/UnaryOp,
 #   BinaryOp, TernaryOp and ShiftingOp, and vm/ADD$.class to vm/CLZ$.class with each <NAME>.class that exists
-#   (required: the four base classes and every <NAME>$.class), the set DC-3's fence holds.
+#   (required: the four base classes and every <NAME>$.class), the set DC-3's fence holds. Since the S3 review
+#   (mithril M3) also the classes every step goes through: vm/OpCode, StackOnlyOp, PushOp, DupOp and SwapOp, and the
+#   module classes JUMP$, JUMPI$, POP$ and PUSH0$ (all required), checked like the opcode classes.
+#
+# For the word stack and the opcode classes the check also fails on a captured-variable box, a reference to
+# scala/runtime/IntRef, LongRef, BooleanRef or ObjectRef (a closure over a `var`, or a `var` a by-name argument
+# writes), anywhere in the class, and on any vm/Stack$$anon$<N>.class, an anonymous class of the stack's.
 #
 # The opcode classes are checked on their execution path only. A case object is built once, and Scala 3 passes its
 # super-constructor arguments (the base-gas function `_.G_low`, the value-level `f`) from synthetic static methods
@@ -78,6 +84,7 @@ for g in "${CLASS_GLOBS[@]}"; do
 done
 # The word stack and the arithmetic opcodes (T068), whenever the vm package is there; each listed class is required.
 opcodeTargets=()
+anon=0
 vm="$classes/com/chipprbots/ethereum/vm"
 if [ -d "$vm" ]; then
   if [ ! -f "$vm/Stack.class" ]; then echo "ERROR: $vm/Stack.class is missing" >&2; exit 2; fi
@@ -87,6 +94,13 @@ if [ -d "$vm" ]; then
   for b in UnaryOp BinaryOp TernaryOp ShiftingOp; do
     if [ ! -f "$vm/$b.class" ]; then echo "ERROR: $vm/$b.class is missing" >&2; exit 2; fi
     opcodeTargets+=("$vm/$b.class")
+  done
+  for b in OpCode StackOnlyOp PushOp DupOp SwapOp 'JUMP$' 'JUMPI$' 'POP$' 'PUSH0$'; do
+    if [ ! -f "$vm/$b.class" ]; then echo "ERROR: $vm/$b.class is missing" >&2; exit 2; fi
+    opcodeTargets+=("$vm/$b.class")
+  done
+  for a in "$vm"/Stack\$\$anon\$*.class; do
+    if [ -f "$a" ]; then echo "${a#"$classes"/}: an anonymous class of the word stack"; anon=1; fi
   done
   for o in "${ARITH_OPS[@]}"; do
     if [ ! -f "$vm/$o\$.class" ]; then echo "ERROR: $vm/$o\$.class is missing" >&2; exit 2; fi
@@ -103,7 +117,10 @@ fi
 found=0
 # check <class file> <1 to exempt the construction-time methods of an opcode object>
 check() {
-  local c="$1" exempt="$2" out lambdas lazies name fqcn
+  local c="$1" exempt="$2" out lambdas lazies refs name fqcn strict=0
+  # the word stack and the opcode classes: captured-variable boxes fail too
+  case "$c" in */com/chipprbots/ethereum/vm/Stack*.class) strict=1 ;; esac
+  [ "$exempt" = 1 ] && strict=1
   out="$(javap -v -p "$c" 2>/dev/null)"
   name="${c#"$classes"/}"
   fqcn="$(printf '%s' "${name%.class}" | tr '/' '.')"
@@ -133,9 +150,13 @@ check() {
       }
       print n
     }')"
+  refs=""
+  if [ "$strict" = 1 ]; then
+    refs="$(printf '%s\n' "$out" | grep -oE 'scala/runtime/(Int|Long|Boolean|Object)Ref' | sort -u | tr '\n' ' ' || true)"
+  fi
   lazies="$(printf '%s\n' "$out" | grep -oE '[A-Za-z0-9_]+\$lzy[0-9]+|[A-Za-z0-9_]+\$lzyINIT[0-9]+|[A-Za-z0-9_]+\$lzycompute|scala/runtime/LazyVals' | sort -u | tr '\n' ' ' || true)"
-  if [ "$lambdas" -ne 0 ] || [ -n "$lazies" ]; then
-    echo "$name: $lambdas LambdaMetafactory invokedynamic site(s); lazy-val markers: ${lazies:-none}"
+  if [ "$lambdas" -ne 0 ] || [ -n "$lazies" ] || [ -n "$refs" ]; then
+    echo "$name: $lambdas LambdaMetafactory invokedynamic site(s); lazy-val markers: ${lazies:-none}; captured-var boxes: ${refs:-none}"
     found=1
   else
     echo "$name: 0 LambdaMetafactory invokedynamic sites; no lazy val"
@@ -145,7 +166,7 @@ for c in ${targets[@]+"${targets[@]}"}; do check "$c" 0; done
 for c in ${opcodeTargets[@]+"${opcodeTargets[@]}"}; do check "$c" 1; done
 total=$((${#targets[@]} + ${#opcodeTargets[@]}))
 
-if [ "$found" -ne 0 ]; then
+if [ "$found" -ne 0 ] || [ "$anon" -ne 0 ]; then
   echo "ERROR: DC-5: a closure or a lazy val in the UInt256, word-stack or arithmetic opcode classes (spec 021 R-1," >&2
   echo "       R-16, T068). Use inline kernels with inline continuations, no by-name arguments (require's message is" >&2
   echo "       one, and so is Seq.fill's element), and no lazy val." >&2
