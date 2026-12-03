@@ -11,10 +11,10 @@ import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.UInt256
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 import Fixtures.blockchainConfig
-import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 // scalastyle:off magic.number
 object Generators extends ObjectGenerators:

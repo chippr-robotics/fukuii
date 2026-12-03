@@ -17,10 +17,10 @@ import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.UInt256.*
 import com.chipprbots.ethereum.vm.Generators.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.PersistentStack.*
 
 import Fixtures.blockchainConfig
-import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaCheckPropertyChecks:
 

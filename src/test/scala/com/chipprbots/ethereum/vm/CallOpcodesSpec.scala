@@ -11,10 +11,10 @@ import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.ByteUtils
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 import Fixtures.blockchainConfig
-import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 trait CallOpCodesBehaviors extends Matchers:
   this: AnyWordSpec =>

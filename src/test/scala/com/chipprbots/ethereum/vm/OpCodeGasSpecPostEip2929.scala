@@ -18,12 +18,12 @@ import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.UInt256.*
 import com.chipprbots.ethereum.vm.Generators.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.PC
 import com.chipprbots.ethereum.vm.MockWorldState.TestVM
 import com.chipprbots.ethereum.vm.PersistentStack.*
 
 import Fixtures.blockchainConfig
-import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 class OpCodeGasSpecPostMagneto extends OpCodeGasSpecPostEip2929:
   override val config: EvmConfig = EvmConfig.MagnetoConfigBuilder(blockchainConfig)

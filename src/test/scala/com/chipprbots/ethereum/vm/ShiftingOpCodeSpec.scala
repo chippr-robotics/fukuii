@@ -21,9 +21,9 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.vm.Fixtures.blockchainConfig
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.PC
 import com.chipprbots.ethereum.vm.MockWorldState.TestVM
-import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 // scalastyle:off magic.number
 class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckPropertyChecks:

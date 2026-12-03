@@ -12,8 +12,8 @@ import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.ByteStringUtils.*
-import com.chipprbots.ethereum.vm.MockWorldState.*
 import com.chipprbots.ethereum.vm.MemoryTestOps.*
+import com.chipprbots.ethereum.vm.MockWorldState.*
 
 class CallOpFixture(val config: EvmConfig, val startState: MockWorldState):
   import config.feeSchedule.*

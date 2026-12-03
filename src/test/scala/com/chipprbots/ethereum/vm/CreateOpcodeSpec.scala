@@ -15,10 +15,10 @@ import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.UInt256
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 import MockWorldState.*
 import Fixtures.blockchainConfig
-import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 // scalastyle:off method.length
 class CreateOpcodeSpec extends AnyWordSpec with Matchers with ScalaCheckPropertyChecks:
