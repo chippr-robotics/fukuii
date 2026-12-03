@@ -28,7 +28,7 @@ class OpCodeGasSpecPostEip161 extends AnyFunSuite with OpCodeTesting with Matche
     forAll(stateGen) { stateIn =>
       val (refund, _) = stateIn.stack.popped()
       whenever(stateIn.world.getAccount(Address(refund)).isEmpty && stateIn.ownBalance > 0) {
-        val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()))
+        val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
         stateOut.gasRefund shouldEqual R_selfdestruct
         verifyGas(G_selfdestruct + G_newaccount, stateIn, stateOut)
       }
@@ -39,7 +39,9 @@ class OpCodeGasSpecPostEip161 extends AnyFunSuite with OpCodeTesting with Matche
       val (refund, _) = stateIn.stack.popped()
       val world = stateIn.world.saveAccount(Address(refund), Account.empty().increaseNonce())
       val updatedStateIn = stateIn.withWorld(world)
-      val stateOut = op.execute(updatedStateIn.withStack(updatedStateIn.stack.snapshot()))
+      val stateOut = op.execute(
+        updatedStateIn.withStack(updatedStateIn.stack.snapshot()).withMemory(updatedStateIn.memory.snapshot())
+      )
       verifyGas(G_selfdestruct, updatedStateIn, stateOut)
       stateOut.gasRefund shouldEqual R_selfdestruct
     }
@@ -49,7 +51,9 @@ class OpCodeGasSpecPostEip161 extends AnyFunSuite with OpCodeTesting with Matche
       val (refund, _) = stateIn.stack.popped()
       whenever(stateIn.world.getAccount(Address(refund)).isEmpty && stateIn.ownBalance > 0) {
         val updatedStateIn = stateIn.withAddressToDelete(stateIn.env.ownerAddr)
-        val stateOut = op.execute(updatedStateIn.withStack(updatedStateIn.stack.snapshot()))
+        val stateOut = op.execute(
+          updatedStateIn.withStack(updatedStateIn.stack.snapshot()).withMemory(updatedStateIn.memory.snapshot())
+        )
         verifyGas(G_selfdestruct + G_newaccount, updatedStateIn, stateOut)
         stateOut.gasRefund shouldEqual 0
       }

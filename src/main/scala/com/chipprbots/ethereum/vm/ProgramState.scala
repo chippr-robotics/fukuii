@@ -63,7 +63,11 @@ object ProgramState:
   *   first (the VM does, for tracers), and the EIP-8037 shortfall restores it from `Stack.checkpoint`. Equality of two
   *   states compares the stack's words at the time of the call.
   * @param memory
-  *   current memory
+  *   the frame's LIVE memory buffer (spec 021 S4, contracts/memory.md Rule M6). Like the stack, every `copy` of this
+  *   state shares it and `exec` changes it in place, so a state value does not freeze its memory: code that needs an
+  *   earlier memory takes `memory.snapshot()` first (tests do; the VM takes none, contract §4). One buffer per frame:
+  *   `ProgramState.apply` gives each frame a new `Memory.empty`, and nothing pools or reuses it. Equality of two states
+  *   compares the memory's content at the time of the call.
   * @param pc
   *   program counter - an index of the opcode in the program to be executed
   * @param returnData
@@ -271,6 +275,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def withStack(stack: Stack): ProgramState[W, S] =
     copy(stack = stack)
 
+  /** This state with `memory` installed in place of the frame's live buffer: for tests. `exec` writes in place. */
   def withMemory(memory: Memory): ProgramState[W, S] =
     copy(memory = memory)
 

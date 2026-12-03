@@ -29,7 +29,8 @@ class OpCodeFunSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
 
   def executeOp(op: OpCode, stateIn: PS): PS =
     // gas is not tested in this spec
-    op.execute(stateIn.withStack(stateIn.stack.snapshot())).copy(gas = stateIn.gas, gasRefund = stateIn.gasRefund)
+    op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
+      .copy(gas = stateIn.gas, gasRefund = stateIn.gasRefund)
 
   def withStackVerification(op: OpCode, stateIn: PS, stateOut: PS)(body: => Any): Any =
     if stateIn.stack.size < op.delta then

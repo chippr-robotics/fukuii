@@ -192,7 +192,7 @@ object MemoryRowHarness:
   // ── Memory at the opcode level (migrated with the slice, like PinHarness.memoryOf) ───────────────────────────────
 
   /** The first `n` bytes of `m`, read without changing it. */
-  def bytesOf(m: Memory, n: Int): ByteString = m.load(UInt256.Zero, UInt256(n))._1
+  def bytesOf(m: Memory, n: Int): ByteString = m.copyOut(0, n)
 
   /** A memory holding `bytes` from offset 0. */
   def memoryOf(bytes: ByteString): Memory = PinHarness.memoryOf(bytes)

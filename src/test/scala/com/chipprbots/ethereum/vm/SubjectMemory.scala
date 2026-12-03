@@ -10,59 +10,57 @@ import com.chipprbots.ethereum.domain.UInt256
   * The memory differential and the M rows call only this class, so the slice's commits migrate the memory construction
   * here, once, and never the generators, the oracle or an expected value (as PinHarness does for the opcode pins).
   *
-  * '''On S3's tip''' (this commit) `Memory` is immutable, so each operation threads the new value through `m`, with the
-  * S4 semantics written out on the old API: a region read (`copyOut`, `view`, `hashRegion`) never changes `size`, and
-  * only `loadWord` and `expand` move it without writing. `heap` is `None`: the immutable class has no buffer, so T089's
-  * heap check is red here by design.
+  * '''From T091''' `Memory` is the per-frame mutable buffer and this class drives it directly. `writePadded`, `move`
+  * and `hashRegion` are written out on the buffer's API (a padded write; a read, an expansion over the source and a
+  * write; the stored prefix streamed with its zero count) until T094 gives the buffer its own. `heap` reports (written,
+  * capacity) for T089's heap check.
   */
-final class SubjectMemory private (private var m: Memory):
+final class SubjectMemory private (private val m: Memory):
 
   def memory: Memory = m
 
   def size: Int = m.size
 
-  def write(offset: Int, src: ByteString): Unit = m = m.store(UInt256(offset), src)
+  def write(offset: Int, src: ByteString): Unit = m.write(offset, src)
 
   /** `src[from, from + len)` clipped to `size`, then zeros over the rest of `[offset, offset + size)`. */
   def writePadded(offset: Int, size: Int, src: ByteString, from: Int, len: Int): Unit =
     if size > 0 then
       val data = src.slice(from, from + math.min(len, size))
-      m = m.store(UInt256(offset), data ++ ByteString(new Array[Byte](size - data.length)))
+      m.write(offset, data ++ ByteString(new Array[Byte](size - data.length)))
 
-  def storeWord(offset: Int, word: UInt256): Unit = m = m.store(UInt256(offset), word)
+  def storeWord(offset: Int, word: UInt256): Unit = m.storeWord(offset, word)
 
-  def storeByte(offset: Int, b: Byte): Unit = m = m.store(UInt256(offset), b)
+  def storeByte(offset: Int, b: Byte): Unit = m.storeByte(offset, b)
 
   /** MLOAD: the word at `offset`; `size` grows to cover it. */
-  def loadWord(offset: Int): UInt256 =
-    val (w, m1) = m.load(UInt256(offset))
-    m = m1
-    w
+  def loadWord(offset: Int): UInt256 = m.loadWord(offset)
 
   /** An owned copy of the region; `size` unchanged. */
-  def copyOut(offset: Int, n: Int): ByteString = m.load(UInt256(offset), UInt256(n))._1
+  def copyOut(offset: Int, n: Int): ByteString = m.copyOut(offset, n)
 
   /** A read-only view of the region; `size` unchanged. */
-  def view(offset: Int, n: Int): ByteString = m.load(UInt256(offset), UInt256(n))._1
+  def view(offset: Int, n: Int): ByteString = m.view(offset, n)
 
   /** Keccak-256 of the region, the zero tail streamed; `size` unchanged. */
   def hashRegion(offset: Int, n: Int): Array[Byte] =
-    val (prefix, zeroTail, _) = m.loadZeroPadded(UInt256(offset), UInt256(n))
+    val (prefix, zeroTail) = m.zeroPadded(offset, n)
     kec256ZeroPadded(prefix.toArray, zeroTail)
 
-  def expand(end: Int): Unit = m = m.expand(UInt256.Zero, UInt256(end))
+  def expand(end: Int): Unit = m.expand(end)
 
   /** MCOPY: memmove; `size` covers both regions. n = 0 changes nothing. */
   def move(dst: Int, src: Int, n: Int): Unit =
     if n > 0 then
-      val (data, m1) = m.load(UInt256(src), UInt256(n))
-      m = m1.store(UInt256(dst), data)
+      val data = m.copyOut(src, n)
+      m.expand(src + n)
+      m.write(dst, data)
 
   /** An independent memory with the same content. */
-  def snapshot(): Memory = m
+  def snapshot(): Memory = m.snapshot()
 
-  /** (written, capacity) of the buffer, for the heap check (T089, B7): none on the immutable class. */
-  def heap: Option[(Int, Int)] = None
+  /** (written, capacity) of the buffer, for the heap check (T089, B7). */
+  def heap: Option[(Int, Int)] = Some((m.writtenLength, m.capacity))
 
 object SubjectMemory:
   def empty: SubjectMemory = new SubjectMemory(Memory.empty)
