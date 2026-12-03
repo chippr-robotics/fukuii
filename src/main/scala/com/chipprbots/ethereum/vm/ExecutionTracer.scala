@@ -45,15 +45,19 @@ import com.chipprbots.ethereum.domain.Address
   * '''The memory (spec 021 S4, contracts/memory.md §4, RP-5 §3.2).''' A frame's memory is one mutable buffer, shared by
   * every copy of its `ProgramState` and written in place by `exec`. `VM.exec` takes NO memory snapshot for tracers
   * (B9), so:
-  *   1. In `onStepStart`, `state.memory` is the live buffer, which is exactly the pre-step memory. It is read-only and
-  *      valid during the call: a tracer renders it (StructLogTracer's memory capture) or `copyOut`s what it keeps
-  *      before returning. A read must not expand it: `copyOut` and `view` never change `size` (CallTracer's CREATE2
-  *      address). 2. In `onStep`, `nextState.memory` is the live post-step buffer, read through `copyOut` during the
-  *      call (VmTracer's MSTORE and MSTORE8 bytes). `prevState.memory` is the SAME live buffer (`prevState` replaces
-  *      only the stack), so it is post-step too, and a tracer must not read it:
-  *      `scripts/spec021/check_tracer_no_prestate_memory.sh` enforces that. 3. `onCallEnter`'s `input` may be a view of
-  *      the caller's buffer, valid during the call only; a tracer that keeps it copies it (CallTracer). `onCallExit`'s
-  *      `output` is always owned (RETURN and REVERT copy, and the VM copies a precompile's output).
+  *   - Rule 1, `onStepStart`: `state.memory` is the live buffer, which is exactly the pre-step memory. It is read-only
+  *     and valid during the call: a tracer renders it (StructLogTracer's memory capture) or `copyOut`s what it keeps
+  *     before returning. A read must not expand it: `copyOut` and `view` never change `size` (CallTracer's CREATE2
+  *     address).
+  *   - Rule 2, `onStep`: `nextState.memory` is the live post-step buffer, read through `copyOut` during the call
+  *     (VmTracer's MSTORE and MSTORE8 bytes). `prevState.memory` is the SAME live buffer (`prevState` replaces only the
+  *     stack), so it is post-step too, and a tracer must not read it.
+  *     `scripts/spec021/check_tracer_no_prestate_memory.sh` enforces it with an allow-list: in `onStep`, `prevState` is
+  *     used only as `prevState.<member>` for its stack, gas, env and the other non-memory members, never passed on,
+  *     bound, imported or matched.
+  *   - Rule 3, `onCallEnter` and `onCallExit`: `input` may be a view of the caller's buffer, valid during the call
+  *     only; a tracer that keeps it copies it (CallTracer). `output` is always owned (RETURN and REVERT copy, and the
+  *     VM copies a precompile's output).
   */
 trait ExecutionTracer:
 

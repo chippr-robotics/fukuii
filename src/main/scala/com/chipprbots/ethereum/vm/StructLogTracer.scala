@@ -162,8 +162,12 @@ class StructLogTracer(
         // (execution-apis opcode-tracer.yaml StructLog). A REVERT completes: it has its cost and no error.
         val halted = nextState.error.filterNot(_ == RevertOccurs)
         steps(index) = steps(index).copy(
-          gasCost = if halted.isDefined then BigInt(0) else gasCost(opCode, prevState, nextState, handedBack(0)),
-          storage = if halted.isDefined then None else storageSnapshot(opCode, prevState, nextState),
+          // The pre-step state goes on by its members only (its stack, its gas, its owner): its memory is the live,
+          // post-step buffer (ExecutionTracer memory rule 2; check_tracer_no_prestate_memory.sh).
+          gasCost = if halted.isDefined then BigInt(0) else gasCost(opCode, prevState.gas, nextState, handedBack(0)),
+          storage =
+            if halted.isDefined then None
+            else storageSnapshot(opCode, prevState.stack, prevState.env.ownerAddr, nextState),
           error = halted.map(ProgramErrorText.vmErrorMessage)
         )
 
@@ -179,7 +183,7 @@ class StructLogTracer(
     */
   private def gasCost[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
-      prev: ProgramState[W, S],
+      prevGas: BigInt,
       next: ProgramState[W, S],
       handedBack: BigInt
   ): BigInt =
@@ -189,8 +193,8 @@ class StructLogTracer(
     else
       opCode match
         case _: CreateOp if next.error.isEmpty => next.opcodeGasCost
-        case _: CallOp                         => prev.gas - next.gas + handedBack
-        case _                                 => prev.gas - next.gas
+        case _: CallOp                         => prevGas - next.gas + handedBack
+        case _                                 => prevGas - next.gas
 
   private def memorySnapshot[W <: WorldStateProxy[W, S], S <: Storage[S]](
       state: ProgramState[W, S]
@@ -218,19 +222,19 @@ class StructLogTracer(
 
   private def storageSnapshot[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
-      prevState: ProgramState[W, S],
+      prevStack: Stack,
+      contract: com.chipprbots.ethereum.domain.Address,
       nextState: ProgramState[W, S]
   ): Option[Map[String, String]] =
     if enableStorage then
       def word(v: BigInt): String = "0x" + v.toString(16).reverse.padTo(64, '0').reverse
       val entry: Option[(String, String)] = opCode match
-        case SLOAD if prevState.stack.size >= 1 =>
-          Some(word(prevState.stack.peek(0).toBigInt) -> word(nextState.stack.peek(0).toBigInt))
-        case SSTORE if prevState.stack.size >= 2 =>
-          Some(word(prevState.stack.peek(0).toBigInt) -> word(prevState.stack.peek(1).toBigInt))
+        case SLOAD if prevStack.size >= 1 =>
+          Some(word(prevStack.peek(0).toBigInt) -> word(nextState.stack.peek(0).toBigInt))
+        case SSTORE if prevStack.size >= 2 =>
+          Some(word(prevStack.peek(0).toBigInt) -> word(prevStack.peek(1).toBigInt))
         case _ => None
       entry.map { kv =>
-        val contract = prevState.env.ownerAddr
         val snapshot = touched.getOrElse(contract, Map.empty[String, String]) + kv
         touched(contract) = snapshot
         snapshot
