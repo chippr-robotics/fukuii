@@ -14,9 +14,9 @@ import com.chipprbots.ethereum.utils.Config.*
   *
   * Ground truth: go-ethereum v1.17.11 `core/forkid/forkid_test.go`, the "Hoodi test cases" block (fetched 2026-12-03,
   * with Amsterdam at 1797361944, B-691), also re-derived with crc32 over the genesis hash and the big-endian fork
-  * timestamps. Shanghai and Cancun are at 0, before
-  * the genesis timestamp 1742212800, so EIP-6122 drops them from the fork list (`ForkIdGenesisTimestampSpec`); the
-  * first checksum is therefore CRC32(genesis hash) = 0xbef71d30 with next = Prague.
+  * timestamps. Shanghai and Cancun are at 0, before the genesis timestamp 1742212800, so EIP-6122 drops them from the
+  * fork list (`ForkIdGenesisTimestampSpec`); the first checksum is therefore CRC32(genesis hash) = 0xbef71d30 with next
+  * \= Prague.
   */
 class ForkIdHoodiSpec extends AnyFlatSpec with Matchers:
 
