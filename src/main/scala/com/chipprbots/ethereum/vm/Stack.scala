@@ -217,6 +217,472 @@ final class Stack private (private var words: Array[Long], private var top: Int,
       top = ckptTop
       ckptTop = -1
 
+  // ── In-place arithmetic (T074; data-model §2.3, §5.3): the UInt256Kernels on the stack's own slots ────────────────
+  //
+  // DC-3: no BigInt, BigInteger, toBigInt or toSign here (check_uint256_bigint.sh). DC-5: no closure
+  // (check_no_closures.sh on vm/Stack*): every kernel takes an inline continuation, beta-reduced into the method, and
+  // the kernels' by-value operands are read before the continuation writes. The operands are the opcode's, in its pop
+  // order: `a` at depth 0, `b` at depth 1, `c` at depth 2. The result goes to the deepest operand's slot, and `top`
+  // drops by the operand count less one. Each method mirrors its `UInt256` member line for line;
+  // WordStackKernelDifferentialSpec checks every one against the member. `OpCode.execute` has checked the depth.
+
+  /** The heavy kernels' scratch, `UInt256Kernels.ScratchLimbs` longs, allocated on this frame's first DIV, SDIV, MOD,
+    * SMOD, ADDMOD, MULMOD or EXP. Reused without clearing: a garbage-prefilled scratch gives the same results (T029).
+    */
+  private var scratch: Array[Long] = Stack.NoLongs
+
+  private def scratchArray(): Array[Long] =
+    if scratch.length == 0 then scratch = new Array[Long](UInt256Kernels.ScratchLimbs)
+    scratch
+
+  private inline def put(d: Int, r0: Long, r1: Long, r2: Long, r3: Long): Unit =
+    words(d) = r0
+    words(d + 1) = r1
+    words(d + 2) = r2
+    words(d + 3) = r3
+
+  private inline def putBool(d: Int, v: Boolean): Unit = put(d, if v then 1L else 0L, 0L, 0L, 0L)
+
+  /** The four limbs at `src` of the scratch, into the slot at `d`. */
+  private inline def putFrom(d: Int, s: Array[Long], src: Int): Unit =
+    put(d, s(src), s(src + 1), s(src + 2), s(src + 3))
+
+  /** ISZERO. */
+  private[vm] def isZeroInPlace(): Unit =
+    val a = at(0)
+    putBool(a, UInt256Kernels.isZero(words(a), words(a + 1), words(a + 2), words(a + 3)))
+
+  /** NOT. */
+  private[vm] def notInPlace(): Unit =
+    val a = at(0)
+    UInt256Kernels.not(words(a), words(a + 1), words(a + 2), words(a + 3))((r0, r1, r2, r3) => put(a, r0, r1, r2, r3))
+
+  /** CLZ (EIP-7939): the leading zero bits, 256 for zero. */
+  private[vm] def clzInPlace(): Unit =
+    val a = at(0)
+    put(a, UInt256Kernels.numberOfLeadingZeros(words(a), words(a + 1), words(a + 2), words(a + 3)).toLong, 0L, 0L, 0L)
+
+  /** ADD: a + b mod 2^256. */
+  private[vm] def addInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    UInt256Kernels.add(
+      words(a),
+      words(a + 1),
+      words(a + 2),
+      words(a + 3),
+      words(b),
+      words(b + 1),
+      words(b + 2),
+      words(b + 3)
+    )((r0, r1, r2, r3) => put(b, r0, r1, r2, r3))
+    top -= 1
+
+  /** MUL: a * b mod 2^256. */
+  private[vm] def mulInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    UInt256Kernels.mul(
+      words(a),
+      words(a + 1),
+      words(a + 2),
+      words(a + 3),
+      words(b),
+      words(b + 1),
+      words(b + 2),
+      words(b + 3)
+    )((r0, r1, r2, r3) => put(b, r0, r1, r2, r3))
+    top -= 1
+
+  /** SUB: a - b mod 2^256. */
+  private[vm] def subInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    UInt256Kernels.sub(
+      words(a),
+      words(a + 1),
+      words(a + 2),
+      words(a + 3),
+      words(b),
+      words(b + 1),
+      words(b + 2),
+      words(b + 3)
+    )((r0, r1, r2, r3) => put(b, r0, r1, r2, r3))
+    top -= 1
+
+  /** AND. */
+  private[vm] def andInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    UInt256Kernels.and(
+      words(a),
+      words(a + 1),
+      words(a + 2),
+      words(a + 3),
+      words(b),
+      words(b + 1),
+      words(b + 2),
+      words(b + 3)
+    )((r0, r1, r2, r3) => put(b, r0, r1, r2, r3))
+    top -= 1
+
+  /** OR. */
+  private[vm] def orInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    UInt256Kernels.or(
+      words(a),
+      words(a + 1),
+      words(a + 2),
+      words(a + 3),
+      words(b),
+      words(b + 1),
+      words(b + 2),
+      words(b + 3)
+    )((r0, r1, r2, r3) => put(b, r0, r1, r2, r3))
+    top -= 1
+
+  /** XOR. */
+  private[vm] def xorInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    UInt256Kernels.xor(
+      words(a),
+      words(a + 1),
+      words(a + 2),
+      words(a + 3),
+      words(b),
+      words(b + 1),
+      words(b + 2),
+      words(b + 3)
+    )((r0, r1, r2, r3) => put(b, r0, r1, r2, r3))
+    top -= 1
+
+  /** LT: a < b, unsigned. */
+  private[vm] def ltInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    putBool(
+      b,
+      UInt256Kernels.lt(
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3)
+      )
+    )
+    top -= 1
+
+  /** GT: a > b, unsigned. */
+  private[vm] def gtInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    putBool(
+      b,
+      UInt256Kernels.gt(
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3)
+      )
+    )
+    top -= 1
+
+  /** SLT: a < b, two's complement. */
+  private[vm] def sltInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    putBool(
+      b,
+      UInt256Kernels.slt(
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3)
+      )
+    )
+    top -= 1
+
+  /** SGT: a > b, two's complement. */
+  private[vm] def sgtInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    putBool(
+      b,
+      UInt256Kernels.sgt(
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3)
+      )
+    )
+    top -= 1
+
+  /** EQ. */
+  private[vm] def eqInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    putBool(
+      b,
+      UInt256Kernels.eqLimbs(
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3)
+      )
+    )
+    top -= 1
+
+  /** SIGNEXTEND: b sign-extended from byte a; an index of 31 or more leaves b as it is (E23, E24). */
+  private[vm] def signExtendInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if !UInt256Kernels.isAtLeast(words(a), words(a + 1), words(a + 2), words(a + 3), 31L) then
+      UInt256Kernels.signExtend(words(b), words(b + 1), words(b + 2), words(b + 3), words(a).toInt)((r0, r1, r2, r3) =>
+        put(b, r0, r1, r2, r3)
+      )
+    top -= 1
+
+  /** BYTE: byte a of b, counted from the most significant; Zero for an index of 32 or more (E25). */
+  private[vm] def byteInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if UInt256Kernels.isAtLeast(words(a), words(a + 1), words(a + 2), words(a + 3), 32L) then put(b, 0L, 0L, 0L, 0L)
+    else
+      UInt256Kernels.byte(words(b), words(b + 1), words(b + 2), words(b + 3), words(a).toInt)((r0, r1, r2, r3) =>
+        put(b, r0, r1, r2, r3)
+      )
+    top -= 1
+
+  /** SHL: b << a; a shift of 256 or more gives Zero (EIP-145). */
+  private[vm] def shlInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if UInt256Kernels.isWideShift(words(a), words(a + 1), words(a + 2), words(a + 3)) then put(b, 0L, 0L, 0L, 0L)
+    else
+      UInt256Kernels.shl(words(b), words(b + 1), words(b + 2), words(b + 3), words(a).toInt)((r0, r1, r2, r3) =>
+        put(b, r0, r1, r2, r3)
+      )
+    top -= 1
+
+  /** SHR: b >>> a; a shift of 256 or more gives Zero (EIP-145). */
+  private[vm] def shrInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if UInt256Kernels.isWideShift(words(a), words(a + 1), words(a + 2), words(a + 3)) then put(b, 0L, 0L, 0L, 0L)
+    else
+      UInt256Kernels.shr(words(b), words(b + 1), words(b + 2), words(b + 3), words(a).toInt)((r0, r1, r2, r3) =>
+        put(b, r0, r1, r2, r3)
+      )
+    top -= 1
+
+  /** SAR: b >> a, arithmetic; a shift of 256 or more gives the sign fill (EIP-145). */
+  private[vm] def sarInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if UInt256Kernels.isWideShift(words(a), words(a + 1), words(a + 2), words(a + 3)) then
+      val fill = words(b + 3) >> 63
+      put(b, fill, fill, fill, fill)
+    else
+      UInt256Kernels.sar(words(b), words(b + 1), words(b + 2), words(b + 3), words(a).toInt)((r0, r1, r2, r3) =>
+        put(b, r0, r1, r2, r3)
+      )
+    top -= 1
+
+  /** DIV: a / b, unsigned; Zero for b = 0 (UInt256.div). */
+  private[vm] def divInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if UInt256Kernels.isZero(words(b), words(b + 1), words(b + 2), words(b + 3)) then put(b, 0L, 0L, 0L, 0L)
+    else
+      val s = scratchArray()
+      UInt256Kernels.divmod(
+        s,
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3),
+        storeQ = true
+      )
+      putFrom(b, s, UInt256Kernels.Qt)
+    top -= 1
+
+  /** MOD: a mod b, unsigned; Zero for b = 0 (UInt256.mod). */
+  private[vm] def modInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if UInt256Kernels.isZero(words(b), words(b + 1), words(b + 2), words(b + 3)) then put(b, 0L, 0L, 0L, 0L)
+    else
+      val s = scratchArray()
+      UInt256Kernels.divmod(
+        s,
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3),
+        storeQ = false
+      )
+      putFrom(b, s, UInt256Kernels.Un)
+    top -= 1
+
+  /** SDIV: |a| / |b|, negated iff the signs differ; Zero for b = 0 (UInt256.sdiv). */
+  private[vm] def sdivInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if UInt256Kernels.isZero(words(b), words(b + 1), words(b + 2), words(b + 3)) then put(b, 0L, 0L, 0L, 0L)
+    else
+      val s = scratchArray()
+      val negA = words(a + 3) < 0L
+      val negB = words(b + 3) < 0L
+      if negA then UInt256Kernels.setNeg(s, UInt256Kernels.Un, words(a), words(a + 1), words(a + 2), words(a + 3))
+      else UInt256Kernels.setDividend(s, words(a), words(a + 1), words(a + 2), words(a + 3))
+      if negB then UInt256Kernels.setNeg(s, UInt256Kernels.Vn, words(b), words(b + 1), words(b + 2), words(b + 3))
+      else UInt256Kernels.setDivisor(s, words(b), words(b + 1), words(b + 2), words(b + 3))
+      UInt256Kernels.udivrem(s, UInt256Kernels.Un, 4, storeQ = true)
+      val q = UInt256Kernels.Qt
+      if negA != negB then
+        UInt256Kernels.neg(s(q), s(q + 1), s(q + 2), s(q + 3))((r0, r1, r2, r3) => put(b, r0, r1, r2, r3))
+      else putFrom(b, s, q)
+    top -= 1
+
+  /** SMOD: |a| mod |b|, negated iff a is negative; Zero for b = 0 (UInt256.smod). */
+  private[vm] def smodInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    if UInt256Kernels.isZero(words(b), words(b + 1), words(b + 2), words(b + 3)) then put(b, 0L, 0L, 0L, 0L)
+    else
+      val s = scratchArray()
+      val negA = words(a + 3) < 0L
+      if negA then UInt256Kernels.setNeg(s, UInt256Kernels.Un, words(a), words(a + 1), words(a + 2), words(a + 3))
+      else UInt256Kernels.setDividend(s, words(a), words(a + 1), words(a + 2), words(a + 3))
+      if words(b + 3) < 0L then
+        UInt256Kernels.setNeg(s, UInt256Kernels.Vn, words(b), words(b + 1), words(b + 2), words(b + 3))
+      else UInt256Kernels.setDivisor(s, words(b), words(b + 1), words(b + 2), words(b + 3))
+      UInt256Kernels.udivrem(s, UInt256Kernels.Un, 4, storeQ = false)
+      val r = UInt256Kernels.Un
+      if negA then UInt256Kernels.neg(s(r), s(r + 1), s(r + 2), s(r + 3))((r0, r1, r2, r3) => put(b, r0, r1, r2, r3))
+      else putFrom(b, s, r)
+    top -= 1
+
+  /** EXP: a ** b mod 2^256; 0 ** 0 = 1 (UInt256.**). */
+  private[vm] def expInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    val s = scratchArray()
+    UInt256Kernels.exp(
+      s,
+      words(a),
+      words(a + 1),
+      words(a + 2),
+      words(a + 3),
+      words(b),
+      words(b + 1),
+      words(b + 2),
+      words(b + 3)
+    )
+    putFrom(b, s, UInt256Kernels.ExpAcc)
+    top -= 1
+
+  /** ADDMOD: (a + b) mod c, with no wrap first; Zero for c = 0 (UInt256.addmod). */
+  private[vm] def addModInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    val c = at(2)
+    if UInt256Kernels.isZero(words(c), words(c + 1), words(c + 2), words(c + 3)) then put(c, 0L, 0L, 0L, 0L)
+    else
+      val s = scratchArray()
+      UInt256Kernels.addmod(
+        s,
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3),
+        words(c),
+        words(c + 1),
+        words(c + 2),
+        words(c + 3)
+      )
+      putFrom(c, s, UInt256Kernels.Un)
+    top -= 2
+
+  /** MULMOD: (a * b) mod c over the full 512-bit product; Zero for c = 0 (UInt256.mulmod). */
+  private[vm] def mulModInPlace(): Unit =
+    val a = at(0)
+    val b = at(1)
+    val c = at(2)
+    if UInt256Kernels.isZero(words(c), words(c + 1), words(c + 2), words(c + 3)) then put(c, 0L, 0L, 0L, 0L)
+    else
+      val s = scratchArray()
+      UInt256Kernels.mulmod(
+        s,
+        words(a),
+        words(a + 1),
+        words(a + 2),
+        words(a + 3),
+        words(b),
+        words(b + 1),
+        words(b + 2),
+        words(b + 3),
+        words(c),
+        words(c + 1),
+        words(c + 2),
+        words(c + 3)
+      )
+      putFrom(c, s, UInt256Kernels.Un)
+    top -= 2
+
+  /** PUSH1..PUSH32: the `n` bytes of `program` from `from`, big-endian, straight into a new slot. Bytes past the end of
+    * the code read as zero, in the low-order positions, as `Program.immediate` does (W01). Ignored on a full stack.
+    */
+  private[vm] def pushImmediate(program: Program, from: Int, n: Int): Unit =
+    var w0 = 0L
+    var w1 = 0L
+    var w2 = 0L
+    var w3 = 0L
+    var k = 0
+    while k < n do
+      val j = n - 1 - k // the byte's significance, 0 = least significant
+      val v = (program.getByte(from + k) & 0xff).toLong << ((j & 7) << 3)
+      (j >>> 3) match
+        case 0 => w0 |= v
+        case 1 => w1 |= v
+        case 2 => w2 |= v
+        case _ => w3 |= v
+      k += 1
+    pushLimbs(w0, w1, w2, w3)
+
   // ── Identity ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Value equality over the live words; `maxSize` is ignored, as before. */

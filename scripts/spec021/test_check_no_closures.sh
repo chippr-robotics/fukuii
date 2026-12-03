@@ -125,6 +125,12 @@ vm_case vm-opcode-companion-lambda 1 - 'CLZ:final class CLZ { static Runnable ex
 vm_case vm-missing-opcode 2 CLZ
 vm_case vm-missing-stack 2 Stack
 vm_case vm-missing-base-class 2 BinaryOp
+# An abstract base class's super-argument method has one `$`: ShiftingOp$superArg$1, the base-gas function.
+vm_case vm-base-class-superarg 0 - 'ShiftingOp:abstract class ShiftingOp {
+  final Runnable gas;
+  ShiftingOp() { this.gas = ShiftingOp$superArg$1(); }
+  private static Runnable ShiftingOp$superArg$1() { return () -> {}; }
+}'
 vm_case vm-base-class-lambda 1 - 'TernaryOp:abstract class TernaryOp { Runnable nextStack() { return () -> {}; } }'
 
 # No matching class is an error of its own.

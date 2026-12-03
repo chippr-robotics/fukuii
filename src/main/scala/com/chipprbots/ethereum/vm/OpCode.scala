@@ -503,31 +503,41 @@ sealed abstract class UnaryOp(code: Int, baseGasFn: FeeSchedule => BigInt)(val f
     with ConstGas
     with StackOnlyOp:
 
+  /** The instruction on the stack's own slots, through `UInt256Kernels` (spec 021 S3, T074): no word is allocated. It
+    * computes exactly `f`, the value-level definition, which OpCodeFunSpec and WordStackKernelDifferentialSpec hold it
+    * to.
+    */
+  protected def inPlace(stack: Stack): Unit
+
   protected def stackEffect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
-    val stack = state.stack
-    stack.push(f(stack.pop()))
+    inPlace(state.stack)
 
 sealed abstract class BinaryOp(code: Int, baseGasFn: FeeSchedule => BigInt)(val f: (UInt256, UInt256) => UInt256)
     extends OpCode(code.toByte, 2, 1, baseGasFn)
     with StackOnlyOp:
 
+  /** The instruction on the stack's own slots, through `UInt256Kernels` (spec 021 S3, T074): no word is allocated. It
+    * computes exactly `f`, the value-level definition, which OpCodeFunSpec and WordStackKernelDifferentialSpec hold it
+    * to.
+    */
+  protected def inPlace(stack: Stack): Unit
+
   protected def stackEffect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
-    val stack = state.stack
-    val a = stack.pop()
-    val b = stack.pop()
-    stack.push(f(a, b))
+    inPlace(state.stack)
 
 sealed abstract class TernaryOp(code: Int, baseGasFn: FeeSchedule => BigInt)(
     val f: (UInt256, UInt256, UInt256) => UInt256
 ) extends OpCode(code.toByte, 3, 1, baseGasFn)
     with StackOnlyOp:
 
+  /** The instruction on the stack's own slots, through `UInt256Kernels` (spec 021 S3, T074): no word is allocated. It
+    * computes exactly `f`, the value-level definition, which OpCodeFunSpec and WordStackKernelDifferentialSpec hold it
+    * to.
+    */
+  protected def inPlace(stack: Stack): Unit
+
   protected def stackEffect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
-    val stack = state.stack
-    val a = stack.pop()
-    val b = stack.pop()
-    val c = stack.pop()
-    stack.push(f(a, b, c))
+    inPlace(state.stack)
 
 sealed abstract class ConstOp(code: Int)(
     val f: ProgramState[? <: WorldStateProxy[?, ? <: Storage[?]], ? <: Storage[?]] => UInt256
@@ -538,84 +548,106 @@ sealed abstract class ConstOp(code: Int)(
   protected def stackEffect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
     state.stack.push(f(state))
 
-sealed abstract class ShiftingOp(code: Int, f: (UInt256, UInt256) => UInt256)
+sealed abstract class ShiftingOp(code: Int, val f: (UInt256, UInt256) => UInt256)
     extends OpCode(code, 2, 1, _.G_verylow)
     with ConstGas
     with StackOnlyOp:
+  /** The shift on the stack's own slots (T074), with EIP-145's >= 256 guard (UInt256Kernels.isWideShift), as `f`
+    * guarded: `f(value, shift)`, Zero for a shift of 256 or more.
+    */
+  protected def inPlace(stack: Stack): Unit
+
   protected def stackEffect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
-    val stack = state.stack
-    val shift = stack.pop()
-    val value = stack.pop()
-    // EIP-145: the >= 256 guard the shift members share (UInt256Kernels.isWideShift; spec 021 data-model §1.4).
-    stack.push(if shift.isWideShift then Zero else f(value, shift))
+    inPlace(state.stack)
 
-case object ADD extends BinaryOp(0x01, _.G_verylow)(_ + _) with ConstGas
+case object ADD extends BinaryOp(0x01, _.G_verylow)(_ + _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.addInPlace()
 
-case object MUL extends BinaryOp(0x02, _.G_low)(_ * _) with ConstGas
+case object MUL extends BinaryOp(0x02, _.G_low)(_ * _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.mulInPlace()
 
-case object SUB extends BinaryOp(0x03, _.G_verylow)(_ - _) with ConstGas
+case object SUB extends BinaryOp(0x03, _.G_verylow)(_ - _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.subInPlace()
 
-case object DIV extends BinaryOp(0x04, _.G_low)(_ `div` _) with ConstGas
+case object DIV extends BinaryOp(0x04, _.G_low)(_ `div` _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.divInPlace()
 
-case object SDIV extends BinaryOp(0x05, _.G_low)(_ `sdiv` _) with ConstGas
+case object SDIV extends BinaryOp(0x05, _.G_low)(_ `sdiv` _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.sdivInPlace()
 
-case object MOD extends BinaryOp(0x06, _.G_low)(_ `mod` _) with ConstGas
+case object MOD extends BinaryOp(0x06, _.G_low)(_ `mod` _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.modInPlace()
 
-case object SMOD extends BinaryOp(0x07, _.G_low)(_ `smod` _) with ConstGas
+case object SMOD extends BinaryOp(0x07, _.G_low)(_ `smod` _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.smodInPlace()
 
-case object ADDMOD extends TernaryOp(0x08, _.G_mid)(_.addmod(_, _)) with ConstGas
+case object ADDMOD extends TernaryOp(0x08, _.G_mid)(_.addmod(_, _)) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.addModInPlace()
 
-case object MULMOD extends TernaryOp(0x09, _.G_mid)(_.mulmod(_, _)) with ConstGas
+case object MULMOD extends TernaryOp(0x09, _.G_mid)(_.mulmod(_, _)) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.mulModInPlace()
 
 case object EXP extends BinaryOp(0x0a, _.G_exp)(_ ** _):
+  protected def inPlace(stack: Stack): Unit = stack.expInPlace()
+
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     state.config.feeSchedule.G_expbyte * state.stack.byteSizeAt(1)
 
-case object SIGNEXTEND extends BinaryOp(0x0b, _.G_low)((a, b) => b.signExtend(a)) with ConstGas
+case object SIGNEXTEND extends BinaryOp(0x0b, _.G_low)((a, b) => b.signExtend(a)) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.signExtendInPlace()
 
-case object LT extends BinaryOp(0x10, _.G_verylow)(_ < _) with ConstGas
+case object LT extends BinaryOp(0x10, _.G_verylow)(_ < _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.ltInPlace()
 
-case object GT extends BinaryOp(0x11, _.G_verylow)(_ > _) with ConstGas
+case object GT extends BinaryOp(0x11, _.G_verylow)(_ > _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.gtInPlace()
 
-case object SLT extends BinaryOp(0x12, _.G_verylow)(_ `slt` _) with ConstGas
+case object SLT extends BinaryOp(0x12, _.G_verylow)(_ `slt` _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.sltInPlace()
 
-case object SGT extends BinaryOp(0x13, _.G_verylow)(_ `sgt` _) with ConstGas
+case object SGT extends BinaryOp(0x13, _.G_verylow)(_ `sgt` _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.sgtInPlace()
 
-case object EQ extends BinaryOp(0x14, _.G_verylow)(_ == _) with ConstGas
+case object EQ extends BinaryOp(0x14, _.G_verylow)(_ == _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.eqInPlace()
 
-case object ISZERO extends UnaryOp(0x15, _.G_verylow)(_.isZero) with ConstGas
+case object ISZERO extends UnaryOp(0x15, _.G_verylow)(_.isZero) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.isZeroInPlace()
 
-case object AND extends BinaryOp(0x16, _.G_verylow)(_ & _) with ConstGas
+case object AND extends BinaryOp(0x16, _.G_verylow)(_ & _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.andInPlace()
 
-case object OR extends BinaryOp(0x17, _.G_verylow)(_ | _) with ConstGas
+case object OR extends BinaryOp(0x17, _.G_verylow)(_ | _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.orInPlace()
 
-case object XOR extends BinaryOp(0x18, _.G_verylow)(_ ^ _) with ConstGas
+case object XOR extends BinaryOp(0x18, _.G_verylow)(_ ^ _) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.xorInPlace()
 
-case object NOT extends UnaryOp(0x19, _.G_verylow)(~_) with ConstGas
+case object NOT extends UnaryOp(0x19, _.G_verylow)(~_) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.notInPlace()
 
-case object BYTE extends BinaryOp(0x1a, _.G_verylow)((a, b) => b.getByte(a)) with ConstGas
+case object BYTE extends BinaryOp(0x1a, _.G_verylow)((a, b) => b.getByte(a)) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.byteInPlace()
 
 // logical shift left
-case object SHL extends ShiftingOp(0x1b, _ << _)
+case object SHL extends ShiftingOp(0x1b, _ << _):
+  protected def inPlace(stack: Stack): Unit = stack.shlInPlace()
 
 // logical shift right
-case object SHR extends ShiftingOp(0x1c, _ >> _)
+case object SHR extends ShiftingOp(0x1c, _ >> _):
+  protected def inPlace(stack: Stack): Unit = stack.shrInPlace()
 
 // arithmetic shift right
 case object SAR extends OpCode(0x1d, 2, 1, _.G_verylow) with ConstGas with StackOnlyOp:
+  // In place (T074): a shift of 256 or more gives the sign fill, MaxValue for a negative value and Zero otherwise.
   protected def stackEffect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
-    val stack = state.stack
-    val shift = stack.pop()
-    val value = stack.pop()
-    stack.push(
-      if shift.isWideShift then if value.isNegative then UInt256.MaxValue else Zero
-      else value.sshift(shift)
-    )
+    state.stack.sarInPlace()
 
 /** EIP-7939: Count Leading Zero bits. Pops one 256-bit value and pushes the count of leading zero bits (0..256). For
   * the zero input, result is 256. ETH Osaka and ETC Olympia share it (E31).
   */
-case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(v.numberOfLeadingZeros)) with ConstGas
+case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(v.numberOfLeadingZeros)) with ConstGas:
+  protected def inPlace(stack: Stack): Unit = stack.clzInPlace()
 // DC-3 end
 
 case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
@@ -1145,8 +1177,8 @@ sealed abstract class PushOp(code: Int) extends OpCode(code, 0, 1, _.G_verylow) 
   override protected def pcIncrement: Int = i + 2
 
   protected def stackEffect[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Unit =
-    val n = i + 1
-    state.stack.push(state.program.immediate(state.pc + 1, n))
+    // the immediate's bytes straight into the new slot (T074; W01: missing bytes read as zero, low-order)
+    state.stack.pushImmediate(state.program, state.pc + 1, i + 1)
 
 case object PUSH1 extends PushOp(0x60)
 case object PUSH2 extends PushOp(0x61)

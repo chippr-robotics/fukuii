@@ -170,7 +170,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if git diff --name-only "origin/$BASE_REF...HEAD" \
-               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^scripts/spec021/'; then
+               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^src/test/scala/com/chipprbots/ethereum/vm/WordStack|^scripts/spec021/'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -180,7 +180,7 @@ jobs:
         if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
         run: |
           set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
+          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
         env:
           FUKUII_DEV: true
         timeout-minutes: 30  # about 8 min on 4 cores before the swap (2026-11-25)

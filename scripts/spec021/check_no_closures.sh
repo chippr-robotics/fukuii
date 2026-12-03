@@ -18,8 +18,9 @@
 #
 # The opcode classes are checked on their execution path only. A case object is built once, and Scala 3 passes its
 # super-constructor arguments (the base-gas function `_.G_low`, the value-level `f`) from synthetic static methods
-# `<NAME>$$superArg$<N>`, called from the constructor; those lambdas are allocated once per JVM, not per instruction,
-# so the constructor, the static initialiser and the `$$superArg$` methods are not counted. Every other method is, and
+# `<NAME>$$superArg$<N>` (`<NAME>$superArg$<N>` in an abstract class such as ShiftingOp), called from the constructor;
+# those lambdas are allocated once per JVM, not per instruction, so the constructor, the static initialiser and the
+# `$superArg$` methods are not counted. Every other method is, and
 # `vm/Stack*` and the UInt256 classes have no exemption at all.
 #
 # The count it prints per class is research.md §B row 3 ("javap LambdaMetafactory count").
@@ -122,7 +123,7 @@ check() {
         if (l ~ /^  static \{\};$/) { skip = (exempt == 1); continue }
         if (l ~ /^  [^ #].*\(.*\);$/) {
           m = l; sub(/\(.*$/, "", m); k = split(m, parts, " "); mname = parts[k]
-          skip = (exempt == 1) && (mname == fqcn || mname ~ /\$\$superArg\$[0-9]+$/)
+          skip = (exempt == 1) && (mname == fqcn || mname ~ /\$superArg\$[0-9]+$/)
           continue
         }
         if (!skip && l ~ /invokedynamic/ && match(l, /InvokeDynamic #[0-9]+:/)) {
