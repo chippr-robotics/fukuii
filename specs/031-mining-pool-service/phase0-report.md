@@ -1,7 +1,8 @@
 # Phase 0 report — external miners against an unmodified fukuii (B-606)
 
-**Status**: In progress (2026-12-02). The gate is **not passed**: P0-1 cannot run as written, P0-2 and P0-3 have not run,
-and the two blocking getwork defects (D-1, D-4) are fixed on `spec031/phase0-report` but not yet run against miners.
+**Status**: Handed over (2026-12-02). Every case that can run without an external GPU miner has run and passed on the
+fixed build (#2207 + #2209, `5f96b14b5`); P0-1 is not runnable as written (a finding, not a defect). The cases that need a
+GPU miner — P0-2's miner half and P0-3 — are handed over (see "Hand-over"); the gate is the user's call once they run.
 
 **Host**: fukuii-fc, not dev-node. The user moved Phase 0 here on 2026-12-01 because dev-node is running spec 021.
 fukuii-fc has an AMD Radeon RX 6500 XT (4 GB, Navi 24) under Windows 11, and the node runs in WSL2 (Ubuntu 26.04,
@@ -18,10 +19,13 @@ block 0, Olympia off, chain ID `0x7937`, network 31031, genesis difficulty `0x40
 | Case | Date | fukuii commit | Miner / proxy + version | Path | Blocks found / imported | Stale / rejected | Defects (B-ids) | Pass |
 |---|---|---|---|---|---|---|---|---|
 | P0-1 | 2026-12-01 | d805ed289 | none exists (see below) | GPU miner → HTTP getwork | — | — | — | **Not runnable**: no maintained AMD Etchash miner speaks HTTP getwork |
-| P0-2 | — | — | SRBMiner-Multi 3.9.2 → open-etc-pool (planned) | EthProxy stratum → getwork | — | — | B-624 | Not run yet (the user approved the miner and open-etc-pool on 2026-12-01) |
-| P0-3 | — | — | as P0-2 | Mordor, 24 h | — | — | — | Not run |
-| P0-4 | 2026-12-01 | d805ed289 | none (curl) | `eth_submitWork`, random nonce + random mix | 0 / 0 | answered `true` | B-621, B-622 | **Fail** (part a); part b (correct nonce, wrong mix) needs a GPU-found nonce: not run |
+| P0-2 (node half) | 2026-12-02 | 5f96b14b5 | open-etc-pool `5cdbe2c` + Redis 8; blocks from the built-in CPU miner (`p0mine`) | pool → `eth_getBlockByNumber("pending")` + `eth_getWork` | 18 heads followed | 0 rejected, 0 errors, 0 panics | B-624 (fixed) | **Pass**: one job per head (18 for 18), pool height = head + 1 |
+| P0-2 (miner half) | — | — | SRBMiner-Multi 3.9.2 (EthProxy) → the same pool | stratum → getwork → submitWork | — | — | — | **Handed over**: Windows Defender quarantined the miner on fukuii-fc; mining paused by the user |
+| P0-3 | — | — | as P0-2 | Mordor, 24 h, across an epoch boundary | — | — | — | **Handed over**: needs a GPU miner and a synced Mordor node |
+| P0-4 | 2026-12-01 | d805ed289 | none (curl) | `eth_submitWork`, random nonce + random mix | 0 / 0 | answered `true` | B-621, B-622 | **Fail** (part a) — fixed |
+| P0-4 (rerun) | 2026-12-02 | 5f96b14b5 | built-in CPU miner (`p0mine`) + `submit_checks.py` | `eth_submitWork` on a block the miner sealed | 1 / 1 (block 5) | wrong mix → `false`; random → `false`; real nonce+mix → `true` once (duplicate, head unchanged) | — | **Pass** (parts a and b) |
 | P0-5 | 2026-12-01 | d805ed289 | none (load script) | 50 `eth_getWork`/s for 10 min | — | 30,000 / 30,000 answered, 0 errors | — | **Pass** (baseline recorded) |
+| P0-5 (rerun) | 2026-12-02 | 5f96b14b5 | none (load script) | 50 `eth_getWork`/s for 10 min, shared template | — | 30,000 / 30,000, 0 errors | — | **Pass**: p99 5.5 ms (was 6.7), 2.9 ms CPU/call (was 3.5) |
 
 ### P0-1: no miner to run
 
@@ -90,15 +94,58 @@ Refuted: after the bogus submit the fetcher's status line read `block=0 top=1 be
 probe (`BlockFetcher.scala:157-159` sets `top = best + 1` on every status print with no peers), not an effect of the
 submit.
 
+### Reruns on the fixed build (2026-12-02, `5f96b14b5`)
+
+- **P0-4.** On `p0mine` the built-in miner sealed block 5 (the template `eth_getWork` served, one seal hash for that
+  height). Its nonce with a wrong mix digest answered `false` and logged "Invalid proof-of-work submitted"; a random nonce
+  answered `false`; its real nonce and mix answered `true` once — a duplicate of the imported block (core-geth answers
+  duplicates `true`), with the head unchanged. A miner's later valid solution is still found after a bad share (B-625).
+- **P0-2, node half.** open-etc-pool followed 18 heads the built-in miner made: 18 "New block to mine" lines, each at
+  head + 1 with the header `eth_getWork` served (before #2207 the height was one behind, D-4, and a fresh header on every
+  120 ms poll would have rebuilt the job each time). No RPC errors, no "sick" upstream, no panic. Without a stratum
+  miner the share and submit side of the pool was not exercised.
+- **P0-5.** The shared template removed the build per call; the per-call cost left is HTTP and JSON: p50/p95/p99/max
+  2.5 / 4.1 / 5.5 / 33 ms, 86.8 s CPU in 600.5 s (0.145 cores), 2.9 ms per call.
+- **Built-in miner, live** (not a Phase 0 case, run for #2209): 10 blocks mined to the chosen coinbase, timestamps
+  strictly increasing, 50 ETC paid, `pending` and `eth_getWork` at head + 1. The run found B-677 (a genesis with no
+  alloc was never mined), fixed in #2209.
+
 ## Gate
 
-Not passed. The blocking defects (D-1, D-4) are fixed on `spec031/phase0-report`. Still to run, on a build with the
-fixes: P0-2 (SRBMiner-Multi 3.9.2 through open-etc-pool at `5cdbe2c`, both approved by the user on 2026-12-01), P0-3
-(24 h on Mordor through the same path) and P0-4 part b (a GPU-found nonce with a wrong mix digest), then P0-4 part a
-again, now expected to answer `false`.
+**Decision pending (the user's).** All blocking defects found (D-1, D-4) are fixed and every case that does not need an
+external GPU miner passes. The gate's own wording asks for P0-2 with a stratum miner and P0-3 (24 h on Mordor across an
+epoch boundary); those are handed over below. Spec 031 lets a case's defect be "judged non-blocking"; it says nothing of a
+case that could not run for want of hardware — whether R1 may start before P0-2's miner half and P0-3 run is the user's
+decision.
+
+## Hand-over
+
+For whoever runs the remaining cases (dev-node, or fukuii-fc after the Defender exclusion). The kit is in `phase0/`.
+
+1. **Build** the head of the branch that carries #2207 and #2209 (or `staging` once merged): `sbt dist`.
+2. **P0-2, miner half** (dev chain): start a node with `phase0/p0dev.conf`, Redis, and open-etc-pool with
+   `phase0/open-etc-pool-config.json`. Point SRBMiner-Multi 3.9.2 (sha256 `47ae0f8a…f86ba`, approved 2026-12-01) at it:
+   `SRBMiner-MULTI.exe --algorithm etchash --pool 127.0.0.1:8008 --wallet <addr> --worker rig1 --esm 0 --disable-cpu`.
+   On fukuii-fc Windows Defender quarantined the binary (2026-12-01 22:30); restoring it needs an exclusion only the
+   user can add. Pass: ≥ 10 blocks found by the miner imported with coinbase `0x0310…0310`, no proxy protocol errors,
+   the pool's `SubmitRejected` count 0 for valid blocks. Then run `phase0/submit_checks.py` against the same node.
+3. **P0-3** (Mordor): a synced Mordor node (the DAG is ~3.5 GB at epoch 291: tight on a 4 GB card), the same pool with
+   upstream Mordor, 24 h, timed to cross an epoch boundary (every 60,000 blocks, ~9 days apart on Mordor — schedule from
+   `eth_blockNumber`). Pass: head followed throughout (lag ≤ 3 blocks), found blocks imported, stale rate recorded.
+4. **Record** each run as a row above and set this file's status and the spec's status line.
+
+Things the next runner should know:
+
+- An etherbase must be set (`mining.coinbase` or `miner_setEtherbase`): with the shipped default, `eth_getWork` and the
+  built-in miner give no work (B-648).
+- `eth_getWork` gives no work while the node reports syncing; a peerless private node is not syncing (B-655/B-656).
+- `mining.recommit-interval` defaults to 2 s: work is rebuilt only while it is served and new transactions arrived.
+- Mining logs are at ERROR by default except `EthMiningService`/`PoWPendingSource` (WARN). For the coordinator's reasons
+  ("Mining waits: …") run with a logback copy that sets the `consensus` loggers to DEBUG.
+- One heavy JVM at a time on the host (a node, or sbt), and on WSL unset `SBT_OPTS` before sbt (it overrides `.jvmopts`).
 
 ## Appendix: dev chain config
 
-`~/p0/chains/p0dev-chain.conf`, `~/p0/chains/p0dev-genesis.json` and `~/p0/p0dev.conf` on fukuii-fc; the chain file
-follows `docs/runbooks/custom-networks.md` with the values in the header above, and ECIP-1017 monetary policy
-(5 ETC first era, era 5,000,000, reduction 0.2).
+The configs, pool config and scripts used are in `phase0/` (see its README); the chain file follows
+`docs/runbooks/custom-networks.md` with the values in the header above, and ECIP-1017 monetary policy (5 ETC first era,
+era 5,000,000, reduction 0.2).

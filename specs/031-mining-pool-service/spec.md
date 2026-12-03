@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-30
 
-**Status**: Planned (2026-11-30). `plan.md`, `research.md`, `data-model.md`, `contracts/` and `quickstart.md` exist; no code. Scheduled for a future sprint, and no slice starts until Phase 0 (B-606, external-miner validation on dev-node) passes.
+**Status**: Planned (2026-12-02). `plan.md`, `research.md`, `data-model.md`, `contracts/` and `quickstart.md` exist; no R1 code. Phase 0 (B-606) ran on fukuii-fc: the getwork/submitWork/pending defects it found are fixed for core-geth parity (#2207, #2209), and every case that needs no external GPU miner passes; P0-2's miner half and P0-3 are handed over (`phase0-report.md`). No slice starts until the user rules on the gate.
 
 **Input**: User description: "Investigate the work needed to add a mining pool service as a core service for fukuii.
 This would allow a miner to run their node and have it serve shares to others, track payouts, and other services
