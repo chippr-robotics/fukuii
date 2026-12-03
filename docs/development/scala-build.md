@@ -25,8 +25,49 @@ root (node)
 ├── crypto  (depends on bytes)
 ├── rlp     (depends on bytes)
 ├── scalanet
-└── scalanet-discovery (depends on scalanet)
+├── scalanet-discovery (depends on scalanet)
+└── rootTests{Snap,Blockchain,Consensus,Vm,Jsonrpc,Network,Db,Console}
+        (the root's test units: depend on the root with test->test; the root aggregates them)
 ```
+
+### The root's test units (B-633)
+
+The root's test sources are compiled in nine compiler runs, not one: the root's own `Test` and eight test units.
+Scala 3 keeps every file of a compiler run live until the backend, so one run over all 1,198 files peaked at about
+5.8 GB of sbt heap and grew about 4.5 MB per file (B-632). No file moved; `project/TestUnits.scala` holds the rule:
+
+- A suite file (name ends in `Spec`, `Specs`, `Suite`, `Test` or `Tests`) under a unit's package directories compiles
+  in that unit. The longest directory wins (`snap` takes `blockchain/sync/snap` from `blockchain`).
+- Everything else stays in the root's `Test`: fixtures and helpers (any file not named like a suite), packages no unit
+  claims, and the suites in `sharedSuites`. Every unit, and IntegrationTest, Benchmark and RpcTest, sees these.
+- A unit cannot see another unit. If a suite needs a definition from a suite file in another unit, the compile fails
+  with "Not found": move the definition into a fixture file, or add that suite file to `sharedSuites`.
+
+| Unit (project) | Package directories under `com/chipprbots/ethereum` | Files (2026-12-02) | Share of lines |
+| --- | --- | --- | --- |
+| root `Test` | fixtures, helpers, and every package not listed below | 254 | 13.7% |
+| `rootTestsConsensus` | `consensus`, `ledger` | 193 | 16.8% |
+| `rootTestsSnap` | `blockchain/sync/snap` | 147 | 18.2% |
+| `rootTestsVm` | `vm`, `domain`, `mpt` | 124 | 8.0% |
+| `rootTestsJsonrpc` | `jsonrpc` | 115 | 12.3% |
+| `rootTestsNetwork` | `network` | 110 | 7.9% |
+| `rootTestsDb` | `db` | 106 | 7.4% |
+| `rootTestsBlockchain` | `blockchain` (not `snap`) | 84 | 10.5% |
+| `rootTestsConsole` | `console` | 66 | 5.3% |
+
+Commands keep their meaning. The root aggregates the units for test tasks (`test`, `testOnly`, `testQuick`,
+`Test / compile`), `scalafmtAll`, `scalafmtCheckAll`, `scalafixAll` and `clean`, so `compile-all`, `testOnly *Foo*`
+(which finds a suite in whichever unit holds it), the `testEssential`/`testStandard`/`testComprehensive` tiers,
+`formatAll`, `formatCheck` and `pp` cover every unit. Packaging (`assembly`, `dist`), `run`, `Test / runMain`,
+`coverageReport` and the `it`, `benchmark`, `evm` and `rpcTest` configurations stay the root's alone. To work on one
+unit: `sbt rootTestsSnap/Test/compile`, `sbt "rootTestsSnap/testOnly *Heal*"`.
+
+Each unit has the root's test settings (fork, `-Xmx` from `FUKUII_TEST_HEAP`, G1, the JDK-8385993 workaround, the
+Pekko flags, the tag exclusions), forks its tests in the repository root (suites read `src/main/scala`, `hive/`,
+`specs/`), and writes its JUnit XML to the root's `target/test-reports`. Its own outputs go to `test-units/<id>/target`.
+sbt runs at most two compilations and one forked test JVM at a time (`Global / concurrentRestrictions`), so the sbt
+heap peak is about the two largest units and test forks never overlap. Split a unit by package when it passes about
+350 files or a quarter of the lines.
 
 Each sub-module inherits `commonSettings` defined in `build.sbt`, which sets:
 
@@ -59,8 +100,8 @@ which module:
 
 | Command | Covers |
 | --- | --- |
-| `sbt scalafmtAll`, `sbt scalafmtCheckAll` | the root project only (the root has no `aggregate`) |
-| `sbt formatAll` | compile-all, then scalafix and scalafmt on `bytes`, `crypto`, `rlp` and the root, and scalafmt on `scalanet` and `scalanetDiscovery` |
+| `sbt scalafmtAll`, `sbt scalafmtCheckAll` | the root project and its test units (the root aggregates only the units, not `bytes`, `crypto`, `rlp` or scalanet) |
+| `sbt formatAll` | compile-all, then scalafix and scalafmt on `bytes`, `crypto`, `rlp` and the root (with its test units), and scalafmt on `scalanet` and `scalanetDiscovery` |
 | `sbt formatCheck` | the read-only form of `formatAll`; runs in CI's "Test and Build" job |
 | `sbt pp` | compile-all, scalafmt on `bytes`, `crypto`, `rlp` and the root, then `rlp / test`, `testQuick`, `IntegrationTest / test`; no scalafix |
 
