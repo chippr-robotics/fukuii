@@ -123,4 +123,5 @@ Remove `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*
 - R2: EIP-8037's CPSB is calibrated for a 150M gas limit; on ETC's ~8M it prices state creation high. Raise in the
   Frames ECIP discussion.
 - R3: EIP-8141 is Draft and may be slimmed; 8250 may change the nonce field. Pin a commit; budget a rebase.
-- R4: ECIP-1130's BLS addresses (0x0B–0x12) disagree with final EIP-2537 (0x0b–0x11); follow the EIP and raise upstream.
+- R4: ECIP-1130's BLS addresses (0x0B–0x12) disagree with final EIP-2537 (0x0b–0x11). Decided (Q9): follow EIP-2537
+  final, which fukuii already implements; ECIP-1130 to be corrected upstream.

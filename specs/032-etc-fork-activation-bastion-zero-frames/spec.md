@@ -56,6 +56,9 @@ made late without a code change.
 - Q5 → **slices 1–3 land on `staging`/`main`**; `dev/bastion-zero` carries only the slices that schedule something.
 - Q6/Q8 → **keep both activation modes.** Slice 4 tests ommers and siblings straddling a timestamp activation; the ommer
   rule goes to the authors of whichever ECIP first uses timestamp activation.
+- Q9 → **BLS12-381 at EIP-2537's final addresses, 0x0b–0x11** (seven precompiles), not ECIP-1130's 0x0B–0x12. This is
+  what fukuii already runs for ETH Prague and today's Olympia (`PrecompiledContracts.scala:38-46`), so Bastion reuses
+  it unchanged; ECIP-1130's text should be corrected upstream.
 - Q7 → **defer to the Frames ECIP**: raise the header layout on ECIPs PR #592; slice 8's ETC header waits on it.
 
 ### Questions as asked (2026-12-05)
