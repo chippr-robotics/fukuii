@@ -940,7 +940,9 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       )
 
       override val test = for
-        time0 <- service.currentTimeMillis
+        // Seed a pong timestamp a second in the past: the ping stores the current millisecond, which can equal
+        // a `time0` read in the same millisecond, and then `> time0` would never hold.
+        time0 <- service.currentTimeMillis.map(_ - 1000)
         _ <- stateRef.update {
           _.withLastPongTimestamp(remotePeer, time0)
         }
@@ -1020,7 +1022,8 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
       )
 
       override val test = for
-        time0 <- service.currentTimeMillis
+        // A second in the past, as in the updateExternalAddress case: the ping stores the current millisecond.
+        time0 <- service.currentTimeMillis.map(_ - 1000)
         _ <- stateRef.update(_.withLastPongTimestamp(remotePeer, time0))
         _ <- service.updateLocalAttrs(ethKey -> ethV1)
         state <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap(remotePeer) > time0)
