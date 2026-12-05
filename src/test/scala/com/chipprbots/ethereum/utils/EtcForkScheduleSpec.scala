@@ -13,7 +13,7 @@ import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.forkid.ForkId
 import com.chipprbots.ethereum.utils.ByteUtils.bigIntToBytes
 
-/** Spec 031 slice 1: an ETC fork (Bastion, Olympia Zero, Frames) activates by block number or by timestamp, the
+/** Spec 032 slice 1: an ETC fork (Bastion, Olympia Zero, Frames) activates by block number or by timestamp, the
   * schedule is validated at start-up (FR-003), and the fork id advertises it (FR-004). Nothing is gated on it yet.
   */
 class EtcForkScheduleSpec extends AnyWordSpec with Matchers:

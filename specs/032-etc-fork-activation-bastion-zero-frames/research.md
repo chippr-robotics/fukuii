@@ -1,4 +1,4 @@
-# Research: ETC Bastion, Olympia Zero, Frames and Ethereum Hegotá (spec 031)
+# Research: ETC Bastion, Olympia Zero, Frames and Ethereum Hegotá (spec 032)
 
 Compiled 2026-12-05 for issue #2215. Sections 0–7 are the source memo (ECIPs, EIPs, core-geth); R-decisions at the end
 record what this spec takes from them.

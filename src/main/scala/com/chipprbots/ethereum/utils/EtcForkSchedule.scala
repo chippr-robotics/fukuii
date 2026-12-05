@@ -6,7 +6,7 @@ import com.typesafe.config.Config as TypesafeConfig
 
 import com.chipprbots.ethereum.domain.Timestamp
 
-/** When a fork activates: at a block number or at a block timestamp (spec 031 FR-001).
+/** When a fork activates: at a block number or at a block timestamp (spec 032 FR-001).
   *
   * ETC has activated every fork so far by block number. From Bastion on, a chain config may choose either, so the
   * choice can be made late without a code change (#2215). A fork is active in a block when that block's own number (or
@@ -42,7 +42,7 @@ enum ForkActivation:
     case AtBlock(n)      => s"block $n"
     case AtTimestamp(ts) => s"timestamp ${java.lang.Long.toUnsignedString(ts)}"
 
-/** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 031 FR-002).
+/** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 032 FR-002).
   *
   * Bastion (ECIP-1130) and Olympia Zero (ECIPs PR #592) are independent: either may come first, or both at one
   * activation, and nothing may assume an order. Frames requires both. None of the three is scheduled on ETC, Mordor or
@@ -114,7 +114,7 @@ object EtcForkSchedule:
       require(parsed >= 0, s"$key must not be negative, found $parsed")
       Some(parsed)
 
-  /** The rules of spec 031 FR-003. Bastion and Zero have no required order between them. */
+  /** The rules of spec 032 FR-003. Bastion and Zero have no required order between them. */
   def validate(schedule: EtcForkSchedule, networkType: NetworkType): Unit =
     if !schedule.isEmpty then validateScheduled(schedule, networkType)
 

@@ -88,9 +88,9 @@ object ForkId:
         .filterNot(v => v == 0 || v == olympiaSentinel || v == maxBlockSentinel)
         .distinct
         .sorted
-    // Advertise the Olympia sentinel as the next fork while Olympia is unscheduled, but only while no spec 031 fork
+    // Advertise the Olympia sentinel as the next fork while Olympia is unscheduled, but only while no spec 032 fork
     // (Bastion, Olympia Zero, Frames) is: a 10^18 block fork is never passed, so the fold in `create` would stop at it
-    // and a timestamp-activated ETC fork behind it would never enter the hash (spec 031 Q1, option (b)). Every
+    // and a timestamp-activated ETC fork behind it would never enter the hash (spec 032 Q1, option (b)). Every
     // shipped chain has an empty schedule, so its fork id is unchanged.
     val olympiaNext =
       if config.forkBlockNumbers.olympiaBlockNumber == olympiaSentinel && config.etcForkSchedule.isEmpty then
@@ -129,7 +129,7 @@ object ForkId:
       config.forkTimestamps.bpo4Timestamp.map(BigInt(_)),
       config.forkTimestamps.bpo5Timestamp.map(BigInt(_))
     ).flatten ++
-      // Spec 031: ETC forks activated by timestamp (Bastion, Olympia Zero, Frames), read as uint64.
+      // Spec 032: ETC forks activated by timestamp (Bastion, Olympia Zero, Frames), read as uint64.
       config.etcForkSchedule.timestampActivations.map(ts => Timestamp(ts).toUnsignedBigInt))
       .filterNot(_ <= Timestamp(genesisTimestamp).toUnsignedBigInt)
       .distinct

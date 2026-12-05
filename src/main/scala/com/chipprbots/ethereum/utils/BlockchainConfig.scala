@@ -106,7 +106,7 @@ case class BlockchainConfig(
     // first block kept and its hash. Empty on a chain that names none, where every named `fukuii.history.chain` mode is
     // refused at start. Not consensus: what the node keeps of history, never what it validates.
     historyPoints: Map[String, HistoryPoint] = Map.empty,
-    // The ETC forks after Spiral (Bastion, Olympia Zero, Frames), each by block number or timestamp (spec 031). Empty on
+    // The ETC forks after Spiral (Bastion, Olympia Zero, Frames), each by block number or timestamp (spec 032). Empty on
     // every shipped chain; slice 1 advertises it in the fork id and gates nothing yet.
     etcForkSchedule: EtcForkSchedule = EtcForkSchedule.Empty
 ):

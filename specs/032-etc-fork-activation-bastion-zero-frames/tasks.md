@@ -1,4 +1,4 @@
-# Tasks: spec 031 — ETC fork activation by block or timestamp, Bastion and Olympia Zero, Frames / Hegotá
+# Tasks: spec 032 — ETC fork activation by block or timestamp, Bastion and Olympia Zero, Frames / Hegotá
 
 Routing: ETC consensus slices → `forge` before and after; ETH slices → `beacon`; fork-id changes → `herald` review;
 every slice → `eye` (compile-all, the named suites, the vectors that must not move).
