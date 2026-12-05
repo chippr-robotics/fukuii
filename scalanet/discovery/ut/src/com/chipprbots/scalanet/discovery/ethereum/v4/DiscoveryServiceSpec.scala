@@ -921,7 +921,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
 
   it should "update the address of the local node and increment the ENR sequence" in test {
     new Fixture:
-      val newIP = InetAddress.getByName("iohk.io")
+      val newIP = InetAddress.getByName("192.0.2.1")
 
       override val test = for
         _ <- service.updateExternalAddress(newIP)
@@ -933,7 +933,7 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
 
   it should "ping existing peers with the new ENR seq" in test {
     new Fixture:
-      val newIP = InetAddress.getByName("iohk.io")
+      val newIP = InetAddress.getByName("192.0.2.1")
 
       override lazy val rpc = unimplementedRPC.copy(
         ping = _ => _ => IO.pure(Some(None))
@@ -948,6 +948,80 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         // The pings run in the background; wait until the new Pong timestamp lands.
         state <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap(remotePeer) > time0)
       yield state.lastPongTimestampMap(remotePeer) should be > time0
+  }
+
+  behavior of "updateLocalAttrs"
+
+  private val ethKey = EthereumNodeRecord.Keys.key("eth")
+  private val ethV1 = scodec.bits.ByteVector(1, 2, 3)
+  private val ethV2 = scodec.bits.ByteVector(4, 5, 6)
+
+  it should "add the attribute, increment the sequence and re-sign" in test {
+    new Fixture:
+      override val test = for
+        changed <- service.updateLocalAttrs(ethKey -> ethV1)
+        state <- stateRef.get
+      yield
+        changed shouldBe true
+        state.enr.content.seq shouldBe (localENR.content.seq + 1)
+        state.enr.content.attrs.get(ethKey) shouldBe Some(ethV1)
+        state.enrMap(state.node.id) shouldBe state.enr
+        EthereumNodeRecord.validateSignature(state.enr, localPublicKey).require shouldBe true
+  }
+
+  it should "leave the ENR and sequence alone when the value is unchanged" in test {
+    new Fixture:
+      override val test = for
+        _ <- service.updateLocalAttrs(ethKey -> ethV1)
+        s1 <- stateRef.get
+        changed <- service.updateLocalAttrs(ethKey -> ethV1)
+        s2 <- stateRef.get
+      yield
+        changed shouldBe false
+        s2.enr shouldBe s1.enr
+  }
+
+  it should "replace a changed value with a further sequence bump, and publish it" in test {
+    new Fixture:
+      val published = new java.util.concurrent.atomic.AtomicReference[Option[Long]](None)
+      override lazy val service = new DiscoveryService.ServiceImpl[InetSocketAddress](
+        localPrivateKey,
+        config,
+        rpc,
+        stateRef,
+        toAddress = nodeAddressToInetSocketAddress,
+        enrFilter = KeyValueTag.toFilter(tags),
+        onLocalEnrChanged = e => IO(published.set(Some(e.content.seq)))
+      )
+      override val test = for
+        _ <- service.updateLocalAttrs(ethKey -> ethV1)
+        _ <- service.updateLocalAttrs(ethKey -> ethV2)
+        state <- stateRef.get
+      yield
+        state.enr.content.seq shouldBe (localENR.content.seq + 2)
+        state.enr.content.attrs.get(ethKey) shouldBe Some(ethV2)
+        published.get shouldBe Some(localENR.content.seq + 2)
+  }
+
+  it should "ignore predefined keys" in test {
+    new Fixture:
+      override val test = for
+        changed <- service.updateLocalAttrs(EthereumNodeRecord.Keys.udp -> ethV1)
+        state <- stateRef.get
+      yield
+        changed shouldBe false
+        state.enr shouldBe localENR
+  }
+
+  it should "be kept by updateExternalAddress" in test {
+    new Fixture:
+      override val test = for
+        _ <- service.updateLocalAttrs(ethKey -> ethV1)
+        _ <- service.updateExternalAddress(InetAddress.getByName("192.0.2.1"))
+        state <- stateRef.get
+      yield
+        state.enr.content.seq shouldBe (localENR.content.seq + 2)
+        state.enr.content.attrs.get(ethKey) shouldBe Some(ethV1)
   }
 
   behavior of "getLocalNode"

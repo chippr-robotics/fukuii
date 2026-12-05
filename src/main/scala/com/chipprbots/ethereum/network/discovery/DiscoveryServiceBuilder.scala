@@ -142,7 +142,9 @@ trait DiscoveryServiceBuilder extends Logger:
             )
           ),
           privateKey,
-          seq = 1
+          seq = 1,
+          // The `eth` fork id entry, as on the v4 ENR (B-701); kept current by `refreshForkIdEntry`.
+          forkIdTag.flatMap(_.toAttr).toSeq*
         )
         .require
       v5EnrRef = new AtomicReference[EthereumNodeRecord](v5InitialEnr)
@@ -174,7 +176,17 @@ trait DiscoveryServiceBuilder extends Logger:
       udpConfig = makeUdpConfig(discoveryConfig, host, chainedResponder)
       network <- makeDiscoveryNetwork(privateKey, localNode, v4Config, udpConfig, pingDedup, v5OutboundSenderRef)
         .map(DiscoveryServiceBuilder.OperatorBlockedNetwork(_, isBlocked))
-      service <- makeDiscoveryService(privateKey, localNode, v4Config, network, forkIdTag)
+      service <- makeDiscoveryService(privateKey, localNode, v4Config, network, forkIdTag, localEnrSeqRef)
+      // B-701: the `eth` entry is built at start-up; refresh it as forks activate (go-ethereum `startEthEntryUpdate`).
+      _ <- forkIdTag.fold(Resource.unit[IO])(tag =>
+        DiscoveryServiceBuilder.forkIdRefreshLoop(
+          tag,
+          service,
+          v5EnrRef,
+          privateKey,
+          DiscoveryServiceBuilder.ForkIdRefreshPeriod
+        )
+      )
       _ <- Resource.eval {
         setDiscoveryStatus(nodeStatusHolder, ServerStatus.Listening(udpConfig.bindAddress))
       }
@@ -389,7 +401,8 @@ trait DiscoveryServiceBuilder extends Logger:
       localNode: ENode,
       v4Config: v4.DiscoveryConfig,
       network: v4.DiscoveryNetwork[InetMultiAddress],
-      forkIdTag: Option[ForkIdTag]
+      forkIdTag: Option[ForkIdTag],
+      localEnrSeqRef: AtomicReference[Option[Long]]
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[EthereumNodeRecord.Content]): Resource[IO, v4.DiscoveryService] =
     v4.DiscoveryService[InetMultiAddress](
       privateKey = privateKey,
@@ -403,10 +416,82 @@ trait DiscoveryServiceBuilder extends Logger:
       // rather than at the end of the enrollment. Fukuii will also contact its previously persisted peers,
       // from that perspective it doesn't care whether enrollment is over or not.
       enrollInBackground = true,
-      tags = forkIdTag.toList
+      tags = forkIdTag.toList,
+      localEnrSeqRef = Some(localEnrSeqRef)
     )
 
-object DiscoveryServiceBuilder:
+object DiscoveryServiceBuilder extends Logger:
+
+  /** How often the head is checked for a fork id change (B-701).
+    *
+    * go-ethereum subscribes to chain-head events; fukuii has no head event that reaches the discovery layer (the head
+    * advances inside the regular-sync block importer, and the best block is read lazily from storage everywhere else,
+    * as the inbound ENR filter does). Polling the same lazy read is the cheapest signal that needs no new wiring, and
+    * it also covers a reorg across a fork and the jump a SNAP or checkpoint sync makes. A fork id only changes when the
+    * head crosses a fork block or timestamp, so the ENR is at most one period stale; the poll is a few CRC lookups.
+    */
+  val ForkIdRefreshPeriod: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.DurationInt(15).seconds
+
+  /** Recompute the local `eth` entry and push it to the v4 ENR and the v5 ENR, but only where it differs from what is
+    * advertised (so the ENR sequence is not bumped, and no peer is pinged, while the fork id is unchanged). Returns
+    * whether any ENR changed. A failure to read the head (e.g. genesis not yet stored) is logged and leaves the ENRs as
+    * they are.
+    */
+  def refreshForkIdEntry(
+      tag: ForkIdTag,
+      v4Service: v4.DiscoveryService,
+      v5EnrRef: AtomicReference[EthereumNodeRecord],
+      privateKey: PrivateKey
+  )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): IO[Boolean] =
+    IO(tag.toAttr).attempt.flatMap {
+      case Left(err) =>
+        IO(log.warn(s"Cannot recompute the ENR eth entry: ${err.getMessage}")).as(false)
+      case Right(None) => IO.pure(false)
+      case Right(Some(attr)) =>
+        for
+          v4Changed <- v4Service.updateLocalAttrs(attr)
+          v5Changed <- IO(updateV5Enr(v5EnrRef, privateKey, attr))
+          _ <-
+            if v4Changed || v5Changed then
+              IO(log.info(s"ENR eth entry updated to ${attr._2.toHex} (v4=$v4Changed, v5=$v5Changed)"))
+            else IO.unit
+        yield v4Changed || v5Changed
+    }
+
+  /** Set `attr` on the v5 local ENR: seq + 1, re-signed, every other attribute kept. No-op if it is already set. The
+    * sync responder reads `ref` on each request, so the next WHOAREYOU/PONG/NODES carries the new record. Single writer
+    * (the refresh loop), so a plain get/set suffices.
+    */
+  def updateV5Enr(
+      ref: AtomicReference[EthereumNodeRecord],
+      privateKey: PrivateKey,
+      attr: (scodec.bits.ByteVector, scodec.bits.ByteVector)
+  )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): Boolean =
+    val current = ref.get
+    if current.content.attrs.get(attr._1).contains(attr._2) then false
+    else
+      val attrs = current.content.attrs.toSeq.filterNot(_._1 == attr._1) :+ attr
+      ref.set(EthereumNodeRecord(privateKey, current.content.seq + 1, attrs*).require)
+      true
+
+  /** Background fiber running [[refreshForkIdEntry]] every `period`, cancelled with the resource. */
+  def forkIdRefreshLoop(
+      tag: ForkIdTag,
+      v4Service: v4.DiscoveryService,
+      v5EnrRef: AtomicReference[EthereumNodeRecord],
+      privateKey: PrivateKey,
+      period: scala.concurrent.duration.FiniteDuration
+  )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): Resource[IO, Unit] =
+    Resource
+      .make(
+        fs2.Stream
+          .fixedDelay[IO](period)
+          .evalMap(_ => refreshForkIdEntry(tag, v4Service, v5EnrRef, privateKey))
+          .compile
+          .drain
+          .start
+      )(_.cancel)
+      .map(_ => ())
 
   /** A first responder that claims every datagram from an address `isBlocked` names, with no reply and no async
     * handling, and passes every other one on (B-288).

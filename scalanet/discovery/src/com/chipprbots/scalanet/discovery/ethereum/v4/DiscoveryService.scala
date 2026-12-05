@@ -1,6 +1,7 @@
 package com.chipprbots.scalanet.discovery.ethereum.v4
 
 import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicReference
 
 import cats.effect.Deferred
 import cats.effect.IO
@@ -26,6 +27,7 @@ import fs2.Stream
 import scodec.Attempt
 import scodec.Codec
 import scodec.bits.BitVector
+import scodec.bits.ByteVector
 
 /** Represent the minimal set of operations the rest of the system can expect from the service to be able to talk to
   * other peers.
@@ -48,6 +50,16 @@ trait DiscoveryService:
   /** Update the local node with an updated external address, incrementing the local ENR sequence.
     */
   def updateExternalAddress(ip: InetAddress): IO[Unit]
+
+  /** Set custom (non-predefined) attributes on the local ENR, e.g. the EIP-2124 `eth` fork id entry. As with
+    * go-ethereum's `LocalNode.Set`, an attribute whose value is already present is a no-op: the sequence is only
+    * incremented, the record re-signed and the peers pinged when at least one value actually changes. Keys the ENR spec
+    * predefines (`id`, `ip`, `udp`, ...) are ignored; the other attributes of the record are kept.
+    *
+    * @return
+    *   `true` if the ENR changed (new sequence), `false` if it was left as it was.
+    */
+  def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean]
 
   /** The local node representation. */
   def getLocalNode: IO[Node]
@@ -84,7 +96,8 @@ object DiscoveryService:
       network: DiscoveryNetwork[A],
       toAddress: Node.Address => A,
       enrollInBackground: Boolean = false,
-      tags: List[KeyValueTag] = Nil
+      tags: List[KeyValueTag] = Nil,
+      localEnrSeqRef: Option[AtomicReference[Option[Long]]] = None
   )(implicit
       sigalg: SigAlg,
       enrCodec: Codec[EthereumNodeRecord.Content],
@@ -105,13 +118,18 @@ object DiscoveryService:
 
           stateRef <- Ref[IO].of(State[A](node, enr, SubnetLimits.fromConfig(config)))
 
+          // Keep the synchronous Ping fast-path's Pong in step with the ENR (initially and on every rotation).
+          publishSeq = (e: EthereumNodeRecord) => IO(localEnrSeqRef.foreach(_.set(Some(e.content.seq)))): IO[Unit]
+          _ <- publishSeq(enr)
+
           service = new ServiceImpl[A](
             privateKey,
             config,
             network,
             stateRef,
             toAddress,
-            KeyValueTag.toFilter(tags)
+            KeyValueTag.toFilter(tags),
+            publishSeq
           )
 
           // Start handling requests, we need them during enrolling so the peers can ping and bond with us.
@@ -282,7 +300,8 @@ object DiscoveryService:
       rpc: DiscoveryRPC[Peer[A]],
       stateRef: StateRef[A],
       toAddress: Node.Address => A,
-      enrFilter: KeyValueTag.EnrFilter
+      enrFilter: KeyValueTag.EnrFilter,
+      onLocalEnrChanged: EthereumNodeRecord => IO[Unit] = _ => IO.unit
   )(implicit
       temporal: Temporal[IO],
       sigalg: SigAlg,
@@ -338,28 +357,59 @@ object DiscoveryService:
         if state.node.id == nodeId then state else state.removePeer(nodeId, toAddress)
       }
 
-    /** Update the node and ENR of the local peer with the new address and ping peers with the new ENR seq. */
+    /** Update the node and ENR of the local peer with the new address and ping peers with the new ENR seq. The custom
+      * attributes of the current ENR (the `eth` fork id entry, ...) are carried over; only the predefined ones are
+      * rebuilt from the node.
+      */
     override def updateExternalAddress(ip: InetAddress): IO[Unit] =
+      rotateEnr { state =>
+        val node = Node(
+          state.node.id,
+          Node.Address(ip, udpPort = state.node.address.udpPort, tcpPort = state.node.address.tcpPort)
+        )
+        if node == state.node then None else Some(node -> customAttrs(state.enr))
+      }.void
+
+    override def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean] =
+      val wanted = attrs.filterNot(kv => EthereumNodeRecord.Keys.Predefined(kv._1))
+      rotateEnr { state =>
+        val current = customAttrs(state.enr)
+        if wanted.forall(kv => current.get(kv._1).contains(kv._2)) then None
+        else Some(state.node -> (current ++ wanted))
+      }
+
+    private def customAttrs(enr: EthereumNodeRecord): Map[ByteVector, ByteVector] =
+      enr.content.attrs.filterNot(kv => EthereumNodeRecord.Keys.Predefined(kv._1)).toMap
+
+    /** Rebuild the local ENR with seq + 1 when `change` returns the new node and custom attributes, publish it and ping
+      * the bonded peers so they pull it. `change` returning `None` leaves the state and sequence untouched.
+      */
+    private def rotateEnr(
+        change: State[A] => Option[(Node, Map[ByteVector, ByteVector])]
+    ): IO[Boolean] =
       stateRef
         .modify { state =>
-          val node = Node(
-            state.node.id,
-            Node.Address(ip, udpPort = state.node.address.udpPort, tcpPort = state.node.address.tcpPort)
-          )
-          if node == state.node then state -> Nil
-          else
-            val enr = EthereumNodeRecord.fromNode(node, privateKey, state.enr.content.seq + 1).require
-            val notify = state.lastPongTimestampMap.keySet.toList
-            state.copy(
-              node = node,
-              enr = enr,
-              nodeMap = state.nodeMap.updated(node.id, node),
-              enrMap = state.enrMap.updated(node.id, enr)
-            ) -> notify
+          change(state) match
+            case None => state -> (None -> Nil)
+            case Some((node, custom)) =>
+              val enr = EthereumNodeRecord
+                .fromNode(node, privateKey, state.enr.content.seq + 1, custom.toSeq*)
+                .require
+              val notify = state.lastPongTimestampMap.keySet.toList
+              state.copy(
+                node = node,
+                enr = enr,
+                nodeMap = state.nodeMap.updated(node.id, node),
+                enrMap = state.enrMap.updated(node.id, enr)
+              ) -> (Some(enr) -> notify)
         }
-        .flatMap { peers =>
-          // Send our new ENR sequence to the peers so they can pull our latest data.
-          peers.toList.parTraverse(pingAndMaybeUpdateTimestamp(_)).start.void
+        .flatMap {
+          case (None, _)          => IO.pure(false)
+          case (Some(enr), peers) =>
+            // Publish before notifying, so a Ping answered by the sync fast-path already carries the new seq.
+            onLocalEnrChanged(enr) >>
+              // Send our new ENR sequence to the peers so they can pull our latest data.
+              peers.parTraverse(pingAndMaybeUpdateTimestamp(_)).start.as(true)
         }
 
     /** Handle incoming Ping request. */
