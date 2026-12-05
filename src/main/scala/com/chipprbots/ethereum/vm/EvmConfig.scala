@@ -72,6 +72,17 @@ object EvmConfig:
         opCodeList = AmsterdamOpCodes,
         amsterdamEnabled = true
       )
+    // Bogotá, Hegotá's execution-layer fork (ETH-family only, spec 032 FR-012). Dormant: no shipped config declares
+    // `bogota-timestamp`. Its rules are Amsterdam's until EIP-8141 (slice 8), as go-ethereum's
+    // `newBogotaInstructionSet` is `newAmsterdamInstructionSet` (core/vm/jump_table.go, master 91bc0a9). A chain conf
+    // that declares Bogotá declares Amsterdam at or before it (BlockchainConfig refuses otherwise), so on any loaded
+    // chain this overlay restates the Amsterdam one above; EIP-8141 adds its rules here.
+    if blockchainConfig.isBogotaTimestamp(timestamp) then
+      config = config.copy(
+        feeSchedule = new FeeSchedule.AmsterdamFeeSchedule,
+        opCodeList = AmsterdamOpCodes,
+        amsterdamEnabled = true
+      )
     config
 
   /** returns the evm config that should be used for given block

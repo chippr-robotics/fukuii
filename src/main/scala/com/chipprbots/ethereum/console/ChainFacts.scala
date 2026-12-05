@@ -140,8 +140,15 @@ object ChainFacts:
       "BPO2" -> forks.bpo2Timestamp
     )
     // BPO3..BPO5 (B-443) are listed when a chain schedules them and are never "not scheduled": unlike the named forks,
-    // no network is expected to reach them, as go-ethereum's banner prints a BPO fork only when it is set.
-    val optional = Seq("BPO3" -> forks.bpo3Timestamp, "BPO4" -> forks.bpo4Timestamp, "BPO5" -> forks.bpo5Timestamp)
+    // no network is expected to reach them, as go-ethereum's banner prints a BPO fork only when it is set. Bogotá
+    // (Hegotá's EL fork, spec 032 FR-012) is listed the same way while it is dormant: no shipped chain schedules it,
+    // and naming it "not scheduled" on every ETH chain would announce a fork whose scope is not yet decided.
+    val optional = Seq(
+      "Bogota" -> forks.bogotaTimestamp,
+      "BPO3" -> forks.bpo3Timestamp,
+      "BPO4" -> forks.bpo4Timestamp,
+      "BPO5" -> forks.bpo5Timestamp
+    )
     val scheduled = (named ++ optional).collect { case (name, Some(at)) => ForkPoint(name, at) }.sortBy(_.at)
     ChainFacts(
       chainId,

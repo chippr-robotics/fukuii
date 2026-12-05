@@ -393,5 +393,15 @@ notes: provisional.
   consume simulators; there is no dedicated frames simulator.
 - **Engine API:** `execution-apis/src/engine/bogota.md` adds newPayloadV6, forkchoiceUpdatedV5, getInclusionListV1 —
   all for FOCIL; nothing for 8141. The FOCIL-less devnets presumably use the Amsterdam methods (not confirmed).
+- **go-ethereum's Bogotá wiring** (master `91bc0a9482cbab7c2f05696eb73dd4b9a0fea5b1`, read 2026-12-05;
+  `params/config.go`, `params/forks/forks.go`, `core/forkid/forkid.go`, `core/vm/jump_table.go`): `BogotaTime`
+  (`json:"bogotaTime"`) follows `AmsterdamTime` in `ChainConfig`; `CheckConfigForkOrder` lists
+  `… bpo1, bpo2, amsterdam, bogota, bpo3, bpo4, bpo5` (Amsterdam and Bogotá both optional); the `forks` enum ends
+  `… BPO5, Amsterdam, Bogota`, and `LatestFork` tests Bogotá first; `gatherForks` collects every `*Time` field and sorts
+  them, so the fork-id slot is the value order; `BlobScheduleConfig` has no Bogotá entry (`BlobConfig(fork)` walks down
+  BPO5..Cancun); `newBogotaInstructionSet()` is `newAmsterdamInstructionSet()` with nothing added. hive's
+  `clients/go-ethereum/mapper.jq` (master `3d79c09`) maps `HIVE_BOGOTA_TIMESTAMP` to `bogotaTime`. fukuii (slice 7)
+  follows all of it, and is stricter in one place: it refuses `bogota-timestamp` without `amsterdam-timestamp`, a rule
+  set no network runs (go-ethereum would run Amsterdam's jump table with pre-Amsterdam block rules).
 - **Scope:** EIP-8081 still lists FOCIL and 8141 as SFI. ACDE #250 leaned to dropping FOCIL (an EL-only fork);
   per-EIP keep/decline lists are due before ACDE #251 (2026-12-17). No testnet or mainnet dates.

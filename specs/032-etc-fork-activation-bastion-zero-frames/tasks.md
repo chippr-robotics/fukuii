@@ -23,7 +23,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [x] T021 `hive/fukuii/fukuii.sh:159` and `hive/test-local.sh:70` map `HIVE_FORK_LONDON` to the new key
 - [x] T022 `BlockchainConfig.isFeeMarketActive(number, timestamp)`; route base fee, header field presence, type-2 admission, miner template, refund quotient through it
 - [x] T023 `EvmConfig.scala:83`'s `spiral > olympia` becomes an explicit `networkType` branch
-- [ ] T024 Inertness oracles: hive rpc-compat (40/247) and graphql (2/52) unmoved in either direction; EEST unchanged
+- [x] T024 Inertness oracles: hive rpc-compat and graphql unmoved in either direction; EEST unchanged (PR #2218 CI vs #2217 on the same base: rpc-compat 451/451, graphql 50/52, EEST Amsterdam all passed, on both)
 
 ## Phase 3: Slice 3 — per-EIP flags (FR-006, FR-009; byte-identical)
 
@@ -55,8 +55,10 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 7: Slice 7 — ETH `bogota-timestamp` (Hegotá's EL fork; FR-012; dormant)
 
-- [ ] T070 `bogota-timestamp` / genesis `bogotaTime`: ForkTimestamps field and key, fork id slot, EVM overlay, BlobSchedule inheritance (check go-ethereum's order vs BPO3–5), `latestConfiguredForkRules`, eth_config, ChainFacts
-- [ ] T071 Fork-id checksum test with a synthetic Hegotá timestamp
+- [x] T070 `bogota-timestamp` / genesis `bogotaTime`: ForkTimestamps field and key, fork id slot, EVM overlay, BlobSchedule inheritance (check go-ethereum's order vs BPO3–5), `latestConfiguredForkRules`, eth_config, ChainFacts
+- [x] T071 Fork-id checksum test with a synthetic Hegotá timestamp (`ForkIdBogotaSpec`; also genesis `bogotaTime`
+  in `EphemeryReleaseSpec`, dormant on every shipped chain in `ChainConfigMatrixSpec`, eth_config in
+  `EthConfigForkSelectionSpec`)
 
 ## Phase 8: Slice 8 — EIP-8141 (after ACDE ~2026-12-17; `dev/frames-hegota`)
 

@@ -39,6 +39,11 @@ object NetworkType:
   *
   * The EIP-7892 blob-parameter-only forks are go-ethereum's `BPO1Time`..`BPO5Time` (chain conf `bpo1-timestamp` ..
   * `bpo5-timestamp`); [[bpoTimestamps]] is the same five in fork order, for code that treats them alike.
+  *
+  * `bogotaTimestamp` is Hegotá's execution-layer fork, go-ethereum's `BogotaTime` (genesis `bogotaTime`, chain conf
+  * `bogota-timestamp`; spec 032 FR-012). Dormant: no shipped chain declares it, and its rules are Amsterdam's until
+  * EIP-8141 lands. A chain conf that declares it must declare Amsterdam at or before it (`BlockchainConfig` and
+  * `BlobSchedule.validate` refuse otherwise).
   */
 case class ForkTimestamps(
     shanghaiTimestamp: Option[Long] = None,
@@ -46,6 +51,7 @@ case class ForkTimestamps(
     pragueTimestamp: Option[Long] = None,
     osakaTimestamp: Option[Long] = None,
     amsterdamTimestamp: Option[Long] = None,
+    bogotaTimestamp: Option[Long] = None,
     bpo1Timestamp: Option[Long] = None,
     bpo2Timestamp: Option[Long] = None,
     bpo3Timestamp: Option[Long] = None,
@@ -168,6 +174,14 @@ case class BlockchainConfig(
     */
   def isAmsterdamTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.amsterdamTimestamp.exists(ts => timestamp.isAtOrAfter(ts))
+
+  /** Bogotá, Hegotá's execution-layer fork (ETH-family only; go-ethereum `ChainConfig.IsBogota`). Dormant (spec 032
+    * FR-012): no shipped config declares `bogota-timestamp`, so this reads `None` and returns `false` on every shipped
+    * chain, ETC and Mordor included. A chain conf that declares it declares Amsterdam at or before it, so every Bogotá
+    * timestamp is also an Amsterdam timestamp.
+    */
+  def isBogotaTimestamp(timestamp: Timestamp): Boolean =
+    forkTimestamps.bogotaTimestamp.exists(ts => timestamp.isAtOrAfter(ts))
 
   /** EIP-7892 Blob Parameter Only (BPO) fork activation. BPOs raise the blob target/max without other consensus
     * changes. Sepolia activated BPO1 on 2025-10-21.
@@ -514,12 +528,26 @@ object BlockchainConfig extends Logger:
       pragueTimestamp = Try(blockchainConfig.getLong("prague-timestamp")).toOption,
       osakaTimestamp = Try(blockchainConfig.getLong("osaka-timestamp")).toOption,
       amsterdamTimestamp = Try(blockchainConfig.getLong("amsterdam-timestamp")).toOption,
+      bogotaTimestamp = Try(blockchainConfig.getLong("bogota-timestamp")).toOption,
       bpo1Timestamp = Try(blockchainConfig.getLong("bpo1-timestamp")).toOption,
       bpo2Timestamp = Try(blockchainConfig.getLong("bpo2-timestamp")).toOption,
       bpo3Timestamp = Try(blockchainConfig.getLong("bpo3-timestamp")).toOption,
       bpo4Timestamp = Try(blockchainConfig.getLong("bpo4-timestamp")).toOption,
       bpo5Timestamp = Try(blockchainConfig.getLong("bpo5-timestamp")).toOption
     )
+
+    // Bogotá (spec 032 FR-012) is built on Amsterdam: go-ethereum's `newBogotaInstructionSet` starts from Amsterdam's,
+    // and fukuii's Amsterdam rules (header shape, block access list, gas model) are gated on `isAmsterdamTimestamp`.
+    // A chain with Bogotá but no Amsterdam would run Bogotá's EVM on pre-Amsterdam blocks, a rule set no network has.
+    // go-ethereum's CheckConfigForkOrder lets the optional Amsterdam be skipped; fukuii refuses to start instead. The
+    // order amsterdam <= bogota is checked with the other timestamp forks in BlobSchedule.validate.
+    (forkTimestamps.bogotaTimestamp, forkTimestamps.amsterdamTimestamp) match
+      case (Some(bogota), None) =>
+        throw new IllegalArgumentException(
+          s"bogota-timestamp = $bogota is declared without amsterdam-timestamp: Bogota (Hegota) is built on " +
+            "Amsterdam, declare amsterdam-timestamp at or before it"
+        )
+      case _ => ()
 
     // Throws BlobSchedule.InvalidBlobSchedule on a schedule fukuii would mis-execute (missing entry for a declared
     // blob fork, max < target, zero fraction, unordered blob-fork timestamps, a BPO fork beyond bpo5).
@@ -595,7 +623,7 @@ object BlockchainConfig extends Logger:
       blobSchedule = blobSchedule,
       checkpointExpectedBlockHash = checkpointExpectedBlockHash,
       historyPoints = readHistoryPoints(blockchainConfig),
-      etcForkSchedule = EtcForkSchedule.fromConfig(blockchainConfig, networkType)
+      etcForkSchedule = EtcForkSchedule.fromConfig(blockchainConfig, networkType, olympiaBlockNumber)
     )
   // scalastyle:on method.length
 

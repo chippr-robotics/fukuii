@@ -680,7 +680,8 @@ object SignedTransactionWithSender:
     * replays of pre-Amsterdam and ETC blocks so their output does not move ([[getSignedTransactionsOfBlock]]).
     *
     * ETH: the latest configured fork timestamp up to Osaka, as a proxy for "now"; EIP-7623's floor rule only on a chain
-    * with no Amsterdam timestamp. ETC: Olympia's config, no floor rule.
+    * with no Amsterdam or Bogotá timestamp (Bogotá implies Amsterdam on a loaded chain conf, so the second test only
+    * matters for a config built in code). ETC: Olympia's config, no floor rule.
     *
     * Known limitation, deliberately not changed here because it is pre-Amsterdam behaviour: a block's transactions are
     * filtered with rules that are not the block's own. On an ETH chain without Amsterdam (mainnet today) a pre-Prague
@@ -700,7 +701,7 @@ object SignedTransactionWithSender:
       StatelessRules(
         EvmConfig.forBlock(londonBlock, Timestamp(latestTimestamp), blockchainConfig),
         com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(londonBlock, Timestamp(latestTimestamp)) &&
-          ft.amsterdamTimestamp.isEmpty
+          ft.amsterdamTimestamp.isEmpty && ft.bogotaTimestamp.isEmpty
       )
     else
       StatelessRules(EvmConfig.forBlock(blockchainConfig.forkBlockNumbers.olympiaBlockNumber, blockchainConfig), false)

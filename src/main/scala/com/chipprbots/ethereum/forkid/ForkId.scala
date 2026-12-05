@@ -69,12 +69,19 @@ object ForkId:
   // (BlockchainConfig.fromRawConfig and ForkBlockNumbers.Empty). It must be filtered
   // out of the EIP-2124 fork-id checksum chain as it is not a real fork block.
   // 10^18 is the genesis JSON "not yet scheduled" sentinel. Many ETH-specific fork
-  // fields in the ETC config also sit at 10^18 (forks ETC never activated); filtering
-  // all 10^18 values from forkBlockNumbers.all prevents those from polluting the fork
-  // list. Olympia is re-appended explicitly below when olympiaBlockNumber itself is
-  // the sentinel, ensuring ETC/Mordor advertise Olympia as the next fork.
+  // fields in the ETC config also sit at 10^18 (forks ETC never activated), and so does
+  // an unscheduled Olympia; filtering all 10^18 values from forkBlockNumbers.all keeps
+  // them out of the fork list. Nothing is re-appended: an unscheduled Olympia is not
+  // advertised, so ETC/Mordor advertise `next = 0` as core-geth does (spec 032 Q1).
   private val maxBlockSentinel: BigInt = BigInt(Long.MaxValue)
   private val olympiaSentinel: BigInt = BigInt("1000000000000000000")
+
+  /** True when a configured fork block is an EIP-2124 fork-id entry: not 0 (active at genesis, part of the genesis
+    * ruleset), not the 10^18 "not yet scheduled" sentinel and not the `Long.MaxValue` "key absent" fallback. The one
+    * rule for [[gatherBlockForks]] and for `EtcForkSchedule.validate`'s Olympia check, so the two cannot drift.
+    */
+  def isBlockForkEntry(block: BigInt): Boolean =
+    block != 0 && block != olympiaSentinel && block != maxBlockSentinel
 
   def gatherForks(config: BlockchainConfig, genesisTimestamp: Long): List[BigInt] =
     (gatherBlockForks(config) ++ gatherTimestampForks(config, genesisTimestamp)).distinct.sorted
@@ -89,7 +96,7 @@ object ForkId:
     // in `create`, so a timestamp-activated ETC fork behind it would never enter the hash (spec 032 Q1, decided
     // 2026-12-05: drop it). EIP-2124 still accepts a peer that advertises 10^18: same hash, and a `next` not yet reached.
     (maybeDaoBlock.toList ++ config.forkBlockNumbers.all ++ config.etcForkSchedule.blockActivations)
-      .filterNot(v => v == 0 || v == olympiaSentinel || v == maxBlockSentinel)
+      .filter(isBlockForkEntry)
       .distinct
       .sorted
 
@@ -119,6 +126,10 @@ object ForkId:
       // of all six. 27 of that suite's 34 failures were the resulting
       // `wrong fork ID in status` handshake rejection.
       config.forkTimestamps.amsterdamTimestamp.map(BigInt(_)),
+      // Bogotá (Hegotá's EL fork, spec 032 FR-012): go-ethereum gathers `BogotaTime` like every `*Time` field, and its
+      // CheckConfigForkOrder places it after Amsterdam and before BPO3 (params/config.go, master 91bc0a9). The list is
+      // sorted below, so the slot only documents the order; the checksum depends on the values alone.
+      config.forkTimestamps.bogotaTimestamp.map(BigInt(_)),
       // EIP-7892: every BPO fork is a fork for EIP-2124/6122 (go-ethereum gathers each `BPO{1..5}Time` field).
       config.forkTimestamps.bpo3Timestamp.map(BigInt(_)),
       config.forkTimestamps.bpo4Timestamp.map(BigInt(_)),

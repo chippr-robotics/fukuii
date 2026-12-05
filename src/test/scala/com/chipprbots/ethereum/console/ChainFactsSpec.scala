@@ -119,6 +119,17 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     withBpo3.notScheduled shouldBe Seq("Amsterdam")
   }
 
+  it should "list Bogota after Amsterdam only when scheduled, and never as 'not scheduled' (spec 032 FR-012)" taggedAs (
+    UnitTest
+  ) in {
+    TuiFixtures.chainSepolia.forks.map(_.name) should not contain "Bogota"
+    TuiFixtures.chainSepolia.notScheduled should not contain "Bogota"
+    val withBogota =
+      ChainFacts.byTimestamp(BigInt(1), TuiFixtures.sepoliaForks.copy(bogotaTimestamp = Some(1_800_000_000L)))
+    withBogota.forks.map(_.name).takeRight(2) shouldBe Seq("Amsterdam", "Bogota")
+    withBogota.notScheduled shouldBe empty
+  }
+
   it should "find the next fork against the head timestamp, in UTC and as a time to go" taggedAs (UnitTest) in {
     val sepolia = TuiFixtures.chainSepolia
     val head = 1_791_294_816L - (3 * 86_400L + 4 * 3_600L)

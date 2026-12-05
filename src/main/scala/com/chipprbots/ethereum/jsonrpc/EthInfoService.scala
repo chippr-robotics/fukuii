@@ -274,6 +274,7 @@ class EthInfoService(
       ft.bpo1Timestamp,
       ft.bpo2Timestamp,
       ft.amsterdamTimestamp,
+      ft.bogotaTimestamp,
       ft.bpo3Timestamp,
       ft.bpo4Timestamp,
       ft.bpo5Timestamp
@@ -324,7 +325,7 @@ class EthInfoService(
       .map(p => BlobScheduleConfig(target = p.target, max = p.max, baseFeeUpdateFraction = p.baseFeeUpdateFraction))
 
   /** Derived from the very sets `PrecompiledContracts` hands the EVM, so the advertised list is the implemented list.
-    * BPO and Amsterdam forks add no precompiles, so they inherit the Osaka set.
+    * BPO, Amsterdam and Bogotá forks add no precompiles, so they inherit the Osaka set.
     */
   private def ethPrecompilesAt(ts: Timestamp): Map[String, Address] =
     val active =

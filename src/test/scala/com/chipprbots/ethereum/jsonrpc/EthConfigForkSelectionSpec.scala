@@ -148,6 +148,37 @@ class EthConfigForkSelectionSpec
     val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
     response shouldBe ConfigResponse(None, None, None)
 
+  // Spec 032 slice 7 (T071): a chain that sets `bogota-timestamp` (no shipped chain does) lists Bogotá as a fork of its
+  // own, with Amsterdam's precompiles and system contracts and the BPO2 blob entry it inherits (go-ethereum
+  // `BlobConfig(forks.Bogota)` has no Bogota entry and walks down the BPO chain).
+  it should "list a scheduled Bogota after Amsterdam, inheriting Amsterdam's contracts and BPO2's blobs" in new TestSetup:
+    override def headTime: Long = 570L
+    override def forkTimestamps: ForkTimestamps =
+      super.forkTimestamps.copy(amsterdamTimestamp = Some(570L), bogotaTimestamp = Some(600L))
+
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    val amsterdam = response.current.value
+    val bogota = response.next.value
+    amsterdam.activationTime shouldBe Some(570L)
+    bogota.activationTime shouldBe Some(600L)
+    response.last.value shouldBe bogota
+    bogota.blobSchedule.value shouldBe BlobScheduleConfig(BigInt(14), BigInt(21), BigInt(11684671))
+    bogota.precompiles shouldBe amsterdam.precompiles
+    bogota.systemContracts shouldBe amsterdam.systemContracts
+    bogota.systemContracts.keySet should contain("BUILDER_DEPOSIT_CONTRACT_ADDRESS")
+    // The fork-id value is not compared here: this fixture's base config keeps unpassed block forks at head 0, where
+    // the fold stops, so every entry carries one hash. ForkIdBogotaSpec pins Bogota's checksum.
+
+  it should "report Bogota as current once the head reaches it, with nothing after it" in new TestSetup:
+    override def headTime: Long = 600L
+    override def forkTimestamps: ForkTimestamps =
+      super.forkTimestamps.copy(amsterdamTimestamp = Some(570L), bogotaTimestamp = Some(600L))
+
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response.current.value.activationTime shouldBe Some(600L)
+    response.next shouldBe None
+    response.last shouldBe None
+
   class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup:
     def headTime: Long = 540L
     def blobSchedule: BlobSchedule = BlobSchedule.GethDefaults
