@@ -674,7 +674,7 @@ class StxLedger(
         sender
       )
       val floor =
-        if config.amsterdamEnabled then
+        if config.eip7976Enabled then
           config.calcAmsterdamCalldataFloorGas(tx.payload, accessList, tx.receivingAddress, UInt256(tx.value), sender)
         else
           BlockPreparator.calcFloorDataGas(
@@ -710,7 +710,7 @@ object StxLedger:
       sender
     )
     val floor =
-      if config.amsterdamEnabled then
+      if config.eip7976Enabled then
         Some(
           config.calcAmsterdamCalldataFloorGas(tx.payload, accessList, tx.receivingAddress, UInt256(tx.value), sender)
         )

@@ -266,7 +266,7 @@ object OpCode:
     * its access charge (plus the delegation target's, under EIP-7702). The EIP-8038 text says the same.
     */
   private[vm] def codeReadSurcharge[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    if state.config.amsterdamEnabled then state.config.feeSchedule.G_warm_storage_read else NoGas
+    if state.config.eip8038Enabled then state.config.feeSchedule.G_warm_storage_read else NoGas
 
   // ── EIP-8024 immediate decoding (execution-specs forks/amsterdam vm/stack.py) ──────────────────
   //
@@ -325,7 +325,7 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
         // made from the pre-execution state — the SSTORE table keys on the slot's original, current and
         // new values, all of which are only available before `exec` runs.
         // Only asked from Amsterdam on: before it, every instruction's delta is zero (see its contract below).
-        val stateGas: BigInt = if state.config.amsterdamEnabled then stateGasDelta(state) else OpCode.NoGas
+        val stateGas: BigInt = if state.config.eip8037Enabled then stateGasDelta(state) else OpCode.NoGas
         val executed = execAndSpendGas(state, gas)
         // signum, not `== 0` / `< 0`: comparing a BigInt with an Int literal boxes the literal and goes through
         // BoxesRunTime's numeric equality on every instruction. Same outcomes.
@@ -359,7 +359,7 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     * Zero for every opcode that does not create or destroy state, and zero for every opcode on every pre-Amsterdam and
     * ETC path — which is what keeps the hook above a no-op outside the fork.
     *
-    * Contract: an override returns zero whenever `!state.config.amsterdamEnabled` (EIP-8037 state gas begins at
+    * Contract: an override returns zero whenever `!state.config.eip8037Enabled` (EIP-8037 state gas begins at
     * Amsterdam). `execute` relies on it and does not call this method before the fork; OpCodeContractSpec checks it for
     * every opcode of every opcode table.
     */
@@ -858,7 +858,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     val currentValue = state.storage.load(offset)
 
     val refund: BigInt =
-      if state.config.amsterdamEnabled then amsterdamRefund(state, offset, newValue, currentValue)
+      if state.config.eip8037Enabled then amsterdamRefund(state, offset, newValue, currentValue)
       else if eip2200Enabled || eip1283Enabled then
         val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
         if currentValue != newValue.toBigInt then
@@ -897,7 +897,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     val eip2200Enabled = state.config.eip2200Enabled
     val eip1283Enabled = state.config.eip1283Enabled
 
-    if state.config.amsterdamEnabled then amsterdamVarGas(state, offset, newValue, currentValue)
+    if state.config.eip8037Enabled then amsterdamVarGas(state, offset, newValue, currentValue)
     else amsterdamFreeVarGas(state, offset, newValue, currentValue, eip2200Enabled, eip1283Enabled)
 
   /** EIP-8038 SSTORE pricing: three independent components, of which only the first two are execution gas.
@@ -976,7 +976,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   override protected[vm] def stateGasDelta[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): BigInt =
-    if !state.config.amsterdamEnabled then BigInt(0)
+    if !state.config.eip8037Enabled then BigInt(0)
     else
       val (Seq(offset, newValue), _) = state.stack.pop(2)
       val currentValue = state.storage.load(offset)
@@ -1308,7 +1308,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
       // the two agree by construction; and the charge is decided by EIP-161 EXISTENCE alone, independently
       // of the EIP-684 collision outcome — a colliding destination is existent, so it is never charged.
       val newAccountStateGas: BigInt =
-        if !state0.config.amsterdamEnabled then BigInt(0)
+        if !state0.config.eip8037Enabled then BigInt(0)
         else
           val senderCanFund = endowment <= state0.ownBalance
           val depthOk = state0.env.callDepth + 1 <= EvmConfig.MaxCallDepth
@@ -1467,7 +1467,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       to: Address,
       endowment: UInt256
   ): BigInt =
-    if state.config.amsterdamEnabled && this == CALL && endowment > UInt256.Zero && state.world.isAccountDead(to) then
+    if state.config.eip8037Enabled && this == CALL && endowment > UInt256.Zero && state.world.isAccountDead(to) then
       AmsterdamGas.GasNewAccount
     else BigInt(0)
 
@@ -1886,7 +1886,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     //    execution-specs `move_ether` to itself, go-ethereum `opSelfdestruct6780` skipping the burn.
     val world =
       if state.ownAddress == refundAddr then
-        if shouldDelete && !state.config.amsterdamEnabled then state.world.removeAllEther(state.ownAddress)
+        if shouldDelete && !state.config.eip8246Enabled then state.world.removeAllEther(state.ownAddress)
         else state.world.touchAccounts(state.ownAddress)
       else state.world.transfer(state.ownAddress, refundAddr, state.ownBalance)
 
@@ -1908,7 +1908,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     // transfer log, at the time the transfer executes. Distinct from the `traceTransfers` log above,
     // which is a simulation-only affordance emitted from 0xeee… and is not consensus data.
     val eip7708Logs =
-      if state.config.amsterdamEnabled && state.ownBalance > UInt256.Zero && state.ownAddress != refundAddr then
+      if state.config.eip7708Enabled && state.ownBalance > UInt256.Zero && state.ownAddress != refundAddr then
         Seq(AmsterdamGas.transferLog(state.ownAddress, refundAddr, state.ownBalance))
       else Seq.empty
 
@@ -1946,7 +1946,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     // component of creating the beneficiary's leaf. Under Amsterdam `G_newaccount` above is 0, because its
     // state-creation component moved wholly to the state dimension (see `stateGasDelta`).
     val accountWriteCharge: BigInt =
-      if state.config.amsterdamEnabled && isValueTransfer && state.world.isAccountDead(refundAddress) then
+      if state.config.eip8038Enabled && isValueTransfer && state.world.isAccountDead(refundAddress) then
         AmsterdamGas.AccountWrite
       else BigInt(0)
 
@@ -1965,7 +1965,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
   override protected[vm] def stateGasDelta[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): BigInt =
-    if !state.config.amsterdamEnabled then BigInt(0)
+    if !state.config.eip8037Enabled then BigInt(0)
     else
       val (refundAddr, _) = state.stack.pop()
       if state.ownBalance > UInt256.Zero && state.world.isAccountDead(Address(refundAddr)) then

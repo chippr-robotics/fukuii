@@ -205,7 +205,7 @@ class SignedTransactionStatelessFilterSpec extends AnyFlatSpec with Matchers:
     val sender = Address(keyPair)
     val other = Address(Hex.decode("00000000000000000000000000000000000000aa"))
     val preAmsterdam = EvmConfig.forBlock(BigInt(6_000_000), Timestamp(0L), ethConfig)
-    val amsterdam = preAmsterdam.copy(amsterdamEnabled = true)
+    val amsterdam = preAmsterdam.withAmsterdamEips
 
     def tx(to: Option[Address], value: BigInt, gasLimit: BigInt): SignedTransaction =
       SignedTransaction.sign(

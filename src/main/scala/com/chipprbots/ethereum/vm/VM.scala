@@ -110,7 +110,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
             // then follows the frame's fate automatically, and a reverted frame drops it along with the
             // transfer it recorded.
             val transferLogs: Seq[com.chipprbots.ethereum.domain.TxLogEntry] =
-              if context.evmConfig.amsterdamEnabled && context.doTransfer &&
+              if context.evmConfig.eip7708Enabled && context.doTransfer &&
                 context.endowment > UInt256.Zero && context.callerAddr != recipientAddr
               then Seq(AmsterdamGas.transferLog(context.callerAddr, recipientAddr, context.endowment))
               else Nil
@@ -271,7 +271,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
               // EIP-7708: a CREATE/CREATE2 endowment is a value transfer to the created account and
               // carries the same log, emitted at the time the transfer executes.
               val endowedState =
-                if context.evmConfig.amsterdamEnabled && context.endowment > UInt256.Zero &&
+                if context.evmConfig.eip7708Enabled && context.endowment > UInt256.Zero &&
                   context.callerAddr != contractAddr
                 then initialState.withLog(AmsterdamGas.transferLog(context.callerAddr, contractAddr, context.endowment))
                 else initialState
@@ -420,10 +420,10 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
         // Amsterdam fee schedule sets G_codedeposit to 0, so the legacy 200/byte term vanishes here rather
         // than being double-counted.
         val codeDepositExecutionCost: BigInt =
-          if config.amsterdamEnabled then config.feeSchedule.G_sha3word * wordsForBytes(contractCode.size)
+          if config.eip8037Enabled then config.feeSchedule.G_sha3word * wordsForBytes(contractCode.size)
           else config.calcCodeDepositCost(contractCode)
         val codeDepositStateCost: BigInt =
-          if config.amsterdamEnabled then AmsterdamGas.Cpsb * contractCode.size else BigInt(0)
+          if config.eip8037Enabled then AmsterdamGas.Cpsb * contractCode.size else BigInt(0)
         // State gas draws from the reservoir first and from gas_left only for the remainder.
         val stateCostFromGasLeft: BigInt = (codeDepositStateCost - result.stateGasReservoir).max(0)
 
@@ -445,7 +445,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           // size before it charges the deposit, every fork before it charges first. (core-geth checks the size
           // first on every fork; #1727 takes go-ethereum's order for both chains.)
           val error: ProgramError =
-            if config.amsterdamEnabled then if maxCodeSizeExceeded then MaxCodeSizeExceeded else CodeStoreOutOfGas
+            if config.eip8037Enabled then if maxCodeSizeExceeded then MaxCodeSizeExceeded else CodeStoreOutOfGas
             else if codeStoreOutOfGas then CodeStoreOutOfGas
             else MaxCodeSizeExceeded
           result.copy(error = Some(error), gasRemaining = 0).withStateGasRestoredToBaseline
@@ -485,7 +485,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     if tracing then
       val contractCodeSize = result.returnData.size
       val codeDepositCost =
-        if config.amsterdamEnabled then
+        if config.eip8037Enabled then
           config.feeSchedule.G_sha3word * wordsForBytes(contractCodeSize) + AmsterdamGas.Cpsb * contractCodeSize
         else config.calcCodeDepositCost(result.returnData)
       val maxCodeSizeExceeded = exceedsMaxContractSize(context, config, result.returnData)

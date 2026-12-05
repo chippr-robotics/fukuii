@@ -84,6 +84,8 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
     val cancun = c.isCancunTimestamp(ts)
     val prague = c.isPragueTimestamp(ts)
     val osaka = c.isOsakaTimestamp(ts)
+    // The single `amsterdamEnabled` every Amsterdam reader used, set by the Amsterdam and Bogotá overlays.
+    val amsterdam = c.isAmsterdamTimestamp(ts) || c.isBogotaTimestamp(ts)
     Map(
       // OpCode.accessCost, SSTORE exec/varGas
       "eip2929" -> BlockchainConfigForEvm.isEip2929Enabled(etcFork, ethFork),
@@ -99,7 +101,7 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
       // Flags that existed before the slice: Cancun / Prague overlays on ETH, the Olympia builder on ETC
       "eip6780" -> (cancun || olympiaEtc),
       "eip7702" -> (prague || olympiaEtc)
-    )
+    ) ++ AmsterdamEips.map(_ -> amsterdam) + ("amsterdamEnabled" -> amsterdam)
 
   private def flags(e: EvmConfig): Map[String, Boolean] = Map(
     "eip2929" -> e.eip2929Enabled,
@@ -111,8 +113,23 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
     "eip7823" -> e.eip7823Enabled,
     "eip7883" -> e.eip7883Enabled,
     "eip6780" -> e.eip6780Enabled,
-    "eip7702" -> e.eip7702Enabled
+    "eip7702" -> e.eip7702Enabled,
+    "eip2780" -> e.eip2780Enabled,
+    "eip7708" -> e.eip7708Enabled,
+    "eip7778" -> e.eip7778Enabled,
+    "eip7928" -> e.eip7928Enabled,
+    "eip7954" -> e.eip7954Enabled,
+    "eip7976" -> e.eip7976Enabled,
+    "eip7981" -> e.eip7981Enabled,
+    "eip8037" -> e.eip8037Enabled,
+    "eip8038" -> e.eip8038Enabled,
+    "eip8246" -> e.eip8246Enabled,
+    "amsterdamEnabled" -> e.amsterdamEnabled
   )
+
+  /** The Amsterdam execution EIPs `amsterdamEnabled` was split into (spec 032 T033). */
+  private val AmsterdamEips: Seq[String] =
+    Seq("eip2780", "eip7708", "eip7778", "eip7928", "eip7954", "eip7976", "eip7981", "eip8037", "eip8038", "eip8246")
 
   /** PrecompiledContracts.getContracts as it was before the slice. */
   private def legacyContracts(c: BlockchainConfig, n: BigInt, ts: Timestamp): Map[Address, ?] =
@@ -173,6 +190,20 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
         config.eip7939Enabled shouldBe has(CLZ)
         config.eip7843Enabled shouldBe has(SLOTNUM)
         config.eip8024Enabled shouldBe (has(DUPN) && has(SWAPN) && has(EXCHANGE))
+      }
+    }
+  }
+
+  "the Amsterdam opcode and fee-schedule EIPs" should "move with the Amsterdam flags" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    eachPoint { (name, c, n, ts) =>
+      val config = EvmConfig.forBlock(n, ts, c)
+      withClue(s"$name at block $n, timestamp ${ts.toLong}: ") {
+        config.eip7843Enabled shouldBe config.amsterdamEnabled
+        config.eip8024Enabled shouldBe config.amsterdamEnabled
+        config.feeSchedule.isInstanceOf[FeeSchedule.AmsterdamFeeSchedule] shouldBe config.eip8038Enabled
       }
     }
   }

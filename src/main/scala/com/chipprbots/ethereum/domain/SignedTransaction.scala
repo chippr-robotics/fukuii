@@ -787,11 +787,11 @@ object SignedTransactionWithSender:
     def covers(sender: Address): Boolean =
       val (intrinsicGas, floor) = gasRequirement(config, stx, authListSize, eip7623Floor, sender)
       val required = intrinsicGas.max(floor)
-      if !config.amsterdamEnabled then tx.gasLimit.value >= required
+      if !config.eip8037Enabled then tx.gasLimit.value >= required
       else tx.gasLimit.value >= required && required <= com.chipprbots.ethereum.vm.AmsterdamGas.TxMaxGasLimit
     val notTheRecipient = if tx.receivingAddress.contains(Address(0)) then Address(1) else Address(0)
     covers(notTheRecipient) ||
-    (config.amsterdamEnabled && covers(SignedTransaction.getSender(stx).getOrElse(Address(0))))
+    (config.eip2780Enabled && covers(SignedTransaction.getSender(stx).getOrElse(Address(0))))
 
   /** `stx`'s intrinsic gas and calldata floor under `config`, for `sender`: the two figures [[coversIntrinsicGas]]
     * compares the gas limit with. The floor is EIP-7976 / EIP-7981's under Amsterdam; before it, EIP-7623's where
@@ -815,7 +815,7 @@ object SignedTransactionWithSender:
       sender
     )
     val floor: BigInt =
-      if !config.amsterdamEnabled then
+      if !config.eip7976Enabled then
         if !eip7623Floor then BigInt(0)
         else
           com.chipprbots.ethereum.ledger.BlockPreparator.calcFloorDataGas(

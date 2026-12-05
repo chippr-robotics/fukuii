@@ -560,7 +560,7 @@ class BlockPreparator(
     // EIP-7981 adds the access list's data cost. That is a different function, not a different base, so
     // the pre-Amsterdam call below — ETH Prague/Osaka and ETC Olympia — is untouched.
     val floorDataGas =
-      if evmConfigForTx.amsterdamEnabled then
+      if evmConfigForTx.eip7976Enabled then
         evmConfigForTx.calcAmsterdamCalldataFloorGas(
           stx.tx.payload,
           Transaction.accessList(stx.tx),
@@ -577,7 +577,7 @@ class BlockPreparator(
     // `tx_gas_used = max(tx_gas_used_after_refund, calldata_floor_gas_cost)` (EIP-8037, unchanged in shape
     // from EIP-7623). This is what the sender pays and what the receipt accumulates.
     val executionGasToPayToMiner =
-      if eip7623Active || evmConfigForTx.amsterdamEnabled then executionGasBase.max(GasAmount(floorDataGas))
+      if eip7623Active || evmConfigForTx.eip7976Enabled then executionGasBase.max(GasAmount(floorDataGas))
       else executionGasBase
 
     // ── EIP-8037 / EIP-7778: the block's two dimensions ──────────────────────
@@ -594,14 +594,14 @@ class BlockPreparator(
     val gasUsedBeforeRefund: BigInt =
       gasLimit.value - resultWithAuthRefund.gasRemaining - resultWithAuthRefund.stateGasReservoir
     val txExecutionGas: BigInt =
-      if !evmConfigForTx.amsterdamEnabled then executionGasToPayToMiner.value
+      if !evmConfigForTx.eip7778Enabled then executionGasToPayToMiner.value
       else (gasUsedBeforeRefund - txStateGas).max(floorDataGas)
 
     // go-ethereum `settleGas`: `peakUsed = gasUsedBeforeRefund`, then `max(peakUsed, floorDataGas)` from Prague. The
     // floor applies on exactly the condition `executionGasToPayToMiner` charges it on, so `maxUsedGas >= gasUsed`
     // always. Report-only: nothing below this line reads it, and only TxResult carries it out (eth_simulateV1).
     val maxUsedGas: BigInt =
-      if eip7623Active || evmConfigForTx.amsterdamEnabled then gasUsedBeforeRefund.max(floorDataGas)
+      if eip7623Active || evmConfigForTx.eip7976Enabled then gasUsedBeforeRefund.max(floorDataGas)
       else gasUsedBeforeRefund
 
     val totalGasToRefund = gasLimit - executionGasToPayToMiner

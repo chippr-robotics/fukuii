@@ -75,24 +75,20 @@ object EvmConfig:
     // Opcodes: EIP-7843 SLOTNUM and EIP-8024 DUPN/SWAPN/EXCHANGE (AmsterdamOpCodes, the only table that
     // holds them). The rest is the gas model: EIP-8038 access/write repricing (fee schedule), EIP-8037
     // state-gas metering, EIP-2780 intrinsic decomposition, EIP-7778 block accounting, EIP-7708 transfer
-    // logs and EIP-7954 size limits — all behind `amsterdamEnabled`.
+    // logs and EIP-7954 size limits — each behind its own flag (spec 032 FR-009), all set here.
     if blockchainConfig.isAmsterdamTimestamp(timestamp) then
-      config = config.copy(
-        feeSchedule = new FeeSchedule.AmsterdamFeeSchedule,
-        opCodeList = AmsterdamOpCodes,
-        amsterdamEnabled = true
-      )
+      config = config
+        .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = AmsterdamOpCodes)
+        .withAmsterdamEips
     // Bogotá, Hegotá's execution-layer fork (ETH-family only, spec 032 FR-012). Dormant: no shipped config declares
     // `bogota-timestamp`. Its rules are Amsterdam's until EIP-8141 (slice 8), as go-ethereum's
     // `newBogotaInstructionSet` is `newAmsterdamInstructionSet` (core/vm/jump_table.go, master 91bc0a9). A chain conf
     // that declares Bogotá declares Amsterdam at or before it (BlockchainConfig refuses otherwise), so on any loaded
     // chain this overlay restates the Amsterdam one above; EIP-8141 adds its rules here.
     if blockchainConfig.isBogotaTimestamp(timestamp) then
-      config = config.copy(
-        feeSchedule = new FeeSchedule.AmsterdamFeeSchedule,
-        opCodeList = AmsterdamOpCodes,
-        amsterdamEnabled = true
-      )
+      config = config
+        .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = AmsterdamOpCodes)
+        .withAmsterdamEips
     config
 
   /** returns the evm config that should be used for given block
@@ -342,10 +338,36 @@ case class EvmConfig(
     eip7823Enabled: Boolean = false,
     /** EIP-7883 MODEXP repricing: ETH Osaka, ETC Olympia. */
     eip7883Enabled: Boolean = false,
-    /** Amsterdam (ETH-family). Gates EIP-8037 state-gas metering, EIP-2780's intrinsic decomposition, EIP-7708
-      * value-transfer logs and EIP-7954's size limits. `false` on every ETC path.
+    // ── Amsterdam's execution EIPs (ETH Amsterdam; on ETC, the subset the Frames ECIP carries, from slice 8) ────────
+    // One flag each, not one `amsterdamEnabled`: ETC Frames reuses some (EIP-8037, 7976, 2780) and not others (EIP-7954,
+    // 7981, SLOTNUM, EIP-8024), beacon § 3. The ETH Amsterdam and Bogotá overlays set all of them ([[withAmsterdamEips]]).
+    /** EIP-2780: the flat 21,000 decomposed into named primitives, and the pre-execution state charges. */
+    eip2780Enabled: Boolean = false,
+    /** EIP-7708: value transfers (CALL, CREATE, SELFDESTRUCT, the transaction itself) emit a transfer log. */
+    eip7708Enabled: Boolean = false,
+    /** EIP-7778: block gas accounting without refunds (the block's execution dimension). */
+    eip7778Enabled: Boolean = false,
+    /** EIP-7928: block-level access lists. No EVM code reads it: the access list is built and checked by
+      * `BlockExecution`, gated on the block (`BlockchainConfig.isAmsterdamTimestamp`) until slice 8 gives the block
+      * gates per-EIP predicates; kept here so the flag set names every EIP of the fork.
       */
-    amsterdamEnabled: Boolean = false
+    eip7928Enabled: Boolean = false,
+    /** EIP-7954: contract code limit 64 KiB, initcode limit 128 KiB. */
+    eip7954Enabled: Boolean = false,
+    /** EIP-7976: the calldata floor at 64 gas per byte (replaces EIP-7623's floor function). */
+    eip7976Enabled: Boolean = false,
+    /** EIP-7981: the access list's data cost, in intrinsic gas and in the floor. */
+    eip7981Enabled: Boolean = false,
+    /** EIP-8037: state-gas metering (the reservoir, CPSB, the state dimension of SSTORE, CREATE, new accounts, code
+      * deposit) and the per-transaction gas cap TX_MAX_GAS_LIMIT.
+      */
+    eip8037Enabled: Boolean = false,
+    /** EIP-8038: access and write repricing. Its constants are the Amsterdam fee schedule; the flag gates the two
+      * charges outside it (EXTCODESIZE/EXTCODECOPY's code read, SELFDESTRUCT's ACCOUNT_WRITE).
+      */
+    eip8038Enabled: Boolean = false,
+    /** EIP-8246: SELFDESTRUCT no longer burns a same-transaction contract's balance sent to itself. */
+    eip8246Enabled: Boolean = false
 ):
 
   import feeSchedule.*
@@ -380,6 +402,31 @@ case class EvmConfig(
 
   /** EIP-8024 DUPN/SWAPN/EXCHANGE: in the opcode table (ETH Amsterdam). */
   def eip8024Enabled: Boolean = hasOpCode(DUPN) && hasOpCode(SWAPN) && hasOpCode(EXCHANGE)
+
+  /** Every Amsterdam execution EIP flag on: what the single `amsterdamEnabled` field meant before spec 032 slice 3
+    * split it (the opcode EIPs 7843 and 8024 are the table's, as they were). A derived alias for tests and diagnostics;
+    * no consensus code reads it, each reads its EIP's flag.
+    */
+  def amsterdamEnabled: Boolean =
+    eip2780Enabled && eip7708Enabled && eip7778Enabled && eip7928Enabled && eip7954Enabled && eip7976Enabled &&
+      eip7981Enabled && eip8037Enabled && eip8038Enabled && eip8246Enabled
+
+  /** This config with every Amsterdam execution EIP flag set. The opcode table (EIP-7843, EIP-8024) and the fee
+    * schedule (EIP-8038's constants) are the caller's: the ETH Amsterdam and Bogotá overlays set both.
+    */
+  def withAmsterdamEips: EvmConfig =
+    copy(
+      eip2780Enabled = true,
+      eip7708Enabled = true,
+      eip7778Enabled = true,
+      eip7928Enabled = true,
+      eip7954Enabled = true,
+      eip7976Enabled = true,
+      eip7981Enabled = true,
+      eip8037Enabled = true,
+      eip8038Enabled = true,
+      eip8246Enabled = true
+    )
 
   /** Calculate gas cost of memory usage. Incur a blocking gas cost if memory usage exceeds reasonable limits.
     *
@@ -431,20 +478,22 @@ case class EvmConfig(
 
     val initCodeCost: BigInt = if isContractCreation then calcInitCodeCost(txData) else BigInt(0)
 
-    if amsterdamEnabled then
-      // EIP-2780 replaces the flat base AND EIP-7702's flat PER_AUTH_BASE_COST. Calldata metering is
-      // unchanged; the access list keeps its per-entry charges (EIP-8038's 2,900 / 2,000) and gains
-      // EIP-7981's data surcharge, which the calldata floor carries too (AmsterdamGas.accessListDataCost).
+    // EIP-7981: the access list's data surcharge, which the calldata floor carries too (AmsterdamGas.accessListDataCost).
+    // The access list keeps its per-entry charges (EIP-8038's 2,900 / 2,000 under Amsterdam) either way.
+    val accessListDataPrice: BigInt = if eip7981Enabled then AmsterdamGas.accessListDataCost(accessList) else BigInt(0)
+
+    if eip2780Enabled then
+      // EIP-2780 replaces the flat base AND EIP-7702's flat PER_AUTH_BASE_COST. Calldata metering is unchanged.
       val authListPrice: BigInt = BigInt(authorizationListSize) * AmsterdamGas.ExecutionPerAuthBaseCost
       transactionBaseCost(to, value, sender) + calldataPrice + accessListPrice +
-        AmsterdamGas.accessListDataCost(accessList) + authListPrice + initCodeCost
+        accessListDataPrice + authListPrice + initCodeCost
     else
       // EIP-7702: Per-authorization intrinsic gas = PER_AUTH_BASE_COST (25000) per EIP spec
       val authListPrice: BigInt = BigInt(authorizationListSize) * BigInt(25000)
       calldataPrice + accessListPrice + authListPrice +
         (if isContractCreation then G_txcreate else 0) +
         G_transaction +
-        initCodeCost
+        initCodeCost + accessListDataPrice
 
   /** EIP-2780's decomposed transaction base cost — the state-INDEPENDENT part of intrinsic gas.
     *
@@ -461,7 +510,7 @@ case class EvmConfig(
     // `G_txcreate`: EIP-7623's floor is `21000 + tokens * 10` for every transaction shape, creation
     // included, and folding the 32,000 creation surcharge into it would raise the floor on contract
     // deployments — a live pre-Amsterdam and ETC behaviour change with no EIP behind it.
-    if !amsterdamEnabled then G_transaction
+    if !eip2780Enabled then G_transaction
     else
       val isSelfTransfer = to.contains(sender)
       val recipientCost: BigInt =
@@ -478,7 +527,7 @@ case class EvmConfig(
   /** The Amsterdam calldata floor — EIP-7976's 64 gas per byte plus EIP-7981's access-list data cost, on EIP-2780's
     * decomposed base ([[AmsterdamGas.calldataFloorGas]]).
     *
-    * Amsterdam-only: every caller selects it inside an `amsterdamEnabled` branch. The pre-Amsterdam EIP-7623 floor (ETH
+    * Amsterdam-only: every caller selects it inside an `eip7976Enabled` branch. The pre-Amsterdam EIP-7623 floor (ETH
     * Prague/Osaka, ETC Olympia) stays `BlockPreparator.calcFloorDataGas`; under a pre-Amsterdam config this method's
     * base would be the legacy 21,000 and its result meaningless.
     */
@@ -511,13 +560,13 @@ case class EvmConfig(
     * pre-Amsterdam path — including every ETC fork — continues to read.
     */
   def maxCodeSize: Option[BigInt] =
-    if amsterdamEnabled then Some(AmsterdamGas.MaxCodeSize) else blockchainConfig.maxCodeSize
+    if eip7954Enabled then Some(AmsterdamGas.MaxCodeSize) else blockchainConfig.maxCodeSize
 
   /** EIP-3860: Maximum initcode size (2 * MAX_CODE_SIZE). EIP-7954 raises it to a flat 128 KiB, which is 2 x the new
     * code limit — stated as its own constant in the EIP rather than derived, so it is stated as its own constant here.
     */
   def maxInitCodeSize: Option[BigInt] =
-    if amsterdamEnabled then Some(AmsterdamGas.MaxInitCodeSize)
+    if eip7954Enabled then Some(AmsterdamGas.MaxInitCodeSize)
     else if eip3860Enabled then maxCodeSize.map(_ * 2)
     else None
 

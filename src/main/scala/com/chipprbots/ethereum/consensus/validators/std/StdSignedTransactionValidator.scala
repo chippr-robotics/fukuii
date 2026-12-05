@@ -440,7 +440,7 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       )
     if stx.tx.gasLimit < GasAmount(txIntrinsicGas) then
       Left(TransactionNotEnoughGasForIntrinsicError(stx.tx.gasLimit.value, txIntrinsicGas))
-    else if config.amsterdamEnabled then
+    else if config.eip7976Enabled then
       val floor = config.calcAmsterdamCalldataFloorGas(
         tx.payload,
         Transaction.accessList(tx),
