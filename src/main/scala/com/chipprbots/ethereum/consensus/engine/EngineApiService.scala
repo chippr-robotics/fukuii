@@ -744,7 +744,7 @@ class EngineApiService(
           // block, go-ethereum validates the ±1/1024 window around parent.gasLimit * multiplier.
           // Some(2) on ETH/Sepolia/hive; None on ETC (see BlockchainConfig field comment).
           // Both the diff and the divisor come from the scaled value.
-          // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia on ETC.
+          // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia Zero on ETC.
           val feeMarketActivates = blockchainConfig.feeMarketActivatesAt(
             parent.number.value,
             parent.unixTimestamp,
@@ -1756,9 +1756,9 @@ class EngineApiService(
     *   `testing_*` namespace passes its configured target, so fixtures generated against geth (which always has a
     *   `--miner.gaslimit`) match, and the engine path passes the target or gas ceiling of [[enginePayloadGasLimit]].
     *
-    * Both branches respect the one-shot EIP-1559 elasticity scale at London/Olympia activation: producer and validator
-    * must agree, and BlockHeaderValidatorSkeleton.validateGasLimit centres its +-1/1024 window on the scaled parent at
-    * exactly that block.
+    * Both branches respect the one-shot EIP-1559 elasticity scale at London activation (Olympia Zero scales by 1):
+    * producer and validator must agree, and BlockHeaderValidatorSkeleton.validateGasLimit centres its +-1/1024 window
+    * on the scaled parent at exactly that block.
     */
   def proposerGasLimit(
       parent: BlockHeader,
@@ -2390,7 +2390,7 @@ class EngineApiService(
         )
       else if isShanghai then HefPostShanghai(baseFee, computedWithdrawalsRoot)
       else if proofOfWork && !blockchainConfig.isFeeMarketActive(blockNumber.value, attrTs) then
-        // the pending block before the merge and before the fee market (London on ETH, Olympia on ETC): no base fee, the
+        // the pending block before the merge and before the fee market (London on ETH, Olympia Zero on ETC): no base fee, the
         // header the proof-of-work block generator gives (BlockGeneratorSkeleton.baseFeeFields)
         HefEmpty
       else

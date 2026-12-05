@@ -144,9 +144,9 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     result
 
   /** EIP-7702: Resolve delegation code one level deep. If the account has a delegation prefix (0xef0100), load the
-    * target's code instead. Only once EIP-7702 is active (`eip7702Enabled`: Prague on ETH, Olympia on ETC) — before
-    * that the account's own code runs, and its leading 0xEF is an undefined opcode (go-ethereum `resolveCode` gates on
-    * `IsPrague`; core-geth has no EIP-7702 at all).
+    * target's code instead. Only once EIP-7702 is active (`eip7702Enabled`: Prague on ETH; on ETC at Frames, not yet
+    * implemented) — before that the account's own code runs, and its leading 0xEF is an undefined opcode (go-ethereum
+    * `resolveCode` gates on `IsPrague`; core-geth has no EIP-7702 at all).
     */
   private def resolveCode(
       config: EvmConfig,

@@ -62,7 +62,8 @@ case class BlockchainConfigForEvm(
     bpo4Timestamp: Option[Long] = None,
     bpo5Timestamp: Option[Long] = None,
     // ETH London (spec 032 FR-008): the block EvmConfig.forBlock selects LondonConfigBuilder from on an ETH-family
-    // chain. Long.MaxValue (not scheduled) on ETC, where the same ladder slot is Olympia's.
+    // chain. Long.MaxValue (not scheduled) on ETC, where the same ladder slot was the retired Olympia
+    // bundle's.
     londonBlockNumber: BigInt = Long.MaxValue
 ):
 

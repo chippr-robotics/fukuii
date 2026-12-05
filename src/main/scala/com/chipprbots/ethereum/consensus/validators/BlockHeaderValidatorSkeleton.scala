@@ -254,7 +254,7 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       // validateGasLimit runs BEFORE validateNumber in `validate`, so at this point the
       // parent/child height relationship is still unverified and must not be assumed.
       //
-      // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia on ETC.
+      // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia Zero on ETC.
       val feeMarketActivates = blockchainConfig.feeMarketActivatesAt(
         parentHeader.number.value,
         parentHeader.unixTimestamp,
@@ -294,12 +294,13 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
     if blockHeader.number == parentHeader.number + 1 then Right(BlockHeaderValid)
     else Left(HeaderNumberError)
 
-  /** Validates [[com.chipprbots.ethereum.domain.BlockHeader.extraFields]] match the Olympia fork activation.
+  /** Validates [[com.chipprbots.ethereum.domain.BlockHeader.extraFields]] match the fee market's activation (London on
+    * ETH, Olympia Zero on ETC).
     */
   private def validateExtraFields(
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
-    // The fee market's fork (London on ETH, Olympia on ETC) brings the baseFeePerGas field every later shape carries.
+    // The fee market's fork (London on ETH, Olympia Zero on ETC) brings the baseFeePerGas field every later shape carries.
     val feeMarketActive = blockchainConfig.isFeeMarketActive(blockHeader.number.value, blockHeader.unixTimestamp)
     // Timestamp-gated: no ETC-family config declares an Amsterdam timestamp, so this is false on every ETC chain.
     val isAmsterdam = blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp)

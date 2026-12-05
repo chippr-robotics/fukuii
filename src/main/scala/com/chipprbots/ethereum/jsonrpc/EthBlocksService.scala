@@ -183,7 +183,7 @@ class EthBlocksService(
     private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
     private val pruningMode: com.chipprbots.ethereum.db.storage.pruning.PruningMode =
       com.chipprbots.ethereum.db.storage.pruning.PruningMode.ArchivePruning,
-    // Plain (non-`given`) constructor param, injectable by tests — e.g. to exercise the Olympia-activated
+    // Plain (non-`given`) constructor param, injectable by tests — e.g. to exercise the fee-market-activated
     // branch of eth_baseFee without needing a live chain past the fork block. `given` class members are
     // final in Scala 3 and cannot be overridden by subclassing, so this can't be a `given` itself and
     // remain testable — instead it backs an anonymous `given` below for the implicit call sites in this
@@ -711,10 +711,10 @@ class EthBlocksService(
     *
     * Reuses [[com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator.calcBaseFee]] — the same function used by
     * block production and header validation — rather than re-deriving the formula. Gated on whether the next block
-    * number has actually crossed the Olympia activation: `calcBaseFee` alone would return the 1 gwei `InitialBaseFee`
-    * floor even for a chain that hasn't activated base fees yet, which would be a fabricated answer here. When the next
-    * block wouldn't carry a base fee, report `0` — consistent with the `getOrElse(BigInt(0))` fallback already used in
-    * [[feeHistory]].
+    * number has actually crossed the fee market's activation (London on ETH, Olympia Zero on ETC): `calcBaseFee` alone
+    * would return the 1 gwei `InitialBaseFee` floor even for a chain that hasn't activated base fees yet, which would
+    * be a fabricated answer here. When the next block wouldn't carry a base fee, report `0` — consistent with the
+    * `getOrElse(BigInt(0))` fallback already used in [[feeHistory]].
     */
   def baseFee(@unused req: BaseFeeRequest): ServiceResponse[BaseFeeResponse] = IO {
     val fee = blockchainReader.getBestBlock
