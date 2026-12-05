@@ -9,7 +9,9 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.consensus.validators.SignedTransactionError
 import com.chipprbots.ethereum.consensus.validators.SignedTransactionError.*
+import com.chipprbots.ethereum.consensus.validators.SignedTransactionValid
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
@@ -20,8 +22,6 @@ import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
-import com.chipprbots.ethereum.consensus.validators.SignedTransactionError
-import com.chipprbots.ethereum.consensus.validators.SignedTransactionValid
 
 /** EIP-7825: the per-transaction gas limit cap of 2^24 (16,777,216).
   *
