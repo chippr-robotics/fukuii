@@ -9,9 +9,12 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockNumber
+import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
 
@@ -204,6 +207,62 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
         config.eip7843Enabled shouldBe config.amsterdamEnabled
         config.eip8024Enabled shouldBe config.amsterdamEnabled
         config.feeSchedule.isInstanceOf[FeeSchedule.AmsterdamFeeSchedule] shouldBe config.eip8038Enabled
+      }
+    }
+  }
+
+  /** Everything an EvmConfig decides, comparable across two builds: the fee schedule by its class (each build makes a
+    * new instance), the rest by value.
+    */
+  private def normalised(e: EvmConfig): (EvmConfig, String) =
+    (e.copy(feeSchedule = SharedFeeSchedule), e.feeSchedule.getClass.getName)
+
+  private val SharedFeeSchedule: FeeSchedule = new FeeSchedule.FrontierFeeSchedule
+
+  "the ETC fork overlays" should "be empty in slice 3: scheduling Bastion, Zero and Frames moves nothing" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val activations = Seq(ForkActivation.AtBlock(0), ForkActivation.AtTimestamp(0L))
+    val etcChains = chains.filter { case (_, c) => c.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC }
+    (etcChains.map(_._1) should contain).allOf("etc", "mordor", "gorgoroth")
+    for
+      (name, c) <- etcChains
+      activation <- activations
+      n <- blockPoints(name, c)
+      ts <- timestampPoints(c)
+    do
+      val scheduled = c.copy(etcForkSchedule = EtcForkSchedule(Some(activation), Some(activation), Some(activation)))
+      withClue(s"$name, all three at ${activation.describe}, block $n, timestamp ${ts.toLong}: ") {
+        scheduled.etcForkSchedule.isFramesActive(n, ts) shouldBe true
+        normalised(EvmConfig.forBlock(n, ts, scheduled.copy(etcForkSchedule = EtcForkSchedule.Empty))) shouldBe
+          normalised(EvmConfig.forBlock(n, ts, c))
+        normalised(EvmConfig.forBlock(n, ts, scheduled)) shouldBe normalised(EvmConfig.forBlock(n, ts, c))
+      }
+  }
+
+  "the callers moved to the timestamp overload" should "read what the block-number overload gave them" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    eachPoint { (name, c, n, ts) =>
+      val withTs = EvmConfig.forBlock(n, ts, c)
+      val numberOnly = EvmConfig.forBlock(n, c)
+      withClue(s"$name at block $n, timestamp ${ts.toLong}: ") {
+        // BlockPreparator, BlockExecution, StxLedger, TestModeBlockExecution: the world's EIP-161 switch
+        withTs.noEmptyAccounts shouldBe numberOnly.noEmptyAccounts
+        // StxLedger.estimationLowerBound, where the floor is no validity rule (neither Prague nor Amsterdam)
+        if !c.isAmsterdamTimestamp(ts) && !c.isPragueTimestamp(ts) then
+          withTs.feeSchedule.G_transaction shouldBe numberOnly.feeSchedule.G_transaction
+      }
+    }
+    // The pool's stateless filter on ETC: the config at olympia-block-number, as before.
+    chains.filter(_._2.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC).foreach { case (name, c) =>
+      given BlockchainConfig = c
+      withClue(s"$name: ") {
+        normalised(SignedTransactionWithSender.admissionRules(Timestamp(0L)).config) shouldBe
+          normalised(EvmConfig.forBlock(c.forkBlockNumbers.olympiaBlockNumber, c))
+        SignedTransactionWithSender.admissionRules(Timestamp(0L)).eip7623Floor shouldBe false
       }
     }
   }

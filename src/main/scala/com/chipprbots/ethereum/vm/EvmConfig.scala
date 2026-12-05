@@ -9,6 +9,8 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm
 
 import EvmConfig.*
@@ -29,10 +31,53 @@ object EvmConfig:
   def forBlock(blockNumber: BigInt, blockchainConfig: BlockchainConfig): EvmConfig =
     forBlock(blockNumber, BlockchainConfigForEvm(blockchainConfig))
 
-  /** returns the evm config for a given block, applying timestamp-based fork overrides for post-merge ETH chains.
+  /** The EVM config of the block with this number and timestamp: the one every execution path builds.
+    *
+    * The block-number ladder first (the `forBlock` without a timestamp), then the ETH timestamp overlays, then on an
+    * ETC chain the overlays of its scheduled forks (spec 032 FR-006). The ETH overlays are inert on ETC, whose chain
+    * confs declare no fork timestamp (ChainConfigMatrixSpec).
     */
   def forBlock(blockNumber: BigInt, timestamp: Timestamp, blockchainConfig: BlockchainConfig): EvmConfig =
-    var config = forBlock(blockNumber, blockchainConfig)
+    val config = ethTimestampOverlays(forBlock(blockNumber, blockchainConfig), timestamp, blockchainConfig)
+    if blockchainConfig.networkType == NetworkType.ETC then
+      etcForkOverlays(config, blockNumber, timestamp, blockchainConfig.etcForkSchedule)
+    else config
+
+  /** ETC after Spiral (spec 032 FR-006, forge § 5): the ladder's config (Spiral, or Olympia where
+    * `olympia-block-number` is reached, until slice 6 retires it), then Bastion's overlay if Bastion is active, then
+    * Olympia Zero's, then Frames'. Each is applied when the block's own (number, timestamp) reaches its activation. The
+    * order is fixed and does not encode an activation order: Bastion and Zero are independent and may activate in
+    * either order or together, so neither overlay may undo what the other sets.
+    */
+  private[vm] def etcForkOverlays(
+      config: EvmConfig,
+      blockNumber: BigInt,
+      timestamp: Timestamp,
+      schedule: EtcForkSchedule
+  ): EvmConfig =
+    val afterBastion = if schedule.isBastionActive(blockNumber, timestamp) then BastionOverlay(config) else config
+    val afterZero =
+      if schedule.isOlympiaZeroActive(blockNumber, timestamp) then OlympiaZeroOverlay(afterBastion) else afterBastion
+    if schedule.isFramesActive(blockNumber, timestamp) then FramesOverlay(afterZero) else afterZero
+
+  /** Bastion (ECIP-1130). Empty until spec 032 slice 4 gives it EIP-1153, 5656, 6780, 2537, 7823, 7883, 7939 and 7951:
+    * slice 3 builds the composition without moving any rule.
+    */
+  val BastionOverlay: EvmConfig => EvmConfig = identity
+
+  /** Olympia Zero (ECIPs PR #592, pinned zero base fee). Empty until spec 032 slice 4. */
+  val OlympiaZeroOverlay: EvmConfig => EvmConfig = identity
+
+  /** Frames (EIP-8141 on ETC, with EIP-7623, 7825 and 7702, spec Q2). Empty until spec 032 slice 8. */
+  val FramesOverlay: EvmConfig => EvmConfig = identity
+
+  /** The ETH forks activated by timestamp (post-merge), applied in fork order over the block-number ladder's config. */
+  private def ethTimestampOverlays(
+      ladder: EvmConfig,
+      timestamp: Timestamp,
+      blockchainConfig: BlockchainConfig
+  ): EvmConfig =
+    var config = ladder
     // Apply timestamp-based fork upgrades for ETH chains
     if blockchainConfig.isShanghaiTimestamp(timestamp) then
       config = config.copy(

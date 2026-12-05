@@ -670,11 +670,19 @@ object SignedTransactionWithSender:
         EvmConfig.forBlock(londonBlock, head, blockchainConfig),
         com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(londonBlock, head)
       )
-    else
-      StatelessRules(
-        EvmConfig.forBlock(blockchainConfig.forkBlockNumbers.olympiaBlockNumber, blockchainConfig),
-        eip7623Floor = false
-      )
+    else StatelessRules(etcConfiguredForksConfig, eip7623Floor = false)
+
+  /** The ETC pool's EVM config: Olympia's by construction (built at `olympiaBlockNumber`), plus every scheduled Bastion
+    * / Olympia Zero / Frames activation (spec 032 FR-006), at the latest block and timestamp the schedule names. The
+    * ETC head is not read. With nothing scheduled (every shipped ETC conf) this is the config at `olympiaBlockNumber`
+    * and timestamp 0, which the ETH timestamp overlays never touch on an ETC chain: the config the filter always used.
+    * Slice 5 (T052) replaces it with "all configured ETC forks".
+    */
+  private def etcConfiguredForksConfig(implicit blockchainConfig: BlockchainConfig): EvmConfig =
+    val schedule = blockchainConfig.etcForkSchedule
+    val number = (blockchainConfig.forkBlockNumbers.olympiaBlockNumber :: schedule.blockActivations).max
+    val timestamp = schedule.timestampActivations.map(Timestamp(_)).foldLeft(Timestamp(0L))((a, b) => a.max(b))
+    EvmConfig.forBlock(number, timestamp, blockchainConfig)
 
   /** The rules every replay of a stored block filtered its transactions with before WI-14, kept verbatim for the
     * replays of pre-Amsterdam and ETC blocks so their output does not move ([[getSignedTransactionsOfBlock]]).
@@ -703,8 +711,7 @@ object SignedTransactionWithSender:
         com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(londonBlock, Timestamp(latestTimestamp)) &&
           ft.amsterdamTimestamp.isEmpty && ft.bogotaTimestamp.isEmpty
       )
-    else
-      StatelessRules(EvmConfig.forBlock(blockchainConfig.forkBlockNumbers.olympiaBlockNumber, blockchainConfig), false)
+    else StatelessRules(etcConfiguredForksConfig, false)
 
   /** Stateless filter, then sender recovery: sequential for a small batch, across all cores for a large one. */
   private def filterAndRecover(

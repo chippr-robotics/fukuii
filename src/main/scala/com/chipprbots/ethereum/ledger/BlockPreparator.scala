@@ -529,7 +529,7 @@ class BlockPreparator(
     val executionGasBase = gasLimit - GasAmount(totalGasToRefundBase)
 
     if DebugTrace.enabledForBlock(blockHeader.number.value) then
-      val evmConfig = EvmConfig.forBlock(blockHeader.number.value, blockchainConfig)
+      val evmConfig = EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig)
       val isCreate = stx.tx.isContractInit
       val intrinsicGas = evmConfig.calcTransactionIntrinsicGas(
         stx.tx.payload,
@@ -668,7 +668,7 @@ class BlockPreparator(
       val authListSize = tx match
         case sct: SetCodeTransaction => sct.authorizationList.size
         case _                       => 0
-      val evmConfig = EvmConfig.forBlock(blockHeader.number.value, blockchainConfig)
+      val evmConfig = EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig)
       val intrinsicGas = evmConfig.calcTransactionIntrinsicGas(
         tx.payload,
         tx.isContractInit,
@@ -1030,7 +1030,8 @@ class BlockPreparator(
           getBlockHashByNumber = AncestorBlockHashes.forBlock(block.header, blockchainReader),
           accountStartNonce = blockchainConfig.accountStartNonce,
           stateRootHash = parent.stateRoot.value,
-          noEmptyAccounts = EvmConfig.forBlock(block.header.number.value, blockchainConfig).noEmptyAccounts,
+          noEmptyAccounts =
+            EvmConfig.forBlock(block.header.number.value, block.header.unixTimestamp, blockchainConfig).noEmptyAccounts,
           ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
         )
       )
