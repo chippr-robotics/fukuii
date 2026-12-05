@@ -38,8 +38,9 @@ class ForkIdBogotaSpec extends AnyWordSpec with Matchers:
   private val fixtureGenesisHash =
     ByteString(Hex.decode("1518c33dab6ed4dbb2d0c48239ac2f00acc0e28dc43660bb745a0f127552024c"))
 
-  /** hive's chain as fukuii.sh configures it (London = 0 through the olympia-block-number alias, see
-    * ForkIdHiveAmsterdamSpec), with Amsterdam at 360 and Bogotá at 420.
+  /** hive's chain as fukuii.sh configures it (London = 0, which fukuii.sh passes as london-block-number and an older
+    * fukuii.sh as the olympia-block-number alias, see ForkIdHiveAmsterdamSpec; set directly here), with Amsterdam at
+    * 360 and Bogotá at 420.
     */
   private val fixtureConf: BlockchainConfig =
     val hive = blockchains.blockchains("hive")

@@ -19,8 +19,13 @@ import com.chipprbots.ethereum.utils.NetworkType
   *
   * Verifies EIP-1559 fee market suppression before activation (returns InitialBaseFee), the first fee-market block's
   * baseFee (always InitialBaseFee = 1 Gwei), and the adjustment algorithm for subsequent blocks, with a 1 gwei floor.
-  * Formerly OlympiaBaseFeeSpec, keyed on ETC's retired `olympia-block-number`; since spec 032 T060 it runs on ETH
-  * London, the only fee market with a computed base fee (Olympia Zero pins it at 0: BastionOlympiaZeroMatrixSpec).
+  * Formerly OlympiaBaseFeeSpec, keyed on ETC's retired `olympia-block-number`; since spec 032 T060 it runs on an
+  * ETH-typed config with London at 100, because London is the only fee market with a computed base fee (Olympia Zero
+  * pins it at 0: BastionOlympiaZeroMatrixSpec).
+  *
+  * It tests the calculator's arithmetic, not ETH's behaviour: no loadable ETH config has a 1 gwei `base-fee-floor`
+  * (ETH's floor is 0, covered by `configFloorZero` in FeeMarketBlockHeaderValidationSpec), and no ETC one computes a
+  * base fee.
   */
 class FeeMarketBaseFeeSpec
     extends AnyWordSpec

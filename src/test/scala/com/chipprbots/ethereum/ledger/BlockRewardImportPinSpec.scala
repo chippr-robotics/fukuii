@@ -330,6 +330,20 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
         |stateRoot: c59322b72d8d64cfe43ea7e29b6a3d92c3ec51b68642e320615f2b1621c29572""".stripMargin
   }
 
+  it should "burn the base fee after London even with a non-zero treasury-address (beacon review N4)" taggedAs (
+    UnitTest,
+    StateTest
+  ) in {
+    // The treasury credit is ETC's fee market only (`isEtc && isFeeMarketActive`, BlockRewards): an ETH conf that names
+    // a treasury still burns, so the block pays exactly what it pays with the zero address, and the treasury stays
+    // absent. Pinned for the fee-policy fork that lifts Zero's pinned base fee.
+    val withTreasury = eth.copy(treasuryAddress = Address(0x7ea5))
+    withTreasury.treasuryAddress should not be Address(0)
+    val burned = importBlock(withTreasury, 12_965_000, PowDifficulty, HefPostOlympia(Gwei), Gwei * 2, TwoOmmers)
+    burned shouldBe importBlock(eth, 12_965_000, PowDifficulty, HefPostOlympia(Gwei), Gwei * 2, TwoOmmers)
+    burned should include("treasury: absent")
+  }
+
   it should "pay no reward after the merge (block 15,537,394), the miner keeping the tip" taggedAs (
     UnitTest,
     StateTest

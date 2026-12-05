@@ -207,6 +207,53 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  /** HOCON as an operator types it: the value unquoted, an integer rather than a string (forge review N5). */
+  private def etcWithUnquoted(line: String): TypesafeConfig =
+    ConfigFactory.parseString(line).withFallback(rawChain("etc")).resolve()
+
+  it should "load the sentinel written as an unquoted integer, with Olympia Zero unscheduled: no fee market, ever" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val raw = etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = 1000000000000000000")
+    raw.getValue(BlockchainConfig.OlympiaKey).valueType shouldBe com.typesafe.config.ConfigValueType.NUMBER
+    val config = BlockchainConfig.fromRawConfig(raw)
+    config.etcForkSchedule.olympiaZero shouldBe None
+    config.forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
+    Seq(Sentinel - 1, Sentinel, BigInt(Long.MaxValue)).foreach(n => config.isFeeMarketActive(n, T0) shouldBe false)
+    config.copy(daoForkConfig = None) shouldBe shippedChain("etc").copy(daoForkConfig = None)
+  }
+
+  it should "load the sentinel beside a scheduled Olympia Zero, which alone decides the fee market" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val config = BlockchainConfig.fromRawConfig(
+      etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = 1000000000000000000\nolympia-zero-block-number = 25000000")
+    )
+    config.etcForkSchedule.olympiaZero shouldBe Some(ForkActivation.AtBlock(25_000_000))
+    config.isFeeMarketActive(24_999_999, T0) shouldBe false
+    config.isFeeMarketActive(25_000_000, T0) shouldBe true
+    config.isFeeMarketActive(Sentinel, T0) shouldBe true
+  }
+
+  it should "refuse any other unquoted integer, and accept the sentinel padded with spaces" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq("0", "30000000", "1000000000000000001").foreach { value =>
+      withClue(s"olympia-block-number = $value: ") {
+        intercept[IllegalArgumentException](
+          BlockchainConfig.fromRawConfig(etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = $value"))
+        ).getMessage should include("olympia-zero-block-number")
+      }
+    }
+    BlockchainConfig
+      .fromRawConfig(etcFamilyWithOlympia("etc", " 1000000000000000000 "))
+      .etcForkSchedule
+      .isEmpty shouldBe true
+  }
+
   it should "be accepted on ETH whatever it holds that London accepts (the B-702 alias), not refused as on ETC" taggedAs (
     UnitTest
   ) in {

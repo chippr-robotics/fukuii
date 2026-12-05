@@ -685,8 +685,9 @@ class EthBlocksServiceSpec
     response.reward shouldEqual Some(Seq(Seq(BigInt(0)), Seq(gasPrice - baseFee)))
     // an ETH chain before Cancun answers the blob fields as zeros, as go-ethereum does (an ETC chain leaves them out, as
     // core-geth's `feeHistoryResult` has none: B-687, below)
-    response.baseFeePerBlobGas.forall(_ == 0) shouldBe true
-    response.blobGasUsedRatio.forall(_ == 0.0) shouldBe true
+    // one base fee per block plus the next block's, one ratio per block: zeros, not empty
+    response.baseFeePerBlobGas shouldEqual Seq.fill(3)(BigInt(0))
+    response.blobGasUsedRatio shouldEqual Seq.fill(2)(0.0)
 
     // without percentiles, the same blocks and no rewards
     val withoutRewards: FeeHistoryResponse =

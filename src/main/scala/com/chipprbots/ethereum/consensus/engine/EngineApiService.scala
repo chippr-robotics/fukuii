@@ -2298,7 +2298,8 @@ class EngineApiService(
     // invisible only because no validation path recomputed it.
     //
     // The London-activation exemption the copy was reaching for is already in calcBaseFee,
-    // keyed correctly on olympiaBlockNumber rather than on the parent being genesis. The copy
+    // keyed correctly on the fee market's activation (isFeeMarketActive: London on ETH) rather than on the parent
+    // being genesis. The copy
     // also floored the decrease at 0 instead of blockchainConfig.baseFeeFloor.
     val baseFee: BigInt = BaseFeeCalculator.calcBaseFee(parent.header, blockchainConfig)
     val emptyWithdrawalsRoot = ByteString(

@@ -250,7 +250,8 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       // for what is and is not settled on the ETC side (ECIP-1122 pending).
       //
       // The predicate keys on the PARENT crossing the fork, matching go-ethereum, and uses
-      // two independent height comparisons rather than `blockHeader.number == olympiaBlock`.
+      // two independent comparisons (parent before, child at or after the activation) rather than an equality with
+      // the fork block.
       // validateGasLimit runs BEFORE validateNumber in `validate`, so at this point the
       // parent/child height relationship is still unverified and must not be assumed.
       //
@@ -356,7 +357,7 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
     else
       blockHeader.baseFee match
         case None =>
-          Left(HeaderBaseFeeError("missing baseFee after Olympia activation"))
+          Left(HeaderBaseFeeError("missing baseFee once the fee market is active"))
         case Some(actualBaseFee) =>
           val expectedBaseFee = BaseFeeCalculator.calcBaseFee(parentHeader, blockchainConfig)
           if actualBaseFee == expectedBaseFee then Right(BlockHeaderValid)
