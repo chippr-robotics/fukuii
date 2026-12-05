@@ -514,8 +514,10 @@ The node refuses to load a chain config that:
   entry that differs from the entry it inherits (go-ethereum ignores such an entry, so honouring it would split
   from it).
 
-A custom chain config that fails to load is logged at ERROR and the node then reports the network as not
-configured.
+A custom chain file in `custom-chains-dir` that fails to load stops the node at start, with the file's path and the
+reason, when it is the selected network's file or has a built-in network's name (`sepolia-chain.conf`, for example);
+the node does not fall back to the built-in config. Any other file that fails to load is logged at ERROR and
+skipped, so one broken file does not stop the chains the node does not run.
 
 ### Monetary Policy Parameters
 

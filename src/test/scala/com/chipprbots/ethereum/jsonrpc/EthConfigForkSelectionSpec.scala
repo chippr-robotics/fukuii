@@ -122,6 +122,26 @@ class EthConfigForkSelectionSpec
     response.last.value.activationTime shouldBe Some(540L)
   )
 
+  // A head timestamp of 0 is data (hive's genesis-at-0 chains, mainnet's genesis), and go-ethereum's `Config` reads
+  // `CurrentHeader().Time` as it is. fukuii used to substitute wall-clock time for 0, which put every scheduled fork in
+  // the past and answered the last one as current on a pre-Shanghai head.
+  it should "read a head timestamp of 0 as-is: current null before Shanghai" in (new TestSetup:
+    override def headTime: Long = 0L
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response.current shouldBe None
+    response.next.value.activationTime shouldBe Some(390L)
+    response.last.value.activationTime shouldBe Some(540L)
+  )
+
+  it should "read a head timestamp of 0 as-is with Shanghai at genesis: current is Shanghai" in (new TestSetup:
+    override def headTime: Long = 0L
+    override def forkTimestamps: ForkTimestamps =
+      ForkTimestamps(shanghaiTimestamp = Some(0L), cancunTimestamp = Some(420L))
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response.current.value.activationTime shouldBe Some(0L)
+    response.next.value.activationTime shouldBe Some(420L)
+  )
+
   it should "report all three as null on a chain that schedules no timestamp fork" in new TestSetup:
     override def headTime: Long = 300L
     override def forkTimestamps: ForkTimestamps = ForkTimestamps()

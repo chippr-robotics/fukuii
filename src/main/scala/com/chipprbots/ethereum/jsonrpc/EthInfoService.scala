@@ -151,7 +151,8 @@ class EthInfoService(
     private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source
     val pendingSource: PendingSource = PendingSource.Unavailable
-) extends ResolveBlock:
+) extends ResolveBlock
+    with com.chipprbots.ethereum.utils.Logger:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
@@ -238,15 +239,25 @@ class EthInfoService(
     Right(response)
   }
 
-  /** Head timestamp used to select the active fork. Mirrors the handshake's derivation (EthNodeStatus68ExchangeState)
-    * so `eth_config` and the advertised fork id cannot disagree about which fork we believe we are on.
+  /** Head timestamp used to select the active fork: the head header's own, as go-ethereum's `Config` reads
+    * `CurrentHeader().Time`. Mirrors the handshake's derivation (EthNodeStatus68ExchangeState) so `eth_config` and the
+    * advertised fork id cannot disagree about which fork we believe we are on. A zero timestamp is data (hive's
+    * genesis-at-0 chains, ETH mainnet's genesis), not a missing value: substituting wall-clock time for it reported a
+    * scheduled Shanghai as current on a pre-Shanghai head. Only a missing head header falls back, to the genesis
+    * timestamp, as the handshake does.
     */
   private def headTimestamp: Long =
-    val stored = blockchainReader
+    blockchainReader
       .getBlockHeaderByNumber(blockchainReader.getBestBlockNumber)
       .map(_.unixTimestamp)
-      .getOrElse(Timestamp.Zero)
-    if stored == Timestamp.Zero then System.currentTimeMillis() / 1000 else stored.toLong
+      .getOrElse {
+        log.warn(
+          "eth_config: no stored header for the best block, using the genesis timestamp. This indicates inconsistent " +
+            "block storage, not a zero-timestamp chain."
+        )
+        blockchainReader.genesisHeader.unixTimestamp
+      }
+      .toLong
 
   /** EIP-7910 response for timestamp-gated (ETH-family) chains. `current` is `None` while no timestamp fork has
     * activated (go-ethereum's null), rather than an invented activation time.
