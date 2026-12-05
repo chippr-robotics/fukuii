@@ -7,7 +7,6 @@ import scala.util.Using
 
 import com.typesafe.config.ConfigFactory
 import com.typesafe.config.ConfigValueFactory
-
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -100,7 +99,7 @@ class BastionZeroDevnetConfSpec extends AnyFlatSpec with Matchers:
     ConsensusTest
   ) in {
     val forks = ForkId.gatherForks(devnet, genesisTimestamp = 0L)
-    forks should contain allOf (BigInt(10), BigInt(20))
+    (forks should contain).allOf(BigInt(10), BigInt(20))
     val genesisHash = GenesisDataLoader.genesisHeader(genesisData)(using devnet).hash.value
     val before = ForkId.create(genesisHash, 0L, devnet)(BigInt(9))
     before.next shouldBe Some(BigInt(10))

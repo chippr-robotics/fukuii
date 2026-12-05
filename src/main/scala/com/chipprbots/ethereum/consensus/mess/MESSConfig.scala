@@ -6,8 +6,8 @@ package com.chipprbots.ethereum.consensus.mess
   *   - Mordor: activate=2,380,000 deactivate=10,400,000
   *   - ETC Mainnet: activate=11,380,000 deactivate=19,250,000
   *
-  * A second window opens only where a chain sets `mess.ecbp1100-reactivate-block-number`: no fork reactivates MESS (spec
-  * 032 Q3), and the key no longer falls back to `olympia-block-number`.
+  * A second window opens only where a chain sets `mess.ecbp1100-reactivate-block-number`: no fork reactivates MESS
+  * (spec 032 Q3), and the key no longer falls back to `olympia-block-number`.
   *
   * @param enabled
   *   Master switch for MESS scoring. Both enabled=true AND the block must be within an active window for MESS to apply.
@@ -27,8 +27,7 @@ case class MESSConfig(
 
   /** True when MESS is active at `blockNumber`.
     *
-    * Active in the first window [activationBlock, deactivationBlock) OR in the second window
-    * [reactivationBlock, ∞).
+    * Active in the first window [activationBlock, deactivationBlock) OR in the second window [reactivationBlock, ∞).
     */
   def isActiveAtBlock(blockNumber: BigInt): Boolean =
     enabled && (firstWindowActive(blockNumber) || reactivationBlock.exists(blockNumber >= _))

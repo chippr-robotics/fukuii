@@ -96,9 +96,9 @@ object BlockRewards extends Logger:
     * Gated on the ETC fee market (`BlockchainConfig.isFeeMarketActive`), not on Olympia's block, so a base fee is
     * credited wherever an ETC header can carry one and is never burned (spec 032 slice 4). Under Olympia Zero the base
     * fee is pinned to 0, so the credit is a no-op and the vault need not be configured (ECIPs PR #592 rule 5: "MUST NOT
-    * fail block production or validation because it is absent"). The OLYMPIA SAFETY throw therefore fires only where
-    * a base fee would otherwise be burned (a non-zero base fee and gas used, no treasury), and, unchanged, at every
-    * block of the legacy Olympia bundle with no treasury, until slice 6 retires it.
+    * fail block production or validation because it is absent"). The OLYMPIA SAFETY throw therefore fires only where a
+    * base fee would otherwise be burned (a non-zero base fee and gas used, no treasury), and, unchanged, at every block
+    * of the legacy Olympia bundle with no treasury, until slice 6 retires it.
     */
   private def creditBaseFeeToTreasury(
       blockHeader: BlockHeader,

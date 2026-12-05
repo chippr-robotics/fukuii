@@ -175,7 +175,9 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
       rejectsWith("bastion-block-number = 1\nolympia-zero-block-number = 2\nframes-block-number = 3") should include(
         "olympia-block-number is a reachable block"
       )
-      intercept[IllegalArgumentException](parseWith(s"olympia-zero-timestamp = $T", BigInt(0))).getMessage should include(
+      intercept[IllegalArgumentException](
+        parseWith(s"olympia-zero-timestamp = $T", BigInt(0))
+      ).getMessage should include(
         "olympia-block-number is a reachable block (0)"
       )
     }

@@ -174,8 +174,8 @@ object OpCodes:
   val EtcOlympiaOpCodes: List[OpCode] =
     CLZ :: (List(BASEFEE, TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
 
-  /** ETC Bastion (ECIP-1130) over Spiral: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656), CLZ (EIP-7939). No BASEFEE: Bastion
-    * has no fee market. Selected by `EvmConfig.BastionOverlay` (spec 032 slice 4).
+  /** ETC Bastion (ECIP-1130) over Spiral: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656), CLZ (EIP-7939). No BASEFEE:
+    * Bastion has no fee market. Selected by `EvmConfig.BastionOverlay` (spec 032 slice 4).
     */
   val EtcBastionOpCodes: List[OpCode] =
     CLZ :: (List(TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)

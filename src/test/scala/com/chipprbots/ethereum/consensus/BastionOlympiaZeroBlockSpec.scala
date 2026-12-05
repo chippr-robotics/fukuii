@@ -64,7 +64,11 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     DifficultyAgnosticValidator.validate(before, parent) shouldBe Right(BlockHeaderValid)
     DifficultyAgnosticValidator.validate(at, parent) shouldBe Right(BlockHeaderValid)
     // each refuses the other's shape: the rule is the block's own timestamp, not its height
-    DifficultyAgnosticValidator.validate(before.copy(extraFields = HefPostOlympia(0)), parent).left.toOption.get shouldBe
+    DifficultyAgnosticValidator
+      .validate(before.copy(extraFields = HefPostOlympia(0)), parent)
+      .left
+      .toOption
+      .get shouldBe
       a[HeaderExtraFieldsError]
     DifficultyAgnosticValidator.validate(at.copy(extraFields = HefEmpty), parent).left.toOption.get shouldBe
       a[HeaderExtraFieldsError]
@@ -135,7 +139,17 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     val txs = Seq(
       // case 7: maxFeePerGas 10 gwei, maxPriorityFeePerGas 2 gwei
       SignedTransaction.sign(
-        TransactionWithDynamicFee(ChainId, 0, Gwei * 2, Gwei * 10, GasAmount(21000), Some(Payee), 0, ByteString.empty, Nil),
+        TransactionWithDynamicFee(
+          ChainId,
+          0,
+          Gwei * 2,
+          Gwei * 10,
+          GasAmount(21000),
+          Some(Payee),
+          0,
+          ByteString.empty,
+          Nil
+        ),
         BastionOlympiaZeroMatrixSpec.SenderKeyPair,
         Some(ChainId)
       ),
@@ -173,7 +187,8 @@ object BastionOlympiaZeroBlockSpec:
   val Recorder: Address = Address(0x7ec0)
   val RecorderCode: ByteString = ByteString(Hex.decode("43" + "6000" + "5d" + "6000" + "5c" + "43" + "55" + "00"))
 
-  /** ETC mainnet's rules with every fork through Spiral at genesis and no DAO block, Olympia unscheduled, as shipped. */
+  /** ETC mainnet's rules with every fork through Spiral at genesis and no DAO block, Olympia unscheduled, as shipped.
+    */
   private val etcAtGenesis: BlockchainConfig =
     val etc = com.chipprbots.ethereum.utils.Config.blockchains.blockchains("etc")
     etc
@@ -265,8 +280,9 @@ object BastionOlympiaZeroBlockSpec:
     ): List[Block] =
       (1 to count).toList.foldLeft(List.empty[Block]) { (made, k) =>
         val p = made.lastOption.getOrElse(parent)
-        val ts = if k == 1 then firstTimestamp.getOrElse(p.header.unixTimestamp.toLong + 15)
-        else p.header.unixTimestamp.toLong + spacing.max(1)
+        val ts =
+          if k == 1 then firstTimestamp.getOrElse(p.header.unixTimestamp.toLong + 15)
+          else p.header.unixTimestamp.toLong + spacing.max(1)
         made :+ seal(p, difficulty, ts, tag, Seq(callRecorder(p.number.value)))
       }
 
@@ -292,7 +308,8 @@ object BastionOlympiaZeroBlockSpec:
       val block = Block(template, BlockBody(txs, Nil))
       blockExecution.executeBlockNoValidation(block) match
         case Right((_, gasUsed, stateRoot)) =>
-          val sealed_ = block.copy(header = template.copy(stateRoot = TrieRoot(stateRoot), gasUsed = GasAmount(gasUsed)))
+          val sealed_ =
+            block.copy(header = template.copy(stateRoot = TrieRoot(stateRoot), gasUsed = GasAmount(gasUsed)))
           blockchainWriter.storeBlockByHashOnly(sealed_).commit()
           sealed_
         case Left(error) => throw new IllegalStateException(s"could not seal block $number: $error")

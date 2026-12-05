@@ -1137,8 +1137,8 @@ object BlockExecution:
     * the 31,566,720 total as execution gas, with no reservoir.
     *
     * Pre-Amsterdam (ETH Cancun to Osaka) the reservoir is 0 and the context is the one the EIP-7002/7251 calls always
-    * had, and the EIP-4788 / EIP-2935 calls to non-canonical code (B-517) share it. ETC has no system contract since spec
-    * 032 T042 removed EIP-2935 from Olympia.
+    * had, and the EIP-4788 / EIP-2935 calls to non-canonical code (B-517) share it. ETC has no system contract since
+    * spec 032 T042 removed EIP-2935 from Olympia.
     *
     * `precompileRelocations` is eth_simulateV1's (see [[requestSystemCalls]]); empty, as every real block has it, the
     * context is what it was.
@@ -1192,8 +1192,8 @@ object BlockExecution:
 
   /** A block's state changes before its first transaction, in block import's order: the DAO fork block's drain; then,
     * from Amsterdam, the EIP-4788 / EIP-2935 system calls (EIP-7928 block access index 0), and before it the direct
-    * storage writes of EIP-4788 (ETH from Cancun) and EIP-2935 (ETH from Prague; no ETC fork since spec 032 T042) where the canonical
-    * contract is the code at the address, and on ETH a system call running any other code there (B-517).
+    * storage writes of EIP-4788 (ETH from Cancun) and EIP-2935 (ETH from Prague; no ETC fork since spec 032 T042) where
+    * the canonical contract is the code at the address, and on ETH a system call running any other code there (B-517).
     *
     * One function for block import (`executeBlockTransactions`), block building (`BlockPreparator.prepareBlock`),
     * eth_simulateV1 (`SimulatedBlockSystemCalls.preamble`) and the trace replays (`StxLedger.advanceWorldToTx`), so the

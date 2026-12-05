@@ -66,9 +66,9 @@ object EvmConfig:
     * bound and repricing (EIP-7823, EIP-7883); P256VERIFY at 0x100 (EIP-7951).
     *
     * Nothing else: no BASEFEE (Bastion has no fee market, ECIP-1130 "No fee-market change"), no fee schedule change
-    * (none of the eight reprices an existing operation), and none of the EIPs ECIP-1130 defers. EIP-7702, 7623 and
-    * 7825 belong to Frames (spec Q2, T086); EIP-2935, 7910, 7934 and 7935 to no ETC fork. The overlay only switches
-    * things on, so it cannot undo what Olympia Zero's sets, in whichever order the two activate.
+    * (none of the eight reprices an existing operation), and none of the EIPs ECIP-1130 defers. EIP-7702, 7623 and 7825
+    * belong to Frames (spec Q2, T086); EIP-2935, 7910, 7934 and 7935 to no ETC fork. The overlay only switches things
+    * on, so it cannot undo what Olympia Zero's sets, in whichever order the two activate.
     */
   val BastionOverlay: EvmConfig => EvmConfig = config =>
     config.copy(
@@ -81,9 +81,9 @@ object EvmConfig:
     )
 
   /** Olympia Zero (ECIPs PR #592 draft 1 at 60de16d, rule 2): BASEFEE (EIP-3198), which returns the header's base fee,
-    * pinned to 0 from the fork block on (`BaseFeeCalculator`, header validation). The rest of the fork is not the EVM's:
-    * the header field, type-2 admission and the fee payment follow `BlockchainConfig.isFeeMarketActive`. Nothing of
-    * Bastion's: Zero alone leaves TLOAD, MCOPY, CLZ and the Bastion precompiles off (spec US2 scenario 2).
+    * pinned to 0 from the fork block on (`BaseFeeCalculator`, header validation). The rest of the fork is not the
+    * EVM's: the header field, type-2 admission and the fee payment follow `BlockchainConfig.isFeeMarketActive`. Nothing
+    * of Bastion's: Zero alone leaves TLOAD, MCOPY, CLZ and the Bastion precompiles off (spec US2 scenario 2).
     */
   val OlympiaZeroOverlay: EvmConfig => EvmConfig = config =>
     config.copy(opCodeList = withEtcOpCodes(config.opCodeList, OlympiaZeroOpCodes))

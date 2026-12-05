@@ -31,8 +31,8 @@ import com.chipprbots.ethereum.utils.NetworkType
   *
   * The transaction is pre-EIP-155 (v = 27), so it is the same on every chain: this spec checks that it decodes to the
   * EIP's hash and sender, that ETC accepts it at Olympia, and that executed under ETC Olympia rules (PUSH0 from Spiral,
-  * EIP-3860 initcode metering) it leaves the canonical code at HISTORY_STORAGE_ADDRESS. Since spec 032 T042 EIP-2935
-  * is assigned to no ETC fork, so the next block does not write it: the deployed contract is inert on ETC.
+  * EIP-3860 initcode metering) it leaves the canonical code at HISTORY_STORAGE_ADDRESS. Since spec 032 T042 EIP-2935 is
+  * assigned to no ETC fork, so the next block does not write it: the deployed contract is inert on ETC.
   */
 class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
 

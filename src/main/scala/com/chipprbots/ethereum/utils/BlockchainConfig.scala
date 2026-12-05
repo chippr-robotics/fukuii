@@ -139,24 +139,25 @@ case class BlockchainConfig(
     *   - ETC: Olympia Zero's activation at the block's own (number, timestamp) (ECIPs PR #592, spec 032 slice 4), or
     *     `number >= olympiaBlockNumber` while the legacy Olympia bundle exists (slice 6 retires it). The two are never
     *     both reachable on one chain: `EtcForkSchedule.validate` refuses Zero beside a real Olympia block, because
-    *     their base-fee rules (pinned 0 against computed with a 1 gwei start) cannot both hold. With neither
-    *     scheduled, as on every shipped ETC chain, this is `number >= olympiaBlockNumber` at 10^18, as before.
+    *     their base-fee rules (pinned 0 against computed with a 1 gwei start) cannot both hold. With neither scheduled,
+    *     as on every shipped ETC chain, this is `number >= olympiaBlockNumber` at 10^18, as before.
     */
   def isFeeMarketActive(number: BigInt, timestamp: Timestamp): Boolean = networkType match
     case NetworkType.ETH => number >= forkBlockNumbers.londonBlockNumber
     case NetworkType.ETC =>
       number >= forkBlockNumbers.olympiaBlockNumber || etcForkSchedule.isOlympiaZeroActive(number, timestamp)
 
-  /** True on an ETC chain whose fee market is Olympia Zero's (ECIPs PR #592): its base fee is pinned to 0 at every block
-    * the fee market is active in, never computed from the parent, and its elasticity multiplier is 1 (spec Q4), so no
-    * fork-block gas-limit scaling. A fact of the configuration, not of a block: before Zero no header carries a base fee
-    * (every caller asks `isFeeMarketActive` first), and Olympia, the only other ETC fee market, is refused beside Zero.
+  /** True on an ETC chain whose fee market is Olympia Zero's (ECIPs PR #592): its base fee is pinned to 0 at every
+    * block the fee market is active in, never computed from the parent, and its elasticity multiplier is 1 (spec Q4),
+    * so no fork-block gas-limit scaling. A fact of the configuration, not of a block: before Zero no header carries a
+    * base fee (every caller asks `isFeeMarketActive` first), and Olympia, the only other ETC fee market, is refused
+    * beside Zero.
     */
   def isPinnedZeroBaseFee: Boolean =
     networkType == NetworkType.ETC && etcForkSchedule.olympiaZero.isDefined
 
-  /** The one-shot gas-limit elasticity at the fee market's activation block: `olympia-gas-limit-elasticity` (London's
-    * 2 on the ETH-family chains), except on an Olympia Zero chain, whose multiplier is 1 (spec Q4): no scaling.
+  /** The one-shot gas-limit elasticity at the fee market's activation block: `olympia-gas-limit-elasticity` (London's 2
+    * on the ETH-family chains), except on an Olympia Zero chain, whose multiplier is 1 (spec Q4): no scaling.
     */
   def feeMarketGasLimitElasticity: Option[Int] =
     if isPinnedZeroBaseFee then None else forkBlockNumbers.olympiaGasLimitElasticity

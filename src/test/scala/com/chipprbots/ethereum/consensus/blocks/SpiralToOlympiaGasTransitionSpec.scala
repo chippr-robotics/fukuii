@@ -36,8 +36,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *
   * Two critical properties verified:
   *   1. Since spec 032 T042 EIP-7935 is off on ETC: calculateGasLimit() no longer switches to the fork schedule's
-  *      olympiaGasTarget at Olympia, so the operator's gasLimitTarget holds. 2. Every miner-generated gas limit
-  *      passes the header validator (DifficultyAgnosticValidator: PoW and difficulty isolated) at each step — miner and
+  *      olympiaGasTarget at Olympia, so the operator's gasLimitTarget holds. 2. Every miner-generated gas limit passes
+  *      the header validator (DifficultyAgnosticValidator: PoW and difficulty isolated) at each step — miner and
   *      validator are always consistent across the fork boundary.
   *
   * The validateGasLimit ETH London 2× bug would have caused Fukuii to reject every block it produced at Olympia
