@@ -29,7 +29,7 @@ Every script has `--help`. Every wait has a bound and fails loudly when it is re
 | Input | Flag | Why it is not a default |
 |---|---|---|
 | The fukuii jar under test | `init.sh --fukuii-jar` | |
-| The core-geth binary (white-b0x/core-geth `main`, with Bastion and Olympia Zero) | `init.sh --geth-bin` | |
+| A core-geth binary that implements Bastion and Olympia Zero | `init.sh --geth-bin` | No released core-geth has them yet, `main` included (spec 032 SC-004: "core-geth once it has the forks"). Until one does, run with both forks `never`, or the core-geth node forks off at the first of them. |
 | core-geth's genesis JSON, written from core-geth's own config of those forks | `init.sh --geth-genesis` | core-geth's config keys for them are not in this repository. fukuii's genesis is **derived** from this file's header fields and allocation. Its chain id must not be a public chain's (1, 61, 63, 11155111 are refused). |
 | Bastion's and Olympia Zero's blocks | `init.sh --bastion-block never\|N --olympia-zero-block never\|N` | Run the net once with Olympia Zero at `0` (a base fee of 0 in the genesis; a core-geth genesis declaring another is refused) and once with a low `N > 0` (the transition). |
 | The ECIP-1112 treasury address | `init.sh --treasury-address` | Must equal core-geth's. |

@@ -162,6 +162,11 @@ if [ "$ZERO_BLOCK" = 0 ]; then
   if [ -n "$gbf" ] && [ "$(pyexpr 'int(a[0], 0) != 0' "$gbf")" = True ]; then
     die "--olympia-zero-block 0 pins the genesis base fee to 0, but the core-geth genesis declares baseFeePerGas $gbf"
   fi
+  if [ -z "$gbf" ]; then
+    warn "Olympia Zero at 0 and the core-geth genesis has no baseFeePerGas: fukuii then puts 0 in the genesis header;" \
+      "if core-geth puts another value (a London-style default is 1 gwei) the genesis hashes differ and start.sh" \
+      "refuses the net. Declare \"baseFeePerGas\": \"0x0\" in the core-geth genesis to rule it out"
+  fi
 fi
 alloc_has_treasury=$(jq -r --arg t "$(tr '[:upper:]' '[:lower:]' <<<"${TREASURY#0x}")" \
   '[.alloc // {} | keys[] | ascii_downcase | ltrimstr("0x")] | index($t) != null' "$GETH_GENESIS")

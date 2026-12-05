@@ -84,7 +84,8 @@ cat > /opt/fukuii/chains/myenterprise-chain.conf << 'EOF'
   mystique-block-number = "0"
   spiral-block-number = "0"
   # The forks after Spiral (spec 032: bastion, olympia-zero, frames; each <name>-block-number or <name>-timestamp)
-  # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) is refused.
+  # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
+  # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 
   # Enable ETH-specific forks for maximum compatibility
   muir-glacier-block-number = "0"
