@@ -13,13 +13,21 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.NetworkType
 
-/** Tests for BaseFeeCalculator.calcBaseFee at the Olympia fork boundary.
+/** Tests for BaseFeeCalculator.calcBaseFee at the fee market's activation boundary.
   *
-  * Verifies EIP-1559 fee market suppression pre-Olympia (returns InitialBaseFee), the first Olympia block baseFee
-  * (always InitialBaseFee = 1 Gwei), and the adjustment algorithm for subsequent blocks.
+  * Verifies EIP-1559 fee market suppression before activation (returns InitialBaseFee), the first fee-market block's
+  * baseFee (always InitialBaseFee = 1 Gwei), and the adjustment algorithm for subsequent blocks, with a 1 gwei floor.
+  * Formerly OlympiaBaseFeeSpec, keyed on ETC's retired `olympia-block-number`; since spec 032 T060 it runs on an
+  * ETH-typed config with London at 100, because London is the only fee market with a computed base fee (Olympia Zero
+  * pins it at 0: BastionOlympiaZeroMatrixSpec).
+  *
+  * It tests the calculator's arithmetic, not ETH's behaviour: no loadable ETH config has a 1 gwei `base-fee-floor`
+  * (ETH's floor is 0, covered by `configFloorZero` in FeeMarketBlockHeaderValidationSpec), and no ETC one computes a
+  * base fee.
   */
-class OlympiaBaseFeeSpec
+class FeeMarketBaseFeeSpec
     extends AnyWordSpec
     with Matchers
     with BlockchainConfigBuilder
@@ -29,7 +37,8 @@ class OlympiaBaseFeeSpec
   private val olympiaBlock: BigInt = BigInt(100)
 
   implicit val config: BlockchainConfig = blockchainConfig
-    .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = olympiaBlock))
+    .copy(networkType = NetworkType.ETH)
+    .withUpdatedForkBlocks(_.copy(londonBlockNumber = olympiaBlock))
     .copy(baseFeeFloor = BaseFeeCalculator.InitialBaseFee)
 
   private val InitialBaseFee: BigInt = BaseFeeCalculator.InitialBaseFee

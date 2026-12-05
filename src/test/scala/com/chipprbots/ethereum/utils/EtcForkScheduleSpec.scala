@@ -148,64 +148,37 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
     }
   }
 
-  // B-700 item 2: `olympia-block-number` is a block fork with no required order against Bastion, Zero or Frames.
-  "EtcForkSchedule.fromConfig with a real Olympia block" should {
-    val olympia = BigInt(30000000)
-    def parseWith(conf: String, olympiaBlock: BigInt): EtcForkSchedule =
-      EtcForkSchedule.fromConfig(ConfigFactory.parseString(conf), NetworkType.ETC, olympiaBlock)
-    def rejectsWith(conf: String): String =
-      intercept[IllegalArgumentException](parseWith(conf, olympia)).getMessage
+  // B-700 item 2 and spec 032 slice 4 guarded the schedule against a real `olympia-block-number` (a block fork after
+  // a timestamp fork; two fee markets). Slice 6 retired the Olympia bundle: an ETC conf that schedules it is refused at
+  // load (FeeMarketForkSpec), so the schedule's rules no longer take an Olympia block and neither guard exists.
+  "BlockchainConfig.fromRawConfig with olympia-block-number on ETC" should {
+    val etcRaw =
+      ConfigFactory
+        .parseResources("conf/base/blockchains.conf")
+        .atPath("fukuii")
+        .resolve()
+        .getConfig("fukuii.blockchains.etc")
 
-    "reject Bastion, Zero or Frames by timestamp: a block fork after a timestamp fork breaks the fork id" in {
-      rejectsWith(s"bastion-timestamp = $T") should include("bastion (timestamp")
-      rejectsWith(s"olympia-zero-timestamp = $T") should include("olympia-zero (timestamp")
-      rejectsWith(s"bastion-timestamp = $T\nolympia-zero-timestamp = $T") should include("olympia-block-number")
-      rejectsWith(s"bastion-block-number = 1\nolympia-zero-block-number = 1\nframes-timestamp = $T") should include(
-        "frames (timestamp"
-      )
-    }
-
-    "accept Bastion by block next to it" in {
-      noException should be thrownBy parseWith("bastion-block-number = 1", olympia)
-    }
-
-    // Spec 032 slice 4: Olympia Zero's pinned base fee and Olympia's computed one cannot both hold, so Zero (and Frames,
-    // which requires it) is refused beside any reachable Olympia block, genesis included.
-    "refuse Olympia Zero beside it, by block or by timestamp, and at genesis" in {
-      rejectsWith("bastion-block-number = 1\nolympia-zero-block-number = 2\nframes-block-number = 3") should include(
-        "olympia-block-number is a reachable block"
-      )
-      intercept[IllegalArgumentException](
-        parseWith(s"olympia-zero-timestamp = $T", BigInt(0))
-      ).getMessage should include(
-        "olympia-block-number is a reachable block (0)"
-      )
-    }
-
-    "accept a timestamp activation while Olympia is no fork-id entry (genesis 0, unscheduled 10^18, absent)" in {
-      // 0 is Olympia at genesis (scripts/etc-private-net/init.sh --olympia-block 0): part of the genesis ruleset, not a
-      // fork-id entry (ForkId.isBlockForkEntry), so no block fork follows the timestamp fork. Bastion only at genesis:
-      // Zero beside a reachable Olympia is refused (above).
-      for unscheduled <- List(BigInt(0), BigInt("1000000000000000000"), BigInt(Long.MaxValue)) do
-        noException should be thrownBy parseWith(s"bastion-timestamp = $T", unscheduled)
-      for unscheduled <- List(BigInt("1000000000000000000"), BigInt(Long.MaxValue)) do
-        noException should be thrownBy parseWith(s"bastion-timestamp = $T\nolympia-zero-timestamp = $T", unscheduled)
-    }
-
-    "be applied by BlockchainConfig.fromRawConfig, which reads olympia-block-number" in {
-      val etcRaw =
-        ConfigFactory
-          .parseResources("conf/base/blockchains.conf")
-          .atPath("fukuii")
-          .resolve()
-          .getConfig(
-            "fukuii.blockchains.etc"
-          )
+    "refuse a real Olympia block beside a timestamp fork, naming the keys that replace it" in {
       val withBastion = ConfigFactory.parseString(s"bastion-timestamp = $T").withFallback(etcRaw)
-      noException should be thrownBy BlockchainConfig.fromRawConfig(withBastion) // shipped ETC: Olympia at 10^18
-      val withOlympia = ConfigFactory.parseString("olympia-block-number = \"30000000\"").withFallback(withBastion)
-      intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(withOlympia)).getMessage should include(
-        "olympia-block-number is a real block (30000000)"
+      noException should be thrownBy BlockchainConfig.fromRawConfig(withBastion)
+      for olympia <- Seq("0", "30000000") do
+        val withOlympia = ConfigFactory.parseString(s"olympia-block-number = \"$olympia\"").withFallback(withBastion)
+        intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(withOlympia)).getMessage should include(
+          "bastion-timestamp"
+        )
+    }
+
+    "accept a timestamp schedule beside the 10^18 sentinel, which is no fork" in {
+      val conf = ConfigFactory
+        .parseString(
+          s"bastion-timestamp = $T\nolympia-zero-timestamp = $T\nolympia-block-number = \"1000000000000000000\""
+        )
+        .withFallback(etcRaw)
+      BlockchainConfig.fromRawConfig(conf).etcForkSchedule shouldBe EtcForkSchedule(
+        Some(ForkActivation.AtTimestamp(T)),
+        Some(ForkActivation.AtTimestamp(T)),
+        None
       )
     }
   }

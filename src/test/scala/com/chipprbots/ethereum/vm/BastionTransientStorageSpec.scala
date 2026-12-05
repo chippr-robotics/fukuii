@@ -20,21 +20,24 @@ import Fixtures.blockchainConfig
   *
   * TSTORE: pop key and value from stack, store in transient storage scoped to (address, key) TLOAD: pop key from stack,
   * push value from transient storage (or 0 if not set) Transient storage is cleared at end of transaction.
+  *
+  * Spec 032 slice 6: this was OlympiaTransientStorageSpec, run on the retired Olympia bundle; Bastion carries the EIP
+  * now.
   */
-class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
+class BastionTransientStorageSpec extends AnyWordSpec with Matchers:
 
-  val configPreOlympia: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configOlympia: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  val configPreBastion: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
+  val configBastion: EvmConfig = Fixtures.bastionConfig
 
   object fxt:
     val ownerAddr: Address = Address(0xcafe)
     val callerAddr: Address = Address(0xca11)
     val otherAddr: Address = Address(0xbeef)
 
-    val headerOlympia: BlockHeader =
-      BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.OlympiaBlockNumber))
+    val headerBastion: BlockHeader =
+      BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber))
 
-    val headerPreOlympia: BlockHeader =
+    val headerPreBastion: BlockHeader =
       BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.SpiralBlockNumber))
 
     // TSTORE value 42 at key 0, then TLOAD key 0, STOP
@@ -175,7 +178,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
     "TLOAD and TSTORE are used together" should {
 
       "store and retrieve a value" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTstoreTload.code, headerOlympia, configOlympia)
+        val context = createContext(codeTstoreTload.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -183,7 +186,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
 
       "return 0 for unset keys" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTloadUnset.code, headerOlympia, configOlympia)
+        val context = createContext(codeTloadUnset.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -191,7 +194,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
 
       "store and retrieve multiple keys independently" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeMultipleKeys.code, headerOlympia, configOlympia)
+        val context = createContext(codeMultipleKeys.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -199,7 +202,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
 
       "overwrite existing value at same key" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeOverwrite.code, headerOlympia, configOlympia)
+        val context = createContext(codeOverwrite.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -207,7 +210,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
 
       "clear value by storing zero" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeClear.code, headerOlympia, configOlympia)
+        val context = createContext(codeClear.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -224,8 +227,8 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
         )
         val context = createContext(
           codeTloadUnset.code,
-          headerOlympia,
-          configOlympia,
+          headerBastion,
+          configBastion,
           transientStorage = preExisting
         )
         val vm = new VM[MockWorldState, MockStorage]
@@ -237,7 +240,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
 
       "preserve transient storage in result for downstream calls" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTstoreOnly.code, headerOlympia, configOlympia)
+        val context = createContext(codeTstoreOnly.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -248,7 +251,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
 
       "not affect persistent storage (world state unchanged)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTstoreOnly.code, headerOlympia, configOlympia)
+        val context = createContext(codeTstoreOnly.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -261,25 +264,25 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
     "gas costs" should {
 
       "charge G_warm_storage_read (100) for TLOAD" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTloadOnly.code, headerOlympia, configOlympia)
+        val context = createContext(codeTloadOnly.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
-        val expectedGas = configOlympia.feeSchedule.G_verylow + // PUSH1
-          configOlympia.feeSchedule.G_warm_storage_read // TLOAD
+        val expectedGas = configBastion.feeSchedule.G_verylow + // PUSH1
+          configBastion.feeSchedule.G_warm_storage_read // TLOAD
 
         val gasUsed = context.startGas - result.gasRemaining
         gasUsed shouldEqual expectedGas
       }
 
       "charge G_warm_storage_read (100) for TSTORE" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTstoreOnly.code, headerOlympia, configOlympia)
+        val context = createContext(codeTstoreOnly.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
-        val expectedGas = configOlympia.feeSchedule.G_verylow + // PUSH1 (value)
-          configOlympia.feeSchedule.G_verylow + // PUSH1 (key)
-          configOlympia.feeSchedule.G_warm_storage_read // TSTORE
+        val expectedGas = configBastion.feeSchedule.G_verylow + // PUSH1 (value)
+          configBastion.feeSchedule.G_verylow + // PUSH1 (key)
+          configBastion.feeSchedule.G_warm_storage_read // TSTORE
 
         val gasUsed = context.startGas - result.gasRemaining
         gasUsed shouldEqual expectedGas
@@ -289,7 +292,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
     "static context" should {
 
       "allow TLOAD in static context" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTloadOnly.code, headerOlympia, configOlympia, staticCtx = true)
+        val context = createContext(codeTloadOnly.code, headerBastion, configBastion, staticCtx = true)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -297,7 +300,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
 
       "reject TSTORE in static context" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTstoreOnly.code, headerOlympia, configOlympia, staticCtx = true)
+        val context = createContext(codeTstoreOnly.code, headerBastion, configBastion, staticCtx = true)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -305,10 +308,10 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "pre-Olympia" should {
+    "pre-Bastion" should {
 
       "reject TLOAD as invalid opcode" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTloadOnly.code, headerPreOlympia, configPreOlympia)
+        val context = createContext(codeTloadOnly.code, headerPreBastion, configPreBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -316,7 +319,7 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
       }
 
       "reject TSTORE as invalid opcode" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeTstoreOnly.code, headerPreOlympia, configPreOlympia)
+        val context = createContext(codeTstoreOnly.code, headerPreBastion, configPreBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -326,20 +329,20 @@ class OlympiaTransientStorageSpec extends AnyWordSpec with Matchers:
 
     "opcode list configuration" should {
 
-      "include TLOAD in Olympia opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configOlympia.byteToOpCode.get(0x5c.toByte) shouldBe Some(TLOAD)
+      "include TLOAD in Bastion opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+        configBastion.byteToOpCode.get(0x5c.toByte) shouldBe Some(TLOAD)
       }
 
-      "include TSTORE in Olympia opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configOlympia.byteToOpCode.get(0x5d.toByte) shouldBe Some(TSTORE)
+      "include TSTORE in Bastion opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+        configBastion.byteToOpCode.get(0x5d.toByte) shouldBe Some(TSTORE)
       }
 
       "not include TLOAD in Spiral opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configPreOlympia.byteToOpCode.get(0x5c.toByte) shouldBe None
+        configPreBastion.byteToOpCode.get(0x5c.toByte) shouldBe None
       }
 
       "not include TSTORE in Spiral opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configPreOlympia.byteToOpCode.get(0x5d.toByte) shouldBe None
+        configPreBastion.byteToOpCode.get(0x5d.toByte) shouldBe None
       }
     }
   }

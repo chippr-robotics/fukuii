@@ -19,6 +19,8 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.Config.SyncConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 
 /** #1727 PR 6 (B-132) pins block import's rewards: moving `BlockPreparator.payBlockReward`'s body into
   * [[BlockRewards]], so that eth_simulateV1 pays what import pays, must not move a balance or a state root that block
@@ -27,15 +29,19 @@ import com.chipprbots.ethereum.utils.Config.SyncConfig
   * Each scenario imports one block through a real `BlockExecution` (`executeForProposer`, which runs
   * `executeBlockUntimed`, the code `executeAndValidateBlock` runs, without the checks against the header), on the
   * shipped ETC, Mordor and ETH chain configs. The block has a 21,000-gas transfer and, on proof-of-work, two ommers,
-  * one and two blocks back, with their own miners. Olympia is not scheduled on any shipped chain, so its two scenarios
-  * move the shipped ETC and Mordor configs' `olympia-block-number` and nothing else.
+  * one and two blocks back, with their own miners. ETC's fee market is not scheduled on any shipped chain, so its
+  * scenarios schedule Olympia Zero on the shipped ETC and Mordor configs and change nothing else. They were Olympia's
+  * (`olympia-block-number`, retired in spec 032 T060); the 1 gwei base fee scenarios keep Olympia's state roots
+  * unchanged, which shows the treasury credit's ETC fee-market arm pays what Olympia's did. Olympia Zero pins the base
+  * fee at 0, so a 1 gwei one is not a header block validation accepts (the validators are mocked here): it pins
+  * ECIP-1111's credit for the fee-policy fork that lifts the pin. The pinned-zero scenario is the one Zero produces.
   *
   * The balances are worked by hand from the specs, not read from the code: ECIP-1017 (the era reward, 20% less every
   * 5,000,000 blocks on ETC and every 2,000,000 on Mordor; `era = (number - 1) / eraDuration`; 1/32 of the block reward
-  * to the miner per ommer; an ommer's miner (8 - distance)/8 of it in era 0 and 1/32 after), ECIP-1111 (from Olympia,
-  * `baseFee x gasUsed` to the treasury, the miner keeping the tip), and on ETH EIP-649 and EIP-1234 (5, 3 and 2 ETH,
-  * one era) and nothing after the merge. The state roots were recorded by running this spec on the tree BEFORE the move
-  * (staging 006844023), and it passes unchanged after.
+  * to the miner per ommer; an ommer's miner (8 - distance)/8 of it in era 0 and 1/32 after), ECIP-1111 (under the fee
+  * market, `baseFee x gasUsed` to the treasury, the miner keeping the tip), and on ETH EIP-649 and EIP-1234 (5, 3 and 2
+  * ETH, one era) and nothing after the merge. The state roots were recorded by running this spec on the tree BEFORE the
+  * move (staging 006844023), and it passes unchanged after.
   */
 // scalastyle:off magic.number
 class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
@@ -47,8 +53,10 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
   private val etc: BlockchainConfig = shipped("etc")
   private val mordor: BlockchainConfig = shipped("mordor")
   private val eth: BlockchainConfig = shipped("eth")
-  private val etcOlympia: BlockchainConfig = etc.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 23_000_000))
-  private val mordorOlympia: BlockchainConfig = mordor.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 15_000_000))
+  private def withZero(config: BlockchainConfig, block: BigInt): BlockchainConfig =
+    config.copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(block))))
+  private val etcZero: BlockchainConfig = withZero(etc, 23_000_000)
+  private val mordorZero: BlockchainConfig = withZero(mordor, 15_000_000)
 
   // hive's well-known funded key, 0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b
   private val senderKeyPair: AsymmetricCipherKeyPair =
@@ -200,19 +208,34 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
         |stateRoot: 02b91a7f43173706e38559365fa18840910d1a6527fcee940d5b48b9bbc4dcfc""".stripMargin
   }
 
-  it should "credit the treasury first at Olympia (block 23,000,001, era 4), the miner keeping the tip" taggedAs (
+  it should "credit the treasury first under the ETC fee market (block 23,000,001, era 4), the miner keeping the tip" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
   ) in {
     // base fee 1 gwei, gas price 2 gwei: treasury 21,000 x 1 gwei; miner 2.048 + 2 x 0.064 ETC + the 1 gwei tip
-    importBlock(etcOlympia, 23_000_001, PowDifficulty, HefPostOlympia(Gwei), Gwei * 2, TwoOmmers) shouldBe
+    importBlock(etcZero, 23_000_001, PowDifficulty, HefPostOlympia(Gwei), Gwei * 2, TwoOmmers) shouldBe
       """receipts: 21000
         |miner: 2176021000000000000
         |ommer1: 64000000000000000
         |ommer2: 64000000000000000
         |treasury: 21000000000000
         |stateRoot: f6a1dbfef032f3eec5f9ffd218cd0739fe89128e3d286d04db89b6f5c0e067b0""".stripMargin
+  }
+
+  it should "pay the miner the whole gas price under Olympia Zero's pinned base fee, the treasury nothing" taggedAs (
+    UnitTest,
+    StateTest,
+    OlympiaTest
+  ) in {
+    // base fee 0, gas price 2 gwei: no treasury credit; miner 2.048 + 2 x 0.064 ETC + 21,000 x 2 gwei
+    importBlock(etcZero, 23_000_001, PowDifficulty, HefPostOlympia(0), Gwei * 2, TwoOmmers) shouldBe
+      """receipts: 21000
+        |miner: 2176042000000000000
+        |ommer1: 64000000000000000
+        |ommer2: 64000000000000000
+        |treasury: absent
+        |stateRoot: 05b4ce8581f6dedc6a50be5e5afef8977a972123ec7c23a3f529c256808441e7""".stripMargin
   }
 
   // ---- Mordor: ECIP-1017, 2,000,000-block eras ----
@@ -247,12 +270,12 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
         |stateRoot: a618855380610f78182234ce3d7251d9331de8ce273ec3a4f37194084ceb99ca""".stripMargin
   }
 
-  it should "credit the treasury first at Olympia (block 15,000,001, era 7: 1.048576 ETC)" taggedAs (
+  it should "credit the treasury first under the ETC fee market (block 15,000,001, era 7: 1.048576 ETC)" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
   ) in {
-    importBlock(mordorOlympia, 15_000_001, PowDifficulty, HefPostOlympia(Gwei), Gwei * 2, TwoOmmers) shouldBe
+    importBlock(mordorZero, 15_000_001, PowDifficulty, HefPostOlympia(Gwei), Gwei * 2, TwoOmmers) shouldBe
       """receipts: 21000
         |miner: 1114133000000000000
         |ommer1: 32768000000000000
@@ -305,6 +328,20 @@ class BlockRewardImportPinSpec extends AnyFlatSpec with Matchers:
         |ommer2: 1500000000000000000
         |treasury: absent
         |stateRoot: c59322b72d8d64cfe43ea7e29b6a3d92c3ec51b68642e320615f2b1621c29572""".stripMargin
+  }
+
+  it should "burn the base fee after London even with a non-zero treasury-address (beacon review N4)" taggedAs (
+    UnitTest,
+    StateTest
+  ) in {
+    // The treasury credit is ETC's fee market only (`isEtc && isFeeMarketActive`, BlockRewards): an ETH conf that names
+    // a treasury still burns, so the block pays exactly what it pays with the zero address, and the treasury stays
+    // absent. Pinned for the fee-policy fork that lifts Zero's pinned base fee.
+    val withTreasury = eth.copy(treasuryAddress = Address(0x7ea5))
+    withTreasury.treasuryAddress should not be Address(0)
+    val burned = importBlock(withTreasury, 12_965_000, PowDifficulty, HefPostOlympia(Gwei), Gwei * 2, TwoOmmers)
+    burned shouldBe importBlock(eth, 12_965_000, PowDifficulty, HefPostOlympia(Gwei), Gwei * 2, TwoOmmers)
+    burned should include("treasury: absent")
   }
 
   it should "pay no reward after the merge (block 15,537,394), the miner keeping the tip" taggedAs (

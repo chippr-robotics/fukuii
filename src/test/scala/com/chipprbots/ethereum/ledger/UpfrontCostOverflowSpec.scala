@@ -14,6 +14,8 @@ import com.chipprbots.ethereum.ledger.UpfrontCostOverflowSpec.*
 import com.chipprbots.ethereum.ledger.UpfrontCostOverflowSpec.TxType.*
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
@@ -61,7 +63,15 @@ class UpfrontCostOverflowSpec extends AnyFlatSpec with Matchers with AmsterdamFi
   /** Mordor-style ETC: chain id 63, every fork by block number, no timestamp forks at all. */
   private val etcConfig: BlockchainConfig =
     setup.blockchainConfig
-      .copy(networkType = NetworkType.ETC, chainId = ChainId(63), forkTimestamps = ForkTimestamps())
+      .copy(
+        networkType = NetworkType.ETC,
+        chainId = ChainId(63),
+        forkTimestamps = ForkTimestamps(),
+        etcForkSchedule = EtcForkSchedule(
+          bastion = Some(ForkActivation.AtBlock(OlympiaBlock)),
+          olympiaZero = Some(ForkActivation.AtBlock(OlympiaBlock))
+        )
+      )
       .withUpdatedForkBlocks(
         _.copy(
           frontierBlockNumber = 0,
@@ -80,8 +90,7 @@ class UpfrontCostOverflowSpec extends AnyFlatSpec with Matchers with AmsterdamFi
           magnetoBlockNumber = 0,
           berlinBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 0,
-          olympiaBlockNumber = OlympiaBlock
+          spiralBlockNumber = 0
         )
       )
 
@@ -91,7 +100,7 @@ class UpfrontCostOverflowSpec extends AnyFlatSpec with Matchers with AmsterdamFi
       beneficiary = Coinbase.bytes,
       gasLimit = GasAmount(8_000_000),
       gasUsed = GasAmount.Zero,
-      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(1)) else HefEmpty
+      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(0)) else HefEmpty
     )
 
   /** ETH, Osaka by timestamp (Shanghai 0 / Cancun 60 / Prague 120 / Osaka 180), base fee 1 so a price of 1 is legal. */
@@ -112,7 +121,7 @@ class UpfrontCostOverflowSpec extends AnyFlatSpec with Matchers with AmsterdamFi
 
   private val chains: Seq[Chain] = Seq(
     Chain(
-      "ETC Mordor-style, Spiral rules (pre-Olympia, forBlock)",
+      "ETC Mordor-style, Spiral rules (before Bastion and Olympia Zero, forBlock)",
       etcConfig,
       etcHeader(OlympiaBlock - 1),
       Seq(Legacy, AccessList),
@@ -120,10 +129,10 @@ class UpfrontCostOverflowSpec extends AnyFlatSpec with Matchers with AmsterdamFi
       ConsensusTest
     ),
     Chain(
-      "ETC Mordor-style, Olympia active (forBlock)",
+      "ETC Mordor-style, Bastion and Olympia Zero active (forBlock)",
       etcConfig,
       etcHeader(OlympiaBlock),
-      Seq(Legacy, AccessList, DynamicFee, SetCode),
+      Seq(Legacy, AccessList, DynamicFee),
       Some(BigInt(21_000)),
       OlympiaTest
     ),

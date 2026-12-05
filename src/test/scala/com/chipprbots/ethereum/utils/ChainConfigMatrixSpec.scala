@@ -261,19 +261,24 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     )
   }
 
-  // ── Olympia stays unscheduled (user directive, 2026-09-27) ──────────────────
+  // ── Nothing after Spiral scheduled (user directive, 2026-09-27; spec 032 slice 6) ──────────────────
   //
-  // Olympia must not activate on any chain until a confirmed test block number exists. The ETC-family
-  // configs carry the unscheduled sentinel 10^18, the value ForkId.gatherBlockForks recognises and
-  // advertises as the pending Olympia fork. Scheduling Olympia anywhere means changing these assertions
-  // on purpose, not just editing a config.
+  // No ETC fork after Spiral may activate on a shipped chain until a confirmed test block number exists. Until slice 6
+  // that was the Olympia bundle, at the unscheduled sentinel 10^18; it is retired, and its key is gone from every
+  // ETC-family conf (refused at load unless absent or 10^18). Its successors are Bastion, Olympia Zero and Frames.
+  // Scheduling one anywhere means changing these assertions on purpose, not just editing a config.
 
-  private val OlympiaUnscheduled: BigInt = BigInt("1000000000000000000")
+  private val NotScheduled: BigInt = BigInt("1000000000000000000")
 
-  "the ETC-family shipped chain configs" should "leave Olympia unscheduled" taggedAs (UnitTest) in {
+  "the ETC-family shipped chain configs" should "schedule no fork after Spiral and drop olympia-block-number" taggedAs (
+    UnitTest
+  ) in {
     EtcFamilyChains.foreach { name =>
-      withClue(s"$name-chain.conf schedules Olympia: ") {
-        shippedChain(name).forkBlockNumbers.olympiaBlockNumber shouldBe OlympiaUnscheduled
+      withClue(s"$name-chain.conf schedules a fork after Spiral: ") {
+        shippedChain(name).etcForkSchedule.isEmpty shouldBe true
+      }
+      withClue(s"$name-chain.conf still sets olympia-block-number: ") {
+        shippedRoot.getConfig(s"fukuii.blockchains.$name").hasPath(BlockchainConfig.OlympiaKey) shouldBe false
       }
     }
   }
@@ -283,7 +288,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     // reader's fallback to olympia-block-number: no fork reactivates MESS, Q3).
     EtcFamilyChains.foreach { name =>
       withClue(s"$name-chain.conf reopens MESS: ") {
-        shippedChain(name).messConfig.reactivationBlock shouldBe Some(OlympiaUnscheduled)
+        shippedChain(name).messConfig.reactivationBlock shouldBe Some(NotScheduled)
       }
     }
   }
@@ -303,12 +308,19 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     ConfigFactory.parseResources("conf/gorgoroth.conf").getString("fukuii.mining.protocol") shouldBe "pow"
   }
 
-  "the enterprise network template" should "leave Olympia unscheduled" taggedAs (UnitTest) in {
+  "the enterprise network template" should "schedule no fork after Spiral and set no olympia-block-number" taggedAs (
+    UnitTest
+  ) in {
     // conf/enterprise-template.conf is the ETC-type starting point for private networks; it set
-    // Olympia at genesis until the deferral. Read at the HOCON level: the template declares no
-    // eip106-block-number, so BlockchainConfig.fromRawConfig cannot read its chain as shipped.
+    // Olympia at genesis until the deferral, and at 10^18 until spec 032 slice 6 retired the key on ETC. Read at the
+    // HOCON level: the template declares no eip106-block-number, so BlockchainConfig.fromRawConfig cannot read its
+    // chain as shipped.
     val template = ConfigFactory.parseResources("conf/enterprise-template.conf").resolve()
     template.getString("fukuii.blockchains.network") shouldBe "enterprise-network"
-    BigInt(template.getString("fukuii.blockchains.enterprise-network.olympia-block-number")) shouldBe
-      OlympiaUnscheduled
+    val chain = template.getConfig("fukuii.blockchains.enterprise-network")
+    chain.hasPath(BlockchainConfig.OlympiaKey) shouldBe false
+    Seq("bastion", "olympia-zero", "frames").foreach { fork =>
+      chain.hasPath(s"$fork-block-number") shouldBe false
+      chain.hasPath(s"$fork-timestamp") shouldBe false
+    }
   }

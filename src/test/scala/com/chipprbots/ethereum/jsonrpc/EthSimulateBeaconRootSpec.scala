@@ -18,6 +18,8 @@ import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
@@ -284,31 +286,34 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
 
   // ── ETC (B-180): import's preamble on ETC's block-number schedule ─────────
 
-  /** An ETC chain (no fork timestamps, every ETC fork at 0) whose Olympia activates at block `olympia`. */
-  private def etcConfig(olympia: BigInt): BlockchainConfig =
+  /** An ETC chain (no fork timestamps, every ETC fork at 0) whose Olympia Zero activates at block `zero`. */
+  private def etcConfig(zero: BigInt): BlockchainConfig =
     preAmsterdamConfig
-      .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
+      .copy(
+        networkType = NetworkType.ETC,
+        forkTimestamps = ForkTimestamps(),
+        etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(zero)))
+      )
       .withUpdatedForkBlocks(
         _.copy(
-          // ETC's schedule: the ETC forks before Olympia (Spiral brings PUSH0, which the history contract runs)
+          // ETC's schedule: the ETC forks before Olympia Zero (Spiral brings PUSH0, which the history contract runs)
           atlantisBlockNumber = 0,
           aghartaBlockNumber = 0,
           phoenixBlockNumber = 0,
           magnetoBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 0,
-          olympiaBlockNumber = olympia
+          spiralBlockNumber = 0
         )
       )
 
-  // Spec 032 T042: EIP-2935 is off on ETC, so import (BlockExecution.applyEip2935) stores no parent hash at Olympia and
-  // the simulation, which runs import's preamble, stores none either: the deployed contract's `get` reads 0.
-  "eth_simulateV1 on ETC" should "store no parent hash in the deployed EIP-2935 contract at Olympia, as import does" taggedAs (
+  // Spec 032 T042: EIP-2935 is off on ETC, so import (BlockExecution.applyEip2935) stores no parent hash at Olympia Zero
+  // and the simulation, which runs import's preamble, stores none either: the deployed contract's `get` reads 0.
+  "eth_simulateV1 on ETC" should "store no parent hash in the deployed EIP-2935 contract at Olympia Zero, as import does" taggedAs (
     UnitTest,
     RPCTest,
     OlympiaTest
   ) in {
-    val node = new Node(baseTimestamp = 1000, etcConfig(olympia = 30))
+    val node = new Node(baseTimestamp = 1000, etcConfig(zero = 30))
     val block = node.simulate(time = 1012, None, calls = Seq(readBlockHash(29))).head
     block.header.number.value shouldBe BigInt(30)
     block.calls.map(c => (c.status, c.returnData)) shouldBe Seq((BigInt(1), ByteString(new Array[Byte](32))))
@@ -316,37 +321,37 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
 
   // B-528: the client used to deploy the contract at Olympia where it had no code; import, and so the simulation, now
   // leaves the address empty, as go-ethereum's ProcessParentBlockHash does.
-  it should "deploy nothing at Olympia where the history contract has no code" taggedAs (
+  it should "deploy nothing at Olympia Zero where the history contract has no code" taggedAs (
     UnitTest,
     RPCTest,
     OlympiaTest
   ) in {
-    val node = new Node(baseTimestamp = 1000, etcConfig(olympia = 30))
+    val node = new Node(baseTimestamp = 1000, etcConfig(zero = 30))
     val block = node.simulate(time = 1012, None, systemContracts = false, calls = Seq(readBlockHash(29))).head
     block.header.number.value shouldBe BigInt(30)
     block.calls.map(c => (c.status, c.returnData)) shouldBe Seq((BigInt(1), ByteString.empty))
   }
 
-  it should "write nothing before Olympia, where the history contract has no code" taggedAs (
+  it should "write nothing before Olympia Zero, where the history contract has no code" taggedAs (
     UnitTest,
     RPCTest,
     OlympiaTest
   ) in {
-    val node = new Node(baseTimestamp = 1000, etcConfig(olympia = 31))
+    val node = new Node(baseTimestamp = 1000, etcConfig(zero = 31))
     val block = node.simulate(time = 1012, None, systemContracts = false, calls = Seq(readBlockHash(29))).head
     block.calls.map(c => (c.status, c.returnData)) shouldBe Seq((BigInt(1), ByteString.empty))
   }
 
-  // ECIP-1111: Olympia is a block-number fork, so its activation block carries a base fee although its parent has
-  // none. Import's header validator (validateBaseFee) and miner (BlockGeneratorSkeleton.baseFeeFields) both take it from
-  // BaseFeeCalculator.calcBaseFee: InitialBaseFee at activation, then the EIP-1559 update. The simulation took the
-  // header's shape from the parent, so the activation block had no base fee.
-  it should "give the Olympia activation block import's base fee, and the next block the EIP-1559 update" taggedAs (
+  // ECIP-1111 under Olympia Zero: a block-number fork, so its activation block carries a base fee although its parent
+  // has none. Import's header validator (validateBaseFee) and miner (BlockGeneratorSkeleton.baseFeeFields) both take it
+  // from BaseFeeCalculator.calcBaseFee, which Olympia Zero pins at 0 for every block from the fork on. The simulation
+  // once took the header's shape from the parent, so the activation block had no base fee.
+  it should "give the Olympia Zero activation block import's pinned base fee, and the next block the same" taggedAs (
     UnitTest,
     RPCTest,
     OlympiaTest
   ) in {
-    val config = etcConfig(olympia = 30)
+    val config = etcConfig(zero = 30)
     val node = new Node(baseTimestamp = 1000, config)
     node.baseHeader.baseFee shouldBe None
     val blocks = node.simulate(time = 1024, None, number = Some(31), validation = true)
@@ -354,27 +359,24 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
     val activation = blocks.head.header
     activation.extraFields shouldBe a[HefPostOlympia]
     activation.baseFee shouldBe Some(BaseFeeCalculator.calcBaseFee(node.baseHeader, config))
-    activation.baseFee shouldBe Some(BaseFeeCalculator.InitialBaseFee)
-    // block 30 used no gas: the base fee falls by 1/8, floored at the chain's floor
+    activation.baseFee shouldBe Some(BaseFeeCalculator.PinnedZeroBaseFee)
     val next = blocks(1).header
     next.baseFee shouldBe Some(BaseFeeCalculator.calcBaseFee(activation, config))
-    next.baseFee shouldBe Some(
-      (BaseFeeCalculator.InitialBaseFee - BaseFeeCalculator.InitialBaseFee / 8).max(config.baseFeeFloor)
-    )
+    next.baseFee shouldBe Some(BaseFeeCalculator.PinnedZeroBaseFee)
   }
 
-  it should "give the Olympia activation block a zero base fee without validation, as go-ethereum's simulator does" taggedAs (
+  it should "give the Olympia Zero activation block a zero base fee without validation, as go-ethereum's simulator does" taggedAs (
     UnitTest,
     RPCTest,
     OlympiaTest
   ) in {
-    val block = new Node(baseTimestamp = 1000, etcConfig(olympia = 30)).simulate(time = 1012, None).head
+    val block = new Node(baseTimestamp = 1000, etcConfig(zero = 30)).simulate(time = 1012, None).head
     block.header.extraFields shouldBe HefPostOlympia(BigInt(0))
   }
 
-  it should "keep an ETC block before Olympia without a base fee" taggedAs (UnitTest, RPCTest, OlympiaTest) in {
+  it should "keep an ETC block before Olympia Zero without a base fee" taggedAs (UnitTest, RPCTest, OlympiaTest) in {
     val block =
-      new Node(baseTimestamp = 1000, etcConfig(olympia = 31)).simulate(time = 1012, None, validation = true).head
+      new Node(baseTimestamp = 1000, etcConfig(zero = 31)).simulate(time = 1012, None, validation = true).head
     block.header.extraFields shouldBe HefEmpty
   }
 

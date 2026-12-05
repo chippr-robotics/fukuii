@@ -136,22 +136,18 @@ case class BlockchainConfig(
     *
     *   - ETH: London, by block number (`london-block-number` → [[ForkBlockNumbers.londonBlockNumber]]; go-ethereum
     *     `ChainConfig.IsLondon(num)`). The timestamp is not read.
-    *   - ETC: Olympia Zero's activation at the block's own (number, timestamp) (ECIPs PR #592, spec 032 slice 4), or
-    *     `number >= olympiaBlockNumber` while the legacy Olympia bundle exists (slice 6 retires it). The two are never
-    *     both reachable on one chain: `EtcForkSchedule.validate` refuses Zero beside a real Olympia block, because
-    *     their base-fee rules (pinned 0 against computed with a 1 gwei start) cannot both hold. With neither scheduled,
-    *     as on every shipped ETC chain, this is `number >= olympiaBlockNumber` at 10^18, as before.
+    *   - ETC: Olympia Zero's activation at the block's own (number, timestamp) (ECIPs PR #592, spec 032 slice 4), the
+    *     only ETC fee market since slice 6 retired the Olympia bundle. Unscheduled on every shipped ETC chain, so false
+    *     at every block there, as `number >= 10^18` was before.
     */
   def isFeeMarketActive(number: BigInt, timestamp: Timestamp): Boolean = networkType match
     case NetworkType.ETH => number >= forkBlockNumbers.londonBlockNumber
-    case NetworkType.ETC =>
-      number >= forkBlockNumbers.olympiaBlockNumber || etcForkSchedule.isOlympiaZeroActive(number, timestamp)
+    case NetworkType.ETC => etcForkSchedule.isOlympiaZeroActive(number, timestamp)
 
   /** True on an ETC chain whose fee market is Olympia Zero's (ECIPs PR #592): its base fee is pinned to 0 at every
     * block the fee market is active in, never computed from the parent, and its elasticity multiplier is 1 (spec Q4),
     * so no fork-block gas-limit scaling. A fact of the configuration, not of a block: before Zero no header carries a
-    * base fee (every caller asks `isFeeMarketActive` first), and Olympia, the only other ETC fee market, is refused
-    * beside Zero.
+    * base fee (every caller asks `isFeeMarketActive` first), and Zero is the only ETC fee market (spec 032 slice 6).
     */
   def isPinnedZeroBaseFee: Boolean =
     networkType == NetworkType.ETC && etcForkSchedule.olympiaZero.isDefined
@@ -251,7 +247,6 @@ case class ForkBlockNumbers(
     berlinBlockNumber: BigInt,
     mystiqueBlockNumber: BigInt,
     spiralBlockNumber: BigInt,
-    olympiaBlockNumber: BigInt,
     // EIP-3675 / Sepolia post-Merge net-split block (1735371). Block-based fork that
     // must be in the EIP-2124 fork-id checksum chain — go-ethereum's params/config.go
     // lists this for Sepolia. Without it, our forkId hashes for Shanghai+ are off by
@@ -277,17 +272,16 @@ case class ForkBlockNumbers(
     grayGlacierBlockNumber: BigInt = Long.MaxValue,
     // ETH London (EIP-1559, 3198, 3529, 3541): chain conf `london-block-number`, ETH-family chains only (spec 032
     // FR-008). Before it, `olympia-block-number` doubled as London on ETH; that key is still read there as a deprecated
-    // alias for one release (BlockchainConfig.readFeeMarketForks), and on an ETH-family chain `olympiaBlockNumber` is
-    // always the Long.MaxValue sentinel. Long.MaxValue on ETC. A block fork, so it enters the fork-id checksum chain
-    // through `all`, where Olympia's value sat before: the advertised fork id does not move.
+    // alias for one release (BlockchainConfig.readLondonBlockNumber, B-702). Long.MaxValue on ETC. A block fork, so it
+    // enters the fork-id checksum chain through `all`, where Olympia's value sat before: the fork id does not move.
     londonBlockNumber: BigInt = Long.MaxValue,
-    // Gas limit targets embedded in the fork schedule. `olympiaGasTarget` (EIP-7935) is unread since spec 032 T042.
+    // Gas limit target embedded in the fork schedule.
     // When Some(target), the miner converges toward that target from the fork activation
     // block onward via the standard ±1/1024 mechanism — the schedule is authoritative
     // regardless of operator config. None → fall back to miningConfig.gasLimitTarget.
     spiralGasTarget: Option[BigInt] = None,
-    olympiaGasTarget: Option[BigInt] = None,
-    // EIP-1559 §"gas limit" one-shot elasticity scaling at the fork-activation block.
+    // EIP-1559 §"gas limit" one-shot elasticity scaling at ETH London's activation block (the name predates spec 032
+    // FR-008, which made London its own key). Olympia Zero never reads it (isPinnedZeroBaseFee).
     // On ETH/London (go-ethereum core/block_validator.go + consensus/misc/eip1559.go
     // `VerifyEip1559Header`), the FIRST post-fork block validates its ±1/1024 window
     // against parent.gasLimit * ElasticityMultiplier, not against the raw parent —
@@ -297,12 +291,7 @@ case class ForkBlockNumbers(
     // bound check. None → no scaling at activation; the ordinary ±1/1024 window applies
     // at every block including the fork block.
     //
-    // ETC leaves this None. What is established: ECIP-1121 / EIP-7935 back the 60M gas
-    // limit convergence target, reached gradually via the ±1/1024 mechanism. What is NOT
-    // established: no ECIP text (1111 or 1121) documents whether ETC suppresses the
-    // London-style one-shot elasticity scaling at the Olympia activation block. Leaving
-    // it unset preserves current ETC behaviour byte-for-byte; ECIP-1122 is expected to
-    // settle this, and if it lands the other way this is the single knob to flip.
+    // ETC leaves this None: Olympia Zero's multiplier is 1 (spec 032 Q4), so its activation block is not scaled.
     olympiaGasLimitElasticity: Option[Int] = None
 ):
   def all: List[BigInt] = this.productIterator.toList.collect { case i: BigInt =>
@@ -315,9 +304,8 @@ case class ForkBlockNumbers(
     * falls back to miningConfig.gasLimitTarget.
     */
   def gasLimitAdjustmentStartAt(blockNumber: BigInt): Option[BigInt] =
-    // Spec 032 T042: EIP-7935 is off on ETC and assigned to no fork, so Olympia no longer switches to
-    // `olympiaGasTarget` (still parsed, unread, until slice 6 retires Olympia); Spiral's target holds from Spiral on.
-    // No shipped chain sets olympia-gas-target, so the miner's target is unchanged on every one.
+    // Spec 032 T042: EIP-7935 is off on ETC and assigned to no fork; Spiral's target holds from Spiral on. Slice 6
+    // removed the unread `olympia-gas-target`, which no shipped chain set.
     if blockNumber >= spiralBlockNumber then spiralGasTarget
     else None
 
@@ -346,7 +334,6 @@ object ForkBlockNumbers:
     berlinBlockNumber = Long.MaxValue,
     mystiqueBlockNumber = Long.MaxValue,
     spiralBlockNumber = Long.MaxValue,
-    olympiaBlockNumber = Long.MaxValue,
     mergeNetsplitBlockNumber = Long.MaxValue,
     arrowGlacierBlockNumber = Long.MaxValue,
     grayGlacierBlockNumber = Long.MaxValue,
@@ -358,23 +345,32 @@ object BlockchainConfig extends Logger:
   /** ETH London's activation key (spec 032 FR-008). */
   val LondonKey: String = "london-block-number"
 
-  /** ETC Olympia's activation key; on an ETH-family chain, the deprecated alias of [[LondonKey]] for one release. */
+  /** On an ETH-family chain, the deprecated alias of [[LondonKey]] for one release (B-702). On ETC, the key of the
+    * retired Olympia bundle (spec 032 slice 6), refused at load unless absent or [[OlympiaUnscheduled]].
+    */
   val OlympiaKey: String = "olympia-block-number"
 
-  /** The (Olympia, London) activation blocks of a chain conf (spec 032 FR-008).
+  /** The "not scheduled" value every shipped ETC conf carried for [[OlympiaKey]] before slice 6. Accepted, with a
+    * warning, so an operator's copied conf still loads; any other value is refused.
+    */
+  val OlympiaUnscheduled: String = "1000000000000000000"
+
+  /** ETH London's activation block of a chain conf (spec 032 FR-008).
     *
     *   - ETH-family: London is `london-block-number`. A conf that still names it `olympia-block-number`, the key that
-    *     doubled as London before, is read as London with a deprecation warning, for one release. The two keys set to
-    *     different blocks is a configuration error; set to the same block, the alias is redundant and warned about.
-    *     Olympia is an ETC fork: always the Long.MaxValue sentinel here.
-    *   - ETC: Olympia is `olympia-block-number`, as before. London is not an ETC fork; a conf that sets it is refused,
-    *     since the fee market on ETC is Olympia's.
+    *     doubled as London before, is read as London with a deprecation warning, for one release (B-702). The two keys
+    *     set to different blocks is a configuration error; set to the same block, the alias is redundant and warned
+    *     about.
+    *   - ETC: always unscheduled. London is not an ETC fork, and the Olympia bundle is retired (spec 032 slice 6): a
+    *     conf that sets `london-block-number`, or `olympia-block-number` to anything but the unscheduled sentinel, is
+    *     refused, naming the keys that replace it (`bastion-*`, `olympia-zero-*`). An ETC conf that named a real
+    *     Olympia block meant a fee market and EVM set fukuii no longer implements; reading it as unscheduled would run
+    *     a different chain than the operator configured.
     *
     * A missing (or null) value reads as Long.MaxValue (not scheduled). `london-block-number`, and on an ETH-family
-    * chain its alias, must otherwise be a non-negative integer: anything else is refused, not read as unscheduled. On
-    * ETC an unparsable `olympia-block-number` still reads as unscheduled, as it always has (inert, spec 032 slice 2).
+    * chain its alias, must otherwise be a non-negative integer: anything else is refused, not read as unscheduled.
     */
-  private[utils] def readFeeMarketForks(chainConfig: TypesafeConfig, networkType: NetworkType): (BigInt, BigInt) =
+  private[utils] def readLondonBlockNumber(chainConfig: TypesafeConfig, networkType: NetworkType): BigInt =
     def strict(key: String): Option[BigInt] =
       Option.when(chainConfig.hasPath(key)) {
         val raw = Try(chainConfig.getString(key)).getOrElse("<not a string>").trim
@@ -385,19 +381,32 @@ object BlockchainConfig extends Logger:
     val unscheduled = BigInt(Long.MaxValue)
     networkType match
       case NetworkType.ETC =>
-        val olympia = Try(BigInt(chainConfig.getString(OlympiaKey))).toOption
         val london = Option.when(chainConfig.hasPath(LondonKey))(Try(chainConfig.getString(LondonKey)).getOrElse(""))
         london.foreach { l =>
           throw new IllegalArgumentException(
             s"$LondonKey = $l on a network-type = etc chain: London is an ETH fork; ETC's fee market activates with " +
-              OlympiaKey
+              "olympia-zero-block-number or olympia-zero-timestamp"
           )
         }
-        (olympia.getOrElse(unscheduled), unscheduled)
+        if chainConfig.hasPath(OlympiaKey) then
+          val raw = Try(chainConfig.getString(OlympiaKey)).getOrElse("<not a string>").trim
+          if raw == OlympiaUnscheduled then
+            log.warn(
+              s"$OlympiaKey = $raw on a network-type = etc chain is ignored: the Olympia bundle is retired (spec 032); " +
+                "remove the key"
+            )
+          else
+            throw new IllegalArgumentException(
+              s"$OlympiaKey = $raw on a network-type = etc chain: the Olympia bundle is retired (spec 032) and its " +
+                "rules no longer exist. Schedule its successors instead: bastion-block-number or bastion-timestamp " +
+                "(the EVM set), olympia-zero-block-number or olympia-zero-timestamp (the fee market); or remove the " +
+                s"key (only $OlympiaUnscheduled, unscheduled, is accepted)"
+            )
+        unscheduled
       case NetworkType.ETH =>
         val olympia = strict(OlympiaKey)
         val london = strict(LondonKey)
-        val resolved = (london, olympia) match
+        (london, olympia) match
           case (Some(l), Some(o)) if l != o =>
             throw new IllegalArgumentException(
               s"$LondonKey = $l and $OlympiaKey = $o disagree; on a network-type = eth chain $OlympiaKey is a " +
@@ -417,7 +426,6 @@ object BlockchainConfig extends Logger:
             )
             o
           case (None, None) => unscheduled
-        (unscheduled, resolved)
 
   // scalastyle:off method.length
   def fromRawConfig(blockchainConfig: TypesafeConfig): BlockchainConfig =
@@ -493,8 +501,6 @@ object BlockchainConfig extends Logger:
       Try(BigInt(blockchainConfig.getString("gray-glacier-block-number"))).getOrElse(BigInt(Long.MaxValue))
     val spiralGasTarget: Option[BigInt] =
       Try(BigInt(blockchainConfig.getString("spiral-gas-target"))).toOption
-    val olympiaGasTarget: Option[BigInt] =
-      Try(BigInt(blockchainConfig.getString("olympia-gas-target"))).toOption
     // Absent key → None → no one-shot gas-limit scaling at the fork block (ETC default).
     val olympiaGasLimitElasticity: Option[Int] =
       Try(blockchainConfig.getInt("olympia-gas-limit-elasticity")).toOption
@@ -511,8 +517,8 @@ object BlockchainConfig extends Logger:
     val networkType: NetworkType =
       Try(NetworkType.fromString(blockchainConfig.getString("network-type"))).getOrElse(NetworkType.ETC)
 
-    // London on ETH-family chains, Olympia on ETC (spec 032 FR-008); see readFeeMarketForks.
-    val (olympiaBlockNumber, londonBlockNumber) = readFeeMarketForks(blockchainConfig, networkType)
+    // London on ETH-family chains (spec 032 FR-008); refuses a scheduled Olympia on ETC. See readLondonBlockNumber.
+    val londonBlockNumber = readLondonBlockNumber(blockchainConfig, networkType)
 
     // A negative terminal TD fails here, outside the Try (#1654): it is a uint256 (EIP-3675), and
     // HeadChainWeight.posFromGenesis would read one as "PoS from genesis" on any chain.
@@ -609,13 +615,11 @@ object BlockchainConfig extends Logger:
         berlinBlockNumber = berlinBlockNumber,
         mystiqueBlockNumber = mystiqueBlockNumber,
         spiralBlockNumber = spiralBlockNumber,
-        olympiaBlockNumber = olympiaBlockNumber,
         mergeNetsplitBlockNumber = mergeNetsplitBlockNumber,
         arrowGlacierBlockNumber = arrowGlacierBlockNumber,
         grayGlacierBlockNumber = grayGlacierBlockNumber,
         londonBlockNumber = londonBlockNumber,
         spiralGasTarget = spiralGasTarget,
-        olympiaGasTarget = olympiaGasTarget,
         olympiaGasLimitElasticity = olympiaGasLimitElasticity
       ),
       maxCodeSize = maxCodeSize,
@@ -642,7 +646,7 @@ object BlockchainConfig extends Logger:
       blobSchedule = blobSchedule,
       checkpointExpectedBlockHash = checkpointExpectedBlockHash,
       historyPoints = readHistoryPoints(blockchainConfig),
-      etcForkSchedule = EtcForkSchedule.fromConfig(blockchainConfig, networkType, olympiaBlockNumber)
+      etcForkSchedule = EtcForkSchedule.fromConfig(blockchainConfig, networkType)
     )
   // scalastyle:on method.length
 

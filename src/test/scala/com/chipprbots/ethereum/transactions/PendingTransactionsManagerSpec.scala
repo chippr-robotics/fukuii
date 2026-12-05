@@ -1064,18 +1064,18 @@ class PendingTransactionsManagerSpec
       resp.pendingTransactions.map(_.stx).toSet shouldBe Set(stx)
     }
 
-  // TestSetup with a fake BlockchainReader returning baseFee = 1 gwei.
-  // minTip = 1 wei (default). Tests rejection of zero-effectiveTip EIP-1559 txs
-  // when baseFee is at the ETC floor — the realistic Olympia scenario.
-  it should "reject Type-2 tx with zero effectiveTip at pool admission (ECIP-1122, 1 gwei baseFee)" taggedAs (
+  // TestSetup with a fake BlockchainReader whose head is an Olympia Zero block (base fee pinned at 0). The ETC floor is
+  // core-geth's 1 wei pricelimit (spec 032 T060: ECIP-1122's min-tip is not in force on ETC). Tests rejection of
+  // zero-effectiveTip EIP-1559 txs under Olympia Zero.
+  it should "reject Type-2 tx with zero effectiveTip at pool admission (Olympia Zero, 1 wei floor)" taggedAs (
     UnitTest,
     OlympiaTest
   ) in new TestSetupWithBaseFee:
     val zeroTipType2: TransactionWithDynamicFee = TransactionWithDynamicFee(
       chainId = BigInt(61),
       nonce = BigInt(0),
-      maxPriorityFeePerGas = BigInt(0), // tip = 0 < minTip(1)
-      maxFeePerGas = BaseFeeCalculator.InitialBaseFee, // = 1 gwei
+      maxPriorityFeePerGas = BigInt(0), // tip = 0 < 1 wei
+      maxFeePerGas = BaseFeeCalculator.InitialBaseFee,
       gasLimit = GasAmount(21_000),
       receivingAddress = Some(Address(42)),
       value = BigInt(0),
@@ -1090,15 +1090,15 @@ class PendingTransactionsManagerSpec
       resp.pendingTransactions shouldBe empty
     }
 
-  it should "accept Type-2 tx with 1-wei effectiveTip at pool admission (ECIP-1122, 1 gwei baseFee)" taggedAs (
+  it should "accept Type-2 tx with 1-wei effectiveTip at pool admission (Olympia Zero, 1 wei floor)" taggedAs (
     UnitTest,
     OlympiaTest
   ) in new TestSetupWithBaseFee:
     val validType2: TransactionWithDynamicFee = TransactionWithDynamicFee(
       chainId = BigInt(61),
       nonce = BigInt(0),
-      maxPriorityFeePerGas = BigInt(1), // effectiveTip = min(1, 1gwei+1 - 1gwei) = 1 >= minTip(1)
-      maxFeePerGas = BaseFeeCalculator.InitialBaseFee + 1, // baseFee + 1 wei
+      maxPriorityFeePerGas = BigInt(1), // effectiveTip = min(1, 1 - 0) = 1 >= 1 wei
+      maxFeePerGas = headBaseFee + 1, // baseFee + 1 wei
       gasLimit = GasAmount(21_000),
       receivingAddress = Some(Address(42)),
       value = BigInt(0),
@@ -1116,12 +1116,12 @@ class PendingTransactionsManagerSpec
   // hive's devp2p Transaction, InvalidTxs and LargeTxRequest all send this shape: tip cap 1 wei, fee cap exactly the
   // head's base fee. At that base fee it pays no tip, but it is includable once the base fee holds or falls, and
   // go-ethereum's pool admits and announces it (it checks the tip CAP against txpool.pricelimit).
-  private def feeCapAtBaseFee(chainId: BigInt, tipCap: BigInt): TransactionWithDynamicFee =
+  private def feeCapAtBaseFee(chainId: BigInt, tipCap: BigInt, baseFee: BigInt): TransactionWithDynamicFee =
     TransactionWithDynamicFee(
       chainId = chainId,
       nonce = BigInt(0),
       maxPriorityFeePerGas = tipCap,
-      maxFeePerGas = BaseFeeCalculator.InitialBaseFee, // = the head's base fee in TestSetupWithBaseFee
+      maxFeePerGas = baseFee, // = the head's base fee in TestSetupWithBaseFee
       gasLimit = GasAmount(21_000),
       receivingAddress = Some(Address(42)),
       value = BigInt(0),
@@ -1134,11 +1134,13 @@ class PendingTransactionsManagerSpec
   ) in new TestSetupWithBaseFee:
     override def chainConfig: BlockchainConfig =
       // eth, sepolia and hive set no min-tip, so they load go-ethereum's 1 wei default.
-      // London where the ETC base config had Olympia: from genesis (spec 032 FR-008).
+      // London where the ETC base config has Olympia Zero: from genesis (spec 032 FR-008).
       super.chainConfig
         .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH, minTip = BigInt(1))
         .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
-    val stx: SignedTransactionWithSender = newDynamicStx(BigInt(0), feeCapAtBaseFee(BigInt(61), tipCap = 1))
+    override def headBaseFee: BigInt = BaseFeeCalculator.InitialBaseFee
+    val stx: SignedTransactionWithSender =
+      newDynamicStx(BigInt(0), feeCapAtBaseFee(BigInt(61), tipCap = 1, headBaseFee))
     pendingTransactionsManager ! AddTransactions(stx)
     eventually {
       val resp =
@@ -1149,11 +1151,13 @@ class PendingTransactionsManagerSpec
   it should "still reject a tip cap below minTip on an ETH-family network" taggedAs (UnitTest) in new TestSetupWithBaseFee:
     override def chainConfig: BlockchainConfig =
       // eth, sepolia and hive set no min-tip, so they load go-ethereum's 1 wei default.
-      // London where the ETC base config had Olympia: from genesis (spec 032 FR-008).
+      // London where the ETC base config has Olympia Zero: from genesis (spec 032 FR-008).
       super.chainConfig
         .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH, minTip = BigInt(1))
         .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
-    val stx: SignedTransactionWithSender = newDynamicStx(BigInt(0), feeCapAtBaseFee(BigInt(61), tipCap = 0))
+    override def headBaseFee: BigInt = BaseFeeCalculator.InitialBaseFee
+    val stx: SignedTransactionWithSender =
+      newDynamicStx(BigInt(0), feeCapAtBaseFee(BigInt(61), tipCap = 0, headBaseFee))
     pendingTransactionsManager ! AddTransactions(stx)
     eventually {
       val resp =
@@ -1161,11 +1165,12 @@ class PendingTransactionsManagerSpec
       resp.pendingTransactions shouldBe empty
     }
 
-  it should "keep ECIP-1122's effective-tip rule on ETC: a fee cap at the base fee pays no tip and is rejected" taggedAs (
+  it should "keep the effective-tip rule on ETC: a fee cap at the base fee pays no tip and is rejected" taggedAs (
     UnitTest,
     OlympiaTest
   ) in new TestSetupWithBaseFee:
-    val stx: SignedTransactionWithSender = newDynamicStx(BigInt(0), feeCapAtBaseFee(BigInt(61), tipCap = 1))
+    val stx: SignedTransactionWithSender =
+      newDynamicStx(BigInt(0), feeCapAtBaseFee(BigInt(61), tipCap = 1, headBaseFee))
     pendingTransactionsManager ! AddTransactions(stx)
     eventually {
       val resp =
@@ -1177,7 +1182,7 @@ class PendingTransactionsManagerSpec
     UnitTest,
     OlympiaTest
   ) in new TestSetupWithBaseFee:
-    val baseFee = BaseFeeCalculator.InitialBaseFee
+    val baseFee = headBaseFee
     val zeroTip: TransactionWithDynamicFee = TransactionWithDynamicFee(
       chainId = BigInt(61),
       nonce = BigInt(0),
@@ -1683,7 +1688,7 @@ class PendingTransactionsManagerSpec
   private def shippedChain(name: String): BlockchainConfig =
     BlockchainConfig.fromRawConfig(shippedChains.getConfig(s"fukuii.blockchains.$name"))
 
-  it should "refuse a peer's 0x2 and 0x4 txs on Mordor before Olympia: not pooled, not announced" taggedAs (
+  it should "refuse a peer's 0x2 and 0x4 txs on Mordor before their forks: not pooled, not announced" taggedAs (
     UnitTest,
     OlympiaTest
   ) in new TestSetupAtHead(shippedChain("mordor"), headNumber = 10_000_000, baseFee = None):
@@ -1904,23 +1909,29 @@ class PendingTransactionsManagerSpec
         Some(chainConfig.chainId.value)
       )
 
-  /** TestSetup variant with a fake BlockchainReader that returns baseFee = 1 gwei. */
+  /** TestSetup variant with a fake BlockchainReader whose head carries a base fee (`headBaseFee`). */
   trait TestSetupWithBaseFee extends TestSetup:
-    /** The chain the pool admits for. The default is the loaded config, which is ETC, with Olympia active from genesis
-      * (a synthetic schedule: Olympia is not scheduled on any ETC chain): the head below carries a base fee, so it is
-      * an Olympia header, and 0x2 txs are only admissible from Olympia (TxTypeGate, #1629 S0).
+    /** The chain the pool admits for. The default is the loaded config, which is ETC, with Olympia Zero active from
+      * genesis (a synthetic schedule: Olympia Zero is not scheduled on any ETC chain): the head below carries a base
+      * fee, so it is a fee-market header, and 0x2 txs are only admissible from Olympia Zero (TxTypeGate, #1629 S0).
       */
     def chainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
-      .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0))
+      .copy(etcForkSchedule =
+        com.chipprbots.ethereum.utils
+          .EtcForkSchedule(olympiaZero = Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(0)))
+      )
 
-    private val blockWithBaseFee: Block = Block(
+    /** The head's base fee: Olympia Zero's pinned 0 on the default ETC chain; an ETH-family case overrides it. */
+    def headBaseFee: BigInt = BaseFeeCalculator.PinnedZeroBaseFee
+
+    private lazy val blockWithBaseFee: Block = Block(
       header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
-        extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
+        extraFields = HefPostOlympia(headBaseFee)
       ),
       body = BlockBody(transactionList = Nil, uncleNodesList = Nil)
     )
 
-    private val fakeBlockchainReader: BlockchainReader =
+    private lazy val fakeBlockchainReader: BlockchainReader =
       new BlockchainReader(null, null, null, null, null, null, null, null):
         override def getBestBlock: Option[Block] = Some(blockWithBaseFee)
 

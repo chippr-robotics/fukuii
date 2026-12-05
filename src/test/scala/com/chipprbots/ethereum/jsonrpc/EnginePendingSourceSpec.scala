@@ -70,9 +70,10 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
 
     implicit override def blockchainConfig: BlockchainConfig =
       val config = initBlockchainConfig
+        .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
         .withUpdatedForkBlocks(
           _.copy(
-            olympiaBlockNumber = BigInt(1),
+            londonBlockNumber = BigInt(1),
             olympiaGasLimitElasticity = Some(BaseFeeCalculator.ElasticityMultiplier)
           )
         )

@@ -26,13 +26,13 @@ import com.chipprbots.ethereum.utils.Config.SyncConfig
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** B-528: on ETC the EIP-2935 history contract arrives as EIP-2935 specifies, by its deploy transaction (Nick's
-  * method), not by the client. ECIP-1121 adopts EIP-2935 unmodified and no other ETC client implements Olympia, so the
-  * EIP text is the reference (EIPS/eip-2935.md, "Deployment").
+  * method), not by the client. The EIP text is the reference (EIPS/eip-2935.md, "Deployment").
   *
   * The transaction is pre-EIP-155 (v = 27), so it is the same on every chain: this spec checks that it decodes to the
-  * EIP's hash and sender, that ETC accepts it at Olympia, and that executed under ETC Olympia rules (PUSH0 from Spiral,
-  * EIP-3860 initcode metering) it leaves the canonical code at HISTORY_STORAGE_ADDRESS. Since spec 032 T042 EIP-2935 is
-  * assigned to no ETC fork, so the next block does not write it: the deployed contract is inert on ETC.
+  * EIP's hash and sender, that ETC accepts it under Bastion and Olympia Zero (the forks after Spiral; the retired
+  * Olympia bundle before spec 032 slice 6), and that executed under those rules (PUSH0 from Spiral, EIP-3860 initcode
+  * metering) it leaves the canonical code at HISTORY_STORAGE_ADDRESS. Since spec 032 T042 EIP-2935 is assigned to no
+  * ETC fork, so the next block does not write it: the deployed contract is inert on ETC.
   */
 class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
 
@@ -56,12 +56,20 @@ class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
   )
   private val Deployer = Address("0x3462413Af4609098e1E27A490f554f260213D685")
 
-  private val OlympiaAt: BigInt = 25_000_000
-  private val BaseFee: BigInt = BigInt(1_000_000_000)
+  private val ForksAt: BigInt = 25_000_000
+  private val BaseFee: BigInt = BigInt(0) // Olympia Zero's pinned base fee
 
-  /** ETC mainnet as shipped, with a synthetic Olympia block (Olympia is unscheduled on every ETC network). */
-  private lazy val etcOlympia: BlockchainConfig =
-    Config.blockchains.blockchains("etc").withUpdatedForkBlocks(_.copy(olympiaBlockNumber = OlympiaAt))
+  /** ETC mainnet as shipped, with Bastion and Olympia Zero by block (both unscheduled on every ETC network). */
+  private lazy val etcForks: BlockchainConfig =
+    Config.blockchains
+      .blockchains("etc")
+      .copy(etcForkSchedule =
+        com.chipprbots.ethereum.utils.EtcForkSchedule(
+          Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(ForksAt)),
+          Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(ForksAt)),
+          None
+        )
+      )
 
   private def header(number: BigInt, parentHash: ByteString): BlockHeader =
     Fixtures.Blocks.ValidBlock.header.copy(
@@ -85,7 +93,7 @@ class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
     ConsensusTest,
     OlympiaTest
   ) in {
-    given BlockchainConfig = etcOlympia
+    given BlockchainConfig = etcForks
     DeployTxRaw.toArray.toSignedTransaction shouldBe DeployTx
     ByteString(DeployTx.toBytes) shouldBe DeployTxRaw
     DeployTx.hash.value shouldBe DeployTxHash
@@ -94,25 +102,25 @@ class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
     CallErrors.createAddress(Deployer, 0) shouldBe HistoryStorageAddress
   }
 
-  it should "be a valid transaction on ETC at Olympia, though it carries no chain id" taggedAs (
+  it should "be a valid transaction on ETC under Bastion + Olympia Zero, though it carries no chain id" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
-    given BlockchainConfig = etcOlympia
-    etcOlympia.networkType shouldBe NetworkType.ETC
+    given BlockchainConfig = etcForks
+    etcForks.networkType shouldBe NetworkType.ETC
     val upfront = DeployTx.tx.gasLimit.value * DeployTx.tx.gasPrice.value
     StdSignedTransactionValidator.validate(
       stx = DeployTx,
       senderAccount = Account(nonce = UInt256.Zero, balance = UInt256(upfront)),
-      blockHeader = header(OlympiaAt, ByteString(new Array[Byte](32))),
+      blockHeader = header(ForksAt, ByteString(new Array[Byte](32))),
       upfrontGasCost = upfront,
       accumGasUsed = 0
     ) shouldBe a[Right[?, ?]]
   }
 
   trait TestSetup extends EphemBlockchainTestSetup:
-    implicit override lazy val blockchainConfig: BlockchainConfig = etcOlympia
+    implicit override lazy val blockchainConfig: BlockchainConfig = etcForks
 
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, SyncConfig(Config.config))
 
@@ -142,13 +150,13 @@ class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
       ethCompatibleStorage = true
     ).saveAccount(Deployer, Account(nonce = UInt256.Zero, balance = UInt256(BigInt(10).pow(18))))
 
-  it should "leave the canonical history contract at HISTORY_STORAGE_ADDRESS, executed under ETC Olympia rules" taggedAs (
+  it should "leave the canonical history contract at HISTORY_STORAGE_ADDRESS, executed under ETC Bastion + Zero rules" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in new TestSetup:
     val parentHash: ByteString = ByteString(Array.fill(32)(0xab.toByte))
-    val deployBlock: Block = Block(header(OlympiaAt, parentHash), BlockBody(Seq(DeployTx), Nil))
+    val deployBlock: Block = Block(header(ForksAt, parentHash), BlockBody(Seq(DeployTx), Nil))
     val result: Either[BlockExecutionError, BlockResult] = exec.executeBlockTransactions(deployBlock, fundedWorld)
     result.isRight shouldBe true
     val world: InMemoryWorldStateProxy = result.toOption.get.worldState
@@ -156,13 +164,13 @@ class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
     world.getAccount(HistoryStorageAddress).map(_.nonce) shouldBe Some(UInt256(1))
     world.getAccount(Deployer).map(_.nonce) shouldBe Some(UInt256(1))
     // The preamble ran before the transaction, on an address with no code: this block's parent hash is not stored.
-    world.getStorage(HistoryStorageAddress).load((OlympiaAt - 1) % HistoryServeWindow) shouldBe BigInt(0)
+    world.getStorage(HistoryStorageAddress).load((ForksAt - 1) % HistoryServeWindow) shouldBe BigInt(0)
 
     // Spec 032 T042: EIP-2935 is off on ETC, so the next block leaves the deployed contract's storage untouched.
     val nextParent: ByteString = ByteString(Array.fill(32)(0xcd.toByte))
     val next: InMemoryWorldStateProxy = exec
-      .executeBlockTransactions(Block(header(OlympiaAt + 1, nextParent), BlockBody(Nil, Nil)), world)
+      .executeBlockTransactions(Block(header(ForksAt + 1, nextParent), BlockBody(Nil, Nil)), world)
       .toOption
       .get
       .worldState
-    next.getStorage(HistoryStorageAddress).load(OlympiaAt % HistoryServeWindow) shouldBe BigInt(0)
+    next.getStorage(HistoryStorageAddress).load(ForksAt % HistoryServeWindow) shouldBe BigInt(0)

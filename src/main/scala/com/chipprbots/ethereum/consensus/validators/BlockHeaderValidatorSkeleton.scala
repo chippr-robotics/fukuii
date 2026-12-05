@@ -250,11 +250,12 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       // for what is and is not settled on the ETC side (ECIP-1122 pending).
       //
       // The predicate keys on the PARENT crossing the fork, matching go-ethereum, and uses
-      // two independent height comparisons rather than `blockHeader.number == olympiaBlock`.
+      // two independent comparisons (parent before, child at or after the activation) rather than an equality with
+      // the fork block.
       // validateGasLimit runs BEFORE validateNumber in `validate`, so at this point the
       // parent/child height relationship is still unverified and must not be assumed.
       //
-      // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia on ETC.
+      // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia Zero on ETC.
       val feeMarketActivates = blockchainConfig.feeMarketActivatesAt(
         parentHeader.number.value,
         parentHeader.unixTimestamp,
@@ -294,12 +295,13 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
     if blockHeader.number == parentHeader.number + 1 then Right(BlockHeaderValid)
     else Left(HeaderNumberError)
 
-  /** Validates [[com.chipprbots.ethereum.domain.BlockHeader.extraFields]] match the Olympia fork activation.
+  /** Validates [[com.chipprbots.ethereum.domain.BlockHeader.extraFields]] match the fee market's activation (London on
+    * ETH, Olympia Zero on ETC).
     */
   private def validateExtraFields(
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
-    // The fee market's fork (London on ETH, Olympia on ETC) brings the baseFeePerGas field every later shape carries.
+    // The fee market's fork (London on ETH, Olympia Zero on ETC) brings the baseFeePerGas field every later shape carries.
     val feeMarketActive = blockchainConfig.isFeeMarketActive(blockHeader.number.value, blockHeader.unixTimestamp)
     // Timestamp-gated: no ETC-family config declares an Amsterdam timestamp, so this is false on every ETC chain.
     val isAmsterdam = blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp)
@@ -355,7 +357,7 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
     else
       blockHeader.baseFee match
         case None =>
-          Left(HeaderBaseFeeError("missing baseFee after Olympia activation"))
+          Left(HeaderBaseFeeError("missing baseFee once the fee market is active"))
         case Some(actualBaseFee) =>
           val expectedBaseFee = BaseFeeCalculator.calcBaseFee(parentHeader, blockchainConfig)
           if actualBaseFee == expectedBaseFee then Right(BlockHeaderValid)

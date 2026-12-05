@@ -27,7 +27,7 @@
                   |   + Magneto            block 13,189,133                                                                                                     
                   |   + Mystique           block 14,525,000                                                                                                     
                   |   + Spiral             block 19,250,000                                                                                                     
-                  |   . Olympia            not scheduled on this network                                                                                        
+                  |   . Bastion, Olympia Zero, Frames  not scheduled on this network                                                                            
                   |---------------------------------------------------------------------------------------------------------------------------------------------
                   | Fees    gas price 1.00 gwei / 1.70 gwei / 3.00 gwei (p10 / p50 / p90) . over 8 blocks with transactions                                     
                   |---------------------------------------------------------------------------------------------------------------------------------------------

@@ -506,11 +506,11 @@ object PendingTransactionsManager:
       }
 
       // 2. Minimum tip: the pool's rule for the head, stated once in TxAdmission.tipRejection (ETH: tip cap >= minTip,
-      // geth's txpool.pricelimit; ETC, ECIP-1122: the tip paid at the current base fee >= 1 wei before Olympia,
+      // geth's txpool.pricelimit; ETC, ECIP-1122: the tip paid at the current base fee >= 1 wei (min-tip is not read on ETC),
       // minTip from it).
       val bestHeaderOpt = Option(blockchainReader).flatMap(_.getBestBlock).map(_.header)
       // 3. Type active at the head: TxAdmission.typeRejection, the gate local submission applies (go-ethereum and
-      // core-geth reject in txpool.ValidateTransaction). Without it a pre-Olympia ETC pool admitted and gossiped peer
+      // core-geth reject in txpool.ValidateTransaction). Without it an ETC pool admitted and gossiped peer
       // 0x2/0x4 txs the miner could then select. No head (a pool built without a reader): no gate, as before.
       val afterTipAndTypeCheck = afterPendingNonceCheck.filter { stx =>
         val rejection = TxAdmission

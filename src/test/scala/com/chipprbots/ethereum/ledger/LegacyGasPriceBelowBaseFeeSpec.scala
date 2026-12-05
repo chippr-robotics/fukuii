@@ -70,8 +70,7 @@ class LegacyGasPriceBelowBaseFeeSpec extends AnyFlatSpec with Matchers with Amst
           magnetoBlockNumber = 0,
           berlinBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 0,
-          olympiaBlockNumber = OlympiaBlock
+          spiralBlockNumber = 0
         )
       )
 

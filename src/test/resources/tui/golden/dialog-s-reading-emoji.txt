@@ -7,7 +7,7 @@
  Sync    ✓ at head                                                              
    Blocks   🪱[COMPLETE ✓]🧠                21,884,102                          
 ────────────────────────────────────────────────────────────────────────────────
- Forks   Spiral ✓ ══════════════════════════════════════▶ Olympia not scheduled 
+ Forks   Spiral ✓ ══════════════════════════════════════▶ Bastion not scheduled 
      ──────────────────────────────────────────────────────────────────────     
      Disrupt: peer block address=203.0.113.7                                    
      Reading what this would change…                                            

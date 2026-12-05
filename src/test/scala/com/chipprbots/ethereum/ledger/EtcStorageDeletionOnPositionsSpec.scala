@@ -30,8 +30,8 @@ import com.chipprbots.ethereum.utils.*
 /** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on the hash store and
   * on the unified state layout, to the same state.
   *
-  *   - '''SELFDESTRUCT.''' Before Olympia no ETC fork has EIP-6780: a contract that destroys itself is deleted with all
-  *     its storage, whenever it was created. From Olympia (ECIP-1112) EIP-6780 applies, as on ETH from Cancun: it is
+  *   - '''SELFDESTRUCT.''' Before Bastion no ETC fork has EIP-6780: a contract that destroys itself is deleted with all
+  *     its storage, whenever it was created. From Bastion (ECIP-1121) EIP-6780 applies, as on ETH from Cancun: it is
   *     deleted only when it was created in the same transaction; otherwise only its balance moves.
   *   - '''EIP-161 touch-deletion''', which ETC takes at Atlantis (ECIP-1054): an account that is empty (no code, no
   *     nonce, no balance) and is touched is deleted, with the storage an empty account can still hold when it was
@@ -55,12 +55,13 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
   private val miner = Address(0xc0ffee)
   private val treasury = Address(0x7ea5)
 
-  /** An ETC fork schedule: the named fork and every fork before it active from the genesis on (Olympia from block 1:
-    * the genesis carries no base fee), the forks after it never. ETH-only forks are never active, as on ETC.
+  /** An ETC fork schedule: the named fork and every fork before it active from the genesis on (Bastion and Olympia Zero
+    * from block 1: the genesis carries no base fee), the forks after it never. ETH-only forks are never active, as on
+    * ETC.
     */
-  final private case class Fork(name: String, numbers: ForkBlockNumbers):
+  final private case class Fork(name: String, numbers: ForkBlockNumbers, schedule: EtcForkSchedule = EtcForkSchedule()):
     def eip155: Boolean = numbers.eip155BlockNumber == 0
-    def olympia: Boolean = numbers.olympiaBlockNumber <= 1
+    def bastion: Boolean = schedule.bastion.isDefined
     def create2: Boolean = numbers.aghartaBlockNumber == 0
 
   private val base: ForkBlockNumbers = ForkBlockNumbers.Empty.copy(
@@ -71,7 +72,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
   )
 
   private val forks: List[Fork] =
-    List[(String, ForkBlockNumbers => ForkBlockNumbers)](
+    val ladder = List[(String, ForkBlockNumbers => ForkBlockNumbers)](
       "Frontier" -> identity,
       "Homestead" -> (_.copy(homesteadBlockNumber = 0)),
       "EIP-150" -> (_.copy(eip150BlockNumber = 0)),
@@ -82,18 +83,31 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       "Thanos" -> (_.copy(ecip1099BlockNumber = 0)),
       "Magneto" -> (_.copy(magnetoBlockNumber = 0)),
       "Mystique" -> (_.copy(mystiqueBlockNumber = 0)),
-      "Spiral" -> (_.copy(spiralBlockNumber = 0)),
-      "Olympia" -> (_.copy(olympiaBlockNumber = 1))
+      "Spiral" -> (_.copy(spiralBlockNumber = 0))
     ).scanLeft(Fork("", base)) { case (before, (name, next)) => Fork(name, next(before.numbers)) }.tail
+    // The last rung: every fork through Spiral, and Bastion and Olympia Zero (spec 032; formerly Olympia).
+    ladder :+ Fork(
+      "Bastion + Olympia Zero",
+      ladder.last.numbers,
+      EtcForkSchedule(
+        bastion = Some(ForkActivation.AtBlock(1)),
+        olympiaZero = Some(ForkActivation.AtBlock(1))
+      )
+    )
 
   final private class Clock extends BlockTimestampProvider:
     @volatile var now: Long = 0L
     override def getEpochSecond: Long = now
 
-  final private class Node(val source: EphemDataSource, guard: Boolean, numbers: ForkBlockNumbers)
-      extends EphemBlockchainTestSetup:
+  final private class Node(
+      val source: EphemDataSource,
+      guard: Boolean,
+      numbers: ForkBlockNumbers,
+      schedule: EtcForkSchedule
+  ) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       forkBlockNumbers = numbers,
+      etcForkSchedule = schedule,
       treasuryAddress = treasury,
       chainId = ChainId(0x3d),
       networkId = 1,
@@ -168,8 +182,8 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
 
   /** The two nodes of one schedule, and one block at a time made and imported on both. */
   final private class Pair(fork: Fork):
-    val onHashes = new Node(EphemDataSource(), guard = false, fork.numbers)
-    val onPositions = new Node(EphemDataSource(), guard = true, fork.numbers)
+    val onHashes = new Node(EphemDataSource(), guard = false, fork.numbers, fork.schedule)
+    val onPositions = new Node(EphemDataSource(), guard = true, fork.numbers, fork.schedule)
     onPositions.head.header.hash shouldBe onHashes.head.header.hash
     private val genesis = onPositions.head.header
     private val nodes = new NodeStorage(onHashes.source)
@@ -252,7 +266,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       s"${fork.name}: ${chain.size - 1} blocks, head root 0x${Hex.toHexString(chain.last.stateRoot.value.toArray)}, " +
         s"$storageRowsDeleted storage rows deleted, $tombstones tombstones"
 
-  "SELFDESTRUCT on every ETC fork" should "delete the contract and its storage before Olympia, and from Olympia (EIP-6780) only in the transaction that created it, alike on both layouts" taggedAs
+  "SELFDESTRUCT on every ETC fork" should "delete the contract and its storage before Bastion, and from Bastion (EIP-6780) only in the transaction that created it, alike on both layouts" taggedAs
     (UnitTest, ConsensusTest, VMTest) in {
       forks.map(_.name) shouldBe List(
         "Frontier",
@@ -266,7 +280,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
         "Magneto",
         "Mystique",
         "Spiral",
-        "Olympia"
+        "Bastion + Olympia Zero"
       )
       forks.foreach { fork =>
         val pair = new Pair(fork)
@@ -285,7 +299,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
           // block 2: the contract destroys itself, and its address is paid in the same block
           pair.block(pair.call(victim, ByteString(1)), pair.call(victim, value = 1))
           val after = pair.account(victim)
-          if fork.olympia then
+          if fork.bastion then
             // EIP-6780: not created in this transaction, so nothing is deleted
             after.map(_.codeHash.value) shouldBe Some(kec256(ByteString(Hex.decode(victimRuntime))))
             after.map(_.balance) shouldBe Some(UInt256(1))
@@ -307,7 +321,15 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
   "CREATE2 on the ETC forks that have it" should "recreate a destroyed contract at its address with no storage of the old one, in the block that destroyed it and in a later one" taggedAs
     (UnitTest, ConsensusTest, VMTest) in {
       val withCreate2 = forks.filter(_.create2)
-      withCreate2.map(_.name) shouldBe List("Agharta", "Phoenix", "Thanos", "Magneto", "Mystique", "Spiral", "Olympia")
+      withCreate2.map(_.name) shouldBe List(
+        "Agharta",
+        "Phoenix",
+        "Thanos",
+        "Magneto",
+        "Mystique",
+        "Spiral",
+        "Bastion + Olympia Zero"
+      )
       withCreate2.foreach { fork =>
         val pair = new Pair(fork)
         withClue(s"${fork.name}: ") {
@@ -323,7 +345,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
 
           // block 3: destroyed, then made again, in one block
           pair.block(pair.call(made, ByteString(1)), pair.call(factory))
-          if fork.olympia then
+          if fork.bastion then
             // EIP-6780: not destroyed, so the second CREATE2 collides and the first contract stays as it was
             pair.slot(made, 1) shouldBe BigInt(2)
             pair.storageRowsOf(made) shouldBe firstRows
@@ -334,12 +356,12 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
 
           // block 4: destroyed; block 5: made again
           pair.block(pair.call(made, ByteString(1)))
-          if fork.olympia then pair.storageRowsOf(made) shouldBe firstRows
+          if fork.bastion then pair.storageRowsOf(made) shouldBe firstRows
           else
             pair.account(made) shouldBe None
             pair.storageRowsOf(made) shouldBe 0
           pair.block(pair.call(factory))
-          pair.slot(made, 1) shouldBe (if fork.olympia then BigInt(2) else BigInt(5))
+          pair.slot(made, 1) shouldBe (if fork.bastion then BigInt(2) else BigInt(5))
           pair.account(made).map(_.codeHash.value) shouldBe Some(kec256(ByteString(Hex.decode(victimRuntime))))
           pair.undoAll()
           info(pair.summary)

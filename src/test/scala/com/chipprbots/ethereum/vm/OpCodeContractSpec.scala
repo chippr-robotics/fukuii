@@ -30,8 +30,9 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
     EvmConfig.ConstantinopleOpCodes,
     EvmConfig.PhoenixOpCodes,
     EvmConfig.SpiralOpCodes,
-    EvmConfig.OlympiaOpCodes,
-    EvmConfig.EtcOlympiaOpCodes,
+    EvmConfig.EtcBastionOpCodes,
+    EvmConfig.EtcOlympiaZeroOpCodes,
+    EvmConfig.EtcBastionZeroOpCodes,
     EvmConfig.LondonOpCodes,
     EvmConfig.ShanghaiOpCodes,
     EvmConfig.CancunOpCodes,
@@ -58,9 +59,8 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
     EvmConfig.BerlinConfigBuilder,
     EvmConfig.MystiqueConfigBuilder,
     EvmConfig.SpiralConfigBuilder,
-    EvmConfig.LondonConfigBuilder,
-    EvmConfig.OlympiaConfigBuilder
-  ).map(_(blockchainConfig))
+    EvmConfig.LondonConfigBuilder
+  ).map(_(blockchainConfig)) ++ Seq(Fixtures.bastionConfig, Fixtures.olympiaZeroConfig, Fixtures.bastionZeroConfig)
 
   // Deep enough for every instruction's operands (CALL reads 7), with small words so memory and storage stay cheap.
   private val stackGen = getStackGen(minElems = 7, maxElems = 10, valueGen = getUInt256Gen(max = UInt256(64)))
@@ -120,7 +120,7 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
 
   test("SLOTNUM and DUPN/SWAPN/EXCHANGE are in the Amsterdam table and in no earlier one", UnitTest, VMTest) {
     val amsterdamOnly = Seq(0x4b, 0xe6, 0xe7, 0xe8).map(_.toByte)
-    // ETC's tables (Frontier..Spiral, EtcOlympia) and ETH's before Amsterdam: none holds these bytes, so an ETC
+    // ETC's tables (Frontier..Spiral, EtcBastion, EtcOlympiaZero, EtcBastionZero) and ETH's before Amsterdam: none holds these bytes, so an ETC
     // chain executing any of them keeps its pre-existing InvalidOpCode halt.
     for table <- preAmsterdamTables; byte <- amsterdamOnly do
       withClue(f"0x${byte & 0xff}%02x: ")(table.byteToOpCode.get(byte) shouldBe None)

@@ -161,8 +161,8 @@ object GraphQLSchema:
 
   /** The price a mined transaction paid per gas, as geth's `Transaction.EffectiveGasPrice` and `GasPrice` resolvers
     * compute it for a block that has a base fee: min(feeCap, baseFee + tip) for the fee-market types, the gas price for
-    * the others. Without a base fee (pre-London/pre-Olympia block, or a pending transaction) it is the fee cap, which
-    * `tx.gasPrice` is for every type.
+    * the others. Without a base fee (pre-London/pre-Olympia Zero block, or a pending transaction) it is the fee cap,
+    * which `tx.gasPrice` is for every type.
     */
   private def paidGasPrice(tx: Transaction, baseFee: Option[BigInt]): BigInt =
     baseFee match

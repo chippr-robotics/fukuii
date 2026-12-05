@@ -14,16 +14,16 @@ import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
-/** Tests for EIP-1559 fee market semantics at the Olympia fork boundary.
+/** EIP-1559 fee arithmetic, independent of any fork's activation.
   *
   * Covers:
   *   - effectiveGasPrice for Type 0, Type 2, and Type 4 transactions
   *   - Miner priority fee (tip) math: effectiveGasPrice - baseFee
-  *   - baseFee floor alignment with ETH go-ethereum (.max(0), not .max(1))
+  *   - the chain conf's `base-fee-floor` knob in BaseFeeCalculator (ECIP-1111's 1 gwei floor)
   *
-  * ETC ECIP-1111 note: baseFee is NOT burned — it is credited to the treasury contract. Miner receives only the tip
-  * (effectiveGasPrice - baseFee). These tests verify the validator-layer fee math, not the BlockPreparator treasury
-  * credit (see TreasuryBaseFeeSpec).
+  * Spec 032 slice 6 retired the Olympia bundle, whose fork block this spec set. Nothing here read it: the arithmetic is
+  * called directly on headers that carry a base fee. No shipped chain reaches the floor any more (ETH sets 0; Olympia
+  * Zero pins ETC's base fee to 0 and never calls the computation); it stays for the ECIP-1111 fee-policy fork.
   */
 // scalastyle:off magic.number
 class OlympiaFeeMarketSpec
@@ -32,17 +32,16 @@ class OlympiaFeeMarketSpec
     with BlockchainConfigBuilder
     with com.chipprbots.ethereum.TestInstanceConfigProvider:
 
-  private val olympiaBlock: BigInt = BigInt(100)
+  private val parentBlock: BigInt = BigInt(100)
 
   implicit val config: BlockchainConfig = blockchainConfig
-    .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = olympiaBlock, olympiaGasTarget = Some(BigInt(60_000_000))))
     .copy(baseFeeFloor = BaseFeeCalculator.InitialBaseFee, minTip = BaseFeeCalculator.InitialBaseFee)
 
   private val InitialBaseFee: BigInt = BaseFeeCalculator.InitialBaseFee
 
-  private def olympiaParent(gasLimit: BigInt, gasUsed: BigInt, baseFee: BigInt): BlockHeader =
+  private def feeMarketParent(gasLimit: BigInt, gasUsed: BigInt, baseFee: BigInt): BlockHeader =
     Fixtures.Blocks.ValidBlock.header.copy(
-      number = BlockNumber(olympiaBlock),
+      number = BlockNumber(parentBlock),
       gasLimit = GasAmount(gasLimit),
       gasUsed = GasAmount(gasUsed),
       extraFields = HefPostOlympia(baseFee)
@@ -195,14 +194,14 @@ class OlympiaFeeMarketSpec
       }
     }
 
-    "baseFee floor per ECIP-1111 (1 gwei minimum)" should {
+    "a base-fee-floor of 1 gwei (ECIP-1111's value)" should {
 
-      "baseFee floors at InitialBaseFee (1 gwei) for ETC/Mordor chains" taggedAs (
+      "floor the computed base fee at InitialBaseFee (1 gwei)" taggedAs (
         UnitTest,
         OlympiaTest
       ) in {
         val tinyBaseFee = BigInt(1)
-        val emptyParent = olympiaParent(gasLimit = BigInt(30_000_000), gasUsed = 0, baseFee = tinyBaseFee)
+        val emptyParent = feeMarketParent(gasLimit = BigInt(30_000_000), gasUsed = 0, baseFee = tinyBaseFee)
         val next = BaseFeeCalculator.calcBaseFee(emptyParent, config)
         next should be >= InitialBaseFee
         next shouldBe InitialBaseFee
@@ -214,7 +213,7 @@ class OlympiaFeeMarketSpec
       ) in {
         var fee = InitialBaseFee
         for _ <- 1 to 100 do
-          val emptyParent = olympiaParent(gasLimit = BigInt(30_000_000), gasUsed = 0, baseFee = fee)
+          val emptyParent = feeMarketParent(gasLimit = BigInt(30_000_000), gasUsed = 0, baseFee = fee)
           fee = BaseFeeCalculator.calcBaseFee(emptyParent, config)
           fee should be >= InitialBaseFee
       }

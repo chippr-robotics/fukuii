@@ -68,7 +68,7 @@ class ForkIdTagSpec extends AnyWordSpec with Matchers:
     }
 
     "reject a peer on an incompatible chain when local has no future fork pending" in {
-      // Local at Spiral (no Olympia scheduled). Remote is on ETH mainnet (Petersburg hash).
+      // Local at Spiral (nothing after it scheduled). Remote is on ETH mainnet (Petersburg hash).
       // The ETH Petersburg hash never appears in ETC's checksum chain → ErrLocalIncompatibleOrStale.
       val ethPetersburg = ForkId(0x668db0afL, None)
       makeTag(20000000).toFilter(enrWith(ethPetersburg)) shouldBe a[Left[?, ?]]
@@ -76,8 +76,8 @@ class ForkIdTagSpec extends AnyWordSpec with Matchers:
 
     // *** THE CRITICAL BUG REGRESSION ***
     //
-    // When olympiaBlockNumber is set to a real block (not the noFork sentinel), local.next becomes
-    // Some(olympiaBlock). The old validateForkId had:
+    // When a fork after Spiral is scheduled at a real block (Bastion here; olympia-block-number before spec 032
+    // slice 6), local.next becomes Some(that block). The old validateForkId had:
     //
     //   local.next match {
     //     case Some(_) => Right(())   // ← BUG: accepts ALL peers while a future fork is pending
@@ -86,12 +86,16 @@ class ForkIdTagSpec extends AnyWordSpec with Matchers:
     //
     // This caused ETH mainnet peers, Polygon nodes, etc. to pass the ENR filter as soon as
     // Olympia's block number was announced. ForkIdValidator.validatePeer must reject them.
-    "reject a peer on an incompatible chain even when local has a future fork pending (Olympia scheduled)" in {
-      val olympiaConf = etcConf.copy(
-        forkBlockNumbers = etcConf.forkBlockNumbers.copy(olympiaBlockNumber = 30000000)
+    "reject a peer on an incompatible chain even when local has a future fork pending (Bastion scheduled)" in {
+      val pendingConf = etcConf.copy(
+        etcForkSchedule = com.chipprbots.ethereum.utils.EtcForkSchedule(
+          Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(30000000)),
+          None,
+          None
+        )
       )
-      // Local: past Spiral (20M), Olympia pending at 30M → local.next = Some(30000000).
-      val tag = makeTag(20000000, olympiaConf)
+      // Local: past Spiral (20M), Bastion pending at 30M → local.next = Some(30000000).
+      val tag = makeTag(20000000, pendingConf)
       // Remote: ETH mainnet. Hash 0x668db0af never appears in ETC's checksum chain.
       val ethPetersburg = ForkId(0x668db0afL, None)
       tag.toFilter(enrWith(ethPetersburg)) shouldBe a[Left[?, ?]]

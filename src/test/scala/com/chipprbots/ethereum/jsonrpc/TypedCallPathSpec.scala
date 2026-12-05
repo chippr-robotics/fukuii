@@ -51,7 +51,7 @@ import com.chipprbots.ethereum.vm.OutOfGas
 /** #1629 S3: every message-call endpoint runs [[TxArgs]] through [[CallTxBuilder]] and `StxLedger.simulateCall` /
   * `estimateCallGas`, so each transaction type is honoured as go-ethereum's call path honours it (internal/ethapi
   * `ToMessage` / `doCall`, core `ApplyMessage`). Executed against a real ledger on an Osaka (pre-Amsterdam) ETH block
-  * with base fee 7, and on ETC before Olympia for the per-chain gating.
+  * with base fee 7, and on ETC before Olympia Zero for the per-chain gating.
   */
 // scalastyle:off magic.number
 class TypedCallPathSpec
@@ -98,7 +98,6 @@ class TypedCallPathSpec
   private val etcConfig: BlockchainConfig =
     preAmsterdamConfig
       .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
-      .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = BigInt(Long.MaxValue)))
   private val etcHeader: BlockHeader =
     Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(100), extraFields = HefEmpty)
 
@@ -642,7 +641,7 @@ class TypedCallPathSpec
     // geth's names, not fukuii's (SHA3)
     name(0x20) shouldBe "KECCAK256"
     name(0x44) shouldBe "DIFFICULTY"
-    // PUSH0 before Shanghai, CLZ before Osaka, BASEFEE on ETC before Olympia: named all the same
+    // PUSH0 before Shanghai, CLZ before Osaka, BASEFEE on ETC before Olympia Zero: named all the same
     name(0x5f) shouldBe "PUSH0"
     name(0x1e) shouldBe "CLZ"
     name(0x48) shouldBe "BASEFEE"
@@ -748,7 +747,7 @@ class TypedCallPathSpec
 
   // ── ETC: per-chain gating ──────────────────────────────────────────────────────────────────────────────────────
 
-  "CallTxBuilder on ETC before Olympia" should "refuse an explicit type 0x2 and leave blob hashes and authorizations to preCheck" taggedAs (
+  "CallTxBuilder on ETC before Olympia Zero" should "refuse an explicit type 0x2 and leave blob hashes and authorizations to preCheck" taggedAs (
     UnitTest,
     RPCTest
   ) in (new Node(etcConfig, etcHeader):

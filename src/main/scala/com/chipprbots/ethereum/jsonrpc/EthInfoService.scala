@@ -28,8 +28,10 @@ import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.AccessListTracer
+import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 
 object EthInfoService:
@@ -229,8 +231,8 @@ class EthInfoService(
     * An ETH-family head before the first timestamp fork (Shanghai) gets `current: null`, as go-ethereum answers
     * (internal/ethapi/api.go `Config`: `LatestFork` is Paris there, and `Timestamp(Paris)` is nil); `next` and `last`
     * are still the scheduled timestamp forks. It used to fall back to the block-numbered schedule, which answered
-    * London (then `olympiaBlockNumber`) with Olympia's precompiles and EIP-2935 contract (B-703). EIP-7910 requires
-    * full compliance only from Cancun.
+    * London with the retired Olympia bundle's precompiles and EIP-2935 contract (B-703). EIP-7910 requires full
+    * compliance only from Cancun.
     */
   def config(@unused req: ConfigRequest): ServiceResponse[ConfigResponse] = IO {
     val response = blockchainConfig.networkType match
@@ -369,74 +371,82 @@ class EthInfoService(
       else Map.empty[String, Address]
     cancun ++ prague ++ amsterdam
 
-  /** Block-numbered fork schedule. This is the ETC/Mordor path and its output is deliberately unchanged. */
+  /** EIP-7910 response for ETC/Mordor: the block-numbered ladder (Frontier to Spiral), then the forks after Spiral that
+    * the chain schedules (spec 032: Bastion and Olympia Zero), each row keyed on its own activation, `activationBlock`
+    * or `activationTime`. Frames has no row: it has no rules yet (spec 032 Q2).
+    *
+    * Each row's precompiles are the set the EVM runs at that activation, [[PrecompiledContracts.getContracts]] on
+    * `EvmConfig.forBlock` there, under their EIP-7910 names, so the advertised set cannot drift from the executed one.
+    * No ETC fork has a system contract (spec 032 T042 took EIP-2935 off ETC). Rows that share an activation are one
+    * row. `forkId` is not computed on ETC (null), as before.
+    *
+    * Spec 032 slice 6 retired the Olympia row, which every shipped ETC chain advertised as `next`/`last` at its 10^18
+    * placeholder, and moved the rows from the pre-EIP-7910 names (`ecrecover`, `bn256Add`, ...) to the spec's.
+    */
   private def blockNumberedConfig: ConfigResponse =
     val fbn = blockchainConfig.forkBlockNumbers
+    val schedule = blockchainConfig.etcForkSchedule
     val chainId = blockchainConfig.chainId.value
+    // Genesis, or a block the fork id counts: not the 10^18 placeholder nor the Long.MaxValue "absent" default. Until
+    // slice 6 the 10^18 rows were kept, which is how the Olympia placeholder reached `next`.
+    def scheduled(block: BigInt): Boolean = block == 0 || ForkId.isBlockForkEntry(block)
 
-    val basePrecompiles: Map[String, Address] = Map(
-      "ecrecover" -> PrecompiledContracts.EcDsaRecAddr,
-      "sha256" -> PrecompiledContracts.Sha256Addr,
-      "ripemd160" -> PrecompiledContracts.Rip160Addr,
-      "identity" -> PrecompiledContracts.IdAddr
+    val ladder: List[BigInt] = List(
+      fbn.frontierBlockNumber,
+      fbn.homesteadBlockNumber,
+      fbn.atlantisBlockNumber,
+      fbn.aghartaBlockNumber,
+      fbn.phoenixBlockNumber,
+      fbn.magnetoBlockNumber,
+      fbn.mystiqueBlockNumber,
+      fbn.spiralBlockNumber
+    ).filter(scheduled)
+
+    // The last configured block fork, the ladder's or a fork after Spiral's, where a fork after Spiral that activates by
+    // timestamp is evaluated: every block fork is in force there (EIP-6122 folds block forks before timestamp forks).
+    val ladderTop: BigInt = (ladder ++ schedule.blockActivations.filter(scheduled)).maxOption.getOrElse(BigInt(0))
+
+    def at(activation: ForkActivation): (BigInt, Timestamp) = activation match
+      case ForkActivation.AtBlock(n)     => (n, Timestamp(0L))
+      case ForkActivation.AtTimestamp(t) => (ladderTop, Timestamp(t))
+
+    def precompilesAt(activation: ForkActivation): Map[String, Address] =
+      val (number, timestamp) = at(activation)
+      val evm = EvmConfig.forBlock(number, timestamp, blockchainConfig)
+      PrecompiledContracts
+        .getContracts(evm, number)
+        .keys
+        .flatMap(addr => Eip7910PrecompileNames.get(addr).map(_ -> addr))
+        .toMap
+
+    val blockRows: List[ForkActivation] =
+      (ladder ++ schedule.blockActivations.filter(scheduled)).distinct.sorted.map(ForkActivation.AtBlock(_))
+    val timeRows: List[ForkActivation] =
+      List(schedule.bastion, schedule.olympiaZero).flatten
+        .collect { case ForkActivation.AtTimestamp(t) => t }
+        .distinct
+        .sortWith((a, b) => java.lang.Long.compareUnsigned(a, b) < 0)
+        .map(ForkActivation.AtTimestamp(_))
+    // Frames is the only fork whose activation can be absent from Bastion's and Zero's; it has no row.
+    val framesOnly = schedule.frames.filterNot(f => schedule.bastion.contains(f) || schedule.olympiaZero.contains(f))
+    val rows: List[ForkActivation] = (blockRows ++ timeRows).filterNot(r => framesOnly.contains(r))
+
+    def toForkConfig(activation: ForkActivation): ForkConfig = activation match
+      case ForkActivation.AtBlock(n) =>
+        ForkConfig(Some(n), None, chainId, None, None, precompilesAt(activation), Map.empty)
+      case ForkActivation.AtTimestamp(t) =>
+        ForkConfig(None, Some(t), chainId, None, None, precompilesAt(activation), Map.empty)
+
+    val headNumber = blockchainReader.getBestBlockNumber
+    // The head's timestamp is read only where a row activates by time: a block-only chain answers as it always has.
+    val headTime = if timeRows.isEmpty then Timestamp(0L) else Timestamp(headTimestamp)
+    val (active, future) = rows.partition(_.isActive(headNumber, headTime))
+
+    ConfigResponse(
+      current = active.lastOption.map(toForkConfig),
+      next = future.headOption.map(toForkConfig),
+      last = if future.nonEmpty then rows.lastOption.map(toForkConfig) else None
     )
-    val byzantiumPrecompiles: Map[String, Address] = basePrecompiles ++ Map(
-      "modexp" -> PrecompiledContracts.ModExpAddr,
-      "bn256Add" -> PrecompiledContracts.Bn128AddAddr,
-      "bn256ScalarMul" -> PrecompiledContracts.Bn128MulAddr,
-      "bn256Pairing" -> PrecompiledContracts.Bn128PairingAddr
-    )
-    val istanbulPrecompiles: Map[String, Address] = byzantiumPrecompiles ++ Map(
-      "blake2f" -> PrecompiledContracts.Blake2bCompressionAddr
-    )
-    val olympiaPrecompiles: Map[String, Address] = istanbulPrecompiles ++ Map(
-      "bls12381G1Add" -> PrecompiledContracts.BlsG1AddAddr,
-      "bls12381G1MultiExp" -> PrecompiledContracts.BlsG1MultiExpAddr,
-      "bls12381G2Add" -> PrecompiledContracts.BlsG2AddAddr,
-      "bls12381G2MultiExp" -> PrecompiledContracts.BlsG2MultiExpAddr,
-      "bls12381Pairing" -> PrecompiledContracts.BlsPairingAddr,
-      "bls12381MapG1" -> PrecompiledContracts.BlsMapG1Addr,
-      "bls12381MapG2" -> PrecompiledContracts.BlsMapG2Addr,
-      "p256Verify" -> PrecompiledContracts.P256VerifyAddr
-    )
-
-    // No ETC fork has a system contract: spec 032 T042 took EIP-2935 (Olympia's `historyStorage`) off ETC.
-    val noSystemContracts: Map[String, Address] = Map.empty
-
-    // Build fork schedule: (name, blockNumber, precompiles, systemContracts)
-    val forks: List[(String, BigInt, Map[String, Address], Map[String, Address])] = List(
-      ("Frontier", fbn.frontierBlockNumber, basePrecompiles, noSystemContracts),
-      ("Homestead", fbn.homesteadBlockNumber, basePrecompiles, noSystemContracts),
-      ("Atlantis", fbn.atlantisBlockNumber, byzantiumPrecompiles, noSystemContracts),
-      ("Agharta", fbn.aghartaBlockNumber, byzantiumPrecompiles, noSystemContracts),
-      ("Phoenix", fbn.phoenixBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Magneto", fbn.magnetoBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Mystique", fbn.mystiqueBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Spiral", fbn.spiralBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, noSystemContracts)
-    ).filter(_._2 < Long.MaxValue) // exclude forks not configured
-      .sortBy(_._2)
-      .distinctBy(_._2) // deduplicate by block number
-
-    val currentBlock = blockchainReader.getBestBlockNumber
-
-    def toForkConfig(
-        @unused name: String,
-        block: BigInt,
-        precompiles: Map[String, Address],
-        sysContracts: Map[String, Address]
-    ): ForkConfig =
-      ForkConfig(Some(block), None, chainId, None, None, precompiles, sysContracts)
-
-    // Find current fork (last fork at or before currentBlock)
-    val activeForks = forks.filter(_._2 <= currentBlock)
-    val futureForks = forks.filter(_._2 > currentBlock)
-
-    val current = activeForks.lastOption.map(f => toForkConfig(f._1, f._2, f._3, f._4))
-    val next = futureForks.headOption.map(f => toForkConfig(f._1, f._2, f._3, f._4))
-    val last = forks.lastOption.map(f => toForkConfig(f._1, f._2, f._3, f._4))
-
-    ConfigResponse(current, next, if futureForks.nonEmpty then last else None)
 
   /** eth_call (go-ethereum `internal/ethapi` `BlockChainAPI.Call` -> `DoCall` -> `doCall`). The message is built by
     * [[CallTxBuilder]] (CallDefaults / ToMessage) and run by `StxLedger.simulateCall` (ApplyMessage). State overrides

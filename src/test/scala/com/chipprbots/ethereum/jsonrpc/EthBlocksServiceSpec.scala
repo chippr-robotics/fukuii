@@ -523,9 +523,11 @@ class EthBlocksServiceSpec
       GetUncleCountByBlockHashResponse(blockToRequest.body.uncleNodesList.size)
     )
 
-  it should "eth_baseFee return 0 when the next block is pre-Olympia" taggedAs (UnitTest, RPCTest) in new TestSetup:
-    // The "test" network config used in this build has no olympia-block-number set (defaults to
-    // Long.MaxValue) — EIP-1559 base fees haven't activated, so the honest answer is 0, not the
+  it should "eth_baseFee return 0 when the next block is before the fee market" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    // The "test" network config used in this build schedules no Olympia Zero — EIP-1559 base fees haven't activated, so the honest answer is 0, not the
     // fabricated 1-gwei InitialBaseFee floor that BaseFeeCalculator.calcBaseFee alone would return.
     blockchainWriter.storeBlock(blockToRequest).commit()
     blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
@@ -533,20 +535,22 @@ class EthBlocksServiceSpec
     val response: ServiceResponse[BaseFeeResponse] = ethBlocksService.baseFee(BaseFeeRequest())
     response.unsafeRunSync() shouldEqual Right(BaseFeeResponse(BigInt(0)))
 
-  it should "eth_baseFee delegate to BaseFeeCalculator.calcBaseFee once Olympia is activated" taggedAs (
+  it should "eth_baseFee delegate to BaseFeeCalculator.calcBaseFee once the fee market is active (ETH London)" taggedAs (
     UnitTest,
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
     blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
 
-    val olympiaConfig: BlockchainConfig =
-      Config.blockchains.blockchainConfig.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0))
+    val londonConfig: BlockchainConfig =
+      Config.blockchains.blockchainConfig
+        .copy(networkType = NetworkType.ETH)
+        .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
 
     val gatedEthBlocksService: EthBlocksService =
-      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, blockchainConfig = olympiaConfig)
+      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, blockchainConfig = londonConfig)
 
-    val expected: BigInt = BaseFeeCalculator.calcBaseFee(blockToRequest.header, olympiaConfig)
+    val expected: BigInt = BaseFeeCalculator.calcBaseFee(blockToRequest.header, londonConfig)
 
     val response: ServiceResponse[BaseFeeResponse] = gatedEthBlocksService.baseFee(BaseFeeRequest())
     response.unsafeRunSync() shouldEqual Right(BaseFeeResponse(expected))
@@ -632,8 +636,10 @@ class EthBlocksServiceSpec
     blockchainWriter.storeBlock(blockToRequest).commit()
     blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
 
-    val olympia: BlockchainConfig =
-      Config.blockchains.blockchainConfig.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0))
+    val london: BlockchainConfig =
+      Config.blockchains.blockchainConfig
+        .copy(networkType = NetworkType.ETH)
+        .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
     val head: BlockHeader = blockToRequest.header
     val baseFee: BigInt = BigInt(1_000_000_000)
     val gasPrice: BigInt = BigInt(3_000_000_000L)
@@ -662,13 +668,13 @@ class EthBlocksServiceSpec
       blockchainReader,
       mining,
       blockQueue,
-      blockchainConfig = olympia,
+      blockchainConfig = london,
       pendingSource = FixedPendingSource(built)
     )
 
     val response: FeeHistoryResponse =
       service.feeHistory(FeeHistoryRequest(2, BlockParam.Pending, Some(Seq(50.0)))).unsafeRunSync().toOption.value
-    val nextBaseFee: BigInt = BaseFeeCalculator.calcBaseFee(pendingHeader, olympia)
+    val nextBaseFee: BigInt = BaseFeeCalculator.calcBaseFee(pendingHeader, london)
     nextBaseFee should be > baseFee
     response.oldestBlock shouldEqual head.number.value
     // the head has no base fee, the pending block its own, and one more for the block after it
@@ -677,9 +683,11 @@ class EthBlocksServiceSpec
     // the head's receipts are not stored: its transactions are not weighed, and its row is zeros; the pending block's
     // one transaction pays its price less the base fee
     response.reward shouldEqual Some(Seq(Seq(BigInt(0)), Seq(gasPrice - baseFee)))
-    // an ETC chain has no blob fields, as core-geth's `feeHistoryResult` has none: empty here, and left out of the JSON
-    response.baseFeePerBlobGas shouldBe empty
-    response.blobGasUsedRatio shouldBe empty
+    // an ETH chain before Cancun answers the blob fields as zeros, as go-ethereum does (an ETC chain leaves them out, as
+    // core-geth's `feeHistoryResult` has none: B-687, below)
+    // one base fee per block plus the next block's, one ratio per block: zeros, not empty
+    response.baseFeePerBlobGas shouldEqual Seq.fill(3)(BigInt(0))
+    response.blobGasUsedRatio shouldEqual Seq.fill(2)(0.0)
 
     // without percentiles, the same blocks and no rewards
     val withoutRewards: FeeHistoryResponse =
@@ -716,7 +724,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     // an ETH chain: the blob fields are go-ethereum's, and only an ETH chain answers them (B-687)
-    val olympia: BlockchainConfig =
+    val london: BlockchainConfig =
       Config.blockchains.blockchainConfig
         .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
         .copy(networkType = NetworkType.ETH)
@@ -737,19 +745,19 @@ class EthBlocksServiceSpec
     blockchainWriter.storeBlock(Block(head, BlockBody.empty)).commit()
     blockchainWriter.saveBestKnownBlocks(head.hash, head.number.value)
     val service: EthBlocksService =
-      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, blockchainConfig = olympia)
+      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, blockchainConfig = london)
 
     val response: FeeHistoryResponse =
       service.feeHistory(FeeHistoryRequest(1, BlockParam.Latest, None)).unsafeRunSync().toOption.value
-    val nextBaseFee: BigInt = BaseFeeCalculator.calcBaseFee(head, olympia)
+    val nextBaseFee: BigInt = BaseFeeCalculator.calcBaseFee(head, london)
     nextBaseFee should be > baseFee
     response.baseFeePerGas shouldEqual Seq(baseFee, nextBaseFee)
 
     // the excess the block after the head carries, priced at the head's time (go-ethereum `CalcExcessBlobGas`)
     val nextExcess: BigInt =
-      BlobGasUtils.expectedExcessBlobGas(excessBlobGas, BigInt(786432), baseFee, head.unixTimestamp, olympia)
-    val blobFee: BigInt = BlobGasUtils.getBlobGasPrice(excessBlobGas, head.unixTimestamp, olympia)
-    val nextBlobFee: BigInt = BlobGasUtils.getBlobGasPrice(nextExcess, head.unixTimestamp, olympia)
+      BlobGasUtils.expectedExcessBlobGas(excessBlobGas, BigInt(786432), baseFee, head.unixTimestamp, london)
+    val blobFee: BigInt = BlobGasUtils.getBlobGasPrice(excessBlobGas, head.unixTimestamp, london)
+    val nextBlobFee: BigInt = BlobGasUtils.getBlobGasPrice(nextExcess, head.unixTimestamp, london)
     nextBlobFee should be > BigInt(0)
     response.baseFeePerBlobGas shouldEqual Seq(blobFee, nextBlobFee)
 

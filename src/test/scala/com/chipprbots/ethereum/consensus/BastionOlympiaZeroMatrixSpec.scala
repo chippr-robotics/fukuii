@@ -82,7 +82,7 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
         // the precompiles: BLS12-381 at 0x0b-0x11 and P256VERIFY at 0x100 with Bastion, never 0x0a (spec Q9)
         val header = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(n), unixTimestamp = ts)
         PrecompiledContracts.getContracts(evm, header) shouldBe
-          (if bastionOn then PrecompiledContracts.olympiaContracts else PrecompiledContracts.istanbulPhoenixContracts)
+          (if bastionOn then PrecompiledContracts.bastionContracts else PrecompiledContracts.istanbulPhoenixContracts)
         // nothing else moves: switching the two forks' EIPs off again gives Spiral's config
         normalised(withoutForks(evm)) shouldBe normalised(Spiral)
         // the union does not depend on the order the two came in
@@ -294,8 +294,8 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     ConsensusTest
   ) in {
-    // The block-processing half (only sender, coinbase and ommer balances change, and no OLYMPIA SAFETY throw) is
-    // executed in BastionOlympiaZeroBlockSpec. Here: the config loads, with a zero treasury, and schedules Zero.
+    // The block-processing half (only sender, coinbase and ommer balances change, and no TREASURY SAFETY throw,
+    // OLYMPIA SAFETY before spec 032 T060) is executed in BastionOlympiaZeroBlockSpec. Here: the config loads, with a zero treasury, and schedules Zero.
     val unset = zeroByBlock.copy(treasuryAddress = Address(0))
     unset.isPinnedZeroBaseFee shouldBe true
     unset.isFeeMarketActive(forkBlock, Timestamp(T0)) shouldBe true
@@ -358,27 +358,28 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     loader.genesisHeader(genesis(None))(using Etc).extraFields shouldBe HefEmpty
   }
 
-  "The schedule" should "refuse Olympia Zero beside a reachable olympia-block-number, genesis included" taggedAs (
+  // Until spec 032 slice 6 the schedule refused Olympia Zero beside a reachable olympia-block-number (two fee markets).
+  // Slice 6 retired the Olympia bundle, so the refusal moved to load: any olympia-block-number but the 10^18 sentinel.
+  "The chain conf" should "refuse a scheduled olympia-block-number beside Olympia Zero, genesis included" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    val zero = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(100)))
-    for olympia <- Seq(BigInt(0), BigInt(50), BigInt(200)) do
-      intercept[IllegalArgumentException](
-        EtcForkSchedule.validate(zero, com.chipprbots.ethereum.utils.NetworkType.ETC, olympia)
-      ).getMessage should include("olympia-block-number is a reachable block")
-    for unscheduled <- Seq(BigInt(10).pow(18), BigInt(Long.MaxValue)) do
-      noException should be thrownBy EtcForkSchedule.validate(
-        zero,
-        com.chipprbots.ethereum.utils.NetworkType.ETC,
-        unscheduled
+    val etcRaw = com.typesafe.config.ConfigFactory
+      .parseResources("conf/base/blockchains.conf")
+      .atPath("fukuii")
+      .resolve()
+      .getConfig("fukuii.blockchains.etc")
+    val withZero = com.typesafe.config.ConfigFactory.parseString("olympia-zero-block-number = 100").withFallback(etcRaw)
+    for olympia <- Seq("0", "50", "200") do
+      val conf =
+        com.typesafe.config.ConfigFactory.parseString(s"olympia-block-number = \"$olympia\"").withFallback(withZero)
+      intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(conf)).getMessage should include(
+        "olympia-zero-block-number"
       )
-    // Bastion has no fee market: beside Olympia its rules are a subset of Olympia's
-    noException should be thrownBy EtcForkSchedule.validate(
-      EtcForkSchedule(bastion = Some(ForkActivation.AtBlock(100))),
-      com.chipprbots.ethereum.utils.NetworkType.ETC,
-      BigInt(50)
-    )
+    val sentinel = com.typesafe.config.ConfigFactory
+      .parseString("olympia-block-number = \"1000000000000000000\"")
+      .withFallback(withZero)
+    BlockchainConfig.fromRawConfig(sentinel).etcForkSchedule.olympiaZero shouldBe Some(ForkActivation.AtBlock(100))
   }
 
 object BastionOlympiaZeroMatrixSpec:
@@ -417,7 +418,7 @@ object BastionOlympiaZeroMatrixSpec:
     def point(offset: Int): (BigInt, Timestamp)
     def configure(s: Scenario): BlockchainConfig =
       val schedule = EtcForkSchedule(s.bastion.map(activation), s.zero.map(activation), None)
-      EtcForkSchedule.validate(schedule, Etc.networkType, Etc.forkBlockNumbers.olympiaBlockNumber)
+      EtcForkSchedule.validate(schedule, Etc.networkType)
       Etc.copy(etcForkSchedule = schedule)
 
   /** By block number: the probe's timestamp is far past T0 + 11, so a timestamp could not be what decides. */
