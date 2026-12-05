@@ -93,6 +93,12 @@ class HiveAdapterForkEnvSpec extends AnyWordSpec with Matchers:
     */
   private val GraphqlSimHiveEnv: Set[String] = Set("HIVE_ALLOW_UNPROTECTED_TX")
 
+  /** Fork keys that only the EEST consume simulators export, for forks newer than both fixtures above. hive's own
+    * client mappers read them: `clients/go-ethereum/mapper.jq` (hive master 3d79c09) maps `HIVE_BOGOTA_TIMESTAMP` to
+    * genesis `bogotaTime`, Hegotá's execution-layer fork (spec 032 FR-012). fukuii.sh maps it to `bogota-timestamp`.
+    */
+  private val EestSimHiveEnv: Set[String] = Set("HIVE_BOGOTA_TIMESTAMP")
+
   private val adapterPath = "hive/fukuii/fukuii.sh"
 
   /** sbt forks tests with the project base directory as cwd, but walk up anyway so the spec survives being run from a
@@ -118,7 +124,8 @@ class HiveAdapterForkEnvSpec extends AnyWordSpec with Matchers:
   "the hive adapter's fork environment" must {
 
     "reference only names hive actually exports" taggedAs (UnitTest, NetworkTest) in {
-      val invented = referenced -- CanonicalHiveForkEnv -- NonForkHiveEnv -- ConsensusSimHiveEnv -- GraphqlSimHiveEnv
+      val invented = referenced -- CanonicalHiveForkEnv -- NonForkHiveEnv -- ConsensusSimHiveEnv -- GraphqlSimHiveEnv --
+        EestSimHiveEnv
       withClue(
         "fukuii.sh reads an environment variable hive never sets, so the value silently falls back to its default: "
       ) {
