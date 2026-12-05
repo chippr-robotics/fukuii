@@ -98,12 +98,16 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
     W1, the pool and miner min-tip key on the Olympia block, not on the fee market. N4, the Engine API reads
     `feeMarketGasLimitElasticity`. N3/N5 comments. `BastionZeroMinerPoolSpec` covers W1 and the miner's Zero fork
     block template
-- [ ] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
+- [x] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
   (`src/test/resources/spec032/devnet/gorgoroth-bastion-zero-{chain.conf,genesis.json}`, a test resource loaded by
-  `custom-chains-dir`: chain/network id 2215, Spiral at genesis, Bastion at 10, Zero at 20.
-  `BastionZeroDevnetConfSpec` pins schedule, per-block config, genesis and fork id. The two-node run was NOT made in
-  this session: it needs an assembled jar and two 1 GiB epoch-0 DAGs on a 4-core sandbox; commands in the slice 4
-  PR body)
+  `custom-chains-dir`: chain/network id 2215, Spiral at genesis, Bastion at 10, Zero at 20;
+  `BastionZeroDevnetConfSpec` pins schedule, per-block config, genesis and fork id. Two-node run (eye, 2026-12-05) on
+  the assembled jar at bfced93c, slice 4 with its review fixes merged onto slice 5: real Ethash, node 1 mining and
+  node 2 syncing over RLPx; hashes identical at every height 0–25; no `baseFeePerGas` at 0–19 and `0x0` from 20; a
+  legacy tx mined at 17 and a type-2 tx (1 gwei cap, 1 gwei tip, effective price 1 gwei) at 22, the same receipts on
+  both nodes; a type-2 tx before 20 refused by the pool; no ERROR or WARN in either log. The run funded a generated
+  key in a local copy of the genesis. An earlier run at 6d3b9ef0 on the committed genesis matched too. A legacy tx
+  sent while the DAG was generating was silently dropped: backlog B-712)
 - Slice 4 verification (2026-12-05): `testOnly` over the slice suites and every Olympia/ETC/MESS/fork-id/ledger
   suite, 1,078/0 (2 cancelled by environment: no EEST corpus, blst backend not selected); `testEssential` runs in CI
 
