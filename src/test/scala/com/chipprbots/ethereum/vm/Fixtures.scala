@@ -17,7 +17,6 @@ object Fixtures:
     * until slice 6 retired Olympia).
     */
   val PostSpiralBlockNumber = 1000
-  val OlympiaBlockNumber = PostSpiralBlockNumber
 
   val blockchainConfig: BlockchainConfigForEvm = BlockchainConfigForEvm(
     // block numbers are irrelevant
@@ -39,7 +38,6 @@ object Fixtures:
     berlinBlockNumber = BerlinBlockNumber,
     mystiqueBlockNumber = MystiqueBlockNumber,
     spiralBlockNumber = SpiralBlockNumber,
-    olympiaBlockNumber = OlympiaBlockNumber,
     chainId = ChainId(0x3d)
   )
 

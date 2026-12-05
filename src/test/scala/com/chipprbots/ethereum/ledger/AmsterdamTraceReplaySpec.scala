@@ -359,9 +359,17 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
 
   private val etcMainnet: BlockchainConfig = Config.blockchains.blockchains("etc")
   private val ethMainnet: BlockchainConfig = Config.blockchains.blockchains("eth")
-  private val OlympiaAt: Long = 25_000_000L
-  private val etcOlympia: BlockchainConfig =
-    etcMainnet.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = BigInt(OlympiaAt)))
+  // Bastion (spec 032's EVM set) by block, alone, so the header carries no base fee. Before slice 6 these cases ran at
+  // the retired Olympia bundle's block.
+  private val BastionAt: Long = 25_000_000L
+  private val etcBastion: BlockchainConfig =
+    etcMainnet.copy(etcForkSchedule =
+      com.chipprbots.ethereum.utils.EtcForkSchedule(
+        Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(BastionAt)),
+        None,
+        None
+      )
+    )
   private val DaoForkBlock: Long = 1_920_000L
 
   /** An ETC header (no base fee, no post-merge fields) at `number`, with the Amsterdam block's parent hash. */
@@ -372,45 +380,45 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
   private def persistedRoot(world: InMemoryWorldStateProxy): ByteString =
     InMemoryWorldStateProxy.persistState(world).stateRootHash
 
-  // Spec 032 T042: EIP-2935 is off on ETC, so import writes nothing to the history contract at Olympia even where it is
+  // Spec 032 T042: EIP-2935 is off on ETC, so import writes nothing to the history contract at Bastion even where it is
   // deployed (before, ECIP-1121 had it write the parent hash at (number - 1) % 8191), and the replay starts on the
   // parent's state, as import does.
-  "Replaying an ETC Olympia block" should "start on the parent's state, the deployed EIP-2935 contract untouched" taggedAs (
+  "Replaying an ETC Bastion block" should "start on the parent's state, the deployed EIP-2935 contract untouched" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
-  ) in (new Chain(etcOlympia):
+  ) in (new Chain(etcBastion):
     val history = BlockExecution.HistoryStorageAddress
-    val olympia: BlockHeader = etcHeader(OlympiaAt)
-    val world: InMemoryWorldStateProxy = ledger.advanceWorldToTx(olympia, Nil, 0, parentHeader)
+    val bastion: BlockHeader = etcHeader(BastionAt)
+    val world: InMemoryWorldStateProxy = ledger.advanceWorldToTx(bastion, Nil, 0, parentHeader)
     parent.getCode(history) shouldBe BlockExecution.HistoryStorageCode
     world.getCode(history) shouldBe BlockExecution.HistoryStorageCode
-    world.getStorage(history).load(UInt256((OlympiaAt - 1) % 8191)) shouldBe BigInt(0)
+    world.getStorage(history).load(UInt256((BastionAt - 1) % 8191)) shouldBe BigInt(0)
     // the state import executes the block's first transaction on, to the byte
-    persistedRoot(world) shouldBe persistedRoot(executed(olympia, Nil).worldState)
+    persistedRoot(world) shouldBe persistedRoot(executed(bastion, Nil).worldState)
     persistedRoot(world) shouldBe parent.stateRootHash
   )
 
-  // B-528: where the history contract has no code, import deploys nothing (it used to deploy it at Olympia), so the
-  // replay starts on the parent's state.
-  it should "start on the parent's state at Olympia where the history contract has no code" taggedAs (
+  // B-528: where the history contract has no code, import deploys nothing (it used to deploy it at Olympia, retired in
+  // spec 032 slice 6), so the replay starts on the parent's state.
+  it should "start on the parent's state at Bastion where the history contract has no code" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
-  ) in (new Chain(etcOlympia, systemContracts = false):
-    val olympia: BlockHeader = etcHeader(OlympiaAt)
-    val world: InMemoryWorldStateProxy = ledger.advanceWorldToTx(olympia, Nil, 0, parentHeader)
+  ) in (new Chain(etcBastion, systemContracts = false):
+    val bastion: BlockHeader = etcHeader(BastionAt)
+    val world: InMemoryWorldStateProxy = ledger.advanceWorldToTx(bastion, Nil, 0, parentHeader)
     world.getAccount(BlockExecution.HistoryStorageAddress) shouldBe None
     persistedRoot(world) shouldBe parent.stateRootHash
-    persistedRoot(executed(olympia, Nil).worldState) shouldBe parent.stateRootHash
+    persistedRoot(executed(bastion, Nil).worldState) shouldBe parent.stateRootHash
   )
 
-  it should "start on the parent's state at the block before Olympia" taggedAs (
+  it should "start on the parent's state at the block before Bastion" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
-  ) in (new Chain(etcOlympia, systemContracts = false):
-    val before: BlockHeader = etcHeader(OlympiaAt - 1)
+  ) in (new Chain(etcBastion, systemContracts = false):
+    val before: BlockHeader = etcHeader(BastionAt - 1)
     val world: InMemoryWorldStateProxy = ledger.advanceWorldToTx(before, Nil, 0, parentHeader)
     persistedRoot(world) shouldBe parent.stateRootHash
     persistedRoot(executed(before, Nil).worldState) shouldBe parent.stateRootHash

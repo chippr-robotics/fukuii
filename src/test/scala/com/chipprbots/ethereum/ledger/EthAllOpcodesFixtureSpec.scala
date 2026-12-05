@@ -345,8 +345,9 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
       etc.foreach { case (name, cfg) =>
         val f = cfg.forkBlockNumbers
         withClue(s"$name: ") {
-          f.spiralBlockNumber should be <= f.olympiaBlockNumber
-          Seq(BigInt(0), f.magnetoBlockNumber, f.spiralBlockNumber, f.olympiaBlockNumber, BigInt(Long.MaxValue))
+          // The 10^18 "unscheduled" value ETC confs park ETH-only forks at stands where olympia-block-number did
+          // before spec 032 slice 6.
+          Seq(BigInt(0), f.magnetoBlockNumber, f.spiralBlockNumber, BigInt(10).pow(18), BigInt(Long.MaxValue))
             .foreach { n =>
               ethTables should not contain EvmConfig.forBlock(n, cfg).opCodeList
               ethTables should not contain EvmConfig.forBlock(n, Timestamp(4_102_444_800L), cfg).opCodeList

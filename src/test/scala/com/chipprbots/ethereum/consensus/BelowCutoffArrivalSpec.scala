@@ -44,14 +44,6 @@ class BelowCutoffArrivalSpec extends AnyWordSpec with Matchers:
     */
   private class Setup(val pathLive: Boolean) extends EphemOnLayout:
 
-    implicit override def blockchainConfig: BlockchainConfig =
-      initBlockchainConfig.withUpdatedForkBlocks(
-        _.copy(
-          olympiaBlockNumber = BigInt(1),
-          olympiaGasLimitElasticity = Some(BaseFeeCalculator.ElasticityMultiplier)
-        )
-      )
-
     override lazy val vm: VMImpl = new VMImpl
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)
     override lazy val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)

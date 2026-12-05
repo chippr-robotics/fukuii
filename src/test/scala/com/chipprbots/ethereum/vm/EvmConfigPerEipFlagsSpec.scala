@@ -121,10 +121,7 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
     */
   private def blockPoints(name: String, c: BlockchainConfig): List[BigInt] =
     val points =
-      around(
-        c.forkBlockNumbers.all ++ c.etcForkSchedule.blockActivations :+ c.forkBlockNumbers.londonBlockNumber :+
-          c.forkBlockNumbers.olympiaBlockNumber
-      )
+      around(c.forkBlockNumbers.all ++ c.etcForkSchedule.blockActivations :+ c.forkBlockNumbers.londonBlockNumber)
     if ShippedChains.contains(name) then points else points.filter(_ < NotScheduled)
 
   private def timestampPoints(c: BlockchainConfig): List[Timestamp] =

@@ -279,15 +279,14 @@ class AdminService(
 
   /** Returns the canonical ECIP-1066 fork name active at the given block number. Chain-agnostic: uses ForkBlockNumbers
     * from the loaded blockchainConfig, so it produces the correct name for both ETC mainnet and Mordor testnet without
-    * conditional logic. Forks set to Long.MaxValue (not yet activated, e.g. Olympia TBD) are excluded by the <=
-    * blockNumber filter. Mirrors Besu's protocolSchedule.getByBlockHeader().getHardforkId() intent.
+    * conditional logic. Forks set to Long.MaxValue (not scheduled) are excluded by the <= blockNumber filter. Mirrors
+    * Besu's protocolSchedule.getByBlockHeader().getHardforkId() intent.
     */
   private def activeForkName(blockNumber: BigInt, forks: ForkBlockNumbers): String =
     List(
       // ETH-family only (Long.MaxValue on ETC). Before spec 032 FR-008 London's block sat in olympiaBlockNumber and an
       // ETH node reported it as "Olympia".
       forks.londonBlockNumber -> "London",
-      forks.olympiaBlockNumber -> "Olympia",
       forks.spiralBlockNumber -> "Spiral",
       forks.mystiqueBlockNumber -> "Mystique",
       forks.magnetoBlockNumber -> "Magneto",

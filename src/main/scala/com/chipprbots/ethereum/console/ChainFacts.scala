@@ -7,6 +7,8 @@ import com.chipprbots.ethereum.console.TuiText.formatCount
 import com.chipprbots.ethereum.console.TuiText.formatNumber
 import com.chipprbots.ethereum.console.TuiText.formatShort
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkBlockNumbers
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
@@ -107,21 +109,36 @@ object ChainFacts:
     */
   def from(config: BlockchainConfig, version: String = ""): ChainFacts =
     val facts = config.networkType match
-      case NetworkType.ETC => byBlock(config.chainId.value, config.forkBlockNumbers, version)
+      case NetworkType.ETC => byBlock(config.chainId.value, config.forkBlockNumbers, version, config.etcForkSchedule)
       case NetworkType.ETH => byTimestamp(config.chainId.value, config.forkTimestamps, version)
     facts.copy(networkId = Some(config.networkId))
 
   /** The block number from which a fork counts as not scheduled: `Long.MaxValue`, and the far-future placeholder the
-    * shipped chain configurations give a fork that has no block yet (`olympia-block-number = "1000000000000000000"`,
+    * shipped chain configurations give a fork that has no block yet (`berlin-block-number = "1000000000000000000"`,
     * `conf/base/chains/etc-chain.conf`). No chain reaches either.
     */
   val NotScheduledFrom: BigInt = BigInt("1000000000000000000")
 
-  /** ETC's timeline: `MilestoneLog`'s names, the scheduled ones by block number. London is an ETH-only fork (spec 032
-    * FR-008) and is never listed, scheduled or not.
+  /** ETC's timeline: `MilestoneLog`'s names, the scheduled ones by block number, then the forks after Spiral (spec 032:
+    * Bastion, Olympia Zero, Frames) from `etcSchedule`. London is an ETH-only fork (spec 032 FR-008) and is never
+    * listed, scheduled or not. A fork after Spiral that activates by timestamp has no place on a block timeline and is
+    * left out; one that is not scheduled is listed as such, as the retired Olympia bundle was until slice 6.
     */
-  def byBlock(chainId: BigInt, forks: ForkBlockNumbers, version: String = ""): ChainFacts =
-    val named = MilestoneLog.namedMilestones(forks).filterNot { case (name, _) => name == "London" }
+  def byBlock(
+      chainId: BigInt,
+      forks: ForkBlockNumbers,
+      version: String = "",
+      etcSchedule: EtcForkSchedule = EtcForkSchedule.Empty
+  ): ChainFacts =
+    val afterSpiral = Seq(
+      "Bastion" -> etcSchedule.bastion,
+      "Olympia Zero" -> etcSchedule.olympiaZero,
+      "Frames" -> etcSchedule.frames
+    ).collect {
+      case (name, Some(ForkActivation.AtBlock(n))) => name -> n
+      case (name, None)                            => name -> BigInt(Long.MaxValue)
+    }
+    val named = MilestoneLog.namedMilestones(forks).filterNot { case (name, _) => name == "London" } ++ afterSpiral
     def scheduled(block: BigInt) = block < NotScheduledFrom
     val points = named.collect { case (name, block) if scheduled(block) => ForkPoint(name, block.toLong) }
     val lastScheduled = named.lastIndexWhere((_, block) => scheduled(block))

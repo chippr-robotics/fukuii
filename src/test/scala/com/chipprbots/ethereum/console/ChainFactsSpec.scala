@@ -6,6 +6,8 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 
 /** The chain's identity and fork timeline, for display only (spec 027 FR-017, C-4, C-5, T062). Nothing here changes a
@@ -46,11 +48,25 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
   it should "call a fork at Long.MaxValue after the last scheduled one 'not scheduled', and drop the ETH-only ones" taggedAs (
     UnitTest
   ) in {
-    TuiFixtures.chainEtc.notScheduled shouldBe Seq("Olympia")
-    // The shipped configs' far-future placeholder (etc-chain.conf's olympia-block-number) is not scheduled either.
-    val placeholder = TuiFixtures.etcForks.copy(olympiaBlockNumber = BigInt("1000000000000000000"))
-    ChainFacts.byBlock(BigInt(61), placeholder).notScheduled shouldBe Seq("Olympia")
+    // The forks after Spiral (spec 032), none scheduled; the retired Olympia bundle is no longer listed (slice 6).
+    TuiFixtures.chainEtc.notScheduled shouldBe Seq("Bastion", "Olympia Zero", "Frames")
+    // The shipped configs' far-future placeholder (10^18, as etc-chain.conf's berlin-block-number) is not scheduled
+    // either.
+    val placeholder = EtcForkSchedule(Some(ForkActivation.AtBlock(BigInt("1000000000000000000"))), None, None)
+    ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", placeholder).notScheduled shouldBe
+      Seq("Bastion", "Olympia Zero", "Frames")
     (TuiFixtures.chainEtc.forks.map(_.name) should contain).noneOf("Byzantium", "Berlin", "Muir Glacier", "Olympia")
+  }
+
+  it should "list a fork after Spiral scheduled by block, and leave out one scheduled by timestamp" taggedAs (
+    UnitTest
+  ) in {
+    val schedule =
+      EtcForkSchedule(Some(ForkActivation.AtBlock(25_000_000)), Some(ForkActivation.AtTimestamp(1_900_000_000L)), None)
+    val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", schedule)
+    facts.forks.lastOption shouldBe Some(ForkPoint("Bastion", 25_000_000L))
+    facts.forks.map(_.name) should not contain "Olympia Zero"
+    facts.notScheduled shouldBe Seq("Frames")
   }
 
   it should "never list London, an ETH-only fork, even where Spiral is unscheduled (spec 032 FR-008)" taggedAs (
@@ -60,7 +76,7 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     val unscheduledSpiral =
       TuiFixtures.etcForks.copy(spiralBlockNumber = Long.MaxValue, mystiqueBlockNumber = Long.MaxValue)
     val facts = ChainFacts.byBlock(BigInt(61), unscheduledSpiral)
-    (facts.notScheduled should contain).allOf("Mystique", "Spiral", "Olympia")
+    (facts.notScheduled should contain).allOf("Mystique", "Spiral", "Bastion")
     facts.notScheduled should not contain "London"
     facts.forks.map(_.name) should not contain "London"
     ChainFacts
@@ -87,7 +103,7 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     val etc = ChainFacts.from(chain("etc"), "v")
     (etc.chainId, etc.family, etc.version) shouldBe ((BigInt(61), ChainFamily.PoW, "v"))
     (etc.forks.map(_.name) should contain).allOf("Atlantis", "Mystique", "Spiral")
-    etc.notScheduled should contain("Olympia")
+    etc.notScheduled shouldBe Seq("Bastion", "Olympia Zero", "Frames")
     ChainFacts.from(chain("mordor")).chainId shouldBe BigInt(63)
     ChainFacts.from(chain("mordor")).family shouldBe ChainFamily.PoW
   }

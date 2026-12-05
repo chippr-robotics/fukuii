@@ -53,7 +53,6 @@ class CreateErrorPrecedenceSpec extends AnyFlatSpec with Matchers:
     berlinBlockNumber = 0,
     mystiqueBlockNumber = 0,
     spiralBlockNumber = 0,
-    olympiaBlockNumber = 0,
     chainId = ChainId(0x3d)
   )
 

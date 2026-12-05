@@ -23,27 +23,27 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 // scalastyle:off magic.number
-/** EIP-7935: Verify gas limit convergence behavior for the Olympia hard fork.
+/** The miner's gas-limit convergence toward its configured target (`mining.gas-limit-target`), here 60M from 8M, by the
+  * ±1/1024 rule, matching core-geth's CalcGasLimit().
   *
-  * Post-Olympia, the target gas limit increases from 8M to 60M. These tests verify that calculateGasLimit() correctly
-  * converges toward the new target, matching core-geth's CalcGasLimit() and besu's OlympiaTargetingGasLimitCalculator.
+  * Formerly OlympiaGasLimitSpec (EIP-7935's 60M under the Olympia bundle). Spec 032 T042 took EIP-7935 off ETC, so the
+  * target is the operator's; slice 6 retired Olympia and removed the unread `olympia-gas-target`. The convergence
+  * numbers are unchanged: they never depended on the fork block.
   *
   * Cross-client convergence time: 2,055 blocks (~7.4 hours at 13s/block) from 8M to 99% of 60M.
   */
-class OlympiaGasLimitSpec
+class MinerGasLimitConvergenceSpec
     extends AnyFlatSpec
     with Matchers
     with BlockchainConfigBuilder
     with com.chipprbots.ethereum.TestInstanceConfigProvider:
 
-  private val OlympiaTestBlock: BigInt = BigInt(100)
+  private val TestBlock: BigInt = BigInt(100)
 
-  implicit val config: BlockchainConfig = blockchainConfig.withUpdatedForkBlocks(
-    _.copy(olympiaBlockNumber = OlympiaTestBlock, olympiaGasTarget = Some(BigInt(60_000_000)))
-  )
+  implicit val config: BlockchainConfig = blockchainConfig
 
-  private val OlympiaGasTarget = BigInt(60_000_000)
-  private val PreOlympiaGasLimit = BigInt(8_000_000)
+  private val Target60M = BigInt(60_000_000)
+  private val Start8M = BigInt(8_000_000)
   private val GasLimitBoundDivisor = BlockHeaderValidator.GasLimitBoundDivisor
 
   private class TestableGen(target: BigInt)
@@ -91,17 +91,17 @@ class OlympiaGasLimitSpec
         bc: BlockchainConfig
     ): BigInt = calculateGasLimit(parentGas, blockNumber)
 
-  "Olympia gas limit (EIP-7935)" should "converge from pre-Olympia 8M to 60M target" taggedAs (
+  "The miner's gas limit" should "converge from 8M to a 60M target" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
-    val gen = new TestableGen(OlympiaGasTarget)
-    var limit = PreOlympiaGasLimit
-    val threshold = OlympiaGasTarget * 99 / 100
+    val gen = new TestableGen(Target60M)
+    var limit = Start8M
+    val threshold = Target60M * 99 / 100
 
     var blocks = 0
     while limit < threshold && blocks < 200_000 do
-      limit = gen.calcGasLimit(limit, OlympiaTestBlock + blocks)
+      limit = gen.calcGasLimit(limit, TestBlock + blocks)
       blocks += 1
     limit should be >= threshold
     // Must match core-geth: 2,055 blocks
@@ -110,54 +110,54 @@ class OlympiaGasLimitSpec
   }
 
   it should "be stable at 60M target" taggedAs (OlympiaTest, ConsensusTest) in {
-    val gen = new TestableGen(OlympiaGasTarget)
-    gen.calcGasLimit(OlympiaGasTarget, OlympiaTestBlock) shouldBe OlympiaGasTarget
+    val gen = new TestableGen(Target60M)
+    gen.calcGasLimit(Target60M, TestBlock) shouldBe Target60M
   }
 
   it should "respect ±1/1024 per-block bound at 60M" taggedAs (OlympiaTest, ConsensusTest) in {
-    val gen = new TestableGen(OlympiaGasTarget)
-    val maxDelta = PreOlympiaGasLimit / GasLimitBoundDivisor - 1
+    val gen = new TestableGen(Target60M)
+    val maxDelta = Start8M / GasLimitBoundDivisor - 1
 
     // First block adjustment from 8M
-    val next = gen.calcGasLimit(PreOlympiaGasLimit, OlympiaTestBlock)
-    val delta = next - PreOlympiaGasLimit
+    val next = gen.calcGasLimit(Start8M, TestBlock)
+    val delta = next - Start8M
     delta shouldBe maxDelta
     delta shouldBe BigInt(7811) // 8_000_000 / 1024 - 1
   }
 
   it should "decrease from above 60M target" taggedAs (OlympiaTest, ConsensusTest) in {
-    val gen = new TestableGen(OlympiaGasTarget)
+    val gen = new TestableGen(Target60M)
     val aboveTarget = BigInt(80_000_000)
 
-    val next = gen.calcGasLimit(aboveTarget, OlympiaTestBlock)
+    val next = gen.calcGasLimit(aboveTarget, TestBlock)
     next should be < aboveTarget
-    next should be >= OlympiaGasTarget
+    next should be >= Target60M
   }
 
-  it should "apply no Olympia floor when miner config gasLimitTarget is 8M (EIP-7935 off on ETC, spec 032 T042)" taggedAs (
+  it should "apply no 60M floor when the miner's gasLimitTarget is 8M (EIP-7935 off on ETC, spec 032 T042)" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
-    val gen = new TestableGen(PreOlympiaGasLimit)
-    gen.calcGasLimit(PreOlympiaGasLimit, OlympiaTestBlock) shouldBe PreOlympiaGasLimit
+    val gen = new TestableGen(Start8M)
+    gen.calcGasLimit(Start8M, TestBlock) shouldBe Start8M
   }
 
   it should "simulate adversarial 70/30 hashrate split near 60M equilibrium" taggedAs (OlympiaTest, ConsensusTest) in {
-    val honestGen = new TestableGen(OlympiaGasTarget)
+    val honestGen = new TestableGen(Target60M)
     val adversaryGen = new TestableGen(BigInt(30_000_000))
 
-    var limit = PreOlympiaGasLimit
+    var limit = Start8M
     val rng = new scala.util.Random(42)
 
     // Simulate 10,000 blocks with 70% honest (60M) / 30% adversary (30M)
     for i <- 1 to 10_000 do
       limit =
-        if rng.nextInt(100) < 70 then honestGen.calcGasLimit(limit, OlympiaTestBlock + i)
-        else adversaryGen.calcGasLimit(limit, OlympiaTestBlock + i)
+        if rng.nextInt(100) < 70 then honestGen.calcGasLimit(limit, TestBlock + i)
+        else adversaryGen.calcGasLimit(limit, TestBlock + i)
 
     // With 70% honest, should converge near 60M (within 5%)
-    limit should be >= OlympiaGasTarget * 95 / 100
-    limit should be <= OlympiaGasTarget * 105 / 100
-    info(s"70/30 split equilibrium: $limit (${(limit.toDouble / OlympiaGasTarget.toDouble * 100).round}% of 60M)")
+    limit should be >= Target60M * 95 / 100
+    limit should be <= Target60M * 105 / 100
+    info(s"70/30 split equilibrium: $limit (${(limit.toDouble / Target60M.toDouble * 100).round}% of 60M)")
   }
 // scalastyle:on magic.number

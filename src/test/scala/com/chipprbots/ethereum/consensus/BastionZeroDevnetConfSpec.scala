@@ -53,7 +53,6 @@ class BastionZeroDevnetConfSpec extends AnyFlatSpec with Matchers:
     devnet.chainId.value shouldBe BigInt(2215)
     devnet.networkId shouldBe 2215
     devnet.forkBlockNumbers.spiralBlockNumber shouldBe BigInt(0)
-    devnet.forkBlockNumbers.olympiaBlockNumber shouldBe BigInt("1000000000000000000")
     devnet.messConfig.reactivationBlock.forall(_ >= BigInt("1000000000000000000")) shouldBe true
   }
 

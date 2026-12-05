@@ -24,13 +24,17 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
     val forks = ForkBlockNumbers.Empty // only Frontier=0, rest=Long.MaxValue
     val result = MilestoneLog.formatMilestones(forks)
     (result should not).include("Homestead")
-    (result should not).include("Olympia")
+    (result should not).include("London")
   }
 
-  it should "include Olympia when activated" taggedAs UnitTest in {
-    val forks = ForkBlockNumbers.Empty.copy(olympiaBlockNumber = BigInt(30_000_000))
+  it should "include London when activated" taggedAs UnitTest in {
+    val forks = ForkBlockNumbers.Empty.copy(londonBlockNumber = BigInt(12_965_000))
     val result = MilestoneLog.formatMilestones(forks)
-    result should include("Olympia:30000000")
+    result should include("London:12965000")
+  }
+
+  it should "not list the retired Olympia bundle (spec 032 slice 6)" taggedAs UnitTest in {
+    (MilestoneLog.formatMilestones(ForkBlockNumbers.Empty.copy(londonBlockNumber = 0)) should not).include("Olympia")
   }
 
   it should "wrap output in brackets (Besu format)" taggedAs UnitTest in {
@@ -43,16 +47,17 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
   it should "list milestones in order" taggedAs UnitTest in {
     val forks = ForkBlockNumbers.Empty.copy(
       homesteadBlockNumber = BigInt(1_150_000),
-      spiralBlockNumber = BigInt(19_250_000),
-      olympiaBlockNumber = BigInt(30_000_000)
+      berlinBlockNumber = BigInt(12_244_000),
+      spiralBlockNumber = BigInt(19_250_000)
     )
     val result = MilestoneLog.formatMilestones(forks)
     val homesteadIdx = result.indexOf("Homestead")
+    val berlinIdx = result.indexOf("Berlin")
     val spiralIdx = result.indexOf("Spiral")
-    val olympiaIdx = result.indexOf("Olympia")
 
-    homesteadIdx should be < spiralIdx
-    spiralIdx should be < olympiaIdx
+    homesteadIdx should be >= 0
+    homesteadIdx should be < berlinIdx
+    berlinIdx should be < spiralIdx
   }
 
   it should "produce correct milestone output for ETC mainnet" taggedAs UnitTest in {
@@ -82,8 +87,7 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       magnetoBlockNumber = 13_189_133,
       berlinBlockNumber = Long.MaxValue,
       mystiqueBlockNumber = 14_525_000,
-      spiralBlockNumber = 19_250_000,
-      olympiaBlockNumber = Long.MaxValue // not yet scheduled on ETC mainnet
+      spiralBlockNumber = 19_250_000
     )
     val result = MilestoneLog.formatMilestones(forks)
     result should include("Frontier:0")
@@ -134,8 +138,7 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       magnetoBlockNumber = 3_985_893,
       berlinBlockNumber = Long.MaxValue,
       mystiqueBlockNumber = 5_520_000,
-      spiralBlockNumber = 9_957_000,
-      olympiaBlockNumber = Long.MaxValue // not yet activated on Mordor
+      spiralBlockNumber = 9_957_000
     )
     val result = MilestoneLog.formatMilestones(forks)
     result should include("Frontier:0")
@@ -178,8 +181,7 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       magnetoBlockNumber = 13_189_133,
       berlinBlockNumber = 13_189_133,
       mystiqueBlockNumber = 14_525_000,
-      spiralBlockNumber = 19_250_000,
-      olympiaBlockNumber = Long.MaxValue // pending
+      spiralBlockNumber = 19_250_000
     )
     val result = MilestoneLog.formatMilestones(forks)
     result should include("Frontier:0")
@@ -217,12 +219,11 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       "Berlin",
       "London",
       "Mystique",
-      "Spiral",
-      "Olympia"
+      "Spiral"
     )
     named.toMap.apply("Homestead") shouldBe BigInt(1_150_000)
     named.toMap.apply("Spiral") shouldBe BigInt(7)
-    named.toMap.apply("Olympia") shouldBe BigInt(Long.MaxValue)
+    named.toMap.get("Olympia") shouldBe None // retired, spec 032 slice 6
     // formatMilestones is the same list, filtered.
     MilestoneLog.formatMilestones(forks) shouldBe "[Frontier:0, Homestead:1150000, Spiral:7]"
   }

@@ -23,6 +23,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.Config.SyncConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
@@ -39,17 +41,17 @@ import com.chipprbots.ethereum.utils.NetworkType
   *     EIP-7002/7251: "If there is no code at <PREDEPLOY_ADDRESS>, the corresponding block MUST be marked invalid";
   *     fukuii skipped the system call silently.
   *
-  * ETC: spec 032 T042 took EIP-2935 off ETC (no ETC fork carries it), so an Olympia block neither writes nor calls the
-  * history contract, whatever code it holds. The ETC cases are at the end; BlockHashHistorySpec pins the Olympia side.
+  * ETC: spec 032 T042 took EIP-2935 off ETC (no ETC fork carries it), so a block under Bastion and Olympia Zero (the
+  * forks after Spiral; the retired Olympia bundle's block before slice 6) neither writes nor calls the history
+  * contract, whatever code it holds. The ETC cases are at the end; BlockHashHistorySpec pins the ETC side.
   */
 class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
 
   trait TestSetup extends EphemBlockchainTestSetup:
     override lazy val vm: VMImpl = new Mocks.MockVM()
 
-    /** ETH, Prague active from timestamp 0; the ETC Olympia block is far away so its 2935 deployment cannot fire. */
+    /** ETH, Prague active from timestamp 0. */
     implicit override lazy val blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig
-      .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = BigInt("1000000000000000000")))
       .copy(
         networkType = NetworkType.ETH,
         forkTimestamps = ForkTimestamps(pragueTimestamp = Some(0L))
@@ -211,27 +213,33 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
 
   // ── Spec 032 T042: EIP-2935 is off on ETC (before, B-528 ran it at Olympia on ETH Prague's path) ─────────
 
-  /** ETC mainnet as shipped, with a synthetic Olympia block above Spiral, so its opcodes (PUSH0 among them) run. */
-  private val EtcOlympiaAt: BigInt = 25_000_000
-  private lazy val etcOlympia: BlockchainConfig =
-    Config.blockchains.blockchains("etc").withUpdatedForkBlocks(_.copy(olympiaBlockNumber = EtcOlympiaAt))
+  /** ETC mainnet as shipped, with Bastion and Olympia Zero by block above Spiral, so Spiral's opcodes (PUSH0 among
+    * them) and Bastion's run.
+    */
+  private val EtcForksAt: BigInt = 25_000_000
+  private lazy val etcForks: BlockchainConfig =
+    Config.blockchains
+      .blockchains("etc")
+      .copy(etcForkSchedule =
+        EtcForkSchedule(Some(ForkActivation.AtBlock(EtcForksAt)), Some(ForkActivation.AtBlock(EtcForksAt)), None)
+      )
 
   private def rootOf(world: InMemoryWorldStateProxy): ByteString =
     InMemoryWorldStateProxy.persistState(world).stateRootHash
 
-  "EIP-2935 on ETC Olympia (spec 032 T042)" should "leave the canonical contract untouched, where ETH Prague writes it" taggedAs (
+  "EIP-2935 on ETC Bastion + Olympia Zero (spec 032 T042)" should "leave the canonical contract untouched, where ETH Prague writes it" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in new TestSetup:
-    etcOlympia.networkType shouldBe NetworkType.ETC
+    etcForks.networkType shouldBe NetworkType.ETC
     val ethPrague: BlockchainConfig = blockchainConfig.copy(forkTimestamps =
       ForkTimestamps(shanghaiTimestamp = Some(0L), cancunTimestamp = Some(0L), pragueTimestamp = Some(0L))
     )
     val deployed: InMemoryWorldStateProxy = withCode(emptyWorld, HistoryStorageAddress, HistoryStorageCode)
-    Seq(EtcOlympiaAt, EtcOlympiaAt + 1, EtcOlympiaAt + 8191, EtcOlympiaAt + 3 * 8191 + 17).foreach { number =>
+    Seq(EtcForksAt, EtcForksAt + 1, EtcForksAt + 8191, EtcForksAt + 3 * 8191 + 17).foreach { number =>
       val numbered = block.copy(header = block.header.copy(number = BlockNumber(number)))
-      val etc = rootOf(exec.executeBlockTransactions(numbered, deployed)(using etcOlympia).toOption.get.worldState)
+      val etc = rootOf(exec.executeBlockTransactions(numbered, deployed)(using etcForks).toOption.get.worldState)
       val eth = rootOf(exec.executeBlockTransactions(numbered, deployed)(using ethPrague).toOption.get.worldState)
       withClue(s"block $number: ") {
         etc shouldBe rootOf(deployed)
@@ -244,10 +252,10 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
     ConsensusTest,
     OlympiaTest
   ) in new TestSetup:
-    Seq(EtcOlympiaAt, EtcOlympiaAt + 1).foreach { number =>
+    Seq(EtcForksAt, EtcForksAt + 1).foreach { number =>
       val numbered = block.copy(header = block.header.copy(number = BlockNumber(number)))
       val world: InMemoryWorldStateProxy =
-        exec.executeBlockTransactions(numbered, emptyWorld)(using etcOlympia).toOption.get.worldState
+        exec.executeBlockTransactions(numbered, emptyWorld)(using etcForks).toOption.get.worldState
       withClue(s"block $number: ") {
         world.getAccount(HistoryStorageAddress) shouldBe None
         rootOf(world) shouldBe rootOf(emptyWorld)
@@ -264,9 +272,9 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
       "33" + "73" + "ff" * 19 + "fe" + "14" + "6025" + "57" + "600054" + "600052" + "6020" + "6000" + "f3" +
         "5b" + "600035" + "600055" + "00"
     )
-    val numbered: Block = block.copy(header = block.header.copy(number = BlockNumber(EtcOlympiaAt + 4)))
+    val numbered: Block = block.copy(header = block.header.copy(number = BlockNumber(EtcForksAt + 4)))
     val before: InMemoryWorldStateProxy = withCode(emptyWorld, HistoryStorageAddress, custom)
     val after: InMemoryWorldStateProxy =
-      exec.executeBlockTransactions(numbered, before)(using etcOlympia).toOption.get.worldState
+      exec.executeBlockTransactions(numbered, before)(using etcForks).toOption.get.worldState
     after.getStorage(HistoryStorageAddress).load(0) shouldBe BigInt(0)
     rootOf(after) shouldBe rootOf(before)

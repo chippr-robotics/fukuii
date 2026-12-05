@@ -45,17 +45,14 @@ case class BlockchainConfigForEvm(
     berlinBlockNumber: BigInt,
     mystiqueBlockNumber: BigInt,
     spiralBlockNumber: BigInt,
-    olympiaBlockNumber: BigInt,
     chainId: ChainId,
     // Timestamp-based ETH forks (post-merge)
     pragueTimestamp: Option[Long] = None,
     osakaTimestamp: Option[Long] = None,
     bpo1Timestamp: Option[Long] = None,
     bpo2Timestamp: Option[Long] = None,
-    // Network type — true for Ethereum chains, false for Ethereum Classic.
-    // Needed to distinguish ECIP Olympia (enables EIP-7883 MODEXP gas) from ETH London, which until spec 032
-    // FR-008 was configured in olympiaBlockNumber, and which must NOT enable EIP-7883 before Osaka. EvmConfig.forBlock
-    // also picks slot 17 (London or Olympia) by it.
+    // Network type — true for Ethereum chains, false for Ethereum Classic. EvmConfig.forBlock reads it to keep ETH's
+    // timestamp forks and slot 17 (London) off ETC, and the ETC overlays (Bastion, Olympia Zero, Frames) off ETH.
     isEthereum: Boolean = false,
     // EIP-7840 blob schedule and the Cancun activation it starts at (#1637), for BLOBBASEFEE's update fraction.
     // The default is BlockchainConfig's in-code default (go-ethereum's Default*BlobConfig).
@@ -182,7 +179,6 @@ object BlockchainConfigForEvm:
       berlinBlockNumber = forkBlockNumbers.berlinBlockNumber,
       mystiqueBlockNumber = forkBlockNumbers.mystiqueBlockNumber,
       spiralBlockNumber = forkBlockNumbers.spiralBlockNumber,
-      olympiaBlockNumber = forkBlockNumbers.olympiaBlockNumber,
       chainId = chainId,
       pragueTimestamp = forkTimestamps.pragueTimestamp,
       osakaTimestamp = forkTimestamps.osakaTimestamp,

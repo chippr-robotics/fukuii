@@ -2,20 +2,21 @@
 # Writes the configuration of the private ETC-config PoW net (spec 018 C6, T244; gate EG-6 / T258).
 #
 # The net: two or three fukuii miners (real Ethash, the DAG on each miner) plus one core-geth, every ETC fork from
-# Homestead to Spiral active at genesis and Olympia (ECIP-1111/1112/1121/1122) at a block the operator names. Nothing is
-# started here; start.sh starts it.
+# Homestead to Spiral active at genesis, and Bastion and Olympia Zero (spec 032) at blocks the operator names, or never.
+# Nothing is started here; start.sh starts it.
 #
-# The genesis is the core-geth genesis file the operator supplies (--geth-genesis). core-geth's fork keys for Olympia
-# are not known to this repository, so that file is written from core-geth's own Olympia configuration and given here.
+# The genesis is the core-geth genesis file the operator supplies (--geth-genesis). core-geth's fork keys for Bastion
+# and Olympia Zero are not known to this repository, so that file is written from core-geth's own configuration of
+# them and given here. (Before spec 032 slice 6 this net ran the retired Olympia bundle, --olympia-block.)
 # fukuii's genesis is derived from its header fields and allocation, and its fork schedule is written from the flags
 # below. The two clients agree only if both say the same thing: start.sh refuses a net whose genesis hashes differ,
 # and check.sh fails a net whose canonical chains differ (a fork-rule mismatch shows there, at the first block it
 # touches). ETC forks expected in the core-geth file, all at block 0: Homestead, EIP-150, EIP-155/160 (Die Hard),
 # ECIP-1010 pause/ECIP-1041 removal, Atlantis, Agharta, Phoenix, ECIP-1099 (Thanos), Magneto, Mystique, Spiral;
-# ECIP-1017 era rounds equal to --era-duration; Olympia at --olympia-block; the treasury at --treasury-address.
+# ECIP-1017 era rounds equal to --era-duration; Bastion at --bastion-block; Olympia Zero at --olympia-zero-block.
 #
 # Usage: scripts/etc-private-net/init.sh --net-dir DIR --fukuii-jar JAR --geth-bin GETH --geth-genesis FILE \
-#          --olympia-block N --treasury-address 0x... --mess never|N [options]
+#          --bastion-block never|N --olympia-zero-block never|N --treasury-address 0x... --mess never|N [options]
 # Run with --help for every option.
 set -euo pipefail
 
@@ -30,14 +31,17 @@ init.sh: write the private ETC-config PoW net's configuration (nothing is starte
 Required:
   --net-dir DIR             Directory for the net's config, datadirs and logs (created).
   --fukuii-jar PATH         The fukuii assembly jar under test.
-  --geth-bin PATH           The core-geth binary (white-b0x/core-geth main, with Olympia).
-  --geth-genesis FILE       core-geth genesis JSON, written from core-geth's Olympia config (see the header).
-  --olympia-block N         Olympia's activation block. 0 puts the genesis header on HefPostOlympia (base fee in the
-                            genesis); N > 0 exercises the transition. EG-6 names both: run the net once with each.
-  --treasury-address 0x..   ECIP-1112 treasury address; must equal the core-geth genesis's.
-  --mess never|N            ECBP-1100 (MESS) on fukuii: never, or the block it is reactivated at (ECIP-1122 ties
-                            it to Olympia). Required: it must match core-geth's config and this script cannot read
-                            core-geth's key for it. MESS changes which side of a partition wins.
+  --geth-bin PATH           The core-geth binary (white-b0x/core-geth main, with Bastion and Olympia Zero).
+  --geth-genesis FILE       core-geth genesis JSON, written from core-geth's config of those forks (see the header).
+  --bastion-block never|N   Bastion's activation block (spec 032: the EVM set), or never.
+  --olympia-zero-block never|N
+                            Olympia Zero's activation block (the fee market, base fee pinned to 0), or never. 0 puts
+                            the genesis header on HefPostOlympia with a base fee of 0; N > 0 exercises the transition.
+  --treasury-address 0x..   ECIP-1112 treasury address; must equal the core-geth genesis's. Olympia Zero credits it
+                            nothing (the base fee is 0); check.sh asserts its balance does not move.
+  --mess never|N            ECBP-1100 (MESS) on fukuii: never, or the block it is reactivated at (no fork
+                            reactivates it, spec 032 Q3). Required: it must match core-geth's config and this script
+                            cannot read core-geth's key for it. MESS changes which side of a partition wins.
 
 Options:
   --miners 2|3              fukuii miners (default 3).
@@ -59,7 +63,7 @@ Options:
 EOF
 }
 
-NET_DIR_ARG="" FUKUII_JAR="" GETH_BIN="" GETH_GENESIS="" OLYMPIA_BLOCK="" TREASURY=""
+NET_DIR_ARG="" FUKUII_JAR="" GETH_BIN="" GETH_GENESIS="" BASTION_BLOCK="" ZERO_BLOCK="" TREASURY=""
 MINERS=3 GETH_MINES=false HOST=127.0.0.1 BASE_P2P=30400 BASE_RPC=8600 BASE_METRICS=13900
 ERA_DURATION=5000000 MESS="" PATH_LIVE=true DAG_DIR="" JAVA_BIN=java FORCE=false DRY_RUN=false
 declare -A NODE_HOSTS=()
@@ -70,7 +74,9 @@ while [ $# -gt 0 ]; do
     --fukuii-jar) FUKUII_JAR=$2; shift 2 ;;
     --geth-bin) GETH_BIN=$2; shift 2 ;;
     --geth-genesis) GETH_GENESIS=$2; shift 2 ;;
-    --olympia-block) OLYMPIA_BLOCK=$2; shift 2 ;;
+    --bastion-block) BASTION_BLOCK=$2; shift 2 ;;
+    --olympia-zero-block) ZERO_BLOCK=$2; shift 2 ;;
+    --olympia-block) die "--olympia-block is retired with the Olympia bundle (spec 032): use --bastion-block and --olympia-zero-block" ;;
     --treasury-address) TREASURY=$2; shift 2 ;;
     --miners) MINERS=$2; shift 2 ;;
     --geth-mines) GETH_MINES=true; shift ;;
@@ -102,12 +108,14 @@ missing=()
 [ -n "$FUKUII_JAR" ] || missing+=(--fukuii-jar)
 [ -n "$GETH_BIN" ] || missing+=(--geth-bin)
 [ -n "$GETH_GENESIS" ] || missing+=(--geth-genesis)
-[ -n "$OLYMPIA_BLOCK" ] || missing+=(--olympia-block)
+[ -n "$BASTION_BLOCK" ] || missing+=(--bastion-block)
+[ -n "$ZERO_BLOCK" ] || missing+=(--olympia-zero-block)
 [ -n "$TREASURY" ] || missing+=(--treasury-address)
 [ -n "$MESS" ] || missing+=(--mess)
 [ ${#missing[@]} -eq 0 ] || { usage >&2; die "missing required option(s): ${missing[*]}"; }
 
-is_uint "$OLYMPIA_BLOCK" || die "--olympia-block must be a block number, got '$OLYMPIA_BLOCK'"
+[[ $BASTION_BLOCK == never ]] || is_uint "$BASTION_BLOCK" || die "--bastion-block takes never or a block number, got '$BASTION_BLOCK'"
+[[ $ZERO_BLOCK == never ]] || is_uint "$ZERO_BLOCK" || die "--olympia-zero-block takes never or a block number, got '$ZERO_BLOCK'"
 is_addr "$TREASURY" || die "--treasury-address must be a 0x-prefixed 20-byte address, got '$TREASURY'"
 [[ $MINERS == 2 || $MINERS == 3 ]] || die "--miners must be 2 or 3, got '$MINERS'"
 is_uint "$ERA_DURATION" && [ "$ERA_DURATION" -gt 0 ] || die "--era-duration must be a positive integer"
@@ -148,9 +156,12 @@ fi
 for f in difficulty gasLimit timestamp extraData; do
   jq -e --arg f "$f" 'has($f)' "$GETH_GENESIS" >/dev/null || die "--geth-genesis has no '$f'"
 done
-if [ "$OLYMPIA_BLOCK" = 0 ] && ! jq -e 'has("baseFeePerGas")' "$GETH_GENESIS" >/dev/null; then
-  warn "Olympia at 0 and the core-geth genesis has no baseFeePerGas: fukuii then puts 1 gwei in the genesis header;" \
-    "if core-geth puts another value the genesis hashes differ and start.sh refuses the net"
+if [ "$ZERO_BLOCK" = 0 ]; then
+  gbf=$(jq -r '.baseFeePerGas // empty' "$GETH_GENESIS")
+  # fukuii refuses a genesis that declares a non-zero base fee under Olympia Zero at 0 (GenesisDataLoader).
+  if [ -n "$gbf" ] && [ "$(pyexpr 'int(a[0], 0) != 0' "$gbf")" = True ]; then
+    die "--olympia-zero-block 0 pins the genesis base fee to 0, but the core-geth genesis declares baseFeePerGas $gbf"
+  fi
 fi
 alloc_has_treasury=$(jq -r --arg t "$(tr '[:upper:]' '[:lower:]' <<<"${TREASURY#0x}")" \
   '[.alloc // {} | keys[] | ascii_downcase | ltrimstr("0x")] | index($t) != null' "$GETH_GENESIS")
@@ -168,10 +179,16 @@ FUKUII_GENESIS_JSON=$(jq '{
 
 NEVER=1000000000000000000
 if [ "$MESS" = never ]; then MESS_ENABLED=false MESS_AT=$NEVER; else MESS_ENABLED=true MESS_AT=$MESS; fi
+# A fork set to never is left out: spec 032's keys have no sentinel, absent is unscheduled.
+FORK_KEYS=""
+[ "$BASTION_BLOCK" = never ] || FORK_KEYS+="  bastion-block-number = \"$BASTION_BLOCK\""$'\n'
+[ "$ZERO_BLOCK" = never ] || FORK_KEYS+="  olympia-zero-block-number = \"$ZERO_BLOCK\""$'\n'
+FORK_KEYS=${FORK_KEYS%$'\n'}
 CHAIN_CONF=$(
   cat <<EOF
 # GENERATED by scripts/etc-private-net/init.sh — do not edit; re-run init.sh --force.
-# Private ETC-config PoW net (spec 018 C6, T244). Every ETC fork through Spiral at genesis; Olympia at $OLYMPIA_BLOCK.
+# Private ETC-config PoW net (spec 018 C6, T244). Every ETC fork through Spiral at genesis; Bastion at $BASTION_BLOCK,
+# Olympia Zero at $ZERO_BLOCK.
 # The ETH-only forks stay off, as on Mordor (mordor-chain.conf), whose layout this file follows.
 {
   network-type = "etc"
@@ -197,16 +214,13 @@ CHAIN_CONF=$(
   petersburg-block-number = "$NEVER"
   istanbul-block-number = "$NEVER"
   treasury-address = "${TREASURY#0x}"
-  # ECIP-1111 base-fee floor and ECIP-1122 minimum tip: Mordor's and ETC mainnet's values.
-  base-fee-floor = "1000000000"
-  min-tip = "1000000000"
   ecip1099-block-number = "0"
   muir-glacier-block-number = "$NEVER"
   magneto-block-number = "0"
   berlin-block-number = "$NEVER"
   mystique-block-number = "0"
   spiral-block-number = "0"
-  olympia-block-number = "$OLYMPIA_BLOCK"
+$FORK_KEYS
   dao = null
   account-start-nonce = "0"
   custom-genesis-file = "$NET_DIR/chains/$PRIVNET_NAME-genesis.json"
@@ -242,7 +256,7 @@ done
 
 # Coinbases: one address per miner that no one holds a key for and that is no precompile (0x...c0b101 to c0b104), so
 # that check.sh can attribute each block. load.sh moves miner1's coinbase to a keystore account it creates, which funds
-# the transactions the Olympia checks need.
+# the transactions the Olympia Zero checks need.
 coinbase_of() { printf '0x%040x' $((0xc0b100 + $1)); }
 
 NODES_TSV=$'# name\tkind\thost\tp2p_port\trpc_port\tmetrics_port\tmine\tcoinbase'
@@ -342,12 +356,12 @@ NET_ENV=$(
 # GENERATED by scripts/etc-private-net/init.sh — do not edit; re-run init.sh --force.
 CHAIN_ID=$CHAIN_ID
 NETWORK_ID=$NETWORK_ID
-OLYMPIA_BLOCK=$OLYMPIA_BLOCK
+BASTION_BLOCK=$BASTION_BLOCK
+ZERO_BLOCK=$ZERO_BLOCK
 TREASURY=$TREASURY
 ERA_DURATION=$ERA_DURATION
 PATH_LIVE=$PATH_LIVE
 MESS=$MESS
-BASE_FEE_FLOOR=1000000000
 FUKUII_JAR=$(printf '%q' "$FUKUII_JAR")
 GETH_BIN=$(printf '%q' "$GETH_BIN")
 JAVA_BIN=$(printf '%q' "$JAVA_BIN")
@@ -382,5 +396,5 @@ for n in "${NODES[@]}"; do
   [ "$n" = geth ] || { mkdir -p "$DAG_DIR/$n"; fukuii_node_conf "$n" >"$NET_DIR/nodes/$n/node.conf"; }
 done
 
-log "wrote the net to $NET_DIR: ${NODES[*]} (chain id $CHAIN_ID, Olympia at $OLYMPIA_BLOCK, path-live $PATH_LIVE)"
+log "wrote the net to $NET_DIR: ${NODES[*]} (chain id $CHAIN_ID, Bastion at $BASTION_BLOCK, Olympia Zero at $ZERO_BLOCK, path-live $PATH_LIVE)"
 log "next: scripts/etc-private-net/start.sh --net-dir $NET_DIR"

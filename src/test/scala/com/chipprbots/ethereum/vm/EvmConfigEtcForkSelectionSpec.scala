@@ -26,7 +26,6 @@ class EvmConfigEtcForkSelectionSpec extends AnyFunSuite:
     berlinBlockNumber = Long.MaxValue,
     mystiqueBlockNumber = Long.MaxValue,
     spiralBlockNumber = Long.MaxValue,
-    olympiaBlockNumber = Long.MaxValue,
     chainId = ChainId(0x3f)
   )
 

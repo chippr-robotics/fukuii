@@ -68,7 +68,7 @@ private[console] object ForkRows:
   private def title(c: Ctx, chain: ChainFacts, w: Int): AttributedString =
     fit(text(s" Forks (${chain.scheduleLabel})", c.t.healthy.bold()), w, c.g)
 
-  /** ` block 21,884,102 · Spiral since 19,250,000 · Olympia not scheduled on this network`
+  /** ` block 21,884,102 · Spiral since 19,250,000 · Bastion not scheduled on this network`
     *
     * A part that does not fit in `w` columns is left out whole, never cut: half a timestamp reads as another time
     * (B-201). What comes next goes last, after where the chain stands; the fork it is on goes first.

@@ -47,6 +47,5 @@ object MilestoneLog extends Logger:
     // log line leaves it out there, and ChainFacts.byBlock (the TUI's ETC timeline) filters it out by name.
     "London" -> f.londonBlockNumber,
     "Mystique" -> f.mystiqueBlockNumber,
-    "Spiral" -> f.spiralBlockNumber,
-    "Olympia" -> f.olympiaBlockNumber
+    "Spiral" -> f.spiralBlockNumber
   )

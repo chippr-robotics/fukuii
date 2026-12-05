@@ -180,9 +180,9 @@ class ChainIsolationSpec extends AnyFlatSpec with Matchers with TableDrivenPrope
         config.forkBlockNumbers.atlantisBlockNumber.max(1),
         config.forkBlockNumbers.magnetoBlockNumber.max(1),
         BigInt(25_000_000),
-        // The Olympia-era ruleset, at whatever height this chain puts it. Olympia is unscheduled on
-        // every shipped ETC chain, so no fixed height would reach it.
-        config.forkBlockNumbers.olympiaBlockNumber
+        // The top of the block ladder (Spiral), at whatever height this chain puts it. Before spec 032 slice 6 this
+        // probed the retired Olympia bundle's block.
+        config.forkBlockNumbers.spiralBlockNumber
       ).distinct
 
       for

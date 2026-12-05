@@ -75,10 +75,8 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
   /** The hive config as fukuii.sh builds it: Atlantis to Spiral unscheduled. */
   private lazy val hiveAsShipped: BlockchainConfig = hive("")
 
-  /** An ETH config whose ETC block ladder is at genesis, and that reaches Olympia at London. A chain conf can no longer
-    * express the second half (spec 032 FR-008: `olympia-block-number` on an ETH-family chain is London's deprecated
-    * alias, and `olympiaBlockNumber` is always unscheduled there), so it is set in code: the guard must still hold for
-    * a config built that way.
+  /** An ETH config whose ETC block ladder is at genesis. Until spec 032 slice 6 it also reached the retired Olympia
+    * bundle at London, set in code; the ETC ladder now ends at Spiral, which is what the guard must still hold against.
     */
   private lazy val ethWithEtcLadder: BlockchainConfig = hive(
     """atlantis-block-number = 0
@@ -88,7 +86,7 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
       |mystique-block-number = 0
       |spiral-block-number = 0
       |""".stripMargin
-  ).withUpdatedForkBlocks(_.copy(olympiaBlockNumber = LondonBlock))
+  )
 
   private val zero32 = ByteString(new Array[Byte](32))
 
@@ -161,12 +159,11 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
     BlockchainConfigForEvm(ethWithEtcLadder).isEthereum shouldBe true
   }
 
-  "An ETH chain conf" should "leave Olympia unscheduled and put London in london-block-number (spec 032 FR-008)" taggedAs (
+  "An ETH chain conf" should "put London in london-block-number (spec 032 FR-008)" taggedAs (
     UnitTest,
     VMTest
   ) in {
     hiveAsShipped.forkBlockNumbers.londonBlockNumber shouldBe BigInt(LondonBlock)
-    hiveAsShipped.forkBlockNumbers.olympiaBlockNumber shouldBe BigInt(Long.MaxValue)
   }
 
   "The native backends an ETH config needs" should "follow the precompile set: BLS12-381 from Prague, not from London" taggedAs (

@@ -389,17 +389,6 @@ class EthInfoService(
     val istanbulPrecompiles: Map[String, Address] = byzantiumPrecompiles ++ Map(
       "blake2f" -> PrecompiledContracts.Blake2bCompressionAddr
     )
-    val olympiaPrecompiles: Map[String, Address] = istanbulPrecompiles ++ Map(
-      "bls12381G1Add" -> PrecompiledContracts.BlsG1AddAddr,
-      "bls12381G1MultiExp" -> PrecompiledContracts.BlsG1MultiExpAddr,
-      "bls12381G2Add" -> PrecompiledContracts.BlsG2AddAddr,
-      "bls12381G2MultiExp" -> PrecompiledContracts.BlsG2MultiExpAddr,
-      "bls12381Pairing" -> PrecompiledContracts.BlsPairingAddr,
-      "bls12381MapG1" -> PrecompiledContracts.BlsMapG1Addr,
-      "bls12381MapG2" -> PrecompiledContracts.BlsMapG2Addr,
-      "p256Verify" -> PrecompiledContracts.P256VerifyAddr
-    )
-
     // No ETC fork has a system contract: spec 032 T042 took EIP-2935 (Olympia's `historyStorage`) off ETC.
     val noSystemContracts: Map[String, Address] = Map.empty
 
@@ -412,8 +401,7 @@ class EthInfoService(
       ("Phoenix", fbn.phoenixBlockNumber, istanbulPrecompiles, noSystemContracts),
       ("Magneto", fbn.magnetoBlockNumber, istanbulPrecompiles, noSystemContracts),
       ("Mystique", fbn.mystiqueBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Spiral", fbn.spiralBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, noSystemContracts)
+      ("Spiral", fbn.spiralBlockNumber, istanbulPrecompiles, noSystemContracts)
     ).filter(_._2 < Long.MaxValue) // exclude forks not configured
       .sortBy(_._2)
       .distinctBy(_._2) // deduplicate by block number
