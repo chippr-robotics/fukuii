@@ -40,17 +40,21 @@ Update both drafts when:
   ECIP takes one, and results in place of planned tests;
 - the upstream discussion (#593) or PR #592 changes either draft.
 
-## Test gaps to close before submission
+## Test gaps closed before submission
 
-The drafts cite these fukuii tests, but the tests do not yet assert everything the text relies on.
+The drafts cite these fukuii tests. Three did not assert everything the text relies on; they do now (B-713,
+2026-12-05).
 
-- **Case 12 (`BastionOlympiaZeroMatrixSpec` "PR #592 case 12").** Asserts only 8,007,811 valid and 16,000,000
-  invalid. Add the edges 8,007,812 (invalid) and 7,992,189 (valid). `GasLimitValidationSpec` covers the strict bound in
-  general.
-- **Rule 5 (no vault account).** `BastionOlympiaZeroBlockSpec` runs with `treasuryAddress = Address(0)`. Assert that no
-  vault account is created when the shipped treasury address `0xd6165F…0e37` is configured.
-- **`BastionOlympiaZeroMatrixSpec` case-10 test.** Titled "be the shipped ETC config" but copies the config with
-  `Address(0)`; the title is misleading.
+- **Case 12 (`BastionOlympiaZeroMatrixSpec` "PR #592 case 12").** Closed: with parent 8,000,000 and multiplier 1 it
+  asserts 7,992,189 and 8,007,811 valid, 7,992,188 and 8,007,812 invalid, and 16,000,000 invalid, under the conf as
+  shipped and under one that asks for London's doubling. `GasLimitValidationSpec` covers the strict bound in general.
+- **Rule 5 (no vault account).** Closed: `BastionOlympiaZeroBlockSpec` "create no account at the shipped treasury
+  address, and leave a funded one's balance and nonce alone (rule 5)" executes cases 7 and 8 at Zero's fork block with
+  ETC's shipped `treasury-address` (`0xd6165F3aF4281037bce810621F62B43077Fb0e37`) configured: no account exists there
+  afterwards, and where the genesis funds one (balance and nonce set) the account is unchanged. Case 10's test still
+  runs with `treasuryAddress = Address(0)`.
+- **`BastionOlympiaZeroMatrixSpec` case-10 test.** Closed: retitled "load and schedule Zero with the treasury address
+  unset (Address(0))", which is what it does.
 
 Related gaps outside the tests:
 
