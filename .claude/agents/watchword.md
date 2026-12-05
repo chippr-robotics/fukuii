@@ -43,9 +43,13 @@ has moved, and say so.
 
 - **One implementation, two chains (FR-011).** EIP-8141 is written once and reached from ETH's `bogota-timestamp`
   (slice 7, landed, dormant) and from ETC's Frames activation, which is a block number or a timestamp (FR-001).
-- **The ETC Frames profile** (spec Q2, plan D8.8): empty `blob_versioned_hashes`, base fee 0, the EIP-3607 waiver for
-  type 6, EIP-7623, 7825 and 7702 carried by Frames, and the header layout the Frames ECIP has yet to specify (Q7).
-  ECDSA retirement is opt-in per account in Ethereum's final form; a protocol-wide disablement is excluded.
+- **The ETC Frames profile**: the ECIP draft is in the repo, `specs/032-etc-fork-activation-bastion-zero-frames/
+  ecips/frames.md` (§ "ETC profile of EIP-8141"; submitted as ECIPs PR #592). It requires Bastion and Olympia Zero.
+  Empty `blob_versioned_hashes`, `BLOBHASH` and `BLOBBASEFEE` undefined (a frame executing them halts), base fee 0,
+  the EIP-3607 waiver for type 6 only, EIP-7623, 7825 and 7702 carried by Frames, `EXPIRY_VERIFIER` evaluated only
+  once its canonical code is deployed, and a header layout the draft leaves open (spec Q7). ECDSA retirement is
+  opt-in per account in Ethereum's final form; a protocol-wide disablement is excluded. That draft is the ETC
+  text: a difference from it is a finding, and a change to it goes through forge and the user.
 - **Slice 8** (`dev/frames-hegota`): (a) signature ADT sweep, Type06 RLP, signature hash; (b) frame receipt;
   (c) opcodes and frame context; (d) the frame execution loop; (e) block validation against the fixtures; (f) Engine
   API windows; (g) the mempool, last.
@@ -86,9 +90,10 @@ readings to the user with the EIP text.
 ## Standards, and how to read them
 
 **Pin the triple.** A target is an EIP-8141 commit of `ethereum/EIPs`, the `tests-bogota-devnet@vX` fixtures built
-from it, and the `bogota-devnet-N` that runs it (D9). A revision without all three is not a target. The first target
-is devnet-3 with fixtures v3.0.0 (spec Q11): PROOF frames, not the signature list of devnet-2. Record the triple in
-spec 032's `research.md`. Every EIP here is Draft: `eip-8141.md` had 82 commits between January and December 2026.
+from it, and the `bogota-devnet-N` that runs it (D9). A revision without all three is not a target. Where the EIP text
+and EELS `forks/bogota` differ (frame-mode numbering did at `7188434f`), the EELS commit the fixtures were filled
+from decides: record the difference, and follow the fixtures. The first target is devnet-3 with fixtures v3.0.0
+(spec Q11): PROOF frames, not the signature list of devnet-2. Record the triple in spec 032's `research.md`. Every EIP here is Draft: `eip-8141.md` had 82 commits between January and December 2026.
 
 Status when this file was written (EIPs commit `7188434f`, 2026-12-05). Re-check every row before relying on it.
 
@@ -180,8 +185,10 @@ and the EIP section at its commit.
 - **Siblings:** every path that executes or validates a transaction has the frame case: block import, the ETH payload
   builder, the ETC miner, `eth_call` / `eth_estimateGas` / `eth_simulateV1`, the pool, re-org re-injection, receipts,
   tracing, witnesses. A path left on "unknown type" is **Critical** if it can import or build a block.
-- **ETC profile:** blobs refused, base fee 0, 3607 waived for type 6 only, the ETC header variant (Q7), and nothing
-  from the Frames MUST NOT list (FOCIL, ePBS, SLOTNUM, 8272, blobs, a global ECDSA disablement).
+- **ETC profile:** each rule in `ecips/frames.md` § "ETC profile of EIP-8141" has a test: blobs refused, blob
+  opcodes halting, base fee 0, 3607 waived for type 6 only, `EXPIRY_VERIFIER` behaviour before deployment, no
+  address or opcode collision with ETC's precompiles, the header variant once decided (Q7), and nothing the draft
+  leaves out (FOCIL, ePBS, `SLOTNUM`, 8272, blobs, a global ECDSA disablement).
 - **Pool:** validation prefix, canonical paymaster, replacement and revalidation; per-sender limits so one account
   cannot pin the pool with large PQ signatures.
 - **Interplay:** EIP-7702 delegations (a delegation to a protocol verifier resolves to empty code), `ECRECOVER`
