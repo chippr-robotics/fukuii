@@ -13,8 +13,9 @@ import com.chipprbots.ethereum.vm.EvmConfig
 
 /** ETC/ETH fork-dispatch isolation — Constitution Principle I.3–I.5, issue #1404.
   *
-  * Principle I says the two chain families MUST NOT share a dispatch path: ETC uses `OlympiaOpCodes` / `forBlock()`,
-  * ETH uses `OsakaOpCodes` / `forTimestamp()`. Until this spec existed, nothing asserted it.
+  * Principle I says the two chain families MUST NOT share a dispatch path: ETC uses the block-number ladder and its
+  * fork overlays / `forBlock()`, ETH uses `OsakaOpCodes` / `forTimestamp()`. Until this spec existed, nothing asserted
+  * it.
   *
   * What actually protects ETC today is narrower and more fragile than the principle suggests.
   * `EvmConfig.forBlock(blockNumber, timestamp, config)` applies ETH timestamp-fork overrides — Shanghai, Cancun,
@@ -27,9 +28,9 @@ import com.chipprbots.ethereum.vm.EvmConfig
   * directions, over **every** chain in `blockchains.conf` rather than a hardcoded subset, so a chain added tomorrow is
   * covered the day it lands (FR-024).
   *
-  * The naming collision makes the risk easy to miss on review: `EvmConfig.OlympiaOpCodes` is used for ETC's Olympia
-  * fork *and* for ETH's Cancun. Reading the dispatch table is not enough to see the boundary; that is precisely why it
-  * needs a test.
+  * Naming made the risk easy to miss on review: `EvmConfig.OlympiaOpCodes` served ETC's Olympia fork *and* ETH's Cancun
+  * until spec 032 T060 retired Olympia, and `FeeSchedule.OlympiaFeeSchedule` is still ETH Cancun's. Reading the
+  * dispatch table is not enough to see the boundary; that is precisely why it needs a test.
   *
   * This spec asserts over existing configuration and changes no consensus behaviour. If an assertion here ever fails,
   * the config is the bug — route it through `forge` (ETC) or `beacon` (ETH) per the Consensus-Critical Change Protocol.

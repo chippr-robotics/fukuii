@@ -8,15 +8,13 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.ForkTimestamps
 
-import Fixtures.blockchainConfig
-
 /** Tests for EvmConfig.forBlock timestamp-based fork dispatch (ETH/Sepolia path).
   *
   * The 3-arg forBlock overload applies Shanghai/Cancun/Prague/Osaka overrides on top of the block-based config. This
   * spec guards against regressions in that dispatch, including CLZ (0x1e, EIP-7939) which has no other unit test.
   *
-  * ETC chain sanity: OlympiaConfigBuilder uses EtcOlympiaOpCodes — no BLOBHASH/BLOBBASEFEE (ETH-only EIPs), CLZ present
-  * per ECIP-1121.
+  * ETC chain sanity: Bastion + Olympia Zero (EtcBastionZeroOpCodes, the retired Olympia table) — no
+  * BLOBHASH/BLOBBASEFEE (ETH-only EIPs), CLZ present per ECIP-1121.
   */
 class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
 
@@ -39,7 +37,7 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
 
   private def evmAt(ts: Long): EvmConfig = EvmConfig.forBlock(0, Timestamp(ts), baseEthConfig)
 
-  private val configEtcOlympia: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  private val configEtcBastionZero: EvmConfig = Fixtures.bastionZeroConfig
 
   "EvmConfig.forBlock timestamp dispatch" when {
 
@@ -118,17 +116,17 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
     }
   }
 
-  "ETC Olympia (block-based, OlympiaConfigBuilder)" when {
+  "ETC Bastion + Olympia Zero (the overlays on Spiral)" when {
 
-    "using ETC blockchainConfig at Olympia" should {
+    "using ETC blockchainConfig with both overlays" should {
       "not include BLOBHASH (0x49) — EIP-4844 is ETH-only" taggedAs (UnitTest, ConsensusTest) in {
-        configEtcOlympia.byteToOpCode.get(0x49.toByte) shouldBe None
+        configEtcBastionZero.byteToOpCode.get(0x49.toByte) shouldBe None
       }
       "not include BLOBBASEFEE (0x4A) — EIP-7516 is ETH-only" taggedAs (UnitTest, ConsensusTest) in {
-        configEtcOlympia.byteToOpCode.get(0x4a.toByte) shouldBe None
+        configEtcBastionZero.byteToOpCode.get(0x4a.toByte) shouldBe None
       }
       "include CLZ (0x1E) per ECIP-1121" taggedAs (UnitTest, ConsensusTest) in {
-        configEtcOlympia.byteToOpCode.get(0x1e.toByte) shouldBe Some(CLZ)
+        configEtcBastionZero.byteToOpCode.get(0x1e.toByte) shouldBe Some(CLZ)
       }
     }
   }

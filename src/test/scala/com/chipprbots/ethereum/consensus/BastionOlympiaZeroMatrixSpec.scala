@@ -82,7 +82,7 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
         // the precompiles: BLS12-381 at 0x0b-0x11 and P256VERIFY at 0x100 with Bastion, never 0x0a (spec Q9)
         val header = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(n), unixTimestamp = ts)
         PrecompiledContracts.getContracts(evm, header) shouldBe
-          (if bastionOn then PrecompiledContracts.olympiaContracts else PrecompiledContracts.istanbulPhoenixContracts)
+          (if bastionOn then PrecompiledContracts.bastionContracts else PrecompiledContracts.istanbulPhoenixContracts)
         // nothing else moves: switching the two forks' EIPs off again gives Spiral's config
         normalised(withoutForks(evm)) shouldBe normalised(Spiral)
         // the union does not depend on the order the two came in
@@ -294,8 +294,8 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     ConsensusTest
   ) in {
-    // The block-processing half (only sender, coinbase and ommer balances change, and no OLYMPIA SAFETY throw) is
-    // executed in BastionOlympiaZeroBlockSpec. Here: the config loads, with a zero treasury, and schedules Zero.
+    // The block-processing half (only sender, coinbase and ommer balances change, and no TREASURY SAFETY throw,
+    // OLYMPIA SAFETY before spec 032 T060) is executed in BastionOlympiaZeroBlockSpec. Here: the config loads, with a zero treasury, and schedules Zero.
     val unset = zeroByBlock.copy(treasuryAddress = Address(0))
     unset.isPinnedZeroBaseFee shouldBe true
     unset.isFeeMarketActive(forkBlock, Timestamp(T0)) shouldBe true

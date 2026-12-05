@@ -26,6 +26,7 @@ import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransaction
 import com.chipprbots.ethereum.rlp.encode as rlpEncode
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** execution-apis `testing_*` namespace.
   *
@@ -509,7 +510,9 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
   private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
-      initBlockchainConfig.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = BigInt(0)))
+      initBlockchainConfig
+        .copy(networkType = NetworkType.ETH)
+        .withUpdatedForkBlocks(_.copy(londonBlockNumber = BigInt(0)))
 
     // REAL validators, not ScenarioSetup's MockValidatorsAlwaysSucceed. The whole point of the
     // invalid-transaction cases is that signed-transaction validation (nonce, funds, signature)

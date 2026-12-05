@@ -51,6 +51,22 @@ import com.chipprbots.ethereum.vm.OpCodes
   */
 class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
 
+  /** The ETH-shaped Olympia opcode list as `OpCodes.OlympiaOpCodes` once defined it (Spiral + CLZ, BASEFEE, BLOBHASH,
+    * BLOBBASEFEE, TLOAD, TSTORE, MCOPY): the overlay whose CLZ leaked into Cancun. Main code dropped it with Olympia
+    * (spec 032 slice 6); kept here, verbatim, so the regression it reproduces stays reproduced.
+    */
+  private val OldOlympiaOpCodes: EvmConfig.OpCodeList =
+    EvmConfig.OpCodeList(
+      com.chipprbots.ethereum.vm.CLZ :: (List(
+        com.chipprbots.ethereum.vm.BASEFEE,
+        com.chipprbots.ethereum.vm.BLOBHASH,
+        com.chipprbots.ethereum.vm.BLOBBASEFEE,
+        com.chipprbots.ethereum.vm.TLOAD,
+        com.chipprbots.ethereum.vm.TSTORE,
+        com.chipprbots.ethereum.vm.MCOPY
+      ) ++ OpCodes.SpiralOpCodes)
+    )
+
   private val setup: TestSetup = new TestSetup {}
 
   private def addr(hex: String): Address = Address(ByteString(Hex.decode(hex)))
@@ -281,7 +297,7 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
       VMTest,
       ConsensusTest
     ) in {
-      val delta = vmGasUsed(cancunHeader, cancunConfig, EvmConfig.OlympiaOpCodes) -
+      val delta = vmGasUsed(cancunHeader, cancunConfig, OldOlympiaOpCodes) -
         vmGasUsed(cancunHeader, cancunConfig, EvmConfig.CancunOpCodes)
       delta shouldBe BigInt(-49898)
     }
@@ -302,7 +318,7 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
   "the ETH-only opcode tables" must {
 
     "leave Osaka's table exactly as it was (the old OlympiaOpCodes set)" taggedAs (UnitTest, VMTest, ConsensusTest) in {
-      EvmConfig.OsakaOpCodes.byteToOpCode shouldBe EvmConfig.OlympiaOpCodes.byteToOpCode
+      EvmConfig.OsakaOpCodes.byteToOpCode shouldBe OldOlympiaOpCodes.byteToOpCode
     }
 
     "differ from their predecessor by exactly the fork's EIPs" taggedAs (UnitTest, VMTest, ConsensusTest) in {

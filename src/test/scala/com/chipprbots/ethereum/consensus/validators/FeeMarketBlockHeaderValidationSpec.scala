@@ -20,8 +20,13 @@ import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.NetworkType
 
-/** Tests that BlockHeaderValidatorSkeleton enforces extraFields and baseFee at the Olympia fork boundary.
+/** Tests that BlockHeaderValidatorSkeleton enforces extraFields and a computed (EIP-1559) baseFee at the fee market's
+  * activation boundary. Formerly OlympiaBlockHeaderValidationSpec, keyed on ETC's retired `olympia-block-number`; since
+  * spec 032 T060 the only fee market with a computed base fee is ETH's London, so it runs on an ETH-family config with
+  * London's one-shot elasticity off (Olympia Zero's pinned base fee and multiplier 1 are
+  * BastionOlympiaZeroMatrixSpec's).
   *
   * Uses [[DifficultyAgnosticValidator]] (PoW mocked, difficulty calculator pinned to 0) with difficulty=0 headers to
   * isolate the fork-gating logic. This spec used to rely on MockedPowBlockHeaderValidator treating difficulty 0 as
@@ -29,11 +34,10 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * (a zero-difficulty PoW header is invalid, core-geth errInvalidDifficulty), so the isolation is made explicit here.
   * No assertion changed.
   *
-  * Gas limit: standard ±1/1024 per block applies at ALL blocks including the Olympia activation. ETC Olympia converges
-  * 8M → 60M gradually over ~2,055 blocks; there is no one-shot doubling at activation.
+  * Gas limit: standard ±1/1024 per block applies at ALL blocks including the activation (elasticity pinned to None).
   */
 // scalastyle:off magic.number
-class OlympiaBlockHeaderValidationSpec
+class FeeMarketBlockHeaderValidationSpec
     extends AnyWordSpec
     with Matchers
     with BlockchainConfigBuilder
@@ -42,18 +46,16 @@ class OlympiaBlockHeaderValidationSpec
   private val olympiaBlock: BigInt = BigInt(100)
 
   // olympiaGasLimitElasticity pinned to None ON PURPOSE rather than inherited from the parse
-  // default: this suite asserts ETC gas-limit behaviour, where the standard +/-1/1024 window
-  // applies at EVERY block including the Olympia activation block. Some(2) would move the
-  // window to be centred on 2x the parent at that one block.
-  implicit val config: BlockchainConfig = blockchainConfig.withUpdatedForkBlocks(
-    _.copy(olympiaBlockNumber = olympiaBlock, olympiaGasLimitElasticity = None)
-  )
+  // default: this suite asserts the standard +/-1/1024 window at EVERY block including the
+  // activation block. Some(2) (London's) would move the window to be centred on 2x the parent
+  // at that one block; OlympiaGasLimitElasticitySpec covers that.
+  implicit val config: BlockchainConfig = blockchainConfig
+    .copy(networkType = NetworkType.ETH)
+    .withUpdatedForkBlocks(_.copy(londonBlockNumber = olympiaBlock, olympiaGasLimitElasticity = None))
 
   // ETH / Hive regime: baseFeeFloor = 0 (Big0). Under this floor the EIP-1559 decrease-branch
   // off-by-one becomes observable end-to-end through header validation.
-  private val configFloorZero: BlockchainConfig = blockchainConfig
-    .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = olympiaBlock, olympiaGasLimitElasticity = None))
-    .copy(baseFeeFloor = BigInt(0))
+  private val configFloorZero: BlockchainConfig = config.copy(baseFeeFloor = BigInt(0))
 
   private val InitialBaseFee: BigInt = BaseFeeCalculator.InitialBaseFee
   private val baseExtraData: ByteString = ByteString("test".getBytes)
@@ -89,7 +91,7 @@ class OlympiaBlockHeaderValidationSpec
   private def validate(header: BlockHeader, parent: BlockHeader) =
     DifficultyAgnosticValidator.validate(header, parent)
 
-  "OlympiaBlockHeaderValidation" when {
+  "FeeMarketBlockHeaderValidation" when {
 
     "block is pre-Olympia" should {
       "accept a header with HefEmpty" taggedAs (UnitTest, OlympiaTest, ConsensusTest) in {

@@ -18,37 +18,41 @@ import Fixtures.blockchainConfig
 
 /** Tests for EIP-3198: BASEFEE opcode (0x48) https://eips.ethereum.org/EIPS/eip-3198
   *
-  * BASEFEE pushes the current block's baseFee onto the stack. Returns 0 if baseFee is not set (pre-Olympia blocks).
+  * BASEFEE pushes the current block's baseFee onto the stack. Returns 0 if baseFee is not set (pre-Olympia Zero
+  * blocks).
+  *
+  * Spec 032 slice 6: this was OlympiaBaseFeeOpcodeSpec, run on the retired Olympia bundle; Olympia Zero carries the EIP
+  * now.
   */
-class OlympiaBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
+class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
-  val configPreOlympia: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configOlympia: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  val configPreZero: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
+  val configZero: EvmConfig = Fixtures.olympiaZeroConfig
 
   object fxt:
     val ownerAddr: Address = Address(0xcafe)
     val callerAddr: Address = Address(0xca11)
 
-    val headerPreOlympia: BlockHeader =
+    val headerPreZero: BlockHeader =
       BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.SpiralBlockNumber))
 
     val baseFeeValue: BigInt = BigInt(7)
 
     val headerWithBaseFee: BlockHeader =
       BlockFixtures.ValidBlock.header.copy(
-        number = BlockNumber(Fixtures.OlympiaBlockNumber),
+        number = BlockNumber(Fixtures.PostSpiralBlockNumber),
         extraFields = HefPostOlympia(baseFeeValue)
       )
 
     val headerWithLargeBaseFee: BlockHeader =
       BlockFixtures.ValidBlock.header.copy(
-        number = BlockNumber(Fixtures.OlympiaBlockNumber),
+        number = BlockNumber(Fixtures.PostSpiralBlockNumber),
         extraFields = HefPostOlympia(BigInt("1000000000")) // 1 Gwei
       )
 
     val headerWithZeroBaseFee: BlockHeader =
       BlockFixtures.ValidBlock.header.copy(
-        number = BlockNumber(Fixtures.OlympiaBlockNumber),
+        number = BlockNumber(Fixtures.PostSpiralBlockNumber),
         extraFields = HefPostOlympia(BigInt(0))
       )
 
@@ -101,10 +105,10 @@ class OlympiaBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
   "BASEFEE opcode" when {
 
-    "Olympia fork is active" should {
+    "Olympia Zero fork is active" should {
 
       "push baseFee value onto the stack" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFee.code, headerWithBaseFee, configOlympia)
+        val context = createContext(codeBaseFee.code, headerWithBaseFee, configZero)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -113,7 +117,7 @@ class OlympiaBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
       }
 
       "return correct baseFee value (7 wei)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFeeToMemory.code, headerWithBaseFee, configOlympia)
+        val context = createContext(codeBaseFeeToMemory.code, headerWithBaseFee, configZero)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -121,7 +125,7 @@ class OlympiaBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
       }
 
       "return zero when baseFee is zero" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFeeToMemory.code, headerWithZeroBaseFee, configOlympia)
+        val context = createContext(codeBaseFeeToMemory.code, headerWithZeroBaseFee, configZero)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -129,7 +133,7 @@ class OlympiaBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
       }
 
       "handle large baseFee values (1 Gwei)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFee.code, headerWithLargeBaseFee, configOlympia)
+        val context = createContext(codeBaseFee.code, headerWithLargeBaseFee, configZero)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -137,7 +141,7 @@ class OlympiaBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
       }
 
       "be usable in arithmetic operations" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFeeDouble.code, headerWithBaseFee, configOlympia)
+        val context = createContext(codeBaseFeeDouble.code, headerWithBaseFee, configZero)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -145,38 +149,38 @@ class OlympiaBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
       }
 
       "cost G_base gas (2)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFee.code, headerWithBaseFee, configOlympia)
+        val context = createContext(codeBaseFee.code, headerWithBaseFee, configZero)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
-        val expectedGas = configOlympia.feeSchedule.G_base // BASEFEE = G_base
+        val expectedGas = configZero.feeSchedule.G_base // BASEFEE = G_base
         val gasUsed = context.startGas - result.gasRemaining
 
         gasUsed shouldEqual expectedGas
       }
     }
 
-    "pre-Olympia (baseFee not in header)" should {
+    "pre-Olympia Zero (baseFee not in header)" should {
 
       "not be recognized as valid opcode" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        // Pre-Olympia config does NOT include BASEFEE in the opcode list
-        val context = createContext(codeBaseFee.code, headerPreOlympia, configPreOlympia)
+        // Pre-Olympia Zero config does NOT include BASEFEE in the opcode list
+        val context = createContext(codeBaseFee.code, headerPreZero, configPreZero)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
-        // BASEFEE (0x48) should be treated as invalid opcode pre-Olympia
+        // BASEFEE (0x48) should be treated as invalid opcode pre-Olympia Zero
         result.error shouldBe Some(InvalidOpCode(0x48.toByte))
       }
     }
 
     "opcode list configuration" should {
 
-      "include BASEFEE in Olympia opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configOlympia.byteToOpCode.get(0x48.toByte) shouldBe Some(BASEFEE)
+      "include BASEFEE in Olympia Zero opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+        configZero.byteToOpCode.get(0x48.toByte) shouldBe Some(BASEFEE)
       }
 
       "not include BASEFEE in Spiral opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configPreOlympia.byteToOpCode.get(0x48.toByte) shouldBe None
+        configPreZero.byteToOpCode.get(0x48.toByte) shouldBe None
       }
     }
   }

@@ -18,8 +18,9 @@ import com.chipprbots.ethereum.utils.ForkTimestamps
 
 import Fixtures.blockchainConfig
 
-/** EIP-7702 delegation designators (0xef0100 ++ address) are followed only once EIP-7702 is active: Olympia on ETC
-  * (block number), Prague on ETH (timestamp) — the forks that admit Type-4 transactions.
+/** EIP-7702 delegation designators (0xef0100 ++ address) are followed only once EIP-7702 is active: Prague on ETH
+  * (timestamp), the fork that admits Type-4 transactions. On ETC no fork carries it until Frames (spec 032 Q2, T086):
+  * Bastion and Olympia Zero leave it off (the retired Olympia carried it until T060).
   *
   * Before that, 0xef0100-prefixed code is ordinary bytecode and 0xEF is an undefined opcode. This matters on ETC
   * mainnet: before Mystique (EIP-3541) anyone could deploy a 23-byte contract starting 0xef0100, and core-geth — which
@@ -143,7 +144,7 @@ class Eip7702DelegationGateSpec extends AnyWordSpec with Matchers:
     direct.gasRemaining shouldBe 0
     direct.world.getStorage(designatorAddr).load(1) shouldBe 0
 
-  private def assertFollowed(config: EvmConfig, blockNumber: BigInt, ts: Long = 0L): Unit =
+  private def assertFollowed(config: EvmConfig, blockNumber: BigInt, ts: Long): Unit =
     config.eip7702Enabled shouldBe true
 
     val (success, slot1, gasUsed, accessed) = callVia(designatorAddr, config, blockNumber, ts)
@@ -167,15 +168,20 @@ class Eip7702DelegationGateSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "Spiral (last fork before Olympia)" should {
+    "Spiral (last fork before Bastion and Olympia Zero)" should {
       "execute 0xef0100 code as INVALID, not as a delegation" taggedAs (UnitTest, VMTest, ConsensusTest) in {
         assertInert(EvmConfig.forBlock(Fixtures.SpiralBlockNumber, blockchainConfig), Fixtures.SpiralBlockNumber)
       }
     }
 
-    "Olympia (ECIP-1121 activates EIP-7702)" should {
-      "follow the delegation" taggedAs (UnitTest, VMTest, ConsensusTest, OlympiaTest) in {
-        assertFollowed(EvmConfig.forBlock(Fixtures.OlympiaBlockNumber, blockchainConfig), Fixtures.OlympiaBlockNumber)
+    "Bastion + Olympia Zero (EIP-7702 waits for Frames)" should {
+      "execute 0xef0100 code as INVALID, not as a delegation" taggedAs (
+        UnitTest,
+        VMTest,
+        ConsensusTest,
+        OlympiaTest
+      ) in {
+        assertInert(Fixtures.bastionZeroConfig, Fixtures.PostSpiralBlockNumber)
       }
     }
   }

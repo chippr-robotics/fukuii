@@ -32,14 +32,15 @@ class PendingBlockForkPointSpec extends AnyFlatSpec with Matchers:
   private def shipped(name: String): BlockchainConfig =
     BlockchainConfig.fromRawConfig(shippedRoot.getConfig(s"fukuii.blockchains.$name"))
 
-  private val OlympiaAt: BigInt = 30_000_000
+  private val ZeroAt: BigInt = 30_000_000
   private val BastionTime: Long = 1_900_000_000L
-
-  private lazy val mordorOlympia: BlockchainConfig =
-    shipped("mordor").withUpdatedForkBlocks(_.copy(olympiaBlockNumber = OlympiaAt))
 
   private def withSchedule(cfg: BlockchainConfig, schedule: EtcForkSchedule): BlockchainConfig =
     cfg.copy(etcForkSchedule = schedule)
+
+  /** Mordor with Olympia Zero, ETC's fee market, at block `ZeroAt`. */
+  private lazy val mordorZero: BlockchainConfig =
+    withSchedule(shipped("mordor"), EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(ZeroAt))))
 
   private def header(number: BigInt, time: Long, baseFee: Option[BigInt] = None): BlockHeader =
     Fixtures.Blocks.ValidBlock.header.copy(
@@ -94,10 +95,10 @@ class PendingBlockForkPointSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     OlympiaTest
   ) in {
-    given BlockchainConfig = mordorOlympia
-    TxAdmission.typeRejection(dynamicFeeTx, header(OlympiaAt - 2, 0)) shouldBe
-      Some(TxAdmission.Rejection.TypeNotSupported(2, "Olympia"))
-    TxAdmission.typeRejection(dynamicFeeTx, header(OlympiaAt - 1, 0)) shouldBe None
+    given BlockchainConfig = mordorZero
+    TxAdmission.typeRejection(dynamicFeeTx, header(ZeroAt - 2, 0)) shouldBe
+      Some(TxAdmission.Rejection.TypeNotSupported(2, "Olympia Zero"))
+    TxAdmission.typeRejection(dynamicFeeTx, header(ZeroAt - 1, 0)) shouldBe None
   }
 
   it should "keep ETH's head rule: type 2 waits until the head is London's block" taggedAs (UnitTest, OlympiaTest) in {
@@ -113,11 +114,13 @@ class PendingBlockForkPointSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     OlympiaTest
   ) in {
-    given cfg: BlockchainConfig = mordorOlympia
-    val head = header(OlympiaAt - 1, 0)
+    given cfg: BlockchainConfig = mordorZero
+    val head = header(ZeroAt - 1, 0)
+    // Olympia Zero pins the fork block's base fee at 0: a base fee all the same, where the block before has none
     ForkPoint.admissionBaseFee(head) shouldBe Some(BaseFeeCalculator.calcBaseFee(head, cfg))
-    ForkPoint.admissionBaseFee(header(OlympiaAt - 2, 0)) shouldBe None
-    ForkPoint.admissionBaseFee(header(OlympiaAt + 5, 0, Some(BigInt(7)))) shouldBe Some(BigInt(7))
+    ForkPoint.admissionBaseFee(head) shouldBe Some(BaseFeeCalculator.PinnedZeroBaseFee)
+    ForkPoint.admissionBaseFee(header(ZeroAt - 2, 0)) shouldBe None
+    ForkPoint.admissionBaseFee(header(ZeroAt + 5, 0, Some(BigInt(7)))) shouldBe Some(BigInt(7))
   }
 
   it should "be the head's base fee on ETH, and none for a pre-London head" taggedAs (UnitTest, OlympiaTest) in {
@@ -127,30 +130,34 @@ class PendingBlockForkPointSpec extends AnyFlatSpec with Matchers:
     ForkPoint.admissionBaseFee(header(london, 0, Some(BigInt(10)))) shouldBe Some(BigInt(10))
   }
 
-  "TxAdmission.tipRejection" should "apply ETC's fee-market floor from the head one block before the activation" taggedAs (
+  // Spec 032 T060: ECIP-1122's minimum tip is not in force on ETC, so the floor at the fork block is the same 1 wei the
+  // pool applies before it, measured against the fork block's pinned base fee of 0.
+  "TxAdmission.tipRejection" should "apply ETC's 1 wei floor against the fork block's base fee from the head one block before" taggedAs (
     UnitTest,
     OlympiaTest
   ) in {
-    given cfg: BlockchainConfig = mordorOlympia
-    // A legacy tx paying exactly the fork block's base fee: its tip there is 0, below the floor.
-    val head = header(OlympiaAt - 1, 0)
-    val price = BaseFeeCalculator.calcBaseFee(head, cfg)
-    val tx = LegacyTransaction(0, GasPrice(price), GasAmount(21000), Some(Address(1)), 0, ByteString.empty)
-    TxAdmission.tipRejection(tx, Some(head)) shouldBe Some(TxAdmission.Rejection.TipBelowMinimum(0, cfg.minTip))
+    given cfg: BlockchainConfig = mordorZero.copy(minTip = BigInt(1_000_000_000))
+    val head = header(ZeroAt - 1, 0)
+    def legacy(price: BigInt) =
+      LegacyTransaction(0, GasPrice(price), GasAmount(21000), Some(Address(1)), 0, ByteString.empty)
+    TxAdmission.tipRejection(legacy(1), Some(head)) shouldBe None
+    TxAdmission.tipRejection(legacy(0), Some(head)) shouldBe Some(TxAdmission.Rejection.TipBelowMinimum(0, 1))
     // Two blocks before, the next block is still before the fee market: the 1 wei floor on the whole gas price.
-    TxAdmission.tipRejection(tx, Some(header(OlympiaAt - 2, 0))) shouldBe None
+    TxAdmission.tipRejection(legacy(1), Some(header(ZeroAt - 2, 0))) shouldBe None
+    TxAdmission.tipRejection(legacy(0), Some(header(ZeroAt - 2, 0))) shouldBe
+      Some(TxAdmission.Rejection.TipBelowMinimum(0, 1))
   }
 
   "TxDefaults.setFeeDefaults" should "fill 1559 fees on ETC from the head one block before the fee market" taggedAs (
     UnitTest,
     RPCTest
   ) in {
-    val cfg = mordorOlympia
-    val head = header(OlympiaAt - 1, 0)
+    val cfg = mordorZero
+    val head = header(ZeroAt - 1, 0)
     val fork = BaseFeeCalculator.calcBaseFee(head, cfg)
     TxDefaults.setFeeDefaults(TxArgs(), env(head, cfg)) shouldBe
       Right(TxArgs(maxFeePerGas = Some(fork * 2 + 42), maxPriorityFeePerGas = Some(BigInt(42))))
-    TxDefaults.setFeeDefaults(TxArgs(), env(header(OlympiaAt - 2, 0), cfg)) shouldBe
+    TxDefaults.setFeeDefaults(TxArgs(), env(header(ZeroAt - 2, 0), cfg)) shouldBe
       Right(TxArgs(gasPrice = Some(GasPrice(42))))
   }
 

@@ -68,9 +68,10 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
         config.networkType shouldBe NetworkType.ETC
         config.forkBlockNumbers.olympiaBlockNumber shouldBe Sentinel
         config.forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
-        // The ETC arm is today's olympia-block-number predicate, nothing else (slice 4 moves it to Olympia Zero).
+        // The ETC arm is Olympia Zero's activation, nothing else (spec 032 T060 retired Olympia's arm): unscheduled.
         config.isFeeMarketActive(Sentinel - 1, T0) shouldBe false
-        config.isFeeMarketActive(Sentinel, T0) shouldBe true
+        config.isFeeMarketActive(Sentinel, T0) shouldBe false
+        config.isFeeMarketActive(BigInt(Long.MaxValue), Timestamp(Long.MaxValue)) shouldBe false
       }
     }
   }
@@ -172,23 +173,28 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   private val ethInCode: BlockchainConfig = shippedChain("eth").withUpdatedForkBlocks(
     _.copy(londonBlockNumber = 10, olympiaBlockNumber = 0)
   )
-  private val etcInCode: BlockchainConfig = shippedChain("etc").withUpdatedForkBlocks(
-    _.copy(olympiaBlockNumber = 10, londonBlockNumber = 0)
-  )
+  private val etcInCode: BlockchainConfig = shippedChain("etc")
+    .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0, londonBlockNumber = 0))
+    .copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(10))))
 
   "isFeeMarketActive" should "read London on ETH, whatever olympiaBlockNumber holds" taggedAs (UnitTest) in {
     ethInCode.isFeeMarketActive(9, T0) shouldBe false
     ethInCode.isFeeMarketActive(10, T0) shouldBe true
   }
 
-  it should "read Olympia on ETC, whatever londonBlockNumber holds" taggedAs (UnitTest) in {
+  it should "read Olympia Zero on ETC, whatever londonBlockNumber and olympiaBlockNumber hold" taggedAs (UnitTest) in {
     etcInCode.isFeeMarketActive(9, T0) shouldBe false
     etcInCode.isFeeMarketActive(10, T0) shouldBe true
   }
 
-  it should "not read the timestamp in this slice (block forks on both families)" taggedAs (UnitTest) in {
+  it should "read Olympia Zero's timestamp on ETC when it activates by time, and no timestamp on ETH" taggedAs (
+    UnitTest
+  ) in {
     ethInCode.isFeeMarketActive(9, Timestamp(-1L)) shouldBe false
-    etcInCode.isFeeMarketActive(10, T0) shouldBe true
+    val byTime =
+      etcInCode.copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtTimestamp(1000L))))
+    byTime.isFeeMarketActive(10, Timestamp(999L)) shouldBe false
+    byTime.isFeeMarketActive(10, Timestamp(1000L)) shouldBe true
   }
 
   // ── EvmConfig's slot 17 by chain family (T023) ──────────────────────────────
@@ -199,10 +205,13 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     EvmConfig.forBlock(12_965_000, eth).opCodeList shouldBe EvmConfig.LondonOpCodes
   }
 
-  it should "take Olympia's builder at Olympia on an ETC conf" taggedAs (UnitTest, VMTest) in {
-    val etc = BlockchainConfigForEvm(shippedChain("etc").withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 30_000_000)))
-    EvmConfig.forBlock(29_999_999, etc).opCodeList shouldBe EvmConfig.SpiralOpCodes
-    EvmConfig.forBlock(30_000_000, etc).opCodeList shouldBe EvmConfig.EtcOlympiaOpCodes
+  it should "take no slot-17 builder on an ETC conf: the ETC ladder ends at Spiral (spec 032 T060)" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val etc = BlockchainConfigForEvm(shippedChain("etc"))
+    EvmConfig.forBlock(19_250_000, etc).opCodeList shouldBe EvmConfig.SpiralOpCodes
+    EvmConfig.forBlock(30_000_000, etc).opCodeList shouldBe EvmConfig.SpiralOpCodes
   }
 
   it should "choose by network type, not by where Spiral sits" taggedAs (UnitTest, VMTest) in {
@@ -210,6 +219,7 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     // before London, and London for an ETC config with Spiral after Olympia. No shipped conf is either shape.
     val ethSpiralFirst = BlockchainConfigForEvm(ethInCode.withUpdatedForkBlocks(_.copy(spiralBlockNumber = 0)))
     EvmConfig.forBlock(10, ethSpiralFirst).opCodeList shouldBe EvmConfig.LondonOpCodes
-    val etcSpiralLate = BlockchainConfigForEvm(etcInCode) // shipped Spiral (19,250,000) after Olympia at 10
-    EvmConfig.forBlock(10, etcSpiralLate).opCodeList shouldBe EvmConfig.EtcOlympiaOpCodes
+    // an ETC config with London at genesis: London's builder is never taken on ETC
+    val etcWithLondon = BlockchainConfigForEvm(etcInCode) // shipped Spiral (19,250,000)
+    EvmConfig.forBlock(10, etcWithLondon).opCodeList should not be EvmConfig.LondonOpCodes
   }

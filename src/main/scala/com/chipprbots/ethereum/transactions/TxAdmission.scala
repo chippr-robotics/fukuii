@@ -38,8 +38,9 @@ import com.chipprbots.ethereum.vm.EvmConfig
   *
   *   - ETH: 0x1 from Berlin (`berlinBlockNumber`), 0x2 from London (`londonBlockNumber`; hive maps HIVE_FORK_LONDON
   *     onto it), 0x3 from Cancun and 0x4 from Prague (timestamps).
-  *   - ETC: 0x1 from Magneto (ETC's Berlin, EIP-2930), 0x2 and 0x4 from Olympia (ECIP-1111 / ECIP-1121), 0x3 never (ETC
-  *     schedules no Cancun). With Olympia unscheduled, ETC and Mordor accept 0x0 and 0x1 only.
+  *   - ETC: 0x1 from Magneto (ETC's Berlin, EIP-2930), 0x2 from Olympia Zero (ECIPs PR #592), 0x3 never (ETC schedules
+  *     no Cancun), 0x4 never yet: EIP-7702 belongs to Frames (spec 032 Q2), which gates nothing until slice 8 (T086).
+  *     With Olympia Zero unscheduled, ETC and Mordor accept 0x0 and 0x1 only.
   *
   * The caller names the point (spec 032 FR-005): a block's own ([[ForkPoint.of]]) for a block that exists or is being
   * built, and [[ForkPoint.admission]] for the pool and the RPCs that build a transaction for the chain head. That is
@@ -59,11 +60,11 @@ object TxTypeGate:
         if isEth then Option.unless(number >= forks.berlinBlockNumber)("Berlin")
         else Option.unless(number >= forks.magnetoBlockNumber.min(forks.berlinBlockNumber))("Magneto")
       case _: TransactionWithDynamicFee =>
-        Option.unless(cfg.isFeeMarketActive(number, timestamp))(if isEth then "London" else "Olympia")
+        Option.unless(cfg.isFeeMarketActive(number, timestamp))(if isEth then "London" else "Olympia Zero")
       case _: BlobTransaction => Option.unless(cfg.isCancunTimestamp(timestamp))("Cancun")
       case _: SetCodeTransaction =>
         if isEth then Option.unless(cfg.isPragueTimestamp(timestamp))("Prague")
-        else Option.unless(number >= forks.olympiaBlockNumber)("Olympia")
+        else Some("Frames") // EIP-7702 is Frames' (spec 032 Q2, T086); until slice 8 no ETC fork carries it
 
   /** The transaction types active at `at`, as type bytes (0 = legacy). */
   def activeTypes(at: ForkPoint)(using cfg: BlockchainConfig): Set[Byte] =
@@ -75,7 +76,7 @@ object TxTypeGate:
       else number >= forks.magnetoBlockNumber.min(forks.berlinBlockNumber)
     val type2 = cfg.isFeeMarketActive(number, timestamp)
     val type3 = cfg.isCancunTimestamp(timestamp)
-    val type4 = if isEth then cfg.isPragueTimestamp(timestamp) else number >= forks.olympiaBlockNumber
+    val type4 = isEth && cfg.isPragueTimestamp(timestamp)
     Set(
       Some(0.toByte),
       Option.when(type1)(Transaction.Type01),
@@ -107,7 +108,7 @@ object TxAdmission:
     case InitCodeTooLarge(size: BigInt, limit: BigInt)
         extends Rejection(s"max initcode size exceeded: code size $size, limit $limit")
 
-    /** core ErrGasLimitTooHigh (EIP-7825, Osaka on ETH, Olympia on ETC). */
+    /** core ErrGasLimitTooHigh (EIP-7825, Osaka on ETH; on ETC no fork until Frames, T086). */
     case GasLimitTooHigh(cap: BigInt, gas: BigInt)
         extends Rejection(s"transaction gas limit too high (cap: $cap, tx: $gas)")
 
@@ -275,22 +276,21 @@ object TxAdmission:
     * sits exactly at today's base fee pays no tip at that base fee, yet it is includable once the base fee holds or
     * falls, and geth pools and announces it (hive devp2p Transaction/InvalidTxs/LargeTxRequest).
     *
-    * ETC (ECIP-1122): the tip a tx pays at the current base fee must reach the floor: 1 wei before Olympia (core-geth's
-    * txpool.pricelimit default), `minTip` from Olympia. Before Olympia an ETC header has no base fee, so the tip is the
-    * whole gas price. `baseFeeFloor` stands in for a missing base fee only from Olympia, or when there is no head.
+    * ETC: the tip a tx pays at the current base fee must reach 1 wei, core-geth's txpool.pricelimit default, at every
+    * block. ECIP-1122's `minTip` floor was Olympia's; Olympia is retired (spec 032 slice 6) and no ETC fork carries
+    * ECIP-1122 now: Olympia Zero (ECIPs PR #592) leaves zero-price inclusion to miner policy, and the fee-policy fork
+    * that will carry ECIP-1111's vault and ECIP-1122's floor is out of spec 032's scope. So the chain conf's `min-tip`
+    * is not read on ETC. Before Olympia Zero an ETC header has no base fee, so the tip is the whole gas price.
     */
   def tipRejection(tx: Transaction, head: Option[BlockHeader])(using cfg: BlockchainConfig): Option[Rejection] =
     val isEthFamily = cfg.networkType == NetworkType.ETH
-    // Both read at the pending block (ForkPoint.admission; spec 032 D6). ECIP-1122's floor is Olympia's, by block:
-    // Olympia Zero's fee market (ECIPs PR #592) keeps the pre-Olympia 1 wei, zero-price inclusion staying miner policy
-    // (spec 032 slice 4 review W1).
-    val isOlympiaActive = head.exists(h => ForkPoint.admission(h).number >= cfg.forkBlockNumbers.olympiaBlockNumber)
-    // Whether that block carries a base fee: the fee market's (Olympia or Olympia Zero on ETC).
+    // Read at the pending block (ForkPoint.admission; spec 032 D6): whether that block carries a base fee, the fee
+    // market's (Olympia Zero on ETC).
     val isFeeMarketActive = head.exists { h =>
       val at = ForkPoint.admission(h)
       cfg.isFeeMarketActive(at.number, at.timestamp)
     }
-    val minTip = if isEthFamily || isOlympiaActive then cfg.minTip else BigInt(1)
+    val minTip = if isEthFamily then cfg.minTip else BigInt(1)
     val tip =
       if isEthFamily then tipCap(tx)
       else
@@ -382,15 +382,13 @@ object TxAdmission:
     )
 
   /** Whether EIP-7825 caps `tx.gas` itself at `at`: from Osaka until Amsterdam, which caps execution gas rather than
-    * `tx.gas` (the Amsterdam intrinsic-cost cap is [[statelessRejection]]'s); on ETC from Olympia (ECIP-1121). The pool
-    * and eth_estimateGas's ceiling (`CallTxBuilder.estimateGasCeiling`, go-ethereum gasestimator's `isOsaka &&
+    * `tx.gas` (the Amsterdam intrinsic-cost cap is [[statelessRejection]]'s); never on ETC until Frames (T086). The
+    * pool and eth_estimateGas's ceiling (`CallTxBuilder.estimateGasCeiling`, go-ethereum gasestimator's `isOsaka &&
     * !isAmsterdam`) ask here. Block validation states the same rule in `StdSignedTransactionValidator`
     * (`validateTxGasLimitCap`); a fork that moves EIP-7825 moves both.
     */
   def txGasLimitCapped(at: ForkPoint)(using cfg: BlockchainConfig): Boolean =
-    val isEth = cfg.networkType == NetworkType.ETH
-    !cfg.isAmsterdamTimestamp(at.timestamp) &&
-    (cfg.isOsakaTimestamp(at.timestamp) || (!isEth && at.number >= cfg.forkBlockNumbers.olympiaBlockNumber))
+    !cfg.isAmsterdamTimestamp(at.timestamp) && cfg.isOsakaTimestamp(at.timestamp)
 
   /** The chain ID (typed transactions, and EIP-155 legacy ones) must be this chain's, and the signature must recover a
     * sender. go-ethereum reports both through `types.Sender`.

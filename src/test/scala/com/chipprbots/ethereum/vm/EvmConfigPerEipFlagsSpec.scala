@@ -43,16 +43,22 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
   private val ShippedChains: Seq[String] =
     Seq("etc", "mordor", "gorgoroth", "test", "eth", "sepolia", "hoodi", "plataberget", "hive")
 
-  /** Every shipped chain, plus ETC and Mordor with Olympia at a real block so the Olympia arm is crossed below the
-    * 10^18 sentinel too.
+  /** Every shipped chain, plus ETC and Mordor with Bastion and Olympia Zero at real blocks, so their arms are crossed
+    * below the 10^18 sentinel too. These replaced the "etc+olympia@20M" and "mordor+olympia@10M" variants when spec 032
+    * slice 6 retired Olympia: Bastion carries the EVM part of the Olympia arm this oracle restated (EIP-6780, 2537,
+    * 7951, 7823, 7883), Zero none of it, and EIP-7702 no ETC fork (Q2). ETC has both at one block, Mordor Zero first.
     */
   private lazy val chains: Seq[(String, BlockchainConfig)] =
     ShippedChains.map(n => n -> BlockchainConfig.fromRawConfig(raw(n))) ++ Seq(
-      "etc+olympia@20M" -> BlockchainConfig.fromRawConfig(
-        raw("etc").withValue("olympia-block-number", ConfigValueFactory.fromAnyRef("20000000"))
+      "etc+bastion+zero@20M" -> BlockchainConfig.fromRawConfig(
+        raw("etc")
+          .withValue("bastion-block-number", ConfigValueFactory.fromAnyRef("20000000"))
+          .withValue("olympia-zero-block-number", ConfigValueFactory.fromAnyRef("20000000"))
       ),
-      "mordor+olympia@10M" -> BlockchainConfig.fromRawConfig(
-        raw("mordor").withValue("olympia-block-number", ConfigValueFactory.fromAnyRef("10000000"))
+      "mordor+zero@10M+bastion@11M" -> BlockchainConfig.fromRawConfig(
+        raw("mordor")
+          .withValue("olympia-zero-block-number", ConfigValueFactory.fromAnyRef("10000000"))
+          .withValue("bastion-block-number", ConfigValueFactory.fromAnyRef("11000000"))
       )
     ) ++ HiveShapes.map((n, kv) => n -> BlockchainConfig.fromRawConfig(hive(kv*)))
 
@@ -109,15 +115,16 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
   /** 10^18, the "not scheduled" block of the shipped confs. */
   private val NotScheduled: BigInt = BigInt(10).pow(18)
 
-  /** On a shipped conf every point, the 10^18 sentinel included. On the synthetic Olympia variants only the points
-    * below the sentinel: there the ETH-only keys (Byzantium to Berlin) sit at 10^18, above a real Olympia, and the
-    * ladder's single winner at 10^18 is Berlin's builder, not Olympia's, while `etcForkForBlockNumber` says Olympia.
-    * The pre-slice EVM was already split at that height (Berlin's opcode table and fee schedule, Olympia's
-    * precompiles); no chain reaches it, and slice 6 retires the ladder slot.
+  /** On a shipped conf every point, the 10^18 sentinel included. On the synthetic Bastion / Zero variants only the
+    * points below the sentinel, where their activations are (the ETH-only keys sit at 10^18 on ETC confs, and the
+    * ladder's single winner there is Berlin's builder; no chain reaches that height).
     */
   private def blockPoints(name: String, c: BlockchainConfig): List[BigInt] =
     val points =
-      around(c.forkBlockNumbers.all :+ c.forkBlockNumbers.londonBlockNumber :+ c.forkBlockNumbers.olympiaBlockNumber)
+      around(
+        c.forkBlockNumbers.all ++ c.etcForkSchedule.blockActivations :+ c.forkBlockNumbers.londonBlockNumber :+
+          c.forkBlockNumbers.olympiaBlockNumber
+      )
     if ShippedChains.contains(name) then points else points.filter(_ < NotScheduled)
 
   private def timestampPoints(c: BlockchainConfig): List[Timestamp] =
@@ -130,7 +137,8 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
     val etcFork = evm.etcForkForBlockNumber(n)
     val ethFork = evm.ethForkForBlockNumber(n)
     val isEth = evm.isEthereum
-    val olympiaEtc = etcFork >= EtcForks.Olympia && !isEth
+    // The ETC arm: Olympia's until spec 032 slice 6, Bastion's since (its EVM part; EIP-7702 has no ETC fork).
+    val bastionEtc = !isEth && c.etcForkSchedule.isBastionActive(n, ts)
     val cancun = c.isCancunTimestamp(ts)
     val prague = c.isPragueTimestamp(ts)
     val osaka = c.isOsakaTimestamp(ts)
@@ -142,15 +150,16 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
       "eip2200" -> (ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix),
       "eip1283" -> (ethFork == EthForks.Constantinople),
       // PrecompiledContracts.getContracts: which branch of the old if-chain contains each precompile
-      "eip4844Precompile" -> (osaka || (!olympiaEtc && (prague || cancun))),
-      "eip2537" -> (osaka || olympiaEtc || prague),
-      "eip7951" -> (osaka || olympiaEtc),
-      // ModExp.run's useEip7823 and gasWithOsaka's useEip7883
-      "eip7823" -> (osaka || olympiaEtc),
-      "eip7883" -> (osaka || olympiaEtc),
-      // Flags that existed before the slice: Cancun / Prague overlays on ETH, the Olympia builder on ETC
-      "eip6780" -> (cancun || olympiaEtc),
-      "eip7702" -> (prague || olympiaEtc)
+      "eip4844Precompile" -> (osaka || (!bastionEtc && (prague || cancun))),
+      "eip2537" -> (osaka || bastionEtc || prague),
+      "eip7951" -> (osaka || bastionEtc),
+      // ModExp.run's useEip7823 and useEip7883
+      "eip7823" -> (osaka || bastionEtc),
+      "eip7883" -> (osaka || bastionEtc),
+      // Flags that existed before slice 3: Cancun / Prague overlays on ETH, the Bastion overlay on ETC (Olympia's
+      // builder before slice 6). EIP-7702 is ETH Prague's only: Olympia carried it on ETC, Frames will (Q2, T086).
+      "eip6780" -> (cancun || bastionEtc),
+      "eip7702" -> prague
     ) ++ AmsterdamEips.map(_ -> amsterdam) + ("amsterdamEnabled" -> amsterdam)
 
   private def flags(e: EvmConfig): Map[String, Boolean] = Map(
@@ -188,7 +197,7 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
     val ethFork = evm.ethForkForBlockNumber(n)
     val etcFork = evm.etcForkForBlockNumber(n)
     if c.isOsakaTimestamp(ts) then osakaContracts
-    else if etcFork >= EtcForks.Olympia && !evm.isEthereum then olympiaContracts
+    else if !evm.isEthereum && c.etcForkSchedule.isBastionActive(n, ts) then bastionContracts
     else if c.isPragueTimestamp(ts) then pragueContracts
     else if c.isCancunTimestamp(ts) then cancunContracts
     else if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then istanbulPhoenixContracts

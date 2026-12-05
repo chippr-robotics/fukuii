@@ -12,7 +12,6 @@ import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.BeforeAtlantis
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.EtcFork
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Magneto
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Mystique
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Olympia
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Phoenix
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Spiral
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks.BeforeByzantium
@@ -117,8 +116,7 @@ case class BlockchainConfigForEvm(
     case _ if blockNumber < magnetoBlockNumber  => Phoenix
     case _ if blockNumber < mystiqueBlockNumber => Magneto
     case _ if blockNumber < spiralBlockNumber   => Mystique
-    case _ if blockNumber < olympiaBlockNumber  => Spiral
-    case _ if blockNumber >= olympiaBlockNumber => Olympia
+    case _                                      => Spiral
 
   def ethForkForBlockNumber(blockNumber: BigInt): BlockchainConfigForEvm.EthForks.Value = blockNumber match
     case _ if blockNumber < byzantiumBlockNumber      => BeforeByzantium
@@ -132,7 +130,10 @@ object BlockchainConfigForEvm:
 
   object EtcForks extends Enumeration:
     type EtcFork = Value
-    val BeforeAtlantis, Atlantis, Agharta, Phoenix, Magneto, Mystique, Spiral, Olympia = Value
+    // The ETC block-ladder forks. Spiral is the last: ETC's later forks (Bastion, Olympia Zero, Frames) activate by
+    // block or timestamp through `EtcForkSchedule`, and Olympia, which followed Spiral here, is retired (spec 032
+    // slice 6).
+    val BeforeAtlantis, Atlantis, Agharta, Phoenix, Magneto, Mystique, Spiral = Value
 
   object EthForks extends Enumeration:
     type EthFork = Value
@@ -158,31 +159,6 @@ object BlockchainConfigForEvm:
 
   def isEip6049DeprecationEnabled(etcFork: EtcFork): Boolean =
     etcFork >= EtcForks.Spiral
-
-  // Olympia fork EIP enablement (ECIP-1111/1112/1121)
-  def isEip1559Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip1153Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip5656Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip6780Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip7702Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip2935Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip2537Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip7951Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
 
   def apply(blockchainConfig: BlockchainConfig): BlockchainConfigForEvm =
     import blockchainConfig.*

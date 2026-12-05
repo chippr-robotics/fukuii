@@ -13,13 +13,16 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.NetworkType
 
-/** Tests for BaseFeeCalculator.calcBaseFee at the Olympia fork boundary.
+/** Tests for BaseFeeCalculator.calcBaseFee at the fee market's activation boundary.
   *
-  * Verifies EIP-1559 fee market suppression pre-Olympia (returns InitialBaseFee), the first Olympia block baseFee
-  * (always InitialBaseFee = 1 Gwei), and the adjustment algorithm for subsequent blocks.
+  * Verifies EIP-1559 fee market suppression before activation (returns InitialBaseFee), the first fee-market block's
+  * baseFee (always InitialBaseFee = 1 Gwei), and the adjustment algorithm for subsequent blocks, with a 1 gwei floor.
+  * Formerly OlympiaBaseFeeSpec, keyed on ETC's retired `olympia-block-number`; since spec 032 T060 it runs on ETH
+  * London, the only fee market with a computed base fee (Olympia Zero pins it at 0: BastionOlympiaZeroMatrixSpec).
   */
-class OlympiaBaseFeeSpec
+class FeeMarketBaseFeeSpec
     extends AnyWordSpec
     with Matchers
     with BlockchainConfigBuilder
@@ -29,7 +32,8 @@ class OlympiaBaseFeeSpec
   private val olympiaBlock: BigInt = BigInt(100)
 
   implicit val config: BlockchainConfig = blockchainConfig
-    .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = olympiaBlock))
+    .copy(networkType = NetworkType.ETH)
+    .withUpdatedForkBlocks(_.copy(londonBlockNumber = olympiaBlock))
     .copy(baseFeeFloor = BaseFeeCalculator.InitialBaseFee)
 
   private val InitialBaseFee: BigInt = BaseFeeCalculator.InitialBaseFee

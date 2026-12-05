@@ -23,9 +23,10 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** The PoW miner and the pool under Olympia Zero (spec 032 slice 4 review W1 and N6).
   *
-  * W1: ECIP-1122's 1 gwei minimum tip is Olympia's, by block; Olympia Zero's fee market leaves zero-price inclusion to
-  * miner policy (ECIPs PR #592), so neither the pool nor the miner applies the floor at a Zero block, and both still do
-  * at Olympia.
+  * W1: ECIP-1122's 1 gwei minimum tip was the retired Olympia's, by block; Olympia Zero's fee market leaves zero-price
+  * inclusion to miner policy (ECIPs PR #592), so neither the pool nor the miner applies it at a Zero block. Since spec
+  * 032 T060 no ETC block applies it: `min-tip` is unread on ETC until a fee-policy fork schedules it, and the pool
+  * keeps core-geth's 1 wei pricelimit. ETH applies `min-tip` from London.
   *
   * N6: the miner's header template at the Zero fork block is the 16-field shape with base fee 0, and import's header
   * validator accepts it. Sealing (Ethash) is not exercised: it needs a DAG, and it covers the header's seal hash, not
@@ -35,7 +36,12 @@ class BastionZeroMinerPoolSpec extends AnyFlatSpec with Matchers:
 
   private val zeroByBlock: BlockchainConfig = ByBlock.configure(Scenario("Zero only", None, Some(0)))
   private val forkBlock: BigInt = ByBlock.point(0)._1
-  private val olympiaAtFork: BlockchainConfig = Etc.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = forkBlock))
+
+  /** An ETH-family config with London at the fork block and the shipped ETC `min-tip` (1 gwei): the contrast. */
+  private val londonAtFork: BlockchainConfig =
+    Etc
+      .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
+      .withUpdatedForkBlocks(_.copy(londonBlockNumber = forkBlock))
 
   private class Gen
       extends BlockGeneratorSkeleton(
@@ -114,30 +120,28 @@ class BastionZeroMinerPoolSpec extends AnyFlatSpec with Matchers:
     next.extraFields shouldBe HefPostOlympia(0)
   }
 
-  "The miner's transaction filter" should "not apply ECIP-1122's minimum tip under Olympia Zero, and still apply it at Olympia" taggedAs (
+  "The miner's transaction filter" should "not apply ECIP-1122's minimum tip under Olympia Zero, and apply min-tip on ETH from London" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val cheap = legacy(gasPrice = 1) // a 1 wei tip, under the shipped 1 gwei min-tip
+    zeroByBlock.minTip shouldBe Gwei // configured, and unread on ETC
     BlockGeneratorSkeleton.minTipApplies(forkBlock, Timestamp(T0))(using zeroByBlock) shouldBe false
     gen.eligible(Seq(cheap), baseFee = 0, forkBlock, Timestamp(T0))(using zeroByBlock) shouldBe Seq(cheap)
-    // Olympia (legacy bundle) at the same block: the floor applies, as before
-    olympiaAtFork.minTip shouldBe Gwei
-    BlockGeneratorSkeleton.minTipApplies(forkBlock, Timestamp(T0))(using olympiaAtFork) shouldBe true
-    gen.eligible(Seq(cheap), baseFee = 0, forkBlock, Timestamp(T0))(using olympiaAtFork) shouldBe empty
-    // and nothing before either
-    BlockGeneratorSkeleton.minTipApplies(forkBlock - 1, Timestamp(T0 - 1))(using olympiaAtFork) shouldBe false
+    // ETH London at the same block, the same min-tip: the floor applies
+    BlockGeneratorSkeleton.minTipApplies(forkBlock, Timestamp(T0))(using londonAtFork) shouldBe true
+    gen.eligible(Seq(cheap), baseFee = 0, forkBlock, Timestamp(T0))(using londonAtFork) shouldBe empty
+    // and nothing before London
+    BlockGeneratorSkeleton.minTipApplies(forkBlock - 1, Timestamp(T0 - 1))(using londonAtFork) shouldBe false
   }
 
-  "The pool's tip rule" should "keep the pre-Olympia 1 wei floor under Olympia Zero, and the 1 gwei floor at Olympia" taggedAs (
+  "The pool's tip rule" should "keep the 1 wei floor under Olympia Zero, whatever min-tip says (spec 032 T060)" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val zeroHead = headerAt(forkBlock, Timestamp(T0), HefPostOlympia(0))
     TxAdmission.tipRejection(legacy(gasPrice = 1).tx, Some(zeroHead))(using zeroByBlock) shouldBe None
     TxAdmission.tipRejection(dynamicFee(maxFee = 1, tip = 1).tx, Some(zeroHead))(using zeroByBlock) shouldBe None
-    TxAdmission.tipRejection(legacy(gasPrice = 0).tx, Some(zeroHead))(using zeroByBlock) shouldBe defined
-    val olympiaHead = headerAt(forkBlock, Timestamp(T0), HefPostOlympia(Gwei))
-    TxAdmission.tipRejection(legacy(gasPrice = Gwei + 1).tx, Some(olympiaHead))(using olympiaAtFork) shouldBe defined
-    TxAdmission.tipRejection(legacy(gasPrice = Gwei * 2).tx, Some(olympiaHead))(using olympiaAtFork) shouldBe None
+    TxAdmission.tipRejection(legacy(gasPrice = 0).tx, Some(zeroHead))(using zeroByBlock) shouldBe
+      Some(TxAdmission.Rejection.TipBelowMinimum(0, 1))
   }

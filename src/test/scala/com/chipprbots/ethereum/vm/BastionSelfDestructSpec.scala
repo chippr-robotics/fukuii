@@ -17,23 +17,25 @@ import Fixtures.blockchainConfig
 
 /** Tests for EIP-6780: SELFDESTRUCT only in same transaction https://eips.ethereum.org/EIPS/eip-6780
   *
-  * Post-Olympia: SELFDESTRUCT only deletes the contract if it was created in the same transaction. Pre-existing
+  * Post-Bastion: SELFDESTRUCT only deletes the contract if it was created in the same transaction. Pre-existing
   * contracts only have their balance transferred to the beneficiary.
+  *
+  * Spec 032 slice 6: this was OlympiaSelfDestructSpec, run on the retired Olympia bundle; Bastion carries the EIP now.
   */
-class OlympiaSelfDestructSpec extends AnyWordSpec with Matchers:
+class BastionSelfDestructSpec extends AnyWordSpec with Matchers:
 
-  val configPreOlympia: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configOlympia: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  val configPreBastion: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
+  val configBastion: EvmConfig = Fixtures.bastionConfig
 
   object fxt:
     val ownerAddr: Address = Address(0xcafe)
     val beneficiaryAddr: Address = Address(0xface)
     val callerAddr: Address = Address(0xca11)
 
-    val headerOlympia: BlockHeader =
-      BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.OlympiaBlockNumber))
+    val headerBastion: BlockHeader =
+      BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber))
 
-    val headerPreOlympia: BlockHeader =
+    val headerPreBastion: BlockHeader =
       BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.SpiralBlockNumber))
 
     // SELFDESTRUCT sending balance to beneficiary
@@ -94,22 +96,22 @@ class OlympiaSelfDestructSpec extends AnyWordSpec with Matchers:
 
   "EIP-6780 SELFDESTRUCT restrictions" when {
 
-    "Olympia fork (eip6780Enabled = true)" should {
+    "Bastion fork (eip6780Enabled = true)" should {
 
       "have eip6780Enabled flag set" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configOlympia.eip6780Enabled shouldBe true
+        configBastion.eip6780Enabled shouldBe true
       }
 
-      "not have eip6780Enabled pre-Olympia" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configPreOlympia.eip6780Enabled shouldBe false
+      "not have eip6780Enabled pre-Bastion" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+        configPreBastion.eip6780Enabled shouldBe false
       }
 
       "transfer balance but NOT delete pre-existing contract" taggedAs (UnitTest, VMTest, OlympiaTest) in {
         // Owner exists in original world → pre-existing contract
         val context = createContext(
           codeSelfDestruct.code,
-          headerOlympia,
-          configOlympia,
+          headerBastion,
+          configBastion,
           world = worldPreExisting,
           originalWorld = worldPreExisting // owner exists in original
         )
@@ -132,8 +134,8 @@ class OlympiaSelfDestructSpec extends AnyWordSpec with Matchers:
         // Owner does NOT exist in original world → created in this tx
         val context = createContext(
           codeSelfDestruct.code,
-          headerOlympia,
-          configOlympia,
+          headerBastion,
+          configBastion,
           world = worldNewContract,
           originalWorld = originalWorldWithoutOwner // owner does NOT exist in original
         )
@@ -153,14 +155,14 @@ class OlympiaSelfDestructSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "pre-Olympia (eip6780Enabled = false)" should {
+    "pre-Bastion (eip6780Enabled = false)" should {
 
       "always delete contract regardless of creation time" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        // Pre-existing contract — should still be deleted pre-Olympia
+        // Pre-existing contract — should still be deleted pre-Bastion
         val context = createContext(
           codeSelfDestruct.code,
-          headerPreOlympia,
-          configPreOlympia,
+          headerPreBastion,
+          configPreBastion,
           world = worldPreExisting,
           originalWorld = worldPreExisting
         )
@@ -200,8 +202,8 @@ class OlympiaSelfDestructSpec extends AnyWordSpec with Matchers:
 
         val context = createContext(
           codeSelfDestructToSelf.code,
-          headerOlympia,
-          configOlympia,
+          headerBastion,
+          configBastion,
           world = world,
           originalWorld = world // pre-existing
         )
@@ -217,8 +219,8 @@ class OlympiaSelfDestructSpec extends AnyWordSpec with Matchers:
       "not be available in static context" taggedAs (UnitTest, VMTest, OlympiaTest) in {
         val context = createContext(
           codeSelfDestruct.code,
-          headerOlympia,
-          configOlympia,
+          headerBastion,
+          configBastion,
           world = worldPreExisting,
           originalWorld = worldPreExisting
         ).copy(staticCtx = true)

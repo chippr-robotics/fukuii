@@ -9,10 +9,11 @@ import com.chipprbots.ethereum.testing.Tags.*
 /** Spec 021 F06 (forge C17): the opcode-table golden, so forge's S5 ("no change to `forBlock`, the ETC opcode tables or
   * the fork tables") has a test and not only a statement. S3 rewrites `OpCode.scala`, which also holds the tables.
   *
-  * For each ETC fork (`forBlock` at its boundary block on the shipped ETC config, Olympia at EtcForkMatrix's test
-  * block) and each ETH fork (`forBlock` on the shipped ETH mainnet config, by block and then by timestamp; Amsterdam
-  * from Sepolia), it records the selected fee schedule and fork flags, then every opcode's (byte, name, delta, alpha,
-  * constant gas). The golden is `src/test/resources/spec021/opcode-tables.golden`, captured on the pre-swap tree.
+  * For each ETC fork (`forBlock` at its boundary block on the shipped ETC config, Bastion + Olympia Zero at
+  * EtcForkMatrix's test block) and each ETH fork (`forBlock` on the shipped ETH mainnet config, by block and then by
+  * timestamp; Amsterdam from Sepolia), it records the selected fee schedule and fork flags, then every opcode's (byte,
+  * name, delta, alpha, constant gas). The golden is `src/test/resources/spec021/opcode-tables.golden`, captured on the
+  * pre-swap tree.
   */
 // scalastyle:off magic.number
 class OpCodeTableGoldenSpec extends AnyFunSuite with Matchers:
@@ -31,7 +32,7 @@ class OpCodeTableGoldenSpec extends AnyFunSuite with Matchers:
       "Magneto" -> f.magnetoBlockNumber,
       "Mystique" -> f.mystiqueBlockNumber,
       "Spiral" -> f.spiralBlockNumber,
-      "Olympia (test block)" -> EtcForkMatrix.OlympiaTestBlock
+      "Bastion + Olympia Zero (test block)" -> EtcForkMatrix.BastionZeroTestBlock
     )
 
   /** (name, block, timestamp) on ETH mainnet. Before Shanghai the timestamp is 0; from it, the fork's activation. */
@@ -81,7 +82,7 @@ class OpCodeTableGoldenSpec extends AnyFunSuite with Matchers:
 
   private def tables: String =
     val etc = etcForks.map { (name, block) =>
-      section(s"ETC $name block=$block", EvmConfig.forBlock(block, EtcForkMatrix.blockchainConfig))
+      section(s"ETC $name block=$block", EvmConfig.forBlock(block, Timestamp(0L), EtcForkMatrix.etcConfig))
     }
     val eth = ethForks.map { (name, block, ts) =>
       section(s"ETH $name block=$block timestamp=$ts", EvmConfig.forBlock(block, Timestamp(ts), ethMainnet))
