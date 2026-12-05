@@ -6870,8 +6870,10 @@ blob limit (6, EIP-7594) is a protocol constant, not part of the schedule.</p>
 - declares <code>bpo6-timestamp</code> or later (go-ethereum schedules at most five BPO forks), or an <code>osaka</code> / <code>amsterdam</code>
   entry that differs from the entry it inherits (go-ethereum ignores such an entry, so honouring it would split
   from it).</p>
-<p>A custom chain config that fails to load is logged at ERROR and the node then reports the network as not
-configured.</p>
+<p>A custom chain file in <code>custom-chains-dir</code> that fails to load stops the node at start, with the file's path and the
+reason, when it is the selected network's file or has a built-in network's name (<code>sepolia-chain.conf</code>, for example);
+the node does not fall back to the built-in config. Any other file that fails to load is logged at ERROR and
+skipped, so one broken file does not stop the chains the node does not run.</p>
 <h3 id="monetary-policy-parameters">Monetary Policy Parameters<a class="headerlink" href="#monetary-policy-parameters" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
