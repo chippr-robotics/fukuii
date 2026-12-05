@@ -83,12 +83,6 @@ object EtcForkSchedule:
 
   private val MaxUint64: BigInt = (BigInt(1) << 64) - 1
 
-  /** The two values `olympia-block-number` takes when Olympia is not scheduled: the genesis-JSON 10^18 sentinel the ETC
-    * configs ship, and `Long.MaxValue`, `BlockchainConfig.fromRawConfig`'s fallback when the key is absent. Both are
-    * filtered out of the fork id (`ForkId.gatherBlockForks`); any other value is a real block fork.
-    */
-  private val OlympiaUnscheduled: Set[BigInt] = Set(BigInt("1000000000000000000"), BigInt(Long.MaxValue))
-
   /** Reads and validates the schedule from a chain config. Throws IllegalArgumentException naming the keys on any
     * schedule fukuii would mis-advertise or mis-execute, so the node refuses to start rather than fork off later.
     *
@@ -143,8 +137,10 @@ object EtcForkSchedule:
     // B-700: `olympia-block-number` is a block fork with no required order against any of the three, so a real
     // Olympia block next to a timestamp activation is the mix the rule below forbids: Olympia after the timestamp fork
     // would hold that fork out of the advertised hash until the block passes. Frames is included for the same reason
-    // (it requires Bastion and Zero, not Olympia).
-    if !OlympiaUnscheduled.contains(olympiaBlockNumber) then
+    // (it requires Bastion and Zero, not Olympia). "Real" is what the fork id counts (ForkId.isBlockForkEntry): Olympia
+    // at genesis (0, as scripts/etc-private-net/init.sh --olympia-block 0 writes), unscheduled (10^18) or absent
+    // (Long.MaxValue) is no fork-id entry, so no block fork can follow a timestamp fork.
+    if com.chipprbots.ethereum.forkid.ForkId.isBlockForkEntry(olympiaBlockNumber) then
       schedule.all.collectFirst { case (name, a @ ForkActivation.AtTimestamp(_)) => name -> a }.foreach {
         case (name, a) =>
           throw new IllegalArgumentException(

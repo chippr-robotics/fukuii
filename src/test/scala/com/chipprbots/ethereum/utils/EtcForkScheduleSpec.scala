@@ -172,8 +172,10 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
       )
     }
 
-    "accept a timestamp activation while Olympia is unscheduled (10^18 or the absent-key Long.MaxValue)" in {
-      for unscheduled <- List(BigInt("1000000000000000000"), BigInt(Long.MaxValue)) do
+    "accept a timestamp activation while Olympia is no fork-id entry (genesis 0, unscheduled 10^18, absent)" in {
+      // 0 is Olympia at genesis (scripts/etc-private-net/init.sh --olympia-block 0): part of the genesis ruleset, not a
+      // fork-id entry (ForkId.isBlockForkEntry), so no block fork follows the timestamp fork.
+      for unscheduled <- List(BigInt(0), BigInt("1000000000000000000"), BigInt(Long.MaxValue)) do
         noException should be thrownBy parseWith(s"bastion-timestamp = $T\nolympia-zero-timestamp = $T", unscheduled)
     }
 
@@ -300,6 +302,20 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
       validate(conf, b, headTime, unaware) shouldBe ErrRemoteStale // remote stale: it will not fork at Bastion
       validate(conf, b, headTime, oldFukuiiPeer) shouldBe ErrRemoteStale
       validate(conf, b, headTime, ForkId(spiralHash, Some(b + 5))) shouldBe ErrRemoteStale // another Bastion block
+    }
+
+    "refuse incompatible peers by EIP-2124 rules 1a and 3 around a block-activated Bastion" in {
+      val b = BigInt(20000000)
+      val conf = etc.copy(etcForkSchedule = EtcForkSchedule(bastion = Some(ForkActivation.AtBlock(b))))
+      val head = spiral + 5 // before Bastion
+      // Rule 1 (same hash): a remote `next` that is not our Bastion is fine while neither has reached it (1b), and
+      // refused once our head has passed it (1a): the remote forked there and we did not.
+      validate(conf, head, headTime, ForkId(spiralHash, Some(b + 5))) shouldBe Connect
+      validate(conf, head, headTime, ForkId(spiralHash, Some(spiral + 1))) shouldBe ErrLocalIncompatibleOrStale
+      // Rule 3: a hash in neither our past nor our future (Mordor's Spiral, ForkIdSpec) matches no rule.
+      validate(conf, head, headTime, ForkId(0x3a6b00d7L, None)) shouldBe ErrLocalIncompatibleOrStale
+      // nor a hash over a Bastion block we do not have
+      validate(conf, head, headTime, ForkId(checksum(etcForks :+ (b + 5)), None)) shouldBe ErrLocalIncompatibleOrStale
     }
 
     "validate a timestamp-activated Bastion keyed on the head timestamp, not the height (c)" in {

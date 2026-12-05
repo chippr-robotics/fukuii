@@ -76,6 +76,13 @@ object ForkId:
   private val maxBlockSentinel: BigInt = BigInt(Long.MaxValue)
   private val olympiaSentinel: BigInt = BigInt("1000000000000000000")
 
+  /** True when a configured fork block is an EIP-2124 fork-id entry: not 0 (active at genesis, part of the genesis
+    * ruleset), not the 10^18 "not yet scheduled" sentinel and not the `Long.MaxValue` "key absent" fallback. The one
+    * rule for [[gatherBlockForks]] and for `EtcForkSchedule.validate`'s Olympia check, so the two cannot drift.
+    */
+  def isBlockForkEntry(block: BigInt): Boolean =
+    block != 0 && block != olympiaSentinel && block != maxBlockSentinel
+
   def gatherForks(config: BlockchainConfig, genesisTimestamp: Long): List[BigInt] =
     (gatherBlockForks(config) ++ gatherTimestampForks(config, genesisTimestamp)).distinct.sorted
 
@@ -89,7 +96,7 @@ object ForkId:
     // in `create`, so a timestamp-activated ETC fork behind it would never enter the hash (spec 032 Q1, decided
     // 2026-12-05: drop it). EIP-2124 still accepts a peer that advertises 10^18: same hash, and a `next` not yet reached.
     (maybeDaoBlock.toList ++ config.forkBlockNumbers.all ++ config.etcForkSchedule.blockActivations)
-      .filterNot(v => v == 0 || v == olympiaSentinel || v == maxBlockSentinel)
+      .filter(isBlockForkEntry)
       .distinct
       .sorted
 

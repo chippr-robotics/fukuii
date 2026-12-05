@@ -118,5 +118,11 @@ class ForkIdBogotaSpec extends AnyWordSpec with Matchers:
       validate(Bogota, ForkId(0x34aff007L, None)) shouldBe Connect
       validate(Bogota, ForkId(0x5942bfc2L, Some(BigInt(Bogota)))) shouldBe Connect // syncing towards Bogotá
       validate(Bogota, ForkId(0x5942bfc2L, None)) shouldBe ErrRemoteStale // a node without Bogotá
+      // EIP-2124 rule 1a: same Amsterdam hash, but the remote announces a fork at 380, which our head (400) has passed
+      validate(400, ForkId(0x5942bfc2L, Some(BigInt(380)))) shouldBe ErrLocalIncompatibleOrStale
+      // rule 3: a hash over a Bogotá time we do not have (430) is in neither our past nor our future
+      validate(Bogota, ForkId(checksum(throughAmsterdam :+ BigInt(430)), None)) shouldBe ErrLocalIncompatibleOrStale
+      // rule 2, for contrast: a past local hash (BPO2's) whose `next` is not our Amsterdam is a stale remote
+      validate(Bogota, ForkId(0x7f723d62L, Some(BigInt(370)))) shouldBe ErrRemoteStale
     }
   }
