@@ -287,6 +287,8 @@ The differential runs in §4 already log `[IMPORT-TIMING]`. Follow spec 020 R-4:
     writes, which swing from run to run on page-cache state and background compaction (row 7 at S1: A and B slow on
     different blocks, while the EVM-side p99 was 1.50 ms for A and 1.20 ms for B). The remainder is the part spec 021 changes.)*
   - The total p99 is recorded, not judged.
+- **Rows 9 and 10 (§4.2 (c) from genesis, (d)) run once, at S4's tip,** for S1–S4's combined code; S2 and S3 run rows
+  1–8 and 10b. No release carrying spec 021 is cut before they pass there *(user decision 2026-12-05)*.
 - **Re-judged at S3's tip and S4's tip**: the same A, with B = that tip, on the same two ranges. A breach blocks that
   slice's merge.
 - **The release rule**:
