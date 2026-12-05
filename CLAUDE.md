@@ -14,8 +14,10 @@ It supports two independent chain families:
 
 **ETC keeps**: PoW/Ethash, ECIP-1017 fixed-supply emission, traditional gas
 model, pre-merge opcodes, block-number fork dispatch. Hard forks: Atlantis →
-Agharta → Phoenix → Thanos (ECIP-1099) → Magneto → Mystique → **Olympia**
-(planned: ECIP-1111/1112/1121).
+Agharta → Phoenix → Thanos (ECIP-1099) → Magneto → Mystique → Spiral. Planned
+(spec 032): **Bastion** (ECIP-1130) and **Olympia Zero** (base fee pinned at 0),
+independent, by block number or timestamp; then **Frames** (EIP-8141). Olympia
+(ECIP-1111/1121) is retired on ETC.
 
 **ETH/Sepolia has**: PoS consensus, timestamp fork dispatch, EIP-1559 base-fee
 burned, validator withdrawals, blob transactions (EIP-4844), Osaka fork. Next:
@@ -23,8 +25,10 @@ burned, validator withdrawals, blob transactions (EIP-4844), Osaka fork. Next:
 Sepolia 2026-10-06 (`amsterdam-timestamp = 1791294816`), mainnet unscheduled.
 Target release 0.9.0; status and schedule in `docs/specifications/GLAMSTERDAM.md`.
 
-**Do not mix these code paths.** ETC fork config uses `OlympiaOpCodes` /
-`forBlock()`; ETH fork config uses `OsakaOpCodes` / `forTimestamp()`.
+**Do not mix these code paths.** ETC fork config uses `forBlock()` over the ETC
+ladder (`SpiralOpCodes`, then the `BastionOverlay` / `OlympiaZeroOverlay` tables,
+keyed by `EtcForkSchedule`, which may activate an ETC fork by timestamp); ETH fork
+config uses `OsakaOpCodes` / `forTimestamp()`.
 
 ## Build & test commands
 
