@@ -212,9 +212,9 @@ object PrecompiledContracts:
         byzantiumAtlantisContracts
       else contracts
 
-  /** The precompile set for each combination of the three flags [[getContracts]] reads, indexed by `4844 | 2537 << 1
-    * \| 7951 << 2`, built once: a CALL asks for the set, so it must not be assembled per call. The combinations every
-    * chain conf reaches are the named sets: Cancun (1), Prague (3), ETC Olympia (6), Osaka (7).
+  /** The precompile set for each combination of the three flags [[getContracts]] reads, built once: a CALL asks for the
+    * set, so it must not be assembled per call. Bit 0 is the EIP-4844 precompile, bit 1 EIP-2537, bit 2 EIP-7951. The
+    * combinations every chain conf reaches are the named sets: Cancun (1), Prague (3), ETC Olympia (6), Osaka (7).
     */
   private val forkContracts: Vector[Map[Address, PrecompiledContract]] =
     Vector.tabulate(8) {
