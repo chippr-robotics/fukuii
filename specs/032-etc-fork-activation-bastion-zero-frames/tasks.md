@@ -52,9 +52,9 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 - [ ] T060 Delete `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*Enabled(etcFork)` after a zero-use grep (dead-code-review.md)
 
-## Phase 7: Slice 7 — ETH `hegota-timestamp` (FR-012; dormant)
+## Phase 7: Slice 7 — ETH `bogota-timestamp` (Hegotá's EL fork; FR-012; dormant)
 
-- [ ] T070 ForkTimestamps field and key, fork id slot, EVM overlay, BlobSchedule inheritance (check go-ethereum's order vs BPO3–5), `latestConfiguredForkRules`, eth_config, ChainFacts
+- [ ] T070 `bogota-timestamp` / genesis `bogotaTime`: ForkTimestamps field and key, fork id slot, EVM overlay, BlobSchedule inheritance (check go-ethereum's order vs BPO3–5), `latestConfiguredForkRules`, eth_config, ChainFacts
 - [ ] T071 Fork-id checksum test with a synthetic Hegotá timestamp
 
 ## Phase 8: Slice 8 — EIP-8141 (after ACDE ~2026-12-17; `dev/frames-hegota`)
@@ -68,3 +68,14 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T086 ETC Frames: EIP-7623, 7825 and 7702 (Q2; the EIP-8141 prerequisites); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
 - [ ] T087 Engine API windows once execution-apis defines Hegotá's methods
 - [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules
+
+## Phase 9: Cross-client verification of Hegotá / EIP-8141 (FR-013, SC-005)
+
+- [ ] T090 Pin the target triple in research.md: EIP-8141 revision, `tests-bogota-devnet@vX` release, `bogota-devnet-N`; re-pin per devnet (devnet-3 brings PROOF frames)
+- [ ] T091 Fixtures gate: fetch `tests-bogota-devnet@vX` blockchain + engine fixtures in CI, as the EEST Amsterdam gate; declare it in `.github/gates.yml` (marshal)
+- [ ] T092 hive: run the EELS consume simulators with the Bogotá fork against `hive/fukuii`; add the fork mapping (`HIVE_FORK_BOGOTA` → `bogota-timestamp`) to `hive/fukuii/fukuii.sh`
+- [ ] T093 devp2p: type-0x06 transaction gossip and frame receipts over eth/69 between fukuii and geth/Nethermind (herald)
+- [ ] T094 Devnet follow: a fukuii + Lighthouse pair on the pinned `bogota-devnet-N` (genesis from ethpandaops/bogota-devnets); 24 h with block hash, state root and receipts root equal to geth's and Nethermind's at every height (SC-005)
+- [ ] T095 Devnet build: fukuii proposes Bogotá blocks with frame transactions that the other five clients import
+- [ ] T096 Differential RPC: a corpus of frame transactions (each mode, scheme, atomic batch, paymaster, failing VERIFY) sent to fukuii and a reference client; compare receipts, `debug_traceTransaction` and gas
+- [ ] T097 ETC Frames: the same comparison against core-geth on a shared Gorgoroth devnet once core-geth implements the profile

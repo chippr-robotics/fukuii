@@ -97,11 +97,23 @@ Remove `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*
 
 ### D8. Hegotá and EIP-8141 (slices 7–8, after ACDE ~2026-12-17)
 
-7. ETH `hegota-timestamp`, dormant (FR-012).
+7. ETH `bogota-timestamp` (genesis `bogotaTime`), dormant (FR-012).
 8. EIP-8141 pinned to an EIPs commit: (a) signature ADT sweep + Type06 RLP + sighash; (b) frame receipt; (c) opcodes
    0xaa, 0xb0–0xb5 and frame context; (d) frame execution loop; (e) block-only validation vs EEST fixtures; (f) Engine
    API windows; (g) mempool. ETC profile (empty blobs, base fee 0, 3607 waiver for type 6) on the Frames activation.
    ETC Frames carries EIP-7623, 7825 and 7702 (Q2) and needs the header layout that the Frames ECIP specifies (Q7).
+
+### D9. Cross-client verification (FR-013)
+
+Pin one EIP-8141 revision together with the matching `tests-bogota-devnet@vX` fixtures and `bogota-devnet-N`; a
+revision without all three is not a target. The order is cheapest signal first: fixtures (offline, per commit), hive
+EELS consume (CI), devnet follow (live, 24 h, SC-005), then block building on the devnet and differential RPC.
+Reference peers: geth, Nethermind, Besu, Erigon, Reth (all on the ethpandaops image builder for `bogota-devnet-*`);
+ethrex only after its wire format matches (its issue #7553 reports the pre-EIPs#12062 `gas_limit` field). Mismatches
+are triaged against the fixture first, then against two reference clients that agree with each other, never against
+one client alone. The devnets run Bogotá with FOCIL excluded on the Amsterdam engine methods; `execution-apis`'
+`bogota.md` (newPayloadV6, forkchoiceUpdatedV5, getInclusionListV1) is FOCIL-only and is not implemented until FOCIL
+is back in scope.
 
 ## Slice order and branches
 
@@ -115,6 +127,7 @@ Remove `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*
 | 6 | D7 | — | `dev/bastion-zero` |
 | 7 | D8.7 | yes | `main` |
 | 8 | D8.8 | devnet only | `dev/frames-hegota` |
+| 9 | D9 (runs alongside 8) | — | CI gates + devnet hosts |
 
 ## Risks
 
@@ -122,6 +135,8 @@ Remove `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*
   `MilestoneLog`) must not assume activation by height (forge § 1).
 - R2: EIP-8037's CPSB is calibrated for a 150M gas limit; on ETC's ~8M it prices state creation high. Raise in the
   Frames ECIP discussion.
-- R3: EIP-8141 is Draft and may be slimmed; 8250 may change the nonce field. Pin a commit; budget a rebase.
+- R3: EIP-8141 is Draft and moving: devnet-3 (targeted 2026-12-07) replaces the signature list with PROOF frames, so
+  the v2.0.0 fixtures are already stale for frame transactions; 8250 may change the nonce field. Pin a revision with
+  its fixtures and devnet (D9); budget a rebase per devnet.
 - R4: ECIP-1130's BLS addresses (0x0B–0x12) disagree with final EIP-2537 (0x0b–0x11). Decided (Q9): follow EIP-2537
   final, which fukuii already implements; ECIP-1130 to be corrected upstream.

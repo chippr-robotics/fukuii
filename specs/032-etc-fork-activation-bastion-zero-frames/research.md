@@ -344,7 +344,7 @@ miners must pick the timestamp before the gates; the pending-block proxy is (hea
 no go-ethereum precedent for ethash plus a time fork (geth's ethash refuses Shanghai/Cancun); the uncle rule is a
 derivation (Q6). core-geth carries per-EIP `*FTime` fields for ETH compatibility but no ETC config uses them.
 
-**beacon (ETH):** `hegota-timestamp` must land as one dormant change (ForkTimestamps, fork id slot, EVM overlay,
+**beacon (ETH):** `hegota-timestamp` (named `bogota-timestamp` since § 11) must land as one dormant change (ForkTimestamps, fork id slot, EVM overlay,
 BlobSchedule inheritance, `latestConfiguredForkRules`) before 8141 code; Engine API windows wait for execution-apis.
 `amsterdamEnabled` is too coarse for ETC (it also enables 7954, 7981, SLOTNUM and EIP-8024): split per EIP (FR-009).
 8141's hard parts: `SignedTransaction` assumes an outer ECDSA signature (a core-domain sweep), the receipt shape is new,
@@ -369,3 +369,29 @@ would refuse ETC timestamp activation without forge's sign-off; forge's conditio
 - The thread disagrees on whether ECIP-1130 *deferred* or *dropped* 7623/7825/7702; it has no bearing on the code.
 - Effect on this spec: Q2 narrowed (spec § Clarifications). Either of Istora's options fits the schedule: one fork is
   all three at one activation; a minimal bundle first is Bastion, then Zero and Frames sharing an activation.
+
+## 11. Hegotá / EIP-8141 implementations, devnets and vectors (2026-12-05)
+
+Read from public GitHub pages; notes.ethereum.org, the devnet site, ethereum-magicians.org and eips.ethereum.org were
+not reachable from this session. Dates and scope for devnet-3 come from the ACDE #250 agenda and comments, not final
+notes: provisional.
+
+- **Naming:** Hegotá = **Bogotá** (EL) + Heze (CL). Genesis key `bogotaTime`. "frames-devnet" was renamed "bogota-devnet".
+- **Clients** (each builds a `bogota-devnet-N` branch on the ethpandaops image builder):
+  geth — PR #35666 open, branches `frames-devnet-0`, `bogota-devnet-2`; Nethermind — branch `bogota-devnet-3`, PROOF
+  frames PR #16461; Besu — draft PR #11982 (devnet-2), PR #12109 (devnet-3 PROOF frames); Erigon — PR #26283 merged
+  to main 2026-11-23 (devnet-2); Reth — PR #27153 merged 2026-09-10, branch `bogota-devnet-3`; ethrex — branch
+  `bogota-devnet-2`, issue #7553 says its frame code predates EIPs#12062 (`gas_limit` scalar, not `limits`); Nimbus-EL —
+  PR #5002 into `bogota-devnet-1`; EthereumJS — nothing found.
+- **Devnets** (`github.com/ethpandaops/bogota-devnets`): devnet-2 live — chain id 7076692741, genesis 1793284200,
+  `bogotaTime` 1793288040, everything through Amsterdam at 0, Heze off, FOCIL excluded, 2 nodes each of geth, besu,
+  erigon, nethermind, reth, ethrex with Lighthouse; devnet-3 targeted 2026-12-07 (PROOF frames, SETCODEFROM per
+  EIPs#12716; gate: fixtures v3.0.0 and three EL clients passing hive).
+- **Vectors:** `ethereum/execution-specs` (EEST merged in): `tests-bogota-devnet@v2.0.0` (2026-10-27, branch
+  `devnets/bogota/2`) covers 8141, 8250, 8272, 7906, 8298, 8151, 4758, 8253, with signature-list frames (stale for
+  devnet-3); v3.0.0 tracked in #4069, not yet released; fork branch `forks/bogota`. hive runs frames through the EELS
+  consume simulators; there is no dedicated frames simulator.
+- **Engine API:** `execution-apis/src/engine/bogota.md` adds newPayloadV6, forkchoiceUpdatedV5, getInclusionListV1 —
+  all for FOCIL; nothing for 8141. The FOCIL-less devnets presumably use the Amsterdam methods (not confirmed).
+- **Scope:** EIP-8081 still lists FOCIL and 8141 as SFI. ACDE #250 leaned to dropping FOCIL (an EL-only fork);
+  per-EIP keep/decline lists are due before ACDE #251 (2026-12-17). No testnet or mainnet dates.

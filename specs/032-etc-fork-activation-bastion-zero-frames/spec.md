@@ -59,6 +59,8 @@ made late without a code change.
 - Q9 → **BLS12-381 at EIP-2537's final addresses, 0x0b–0x11** (seven precompiles), not ECIP-1130's 0x0B–0x12. This is
   what fukuii already runs for ETH Prague and today's Olympia (`PrecompiledContracts.scala:38-46`), so Bastion reuses
   it unchanged; ECIP-1130's text should be corrected upstream.
+- Q10 → **cross-check Hegotá against the Ethereum clients that implement it** (FR-013). The fork's EL name is Bogotá
+  (`bogotaTime`); its devnets are ethpandaops `bogota-devnet-N` (research.md § 11).
 - Q7 → **defer to the Frames ECIP**: raise the header layout on ECIPs PR #592; slice 8's ETC header waits on it.
 
 ### Questions as asked (2026-12-05)
@@ -194,10 +196,21 @@ to an EIP-8141 commit.
   byte-identical.
 - **FR-010**: Shipped ETC, Mordor and Gorgoroth configs set no Bastion, Zero or Frames activation; devnet and test
   configs may. `ChainConfigMatrixSpec` asserts this against the shipped files.
-- **FR-012**: ETH gets `hegota-timestamp` (ForkTimestamps, fork id at its activation-order slot, the EVM overlay,
+- **FR-012**: ETH gets `bogota-timestamp` (genesis `bogotaTime`: Hegotá is Bogotá on the execution layer plus Heze on the
+  consensus layer) (ForkTimestamps, fork id at its activation-order slot, the EVM overlay,
   BlobSchedule inheritance, the stateless pool's latest-fork rules, eth_config) as one dormant change before any 8141
   code (beacon § 1). Engine API version windows change only once execution-apis defines Hegotá's methods.
-- **FR-011**: EIP-8141 is implemented once, shared by ETH (`hegota-timestamp`) and ETC (Frames), against a pinned
+- **FR-013**: Hegotá and EIP-8141 are cross-checked against the Ethereum clients that implement them before any of it
+  is called compatible (user, 2026-12-05). Four layers, each a gate in `.github/gates.yml` once it runs in CI:
+  (1) **fixtures** — `ethereum/execution-specs` `tests-bogota-devnet@<pinned>` blockchain and engine fixtures, as the
+  EEST Amsterdam gate does today; (2) **hive** — the EELS consume simulators (`consume-engine`, `consume-rlp`) with
+  the Bogotá fork, plus devp2p for type-0x06 gossip and receipts; (3) **devnet** — follow, and then build blocks on, the
+  ethpandaops `bogota-devnet-N` that matches the pinned revision, next to geth, Nethermind, Besu, Erigon and Reth,
+  with every block's hash, state root and receipts root matching; (4) **differential RPC** — the same frame
+  transactions sent to fukuii and to a reference client, comparing receipts (payer, per-frame status and gas), traces
+  and gas used. The ETC Frames profile is cross-checked against core-geth on a shared Gorgoroth devnet once core-geth
+  implements it.
+- **FR-011**: EIP-8141 is implemented once, shared by ETH (`bogota-timestamp`) and ETC (Frames), against a pinned
   EIP-8141 revision recorded in `research.md`.
 
 ### Key Entities
@@ -211,6 +224,9 @@ to an EIP-8141 commit.
   intended change is ETC's and Mordor's `next` past Spiral (10^18 → none, Q1), which now equals core-geth's vectors.
 - **SC-002**: All five orderings × two activation kinds pass the Bastion/Zero matrix (slice 4).
 - **SC-003**: hive rpc-compat, graphql and the EEST suites do not move in either direction across slice 2.
+- **SC-005**: fukuii follows a `bogota-devnet` for 24 h with no block rejected and no state-root mismatch against the
+  other clients, and passes the pinned `tests-bogota-devnet` fixtures with no failures it cannot attribute to a
+  fixture/client revision mismatch.
 - **SC-004**: A Gorgoroth devnet with Bastion and Zero at chosen activations mines and syncs between two fukuii nodes
   (and core-geth once it has the forks).
 
