@@ -57,14 +57,16 @@ class MESSConfigParsingSpec extends AnyFlatSpec with Matchers with ParallelTestE
       config.messConfig.reactivationBlock shouldBe Some(BigInt(99999))
     }
 
-  // ── no fallback to olympia-block-number (spec 032 Q3) ────────────────────
+  // ── no fallback to a fork's block (spec 032 Q3) ──────────────────────────
+  // Until slice 4 the key fell back to olympia-block-number; slice 6 retired that key on ETC (refused at load unless
+  // 10^18), so the case is now the fork that replaced Olympia's fee market: Olympia Zero does not reopen MESS either.
 
-  it should "be None when ecbp1100-reactivate-block-number is absent, whatever olympia-block-number is" taggedAs (
+  it should "be None when ecbp1100-reactivate-block-number is absent, whatever fork is scheduled" taggedAs (
     UnitTest,
     OlympiaTest
   ) in {
     val rawOlympiaOnly = etcRaw
-      .withValue("olympia-block-number", ConfigValueFactory.fromAnyRef("20000000"))
+      .withValue("olympia-zero-block-number", ConfigValueFactory.fromAnyRef("20000000"))
       .withoutPath("mess.ecbp1100-reactivate-block-number")
     val config = BlockchainConfig.fromRawConfig(rawOlympiaOnly)
     config.messConfig.reactivationBlock shouldBe None

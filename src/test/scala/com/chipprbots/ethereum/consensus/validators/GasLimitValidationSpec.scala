@@ -21,6 +21,8 @@ import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkBlockNumbers
 import com.chipprbots.ethereum.utils.MonetaryPolicyConfig
 
@@ -210,19 +212,19 @@ class GasLimitValidationSpec extends AnyFlatSpec with Matchers:
   // even when gasLimit < target.  Warning-side verification requires log capture
   // and is deferred to integration-level log inspection.
 
-  // ETC config: Spiral from block 0, Olympia from block 500.
+  // ETC config: Spiral from block 0, Olympia Zero (ETC's fee market) from block 500. Spiral's gas target is the only one
+  // configured: the retired Olympia's `olympia-gas-target` went with it (spec 032 T060), and Olympia Zero sets none.
   private val etcForkBlockNumbers = ForkBlockNumbers.Empty.copy(
     frontierBlockNumber = 0,
     homesteadBlockNumber = 0,
     eip106BlockNumber = 0,
     difficultyBombRemovalBlockNumber = 0,
     spiralBlockNumber = 0,
-    olympiaBlockNumber = 500,
-    spiralGasTarget = Some(BigInt(8_000_000)),
-    olympiaGasTarget = Some(BigInt(60_000_000))
+    spiralGasTarget = Some(BigInt(8_000_000))
   )
   private val etcBlockchainConfig: BlockchainConfig = blockchainConfig.copy(
-    forkBlockNumbers = etcForkBlockNumbers
+    forkBlockNumbers = etcForkBlockNumbers,
+    etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(500)))
   )
 
   // Parent at 8M for Spiral-epoch tests — bound = 8M/1024 = 7812.
@@ -262,55 +264,39 @@ class GasLimitValidationSpec extends AnyFlatSpec with Matchers:
     validateEtc(child) shouldBe Right(BlockHeaderValid)
   }
 
-  // Parent at 60M for Olympia-epoch tests — bound = 60M/1024 = 58593.
-  // Block 600 > olympiaBlockNumber(500): extraFields = HefPostOlympia required.
-  // gasUsed = gasLimit/2 (= gas target) so EIP-1559 baseFee stays constant across parent→child.
-  private val olympiaParent = parentHeader.copy(
+  // Parent at 60M under Olympia Zero — bound = 60M/1024 = 58593. Block 600 > Zero's block 500: the header carries
+  // Olympia Zero's pinned base fee of 0.
+  private val zeroParent = parentHeader.copy(
     gasLimit = GasAmount(60_000_000),
     number = BlockNumber(600),
     gasUsed = GasAmount(30_000_000),
-    extraFields = HefPostOlympia(BigInt(1_000_000_000))
+    extraFields = HefPostOlympia(BigInt(0))
   )
 
-  private def validateEtcOlympia(child: BlockHeader): Either[BlockHeaderError, BlockHeaderValid] =
+  private def validateEtcZero(child: BlockHeader): Either[BlockHeaderError, BlockHeaderValid] =
     implicit val cfg: BlockchainConfig = etcBlockchainConfig
-    GasLimitTestValidator.validate(child, olympiaParent)
+    GasLimitTestValidator.validate(child, zeroParent)
 
-  it should "accept (SHOULD) peer block 1 below Olympia gas limit target — block still valid" taggedAs (
+  it should "accept an Olympia Zero block anywhere inside the 1/1024 bound, below or at the parent's limit" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // gasLimit = 59_999_999: 1 below 60M target but within ±58593 bound → Right (with warn)
-    val child = olympiaParent.copy(
-      parentHash = olympiaParent.hash,
-      number = BlockNumber(601),
-      gasLimit = GasAmount(59_999_999),
-      unixTimestamp = olympiaParent.unixTimestamp + 13,
-      difficulty = olympiaParent.difficulty
-    )
-    validateEtcOlympia(child) shouldBe Right(BlockHeaderValid)
-  }
-
-  it should "accept peer block at exactly the Olympia gas limit target — no warning expected" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
-    // gasLimit = 60_000_000: at target, within bounds → Right (no warn)
-    val child = olympiaParent.copy(
-      parentHash = olympiaParent.hash,
-      number = BlockNumber(601),
-      gasLimit = GasAmount(60_000_000),
-      unixTimestamp = olympiaParent.unixTimestamp + 13,
-      difficulty = olympiaParent.difficulty
-    )
-    validateEtcOlympia(child) shouldBe Right(BlockHeaderValid)
+    for limit <- Seq(BigInt(59_999_999), BigInt(60_000_000), BigInt(60_000_000 - 58_593 + 1)) do
+      val child = zeroParent.copy(
+        parentHash = zeroParent.hash,
+        number = BlockNumber(601),
+        gasLimit = GasAmount(limit),
+        unixTimestamp = zeroParent.unixTimestamp + 13,
+        difficulty = zeroParent.difficulty
+      )
+      validateEtcZero(child) shouldBe Right(BlockHeaderValid)
   }
 
   it should "not trigger gas limit target warning on non-ETC network (no gas schedule configured)" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // Default blockchainConfig has no spiralGasTarget / olympiaGasTarget → no warning, Right
+    // Default blockchainConfig has no spiralGasTarget → no warning, Right
     validate(childWithGasLimit(1024000)) shouldBe Right(BlockHeaderValid)
   }
 // scalastyle:on magic.number

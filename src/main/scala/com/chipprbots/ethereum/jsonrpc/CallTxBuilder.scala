@@ -105,7 +105,7 @@ object CallTxBuilder:
 
   /** The highest gas eth_estimateGas tries (go-ethereum `gasestimator.Estimate`): the requested gas if it is at least
     * 21,000, else the block's gas limit; clamped to EIP-7825's per-transaction cap where that cap bounds `tx.gas` (geth
-    * gasestimator.go: `hi > params.MaxTxGas && isOsaka && !isAmsterdam`; on ETC from Olympia, ECIP-1121, as S0's pool
+    * gasestimator.go: `hi > params.MaxTxGas && isOsaka && !isAmsterdam`; never on ETC since spec 032 T060, as S0's pool
     * rule and the validator apply it); then the RPC gas cap.
     */
   def estimateGasCeiling(args: TxArgs, header: BlockHeader, gasCap: BigInt)(using
@@ -185,8 +185,8 @@ object CallTxBuilder:
       )
 
   /** go-ethereum `CallDefaults` with a nil base fee: "maxFeePerGas and maxPriorityFeePerGas are not valid before London
-    * is active" (-32000). Applies to every block without a base fee: ETH before London, ETC before Olympia (core-geth's
-    * CallDefaults is the same). The base fee is the block context's, block overrides applied.
+    * is active" (-32000). Applies to every block without a base fee: ETH before London, ETC before Olympia Zero
+    * (core-geth's CallDefaults is the same). The base fee is the block context's, block overrides applied.
     */
   private[jsonrpc] def checkLondon(args: TxArgs, header: BlockHeader): Either[JsonRpcError, Unit] =
     if header.baseFee.isEmpty && args.hasDynamicFee then
@@ -245,9 +245,9 @@ object CallTxBuilder:
     * `estimate-fork-inactive-access-list`). That is `StxLedger.callPreCheck`, which sees the same synthetic message:
     *   - accessList where EIP-2930 is not active (ETH before Berlin, ETC before Magneto);
     *   - blobVersionedHashes before Cancun (every ETC block);
-    *   - authorizationList where EIP-7702 is not active (ETC before Olympia, ETH before Prague).
+    *   - authorizationList where EIP-7702 is not active (ETC until Frames, ETH before Prague).
     *
-    * maxFeePerGas / maxPriorityFeePerGas at a block without a base fee (ETC before Olympia, ETH before London) are
+    * maxFeePerGas / maxPriorityFeePerGas at a block without a base fee (ETC before Olympia Zero, ETH before London) are
     * -32000 "maxFeePerGas and maxPriorityFeePerGas are not valid before London is active", geth's `CallDefaults` error
     * ([[checkLondon]], which runs first).
     */

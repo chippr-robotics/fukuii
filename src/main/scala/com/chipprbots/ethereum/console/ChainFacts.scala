@@ -7,6 +7,8 @@ import com.chipprbots.ethereum.console.TuiText.formatCount
 import com.chipprbots.ethereum.console.TuiText.formatNumber
 import com.chipprbots.ethereum.console.TuiText.formatShort
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkBlockNumbers
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
@@ -37,9 +39,13 @@ final case class ForkPoint(name: String, at: Long)
   * @param forks
   *   the scheduled forks, by activation (ties keep the configuration's order)
   * @param notScheduled
-  *   forks the configuration names but has not scheduled: on ETC, those at `Long.MaxValue` or the far-future
-  *   placeholder ([[ChainFacts.NotScheduledFrom]]) after the last scheduled one (such forks before it are other chains'
-  *   forks, and are left out); on ETH, those with no timestamp
+  *   forks the configuration names but has not scheduled: on ETC, the ladder's forks at `Long.MaxValue` or the
+  *   far-future placeholder ([[ChainFacts.NotScheduledFrom]]) after the last scheduled one (such forks before it are
+  *   other chains' forks, and are left out), and every fork after Spiral not scheduled by block, wherever it falls; on
+  *   ETH, those with no timestamp
+  * @param byTimestamp
+  *   ETC forks after Spiral scheduled by timestamp (spec 032 FR-002), with their Unix time: a block timeline has no
+  *   place for them, so they are listed apart rather than dropped (B-716 gives them a place on the timeline)
   * @param version
   *   the node's version, for the L-tier header
   * @param networkId
@@ -55,7 +61,8 @@ final case class ChainFacts(
     notScheduled: Seq[String],
     version: String = "",
     networkId: Option[Long] = None,
-    genesisHash: Option[String] = None
+    genesisHash: Option[String] = None,
+    byTimestamp: Seq[ForkPoint] = Nil
 ):
   /** Main network, test network, or neither known, by the chain id (spec 029 FR-061). */
   def kind: NetworkKind =
@@ -107,26 +114,62 @@ object ChainFacts:
     */
   def from(config: BlockchainConfig, version: String = ""): ChainFacts =
     val facts = config.networkType match
-      case NetworkType.ETC => byBlock(config.chainId.value, config.forkBlockNumbers, version)
+      case NetworkType.ETC => byBlock(config.chainId.value, config.forkBlockNumbers, version, config.etcForkSchedule)
       case NetworkType.ETH => byTimestamp(config.chainId.value, config.forkTimestamps, version)
     facts.copy(networkId = Some(config.networkId))
 
   /** The block number from which a fork counts as not scheduled: `Long.MaxValue`, and the far-future placeholder the
-    * shipped chain configurations give a fork that has no block yet (`olympia-block-number = "1000000000000000000"`,
+    * shipped chain configurations give a fork that has no block yet (`berlin-block-number = "1000000000000000000"`,
     * `conf/base/chains/etc-chain.conf`). No chain reaches either.
     */
   val NotScheduledFrom: BigInt = BigInt("1000000000000000000")
 
-  /** ETC's timeline: `MilestoneLog`'s names, the scheduled ones by block number. London is an ETH-only fork (spec 032
-    * FR-008) and is never listed, scheduled or not.
+  /** ETC's timeline: `MilestoneLog`'s names, the scheduled ones by block number, then the forks after Spiral (spec 032:
+    * Bastion, Olympia Zero, Frames) from `etcSchedule`. London is an ETH-only fork (spec 032 FR-008) and is never
+    * listed, scheduled or not.
+    *
+    * No fork after Spiral is ever absent: one scheduled by block is on the timeline, one scheduled by timestamp is in
+    * `byTimestamp`, and any other is "not scheduled", wherever it falls in the order (Bastion unscheduled with Zero at
+    * a block is still reported). Only the ladder's unscheduled forks before a scheduled one are left out, as other
+    * chains' forks.
     */
-  def byBlock(chainId: BigInt, forks: ForkBlockNumbers, version: String = ""): ChainFacts =
-    val named = MilestoneLog.namedMilestones(forks).filterNot { case (name, _) => name == "London" }
+  def byBlock(
+      chainId: BigInt,
+      forks: ForkBlockNumbers,
+      version: String = "",
+      etcSchedule: EtcForkSchedule = EtcForkSchedule.Empty
+  ): ChainFacts =
     def scheduled(block: BigInt) = block < NotScheduledFrom
-    val points = named.collect { case (name, block) if scheduled(block) => ForkPoint(name, block.toLong) }
-    val lastScheduled = named.lastIndexWhere((_, block) => scheduled(block))
-    val unscheduled = named.drop(lastScheduled + 1).map(_._1)
-    ChainFacts(chainId, ChainFamily.PoW, ForkSchedule.ByBlock, points.sortBy(_.at), unscheduled, version)
+    val afterSpiral = Seq(
+      "Bastion" -> etcSchedule.bastion,
+      "Olympia Zero" -> etcSchedule.olympiaZero,
+      "Frames" -> etcSchedule.frames
+    )
+    val afterSpiralByBlock = afterSpiral.collect {
+      case (name, Some(ForkActivation.AtBlock(n))) if scheduled(n) => ForkPoint(name, n.toLong)
+    }
+    val afterSpiralByTime = afterSpiral.collect { case (name, Some(ForkActivation.AtTimestamp(t))) =>
+      ForkPoint(name, t)
+    }
+    val afterSpiralUnscheduled = afterSpiral.collect {
+      case (name, None)                                             => name
+      case (name, Some(ForkActivation.AtBlock(n))) if !scheduled(n) => name
+    }
+    val ladder = MilestoneLog.namedMilestones(forks).filterNot { case (name, _) => name == "London" }
+    val ladderPoints = ladder.collect { case (name, block) if scheduled(block) => ForkPoint(name, block.toLong) }
+    // The ladder's unscheduled tail is "not scheduled" only where nothing after it is scheduled by block.
+    val ladderUnscheduled =
+      if afterSpiralByBlock.nonEmpty then Nil
+      else ladder.drop(ladder.lastIndexWhere((_, block) => scheduled(block)) + 1).map(_._1)
+    ChainFacts(
+      chainId,
+      ChainFamily.PoW,
+      ForkSchedule.ByBlock,
+      (ladderPoints ++ afterSpiralByBlock).sortBy(_.at),
+      ladderUnscheduled ++ afterSpiralUnscheduled,
+      version,
+      byTimestamp = afterSpiralByTime
+    )
 
   /** ETH's timeline: the timestamp forks, by activation time (C-5), Amsterdam and the BPO forks included. */
   def byTimestamp(chainId: BigInt, forks: ForkTimestamps, version: String = ""): ChainFacts =

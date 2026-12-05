@@ -15,11 +15,14 @@ import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** #1438: EIP-7623's validity rule, `tx.gas >= 21,000 + 10 * tokens`, wherever EIP-7623 is active before Amsterdam —
-  * ETH Prague and Osaka, ETC Olympia.
+  * ETH Prague and Osaka. On ETC it is off under Bastion and Olympia Zero (spec 032 Q2: EIP-7623 moves to Frames, T086);
+  * the retired Olympia applied it.
   *
   * execution-specs prague/osaka `validate_transaction`: `max(intrinsic.regular, intrinsic.calldata_floor) > tx.gas`
   * raises; go-ethereum `ErrFloorDataGas` from `IsPrague`, in the state transition and the txpool. fukuii charged the
@@ -94,17 +97,23 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
     UnitTest,
     ConsensusTest
   ) in {
-    // olympiaBlockNumber is 0 on this ETH chain (London), so this also shows the ETC arm of the predicate stays off.
     validate(heavyCall(37000, preAmsterdamConfig), atCancun, preAmsterdamConfig) shouldBe Right(SignedTransactionValid)
   }
 
-  // ── ETC: Olympia (ECIP-1121) ─────────────────────────────────────────────────────────────────────────────────────
+  // ── ETC: Bastion and Olympia Zero ─────────────────────────────────────────────────────────────────────────────────────
 
   private val OlympiaBlock = BigInt(1000)
 
   private val etcConfig: BlockchainConfig =
     setup.blockchainConfig
-      .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
+      .copy(
+        networkType = NetworkType.ETC,
+        forkTimestamps = ForkTimestamps(),
+        etcForkSchedule = EtcForkSchedule(
+          bastion = Some(ForkActivation.AtBlock(OlympiaBlock)),
+          olympiaZero = Some(ForkActivation.AtBlock(OlympiaBlock))
+        )
+      )
       .withUpdatedForkBlocks(
         _.copy(
           frontierBlockNumber = 0,
@@ -123,8 +132,7 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
           magnetoBlockNumber = 0,
           berlinBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 900,
-          olympiaBlockNumber = OlympiaBlock
+          spiralBlockNumber = 900
         )
       )
 
@@ -133,23 +141,22 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
       number = BlockNumber(number),
       gasLimit = GasAmount(30_000_000),
       gasUsed = GasAmount.Zero,
-      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(1)) else HefEmpty
+      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(0)) else HefEmpty
     )
 
   private def etcHeavyCall(gasLimit: BigInt): SignedTransaction =
     legacyTx(Some(recipient), value = 0, gasLimit = gasLimit, payload = nonZeros(1000), config = etcConfig)
 
-  "ETC Olympia: a legacy transaction below its EIP-7623 floor" should "be invalid, and valid at the floor" taggedAs (
+  "ETC under Bastion and Olympia Zero: a legacy transaction below its EIP-7623 floor" should "be valid: the floor waits for Frames" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
-    validate(etcHeavyCall(60999), etcHeader(OlympiaBlock), etcConfig) shouldBe
-      Left(TransactionNotEnoughGasForFloorError(60999, 61000))
-    validate(etcHeavyCall(61000), etcHeader(OlympiaBlock), etcConfig) shouldBe Right(SignedTransactionValid)
+    validate(etcHeavyCall(37000), etcHeader(OlympiaBlock), etcConfig) shouldBe Right(SignedTransactionValid)
+    validate(etcHeavyCall(60999), etcHeader(OlympiaBlock), etcConfig) shouldBe Right(SignedTransactionValid)
   }
 
-  "ETC before Olympia (Spiral)" should "accept the transaction at its intrinsic cost, below the floor, as before" taggedAs (
+  "ETC before Bastion and Olympia Zero (Spiral)" should "accept the transaction at its intrinsic cost, below the floor, as before" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
@@ -194,7 +201,7 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
     ) should have size 1
   }
 
-  it should "leave ETC admission unchanged: its Olympia-by-construction config cannot tell whether Olympia is active" taggedAs (
+  it should "leave ETC admission unchanged: the ETC stateless filter applies no floor and reads no head" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest

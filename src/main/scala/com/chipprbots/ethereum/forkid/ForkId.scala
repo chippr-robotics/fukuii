@@ -69,16 +69,16 @@ object ForkId:
   // (BlockchainConfig.fromRawConfig and ForkBlockNumbers.Empty). It must be filtered
   // out of the EIP-2124 fork-id checksum chain as it is not a real fork block.
   // 10^18 is the genesis JSON "not yet scheduled" sentinel. Many ETH-specific fork
-  // fields in the ETC config also sit at 10^18 (forks ETC never activated), and so does
-  // an unscheduled Olympia; filtering all 10^18 values from forkBlockNumbers.all keeps
-  // them out of the fork list. Nothing is re-appended: an unscheduled Olympia is not
+  // fields in the ETC config also sit at 10^18 (forks ETC never activated), and so did
+  // the retired Olympia bundle; filtering all 10^18 values from forkBlockNumbers.all keeps
+  // them out of the fork list. Nothing is re-appended: no placeholder is
   // advertised, so ETC/Mordor advertise `next = 0` as core-geth does (spec 032 Q1).
   private val maxBlockSentinel: BigInt = BigInt(Long.MaxValue)
   private val olympiaSentinel: BigInt = BigInt("1000000000000000000")
 
   /** True when a configured fork block is an EIP-2124 fork-id entry: not 0 (active at genesis, part of the genesis
-    * ruleset), not the 10^18 "not yet scheduled" sentinel and not the `Long.MaxValue` "key absent" fallback. The one
-    * rule for [[gatherBlockForks]] and for `EtcForkSchedule.validate`'s Olympia check, so the two cannot drift.
+    * ruleset), not the 10^18 "not yet scheduled" sentinel and not the `Long.MaxValue` "key absent" fallback. The rule
+    * for [[gatherBlockForks]], and for eth_config's ETC rows (EthInfoService), so the two cannot drift.
     */
   def isBlockForkEntry(block: BigInt): Boolean =
     block != 0 && block != olympiaSentinel && block != maxBlockSentinel

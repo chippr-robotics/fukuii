@@ -69,7 +69,6 @@ Create a file named `<network-name>-chain.conf` in your chains directory. For ex
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
 
   # Treasury (ETC-specific, usually disabled for custom networks)
   treasury-address = "0011223344556677889900112233445566778899"
@@ -293,7 +292,6 @@ For a simple private network, this minimal configuration is sufficient:
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
   ecip1099-block-number = "1000000000000000000"
   muir-glacier-block-number = "1000000000000000000"
   berlin-block-number = "1000000000000000000"
@@ -468,14 +466,21 @@ All fork parameters are strings (decimal numbers):
 | `istanbul-block-number` | varies | Istanbul fork |
 | `berlin-block-number` | varies | Berlin fork (EIP-2929, EIP-2930) |
 | `london-block-number` | unscheduled | **ETH-family only** (`network-type = "eth"`): London (EIP-1559 base fee, EIP-3198, EIP-3529, EIP-3541); go-ethereum's `londonBlock` |
-| `olympia-block-number` | unscheduled | **ETC-family only**: Olympia (ECIP-1111/1112/1121), ETC's fee-market fork |
+| `bastion-block-number` / `bastion-timestamp` | unscheduled | **ETC-family only** (spec 032): Bastion, the EVM set after Spiral (ECIP-1130). One of the two, not both |
+| `olympia-zero-block-number` / `olympia-zero-timestamp` | unscheduled | **ETC-family only** (spec 032): Olympia Zero, ETC's fee market, base fee pinned to 0. Same kind (block or timestamp) as Bastion |
+| `frames-block-number` / `frames-timestamp` | unscheduled | **ETC-family only** (spec 032): Frames; requires Bastion and Olympia Zero |
 
 A key that is absent reads as unscheduled. A value that is not a non-negative integer stops the node at start.
 
 Before spec 032 FR-008 (#2215) an ETH-family chain configured London as `olympia-block-number`. On a
 `network-type = "eth"` chain that key is still read as London for one release, with a deprecation warning at start:
 rename it to `london-block-number`. The node refuses to start when both are set to different blocks, or when
-`london-block-number` is set on an ETC-family chain (ETC's fee market is Olympia's).
+`london-block-number` is set on an ETC-family chain (ETC's fee market is Olympia Zero's).
+
+On an ETC-family chain `olympia-block-number` was the retired Olympia bundle's key (ECIP-1111/1112/1121). Since spec
+032 slice 6 the node refuses to start when it is set to anything but `"1000000000000000000"` (accepted, with a warning,
+so an old conf that parked it there still loads), and the message names the keys that replace it: `bastion-*` for the
+EVM set and `olympia-zero-*` for the fee market. `olympia-gas-target` is no longer read.
 
 ### Timestamp Forks and Blob Schedule (ETH-family, post-merge)
 
@@ -571,7 +576,6 @@ Perfect for local testing with all modern features enabled:
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
   ecip1099-block-number = "1000000000000000000"
   muir-glacier-block-number = "1000000000000000000"
   berlin-block-number = "1000000000000000000"
@@ -640,7 +644,6 @@ Configuration for a permissioned consortium network:
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
   ecip1099-block-number = "1000000000000000000"
   muir-glacier-block-number = "1000000000000000000"
   berlin-block-number = "1000000000000000000"
@@ -727,7 +730,6 @@ Configuration for a test network with planned fork activations:
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
   ecip1099-block-number = "1000000000000000000"
   muir-glacier-block-number = "1000000000000000000"
 

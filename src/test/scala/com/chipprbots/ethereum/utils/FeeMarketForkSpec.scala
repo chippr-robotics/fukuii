@@ -44,7 +44,6 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
         val config = shippedChain(name)
         config.networkType shouldBe NetworkType.ETH
         config.forkBlockNumbers.londonBlockNumber shouldBe london
-        config.forkBlockNumbers.olympiaBlockNumber shouldBe Unscheduled
         rawChain(name).hasPath(BlockchainConfig.OlympiaKey) shouldBe false
       }
     }
@@ -59,18 +58,20 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     shippedChain("sepolia").isFeeMarketActive(0, T0) shouldBe true
   }
 
-  "every ETC-family shipped chain conf" should "keep Olympia in olympia-block-number and have no London" taggedAs (
+  "every ETC-family shipped chain conf" should "set neither olympia-block-number nor London (spec 032 slice 6)" taggedAs (
     UnitTest
   ) in {
     EtcFamilyChains.foreach { name =>
       withClue(s"$name: ") {
         val config = shippedChain(name)
         config.networkType shouldBe NetworkType.ETC
-        config.forkBlockNumbers.olympiaBlockNumber shouldBe Sentinel
+        rawChain(name).hasPath(BlockchainConfig.OlympiaKey) shouldBe false
+        rawChain(name).hasPath(BlockchainConfig.LondonKey) shouldBe false
         config.forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
-        // The ETC arm is today's olympia-block-number predicate, nothing else (slice 4 moves it to Olympia Zero).
+        // The ETC arm is Olympia Zero's activation, nothing else (spec 032 T060 retired Olympia's arm): unscheduled.
         config.isFeeMarketActive(Sentinel - 1, T0) shouldBe false
-        config.isFeeMarketActive(Sentinel, T0) shouldBe true
+        config.isFeeMarketActive(Sentinel, T0) shouldBe false
+        config.isFeeMarketActive(BigInt(Long.MaxValue), Timestamp(Long.MaxValue)) shouldBe false
       }
     }
   }
@@ -86,7 +87,6 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   "olympia-block-number on an ETH-family chain" should "still be read as London, for one release" taggedAs (UnitTest) in {
     val viaAlias = BlockchainConfig.fromRawConfig(ethWith(london = None, olympia = Some("12965000")))
     viaAlias.forkBlockNumbers.londonBlockNumber shouldBe BigInt(12_965_000)
-    viaAlias.forkBlockNumbers.olympiaBlockNumber shouldBe Unscheduled
     viaAlias.forkBlockNumbers shouldBe shippedChain("eth").forkBlockNumbers
   }
 
@@ -119,13 +119,11 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     rawChain("hive").hasPath(BlockchainConfig.OlympiaKey) shouldBe false
     val viaOldScript = hiveWith(BlockchainConfig.OlympiaKey, "0") // pre-FR-008 fukuii.sh, HIVE_FORK_LONDON=0
     viaOldScript.forkBlockNumbers.londonBlockNumber shouldBe BigInt(0)
-    viaOldScript.forkBlockNumbers.olympiaBlockNumber shouldBe Unscheduled
   }
 
   it should "take London from london-block-number, as this repository's fukuii.sh sets it" taggedAs (UnitTest) in {
     val viaNewScript = hiveWith(BlockchainConfig.LondonKey, "0")
     viaNewScript.forkBlockNumbers.londonBlockNumber shouldBe BigInt(0)
-    viaNewScript.forkBlockNumbers.olympiaBlockNumber shouldBe Unscheduled
     viaNewScript.forkBlockNumbers shouldBe hiveWith(BlockchainConfig.OlympiaKey, "0").forkBlockNumbers
   }
 
@@ -161,34 +159,133 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  "london-block-number on an ETC chain" should "be refused: ETC's fee market is Olympia's" taggedAs (UnitTest) in {
+  "london-block-number on an ETC chain" should "be refused, naming Olympia Zero's keys" taggedAs (UnitTest) in {
     val conf = rawChain("etc").withValue(BlockchainConfig.LondonKey, ConfigValueFactory.fromAnyRef("0"))
     val error = intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(conf))
     error.getMessage should include(BlockchainConfig.LondonKey)
+    error.getMessage should include("olympia-zero-block-number")
+  }
+
+  // ── olympia-block-number on ETC: the retired Olympia bundle (spec 032 slice 6) ─────────────────
+
+  private def etcFamilyWithOlympia(name: String, value: String): TypesafeConfig =
+    rawChain(name).withValue(BlockchainConfig.OlympiaKey, ConfigValueFactory.fromAnyRef(value))
+
+  "olympia-block-number on an ETC chain" should "be refused at load, naming the keys that replace it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    for
+      name <- EtcFamilyChains
+      value <- Seq("0", "1", "30000000", "999999999999999999", "1000000000000000001", "9223372036854775807", "x", "")
+    do
+      withClue(s"$name, olympia-block-number = '$value': ") {
+        val error =
+          intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(etcFamilyWithOlympia(name, value)))
+        val message = error.getMessage
+        message should include(BlockchainConfig.OlympiaKey)
+        Seq("bastion-block-number", "bastion-timestamp", "olympia-zero-block-number", "olympia-zero-timestamp")
+          .foreach(key => message should include(key))
+      }
+  }
+
+  it should "load, ignored, when it is the 10^18 sentinel every shipped ETC conf carried, and change nothing" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    EtcFamilyChains.foreach { name =>
+      withClue(s"$name: ") {
+        val withSentinel =
+          BlockchainConfig.fromRawConfig(etcFamilyWithOlympia(name, BlockchainConfig.OlympiaUnscheduled))
+        // DaoForkConfig has no structural equality; everything else is compared whole.
+        withSentinel.copy(daoForkConfig = None) shouldBe shippedChain(name).copy(daoForkConfig = None)
+        withSentinel.daoForkConfig.map(_.forkBlockNumber) shouldBe shippedChain(name).daoForkConfig.map(
+          _.forkBlockNumber
+        )
+        withSentinel.etcForkSchedule.isEmpty shouldBe true
+      }
+    }
+  }
+
+  /** HOCON as an operator types it: the value unquoted, an integer rather than a string (forge review N5). */
+  private def etcWithUnquoted(line: String): TypesafeConfig =
+    ConfigFactory.parseString(line).withFallback(rawChain("etc")).resolve()
+
+  it should "load the sentinel written as an unquoted integer, with Olympia Zero unscheduled: no fee market, ever" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val raw = etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = 1000000000000000000")
+    raw.getValue(BlockchainConfig.OlympiaKey).valueType shouldBe com.typesafe.config.ConfigValueType.NUMBER
+    val config = BlockchainConfig.fromRawConfig(raw)
+    config.etcForkSchedule.olympiaZero shouldBe None
+    config.forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
+    Seq(Sentinel - 1, Sentinel, BigInt(Long.MaxValue)).foreach(n => config.isFeeMarketActive(n, T0) shouldBe false)
+    config.copy(daoForkConfig = None) shouldBe shippedChain("etc").copy(daoForkConfig = None)
+  }
+
+  it should "load the sentinel beside a scheduled Olympia Zero, which alone decides the fee market" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val config = BlockchainConfig.fromRawConfig(
+      etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = 1000000000000000000\nolympia-zero-block-number = 25000000")
+    )
+    config.etcForkSchedule.olympiaZero shouldBe Some(ForkActivation.AtBlock(25_000_000))
+    config.isFeeMarketActive(24_999_999, T0) shouldBe false
+    config.isFeeMarketActive(25_000_000, T0) shouldBe true
+    config.isFeeMarketActive(Sentinel, T0) shouldBe true
+  }
+
+  it should "refuse any other unquoted integer, and accept the sentinel padded with spaces" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq("0", "30000000", "1000000000000000001").foreach { value =>
+      withClue(s"olympia-block-number = $value: ") {
+        intercept[IllegalArgumentException](
+          BlockchainConfig.fromRawConfig(etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = $value"))
+        ).getMessage should include("olympia-zero-block-number")
+      }
+    }
+    BlockchainConfig
+      .fromRawConfig(etcFamilyWithOlympia("etc", " 1000000000000000000 "))
+      .etcForkSchedule
+      .isEmpty shouldBe true
+  }
+
+  it should "be accepted on ETH whatever it holds that London accepts (the B-702 alias), not refused as on ETC" taggedAs (
+    UnitTest
+  ) in {
+    BlockchainConfig.fromRawConfig(ethWith(None, Some("30000000"))).forkBlockNumbers.londonBlockNumber shouldBe
+      BigInt(30_000_000)
   }
 
   // ── the seam reads one field per family ─────────────────────────────────────
 
-  private val ethInCode: BlockchainConfig = shippedChain("eth").withUpdatedForkBlocks(
-    _.copy(londonBlockNumber = 10, olympiaBlockNumber = 0)
-  )
-  private val etcInCode: BlockchainConfig = shippedChain("etc").withUpdatedForkBlocks(
-    _.copy(olympiaBlockNumber = 10, londonBlockNumber = 0)
-  )
+  private val ethInCode: BlockchainConfig = shippedChain("eth").withUpdatedForkBlocks(_.copy(londonBlockNumber = 10))
+  private val etcInCode: BlockchainConfig = shippedChain("etc")
+    .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
+    .copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(10))))
 
-  "isFeeMarketActive" should "read London on ETH, whatever olympiaBlockNumber holds" taggedAs (UnitTest) in {
+  "isFeeMarketActive" should "read London on ETH" taggedAs (UnitTest) in {
     ethInCode.isFeeMarketActive(9, T0) shouldBe false
     ethInCode.isFeeMarketActive(10, T0) shouldBe true
   }
 
-  it should "read Olympia on ETC, whatever londonBlockNumber holds" taggedAs (UnitTest) in {
+  it should "read Olympia Zero on ETC, whatever londonBlockNumber holds" taggedAs (UnitTest) in {
     etcInCode.isFeeMarketActive(9, T0) shouldBe false
     etcInCode.isFeeMarketActive(10, T0) shouldBe true
   }
 
-  it should "not read the timestamp in this slice (block forks on both families)" taggedAs (UnitTest) in {
+  it should "read Olympia Zero's timestamp on ETC when it activates by time, and no timestamp on ETH" taggedAs (
+    UnitTest
+  ) in {
     ethInCode.isFeeMarketActive(9, Timestamp(-1L)) shouldBe false
-    etcInCode.isFeeMarketActive(10, T0) shouldBe true
+    val byTime =
+      etcInCode.copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtTimestamp(1000L))))
+    byTime.isFeeMarketActive(10, Timestamp(999L)) shouldBe false
+    byTime.isFeeMarketActive(10, Timestamp(1000L)) shouldBe true
   }
 
   // ── EvmConfig's slot 17 by chain family (T023) ──────────────────────────────
@@ -199,17 +296,21 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     EvmConfig.forBlock(12_965_000, eth).opCodeList shouldBe EvmConfig.LondonOpCodes
   }
 
-  it should "take Olympia's builder at Olympia on an ETC conf" taggedAs (UnitTest, VMTest) in {
-    val etc = BlockchainConfigForEvm(shippedChain("etc").withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 30_000_000)))
-    EvmConfig.forBlock(29_999_999, etc).opCodeList shouldBe EvmConfig.SpiralOpCodes
-    EvmConfig.forBlock(30_000_000, etc).opCodeList shouldBe EvmConfig.EtcOlympiaOpCodes
+  it should "take no slot-17 builder on an ETC conf: the ETC ladder ends at Spiral (spec 032 T060)" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val etc = BlockchainConfigForEvm(shippedChain("etc"))
+    EvmConfig.forBlock(19_250_000, etc).opCodeList shouldBe EvmConfig.SpiralOpCodes
+    EvmConfig.forBlock(30_000_000, etc).opCodeList shouldBe EvmConfig.SpiralOpCodes
   }
 
   it should "choose by network type, not by where Spiral sits" taggedAs (UnitTest, VMTest) in {
-    // The inference this replaced (`spiral > olympia` means ETH) answered Olympia for an ETH config with Spiral at or
-    // before London, and London for an ETC config with Spiral after Olympia. No shipped conf is either shape.
+    // The inference this replaced (`spiral > olympia` means ETH) answered the retired Olympia for an ETH config with
+    // Spiral at or before London, and London for an ETC config with Spiral after Olympia. No shipped conf is either.
     val ethSpiralFirst = BlockchainConfigForEvm(ethInCode.withUpdatedForkBlocks(_.copy(spiralBlockNumber = 0)))
     EvmConfig.forBlock(10, ethSpiralFirst).opCodeList shouldBe EvmConfig.LondonOpCodes
-    val etcSpiralLate = BlockchainConfigForEvm(etcInCode) // shipped Spiral (19,250,000) after Olympia at 10
-    EvmConfig.forBlock(10, etcSpiralLate).opCodeList shouldBe EvmConfig.EtcOlympiaOpCodes
+    // an ETC config with London at genesis: London's builder is never taken on ETC
+    val etcWithLondon = BlockchainConfigForEvm(etcInCode) // shipped Spiral (19,250,000)
+    EvmConfig.forBlock(10, etcWithLondon).opCodeList should not be EvmConfig.LondonOpCodes
   }

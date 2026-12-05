@@ -79,9 +79,9 @@ abstract class BlockGeneratorSkeleton(
 
   /** The header field EIP-1559 adds: the base fee, from the parent, by the function block import's header validation
     * recomputes it with (`BlockHeaderValidatorSkeleton.validateBaseFee`). The gate is that validator's own,
-    * `BlockchainConfig.isFeeMarketActive` (London on ETH, Olympia on ETC), so the header has exactly the shape import
-    * requires; before it the header is `HefEmpty`, byte for byte the header mined before. Transactions run against this
-    * header, so BASEFEE and the miner's tip see the base fee import sees.
+    * `BlockchainConfig.isFeeMarketActive` (London on ETH, Olympia Zero on ETC), so the header has exactly the shape
+    * import requires; before it the header is `HefEmpty`, byte for byte the header mined before. Transactions run
+    * against this header, so BASEFEE and the miner's tip see the base fee import sees.
     *
     * go-ethereum's miner sets the base fee at the same point (miner/worker.go `prepareWork`: `header.BaseFee =
     * eip1559.CalcBaseFee(config, parent)`), and its seal hash covers it, as `BlockHeader.getEncodedWithoutNonce` does.
@@ -171,15 +171,14 @@ abstract class BlockGeneratorSkeleton(
       blockTimestamp: Timestamp
   )(implicit blockchainConfig: BlockchainConfig): Seq[SignedTransaction] =
 
-    // ECIP-1122: filter out txs with effectiveTip < minTip before sorting — but only from
-    // Olympia. Pre-Olympia ETC has no base fee; legacy txs are priced by gasPrice alone, and
-    // calcBaseFee returns the 1 gwei floor even before Olympia, so an un-gated filter would
-    // (a) drop legitimate sub-(floor+minTip) legacy txs and (b) in block production, desync the
-    // tx list from a pre-sealed header (→ HeaderPoWError). Gate on the fee market's activation (Olympia on ETC,
-    // London on ETH), the header's own gate (baseFeeFields).
-    val isOlympia = BlockGeneratorSkeleton.minTipApplies(blockNumber, blockTimestamp)
+    // Filter out txs with effectiveTip < minTip before sorting, from London on ETH (the header's own gate,
+    // baseFeeFields). Never on ETC: ECIP-1122's floor was Olympia's, retired in spec 032 slice 6
+    // (BlockGeneratorSkeleton.minTipApplies). Before the fee market a header has no base fee; legacy txs are priced by
+    // gasPrice alone, so an un-gated filter would (a) drop legitimate legacy txs and (b) in block production, desync
+    // the tx list from a pre-sealed header (→ HeaderPoWError).
+    val filterByMinTip = BlockGeneratorSkeleton.minTipApplies(blockNumber, blockTimestamp)
     val eligibleTransactions =
-      if !isOlympia then transactions
+      if !filterByMinTip then transactions
       else
         transactions.filter { tx =>
           val effectiveTip =
@@ -227,8 +226,8 @@ abstract class BlockGeneratorSkeleton(
     * for this fork era. When None, falls back to miningConfig.gasLimitTarget (existing behavior).
     *
     * This guarantees that a Fukuii miner with a stale operator config (e.g. gas-limit-target = 8M) will automatically
-    * begin converging toward 60M at Olympia activation without any config change. The algorithm matches core-geth's
-    * CalcGasLimit() and besu's OlympiaTargetingGasLimitCalculator.
+    * begin converging toward the fork's target at its activation without any config change. The algorithm matches
+    * core-geth's CalcGasLimit() and besu's OlympiaTargetingGasLimitCalculator.
     */
   protected def calculateGasLimit(parentGas: BigInt, blockNumber: BigInt)(implicit
       blockchainConfig: BlockchainConfig
@@ -279,14 +278,13 @@ abstract class BlockGeneratorSkeleton(
 
 object BlockGeneratorSkeleton:
 
-  /** Whether the miner drops transactions whose tip is below `minTip`. ETH: from London (the fee market). ETC:
-    * ECIP-1122's floor, from the Olympia block only; Olympia Zero's fee market (ECIPs PR #592) leaves zero-price
-    * inclusion to miner policy, so it does not switch the floor on (spec 032 slice 4 review W1). Where Olympia is
-    * active the ETC fee market is too, so the ETC answer is unchanged wherever Zero is not scheduled.
+  /** Whether the miner drops transactions whose tip is below `minTip`. ETH: from London (the fee market). ETC: never.
+    * ECIP-1122's floor was the Olympia block's, and Olympia is retired (spec 032 slice 6); Olympia Zero's fee market
+    * (ECIPs PR #592) leaves zero-price inclusion to miner policy (slice 4 review W1), and the fee-policy fork that will
+    * carry ECIP-1122 is out of spec 032's scope. The pool's ETC floor is 1 wei to match (`TxAdmission.tipRejection`).
     */
   def minTipApplies(blockNumber: BigInt, blockTimestamp: Timestamp)(implicit
       blockchainConfig: BlockchainConfig
   ): Boolean =
-    if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then
+    blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH &&
       blockchainConfig.isFeeMarketActive(blockNumber, blockTimestamp)
-    else blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber

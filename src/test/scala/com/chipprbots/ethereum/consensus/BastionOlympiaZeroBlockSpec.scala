@@ -272,7 +272,7 @@ object BastionOlympiaZeroBlockSpec:
     withSchedule(EtcForkSchedule(None, Some(ForkActivation.AtBlock(1)), None)).copy(treasuryAddress = Address(0))
 
   private def withSchedule(schedule: EtcForkSchedule): BlockchainConfig =
-    EtcForkSchedule.validate(schedule, etcAtGenesis.networkType, etcAtGenesis.forkBlockNumbers.olympiaBlockNumber)
+    EtcForkSchedule.validate(schedule, etcAtGenesis.networkType)
     etcAtGenesis.copy(etcForkSchedule = schedule)
 
   def header(n: BigInt, ts: Long, fields: BlockHeader.HeaderExtraFields): BlockHeader =

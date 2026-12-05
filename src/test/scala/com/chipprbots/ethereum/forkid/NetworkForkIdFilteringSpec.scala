@@ -22,7 +22,7 @@ import com.chipprbots.ethereum.utils.Config.*
   * the ONLY reliable peer filter. These tests verify that:
   *
   *   1. Mordor's forkId is rejected by ETC mainnet's ForkIdTag (and vice versa) 2. ETH forkIds are rejected by ETC
-  *      mainnet's ForkIdTag 3. The Olympia fork signal state machine transitions correctly through all three states:
+  *      mainnet's ForkIdTag 3. The next-ETC-fork signal state machine transitions correctly through all three states:
   *      unscheduled (Spiral hash, `next = None`: the 10^18 sentinel is no longer advertised, spec 032 Q1), scheduled
   *      but not reached, and passed
   */
@@ -111,55 +111,62 @@ class NetworkForkIdFilteringSpec extends AnyWordSpec with Matchers:
     }
   }
 
-  private val olympiaConf = etcConf.copy(
-    forkBlockNumbers = etcConf.forkBlockNumbers.copy(olympiaBlockNumber = 30000000)
+  // The next ETC fork, by block number. Bastion stands in (spec 032); before slice 6 retired the Olympia bundle these
+  // states were driven by olympia-block-number. A block fork's fork-id hash depends only on its number, so every
+  // checksum below is the one Olympia at 30M gave.
+  private val bastionConf = etcConf.copy(
+    etcForkSchedule = com.chipprbots.ethereum.utils.EtcForkSchedule(
+      Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(30000000)),
+      None,
+      None
+    )
   )
 
-  "Olympia fork signal state machine" must {
+  "Next-ETC-fork (Bastion by block) signal state machine" must {
 
-    // State 1: Olympia not yet scheduled (olympiaBlockNumber = 10^18, the config's "unscheduled" value).
+    // State 1: no fork after Spiral scheduled, as on every shipped ETC chain.
     // ForkId = Spiral hash, next=None, as core-geth's next=0: no placeholder is advertised (spec 032 Q1).
-    "emit Spiral/next=None when Olympia block is not yet scheduled" in {
+    "emit Spiral/next=None when no fork after Spiral is scheduled" in {
       val id = ForkId.create(etcGenesisHash, 0L, etcConf)(20000000)
       id shouldBe ForkId(0xbe46d57cL, None)
     }
 
-    // State 2: Olympia block configured but not yet reached.
-    // ForkId = Spiral hash, next=Some(olympiaBlock).
+    // State 2: Bastion configured but not yet reached.
+    // ForkId = Spiral hash, next=Some(bastionBlock).
     // This signals to peers that a fork is coming, per EIP-2124 §4.
-    "emit Spiral/next=Olympia when Olympia block is configured but not yet reached" in {
-      val id = ForkId.create(etcGenesisHash, 0L, olympiaConf)(25000000)
+    "emit Spiral/next=Bastion when Bastion is configured but not yet reached" in {
+      val id = ForkId.create(etcGenesisHash, 0L, bastionConf)(25000000)
       id.hash shouldBe 0xbe46d57cL
       id.next shouldBe Some(BigInt(30000000))
     }
 
-    // State 3: Olympia block reached (head >= olympiaBlock).
-    // ForkId = new Olympia hash, next=None.
-    "emit Olympia hash/None when past the Olympia activation block" in {
-      val id = ForkId.create(etcGenesisHash, 0L, olympiaConf)(30000000)
+    // State 3: Bastion reached (head >= bastionBlock).
+    // ForkId = new Bastion hash, next=None.
+    "emit the Bastion hash/None when past the Bastion activation block" in {
+      val id = ForkId.create(etcGenesisHash, 0L, bastionConf)(30000000)
       (id.hash should not).equal(0xbe46d57cL) // hash changes at fork
       id.next shouldBe None // no upcoming fork known
     }
 
-    // The filter must reject ETH peers in all three states (regression guard for the Olympia-pending bug).
-    "reject ETH mainnet peers in all three Olympia state machine states" in {
-      // State 1: no Olympia configured
+    // The filter must reject ETH peers in all three states (regression guard for the fork-pending bug, first seen with Olympia).
+    "reject ETH mainnet peers in all three state machine states" in {
+      // State 1: nothing after Spiral configured
       etcTag(20000000).toFilter(enrWith(EthPetersburgForkId)) shouldBe a[Left[?, ?]]
 
-      // State 2: Olympia pending
-      val tag2 = new ForkIdTag(() => etcGenesisHash, () => 0L, olympiaConf, () => 25000000, () => 0L)
+      // State 2: Bastion pending
+      val tag2 = new ForkIdTag(() => etcGenesisHash, () => 0L, bastionConf, () => 25000000, () => 0L)
       tag2.toFilter(enrWith(EthPetersburgForkId)) shouldBe a[Left[?, ?]]
 
-      // State 3: Olympia activated
-      val tag3 = new ForkIdTag(() => etcGenesisHash, () => 0L, olympiaConf, () => 31000000, () => 0L)
+      // State 3: Bastion activated
+      val tag3 = new ForkIdTag(() => etcGenesisHash, () => 0L, bastionConf, () => 31000000, () => 0L)
       tag3.toFilter(enrWith(EthPetersburgForkId)) shouldBe a[Left[?, ?]]
     }
 
-    "accept a syncing ETC peer that knows about Olympia from a post-Spiral head" in {
-      // Local is past Olympia, remote is still at Spiral but reports next=Some(olympiaBlock).
+    "accept a syncing ETC peer that knows about Bastion from a post-Spiral head" in {
+      // Local is past Bastion, remote is still at Spiral but reports next=Some(bastionBlock).
       // Per EIP-2124 subset rule: Spiral checksum with correct next-pointer matches → Connect.
-      val spiralWithOlympiaPending = ForkId(0xbe46d57cL, Some(30000000))
-      val tag = new ForkIdTag(() => etcGenesisHash, () => 0L, olympiaConf, () => 35000000, () => 0L)
-      tag.toFilter(enrWith(spiralWithOlympiaPending)) shouldBe Right(())
+      val spiralWithBastionPending = ForkId(0xbe46d57cL, Some(30000000))
+      val tag = new ForkIdTag(() => etcGenesisHash, () => 0L, bastionConf, () => 35000000, () => 0L)
+      tag.toFilter(enrWith(spiralWithBastionPending)) shouldBe Right(())
     }
   }

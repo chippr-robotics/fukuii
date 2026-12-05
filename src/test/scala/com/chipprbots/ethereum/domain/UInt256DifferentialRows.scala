@@ -733,7 +733,7 @@ object UInt256DifferentialRows:
     row("E28", Sar, (MinSigned, BigInt(254)), w(signed(-2))),
     row("E28", Sar, (MaxSigned, BigInt(254)), w(1)),
     // E31 has no UInt256 member until S2 (`numberOfLeadingZeros`, T044, adds its member rows), so it is pinned here
-    // at the opcode, on ETH Osaka and ETC Olympia: 256 - bitLength, across the limb boundaries.
+    // at the opcode, on ETH Osaka and ETC Bastion: 256 - bitLength, across the limb boundaries.
     custom("E31", "CLZ (EIP-7939) across the limb boundaries") {
       val vectors = Seq(
         BigInt(0) -> 256,
@@ -748,7 +748,7 @@ object UInt256DifferentialRows:
       )
       val chains = Seq(
         ("ETH Osaka", PinHarness.ethOsaka._1, PinHarness.ethOsaka._2),
-        ("ETC Olympia", EtcForkMatrix.Olympia.evmConfig, EtcForkMatrix.Olympia.header)
+        ("ETC Bastion + Olympia Zero", EtcForkMatrix.BastionZero.evmConfig, EtcForkMatrix.BastionZero.header)
       )
       val fails = for
         (chain, config, header) <- chains

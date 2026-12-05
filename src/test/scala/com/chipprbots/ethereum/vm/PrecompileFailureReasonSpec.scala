@@ -32,7 +32,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
 
-/** #1727 PR 7b: a precompile that fails says why in go-ethereum v1.17.9's words (core/vm/contracts.go), on ETC Olympia
+/** #1727 PR 7b: a precompile that fails says why in go-ethereum v1.17.9's words (core/vm/contracts.go), on ETC Bastion
   * and ETH Osaka, where every precompile with a failure mode is active.
   *
   * Each case runs the precompile and checks, on both chains:
@@ -53,10 +53,10 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
 
   final private case class Chain(name: String, evmConfig: EvmConfig, header: BlockHeader)
 
-  private val etcOlympia = Chain(
-    "ETC Olympia",
-    EvmConfig.OlympiaConfigBuilder(Fixtures.blockchainConfig),
-    BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.OlympiaBlockNumber))
+  private val etcBastion = Chain(
+    "ETC Bastion",
+    Fixtures.bastionConfig,
+    BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber))
   )
 
   private val ethOsaka =
@@ -102,9 +102,9 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
       case Some(OutOfGas) => "out of gas"
       case other          => fail(s"not a precompile's failure: $other")
 
-  private def check(failing: Failing): Unit = checkOn(Seq(etcOlympia, ethOsaka))(failing)
+  private def check(failing: Failing): Unit = checkOn(Seq(etcBastion, ethOsaka))(failing)
 
-  /** KZG point evaluation is an ETH precompile only: ECIP-1121 defers EIP-4844, so ETC Olympia has no 0x0a (B-548). */
+  /** KZG point evaluation is an ETH precompile only: ETC defers EIP-4844, so ETC Bastion has no 0x0a (B-548). */
   private def checkOn(chains: Seq[Chain])(failing: Failing): Unit =
     for chain <- chains do
       withClue(s"${chain.name} ${failing.name}: ") {
@@ -151,7 +151,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
     ).foreach(check)
   }
 
-  it should "still run an operand longer than 1024 bytes before ETC Olympia and ETH Osaka" taggedAs (
+  it should "still run an operand longer than 1024 bytes before ETC Bastion and ETH Osaka" taggedAs (
     VMTest,
     OlympiaTest
   ) in {
@@ -273,9 +273,9 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
   ) in {
     val blake = PrecompiledContracts.Blake2bCompressionAddr
     // go-ethereum blake2F.RequiredGas: the rounds for any 213-byte input, 0 for any other length
-    PrecompiledContracts.Blake2bCompress.gas(blake2f(12, 2), EtcForks.Olympia, EthForks.Berlin) shouldBe 12
-    PrecompiledContracts.Blake2bCompress.gas(blake2f(12, 1), EtcForks.Olympia, EthForks.Berlin) shouldBe 12
-    PrecompiledContracts.Blake2bCompress.gas(zeros(212), EtcForks.Olympia, EthForks.Berlin) shouldBe 0
+    PrecompiledContracts.Blake2bCompress.gas(blake2f(12, 2), EtcForks.Spiral, EthForks.Berlin) shouldBe 12
+    PrecompiledContracts.Blake2bCompress.gas(blake2f(12, 1), EtcForks.Spiral, EthForks.Berlin) shouldBe 12
+    PrecompiledContracts.Blake2bCompress.gas(zeros(212), EtcForks.Spiral, EthForks.Berlin) shouldBe 0
     Seq(
       Failing("flag 2, 65,535 rounds, 100 gas", blake, blake2f(0xffff, 2), 100, "out of gas"),
       Failing("flag 0xff, 12 rounds, 11 gas", blake, blake2f(12, 0xff), 11, "out of gas")
@@ -598,7 +598,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
   ) in {
     // EIP-2537 "Gas schedule clarifications" and go-ethereum RequiredGas: k = floor(length / pair size); an MSM with
     // k = 0 costs 0, a pairing 37,700 + 32,600 k
-    val (etc, eth) = (EtcForks.Olympia, EthForks.Berlin)
+    val (etc, eth) = (EtcForks.Spiral, EthForks.Berlin)
     PrecompiledContracts.BlsG1MultiExp.gas(ByteString.empty, etc, eth) shouldBe 0
     PrecompiledContracts.BlsG1MultiExp.gas(zeros(159), etc, eth) shouldBe 0
     PrecompiledContracts.BlsG1MultiExp.gas(zeros(161), etc, eth) shouldBe 12_000

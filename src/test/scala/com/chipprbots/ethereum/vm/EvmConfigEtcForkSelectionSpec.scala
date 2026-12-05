@@ -26,7 +26,6 @@ class EvmConfigEtcForkSelectionSpec extends AnyFunSuite:
     berlinBlockNumber = Long.MaxValue,
     mystiqueBlockNumber = Long.MaxValue,
     spiralBlockNumber = Long.MaxValue,
-    olympiaBlockNumber = Long.MaxValue,
     chainId = ChainId(0x3f)
   )
 
@@ -39,9 +38,17 @@ class EvmConfigEtcForkSelectionSpec extends AnyFunSuite:
     assert(evmConfig.opCodeList == EvmConfig.AtlantisOpCodes)
   }
 
-  test("EvmConfig selects OlympiaConfigBuilder at olympia block", UnitTest, VMTest) {
-    val olympiaBlock = 100L
+  // Spec 032 slice 6: the ETC ladder ends at Spiral. Olympia, which held the slot after it at olympia-block-number, is
+  // retired; ETC's later forks (Bastion, Olympia Zero, Frames) are overlays on the (number, timestamp) forBlock
+  // (EvmConfigPerEipFlagsSpec, BastionOlympiaZeroMatrixSpec).
+  test("EvmConfig selects SpiralConfigBuilder at every block from Spiral on", UnitTest, VMTest) {
+    // Every fork at 0: a fork left at Long.MaxValue would itself be selected at that block.
     val cfg = allMaxCfg.copy(
+      frontierBlockNumber = 0,
+      homesteadBlockNumber = 0,
+      eip150BlockNumber = 0,
+      eip160BlockNumber = 0,
+      eip161BlockNumber = 0,
       byzantiumBlockNumber = 0,
       atlantisBlockNumber = 0,
       aghartaBlockNumber = 0,
@@ -52,41 +59,16 @@ class EvmConfigEtcForkSelectionSpec extends AnyFunSuite:
       magnetoBlockNumber = 0,
       berlinBlockNumber = 0,
       mystiqueBlockNumber = 0,
-      spiralBlockNumber = 0,
-      olympiaBlockNumber = olympiaBlock
+      spiralBlockNumber = 0
     )
 
-    val evmConfig = EvmConfig.forBlock(olympiaBlock, cfg)
-
-    assert(evmConfig.feeSchedule.isInstanceOf[FeeSchedule.OlympiaFeeSchedule])
-    // spec-009: ETC Olympia uses EtcOlympiaOpCodes (no BLOBHASH/BLOBBASEFEE per ECIP-1121)
-    assert(evmConfig.opCodeList == EvmConfig.EtcOlympiaOpCodes)
+    for block <- Seq(BigInt(0), BigInt(100), BigInt("1000000000000000000"), BigInt(Long.MaxValue)) do
+      val evmConfig = EvmConfig.forBlock(block, cfg)
+      assert(evmConfig.feeSchedule.getClass == classOf[FeeSchedule.MystiqueFeeSchedule], s"block $block")
+      assert(evmConfig.opCodeList == EvmConfig.SpiralOpCodes, s"block $block")
+      assert(!evmConfig.eip7702Enabled && !evmConfig.eip2537Enabled && !evmConfig.eip6780Enabled, s"block $block")
   }
 
-  test("EvmConfig selects SpiralConfigBuilder just before olympia block", UnitTest, VMTest) {
-    val olympiaBlock = 100L
-    val cfg = allMaxCfg.copy(
-      byzantiumBlockNumber = 0,
-      atlantisBlockNumber = 0,
-      aghartaBlockNumber = 0,
-      constantinopleBlockNumber = 0,
-      petersburgBlockNumber = 0,
-      phoenixBlockNumber = 0,
-      istanbulBlockNumber = 0,
-      magnetoBlockNumber = 0,
-      berlinBlockNumber = 0,
-      mystiqueBlockNumber = 0,
-      spiralBlockNumber = 0,
-      olympiaBlockNumber = olympiaBlock
-    )
-
-    val evmConfig = EvmConfig.forBlock(olympiaBlock - 1, cfg)
-
-    assert(evmConfig.feeSchedule.isInstanceOf[FeeSchedule.MystiqueFeeSchedule])
-    // Should NOT be OlympiaFeeSchedule
-    assert(!evmConfig.feeSchedule.isInstanceOf[FeeSchedule.OlympiaFeeSchedule])
-  }
-
-  test("EtcForks.Olympia is highest enum value", UnitTest, VMTest) {
-    assert(BlockchainConfigForEvm.EtcForks.Olympia > BlockchainConfigForEvm.EtcForks.Spiral)
+  test("EtcForks.Spiral is the highest enum value", UnitTest, VMTest) {
+    assert(BlockchainConfigForEvm.EtcForks.values.max == BlockchainConfigForEvm.EtcForks.Spiral)
   }

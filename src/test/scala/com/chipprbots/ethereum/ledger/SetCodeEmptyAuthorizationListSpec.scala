@@ -8,7 +8,6 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.consensus.validators.SignedTransactionValid
 import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.kec256
@@ -24,6 +23,8 @@ import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.encode
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
@@ -136,33 +137,41 @@ class SetCodeEmptyAuthorizationListSpec extends AnyFlatSpec with Matchers with A
     }
   }
 
-  // ETC: the rule above is gated to ETH's Prague timestamp. ETC's set-code rules are scheduled by block number with
-  // Olympia and are not changed here; this row pins that the ETC path is untouched.
-  private val etcOlympiaConfig: BlockchainConfig =
-    amsterdamConfig.copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
+  // ETC: the rule above is gated to ETH's Prague timestamp. ETC has no set-code transactions until Frames (spec 032 Q2,
+  // T086), so a type-4 transaction, empty authorization list or not, is refused there as an unsupported type, never as
+  // TYPE_4_EMPTY_AUTHORIZATION_LIST; this row pins that the ETC path does not reach the Prague rule.
+  private val etcZeroConfig: BlockchainConfig =
+    amsterdamConfig.copy(
+      networkType = NetworkType.ETC,
+      forkTimestamps = ForkTimestamps(),
+      etcForkSchedule = EtcForkSchedule(
+        bastion = Some(ForkActivation.AtBlock(0)),
+        olympiaZero = Some(ForkActivation.AtBlock(0))
+      )
+    )
 
-  private val etcOlympiaHeader: BlockHeader =
+  private val etcZeroHeader: BlockHeader =
     Fixtures.Blocks.ValidBlock.header.copy(
       number = BlockNumber(46),
       gasLimit = GasAmount(30_000_000),
       gasUsed = GasAmount.Zero,
-      extraFields = HefPostOlympia(BigInt(7))
+      extraFields = HefPostOlympia(BigInt(0))
     )
 
-  "ETC Olympia (forBlock)" should "not apply the Prague-gated rule to an empty authorization list" taggedAs (
+  "ETC Bastion and Olympia Zero (forBlock)" should "refuse the type before the Prague-gated rule can see an empty authorization list" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
-    val stx = setCodeTx(etcOlympiaConfig, Nil)
+    val stx = setCodeTx(etcZeroConfig, Nil)
     val result = StdSignedTransactionValidator.validate(
       stx,
       Account(nonce = UInt256(0), balance = UInt256(BigInt(10).pow(18))),
-      etcOlympiaHeader,
+      etcZeroHeader,
       upfrontGasCost = BigInt(0),
       accumGasUsed = BigInt(0)
-    )(using etcOlympiaConfig)
-    // Records today's ETC behaviour, not a reading of the spec: the validator accepts it. A change to ETC's rule must
-    // update this row deliberately.
-    result shouldBe Right(SignedTransactionValid)
+    )(using etcZeroConfig)
+    val reason = result.left.toOption.map(_.toString).getOrElse("")
+    reason should include("TYPE_4_TX_NOT_SUPPORTED")
+    (reason should not).include("TYPE_4_EMPTY_AUTHORIZATION_LIST")
   }

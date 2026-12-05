@@ -681,14 +681,11 @@ object SignedTransactionWithSender:
     * fork entry, the ladder's and the Bastion / Olympia Zero / Frames block activations, but no 10^18 "not yet
     * scheduled" sentinel and no `Long.MaxValue` "key absent" fallback; and every timestamp activation of the schedule,
     * compared unsigned. The config is built at the latest of each, so every configured fork is active in it and no
-    * unscheduled one is. Before this, the block coordinate included `olympiaBlockNumber` even while it is the sentinel,
-    * which built Olympia's config on chains that do not schedule Olympia.
+    * unscheduled one is. Before spec 032 T052 the block coordinate included `olympiaBlockNumber` even while it was the
+    * sentinel, which built the (since retired, slice 6) Olympia config on chains that did not schedule Olympia.
     *
-    * On every shipped ETC conf (ETC, Mordor, Gorgoroth: Olympia unscheduled, no schedule) this is Spiral's config at
-    * timestamp 0, where it was Olympia's. The filter reads only intrinsic gas from it, which the two price identically:
-    * Olympia's fee schedule adds nothing to Spiral's, EIP-3860 is on in both, EIP-7702's per-authorisation cost is
-    * charged whatever the flag, and the Amsterdam intrinsic-gas flags are off in both (pinned by
-    * `StatelessFilterConfiguredForksSpec`).
+    * On every shipped ETC conf (ETC, Mordor, Gorgoroth: no schedule) this is Spiral's config at timestamp 0. The filter
+    * reads only intrinsic gas from it (pinned by `StatelessFilterConfiguredForksSpec`).
     */
   private def etcConfiguredForksConfig(implicit blockchainConfig: BlockchainConfig): EvmConfig =
     val (number, timestamp) = etcConfiguredForksPoint

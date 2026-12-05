@@ -133,9 +133,30 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 6: Slice 6 — retire Olympia
 
-- [ ] T060 Delete `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*Enabled(etcFork)` after a zero-use grep (dead-code-review.md)
+- [x] T060 Delete `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*Enabled(etcFork)` after a zero-use grep (dead-code-review.md)
   (with it, `eth_config`'s ETC rows: the Olympia row goes and Bastion / Olympia Zero rows replace it, keyed on
   their activation; slice 4 left `eth_config` serving the Olympia row less `historyStorage`)
+  - Done 2026-12-05 (forge, B-696), in four commits on `claude/spec032-retire-olympia-1796500529`:
+    - 1/4 (5f46230f0): the EVM and the gates. `OlympiaConfigBuilder`, `OlympiaOpCodes`, `EtcForks.Olympia`,
+      `isEip*Enabled(etcFork)` and `gasWithOsaka` are deleted. `EtcOlympiaOpCodes` is renamed to
+      `EtcBastionZeroOpCodes`. EIP-7702/7623/7825 are off on ETC until Frames, and the EIP-3529 arm is ETH London or
+      ETC Mystique. The ETC fee market is Olympia Zero only, and the treasury and safety checks are keyed on it.
+      ECIP-1122's min-tip is not read on ETC; that decision is recorded in `TxAdmission.tipRejection`.
+    - 2/4 (ade829e2e): `olympiaBlockNumber` and `olympia-gas-target` are deleted. On ETC, `olympia-block-number`
+      is refused at load unless it is absent or 10^18, and the message names `bastion-*` / `olympia-zero-*`. The ETH
+      London alias is kept (B-702). The key is removed from the etc/mordor/gorgoroth/test/enterprise confs, and
+      `scripts/etc-private-net` uses `--bastion-block` / `--olympia-zero-block`.
+    - 3/4 (ce9b46316): `eth_config` ETC rows (EthConfigEtcSpec).
+    - 4/4: comments, runbooks, changelog.
+  - Byte-identity:
+    - The opcode-table golden changed one row: the test-only ETC Bastion+Zero config loses EIP-7702. The 148
+      opcodes and their costs are unchanged.
+    - BlockRewardImportPinSpec's state roots are unchanged.
+    - TxResultBlockImportPinSpec: the ETC-under-forks pin equals the pre-fork pin.
+    - EvmConfigPerEipFlagsSpec's oracle passes.
+    - The fork ids of the shipped chains are unchanged (NetworkForkIdFilteringSpec, ForkIdSpec).
+  - VERIFY: ran `testOnly` over 160 suites (the Olympia-tagged suites and every touched suite) — PASS, 2,606 / 0.
+    compile-all and formatAll PASS.
 
 ## Phase 7: Slice 7 — ETH `bogota-timestamp` (Hegotá's EL fork; FR-012; dormant)
 

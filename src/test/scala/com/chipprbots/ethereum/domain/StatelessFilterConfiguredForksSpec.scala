@@ -13,8 +13,11 @@ import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.vm.EvmConfig
 
 /** Spec 032 slice 5 (T052): the ETC pool's stateless filter judges transactions under every configured ETC fork, and no
-  * unscheduled one. Slice 3's interim built the config at `max(olympiaBlockNumber, block activations)`, which is
-  * Olympia's config while Olympia is the 10^18 "not yet scheduled" sentinel.
+  * unscheduled one. Slice 3's interim built the config at `max(olympiaBlockNumber, block activations)`, which was
+  * Olympia's config while Olympia was the 10^18 "not yet scheduled" sentinel. Olympia's config extended Spiral's and
+  * priced intrinsic gas as Spiral does for every input below (this spec compared the two until T060 retired Olympia);
+  * the oracle is now Spiral's config, the last ETC block fork on every shipped ETC chain. A `forBlock` at the 10^18
+  * sentinel itself no longer means anything: since T060 it selects whichever ETH-only fork the conf parks there.
   */
 // scalastyle:off magic.number
 class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
@@ -25,12 +28,9 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
 
   private val EtcChains = Seq("etc", "mordor", "gorgoroth")
 
-  /** The slice 3 interim's config, restated: the oracle the shipped chains must not move from. */
+  /** The oracle the shipped chains must not move from: Spiral's config (see the class comment). */
   private def interimConfig(cfg: BlockchainConfig): EvmConfig =
-    val schedule = cfg.etcForkSchedule
-    val number = (cfg.forkBlockNumbers.olympiaBlockNumber :: schedule.blockActivations).max
-    val timestamp = schedule.timestampActivations.map(Timestamp(_)).foldLeft(Timestamp(0L))((a, b) => a.max(b))
-    EvmConfig.forBlock(number, timestamp, cfg)
+    EvmConfig.forBlock(cfg.forkBlockNumbers.spiralBlockNumber, Timestamp(0L), cfg)
 
   private def filterConfig(cfg: BlockchainConfig): EvmConfig =
     SignedTransactionWithSender.admissionRules(Timestamp.Zero)(using cfg).config
@@ -70,7 +70,7 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
       }
   }
 
-  it should "be built at the latest real block fork, without the Olympia sentinel" taggedAs (
+  it should "be built at the latest real block fork, without the 10^18 sentinel" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
@@ -79,24 +79,20 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
       val cfg = shipped(name)
       val (number, timestamp) = SignedTransactionWithSender.etcConfiguredForksPoint(using cfg)
       withClue(name) {
-        number should be < cfg.forkBlockNumbers.olympiaBlockNumber
+        number should be < BigInt(10).pow(18)
         number shouldBe com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks(cfg).maxOption.getOrElse(BigInt(0))
         timestamp shouldBe Timestamp.Zero
-        // Olympia unscheduled: its EIPs are not in the filter's config.
+        // No ETC fork carries EIP-7702 until Frames.
         filterConfig(cfg).eip7702Enabled shouldBe false
       }
   }
 
-  it should "include a scheduled Olympia and every Bastion / Zero / Frames activation" taggedAs (
+  it should "include every Bastion / Zero / Frames activation" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
     val mordor = shipped("mordor")
-    val olympia = mordor.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 30_000_000))
-    SignedTransactionWithSender.etcConfiguredForksPoint(using olympia)._1 shouldBe BigInt(30_000_000)
-    filterConfig(olympia).eip7702Enabled shouldBe true
-
     val byBlock = mordor.copy(etcForkSchedule =
       EtcForkSchedule(
         bastion = Some(ForkActivation.AtBlock(40_000_000)),
@@ -104,6 +100,9 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
       )
     )
     SignedTransactionWithSender.etcConfiguredForksPoint(using byBlock) shouldBe (BigInt(41_000_000), Timestamp.Zero)
+    // Bastion's EIP-6780 is in the filter's config; EIP-7702 waits for Frames (spec 032 Q2).
+    filterConfig(byBlock).eip6780Enabled shouldBe true
+    filterConfig(byBlock).eip7702Enabled shouldBe false
 
     // Timestamps compare unsigned: 2^63 (a negative Long) is the latest.
     val high = Long.MinValue

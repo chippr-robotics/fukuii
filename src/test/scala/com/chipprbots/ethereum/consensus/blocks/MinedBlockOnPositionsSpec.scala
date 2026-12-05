@@ -83,30 +83,33 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
     @volatile var now: Long = 0L
     override def getEpochSecond: Long = now
 
-  /** The Treasury of the Olympia case (ECIP-1112): where the base fee goes. */
+  /** The Treasury of the fee-market cases (ECIP-1112): where a non-zero base fee would go. Olympia Zero pins it at 0.
+    */
   private val treasury = Address(0x7ea5)
 
-  /** @param olympiaAt
-    *   the first block of Olympia (ECIP-1111/1112: a base fee, credited to the Treasury), as Mordor sets it; none
-    *   before
+  /** @param zeroAt
+    *   the first block of Bastion and Olympia Zero (spec 032; Olympia's until T060 retired it): a base fee, pinned at
+    *   0, and Bastion's EVM; none before
     * @param baseFeeFloor
     *   the lowest base fee (ECIP-1111: 1 gwei on ETC and Mordor); 0, as on ETH, by default
     * @param ethCompatibleStorage
     *   how storage slots are keyed and valued in the storage tries: no shipped chain sets it false, a private net may
     * @param etcForks
-    *   every ETC fork before Olympia at genesis, as a private ETC-config net sets them (Mordor's names: Atlantis to
-    *   Spiral), so that Olympia's EVM is ETC's (`EvmConfig.OlympiaConfigBuilder`) and not London's
+    *   every ETC fork before Bastion at genesis, as a private ETC-config net sets them (Mordor's names: Atlantis to
+    *   Spiral), so that Bastion's overlay lands on Spiral's EVM
     */
   final private class Node(
       val source: EphemDataSource,
       guard: Boolean,
-      olympiaAt: Option[BigInt] = None,
+      zeroAt: Option[BigInt] = None,
       baseFeeFloor: BigInt = 0,
       ethCompatibleStorage: Boolean = true,
       etcForks: Boolean = false
   ) extends EphemBlockchainTestSetup:
-    private val olympia = olympiaAt.getOrElse(ForkBlockNumbers.Empty.olympiaBlockNumber)
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
+      etcForkSchedule = zeroAt.fold(EtcForkSchedule())(at =>
+        EtcForkSchedule(bastion = Some(ForkActivation.AtBlock(at)), olympiaZero = Some(ForkActivation.AtBlock(at)))
+      ),
       forkBlockNumbers =
         if etcForks then
           ForkBlockNumbers.Empty.copy(
@@ -123,8 +126,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
             phoenixBlockNumber = 0,
             magnetoBlockNumber = 0,
             mystiqueBlockNumber = 0,
-            spiralBlockNumber = 0,
-            olympiaBlockNumber = olympia
+            spiralBlockNumber = 0
           )
         else
           ForkBlockNumbers.Empty.copy(
@@ -132,8 +134,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
             eip155BlockNumber = 0,
             difficultyBombPauseBlockNumber = 3000000,
             difficultyBombContinueBlockNumber = 5000000,
-            difficultyBombRemovalBlockNumber = 5900000,
-            olympiaBlockNumber = olympia
+            difficultyBombRemovalBlockNumber = 5900000
           )
       ,
       treasuryAddress = treasury,
@@ -303,13 +304,14 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
       eraOne.map(_.balance).exists(one => eraZero.map(_.balance).exists(_ > one)) shouldBe true
     }
 
-  // B-219 (forge, C3c part 2): an Olympia block on the unified layout. The base fee of each transaction is credited to
-  // the Treasury (ECIP-1111/1112), not burned, and the miner is paid the tip: a write to an account the block's
-  // transactions do not name, which the prepared block and its import must make alike on both layouts.
-  "An Olympia block prepared on the unified layout" should "be the block the hash store prepares, and pay the Treasury its base fee" taggedAs
+  // B-219 (forge, C3c part 2): a fee-market block on the unified layout. Olympia Zero pins the base fee at 0, so the
+  // Treasury is paid nothing (ECIP-1111's credit of a non-zero base fee is TreasuryBaseFeeSpec's) and the miner is paid
+  // the whole price: a write to an account the block's transactions do not name, which the prepared block and its import
+  // must make alike on both layouts. (Olympia's case, with a 1 gwei base fee to the Treasury, until spec 032 T060.)
+  "An Olympia Zero block prepared on the unified layout" should "be the block the hash store prepares, and pay the Treasury nothing" taggedAs
     (UnitTest, ConsensusTest) in {
-      val onHashes = new Node(EphemDataSource(), guard = false, olympiaAt = Some(1))
-      val onPositions = new Node(EphemDataSource(), guard = true, olympiaAt = Some(1))
+      val onHashes = new Node(EphemDataSource(), guard = false, zeroAt = Some(1))
+      val onPositions = new Node(EphemDataSource(), guard = true, zeroAt = Some(1))
       onPositions.head.header.hash shouldBe onHashes.head.header.hash
       def treasuryAt(node: Node, header: BlockHeader): BigInt =
         node.blockchainReader.accountAt(header, treasury).map(_.balance.toBigInt).getOrElse(BigInt(0))
@@ -328,41 +330,40 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
         withClue(s"block $n: ") {
           prepared.header.hash shouldBe reference.header.hash
           prepared.body.transactionList should have size 2
-          val baseFee = prepared.header.baseFee.getOrElse(fail("an Olympia block carries a base fee"))
-          baseFee should be > BigInt(0)
+          val baseFee = prepared.header.baseFee.getOrElse(fail("an Olympia Zero block carries a base fee"))
+          baseFee shouldBe BigInt(0)
           onHashes.importOne(reference) shouldBe None
           onPositions.importOne(prepared) shouldBe None
-          treasuryAt(onPositions, prepared.header) - before shouldBe baseFee * prepared.header.gasUsed.value
+          treasuryAt(onPositions, prepared.header) - before shouldBe BigInt(0)
           treasuryAt(onPositions, prepared.header) shouldBe treasuryAt(onHashes, reference.header)
           PathStateTestKit.hashStoreRows(onPositions.source) shouldBe empty
         }
       }
     }
 
-  // Spec 018 C6, T240 (forge): a private ETC-config net with Olympia at a low block, on the unified layout. Olympia from
-  // genesis (the genesis then carries a base fee: `HefPostOlympia`, GenesisDataLoader) and from block 1; the base fee
-  // floor of ECIP-1111 (1 gwei), which every block here meets, as each is far below its gas target; the Treasury paid
-  // the base fee of every block, an empty one too (nothing); with both settings of `ethCompatibleStorage`, which only a
-  // private net sets false. On each, the block the unified layout prepares is the hash store's, its import computes the
+  // Spec 018 C6, T240 (forge): a private ETC-config net with Bastion and Olympia Zero at a low block, on the unified
+  // layout (Olympia's until spec 032 T060). From genesis (the genesis then carries a base fee: `HefPostOlympia(0)`,
+  // GenesisDataLoader) and from block 1; the base fee pinned at 0 whatever ECIP-1111's 1 gwei floor says; the Treasury
+  // paid nothing; with both settings of `ethCompatibleStorage`, which only a private net sets false. On each, the block the unified layout prepares is the hash store's, its import computes the
   // root it carries, the disk is that root's state row for row, and no record of the chain is a tombstone.
   for
-    olympiaAt <- Seq(BigInt(0), BigInt(1))
+    zeroAt <- Seq(BigInt(0), BigInt(1))
     ethCompatible <- Seq(true, false)
   do
-    s"An Olympia private net (Olympia at block $olympiaAt, eth-compatible storage $ethCompatible)" should
-      "prepare, on the unified layout, the blocks the hash store prepares, at the base fee floor, paying the Treasury every block" taggedAs
+    s"A Bastion + Olympia Zero private net (both at block $zeroAt, eth-compatible storage $ethCompatible)" should
+      "prepare, on the unified layout, the blocks the hash store prepares, at the pinned base fee, paying the Treasury nothing" taggedAs
       (UnitTest, ConsensusTest) in {
         val floor = BigInt(1000000000)
-        val onHashes = new Node(EphemDataSource(), false, Some(olympiaAt), floor, ethCompatible, etcForks = true)
-        val onPositions = new Node(EphemDataSource(), true, Some(olympiaAt), floor, ethCompatible, etcForks = true)
-        // Olympia's EVM is ETC's: every ETC fork before it is in force
-        EvmConfig.forBlock(olympiaAt, onPositions.blockchainConfig).eip6780Enabled shouldBe true
+        val onHashes = new Node(EphemDataSource(), false, Some(zeroAt), floor, ethCompatible, etcForks = true)
+        val onPositions = new Node(EphemDataSource(), true, Some(zeroAt), floor, ethCompatible, etcForks = true)
+        // Bastion's EVM over Spiral's: every ETC fork before it is in force, and EIP-6780 with it
+        EvmConfig.forBlock(zeroAt, Timestamp(0L), onPositions.blockchainConfig).eip6780Enabled shouldBe true
         val genesis = onPositions.head.header
         genesis.hash shouldBe onHashes.head.header.hash
-        // Olympia from genesis: the genesis header carries the 1 gwei base fee; from block 1: it carries none
-        if olympiaAt == 0 then
-          genesis.extraFields shouldBe BlockHeader.HeaderExtraFields.HefPostOlympia(floor)
-          genesis.baseFee shouldBe Some(floor)
+        // Zero from genesis: the genesis header carries the pinned base fee of 0; from block 1: it carries none
+        if zeroAt == 0 then
+          genesis.extraFields shouldBe BlockHeader.HeaderExtraFields.HefPostOlympia(0)
+          genesis.baseFee shouldBe Some(BigInt(0))
         else
           genesis.extraFields shouldBe BlockHeader.HeaderExtraFields.HefEmpty
           genesis.baseFee shouldBe None
@@ -402,17 +403,13 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
           withClue(s"block ${prepared.header.number}: ") {
             prepared.header.hash shouldBe reference.header.hash
             prepared.body.transactionList should have size included
-            // every block is far below its gas target: the base fee falls, and the floor holds it
-            prepared.header.baseFee shouldBe Some(floor)
-            if parent.number.value >= olympiaAt then
-              BaseFeeCalculator.calcBaseFee(
-                parent,
-                onPositions.blockchainConfig.copy(baseFeeFloor = 0)
-              ) should be < floor
+            // Olympia Zero pins the base fee at 0, whatever the floor says
+            prepared.header.baseFee shouldBe Some(BigInt(0))
+            BaseFeeCalculator.calcBaseFee(parent, onPositions.blockchainConfig) shouldBe BigInt(0)
             onHashes.importOne(reference) shouldBe None
             onPositions.importOne(prepared) shouldBe None
-            // the Treasury is paid the block's base fee, all of it: nothing for a block that used no gas
-            treasuryAt(onPositions, prepared.header) - before shouldBe floor * prepared.header.gasUsed.value
+            // a base fee of 0 credits the Treasury nothing
+            treasuryAt(onPositions, prepared.header) - before shouldBe BigInt(0)
             treasuryAt(onPositions, prepared.header) shouldBe treasuryAt(onHashes, reference.header)
             disk shouldBe stateOf(prepared.header)
             PathStateTestKit.hashStoreRows(onPositions.source) shouldBe empty
@@ -431,12 +428,12 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
         // block 1: a transfer and the contract with three slots
         step(Seq(tx(0, Some(Address(42)), 21000, ByteString.empty, 9000), tx(1, None, 300000, init)), included = 2)
         storageRowsOf(owner) should be > 0
-        // block 2: nothing: the Treasury is paid nothing, and the base fee stays at the floor
+        // block 2: nothing: the Treasury is paid nothing, and the base fee stays at 0
         step(Nil, included = 0).header.gasUsed.value shouldBe 0
         // block 3: slot 0 cleared
         step(Seq(tx(2, Some(deployed), 100000, ByteString.empty)), included = 1)
-        // block 4: the contract calls SELFDESTRUCT, and its address is paid again. Olympia carries EIP-6780 here
-        // (EvmConfig.OlympiaConfigBuilder): a contract not created in the transaction keeps its code and storage, and
+        // block 4: the contract calls SELFDESTRUCT, and its address is paid again. Bastion carries EIP-6780 here
+        // (EvmConfig.BastionOverlay): a contract not created in the transaction keeps its code and storage, and
         // its balance goes to the caller
         val rowsBefore = storageRowsOf(owner)
         step(Seq(tx(3, Some(deployed), 100000, ByteString(1)), tx(4, Some(deployed), 21000, ByteString.empty, 1)), 2)

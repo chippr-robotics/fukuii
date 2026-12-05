@@ -82,9 +82,9 @@ object NativeBackends:
 
   // ── Which backends the configured forks need ───────────────────────────────────────────────────────────────────
 
-  /** Fork activation blocks at or above 10^18 are not scheduled. 10^18 is the genesis-JSON placeholder that ETC and
-    * Mordor carry for Olympia, and Long.MaxValue is the default for an absent key. `ForkId` treats both as unscheduled
-    * too.
+  /** Fork activation blocks at or above 10^18 are not scheduled. 10^18 is the genesis-JSON placeholder ETC chain confs
+    * use for an unscheduled fork (Olympia's, until spec 032 slice 6 retired it), and Long.MaxValue is the default for
+    * an absent key. `ForkId` treats both as unscheduled too.
     */
   private val NotScheduled: BigInt = BigInt(10).pow(18)
 
@@ -92,9 +92,8 @@ object NativeBackends:
     * decides that set:
     *   - ETH Prague and Osaka (timestamps): BLS12-381 and KZG;
     *   - ETC (block numbers, and from spec 032 slice 4 the Bastion / Olympia Zero / Frames activations): BLS12-381 when
-    *     the EVM config of the last configured ETC fork carries EIP-2537 (Olympia today, ECIP-1121). Never KZG: ETC
-    *     defers EIP-4844 (B-548). An ETH chain is never asked this (its olympia-block-number was London until spec 032
-    *     FR-008);
+    *     the EVM config of the last configured ETC fork carries EIP-2537 (Bastion, ECIP-1130). Never KZG: ETC defers
+    *     EIP-4844 (B-548). An ETH chain is never asked this;
     *   - ETH Cancun (timestamp): KZG.
     *
     * On each chain family a fork's set contains the previous fork's, so a backend that some fork needs is needed from

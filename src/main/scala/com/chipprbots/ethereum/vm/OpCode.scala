@@ -160,18 +160,12 @@ object OpCodes:
   val SpiralOpCodes: List[OpCode] =
     PUSH0 +: PhoenixOpCodes
 
-  /** EIP-7939 / ECIP-1121: CLZ included in Olympia for ETC's block-based fork path. ETC uses forBlock() →
-    * OlympiaConfigBuilder; Osaka uses forTimestamp() (ETH only). Besu ClassicEVMs.olympiaOperations() confirms CLZ is
-    * required here for ETC.
+  /** ETC Bastion and Olympia Zero together over Spiral: Bastion's CLZ, TLOAD, TSTORE and MCOPY and Zero's BASEFEE. It
+    * was the Olympia table (ECIP-1121), the same list, until spec 032 slice 6 retired Olympia. Excludes EIP-4844
+    * (BLOBHASH) and EIP-7516 (BLOBBASEFEE), which are ETH-only: core-geth's ETC configs have no EIP4844FBlock or
+    * EIP7516FBlock, and Besu's ClassicEVMs agree.
     */
-  val OlympiaOpCodes: List[OpCode] =
-    CLZ :: (List(BASEFEE, BLOBHASH, BLOBBASEFEE, TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
-
-  /** ETC Olympia opcode list (ECIP-1121 via block-based fork). Excludes EIP-4844 (BLOBHASH) and EIP-7516 (BLOBBASEFEE)
-    * which are ETH-only: core-geth ETC Olympia config has no EIP4844FBlock or EIP7516FBlock. Besu
-    * ClassicEVMs.olympiaOperations() confirms these are absent for ETC.
-    */
-  val EtcOlympiaOpCodes: List[OpCode] =
+  val EtcBastionZeroOpCodes: List[OpCode] =
     CLZ :: (List(BASEFEE, TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
 
   /** ETC Bastion (ECIP-1130) over Spiral: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656), CLZ (EIP-7939). No BASEFEE:
@@ -181,7 +175,7 @@ object OpCodes:
     CLZ :: (List(TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
 
   /** ETC Olympia Zero (ECIPs PR #592) over Spiral: BASEFEE (EIP-3198) only. Selected by `EvmConfig.OlympiaZeroOverlay`.
-    * With Bastion as well the table is [[EtcOlympiaOpCodes]].
+    * With Bastion as well the table is [[EtcBastionZeroOpCodes]].
     */
   val EtcOlympiaZeroOpCodes: List[OpCode] =
     BASEFEE :: SpiralOpCodes
@@ -189,9 +183,9 @@ object OpCodes:
   // ── ETH-only opcode tables (never selected on an ETC chain) ─────────────────────────────────
   //
   // ETH London/Paris are block-gated through `LondonConfigBuilder`, the builder `forBlock()` takes at
-  // `londonBlockNumber` on an ETH-family chain only (spec 032 FR-008; an ETC chain gets Olympia's). Shanghai onward
+  // `londonBlockNumber` on an ETH-family chain only (spec 032 FR-008). Shanghai onward
   // are applied by the timestamp overlay, which is inert on ETC because ETC configs declare no fork timestamps. None of
-  // the ETC tables above (Magneto/Spiral/EtcOlympia) is modified or referenced by these.
+  // the ETC tables above (Magneto/Spiral/EtcBastion/EtcOlympiaZero/EtcBastionZero) is modified or referenced by these.
   //
   // Each list is exactly the previous ETH fork plus that fork's EIPs, cross-checked against go-ethereum
   // core/vm/jump_table.go (newLondonInstructionSet … newOsakaInstructionSet) and EEST v5.4.0 test_all_opcodes.
@@ -1768,7 +1762,8 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       state: ProgramState[W, S],
       addr: Address
   ): BigInt =
-    // Before EIP-7702 (ETH pre-Prague, ETC pre-Olympia) 0xef0100-prefixed code is not a designator and costs nothing.
+    // Before EIP-7702 (ETH pre-Prague; on ETC at every block until Frames, spec 032 T086) 0xef0100-prefixed code is not
+    // a designator and costs nothing.
     if !state.config.eip7702Enabled then BigInt(0)
     else
       SetCodeTransaction.parseDelegation(state.world.getCode(addr)) match
@@ -1870,7 +1865,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     val gasRefund: BigInt =
       if state.addressesToDelete contains state.ownAddress then 0 else state.config.feeSchedule.R_selfdestruct
 
-    // EIP-6780: Post-Cancun (ETH) / post-Olympia (ETC), SELFDESTRUCT only destroys contracts created in the same
+    // EIP-6780: Post-Cancun (ETH) / post-Bastion (ETC), SELFDESTRUCT only destroys contracts created in the same
     // transaction. Pre-existing contracts only have their balance transferred.
     //
     // `createdAddresses` is authoritative: it is populated by VM.create for the address it is creating and propagated
@@ -2007,8 +2002,8 @@ case object SELFBALANCE extends OpCode(0x47, 0, 1, _.G_low) with ConstGas:
     val stack2 = state.stack.push(state.ownBalance)
     state.withStack(stack2).step()
 
-/** EIP-3198: BASEFEE opcode — pushes the block's baseFee onto the stack. Returns 0 for pre-Olympia blocks where baseFee
-  * is not set.
+/** EIP-3198: BASEFEE opcode — pushes the block's baseFee onto the stack. Returns 0 for a block without a fee market,
+  * where baseFee is not set.
   */
 case object BASEFEE extends OpCode(0x48, 0, 1, _.G_base) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =

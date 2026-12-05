@@ -19,20 +19,22 @@ import Fixtures.blockchainConfig
   *
   * MCOPY copies memory within the EVM memory space. Parameters: dst (destination), src (source), size (bytes to copy)
   * Handles overlapping regions safely (load-then-store pattern).
+  *
+  * Spec 032 slice 6: this was OlympiaMcopySpec, run on the retired Olympia bundle; Bastion carries the EIP now.
   */
-class OlympiaMcopySpec extends AnyWordSpec with Matchers:
+class BastionMcopySpec extends AnyWordSpec with Matchers:
 
-  val configPreOlympia: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configOlympia: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  val configPreBastion: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
+  val configBastion: EvmConfig = Fixtures.bastionConfig
 
   object fxt:
     val ownerAddr: Address = Address(0xcafe)
     val callerAddr: Address = Address(0xca11)
 
-    val headerOlympia: BlockHeader =
-      BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.OlympiaBlockNumber))
+    val headerBastion: BlockHeader =
+      BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber))
 
-    val headerPreOlympia: BlockHeader =
+    val headerPreBastion: BlockHeader =
       BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.SpiralBlockNumber))
 
     // Non-overlapping copy: copy 32 bytes from offset 0 to offset 32
@@ -117,7 +119,7 @@ class OlympiaMcopySpec extends AnyWordSpec with Matchers:
       STOP
     )
 
-    // Simple MCOPY for pre-Olympia rejection test
+    // Simple MCOPY for pre-Bastion rejection test
     val codeMcopySimple: Assembly = Assembly(
       PUSH1,
       1, // size
@@ -163,10 +165,10 @@ class OlympiaMcopySpec extends AnyWordSpec with Matchers:
 
   "MCOPY opcode (EIP-5656)" when {
 
-    "Olympia fork is active" should {
+    "Bastion fork is active" should {
 
       "copy non-overlapping memory regions" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeNonOverlapping.code, headerOlympia, configOlympia)
+        val context = createContext(codeNonOverlapping.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -174,7 +176,7 @@ class OlympiaMcopySpec extends AnyWordSpec with Matchers:
       }
 
       "handle zero-size copy as no-op" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeZeroSize.code, headerOlympia, configOlympia)
+        val context = createContext(codeZeroSize.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -182,7 +184,7 @@ class OlympiaMcopySpec extends AnyWordSpec with Matchers:
       }
 
       "copy small regions (1 byte)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeSmallCopy.code, headerOlympia, configOlympia)
+        val context = createContext(codeSmallCopy.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -190,24 +192,24 @@ class OlympiaMcopySpec extends AnyWordSpec with Matchers:
       }
 
       "charge correct gas for zero-size copy (G_verylow only)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeZeroSize.code, headerOlympia, configOlympia)
+        val context = createContext(codeZeroSize.code, headerBastion, configBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
         // Zero-size MCOPY: 3 PUSHes + MCOPY base (G_verylow=3) + 0 varGas
         val expectedGas =
-          configOlympia.feeSchedule.G_verylow * 3 + // 3 PUSH1 opcodes
-            configOlympia.feeSchedule.G_verylow // MCOPY base gas (no varGas for size=0)
+          configBastion.feeSchedule.G_verylow * 3 + // 3 PUSH1 opcodes
+            configBastion.feeSchedule.G_verylow // MCOPY base gas (no varGas for size=0)
 
         val gasUsed = context.startGas - result.gasRemaining
         gasUsed shouldEqual expectedGas
       }
     }
 
-    "pre-Olympia" should {
+    "pre-Bastion" should {
 
       "reject MCOPY as invalid opcode" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeMcopySimple.code, headerPreOlympia, configPreOlympia)
+        val context = createContext(codeMcopySimple.code, headerPreBastion, configPreBastion)
         val vm = new VM[MockWorldState, MockStorage]
         val result = vm.run(context)
 
@@ -217,12 +219,12 @@ class OlympiaMcopySpec extends AnyWordSpec with Matchers:
 
     "opcode list configuration" should {
 
-      "include MCOPY in Olympia opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configOlympia.byteToOpCode.get(0x5e.toByte) shouldBe Some(MCOPY)
+      "include MCOPY in Bastion opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+        configBastion.byteToOpCode.get(0x5e.toByte) shouldBe Some(MCOPY)
       }
 
       "not include MCOPY in Spiral opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configPreOlympia.byteToOpCode.get(0x5e.toByte) shouldBe None
+        configPreBastion.byteToOpCode.get(0x5e.toByte) shouldBe None
       }
     }
   }

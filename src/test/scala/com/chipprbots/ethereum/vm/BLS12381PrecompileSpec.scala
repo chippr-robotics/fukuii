@@ -134,7 +134,7 @@ class BLS12381PrecompileSpec extends AnyFlatSpec with Matchers:
   }
 
   "BLS12-381 gas constants" should "match EIP-2537 specification" taggedAs (OlympiaTest, VMTest) in {
-    val etc = EtcForks.Olympia
+    val etc = EtcForks.Spiral
     val eth = EthForks.Berlin
     val in = ByteString.empty
     BlsG1Add.gas(in, etc, eth) shouldBe BigInt(375)
