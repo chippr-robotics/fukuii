@@ -45,7 +45,7 @@ Each network names either `FORK_BLOCK` or `FORK_TIMESTAMP` for this fork, never 
 
 Every rule is evaluated against the block's own `(number, timestamp)`; an ommer under its own (Olympia Zero, rule 9).
 
-Ordering follows Olympia Zero's rule: no block-number fork after any timestamp fork, and no timestamp fork that requires a fork activated by block number.
+Ordering follows Olympia Zero's rule: no block-number fork after any timestamp fork, and a timestamp activation for Frames only once the forks it requires are active, at a timestamp later than the block that activated them. Where Olympia Zero is not yet active, Frames activates by block number.
 
 1. Frames requires Bastion and Olympia Zero. Both MUST be scheduled on any network that schedules Frames, and Frames MUST NOT activate before either.
 2. Frames MUST use the same kind of activation as Bastion and Olympia Zero. Where Olympia Zero activates by block number, Frames activates by block number too; where it activates by timestamp, so does Frames.

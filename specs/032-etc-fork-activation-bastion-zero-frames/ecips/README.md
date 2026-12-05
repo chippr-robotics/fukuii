@@ -54,9 +54,11 @@ The drafts cite these fukuii tests, but the tests do not yet assert everything t
 
 Related gaps outside the tests:
 
-- **Frames ordering in code.** `EtcForkSchedule.validate` still accepts Frames by timestamp after Bastion and Olympia
-  Zero by block number, which the drafts' ordering rule now forbids, and `isFramesActive` reads only the timestamp for a
-  timestamp schedule. Both must follow the rule when Frames is implemented. `EtcForkScheduleSpec` "accept Frames by
-  timestamp after block-activated requirements, and reject the reverse" asserts the old rule and must flip.
+- **Frames ordering in code.** The drafts allow Frames by timestamp after block-activated Bastion and Olympia Zero only
+  once those are active, at a later timestamp. A configuration file cannot show that, so when Frames is implemented
+  `isFramesActive` must require its timestamp **and** Olympia Zero active in the same block (the hashrate-drop case then
+  fails safe), and `EtcForkSchedule.validate` should refuse a Frames timestamp earlier than Zero's activation block's
+  timestamp where the node knows it. `EtcForkScheduleSpec` "accept Frames by timestamp after block-activated
+  requirements, and reject the reverse" must gain the not-yet-active case.
 - **`research.md` § 2b and § 3** describe EIP-8141's pre-#12714 signature-list format (beacon). They are stale against
   EIPs master `7188434f` (PROOF frames, `HASCLAIM`, protocol verifiers).
