@@ -39,9 +39,8 @@ import com.chipprbots.ethereum.utils.NetworkType
   *     EIP-7002/7251: "If there is no code at <PREDEPLOY_ADDRESS>, the corresponding block MUST be marked invalid";
   *     fukuii skipped the system call silently.
   *
-  * ETC Olympia takes the same EIP-2935 path (B-528): ECIP-1121 adopts EIP-2935 unmodified, so there too the client
-  * deploys nothing, runs non-canonical code and writes the canonical contract's slot directly. The ETC cases are at the
-  * end; BlockHashHistorySpec pins the Olympia boundary.
+  * ETC: spec 032 T042 took EIP-2935 off ETC (no ETC fork carries it), so an Olympia block neither writes nor calls the
+  * history contract, whatever code it holds. The ETC cases are at the end; BlockHashHistorySpec pins the Olympia side.
   */
 class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
 
@@ -210,7 +209,7 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
     storage.load(0) shouldBe UInt256(block.header.parentHash.value).toBigInt
     storage.load((block.header.number.value - 1) % HistoryServeWindow) shouldBe BigInt(0)
 
-  // ── B-528: ETC Olympia runs EIP-2935 as written, on the path ETH Prague takes ─────────
+  // ── Spec 032 T042: EIP-2935 is off on ETC (before, B-528 ran it at Olympia on ETH Prague's path) ─────────
 
   /** ETC mainnet as shipped, with a synthetic Olympia block above Spiral, so its opcodes (PUSH0 among them) run. */
   private val EtcOlympiaAt: BigInt = 25_000_000
@@ -220,7 +219,7 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
   private def rootOf(world: InMemoryWorldStateProxy): ByteString =
     InMemoryWorldStateProxy.persistState(world).stateRootHash
 
-  "EIP-2935 on ETC Olympia (B-528)" should "give, with the canonical contract, ETH Prague's root and the system call's root" taggedAs (
+  "EIP-2935 on ETC Olympia (spec 032 T042)" should "leave the canonical contract untouched, where ETH Prague writes it" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
@@ -234,20 +233,9 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
       val numbered = block.copy(header = block.header.copy(number = BlockNumber(number)))
       val etc = rootOf(exec.executeBlockTransactions(numbered, deployed)(using etcOlympia).toOption.get.worldState)
       val eth = rootOf(exec.executeBlockTransactions(numbered, deployed)(using ethPrague).toOption.get.worldState)
-      val called = rootOf(
-        BlockExecution.uncheckedSystemCall(
-          numbered.header,
-          deployed,
-          HistoryStorageAddress,
-          numbered.header.parentHash.value,
-          accessRecorder = None,
-          precompileRelocations = Map.empty
-        )(using etcOlympia)
-      )
       withClue(s"block $number: ") {
-        etc shouldBe eth
-        etc shouldBe called
-        etc should not be rootOf(deployed)
+        etc shouldBe rootOf(deployed)
+        eth should not be rootOf(deployed)
       }
     }
 
@@ -266,23 +254,19 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
       }
     }
 
-  // The client used to keep its direct write whatever the code, giving such an account the canonical contract's slot.
-  it should "run code other than the canonical contract, as on ETH" taggedAs (
+  it should "not call code other than the canonical contract either" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in new TestSetup:
-    // The code stores the calldata (the parent hash) at slot 0 when SYSTEM_ADDRESS calls it.
+    // The code stores the calldata (the parent hash) at slot 0 when SYSTEM_ADDRESS calls it; ETC never calls it.
     val custom: ByteString = ByteStringUtils.string2hash(
       "33" + "73" + "ff" * 19 + "fe" + "14" + "6025" + "57" + "600054" + "600052" + "6020" + "6000" + "f3" +
         "5b" + "600035" + "600055" + "00"
     )
     val numbered: Block = block.copy(header = block.header.copy(number = BlockNumber(EtcOlympiaAt + 4)))
-    val storage: InMemoryWorldStateProxyStorage = exec
-      .executeBlockTransactions(numbered, withCode(emptyWorld, HistoryStorageAddress, custom))(using etcOlympia)
-      .toOption
-      .get
-      .worldState
-      .getStorage(HistoryStorageAddress)
-    storage.load(0) shouldBe UInt256(numbered.header.parentHash.value).toBigInt
-    storage.load((EtcOlympiaAt + 4 - 1) % HistoryServeWindow) shouldBe BigInt(0)
+    val before: InMemoryWorldStateProxy = withCode(emptyWorld, HistoryStorageAddress, custom)
+    val after: InMemoryWorldStateProxy =
+      exec.executeBlockTransactions(numbered, before)(using etcOlympia).toOption.get.worldState
+    after.getStorage(HistoryStorageAddress).load(0) shouldBe BigInt(0)
+    rootOf(after) shouldBe rootOf(before)

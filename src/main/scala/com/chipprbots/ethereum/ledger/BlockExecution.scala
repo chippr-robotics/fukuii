@@ -1137,8 +1137,8 @@ object BlockExecution:
     * the 31,566,720 total as execution gas, with no reservoir.
     *
     * Pre-Amsterdam (ETH Cancun to Osaka) the reservoir is 0 and the context is the one the EIP-7002/7251 calls always
-    * had, and the EIP-4788 / EIP-2935 calls to non-canonical code (B-517) share it. On ETC the only system contract is
-    * EIP-2935's from Olympia (B-528): the canonical code gets the direct storage write, other code this context.
+    * had, and the EIP-4788 / EIP-2935 calls to non-canonical code (B-517) share it. ETC has no system contract since spec
+    * 032 T042 removed EIP-2935 from Olympia.
     *
     * `precompileRelocations` is eth_simulateV1's (see [[requestSystemCalls]]); empty, as every real block has it, the
     * context is what it was.
@@ -1192,7 +1192,7 @@ object BlockExecution:
 
   /** A block's state changes before its first transaction, in block import's order: the DAO fork block's drain; then,
     * from Amsterdam, the EIP-4788 / EIP-2935 system calls (EIP-7928 block access index 0), and before it the direct
-    * storage writes of EIP-4788 (ETH from Cancun) and EIP-2935 (ETH from Prague, ETC from Olympia) where the canonical
+    * storage writes of EIP-4788 (ETH from Cancun) and EIP-2935 (ETH from Prague; no ETC fork since spec 032 T042) where the canonical
     * contract is the code at the address, and on ETH a system call running any other code there (B-517).
     *
     * One function for block import (`executeBlockTransactions`), block building (`BlockPreparator.prepareBlock`),
@@ -1312,7 +1312,10 @@ object BlockExecution:
 
       case _ => world
 
-  /** EIP-2935: store the parent block hash in the history contract, from Prague (ETH) or Olympia (ETC).
+  /** EIP-2935: store the parent block hash in the history contract, from Prague (ETH only).
+    *
+    * Off on ETC: spec 032 leaves EIP-2935 unassigned to any ETC fork (T042), so Olympia no longer gates it on. Prague
+    * is a timestamp fork no ETC conf schedules, so an ETC block never reaches this write.
     *
     * The client never deploys the contract: EIP-2935's own deploy transaction does (B-528, and
     * docs/runbooks/olympia-eip2935-deployment.md). With no code at the address nothing happens; with the canonical code
@@ -1324,11 +1327,9 @@ object BlockExecution:
       precompileRelocations: Map[Address, Address]
   )(implicit blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
     val blockNumber = block.header.number.value
-    // EIP-2935 activates at Prague on ETH chains (timestamp fork), or at Olympia on ETC chains (block number fork).
-    val pragueActive = blockchainConfig.isPragueTimestamp(block.header.unixTimestamp)
-    val etcOlympiaActive = blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC &&
-      blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
-    if !pragueActive && !etcOlympiaActive then world
+    // EIP-2935 activates at Prague (ETH, timestamp fork). Spec 032 T042 removed the ETC arm (`blockNumber >=
+    // olympiaBlockNumber`): no ETC fork carries EIP-2935.
+    if !blockchainConfig.isPragueTimestamp(block.header.unixTimestamp) then world
     // EIP-2935 "if no code exists at HISTORY_STORAGE_ADDRESS, the call must fail silently", on ETH (Prague) and on
     // ETC (Olympia) alike. Exactly as for EIP-4788 (see applyEip4788), the client MUST NOT deploy the contract itself:
     // it is deployed by EIP-2935's own deploy transaction (Nick's method, the same on every chain), and go-ethereum's
@@ -1337,9 +1338,8 @@ object BlockExecution:
     // reference does not have, and forked the state root of the first Prague block on any chain that deploys the
     // contract in-chain rather than in genesis (EEST test_system_contract_deployment[CancunToPragueAtTime15k-
     // deploy_after_fork / deploy_on_fork_block]).
-    // ETC (B-528): ECIP-1121 adopts EIP-2935 unmodified, so Olympia takes this same path. The client deploy at the
-    // Olympia block, which the first Olympia scaffold (a7d2a2e771) copied from the Cancun self-deploy before #1407
-    // removed it from ETH, is gone: the contract must be deployed on each ETC network before Olympia activates.
+    // ETC (B-528): the client deploy at the Olympia block, which the first Olympia scaffold (a7d2a2e771) copied from
+    // the Cancun self-deploy before #1407 removed it from ETH, is gone; since spec 032 T042 ETC has no EIP-2935 at all.
     else if world.getCode(HistoryStorageAddress).isEmpty then world
     // Code other than the canonical contract is run, as go-ethereum's ProcessParentBlockHash runs it (B-517; see
     // applyEip4788). The direct write below is the canonical contract's effect, so public networks keep it.
