@@ -351,3 +351,21 @@ BlobSchedule inheritance, `latestConfiguredForkRules`) before 8141 code; Engine 
 the frame loop bypasses the 8037 reservoir, and the mempool is a new subsystem (land last). spec 009's T059 (8037
 reservoir across precompiles, #1437) bears on 8141's gas model; T061–T068's boxes look stale against the code. beacon
 would refuse ETC timestamp activation without forge's sign-off; forge's conditions are recorded above (spec Q8).
+
+## 10. ECIPs discussion #593, as of 2026-12-05 (read in full: 3 comments, 4 replies)
+
+- **realcodywburns, Dec 3:** proposed order: Bastion (ECIP-1130) plus 7623, 7825 and 7702, which 1130 "deferred
+  rather than rejected"; Olympia Zero "either in Bastion or in the following fork" (open question); then a frames fork
+  (Amsterdam set + EIP-8141) timed with Hegotá. On Dec 4: asked for timestamp forks (EIP-6122), "its own ecip or
+  clubbed in to bastion"; ML-DSA aligned with EIP-8355 (0x13), with likely a later fork after frames for ML-DSA/Falcon.
+- **IstoraMandiri, Dec 5:** no explicit fork order. Two options: "a single hard fork with all of the EIPs and base fee
+  mechanism", or "a less ambitious and less contentious minimal EIP-bundle fork"; "1559 is not particularly essential
+  to pre-quantum ETC, maybe that portion can be implemented later alongside post quantum signatures"; frames and
+  leanSPHINCS "as soon as Ethereum mainnet commits to a specification". A PQ pathway proposal and updated ECIP-1120
+  promised for the following week. His AI-generated EIP table (endorsed by realcodywburns, "The robots analysis looks
+  correct"): 7623, 7825 and 7702 "dropped by 1130, proposed here to add back" because EIP-8141 needs them; 2935, 7910,
+  7934 and 7935 "dropped by 1130 and not proposed here"; 1559 "in Bastion or the fork after"; 6122 for timestamp
+  activation.
+- The thread disagrees on whether ECIP-1130 *deferred* or *dropped* 7623/7825/7702; it has no bearing on the code.
+- Effect on this spec: Q2 narrowed (spec § Clarifications). Either of Istora's options fits the schedule: one fork is
+  all three at one activation; a minimal bundle first is Bastion, then Zero and Frames sharing an activation.

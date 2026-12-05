@@ -37,7 +37,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 - [ ] T040 Bastion: 1153, 5656, 6780, 2537 (EIP-2537 final addresses 0x0b–0x11), 7823, 7883, 7939, 7951 on `bastion`
 - [ ] T041 Zero: `BaseFeeCalculator` pinned 0 (never computed, no 1-wei increase), header field required and = 0, BASEFEE 0, no treasury credit and no "OLYMPIA SAFETY" throw, type-2 admission, elasticity per Q4
-- [ ] T042 Q2 EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910) off under Bastion and Zero (they move to Frames, T086); drop MESS's `olympia-block-number` fallback (Q3)
+- [ ] T042 Q2: EIP-7702, 7623 and 7825 off under Bastion and Zero (they move to Frames, T086); EIP-2935, 7910, 7934 and 7935 off on ETC, unassigned (the current Olympia gates for them go); drop MESS's `olympia-block-number` fallback (Q3)
 - [ ] T043 Matrix spec: {Bastion only, Zero only, B→Z, Z→B, same block} × {block, timestamp}; PR #592's 12 Olympia Zero vectors
 - [ ] T044 Sibling blocks straddling a timestamp activation, and a reorg across it (forge § 1); ommer rule per Q6
 - [ ] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
@@ -65,6 +65,6 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T083 Opcodes 0xaa, 0xb0–0xb5; frame context in `ProgramContext`; APPROVE in `ProgramResult`; default account code
 - [ ] T084 Frame execution loop in `BlockPreparator` (per-frame budgets, atomic batches, payer, refunds, 7976 floor)
 - [ ] T085 Block-only validation against EEST frame-tx fixtures
-- [ ] T086 ETC Frames: the Q2 EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
+- [ ] T086 ETC Frames: EIP-7623, 7825 and 7702 (Q2; the EIP-8141 prerequisites); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
 - [ ] T087 Engine API windows once execution-apis defines Hegotá's methods
 - [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules

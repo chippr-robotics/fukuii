@@ -44,7 +44,12 @@ made late without a code change.
 - Q1 → **(a) drop the sentinel now.** fukuii advertises no placeholder `next`; past ETC's last scheduled fork `next` is
   None, as core-geth's 0. Fork hashes are unchanged; older fukuii nodes that still send 10^18 are accepted (EIP-2124:
   same hash, a `next` not yet reached). Landed in slice 1.
-- Q2 → **all deferred EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910) go to Frames.** Bastion stays exactly ECIP-1130.
+- Q2 → **narrowed the same day after ECIPs discussion #593:** Frames carries **EIP-7623, 7825 and 7702**, the three
+  EIP-8141 needs (it requires 7825 and 7702 directly, and 7976, which requires 7623). **EIP-2935, 7910, 7934 and 7935
+  stay off** on ETC until an ECIP claims them: the EIP table in #593 (endorsed in the thread) lists them as dropped by
+  ECIP-1130 and not proposed for re-adding. Bastion stays exactly ECIP-1130. The thread has not settled Olympia
+  Zero's placement (Istora: one fork with everything, or a minimal bundle first with 1559 later beside the PQ work);
+  the schedule allows either, since Zero and Frames may share an activation.
 - Q3 → **no fork reactivates MESS.** The `olympia-block-number` fallback is dropped (slice 4); MESS reactivates only where
   a chain sets `ecbp1100-reactivate-block-number`.
 - Q4 → **elasticity multiplier 1** for Olympia Zero (the draft's proposal).

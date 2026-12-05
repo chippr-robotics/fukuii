@@ -81,8 +81,9 @@ ETH sets them from the timestamp overlay as today (byte-identical); ETC sets the
 Each Olympia site in research.md § Gate map moves to its fork; header-parent predicates use `activatesAt`. Zero:
 `BaseFeeCalculator` returns 0 (pinned, not floored), header presence check, BASEFEE 0, no treasury credit, no
 "OLYMPIA SAFETY" throw on the Zero path. Matrix test: {Bastion only, Zero only, B→Z, Z→B, same block} × {block,
-timestamp}. Zero's elasticity multiplier is 1 (Q4). The Q2 EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910) move to
-Frames, so they are off under Bastion and Zero. MESS loses its `olympia-block-number` fallback (Q3).
+timestamp}. Zero's elasticity multiplier is 1 (Q4). Q2: EIP-7702, 7623 and 7825 move to
+Frames (off under Bastion and Zero); EIP-2935, 7910, 7934 and 7935 are off on ETC, unassigned. MESS loses its
+`olympia-block-number` fallback (Q3).
 
 ### D6. Pool, miner, RPC (slice 5)
 
@@ -100,7 +101,7 @@ Remove `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*
 8. EIP-8141 pinned to an EIPs commit: (a) signature ADT sweep + Type06 RLP + sighash; (b) frame receipt; (c) opcodes
    0xaa, 0xb0–0xb5 and frame context; (d) frame execution loop; (e) block-only validation vs EEST fixtures; (f) Engine
    API windows; (g) mempool. ETC profile (empty blobs, base fee 0, 3607 waiver for type 6) on the Frames activation.
-   ETC Frames carries the Q2 EIPs and needs the header layout that the Frames ECIP specifies (Q7).
+   ETC Frames carries EIP-7623, 7825 and 7702 (Q2) and needs the header layout that the Frames ECIP specifies (Q7).
 
 ## Slice order and branches
 
