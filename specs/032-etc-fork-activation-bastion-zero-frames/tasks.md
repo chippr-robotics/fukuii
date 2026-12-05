@@ -71,7 +71,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
     fallback gave, so the parsed MESS config of every shipped chain is unchanged (`ChainConfigMatrixSpec`)
   - Tests that pinned the Olympia 2935/7935 behaviour now pin its absence (BlockHashHistorySpec,
     Eip2935DeployTransactionSpec, PragueSystemContractDeploymentSpec, EthSimulateBeaconRootSpec,
-    SpiralToOlympiaGasTransitionSpec, OlympiaGasLimitSpec). `docs/runbooks/olympia-eip2935-deployment.md` is stale
+    SpiralToOlympiaGasTransitionSpec, OlympiaGasLimitSpec). `docs/runbooks/olympia-eip2935-deployment.md` is marked superseded
 - [x] T043 Matrix spec: {Bastion only, Zero only, B→Z, Z→B, same block} × {block, timestamp}; PR #592's 12 Olympia Zero vectors
   (`BastionOlympiaZeroMatrixSpec`: 5 scenarios × 2 kinds × 5 probe offsets on flags, opcodes, precompiles, fee
   market, header shape, type-2/type-4; PR #592's 12 cases, fetched from ecips#592 head 60de16db, as named tests)
@@ -97,6 +97,8 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 ## Phase 6: Slice 6 — retire Olympia
 
 - [ ] T060 Delete `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*Enabled(etcFork)` after a zero-use grep (dead-code-review.md)
+  (with it, `eth_config`'s ETC rows: the Olympia row goes and Bastion / Olympia Zero rows replace it, keyed on
+  their activation; slice 4 left `eth_config` serving the Olympia row less `historyStorage`)
 
 ## Phase 7: Slice 7 — ETH `bogota-timestamp` (Hegotá's EL fork; FR-012; dormant)
 
