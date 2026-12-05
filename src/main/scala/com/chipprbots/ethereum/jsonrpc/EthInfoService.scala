@@ -399,7 +399,11 @@ class EthInfoService(
       ("Magneto", fbn.magnetoBlockNumber, istanbulPrecompiles, noSystemContracts),
       ("Mystique", fbn.mystiqueBlockNumber, istanbulPrecompiles, noSystemContracts),
       ("Spiral", fbn.spiralBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, olympiaSystemContracts)
+      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, olympiaSystemContracts),
+      // ETH-family fallback only (no timestamp fork passed yet; Long.MaxValue on ETC). London's block sat in
+      // olympiaBlockNumber before spec 032 FR-008 and was answered with Olympia's sets; slice 2 is inert, so it still
+      // is. London adds neither precompiles nor system contracts: correcting this row is follow-up work, not this slice.
+      ("London", fbn.londonBlockNumber, olympiaPrecompiles, olympiaSystemContracts)
     ).filter(_._2 < Long.MaxValue) // exclude forks not configured
       .sortBy(_._2)
       .distinctBy(_._2) // deduplicate by block number

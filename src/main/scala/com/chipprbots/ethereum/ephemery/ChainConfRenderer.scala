@@ -137,8 +137,8 @@ ${blobSchedule(p)}  }
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
 
-  # London (EIP-1559) from genesis. MUST be "0", not the 10^18 sentinel (see plataberget-chain.conf).
-  olympia-block-number = "0"
+  # London (EIP-1559) from genesis. MUST be "0" (see plataberget-chain.conf).
+  london-block-number = "0"
   olympia-gas-limit-elasticity = 2
   treasury-address = "0000000000000000000000000000000000000000"
   account-start-nonce = "0"

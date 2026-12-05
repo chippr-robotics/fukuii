@@ -1,0 +1,8 @@
+- **ETH London has its own key, `london-block-number` (#2215, spec 032, B-694).** On network-type = eth chains
+  (mainnet, Sepolia, Hoodi, Platåberget, Ephemery, hive) London used to be configured as `olympia-block-number`;
+  the shipped confs and hive's `fukuii.sh` (`HIVE_FORK_LONDON`) now use `london-block-number`. A custom ETH chain conf
+  that still sets `olympia-block-number` keeps working for one release, read as London with a deprecation warning;
+  setting both keys to different blocks, or `london-block-number` on an ETC chain, refuses to start. EIP-1559 (base
+  fee, the header's `baseFeePerGas`, type-2 admission, the miner template and EIP-3529's refund cap) is now decided
+  in one place for both chain families. Consensus behaviour is unchanged on every shipped chain; `admin_nodeInfo` and
+  the start-up milestone line name the fork "London" on ETH chains instead of "Olympia".

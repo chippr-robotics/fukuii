@@ -653,8 +653,9 @@ object SignedTransactionWithSender:
     * WI-14 the filter used the latest CONFIGURED fork up to Osaka as a proxy for "now". That proxy never named
     * Amsterdam, and where Amsterdam was scheduled it could not tell which floor applied, so it applied none.
     *
-    * The block-number coordinate stays `olympiaBlockNumber`, which on an ETH chain is London's block: every
-    * block-numbered fork an ETH-family chain has, as before.
+    * The block-number coordinate is `londonBlockNumber`, London's block (before spec 032 FR-008 it was read from
+    * `olympiaBlockNumber`, which held the same value on an ETH chain): every block-numbered fork an ETH-family chain
+    * has, as before.
     *
     * ETC: unchanged. Olympia's config by construction (built at `olympiaBlockNumber`), without EIP-7623's floor rule:
     * this filter does not read the ETC head, so it cannot tell whether Olympia is active. The head is not read on ETC.
@@ -662,14 +663,18 @@ object SignedTransactionWithSender:
   private[ethereum] def admissionRules(headTimestamp: => Timestamp)(implicit
       blockchainConfig: BlockchainConfig
   ): StatelessRules =
-    val olympiaBlock = blockchainConfig.forkBlockNumbers.olympiaBlockNumber
     if blockchainConfig.networkType == NetworkType.ETH then
+      val londonBlock = blockchainConfig.forkBlockNumbers.londonBlockNumber
       val head = headTimestamp
       StatelessRules(
-        EvmConfig.forBlock(olympiaBlock, head, blockchainConfig),
-        com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(olympiaBlock, head)
+        EvmConfig.forBlock(londonBlock, head, blockchainConfig),
+        com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(londonBlock, head)
       )
-    else StatelessRules(EvmConfig.forBlock(olympiaBlock, blockchainConfig), eip7623Floor = false)
+    else
+      StatelessRules(
+        EvmConfig.forBlock(blockchainConfig.forkBlockNumbers.olympiaBlockNumber, blockchainConfig),
+        eip7623Floor = false
+      )
 
   /** The rules every replay of a stored block filtered its transactions with before WI-14, kept verbatim for the
     * replays of pre-Amsterdam and ETC blocks so their output does not move ([[getSignedTransactionsOfBlock]]).
@@ -691,10 +696,10 @@ object SignedTransactionWithSender:
           .orElse(ft.cancunTimestamp)
           .orElse(ft.shanghaiTimestamp)
           .getOrElse(0L)
-      val olympiaBlock = blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+      val londonBlock = blockchainConfig.forkBlockNumbers.londonBlockNumber
       StatelessRules(
-        EvmConfig.forBlock(olympiaBlock, Timestamp(latestTimestamp), blockchainConfig),
-        com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(olympiaBlock, Timestamp(latestTimestamp)) &&
+        EvmConfig.forBlock(londonBlock, Timestamp(latestTimestamp), blockchainConfig),
+        com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(londonBlock, Timestamp(latestTimestamp)) &&
           ft.amsterdamTimestamp.isEmpty
       )
     else

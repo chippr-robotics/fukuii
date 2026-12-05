@@ -315,7 +315,7 @@ object RpcCompatNode:
       "istanbul-block-number" -> e("HIVE_FORK_ISTANBUL"),
       "muir-glacier-block-number" -> e("HIVE_FORK_MUIR_GLACIER"),
       "berlin-block-number" -> e("HIVE_FORK_BERLIN"),
-      "olympia-block-number" -> e("HIVE_FORK_LONDON"),
+      "london-block-number" -> e("HIVE_FORK_LONDON"),
       "terminal-total-difficulty" -> e("HIVE_TERMINAL_TOTAL_DIFFICULTY"),
       "shanghai-timestamp" -> e("HIVE_SHANGHAI_TIMESTAMP"),
       "cancun-timestamp" -> e("HIVE_CANCUN_TIMESTAMP"),

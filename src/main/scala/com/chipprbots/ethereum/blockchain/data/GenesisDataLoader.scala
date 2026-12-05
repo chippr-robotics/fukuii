@@ -366,7 +366,7 @@ object GenesisDataLoader:
         )
       else if blockchainConfig.isShanghaiTimestamp(genesisTimestamp) then
         BlockHeader.HeaderExtraFields.HefPostShanghai(baseFee, emptyWithdrawalsRoot)
-      else if blockchainConfig.forkBlockNumbers.olympiaBlockNumber == 0 then
+      else if blockchainConfig.isFeeMarketActive(0, genesisTimestamp) then
         BlockHeader.HeaderExtraFields.HefPostOlympia(baseFee)
       else BlockHeader.HeaderExtraFields.HefEmpty
 

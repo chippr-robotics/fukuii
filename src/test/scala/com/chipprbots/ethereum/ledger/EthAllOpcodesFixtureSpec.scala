@@ -120,7 +120,7 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
 
   // ── Chain config: hive's runtime shape for these fixtures ───────────────────
 
-  /** Every block fork at 0 (`HIVE_FORK_LONDON=0` → `olympiaBlockNumber`), ETC-only forks disabled, as
+  /** Every block fork at 0 (`HIVE_FORK_LONDON=0` → `londonBlockNumber`), ETC-only forks disabled, as
     * `hive/fukuii/fukuii.sh` builds it — which is what routes block 1 through `LondonConfigBuilder`.
     */
   private val parisConfig: BlockchainConfig =
@@ -141,7 +141,7 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
           muirGlacierBlockNumber = 0,
-          olympiaBlockNumber = 0,
+          londonBlockNumber = 0,
           atlantisBlockNumber = BigInt(Long.MaxValue),
           aghartaBlockNumber = BigInt(Long.MaxValue),
           phoenixBlockNumber = BigInt(Long.MaxValue),

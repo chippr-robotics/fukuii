@@ -268,7 +268,8 @@ class BlockPreparator(
   private[ledger] def calcTotalGasToRefund(
       stx: SignedTransaction,
       result: PR,
-      blockNumber: BigInt
+      blockNumber: BigInt,
+      timestamp: Timestamp
   )(implicit blockchainConfig: BlockchainConfig): BigInt =
     // EIP-8037: `tx_gas_used_before_refund = tx.gas - gas_left - state_gas_reservoir`. Whatever survives in
     // the reservoir was never spent and goes back to the sender alongside `gasRemaining`, on EVERY exit path
@@ -282,8 +283,9 @@ class BlockPreparator(
         val gasUsed = stx.tx.gasLimit.value - result.gasRemaining - unspentReservoir
         val blockchainConfigForEvm = BlockchainConfigForEvm(blockchainConfig)
         val etcFork = blockchainConfigForEvm.etcForkForBlockNumber(blockNumber)
-        // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2)
-        val isPostLondon = blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+        // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2). London on ETH; on ETC, Mystique (above) and
+        // the fee market's fork (Olympia), as before the seam.
+        val isPostLondon = blockchainConfig.isFeeMarketActive(blockNumber, timestamp)
         val maxRefundQuotient = if BlockchainConfigForEvm.isEip3529Enabled(etcFork) || isPostLondon then 5 else 2
         result.gasRemaining + unspentReservoir + (gasUsed / maxRefundQuotient).min(result.gasRefund)
 
@@ -521,7 +523,8 @@ class BlockPreparator(
       stx,
       resultWithAuthRefund,
       authExistingAccountRefund,
-      blockHeader.number.value
+      blockHeader.number.value,
+      blockHeader.unixTimestamp
     )
     val executionGasBase = gasLimit - GasAmount(totalGasToRefundBase)
 
@@ -768,9 +771,10 @@ class BlockPreparator(
       stx: SignedTransaction,
       resultWithAuthRefund: PR,
       authExistingAccountRefund: BigInt,
-      blockNumber: BigInt
+      blockNumber: BigInt,
+      timestamp: Timestamp
   )(implicit blockchainConfig: BlockchainConfig): BigInt =
-    val totalGasToRefundVm = calcTotalGasToRefund(stx, resultWithAuthRefund, blockNumber)
+    val totalGasToRefundVm = calcTotalGasToRefund(stx, resultWithAuthRefund, blockNumber, timestamp)
     val authRefundOnFailure: BigInt =
       if resultWithAuthRefund.error.isDefined && authExistingAccountRefund > 0 then
         ((stx.tx.gasLimit.value - totalGasToRefundVm) / 5).min(authExistingAccountRefund)
@@ -1357,8 +1361,8 @@ object BlockPreparator:
     * the validity rule `tx.gas >= floor` that `StdSignedTransactionValidator` enforces. A transaction the charge could
     * take above its gas limit is therefore always one the validator has already rejected.
     *
-    * Do NOT test `number >= olympiaBlockNumber` alone: hive and the shipped ETH chain configs map London to
-    * `olympiaBlockNumber`, which would apply the floor on ETH from London on.
+    * Do NOT test `number >= olympiaBlockNumber` alone: until spec 032 FR-008 hive and the shipped ETH chain configs put
+    * London there, and an ETH config built in code still may, which would apply the floor on ETH from London on.
     */
   def eip7623Active(blockNumber: BigInt, timestamp: Timestamp)(implicit blockchainConfig: BlockchainConfig): Boolean =
     blockchainConfig.isPragueTimestamp(timestamp) ||

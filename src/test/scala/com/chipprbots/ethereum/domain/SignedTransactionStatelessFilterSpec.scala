@@ -17,13 +17,12 @@ import com.chipprbots.ethereum.utils.NetworkType
   *
   * The stateless pre-filter uses `EvmConfig.forBlock` to compute intrinsic gas. On ETH chains the correct overload is
   * the 3-arg form that applies timestamp-based fork overrides (including EIP-3860 initcode metering, active at
-  * Shanghai). The 2-arg form resolves to `LondonConfigBuilder` on ETH (where `spiralBlockNumber > olympiaBlockNumber`)
-  * and therefore sets `eip3860Enabled = false`, under-estimating intrinsic gas for contract-creation txs by
-  * `ceil(initcode.length / 32) * 2` gas.
+  * Shanghai). The 2-arg form resolves to `LondonConfigBuilder` on ETH (at `londonBlockNumber`) and therefore sets
+  * `eip3860Enabled = false`, under-estimating intrinsic gas for contract-creation txs by `ceil(initcode.length / 32) *
+  * 2` gas.
   *
   * Test structure:
-  *   - Uses a config where `spiralBlockNumber > olympiaBlockNumber` (i.e., `etcForksDisabled = true`), which is the
-  *     ETH-style fork schedule where the 2-arg path resolves to LondonConfigBuilder.
+  *   - Uses an ETH-family config with London at 6M, where the 2-arg path resolves to LondonConfigBuilder.
   *   - Constructs a contract-creation tx whose `gasLimit` is exactly the London intrinsic gas (no EIP-3860 cost):
   *     sufficient to pass a London-only check but insufficient to pass a Shanghai check.
   *   - Asserts that the tx is filtered OUT — proving the 3-arg (timestamp-aware) path is used.
@@ -33,14 +32,14 @@ class SignedTransactionStatelessFilterSpec extends AnyFlatSpec with Matchers:
   // Base ETC config from test resources; all ETC-specific forks sit at 1e18 by default.
   private val etcConfig: BlockchainConfig = Config.blockchains.blockchainConfig
 
-  // ETH-style fork schedule: Olympia = London block (6M, above etcMystique's 5M so Mystique fee
-  // schedule is active), Spiral = never. This makes etcForksDisabled = (1e18 > 6M) = true, so
-  // EvmConfig.forBlock(olympiaBlockNumber, config) uses LondonConfigBuilder (eip3860Enabled = false).
+  // ETH-style fork schedule: London at 6M (above etcMystique's 5M so Mystique fee schedule is active),
+  // Spiral = never. On an ETH-family chain EvmConfig.forBlock(londonBlockNumber, config) uses
+  // LondonConfigBuilder (eip3860Enabled = false).
   private val ethConfig: BlockchainConfig = etcConfig
     .withUpdatedForkBlocks(
       _.copy(
         mystiqueBlockNumber = BigInt(5_000_000),
-        olympiaBlockNumber = BigInt(6_000_000),
+        londonBlockNumber = BigInt(6_000_000),
         spiralBlockNumber = BigInt("1000000000000000000")
       )
     )

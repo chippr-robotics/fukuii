@@ -215,6 +215,7 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       "Muir Glacier",
       "Magneto",
       "Berlin",
+      "London",
       "Mystique",
       "Spiral",
       "Olympia"

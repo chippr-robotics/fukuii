@@ -87,18 +87,19 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
     // ETH gates these tx types via London/Prague, not Olympia; from Olympia onwards ETC accepts them.
+    // Type 2 waits for the fee market (BlockchainConfig.isFeeMarketActive, Olympia on ETC); type 4 for Olympia itself.
+    // On ETC the two answer alike until spec 032 slice 4 moves the fee market to Olympia Zero.
+    val number = blockHeader.number.value
     if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then Right(SignedTransactionValid)
-    else if blockHeader.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber then
-      Right(SignedTransactionValid)
     else
       stx.tx match
-        case _: TransactionWithDynamicFee =>
+        case _: TransactionWithDynamicFee if !blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp) =>
           Left(
             SignedTransactionError.TransactionSyntaxError(
               "TYPE_2_TX_NOT_SUPPORTED: EIP-1559 dynamic-fee transactions require Olympia activation"
             )
           )
-        case _: SetCodeTransaction =>
+        case _: SetCodeTransaction if number < blockchainConfig.forkBlockNumbers.olympiaBlockNumber =>
           Left(
             SignedTransactionError.TransactionSyntaxError(
               "TYPE_4_TX_NOT_SUPPORTED: EIP-7702 set-code transactions require Olympia activation"

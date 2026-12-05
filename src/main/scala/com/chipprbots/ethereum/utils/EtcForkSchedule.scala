@@ -49,7 +49,8 @@ enum ForkActivation:
   * Gorgoroth; the shipped configs set none of the keys, so [[EtcForkSchedule.Empty]] is what they load.
   *
   * Slice 1 only parses, validates and advertises the schedule (fork id). No EIP is gated on it yet: the existing
-  * `olympia-block-number` gates are unchanged until slice 4.
+  * `olympia-block-number` gates are unchanged until slice 4 (slice 2 routes the fee-market ones through
+  * `BlockchainConfig.isFeeMarketActive`, whose ETC arm still reads `olympia-block-number`).
   */
 final case class EtcForkSchedule(
     bastion: Option[ForkActivation] = None,

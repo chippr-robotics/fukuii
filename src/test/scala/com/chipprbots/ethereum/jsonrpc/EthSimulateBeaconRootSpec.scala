@@ -381,11 +381,11 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
 
   // ── ETH London (B-519): the base fee at the fork's activation block ─────────
 
-  /** An ETH chain before Shanghai (no fork timestamps) whose London (`olympiaBlockNumber`) activates at `london`. */
+  /** An ETH chain before Shanghai (no fork timestamps) whose London (`londonBlockNumber`) activates at `london`. */
   private def ethLondonConfig(london: BigInt): BlockchainConfig =
     preAmsterdamConfig
       .copy(forkTimestamps = ForkTimestamps())
-      .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = london))
+      .withUpdatedForkBlocks(_.copy(londonBlockNumber = london))
 
   // EIP-1559: London is a block-number fork, so its activation block carries a base fee although its parent has none.
   // go-ethereum's simulator (makeHeaders) takes it from eip1559.CalcBaseFee, which gives params.InitialBaseFee (1 gwei)

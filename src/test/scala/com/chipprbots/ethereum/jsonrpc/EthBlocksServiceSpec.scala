@@ -718,7 +718,7 @@ class EthBlocksServiceSpec
     // an ETH chain: the blob fields are go-ethereum's, and only an ETH chain answers them (B-687)
     val olympia: BlockchainConfig =
       Config.blockchains.blockchainConfig
-        .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = 0))
+        .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
         .copy(networkType = NetworkType.ETH)
     val baseFee: BigInt = BigInt(1_000_000_000)
     val excessBlobGas: BigInt = BigInt(20_000_000)

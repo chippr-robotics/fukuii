@@ -19,10 +19,10 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 2: Slice 2 — London disentangled (FR-008; hive and EEST must not move)
 
-- [ ] T020 `london-block-number` → `ForkBlockNumbers.londonBlockNumber`; `olympia-block-number` read as a deprecated ETH alias; set it in eth, sepolia, hoodi, plataberget, hive, ephemery chain confs
-- [ ] T021 `hive/fukuii/fukuii.sh:159` and `hive/test-local.sh:70` map `HIVE_FORK_LONDON` to the new key
-- [ ] T022 `BlockchainConfig.isFeeMarketActive(number, timestamp)`; route base fee, header field presence, type-2 admission, miner template, refund quotient through it
-- [ ] T023 `EvmConfig.scala:83`'s `spiral > olympia` becomes an explicit `networkType` branch
+- [x] T020 `london-block-number` → `ForkBlockNumbers.londonBlockNumber`; `olympia-block-number` read as a deprecated ETH alias; set it in eth, sepolia, hoodi, plataberget, hive, ephemery chain confs
+- [x] T021 `hive/fukuii/fukuii.sh:159` and `hive/test-local.sh:70` map `HIVE_FORK_LONDON` to the new key
+- [x] T022 `BlockchainConfig.isFeeMarketActive(number, timestamp)`; route base fee, header field presence, type-2 admission, miner template, refund quotient through it
+- [x] T023 `EvmConfig.scala:83`'s `spiral > olympia` becomes an explicit `networkType` branch
 - [ ] T024 Inertness oracles: hive rpc-compat (40/247) and graphql (2/52) unmoved in either direction; EEST unchanged
 
 ## Phase 3: Slice 3 — per-EIP flags (FR-006, FR-009; byte-identical)

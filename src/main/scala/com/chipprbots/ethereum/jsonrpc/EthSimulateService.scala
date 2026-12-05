@@ -830,9 +830,9 @@ class EthSimulateService(
     // for the first simulated block, then each simulated block's own, so an override carries forward. (Not zero.)
     val beneficiary = ov.feeRecipient.map(_.bytes).getOrElse(parentHeader.beneficiary)
     val prevRandao = ov.prevRandao.getOrElse(ByteString(new Array[Byte](32)))
-    // The header has a base fee from the fork that brings EIP-1559 on: London on ETH, Olympia (ECIP-1111) on ETC. Both
-    // are block-number forks, and fukuii's configuration names both `olympiaBlockNumber` (eth-chain.conf: 12965000;
-    // Sepolia, Hoodi: 0). So the header has one from that block on, whatever the parent has, gated as import's header
+    // The header has a base fee from the fork that brings EIP-1559 on: London on ETH (`london-block-number`;
+    // eth-chain.conf: 12965000; Sepolia, Hoodi: 0), Olympia (ECIP-1111) on ETC, both asked through
+    // BlockchainConfig.isFeeMarketActive. So the header has one from that block on, whatever the parent has, gated as import's header
     // validator (validateHeaderExtraFields, validateBaseFee) gates it and as go-ethereum's makeHeaders gates it
     // (`IsLondon(header.Number)`). With validation the value is import's: BaseFeeCalculator.calcBaseFee, the function
     // the validator and the miner (BlockGeneratorSkeleton.baseFeeFields) use, which gives the activation block
@@ -840,7 +840,8 @@ class EthSimulateService(
     // baseFeeFloor. Read from the parent's header instead, the activation block had no base fee on either chain, and an
     // inline copy of the update gave it zero on ETH (B-180 on ETC, B-519 on ETH). Without validation it is zero, as
     // go-ethereum's simulator sets it.
-    val feeMarket = number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+    // The uint64 narrowing is the representation, as for `ts` below.
+    val feeMarket = blockchainConfig.isFeeMarketActive(number.value, Timestamp(timestamp.toLong))
     val baseFee = ov.baseFeePerGas.getOrElse(
       if !validation then BigInt(0)
       else BaseFeeCalculator.calcBaseFee(parentHeader, blockchainConfig)

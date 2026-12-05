@@ -74,22 +74,22 @@ abstract class BlockGeneratorSkeleton(
         .getOrElse(headerExtraData),
       mixHash = BlockHash(ByteString.empty),
       nonce = ByteString.empty,
-      extraFields = baseFeeFields(blockNumber, parent.header)
+      extraFields = baseFeeFields(blockNumber, blockTimestamp, parent.header)
     )
 
   /** The header field EIP-1559 adds: the base fee, from the parent, by the function block import's header validation
-    * recomputes it with (`BlockHeaderValidatorSkeleton.validateBaseFee`). The gate is that validator's own, `number >=
-    * olympiaBlockNumber` (the London block on ETH configs), so the header has exactly the shape import requires; before
-    * it the header is `HefEmpty`, byte for byte the header mined before. Transactions run against this header, so
-    * BASEFEE and the miner's tip see the base fee import sees.
+    * recomputes it with (`BlockHeaderValidatorSkeleton.validateBaseFee`). The gate is that validator's own,
+    * `BlockchainConfig.isFeeMarketActive` (London on ETH, Olympia on ETC), so the header has exactly the shape import
+    * requires; before it the header is `HefEmpty`, byte for byte the header mined before. Transactions run against this
+    * header, so BASEFEE and the miner's tip see the base fee import sees.
     *
     * go-ethereum's miner sets the base fee at the same point (miner/worker.go `prepareWork`: `header.BaseFee =
     * eip1559.CalcBaseFee(config, parent)`), and its seal hash covers it, as `BlockHeader.getEncodedWithoutNonce` does.
     */
-  private def baseFeeFields(blockNumber: BigInt, parent: BlockHeader)(implicit
+  private def baseFeeFields(blockNumber: BigInt, blockTimestamp: Timestamp, parent: BlockHeader)(implicit
       blockchainConfig: BlockchainConfig
   ): HeaderExtraFields =
-    if blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber then
+    if blockchainConfig.isFeeMarketActive(blockNumber, blockTimestamp) then
       HefPostOlympia(BaseFeeCalculator.calcBaseFee(parent, blockchainConfig))
     else HefEmpty
 
@@ -124,7 +124,8 @@ abstract class BlockGeneratorSkeleton(
       parent.header,
       blockchainConfig
     )
-    val transactionsForBlock = prepareTransactions(transactions, header.gasLimit, nextBlockBaseFee, blockNumber)
+    val transactionsForBlock =
+      prepareTransactions(transactions, header.gasLimit, nextBlockBaseFee, blockNumber, blockTimestamp)
     val body = newBlockBody(transactionsForBlock, x)
     val block = Block(header, body)
 
@@ -158,15 +159,17 @@ abstract class BlockGeneratorSkeleton(
       transactions: Seq[SignedTransaction],
       blockGasLimit: GasAmount,
       blockBaseFee: BigInt = BigInt(0),
-      blockNumber: BigInt = BigInt(0)
+      blockNumber: BigInt = BigInt(0),
+      blockTimestamp: Timestamp = Timestamp(0L)
   )(implicit blockchainConfig: BlockchainConfig): Seq[SignedTransaction] =
 
     // ECIP-1122: filter out txs with effectiveTip < minTip before sorting — but only from
     // Olympia. Pre-Olympia ETC has no base fee; legacy txs are priced by gasPrice alone, and
     // calcBaseFee returns the 1 gwei floor even before Olympia, so an un-gated filter would
     // (a) drop legitimate sub-(floor+minTip) legacy txs and (b) in block production, desync the
-    // tx list from a pre-sealed header (→ HeaderPoWError). Gate on the Olympia activation block.
-    val isOlympia = blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+    // tx list from a pre-sealed header (→ HeaderPoWError). Gate on the fee market's activation (Olympia on ETC,
+    // London on ETH), the header's own gate (baseFeeFields).
+    val isOlympia = blockchainConfig.isFeeMarketActive(blockNumber, blockTimestamp)
     val eligibleTransactions =
       if !isOlympia then transactions
       else

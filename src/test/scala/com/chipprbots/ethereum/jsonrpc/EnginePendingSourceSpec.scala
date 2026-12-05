@@ -77,7 +77,10 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
           )
         )
         .copy(terminalTotalDifficulty = terminalTotalDifficulty)
-      if eth then config.copy(networkType = NetworkType.ETH) else config
+      // On ETH the fee market is London's (spec 032 FR-008), at the block Olympia takes on ETC.
+      if eth then
+        config.copy(networkType = NetworkType.ETH).withUpdatedForkBlocks(_.copy(londonBlockNumber = BigInt(1)))
+      else config
 
     override lazy val vm: VMImpl = new VMImpl
     override lazy val validators: com.chipprbots.ethereum.consensus.validators.Validators = powValidators

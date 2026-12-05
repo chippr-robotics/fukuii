@@ -16,14 +16,16 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
 
 /** B-177: on an Ethereum chain the BLS12-381 precompiles (0x0b-0x11, EIP-2537) arrive at Prague and P256VERIFY (0x100,
-  * EIP-7951) at Osaka, both by timestamp, whatever block `olympia-block-number` names.
+  * EIP-7951) at Osaka, both by timestamp, whatever block London names.
   *
-  * fukuii keeps London in `olympia-block-number` on ETH chains (`hive/fukuii/fukuii.sh` maps `HIVE_FORK_LONDON` to it,
-  * and the shipped ETH configs set it to their London block). `PrecompiledContracts.getContracts` also answers ETC's
-  * Olympia (ECIP-1121: the Osaka set at a block number), and that branch had no ETH guard, unlike ModExp's EIP-7823 and
-  * EIP-7883 routing. With the ETC block ladder at Olympia on an ETH config, the whole Osaka set was live from London.
-  * The shipped hive and ETH configs leave Atlantis to Spiral unscheduled, and `etcForkForBlockNumber` stops at the
-  * first fork not reached, so they never reach Olympia; the second config below does, and is what the guard is for.
+  * fukuii kept London in `olympia-block-number` on ETH chains until spec 032 FR-008 gave it `london-block-number`
+  * (`hive/fukuii/fukuii.sh` maps `HIVE_FORK_LONDON` to it, and the shipped ETH configs set it to their London block);
+  * on an ETH-family chain `olympiaBlockNumber` is now always unscheduled. `PrecompiledContracts.getContracts` also
+  * answers ETC's Olympia (ECIP-1121: the Osaka set at a block number), and that branch had no ETH guard, unlike
+  * ModExp's EIP-7823 and EIP-7883 routing. With the ETC block ladder at Olympia on an ETH config, the whole Osaka set
+  * was live from London. The shipped hive and ETH configs leave Atlantis to Spiral unscheduled, and
+  * `etcForkForBlockNumber` stops at the first fork not reached, so they never reach Olympia; the second config below
+  * does, and is what the guard is for.
   *
   * go-ethereum: `core/vm/contracts.go` `ActivePrecompiledContracts` picks `PrecompiledContractsPrague` (adds 0x0b-0x11)
   * on `IsPrague` and `PrecompiledContractsOsaka` (adds 0x100) on `IsOsaka`; London, Shanghai and Cancun stop at 0x0a.
@@ -40,7 +42,7 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
   private val LondonBlock = 5
 
   /** The blocks and timestamps fukuii.sh sets for a hive network: every block fork through Berlin at 0, London at
-    * `LondonBlock` (as `olympia-block-number`), Shanghai at genesis and Cancun, Prague and Osaka by timestamp.
+    * `LondonBlock` (as `london-block-number`), Shanghai at genesis and Cancun, Prague and Osaka by timestamp.
     */
   private val hiveOverrides: String =
     s"""homestead-block-number = 0
@@ -54,7 +56,7 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
        |istanbul-block-number = 0
        |muir-glacier-block-number = 0
        |berlin-block-number = 0
-       |olympia-block-number = $LondonBlock
+       |london-block-number = $LondonBlock
        |shanghai-timestamp = 0
        |cancun-timestamp = $CancunTs
        |prague-timestamp = $PragueTs
@@ -71,7 +73,11 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
   /** The hive config as fukuii.sh builds it: Atlantis to Spiral unscheduled. */
   private lazy val hiveAsShipped: BlockchainConfig = hive("")
 
-  /** An ETH config whose ETC block ladder is at genesis, so it reaches Olympia at London. */
+  /** An ETH config whose ETC block ladder is at genesis, and that reaches Olympia at London. A chain conf can no longer
+    * express the second half (spec 032 FR-008: `olympia-block-number` on an ETH-family chain is London's deprecated
+    * alias, and `olympiaBlockNumber` is always unscheduled there), so it is set in code: the guard must still hold for
+    * a config built that way.
+    */
   private lazy val ethWithEtcLadder: BlockchainConfig = hive(
     """atlantis-block-number = 0
       |agharta-block-number = 0
@@ -80,7 +86,7 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
       |mystique-block-number = 0
       |spiral-block-number = 0
       |""".stripMargin
-  )
+  ).withUpdatedForkBlocks(_.copy(olympiaBlockNumber = LondonBlock))
 
   private val zero32 = ByteString(new Array[Byte](32))
 
@@ -118,7 +124,7 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
       "an ETC-laddered ETH config" -> (() => ethWithEtcLadder)
     )
   do
-    s"Precompile activation on $name with London as olympia-block-number" should
+    s"Precompile activation on $name with London at london-block-number" should
       "have no BLS12-381 or P256VERIFY at London" taggedAs (UnitTest, VMTest) in {
         val got = active(config(), london(LondonBlock))
         got.intersect(Bls) shouldBe empty
@@ -151,6 +157,14 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
   ) in {
     BlockchainConfigForEvm(ethWithEtcLadder).etcForkForBlockNumber(LondonBlock) shouldBe EtcForks.Olympia
     BlockchainConfigForEvm(ethWithEtcLadder).isEthereum shouldBe true
+  }
+
+  "An ETH chain conf" should "leave Olympia unscheduled and put London in london-block-number (spec 032 FR-008)" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    hiveAsShipped.forkBlockNumbers.londonBlockNumber shouldBe BigInt(LondonBlock)
+    hiveAsShipped.forkBlockNumbers.olympiaBlockNumber shouldBe BigInt(Long.MaxValue)
   }
 
   "The native backends an ETH config needs" should "follow the precompile set: BLS12-381 from Prague, not from London" taggedAs (

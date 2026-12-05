@@ -744,12 +744,16 @@ class EngineApiService(
           // block, go-ethereum validates the ±1/1024 window around parent.gasLimit * multiplier.
           // Some(2) on ETH/Sepolia/hive; None on ETC (see BlockchainConfig field comment).
           // Both the diff and the divisor come from the scaled value.
-          val olympiaBlockNumber = blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+          // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia on ETC.
+          val feeMarketActivates = blockchainConfig.feeMarketActivatesAt(
+            parent.number.value,
+            parent.unixTimestamp,
+            block.header.number.value,
+            block.header.unixTimestamp
+          )
           val effectiveParentGasLimit =
             blockchainConfig.forkBlockNumbers.olympiaGasLimitElasticity match
-              case Some(multiplier)
-                  if parent.number.value < olympiaBlockNumber &&
-                    block.header.number.value >= olympiaBlockNumber =>
+              case Some(multiplier) if feeMarketActivates =>
                 // GasAmount has *(Long) and *(BigInt) but no *(Int) — widen explicitly.
                 parent.gasLimit * BigInt(multiplier)
               case _ => parent.gasLimit
@@ -1756,11 +1760,17 @@ class EngineApiService(
     * must agree, and BlockHeaderValidatorSkeleton.validateGasLimit centres its +-1/1024 window on the scaled parent at
     * exactly that block.
     */
-  def proposerGasLimit(parent: BlockHeader, childNumber: BigInt, target: Option[BigInt]): GasAmount =
-    val olympiaActivation = blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+  def proposerGasLimit(
+      parent: BlockHeader,
+      childNumber: BigInt,
+      childTimestamp: Timestamp,
+      target: Option[BigInt]
+  ): GasAmount =
+    val feeMarketActivates =
+      blockchainConfig.feeMarketActivatesAt(parent.number.value, parent.unixTimestamp, childNumber, childTimestamp)
     val effectiveParent =
       blockchainConfig.forkBlockNumbers.olympiaGasLimitElasticity match
-        case Some(multiplier) if parent.number.value < olympiaActivation && childNumber >= olympiaActivation =>
+        case Some(multiplier) if feeMarketActivates =>
           // GasAmount has *(Long) and *(BigInt) but no *(Int).
           parent.gasLimit * BigInt(multiplier)
         case _ => parent.gasLimit
@@ -1794,7 +1804,7 @@ class EngineApiService(
     val desired = amsterdamTarget
       .getOrElse(builderGasCeil)
       .max(com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.MinGasLimit)
-    proposerGasLimit(parent, parent.number.value + 1, Some(desired))
+    proposerGasLimit(parent, parent.number.value + 1, Timestamp(attrs.timestamp), Some(desired))
 
   /** Fork name for the proposer build log line. */
   private def forkNameAt(ts: Timestamp): String =
@@ -2379,8 +2389,8 @@ class EngineApiService(
           parentBeaconBlockRoot
         )
       else if isShanghai then HefPostShanghai(baseFee, computedWithdrawalsRoot)
-      else if proofOfWork && blockNumber.value < blockchainConfig.forkBlockNumbers.olympiaBlockNumber then
-        // the pending block before the merge and before London (the olympia block on ETH configs): no base fee, the
+      else if proofOfWork && !blockchainConfig.isFeeMarketActive(blockNumber.value, attrTs) then
+        // the pending block before the merge and before the fee market (London on ETH, Olympia on ETC): no base fee, the
         // header the proof-of-work block generator gives (BlockGeneratorSkeleton.baseFeeFields)
         HefEmpty
       else

@@ -156,7 +156,8 @@ FLAGS="$FLAGS -Dfukuii.blockchains.hive.petersburg-block-number=$PETERSBURG"
 FLAGS="$FLAGS -Dfukuii.blockchains.hive.istanbul-block-number=$ISTANBUL"
 FLAGS="$FLAGS -Dfukuii.blockchains.hive.muir-glacier-block-number=$MUIRGLACIER"
 FLAGS="$FLAGS -Dfukuii.blockchains.hive.berlin-block-number=$BERLIN"
-FLAGS="$FLAGS -Dfukuii.blockchains.hive.olympia-block-number=$LONDON"
+# London (spec 032 FR-008): its own key; olympia-block-number is ETC's Olympia.
+FLAGS="$FLAGS -Dfukuii.blockchains.hive.london-block-number=$LONDON"
 
 # Terminal total difficulty: only set when the hive sim explicitly provides one.
 # fukuii's SNAPSyncController treats `terminal-total-difficulty.isDefined` as

@@ -48,23 +48,23 @@ class ForkIdHiveAmsterdamSpec extends AnyWordSpec with Matchers:
   /** The hive chain config as `hive/fukuii/fukuii.sh` actually produces it at runtime from the fixture's forkenv.json —
     * NOT as `hive-chain.conf` ships it.
     *
-    * The distinction is load-bearing and cost this spec a red run. The shipped file sets `olympia-block-number =
-    * "1000000000000000000"`, the "not yet scheduled" sentinel, which `gatherBlockForks` re-appends as the advertised
-    * next fork. `ForkId.create` stops at the first fork the head has not passed, so with that sentinel present it halts
-    * on a BLOCK fork and never accumulates a single timestamp — every checksum comes back as bare CRC32(genesis) with
-    * `next = 10^18`.
+    * The distinction is load-bearing and cost this spec a red run. The shipped file sets London (then
+    * `olympia-block-number`, now `london-block-number`, spec 032 FR-008) to `"1000000000000000000"`, the "not yet
+    * scheduled" sentinel, which `gatherBlockForks` used to re-append as the advertised next fork. `ForkId.create` stops
+    * at the first fork the head has not passed, so with that sentinel present it halts on a BLOCK fork and never
+    * accumulates a single timestamp — every checksum comes back as bare CRC32(genesis) with `next = 10^18`.
     *
-    * At runtime the adapter overrides it: `fukuii.sh:82` maps `olympia-block-number=$HIVE_FORK_LONDON`, and the
-    * fixture's forkenv.json declares `HIVE_FORK_LONDON: "0"`. Zero is filtered out of the checksum chain as
-    * genesis-active, no sentinel is appended, and the timestamp forks are reached. That is why the real node advertised
-    * `0x321a21a2` with `next = 0` rather than the genesis checksum.
+    * At runtime the adapter overrides it: `fukuii.sh` maps `london-block-number=$HIVE_FORK_LONDON`, and the fixture's
+    * forkenv.json declares `HIVE_FORK_LONDON: "0"`. Zero is filtered out of the checksum chain as genesis-active, no
+    * sentinel is appended, and the timestamp forks are reached. That is why the real node advertised `0x321a21a2` with
+    * `next = 0` rather than the genesis checksum.
     *
     * A spec built on the shipped defaults would therefore assert against a configuration the client never runs.
     */
   private val fixtureConf: BlockchainConfig =
     val hive = blockchains.blockchains("hive")
     hive.copy(
-      forkBlockNumbers = hive.forkBlockNumbers.copy(olympiaBlockNumber = 0),
+      forkBlockNumbers = hive.forkBlockNumbers.copy(londonBlockNumber = 0),
       forkTimestamps = hive.forkTimestamps.copy(
         shanghaiTimestamp = Some(0L),
         cancunTimestamp = Some(60L),
