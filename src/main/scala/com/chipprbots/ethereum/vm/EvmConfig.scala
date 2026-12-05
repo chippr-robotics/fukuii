@@ -103,6 +103,11 @@ object EvmConfig:
     else if (base eq SpiralOpCodes) && (ops eq BastionOpCodes) then EtcBastionOpCodes
     else if (base eq SpiralOpCodes) && (ops eq OlympiaZeroOpCodes) then EtcOlympiaZeroOpCodes
     else if (base eq EtcBastionOpCodes) && (ops eq OlympiaZeroOpCodes) then EtcBastionZeroOpCodes
+    // General case: `OpCodeList` builds its byte table with `toMap`, so on a byte both lists define the later entry,
+    // the BASE table's, wins: an overlay opcode cannot replace one the base already maps at that byte. Reached only
+    // when Bastion or Olympia Zero is active on a pre-Spiral table (a schedule placing either before Spiral; on
+    // Olympia's table every opcode is already present and the first branch returns it). No pre-Spiral table maps
+    // 0x1e, 0x48 or 0x5c-0x5e (CLZ, BASEFEE, TLOAD, TSTORE, MCOPY), so nothing is shadowed. Review N5.
     else OpCodeList(ops.filterNot(op => base.opCodeFor(op.code).contains(op)) ++ base.opCodes)
 
   /** Frames (EIP-8141 on ETC, with EIP-7623, 7825 and 7702, spec Q2). Empty until spec 032 slice 8. */
