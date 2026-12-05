@@ -4,5 +4,8 @@
   that still sets `olympia-block-number` keeps working for one release, read as London with a deprecation warning;
   setting both keys to different blocks, or `london-block-number` on an ETC chain, refuses to start. EIP-1559 (base
   fee, the header's `baseFeePerGas`, type-2 admission, the miner template and EIP-3529's refund cap) is now decided
-  in one place for both chain families. Consensus behaviour is unchanged on every shipped chain; `admin_nodeInfo` and
-  the start-up milestone line name the fork "London" on ETH chains instead of "Olympia".
+  in one place for both chain families, and on ETH a block before London that carries a type-2 transaction is now
+  invalid, as in go-ethereum (it was accepted). ETC consensus is unchanged. `eth_config` on an ETH chain whose head
+  is before Shanghai answers `current: null`, as go-ethereum does, instead of a block-numbered entry with Olympia's
+  precompiles. `admin_nodeInfo` and the start-up milestone line name the fork "London" on ETH chains instead of
+  "Olympia".
