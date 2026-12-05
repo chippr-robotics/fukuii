@@ -279,10 +279,10 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "keep the MESS reactivation window unscheduled with it" taggedAs (UnitTest) in {
-    // Olympia reopens ECIP-1100 MESS. etc and mordor declare ecbp1100-reactivate-block-number;
-    // gorgoroth declares none, so the reader falls back to olympia-block-number.
+    // Each declares ecbp1100-reactivate-block-number at 10^18 (gorgoroth since spec 032 slice 4, which dropped the
+    // reader's fallback to olympia-block-number: no fork reactivates MESS, Q3).
     EtcFamilyChains.foreach { name =>
-      withClue(s"$name-chain.conf reopens MESS while Olympia is unscheduled: ") {
+      withClue(s"$name-chain.conf reopens MESS: ") {
         shippedChain(name).messConfig.reactivationBlock shouldBe Some(OlympiaUnscheduled)
       }
     }

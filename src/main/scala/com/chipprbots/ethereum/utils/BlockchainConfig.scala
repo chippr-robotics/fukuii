@@ -575,8 +575,8 @@ object BlockchainConfig extends Logger:
         enabled = Try(messConf.getBoolean("enabled")).getOrElse(false),
         activationBlock = Try(BigInt(messConf.getString("ecbp1100-block-number"))).toOption,
         deactivationBlock = Try(BigInt(messConf.getString("ecbp1100-deactivate-block-number"))).toOption,
+        // Only the explicit key (spec 032 Q3: no fork reactivates MESS). It used to fall back to olympia-block-number.
         reactivationBlock = Try(BigInt(messConf.getString("ecbp1100-reactivate-block-number"))).toOption
-          .orElse(Try(BigInt(blockchainConfig.getString("olympia-block-number"))).toOption)
       )
     }.getOrElse(MESSConfig())
 
