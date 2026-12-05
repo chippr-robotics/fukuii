@@ -280,7 +280,7 @@ case class ForkBlockNumbers(
     // always the Long.MaxValue sentinel. Long.MaxValue on ETC. A block fork, so it enters the fork-id checksum chain
     // through `all`, where Olympia's value sat before: the advertised fork id does not move.
     londonBlockNumber: BigInt = Long.MaxValue,
-    // Gas limit targets embedded in the fork schedule (EIP-7935 / ECIP-1121).
+    // Gas limit targets embedded in the fork schedule. `olympiaGasTarget` (EIP-7935) is unread since spec 032 T042.
     // When Some(target), the miner converges toward that target from the fork activation
     // block onward via the standard ±1/1024 mechanism — the schedule is authoritative
     // regardless of operator config. None → fall back to miningConfig.gasLimitTarget.
@@ -314,8 +314,10 @@ case class ForkBlockNumbers(
     * falls back to miningConfig.gasLimitTarget.
     */
   def gasLimitAdjustmentStartAt(blockNumber: BigInt): Option[BigInt] =
-    if blockNumber >= olympiaBlockNumber then olympiaGasTarget
-    else if blockNumber >= spiralBlockNumber then spiralGasTarget
+    // Spec 032 T042: EIP-7935 is off on ETC and assigned to no fork, so Olympia no longer switches to
+    // `olympiaGasTarget` (still parsed, unread, until slice 6 retires Olympia); Spiral's target holds from Spiral on.
+    // No shipped chain sets olympia-gas-target, so the miner's target is unchanged on every one.
+    if blockNumber >= spiralBlockNumber then spiralGasTarget
     else None
 
 object ForkBlockNumbers:
