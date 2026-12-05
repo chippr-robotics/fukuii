@@ -92,6 +92,10 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T084 Frame execution loop in `BlockPreparator` (per-frame budgets, atomic batches, payer, refunds, 7976 floor)
 - [ ] T085 Block-only validation against EEST frame-tx fixtures
 - [ ] T086 ETC Frames: EIP-7623, 7825 and 7702 (Q2; the EIP-8141 prerequisites); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
+  (from slice 5: the EIP-7825 cap has two copies, `StdSignedTransactionValidator.validateTxGasLimitCap` for blocks and
+  `TxAdmission.txGasLimitCapped` for the pool and eth_estimateGas, which must move to Frames together; and the ETC
+  stateless filter keeps EIP-7623's floor off on purpose, so check that Frames' `eip7976Enabled` does not switch a
+  scheduled-but-inactive floor on through the filter config)
 - [ ] T087 Engine API windows once execution-apis defines Hegotá's methods
 - [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules
 
