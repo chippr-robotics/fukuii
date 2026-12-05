@@ -106,7 +106,8 @@ Remove `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*
 ### D9. Cross-client verification (FR-013)
 
 Pin one EIP-8141 revision together with the matching `tests-bogota-devnet@vX` fixtures and `bogota-devnet-N`; a
-revision without all three is not a target. The order is cheapest signal first: fixtures (offline, per commit), hive
+revision without all three is not a target. The first target is devnet-3 with fixtures v3.0.0 (Q11); devnet-2's
+signature-list frames are skipped. The order is cheapest signal first: fixtures (offline, per commit), hive
 EELS consume (CI), devnet follow (live, 24 h, SC-005), then block building on the devnet and differential RPC.
 Reference peers: geth, Nethermind, Besu, Erigon, Reth (all on the ethpandaops image builder for `bogota-devnet-*`);
 ethrex only after its wire format matches (its issue #7553 reports the pre-EIPs#12062 `gas_limit` field). Mismatches

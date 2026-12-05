@@ -61,6 +61,9 @@ made late without a code change.
   it unchanged; ECIP-1130's text should be corrected upstream.
 - Q10 → **cross-check Hegotá against the Ethereum clients that implement it** (FR-013). The fork's EL name is Bogotá
   (`bogotaTime`); its devnets are ethpandaops `bogota-devnet-N` (research.md § 11).
+- Q11 → **the first pinned target is `bogota-devnet-3`** (PROOF frames, SETCODEFROM per EIPs#12716) with
+  `tests-bogota-devnet@v3.0.0`, not devnet-2: slice 8 is written against the format devnet-3 introduces, not the
+  signature-list format it retires. Slice 8 starts when v3.0.0 is released and devnet-3 is live.
 - Q7 → **defer to the Frames ECIP**: raise the header layout on ECIPs PR #592; slice 8's ETC header waits on it.
 
 ### Questions as asked (2026-12-05)

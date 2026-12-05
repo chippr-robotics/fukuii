@@ -59,7 +59,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 8: Slice 8 — EIP-8141 (after ACDE ~2026-12-17; `dev/frames-hegota`)
 
-- [ ] T080 Pin the EIP-8141 commit in research.md; re-read 8250 for the nonce field
+- [ ] T080 Pin the EIP-8141 commit of the devnet-3 target (T090, Q11); re-read 8250 for the nonce field
 - [ ] T081 Signature ADT sweep (`SignedTransaction` with no outer ECDSA signature) + Type06 RLP + sighash, round-trip vectors
 - [ ] T082 Frame receipt type; receipts root, bloom, RPC, eth/69 encoding, storage
 - [ ] T083 Opcodes 0xaa, 0xb0–0xb5; frame context in `ProgramContext`; APPROVE in `ProgramResult`; default account code
@@ -71,7 +71,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 9: Cross-client verification of Hegotá / EIP-8141 (FR-013, SC-005)
 
-- [ ] T090 Pin the target triple in research.md: EIP-8141 revision, `tests-bogota-devnet@vX` release, `bogota-devnet-N`; re-pin per devnet (devnet-3 brings PROOF frames)
+- [ ] T090 Pin the first target triple in research.md (Q11): `bogota-devnet-3`, `tests-bogota-devnet@v3.0.0` (execution-specs #4069) and the EIP-8141 revision both are built from (PROOF frames, EIPs#12714; SETCODEFROM, EIPs#12716); re-pin per devnet
 - [ ] T091 Fixtures gate: fetch `tests-bogota-devnet@vX` blockchain + engine fixtures in CI, as the EEST Amsterdam gate; declare it in `.github/gates.yml` (marshal)
 - [ ] T092 hive: run the EELS consume simulators with the Bogotá fork against `hive/fukuii`; add the fork mapping (`HIVE_FORK_BOGOTA` → `bogota-timestamp`) to `hive/fukuii/fukuii.sh`
 - [ ] T093 devp2p: type-0x06 transaction gossip and frame receipts over eth/69 between fukuii and geth/Nethermind (herald)
