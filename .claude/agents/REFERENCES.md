@@ -50,6 +50,13 @@ git clone https://github.com/ethereum/tests.git                                 
 git clone https://github.com/ethereum/hive.git                               # multi-client black-box test orchestrator: devp2p, ETH execution, PoS, smoke simulators (eye, herald, forge, beacon)
 cd ..
 
+# Post-quantum and frame transactions (tessera; beacon for fork wiring)
+mkdir -p pq && cd pq
+git clone https://github.com/ethereum/execution-specs.git                       # executable spec: eips/<fork>/eip-8141, devnets/hegota/* branches
+git clone https://github.com/ethereum/EthLib.git                                 # leanSPHINCS reference (Cryptography/Sphincs) at the commit EIP-8141 names
+git clone --no-checkout https://github.com/ethereum/go-ethereum.git geth-frames  # frames-devnet-* branches: primary frame-tx reference
+cd ..
+
 # JSON / Serialization (conduit)
 git clone https://github.com/json4s/json4s.git                                   # JSON-RPC serialization in fukuii — codec bug reference (conduit)
 git clone https://github.com/circe/circe.git                                     # Migration target if json4s replaced; idiomatic Scala 3 codecs (conduit)
@@ -217,7 +224,7 @@ find "$REFS" -maxdepth 3 -name .git -exec dirname {} \; \
 |---|---|
 | **GitHub** | https://github.com/ethereum/EIPs |
 | **Clone as** | `repo-references/EIPs` |
-| **Used by** | `beacon`, `forge`, `herald`, `conduit` |
+| **Used by** | `beacon`, `forge`, `herald`, `conduit`, `tessera` |
 | **Key paths** | `EIPS/` — EIP markdown specs |
 | **Why** | Canonical ETH EIP text for Osaka (EIP-7706, EIP-7939, etc.) and all cross-referenced EIPs in Olympia ECIPs. Use `EIPS/eip-NNNN.md` — no network fetch needed. |
 
@@ -401,6 +408,18 @@ find "$REFS" -maxdepth 3 -name .git -exec dirname {} \; \
 | **Key paths** | `simulators/devp2p/` — RLPx, discovery, ETH wire protocol compliance tests (herald) · `simulators/ethereum/` — block execution, state, JSON-RPC tests (forge, beacon, eye) · `simulators/eth2/` — PoS consensus tests (beacon) · `simulators/smoke/` — basic sanity checks (eye) · `hivesim/` — Go simulation framework API · `clients/` — client descriptors · `docs/` — simulator authoring guide |
 | **Branch convention** | `upstream` = read-only canonical ethereum/hive master (currently checked out — use for simulator structure and hivesim API) · `main` = ETC integration WIP (incomplete, do not treat as canonical) · `fukuii` = fukuii client descriptor WIP |
 | **Why** | Black-box multi-client compliance testing. Both `repo-references/hive` and `/media/dev/2tb/dev/reference-clients-evm/hive/` are clones of white-b0x/hive. Stay on `upstream` branch when reading simulator structure. Switch to `main` only to inspect in-progress ETC patches. Active test runs happen in `reference-clients-evm/hive/`. |
+
+---
+
+### Post-quantum and frame transactions (tessera)
+
+| | |
+|---|---|
+| **Clone as** | `repo-references/pq/execution-specs`, `repo-references/pq/EthLib`, `repo-references/pq/geth-frames` |
+| **Used by** | `tessera` (standards, vectors, review), `beacon` (fork wiring) |
+| **Key paths** | EIPs: `EIPS/eip-8141.md` (frame transaction), `eip-8081.md` (Hegotá meta: what is scheduled), extensions `eip-8250`, `8266`, `8272`, `8288`, `8397`, `8437`; PQ precompiles `eip-7932`, `8051`, `8052`, `8355`, `7619`, `7885`; migration `eip-8164`, `8298`, `8425` · execution-specs: `eips/<fork>/eip-8141` and `devnets/hegota/*` branches · EthLib: `Cryptography/Sphincs` · go-ethereum: `frames-devnet-*` branches · also reth `frames-devnet-*` / `frames-eips` and Nethermind `feature/eip8141-*` (read on GitHub, not cloned) |
+| **Standards (not git)** | NIST FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), FIPS 206 draft (FN-DSA / Falcon), SP 800-208 (stateful hash-based signatures), NIST ACVP vectors: <https://csrc.nist.gov/publications/fips>, <https://github.com/usnistgov/ACVP-Server> |
+| **Why** | Every EIP here is Draft and moves weekly: cite each at a commit. The EIP prose, the execution-specs branch and the devnet clients can disagree; the review says which one it followed. leanSPHINCS has no library implementation outside EthLib, so its vectors come from there. |
 
 ---
 
