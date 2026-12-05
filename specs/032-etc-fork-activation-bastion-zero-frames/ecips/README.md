@@ -5,10 +5,16 @@ here because they are prepared in this repository; submitting them upstream is t
 
 | File | What it is | Where it goes upstream |
 | --- | --- | --- |
-| [`olympia-zero.md`](./olympia-zero.md) | Olympia Zero (pinned zero base fee), draft 2. A revision of draft 1 (`_specs/ecip-xxxx(1).md` at PR head `60de16d`). Normative changes are marked `[C-n]` and listed with their reason and fukuii evidence in "Changes from draft 1 (60de16d)". Test cases carry the fukuii test that pins each, and generated vectors. An appendix has notes for ECIP-1130 (Bastion), which belong in a separate change to that ECIP. | A revision of [ECIPs PR #592](https://github.com/ethereumclassic/ECIPs/pull/592), replacing draft 1 |
+| [`olympia-zero.md`](./olympia-zero.md) | Olympia Zero (pinned zero base fee), draft 2. A revision of draft 1 (`_specs/ecip-xxxx(1).md` at PR head `60de16d`). Test cases carry the fukuii test that pins each, and generated vectors. | A revision of [ECIPs PR #592](https://github.com/ethereumclassic/ECIPs/pull/592), replacing draft 1 |
 | [`frames.md`](./frames.md) | Frames (frame transactions, EIP-8141, on ETC), a new design draft. No client implements it; its test cases are planned, not results. The header layout is left open with three options. | A new pull request to `ethereumclassic/ECIPs` |
+| [`olympia-zero-pr-notes.md`](./olympia-zero-pr-notes.md) | Not ECIP text: the PR #592 description (changes from draft 1, C-1 to C-11, with reason and evidence; changes after review) and a comment for ECIP-1130 (Bastion). | The PR #592 description, and a comment on ECIP-1130 |
+| [`frames-pr-notes.md`](./frames-pr-notes.md) | Not ECIP text: the pull request description for `frames.md`. | The new pull request's description |
 
-Both use the ECIP front matter of draft 1. `author: TBD` stays until the authors are named upstream.
+Both use the ECIP front matter of draft 1. `author: TBD` stays until the authors are agreed with draft 1's authors (an HTML
+comment under the front matter says so). The ECIP texts carry no private identifiers (backlog ids, spec task or question
+ids, unmerged commits); keep it that way.
+
+Both were revised after two reviews: forge on `olympia-zero.md`, beacon on `frames.md` (2026-12-05).
 
 ## How the evidence was produced
 
@@ -33,3 +39,24 @@ Update both drafts when:
 - **slice 8** (EIP-8141, T080–T088) starts: `frames.md` gets the pinned EIP-8141 revision, the header decision once the
   ECIP takes one, and results in place of planned tests;
 - the upstream discussion (#593) or PR #592 changes either draft.
+
+## Test gaps to close before submission
+
+The drafts cite these fukuii tests, but the tests do not yet assert everything the text relies on.
+
+- **Case 12 (`BastionOlympiaZeroMatrixSpec` "PR #592 case 12").** Asserts only 8,007,811 valid and 16,000,000
+  invalid. Add the edges 8,007,812 (invalid) and 7,992,189 (valid). `GasLimitValidationSpec` covers the strict bound in
+  general.
+- **Rule 5 (no vault account).** `BastionOlympiaZeroBlockSpec` runs with `treasuryAddress = Address(0)`. Assert that no
+  vault account is created when the shipped treasury address `0xd6165F…0e37` is configured.
+- **`BastionOlympiaZeroMatrixSpec` case-10 test.** Titled "be the shipped ETC config" but copies the config with
+  `Address(0)`; the title is misleading.
+
+Related gaps outside the tests:
+
+- **Frames ordering in code.** `EtcForkSchedule.validate` still accepts Frames by timestamp after Bastion and Olympia
+  Zero by block number, which the drafts' ordering rule now forbids, and `isFramesActive` reads only the timestamp for a
+  timestamp schedule. Both must follow the rule when Frames is implemented. `EtcForkScheduleSpec` "accept Frames by
+  timestamp after block-activated requirements, and reject the reverse" asserts the old rule and must flip.
+- **`research.md` § 2b and § 3** describe EIP-8141's pre-#12714 signature-list format (beacon). They are stale against
+  EIPs master `7188434f` (PROOF frames, `HASCLAIM`, protocol verifiers).
