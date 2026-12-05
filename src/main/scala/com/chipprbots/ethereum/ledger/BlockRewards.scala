@@ -91,16 +91,31 @@ object BlockRewards extends Logger:
       increaseAccountBalance(ommerAddress, UInt256(ommerReward))(ws)
     }
 
-  /** ECIP-1111: Credit baseFee * gasUsed to treasury. Applied BEFORE miner and ommer rewards per ECIP-1111 spec. */
+  /** ECIP-1111: Credit baseFee * gasUsed to treasury. Applied BEFORE miner and ommer rewards per ECIP-1111 spec.
+    *
+    * Gated on the ETC fee market (`BlockchainConfig.isFeeMarketActive`), not on Olympia's block, so a base fee is
+    * credited wherever an ETC header can carry one and is never burned (spec 032 slice 4). Under Olympia Zero the base
+    * fee is pinned to 0, so the credit is a no-op and the vault need not be configured (ECIPs PR #592 rule 5: "MUST NOT
+    * fail block production or validation because it is absent"). The OLYMPIA SAFETY throw therefore fires only where a
+    * base fee would otherwise be burned (a non-zero base fee and gas used, no treasury), and, unchanged, at every block
+    * of the legacy Olympia bundle with no treasury, until slice 6 retires it.
+    */
   private def creditBaseFeeToTreasury(
       blockHeader: BlockHeader,
       treasuryAddress: Address,
       world: InMemoryWorldStateProxy
   )(using blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
-    val isOlympiaActivated = blockHeader.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
-    if !isOlympiaActivated then world
+    val number = blockHeader.number.value
+    val isEtc = blockchainConfig.networkType == NetworkType.ETC
+    // Olympia's arm reads no network type, exactly as before slice 4 (an ETH config built in code may still set
+    // olympiaBlockNumber); the fee-market arm adds Olympia Zero, ETC only.
+    val isOlympiaActivated = number >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+    val feeMarketActive =
+      isOlympiaActivated || (isEtc && blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp))
+    if !feeMarketActive then world
     else
-      if treasuryAddress == Address(0) && blockchainConfig.networkType == NetworkType.ETC then
+      val burnable = blockHeader.baseFee.exists(_ > 0) && blockHeader.gasUsed > GasAmount.Zero
+      if treasuryAddress == Address(0) && isEtc && (isOlympiaActivated || burnable) then
         throw new IllegalStateException(
           s"OLYMPIA SAFETY: treasury address is zero at block ${blockHeader.number}. " +
             "Set treasury-address in chain config before activating Olympia."

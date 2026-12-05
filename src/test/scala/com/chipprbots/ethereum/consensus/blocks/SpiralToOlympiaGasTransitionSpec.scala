@@ -35,9 +35,9 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * gas-limit-target = 8000000 in mining.conf).
   *
   * Two critical properties verified:
-  *   1. calculateGasLimit() automatically applies the 60M Olympia floor via the fork gas schedule
-  *      (gasLimitAdjustmentStartAt) — no config change needed for the operator. 2. Every miner-generated gas limit
-  *      passes the header validator (DifficultyAgnosticValidator: PoW and difficulty isolated) at each step — miner and
+  *   1. Since spec 032 T042 EIP-7935 is off on ETC: calculateGasLimit() no longer switches to the fork schedule's
+  *      olympiaGasTarget at Olympia, so the operator's gasLimitTarget holds. 2. Every miner-generated gas limit passes
+  *      the header validator (DifficultyAgnosticValidator: PoW and difficulty isolated) at each step — miner and
   *      validator are always consistent across the fork boundary.
   *
   * The validateGasLimit ETH London 2× bug would have caused Fukuii to reject every block it produced at Olympia
@@ -53,8 +53,8 @@ class SpiralToOlympiaGasTransitionSpec
 
   private val olympiaBlock: BigInt = BigInt(100)
 
-  // olympiaGasTarget = Some(60M) is required so gasLimitAdjustmentStartAt(olympiaBlock)
-  // returns Some(60M) rather than falling back to miningConfig.gasLimitTarget.
+  // olympiaGasTarget = Some(60M) is set to show it is NOT read since spec 032 T042: gasLimitAdjustmentStartAt
+  // falls back to miningConfig.gasLimitTarget (None) at and after Olympia.
   //
   // olympiaGasLimitElasticity is pinned to None ON PURPOSE rather than inherited from the
   // parse default: this suite asserts the ETC regime, where there is NO one-shot 2x gas-limit
@@ -166,41 +166,42 @@ class SpiralToOlympiaGasTransitionSpec
           }
       }
 
-      "step up by 1/1024 at the Olympia activation block — no config change needed" taggedAs (
+      "stay at 8M at the Olympia activation block: EIP-7935's schedule is off on ETC (spec 032 T042)" taggedAs (
         UnitTest,
         OlympiaTest,
         ConsensusTest
       ) in {
-        val next = legacyMiner.calcGasLimit(SpiralGasLimit, olympiaBlock)
-        next shouldBe StepOneGasLimit
-        next should be > SpiralGasLimit
+        // Before T042 the fork schedule's olympiaGasTarget (60M) overrode the operator from Olympia on and this block
+        // stepped up to StepOneGasLimit. EIP-7935 is assigned to no ETC fork, so the operator's target holds.
+        legacyMiner.calcGasLimit(SpiralGasLimit, olympiaBlock) shouldBe SpiralGasLimit
+        legacyMiner.calcGasLimit(SpiralGasLimit, olympiaBlock + 1000) shouldBe SpiralGasLimit
       }
 
-      "converge to 60M in 2,055 blocks despite legacy 8M gasLimitTarget" taggedAs (
-        UnitTest,
-        OlympiaTest,
-        ConsensusTest
-      ) in {
-        val threshold = OlympiaGasTarget * 99 / 100
-        var gas = SpiralGasLimit
-        var blocks = 0
-        while gas < threshold && blocks < 10_000 do
-          gas = legacyMiner.calcGasLimit(gas, olympiaBlock + blocks)
-          blocks += 1
-        gas should be >= threshold
-        blocks shouldBe 2055
-        info(s"legacy 8M config → 99% of 60M in $blocks blocks (~${blocks * 13.0 / 3600.0}h at 13s/block)")
-      }
-
-      "produce an identical trajectory to an operator who explicitly set gasLimitTarget = 60M" taggedAs (
+      "converge to 60M in 2,055 blocks once the operator sets gasLimitTarget = 60M" taggedAs (
         UnitTest,
         OlympiaTest,
         ConsensusTest
       ) in {
         val explicitMiner = new TestableGen(OlympiaGasTarget)
+        val threshold = OlympiaGasTarget * 99 / 100
+        var gas = SpiralGasLimit
+        var blocks = 0
+        while gas < threshold && blocks < 10_000 do
+          gas = explicitMiner.calcGasLimit(gas, olympiaBlock + blocks)
+          blocks += 1
+        gas should be >= threshold
+        blocks shouldBe 2055
+        explicitMiner.calcGasLimit(SpiralGasLimit, olympiaBlock) shouldBe StepOneGasLimit
+      }
+
+      "follow the operator's target, not olympia-gas-target, after Olympia" taggedAs (
+        UnitTest,
+        OlympiaTest,
+        ConsensusTest
+      ) in {
+        config.forkBlockNumbers.gasLimitAdjustmentStartAt(olympiaBlock) shouldBe None
         val legacy = (0 until 200).scanLeft(SpiralGasLimit)((g, i) => legacyMiner.calcGasLimit(g, olympiaBlock + i))
-        val explicit = (0 until 200).scanLeft(SpiralGasLimit)((g, i) => explicitMiner.calcGasLimit(g, olympiaBlock + i))
-        legacy shouldBe explicit
+        legacy.distinct shouldBe Seq(SpiralGasLimit)
       }
     }
 

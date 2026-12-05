@@ -281,9 +281,12 @@ object TxAdmission:
     */
   def tipRejection(tx: Transaction, head: Option[BlockHeader])(using cfg: BlockchainConfig): Option[Rejection] =
     val isEthFamily = cfg.networkType == NetworkType.ETH
-    // The ETC arm's question is whether the block the transaction is for has a fee market (Olympia on ETC), read at the
-    // pending block (ForkPoint.admission; spec 032 D6).
-    val isOlympiaActive = head.exists { h =>
+    // Both read at the pending block (ForkPoint.admission; spec 032 D6). ECIP-1122's floor is Olympia's, by block:
+    // Olympia Zero's fee market (ECIPs PR #592) keeps the pre-Olympia 1 wei, zero-price inclusion staying miner policy
+    // (spec 032 slice 4 review W1).
+    val isOlympiaActive = head.exists(h => ForkPoint.admission(h).number >= cfg.forkBlockNumbers.olympiaBlockNumber)
+    // Whether that block carries a base fee: the fee market's (Olympia or Olympia Zero on ETC).
+    val isFeeMarketActive = head.exists { h =>
       val at = ForkPoint.admission(h)
       cfg.isFeeMarketActive(at.number, at.timestamp)
     }
@@ -292,11 +295,11 @@ object TxAdmission:
       if isEthFamily then tipCap(tx)
       else
         // The head's base fee, or the fork block's where the head is the block before the activation
-        // (ForkPoint.admissionBaseFee). No head reads as before Olympia (no base fee, 1 wei floor), consistent with
-        // `minTip` above; `baseFeeFloor` stands in only for a fee-market head that carries no base fee.
+        // (ForkPoint.admissionBaseFee). No head reads as before the fee market (no base fee, 1 wei floor), consistent
+        // with `minTip` above; `baseFeeFloor` stands in only for a fee-market head that carries no base fee.
         val baseFee = head
           .flatMap(ForkPoint.admissionBaseFee)
-          .getOrElse(if isOlympiaActive then cfg.baseFeeFloor else BigInt(0))
+          .getOrElse(if isFeeMarketActive then cfg.baseFeeFloor else BigInt(0))
         Transaction.effectiveGasPrice(tx, Some(baseFee)) - baseFee
     Option.when(tip < minTip)(Rejection.TipBelowMinimum(tip, minTip))
 

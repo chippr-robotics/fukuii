@@ -752,7 +752,7 @@ class EngineApiService(
             block.header.unixTimestamp
           )
           val effectiveParentGasLimit =
-            blockchainConfig.forkBlockNumbers.olympiaGasLimitElasticity match
+            blockchainConfig.feeMarketGasLimitElasticity match
               case Some(multiplier) if feeMarketActivates =>
                 // GasAmount has *(Long) and *(BigInt) but no *(Int) — widen explicitly.
                 parent.gasLimit * BigInt(multiplier)
@@ -1769,7 +1769,7 @@ class EngineApiService(
     val feeMarketActivates =
       blockchainConfig.feeMarketActivatesAt(parent.number.value, parent.unixTimestamp, childNumber, childTimestamp)
     val effectiveParent =
-      blockchainConfig.forkBlockNumbers.olympiaGasLimitElasticity match
+      blockchainConfig.feeMarketGasLimitElasticity match
         case Some(multiplier) if feeMarketActivates =>
           // GasAmount has *(Long) and *(BigInt) but no *(Int).
           parent.gasLimit * BigInt(multiplier)

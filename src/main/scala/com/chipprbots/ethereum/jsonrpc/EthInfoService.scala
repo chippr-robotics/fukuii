@@ -400,10 +400,8 @@ class EthInfoService(
       "p256Verify" -> PrecompiledContracts.P256VerifyAddr
     )
 
+    // No ETC fork has a system contract: spec 032 T042 took EIP-2935 (Olympia's `historyStorage`) off ETC.
     val noSystemContracts: Map[String, Address] = Map.empty
-    val olympiaSystemContracts: Map[String, Address] = Map(
-      "historyStorage" -> HistoryStorageAddress
-    )
 
     // Build fork schedule: (name, blockNumber, precompiles, systemContracts)
     val forks: List[(String, BigInt, Map[String, Address], Map[String, Address])] = List(
@@ -415,7 +413,7 @@ class EthInfoService(
       ("Magneto", fbn.magnetoBlockNumber, istanbulPrecompiles, noSystemContracts),
       ("Mystique", fbn.mystiqueBlockNumber, istanbulPrecompiles, noSystemContracts),
       ("Spiral", fbn.spiralBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, olympiaSystemContracts)
+      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, noSystemContracts)
     ).filter(_._2 < Long.MaxValue) // exclude forks not configured
       .sortBy(_._2)
       .distinctBy(_._2) // deduplicate by block number

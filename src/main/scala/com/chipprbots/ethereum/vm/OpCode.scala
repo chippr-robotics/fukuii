@@ -174,6 +174,18 @@ object OpCodes:
   val EtcOlympiaOpCodes: List[OpCode] =
     CLZ :: (List(BASEFEE, TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
 
+  /** ETC Bastion (ECIP-1130) over Spiral: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656), CLZ (EIP-7939). No BASEFEE:
+    * Bastion has no fee market. Selected by `EvmConfig.BastionOverlay` (spec 032 slice 4).
+    */
+  val EtcBastionOpCodes: List[OpCode] =
+    CLZ :: (List(TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
+
+  /** ETC Olympia Zero (ECIPs PR #592) over Spiral: BASEFEE (EIP-3198) only. Selected by `EvmConfig.OlympiaZeroOverlay`.
+    * With Bastion as well the table is [[EtcOlympiaOpCodes]].
+    */
+  val EtcOlympiaZeroOpCodes: List[OpCode] =
+    BASEFEE :: SpiralOpCodes
+
   // ── ETH-only opcode tables (never selected on an ETC chain) ─────────────────────────────────
   //
   // ETH London/Paris are block-gated through `LondonConfigBuilder`, the builder `forBlock()` takes at

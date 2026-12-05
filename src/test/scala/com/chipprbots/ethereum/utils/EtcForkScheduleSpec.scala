@@ -165,17 +165,30 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
       )
     }
 
-    "accept every activation by block next to it" in {
-      noException should be thrownBy parseWith(
-        "bastion-block-number = 1\nolympia-zero-block-number = 2\nframes-block-number = 3",
-        olympia
+    "accept Bastion by block next to it" in {
+      noException should be thrownBy parseWith("bastion-block-number = 1", olympia)
+    }
+
+    // Spec 032 slice 4: Olympia Zero's pinned base fee and Olympia's computed one cannot both hold, so Zero (and Frames,
+    // which requires it) is refused beside any reachable Olympia block, genesis included.
+    "refuse Olympia Zero beside it, by block or by timestamp, and at genesis" in {
+      rejectsWith("bastion-block-number = 1\nolympia-zero-block-number = 2\nframes-block-number = 3") should include(
+        "olympia-block-number is a reachable block"
+      )
+      intercept[IllegalArgumentException](
+        parseWith(s"olympia-zero-timestamp = $T", BigInt(0))
+      ).getMessage should include(
+        "olympia-block-number is a reachable block (0)"
       )
     }
 
     "accept a timestamp activation while Olympia is no fork-id entry (genesis 0, unscheduled 10^18, absent)" in {
       // 0 is Olympia at genesis (scripts/etc-private-net/init.sh --olympia-block 0): part of the genesis ruleset, not a
-      // fork-id entry (ForkId.isBlockForkEntry), so no block fork follows the timestamp fork.
+      // fork-id entry (ForkId.isBlockForkEntry), so no block fork follows the timestamp fork. Bastion only at genesis:
+      // Zero beside a reachable Olympia is refused (above).
       for unscheduled <- List(BigInt(0), BigInt("1000000000000000000"), BigInt(Long.MaxValue)) do
+        noException should be thrownBy parseWith(s"bastion-timestamp = $T", unscheduled)
+      for unscheduled <- List(BigInt("1000000000000000000"), BigInt(Long.MaxValue)) do
         noException should be thrownBy parseWith(s"bastion-timestamp = $T\nolympia-zero-timestamp = $T", unscheduled)
     }
 

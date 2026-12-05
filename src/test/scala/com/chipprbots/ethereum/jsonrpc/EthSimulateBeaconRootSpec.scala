@@ -301,10 +301,9 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
         )
       )
 
-  // ECIP-1121: from Olympia, import stores the parent hash in the EIP-2935 history contract (BlockExecution.applyEip2935,
-  // gated by block number). The simulation's copy gated it on Prague, which ETC never reaches, so a simulated Olympia
-  // block had none. The contract is deployed by EIP-2935's deploy transaction, not by the client (B-528).
-  "eth_simulateV1 on ETC" should "store the parent hash in the deployed EIP-2935 contract at Olympia, as import does" taggedAs (
+  // Spec 032 T042: EIP-2935 is off on ETC, so import (BlockExecution.applyEip2935) stores no parent hash at Olympia and
+  // the simulation, which runs import's preamble, stores none either: the deployed contract's `get` reads 0.
+  "eth_simulateV1 on ETC" should "store no parent hash in the deployed EIP-2935 contract at Olympia, as import does" taggedAs (
     UnitTest,
     RPCTest,
     OlympiaTest
@@ -312,7 +311,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
     val node = new Node(baseTimestamp = 1000, etcConfig(olympia = 30))
     val block = node.simulate(time = 1012, None, calls = Seq(readBlockHash(29))).head
     block.header.number.value shouldBe BigInt(30)
-    block.calls.map(c => (c.status, c.returnData)) shouldBe Seq((BigInt(1), node.baseHash))
+    block.calls.map(c => (c.status, c.returnData)) shouldBe Seq((BigInt(1), ByteString(new Array[Byte](32))))
   }
 
   // B-528: the client used to deploy the contract at Olympia where it had no code; import, and so the simulation, now

@@ -31,8 +31,8 @@ import com.chipprbots.ethereum.utils.NetworkType
   *
   * The transaction is pre-EIP-155 (v = 27), so it is the same on every chain: this spec checks that it decodes to the
   * EIP's hash and sender, that ETC accepts it at Olympia, and that executed under ETC Olympia rules (PUSH0 from Spiral,
-  * EIP-3860 initcode metering) it leaves the canonical code at HISTORY_STORAGE_ADDRESS, which the next block then
-  * writes.
+  * EIP-3860 initcode metering) it leaves the canonical code at HISTORY_STORAGE_ADDRESS. Since spec 032 T042 EIP-2935 is
+  * assigned to no ETC fork, so the next block does not write it: the deployed contract is inert on ETC.
   */
 class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
 
@@ -158,12 +158,11 @@ class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
     // The preamble ran before the transaction, on an address with no code: this block's parent hash is not stored.
     world.getStorage(HistoryStorageAddress).load((OlympiaAt - 1) % HistoryServeWindow) shouldBe BigInt(0)
 
-    // The next block stores its parent hash in the contract the transaction deployed.
+    // Spec 032 T042: EIP-2935 is off on ETC, so the next block leaves the deployed contract's storage untouched.
     val nextParent: ByteString = ByteString(Array.fill(32)(0xcd.toByte))
     val next: InMemoryWorldStateProxy = exec
       .executeBlockTransactions(Block(header(OlympiaAt + 1, nextParent), BlockBody(Nil, Nil)), world)
       .toOption
       .get
       .worldState
-    next.getStorage(HistoryStorageAddress).load(OlympiaAt % HistoryServeWindow) shouldBe
-      UInt256(nextParent).toBigInt
+    next.getStorage(HistoryStorageAddress).load(OlympiaAt % HistoryServeWindow) shouldBe BigInt(0)

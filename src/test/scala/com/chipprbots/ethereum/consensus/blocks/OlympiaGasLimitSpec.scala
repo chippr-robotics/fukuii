@@ -134,13 +134,12 @@ class OlympiaGasLimitSpec
     next should be >= OlympiaGasTarget
   }
 
-  it should "apply Olympia floor of 60M even when miner config gasLimitTarget is 8M (EIP-7935)" taggedAs (
+  it should "apply no Olympia floor when miner config gasLimitTarget is 8M (EIP-7935 off on ETC, spec 032 T042)" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
     val gen = new TestableGen(PreOlympiaGasLimit)
-    val result = gen.calcGasLimit(PreOlympiaGasLimit, OlympiaTestBlock)
-    result should be > PreOlympiaGasLimit
+    gen.calcGasLimit(PreOlympiaGasLimit, OlympiaTestBlock) shouldBe PreOlympiaGasLimit
   }
 
   it should "simulate adversarial 70/30 hashrate split near 60M equilibrium" taggedAs (OlympiaTest, ConsensusTest) in {

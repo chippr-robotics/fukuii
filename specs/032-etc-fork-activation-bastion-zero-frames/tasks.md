@@ -51,13 +51,65 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 4: Slice 4 — Bastion and Zero gates (`dev/bastion-zero`)
 
-- [ ] T040 Bastion: 1153, 5656, 6780, 2537 (EIP-2537 final addresses 0x0b–0x11, Q9: the existing `blsContracts` set, unchanged), 7823, 7883, 7939, 7951 on `bastion`
-- [ ] T041 Zero: `BaseFeeCalculator` pinned 0 (never computed, no 1-wei increase), header field required and = 0, BASEFEE 0, no treasury credit and no "OLYMPIA SAFETY" throw, type-2 admission, elasticity per Q4
-  - Slice 4 must move the treasury credit (`BlockRewards.scala:100`), BASEFEE/slot-17 builder and type-4 gates with the fee market, or a base fee between Zero and Olympia is burned (violates ECIP-1111). `BlockGeneratorSkeleton.prepareTransactions`' default `blockTimestamp = Timestamp(0L)` and `EthSimulateService`'s `Timestamp(timestamp.toLong)` narrowing (forge review of slice 2, N3) are done in slice 5 (T051, T050)
-- [ ] T042 Q2: EIP-7702, 7623 and 7825 off under Bastion and Zero (they move to Frames, T086); EIP-2935, 7910, 7934 and 7935 off on ETC, unassigned (the current Olympia gates for them go); drop MESS's `olympia-block-number` fallback (Q3)
-- [ ] T043 Matrix spec: {Bastion only, Zero only, B→Z, Z→B, same block} × {block, timestamp}; PR #592's 12 Olympia Zero vectors
-- [ ] T044 Sibling blocks straddling a timestamp activation, and a reorg across it (forge § 1); ommer rule per Q6
-- [ ] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
+- [x] T040 Bastion: 1153, 5656, 6780, 2537 (EIP-2537 final addresses 0x0b–0x11, Q9: the existing `blsContracts` set, unchanged), 7823, 7883, 7939, 7951 on `bastion`
+  (`EvmConfig.BastionOverlay`: the four opcodes TLOAD/TSTORE/MCOPY/CLZ added to the ETC table, the five flags set;
+  precompiles follow the flags, so 0x0b–0x11 and 0x100 with Bastion and never 0x0a. `EvmConfigPerEipFlagsSpec` now
+  pins "Frames overlay still empty" and that the shipped ETC confs schedule nothing: byte-identical there)
+- [x] T041 Zero: `BaseFeeCalculator` pinned 0 (never computed, no 1-wei increase), header field required and = 0, BASEFEE 0, no treasury credit and no "OLYMPIA SAFETY" throw, type-2 admission, elasticity per Q4
+  - Slice 4 must move the treasury credit (`BlockRewards.scala:100`), BASEFEE/slot-17 builder and type-4 gates with the fee market, or a base fee between Zero and Olympia is burned (violates ECIP-1111); fix `BlockGeneratorSkeleton.prepareTransactions`' default `blockTimestamp = Timestamp(0L)` and `EthSimulateService`'s `Timestamp(timestamp.toLong)` narrowing once the ETC arm reads the timestamp (forge review of slice 2, N3)
+  - Done: `isFeeMarketActive`'s ETC arm is `olympia || olympiaZero(number, timestamp)`, so header shape, type-2, the
+    miner template and the refund quotient follow Zero; `isPinnedZeroBaseFee` pins `calcBaseFee` to 0 on any chain
+    that schedules Zero (every caller already gates on the fee market); `feeMarketGasLimitElasticity` is None under
+    Zero (Q4); `OlympiaZeroOverlay` adds BASEFEE (which reads the header's 0). `creditBaseFeeToTreasury` treats Zero as
+    fee market and throws OLYMPIA SAFETY only where a non-zero base fee would burn (at Olympia, as before). Genesis
+    under Zero gets baseFeePerGas 0 and refuses a declared non-zero value. Type-4 stays on Olympia: EIP-7702 is
+    Frames' (Q2), so there was no gate to move. Left to slice 5 as instructed: the `BlockGeneratorSkeleton` default
+    timestamp and the `EthSimulateService` narrowing (T050/T051)
+  - Decision (not in the spec): Olympia Zero is refused beside a reachable `olympia-block-number` (genesis included);
+    the two fee markets cannot both hold. Bastion beside Olympia is allowed
+- [x] T042 Q2: EIP-7702, 7623 and 7825 off under Bastion and Zero (they move to Frames, T086); EIP-2935, 7910, 7934 and 7935 off on ETC, unassigned (the current Olympia gates for them go); drop MESS's `olympia-block-number` fallback (Q3)
+  - 7702, 7623, 7825: neither overlay sets them; they stay on Olympia's gate until slice 6 (Olympia keeps working),
+    and Zero cannot sit beside Olympia. The matrix pins `eip7702Enabled` and `eip7623Active` false in every scenario
+  - 2935: `BlockExecution.applyEip2935`'s ETC arm removed (Prague only); `eth_config`'s Olympia row drops
+    `historyStorage`. 7935: `gasLimitAdjustmentStartAt` no longer reads `olympiaGasTarget` (still parsed until
+    slice 6); no shipped conf set it. 7934: never gated on ETC. 7910: `eth_config` stays served on ETC (no Olympia
+    gate existed); Bastion/Zero rows in it are a follow-up
+  - MESS: the reader's fallback is gone; gorgoroth declares `ecbp1100-reactivate-block-number = 10^18`, the value the
+    fallback gave, so the parsed MESS config of every shipped chain is unchanged (`ChainConfigMatrixSpec`)
+  - Tests that pinned the Olympia 2935/7935 behaviour now pin its absence (BlockHashHistorySpec,
+    Eip2935DeployTransactionSpec, PragueSystemContractDeploymentSpec, EthSimulateBeaconRootSpec,
+    SpiralToOlympiaGasTransitionSpec, OlympiaGasLimitSpec). `docs/runbooks/olympia-eip2935-deployment.md` is marked superseded
+- [x] T043 Matrix spec: {Bastion only, Zero only, B→Z, Z→B, same block} × {block, timestamp}; PR #592's 12 Olympia Zero vectors
+  (`BastionOlympiaZeroMatrixSpec`: 5 scenarios × 2 kinds × 5 probe offsets on flags, opcodes, precompiles, fee
+  market, header shape, type-2/type-4; PR #592's 12 cases, fetched from ecips#592 head 60de16db, as named tests)
+- [x] T044 Sibling blocks straddling a timestamp activation, and a reorg across it (forge § 1); ommer rule per Q6
+  (`BastionOlympiaZeroBlockSpec`: siblings at T−1 and T validated under their own rules; a lighter pre-T branch
+  reorged to a heavier branch at T, the recorder contract's storage proving which rules ran; an ommer across the
+  activation; a Zero block's sender, miner and treasury balances with type-2 and legacy transactions; review N6
+  added the reverse reorg, a post-activation branch replaced by a heavier pre-activation one, dropping Bastion's
+  writes)
+  - Review W2: a timestamp-activated Bastion or Olympia Zero needed slice 5's pool, RPC and filter coordinates
+    (T050–T052), which landed first (#2221); slice 4 was merged onto it. Before any such schedule ships, B-706 (miner
+    ommers and gas-limit target at (number, timestamp)) must land too
+  - Review fixes (forge, 2026-12-05): C1, ETC accepted the 17/20/21-field post-merge header shapes under any fee
+    market (Zero, and before slice 4 already Olympia) and `processWithdrawals` credited a body's withdrawals with no
+    fork gate; now ETC accepts only HefPostOlympia / HefEmpty and withdrawals run on ETH as before, and on ETC only from a
+    Shanghai timestamp, which no ETC conf declares (re-review W-a kept ETH byte-identical).
+    W1, the pool and miner min-tip key on the Olympia block, not on the fee market. N4, the Engine API reads
+    `feeMarketGasLimitElasticity`. N3/N5 comments. `BastionZeroMinerPoolSpec` covers W1 and the miner's Zero fork
+    block template
+- [x] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
+  (`src/test/resources/spec032/devnet/gorgoroth-bastion-zero-{chain.conf,genesis.json}`, a test resource loaded by
+  `custom-chains-dir`: chain/network id 2215, Spiral at genesis, Bastion at 10, Zero at 20;
+  `BastionZeroDevnetConfSpec` pins schedule, per-block config, genesis and fork id. Two-node run (eye, 2026-12-05) on
+  the assembled jar at bfced93c, slice 4 with its review fixes merged onto slice 5: real Ethash, node 1 mining and
+  node 2 syncing over RLPx; hashes identical at every height 0–25; no `baseFeePerGas` at 0–19 and `0x0` from 20; a
+  legacy tx mined at 17 and a type-2 tx (1 gwei cap, 1 gwei tip, effective price 1 gwei) at 22, the same receipts on
+  both nodes; a type-2 tx before 20 refused by the pool; no ERROR or WARN in either log. The run funded a generated
+  key in a local copy of the genesis. An earlier run at 6d3b9ef0 on the committed genesis matched too. A legacy tx
+  sent while the DAG was generating was silently dropped: backlog B-712)
+- Slice 4 verification (2026-12-05): `testOnly` over the slice suites and every Olympia/ETC/MESS/fork-id/ledger
+  suite, 1,078/0 (2 cancelled by environment: no EEST corpus, blst backend not selected); `testEssential` runs in CI
 
 ## Phase 5: Slice 5 — pool, miner, RPC
 
@@ -82,6 +134,8 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 ## Phase 6: Slice 6 — retire Olympia
 
 - [ ] T060 Delete `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*Enabled(etcFork)` after a zero-use grep (dead-code-review.md)
+  (with it, `eth_config`'s ETC rows: the Olympia row goes and Bastion / Olympia Zero rows replace it, keyed on
+  their activation; slice 4 left `eth_config` serving the Olympia row less `historyStorage`)
 
 ## Phase 7: Slice 7 — ETH `bogota-timestamp` (Hegotá's EL fork; FR-012; dormant)
 
