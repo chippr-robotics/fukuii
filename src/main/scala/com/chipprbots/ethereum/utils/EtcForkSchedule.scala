@@ -83,10 +83,22 @@ object EtcForkSchedule:
 
   private val MaxUint64: BigInt = (BigInt(1) << 64) - 1
 
+  /** The two values `olympia-block-number` takes when Olympia is not scheduled: the genesis-JSON 10^18 sentinel the ETC
+    * configs ship, and `Long.MaxValue`, `BlockchainConfig.fromRawConfig`'s fallback when the key is absent. Both are
+    * filtered out of the fork id (`ForkId.gatherBlockForks`); any other value is a real block fork.
+    */
+  private val OlympiaUnscheduled: Set[BigInt] = Set(BigInt("1000000000000000000"), BigInt(Long.MaxValue))
+
   /** Reads and validates the schedule from a chain config. Throws IllegalArgumentException naming the keys on any
     * schedule fukuii would mis-advertise or mis-execute, so the node refuses to start rather than fork off later.
+    *
+    * `olympiaBlockNumber` is the chain's `olympia-block-number`; the default is "not scheduled".
     */
-  def fromConfig(chainConfig: TypesafeConfig, networkType: NetworkType): EtcForkSchedule =
+  def fromConfig(
+      chainConfig: TypesafeConfig,
+      networkType: NetworkType,
+      olympiaBlockNumber: BigInt = BigInt(Long.MaxValue)
+  ): EtcForkSchedule =
     def read(prefix: String): Option[ForkActivation] =
       val blockKey = s"$prefix-block-number"
       val timeKey = s"$prefix-timestamp"
@@ -102,7 +114,7 @@ object EtcForkSchedule:
         case (None, None) => None
 
     val schedule = EtcForkSchedule(read("bastion"), read("olympia-zero"), read("frames"))
-    validate(schedule, networkType)
+    validate(schedule, networkType, olympiaBlockNumber)
     schedule
 
   private def readNumber(chainConfig: TypesafeConfig, key: String): Option[BigInt] =
@@ -115,14 +127,31 @@ object EtcForkSchedule:
       Some(parsed)
 
   /** The rules of spec 032 FR-003. Bastion and Zero have no required order between them. */
-  def validate(schedule: EtcForkSchedule, networkType: NetworkType): Unit =
-    if !schedule.isEmpty then validateScheduled(schedule, networkType)
+  def validate(
+      schedule: EtcForkSchedule,
+      networkType: NetworkType,
+      olympiaBlockNumber: BigInt = BigInt(Long.MaxValue)
+  ): Unit =
+    if !schedule.isEmpty then validateScheduled(schedule, networkType, olympiaBlockNumber)
 
-  private def validateScheduled(schedule: EtcForkSchedule, networkType: NetworkType): Unit =
+  private def validateScheduled(schedule: EtcForkSchedule, networkType: NetworkType, olympiaBlockNumber: BigInt): Unit =
     require(
       networkType == NetworkType.ETC,
       s"${schedule.all.map(_._1).mkString(", ")}: ETC forks cannot be scheduled on a network-type = eth chain"
     )
+
+    // B-700: `olympia-block-number` is a block fork with no required order against any of the three, so a real
+    // Olympia block next to a timestamp activation is the mix the rule below forbids: Olympia after the timestamp fork
+    // would hold that fork out of the advertised hash until the block passes. Frames is included for the same reason
+    // (it requires Bastion and Zero, not Olympia).
+    if !OlympiaUnscheduled.contains(olympiaBlockNumber) then
+      schedule.all.collectFirst { case (name, a @ ForkActivation.AtTimestamp(_)) => name -> a }.foreach {
+        case (name, a) =>
+          throw new IllegalArgumentException(
+            s"$name (${a.describe}) cannot activate by timestamp while olympia-block-number is a real block " +
+              s"($olympiaBlockNumber): a block fork after a timestamp fork breaks the fork id"
+          )
+      }
 
     // EIP-6122 folds block forks before timestamp forks. A block fork that activates after a timestamp fork would keep
     // the timestamp fork out of the advertised hash until the block passes, so a mix is allowed only where the block

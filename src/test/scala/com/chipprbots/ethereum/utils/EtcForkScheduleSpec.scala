@@ -4,6 +4,8 @@ import java.util.zip.CRC32
 
 import org.apache.pekko.util.ByteString
 
+import cats.effect.SyncIO
+
 import com.typesafe.config.ConfigFactory
 import org.bouncycastle.util.encoders.Hex
 import org.scalatest.matchers.should.Matchers
@@ -11,6 +13,9 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.forkid.ForkId
+import com.chipprbots.ethereum.forkid.ForkIdValidationResult
+import com.chipprbots.ethereum.forkid.ForkIdValidationResult.*
+import com.chipprbots.ethereum.forkid.ForkIdValidator
 import com.chipprbots.ethereum.utils.ByteUtils.bigIntToBytes
 
 /** Spec 032 slice 1: an ETC fork (Bastion, Olympia Zero, Frames) activates by block number or by timestamp, the
@@ -143,6 +148,53 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
     }
   }
 
+  // B-700 item 2: `olympia-block-number` is a block fork with no required order against Bastion, Zero or Frames.
+  "EtcForkSchedule.fromConfig with a real Olympia block" should {
+    val olympia = BigInt(30000000)
+    def parseWith(conf: String, olympiaBlock: BigInt): EtcForkSchedule =
+      EtcForkSchedule.fromConfig(ConfigFactory.parseString(conf), NetworkType.ETC, olympiaBlock)
+    def rejectsWith(conf: String): String =
+      intercept[IllegalArgumentException](parseWith(conf, olympia)).getMessage
+
+    "reject Bastion, Zero or Frames by timestamp: a block fork after a timestamp fork breaks the fork id" in {
+      rejectsWith(s"bastion-timestamp = $T") should include("bastion (timestamp")
+      rejectsWith(s"olympia-zero-timestamp = $T") should include("olympia-zero (timestamp")
+      rejectsWith(s"bastion-timestamp = $T\nolympia-zero-timestamp = $T") should include("olympia-block-number")
+      rejectsWith(s"bastion-block-number = 1\nolympia-zero-block-number = 1\nframes-timestamp = $T") should include(
+        "frames (timestamp"
+      )
+    }
+
+    "accept every activation by block next to it" in {
+      noException should be thrownBy parseWith(
+        "bastion-block-number = 1\nolympia-zero-block-number = 2\nframes-block-number = 3",
+        olympia
+      )
+    }
+
+    "accept a timestamp activation while Olympia is unscheduled (10^18 or the absent-key Long.MaxValue)" in {
+      for unscheduled <- List(BigInt("1000000000000000000"), BigInt(Long.MaxValue)) do
+        noException should be thrownBy parseWith(s"bastion-timestamp = $T\nolympia-zero-timestamp = $T", unscheduled)
+    }
+
+    "be applied by BlockchainConfig.fromRawConfig, which reads olympia-block-number" in {
+      val etcRaw =
+        ConfigFactory
+          .parseResources("conf/base/blockchains.conf")
+          .atPath("fukuii")
+          .resolve()
+          .getConfig(
+            "fukuii.blockchains.etc"
+          )
+      val withBastion = ConfigFactory.parseString(s"bastion-timestamp = $T").withFallback(etcRaw)
+      noException should be thrownBy BlockchainConfig.fromRawConfig(withBastion) // shipped ETC: Olympia at 10^18
+      val withOlympia = ConfigFactory.parseString("olympia-block-number = \"30000000\"").withFallback(withBastion)
+      intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(withOlympia)).getMessage should include(
+        "olympia-block-number is a real block (30000000)"
+      )
+    }
+  }
+
   "The shipped chain configs" should {
     "schedule no Bastion, Olympia Zero or Frames activation on any chain (FR-010)" in {
       Config.blockchains.blockchains.foreach { case (name, conf) =>
@@ -206,5 +258,104 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
       val conf = etc.copy(etcForkSchedule = EtcForkSchedule(bastion = Some(ForkActivation.AtTimestamp(T))))
       ForkId.gatherTimestampForks(conf, genesisTimestamp = T) shouldBe Nil
       ForkId.gatherTimestampForks(conf, genesisTimestamp = T - 1) shouldBe List(BigInt(T))
+    }
+
+    // ── B-700 item 1: ForkIdValidator.validatePeer (the handshake's and the ENR filter's EIP-2124 rules) ──────────
+    //
+    // Every expected hash is `checksum` above (CRC32 over the genesis hash and each fork as 8 big-endian bytes),
+    // anchored on the core-geth Spiral hash; none comes from ForkId's fold.
+
+    def validate(conf: BlockchainConfig, height: BigInt, timestamp: Long, remote: ForkId): ForkIdValidationResult =
+      import ForkIdValidator.syncIoLogger
+      ForkIdValidator.validatePeer[SyncIO](genesisHash, 0L, conf)(height, timestamp, remote).unsafeRunSync()
+
+    val oldFukuiiPeer = ForkId(spiralHash, Some(olympiaSentinel)) // fukuii before spec 032 Q1: Spiral, next = 10^18
+    val headTime = T - 86_400L // a head timestamp before every timestamp activation below
+
+    "connect an old fukuii peer that advertises Spiral with next = 10^18 (a)" in {
+      validate(etc, spiral + 1, headTime, oldFukuiiPeer) shouldBe Connect
+      val bastionByBlock =
+        etc.copy(etcForkSchedule = EtcForkSchedule(bastion = Some(ForkActivation.AtBlock(BigInt(20000000)))))
+      validate(bastionByBlock, spiral + 1, headTime, oldFukuiiPeer) shouldBe Connect
+      val bastionByTime = etc.copy(etcForkSchedule = EtcForkSchedule(bastion = Some(ForkActivation.AtTimestamp(T))))
+      validate(bastionByTime, spiral + 1, T - 1, oldFukuiiPeer) shouldBe Connect
+    }
+
+    "validate a block-activated Bastion before and after it, on both sides (b)" in {
+      val b = BigInt(20000000)
+      val conf = etc.copy(etcForkSchedule = EtcForkSchedule(bastion = Some(ForkActivation.AtBlock(b))))
+      val before = ForkId(spiralHash, Some(b)) // a peer before Bastion that knows it
+      val unaware = ForkId(spiralHash, None) // a peer before Bastion that does not
+      val after = ForkId(checksum(etcForks :+ b), None)
+      // our own fork id, either side of Bastion, is what these remotes advertise
+      ForkId.create(genesisHash, 0L, conf)(b - 1, headTime) shouldBe before
+      ForkId.create(genesisHash, 0L, conf)(b, headTime) shouldBe after
+      // local before Bastion
+      validate(conf, b - 1, headTime, before) shouldBe Connect
+      validate(conf, b - 1, headTime, unaware) shouldBe Connect // same state; it may learn of Bastion
+      validate(conf, b - 1, headTime, after) shouldBe Connect // remote ahead: we are syncing (superset)
+      // local after Bastion
+      validate(conf, b, headTime, after) shouldBe Connect
+      validate(conf, b, headTime, before) shouldBe Connect // remote syncing towards Bastion (subset, next = Bastion)
+      validate(conf, b, headTime, unaware) shouldBe ErrRemoteStale // remote stale: it will not fork at Bastion
+      validate(conf, b, headTime, oldFukuiiPeer) shouldBe ErrRemoteStale
+      validate(conf, b, headTime, ForkId(spiralHash, Some(b + 5))) shouldBe ErrRemoteStale // another Bastion block
+    }
+
+    "validate a timestamp-activated Bastion keyed on the head timestamp, not the height (c)" in {
+      val conf = etc.copy(etcForkSchedule = EtcForkSchedule(bastion = Some(ForkActivation.AtTimestamp(T))))
+      val h = spiral + 1 // the height never reaches T: only the timestamp may pass it
+      val before = ForkId(spiralHash, Some(BigInt(T)))
+      val unaware = ForkId(spiralHash, None)
+      val after = ForkId(checksum(etcForks :+ BigInt(T)), None)
+      ForkId.create(genesisHash, 0L, conf)(h, T - 1) shouldBe before
+      ForkId.create(genesisHash, 0L, conf)(h, T) shouldBe after
+      // local before Bastion
+      validate(conf, h, T - 1, before) shouldBe Connect
+      validate(conf, h, T - 1, unaware) shouldBe Connect
+      validate(conf, h, T - 1, after) shouldBe Connect
+      // local after Bastion
+      validate(conf, h, T, after) shouldBe Connect
+      validate(conf, h, T, before) shouldBe Connect
+      validate(conf, h, T, unaware) shouldBe ErrRemoteStale
+      validate(conf, h, T, oldFukuiiPeer) shouldBe ErrRemoteStale
+      // a height above T's numeric value does not pass a timestamp fork
+      validate(conf, BigInt(T) + 1, T - 1, before) shouldBe Connect
+    }
+
+    "validate a mixed schedule: Bastion and Zero by block, then Frames by timestamp (d)" in {
+      val b = BigInt(20000000)
+      val z = b + 1000
+      val conf = etc.copy(etcForkSchedule =
+        EtcForkSchedule(
+          Some(ForkActivation.AtBlock(b)),
+          Some(ForkActivation.AtBlock(z)),
+          Some(ForkActivation.AtTimestamp(T))
+        )
+      )
+      val c1 = checksum(etcForks :+ b)
+      val c2 = checksum(etcForks ++ List(b, z))
+      val c3 = checksum(etcForks ++ List(b, z, BigInt(T)))
+      ForkId.gatherBlockForks(conf).takeRight(2) shouldBe List(b, z)
+      ForkId.gatherTimestampForks(conf, 0L) shouldBe List(BigInt(T))
+      ForkId.create(genesisHash, 0L, conf)(b - 1, T - 1) shouldBe ForkId(spiralHash, Some(b))
+      ForkId.create(genesisHash, 0L, conf)(b, T - 1) shouldBe ForkId(c1, Some(z))
+      ForkId.create(genesisHash, 0L, conf)(z, T - 1) shouldBe ForkId(c2, Some(BigInt(T)))
+      ForkId.create(genesisHash, 0L, conf)(z, T) shouldBe ForkId(c3, None)
+      // block forks fold first: a head timestamp past T does not pass Frames while Zero's block is not reached
+      ForkId.create(genesisHash, 0L, conf)(b, T) shouldBe ForkId(c1, Some(z))
+      validate(conf, b, T, ForkId(c3, None)) shouldBe Connect // remote ahead (superset)
+      // between Zero and Frames
+      validate(conf, z, T - 1, ForkId(c2, Some(BigInt(T)))) shouldBe Connect
+      validate(conf, z, T - 1, ForkId(c1, Some(z))) shouldBe Connect // remote syncing towards Zero
+      validate(conf, z, T - 1, ForkId(c1, None)) shouldBe ErrRemoteStale
+      validate(conf, z, T - 1, ForkId(c3, None)) shouldBe Connect
+      validate(conf, z, T - 1, ForkId(spiralHash, Some(b))) shouldBe Connect
+      validate(conf, z, T - 1, oldFukuiiPeer) shouldBe ErrRemoteStale
+      // after Frames
+      validate(conf, z, T, ForkId(c3, None)) shouldBe Connect
+      validate(conf, z, T, ForkId(c2, Some(BigInt(T)))) shouldBe Connect
+      validate(conf, z, T, ForkId(c2, None)) shouldBe ErrRemoteStale
+      validate(conf, z, T, ForkId(c2, Some(BigInt(T + 1)))) shouldBe ErrRemoteStale // another Frames time
     }
   }

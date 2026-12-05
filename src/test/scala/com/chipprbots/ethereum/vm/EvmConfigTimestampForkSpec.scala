@@ -87,6 +87,35 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
         evmAt(OsakaTs).feeSchedule shouldBe a[FeeSchedule.OsakaFeeSchedule]
       }
     }
+
+    // Spec 032 slice 7: Bogotá (Hegotá's EL fork) is dormant and, until EIP-8141, runs Amsterdam's rules, as
+    // go-ethereum's newBogotaInstructionSet is newAmsterdamInstructionSet.
+    "at Bogota (ts = BogotaTs, after Amsterdam)" should {
+      val AmsterdamTs = 5_000L
+      val BogotaTs = 6_000L
+      val withBogota = baseEthConfig.copy(forkTimestamps =
+        baseEthConfig.forkTimestamps.copy(amsterdamTimestamp = Some(AmsterdamTs), bogotaTimestamp = Some(BogotaTs))
+      )
+      def at(ts: Long): EvmConfig = EvmConfig.forBlock(0, Timestamp(ts), withBogota)
+
+      "apply Amsterdam's opcodes, fee schedule and gas model, unchanged" taggedAs (UnitTest, ConsensusTest) in {
+        val bogota = at(BogotaTs)
+        val amsterdam = at(BogotaTs - 1)
+        bogota.amsterdamEnabled shouldBe true
+        bogota.feeSchedule shouldBe a[FeeSchedule.AmsterdamFeeSchedule]
+        bogota.opCodeList shouldBe EvmConfig.AmsterdamOpCodes
+        bogota.copy(feeSchedule = amsterdam.feeSchedule) shouldBe amsterdam
+      }
+
+      "leave every earlier timestamp on its own rules" taggedAs (UnitTest, ConsensusTest) in {
+        at(OsakaTs).amsterdamEnabled shouldBe false
+        at(OsakaTs).opCodeList shouldBe EvmConfig.OsakaOpCodes
+        at(OsakaTs).feeSchedule shouldBe a[FeeSchedule.OsakaFeeSchedule]
+        withBogota.isBogotaTimestamp(Timestamp(BogotaTs - 1)) shouldBe false
+        withBogota.isBogotaTimestamp(Timestamp(BogotaTs)) shouldBe true
+        baseEthConfig.isBogotaTimestamp(Timestamp(Long.MaxValue)) shouldBe false // not declared: never active
+      }
+    }
   }
 
   "ETC Olympia (block-based, OlympiaConfigBuilder)" when {

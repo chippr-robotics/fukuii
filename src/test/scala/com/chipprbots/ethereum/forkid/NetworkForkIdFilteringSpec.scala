@@ -22,7 +22,9 @@ import com.chipprbots.ethereum.utils.Config.*
   * the ONLY reliable peer filter. These tests verify that:
   *
   *   1. Mordor's forkId is rejected by ETC mainnet's ForkIdTag (and vice versa) 2. ETH forkIds are rejected by ETC
-  *      mainnet's ForkIdTag 3. The Olympia fork signal state machine transitions correctly through all three states
+  *      mainnet's ForkIdTag 3. The Olympia fork signal state machine transitions correctly through all three states:
+  *      unscheduled (Spiral hash, `next = None`: the 10^18 sentinel is no longer advertised, spec 032 Q1), scheduled
+  *      but not reached, and passed
   */
 class NetworkForkIdFilteringSpec extends AnyWordSpec with Matchers:
 
