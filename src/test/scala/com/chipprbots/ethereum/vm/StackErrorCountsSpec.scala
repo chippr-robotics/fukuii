@@ -32,9 +32,9 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
     .BerlinConfigBuilder(blockchainConfig)
     .copy(
       opCodeList = EvmConfig.AmsterdamOpCodes,
-      feeSchedule = new FeeSchedule.AmsterdamFeeSchedule,
-      amsterdamEnabled = true
+      feeSchedule = new FeeSchedule.AmsterdamFeeSchedule
     )
+    .withAmsterdamEips
 
   private def stackOf(depth: Int): Stack = (1 to depth).foldLeft(Stack.empty())((s, i) => s.push(UInt256(i)))
 

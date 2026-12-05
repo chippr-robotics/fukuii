@@ -27,11 +27,24 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 3: Slice 3 — per-EIP flags (FR-006, FR-009; byte-identical)
 
-- [ ] T030 Per-EIP booleans on `EvmConfig` for the ETC/ETH-divergent EIPs (plan D4); ETH overlay sets them as today
-- [ ] T031 ETC composition Spiral → +Bastion → +Zero → +Frames from `etcForkSchedule` with (number, timestamp); `forBlock(number)` callers that read fork-dependent fields move to the timestamp overload (forge § 2: `BlockPreparator.scala:668`, `SignedTransaction.scala:665-701`, `NativeBackends.scala:105`, `GenesisDataLoader.scala:369`)
-- [ ] T032 Opcode and precompile code reads `state.config` flags instead of `etcForkForBlockNumber` (`OpCode.scala:257,858,907`, `PrecompiledContracts.scala:196,248,348`)
-- [ ] T033 Split `amsterdamEnabled` into 2780/7708/7778/7928/7954/7976/7981/8037/8038/8246/7843/8024 flags; Amsterdam EEST and state vectors byte-identical
-- [ ] T034 `testEssential` once at the end of the slice
+- [x] T030 Per-EIP booleans on `EvmConfig` for the ETC/ETH-divergent EIPs (plan D4); ETH overlay sets them as today
+  (fields 1283, 2200, 2929, the 4844 precompile, 2537, 7951, 7823, 7883; 1153, 5656, 3198, 7939, 7843, 8024 read off
+  the opcode table)
+- [x] T031 ETC composition Spiral → +Bastion → +Zero → +Frames from `etcForkSchedule` with (number, timestamp); `forBlock(number)` callers that read fork-dependent fields move to the timestamp overload (forge § 2: `BlockPreparator.scala:668`, `SignedTransaction.scala:665-701`, `NativeBackends.scala:105`, `GenesisDataLoader.scala:369`); the three overlays are identity until slices 4 and 8;
+  `GenesisDataLoader` had no `forBlock` left after slice 2
+- [x] T032 Opcode and precompile code reads `state.config` flags instead of `etcForkForBlockNumber` (`OpCode.scala:257,858,907`, `PrecompiledContracts.scala:196,248,348`)
+- [x] T033 Split `amsterdamEnabled` into 2780/7708/7778/7928/7954/7976/7981/8037/8038/8246/7843/8024 flags; Amsterdam EEST and state vectors byte-identical
+  (`amsterdamEnabled` stays a derived alias for tests; no main code reads it. EIP-7928's flag is read by no EVM code:
+  the block-level gates, header shape and BAL, still read `isAmsterdamTimestamp` and get per-EIP `BlockchainConfig`
+  predicates with slice 8. Three readers still assume the ten flags move together, which holds on every ETH config but
+  not once Frames enables a subset on ETC (beacon review of slice 3, N3); slice 8 splits them:
+  `calcAmsterdamCalldataFloorGas` adds the EIP-7981 access-list cost under a 7976 gate, `VM.scala` keys go-ethereum's
+  Amsterdam code-store error order on 8037, and the TX_MAX_GAS_LIMIT check rides on 8037)
+- [x] T034 Byte-identity oracles at the end of the slice (`testEssential` runs in CI): `EvmConfigPerEipFlagsSpec`
+  compares every flag and the precompile set with the restated pre-slice predicates on all nine shipped confs (plus
+  ETC and Mordor with a real Olympia block) at every fork boundary, and pins the empty ETC overlays, and sweeps the hive shapes that skip or merge forks (Constantinople at 0,
+  Osaka at 0 without Cancun or Prague, Prague = Osaka, Amsterdam at 0); the targeted
+  suites 2,767/0; EEST tests@v21.0.0 replay and builder rebuild 26,503/26,503 each (2026-12-05)
 
 ## Phase 4: Slice 4 — Bastion and Zero gates (`dev/bastion-zero`)
 

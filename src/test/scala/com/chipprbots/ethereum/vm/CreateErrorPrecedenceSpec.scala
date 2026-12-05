@@ -61,11 +61,9 @@ class CreateErrorPrecedenceSpec extends AnyFlatSpec with Matchers:
   private val etcAtlantis: EvmConfig = EvmConfig.AtlantisConfigBuilder(forEvm) // no EIP-3541
   private val etcMystique: EvmConfig = EvmConfig.MystiqueConfigBuilder(forEvm) // EIP-3541
   private val ethLondon: EvmConfig = EvmConfig.LondonConfigBuilder(forEvm.copy(chainId = ChainId(1)))
-  private val ethAmsterdam: EvmConfig = ethLondon.copy(
-    opCodeList = EvmConfig.AmsterdamOpCodes,
-    feeSchedule = new FeeSchedule.AmsterdamFeeSchedule,
-    amsterdamEnabled = true
-  )
+  private val ethAmsterdam: EvmConfig = ethLondon
+    .copy(opCodeList = EvmConfig.AmsterdamOpCodes, feeSchedule = new FeeSchedule.AmsterdamFeeSchedule)
+    .withAmsterdamEips
   private val preAmsterdam: Seq[(String, EvmConfig)] =
     Seq("ETC Atlantis" -> etcAtlantis, "ETC Mystique" -> etcMystique, "ETH London" -> ethLondon)
 

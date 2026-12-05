@@ -227,7 +227,8 @@ class StxLedger(
         getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
         accountStartNonce = blockchainConfig.accountStartNonce,
         stateRootHash = parentHeader.stateRoot.value,
-        noEmptyAccounts = EvmConfig.forBlock(blockHeader.number.value, blockchainConfig).noEmptyAccounts,
+        noEmptyAccounts =
+          EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).noEmptyAccounts,
         ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
       )
       val afterPreamble =
@@ -246,7 +247,8 @@ class StxLedger(
         getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
         accountStartNonce = blockchainConfig.accountStartNonce,
         stateRootHash = parentHeader.stateRoot.value,
-        noEmptyAccounts = EvmConfig.forBlock(blockHeader.number.value, blockchainConfig).noEmptyAccounts,
+        noEmptyAccounts =
+          EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).noEmptyAccounts,
         ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
       )
       val afterPreamble =
@@ -276,7 +278,8 @@ class StxLedger(
       getBlockHashByNumber = (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       accountStartNonce = blockchainConfig.accountStartNonce,
       stateRootHash = stateOf.stateRoot.value,
-      noEmptyAccounts = EvmConfig.forBlock(executing.number.value, blockchainConfig).noEmptyAccounts,
+      noEmptyAccounts =
+        EvmConfig.forBlock(executing.number.value, executing.unixTimestamp, blockchainConfig).noEmptyAccounts,
       ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
     )
 
@@ -655,7 +658,7 @@ class StxLedger(
     val timestamp = blockHeader.unixTimestamp
     val floorIsValidityRule =
       blockchainConfig.isAmsterdamTimestamp(timestamp) || BlockPreparator.eip7623Active(number, timestamp)
-    if !floorIsValidityRule then EvmConfig.forBlock(number, blockchainConfig).feeSchedule.G_transaction
+    if !floorIsValidityRule then EvmConfig.forBlock(number, timestamp, blockchainConfig).feeSchedule.G_transaction
     else
       val tx = stx.tx.tx
       val sender = stx.senderAddress
@@ -674,7 +677,7 @@ class StxLedger(
         sender
       )
       val floor =
-        if config.amsterdamEnabled then
+        if config.eip7976Enabled then
           config.calcAmsterdamCalldataFloorGas(tx.payload, accessList, tx.receivingAddress, UInt256(tx.value), sender)
         else
           BlockPreparator.calcFloorDataGas(
@@ -710,7 +713,7 @@ object StxLedger:
       sender
     )
     val floor =
-      if config.amsterdamEnabled then
+      if config.eip7976Enabled then
         Some(
           config.calcAmsterdamCalldataFloorGas(tx.payload, accessList, tx.receivingAddress, UInt256(tx.value), sender)
         )

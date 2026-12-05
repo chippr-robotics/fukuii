@@ -670,11 +670,19 @@ object SignedTransactionWithSender:
         EvmConfig.forBlock(londonBlock, head, blockchainConfig),
         com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(londonBlock, head)
       )
-    else
-      StatelessRules(
-        EvmConfig.forBlock(blockchainConfig.forkBlockNumbers.olympiaBlockNumber, blockchainConfig),
-        eip7623Floor = false
-      )
+    else StatelessRules(etcConfiguredForksConfig, eip7623Floor = false)
+
+  /** The ETC pool's EVM config: Olympia's by construction (built at `olympiaBlockNumber`), plus every scheduled Bastion
+    * / Olympia Zero / Frames activation (spec 032 FR-006), at the latest block and timestamp the schedule names. The
+    * ETC head is not read. With nothing scheduled (every shipped ETC conf) this is the config at `olympiaBlockNumber`
+    * and timestamp 0, which the ETH timestamp overlays never touch on an ETC chain: the config the filter always used.
+    * Slice 5 (T052) replaces it with "all configured ETC forks".
+    */
+  private def etcConfiguredForksConfig(implicit blockchainConfig: BlockchainConfig): EvmConfig =
+    val schedule = blockchainConfig.etcForkSchedule
+    val number = (blockchainConfig.forkBlockNumbers.olympiaBlockNumber :: schedule.blockActivations).max
+    val timestamp = schedule.timestampActivations.map(Timestamp(_)).foldLeft(Timestamp(0L))((a, b) => a.max(b))
+    EvmConfig.forBlock(number, timestamp, blockchainConfig)
 
   /** The rules every replay of a stored block filtered its transactions with before WI-14, kept verbatim for the
     * replays of pre-Amsterdam and ETC blocks so their output does not move ([[getSignedTransactionsOfBlock]]).
@@ -703,8 +711,7 @@ object SignedTransactionWithSender:
         com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(londonBlock, Timestamp(latestTimestamp)) &&
           ft.amsterdamTimestamp.isEmpty && ft.bogotaTimestamp.isEmpty
       )
-    else
-      StatelessRules(EvmConfig.forBlock(blockchainConfig.forkBlockNumbers.olympiaBlockNumber, blockchainConfig), false)
+    else StatelessRules(etcConfiguredForksConfig, false)
 
   /** Stateless filter, then sender recovery: sequential for a small batch, across all cores for a large one. */
   private def filterAndRecover(
@@ -787,11 +794,11 @@ object SignedTransactionWithSender:
     def covers(sender: Address): Boolean =
       val (intrinsicGas, floor) = gasRequirement(config, stx, authListSize, eip7623Floor, sender)
       val required = intrinsicGas.max(floor)
-      if !config.amsterdamEnabled then tx.gasLimit.value >= required
+      if !config.eip8037Enabled then tx.gasLimit.value >= required
       else tx.gasLimit.value >= required && required <= com.chipprbots.ethereum.vm.AmsterdamGas.TxMaxGasLimit
     val notTheRecipient = if tx.receivingAddress.contains(Address(0)) then Address(1) else Address(0)
     covers(notTheRecipient) ||
-    (config.amsterdamEnabled && covers(SignedTransaction.getSender(stx).getOrElse(Address(0))))
+    (config.eip2780Enabled && covers(SignedTransaction.getSender(stx).getOrElse(Address(0))))
 
   /** `stx`'s intrinsic gas and calldata floor under `config`, for `sender`: the two figures [[coversIntrinsicGas]]
     * compares the gas limit with. The floor is EIP-7976 / EIP-7981's under Amsterdam; before it, EIP-7623's where
@@ -815,7 +822,7 @@ object SignedTransactionWithSender:
       sender
     )
     val floor: BigInt =
-      if !config.amsterdamEnabled then
+      if !config.eip7976Enabled then
         if !eip7623Floor then BigInt(0)
         else
           com.chipprbots.ethereum.ledger.BlockPreparator.calcFloorDataGas(

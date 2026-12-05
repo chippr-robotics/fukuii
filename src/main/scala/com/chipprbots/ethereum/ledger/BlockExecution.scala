@@ -458,7 +458,8 @@ class BlockExecution(
       AncestorBlockHashes.forBlock(block.header, blockchainReader),
       accountStartNonce = blockchainConfig.accountStartNonce,
       stateRootHash = parentHeader.stateRoot.value,
-      noEmptyAccounts = EvmConfig.forBlock(block.header.number.value, blockchainConfig).noEmptyAccounts,
+      noEmptyAccounts =
+        EvmConfig.forBlock(block.header.number.value, block.header.unixTimestamp, blockchainConfig).noEmptyAccounts,
       ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
     )
 
@@ -1126,7 +1127,7 @@ object BlockExecution:
   /** The top-level context of a SYSTEM_ADDRESS call to `target`: value 0 and no transfer, `target` warm, gas price 0
     * (go-ethereum's system `Message`).
     *
-    * Gas: 30,000,000 of execution gas, on every fork. From Amsterdam (`evmConfig.amsterdamEnabled`) EIP-8037 adds a
+    * Gas: 30,000,000 of execution gas, on every fork. From Amsterdam (`evmConfig.eip8037Enabled`) EIP-8037 adds a
     * state-gas reservoir of 16 x GAS_STORAGE_SET = 1,566,720 BESIDE that grant, not inside it: execution-specs
     * `process_unchecked_system_transaction` sets `execution_gas_grant = SYSTEM_TRANSACTION_GAS` and
     * `state_gas_reservoir = STORAGE_SET * SYSTEM_MAX_SSTORES_PER_CALL`, and go-ethereum `systemCallGasBudget` does the
@@ -1151,7 +1152,7 @@ object BlockExecution:
       accessRecorder: Option[BlockAccessRecorder] = None,
       precompileRelocations: Map[Address, Address] = Map.empty
   ): ProgramContext[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage] =
-    val stateGasReservoir = if evmConfig.amsterdamEnabled then AmsterdamGas.SystemCallStateGasReservoir else BigInt(0)
+    val stateGasReservoir = if evmConfig.eip8037Enabled then AmsterdamGas.SystemCallStateGasReservoir else BigInt(0)
     ProgramContext[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage](
       callerAddr = SystemAddress,
       originAddr = SystemAddress,

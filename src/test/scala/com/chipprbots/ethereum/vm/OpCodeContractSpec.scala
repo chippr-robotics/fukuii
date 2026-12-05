@@ -131,7 +131,7 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
   }
 
   test("the state-gas check is not vacuous: from Amsterdam an SSTORE creating a slot has a delta", UnitTest, VMTest) {
-    val amsterdam = EvmConfig.PhoenixConfigBuilder(blockchainConfig).copy(amsterdamEnabled = true)
+    val amsterdam = EvmConfig.PhoenixConfigBuilder(blockchainConfig).withAmsterdamEips
     // The generated storage and original world are empty, so SSTORE(slot 7, value 1) creates a slot.
     val createSlot = Stack.empty().push(UInt256(1)).push(UInt256(7))
     forAll(getProgramStateGen(evmConfig = amsterdam)) { state =>
