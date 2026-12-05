@@ -471,8 +471,10 @@ All fork parameters are strings (decimal numbers):
 
 ETH-family chains (`network-type = "eth"`) activate post-merge forks by timestamp (Unix seconds, integers):
 `shanghai-timestamp`, `cancun-timestamp`, `prague-timestamp`, `osaka-timestamp`, `bpo1-timestamp` ..
-`bpo5-timestamp`, `amsterdam-timestamp`. Each is go-ethereum's genesis `config.<fork>Time`. ETC-family chains
-declare none of them.
+`bpo5-timestamp`, `amsterdam-timestamp`, `bogota-timestamp`. Each is go-ethereum's genesis `config.<fork>Time`.
+ETC-family chains declare none of them. `bogota-timestamp` (Hegotá's execution-layer fork) is dormant: no shipped
+chain sets it, it runs Amsterdam's rules until EIP-8141 is implemented, and it needs `amsterdam-timestamp` at or
+before it.
 
 Blob parameters (EIP-7840 `blobSchedule`, EIP-7892 BPO forks) are per chain, in `blob-schedule`, one entry per
 blob fork, mapped from genesis.json `config.blobSchedule` (`baseFeeUpdateFraction` becomes
@@ -490,7 +492,7 @@ blob fork, mapped from genesis.json `config.blobSchedule` (`baseFeeUpdateFractio
   }
 ```
 
-An entry applies from its fork's timestamp; Osaka and Amsterdam carry no entry and keep the latest one, as in
+An entry applies from its fork's timestamp; Osaka, Amsterdam and Bogotá carry no entry and keep the latest one, as in
 go-ethereum. Every consumer reads it: excess blob gas and blob base fee, the per-block blob limit (header
 validation, block building), `BLOBBASEFEE`, `eth_blobBaseFee`, `eth_feeHistory`, `eth_config`. The per-transaction
 blob limit (6, EIP-7594) is a protocol constant, not part of the schedule.
@@ -498,10 +500,11 @@ blob limit (6, EIP-7594) is a protocol constant, not part of the schedule.
 The node refuses to load a chain config that:
 - declares `cancun-`, `prague-` or a `bpo1-` .. `bpo5-timestamp` without a `blob-schedule` entry for that fork;
 - has an entry with `target` <= 0, `max` < `target`, or `base-fee-update-fraction` <= 0, or an unknown key;
-- orders the declared fork timestamps other than cancun <= prague <= osaka <= bpo1 <= bpo2 <= amsterdam <= bpo3
-  <= bpo4 <= bpo5 (go-ethereum's fork order, which puts BPO3..BPO5 after Amsterdam);
-- declares `bpo6-timestamp` or later (go-ethereum schedules at most five BPO forks), or an `osaka` / `amsterdam`
-  entry that differs from the entry it inherits (go-ethereum ignores such an entry, so honouring it would split
+- orders the declared fork timestamps other than cancun <= prague <= osaka <= bpo1 <= bpo2 <= amsterdam <= bogota
+  <= bpo3 <= bpo4 <= bpo5 (go-ethereum's fork order, which puts BPO3..BPO5 after Amsterdam and Bogotá);
+- declares `bogota-timestamp` without `amsterdam-timestamp`;
+- declares `bpo6-timestamp` or later (go-ethereum schedules at most five BPO forks), or an `osaka` / `amsterdam` /
+  `bogota` entry that differs from the entry it inherits (go-ethereum ignores such an entry, so honouring it would split
   from it).
 
 A custom chain config that fails to load is logged at ERROR and the node then reports the network as not

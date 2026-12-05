@@ -71,6 +71,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
         ft.pragueTimestamp shouldBe None
         ft.osakaTimestamp shouldBe None
         ft.amsterdamTimestamp shouldBe None
+        ft.bogotaTimestamp shouldBe None
         ft.bpo1Timestamp shouldBe None
         ft.bpo2Timestamp shouldBe None
       }
@@ -141,6 +142,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
           ft.pragueTimestamp,
           ft.osakaTimestamp,
           ft.amsterdamTimestamp,
+          ft.bogotaTimestamp,
           ft.bpo1Timestamp,
           ft.bpo2Timestamp
         )
@@ -207,6 +209,56 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     parsed.forkTimestamps.amsterdamTimestamp shouldBe Some(360L)
     parsed.isAmsterdamTimestamp(Timestamp(359L)) shouldBe false
     parsed.isAmsterdamTimestamp(Timestamp(360L)) shouldBe true
+  }
+
+  // ── Bogotá stays dormant (spec 032 FR-012, slice 7) ──────────────────────────
+  //
+  // Hegotá's execution-layer fork has no scope decision and no testnet date, so no shipped chain may set it: a node
+  // that did would fork off its chain at that timestamp with Amsterdam's rules where peers run Hegotá's.
+
+  "every shipped chain config" should "leave bogota-timestamp unset (FR-012: dormant)" taggedAs (UnitTest) in {
+    shippedChainNames should not be empty
+    shippedChainNames.foreach { name =>
+      withClue(s"$name-chain.conf declared a Bogota activation timestamp: ") {
+        shippedChain(name).forkTimestamps.bogotaTimestamp shouldBe None
+        shippedChain(name).isBogotaTimestamp(Timestamp(Long.MaxValue)) shouldBe false
+      }
+    }
+  }
+
+  // The positive control, as for Amsterdam: the assertion above would pass if the key were never read.
+  "the Bogota reader" should "parse bogota-timestamp after Amsterdam" taggedAs (UnitTest) in {
+    val sepolia = shippedRoot.getConfig("fukuii.blockchains.sepolia")
+    val withBogota = ConfigFactory.parseString("bogota-timestamp = 1800000000").withFallback(sepolia)
+    val parsed = BlockchainConfig.fromRawConfig(withBogota)
+    parsed.forkTimestamps.bogotaTimestamp shouldBe Some(1800000000L)
+    parsed.isBogotaTimestamp(Timestamp(1799999999L)) shouldBe false
+    parsed.isBogotaTimestamp(Timestamp(1800000000L)) shouldBe true
+    parsed.isAmsterdamTimestamp(Timestamp(1800000000L)) shouldBe true
+  }
+
+  it should "refuse bogota-timestamp on a chain without amsterdam-timestamp" taggedAs (UnitTest) in {
+    val eth = shippedRoot.getConfig("fukuii.blockchains.eth") // mainnet: Amsterdam not scheduled
+    val withBogota = ConfigFactory.parseString("bogota-timestamp = 1800000000").withFallback(eth)
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(withBogota)).getMessage should include(
+      "declared without amsterdam-timestamp"
+    )
+  }
+
+  it should "refuse Bogota before Amsterdam, or after BPO3 (go-ethereum's fork order)" taggedAs (UnitTest) in {
+    val sepolia = shippedRoot.getConfig("fukuii.blockchains.sepolia") // amsterdam-timestamp = 1791294816
+    val early = ConfigFactory.parseString("bogota-timestamp = 1791294815").withFallback(sepolia)
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(early)).getMessage should include(
+      "amsterdam-timestamp (1791294816) is after bogota-timestamp"
+    )
+    val afterBpo3 = ConfigFactory
+      .parseString("""bogota-timestamp = 1800000600
+                     |bpo3-timestamp = 1800000000
+                     |blob-schedule.bpo3 { target = 21, max = 32, base-fee-update-fraction = 20609697 }""".stripMargin)
+      .withFallback(sepolia)
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(afterBpo3)).getMessage should include(
+      "bogota-timestamp (1800000600) is after bpo3-timestamp"
+    )
   }
 
   // ── Olympia stays unscheduled (user directive, 2026-09-27) ──────────────────

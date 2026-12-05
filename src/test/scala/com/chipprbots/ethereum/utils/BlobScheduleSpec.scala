@@ -272,6 +272,25 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
     glam.blobParamsAt(Timestamp(20L)) shouldBe Some(BlobParams.Bpo3)
   }
 
+  // Spec 032 slice 7: Bogotá sits between Amsterdam and BPO3 in go-ethereum's CheckConfigForkOrder (params/config.go,
+  // master 91bc0a9) and, like every named fork, has no blob entry of its own.
+  it should "order Bogota after Amsterdam and before BPO3, inheriting BPO2's entry" taggedAs (UnitTest) in {
+    val hegota = load(
+      eestSchedule + "amsterdam-timestamp = 10\nbogota-timestamp = 15\nbpo3-timestamp = 20\n" +
+        "blob-schedule.bogota { target = 14, max = 21, base-fee-update-fraction = 11684671 }"
+    )
+    hegota.blobParamsAt(Timestamp(15L)) shouldBe Some(BlobParams.Bpo2)
+    hegota.blobParamsAt(Timestamp(20L)) shouldBe Some(BlobParams.Bpo3)
+    failure(eestSchedule + "amsterdam-timestamp = 20\nbogota-timestamp = 10") should
+      include("amsterdam-timestamp (20) is after bogota-timestamp (10)")
+    failure(eestSchedule + "amsterdam-timestamp = 10\nbogota-timestamp = 30\nbpo3-timestamp = 20") should
+      include("bogota-timestamp (30) is after bpo3-timestamp (20)")
+    failure(
+      eestSchedule + "amsterdam-timestamp = 10\nbogota-timestamp = 15\n" +
+        "blob-schedule.bogota { target = 21, max = 32, base-fee-update-fraction = 20609697 }"
+    ) should include("bogota declares")
+  }
+
   "a code-built schedule" should "fall back to the previous entry for a BPO fork it has no entry for" taggedAs (
     UnitTest
   ) in {

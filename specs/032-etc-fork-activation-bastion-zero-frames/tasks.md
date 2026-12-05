@@ -54,8 +54,10 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 7: Slice 7 — ETH `bogota-timestamp` (Hegotá's EL fork; FR-012; dormant)
 
-- [ ] T070 `bogota-timestamp` / genesis `bogotaTime`: ForkTimestamps field and key, fork id slot, EVM overlay, BlobSchedule inheritance (check go-ethereum's order vs BPO3–5), `latestConfiguredForkRules`, eth_config, ChainFacts
-- [ ] T071 Fork-id checksum test with a synthetic Hegotá timestamp
+- [x] T070 `bogota-timestamp` / genesis `bogotaTime`: ForkTimestamps field and key, fork id slot, EVM overlay, BlobSchedule inheritance (check go-ethereum's order vs BPO3–5), `latestConfiguredForkRules`, eth_config, ChainFacts
+- [x] T071 Fork-id checksum test with a synthetic Hegotá timestamp (`ForkIdBogotaSpec`; also genesis `bogotaTime`
+  in `EphemeryReleaseSpec`, dormant on every shipped chain in `ChainConfigMatrixSpec`, eth_config in
+  `EthConfigForkSelectionSpec`)
 
 ## Phase 8: Slice 8 — EIP-8141 (after ACDE ~2026-12-17; `dev/frames-hegota`)
 

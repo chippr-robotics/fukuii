@@ -9,6 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.ephemery.EphemeryTestInputs.*
 import com.chipprbots.ethereum.ephemery.ReleaseRefusal.*
 import com.chipprbots.ethereum.ephemery.StrictJson.*
@@ -164,6 +165,36 @@ class EphemeryReleaseSpec extends AnyFlatSpec with Matchers:
     chain.forkTimestamps.bpo3Timestamp shouldBe Some(1792700000L)
     chain.forkTimestamps.bpo5Timestamp shouldBe Some(1792900000L)
     chain.blobSchedule.bpo4.map(_.target) shouldBe Some(14)
+  }
+
+  // Spec 032 slice 7 (T071): genesis `bogotaTime` (go-ethereum ChainConfig.BogotaTime) maps to `bogota-timestamp`,
+  // written between Amsterdam and BPO3 (go-ethereum's fork order) and only when declared.
+  it should "map bogotaTime into the chain configuration, after Amsterdam, and write nothing when absent" taggedAs (
+    UnitTest
+  ) in {
+    (valid(base).chainConf should not).include("bogota")
+    val v = valid(base.editConfig(_.set("bogotaTime", num(1792700000L))))
+    v.chainConf should include("  amsterdam-timestamp = 0\n  bogota-timestamp = 1792700000\n  bpo3-timestamp = null\n")
+    val withoutGenesis =
+      v.chainConf.replace("""custom-genesis-file = { include required("ephemery-genesis.json") }""", "")
+    val chain = BlockchainConfig.fromRawConfig(ConfigFactory.parseString(withoutGenesis))
+    chain.forkTimestamps.bogotaTimestamp shouldBe Some(1792700000L)
+    chain.isBogotaTimestamp(Timestamp(1792700000L)) shouldBe true
+  }
+
+  it should "refuse bogotaTime without amsterdamTime, before it, or after bpo3Time" taggedAs (UnitTest) in {
+    refusesWith[CannotRepresent](
+      raw(164).editConfig(_.set("bogotaTime", num(1795000000L))),
+      "config.bogotaTime is declared but config.amsterdamTime is not"
+    )
+    refusesWith[Inconsistent](
+      base.editConfig(_.set("amsterdamTime", num(1792700000L)).set("bogotaTime", num(1792699999L))),
+      "amsterdamTime (1792700000) is after bogotaTime (1792699999)"
+    )
+    refusesWith[Inconsistent](
+      base.editConfig(_.set("bogotaTime", num(1792800000L)).set("bpo3Time", num(1792700000L))),
+      "bogotaTime (1792800000) is after bpo3Time (1792700000)"
+    )
   }
 
   "R4" should "refuse a block fork that is not 0" taggedAs (UnitTest) in {
