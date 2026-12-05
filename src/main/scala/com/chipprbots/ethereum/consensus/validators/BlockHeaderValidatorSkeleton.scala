@@ -315,8 +315,7 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
         case HefPostOlympia(_) if feeMarketActive => Right(BlockHeaderValid)
         case HefEmpty if !feeMarketActive         => Right(BlockHeaderValid)
         case _                                    => Left(HeaderExtraFieldsError(blockHeader.extraFields))
-    else
-      validateEthExtraFields(blockHeader, feeMarketActive, isAmsterdam)
+    else validateEthExtraFields(blockHeader, feeMarketActive, isAmsterdam)
 
   private def validateEthExtraFields(
       blockHeader: BlockHeader,

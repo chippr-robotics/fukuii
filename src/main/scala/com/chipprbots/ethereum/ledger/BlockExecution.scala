@@ -807,7 +807,8 @@ class BlockExecution(
       // Gated on the Shanghai timestamp: ETH only, since no ETC conf declares one. ETC has no withdrawals (core-geth's
       // ethash rejects a header with a withdrawals root), and this used to credit whatever a body carried once a header
       // validator let a 17-field header through (spec 032 slice 4 review C1).
-      case Some(withdrawals) if withdrawals.nonEmpty && blockchainConfig.isShanghaiTimestamp(block.header.unixTimestamp) =>
+      case Some(withdrawals)
+          if withdrawals.nonEmpty && blockchainConfig.isShanghaiTimestamp(block.header.unixTimestamp) =>
         val GweiToWei = BigInt("1000000000")
         withdrawals.foldLeft(world) { (w, withdrawal) =>
           // EIP-7928: every recipient is read, a zero amount included (execution-specs `create_ether` in

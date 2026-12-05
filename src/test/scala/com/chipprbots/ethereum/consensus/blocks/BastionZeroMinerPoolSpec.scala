@@ -95,14 +95,22 @@ class BastionZeroMinerPoolSpec extends AnyFlatSpec with Matchers:
     given BlockchainConfig = zeroByBlock
     val parentHeader = headerAt(forkBlock - 1, Timestamp(T0 - 1), HefEmpty)
     val parent = Block(parentHeader, BlockBody(Nil, Nil))
-    val before = gen.template(Block(headerAt(forkBlock - 2, Timestamp(T0 - 2), HefEmpty), BlockBody(Nil, Nil)), forkBlock - 1, Timestamp(T0 - 1))
+    val before = gen.template(
+      Block(headerAt(forkBlock - 2, Timestamp(T0 - 2), HefEmpty), BlockBody(Nil, Nil)),
+      forkBlock - 1,
+      Timestamp(T0 - 1)
+    )
     before.extraFields shouldBe HefEmpty
     val fork = gen.template(parent, forkBlock, Timestamp(T0))
     fork.extraFields shouldBe HefPostOlympia(0)
     fork.baseFee shouldBe Some(BigInt(0))
     DifficultyAgnosticValidator.validate(fork, parentHeader) shouldBe Right(BlockHeaderValid)
     // and the block after it, built on the fork block, stays at 0 whatever the fork block's gas use
-    val next = gen.template(Block(fork.copy(gasUsed = GasAmount(8_000_000)), BlockBody(Nil, Nil)), forkBlock + 1, Timestamp(T0 + 1))
+    val next = gen.template(
+      Block(fork.copy(gasUsed = GasAmount(8_000_000)), BlockBody(Nil, Nil)),
+      forkBlock + 1,
+      Timestamp(T0 + 1)
+    )
     next.extraFields shouldBe HefPostOlympia(0)
   }
 
