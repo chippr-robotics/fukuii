@@ -15,7 +15,10 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [x] T012 Fork id: schedule block activations in `gatherBlockForks`, timestamp activations in `gatherTimestampForks`; the Olympia sentinel is dropped (Q1 (a)); fork-id specs now match core-geth's vectors exactly, and a peer still advertising 10^18 is accepted
 - [x] T013 `EtcForkScheduleSpec`: parsing, every rejection, all orderings × kinds, fork-id vectors computed independently by CRC32, shipped configs empty
 - [x] T014 Run `*EtcForkScheduleSpec* *ForkIdSpec* *ForkIdCoreGethVectorsSpec* *NetworkForkIdFilteringSpec* *ChainConfigMatrixSpec*` — 68/0 on 2026-12-05
-- [ ] T015 herald review of the fork-id change (the Q1 `next` change included)
+- [x] T015 herald review of the fork-id change (the Q1 `next` change included)
+  (herald, 2026-12-05, on staging 0c6e2b6c: no Critical; core-geth ETC/Mordor vectors, old-fukuii `next = 10^18`
+  acceptance, the block-then-timestamp gap and mixed cases, ETH ids and the B-701 ENR refresh hold; fork-id suites
+  green. Follow-ups: B-708 ENR seq seed, B-709 fail-loud timestamp keys, B-710 missing fork-id tests)
 
 ## Phase 2: Slice 2 — London disentangled (FR-008; hive and EEST must not move)
 
