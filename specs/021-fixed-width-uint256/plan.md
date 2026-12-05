@@ -110,7 +110,8 @@ testnets.
   may be revised from the first profile; research R-14 estimates about 2.6× for an arithmetic opcode, because the
   `ProgramState` copy and `BigInt` gas remain.
 - G-6 (S4): no O(memory) copy per MSTORE, MLOAD, MCOPY, copy opcode or RETURN. Escapes cost O(region).
-- SC-004 and forge's S8: `[IMPORT-TIMING]` p50 and p99 within 10% on the fixed ranges.
+- SC-004 and forge's S8: `[IMPORT-TIMING]` within 10% on the fixed ranges: total p50 and wall time, and the EVM-side p99
+  (total − getStorage − finalPersist; the total p99 is recorded, user decision 2026-12-05).
 
 **Constraints**:
 - Byte-identical on both chains (DC-1, NG-1).
@@ -317,7 +318,8 @@ S7 vector in S0 (C10).
 
 **Gate**:
 - GT-2; S0's pins unchanged; `testEssential` once; GT-3 rows 1–10b;
-- **S8 judged here** (C5): A = pre-S1, B = S2 tip, within 10% on p50 and p99 (quickstart §5.3), on **both** the
+- **S8 judged here** (C5): A = pre-S1, B = S2 tip, within 10% on the total p50 and wall time and on the EVM-side
+  p99 (total − getStorage − finalPersist; user decision 2026-12-05) (quickstart §5.3), on **both** the
   Mordor fixed range and the ETC head window (row 10b);
 - the storage-boundary conversion counts recorded for OQ-3 (§B rows 9 and 10).
 

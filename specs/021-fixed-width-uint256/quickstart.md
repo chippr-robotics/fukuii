@@ -280,8 +280,13 @@ The differential runs in §4 already log `[IMPORT-TIMING]`. Follow spec 020 R-4:
 **S8 (forge).**
 - S1's figure is recorded.
 - **The budget is judged at S2's tip**: A = the pre-S1 tree, B = the S2 tip, on **both** the Mordor fixed range and
-  the ETC head window (row 10b, P-6). The condition, on each range, is `p50_B ≤ 1.10 × p50_A` and
-  `p99_B ≤ 1.10 × p99_A`.
+  the ETC head window (row 10b, P-6). The condition, on each range:
+  - `p50_B ≤ 1.10 × p50_A` and `wall_B ≤ 1.10 × wall_A`, on the total `[IMPORT-TIMING]`;
+  - `p99_B ≤ 1.10 × p99_A` on the **EVM-side remainder**: each block's total minus its `getStorage` and `finalPersist`
+    fields. *(User decision 2026-12-05: on dev-node's disk the total p99 is about 94% cold trie reads and RocksDB
+    writes, which swing from run to run on page-cache state and background compaction (row 7 at S1: A and B slow on
+    different blocks, the EVM-side p99 3.50 ms for both). The remainder is the part spec 021 changes.)*
+  - The total p99 is recorded, not judged.
 - **Re-judged at S3's tip and S4's tip**: the same A, with B = that tip, on the same two ranges. A breach blocks that
   slice's merge.
 - **The release rule**:

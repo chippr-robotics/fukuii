@@ -357,7 +357,7 @@ S0's O and F rows and its trace goldens (T013–T018) already pin every call sit
 ### Exit gate
 
 - [ ] T056 [US1] Both GT-2 suites green and S0's pins unchanged; GT-3 rows 1–10b at S2's tip; [forge] and [beacon] sign. Record D/research.md §B row 13
-- [ ] T057 [US2] **S8 judged**: A = pre-S1, B = S2's tip, on the Mordor fixed range and the ETC head window, p50 and p99 within 10% (§B rows 7 and 7b).
+- [ ] T057 [US2] **S8 judged**: A = pre-S1, B = S2's tip, on the Mordor fixed range and the ETC head window, within 10% on the total p50 and wall time and on the EVM-side p99 (total − getStorage − finalPersist); the total p99 recorded, not judged (user decision 2026-12-05; D/quickstart.md §5.3) (§B rows 7 and 7b).
   - Record the storage-boundary counts (§B rows 9–10).
   - A breach is answered with more T-005 conversions, measured.
   - If S8 is not met before the next release cut, revert S1 (the release rule).
