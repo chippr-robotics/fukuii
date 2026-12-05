@@ -169,7 +169,7 @@ abstract class BlockGeneratorSkeleton(
     // (a) drop legitimate sub-(floor+minTip) legacy txs and (b) in block production, desync the
     // tx list from a pre-sealed header (→ HeaderPoWError). Gate on the fee market's activation (Olympia on ETC,
     // London on ETH), the header's own gate (baseFeeFields).
-    val isOlympia = blockchainConfig.isFeeMarketActive(blockNumber, blockTimestamp)
+    val isOlympia = BlockGeneratorSkeleton.minTipApplies(blockNumber, blockTimestamp)
     val eligibleTransactions =
       if !isOlympia then transactions
       else
@@ -268,3 +268,17 @@ abstract class BlockGeneratorSkeleton(
   protected def remember(prepared: PendingBlockAndState): Unit =
     cache.updateAndGet((t: List[PendingBlock]) => (prepared.pendingBlock :: t).take(blockCacheSize))
     lastPrepared.set(Some(new WeakReference(prepared)))
+
+object BlockGeneratorSkeleton:
+
+  /** Whether the miner drops transactions whose tip is below `minTip`. ETH: from London (the fee market). ETC:
+    * ECIP-1122's floor, from the Olympia block only; Olympia Zero's fee market (ECIPs PR #592) leaves zero-price
+    * inclusion to miner policy, so it does not switch the floor on (spec 032 slice 4 review W1). Where Olympia is
+    * active the ETC fee market is too, so the ETC answer is unchanged wherever Zero is not scheduled.
+    */
+  def minTipApplies(blockNumber: BigInt, blockTimestamp: Timestamp)(implicit
+      blockchainConfig: BlockchainConfig
+  ): Boolean =
+    if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then
+      blockchainConfig.isFeeMarketActive(blockNumber, blockTimestamp)
+    else blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber

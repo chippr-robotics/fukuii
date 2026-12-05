@@ -279,14 +279,17 @@ object TxAdmission:
     */
   def tipRejection(tx: Transaction, head: Option[BlockHeader])(using cfg: BlockchainConfig): Option[Rejection] =
     val isEthFamily = cfg.networkType == NetworkType.ETH
-    // The ETC arm's question is whether the head carries a base fee: the fee market's (Olympia on ETC).
-    val isOlympiaActive = head.exists(h => cfg.isFeeMarketActive(h.number.value, h.unixTimestamp))
+    // ECIP-1122's floor is Olympia's, by block: Olympia Zero's fee market (ECIPs PR #592) keeps the pre-Olympia 1 wei,
+    // zero-price inclusion staying miner policy (spec 032 slice 4 review W1).
+    val isOlympiaActive = head.exists(_.number.value >= cfg.forkBlockNumbers.olympiaBlockNumber)
+    // Whether the head carries a base fee: the fee market's (Olympia or Olympia Zero on ETC).
+    val isFeeMarketActive = head.exists(h => cfg.isFeeMarketActive(h.number.value, h.unixTimestamp))
     val minTip = if isEthFamily || isOlympiaActive then cfg.minTip else BigInt(1)
     val tip =
       if isEthFamily then tipCap(tx)
       else
-        // No head reads as before Olympia (no base fee, 1 wei floor), consistent with `minTip` above.
-        val baseFee = head.flatMap(_.baseFee).getOrElse(if isOlympiaActive then cfg.baseFeeFloor else BigInt(0))
+        // No head reads as before the fee market (no base fee, 1 wei floor), consistent with `minTip` above.
+        val baseFee = head.flatMap(_.baseFee).getOrElse(if isFeeMarketActive then cfg.baseFeeFloor else BigInt(0))
         Transaction.effectiveGasPrice(tx, Some(baseFee)) - baseFee
     Option.when(tip < minTip)(Rejection.TipBelowMinimum(tip, minTip))
 
