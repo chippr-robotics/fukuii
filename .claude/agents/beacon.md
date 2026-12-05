@@ -90,6 +90,8 @@ Branch convention: `upstream` = canonical ETH reference (read-only); `main` = ET
 - **Erigon**: https://github.com/erigontech/erigon — tertiary sanity check
 
 See `herald` for wire-protocol (ETH68/ETH69) detail.
+See `tessera` for frame transactions (EIP-8141) and post-quantum signature verification: it owns
+those standards and vectors, and reviews any such change with you.
 
 ### ETC reference (forge's domain — listed for comparison)
 
