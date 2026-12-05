@@ -26,6 +26,7 @@ import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.CodeStoreOutOfGas
@@ -519,7 +520,7 @@ class StxLedger(
       // the blob and set-code checks, as geth orders them. The message is the access list / blob / set-code message
       // carried by the synthetic transaction, whose type CallTxBuilder chose from the fields the caller gave.
       _ <-
-        val active = TxTypeGate.activeTypes(blockHeader)
+        val active = TxTypeGate.activeTypes(ForkPoint.of(blockHeader))
         val unsupported: Option[String] = tx match
           case _: TransactionWithAccessList if !active.contains(Transaction.Type01) => Some("access list tx")
           case _: BlobTransaction if !active.contains(Transaction.Type03)           => Some("blob tx")

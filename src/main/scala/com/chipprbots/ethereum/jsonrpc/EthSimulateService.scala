@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.rlp
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteUtils
@@ -1052,7 +1053,7 @@ class EthSimulateService(
     val balance = account.map(_.balance.toBigInt).getOrElse(BigInt(0))
     val evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
     // which types the block admits, per chain (TxTypeGate: ETH Berlin / Cancun / Prague, ETC Magneto / Olympia)
-    val activeTypes = TxTypeGate.activeTypes(header)
+    val activeTypes = TxTypeGate.activeTypes(ForkPoint.of(header))
     for
       // nonce (state_transition.go:547-559), only with validation; -38011 / -38010 / -32603 (errors.go:125-128)
       _ <-
