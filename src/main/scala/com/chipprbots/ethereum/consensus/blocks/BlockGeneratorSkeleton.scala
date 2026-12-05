@@ -118,14 +118,18 @@ abstract class BlockGeneratorSkeleton(
       timestamp: Option[Timestamp] = None
   )(implicit blockchainConfig: BlockchainConfig): PendingBlockAndState =
 
+    // The timestamp is chosen first, and every fork gate below reads it with the block number (spec 032 FR-005): the
+    // header's shape and base fee (baseFeeFields), the transactions' tip filter, and the execution's EVM config, which
+    // `blockPreparator` reads off this header. A fork from Bastion on may activate by timestamp, so re-stamping the
+    // block after a gate ran would build a header and an execution of two different forks.
     val blockTimestamp = timestamp.getOrElse(Timestamp(blockTimestampProvider.getEpochSecond))
     val header = prepareHeader(blockNumber, parent, beneficiary, blockTimestamp, x)
-    val nextBlockBaseFee = com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator.calcBaseFee(
-      parent.header,
-      blockchainConfig
-    )
+    // The base fee the transactions are filtered against is the template header's own (proposer-import-parity Rule 1):
+    // the value import recomputes and BASEFEE reads, and none where the header has no fee market. It was a second
+    // `calcBaseFee(parent)`, the same value wherever the filter read it.
+    val blockBaseFee = header.baseFee.getOrElse(BigInt(0))
     val transactionsForBlock =
-      prepareTransactions(transactions, header.gasLimit, nextBlockBaseFee, blockNumber, blockTimestamp)
+      prepareTransactions(transactions, header.gasLimit, blockBaseFee, header.number.value, header.unixTimestamp)
     val body = newBlockBody(transactionsForBlock, x)
     val block = Block(header, body)
 
@@ -155,12 +159,16 @@ abstract class BlockGeneratorSkeleton(
           updatedWorld
         )
 
+  /** The transactions of the block at (`blockNumber`, `blockTimestamp`), in the order they are tried. Every argument is
+    * required: these are the coordinates of the block being built, and a default (block 0, timestamp 0) would silently
+    * select the rules of a block before every fork, a timestamp-activated ETC fork included.
+    */
   protected def prepareTransactions(
       transactions: Seq[SignedTransaction],
       blockGasLimit: GasAmount,
-      blockBaseFee: BigInt = BigInt(0),
-      blockNumber: BigInt = BigInt(0),
-      blockTimestamp: Timestamp = Timestamp(0L)
+      blockBaseFee: BigInt,
+      blockNumber: BigInt,
+      blockTimestamp: Timestamp
   )(implicit blockchainConfig: BlockchainConfig): Seq[SignedTransaction] =
 
     // ECIP-1122: filter out txs with effectiveTip < minTip before sorting — but only from

@@ -15,7 +15,10 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [x] T012 Fork id: schedule block activations in `gatherBlockForks`, timestamp activations in `gatherTimestampForks`; the Olympia sentinel is dropped (Q1 (a)); fork-id specs now match core-geth's vectors exactly, and a peer still advertising 10^18 is accepted
 - [x] T013 `EtcForkScheduleSpec`: parsing, every rejection, all orderings × kinds, fork-id vectors computed independently by CRC32, shipped configs empty
 - [x] T014 Run `*EtcForkScheduleSpec* *ForkIdSpec* *ForkIdCoreGethVectorsSpec* *NetworkForkIdFilteringSpec* *ChainConfigMatrixSpec*` — 68/0 on 2026-12-05
-- [ ] T015 herald review of the fork-id change (the Q1 `next` change included)
+- [x] T015 herald review of the fork-id change (the Q1 `next` change included)
+  (herald, 2026-12-05, on staging 0c6e2b6c: no Critical; core-geth ETC/Mordor vectors, old-fukuii `next = 10^18`
+  acceptance, the block-then-timestamp gap and mixed cases, ETH ids and the B-701 ENR refresh hold; fork-id suites
+  green. Follow-ups: B-708 ENR seq seed, B-709 fail-loud timestamp keys, B-710 missing fork-id tests)
 
 ## Phase 2: Slice 2 — London disentangled (FR-008; hive and EEST must not move)
 
@@ -36,10 +39,14 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [x] T033 Split `amsterdamEnabled` into 2780/7708/7778/7928/7954/7976/7981/8037/8038/8246/7843/8024 flags; Amsterdam EEST and state vectors byte-identical
   (`amsterdamEnabled` stays a derived alias for tests; no main code reads it. EIP-7928's flag is read by no EVM code:
   the block-level gates, header shape and BAL, still read `isAmsterdamTimestamp` and get per-EIP `BlockchainConfig`
-  predicates with slice 8)
+  predicates with slice 8. Three readers still assume the ten flags move together, which holds on every ETH config but
+  not once Frames enables a subset on ETC (beacon review of slice 3, N3); slice 8 splits them:
+  `calcAmsterdamCalldataFloorGas` adds the EIP-7981 access-list cost under a 7976 gate, `VM.scala` keys go-ethereum's
+  Amsterdam code-store error order on 8037, and the TX_MAX_GAS_LIMIT check rides on 8037)
 - [x] T034 Byte-identity oracles at the end of the slice (`testEssential` runs in CI): `EvmConfigPerEipFlagsSpec`
   compares every flag and the precompile set with the restated pre-slice predicates on all nine shipped confs (plus
-  ETC and Mordor with a real Olympia block) at every fork boundary, and pins the empty ETC overlays; the targeted
+  ETC and Mordor with a real Olympia block) at every fork boundary, and pins the empty ETC overlays, and sweeps the hive shapes that skip or merge forks (Constantinople at 0,
+  Osaka at 0 without Cancun or Prague, Prague = Osaka, Amsterdam at 0); the targeted
   suites 2,767/0; EEST tests@v21.0.0 replay and builder rebuild 26,503/26,503 each (2026-12-05)
 
 ## Phase 4: Slice 4 — Bastion and Zero gates (`dev/bastion-zero`)
@@ -81,16 +88,17 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
   activation; a Zero block's sender, miner and treasury balances with type-2 and legacy transactions; review N6
   added the reverse reorg, a post-activation branch replaced by a heavier pre-activation one, dropping Bastion's
   writes)
-  - **No timestamp-activated Bastion or Olympia Zero schedule may ship before slice 5 lands** (review W2): the pool,
-    the RPC pending-block coordinates and the stateless filter still read block-number proxies until T050–T052, so
-    a timestamp activation would be validated correctly on import but mis-admitted and mis-simulated around it
+  - Review W2: a timestamp-activated Bastion or Olympia Zero needed slice 5's pool, RPC and filter coordinates
+    (T050–T052), which landed first (#2221); slice 4 was merged onto it. Before any such schedule ships, B-706 (miner
+    ommers and gas-limit target at (number, timestamp)) must land too
   - Review fixes (forge, 2026-12-05): C1, ETC accepted the 17/20/21-field post-merge header shapes under any fee
     market (Zero, and before slice 4 already Olympia) and `processWithdrawals` credited a body's withdrawals with no
-    fork gate; now ETC accepts only HefPostOlympia / HefEmpty and withdrawals run from the Shanghai timestamp only.
+    fork gate; now ETC accepts only HefPostOlympia / HefEmpty and withdrawals run on ETH as before, and on ETC only from a
+    Shanghai timestamp, which no ETC conf declares (re-review W-a kept ETH byte-identical).
     W1, the pool and miner min-tip key on the Olympia block, not on the fee market. N4, the Engine API reads
     `feeMarketGasLimitElasticity`. N3/N5 comments. `BastionZeroMinerPoolSpec` covers W1 and the miner's Zero fork
     block template
-- [x] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
+- [ ] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
   (`src/test/resources/spec032/devnet/gorgoroth-bastion-zero-{chain.conf,genesis.json}`, a test resource loaded by
   `custom-chains-dir`: chain/network id 2215, Spiral at genesis, Bastion at 10, Zero at 20.
   `BastionZeroDevnetConfSpec` pins schedule, per-block config, genesis and fork id. The two-node run was NOT made in
@@ -101,9 +109,23 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 5: Slice 5 — pool, miner, RPC
 
-- [ ] T050 Pending-block proxy (head.number + 1, head.timestamp) in `TxAdmission`, `TxDefaults`, `CallTxBuilder`, `EthBlocksService`, `EthSimulateService`
-- [ ] T051 Miner picks the timestamp before the gates (`BlockGeneratorSkeleton.scala:87,159`)
-- [ ] T052 Stateless filter: "all configured ETC forks" instead of `forBlock(olympiaBlock)`
+- [x] T050 Pending-block proxy (head.number + 1, head.timestamp) in `TxAdmission`, `TxDefaults`, `CallTxBuilder`, `EthBlocksService`, `EthSimulateService`
+  (`transactions/ForkPoint.scala`: `of` (a block's own), `pending`, and `admission` = pending on ETC, the head's own on
+  ETH, go-ethereum's `txpool.ValidateTransaction` rule, unchanged; `TxTypeGate` takes a `ForkPoint`; the fee-market
+  boundary's missing head base fee is the fork block's, `admissionBaseFee`; the EIP-7825 `tx.gas` cap stated once for
+  the pool and eth_estimateGas, `TxAdmission.txGasLimitCapped`; `CallTxBuilder` and `EthSimulateService` judge their
+  own block, `ForkPoint.of`; `EthSimulateService` narrows the timestamp once, before its gates (N3).
+  `PendingBlockForkPointSpec` 11/0, incl. a timestamp-activated Bastion seen once head.ts reaches it; targeted pool,
+  RPC, simulate and ledger suites green, 2026-12-05)
+- [x] T051 Miner picks the timestamp before the gates (`BlockGeneratorSkeleton.scala:87,159`)
+  (`PoWBlockGeneratorImpl.generate` computes the work timestamp first; `prepareTransactions` has no defaults, so no
+  caller can select block 0 / timestamp 0 rules; the tip filter reads the template header's base fee
+  (proposer-import-parity Rule 1). `MinerTemplateForkPointSpec` 2/0; miner suites 164/0, 2026-12-05)
+- [x] T052 Stateless filter: "all configured ETC forks" instead of `forBlock(olympiaBlock)`
+  (the config at the latest fork-id block entry, `ForkId.gatherBlockForks`, and the latest timestamp activation,
+  unsigned: no 10^18 sentinel, so Spiral's config on ETC, Mordor and Gorgoroth where it was Olympia's; EIP-7623's floor
+  stays off. `StatelessFilterConfiguredForksSpec` 3/0: intrinsic gas equal to the interim's on the three shipped ETC
+  confs, 2026-12-05)
 
 ## Phase 6: Slice 6 — retire Olympia
 
@@ -127,6 +149,10 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T084 Frame execution loop in `BlockPreparator` (per-frame budgets, atomic batches, payer, refunds, 7976 floor)
 - [ ] T085 Block-only validation against EEST frame-tx fixtures
 - [ ] T086 ETC Frames: EIP-7623, 7825 and 7702 (Q2; the EIP-8141 prerequisites); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
+  (from slice 5: the EIP-7825 cap has two copies, `StdSignedTransactionValidator.validateTxGasLimitCap` for blocks and
+  `TxAdmission.txGasLimitCapped` for the pool and eth_estimateGas, which must move to Frames together; and the ETC
+  stateless filter keeps EIP-7623's floor off on purpose, so check that Frames' `eip7976Enabled` does not switch a
+  scheduled-but-inactive floor on through the filter config)
 - [ ] T087 Engine API windows once execution-apis defines Hegotá's methods
 - [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules
 

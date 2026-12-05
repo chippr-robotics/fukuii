@@ -340,7 +340,8 @@ flag and would need a per-EIP predicate for ETC: `BlockPreparator.scala:461,731`
 rules read the parent's pair. Findings adopted: drop the 10^18 sentinel once any ETC timestamp fork is configured
 (Critical; FR-004); `EvmConfig.forBlock`'s single-winner ladder cannot express two independent forks, so compose
 overlays (FR-006); separate London from Olympia with `london-block-number` and an `isFeeMarketActive` seam (FR-008);
-miners must pick the timestamp before the gates; the pending-block proxy is (head.number + 1, head.timestamp). There is
+miners must pick the timestamp before the gates; the pending-block proxy is (head.number + 1, head.timestamp) (on ETC only, as amended at slice 5: geth's pool admits on
+the head's own rules). There is
 no go-ethereum precedent for ethash plus a time fork (geth's ethash refuses Shanghai/Cancun); the uncle rule is a
 derivation (Q6). core-geth carries per-EIP `*FTime` fields for ETH compatibility but no ETC config uses them.
 

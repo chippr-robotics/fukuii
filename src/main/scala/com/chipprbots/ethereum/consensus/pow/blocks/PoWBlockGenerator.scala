@@ -199,6 +199,9 @@ class PoWBlockGeneratorImpl(
       val pHeader = parent.header
       val blockNumber = pHeader.number + 1
       val parentHash = pHeader.hash
+      // The timestamp before any gate (spec 032 FR-005): a fork may activate by timestamp, and the header, the
+      // transactions and the execution are all judged at this block's (number, timestamp).
+      val blockTimestamp = PoWBlockGeneratorImpl.workTimestamp(clockSecond, timestamp, pHeader)
 
       val ommers = validOmmers(parentHash.value, blockNumber.value, x)
 
@@ -211,7 +214,7 @@ class PoWBlockGeneratorImpl(
         blockPreparator,
         ommers,
         initialWorldStateBeforeExecution,
-        Some(PoWBlockGeneratorImpl.workTimestamp(clockSecond, timestamp, pHeader))
+        Some(blockTimestamp)
       )
 
       keep(prepared)

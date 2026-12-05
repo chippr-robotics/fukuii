@@ -63,18 +63,21 @@ class TxTypeGateOlympiaSpec extends AnyFlatSpec with Matchers:
       cfg.isPragueTimestamp(head(OlympiaAt).unixTimestamp) shouldBe false
       val tx = setCodeTx(cfg.chainId.value)
 
-      TxTypeGate.inactiveFork(tx, head(OlympiaAt - 1)) shouldBe Some("Olympia")
-      TxTypeGate.activeTypes(head(OlympiaAt - 1)) should not contain Transaction.Type04
-      TxAdmission.typeRejection(tx, head(OlympiaAt - 1)) shouldBe
+      TxTypeGate.inactiveFork(tx, ForkPoint.of(head(OlympiaAt - 1))) shouldBe Some("Olympia")
+      TxTypeGate.activeTypes(ForkPoint.of(head(OlympiaAt - 1))) should not contain Transaction.Type04
+      // The pool reads the pending block (spec 032 D6): with the head two blocks before Olympia the next block is still
+      // before it; with the head one block before, the next block is Olympia's, and type 4 is admitted.
+      TxAdmission.typeRejection(tx, head(OlympiaAt - 2)) shouldBe
         Some(TxAdmission.Rejection.TypeNotSupported(Transaction.Type04.toInt, "Olympia"))
+      TxAdmission.typeRejection(tx, head(OlympiaAt - 1)) shouldBe None
 
-      TxTypeGate.inactiveFork(tx, head(OlympiaAt)) shouldBe None
-      TxTypeGate.activeTypes(head(OlympiaAt)) should contain(Transaction.Type04)
+      TxTypeGate.inactiveFork(tx, ForkPoint.of(head(OlympiaAt))) shouldBe None
+      TxTypeGate.activeTypes(ForkPoint.of(head(OlympiaAt))) should contain(Transaction.Type04)
       TxAdmission.typeRejection(tx, head(OlympiaAt)) shouldBe None
-      TxTypeGate.inactiveFork(tx, head(OlympiaAt + 1)) shouldBe None
+      TxTypeGate.inactiveFork(tx, ForkPoint.of(head(OlympiaAt + 1))) shouldBe None
     }
 
     it should "refuse type 4 on the shipped config, where Olympia is unscheduled" taggedAs (UnitTest, OlympiaTest) in {
       given cfg: BlockchainConfig = shipped(name)
-      TxTypeGate.inactiveFork(setCodeTx(cfg.chainId.value), head(OlympiaAt)) shouldBe Some("Olympia")
+      TxTypeGate.inactiveFork(setCodeTx(cfg.chainId.value), ForkPoint.of(head(OlympiaAt))) shouldBe Some("Olympia")
     }

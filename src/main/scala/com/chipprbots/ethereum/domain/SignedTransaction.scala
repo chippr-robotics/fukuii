@@ -657,8 +657,9 @@ object SignedTransactionWithSender:
     * `olympiaBlockNumber`, which held the same value on an ETH chain): every block-numbered fork an ETH-family chain
     * has, as before.
     *
-    * ETC: unchanged. Olympia's config by construction (built at `olympiaBlockNumber`), without EIP-7623's floor rule:
-    * this filter does not read the ETC head, so it cannot tell whether Olympia is active. The head is not read on ETC.
+    * ETC: the config with every configured ETC fork active ([[etcConfiguredForksConfig]]), without EIP-7623's floor
+    * rule: this filter does not read the ETC head, so it cannot tell whether a fork that adds the floor is active yet,
+    * and the floor would refuse transactions valid before it. The head is not read on ETC.
     */
   private[ethereum] def admissionRules(headTimestamp: => Timestamp)(implicit
       blockchainConfig: BlockchainConfig
@@ -672,24 +673,45 @@ object SignedTransactionWithSender:
       )
     else StatelessRules(etcConfiguredForksConfig, eip7623Floor = false)
 
-  /** The ETC pool's EVM config: Olympia's by construction (built at `olympiaBlockNumber`), plus every scheduled Bastion
-    * / Olympia Zero / Frames activation (spec 032 FR-006), at the latest block and timestamp the schedule names. The
-    * ETC head is not read. With nothing scheduled (every shipped ETC conf) this is the config at `olympiaBlockNumber`
-    * and timestamp 0, which the ETH timestamp overlays never touch on an ETC chain: the config the filter always used.
-    * Slice 5 (T052) replaces it with "all configured ETC forks".
+  /** The ETC pool's EVM config: the config with every configured ETC fork active (spec 032 D6, T052). The ETC head is
+    * not read: the filter's callers pass a timestamp only, and from Bastion on a fork may activate by number or by
+    * timestamp, so "the fork at the head" is not a question this filter can ask.
+    *
+    * "Configured" is what the fork id counts ([[com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks]]): every block
+    * fork entry, the ladder's and the Bastion / Olympia Zero / Frames block activations, but no 10^18 "not yet
+    * scheduled" sentinel and no `Long.MaxValue` "key absent" fallback; and every timestamp activation of the schedule,
+    * compared unsigned. The config is built at the latest of each, so every configured fork is active in it and no
+    * unscheduled one is. Before this, the block coordinate included `olympiaBlockNumber` even while it is the sentinel,
+    * which built Olympia's config on chains that do not schedule Olympia.
+    *
+    * On every shipped ETC conf (ETC, Mordor, Gorgoroth: Olympia unscheduled, no schedule) this is Spiral's config at
+    * timestamp 0, where it was Olympia's. The filter reads only intrinsic gas from it, which the two price identically:
+    * Olympia's fee schedule adds nothing to Spiral's, EIP-3860 is on in both, EIP-7702's per-authorisation cost is
+    * charged whatever the flag, and the Amsterdam intrinsic-gas flags are off in both (pinned by
+    * `StatelessFilterConfiguredForksSpec`).
     */
   private def etcConfiguredForksConfig(implicit blockchainConfig: BlockchainConfig): EvmConfig =
-    val schedule = blockchainConfig.etcForkSchedule
-    val number = (blockchainConfig.forkBlockNumbers.olympiaBlockNumber :: schedule.blockActivations).max
-    val timestamp = schedule.timestampActivations.map(Timestamp(_)).foldLeft(Timestamp(0L))((a, b) => a.max(b))
+    val (number, timestamp) = etcConfiguredForksPoint
     EvmConfig.forBlock(number, timestamp, blockchainConfig)
+
+  /** The (number, timestamp) [[etcConfiguredForksConfig]] is built at: the latest configured block fork (0 with none)
+    * and the latest configured timestamp activation, unsigned (0 with none).
+    */
+  private[domain] def etcConfiguredForksPoint(implicit blockchainConfig: BlockchainConfig): (BigInt, Timestamp) =
+    val number = com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks(blockchainConfig).maxOption.getOrElse(BigInt(0))
+    val timestamp = blockchainConfig.etcForkSchedule.timestampActivations
+      .map(Timestamp(_))
+      .maxByOption(_.toUnsignedBigInt)
+      .getOrElse(Timestamp.Zero)
+    (number, timestamp)
 
   /** The rules every replay of a stored block filtered its transactions with before WI-14, kept verbatim for the
     * replays of pre-Amsterdam and ETC blocks so their output does not move ([[getSignedTransactionsOfBlock]]).
     *
     * ETH: the latest configured fork timestamp up to Osaka, as a proxy for "now"; EIP-7623's floor rule only on a chain
     * with no Amsterdam or Bogotá timestamp (Bogotá implies Amsterdam on a loaded chain conf, so the second test only
-    * matters for a config built in code). ETC: Olympia's config, no floor rule.
+    * matters for a config built in code). ETC: the configured-forks config ([[etcConfiguredForksConfig]]), no floor
+    * rule.
     *
     * Known limitation, deliberately not changed here because it is pre-Amsterdam behaviour: a block's transactions are
     * filtered with rules that are not the block's own. On an ETH chain without Amsterdam (mainnet today) a pre-Prague

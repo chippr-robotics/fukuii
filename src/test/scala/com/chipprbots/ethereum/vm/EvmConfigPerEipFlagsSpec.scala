@@ -54,7 +54,54 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
       "mordor+olympia@10M" -> BlockchainConfig.fromRawConfig(
         raw("mordor").withValue("olympia-block-number", ConfigValueFactory.fromAnyRef("10000000"))
       )
-    )
+    ) ++ HiveShapes.map((n, kv) => n -> BlockchainConfig.fromRawConfig(hive(kv*)))
+
+  /** The shipped hive conf leaves every fork at the 10^18 sentinel; hive's `fukuii.sh` sets them per simulator. These
+    * are the shapes it runs that skip or merge forks (beacon review of slice 3, N1).
+    */
+  private def hive(kv: (String, AnyRef)*): TypesafeConfig =
+    kv.foldLeft(raw("hive"))((c, e) => c.withValue(e._1, ConfigValueFactory.fromAnyRef(e._2)))
+
+  private val PreMerge: Seq[(String, AnyRef)] =
+    Seq(
+      "homestead",
+      "eip150",
+      "eip155",
+      "eip160",
+      "eip161",
+      "byzantium",
+      "constantinople",
+      "petersburg",
+      "istanbul",
+      "berlin",
+      "london"
+    ).map(k => s"$k-block-number" -> "0")
+
+  private val HiveShapes: Seq[(String, Seq[(String, AnyRef)])] = Seq(
+    "hive:constantinople@0" -> Seq(
+      "homestead-block-number" -> "0",
+      "eip150-block-number" -> "0",
+      "eip155-block-number" -> "0",
+      "eip160-block-number" -> "0",
+      "eip161-block-number" -> "0",
+      "byzantium-block-number" -> "0",
+      "constantinople-block-number" -> "0"
+    ),
+    "hive:osaka@0,no-cancun-prague" -> (PreMerge :+ ("shanghai-timestamp" -> "0") :+ ("osaka-timestamp" -> "0")),
+    "hive:prague=osaka@15" -> (PreMerge ++ Seq(
+      "shanghai-timestamp" -> "0",
+      "cancun-timestamp" -> "0",
+      "prague-timestamp" -> "15",
+      "osaka-timestamp" -> "15"
+    )),
+    "hive:amsterdam@0" -> (PreMerge ++ Seq(
+      "shanghai-timestamp" -> "0",
+      "cancun-timestamp" -> "0",
+      "prague-timestamp" -> "0",
+      "osaka-timestamp" -> "0",
+      "amsterdam-timestamp" -> "0"
+    ))
+  )
 
   private def around(values: Iterable[BigInt]): List[BigInt] =
     (BigInt(0) :: values.toList.flatMap(v => List(v - 1, v, v + 1))).filter(_ >= 0).distinct.sorted
@@ -261,13 +308,30 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
           withTs.feeSchedule.G_transaction shouldBe numberOnly.feeSchedule.G_transaction
       }
     }
-    // The pool's stateless filter on ETC: the config at olympia-block-number, as before.
+    // The pool's stateless filter on ETC: the config with every configured ETC fork active, at the latest configured
+    // block fork (spec 032 T052; it was the config at olympia-block-number, the 10^18 sentinel on these chains, until
+    // slice 5). That its intrinsic gas is the interim's is pinned by StatelessFilterConfiguredForksSpec.
     chains.filter(_._2.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC).foreach { case (name, c) =>
       given BlockchainConfig = c
       withClue(s"$name: ") {
+        val latest = com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks(c).maxOption.getOrElse(BigInt(0))
         normalised(SignedTransactionWithSender.admissionRules(Timestamp(0L)).config) shouldBe
-          normalised(EvmConfig.forBlock(c.forkBlockNumbers.olympiaBlockNumber, c))
+          normalised(EvmConfig.forBlock(latest, Timestamp(0L), c))
         SignedTransactionWithSender.admissionRules(Timestamp(0L)).eip7623Floor shouldBe false
       }
     }
+  }
+
+  "The hive fork shapes" should "reach the fork each is meant to cross, so the sweep over them is not vacuous" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def at(name: String, n: BigInt, ts: Long): EvmConfig =
+      EvmConfig.forBlock(n, Timestamp(ts), chains.toMap.apply(name))
+    at("hive:constantinople@0", 1, 0).eip1283Enabled shouldBe true
+    val osaka = at("hive:osaka@0,no-cancun-prague", 1, 0)
+    (osaka.eip4844PrecompileEnabled, osaka.eip2537Enabled, osaka.eip7951Enabled) shouldBe ((true, true, true))
+    at("hive:prague=osaka@15", 1, 14).eip2537Enabled shouldBe false
+    at("hive:prague=osaka@15", 1, 15).eip7951Enabled shouldBe true
+    at("hive:amsterdam@0", 1, 0).eip2780Enabled shouldBe true
   }
