@@ -1,0 +1,300 @@
+# Research: ETC Bastion, Olympia Zero, Frames and Ethereum Hegotá (spec 031)
+
+Compiled 2026-12-05 for issue #2215. Sections 0–7 are the source memo (ECIPs, EIPs, core-geth); R-decisions at the end
+record what this spec takes from them.
+
+
+Date: 2026-12-05. Read-only research. Sources were read from git clones of the source repositories; the
+clone dates and commits are below. Where something comes from memory or was not checked, it is marked
+**[unverified]**.
+
+## 0. Sources and access
+
+| Source | How read | Snapshot |
+|---|---|---|
+| `ethereumclassic/ECIPs` `_specs/ecip-1130.md`, `ecip-1121.md` | anonymous `git clone --depth 1` (the GitHub API returned 403 for this repo in this session) | default branch, 2026-12-05 |
+| ECIPs PR #592 (two drafts: `_specs/ecip-xxxx(1).md` Olympia Zero, `_specs/ecip-xxxx(2).md` Frames) | `git fetch origin pull/592/head` | head `60de16d`, 2026-12-03 |
+| ECIPs discussion #593 | WebFetch of https://github.com/orgs/ethereumclassic/discussions/593 (small-model summary, **not read verbatim**) | 2026-12-05 |
+| `ethereum/EIPs` EIPS/eip-8141, 8081, 7773, 2780, 7708, 7778, 7928, 7976, 8037, 8038, 8246, 8250, 7906, 8151 | sparse clone, master `2531ce0` (2026-12-05) | |
+| `etclabscore/core-geth` `params/` | sparse clone, master `4720ac3` (2026-11-08) | |
+| fukuii (local) | grep of `/home/user/fukuii` at `323dd72e`, to spot-check claims made in PR #592 | |
+
+**Not accessed:** the GitHub API (PRs, issues, review comments) for ethereumclassic/ECIPs and core-geth (403);
+`ethereum/execution-specs`; the ACDE 250 transcript (Hegotá claims below come second-hand from the PR #592
+draft); ECIPs discussion #575 (Bastion); core-geth issues; `ethereumclassic/core-geth`; core-geth PR #708 (ML-DSA).
+EIPs that were not in the clone (1153, 5656, 6780, 2537, 7823, 7883, 7939, 7951, 2935, 7623, 7702, 7825, 7935)
+are summarised from the ECIP-1130 text, plus memory where marked.
+
+---
+
+## 1. ECIP-1130 "Bastion EVM and Protocol Upgrades"
+
+- File: `_specs/ecip-1130.md` (it is **on master**, not only in a PR). Type Meta, status **Draft**, created
+  2026-06-30. Authors Diego López León (@diega) and Istora Mandiri (@IstoraMandiri). Discussion:
+  https://github.com/orgs/ethereumclassic/discussions/575. Rendered at https://ecips.ethereumclassic.org/ECIPs/ecip-1130
+- Scope: "a subset of" Cancun, Prague and Osaka execution-layer changes.
+- **Activation:** "the following **blocks**": Mordor `TBD`, ETC mainnet `TBD`. Block number. Timestamps are not mentioned.
+- **No ETC-specific parameter changes.** Each EIP is adopted as specified upstream. The Rationale states:
+  "**No fee-market change**: Bastion does not alter base fees, blob fees, or calldata gas".
+
+### Included (8)
+| EIP | One-liner |
+|---|---|
+| 1153 | `TLOAD` 0x5C / `TSTORE` 0x5D: transient storage scoped to one transaction |
+| 5656 | `MCOPY` 0x5E: memory-to-memory copy (memmove semantics) |
+| 6780 | `SELFDESTRUCT` deletes the account only if it was created in the same tx; otherwise it only sends the balance |
+| 2537 | BLS12-381 precompiles (G1/G2 add, MSM, pairing, map-to-curve). **The ECIP text says 0x0B–0x12; the final EIP-2537 has 7 precompiles at 0x0b–0x11** (raised in disc. #593 and in the PR #592 Frames draft; core-geth still has the old 9-precompile draft at 0x0a–0x12) |
+| 7823 | Upper bound of 1024 bytes on each MODEXP input length; above it, all gas is consumed and the call fails |
+| 7883 | MODEXP repricing: minimum 500 gas, higher multiplier for inputs > 32 bytes (a pair with 7823) |
+| 7939 | `CLZ` 0x1E: count leading zero bits (256 for 0), 3 gas |
+| 7951 | `P256VERIFY` precompile at 0x100 (secp256r1), 6900 gas |
+
+### Omitted as not applicable (PoS / blobs / 1559-based)
+4788, 4844, 7516 (Cancun); 6110, 7002, 7251, 7549, 7685, 7691, 7840 (Prague); 7594, 7892, 7918 (Osaka).
+
+### Deferred to a follow-up ECIP
+| EIP | One-liner | Bastion's stated reason |
+|---|---|---|
+| 2935 | Serve historical block hashes from state (system contract, ring buffer of 8191 hashes **[unverified: memory]**) | No stateless roadmap or rollups on ETC |
+| 7623 | Calldata floor cost (10/40 gas per token floor) | Fee-market tuning; needs an ECIP-1017 cost model |
+| 7702 | Set-code tx type **0x04**: an EOA delegates to code via an authorization list | References 1559/BASEFEE, which ETC lacks; the spec is still evolving |
+| 7825 | Per-tx gas cap 2^24 = 16,777,216 | ETC's block gas limit is below the cap, so the cap has no effect |
+| 7935 | Default gas limit 60M (informational) | On ETC, miners set the gas limit |
+
+Context: ECIP-1121 (Olympia "Execution Client Specification Alignment", Draft, 2025-12-14, activation blocks
+TBD) references a superset including 1559, 3198, 2935, 7623, 7702, 7825, 7935, 7910, 7934, 7642 and 7917, so
+fukuii's current "Olympia" gating bundles more than Bastion.
+
+---
+
+## 2. ECIPs PR #592: the two drafts (head `60de16d`, 2026-12-03, both "ECIP-?")
+
+### 2a. "Olympia Zero (Pinned Zero Base Fee)" (Standards Track / Core, Draft; author TBD; discussion #593)
+
+**What it does:** activates EIP-1559 + EIP-3198 as ECIP-1111 would, but with `baseFeePerGas` pinned to zero.
+Fee policy (floor, vault, miner distribution) is deferred to a later fork.
+
+Parameters: `FORK_BLOCK` = TBD ("**Activation by block number, as on every ETC fork**");
+`PINNED_BASE_FEE = 0` ("Fixed. Not a floor."); `ELASTICITY_MULTIPLIER = 1` proposed (2 is the alternative).
+
+Rules (quoted or close paraphrase):
+1. **Header:** for every block with `number >= FORK_BLOCK`, *including the fork block*, `baseFeePerGas`
+   **MUST be present and MUST equal 0**. It MUST NOT be computed from the parent; the 1559 update formula,
+   and in particular the increase rule's 1-wei minimum delta, is not applied. A header with any other
+   value, or **without the field**, is invalid. The same rule applies to producing and validating.
+2. `BASEFEE` returns 0.
+3. **Tx validity:** as 1559 with base fee 0. Type 2 requires `maxFeePerGas >= maxPriorityFeePerGas`;
+   `maxFeePerGas >= baseFee` always holds. **Types 0 and 1 remain valid.** The balance check is unchanged
+   from 1559. (Type 4 / 7702 is not activated by this ECIP; it only removes 7702's "needs 1559" blocker.)
+4. **Fee payment:** effective price = `min(maxFeePerGas, maxPriorityFeePerGas)` for type 2 and `gasPrice`
+   for types 0/1; all of it goes to the coinbase as today.
+5. **No credit:** implementations MUST NOT require `SOVEREIGNTY_VAULT` (ECIP-1111) to be configured, and
+   MUST NOT fail when it is absent; any ECIP-1111 credit step is a no-op while base fee is 0.
+6. **Gas limit / elasticity:** with multiplier 1, nothing changes: target = limit, and the usual
+   parent ± parent/1024 bound applies at the fork block. With multiplier 2, the fork block validates against
+   2 × parent limit (London behaviour) and target = limit/2. Either way the target does not affect the fee.
+
+Test vectors (12) include: fork block → 0; parent 0 with gasUsed > target → **0, not 1 wei** ("the one that
+separates a correct implementation from a floor of zero"); header with baseFee=1 → invalid; header missing
+the field → invalid; type-2 10 gwei/2 gwei → effective 2 gwei; `BASEFEE` → 0; vault unset → block processes;
+priority > max → invalid; fork-block gas limit under each multiplier.
+
+Relationship to ECIP-1111: Olympia Zero takes 1111's place; 1111's computation, floor and vault activate at a later
+fork as a step change from 0 (`max(eip1559BaseFee(parent), MIN_BASE_FEE)` gives `MIN_BASE_FEE` on its first
+block). Precedent cited: BNB Chain BEP-226 (base fee fixed at 0).
+
+**fukuii findings in the draft (checked by the draft authors at fukuii `staging` `963ca12f`; I spot-checked at `323dd72e`):**
+- `BaseFeeCalculator.InitialBaseFee = 1 gwei` hard-coded, with no pinned mode. **Confirmed**
+  (`src/main/scala/com/chipprbots/ethereum/consensus/eip1559/BaseFeeCalculator.scala:12`).
+- The increase branch uses `.max(1)` with no floor clamp, and the floor (`baseFeeFloor`) applies only on the
+  decrease path. **Confirmed** (lines 38, 51).
+- `BlockRewards.creditBaseFeeToTreasury` throws "OLYMPIA SAFETY: treasury address is zero", which would halt
+  ETC at the fork block under Olympia Zero. **Confirmed** (`ledger/BlockRewards.scala:105`).
+- The vault credit is per block where ECIP-1111 requires per tx; it is inert at 0. Not checked.
+- ETC/Mordor have no one-time gas-limit doubling at Olympia, which matches multiplier 1. Not checked.
+
+core-geth (per draft): `EIP1559FBlock` / `EIP3198FBlock` exist but are unset for ETC and Mordor. `CalcBaseFee` is
+upstream's (1 gwei initial, `max(…,1)`). The elasticity multiplier is a process-wide global (`SetElasticityMultiplier`
+is a no-op). There is no fee collector, so the base fee is burned.
+
+### 2b. "Frame Transactions and a Post-Quantum Account Path" (Meta, Draft; Cody Burns; "WIP … to be updated by etc core devs")
+
+Requires: 1130 and Olympia Zero. Proposed fork sequence:
+
+| # | Fork | Carries |
+|---|---|---|
+| 1 | **Olympia Zero** (alone or with Bastion) | 1559 + 3198, base fee pinned 0 |
+| 2 | **Bastion** | 1153, 5656, 6780, 2537, 7823, 7883, 7939, 7951; **proposed additions 7623 and 7825**; **7702 if Olympia Zero rides Bastion** |
+| 3 | **"Frames fork"** | MUST: Olympia Zero and 7702 if not already active; Amsterdam execution set **2780, 7708, 7778, 7928, 7976, 8037, 8038 (+8246 if not earlier)**; **EIP-8141 in the version Ethereum activates in Hegotá**; Ethereum's account-level ECDSA-retirement mechanism ("set-code-from" on devnet, i.e. EIP-8298 SETCODEFROM, which is Considered in the Hegotá meta). MAY: 8250 (keyed nonces) and 7906 (assertions) if Ethereum ships them. MUST NOT: 7805 FOCIL, 7732 ePBS, 7843 SLOTNUM, 8272 recent roots, 4844, 7594 and blob/DA EIPs, any global ECDSA disablement (8151 only if opt-in) |
+
+Activation: "at one **block number** on each ETC network". Mordor TBD (after Ethereum testnets run Hegotá);
+mainnet TBD (after Ethereum mainnet activates Hegotá).
+
+**ETC profile of EIP-8141** (constrains values, not format; the type byte, RLP, opcodes, constants and sighash are identical to Ethereum's):
+1. `blob_versioned_hashes` MUST be empty (non-empty → invalid tx); the blob terms are 0.
+2. Fees: no ETC rule. With base fee 0, `required_max_fee = 0`, `max_fee` caps only the tip, and everything goes to the coinbase.
+   `BASEFEE` / `BLOBBASEFEE` → 0. EIP-8037's 2-D gas limits apply, but its base-fee update is inert (MUST NOT be computed).
+3. Chain ID 61 / 63.
+4. EIP-3607 is enforced for all non-frame types and waived for frame txs (as 8141 says).
+5. Nonce layout: follow Ethereum exactly (8141's single `nonce`, or 8250's `nonce_keys, nonce_seq`, or a dormant `nonce_keys`).
+6. 7708 logs use the 4788 `SYSTEM_ADDRESS` (0xff…fe) as the emitter only; 4788 itself is not adopted.
+7. `EXPIRY_VERIFIER` keyless deployment: a pre-EIP-155 type-0 tx (gasPrice 0xe8d4a51000 = 1000 gwei, gas 250,000),
+   which replays on ETC at the same address; its sender needs about 0.25 ETC of funding. The final ECIP must name the funder or specify an irregular state change.
+8. No opcode or address collisions: `APPROVE` 0xaa, 0xb0–0xb5, `ENTRY_POINT` = address 0xaa vs ETC precompiles 0x01–0x09, BLS, 0x100.
+9. The mempool VERIFY-frame opcode bans stay unchanged, even where the values are constant on ETC.
+10. EIP-7928 BALs are built by mining pools.
+
+**ECDSA retirement:** opt-in, per account, in Ethereum's final form; protocol-wide disablement (e.g. 8151 as a global rule) is excluded.
+
+Draft's Hegotá status (claims of what was said at ACDE 250, 2026-12-03; **unverified, transcript not read**): Glamsterdam on Hoodi Dec 15, mainnet penciled in for 2027-01-26; FOCIL to be removed from Hegotá; direction is a minimal PQ fork built on "devnet 3"; companions (keyed nonces, assertions, recent roots) may be postponed; 8141 may be slimmed; set-code-from is the biggest open question; final scope decision at ACDE around 2026-12-17; timing views range from Mar–Apr to May–Jul 2027.
+
+Draft's implementation note on fukuii: the Amsterdam EIPs exist behind timestamp checks (says 48 `isAmsterdam` call sites), so ETC needs a block-number path. 8141 and ECDSA retirement are absent, as is 3607 "by name".
+
+### 2c. Discussion #593 (ML-DSA), from a summary, not verbatim
+- Opened by realcodywburns on 2026-12-03 as "A post-quantum path for ETC" (since retitled "Post-Quantum Path for ETC"); it links PR #592.
+- GravityLabLLC proposes an **ML-DSA verification precompile** (core-geth PR #708), for ordinary contract calls and complementary to frames, and suggests bundling it as "Elysium".
+- realcodywburns points out that **EIP-8355** (VERIFY_MLDSA65, address **0x13**) uses the same format as #708 (whose 0x0101 address is in EIP-7587's reserved rollup range). EIP-8051 (ML-DSA-44) is a different design. He asks for NIST ACVP and Wycheproof vectors and notes that fukuii can use Bouncy Castle. No gas cost is stated. (Note: the Hegotá meta lists **EIP-8355 as Declined for Inclusion** on Ethereum.)
+- IstoraMandiri: earlier Olympia debate "less relevant"; he promised a PQ pathway proposal and an updated ECIP-1120 "next week", suggested a single fork or smaller bundle with 1559 possibly deferred, and stressed client diversity.
+- **EIP-6122 (timestamp-based fork IDs)** was suggested in the thread "for predictable activation" (see §6).
+
+---
+
+## 3. Hegotá: meta EIP-8081
+
+`EIPS/eip-8081.md`, "Hardfork Meta - Hegotá", Draft, created 2025-11-11, last changed 2026-10-20 (`25b1952`).
+Activation table empty (Sepolia, Hoodi, Mainnet all blank). It is **stale relative to the FOCIL news above**.
+
+- **Scheduled for Inclusion:** EIP-7805 (FOCIL), **EIP-8141 (Frame Transaction)**.
+- **Considered for Inclusion:** 3298, 4758 (deactivate SELFDESTRUCT), 5920 (PAY), 7668 (remove blooms), 7709,
+  7906 (assertions), 7979, 8015, 8077, 8116, 8131, 8151 (account-code-restricted ecRecover), 8163, 8198,
+  8250 (keyed nonces), 8253, 8272 (recent roots), 8279 (BAL byte floor), **8298 (SETCODEFROM)**, 8360 (TCREATE).
+- Proposed: 7907, 8142, 8148, 8173, 8205, 8365, 8368, 8369, 8372, 8383.
+- Declined (selected): 7645, 7819 (SETDELEGATE), 7851, 7862, **8355 (ML-DSA precompiles)**, 8200.
+
+### EIP-8141 "Frame Transaction"
+Status **Draft**, Core; created 2026-01-29; authors Vitalik Buterin, lightclient, Felix Lange, Yoav Weiss et al.;
+discussion https://ethereum-magicians.org/t/frame-transaction/27617. **Last commit touching the file: 2026-11-01
+(`dc5d5fa`, "Transaction nonce check boundary")**, as of EIPs master 2026-12-05.
+`requires: 1559, 2718, 2780, 3529, 3607, 4844, 7594, 7702, 7708, 7778, 7825, 7976, 8037`.
+
+- **Type byte:** `FRAME_TX_TYPE = 0x06`.
+- **Payload:** `rlp([chain_id, nonce, sender, frames, signatures, fees, blob_versioned_hashes])`
+  - `frames = [[mode, flags, target, limits, value, data], ...]`, `limits = [execution, state]`
+  - `signatures = [[scheme, signer, msg, signature], ...]`
+  - `fees = [max_fee, max_priority_fee_per_gas]`. Note that `max_fee` is a **total wei budget**, not a per-gas cap.
+- **Constants:** intrinsic 12,000; per-frame 475; `ENTRY_POINT = address(0xaa)`;
+  `EXPIRY_VERIFIER = 0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf`; `MAX_FRAMES = 64`. Reused constants:
+  `TX_MAX_GAS_LIMIT` 2^24 (7825), `TX_VALUE_COST` 6000 (2780), `CPSB` 1530 and `STATE_BYTES_PER_NEW_ACCOUNT` 120 (8037),
+  token costs 4/16 (7976), `MAX_REFUND_QUOTIENT` 5.
+- **Modes:** 0 `DEFAULT` (caller = ENTRY_POINT), 1 `VERIFY` (runs as STATICCALL; a revert or halt makes the **tx invalid**;
+  only APPROVE may change context), 2 `SENDER` (caller = tx.sender; requires `sender_approved`, else tx invalid).
+  `value` must be 0 except in SENDER mode. `ORIGIN` returns the frame's caller at all depths.
+- **Flags:** bits 0–1 = approval scope allowed; bit 2 = `ATOMIC_BATCH_FLAG` (0x4, not on VERIFY, not on the last frame;
+  frames in a batch cannot approve); `flags < 8`. A skipped-frame receipt status is **0x2**.
+- **Signatures (validated before any frame runs; any invalid → tx invalid):** scheme 0x0 `ARBITRARY`
+  (100 gas, signer must be empty, bytes readable via SIGDATACOPY, validated by account code), 0x1 `SECP256K1`
+  (2800 gas, `v‖r‖s` 65 bytes, v ∈ {0,1}, low-s), 0x2 `P256` (6700 gas, `r‖s‖qx‖qy`, low-s, signer =
+  keccak(qx‖qy)[12:], verified via P256VERIFY); 0x3–0xff reserved. `msg` empty = canonical sighash, or an explicit
+  non-zero 32-byte digest. Sighash = `keccak(0x06 ‖ rlp(tx))` with each empty-`msg` signature's bytes replaced
+  by their length. Ecrecover/P256VERIFY used here are **not** recorded in the BAL.
+- **Default code** (target has an empty code hash, no 7702 delegation): a VERIFY frame looks for a SECP256K1 signature
+  (index 0 if the scope includes execution, else index 1) from the target over the sighash, then `APPROVE(scope)`;
+  in SENDER/DEFAULT mode it behaves as empty code. This is how existing EOAs use frames. A 7702-delegated target runs its delegated code.
+- **New opcodes:**
+  | Op | Name | Gas |
+  |---|---|---|
+  | 0xaa | `APPROVE(offset, length, scope)` | memory expansion only (RETURN semantics); +state gas 120×1530 if it creates the sender |
+  | 0xb0 | `TXPARAM(param)` | 2 |
+  | 0xb1 | `FRAMEDATALOAD(offset, frameIndex)` | 3 |
+  | 0xb2 | `FRAMEDATACOPY` | as CALLDATACOPY (3 + copy + memory) |
+  | 0xb3 | `FRAMEPARAM(frameIndex, param)` | 2 |
+  | 0xb4 | `SIGPARAM(sigIndex, param)` | 2 |
+  | 0xb5 | `SIGDATACOPY` (ARBITRARY only) | as CALLDATACOPY |
+  All of them halt exceptionally outside a frame tx. APPROVE scopes: 0x1 PAYMENT, 0x2 EXECUTION, 0x3 both. PAYMENT
+  requires `sender_approved`, increments the sender nonce, sets `payer` and collects `max_cost` up front.
+  No payer after all frames → tx invalid.
+- **Gas accounting:** two dimensions (EIP-8037) with explicit per-frame budgets (the reservoir model is not used).
+  `frame_tx_intrinsic_gas = 12000 + 475·frames + calldata(frame data) + signature data + signature verification + 6000·value frames to a non-sender`.
+  `max_gas = max(standard_gas_limit, calldata_floor_gas + Σstate)`. Fee: `required_max_fee = max_gas·base_fee + blob_gas·blob_base_fee`;
+  invalid if `max_fee < required_max_fee`. `GASPRICE = base_fee + max_priority_fee // max_gas`. Refunds: a
+  tx-scoped counter capped at 1/5; floor per 7976. The block counts execution gas **pre-refund** (7778) and state
+  gas net. Inclusion requires that each dimension's worst case fits the remaining block capacity. The base fee is burned and the tip goes to the coinbase.
+  Execution gas is capped by 7825: `max(intrinsic + Σexecution, floor) <= 2^24`.
+- **Receipt:** `[cumulative_gas_used, payer, [[status, [exec_used, state_used], logs], ...]]`, with **no tx-level status**.
+  Logs (for bloom and indexing) are the frame logs concatenated in order. The wire `Receipts` message adds tx-type in front.
+- **Mempool:** public pool only for the validation prefixes `[self_verify]`, `[deploy, self_verify]`, `[only_verify, pay]`
+  and `[deploy, only_verify, pay]` (an optional leading `expiry_verify` is ignored); `MAX_VERIFY_GAS` 100k,
+  `MAX_VERIFY_STATE_GAS` 500k; ERC-7562-style banned opcodes (GASPRICE, BLOCKHASH, COINBASE, TIMESTAMP except
+  the expiry verifier, NUMBER, PREVRANDAO, GASLIMIT, BASEFEE, BLOBBASEFEE, SLOTNUM, GAS unless followed by CALL,
+  CREATE/CREATE2/SETDELEGATE except in the deploy frame, BALANCE, SELFBALANCE, SSTORE, SELFDESTRUCT, INVALID);
+  SLOAD only of sender storage. A canonical paymaster is recognised by code match with balance reservation;
+  a non-canonical paymaster may have at most 1 pending tx; at most one pending tx per sender, keyed `(sender, nonce)`;
+  replacement needs +10% on both fee fields; eviction and revalidation rules apply.
+- **4844/7594 dependence:** blobs are optional; with blobs, the tx follows 4844 (blob fee paid out of `max_fee`, burned)
+  and is gossiped in the 7594 cell-proof wrapper. Without blobs, it is a plain payload.
+- **7702 interaction:** no authorization list (deliberately ECDSA-free); a delegated target runs delegated code;
+  3607 is waived only for frame txs (other types still require empty code or a delegation indicator).
+- Companions: **8250** (Draft, last changed 2026-11-28) replaces `nonce` with `(nonce_keys, nonce_seq)`, with a
+  `NONCE_MANAGER` system contract; **7906** (Draft) adds an `ASSERT` frame mode with `TXTRACE`/`EVENTDATACOPY`;
+  **8151** (Draft) makes ecRecover return empty when the recovered account has non-delegation code.
+
+---
+
+## 4. Amsterdam (Glamsterdam) execution set
+
+**EIP-7773** "Hardfork Meta - Glamsterdam": status **Last Call (deadline 2026-12-31)**, moved 2026-11-30. Activation
+table: **Sepolia epoch 353024 / timestamp 1791294816 (2026-10-06 13:53:36 UTC)**; Hoodi and Mainnet blank.
+Scheduled for Inclusion: 2780, 7495, 7688, 7708, 7732, 7778, 7843, 7916, 7928, 7954, 7976, 7981, 7997, 8024, 8037,
+8038, 8045, 8061, 8246, 8282 (networking: 7975, 8070, 8136, 8159, 8189). The EIPs below are all **Last Call**.
+
+| EIP | One-liner |
+|---|---|
+| 2780 | Resource-based intrinsic gas: splits the flat 21,000 into primitives (a transfer to an existing account stays 21,000; new-account and 7702 costs are charged at runtime; running out of runtime gas means the tx is included with execution skipped) |
+| 7708 | Every nonzero ETH transfer (tx, CALL, SELFDESTRUCT, CREATE) emits an ERC-20-shaped `Transfer` LOG3 from `0xff…fe` |
+| 7778 | Refunds still lower the user's cost, but no longer reduce the gas counted toward the block gas limit |
+| 7928 | Block-level access lists: the header gains `block_access_list_hash` (keccak of the RLP BAL; empty = `0x1dcc…9347`); a mismatch makes the block invalid |
+| 7976 | Calldata floor raised from 10/40 to 64/64 gas per byte (requires 7623) |
+| 8037 | State-creation gas increase plus a separate **state-gas dimension**: `CPSB = 1530` (calibrated for 120 GiB/yr growth at a **150M** reference gas limit); block `gas_used = max(execution, state)`; the base-fee update uses the bottleneck dimension |
+| 8038 | State-access repricing: higher cold account access, explicit `ACCOUNT_WRITE`/`STORAGE_WRITE` surcharges, EXTCODESIZE/EXTCODECOPY charged a second read |
+| 8246 | Removes the remaining SELFDESTRUCT ETH burn cases (balance preserved; code, storage and nonce still cleared) |
+
+ETC concern (my inference, not stated in a source): 8037's CPSB is tuned for a 150M gas limit. On ETC (around 8M) the
+same constant prices state creation very high relative to block capacity. The PR #592 Frames draft requires ETC to copy
+Ethereum's constants unchanged.
+
+---
+
+## 5. Bastion EIP one-liners: see §1 tables.
+
+---
+
+## 6. Timestamp vs block-number activation for ETC
+
+- **Every ETC source read says block number.** ECIP-1130 "proposes the following blocks"; Olympia Zero `FORK_BLOCK`
+  is "Activation by block number, as on every ETC fork"; the Frames draft activates "at one block number on each ETC network".
+- **core-geth** (`etclabscore/core-geth` master `4720ac3`): the chain config carries **both** per-EIP `…FTime *uint64`
+  (Shanghai/Cancun, for ETH chains) **and** "Shanghai/Cancun with block activations" `…FBlock *big.Int` fields
+  (`params/types/coregeth/chain_config.go` ~L222–245). `config_classic.go` uses only FBlock (e.g. Spiral
+  `EIP3651FBlock/EIP3855FBlock/EIP3860FBlock/EIP6049FBlock = 19_250_000`). So the machinery could express a
+  timestamp-activated ETC fork, but no ETC or Mordor config does, and no ECIP says ETC should.
+- The only pointer toward timestamps: in discussion #593 someone suggested **EIP-6122 (timestamp-based fork IDs)** "for
+  predictable activation" (summary only; not a proposal). A web search found no ECIP proposing timestamp activation.
+  core-geth issues were **not searched** (API 403).
+- Implication for fukuii: ETC follows `forBlock()`. Reusing the ETH Amsterdam code (gated on `isAmsterdam` timestamps) for ETC needs a block-number activation path, as the PR #592 draft itself says.
+
+---
+
+## 7. Discrepancies and open items to carry into the spec
+
+1. BLS address range: ECIP-1130 says 0x0B–0x12, while final EIP-2537 uses 0x0b–0x11. Follow the EIP, and flag it upstream.
+2. Bastion as merged is "no fee-market change", but the PR #592 Frames draft proposes adding 7623, 7825 (and 7702) to Bastion.
+   This conflicts with ECIP-1130 and needs its authors' agreement. The two specs are unresolved.
+3. Olympia Zero vs fukuii's current Olympia: fukuii's single Olympia block enables 1559 (1 gwei floor plus vault credit), 7702, BLS,
+   P256VERIFY, 7825, 7623 and more (ECIP-1121 set). Bastion and Olympia Zero would require **unbundling** into separate fork entries.
+   The "OLYMPIA SAFETY" throw would halt the chain under Olympia Zero.
+4. Elasticity multiplier 1 vs 2: open (draft proposes 1).
+5. EIP-8141 is Draft and may be slimmed. Its nonce layout depends on 8250's fate, and the ECDSA-retirement mechanism (8298 SETCODEFROM or a simpler one) is undecided.
+   The Frames ECIP binds ETC to "the version Ethereum activates", which is unknown until roughly ACDE 2026-12-17.
+6. EIP-8081 still lists FOCIL as Scheduled. The FOCIL removal comes only from the draft's account of ACDE 250 and is **unverified**.
+7. The PR #592 draft's statement "GASPRICE returns max_priority_fee // max_gas" matches the EIP formula `base_fee + max_priority_fee // max_gas` only because base fee = 0.
+8. EXPIRY_VERIFIER on ETC: the deploy tx is pre-EIP-155, so it replays, but the sender needs ~0.25 ETC; the funder or an irregular state change is unresolved.
