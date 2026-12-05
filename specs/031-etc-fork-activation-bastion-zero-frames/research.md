@@ -298,3 +298,56 @@ Ethereum's constants unchanged.
 6. EIP-8081 still lists FOCIL as Scheduled. The FOCIL removal comes only from the draft's account of ACDE 250 and is **unverified**.
 7. The PR #592 draft's statement "GASPRICE returns max_priority_fee // max_gas" matches the EIP formula `base_fee + max_priority_fee // max_gas` only because base fee = 0.
 8. EXPIRY_VERIFIER on ETC: the deploy tx is pre-EIP-155, so it replays, but the sender needs ~0.25 ETC; the funder or an irregular state change is unresolved.
+
+---
+
+## 8. Gate map (fukuii at `323dd72e`)
+
+Every ETC Olympia gate is `number >= olympiaBlockNumber` (P2) or `etcForkForBlockNumber(n) >= EtcForks.Olympia` (P1);
+nothing on the ETC path reads a timestamp. Paths under `src/main/scala/com/chipprbots/ethereum/`.
+
+| EIP / rule | Sites | Predicate |
+| --- | --- | --- |
+| Opcodes 1153, 5656, 3198, 7939; 6780; 7702 | `vm/EvmConfig.scala:80-112` (ladder, Olympia priority 17), `:238-244` `OlympiaConfigBuilder`; `vm/OpCode.scala:177` `EtcOlympiaOpCodes` | P2 via ladder |
+| 1559 base fee | `consensus/eip1559/BaseFeeCalculator.scala:26,38,51` (1 gwei initial, `.max(1)` increase) | P2 on parent |
+| 1559 header / elasticity | `consensus/validators/BlockHeaderValidatorSkeleton.scala:255-262,294-316,326`; `consensus/engine/EngineApiService.scala:730-735,1714-1717` | P2 |
+| Miner template | `consensus/blocks/BlockGeneratorSkeleton.scala:87,159,216` | P2 |
+| Vault credit (ECIP-1111) | `ledger/BlockRewards.scala:49,94-119` ("OLYMPIA SAFETY" throw at :105) | P2 |
+| Tx types 2, 4 | `consensus/validators/std/StdSignedTransactionValidator.scala:85-104`; `transactions/TxAdmission.scala:60,64,74,76,282-288` | P2 |
+| 7825 gas cap | `StdSignedTransactionValidator.scala:458-511`; `TxAdmission.scala:360-371`; `jsonrpc/CallTxBuilder.scala:78-83` | !isEth && P2, or Osaka |
+| 7623 floor | `ledger/BlockPreparator.scala:1363-1366` (single predicate, used at 7 sites) | Prague, or ETC && P2 |
+| 2935 | `ledger/BlockExecution.scala:1265-1275`; `jsonrpc/EthInfoService.scala:386,400` | Prague, or ETC && P2 |
+| 2537, 7951 | `vm/PrecompiledContracts.scala:49,101,196,207-212`; `vm/NativeBackends.scala:104-108` | Osaka, or P1 && !isEth |
+| 7823, 7883 | `vm/PrecompiledContracts.scala:348-357,410-435` | Osaka, or P1 && !isEth |
+| MESS reactivation | `utils/BlockchainConfig.scala:420-421` falls back to `olympia-block-number` | block |
+| Stateless filter | `domain/SignedTransaction.scala:665-701` builds `forBlock(olympiaBlockNumber)` | proxy |
+| Fork id | `forkid/ForkId.scala:81-93` 10^18 sentinel as ETC `next` | — |
+
+`olympiaBlockNumber` doubles as **London** on ETH: eth-chain.conf (12965000), sepolia/hoodi/plataberget (0), hive
+(`hive/fukuii/fukuii.sh:159` maps `HIVE_FORK_LONDON`); `EvmConfig.scala:83` picks `LondonConfigBuilder` when
+`spiral > olympia`.
+
+Amsterdam (ETH) gates: ~45 direct `isAmsterdamTimestamp` calls in `src/main`, plus the `amsterdamEnabled` EvmConfig flag
+(OpCode, VM, ProgramContext, BlockPreparator, SignedTransaction, StxLedger, BlockExecution). Direct calls that bypass the
+flag and would need a per-EIP predicate for ETC: `BlockPreparator.scala:461,731`; `BlockExecution.scala:238,310,376`
+(7928); `StdSignedTransactionValidator.scala:473,566`; `StdValidators.scala:151` (7778); `SignedTransaction.scala:644,698`;
+`BlockExecution.scala:1176` (mixes 4788 with 2935 and BAL index 0); `BlockHeader.scala:176-177` and
+`BlockHeaderValidatorSkeleton.scala:296` (header shape).
+
+## 9. Specialist reviews (2026-12-05)
+
+**forge (ETC):** the design is sound on PoW if every gate reads the header's own (number, timestamp) and parent-boundary
+rules read the parent's pair. Findings adopted: drop the 10^18 sentinel once any ETC timestamp fork is configured
+(Critical; FR-004); `EvmConfig.forBlock`'s single-winner ladder cannot express two independent forks, so compose
+overlays (FR-006); separate London from Olympia with `london-block-number` and an `isFeeMarketActive` seam (FR-008);
+miners must pick the timestamp before the gates; the pending-block proxy is (head.number + 1, head.timestamp). There is
+no go-ethereum precedent for ethash plus a time fork (geth's ethash refuses Shanghai/Cancun); the uncle rule is a
+derivation (Q6). core-geth carries per-EIP `*FTime` fields for ETH compatibility but no ETC config uses them.
+
+**beacon (ETH):** `hegota-timestamp` must land as one dormant change (ForkTimestamps, fork id slot, EVM overlay,
+BlobSchedule inheritance, `latestConfiguredForkRules`) before 8141 code; Engine API windows wait for execution-apis.
+`amsterdamEnabled` is too coarse for ETC (it also enables 7954, 7981, SLOTNUM and EIP-8024): split per EIP (FR-009).
+8141's hard parts: `SignedTransaction` assumes an outer ECDSA signature (a core-domain sweep), the receipt shape is new,
+the frame loop bypasses the 8037 reservoir, and the mempool is a new subsystem (land last). spec 009's T059 (8037
+reservoir across precompiles, #1437) bears on 8141's gas model; T061–T068's boxes look stale against the code. beacon
+would refuse ETC timestamp activation without forge's sign-off; forge's conditions are recorded above (spec Q8).

@@ -1,0 +1,70 @@
+# Tasks: spec 031 — ETC fork activation by block or timestamp, Bastion and Olympia Zero, Frames / Hegotá
+
+Routing: ETC consensus slices → `forge` before and after; ETH slices → `beacon`; fork-id changes → `herald` review;
+every slice → `eye` (compile-all, the named suites, the vectors that must not move).
+
+## Phase 0: Tracking
+
+- [ ] T000 Add backlog items per slice (`backlog.py add --issue 2215`) and claim slice 1's; the PR bodies carry `Backlog: B-xxx`
+- [ ] T001 Get the user's answers to Q1–Q8 in spec.md § Clarifications; record them in a `### Session` block
+
+## Phase 1: Slice 1 — activation type, schedule, fork id (inert; FR-001–FR-004, FR-010)
+
+- [x] T010 `ForkActivation` (`AtBlock` / `AtTimestamp`, `isActive`, `activatesAt`) and `EtcForkSchedule` in `src/main/scala/com/chipprbots/ethereum/utils/EtcForkSchedule.scala`
+- [x] T011 Parse `{bastion,olympia-zero,frames}-{block-number,timestamp}` in `BlockchainConfig.fromRawConfig`; validation per FR-003 (both keys, ETH chain, kind mixing, Frames requirements and order)
+- [x] T012 Fork id: schedule block activations in `gatherBlockForks`, timestamp activations in `gatherTimestampForks`; Olympia sentinel only while the schedule is empty (Q1 (b))
+- [x] T013 `EtcForkScheduleSpec`: parsing, every rejection, all orderings × kinds, fork-id vectors computed independently by CRC32, shipped configs empty
+- [x] T014 Run `*EtcForkScheduleSpec* *ForkIdSpec* *ForkIdCoreGethVectorsSpec* *NetworkForkIdFilteringSpec* *ChainConfigMatrixSpec*` — 68/0 on 2026-12-05
+- [ ] T015 herald review of the fork-id change; Q1 (a) as a one-line follow-up if chosen
+
+## Phase 2: Slice 2 — London disentangled (FR-008; hive and EEST must not move)
+
+- [ ] T020 `london-block-number` → `ForkBlockNumbers.londonBlockNumber`; `olympia-block-number` read as a deprecated ETH alias; set it in eth, sepolia, hoodi, plataberget, hive, ephemery chain confs
+- [ ] T021 `hive/fukuii/fukuii.sh:159` and `hive/test-local.sh:70` map `HIVE_FORK_LONDON` to the new key
+- [ ] T022 `BlockchainConfig.isFeeMarketActive(number, timestamp)`; route base fee, header field presence, type-2 admission, miner template, refund quotient through it
+- [ ] T023 `EvmConfig.scala:83`'s `spiral > olympia` becomes an explicit `networkType` branch
+- [ ] T024 Inertness oracles: hive rpc-compat (40/247) and graphql (2/52) unmoved in either direction; EEST unchanged
+
+## Phase 3: Slice 3 — per-EIP flags (FR-006, FR-009; byte-identical)
+
+- [ ] T030 Per-EIP booleans on `EvmConfig` for the ETC/ETH-divergent EIPs (plan D4); ETH overlay sets them as today
+- [ ] T031 ETC composition Spiral → +Bastion → +Zero → +Frames from `etcForkSchedule` with (number, timestamp); `forBlock(number)` callers that read fork-dependent fields move to the timestamp overload (forge § 2: `BlockPreparator.scala:668`, `SignedTransaction.scala:665-701`, `NativeBackends.scala:105`, `GenesisDataLoader.scala:369`)
+- [ ] T032 Opcode and precompile code reads `state.config` flags instead of `etcForkForBlockNumber` (`OpCode.scala:257,858,907`, `PrecompiledContracts.scala:196,248,348`)
+- [ ] T033 Split `amsterdamEnabled` into 2780/7708/7778/7928/7954/7976/7981/8037/8038/8246/7843/8024 flags; Amsterdam EEST and state vectors byte-identical
+- [ ] T034 `testEssential` once at the end of the slice
+
+## Phase 4: Slice 4 — Bastion and Zero gates (`dev/bastion-zero`)
+
+- [ ] T040 Bastion: 1153, 5656, 6780, 2537 (EIP-2537 final addresses 0x0b–0x11), 7823, 7883, 7939, 7951 on `bastion`
+- [ ] T041 Zero: `BaseFeeCalculator` pinned 0 (never computed, no 1-wei increase), header field required and = 0, BASEFEE 0, no treasury credit and no "OLYMPIA SAFETY" throw, type-2 admission, elasticity per Q4
+- [ ] T042 Q2 EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910) never active on ETC until assigned; Q3 MESS reactivation per the answer
+- [ ] T043 Matrix spec: {Bastion only, Zero only, B→Z, Z→B, same block} × {block, timestamp}; PR #592's 12 Olympia Zero vectors
+- [ ] T044 Sibling blocks straddling a timestamp activation, and a reorg across it (forge § 1); ommer rule per Q6
+- [ ] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
+
+## Phase 5: Slice 5 — pool, miner, RPC
+
+- [ ] T050 Pending-block proxy (head.number + 1, head.timestamp) in `TxAdmission`, `TxDefaults`, `CallTxBuilder`, `EthBlocksService`, `EthSimulateService`
+- [ ] T051 Miner picks the timestamp before the gates (`BlockGeneratorSkeleton.scala:87,159`)
+- [ ] T052 Stateless filter: "all configured ETC forks" instead of `forBlock(olympiaBlock)`
+
+## Phase 6: Slice 6 — retire Olympia
+
+- [ ] T060 Delete `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*Enabled(etcFork)` after a zero-use grep (dead-code-review.md)
+
+## Phase 7: Slice 7 — ETH `hegota-timestamp` (FR-012; dormant)
+
+- [ ] T070 ForkTimestamps field and key, fork id slot, EVM overlay, BlobSchedule inheritance (check go-ethereum's order vs BPO3–5), `latestConfiguredForkRules`, eth_config, ChainFacts
+- [ ] T071 Fork-id checksum test with a synthetic Hegotá timestamp
+
+## Phase 8: Slice 8 — EIP-8141 (after ACDE ~2026-12-17; `dev/frames-hegota`)
+
+- [ ] T080 Pin the EIP-8141 commit in research.md; re-read 8250 for the nonce field
+- [ ] T081 Signature ADT sweep (`SignedTransaction` with no outer ECDSA signature) + Type06 RLP + sighash, round-trip vectors
+- [ ] T082 Frame receipt type; receipts root, bloom, RPC, eth/69 encoding, storage
+- [ ] T083 Opcodes 0xaa, 0xb0–0xb5; frame context in `ProgramContext`; APPROVE in `ProgramResult`; default account code
+- [ ] T084 Frame execution loop in `BlockPreparator` (per-frame budgets, atomic batches, payer, refunds, 7976 floor)
+- [ ] T085 Block-only validation against EEST frame-tx fixtures
+- [ ] T086 ETC profile on Frames: empty blobs, base fee 0, 3607 waiver for type 6 only; ETC header variant per Q7
+- [ ] T087 Engine API windows once execution-apis defines Hegotá's methods
+- [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules
