@@ -841,8 +841,13 @@ class EthSimulateService(
     // baseFeeFloor. Read from the parent's header instead, the activation block had no base fee on either chain, and an
     // inline copy of the update gave it zero on ETH (B-180 on ETC, B-519 on ETH). Without validation it is zero, as
     // go-ethereum's simulator sets it.
-    // The uint64 narrowing is the representation, as for `ts` below.
-    val feeMarket = blockchainConfig.isFeeMarketActive(number.value, Timestamp(timestamp.toLong))
+    // `Timestamp` is a uint64 held in a Long, so this narrowing is the representation, not a loss: an override is a
+    // hexutil.Uint64 (decoded to at most 2^64 - 1), and the default is the parent's time + 12, which wraps at 2^64 as
+    // go-ethereum's `prevTimestamp + timestampIncrement` does. Narrowed once, here, before any fork gate reads it: the
+    // fee market's gate (by block number or, on an ETC fork from Bastion on, by timestamp), the header's shape and the
+    // difficulty all read this one value, the block's own (spec 032 FR-005).
+    val ts = Timestamp(timestamp.toLong)
+    val feeMarket = blockchainConfig.isFeeMarketActive(number.value, ts)
     val baseFee = ov.baseFeePerGas.getOrElse(
       if !validation then BigInt(0)
       else BaseFeeCalculator.calcBaseFee(parentHeader, blockchainConfig)
@@ -852,12 +857,8 @@ class EthSimulateService(
     // read.
     val parentBeaconBlockRoot = ov.beaconRoot.getOrElse(ByteString(new Array[Byte](32)))
 
-    // Determine the fork era for the header based on the block's timestamp
+    // Determine the fork era for the header based on the block's timestamp (`ts`, above)
     // This handles both pre-merge blocks and fork boundary crossings
-    // `Timestamp` is a uint64 held in a Long, so this narrowing is the representation, not a loss: an override is a
-    // hexutil.Uint64 (decoded to at most 2^64 - 1), and the default is the parent's time + 12, which wraps at 2^64 as
-    // go-ethereum's `prevTimestamp + timestampIncrement` does.
-    val ts = Timestamp(timestamp.toLong)
     // EIP-4844: simulated block's excessBlobGas derives from parent per spec.
     val simulatedExcessBlobGas =
       val parentExcess = parentHeader.excessBlobGas.getOrElse(BigInt(0))
