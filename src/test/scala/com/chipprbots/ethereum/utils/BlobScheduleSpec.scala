@@ -97,7 +97,10 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
   "the shipped hive chain conf" should "resolve to the pre-#1637 values under any fork schedule hive can set" taggedAs (
     UnitTest
   ) in {
-    val raw = shippedRoot.getConfig("fukuii.blockchains.hive")
+    // London and Shanghai at genesis: go-ethereum CheckConfigForkOrder requires both before any later fork (B-705).
+    val raw = shippedRoot
+      .getConfig("fukuii.blockchains.hive")
+      .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
     shippedChain("hive").blobSchedule shouldBe BlobSchedule.GethDefaults
     // All at genesis, staggered, and the rpc-compat fixture's own schedule.
     val schedules = Seq(
@@ -124,6 +127,8 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
     val c = BlockchainConfig.fromRawConfig(
       shippedRoot
         .getConfig("fukuii.blockchains.hive")
+        .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
+        .withValue("shanghai-timestamp", ConfigValueFactory.fromAnyRef(0L))
         .withValue("cancun-timestamp", ConfigValueFactory.fromAnyRef(0L))
         .withValue("bpo1-timestamp", ConfigValueFactory.fromAnyRef(100L))
         .withValue("blob-schedule.bpo1.target", ConfigValueFactory.fromAnyRef("8"))
@@ -148,7 +153,12 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
 
   // --- validation ---------------------------------------------------------------------------------------------
 
-  private val base: TypesafeConfig = shippedRoot.getConfig("fukuii.blockchains.hive")
+  // London and Shanghai at genesis, as every hive shape with a blob fork has them: go-ethereum CheckConfigForkOrder
+  // refuses a later fork without both (B-705).
+  private val base: TypesafeConfig = shippedRoot
+    .getConfig("fukuii.blockchains.hive")
+    .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
+    .withValue("shanghai-timestamp", ConfigValueFactory.fromAnyRef(0L))
 
   private def load(hocon: String): BlockchainConfig =
     BlockchainConfig.fromRawConfig(
