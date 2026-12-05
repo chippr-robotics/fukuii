@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.DaoForkConfig
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** A block header validator that does everything Ethereum prescribes except from:
   *   - PoW validation
@@ -303,6 +304,25 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
     // Timestamp-gated: no ETC-family config declares an Amsterdam timestamp, so this is false on every ETC chain.
     val isAmsterdam = blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp)
 
+    if blockchainConfig.networkType == NetworkType.ETC then
+      // ETC has no post-merge header shape. Its only fee-market header is the 16-field London shape (HefPostOlympia),
+      // whichever fork brings the fee market (Olympia, or Olympia Zero by block or timestamp); before it, HefEmpty.
+      // core-geth's ethash VerifyHeader rejects any non-nil WithdrawalsHash, BlobGasUsed, ExcessBlobGas,
+      // ParentBeaconRoot or RequestsHash, so accepting a 17/20/21-field header here would split the chain (and a
+      // 17-field one carries a withdrawals root whose withdrawals BlockExecution would credit). The ETH arm below
+      // accepted those shapes wherever the fee market was active, on ETC too (spec 032 slice 4 review C1).
+      blockHeader.extraFields match
+        case HefPostOlympia(_) if feeMarketActive => Right(BlockHeaderValid)
+        case HefEmpty if !feeMarketActive         => Right(BlockHeaderValid)
+        case _                                    => Left(HeaderExtraFieldsError(blockHeader.extraFields))
+    else
+      validateEthExtraFields(blockHeader, feeMarketActive, isAmsterdam)
+
+  private def validateEthExtraFields(
+      blockHeader: BlockHeader,
+      feeMarketActive: Boolean,
+      isAmsterdam: Boolean
+  ): Either[BlockHeaderError, BlockHeaderValid] =
     blockHeader.extraFields match
       // Amsterdam (23 items). Slice A taught the decoder to produce this variant; without a case here it
       // falls to the catch-all below and every Amsterdam block is rejected with HeaderExtraFieldsError

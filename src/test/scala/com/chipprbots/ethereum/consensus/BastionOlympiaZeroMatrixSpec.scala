@@ -21,6 +21,9 @@ import com.chipprbots.ethereum.crypto.keyPairFromPrvKey
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostPrague
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostCancun
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
@@ -163,7 +166,9 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     ConsensusTest
   ) in {
-    // case 2: gasUsed above the EIP-1559 target (limit / 2): a floor-at-zero implementation computes 1 wei here
+    // case 2: with Zero's multiplier 1 the target equals the gas limit, so no block is above it; 6 M of 8 M is above
+    // the multiplier-2 target (limit / 2) that a floor-at-zero implementation with London's global multiplier (as
+    // core-geth's today) uses, where it computes 1 wei. Pinned, fukuii gives 0 whichever target is assumed
     BaseFeeCalculator.calcBaseFee(zeroParent(gasUsed = 6_000_000), zeroByBlock) shouldBe 0
     // case 3: full block
     BaseFeeCalculator.calcBaseFee(zeroParent(gasUsed = 8_000_000), zeroByBlock) shouldBe 0
@@ -186,6 +191,59 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       a[HeaderBaseFeeError]
     DifficultyAgnosticValidator.validate(child(HefEmpty), parent).left.toOption.get shouldBe
       a[HeaderExtraFieldsError]
+  }
+
+  "A Zero block" should "refuse every post-merge header shape (17, 20, 21 fields) and a body with withdrawals (review C1)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // core-geth's ethash VerifyHeader rejects a non-nil WithdrawalsHash, BlobGasUsed, ExcessBlobGas, ParentBeaconRoot
+    // or RequestsHash on any ETC block. The header validator used to accept these shapes wherever the fee market was
+    // active, ETC included, and a 17-field header's withdrawals were then credited by block execution.
+    val withdrawals = Seq(Withdrawal(0, 0, Address(0xbeef), BigInt(1_000_000_000)))
+    val wr = com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator.computeWithdrawalsRoot(withdrawals)
+    val root32 = ByteString(new Array[Byte](32))
+    val postMerge = Seq(
+      HefPostShanghai(0, wr), // 17
+      HefPostCancun(0, wr, 0, 0, root32), // 20
+      HefPostPrague(0, wr, 0, 0, root32, root32) // 21
+    )
+    for
+      kind <- Kinds
+      scenario <- Scenarios.filter(_.zero.isDefined)
+    do
+      given config: BlockchainConfig = kind.configure(scenario)
+      val offset = scenario.zero.get
+      val (n, ts) = kind.point(offset)
+      val parent = headerAt(n - 1, Timestamp(ts.toLong - 1), parentExtraFields(scenario, offset))
+      def child(fields: BlockHeader.HeaderExtraFields) = headerAt(n, ts, fields).copy(parentHash = parent.hash)
+      withClue(s"${scenario.name} by ${kind.name}: ") {
+        config.isFeeMarketActive(n, ts) shouldBe true
+        DifficultyAgnosticValidator.validate(child(HefPostOlympia(0)), parent) shouldBe Right(BlockHeaderValid)
+        postMerge.foreach { fields =>
+          DifficultyAgnosticValidator.validate(child(fields), parent).left.toOption.get shouldBe
+            a[HeaderExtraFieldsError]
+        }
+        // the body: an ETC header has no withdrawals root, so withdrawals in the body are orphaned
+        com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator
+          .validateHeaderAndBody(child(HefPostOlympia(0)), BlockBody(Nil, Nil, Some(withdrawals)))
+          .isLeft shouldBe true
+      }
+  }
+
+  it should "leave ETH's post-merge shapes as they were" taggedAs (UnitTest, ConsensusTest) in {
+    // The ETC arm is new; the ETH arm is the previous match. An ETH config with London and Shanghai at genesis
+    // accepts the 17-field shape it always did.
+    val eth = com.chipprbots.ethereum.utils.Config.blockchains.blockchains("sepolia")
+    given BlockchainConfig = eth
+    val ts = Timestamp(eth.forkTimestamps.shanghaiTimestamp.get + 12)
+    val n = eth.forkBlockNumbers.londonBlockNumber + 1_000_000
+    eth.isFeeMarketActive(n, ts) shouldBe true
+    val wr = com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator.computeWithdrawalsRoot(Nil)
+    // parent at its target (limit / 2 on ETH), so the child's base fee equals the parent's
+    val parent = headerAt(n - 1, Timestamp(ts.toLong - 12), HefPostShanghai(7, wr)).copy(gasUsed = GasAmount(4_000_000))
+    val child = headerAt(n, ts, HefPostShanghai(7, wr)).copy(parentHash = parent.hash)
+    DifficultyAgnosticValidator.validate(child, parent) shouldBe Right(BlockHeaderValid)
   }
 
   "PR #592 cases 7 and 8 (effective price)" should "be the tip for type 2 and gasPrice for legacy, all of it the miner's" taggedAs (

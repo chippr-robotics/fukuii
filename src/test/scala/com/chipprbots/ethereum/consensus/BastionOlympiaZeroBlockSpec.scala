@@ -24,10 +24,12 @@ import com.chipprbots.ethereum.consensus.pow.validators.StdOmmersValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderExtraFieldsError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
 import com.chipprbots.ethereum.consensus.validators.DifficultyAgnosticValidator
+import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.EtcForkSchedule
@@ -170,6 +172,53 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     balance(block, Miner) shouldBe balance(parent, Miner) + fees + EraZeroReward
     oracle.blockchainReader.accountAt(block.header, Payee) shouldBe None
     oracle.blockchainReader.accountAt(block.header, Address(0)) shouldBe None
+  }
+
+  "A heavier branch from before a timestamp activation" should "replace one across it, dropping Bastion's effects" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // The reverse of the reorg above (forge review N6): the node first follows a branch that crosses T, then a heavier
+    // sibling branch that stays before T; the state it ends on must hold none of what Bastion's TSTORE / TLOAD wrote.
+    val oracle = new Host(byTimestamp)
+    val node = new Host(byTimestamp)
+    val common = oracle.extend(oracle.genesis, 4, difficulty = 1000, spacing = 15, tag = 0x0c)
+    val across = oracle.extend(common.last, 4, difficulty = 1000, spacing = 0, tag = 0x0d, firstTimestamp = Some(T))
+    node.importAll(common ++ across) shouldBe a[BlockImportedToTop]
+    across.forall(_.header.extraFields == HefPostOlympia(0)) shouldBe true
+    (5 to 8).foreach(k => node.recorded(node.head, k) shouldBe k)
+
+    val before = oracle.extend(common.last, 4, difficulty = 2000, spacing = 15, tag = 0x0e)
+    before.forall(b => b.header.unixTimestamp.toLong < T && b.header.extraFields == HefEmpty) shouldBe true
+    node.importAll(before) shouldBe a[ChainReorganised]
+    node.head.hash shouldBe before.last.hash
+    (5 to 8).foreach(k => node.recorded(node.head, k) shouldBe 0)
+    node.head.header.stateRoot should not be across.last.header.stateRoot
+  }
+
+  "Withdrawals in an ETC block body" should "credit nothing, even under Olympia Zero's fee market (review C1)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val oracle = new Host(zeroAtOne)
+    val parent = oracle.genesis
+    val template = header(1, parent.header.unixTimestamp.toLong + 15, HefPostOlympia(0)).copy(
+      parentHash = parent.hash,
+      stateRoot = parent.header.stateRoot,
+      beneficiary = Miner.bytes
+    )
+    def rootOf(body: BlockBody, fields: BlockHeader.HeaderExtraFields): ByteString =
+      given BlockchainConfig = oracle.blockchainConfig
+      oracle.blockExecution
+        .executeBlockNoValidation(Block(template.copy(extraFields = fields), body))
+        .toOption
+        .get
+        ._3
+    val withdrawals = Seq(Withdrawal(0, 0, Payee, Gwei)) // 1 ETC, in gwei
+    val root = StdBlockValidator.computeWithdrawalsRoot(withdrawals)
+    val plain = rootOf(BlockBody(Nil, Nil), HefPostOlympia(0))
+    rootOf(BlockBody(Nil, Nil, Some(withdrawals)), HefPostOlympia(0)) shouldBe plain
+    rootOf(BlockBody(Nil, Nil, Some(withdrawals)), HefPostShanghai(0, root)) shouldBe plain
   }
 
 object BastionOlympiaZeroBlockSpec:
