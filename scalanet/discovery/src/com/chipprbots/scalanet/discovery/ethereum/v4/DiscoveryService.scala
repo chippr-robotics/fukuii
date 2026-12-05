@@ -8,6 +8,7 @@ import cats.effect.IO
 import cats.effect.Ref
 import cats.effect.Resource
 import cats.effect.Temporal
+import cats.effect.syntax.all.concurrentParTraverseOps
 import cats.implicits.*
 
 import scala.collection.immutable.SortedSet
@@ -148,6 +149,12 @@ object DiscoveryService:
         cancelToken.complete(()).void >> discoveryFiber.cancel
       }
       .map(_._1)
+
+  /** Raise the published seq to `seq`, never lower it: two racing rotations publish after their state update, in either
+    * order.
+    */
+  protected[v4] def publishEnrSeq(ref: AtomicReference[Option[Long]], seq: Long): Unit =
+    val _ = ref.accumulateAndGet(Some(seq), (a, b) => if a.exists(_ >= b.get) then a else b)
 
   protected[v4] def checkKeySize(name: String, key: BitVector, expectedBytesSize: Int): IO[Unit] =
     IO
@@ -294,6 +301,9 @@ object DiscoveryService:
       hasEnrolled = false
     )
 
+  /** Peers pinged at once after an ENR rotation. */
+  private val RotationPingParallelism = 8
+
   protected[v4] class ServiceImpl[A](
       privateKey: PrivateKey,
       config: DiscoveryConfig,
@@ -409,7 +419,7 @@ object DiscoveryService:
             // Publish before notifying, so a Ping answered by the sync fast-path already carries the new seq.
             onLocalEnrChanged(enr) >>
               // Send our new ENR sequence to the peers so they can pull our latest data.
-              peers.parTraverse(pingAndMaybeUpdateTimestamp(_)).start.as(true)
+              peers.parTraverseN(RotationPingParallelism)(pingAndMaybeUpdateTimestamp(_)).start.as(true)
         }
 
     /** Handle incoming Ping request. */

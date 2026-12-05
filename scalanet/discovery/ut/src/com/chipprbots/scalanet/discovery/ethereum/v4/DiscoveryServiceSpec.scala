@@ -1013,6 +1013,48 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         state.enr shouldBe localENR
   }
 
+  it should "ping bonded peers with the new ENR seq" in test {
+    new Fixture:
+      override lazy val rpc = unimplementedRPC.copy(
+        ping = _ => _ => IO.pure(Some(None))
+      )
+
+      override val test = for
+        time0 <- service.currentTimeMillis
+        _ <- stateRef.update(_.withLastPongTimestamp(remotePeer, time0))
+        _ <- service.updateLocalAttrs(ethKey -> ethV1)
+        state <- AwaitCondition.until(stateRef.get)(_.lastPongTimestampMap(remotePeer) > time0)
+      yield state.lastPongTimestampMap(remotePeer) should be > time0
+  }
+
+  it should "move the published seq (the sync Pong's) with each rotation" in test {
+    new Fixture:
+      val ref = new java.util.concurrent.atomic.AtomicReference[Option[Long]](None)
+      override lazy val service = new DiscoveryService.ServiceImpl[InetSocketAddress](
+        localPrivateKey,
+        config,
+        rpc,
+        stateRef,
+        toAddress = nodeAddressToInetSocketAddress,
+        enrFilter = KeyValueTag.toFilter(tags),
+        onLocalEnrChanged = e => IO(DiscoveryService.publishEnrSeq(ref, e.content.seq))
+      )
+      override val test = for
+        _ <- service.updateLocalAttrs(ethKey -> ethV1)
+        _ <- service.updateExternalAddress(InetAddress.getByName("192.0.2.1"))
+      yield ref.get shouldBe Some(localENR.content.seq + 2)
+  }
+
+  it should "never lower the published seq" in test {
+    new Fixture:
+      val ref = new java.util.concurrent.atomic.AtomicReference[Option[Long]](None)
+      override val test = IO {
+        DiscoveryService.publishEnrSeq(ref, 6)
+        DiscoveryService.publishEnrSeq(ref, 5)
+        ref.get shouldBe Some(6L)
+      }
+  }
+
   it should "be kept by updateExternalAddress" in test {
     new Fixture:
       override val test = for

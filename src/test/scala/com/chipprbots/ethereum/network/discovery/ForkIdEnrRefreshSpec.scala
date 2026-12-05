@@ -109,5 +109,27 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
       head.set(BigInt(20000000))
       DiscoveryServiceBuilder.updateV5Enr(v5, privateKey, tag.toAttr.get) shouldBe true
       v5.get.content.attrs.keySet shouldBe keysBefore
+      v5.get.content.seq shouldBe 2L
+      EthereumNodeRecord.validateSignature(v5.get, pub).require shouldBe true
+    }
+
+    "survive a failing tick, warn once, and recover on the next" taggedAs (UnitTest, NetworkTest) in {
+      head.set(BigInt(20000000))
+      val v5 = initialV5()
+      val failing = new java.util.concurrent.atomic.AtomicBoolean(false)
+      var calls = 0
+      val flaky = new StubV4:
+        override def updateLocalAttrs(attrs: (ByteVector, ByteVector)*): IO[Boolean] =
+          calls += 1
+          if calls <= 2 then IO.raiseError(new RuntimeException("boom")) else super.updateLocalAttrs(attrs*)
+      def tick = DiscoveryServiceBuilder.safeRefresh(tag, flaky, v5, privateKey, failing).unsafeRunSync()
+
+      tick shouldBe false
+      failing.get shouldBe true // first failure: WARN, state recorded
+      tick shouldBe false // repeat failure: DEBUG
+      failing.get shouldBe true
+      tick shouldBe true // recovered
+      failing.get shouldBe false
+      flaky.current shouldBe tag.toAttr.map(_._2)
     }
   }

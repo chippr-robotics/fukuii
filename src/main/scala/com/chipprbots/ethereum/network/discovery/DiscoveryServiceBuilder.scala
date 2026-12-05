@@ -2,11 +2,14 @@ package com.chipprbots.ethereum.network.discovery
 
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 import cats.effect.IO
 import cats.effect.Resource
 import cats.effect.unsafe.IORuntime
+
+import scala.concurrent.duration.*
 
 import com.chipprbots.scalanet.discovery.crypto.PrivateKey
 import com.chipprbots.scalanet.discovery.crypto.PublicKey
@@ -24,6 +27,7 @@ import com.chipprbots.scalanet.peergroup.udp.StaticUDPPeerGroup
 import com.chipprbots.scalanet.peergroup.udp.V5DemuxResponder
 import scodec.Codec
 import scodec.bits.BitVector
+import scodec.bits.ByteVector
 
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.storage.KnownNodesStorage
@@ -105,9 +109,8 @@ trait DiscoveryServiceBuilder extends Logger:
       // a duplicate Pong may also leave the async pipeline. Both are valid;
       // the simulator (and any well-behaved peer) ignores duplicates.
       //
-      // localEnrSeqRef is currently a static `None` — adding a wire-up to
-      // the DiscoveryService.stateRef so the seq stays in sync with ENR
-      // rotations is a follow-up. Most discv4 hive tests don't check seq.
+      // localEnrSeqRef is the seq the fast-path Pong reports. The v4 service sets it at start and on every ENR
+      // rotation (B-701), monotonically.
       localEnrSeqRef = new AtomicReference[Option[Long]](None)
       // Shared dedup state between the sync responder and the async pipeline.
       // The sync path marks every Ping it answers; the async pipeline checks
@@ -430,12 +433,12 @@ object DiscoveryServiceBuilder extends Logger:
     * it also covers a reorg across a fork and the jump a SNAP or checkpoint sync makes. A fork id only changes when the
     * head crosses a fork block or timestamp, so the ENR is at most one period stale; the poll is a few CRC lookups.
     */
-  val ForkIdRefreshPeriod: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.DurationInt(15).seconds
+  val ForkIdRefreshPeriod: FiniteDuration = 15.seconds
 
   /** Recompute the local `eth` entry and push it to the v4 ENR and the v5 ENR, but only where it differs from what is
     * advertised (so the ENR sequence is not bumped, and no peer is pinged, while the fork id is unchanged). Returns
-    * whether any ENR changed. A failure to read the head (e.g. genesis not yet stored) is logged and leaves the ENRs as
-    * they are.
+    * whether any ENR changed. Fails if the head cannot be read or an ENR cannot be rebuilt; the loop uses
+    * [[safeRefresh]], which contains that.
     */
   def refreshForkIdEntry(
       tag: ForkIdTag,
@@ -443,11 +446,10 @@ object DiscoveryServiceBuilder extends Logger:
       v5EnrRef: AtomicReference[EthereumNodeRecord],
       privateKey: PrivateKey
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): IO[Boolean] =
-    IO(tag.toAttr).attempt.flatMap {
-      case Left(err) =>
-        IO(log.warn(s"Cannot recompute the ENR eth entry: ${err.getMessage}")).as(false)
-      case Right(None) => IO.pure(false)
-      case Right(Some(attr)) =>
+    // The head read goes to RocksDB: off the compute pool.
+    IO.blocking(tag.toAttr).flatMap {
+      case None => IO.pure(false)
+      case Some(attr) =>
         for
           v4Changed <- v4Service.updateLocalAttrs(attr)
           v5Changed <- IO(updateV5Enr(v5EnrRef, privateKey, attr))
@@ -458,21 +460,45 @@ object DiscoveryServiceBuilder extends Logger:
         yield v4Changed || v5Changed
     }
 
+  /** One tick of the refresh loop: [[refreshForkIdEntry]] with every failure contained, so the loop survives. The first
+    * failure of a run is logged at WARN with the throwable, repeats at DEBUG; a success resets `failing`, so the next
+    * failure warns again.
+    */
+  def safeRefresh(
+      tag: ForkIdTag,
+      v4Service: v4.DiscoveryService,
+      v5EnrRef: AtomicReference[EthereumNodeRecord],
+      privateKey: PrivateKey,
+      failing: AtomicBoolean
+  )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): IO[Boolean] =
+    refreshForkIdEntry(tag, v4Service, v5EnrRef, privateKey)
+      .flatTap(_ => IO(failing.set(false)))
+      .handleErrorWith { e =>
+        IO {
+          if failing.getAndSet(true) then log.debug("ENR eth entry refresh still failing", e)
+          else log.warn("Cannot refresh the ENR eth entry; the advertised fork id may be stale", e)
+        }.as(false)
+      }
+
   /** Set `attr` on the v5 local ENR: seq + 1, re-signed, every other attribute kept. No-op if it is already set. The
-    * sync responder reads `ref` on each request, so the next WHOAREYOU/PONG/NODES carries the new record. Single writer
-    * (the refresh loop), so a plain get/set suffices.
+    * sync responder reads `ref` on each request, so the next WHOAREYOU/PONG/NODES carries the new record.
     */
   def updateV5Enr(
       ref: AtomicReference[EthereumNodeRecord],
       privateKey: PrivateKey,
-      attr: (scodec.bits.ByteVector, scodec.bits.ByteVector)
+      attr: (ByteVector, ByteVector)
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): Boolean =
-    val current = ref.get
-    if current.content.attrs.get(attr._1).contains(attr._2) then false
-    else
-      val attrs = current.content.attrs.toSeq.filterNot(_._1 == attr._1) :+ attr
-      ref.set(EthereumNodeRecord(privateKey, current.content.seq + 1, attrs*).require)
-      true
+    var changed = false
+    ref.updateAndGet { current =>
+      if current.content.attrs.get(attr._1).contains(attr._2) then
+        changed = false
+        current
+      else
+        changed = true
+        val attrs = current.content.attrs.toSeq.filterNot(_._1 == attr._1) :+ attr
+        EthereumNodeRecord(privateKey, current.content.seq + 1, attrs*).require
+    }
+    changed
 
   /** Background fiber running [[refreshForkIdEntry]] every `period`, cancelled with the resource. */
   def forkIdRefreshLoop(
@@ -480,13 +506,14 @@ object DiscoveryServiceBuilder extends Logger:
       v4Service: v4.DiscoveryService,
       v5EnrRef: AtomicReference[EthereumNodeRecord],
       privateKey: PrivateKey,
-      period: scala.concurrent.duration.FiniteDuration
+      period: FiniteDuration
   )(implicit sigalg: SigAlg, enrContentCodec: Codec[Content]): Resource[IO, Unit] =
+    val failing = new AtomicBoolean(false)
     Resource
       .make(
         fs2.Stream
           .fixedDelay[IO](period)
-          .evalMap(_ => refreshForkIdEntry(tag, v4Service, v5EnrRef, privateKey))
+          .evalMap(_ => safeRefresh(tag, v4Service, v5EnrRef, privateKey, failing))
           .compile
           .drain
           .start
