@@ -83,13 +83,19 @@ object ForkId:
       if daoConf.includeOnForkIdList then Some(daoConf.forkBlockNumber)
       else None
     }
-    val realForks = (maybeDaoBlock.toList ++ config.forkBlockNumbers.all)
-      .filterNot(v => v == 0 || v == olympiaSentinel || v == maxBlockSentinel)
-      .distinct
-      .sorted
-    // Advertise Olympia sentinel as the next fork when not yet scheduled
+    val realForks =
+      (maybeDaoBlock.toList ++ config.forkBlockNumbers.all ++ config.etcForkSchedule.blockActivations)
+        .filterNot(v => v == 0 || v == olympiaSentinel || v == maxBlockSentinel)
+        .distinct
+        .sorted
+    // Advertise the Olympia sentinel as the next fork while Olympia is unscheduled, but only while no spec 031 fork
+    // (Bastion, Olympia Zero, Frames) is: a 10^18 block fork is never passed, so the fold in `create` would stop at it
+    // and a timestamp-activated ETC fork behind it would never enter the hash (spec 031 Q1, option (b)). Every
+    // shipped chain has an empty schedule, so its fork id is unchanged.
     val olympiaNext =
-      if config.forkBlockNumbers.olympiaBlockNumber == olympiaSentinel then List(olympiaSentinel) else Nil
+      if config.forkBlockNumbers.olympiaBlockNumber == olympiaSentinel && config.etcForkSchedule.isEmpty then
+        List(olympiaSentinel)
+      else Nil
     realForks ++ olympiaNext
 
   /** EIP-6122: Timestamp-based forks for post-Merge chains.
@@ -103,7 +109,7 @@ object ForkId:
     * across the whole `Genesis=1` family.
     */
   def gatherTimestampForks(config: BlockchainConfig, genesisTimestamp: Long): List[BigInt] =
-    List(
+    (List(
       config.forkTimestamps.shanghaiTimestamp.map(BigInt(_)),
       config.forkTimestamps.cancunTimestamp.map(BigInt(_)),
       config.forkTimestamps.pragueTimestamp.map(BigInt(_)),
@@ -122,7 +128,12 @@ object ForkId:
       config.forkTimestamps.bpo3Timestamp.map(BigInt(_)),
       config.forkTimestamps.bpo4Timestamp.map(BigInt(_)),
       config.forkTimestamps.bpo5Timestamp.map(BigInt(_))
-    ).flatten.filterNot(_ <= Timestamp(genesisTimestamp).toUnsignedBigInt).distinct.sorted
+    ).flatten ++
+      // Spec 031: ETC forks activated by timestamp (Bastion, Olympia Zero, Frames), read as uint64.
+      config.etcForkSchedule.timestampActivations.map(ts => Timestamp(ts).toUnsignedBigInt))
+      .filterNot(_ <= Timestamp(genesisTimestamp).toUnsignedBigInt)
+      .distinct
+      .sorted
 
   extension (forkId: ForkId)
     def toRLPEncodable: RLPEncodeable =
