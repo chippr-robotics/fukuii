@@ -4,23 +4,23 @@ authors:
   - chippr
 categories:
   - Releases
-slug: meet-tessera
-description: tessera, the newest fukuii agent, owns post-quantum signatures and frame transactions on both Ethereum and Ethereum Classic, the standards they follow and the test vectors that check them.
+slug: meet-watchword
+description: watchword, the newest fukuii agent, owns post-quantum signatures and frame transactions on both Ethereum and Ethereum Classic, the standards they follow and the test vectors that check them.
 ---
 
-# Meet tessera, who checks the watchword
+# Meet watchword, who checks the proof
 
-fukuii is built with a crew of specialist AI agents. The newest is **tessera**. In a Roman camp, the tessera was a
-small tablet that carried the night's watchword from the tribune down the line, and it came back to show that every
-post had seen it. That is the job here: a transaction proves who authorised it, every client agrees on what counts
-as proof, and fukuii agrees with the others byte for byte.
+fukuii is built with a crew of specialist AI agents. The newest is **watchword**. In a Roman camp, the night's watchword
+went from the tribune down the line on a small tablet, and the tablet came back to show that every post had seen it.
+That is the job here: a transaction proves who authorised it, every client agrees on what counts as proof, and fukuii
+agrees with the others byte for byte.
 
 <!-- more -->
 
-## Who tessera is
+## Who watchword is
 
-tessera works where two kinds of failure meet. A consensus bug forks the chain, and everyone sees it at once. A
-cryptography bug lets someone spend what is not theirs, and nobody sees it until they do. So tessera is careful in a
+watchword works where two kinds of failure meet. A consensus bug forks the chain, and everyone sees it at once. A
+cryptography bug lets someone spend what is not theirs, and nobody sees it until they do. So watchword is careful in a
 specific way: it cites the exact text it follows, and it does not trust a verifier until it has watched it reject bad
 input.
 
@@ -48,12 +48,12 @@ a network-wide switch-off.
 fukuii's plan, spec 032, writes EIP-8141 once and reaches it from either chain's fork. The groundwork is merged: an
 ETC fork can now activate at a block number or a timestamp, the Amsterdam rules EIP-8141 depends on can be switched
 on one at a time for ETC, and Ethereum's `bogota-timestamp` exists, unset on every shipped chain. The frame
-transaction itself is the next slice. tessera joins before that code is written.
+transaction itself is the next slice. watchword joins before that code is written.
 
 ## The rules it lives by
 
 1. **Pin the target.** Every EIP in this area is a Draft. EIP-8141 alone has had more than 80 commits since it was
-   written in January 2026. tessera works against one EIP commit, the test fixtures built from it, and the devnet that
+   written in January 2026. watchword works against one EIP commit, the test fixtures built from it, and the devnet that
    runs it, all three together. The first target is `bogota-devnet-3`.
 2. **Vectors before code.** No verifier lands without known-answer tests from the standard's source, and without
    *negative* ones: a signature one byte too long or too short, a non-canonical encoding, a valid signature over the
@@ -72,7 +72,7 @@ transaction itself is the next slice. tessera joins before that code is written.
 
 ## Who it works with
 
-tessera does not touch consensus alone. On Ethereum it reviews with beacon, which owns the fork wiring and the rest of
+watchword does not touch consensus alone. On Ethereum it reviews with beacon, which owns the fork wiring and the rest of
 Ethereum consensus. On Ethereum Classic it reviews with forge, which owns the Frames activation, the block header and
 proof of work. herald takes the network messages, conduit the JSON-RPC types, marshal the CI gates that run the
 fixtures and Hive, eye the test tiers, and wraith the compile errors.

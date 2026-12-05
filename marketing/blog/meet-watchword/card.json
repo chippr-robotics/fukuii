@@ -1,7 +1,7 @@
 {
   "kicker": "CHIPPR ROBOTICS · NEW AGENT",
   "title": "meet",
-  "highlight": "tessera",
+  "highlight": "watchword",
   "subtitle": "Post-quantum signatures and frame transactions, ETH and ETC",
   "tiles": [
     {
@@ -37,6 +37,6 @@
       "color": "purple"
     }
   ],
-  "footer_left": "docs.fukuii.com/blog/2026/12/05/meet-tessera/",
+  "footer_left": "docs.fukuii.com/blog/2026/12/05/meet-watchword/",
   "footer_right": "fukuii agents"
 }
