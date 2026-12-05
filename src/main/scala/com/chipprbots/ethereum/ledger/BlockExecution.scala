@@ -22,6 +22,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.DaoForkConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.utils.StateReadCacheConfig
 import com.chipprbots.ethereum.vm.AmsterdamGas
 import com.chipprbots.ethereum.vm.BlockAccessRecorder
@@ -804,11 +805,13 @@ class BlockExecution(
       accessRecorder: Option[BlockAccessRecorder]
   )(implicit blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
     block.body.withdrawals match
-      // Gated on the Shanghai timestamp: ETH only, since no ETC conf declares one. ETC has no withdrawals (core-geth's
-      // ethash rejects a header with a withdrawals root), and this used to credit whatever a body carried once a header
-      // validator let a 17-field header through (spec 032 slice 4 review C1).
+      // ETC has no withdrawals (core-geth's ethash rejects a header with a withdrawals root), and this used to credit
+      // whatever a body carried once a header validator let a 17-field header through (spec 032 slice 4 review C1). So
+      // ETC credits only from an ETH Shanghai timestamp, which no ETC conf declares. ETH is untouched: refusing
+      // pre-Shanghai withdrawals there (geth's "withdrawals before shanghai") is a separate change.
       case Some(withdrawals)
-          if withdrawals.nonEmpty && blockchainConfig.isShanghaiTimestamp(block.header.unixTimestamp) =>
+          if withdrawals.nonEmpty && (blockchainConfig.networkType == NetworkType.ETH ||
+            blockchainConfig.isShanghaiTimestamp(block.header.unixTimestamp)) =>
         val GweiToWei = BigInt("1000000000")
         withdrawals.foldLeft(world) { (w, withdrawal) =>
           // EIP-7928: every recipient is read, a zero amount included (execution-specs `create_ether` in
