@@ -372,10 +372,10 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
   private def persistedRoot(world: InMemoryWorldStateProxy): ByteString =
     InMemoryWorldStateProxy.persistState(world).stateRootHash
 
-  // ECIP-1121: from Olympia, import writes the parent hash at (number - 1) % 8191 in the EIP-2935 history contract
-  // (BlockExecution.applyEip2935, gated by block number). A trace replay starts on that state, not on the parent's. The
-  // contract is deployed by EIP-2935's deploy transaction, not by the client (B-528), so the parent holds it here.
-  "Replaying an ETC Olympia block" should "start on import's EIP-2935 parent-hash write" taggedAs (
+  // Spec 032 T042: EIP-2935 is off on ETC, so import writes nothing to the history contract at Olympia even where it is
+  // deployed (before, ECIP-1121 had it write the parent hash at (number - 1) % 8191), and the replay starts on the
+  // parent's state, as import does.
+  "Replaying an ETC Olympia block" should "start on the parent's state, the deployed EIP-2935 contract untouched" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
@@ -385,11 +385,10 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
     val world: InMemoryWorldStateProxy = ledger.advanceWorldToTx(olympia, Nil, 0, parentHeader)
     parent.getCode(history) shouldBe BlockExecution.HistoryStorageCode
     world.getCode(history) shouldBe BlockExecution.HistoryStorageCode
-    world.getAccount(history).map(_.nonce) shouldBe parent.getAccount(history).map(_.nonce)
-    world.getStorage(history).load(UInt256((OlympiaAt - 1) % 8191)) shouldBe BigInt(1, olympia.parentHash.value.toArray)
+    world.getStorage(history).load(UInt256((OlympiaAt - 1) % 8191)) shouldBe BigInt(0)
     // the state import executes the block's first transaction on, to the byte
     persistedRoot(world) shouldBe persistedRoot(executed(olympia, Nil).worldState)
-    persistedRoot(world) should not be parent.stateRootHash
+    persistedRoot(world) shouldBe parent.stateRootHash
   )
 
   // B-528: where the history contract has no code, import deploys nothing (it used to deploy it at Olympia), so the
