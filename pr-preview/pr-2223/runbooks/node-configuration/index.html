@@ -6958,7 +6958,7 @@
 </span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>└── chains/
 </span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    ├── etc-chain.conf     # ETC chain parameters
 </span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    ├── mordor-chain.conf  # Mordor chain parameters
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    ├── gorgoroth-chain.conf # Gorgoroth (Olympia test) parameters
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    ├── gorgoroth-chain.conf # Gorgoroth (private ETC test net) parameters
 </span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    └── test-chain.conf    # Test/dev chain parameters
 </span></code></pre></div></p>
 <p><strong>Runtime Configurations</strong>:
@@ -7020,7 +7020,7 @@
 </tr>
 <tr>
 <td><code>gorgoroth-chain.conf</code></td>
-<td>Gorgoroth (Olympia)</td>
+<td>Gorgoroth (private ETC test net)</td>
 <td>7</td>
 <td>0x3f (63)</td>
 </tr>
@@ -7078,9 +7078,9 @@
 </span><span id="__span-4-29"><a id="__codelineno-4-29" name="__codelineno-4-29" href="#__codelineno-4-29"></a>  # Spiral (ETC-specific, EIP-3855, EIP-3651, EIP-3860)
 </span><span id="__span-4-30"><a id="__codelineno-4-30" name="__codelineno-4-30" href="#__codelineno-4-30"></a>  spiral-block-number = "19250000"
 </span><span id="__span-4-31"><a id="__codelineno-4-31" name="__codelineno-4-31" href="#__codelineno-4-31"></a>
-</span><span id="__span-4-32"><a id="__codelineno-4-32" name="__codelineno-4-32" href="#__codelineno-4-32"></a>  # Olympia (ECIP-1111/1112/1121: EIP-1559, EVM modernization, EIP-7702)
-</span><span id="__span-4-33"><a id="__codelineno-4-33" name="__codelineno-4-33" href="#__codelineno-4-33"></a>  # Unscheduled: deferred on every chain until a confirmed test block number exists.
-</span><span id="__span-4-34"><a id="__codelineno-4-34" name="__codelineno-4-34" href="#__codelineno-4-34"></a>  olympia-block-number = "1000000000000000000"
+</span><span id="__span-4-32"><a id="__codelineno-4-32" name="__codelineno-4-32" href="#__codelineno-4-32"></a>  # The forks after Spiral (spec 032: bastion, olympia-zero, frames; each &lt;name&gt;-block-number or &lt;name&gt;-timestamp)
+</span><span id="__span-4-33"><a id="__codelineno-4-33" name="__codelineno-4-33" href="#__codelineno-4-33"></a>  # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
+</span><span id="__span-4-34"><a id="__codelineno-4-34" name="__codelineno-4-34" href="#__codelineno-4-34"></a>  # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 </span><span id="__span-4-35"><a id="__codelineno-4-35" name="__codelineno-4-35" href="#__codelineno-4-35"></a>}
 </span></code></pre></div>
 <h4 id="consensus-and-mining-parameters">Consensus and Mining Parameters<a class="headerlink" href="#consensus-and-mining-parameters" title="Permanent link">&para;</a></h4>
