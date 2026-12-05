@@ -23,6 +23,20 @@ object BaseFeeCalculator:
     *   the expected baseFee for the child block
     */
   def calcBaseFee(parent: BlockHeader, blockchainConfig: BlockchainConfig): BigInt =
+    // Olympia Zero (ECIPs PR #592 draft 1 at 60de16d, rule 1): the base fee of every block from the fork block on is
+    // PINNED to 0. Not computed from the parent: no InitialBaseFee at the fork block, and none of the update below, whose
+    // increase branch would lift a parent at 0 with gasUsed above target to 1 wei (the draft's test case 2, "the one
+    // that separates a correct implementation from a floor of zero"). Nor the base-fee floor. A caller asks only for a
+    // block the fee market is active in (header shape, validation, miner, RPC all gate on isFeeMarketActive), and on a
+    // Zero chain that is Zero's (Olympia is refused beside it), so the child's timestamp is not needed here even when
+    // Zero activates by timestamp.
+    if blockchainConfig.isPinnedZeroBaseFee then PinnedZeroBaseFee
+    else computedBaseFee(parent, blockchainConfig)
+
+  /** Olympia Zero's `PINNED_BASE_FEE`. */
+  val PinnedZeroBaseFee: BigInt = BigInt(0)
+
+  private def computedBaseFee(parent: BlockHeader, blockchainConfig: BlockchainConfig): BigInt =
     // The parent before the fee market (London on ETH, Olympia on ETC): the activation block's base fee is the initial
     // one (go-ethereum CalcBaseFee: `if !config.IsLondon(parent.Number) { return InitialBaseFee }`).
     val isParentFeeMarket = blockchainConfig.isFeeMarketActive(parent.number.value, parent.unixTimestamp)

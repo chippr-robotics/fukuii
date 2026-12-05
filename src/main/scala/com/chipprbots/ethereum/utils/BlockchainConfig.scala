@@ -2,7 +2,6 @@ package com.chipprbots.ethereum.utils
 
 import org.apache.pekko.util.ByteString
 
-import scala.annotation.unused
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
@@ -114,7 +113,7 @@ case class BlockchainConfig(
     // refused at start. Not consensus: what the node keeps of history, never what it validates.
     historyPoints: Map[String, HistoryPoint] = Map.empty,
     // The ETC forks after Spiral (Bastion, Olympia Zero, Frames), each by block number or timestamp (spec 032). Empty on
-    // every shipped chain; slice 1 advertises it in the fork id and gates nothing yet.
+    // every shipped chain. Advertised in the fork id (slice 1); Bastion and Olympia Zero gate their EIPs (slice 4).
     etcForkSchedule: EtcForkSchedule = EtcForkSchedule.Empty
 ):
   def isPoS(totalDifficulty: BigInt): Boolean =
@@ -137,13 +136,30 @@ case class BlockchainConfig(
     *
     *   - ETH: London, by block number (`london-block-number` → [[ForkBlockNumbers.londonBlockNumber]]; go-ethereum
     *     `ChainConfig.IsLondon(num)`). The timestamp is not read.
-    *   - ETC: `number >= olympiaBlockNumber`, exactly the predicate every one of these sites used before the seam
-    *     existed. Spec 032 slice 2 is inert, so this arm is deliberately NOT yet plan D3's
-    *     `etcForkSchedule.olympiaZero`: slice 4 swaps it, and is the first to read the timestamp (hence `@unused`).
+    *   - ETC: Olympia Zero's activation at the block's own (number, timestamp) (ECIPs PR #592, spec 032 slice 4), or
+    *     `number >= olympiaBlockNumber` while the legacy Olympia bundle exists (slice 6 retires it). The two are never
+    *     both reachable on one chain: `EtcForkSchedule.validate` refuses Zero beside a real Olympia block, because
+    *     their base-fee rules (pinned 0 against computed with a 1 gwei start) cannot both hold. With neither
+    *     scheduled, as on every shipped ETC chain, this is `number >= olympiaBlockNumber` at 10^18, as before.
     */
-  def isFeeMarketActive(number: BigInt, @unused timestamp: Timestamp): Boolean = networkType match
+  def isFeeMarketActive(number: BigInt, timestamp: Timestamp): Boolean = networkType match
     case NetworkType.ETH => number >= forkBlockNumbers.londonBlockNumber
-    case NetworkType.ETC => number >= forkBlockNumbers.olympiaBlockNumber
+    case NetworkType.ETC =>
+      number >= forkBlockNumbers.olympiaBlockNumber || etcForkSchedule.isOlympiaZeroActive(number, timestamp)
+
+  /** True on an ETC chain whose fee market is Olympia Zero's (ECIPs PR #592): its base fee is pinned to 0 at every block
+    * the fee market is active in, never computed from the parent, and its elasticity multiplier is 1 (spec Q4), so no
+    * fork-block gas-limit scaling. A fact of the configuration, not of a block: before Zero no header carries a base fee
+    * (every caller asks `isFeeMarketActive` first), and Olympia, the only other ETC fee market, is refused beside Zero.
+    */
+  def isPinnedZeroBaseFee: Boolean =
+    networkType == NetworkType.ETC && etcForkSchedule.olympiaZero.isDefined
+
+  /** The one-shot gas-limit elasticity at the fee market's activation block: `olympia-gas-limit-elasticity` (London's
+    * 2 on the ETH-family chains), except on an Olympia Zero chain, whose multiplier is 1 (spec Q4): no scaling.
+    */
+  def feeMarketGasLimitElasticity: Option[Int] =
+    if isPinnedZeroBaseFee then None else forkBlockNumbers.olympiaGasLimitElasticity
 
   /** True when the fee market is off at the parent and on at the child: the fork-boundary predicate (the base fee's
     * initial value, the one-shot gas-limit elasticity scale). Two independent evaluations, never `number == fork`, so a

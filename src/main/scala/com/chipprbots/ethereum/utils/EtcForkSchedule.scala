@@ -48,9 +48,9 @@ enum ForkActivation:
   * activation, and nothing may assume an order. Frames requires both. None of the three is scheduled on ETC, Mordor or
   * Gorgoroth; the shipped configs set none of the keys, so [[EtcForkSchedule.Empty]] is what they load.
   *
-  * Slice 1 only parses, validates and advertises the schedule (fork id). No EIP is gated on it yet: the existing
-  * `olympia-block-number` gates are unchanged until slice 4 (slice 2 routes the fee-market ones through
-  * `BlockchainConfig.isFeeMarketActive`, whose ETC arm still reads `olympia-block-number`).
+  * Slice 1 parses, validates and advertises the schedule (fork id). Slice 4 gates on it: Bastion's EIPs through
+  * `EvmConfig.BastionOverlay`, Olympia Zero's through `EvmConfig.OlympiaZeroOverlay` and the fee market
+  * (`BlockchainConfig.isFeeMarketActive`, `isPinnedZeroBaseFee`). Frames gates nothing until slice 8.
   */
 final case class EtcForkSchedule(
     bastion: Option[ForkActivation] = None,
@@ -121,6 +121,12 @@ object EtcForkSchedule:
       require(parsed >= 0, s"$key must not be negative, found $parsed")
       Some(parsed)
 
+  /** An `olympia-block-number` some block reaches: anything but the 10^18 "unscheduled" sentinel and the Long.MaxValue
+    * "absent" default. Genesis (0) counts: Olympia's rules then hold from block 0.
+    */
+  private def isReachableOlympia(olympiaBlockNumber: BigInt): Boolean =
+    olympiaBlockNumber == 0 || com.chipprbots.ethereum.forkid.ForkId.isBlockForkEntry(olympiaBlockNumber)
+
   /** The rules of spec 032 FR-003. Bastion and Zero have no required order between them. */
   def validate(
       schedule: EtcForkSchedule,
@@ -149,6 +155,19 @@ object EtcForkSchedule:
               s"($olympiaBlockNumber): a block fork after a timestamp fork breaks the fork id"
           )
       }
+
+    // Spec 032 slice 4: Olympia Zero and the legacy Olympia bundle are two fee markets with base-fee rules that cannot
+    // both hold (pinned 0 against computed from 1 gwei, with ECIP-1111's floor and vault credit). Any reachable Olympia
+    // block, genesis included, is refused beside Zero; Frames requires Zero, so it is covered. Unscheduled (10^18) or
+    // absent (Long.MaxValue) Olympia, as on every shipped chain, is fine. Slice 6 retires Olympia and this rule with it.
+    schedule.olympiaZero.foreach { z =>
+      require(
+        !isReachableOlympia(olympiaBlockNumber),
+        s"olympia-zero (${z.describe}) cannot be scheduled while olympia-block-number is a reachable block " +
+          s"($olympiaBlockNumber): Olympia Zero pins the base fee to 0, Olympia computes it; leave olympia-block-number " +
+          "unscheduled"
+      )
+    }
 
     // EIP-6122 folds block forks before timestamp forks. A block fork that activates after a timestamp fork would keep
     // the timestamp fork out of the advertised hash until the block passes, so a mix is allowed only where the block

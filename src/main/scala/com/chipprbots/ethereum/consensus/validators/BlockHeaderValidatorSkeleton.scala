@@ -260,8 +260,10 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
         blockHeader.number.value,
         blockHeader.unixTimestamp
       )
+      // On an Olympia Zero chain the multiplier is 1 (spec Q4; ECIPs PR #592 rule 6): nothing scales at the fork block
+      // whatever `olympia-gas-limit-elasticity` says (BlockchainConfig.feeMarketGasLimitElasticity).
       val effectiveParentGasLimit: GasAmount =
-        blockchainConfig.forkBlockNumbers.olympiaGasLimitElasticity match
+        blockchainConfig.feeMarketGasLimitElasticity match
           case Some(multiplier) if feeMarketActivates =>
             // GasAmount has *(Long) and *(BigInt) but no *(Int) — widen explicitly.
             parentHeader.gasLimit * BigInt(multiplier)
