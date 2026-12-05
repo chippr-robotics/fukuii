@@ -99,13 +99,13 @@ class NetworkForkIdFilteringSpec extends AnyWordSpec with Matchers:
     "confirm ETC mainnet Spiral forkId is 0xbe46d57c (verified against core-geth)" in {
       val created = ForkId.create(etcGenesisHash, 0L, etcConf)(19250000)
       created.hash shouldBe 0xbe46d57cL
-      created.next shouldBe Some(BigInt("1000000000000000000"))
+      created.next shouldBe None // no placeholder past the last scheduled fork (spec 032 Q1)
     }
 
     "confirm Mordor Spiral forkId is 0x3a6b00d7 (verified against core-geth)" in {
       val created = ForkId.create(mordorGenesisHash, 0L, mordorConf)(9957000)
       created.hash shouldBe 0x3a6b00d7L
-      created.next shouldBe Some(BigInt("1000000000000000000"))
+      created.next shouldBe None // no placeholder past the last scheduled fork (spec 032 Q1)
     }
   }
 
@@ -115,12 +115,11 @@ class NetworkForkIdFilteringSpec extends AnyWordSpec with Matchers:
 
   "Olympia fork signal state machine" must {
 
-    // State 1: Olympia not yet scheduled (olympiaBlockNumber = sentinel 10^18).
-    // ForkId = Spiral hash, next=Some(10^18). This is the current production state —
-    // all three ETC clients advertise Olympia as the next fork per EIP-2124.
-    "emit Spiral/next=Olympia sentinel when Olympia block is not yet scheduled" in {
+    // State 1: Olympia not yet scheduled (olympiaBlockNumber = 10^18, the config's "unscheduled" value).
+    // ForkId = Spiral hash, next=None, as core-geth's next=0: no placeholder is advertised (spec 032 Q1).
+    "emit Spiral/next=None when Olympia block is not yet scheduled" in {
       val id = ForkId.create(etcGenesisHash, 0L, etcConf)(20000000)
-      id shouldBe ForkId(0xbe46d57cL, Some(BigInt("1000000000000000000")))
+      id shouldBe ForkId(0xbe46d57cL, None)
     }
 
     // State 2: Olympia block configured but not yet reached.

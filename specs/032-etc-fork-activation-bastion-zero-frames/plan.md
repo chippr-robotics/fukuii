@@ -18,7 +18,7 @@ Scala 3.9, Pekko, sbt. Consensus-critical: forge owns ETC slices, beacon owns ET
 
 - Principle I (consensus determinism): every slice that can move a vector names the vectors it must not move (SC-001,
   SC-003) and runs them.
-- Principle II (spec-driven): this spec; clarifications Q1–Q8 gate slices 1b–7.
+- Principle II (spec-driven): this spec; clarifications Q1–Q8 answered 2026-12-05.
 - Principle VIII (backlog): items B-xxx to be added per slice (see tasks.md T000).
 
 ## Design
@@ -56,9 +56,9 @@ Bastion and Zero have no mutual ordering constraint (#2215).
 ### D2. Fork id (slice 1)
 
 `gatherBlockForks` adds the schedule's `AtBlock` values; `gatherTimestampForks` adds its `AtTimestamp` values (filtered
-at or before genesis time like every other). The Olympia 10^18 sentinel is appended only while the schedule is empty
-(Q1 (b)); shipped chains are byte-identical. Q1 (a), dropping it outright to match core-geth's `next = 0`, is a
-one-line follow-up once the user decides.
+at or before genesis time like every other). The Olympia 10^18 sentinel is no longer advertised (Q1 (a)): fork hashes
+are unchanged, and ETC/Mordor `next` past Spiral now equals core-geth's (none). Older fukuii peers that still send
+10^18 are accepted under EIP-2124.
 
 ### D3. London disentangled (slice 2)
 
@@ -81,7 +81,8 @@ ETH sets them from the timestamp overlay as today (byte-identical); ETC sets the
 Each Olympia site in research.md § Gate map moves to its fork; header-parent predicates use `activatesAt`. Zero:
 `BaseFeeCalculator` returns 0 (pinned, not floored), header presence check, BASEFEE 0, no treasury credit, no
 "OLYMPIA SAFETY" throw on the Zero path. Matrix test: {Bastion only, Zero only, B→Z, Z→B, same block} × {block,
-timestamp}. EIPs answered "unassigned" in Q2 are never active on ETC.
+timestamp}. Zero's elasticity multiplier is 1 (Q4). The Q2 EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910) move to
+Frames, so they are off under Bastion and Zero. MESS loses its `olympia-block-number` fallback (Q3).
 
 ### D6. Pool, miner, RPC (slice 5)
 
@@ -99,13 +100,13 @@ Remove `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*
 8. EIP-8141 pinned to an EIPs commit: (a) signature ADT sweep + Type06 RLP + sighash; (b) frame receipt; (c) opcodes
    0xaa, 0xb0–0xb5 and frame context; (d) frame execution loop; (e) block-only validation vs EEST fixtures; (f) Engine
    API windows; (g) mempool. ETC profile (empty blobs, base fee 0, 3607 waiver for type 6) on the Frames activation.
-   ETC Frames also needs the header variant of Q7.
+   ETC Frames carries the Q2 EIPs and needs the header layout that the Frames ECIP specifies (Q7).
 
 ## Slice order and branches
 
 | Slice | Content | Inert on shipped chains | Branch (Q5) |
 | --- | --- | --- | --- |
-| 1 | D1 + D2 | yes | this branch → `main` (recommended) |
+| 1 | D1 + D2 | yes, except ETC/Mordor `next` (Q1) | `staging` (#2216) |
 | 2 | D3 | yes (hive/EEST unchanged) | `main` |
 | 3 | D4 | yes (byte-identical) | `main` |
 | 4 | D5 | devnet only | `dev/bastion-zero` |

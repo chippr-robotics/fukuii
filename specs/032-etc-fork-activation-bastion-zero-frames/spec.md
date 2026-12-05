@@ -5,7 +5,7 @@
 
 **Created**: 2026-12-05
 
-**Status**: Active (2026-12-05). Slice 1 (the block-or-timestamp activation type, schedule validation and fork id, inert on every shipped chain) is in review on `ccr-c5c8333d-ojfgx6`; clarifications Q1–Q8 need the user's answers before slices 2 and later.
+**Status**: Active (2026-12-05). Slice 1 (the block-or-timestamp activation type, schedule validation and fork id) is in review as #2216 (B-693); the user answered Q1–Q8 on 2026-12-05, so slices 2 and 3 (B-694, B-695) can start.
 
 **In flight**: `ccr-c5c8333d-ojfgx6` (spec, slice 1)
 
@@ -39,7 +39,21 @@ made late without a code change.
 
 ## Clarifications
 
-### Session 2026-12-05 (open; answers needed before the slice named)
+### Session 2026-12-05 — answers (user, synchronous)
+
+- Q1 → **(a) drop the sentinel now.** fukuii advertises no placeholder `next`; past ETC's last scheduled fork `next` is
+  None, as core-geth's 0. Fork hashes are unchanged; older fukuii nodes that still send 10^18 are accepted (EIP-2124:
+  same hash, a `next` not yet reached). Landed in slice 1.
+- Q2 → **all deferred EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910) go to Frames.** Bastion stays exactly ECIP-1130.
+- Q3 → **no fork reactivates MESS.** The `olympia-block-number` fallback is dropped (slice 4); MESS reactivates only where
+  a chain sets `ecbp1100-reactivate-block-number`.
+- Q4 → **elasticity multiplier 1** for Olympia Zero (the draft's proposal).
+- Q5 → **slices 1–3 land on `staging`/`main`**; `dev/bastion-zero` carries only the slices that schedule something.
+- Q6/Q8 → **keep both activation modes.** Slice 4 tests ommers and siblings straddling a timestamp activation; the ommer
+  rule goes to the authors of whichever ECIP first uses timestamp activation.
+- Q7 → **defer to the Frames ECIP**: raise the header layout on ECIPs PR #592; slice 8's ETC header waits on it.
+
+### Questions as asked (2026-12-05)
 
 - **Q1 (slice 1b, fork id):** fukuii appends the Olympia sentinel 10^18 as ETC's `next` fork id while Olympia is
   unscheduled (`ForkId.scala:90-93`). A 10^18 *block* fork that is never passed stops the checksum fold, so a
@@ -90,7 +104,8 @@ for `olympia-zero-*` and `frames-*`) in the chain config. The node starts, repor
    refuses to start.
 5. **Given** any of these keys on an ETH-family chain, **When** loaded, **Then** the node refuses to start.
 6. **Given** Bastion at block 100, **When** fork ids are computed, **Then** 100 is in the block-fork checksum chain;
-   **given** Bastion at timestamp T, T is in the timestamp chain and the Olympia sentinel is no longer advertised.
+   **given** Bastion at timestamp T, T is in the timestamp chain. With nothing scheduled, ETC and Mordor advertise
+   `next` = None past Spiral, as core-geth.
 
 ### User Story 2 — Bastion and Zero activate independently in any order (Priority: P1)
 
@@ -151,8 +166,8 @@ to an EIP-8141 commit.
   go-ethereum `CheckConfigForkOrder`); Frames scheduled while Bastion or Zero is not; Frames activating before Bastion or
   Zero when the two are of the same kind; any of these keys on an ETH-family chain.
 - **FR-004**: Fork id includes block-activated schedule entries in the block list and timestamp-activated entries in
-  the timestamp list (dropping those at or before genesis time); once any entry is configured, the Olympia 10^18
-  sentinel is not advertised (Q1 (b)).
+  the timestamp list (dropping those at or before genesis time). No placeholder `next` is advertised: the Olympia
+  10^18 sentinel is gone (Q1 (a)), matching core-geth.
 - **FR-005**: Every ETC EIP gate reads its carrying fork's activation against the header's own (number, timestamp);
   parent-crossing gates (base fee, elasticity, header field presence) read the parent's pair. No gate compares
   `EtcForks` by `>=` across Bastion and Zero.
@@ -184,7 +199,8 @@ to an EIP-8141 commit.
 
 ## Success Criteria *(mandatory)*
 
-- **SC-001**: Every shipped chain's fork id (hash and next), EVM config and test vector are unchanged by slices 1–3.
+- **SC-001**: Every shipped chain's fork hash, EVM config and test vector are unchanged by slices 1–3. The one
+  intended change is ETC's and Mordor's `next` past Spiral (10^18 → none, Q1), which now equals core-geth's vectors.
 - **SC-002**: All five orderings × two activation kinds pass the Bastion/Zero matrix (slice 4).
 - **SC-003**: hive rpc-compat, graphql and the EEST suites do not move in either direction across slice 2.
 - **SC-004**: A Gorgoroth devnet with Bastion and Zero at chosen activations mines and syncs between two fukuii nodes

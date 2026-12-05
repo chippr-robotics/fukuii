@@ -5,17 +5,17 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 0: Tracking
 
-- [ ] T000 Add backlog items per slice (`backlog.py add --issue 2215`) and claim slice 1's; the PR bodies carry `Backlog: B-xxx`
-- [ ] T001 Get the user's answers to Q1–Q8 in spec.md § Clarifications; record them in a `### Session` block
+- [x] T000 Backlog: B-693 (slice 1, claimed), B-694 (2), B-695 (3), B-696 (4–6), B-697 (7), B-698 (8)
+- [x] T001 The user's answers to Q1–Q8, recorded in spec.md § Clarifications (2026-12-05)
 
 ## Phase 1: Slice 1 — activation type, schedule, fork id (inert; FR-001–FR-004, FR-010)
 
 - [x] T010 `ForkActivation` (`AtBlock` / `AtTimestamp`, `isActive`, `activatesAt`) and `EtcForkSchedule` in `src/main/scala/com/chipprbots/ethereum/utils/EtcForkSchedule.scala`
 - [x] T011 Parse `{bastion,olympia-zero,frames}-{block-number,timestamp}` in `BlockchainConfig.fromRawConfig`; validation per FR-003 (both keys, ETH chain, kind mixing, Frames requirements and order)
-- [x] T012 Fork id: schedule block activations in `gatherBlockForks`, timestamp activations in `gatherTimestampForks`; Olympia sentinel only while the schedule is empty (Q1 (b))
+- [x] T012 Fork id: schedule block activations in `gatherBlockForks`, timestamp activations in `gatherTimestampForks`; the Olympia sentinel is dropped (Q1 (a)); fork-id specs now match core-geth's vectors exactly, and a peer still advertising 10^18 is accepted
 - [x] T013 `EtcForkScheduleSpec`: parsing, every rejection, all orderings × kinds, fork-id vectors computed independently by CRC32, shipped configs empty
 - [x] T014 Run `*EtcForkScheduleSpec* *ForkIdSpec* *ForkIdCoreGethVectorsSpec* *NetworkForkIdFilteringSpec* *ChainConfigMatrixSpec*` — 68/0 on 2026-12-05
-- [ ] T015 herald review of the fork-id change; Q1 (a) as a one-line follow-up if chosen
+- [ ] T015 herald review of the fork-id change (the Q1 `next` change included)
 
 ## Phase 2: Slice 2 — London disentangled (FR-008; hive and EEST must not move)
 
@@ -37,7 +37,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 - [ ] T040 Bastion: 1153, 5656, 6780, 2537 (EIP-2537 final addresses 0x0b–0x11), 7823, 7883, 7939, 7951 on `bastion`
 - [ ] T041 Zero: `BaseFeeCalculator` pinned 0 (never computed, no 1-wei increase), header field required and = 0, BASEFEE 0, no treasury credit and no "OLYMPIA SAFETY" throw, type-2 admission, elasticity per Q4
-- [ ] T042 Q2 EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910) never active on ETC until assigned; Q3 MESS reactivation per the answer
+- [ ] T042 Q2 EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910) off under Bastion and Zero (they move to Frames, T086); drop MESS's `olympia-block-number` fallback (Q3)
 - [ ] T043 Matrix spec: {Bastion only, Zero only, B→Z, Z→B, same block} × {block, timestamp}; PR #592's 12 Olympia Zero vectors
 - [ ] T044 Sibling blocks straddling a timestamp activation, and a reorg across it (forge § 1); ommer rule per Q6
 - [ ] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
@@ -65,6 +65,6 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T083 Opcodes 0xaa, 0xb0–0xb5; frame context in `ProgramContext`; APPROVE in `ProgramResult`; default account code
 - [ ] T084 Frame execution loop in `BlockPreparator` (per-frame budgets, atomic batches, payer, refunds, 7976 floor)
 - [ ] T085 Block-only validation against EEST frame-tx fixtures
-- [ ] T086 ETC profile on Frames: empty blobs, base fee 0, 3607 waiver for type 6 only; ETC header variant per Q7
+- [ ] T086 ETC Frames: the Q2 EIPs (7702, 2935, 7623, 7825, 7934, 7935, 7910); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
 - [ ] T087 Engine API windows once execution-apis defines Hegotá's methods
 - [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules

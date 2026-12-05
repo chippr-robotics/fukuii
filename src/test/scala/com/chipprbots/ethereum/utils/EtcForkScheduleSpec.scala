@@ -166,11 +166,12 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
       forks.foreach(f => crc.update(bigIntToBytes(f, 8)))
       crc.getValue
 
-    val etcForks = ForkId.gatherBlockForks(etc).filterNot(_ == olympiaSentinel)
+    val etcForks = ForkId.gatherBlockForks(etc)
 
-    "be unchanged on the shipped ETC config, Olympia sentinel included" in {
+    "advertise no next fork past Spiral on the shipped ETC config, as core-geth (Q1)" in {
       etc.etcForkSchedule shouldBe EtcForkSchedule.Empty
-      ForkId.create(genesisHash, 0L, etc)(spiral) shouldBe ForkId(spiralHash, Some(olympiaSentinel))
+      ForkId.gatherForks(etc, 0L) should not contain olympiaSentinel
+      ForkId.create(genesisHash, 0L, etc)(spiral) shouldBe ForkId(spiralHash, None)
       checksum(etcForks) shouldBe spiralHash
     }
 
@@ -193,7 +194,7 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
       val conf = etc.copy(etcForkSchedule =
         EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)), Some(ForkActivation.AtTimestamp(T + 600)))
       )
-      ForkId.gatherBlockForks(conf) shouldBe etcForks // no sentinel: it would stop the fold before the time forks
+      ForkId.gatherBlockForks(conf) shouldBe etcForks // no 10^18 placeholder to stop the fold before the time forks
       ForkId.create(genesisHash, 0L, conf)(spiral + 1, T - 1) shouldBe ForkId(spiralHash, Some(BigInt(T)))
       ForkId.create(genesisHash, 0L, conf)(spiral + 1, T) shouldBe
         ForkId(checksum(etcForks :+ BigInt(T)), Some(BigInt(T + 600)))

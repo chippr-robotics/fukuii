@@ -25,6 +25,7 @@ case class ForkId(hash: BigInt, next: Option[BigInt]):
 
 object ForkId:
 
+  /** Placeholder `next` values other clients may still advertise, named for logs. fukuii advertises none of them. */
   val knownSentinels: Map[BigInt, String] = Map(
     BigInt("1000000000000000000") -> "Olympia"
   )
@@ -83,20 +84,14 @@ object ForkId:
       if daoConf.includeOnForkIdList then Some(daoConf.forkBlockNumber)
       else None
     }
-    val realForks =
-      (maybeDaoBlock.toList ++ config.forkBlockNumbers.all ++ config.etcForkSchedule.blockActivations)
-        .filterNot(v => v == 0 || v == olympiaSentinel || v == maxBlockSentinel)
-        .distinct
-        .sorted
-    // Advertise the Olympia sentinel as the next fork while Olympia is unscheduled, but only while no spec 032 fork
-    // (Bastion, Olympia Zero, Frames) is: a 10^18 block fork is never passed, so the fold in `create` would stop at it
-    // and a timestamp-activated ETC fork behind it would never enter the hash (spec 032 Q1, option (b)). Every
-    // shipped chain has an empty schedule, so its fork id is unchanged.
-    val olympiaNext =
-      if config.forkBlockNumbers.olympiaBlockNumber == olympiaSentinel && config.etcForkSchedule.isEmpty then
-        List(olympiaSentinel)
-      else Nil
-    realForks ++ olympiaNext
+    // No placeholder fork is advertised. fukuii used to append the 10^18 Olympia sentinel as ETC's `next` while Olympia
+    // was unscheduled; core-geth advertises `next = 0` there, and a 10^18 block fork that is never passed stops the fold
+    // in `create`, so a timestamp-activated ETC fork behind it would never enter the hash (spec 032 Q1, decided
+    // 2026-12-05: drop it). EIP-2124 still accepts a peer that advertises 10^18: same hash, and a `next` not yet reached.
+    (maybeDaoBlock.toList ++ config.forkBlockNumbers.all ++ config.etcForkSchedule.blockActivations)
+      .filterNot(v => v == 0 || v == olympiaSentinel || v == maxBlockSentinel)
+      .distinct
+      .sorted
 
   /** EIP-6122: Timestamp-based forks for post-Merge chains.
     *
