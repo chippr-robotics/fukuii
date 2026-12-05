@@ -78,7 +78,18 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [x] T044 Sibling blocks straddling a timestamp activation, and a reorg across it (forge § 1); ommer rule per Q6
   (`BastionOlympiaZeroBlockSpec`: siblings at T−1 and T validated under their own rules; a lighter pre-T branch
   reorged to a heavier branch at T, the recorder contract's storage proving which rules ran; an ommer across the
-  activation; a Zero block's sender, miner and treasury balances with type-2 and legacy transactions)
+  activation; a Zero block's sender, miner and treasury balances with type-2 and legacy transactions; review N6
+  added the reverse reorg, a post-activation branch replaced by a heavier pre-activation one, dropping Bastion's
+  writes)
+  - **No timestamp-activated Bastion or Olympia Zero schedule may ship before slice 5 lands** (review W2): the pool,
+    the RPC pending-block coordinates and the stateless filter still read block-number proxies until T050–T052, so
+    a timestamp activation would be validated correctly on import but mis-admitted and mis-simulated around it
+  - Review fixes (forge, 2026-12-05): C1, ETC accepted the 17/20/21-field post-merge header shapes under any fee
+    market (Zero, and before slice 4 already Olympia) and `processWithdrawals` credited a body's withdrawals with no
+    fork gate; now ETC accepts only HefPostOlympia / HefEmpty and withdrawals run from the Shanghai timestamp only.
+    W1, the pool and miner min-tip key on the Olympia block, not on the fee market. N4, the Engine API reads
+    `feeMarketGasLimitElasticity`. N3/N5 comments. `BastionZeroMinerPoolSpec` covers W1 and the miner's Zero fork
+    block template
 - [x] T045 Gorgoroth devnet config with Bastion and Zero set; two-node mine-and-sync run
   (`src/test/resources/spec032/devnet/gorgoroth-bastion-zero-{chain.conf,genesis.json}`, a test resource loaded by
   `custom-chains-dir`: chain/network id 2215, Spiral at genesis, Bastion at 10, Zero at 20.
