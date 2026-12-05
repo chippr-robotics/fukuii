@@ -1,0 +1,178 @@
+package com.chipprbots.ethereum.vm
+
+import com.typesafe.config.Config as TypesafeConfig
+import com.typesafe.config.ConfigFactory
+import com.typesafe.config.ConfigValueFactory
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlockNumber
+import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
+import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
+
+/** Spec 032 slice 3 (FR-009, T034): the per-EIP flags on [[EvmConfig]] answer exactly what the EVM derived before they
+  * existed, on every shipped chain conf, at every fork boundary.
+  *
+  * The "before" side is the pre-slice code, restated here from the predicates it used: `etcForkForBlockNumber` and
+  * `ethForkForBlockNumber` of the block number, the ETH timestamp predicates of the block timestamp, and `isEthereum`
+  * (OpCode `accessCost` and SSTORE, PrecompiledContracts `getContracts` and ModExp, the `amsterdamEnabled` overlay).
+  * The "after" side is `EvmConfig.forBlock(number, timestamp, config)`, the overload every execution path builds its
+  * config with. They are compared at every block number one below, at and one above each configured fork block, crossed
+  * with every timestamp one below, at and one above each configured fork timestamp. Equal everywhere is the slice's
+  * proof of no behaviour change; kept afterwards, it pins the flags until slice 4 moves the ETC ones to Bastion and
+  * Zero.
+  *
+  * The opcode EIPs (1153, 5656, 3198, 7939, 7843, 8024) are read off the opcode table, whose content per fork
+  * `OpCodeTableGoldenSpec` pins; they are checked here against the table only.
+  */
+class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
+
+  private lazy val shippedRoot: TypesafeConfig =
+    ConfigFactory.parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()
+
+  private def raw(name: String): TypesafeConfig = shippedRoot.getConfig(s"fukuii.blockchains.$name")
+
+  private val ShippedChains: Seq[String] =
+    Seq("etc", "mordor", "gorgoroth", "test", "eth", "sepolia", "hoodi", "plataberget", "hive")
+
+  /** Every shipped chain, plus ETC and Mordor with Olympia at a real block so the Olympia arm is crossed below the
+    * 10^18 sentinel too.
+    */
+  private lazy val chains: Seq[(String, BlockchainConfig)] =
+    ShippedChains.map(n => n -> BlockchainConfig.fromRawConfig(raw(n))) ++ Seq(
+      "etc+olympia@20M" -> BlockchainConfig.fromRawConfig(
+        raw("etc").withValue("olympia-block-number", ConfigValueFactory.fromAnyRef("20000000"))
+      ),
+      "mordor+olympia@10M" -> BlockchainConfig.fromRawConfig(
+        raw("mordor").withValue("olympia-block-number", ConfigValueFactory.fromAnyRef("10000000"))
+      )
+    )
+
+  private def around(values: Iterable[BigInt]): List[BigInt] =
+    (BigInt(0) :: values.toList.flatMap(v => List(v - 1, v, v + 1))).filter(_ >= 0).distinct.sorted
+
+  /** 10^18, the "not scheduled" block of the shipped confs. */
+  private val NotScheduled: BigInt = BigInt(10).pow(18)
+
+  /** On a shipped conf every point, the 10^18 sentinel included. On the synthetic Olympia variants only the points
+    * below the sentinel: there the ETH-only keys (Byzantium to Berlin) sit at 10^18, above a real Olympia, and the
+    * ladder's single winner at 10^18 is Berlin's builder, not Olympia's, while `etcForkForBlockNumber` says Olympia.
+    * The pre-slice EVM was already split at that height (Berlin's opcode table and fee schedule, Olympia's
+    * precompiles); no chain reaches it, and slice 6 retires the ladder slot.
+    */
+  private def blockPoints(name: String, c: BlockchainConfig): List[BigInt] =
+    val points =
+      around(c.forkBlockNumbers.all :+ c.forkBlockNumbers.londonBlockNumber :+ c.forkBlockNumbers.olympiaBlockNumber)
+    if ShippedChains.contains(name) then points else points.filter(_ < NotScheduled)
+
+  private def timestampPoints(c: BlockchainConfig): List[Timestamp] =
+    val declared = c.forkTimestamps.productIterator.collect { case Some(t: Long) => BigInt(t) }.toList
+    (around(declared).filter(_ <= Long.MaxValue).map(t => Timestamp(t.toLong)) :+ Timestamp(Long.MaxValue)).distinct
+
+  /** The flags as the pre-slice code derived them. */
+  private def legacyFlags(c: BlockchainConfig, n: BigInt, ts: Timestamp): Map[String, Boolean] =
+    val evm = BlockchainConfigForEvm(c)
+    val etcFork = evm.etcForkForBlockNumber(n)
+    val ethFork = evm.ethForkForBlockNumber(n)
+    val isEth = evm.isEthereum
+    val olympiaEtc = etcFork >= EtcForks.Olympia && !isEth
+    val cancun = c.isCancunTimestamp(ts)
+    val prague = c.isPragueTimestamp(ts)
+    val osaka = c.isOsakaTimestamp(ts)
+    Map(
+      // OpCode.accessCost, SSTORE exec/varGas
+      "eip2929" -> BlockchainConfigForEvm.isEip2929Enabled(etcFork, ethFork),
+      "eip2200" -> (ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix),
+      "eip1283" -> (ethFork == EthForks.Constantinople),
+      // PrecompiledContracts.getContracts: which branch of the old if-chain contains each precompile
+      "eip4844Precompile" -> (osaka || (!olympiaEtc && (prague || cancun))),
+      "eip2537" -> (osaka || olympiaEtc || prague),
+      "eip7951" -> (osaka || olympiaEtc),
+      // ModExp.run's useEip7823 and gasWithOsaka's useEip7883
+      "eip7823" -> (osaka || olympiaEtc),
+      "eip7883" -> (osaka || olympiaEtc),
+      // Flags that existed before the slice: Cancun / Prague overlays on ETH, the Olympia builder on ETC
+      "eip6780" -> (cancun || olympiaEtc),
+      "eip7702" -> (prague || olympiaEtc)
+    )
+
+  private def flags(e: EvmConfig): Map[String, Boolean] = Map(
+    "eip2929" -> e.eip2929Enabled,
+    "eip2200" -> e.eip2200Enabled,
+    "eip1283" -> e.eip1283Enabled,
+    "eip4844Precompile" -> e.eip4844PrecompileEnabled,
+    "eip2537" -> e.eip2537Enabled,
+    "eip7951" -> e.eip7951Enabled,
+    "eip7823" -> e.eip7823Enabled,
+    "eip7883" -> e.eip7883Enabled,
+    "eip6780" -> e.eip6780Enabled,
+    "eip7702" -> e.eip7702Enabled
+  )
+
+  /** PrecompiledContracts.getContracts as it was before the slice. */
+  private def legacyContracts(c: BlockchainConfig, n: BigInt, ts: Timestamp): Map[Address, ?] =
+    import PrecompiledContracts.*
+    val evm = BlockchainConfigForEvm(c)
+    val ethFork = evm.ethForkForBlockNumber(n)
+    val etcFork = evm.etcForkForBlockNumber(n)
+    if c.isOsakaTimestamp(ts) then osakaContracts
+    else if etcFork >= EtcForks.Olympia && !evm.isEthereum then olympiaContracts
+    else if c.isPragueTimestamp(ts) then pragueContracts
+    else if c.isCancunTimestamp(ts) then cancunContracts
+    else if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then istanbulPhoenixContracts
+    else if ethFork >= EthForks.Byzantium || etcFork >= EtcForks.Atlantis then byzantiumAtlantisContracts
+    else contracts
+
+  private def eachPoint(f: (String, BlockchainConfig, BigInt, Timestamp) => Unit): Int =
+    var count = 0
+    for
+      (name, c) <- chains
+      n <- blockPoints(name, c)
+      ts <- timestampPoints(c)
+    do
+      f(name, c, n, ts)
+      count += 1
+    count
+
+  "EvmConfig.forBlock(number, timestamp)" should "set every per-EIP flag as the pre-slice predicates derived it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val points = eachPoint { (name, c, n, ts) =>
+      val config = EvmConfig.forBlock(n, ts, c)
+      withClue(s"$name at block $n, timestamp ${ts.toLong}: ") {
+        flags(config) shouldBe legacyFlags(c, n, ts)
+      }
+    }
+    points should be > 1000
+  }
+
+  it should "select the precompile set the pre-slice dispatch selected" taggedAs (UnitTest, ConsensusTest) in {
+    eachPoint { (name, c, n, ts) =>
+      val config = EvmConfig.forBlock(n, ts, c)
+      val header = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(n), unixTimestamp = ts)
+      withClue(s"$name at block $n, timestamp ${ts.toLong}: ") {
+        PrecompiledContracts.getContracts(config, header) shouldBe legacyContracts(c, n, ts)
+      }
+    }
+  }
+
+  "the opcode EIP flags" should "be read off the opcode table" taggedAs (UnitTest, ConsensusTest) in {
+    eachPoint { (name, c, n, ts) =>
+      val config = EvmConfig.forBlock(n, ts, c)
+      def has(op: OpCode) = config.opCodes.contains(op)
+      withClue(s"$name at block $n, timestamp ${ts.toLong}: ") {
+        config.eip1153Enabled shouldBe (has(TLOAD) && has(TSTORE))
+        config.eip5656Enabled shouldBe has(MCOPY)
+        config.eip3198Enabled shouldBe has(BASEFEE)
+        config.eip7939Enabled shouldBe has(CLZ)
+        config.eip7843Enabled shouldBe has(SLOTNUM)
+        config.eip8024Enabled shouldBe (has(DUPN) && has(SWAPN) && has(EXCHANGE))
+      }
+    }
+  }

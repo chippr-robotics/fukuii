@@ -46,17 +46,27 @@ object EvmConfig:
         // which is Osaka-only — hive consume-engine test_all_opcodes measured the leak at -49,898 gas.
         opCodeList = CancunOpCodes,
         feeSchedule = new FeeSchedule.OlympiaFeeSchedule,
-        eip6780Enabled = true // SELFDESTRUCT restriction
+        eip6780Enabled = true, // SELFDESTRUCT restriction
+        eip4844PrecompileEnabled = true // KZG point evaluation at 0x0a
       )
     if blockchainConfig.isPragueTimestamp(timestamp) then
       config = config.copy(
         feeSchedule = new FeeSchedule.PragueFeeSchedule, // EIP-7623: increased calldata costs
-        eip7702Enabled = true // EIP-7702: delegation designators are followed
+        eip7702Enabled = true, // EIP-7702: delegation designators are followed
+        eip4844PrecompileEnabled = true, // the Prague precompile set contains Cancun's
+        eip2537Enabled = true // BLS12-381 precompiles 0x0b-0x11
       )
     if blockchainConfig.isOsakaTimestamp(timestamp) then
       config = config.copy(
         feeSchedule = new FeeSchedule.OsakaFeeSchedule,
-        opCodeList = OsakaOpCodes // EIP-7939: CLZ opcode
+        opCodeList = OsakaOpCodes, // EIP-7939: CLZ opcode
+        // The Osaka precompile set is Prague's plus P256VERIFY, whatever the Cancun and Prague timestamps say: the
+        // precompile dispatch picked `osakaContracts` first before these flags existed (spec 032 slice 3).
+        eip4844PrecompileEnabled = true,
+        eip2537Enabled = true,
+        eip7951Enabled = true, // P256VERIFY at 0x100
+        eip7823Enabled = true, // MODEXP input bounds
+        eip7883Enabled = true // MODEXP gas increase
       )
     // Amsterdam (ETH-family only). Gated on a timestamp that no ETC-family config declares, so this
     // branch is unreachable on ETC/Mordor/Gorgoroth — asserted by ChainConfigMatrixSpec against the
@@ -192,10 +202,12 @@ object EvmConfig:
   val ConstantinopleConfigBuilder: EvmConfigBuilder = config =>
     ByzantiumConfigBuilder(config).copy(
       feeSchedule = new vm.FeeSchedule.ConstantionopleFeeSchedule,
-      opCodeList = ConstantinopleOpCodes
+      opCodeList = ConstantinopleOpCodes,
+      eip1283Enabled = true // net gas metering for SSTORE; Constantinople only, Petersburg removed it (EIP-1716)
     )
 
-  val PetersburgConfigBuilder: EvmConfigBuilder = config => ConstantinopleConfigBuilder(config)
+  val PetersburgConfigBuilder: EvmConfigBuilder = config =>
+    ConstantinopleConfigBuilder(config).copy(eip1283Enabled = false)
 
   val IstanbulConfigBuilder: EvmConfigBuilder = config => PhoenixConfigBuilder(config)
 
@@ -216,13 +228,15 @@ object EvmConfig:
   val PhoenixConfigBuilder: EvmConfigBuilder = config =>
     AghartaConfigBuilder(config).copy(
       feeSchedule = new ethereum.vm.FeeSchedule.PhoenixFeeSchedule,
-      opCodeList = PhoenixOpCodes
+      opCodeList = PhoenixOpCodes,
+      eip2200Enabled = true // Phoenix on ETC, Istanbul on ETH (IstanbulConfigBuilder is this builder)
     )
 
   val MagnetoConfigBuilder: EvmConfigBuilder = config =>
     PhoenixConfigBuilder(config).copy(
       feeSchedule = new ethereum.vm.FeeSchedule.MagnetoFeeSchedule,
-      opCodeList = MagnetoOpCodes
+      opCodeList = MagnetoOpCodes,
+      eip2929Enabled = true // Magneto on ETC, Berlin on ETH (BerlinConfigBuilder is this builder)
     )
 
   val BerlinConfigBuilder: EvmConfigBuilder = MagnetoConfigBuilder
@@ -258,7 +272,13 @@ object EvmConfig:
       opCodeList = EtcOlympiaOpCodes,
       feeSchedule = new FeeSchedule.OlympiaFeeSchedule,
       eip6780Enabled = true,
-      eip7702Enabled = true // ECIP-1121: EIP-7702 activates with Olympia, together with Type-4 tx admission
+      eip7702Enabled = true, // ECIP-1121: EIP-7702 activates with Olympia, together with Type-4 tx admission
+      // ECIP-1121's precompiles: BLS12-381 and P256VERIFY, the MODEXP bound and repricing. No KZG point evaluation:
+      // ECIP-1121 defers EIP-4844 (B-548), so `eip4844PrecompileEnabled` stays false.
+      eip2537Enabled = true,
+      eip7951Enabled = true,
+      eip7823Enabled = true,
+      eip7883Enabled = true
     )
 
   case class OpCodeList(opCodes: List[OpCode]):
@@ -299,6 +319,29 @@ case class EvmConfig(
       * EIP-7702, executes it as INVALID.
       */
     eip7702Enabled: Boolean = false,
+    // ── Per-EIP flags (spec 032 FR-009, slice 3) ──────────────────────────────────────────────────────────────
+    // Each is set by the builder or overlay of the fork that carries the EIP, so EVM code asks the config which EIPs
+    // are on instead of re-deriving a fork from the block number. ETH sets them from its block ladder and timestamp
+    // overlays; ETC from its block ladder (Olympia today) and, from slice 4, the Bastion / Olympia Zero / Frames
+    // overlays. The opcode EIPs (1153, 5656, 3198, 7939, 7843, 8024) are not fields: they are read off the opcode
+    // table below, which is what decides them.
+    /** EIP-1283 SSTORE net gas metering: ETH Constantinople only (Petersburg removed it). Never on ETC. */
+    eip1283Enabled: Boolean = false,
+    /** EIP-2200 SSTORE gas metering: ETC Phoenix, ETH Istanbul. */
+    eip2200Enabled: Boolean = false,
+    /** EIP-2929 cold/warm access costs: ETC Magneto, ETH Berlin. */
+    eip2929Enabled: Boolean = false,
+    /** EIP-4844's KZG point evaluation precompile (0x0a): ETH Cancun on. Never on ETC (ECIP-1121 defers 4844, B-548).
+      */
+    eip4844PrecompileEnabled: Boolean = false,
+    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague, ETC Olympia. */
+    eip2537Enabled: Boolean = false,
+    /** EIP-7951 P256VERIFY (0x100): ETH Osaka, ETC Olympia. */
+    eip7951Enabled: Boolean = false,
+    /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka, ETC Olympia. */
+    eip7823Enabled: Boolean = false,
+    /** EIP-7883 MODEXP repricing: ETH Osaka, ETC Olympia. */
+    eip7883Enabled: Boolean = false,
     /** Amsterdam (ETH-family). Gates EIP-8037 state-gas metering, EIP-2780's intrinsic decomposition, EIP-7708
       * value-transfer logs and EIP-7954's size limits. `false` on every ETC path.
       */
@@ -317,6 +360,26 @@ case class EvmConfig(
   /** `byteToOpCode.get(byte)`, without allocating: see [[EvmConfig.OpCodeList.opCodeFor]]. */
   def opCodeFor(byte: Byte): Option[OpCode] =
     opCodeList.opCodeFor(byte)
+
+  private def hasOpCode(op: OpCode): Boolean = opCodeList.opCodeFor(op.code).contains(op)
+
+  /** EIP-1153 TLOAD/TSTORE: in the opcode table (ETH Cancun, ETC Olympia). */
+  def eip1153Enabled: Boolean = hasOpCode(TLOAD) && hasOpCode(TSTORE)
+
+  /** EIP-5656 MCOPY: in the opcode table (ETH Cancun, ETC Olympia). */
+  def eip5656Enabled: Boolean = hasOpCode(MCOPY)
+
+  /** EIP-3198 BASEFEE: in the opcode table (ETH London, ETC Olympia). */
+  def eip3198Enabled: Boolean = hasOpCode(BASEFEE)
+
+  /** EIP-7939 CLZ: in the opcode table (ETH Osaka, ETC Olympia). */
+  def eip7939Enabled: Boolean = hasOpCode(CLZ)
+
+  /** EIP-7843 SLOTNUM: in the opcode table (ETH Amsterdam). */
+  def eip7843Enabled: Boolean = hasOpCode(SLOTNUM)
+
+  /** EIP-8024 DUPN/SWAPN/EXCHANGE: in the opcode table (ETH Amsterdam). */
+  def eip8024Enabled: Boolean = hasOpCode(DUPN) && hasOpCode(SWAPN) && hasOpCode(EXCHANGE)
 
   /** Calculate gas cost of memory usage. Incur a blocking gas cost if memory usage exceeds reasonable limits.
     *
