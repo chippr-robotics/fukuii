@@ -231,8 +231,8 @@ class EthInfoService(
     * An ETH-family head before the first timestamp fork (Shanghai) gets `current: null`, as go-ethereum answers
     * (internal/ethapi/api.go `Config`: `LatestFork` is Paris there, and `Timestamp(Paris)` is nil); `next` and `last`
     * are still the scheduled timestamp forks. It used to fall back to the block-numbered schedule, which answered
-    * London (then `olympiaBlockNumber`) with Olympia's precompiles and EIP-2935 contract (B-703). EIP-7910 requires
-    * full compliance only from Cancun.
+    * London with the retired Olympia bundle's precompiles and EIP-2935 contract (B-703). EIP-7910 requires full
+    * compliance only from Cancun.
     */
   def config(@unused req: ConfigRequest): ServiceResponse[ConfigResponse] = IO {
     val response = blockchainConfig.networkType match
@@ -402,9 +402,9 @@ class EthInfoService(
       fbn.spiralBlockNumber
     ).filter(scheduled)
 
-    // The last configured ladder block, where a fork after Spiral that activates by timestamp is evaluated: every block
-    // fork is in force there (EIP-6122 folds block forks before timestamp forks).
-    val ladderTop: BigInt = ladder.maxOption.getOrElse(BigInt(0))
+    // The last configured block fork, the ladder's or a fork after Spiral's, where a fork after Spiral that activates by
+    // timestamp is evaluated: every block fork is in force there (EIP-6122 folds block forks before timestamp forks).
+    val ladderTop: BigInt = (ladder ++ schedule.blockActivations.filter(scheduled)).maxOption.getOrElse(BigInt(0))
 
     def at(activation: ForkActivation): (BigInt, Timestamp) = activation match
       case ForkActivation.AtBlock(n)     => (n, Timestamp(0L))

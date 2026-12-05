@@ -22,9 +22,9 @@
  [7] System       │   ✓ Magneto            block 13,189,133                                                                                                     
  [8] Logs         │   ✓ Mystique           block 14,525,000                                                                                                     
  [9] Ops          │   ✓ Spiral             block 19,250,000                                                                                                     
-                  │   · Bastion            not scheduled on this network                                                                                        
- graphics text    │   · Olympia Zero       not scheduled on this network                                                                                        
-                  │   · Frames             not scheduled on this network                                                                                        
+                  │   · Bastion, Olympia Zero, Frames  not scheduled on this network                                                                            
+ graphics text    │                                                                                                                                             
+                  │                                                                                                                                             
                   │                                                                                                                                             
                   │                                                                                                                                             
                   │                                                                                                                                             

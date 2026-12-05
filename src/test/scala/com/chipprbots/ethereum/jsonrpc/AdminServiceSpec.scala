@@ -20,7 +20,12 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.domain.BlockHash
+import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.domain.branch.BestBranch
+import com.chipprbots.ethereum.domain.branch.Branch
 import com.chipprbots.ethereum.domain.branch.EmptyBranch
 import com.chipprbots.ethereum.jsonrpc.AdminService.AdminAddPeerResponse
 import com.chipprbots.ethereum.jsonrpc.AdminService.AdminAddTrustedPeerResponse
@@ -39,6 +44,8 @@ import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.PeerManagerActor.Command
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.NodeStatus
 import com.chipprbots.ethereum.utils.ServerStatus
 
@@ -90,6 +97,56 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
       service.nodeInfo(AdminService.AdminNodeInfoRequest()).unsafeRunSync()
     val info = result.toOption.get
     info.activeFork should not be empty
+
+  /** admin_nodeInfo's activeFork on an ETC chain that schedules the forks after Spiral (spec 032 slice 6 review W2):
+    * until then a private net past Olympia Zero reported "Spiral".
+    */
+  private def activeForkAt(schedule: EtcForkSchedule, number: BigInt, time: Long = 0L): String =
+    val setup = new TestSetup {}
+    val head =
+      Fixtures.Blocks.Block3125369.header.copy(number = BlockNumber(number), unixTimestamp = Timestamp(time))
+    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null):
+      override val genesisHeader = Fixtures.Blocks.Block3125369.header
+      override def getBestBranch: Branch = BestBranch(head.hash.value, number)
+      override def getChainWeightByHash(hash: BlockHash) = None
+      override def getBlockHeaderByHash(hash: BlockHash): Option[BlockHeader] = Option.when(hash == head.hash)(head)
+    new AdminService(
+      setup.nodeStatusHolder,
+      null,
+      reader,
+      Config.blockchains.blockchainConfig.copy(etcForkSchedule = schedule),
+      5.seconds,
+      "/tmp/test-datadir",
+      setup.registry,
+      null,
+      () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
+    ).nodeInfo(AdminService.AdminNodeInfoRequest()).unsafeRunSync().toOption.get.activeFork
+
+  it should "name Bastion and Olympia Zero by block once the head reaches them (Bastion at 5, Zero at 10)" taggedAs UnitTest in {
+    val schedule = EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(10)), None)
+    activeForkAt(schedule, 4) should not be "Bastion"
+    activeForkAt(schedule, 5) shouldBe "Bastion"
+    activeForkAt(schedule, 9) shouldBe "Bastion"
+    activeForkAt(schedule, 10) shouldBe "Olympia Zero"
+    activeForkAt(schedule, 1_000_000) shouldBe "Olympia Zero"
+    // A shared block names Zero, the later of the two.
+    activeForkAt(EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(5)), None), 5) shouldBe
+      "Olympia Zero"
+  }
+
+  it should "name Bastion and Olympia Zero by the head header's timestamp" taggedAs UnitTest in {
+    val t = 1_900_000_000L
+    val schedule =
+      EtcForkSchedule(Some(ForkActivation.AtTimestamp(t)), Some(ForkActivation.AtTimestamp(t + 10)), None)
+    activeForkAt(schedule, 100, t - 1) should not be "Bastion"
+    activeForkAt(schedule, 100, t) shouldBe "Bastion"
+    activeForkAt(schedule, 101, t + 10) shouldBe "Olympia Zero"
+  }
+
+  it should "name only the ladder's fork where nothing after Spiral is scheduled" taggedAs UnitTest in {
+    activeForkAt(EtcForkSchedule.Empty, 10) should not be "Bastion"
+    activeForkAt(EtcForkSchedule.Empty, 10) should not be "Olympia Zero"
+  }
 
   it should "return minimal info when server is not listening" taggedAs UnitTest in new TestSetup:
     val notListeningStatus: NodeStatus = NodeStatus(

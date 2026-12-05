@@ -20,12 +20,15 @@ import com.chipprbots.ethereum.blockchain.data.ChainExporter
 import com.chipprbots.ethereum.blockchain.data.ChainImporter
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.branch.BestBranch
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.network.BlockedIPRegistry
 import com.chipprbots.ethereum.network.NodeAllowlist
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkBlockNumbers
 import com.chipprbots.ethereum.utils.Hex
 import com.chipprbots.ethereum.utils.Logger
@@ -277,15 +280,34 @@ class AdminService(
 
   implicit private val timeout: Timeout = Timeout(peerManagerTimeout)
 
-  /** Returns the canonical ECIP-1066 fork name active at the given block number. Chain-agnostic: uses ForkBlockNumbers
-    * from the loaded blockchainConfig, so it produces the correct name for both ETC mainnet and Mordor testnet without
+  /** Returns the canonical ECIP-1066 fork name active at the head. Chain-agnostic: uses ForkBlockNumbers from the
+    * loaded blockchainConfig, so it produces the correct name for both ETC mainnet and Mordor testnet without
     * conditional logic. Forks set to Long.MaxValue (not scheduled) are excluded by the <= blockNumber filter. Mirrors
     * Besu's protocolSchedule.getByBlockHeader().getHardforkId() intent.
+    *
+    * The ETC forks after Spiral (spec 032: Bastion, Olympia Zero) activate by block or by timestamp, so they are tested
+    * against the head header's number and timestamp; the later of the two active wins, Olympia Zero where they share an
+    * activation. Frames has no rules yet and is not named.
     */
-  private def activeForkName(blockNumber: BigInt, forks: ForkBlockNumbers): String =
+  private def activeForkName(
+      blockNumber: BigInt,
+      timestamp: Timestamp,
+      forks: ForkBlockNumbers,
+      schedule: EtcForkSchedule
+  ): String =
+    val afterSpiral = List("Olympia Zero" -> schedule.olympiaZero, "Bastion" -> schedule.bastion).collect {
+      case (name, Some(activation)) if activation.isActive(blockNumber, timestamp) => name -> activation
+    }
+    // Both active: the one that activated later, by block or by time; Zero on a tie (listed first, `maxBy` keeps the
+    // first maximum). A block activation precedes a timestamp one (EIP-6122 folds block forks first).
+    def rank(a: ForkActivation): (Int, BigInt) = a match
+      case ForkActivation.AtBlock(n)     => (0, n)
+      case ForkActivation.AtTimestamp(t) => (1, BigInt(java.lang.Long.toUnsignedString(t)))
+    afterSpiral.maxByOption((_, a) => rank(a)).map(_._1).getOrElse(ladderForkName(blockNumber, forks))
+
+  private def ladderForkName(blockNumber: BigInt, forks: ForkBlockNumbers): String =
     List(
-      // ETH-family only (Long.MaxValue on ETC). Before spec 032 FR-008 London's block sat in olympiaBlockNumber and an
-      // ETH node reported it as "Olympia".
+      // ETH-family only (Long.MaxValue on ETC, which never names London: spec 032 FR-008).
       forks.londonBlockNumber -> "London",
       forks.spiralBlockNumber -> "Spiral",
       forks.mystiqueBlockNumber -> "Mystique",
@@ -329,7 +351,16 @@ class AdminService(
       head = headHex,
       network = blockchainConfig.networkId
     )
-    val fork = activeForkName(headNumber, blockchainConfig.forkBlockNumbers)
+    // The head header's timestamp, read only where an ETC fork after Spiral activates by time; 0 where it is not stored.
+    val schedule = blockchainConfig.etcForkSchedule
+    val headTime =
+      if schedule.timestampActivations.isEmpty || headHash.isEmpty then Timestamp(0L)
+      else
+        blockchainReader
+          .getBlockHeaderByHash(com.chipprbots.ethereum.domain.BlockHash(headHash))
+          .map(_.unixTimestamp)
+          .getOrElse(Timestamp(0L))
+    val fork = activeForkName(headNumber, headTime, blockchainConfig.forkBlockNumbers, schedule)
 
     status.serverStatus match
       case ServerStatus.Listening(address) =>

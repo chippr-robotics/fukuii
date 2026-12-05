@@ -909,7 +909,7 @@ class EthSimulateService(
           parentBeaconBlockRoot
         )
       else if blockchainConfig.isShanghaiTimestamp(ts) then HefPostShanghai(baseFee, EmptyWithdrawalsRoot)
-      else if feeMarket then HefPostOlympia(baseFee) // ETH from London, ETC from Olympia: by block number, as import
+      else if feeMarket then HefPostOlympia(baseFee) // ETH from London, ETC from Olympia Zero, as import
       else HefEmpty // ETH before London, ETC before Olympia Zero
 
     // The difficulty: the `difficulty` override, or the one the block inherits (see inheritedDifficulty).

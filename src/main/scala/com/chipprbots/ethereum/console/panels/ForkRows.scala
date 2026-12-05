@@ -88,13 +88,14 @@ private[console] object ForkRows:
     val choices = Seq(Seq(where) ++ since ++ upcoming, Seq(where) ++ upcoming, Seq(where) ++ since, Seq(where)).distinct
     choices.map(row).find(_.columnLength() <= w - 1).getOrElse(row(Seq(where)))
 
-  /** The Chain view's timeline, one row per fork: active (✓), next (▶, with its distance), later (·), and the forks not
-    * scheduled.
+  /** The Chain view's timeline, one row per scheduled fork: active (✓), next (▶, with its distance), later (·); then a
+    * row for each ETC fork scheduled by timestamp, and one row naming every fork not scheduled (`· Bastion, Olympia
+    * Zero, Frames not scheduled on this network`), so a chain with several of them keeps the whole ladder in view.
     */
   def timeline(c: Ctx, chain: ChainFacts, w: Int): Seq[AttributedString] =
     val at = position(c, chain)
     val next = at.flatMap(chain.next)
-    val nameCols = (chain.forks.map(_.name) ++ chain.notScheduled).map(_.length).maxOption.getOrElse(0) + 2
+    val nameCols = (chain.forks ++ chain.byTimestamp).map(_.name.length).maxOption.getOrElse(0) + 2
     def row(mark: String, markStyle: org.jline.utils.AttributedStyle, name: String, rest: String) =
       fit(
         concat(text(s"   $mark ", markStyle), text(name.padTo(nameCols, ' '), c.t.label), text(rest, c.t.value)),
@@ -112,10 +113,25 @@ private[console] object ForkRows:
         row(c.g.arrow.text, c.t.warn.bold(), f.name, s"$when  ${at.fold("")(p => chain.distance(f, p))}")
       else row(c.g.dot.text, c.t.muted, f.name, when)
     }
-    val unread = Option.when(at.isEmpty)(unknown(c, w))
-    unread.toSeq ++ scheduled ++ chain.notScheduled.map(n =>
-      row(c.g.dot.text, c.t.muted, n, "not scheduled on this network")
+    // A block timeline cannot place a timestamp fork (B-716), so it is listed after the block forks with its time.
+    // The time is a uint64 held in a Long: one beyond what a date can show is printed as the number.
+    def time(t: Long) =
+      if t < 0 then java.lang.Long.toUnsignedString(t)
+      else scala.util.Try(ChainFacts.utc(t)).getOrElse(t.toString)
+    val byTime = chain.byTimestamp.map(f => row(c.g.dot.text, c.t.muted, f.name, s"by timestamp ${time(f.at)}"))
+    val notScheduled = Option.when(chain.notScheduled.nonEmpty)(
+      fit(
+        concat(
+          text(s"   ${c.g.dot.text} ", c.t.muted),
+          text(chain.notScheduled.mkString(", ") + "  ", c.t.label),
+          text("not scheduled on this network", c.t.value)
+        ),
+        w,
+        c.g
+      )
     )
+    val unread = Option.when(at.isEmpty)(unknown(c, w))
+    unread.toSeq ++ scheduled ++ byTime ++ notScheduled.toSeq
 
   /** The S-tier Chain view: the last fork and the next. */
   def lastAndNext(c: Ctx, chain: ChainFacts, w: Int): Seq[AttributedString] =

@@ -58,7 +58,7 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     (TuiFixtures.chainEtc.forks.map(_.name) should contain).noneOf("Byzantium", "Berlin", "Muir Glacier", "Olympia")
   }
 
-  it should "list a fork after Spiral scheduled by block, and leave out one scheduled by timestamp" taggedAs (
+  it should "list a fork after Spiral scheduled by block, and one scheduled by timestamp apart, never drop it" taggedAs (
     UnitTest
   ) in {
     val schedule =
@@ -66,7 +66,45 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", schedule)
     facts.forks.lastOption shouldBe Some(ForkPoint("Bastion", 25_000_000L))
     facts.forks.map(_.name) should not contain "Olympia Zero"
+    facts.byTimestamp shouldBe Seq(ForkPoint("Olympia Zero", 1_900_000_000L))
     facts.notScheduled shouldBe Seq("Frames")
+  }
+
+  it should "report an unscheduled fork after Spiral that comes before a scheduled one (Bastion none, Zero at 100)" taggedAs (
+    UnitTest
+  ) in {
+    // Until the review of slice 6 Bastion fell before Zero, the last scheduled fork, and was reported nowhere.
+    val schedule = EtcForkSchedule(None, Some(ForkActivation.AtBlock(100)), None)
+    val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", schedule)
+    facts.forks.map(_.name) should contain("Olympia Zero")
+    facts.notScheduled shouldBe Seq("Bastion", "Frames")
+    facts.byTimestamp shouldBe empty
+    // Every fork after Spiral is in exactly one place.
+    val reported = facts.forks.map(_.name) ++ facts.notScheduled ++ facts.byTimestamp.map(_.name)
+    reported.filter(Set("Bastion", "Olympia Zero", "Frames")) should contain theSameElementsAs
+      Seq("Bastion", "Olympia Zero", "Frames")
+  }
+
+  it should "report every fork after Spiral, whatever the mix of block, timestamp and none" taggedAs (UnitTest) in {
+    val choices: Seq[Option[ForkActivation]] =
+      Seq(
+        None,
+        Some(ForkActivation.AtBlock(100)),
+        Some(ForkActivation.AtBlock(25_000_000)),
+        Some(ForkActivation.AtBlock(BigInt("1000000000000000000"))),
+        Some(ForkActivation.AtTimestamp(1_900_000_000L))
+      )
+    for
+      b <- choices
+      z <- choices
+      f <- choices
+    do
+      val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", EtcForkSchedule(b, z, f))
+      val reported = facts.forks.map(_.name) ++ facts.notScheduled ++ facts.byTimestamp.map(_.name)
+      withClue(s"bastion $b, olympia-zero $z, frames $f: ") {
+        reported.filter(Set("Bastion", "Olympia Zero", "Frames")) should contain theSameElementsAs
+          Seq("Bastion", "Olympia Zero", "Frames")
+      }
   }
 
   it should "never list London, an ETH-only fork, even where Spiral is unscheduled (spec 032 FR-008)" taggedAs (

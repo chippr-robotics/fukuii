@@ -5,6 +5,8 @@ import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.testkit.TestProbe
 
+import org.json4s.native.JsonMethods.compact
+import org.json4s.native.JsonMethods.render
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.OptionValues
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -193,6 +195,76 @@ class EthConfigEtcSpec
     val response: ConfigResponse = config()
     response.current.value.activationTime shouldBe Some(T)
     response.next shouldBe None
+  )
+
+  /** A private net's ladder (gorgoroth-bastion-zero's shape): every fork through Spiral at genesis. */
+  private val AllAtGenesis: BlockchainConfig =
+    val f = Etc.forkBlockNumbers
+    Etc.copy(forkBlockNumbers =
+      f.copy(
+        homesteadBlockNumber = 0,
+        eip150BlockNumber = 0,
+        eip155BlockNumber = 0,
+        eip160BlockNumber = 0,
+        difficultyBombPauseBlockNumber = 0,
+        difficultyBombContinueBlockNumber = 0,
+        difficultyBombRemovalBlockNumber = 0,
+        atlantisBlockNumber = 0,
+        aghartaBlockNumber = 0,
+        phoenixBlockNumber = 0,
+        ecip1099BlockNumber = 0,
+        magnetoBlockNumber = 0,
+        mystiqueBlockNumber = 0,
+        spiralBlockNumber = 0
+      )
+    )
+
+  "eth_config on a private ETC net with Bastion and Olympia Zero at block 0" should "answer one genesis row with Bastion's set, and null next and last" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup(AllAtGenesis.copy(etcForkSchedule = EtcForkSchedule(atBlock(0), atBlock(0), None)), head = 5):
+    val response: ConfigResponse = config()
+    val current = response.current.value
+    current.activationBlock shouldBe Some(BigInt(0))
+    current.activationTime shouldBe None
+    current.precompiles.keySet shouldBe BastionNames
+    current.systemContracts shouldBe empty
+    response.next shouldBe None
+    response.last shouldBe None
+  )
+
+  "eth_config on ETC with Bastion by block and Olympia Zero by timestamp" should "key each row on its own activation, Zero's with Bastion's set" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup(
+    // Built directly: EtcForkSchedule.validate refuses this mix at load (no required order between the two), so only
+    // eth_config's row logic is under test here.
+    Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), Some(ForkActivation.AtTimestamp(T)), None)),
+    headTime = T - 1
+  ):
+    val response: ConfigResponse = config()
+    response.current.value.activationBlock shouldBe Some(BigInt(19_250_000))
+    val bastion = response.next.value
+    bastion.activationBlock shouldBe Some(BigInt(25_000_000))
+    bastion.activationTime shouldBe None
+    bastion.precompiles.keySet shouldBe BastionNames
+    val zero = response.last.value
+    zero.activationBlock shouldBe None
+    zero.activationTime shouldBe Some(T)
+    // Evaluated after every block fork, Bastion's included (EIP-6122 folds block forks first).
+    zero.precompiles.keySet shouldBe BastionNames
+    val rendered: String = compact(render(EthJsonMethodsImplicits.eth_config.encodeJson(response)))
+    rendered should include("\"activationBlock\":\"0x17d7840\"")
+    rendered should include(s"\"activationTime\":$T")
+  )
+
+  "eth_config's JSON on shipped ETC mainnet" should "render next and last as null" taggedAs (UnitTest, RPCTest) in (
+    new TestSetup(Etc):
+      val rendered: String = compact(render(EthJsonMethodsImplicits.eth_config.encodeJson(config())))
+      rendered should include("\"next\":null")
+      rendered should include("\"last\":null")
+      rendered should include("\"activationBlock\":\"0x125bb50\"") // Spiral, 19,250,000
+      (rendered should not).include("de0b6b3a7640000") // the retired 10^18 placeholder
   )
 
   class TestSetup(config0: BlockchainConfig, head: BigInt = 21_884_102, headTime: Long = 1_700_000_000L)(implicit

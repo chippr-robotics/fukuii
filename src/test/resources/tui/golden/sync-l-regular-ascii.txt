@@ -28,9 +28,9 @@
                   |   + Magneto            block 13,189,133                                                                                                     
                   |   + Mystique           block 14,525,000                                                                                                     
                   |   > Spiral             block 19,250,000  847.9K away                                                                                        
-                  |   . Bastion            not scheduled on this network                                                                                        
-                  |   . Olympia Zero       not scheduled on this network                                                                                        
-                  |   . Frames             not scheduled on this network                                                                                        
+                  |   . Bastion, Olympia Zero, Frames  not scheduled on this network                                                                            
+                  |                                                                                                                                             
+                  |                                                                                                                                             
                   |                                                                                                                                             
                   |                                                                                                                                             
                   |---------------------------------------------------------------------------------------------------------------------------------------------
