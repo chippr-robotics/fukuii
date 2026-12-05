@@ -337,15 +337,23 @@ object BlockchainConfig extends Logger:
     *   - ETC: Olympia is `olympia-block-number`, as before. London is not an ETC fork; a conf that sets it is refused,
     *     since the fee market on ETC is Olympia's.
     *
-    * A missing or unparsable value reads as Long.MaxValue (not scheduled), as `olympia-block-number` always has.
+    * A missing (or null) value reads as Long.MaxValue (not scheduled). `london-block-number`, and on an ETH-family
+    * chain its alias, must otherwise be a non-negative integer: anything else is refused, not read as unscheduled. On
+    * ETC an unparsable `olympia-block-number` still reads as unscheduled, as it always has (inert, spec 032 slice 2).
     */
   private[utils] def readFeeMarketForks(chainConfig: TypesafeConfig, networkType: NetworkType): (BigInt, BigInt) =
-    def read(key: String): Option[BigInt] = Try(BigInt(chainConfig.getString(key))).toOption
+    def strict(key: String): Option[BigInt] =
+      Option.when(chainConfig.hasPath(key)) {
+        val raw = Try(chainConfig.getString(key)).getOrElse("<not a string>").trim
+        Try(BigInt(raw)).toOption.filter(_ >= 0).getOrElse {
+          throw new IllegalArgumentException(s"$key must be a non-negative block number, found '$raw'")
+        }
+      }
     val unscheduled = BigInt(Long.MaxValue)
-    val olympia = read(OlympiaKey)
-    val london = read(LondonKey)
     networkType match
       case NetworkType.ETC =>
+        val olympia = Try(BigInt(chainConfig.getString(OlympiaKey))).toOption
+        val london = Option.when(chainConfig.hasPath(LondonKey))(Try(chainConfig.getString(LondonKey)).getOrElse(""))
         london.foreach { l =>
           throw new IllegalArgumentException(
             s"$LondonKey = $l on a network-type = etc chain: London is an ETH fork; ETC's fee market activates with " +
@@ -354,6 +362,8 @@ object BlockchainConfig extends Logger:
         }
         (olympia.getOrElse(unscheduled), unscheduled)
       case NetworkType.ETH =>
+        val olympia = strict(OlympiaKey)
+        val london = strict(LondonKey)
         val resolved = (london, olympia) match
           case (Some(l), Some(o)) if l != o =>
             throw new IllegalArgumentException(

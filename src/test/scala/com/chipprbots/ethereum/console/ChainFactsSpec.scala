@@ -53,6 +53,23 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     (TuiFixtures.chainEtc.forks.map(_.name) should contain).noneOf("Byzantium", "Berlin", "Muir Glacier", "Olympia")
   }
 
+  it should "never list London, an ETH-only fork, even where Spiral is unscheduled (spec 032 FR-008)" taggedAs (
+    UnitTest
+  ) in {
+    // test-chain.conf's shape: every ETC fork after the early ones unscheduled, so the "not scheduled" tail is long.
+    val unscheduledSpiral =
+      TuiFixtures.etcForks.copy(spiralBlockNumber = Long.MaxValue, mystiqueBlockNumber = Long.MaxValue)
+    val facts = ChainFacts.byBlock(BigInt(61), unscheduledSpiral)
+    (facts.notScheduled should contain).allOf("Mystique", "Spiral", "Olympia")
+    facts.notScheduled should not contain "London"
+    facts.forks.map(_.name) should not contain "London"
+    ChainFacts
+      .byBlock(BigInt(61), TuiFixtures.etcForks.copy(londonBlockNumber = 5))
+      .forks
+      .map(_.name) should not contain
+      "London"
+  }
+
   it should "find the last and next fork against the current block, the distance in blocks" taggedAs (UnitTest) in {
     val etc = TuiFixtures.chainEtc
     etc.last(15_234_567L).map(_.name) shouldBe Some("Mystique")

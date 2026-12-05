@@ -28,9 +28,11 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   private val Sentinel = BigInt("1000000000000000000")
   private val T0 = Timestamp(0L)
 
-  /** London's block on each shipped ETH-family chain: the value `olympia-block-number` held before this slice. */
+  /** London's block on each shipped ETH-family chain: the value `olympia-block-number` held before this slice (hive's
+    * 10^18 is now an absent key, Long.MaxValue: both unscheduled; see the hive tests below).
+    */
   private val ShippedLondon: Seq[(String, BigInt)] =
-    Seq("eth" -> BigInt(12_965_000), "sepolia" -> 0, "hoodi" -> 0, "plataberget" -> 0, "hive" -> Sentinel)
+    Seq("eth" -> BigInt(12_965_000), "sepolia" -> 0, "hoodi" -> 0, "plataberget" -> 0, "hive" -> Unscheduled)
 
   private val EtcFamilyChains: Seq[String] = Seq("etc", "mordor", "gorgoroth")
 
@@ -103,6 +105,60 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
 
   it should "leave London unscheduled when neither key is set" taggedAs (UnitTest) in {
     BlockchainConfig.fromRawConfig(ethWith(None, None)).forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
+  }
+
+  // ── hive (forge S1): hive builds clients/fukuii with its own copy of fukuii.sh, which may be the pre-FR-008 one ───
+
+  private def hiveWith(key: String, value: String): BlockchainConfig =
+    BlockchainConfig.fromRawConfig(rawChain("hive").withValue(key, ConfigValueFactory.fromAnyRef(value)))
+
+  "the shipped hive conf" should "declare no London, so an old fukuii.sh's olympia-block-number still starts" taggedAs (
+    UnitTest
+  ) in {
+    rawChain("hive").hasPath(BlockchainConfig.LondonKey) shouldBe false
+    rawChain("hive").hasPath(BlockchainConfig.OlympiaKey) shouldBe false
+    val viaOldScript = hiveWith(BlockchainConfig.OlympiaKey, "0") // pre-FR-008 fukuii.sh, HIVE_FORK_LONDON=0
+    viaOldScript.forkBlockNumbers.londonBlockNumber shouldBe BigInt(0)
+    viaOldScript.forkBlockNumbers.olympiaBlockNumber shouldBe Unscheduled
+  }
+
+  it should "take London from london-block-number, as this repository's fukuii.sh sets it" taggedAs (UnitTest) in {
+    val viaNewScript = hiveWith(BlockchainConfig.LondonKey, "0")
+    viaNewScript.forkBlockNumbers.londonBlockNumber shouldBe BigInt(0)
+    viaNewScript.forkBlockNumbers.olympiaBlockNumber shouldBe Unscheduled
+    viaNewScript.forkBlockNumbers shouldBe hiveWith(BlockchainConfig.OlympiaKey, "0").forkBlockNumbers
+  }
+
+  // ── a value that is not a block number is refused (forge N4) ──────────────────
+
+  "an unparsable London block" should "be refused on ETH, under either key" taggedAs (UnitTest) in {
+    for
+      key <- Seq(BlockchainConfig.LondonKey, BlockchainConfig.OlympiaKey)
+      bad <- Seq("", "x", "-1", "12965000x")
+    do
+      withClue(s"$key = '$bad': ") {
+        val error = intercept[IllegalArgumentException](
+          BlockchainConfig.fromRawConfig(
+            ethWith(None, None).withValue(
+              key,
+              ConfigValueFactory.fromAnyRef(bad)
+            )
+          )
+        )
+        error.getMessage should include(key)
+      }
+  }
+
+  it should "be refused on ETC as london-block-number, whatever its value" taggedAs (UnitTest) in {
+    Seq("", "x", "0").foreach { bad =>
+      withClue(s"'$bad': ") {
+        intercept[IllegalArgumentException](
+          BlockchainConfig.fromRawConfig(
+            rawChain("etc").withValue(BlockchainConfig.LondonKey, ConfigValueFactory.fromAnyRef(bad))
+          )
+        ).getMessage should include(BlockchainConfig.LondonKey)
+      }
+    }
   }
 
   "london-block-number on an ETC chain" should "be refused: ETC's fee market is Olympia's" taggedAs (UnitTest) in {

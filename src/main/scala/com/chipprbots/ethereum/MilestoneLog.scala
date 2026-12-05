@@ -43,8 +43,8 @@ object MilestoneLog extends Logger:
     "Muir Glacier" -> f.muirGlacierBlockNumber,
     "Magneto" -> f.magnetoBlockNumber,
     "Berlin" -> f.berlinBlockNumber,
-    // ETH-family only (spec 032 FR-008); before it, London's block was logged as "Olympia". Placed in ETH's order, so
-    // on ETC, where it is unscheduled, the TUI drops it with the other ETH-only forks before Spiral.
+    // ETH-family only (spec 032 FR-008); before it, London's block was logged as "Olympia". Unscheduled on ETC, so the
+    // log line leaves it out there, and ChainFacts.byBlock (the TUI's ETC timeline) filters it out by name.
     "London" -> f.londonBlockNumber,
     "Mystique" -> f.mystiqueBlockNumber,
     "Spiral" -> f.spiralBlockNumber,

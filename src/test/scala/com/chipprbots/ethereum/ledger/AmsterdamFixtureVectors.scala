@@ -123,6 +123,9 @@ trait AmsterdamFixtureVectors:
           berlinBlockNumber = 0,
           muirGlacierBlockNumber = 0,
           londonBlockNumber = 0,
+          // Ignored on this ETH config (spec 032 FR-008: the fee market reads London on ETH). Kept for the ETC rows
+          // several specs derive from it with `copy(networkType = NetworkType.ETC)`, which read Olympia at genesis.
+          olympiaBlockNumber = 0,
           // ETC-only forks stay disabled — this is the ETH fork schedule.
           atlantisBlockNumber = BigInt(Long.MaxValue),
           aghartaBlockNumber = BigInt(Long.MaxValue),

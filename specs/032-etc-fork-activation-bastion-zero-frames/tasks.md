@@ -37,6 +37,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 - [ ] T040 Bastion: 1153, 5656, 6780, 2537 (EIP-2537 final addresses 0x0b–0x11, Q9: the existing `blsContracts` set, unchanged), 7823, 7883, 7939, 7951 on `bastion`
 - [ ] T041 Zero: `BaseFeeCalculator` pinned 0 (never computed, no 1-wei increase), header field required and = 0, BASEFEE 0, no treasury credit and no "OLYMPIA SAFETY" throw, type-2 admission, elasticity per Q4
+  - Slice 4 must move the treasury credit (`BlockRewards.scala:100`), BASEFEE/slot-17 builder and type-4 gates with the fee market, or a base fee between Zero and Olympia is burned (violates ECIP-1111); fix `BlockGeneratorSkeleton.prepareTransactions`' default `blockTimestamp = Timestamp(0L)` and `EthSimulateService`'s `Timestamp(timestamp.toLong)` narrowing once the ETC arm reads the timestamp (forge review of slice 2, N3)
 - [ ] T042 Q2: EIP-7702, 7623 and 7825 off under Bastion and Zero (they move to Frames, T086); EIP-2935, 7910, 7934 and 7935 off on ETC, unassigned (the current Olympia gates for them go); drop MESS's `olympia-block-number` fallback (Q3)
 - [ ] T043 Matrix spec: {Bastion only, Zero only, B→Z, Z→B, same block} × {block, timestamp}; PR #592's 12 Olympia Zero vectors
 - [ ] T044 Sibling blocks straddling a timestamp activation, and a reorg across it (forge § 1); ommer rule per Q6

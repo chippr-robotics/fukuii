@@ -109,21 +109,42 @@ class EthConfigForkSelectionSpec
     response.current.value.activationTime shouldBe Some(480L)
     response.current.value.blobSchedule.value shouldBe BlobScheduleConfig(BigInt(6), BigInt(9), BigInt(5007716))
 
+  // B-703 (spec 032 slice 2): before the first timestamp fork go-ethereum's `Config` has no current fork
+  // (`LatestFork` is Paris, `Timestamp(Paris)` is nil), and still names the scheduled ones. fukuii used to fall back to
+  // the block-numbered schedule and answer London with Olympia's precompiles and EIP-2935 contract.
+  it should "report current as null before Shanghai, with the scheduled forks as next and last" in (new TestSetup:
+    override def headTime: Long = 300L // before shanghai (390)
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response.current shouldBe None
+    response.next.value.activationTime shouldBe Some(390L)
+    response.next.value.precompiles.keySet should not contain "KZG_POINT_EVALUATION"
+    response.next.value.systemContracts shouldBe empty
+    response.last.value.activationTime shouldBe Some(540L)
+  )
+
+  it should "report all three as null on a chain that schedules no timestamp fork" in new TestSetup:
+    override def headTime: Long = 300L
+    override def forkTimestamps: ForkTimestamps = ForkTimestamps()
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response shouldBe ConfigResponse(None, None, None)
+
   class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup:
     def headTime: Long = 540L
     def blobSchedule: BlobSchedule = BlobSchedule.GethDefaults
 
     /** hive rpc-compat fixture schedule (tests/genesis.json). */
+    def forkTimestamps: ForkTimestamps = ForkTimestamps(
+      shanghaiTimestamp = Some(390L),
+      cancunTimestamp = Some(420L),
+      pragueTimestamp = Some(450L),
+      osakaTimestamp = Some(480L),
+      bpo1Timestamp = Some(510L),
+      bpo2Timestamp = Some(540L)
+    )
+
     override lazy val blockchainConfig: BlockchainConfig = super.blockchainConfig.copy(
       networkType = NetworkType.ETH,
-      forkTimestamps = ForkTimestamps(
-        shanghaiTimestamp = Some(390L),
-        cancunTimestamp = Some(420L),
-        pragueTimestamp = Some(450L),
-        osakaTimestamp = Some(480L),
-        bpo1Timestamp = Some(510L),
-        bpo2Timestamp = Some(540L)
-      ),
+      forkTimestamps = forkTimestamps,
       blobSchedule = blobSchedule
     )
 

@@ -78,19 +78,30 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
   /** EIP-4844 Type-3 (blob) transactions require Cancun activation. ETC never activates Cancun, so blob transactions
     * are always rejected on ETC networks.
     */
-  /** EIP-1559 Type-2 and EIP-7702 Type-4 transactions are only valid on ETC from Olympia onwards. Pre-Olympia, the fee
-    * market is not active on ETC and these transaction formats must be rejected. ETH is exempted — it gates these types
-    * via London (Type-2) and Prague (Type-4) activation.
+  /** EIP-1559 Type-2 transactions are valid from the fee market's fork (London on ETH, Olympia on ETC), and EIP-7702
+    * Type-4 transactions on ETC from Olympia. Before those forks these formats must be rejected.
     */
   private def validateOlympiaTxTypes(
       stx: SignedTransaction,
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
-    // ETH gates these tx types via London/Prague, not Olympia; from Olympia onwards ETC accepts them.
-    // Type 2 waits for the fee market (BlockchainConfig.isFeeMarketActive, Olympia on ETC); type 4 for Olympia itself.
-    // On ETC the two answer alike until spec 032 slice 4 moves the fee market to Olympia Zero.
+    // Type 2 waits for the fee market (BlockchainConfig.isFeeMarketActive: London on ETH, Olympia on ETC); on ETC type 4
+    // waits for Olympia itself. On ETC the two answer alike until spec 032 slice 4 moves the fee market to Olympia Zero.
+    //
+    // ETH: go-ethereum signs a block's transactions with `types.MakeSigner(config, number, time)`, whose London signer
+    // refuses a dynamic-fee transaction before London (`Sender` → ErrTxTypeNotSupported), so a pre-London block that
+    // carries one is invalid. The pool's gate is TxTypeGate, on the same predicate. The same signer rule for type 1
+    // before Berlin and type 4 before Prague is not enforced at block level on ETH yet (a separate backlog item).
     val number = blockHeader.number.value
-    if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then Right(SignedTransactionValid)
+    if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then
+      stx.tx match
+        case _: TransactionWithDynamicFee if !blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp) =>
+          Left(
+            SignedTransactionError.TransactionSyntaxError(
+              "TYPE_2_TX_NOT_SUPPORTED: EIP-1559 dynamic-fee transactions require London activation"
+            )
+          )
+        case _ => Right(SignedTransactionValid)
     else
       stx.tx match
         case _: TransactionWithDynamicFee if !blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp) =>

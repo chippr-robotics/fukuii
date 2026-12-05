@@ -224,10 +224,16 @@ class EthInfoService(
     * ETH-family chains are timestamp-gated after the Merge, so `current`/`next`/`last` are selected from the
     * `forkTimestamps` schedule and report `activationTime`. ETC/Mordor is block-gated and keeps the block-numbered
     * schedule below unchanged.
+    *
+    * An ETH-family head before the first timestamp fork (Shanghai) gets `current: null`, as go-ethereum answers
+    * (internal/ethapi/api.go `Config`: `LatestFork` is Paris there, and `Timestamp(Paris)` is nil); `next` and `last`
+    * are still the scheduled timestamp forks. It used to fall back to the block-numbered schedule, which answered
+    * London (then `olympiaBlockNumber`) with Olympia's precompiles and EIP-2935 contract (B-703). EIP-7910 requires
+    * full compliance only from Cancun.
     */
   def config(@unused req: ConfigRequest): ServiceResponse[ConfigResponse] = IO {
     val response = blockchainConfig.networkType match
-      case NetworkType.ETH => ethFamilyConfig.getOrElse(blockNumberedConfig)
+      case NetworkType.ETH => ethFamilyConfig
       case NetworkType.ETC => blockNumberedConfig
     Right(response)
   }
@@ -242,10 +248,10 @@ class EthInfoService(
       .getOrElse(Timestamp.Zero)
     if stored == Timestamp.Zero then System.currentTimeMillis() / 1000 else stored.toLong
 
-  /** EIP-7910 response for timestamp-gated (ETH-family) chains. `None` when no timestamp fork has activated yet — the
-    * caller then falls back to the block-numbered schedule rather than inventing an activation time.
+  /** EIP-7910 response for timestamp-gated (ETH-family) chains. `current` is `None` while no timestamp fork has
+    * activated (go-ethereum's null), rather than an invented activation time.
     */
-  private def ethFamilyConfig: Option[ConfigResponse] =
+  private def ethFamilyConfig: ConfigResponse =
     val ft = blockchainConfig.forkTimestamps
     // Sorted by activation time, not declaration order: EIP-7892 BPO forks interleave with
     // the named forks, and on some schedules two forks share a timestamp.
@@ -265,17 +271,15 @@ class EthInfoService(
     val head = headTimestamp
     val headNumber = blockchainReader.getBestBlockNumber
 
-    schedule.filter(_ <= head).lastOption.map { currentTs =>
-      val next = schedule.find(_ > head)
-      ConfigResponse(
-        current = Some(ethForkConfig(currentTs, headNumber)),
-        next = next.map(ethForkConfig(_, headNumber)),
-        // `last` describes the final scheduled fork. With nothing further scheduled there is no
-        // "last" distinct from "current", and EIP-7910 wants null — emitting a fabricated entry
-        // (the old 1e18 "never" sentinel) advertises a fork that does not exist.
-        last = next.map(_ => ethForkConfig(schedule.last, headNumber))
-      )
-    }
+    val next = schedule.find(_ > head)
+    ConfigResponse(
+      current = schedule.filter(_ <= head).lastOption.map(ethForkConfig(_, headNumber)),
+      next = next.map(ethForkConfig(_, headNumber)),
+      // `last` describes the final scheduled fork. With nothing further scheduled there is no
+      // "last" distinct from "current", and EIP-7910 wants null — emitting a fabricated entry
+      // (the old 1e18 "never" sentinel) advertises a fork that does not exist.
+      last = next.map(_ => ethForkConfig(schedule.last, headNumber))
+    )
 
   private def ethForkConfig(forkTimestamp: Long, headNumber: BigInt): ForkConfig =
     val ts = Timestamp(forkTimestamp)
@@ -399,11 +403,7 @@ class EthInfoService(
       ("Magneto", fbn.magnetoBlockNumber, istanbulPrecompiles, noSystemContracts),
       ("Mystique", fbn.mystiqueBlockNumber, istanbulPrecompiles, noSystemContracts),
       ("Spiral", fbn.spiralBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, olympiaSystemContracts),
-      // ETH-family fallback only (no timestamp fork passed yet; Long.MaxValue on ETC). London's block sat in
-      // olympiaBlockNumber before spec 032 FR-008 and was answered with Olympia's sets; slice 2 is inert, so it still
-      // is. London adds neither precompiles nor system contracts: correcting this row is follow-up work, not this slice.
-      ("London", fbn.londonBlockNumber, olympiaPrecompiles, olympiaSystemContracts)
+      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, olympiaSystemContracts)
     ).filter(_._2 < Long.MaxValue) // exclude forks not configured
       .sortBy(_._2)
       .distinctBy(_._2) // deduplicate by block number
