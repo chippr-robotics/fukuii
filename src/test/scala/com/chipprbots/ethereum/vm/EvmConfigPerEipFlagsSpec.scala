@@ -27,8 +27,8 @@ import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
   * The "after" side is `EvmConfig.forBlock(number, timestamp, config)`, the overload every execution path builds its
   * config with. They are compared at every block number one below, at and one above each configured fork block, crossed
   * with every timestamp one below, at and one above each configured fork timestamp. Equal everywhere is the slice's
-  * proof of no behaviour change; kept afterwards, it pins the flags until slice 4 moves the ETC ones to Bastion and
-  * Zero.
+  * proof of no behaviour change; kept afterwards, it pins the flags on every shipped chain, where slice 4's Bastion and
+  * Zero overlays are never applied (no shipped conf schedules them).
   *
   * The opcode EIPs (1153, 5656, 3198, 7939, 7843, 8024) are read off the opcode table, whose content per fork
   * `OpCodeTableGoldenSpec` pins; they are checked here against the table only.
@@ -219,12 +219,16 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
 
   private val SharedFeeSchedule: FeeSchedule = new FeeSchedule.FrontierFeeSchedule
 
-  "the ETC fork overlays" should "be empty in slice 3: scheduling Bastion, Zero and Frames moves nothing" taggedAs (
+  // Slice 3 pinned all three overlays empty; slice 4 fills Bastion's and Olympia Zero's (BastionOlympiaZeroMatrixSpec
+  // checks what each adds). Frames' stays empty until slice 8: all three at one activation is Bastion and Zero at it.
+  "the Frames overlay" should "still be empty: Frames scheduled beside Bastion and Zero moves nothing more" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val activations = Seq(ForkActivation.AtBlock(0), ForkActivation.AtTimestamp(0L))
-    val etcChains = chains.filter { case (_, c) => c.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC }
+    val etcChains = chains.filter { case (name, c) =>
+      c.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC && ShippedChains.contains(name)
+    }
     (etcChains.map(_._1) should contain).allOf("etc", "mordor", "gorgoroth")
     for
       (name, c) <- etcChains
@@ -232,12 +236,13 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
       n <- blockPoints(name, c)
       ts <- timestampPoints(c)
     do
-      val scheduled = c.copy(etcForkSchedule = EtcForkSchedule(Some(activation), Some(activation), Some(activation)))
+      val withFrames = c.copy(etcForkSchedule = EtcForkSchedule(Some(activation), Some(activation), Some(activation)))
+      val withoutFrames = c.copy(etcForkSchedule = EtcForkSchedule(Some(activation), Some(activation), None))
       withClue(s"$name, all three at ${activation.describe}, block $n, timestamp ${ts.toLong}: ") {
-        scheduled.etcForkSchedule.isFramesActive(n, ts) shouldBe true
-        normalised(EvmConfig.forBlock(n, ts, scheduled.copy(etcForkSchedule = EtcForkSchedule.Empty))) shouldBe
+        withFrames.etcForkSchedule.isFramesActive(n, ts) shouldBe true
+        normalised(EvmConfig.forBlock(n, ts, withFrames)) shouldBe normalised(EvmConfig.forBlock(n, ts, withoutFrames))
+        normalised(EvmConfig.forBlock(n, ts, withFrames.copy(etcForkSchedule = EtcForkSchedule.Empty))) shouldBe
           normalised(EvmConfig.forBlock(n, ts, c))
-        normalised(EvmConfig.forBlock(n, ts, scheduled)) shouldBe normalised(EvmConfig.forBlock(n, ts, c))
       }
   }
 
