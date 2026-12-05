@@ -27,6 +27,7 @@ import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransaction
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.SubmitLocalTransaction
 import com.chipprbots.ethereum.transactions.TxAdmission
@@ -568,7 +569,9 @@ class EthTxServiceAdmissionSpec
 
   it should "refuse 0x1 before Magneto" taggedAs (UnitTest, RPCTest) in {
     val magneto = mordor.forkBlockNumbers.magnetoBlockNumber
-    val f = new Fixture(mordor, magneto - 1, 1_600_000_000L, baseFee = None)
+    // The ETC pool reads the pending block (head.number + 1, spec 032 D6): with the head two blocks before Magneto the
+    // next block is still before it. One block before, the next block is Magneto's and type 1 is admitted.
+    val f = new Fixture(mordor, magneto - 2, 1_600_000_000L, baseFee = None)
     val id = mordor.chainId.value
     val k = newKey()
     f.fund(k)
@@ -609,10 +612,11 @@ class EthTxServiceAdmissionSpec
   "TxTypeGate" should "name the types active at the head per chain family" taggedAs (UnitTest) in {
     def header(n: BigInt, t: Long) =
       Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(n), unixTimestamp = Timestamp(t))
-    TxTypeGate.activeTypes(header(mordorHead, 0))(using mordor) shouldBe Set[Byte](0, 1)
-    TxTypeGate.activeTypes(header(9_000_000, sepoliaShanghai))(using sepolia) shouldBe Set[Byte](0, 1, 2)
-    TxTypeGate.activeTypes(header(9_000_000, sepoliaCancun))(using sepolia) shouldBe Set[Byte](0, 1, 2, 3)
-    TxTypeGate.activeTypes(header(9_000_000, sepoliaPrague))(using sepolia) shouldBe Set[Byte](0, 1, 2, 3, 4)
+    TxTypeGate.activeTypes(ForkPoint.of(header(mordorHead, 0)))(using mordor) shouldBe Set[Byte](0, 1)
+    TxTypeGate.activeTypes(ForkPoint.of(header(9_000_000, sepoliaShanghai)))(using sepolia) shouldBe Set[Byte](0, 1, 2)
+    TxTypeGate.activeTypes(ForkPoint.of(header(9_000_000, sepoliaCancun)))(using sepolia) shouldBe Set[Byte](0, 1, 2, 3)
+    TxTypeGate.activeTypes(ForkPoint.of(header(9_000_000, sepoliaPrague)))(using sepolia) shouldBe Set[Byte](0, 1, 2, 3,
+      4)
   }
 
   "TxAdmission.tipRejection" should "read no base fee before Olympia on ETC, and the floor from Olympia" taggedAs (

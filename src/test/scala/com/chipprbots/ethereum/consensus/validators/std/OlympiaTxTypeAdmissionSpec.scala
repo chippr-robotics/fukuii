@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlymp
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** Verifies that Type-2 (EIP-1559 dynamic-fee) and Type-4 (EIP-7702 set-code) transactions are rejected on ETC before
@@ -335,12 +336,12 @@ class OlympiaTxTypeAdmissionSpec
   ) in {
     import com.chipprbots.ethereum.transactions.TxTypeGate
     given BlockchainConfig = ethForks
-    TxTypeGate.inactiveFork(signType1().tx, ethHeader(berlinBlock - 1, 0L)) shouldBe Some("Berlin")
-    TxTypeGate.inactiveFork(signType1().tx, ethHeader(berlinBlock, 0L)) shouldBe None
-    TxTypeGate.inactiveFork(signType3().tx, ethHeader(olympiaBlock, cancunTs - 1)) shouldBe Some("Cancun")
-    TxTypeGate.inactiveFork(signType3().tx, ethHeader(olympiaBlock, cancunTs)) shouldBe None
-    TxTypeGate.inactiveFork(signType4().tx, ethHeader(olympiaBlock, pragueTs - 1)) shouldBe Some("Prague")
-    TxTypeGate.inactiveFork(signType4().tx, ethHeader(olympiaBlock, pragueTs)) shouldBe None
+    TxTypeGate.inactiveFork(signType1().tx, ForkPoint.of(ethHeader(berlinBlock - 1, 0L))) shouldBe Some("Berlin")
+    TxTypeGate.inactiveFork(signType1().tx, ForkPoint.of(ethHeader(berlinBlock, 0L))) shouldBe None
+    TxTypeGate.inactiveFork(signType3().tx, ForkPoint.of(ethHeader(olympiaBlock, cancunTs - 1))) shouldBe Some("Cancun")
+    TxTypeGate.inactiveFork(signType3().tx, ForkPoint.of(ethHeader(olympiaBlock, cancunTs))) shouldBe None
+    TxTypeGate.inactiveFork(signType4().tx, ForkPoint.of(ethHeader(olympiaBlock, pragueTs - 1))) shouldBe Some("Prague")
+    TxTypeGate.inactiveFork(signType4().tx, ForkPoint.of(ethHeader(olympiaBlock, pragueTs))) shouldBe None
   }
 
   "ETH pool admission (TxTypeGate)" should "wait for London for Type-2, on the same predicate" taggedAs (
@@ -348,10 +349,10 @@ class OlympiaTxTypeAdmissionSpec
     ConsensusTest
   ) in {
     import com.chipprbots.ethereum.transactions.TxTypeGate
-    TxTypeGate.inactiveFork(signType2().tx, preOlympiaHeader)(using ethConfig) shouldBe Some("London")
-    TxTypeGate.inactiveFork(signType2().tx, olympiaHeader)(using ethConfig) shouldBe None
-    TxTypeGate.activeTypes(preOlympiaHeader)(using ethConfig) should not contain Transaction.Type02
-    TxTypeGate.activeTypes(olympiaHeader)(using ethConfig) should contain(Transaction.Type02)
+    TxTypeGate.inactiveFork(signType2().tx, ForkPoint.of(preOlympiaHeader))(using ethConfig) shouldBe Some("London")
+    TxTypeGate.inactiveFork(signType2().tx, ForkPoint.of(olympiaHeader))(using ethConfig) shouldBe None
+    TxTypeGate.activeTypes(ForkPoint.of(preOlympiaHeader))(using ethConfig) should not contain Transaction.Type02
+    TxTypeGate.activeTypes(ForkPoint.of(olympiaHeader))(using ethConfig) should contain(Transaction.Type02)
   }
 
   "ETC block validation" should "answer Type-2 exactly as before the seam: by olympia-block-number" taggedAs (

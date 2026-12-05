@@ -33,23 +33,25 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.EvmConfig
 
-/** Which transaction types the pool accepts at a given chain head: the one statement of type activation for pool
-  * admission, per chain family.
+/** Which transaction types are active at a fork point: the one statement of type activation for pool admission, the
+  * RPCs and call pre-checks, per chain family.
   *
   *   - ETH: 0x1 from Berlin (`berlinBlockNumber`), 0x2 from London (`londonBlockNumber`; hive maps HIVE_FORK_LONDON
   *     onto it), 0x3 from Cancun and 0x4 from Prague (timestamps).
   *   - ETC: 0x1 from Magneto (ETC's Berlin, EIP-2930), 0x2 and 0x4 from Olympia (ECIP-1111 / ECIP-1121), 0x3 never (ETC
   *     schedules no Cancun). With Olympia unscheduled, ETC and Mordor accept 0x0 and 0x1 only.
   *
-  * go-ethereum applies the same gate against the pool's current head (`txpool.ValidateTransaction`), so a transaction
-  * that becomes valid at the next block's fork is rejected until the head reaches that fork.
+  * The caller names the point (spec 032 FR-005): a block's own ([[ForkPoint.of]]) for a block that exists or is being
+  * built, and [[ForkPoint.admission]] for the pool and the RPCs that build a transaction for the chain head. That is
+  * go-ethereum's head (`txpool.ValidateTransaction`) on ETH, and the pending block (head.number + 1, head.timestamp) on
+  * ETC, where a fork from Bastion on may activate by number or by timestamp.
   */
 object TxTypeGate:
 
-  /** The fork `tx`'s type waits for at `head`, or `None` if the type is active there. */
-  def inactiveFork(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[String] =
+  /** The fork `tx`'s type waits for at `at`, or `None` if the type is active there. */
+  def inactiveFork(tx: Transaction, at: ForkPoint)(using cfg: BlockchainConfig): Option[String] =
     val isEth = cfg.networkType == NetworkType.ETH
-    val number = head.number.value
+    val ForkPoint(number, timestamp) = at
     val forks = cfg.forkBlockNumbers
     tx match
       case _: LegacyTransaction => None
@@ -57,23 +59,23 @@ object TxTypeGate:
         if isEth then Option.unless(number >= forks.berlinBlockNumber)("Berlin")
         else Option.unless(number >= forks.magnetoBlockNumber.min(forks.berlinBlockNumber))("Magneto")
       case _: TransactionWithDynamicFee =>
-        Option.unless(cfg.isFeeMarketActive(number, head.unixTimestamp))(if isEth then "London" else "Olympia")
-      case _: BlobTransaction => Option.unless(cfg.isCancunTimestamp(head.unixTimestamp))("Cancun")
+        Option.unless(cfg.isFeeMarketActive(number, timestamp))(if isEth then "London" else "Olympia")
+      case _: BlobTransaction => Option.unless(cfg.isCancunTimestamp(timestamp))("Cancun")
       case _: SetCodeTransaction =>
-        if isEth then Option.unless(cfg.isPragueTimestamp(head.unixTimestamp))("Prague")
+        if isEth then Option.unless(cfg.isPragueTimestamp(timestamp))("Prague")
         else Option.unless(number >= forks.olympiaBlockNumber)("Olympia")
 
-  /** The transaction types active at `head`, as type bytes (0 = legacy). */
-  def activeTypes(head: BlockHeader)(using cfg: BlockchainConfig): Set[Byte] =
+  /** The transaction types active at `at`, as type bytes (0 = legacy). */
+  def activeTypes(at: ForkPoint)(using cfg: BlockchainConfig): Set[Byte] =
     val isEth = cfg.networkType == NetworkType.ETH
-    val number = head.number.value
+    val ForkPoint(number, timestamp) = at
     val forks = cfg.forkBlockNumbers
     val type1 =
       if isEth then number >= forks.berlinBlockNumber
       else number >= forks.magnetoBlockNumber.min(forks.berlinBlockNumber)
-    val type2 = cfg.isFeeMarketActive(number, head.unixTimestamp)
-    val type3 = cfg.isCancunTimestamp(head.unixTimestamp)
-    val type4 = if isEth then cfg.isPragueTimestamp(head.unixTimestamp) else number >= forks.olympiaBlockNumber
+    val type2 = cfg.isFeeMarketActive(number, timestamp)
+    val type3 = cfg.isCancunTimestamp(timestamp)
+    val type4 = if isEth then cfg.isPragueTimestamp(timestamp) else number >= forks.olympiaBlockNumber
     Set(
       Some(0.toByte),
       Option.when(type1)(Transaction.Type01),
@@ -279,20 +281,28 @@ object TxAdmission:
     */
   def tipRejection(tx: Transaction, head: Option[BlockHeader])(using cfg: BlockchainConfig): Option[Rejection] =
     val isEthFamily = cfg.networkType == NetworkType.ETH
-    // The ETC arm's question is whether the head carries a base fee: the fee market's (Olympia on ETC).
-    val isOlympiaActive = head.exists(h => cfg.isFeeMarketActive(h.number.value, h.unixTimestamp))
+    // The ETC arm's question is whether the block the transaction is for has a fee market (Olympia on ETC), read at the
+    // pending block (ForkPoint.admission; spec 032 D6).
+    val isOlympiaActive = head.exists { h =>
+      val at = ForkPoint.admission(h)
+      cfg.isFeeMarketActive(at.number, at.timestamp)
+    }
     val minTip = if isEthFamily || isOlympiaActive then cfg.minTip else BigInt(1)
     val tip =
       if isEthFamily then tipCap(tx)
       else
-        // No head reads as before Olympia (no base fee, 1 wei floor), consistent with `minTip` above.
-        val baseFee = head.flatMap(_.baseFee).getOrElse(if isOlympiaActive then cfg.baseFeeFloor else BigInt(0))
+        // The head's base fee, or the fork block's where the head is the block before the activation
+        // (ForkPoint.admissionBaseFee). No head reads as before Olympia (no base fee, 1 wei floor), consistent with
+        // `minTip` above; `baseFeeFloor` stands in only for a fee-market head that carries no base fee.
+        val baseFee = head
+          .flatMap(ForkPoint.admissionBaseFee)
+          .getOrElse(if isOlympiaActive then cfg.baseFeeFloor else BigInt(0))
         Transaction.effectiveGasPrice(tx, Some(baseFee)) - baseFee
     Option.when(tip < minTip)(Rejection.TipBelowMinimum(tip, minTip))
 
-  /** [[TxTypeGate]]: `tx`'s type must be active at `head`. */
+  /** [[TxTypeGate]]: `tx`'s type must be active at the pool's point for `head` ([[ForkPoint.admission]]). */
   def typeRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
-    TxTypeGate.inactiveFork(tx, head).map(Rejection.TypeNotSupported(txType(tx), _))
+    TxTypeGate.inactiveFork(tx, ForkPoint.admission(head)).map(Rejection.TypeNotSupported(txType(tx), _))
 
   /** The checks against the sender's account at the head (`ValidateTransactionWithState`): nonce not below the
     * account's, balance covering [[upfrontCost]]. A nonce above the account's is not refused: the transaction waits.
@@ -323,7 +333,8 @@ object TxAdmission:
       accountAt: Address => Option[Account]
   )(using cfg: BlockchainConfig): Either[Rejection, (Address, Account)] =
     val tx = stx.tx
-    val evmConfig = EvmConfig.forBlock(head.number.value, head.unixTimestamp, cfg)
+    val at = ForkPoint.admission(head)
+    val evmConfig = EvmConfig.forBlock(at.number, at.timestamp, cfg)
     def check(failure: Option[Rejection]): Either[Rejection, Unit] = failure.toLeft(())
     for
       _ <- check(typeRejection(tx, head))
@@ -358,18 +369,25 @@ object TxAdmission:
         case max if tx.payload.size > max => Rejection.InitCodeTooLarge(tx.payload.size, max)
       }
 
-  /** EIP-7825's per-transaction gas cap, as go-ethereum's pool applies it: from Osaka until Amsterdam, which caps
-    * execution gas rather than `tx.gas` (the Amsterdam intrinsic-cost cap is [[statelessRejection]]'s). ETC applies the
-    * cap from Olympia (ECIP-1121), as block validation does.
+  /** EIP-7825's per-transaction gas cap, as go-ethereum's pool applies it, at the pool's point for `head`
+    * ([[ForkPoint.admission]]).
     */
   private def gasCapRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
-    val isEth = cfg.networkType == NetworkType.ETH
-    val capped =
-      !cfg.isAmsterdamTimestamp(head.unixTimestamp) &&
-        (cfg.isOsakaTimestamp(head.unixTimestamp) ||
-          (!isEth && head.number.value >= cfg.forkBlockNumbers.olympiaBlockNumber))
     val cap = StdSignedTransactionValidator.TxGasLimitCap
-    Option.when(capped && tx.gasLimit.value > cap)(Rejection.GasLimitTooHigh(cap, tx.gasLimit.value))
+    Option.when(txGasLimitCapped(ForkPoint.admission(head)) && tx.gasLimit.value > cap)(
+      Rejection.GasLimitTooHigh(cap, tx.gasLimit.value)
+    )
+
+  /** Whether EIP-7825 caps `tx.gas` itself at `at`: from Osaka until Amsterdam, which caps execution gas rather than
+    * `tx.gas` (the Amsterdam intrinsic-cost cap is [[statelessRejection]]'s); on ETC from Olympia (ECIP-1121). The pool
+    * and eth_estimateGas's ceiling (`CallTxBuilder.estimateGasCeiling`, go-ethereum gasestimator's `isOsaka &&
+    * !isAmsterdam`) ask here. Block validation states the same rule in `StdSignedTransactionValidator`
+    * (`validateTxGasLimitCap`); a fork that moves EIP-7825 moves both.
+    */
+  def txGasLimitCapped(at: ForkPoint)(using cfg: BlockchainConfig): Boolean =
+    val isEth = cfg.networkType == NetworkType.ETH
+    !cfg.isAmsterdamTimestamp(at.timestamp) &&
+    (cfg.isOsakaTimestamp(at.timestamp) || (!isEth && at.number >= cfg.forkBlockNumbers.olympiaBlockNumber))
 
   /** The chain ID (typed transactions, and EIP-155 legacy ones) must be this chain's, and the signature must recover a
     * sender. go-ethereum reports both through `types.Sender`.
@@ -654,8 +672,9 @@ object TxAdmission:
     Option
       .when(alreadyKnown)(Rejection.AlreadyKnown)
       .orElse(overdraftRejection(tx, account, run))
-      .orElse(Option.when(TxTypeGate.activeTypes(head).contains(Transaction.Type04))(()).flatMap { _ =>
-        delegationRejection(tx, account, subpool, run).orElse(authorityRejection(tx, pool))
+      .orElse(Option.when(TxTypeGate.activeTypes(ForkPoint.admission(head)).contains(Transaction.Type04))(()).flatMap {
+        _ =>
+          delegationRejection(tx, account, subpool, run).orElse(authorityRejection(tx, pool))
       })
       .orElse(reservationRejection(tx, account, pool.senderTxs))
       .orElse(replacementRejection(tx, subpool.senderTxs, priceBump, blobPriceBump))

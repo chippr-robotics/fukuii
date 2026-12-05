@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -35,7 +36,9 @@ object TxDefaults:
   /** The chain state and node services the defaults are drawn from, read once per request.
     *
     * @param head
-    *   the chain head header (geth `b.CurrentHeader()`): London, Cancun and Osaka are judged at the head, as geth does
+    *   the chain head header (geth `b.CurrentHeader()`). The fork rules are read at `ForkPoint.admission(head)`: on ETH
+    *   the head itself (London, Cancun and Osaka judged at the head, as geth does); on ETC the pending block
+    *   (head.number + 1, head.timestamp), spec 032 D6
     * @param suggestGasPrice
     *   the legacy gas-price oracle (eth_gasPrice); geth `SuggestGasTipCap` before London, where tip and price coincide
     * @param suggestGasTipCap
@@ -69,12 +72,14 @@ object TxDefaults:
   def TooManyBlobs(have: Int): TxArgsError =
     TxArgsError(s"too many blobs in transaction (have=$have, max=${BlobTxSidecar.MaxBlobsPerTx})")
 
-  /** London is active at `head`: geth `ChainConfig.IsLondon(head.Number)`. fukuii asks the fee market's seam,
-    * `BlockchainConfig.isFeeMarketActive` (London on an ETH-family chain; Olympia, ECIP-1111, on ETC), so ETC and
-    * Mordor, where Olympia is unscheduled, take geth's pre-London path: legacy gas price.
+  /** London is active for a transaction built at `head`: geth `ChainConfig.IsLondon(head.Number)`. fukuii asks the fee
+    * market's seam, `BlockchainConfig.isFeeMarketActive` (London on an ETH-family chain; Olympia, ECIP-1111, on ETC),
+    * at `ForkPoint.admission(head)` (the head on ETH, the pending block on ETC), so ETC and Mordor, where Olympia is
+    * unscheduled, take geth's pre-London path: legacy gas price.
     */
   def isLondon(head: BlockHeader)(using config: BlockchainConfig): Boolean =
-    config.isFeeMarketActive(head.number.value, head.unixTimestamp)
+    val at = ForkPoint.admission(head)
+    config.isFeeMarketActive(at.number, at.timestamp)
 
   /** The transaction type the request asks for by its own fields, before any default is filled: the explicit `type`,
     * else geth's `ToTransaction` inference over the fields that select a fee-market or list type. `None` means the type
@@ -101,8 +106,9 @@ object TxDefaults:
     */
   def checkTypeActive(args: TxArgs, head: BlockHeader)(using config: BlockchainConfig): Either[TxArgsError, Unit] =
     requestedType(args) match
-      case Some(t) if TxArgs.SupportedTypes.contains(t) && !TxTypeGate.activeTypes(head).contains(t) =>
-        val fork = TxTypeGate.inactiveFork(template(t), head).getOrElse("a later fork")
+      case Some(t)
+          if TxArgs.SupportedTypes.contains(t) && !TxTypeGate.activeTypes(ForkPoint.admission(head)).contains(t) =>
+        val fork = TxTypeGate.inactiveFork(template(t), ForkPoint.admission(head)).getOrElse("a later fork")
         Left(TxArgsError(TxAdmission.Rejection.TypeNotSupported(t & 0xff, fork).message))
       case _ => Right(())
 
@@ -210,9 +216,12 @@ object TxDefaults:
       args.copy(maxFeePerBlobGas = Some(blobBaseFee * 2))
     else args
 
-  /** Tip from the oracle; fee cap `tip + 2 * baseFee` of the head block. */
+  /** Tip from the oracle; fee cap `tip + 2 * baseFee` of the head block. On ETC with the head one block before the fee
+    * market's activation, the fork block's base fee (`ForkPoint.admissionBaseFee`); on ETH always the head's.
+    */
   private def setLondonFeeDefaults(args: TxArgs, head: BlockHeader, env: Env): Either[TxArgsError, TxArgs] =
-    head.baseFee match
+    given BlockchainConfig = env.config
+    ForkPoint.admissionBaseFee(head) match
       case None =>
         // geth dereferences head.BaseFee unconditionally here; a London head without one is a broken chain.
         Left(TxArgsError(s"head block ${head.number.value} is past London but has no base fee"))
@@ -230,8 +239,9 @@ object TxDefaults:
     else if args.nonce.isEmpty then Left(TxArgsError("nonce not specified"))
     else Right(())
 
-  /** The chain id a legacy transaction is signed with: EIP-155 protection from `eip155BlockNumber` at the head, none
-    * before (pre-EIP-155 ETC history). geth always signs EIP-155 (`LatestSignerForChainID`).
+  /** The chain id a legacy transaction is signed with: EIP-155 protection from `eip155BlockNumber` at
+    * `ForkPoint.admission(head)` (the head on ETH, the pending block on ETC), none before (pre-EIP-155 ETC history).
+    * geth always signs EIP-155 (`LatestSignerForChainID`).
     */
   def legacySigningChainId(head: BlockHeader)(using config: BlockchainConfig): Option[BigInt] =
-    Option.when(head.number.value >= config.forkBlockNumbers.eip155BlockNumber)(config.chainId.value)
+    Option.when(ForkPoint.admission(head).number >= config.forkBlockNumbers.eip155BlockNumber)(config.chainId.value)

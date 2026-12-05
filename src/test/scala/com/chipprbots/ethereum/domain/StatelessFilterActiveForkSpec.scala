@@ -124,10 +124,15 @@ class StatelessFilterActiveForkSpec extends AnyFlatSpec with Matchers with Amste
   }
 
   "Replaying an ETC block" should "filter it exactly as before" taggedAs (UnitTest, ConsensusTest, OlympiaTest) in {
+    // The test chain leaves every ETC fork at the 10^18 "not yet scheduled" sentinel; Spiral and Olympia are scheduled
+    // here, above its other forks, so that the latest configured fork is Olympia (spec 032 T052: the filter is built at
+    // every configured ETC fork and no unscheduled one).
     val etc: BlockchainConfig =
-      setup.blockchainConfig.copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
-    // Olympia's config by construction, no floor rule: a 1,000-byte call at its 37,000 intrinsic cost is kept, and one
-    // gas less is dropped.
+      setup.blockchainConfig
+        .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
+        .withUpdatedForkBlocks(_.copy(spiralBlockNumber = 6_000_000, olympiaBlockNumber = 6_000_000))
+    // Olympia's config, no floor rule: a 1,000-byte call at its 37,000 intrinsic cost is kept, and one gas less is
+    // dropped.
     val keep = legacyTx(Some(recipient), value = 0, gasLimit = 37000, payload = nonZeros(1000), config = etc)
     val drop = legacyTx(Some(recipient), value = 0, gasLimit = 36999, payload = nonZeros(1000), nonce = 1, config = etc)
     val header = Fixtures.Blocks.ValidBlock.header.copy(extraFields = HefPostOlympia(BigInt(1)))

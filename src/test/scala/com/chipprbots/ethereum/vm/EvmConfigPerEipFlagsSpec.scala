@@ -303,12 +303,15 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
           withTs.feeSchedule.G_transaction shouldBe numberOnly.feeSchedule.G_transaction
       }
     }
-    // The pool's stateless filter on ETC: the config at olympia-block-number, as before.
+    // The pool's stateless filter on ETC: the config with every configured ETC fork active, at the latest configured
+    // block fork (spec 032 T052; it was the config at olympia-block-number, the 10^18 sentinel on these chains, until
+    // slice 5). That its intrinsic gas is the interim's is pinned by StatelessFilterConfiguredForksSpec.
     chains.filter(_._2.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC).foreach { case (name, c) =>
       given BlockchainConfig = c
       withClue(s"$name: ") {
+        val latest = com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks(c).maxOption.getOrElse(BigInt(0))
         normalised(SignedTransactionWithSender.admissionRules(Timestamp(0L)).config) shouldBe
-          normalised(EvmConfig.forBlock(c.forkBlockNumbers.olympiaBlockNumber, c))
+          normalised(EvmConfig.forBlock(latest, Timestamp(0L), c))
         SignedTransactionWithSender.admissionRules(Timestamp(0L)).eip7623Floor shouldBe false
       }
     }

@@ -7,9 +7,10 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.jsonrpc.EthSimulateService.BlockOverrides
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
+import com.chipprbots.ethereum.transactions.ForkPoint
+import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.utils.NetworkType
 
 /** Turns [[TxArgs]] into the message fukuii executes for every message-call endpoint: eth_call, eth_estimateGas,
   * eth_createAccessList, debug_traceCall(Many), trace_call(Many) and GraphQL `call` / `estimateGas`.
@@ -111,12 +112,8 @@ object CallTxBuilder:
       blockchainConfig: BlockchainConfig
   ): BigInt =
     val requested = args.gas.map(_.value).filter(_ >= TxGas).getOrElse(header.gasLimit.value)
-    val ts = header.unixTimestamp
-    val txGasCapped =
-      !blockchainConfig.isAmsterdamTimestamp(ts) &&
-        (blockchainConfig.isOsakaTimestamp(ts) ||
-          (blockchainConfig.networkType == NetworkType.ETC &&
-            header.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber))
+    // The call's own block (its number and timestamp, spec 032 FR-005), by the pool's predicate.
+    val txGasCapped = TxAdmission.txGasLimitCapped(ForkPoint.of(header))
     val hi = if txGasCapped then requested.min(StdSignedTransactionValidator.TxGasLimitCap) else requested
     if gasCap > 0 && hi > gasCap then gasCap else hi
 
@@ -258,7 +255,7 @@ object CallTxBuilder:
       blockchainConfig: BlockchainConfig
   ): Either[JsonRpcError, Unit] =
     val t = args.txType.getOrElse(TxArgs.LegacyType)
-    if TxTypeGate.activeTypes(header).contains(t) then Right(())
+    if TxTypeGate.activeTypes(ForkPoint.of(header)).contains(t) then Right(())
     else
       Left(
         JsonRpcError.InvalidParams(

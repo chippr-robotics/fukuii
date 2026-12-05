@@ -87,7 +87,8 @@ Frames (off under Bastion and Zero); EIP-2935, 7910, 7934 and 7935 are off on ET
 
 ### D6. Pool, miner, RPC (slice 5)
 
-Pending-block proxy (head.number+1, head.timestamp); miner chooses the timestamp before the gates; stateless filter
+Pending-block proxy (head.number+1, head.timestamp) on ETC; ETH admission keeps the head's own point, as geth's
+`txpool.ValidateTransaction` does (amended after beacon's review of slice 5; spec edge cases); miner chooses the timestamp before the gates; stateless filter
 (`SignedTransaction.scala:665-701`) builds "all configured ETC forks", not `forBlock(olympiaBlock)`.
 
 ### D7. Retire Olympia (slice 6)

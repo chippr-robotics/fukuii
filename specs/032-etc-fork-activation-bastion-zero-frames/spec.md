@@ -162,7 +162,11 @@ to an EIP-8141 commit.
 - `bastion-timestamp` is a uint64; values above `Long.MaxValue` are compared unsigned (`Timestamp.isAtOrAfter`).
 - The miner must choose the block timestamp before it decides the header shape and the EVM; re-stamping after the gate
   ran desyncs header and execution (forge § 1).
-- Mempool and RPC use (head.number + 1, head.timestamp) as the pending-block proxy, as go-ethereum's legacypool does.
+- Mempool and RPC admission use the pending-block proxy (head.number + 1, head.timestamp) on ETC, so a block-number
+  fork's rules apply from the head one block before it. ETH keeps the head's own (number, timestamp), as go-ethereum's
+  `txpool.ValidateTransaction` does (`core/txpool/validation.go`, `Rules(head.Number, …, head.Time)`); geth's only
+  `+1` is the pending base fee's `IsLondon` in legacypool, which fukuii's next-block base fee already matches. Amended
+  2026-12-05 after beacon's review of slice 5; the earlier text said legacypool used the proxy for admission.
 - ETH chains and hive reuse `olympiaBlockNumber` as London; that overload must not move any ETH or hive result (slice 2).
 
 ## Requirements *(mandatory)*
