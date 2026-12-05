@@ -2,12 +2,40 @@
   "kicker": "CHIPPR ROBOTICS · NEW AGENT",
   "title": "meet",
   "highlight": "tessera",
-  "subtitle": "Post-quantum signatures and frame transactions for fukuii",
+  "subtitle": "Post-quantum signatures and frame transactions, ETH and ETC",
   "tiles": [
-    {"heading": "PIN THE TEXT", "lines": ["Every Draft EIP is cited", "at a specific commit"], "color": "green"},
-    {"heading": "VECTORS BEFORE CODE", "lines": ["Known-answer and negative", "tests before any verifier"], "color": "blue"},
-    {"heading": "CHARGE, THEN VERIFY", "lines": ["Large PQ signatures cannot", "make the node work unbounded"], "color": "orange"},
-    {"heading": "ETH ONLY, BEHIND THE FORK", "lines": ["Hegotá-gated; no ETC path", "unless an ECIP adopts it"], "color": "purple"}
+    {
+      "heading": "PIN THE TARGET",
+      "lines": [
+        "EIP commit, fixtures and devnet,",
+        "all three together"
+      ],
+      "color": "green"
+    },
+    {
+      "heading": "VECTORS BEFORE CODE",
+      "lines": [
+        "Known-answer and negative",
+        "tests before any verifier"
+      ],
+      "color": "blue"
+    },
+    {
+      "heading": "CHARGE, THEN VERIFY",
+      "lines": [
+        "Large PQ signatures cannot",
+        "make the node work unbounded"
+      ],
+      "color": "orange"
+    },
+    {
+      "heading": "ONE CODE, TWO CHAINS",
+      "lines": [
+        "Hegotá on ETH, Frames on ETC;",
+        "dormant until a fork is set"
+      ],
+      "color": "purple"
+    }
   ],
   "footer_left": "docs.fukuii.com/blog/2026/12/05/meet-tessera/",
   "footer_right": "fukuii agents"

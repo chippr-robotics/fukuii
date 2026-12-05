@@ -52,9 +52,9 @@ cd ..
 
 # Post-quantum and frame transactions (tessera; beacon for fork wiring)
 mkdir -p pq && cd pq
-git clone https://github.com/ethereum/execution-specs.git                       # executable spec: eips/<fork>/eip-8141, devnets/hegota/* branches
+git clone https://github.com/ethereum/execution-specs.git                       # executable spec and fixtures: forks/bogota, eips/<fork>/eip-8141, tests-bogota-devnet@vX
 git clone https://github.com/ethereum/EthLib.git                                 # leanSPHINCS reference (Cryptography/Sphincs) at the commit EIP-8141 names
-git clone --no-checkout https://github.com/ethereum/go-ethereum.git geth-frames  # frames-devnet-* branches: primary frame-tx reference
+git clone --no-checkout https://github.com/ethereum/go-ethereum.git geth-frames  # bogota-devnet-* / frames-devnet-* branches (PR #35666)
 cd ..
 
 # JSON / Serialization (conduit)
@@ -417,9 +417,9 @@ find "$REFS" -maxdepth 3 -name .git -exec dirname {} \; \
 |---|---|
 | **Clone as** | `repo-references/pq/execution-specs`, `repo-references/pq/EthLib`, `repo-references/pq/geth-frames` |
 | **Used by** | `tessera` (standards, vectors, review), `beacon` (fork wiring) |
-| **Key paths** | EIPs: `EIPS/eip-8141.md` (frame transaction), `eip-8081.md` (Hegotá meta: what is scheduled), extensions `eip-8250`, `8266`, `8272`, `8288`, `8397`, `8437`; PQ precompiles `eip-7932`, `8051`, `8052`, `8355`, `7619`, `7885`; migration `eip-8164`, `8298`, `8425` · execution-specs: `eips/<fork>/eip-8141` and `devnets/hegota/*` branches · EthLib: `Cryptography/Sphincs` · go-ethereum: `frames-devnet-*` branches · also reth `frames-devnet-*` / `frames-eips` and Nethermind `feature/eip8141-*` (read on GitHub, not cloned) |
+| **Key paths** | EIPs: `EIPS/eip-8141.md` (frame transaction), `eip-8081.md` (Hegotá meta: what is scheduled), extensions `eip-8250`, `8266`, `8272`, `8288`, `8397`, `8437`; PQ precompiles `eip-7932`, `8051`, `8052`, `8355`, `7619`, `7885`; migration `eip-8164`, `8298`, `8425` · execution-specs: `forks/bogota`, `eips/<fork>/eip-8141`, tag `tests-bogota-devnet@vX` · EthLib: `Cryptography/Sphincs` · go-ethereum: `bogota-devnet-*` / `frames-devnet-*` · Nethermind, Besu, Erigon, Reth `bogota-devnet-*` branches (read on GitHub; current list in spec 032 `research.md` § 11) · devnets: `github.com/ethpandaops/bogota-devnets` · core-geth for the ETC Frames profile once it has it |
 | **Standards (not git)** | NIST FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), FIPS 206 draft (FN-DSA / Falcon), SP 800-208 (stateful hash-based signatures), NIST ACVP vectors: <https://csrc.nist.gov/publications/fips>, <https://github.com/usnistgov/ACVP-Server> |
-| **Why** | Every EIP here is Draft and moves weekly: cite each at a commit. The EIP prose, the execution-specs branch and the devnet clients can disagree; the review says which one it followed. leanSPHINCS has no library implementation outside EthLib, so its vectors come from there. |
+| **Why** | Every EIP here is Draft and moves weekly: a target is an EIP commit, its fixtures tag and its devnet together (spec 032 D9). The EIP prose, the execution-specs branch and the devnet clients can disagree; the review says which one it followed. leanSPHINCS has no library implementation outside EthLib, so its vectors come from there. |
 
 ---
 

@@ -133,7 +133,7 @@ session is the orchestrator** — subagents cannot spawn other subagents, so you
 | `conduit` | JSON-RPC, HTTP, WebSocket, IPC, GraphQL: method compliance, codec, subscriptions (`jsonrpc/`) | On API / transport bugs |
 | `flow`    | Pekko Streams: Source/Sink/Flow graphs, materialization, backpressure, `preMaterialize` anti-patterns, stream test synchronization | On streaming graph bugs / silent element drops |
 | `marshal` | Release train and CI (not client code): versioning, release prep, promotion, tags and `release.yml`, Docker/packaging, GitHub workflows, Hive/EEST gates (`gates.yml`), changelog and backlog tooling | **Before** a release step or a gate/workflow change; first stop when a release or gate fails |
-| `tessera` | **Post-quantum signatures and frame transactions** (ETH): EIP-8141 frames, APPROVE/TXPARAM opcodes, protocol verifiers (leanSPHINCS, P-256, secp256k1), PQ precompiles (ML-DSA, Falcon), PQ keys; standards, vectors, conformance matrix | **Before**, with `beacon`, any frame-tx or PQ change |
+| `tessera` | **Post-quantum signatures and frame transactions**, both chains (ETH Bogotá, ETC Frames; spec 032 slices 8–9): EIP-8141, protocol verifiers (leanSPHINCS, P-256, secp256k1), ECDSA retirement, PQ precompiles and keys; pinned revision, vectors, conformance matrix | **Before**, with `beacon` (ETH) and/or `forge` (ETC), any frame-tx or PQ change |
 | `crier`   | Communications: release announcements (Discord post + card), blog posts for releases and specs on the docs site (`docs/blog/`), Discord posting on approval | **After** a release is cut; when a spec closes |
 
 ### Consensus-Critical Change Protocol (mandatory)
@@ -144,7 +144,7 @@ rewards, transaction validation/signing, hard-fork config, mining/PoW, crypto �
 
 0. **Identify the chain**: ETC/Mordor → use `forge`. ETH/Sepolia → use `beacon`.
    Both chains affected → use both in sequence.
-   Frame transactions (EIP-8141) or post-quantum signatures → `tessera` with `beacon`.
+   Frame transactions (EIP-8141) or post-quantum signatures → `tessera` as well, with the chain's owner.
 1. **Plan** (main session): read the spec completely, identify every affected
    component, map side effects.
 2. **`forge` or `beacon`** — consult *before* implementing for impact analysis,

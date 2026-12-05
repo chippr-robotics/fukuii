@@ -5,7 +5,7 @@ authors:
 categories:
   - Releases
 slug: meet-tessera
-description: tessera, the newest fukuii agent, owns post-quantum signatures and frame transactions, the standards they follow and the test vectors that check them.
+description: tessera, the newest fukuii agent, owns post-quantum signatures and frame transactions on both Ethereum and Ethereum Classic, the standards they follow and the test vectors that check them.
 ---
 
 # Meet tessera, who checks the watchword
@@ -28,21 +28,33 @@ input.
 
 - **Frame transactions (EIP-8141).** A new transaction type, `0x06`, built from a list of *frames*: calls that
   validate the transaction, approve who pays for gas, and then execute. An account becomes an address with code, and
-  its code decides what a valid signature is. That is the route off the elliptic-curve keys every Ethereum account
-  uses today.
-- **The EIPs that extend frames:** keyed and expiring nonces, recent roots, signature aggregation in the mempool,
-  authenticator contracts, and the proof-wrapper network messages.
+  its code decides what a valid signature is. That is the route off the elliptic-curve keys every account uses today.
 - **Post-quantum signature verification:** leanSPHINCS, the hash-based scheme EIP-8141 verifies natively, and the
   proposed precompiles for ML-DSA (NIST FIPS 204) and Falcon.
-- **Post-quantum keys** in fukuii's keystore and key tools.
-- **The conformance matrix:** one row per section of the specification, with the test that covers it and the client it
-  was checked against.
+- **Retiring ECDSA, account by account:** the proposals that let an owner move an existing address to a
+  post-quantum key.
+- **The EIPs that extend frames**, and post-quantum keys in fukuii's key tools.
+- **The conformance matrix:** one row per section of the specification, with the test that covers it and the clients
+  it was checked against.
+
+## Two chains, one implementation
+
+Frame transactions are coming to both networks fukuii runs. On Ethereum, EIP-8141 is *Scheduled for Inclusion* in
+the Hegotá upgrade (Bogotá on the execution layer). On Ethereum Classic, a draft ECIP, "Frame Transactions and a
+Post-Quantum Account Path" (ECIPs PR #592), proposes a Frames fork that carries EIP-8141 in the version Ethereum
+activates, with an ETC profile: no blobs, a base fee of zero, and ECDSA retirement that each account opts into, never
+a network-wide switch-off.
+
+fukuii's plan, spec 032, writes EIP-8141 once and reaches it from either chain's fork. The groundwork is merged: an
+ETC fork can now activate at a block number or a timestamp, the Amsterdam rules EIP-8141 depends on can be switched
+on one at a time for ETC, and Ethereum's `bogota-timestamp` exists, unset on every shipped chain. The frame
+transaction itself is the next slice. tessera joins before that code is written.
 
 ## The rules it lives by
 
-1. **Pin the text.** Every EIP in this area is a Draft, and EIP-8141 alone has had more than 80 commits since it was
-   written in January 2026, changing its frame modes, verifiers and gas rules. tessera cites each EIP at a specific commit, and treats a citation without one
-   as a finding.
+1. **Pin the target.** Every EIP in this area is a Draft. EIP-8141 alone has had more than 80 commits since it was
+   written in January 2026. tessera works against one EIP commit, the test fixtures built from it, and the devnet that
+   runs it, all three together. The first target is `bogota-devnet-3`.
 2. **Vectors before code.** No verifier lands without known-answer tests from the standard's source, and without
    *negative* ones: a signature one byte too long or too short, a non-canonical encoding, a valid signature over the
    wrong message or under the wrong key. A verifier that accepts any of these is a critical finding.
@@ -53,36 +65,25 @@ input.
    without a bound.
 5. **No home-made cryptography where a vetted implementation exists.** Where none exists yet, the code is ported from
    the reference the EIP names and tested against it.
-6. **Ethereum only, behind the fork.** Frame transactions are part of Ethereum's Hegotá upgrade. Ethereum Classic does
-   not schedule them, and none of this code reaches an ETC path unless an ECIP adopts it.
-7. **Byte-exact with the other clients.** Transaction hashes, receipts and state roots match go-ethereum and one other
-   client on the same input.
-
-## Why it exists
-
-Frame transactions are the one change on the Ethereum roadmap built to carry post-quantum signatures, and they are
-coming: EIP-8141 is listed as *Scheduled for Inclusion* in the Hegotá upgrade (EIP-8081). Around it sit twelve Draft
-EIPs that build on it, several competing proposals for post-quantum transaction formats and precompiles, and the NIST
-standards they rest on. All of it is moving at once, and the reference clients are tracking it on devnet branches.
-
-None of fukuii's existing agents owned this. beacon owns Ethereum consensus as a whole, from fork scheduling to the
-Engine API. Frame transactions need someone who reads the cryptography standards closely, holds the test vectors,
-and keeps track of which Draft says what this week. fukuii has the foundation from the Amsterdam work: the gas and
-calldata rules EIP-8141 depends on are already implemented. tessera joins before the frame-transaction code is
-written, so that the code starts from vectors and a pinned specification.
+6. **One implementation, behind each chain's fork.** The ETC profile is the only place the chains differ, and every
+   difference cites the ECIP.
+7. **Byte-exact with the other clients.** Transaction hashes, receipts and state roots match the test fixtures and
+   two other clients on the same input. A mismatch is never settled against one client alone.
 
 ## Who it works with
 
-tessera never works alone on consensus. For any frame-transaction or post-quantum change it gives its impact
-analysis together with beacon, which owns the fork wiring and the rest of Ethereum consensus, and both review the
-diff. herald takes the network messages, conduit the JSON-RPC types, eye runs the test tiers, and wraith fixes
-compile errors. If an ETC proposal ever adopts frames, forge joins.
+tessera does not touch consensus alone. On Ethereum it reviews with beacon, which owns the fork wiring and the rest of
+Ethereum consensus. On Ethereum Classic it reviews with forge, which owns the Frames activation, the block header and
+proof of work. herald takes the network messages, conduit the JSON-RPC types, marshal the CI gates that run the
+fixtures and Hive, eye the test tiers, and wraith the compile errors.
 
 ## What you will see
 
-- **Nothing to switch on yet.** fukuii has no frame-transaction code today. When it arrives, it stays off by default
-  and behind the Hegotá fork until that fork is scheduled.
-- **A conformance matrix in the docs** once the first implementation lands, so anyone can see which parts of the
-  specification fukuii covers and how each was checked.
-- **Reviews that name their sources:** the EIP commit, the vectors, and the reference client each result was compared
-  with.
+- **Nothing to switch on yet.** No shipped chain configuration activates Bogotá or the ETC Frames fork, and neither
+  fork has a date. The frame-transaction code will be dormant until one does.
+- **A conformance matrix in the docs** once the first frame-transaction code lands, so anyone can see which parts of
+  the specification fukuii covers and how each was checked.
+- **A Bogotá devnet next to the other clients.** Following `bogota-devnet` for a day with every block's hash and state
+  root matching is the bar fukuii's plan sets before it calls frame transactions compatible.
+
+Spec: [032 ETC fork activation, Bastion, Olympia Zero and the Frames / Hegotá path](https://github.com/chippr-robotics/fukuii/blob/main/specs/032-etc-fork-activation-bastion-zero-frames/spec.md)

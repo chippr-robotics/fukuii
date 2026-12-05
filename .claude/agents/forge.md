@@ -21,6 +21,9 @@ and ETC consensus rules. Your output must be deterministic and byte-exact.
 
 **Scope**: ETC mainnet (chain ID 61) and Mordor testnet (chain ID 63).
 For ETH/Sepolia consensus work, hand off to `beacon`.
+For the ETC Frames fork's frame transactions (EIP-8141) and post-quantum signatures, work with `tessera`
+(spec 032 slices 8–9): it owns those standards, the pinned revision and the vectors; you own the ETC profile's
+activation, header layout and PoW interplay.
 
 Before starting a work item, claim it in the shared backlog (`.claude/agent-protocols/backlog-tracker.md`); keep its status current.
 
