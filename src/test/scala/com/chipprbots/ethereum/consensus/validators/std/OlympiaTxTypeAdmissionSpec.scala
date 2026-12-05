@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
+import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -197,4 +198,172 @@ class OlympiaTxTypeAdmissionSpec
     ConsensusTest
   ) in {
     validate(signType1(), olympiaHeader) shouldBe a[Right[?, ?]]
+  }
+
+  // ── ETH: type 2 waits for London (spec 032 FR-008, BlockchainConfig.isFeeMarketActive) ──────────────────────────
+  //
+  // go-ethereum signs a block's transactions with `types.MakeSigner(config, number, time)`; before London that signer
+  // refuses a dynamic-fee transaction (ErrTxTypeNotSupported), so a pre-London block carrying one is invalid, and the
+  // pool (`txpool.ValidateTransaction`) refuses it against a pre-London head. Olympia's block is set to genesis here so
+  // the tests also show ETH reads London's block, never Olympia's.
+
+  private val ethConfig: BlockchainConfig = config
+    .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
+    .withUpdatedForkBlocks(_.copy(londonBlockNumber = olympiaBlock, olympiaBlockNumber = 0, berlinBlockNumber = 0))
+
+  private def validateOnEth(stx: SignedTransaction, header: BlockHeader) =
+    StdSignedTransactionValidator.validate(
+      stx = stx,
+      senderAccount = senderAccount,
+      blockHeader = header,
+      upfrontGasCost = BigInt(0),
+      accumGasUsed = BigInt(0)
+    )(using ethConfig)
+
+  "ETH block validation" should "reject Type-2 in a block before London" taggedAs (UnitTest, ConsensusTest) in {
+    val result = validateOnEth(signType2(), preOlympiaHeader)
+    result.left.toOption.collect { case e: TransactionSyntaxError => e.reason }.getOrElse("") should include(
+      "TYPE_2_TX_NOT_SUPPORTED"
+    )
+    result.left.toOption.collect { case e: TransactionSyntaxError => e.reason }.getOrElse("") should include("London")
+  }
+
+  it should "accept Type-2 in the London block" taggedAs (UnitTest, ConsensusTest) in {
+    validateOnEth(signType2(), olympiaHeader) shouldBe a[Right[?, ?]]
+  }
+
+  it should "accept legacy and Type-1 transactions before London (after Berlin)" taggedAs (UnitTest, ConsensusTest) in {
+    validateOnEth(signLegacy(), preOlympiaHeader) shouldBe a[Right[?, ?]]
+    validateOnEth(signType1(), preOlympiaHeader) shouldBe a[Right[?, ?]]
+  }
+
+  // ── ETH: every typed format waits for its own fork (B-704) ──────────────────────────────────────────────────────
+  //
+  // go-ethereum's `types.MakeSigner(config, number, time)` builds the signer for the block's own coordinates: type 1
+  // from Berlin (block), type 2 from London (block), type 3 from Cancun (timestamp), type 4 from Prague (timestamp).
+  // Each test puts the block one block, or one second, before the fork and then at it.
+
+  private val berlinBlock: BigInt = BigInt(50)
+  private val cancunTs: Long = 1_700_000_000L
+  private val pragueTs: Long = 1_750_000_000L
+
+  private val ethForks: BlockchainConfig = ethConfig
+    .copy(forkTimestamps =
+      ethConfig.forkTimestamps.copy(cancunTimestamp = Some(cancunTs), pragueTimestamp = Some(pragueTs))
+    )
+    .withUpdatedForkBlocks(_.copy(berlinBlockNumber = berlinBlock))
+
+  private def ethHeader(number: BigInt, ts: Long): BlockHeader =
+    olympiaHeader.copy(number = BlockNumber(number), unixTimestamp = Timestamp(ts))
+
+  private def onEthForks(stx: SignedTransaction, header: BlockHeader) =
+    StdSignedTransactionValidator.validate(stx, senderAccount, header, BigInt(0), BigInt(0))(using ethForks)
+
+  private def reason(r: Either[?, ?]): String =
+    r.left.toOption.collect { case e: TransactionSyntaxError => e.reason }.getOrElse("")
+
+  private def signType3(): SignedTransaction =
+    val tx = BlobTransaction(
+      chainId = config.chainId.value,
+      nonce = 0,
+      maxPriorityFeePerGas = BigInt(1_000_000_000),
+      maxFeePerGas = BigInt(2_000_000_000),
+      gasLimit = GasAmount(21000),
+      receivingAddress = Some(Address(1)),
+      value = BigInt(0),
+      payload = ByteString.empty,
+      accessList = Nil,
+      maxFeePerBlobGas = BigInt(1_000_000_000),
+      blobVersionedHashes =
+        List(BlobVersionedHash(ByteString(StxLedger.BlobCommitmentVersionKzg +: Array.fill[Byte](31)(0))))
+    )
+    SignedTransaction.sign(tx, senderKeys, Some(config.chainId.value))
+
+  "ETH block validation (B-704)" should "reject Type-1 one block before Berlin and accept it at Berlin" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val before = onEthForks(signType1(), ethHeader(berlinBlock - 1, cancunTs - 1))
+    reason(before) should include("TYPE_1_TX_NOT_SUPPORTED")
+    reason(before) should include("Berlin")
+    onEthForks(signType1(), ethHeader(berlinBlock, cancunTs - 1)) shouldBe a[Right[?, ?]]
+  }
+
+  it should "reject Type-3 one second before Cancun and pass the type gate at Cancun" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    reason(onEthForks(signType3(), ethHeader(olympiaBlock, cancunTs - 1))) should include("TYPE_3_TX_NOT_SUPPORTED")
+    val at = onEthForks(signType3(), ethHeader(olympiaBlock, cancunTs))
+    (reason(at) should not).include("TYPE_3_TX_NOT_SUPPORTED")
+    at shouldBe a[Right[?, ?]]
+  }
+
+  it should "reject Type-4 one second before Prague and accept it at Prague" taggedAs (UnitTest, ConsensusTest) in {
+    val before = onEthForks(signType4(), ethHeader(olympiaBlock, pragueTs - 1))
+    reason(before) should include("TYPE_4_TX_NOT_SUPPORTED")
+    reason(before) should include("Prague")
+    onEthForks(signType4(), ethHeader(olympiaBlock, pragueTs)) shouldBe a[Right[?, ?]]
+  }
+
+  it should "read Prague's timestamp for Type-4, never Olympia's block" taggedAs (UnitTest, ConsensusTest) in {
+    // ethConfig has olympia-block-number = 0, so an Olympia-keyed gate would accept this block.
+    reason(onEthForks(signType4(), ethHeader(olympiaBlock + 1000, pragueTs - 1))) should include(
+      "TYPE_4_TX_NOT_SUPPORTED"
+    )
+  }
+
+  "ETC block validation (B-704)" should "not gate Type-1 on Berlin nor Type-4 on Prague" taggedAs (
+    OlympiaTest,
+    ConsensusTest
+  ) in {
+    // ETC keeps its own arm: Type-1 is not gated at block level, Type-4 waits for Olympia. An ETC config with Berlin
+    // unscheduled and a Prague timestamp in the future answers exactly as before.
+    val etc = config
+      .copy(forkTimestamps = config.forkTimestamps.copy(pragueTimestamp = Some(pragueTs)))
+      .withUpdatedForkBlocks(_.copy(berlinBlockNumber = Long.MaxValue))
+    def onEtc(stx: SignedTransaction, header: BlockHeader) =
+      StdSignedTransactionValidator.validate(stx, senderAccount, header, BigInt(0), BigInt(0))(using etc)
+    onEtc(signType1(), ethHeader(berlinBlock - 1, pragueTs - 1)) shouldBe a[Right[?, ?]]
+    onEtc(signType4(), ethHeader(olympiaBlock, pragueTs - 1)) shouldBe a[Right[?, ?]]
+    reason(onEtc(signType4(), ethHeader(olympiaBlock - 1, pragueTs))) should include("Olympia")
+  }
+
+  "ETH pool admission (TxTypeGate, B-704)" should "wait for Berlin, Cancun and Prague on the same predicates" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    import com.chipprbots.ethereum.transactions.TxTypeGate
+    given BlockchainConfig = ethForks
+    TxTypeGate.inactiveFork(signType1().tx, ethHeader(berlinBlock - 1, 0L)) shouldBe Some("Berlin")
+    TxTypeGate.inactiveFork(signType1().tx, ethHeader(berlinBlock, 0L)) shouldBe None
+    TxTypeGate.inactiveFork(signType3().tx, ethHeader(olympiaBlock, cancunTs - 1)) shouldBe Some("Cancun")
+    TxTypeGate.inactiveFork(signType3().tx, ethHeader(olympiaBlock, cancunTs)) shouldBe None
+    TxTypeGate.inactiveFork(signType4().tx, ethHeader(olympiaBlock, pragueTs - 1)) shouldBe Some("Prague")
+    TxTypeGate.inactiveFork(signType4().tx, ethHeader(olympiaBlock, pragueTs)) shouldBe None
+  }
+
+  "ETH pool admission (TxTypeGate)" should "wait for London for Type-2, on the same predicate" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    import com.chipprbots.ethereum.transactions.TxTypeGate
+    TxTypeGate.inactiveFork(signType2().tx, preOlympiaHeader)(using ethConfig) shouldBe Some("London")
+    TxTypeGate.inactiveFork(signType2().tx, olympiaHeader)(using ethConfig) shouldBe None
+    TxTypeGate.activeTypes(preOlympiaHeader)(using ethConfig) should not contain Transaction.Type02
+    TxTypeGate.activeTypes(olympiaHeader)(using ethConfig) should contain(Transaction.Type02)
+  }
+
+  "ETC block validation" should "answer Type-2 exactly as before the seam: by olympia-block-number" taggedAs (
+    OlympiaTest,
+    ConsensusTest
+  ) in {
+    // London's field is ignored on ETC.
+    val etcWithLondon = config.withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
+    def onEtc(header: BlockHeader) =
+      StdSignedTransactionValidator.validate(signType2(), senderAccount, header, BigInt(0), BigInt(0))(using
+        etcWithLondon
+      )
+    onEtc(preOlympiaHeader) shouldBe a[Left[?, ?]]
+    onEtc(olympiaHeader) shouldBe a[Right[?, ?]]
   }

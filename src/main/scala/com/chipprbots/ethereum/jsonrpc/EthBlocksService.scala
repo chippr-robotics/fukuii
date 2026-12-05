@@ -460,7 +460,9 @@ class EthBlocksService(
     * is past the activation, else 0): `eth_baseFee`'s rule, which gives 0 on an ETC chain before Olympia.
     */
   private def nextBaseFee(header: BlockHeader): BigInt =
-    if header.number.value + 1 >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber then
+    // The next block's timestamp is not known; the fee market's seam reads none until spec 032 slice 4, and slice 5's
+    // pending-block proxy (head.number + 1, head.timestamp) is what this passes.
+    if blockchainConfig.isFeeMarketActive(header.number.value + 1, header.unixTimestamp) then
       com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator.calcBaseFee(header, blockchainConfig)
     else BigInt(0)
 
@@ -717,7 +719,8 @@ class EthBlocksService(
     val fee = blockchainReader.getBestBlock
       .map { parent =>
         val nextBlockNumber = parent.header.number.value + 1
-        if nextBlockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber then
+        // Pending-block proxy (head.number + 1, head.timestamp), as nextBaseFee.
+        if blockchainConfig.isFeeMarketActive(nextBlockNumber, parent.header.unixTimestamp) then
           com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator.calcBaseFee(parent.header, blockchainConfig)
         else BigInt(0)
       }

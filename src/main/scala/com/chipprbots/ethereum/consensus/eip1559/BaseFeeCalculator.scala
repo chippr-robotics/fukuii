@@ -23,8 +23,10 @@ object BaseFeeCalculator:
     *   the expected baseFee for the child block
     */
   def calcBaseFee(parent: BlockHeader, blockchainConfig: BlockchainConfig): BigInt =
-    val isParentOlympia = parent.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
-    if !isParentOlympia then InitialBaseFee
+    // The parent before the fee market (London on ETH, Olympia on ETC): the activation block's base fee is the initial
+    // one (go-ethereum CalcBaseFee: `if !config.IsLondon(parent.Number) { return InitialBaseFee }`).
+    val isParentFeeMarket = blockchainConfig.isFeeMarketActive(parent.number.value, parent.unixTimestamp)
+    if !isParentFeeMarket then InitialBaseFee
     else
       val parentBaseFee = parent.baseFee.getOrElse(InitialBaseFee)
       val parentGasTarget = parent.gasLimit / ElasticityMultiplier

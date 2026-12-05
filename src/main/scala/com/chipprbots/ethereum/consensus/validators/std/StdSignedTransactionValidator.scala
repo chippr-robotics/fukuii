@@ -78,27 +78,53 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
   /** EIP-4844 Type-3 (blob) transactions require Cancun activation. ETC never activates Cancun, so blob transactions
     * are always rejected on ETC networks.
     */
-  /** EIP-1559 Type-2 and EIP-7702 Type-4 transactions are only valid on ETC from Olympia onwards. Pre-Olympia, the fee
-    * market is not active on ETC and these transaction formats must be rejected. ETH is exempted — it gates these types
-    * via London (Type-2) and Prague (Type-4) activation.
+  /** Typed transactions are valid only from their fork; before it the format must be rejected.
+    *   - ETH: type 1 from Berlin (block), type 2 from London (block, BlockchainConfig.isFeeMarketActive), type 4 from
+    *     Prague (timestamp). Type 3 waits for Cancun on both chains, in [[validateBlobTransactionSupport]].
+    *   - ETC: type 2 from the fee market's fork (Olympia), type 4 from Olympia. Type 1 is not gated here on ETC.
     */
   private def validateOlympiaTxTypes(
       stx: SignedTransaction,
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
-    // ETH gates these tx types via London/Prague, not Olympia; from Olympia onwards ETC accepts them.
-    if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then Right(SignedTransactionValid)
-    else if blockHeader.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber then
-      Right(SignedTransactionValid)
+    // Type 2 waits for the fee market (BlockchainConfig.isFeeMarketActive: London on ETH, Olympia on ETC); on ETC type 4
+    // waits for Olympia itself. On ETC the two answer alike until spec 032 slice 4 moves the fee market to Olympia Zero.
+    //
+    // ETH: go-ethereum signs a block's transactions with `types.MakeSigner(config, number, time)`. The signer for the
+    // block's (number, time) accepts only the types active there (`Sender` → ErrTxTypeNotSupported otherwise), so a block
+    // that carries a type-1 transaction before Berlin, a type-2 before London or a type-4 before Prague is invalid. The
+    // pool's gate is TxTypeGate, on the same predicates.
+    val number = blockHeader.number.value
+    if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then
+      stx.tx match
+        case _: TransactionWithAccessList if number < blockchainConfig.forkBlockNumbers.berlinBlockNumber =>
+          Left(
+            SignedTransactionError.TransactionSyntaxError(
+              "TYPE_1_TX_NOT_SUPPORTED: EIP-2930 access-list transactions require Berlin activation"
+            )
+          )
+        case _: TransactionWithDynamicFee if !blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp) =>
+          Left(
+            SignedTransactionError.TransactionSyntaxError(
+              "TYPE_2_TX_NOT_SUPPORTED: EIP-1559 dynamic-fee transactions require London activation"
+            )
+          )
+        case _: SetCodeTransaction if !blockchainConfig.isPragueTimestamp(blockHeader.unixTimestamp) =>
+          Left(
+            SignedTransactionError.TransactionSyntaxError(
+              "TYPE_4_TX_NOT_SUPPORTED: EIP-7702 set-code transactions require Prague activation"
+            )
+          )
+        case _ => Right(SignedTransactionValid)
     else
       stx.tx match
-        case _: TransactionWithDynamicFee =>
+        case _: TransactionWithDynamicFee if !blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp) =>
           Left(
             SignedTransactionError.TransactionSyntaxError(
               "TYPE_2_TX_NOT_SUPPORTED: EIP-1559 dynamic-fee transactions require Olympia activation"
             )
           )
-        case _: SetCodeTransaction =>
+        case _: SetCodeTransaction if number < blockchainConfig.forkBlockNumbers.olympiaBlockNumber =>
           Left(
             SignedTransactionError.TransactionSyntaxError(
               "TYPE_4_TX_NOT_SUPPORTED: EIP-7702 set-code transactions require Olympia activation"

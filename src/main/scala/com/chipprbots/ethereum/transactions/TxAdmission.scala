@@ -36,8 +36,8 @@ import com.chipprbots.ethereum.vm.EvmConfig
 /** Which transaction types the pool accepts at a given chain head: the one statement of type activation for pool
   * admission, per chain family.
   *
-  *   - ETH: 0x1 from Berlin (`berlinBlockNumber`), 0x2 from London (`olympiaBlockNumber`, which is London's block on an
-  *     ETH-family chain; hive maps HIVE_FORK_LONDON onto it), 0x3 from Cancun and 0x4 from Prague (timestamps).
+  *   - ETH: 0x1 from Berlin (`berlinBlockNumber`), 0x2 from London (`londonBlockNumber`; hive maps HIVE_FORK_LONDON
+  *     onto it), 0x3 from Cancun and 0x4 from Prague (timestamps).
   *   - ETC: 0x1 from Magneto (ETC's Berlin, EIP-2930), 0x2 and 0x4 from Olympia (ECIP-1111 / ECIP-1121), 0x3 never (ETC
   *     schedules no Cancun). With Olympia unscheduled, ETC and Mordor accept 0x0 and 0x1 only.
   *
@@ -57,7 +57,7 @@ object TxTypeGate:
         if isEth then Option.unless(number >= forks.berlinBlockNumber)("Berlin")
         else Option.unless(number >= forks.magnetoBlockNumber.min(forks.berlinBlockNumber))("Magneto")
       case _: TransactionWithDynamicFee =>
-        Option.unless(number >= forks.olympiaBlockNumber)(if isEth then "London" else "Olympia")
+        Option.unless(cfg.isFeeMarketActive(number, head.unixTimestamp))(if isEth then "London" else "Olympia")
       case _: BlobTransaction => Option.unless(cfg.isCancunTimestamp(head.unixTimestamp))("Cancun")
       case _: SetCodeTransaction =>
         if isEth then Option.unless(cfg.isPragueTimestamp(head.unixTimestamp))("Prague")
@@ -71,7 +71,7 @@ object TxTypeGate:
     val type1 =
       if isEth then number >= forks.berlinBlockNumber
       else number >= forks.magnetoBlockNumber.min(forks.berlinBlockNumber)
-    val type2 = number >= forks.olympiaBlockNumber
+    val type2 = cfg.isFeeMarketActive(number, head.unixTimestamp)
     val type3 = cfg.isCancunTimestamp(head.unixTimestamp)
     val type4 = if isEth then cfg.isPragueTimestamp(head.unixTimestamp) else number >= forks.olympiaBlockNumber
     Set(
@@ -279,7 +279,8 @@ object TxAdmission:
     */
   def tipRejection(tx: Transaction, head: Option[BlockHeader])(using cfg: BlockchainConfig): Option[Rejection] =
     val isEthFamily = cfg.networkType == NetworkType.ETH
-    val isOlympiaActive = head.exists(_.number.value >= cfg.forkBlockNumbers.olympiaBlockNumber)
+    // The ETC arm's question is whether the head carries a base fee: the fee market's (Olympia on ETC).
+    val isOlympiaActive = head.exists(h => cfg.isFeeMarketActive(h.number.value, h.unixTimestamp))
     val minTip = if isEthFamily || isOlympiaActive then cfg.minTip else BigInt(1)
     val tip =
       if isEthFamily then tipCap(tx)

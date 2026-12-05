@@ -54,8 +54,9 @@ case class BlockchainConfigForEvm(
     bpo1Timestamp: Option[Long] = None,
     bpo2Timestamp: Option[Long] = None,
     // Network type — true for Ethereum chains, false for Ethereum Classic.
-    // Needed to distinguish ECIP Olympia (enables EIP-7883 MODEXP gas) from ETH London
-    // which hive also maps to olympiaBlockNumber but must NOT enable EIP-7883 before Osaka.
+    // Needed to distinguish ECIP Olympia (enables EIP-7883 MODEXP gas) from ETH London, which until spec 032
+    // FR-008 was configured in olympiaBlockNumber, and which must NOT enable EIP-7883 before Osaka. EvmConfig.forBlock
+    // also picks slot 17 (London or Olympia) by it.
     isEthereum: Boolean = false,
     // EIP-7840 blob schedule and the Cancun activation it starts at (#1637), for BLOBBASEFEE's update fraction.
     // The default is BlockchainConfig's in-code default (go-ethereum's Default*BlobConfig).
@@ -63,7 +64,10 @@ case class BlockchainConfigForEvm(
     blobSchedule: BlobSchedule = BlobSchedule.GethDefaults,
     bpo3Timestamp: Option[Long] = None,
     bpo4Timestamp: Option[Long] = None,
-    bpo5Timestamp: Option[Long] = None
+    bpo5Timestamp: Option[Long] = None,
+    // ETH London (spec 032 FR-008): the block EvmConfig.forBlock selects LondonConfigBuilder from on an ETH-family
+    // chain. Long.MaxValue (not scheduled) on ETC, where the same ladder slot is Olympia's.
+    londonBlockNumber: BigInt = Long.MaxValue
 ):
 
   /** BPO1..BPO5 activation timestamps in fork order, as [[com.chipprbots.ethereum.utils.ForkTimestamps.bpoTimestamps]].
@@ -213,5 +217,6 @@ object BlockchainConfigForEvm:
       blobSchedule = blockchainConfig.blobSchedule,
       bpo3Timestamp = forkTimestamps.bpo3Timestamp,
       bpo4Timestamp = forkTimestamps.bpo4Timestamp,
-      bpo5Timestamp = forkTimestamps.bpo5Timestamp
+      bpo5Timestamp = forkTimestamps.bpo5Timestamp,
+      londonBlockNumber = forkBlockNumbers.londonBlockNumber
     )

@@ -50,7 +50,7 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
   private def heavyCall(gasLimit: BigInt, config: BlockchainConfig): SignedTransaction =
     dynamicFeeTx(Some(recipient), value = 0, gasLimit = gasLimit, payload = nonZeros(1000), config = config)
 
-  // preAmsterdamConfig: Shanghai 0 / Cancun 60 / Prague 120 / Osaka 180, olympiaBlockNumber 0 (hive's London mapping).
+  // preAmsterdamConfig: Shanghai 0 / Cancun 60 / Prague 120 / Osaka 180, londonBlockNumber 0 (hive's London mapping).
   private val atCancun = preAmsterdamHeader(46, 60)
   private val atPrague = preAmsterdamHeader(46, 120)
   private val atOsaka = preAmsterdamHeader(46, 180)

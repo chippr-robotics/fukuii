@@ -60,7 +60,7 @@ class HoodiGenesisSpec extends AnyFlatSpec with Matchers:
     ft.bpo1Timestamp shouldBe Some(1762365720L)
     ft.bpo2Timestamp shouldBe Some(1762955544L)
     ft.amsterdamTimestamp shouldBe Some(1797361944L) // B-691: eth-clients/hoodi amsterdamTime, go-ethereum v1.17.11
-    hoodi.forkBlockNumbers.olympiaBlockNumber shouldBe BigInt(0)
+    hoodi.forkBlockNumbers.londonBlockNumber shouldBe BigInt(0)
     hoodi.depositContractAddress shouldBe Some(Address("0x00000000219ab540356cBB839Cbe05303d7705Fa"))
   }
 

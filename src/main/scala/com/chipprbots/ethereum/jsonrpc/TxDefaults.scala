@@ -69,12 +69,12 @@ object TxDefaults:
   def TooManyBlobs(have: Int): TxArgsError =
     TxArgsError(s"too many blobs in transaction (have=$have, max=${BlobTxSidecar.MaxBlobsPerTx})")
 
-  /** London is active at `head`: geth `ChainConfig.IsLondon(head.Number)`. fukuii schedules the base fee on
-    * `olympiaBlockNumber` for both chain families (on an ETH-family chain it is London's block; on ETC it is Olympia,
-    * ECIP-1111), so ETC and Mordor, where Olympia is unscheduled, take geth's pre-London path: legacy gas price.
+  /** London is active at `head`: geth `ChainConfig.IsLondon(head.Number)`. fukuii asks the fee market's seam,
+    * `BlockchainConfig.isFeeMarketActive` (London on an ETH-family chain; Olympia, ECIP-1111, on ETC), so ETC and
+    * Mordor, where Olympia is unscheduled, take geth's pre-London path: legacy gas price.
     */
   def isLondon(head: BlockHeader)(using config: BlockchainConfig): Boolean =
-    head.number.value >= config.forkBlockNumbers.olympiaBlockNumber
+    config.isFeeMarketActive(head.number.value, head.unixTimestamp)
 
   /** The transaction type the request asks for by its own fields, before any default is filled: the explicit `type`,
     * else geth's `ToTransaction` inference over the fields that select a fee-market or list type. `None` means the type

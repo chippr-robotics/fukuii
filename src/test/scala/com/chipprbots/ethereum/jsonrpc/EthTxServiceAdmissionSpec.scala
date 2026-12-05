@@ -335,7 +335,7 @@ class EthTxServiceAdmissionSpec
   it should "refuse 0x2 before London and 0x1 before Berlin (mainnet block forks)" taggedAs (UnitTest, RPCTest) in {
     val id = ethMainnet.chainId.value
     val berlin = ethMainnet.forkBlockNumbers.berlinBlockNumber
-    val london = ethMainnet.forkBlockNumbers.olympiaBlockNumber
+    val london = ethMainnet.forkBlockNumbers.londonBlockNumber
     val k = newKey()
 
     val beforeLondon = new Fixture(ethMainnet, london - 1, 1_620_000_000L, baseFee = None)

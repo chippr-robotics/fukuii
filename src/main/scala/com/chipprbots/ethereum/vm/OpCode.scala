@@ -179,8 +179,8 @@ object OpCodes:
 
   // ── ETH-only opcode tables (never selected on an ETC chain) ─────────────────────────────────
   //
-  // ETH London/Paris are block-gated through `LondonConfigBuilder`, the branch `forBlock()` takes only when
-  // `spiralBlockNumber > olympiaBlockNumber` (the ETH fork shape; no shipped ETC config satisfies it). Shanghai onward
+  // ETH London/Paris are block-gated through `LondonConfigBuilder`, the builder `forBlock()` takes at
+  // `londonBlockNumber` on an ETH-family chain only (spec 032 FR-008; an ETC chain gets Olympia's). Shanghai onward
   // are applied by the timestamp overlay, which is inert on ETC because ETC configs declare no fork timestamps. None of
   // the ETC tables above (Magneto/Spiral/EtcOlympia) is modified or referenced by these.
   //

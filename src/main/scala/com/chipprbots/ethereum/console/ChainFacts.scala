@@ -117,9 +117,11 @@ object ChainFacts:
     */
   val NotScheduledFrom: BigInt = BigInt("1000000000000000000")
 
-  /** ETC's timeline: `MilestoneLog`'s names, the scheduled ones by block number. */
+  /** ETC's timeline: `MilestoneLog`'s names, the scheduled ones by block number. London is an ETH-only fork (spec 032
+    * FR-008) and is never listed, scheduled or not.
+    */
   def byBlock(chainId: BigInt, forks: ForkBlockNumbers, version: String = ""): ChainFacts =
-    val named = MilestoneLog.namedMilestones(forks)
+    val named = MilestoneLog.namedMilestones(forks).filterNot { case (name, _) => name == "London" }
     def scheduled(block: BigInt) = block < NotScheduledFrom
     val points = named.collect { case (name, block) if scheduled(block) => ForkPoint(name, block.toLong) }
     val lastScheduled = named.lastIndexWhere((_, block) => scheduled(block))

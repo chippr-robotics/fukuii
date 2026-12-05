@@ -88,11 +88,18 @@ object EvmConfig:
   /** returns the evm config that should be used for given block
     */
   def forBlock(blockNumber: BigInt, blockchainConfig: BlockchainConfigForEvm): EvmConfig =
-    // When ETC-specific forks (Spiral, Mystique) activate AFTER Olympia, the chain follows
-    // standard Ethereum fork schedule where London only activates EIP-1559/3529/3541.
-    // On ETC, Spiral < Olympia in the fork sequence, so Olympia bundles all EIPs.
-    val etcForksDisabled = blockchainConfig.spiralBlockNumber > blockchainConfig.olympiaBlockNumber
-    val olympiaBuilder = if etcForksDisabled then LondonConfigBuilder else OlympiaConfigBuilder
+    // Slot 17 is the fee-market fork, chosen by chain family (spec 032 FR-008, T023): London (EIP-1559/3198/3529/3541
+    // only) at `london-block-number` on an ETH-family chain; Olympia (ECIP-1111/1112/1121, which bundles Spiral's EIPs
+    // and more) at `olympia-block-number` on ETC. This used to be inferred from `spiralBlockNumber >
+    // olympiaBlockNumber`, true only for the ETH fork shape. On every shipped chain conf the answer at every reachable
+    // block is unchanged: the ETH-family confs (Spiral unscheduled, London below it) got London, and every ETC conf
+    // (Spiral at or before Olympia) got Olympia. The one difference: an ETH-family chain with London unscheduled
+    // (hive's pre-London simulators, where London and Spiral share the 10^18 sentinel) got Olympia's builder at that
+    // sentinel and now gets London's; only a `forBlock` at the sentinel itself sees it (the pool's stateless-filter
+    // coordinate, SignedTransaction.admissionRules).
+    val feeMarketFork: (BigInt, Int, EvmConfigBuilder) =
+      if blockchainConfig.isEthereum then (blockchainConfig.londonBlockNumber, 17, LondonConfigBuilder)
+      else (blockchainConfig.olympiaBlockNumber, 17, OlympiaConfigBuilder)
 
     val transitionBlockToConfigWithPriorityMapping: List[(BigInt, Int, EvmConfigBuilder)] = List(
       (blockchainConfig.frontierBlockNumber, 1, FrontierConfigBuilder),
@@ -113,7 +120,7 @@ object EvmConfig:
       (blockchainConfig.berlinBlockNumber, 14, BerlinConfigBuilder),
       (blockchainConfig.mystiqueBlockNumber, 15, MystiqueConfigBuilder),
       (blockchainConfig.spiralBlockNumber, 16, SpiralConfigBuilder),
-      (blockchainConfig.olympiaBlockNumber, 17, olympiaBuilder)
+      feeMarketFork
     )
 
     // highest transition block that is less/equal to `blockNumber`
@@ -234,8 +241,8 @@ object EvmConfig:
       eip6049DeprecationEnabled = true
     )
 
-  /** London-only config for ETH chains. Enables EIP-1559/3529/3541 without Shanghai+ EIPs. Used when Olympia block
-    * number differs from Spiral/Mystique (i.e., ETH fork schedule).
+  /** London-only config for ETH chains. Enables EIP-1559/3529/3541 without Shanghai+ EIPs. `forBlock` takes it at
+    * `londonBlockNumber` on an ETH-family chain (spec 032 FR-008).
     */
   val LondonConfigBuilder: EvmConfigBuilder = config =>
     MagnetoConfigBuilder(config).copy(

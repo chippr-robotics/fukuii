@@ -284,6 +284,9 @@ class AdminService(
     */
   private def activeForkName(blockNumber: BigInt, forks: ForkBlockNumbers): String =
     List(
+      // ETH-family only (Long.MaxValue on ETC). Before spec 032 FR-008 London's block sat in olympiaBlockNumber and an
+      // ETH node reported it as "Olympia".
+      forks.londonBlockNumber -> "London",
       forks.olympiaBlockNumber -> "Olympia",
       forks.spiralBlockNumber -> "Spiral",
       forks.mystiqueBlockNumber -> "Mystique",

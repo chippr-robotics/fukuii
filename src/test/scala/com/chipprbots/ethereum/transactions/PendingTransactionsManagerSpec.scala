@@ -1134,7 +1134,10 @@ class PendingTransactionsManagerSpec
   ) in new TestSetupWithBaseFee:
     override def chainConfig: BlockchainConfig =
       // eth, sepolia and hive set no min-tip, so they load go-ethereum's 1 wei default.
-      super.chainConfig.copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH, minTip = BigInt(1))
+      // London where the ETC base config had Olympia: from genesis (spec 032 FR-008).
+      super.chainConfig
+        .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH, minTip = BigInt(1))
+        .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
     val stx: SignedTransactionWithSender = newDynamicStx(BigInt(0), feeCapAtBaseFee(BigInt(61), tipCap = 1))
     pendingTransactionsManager ! AddTransactions(stx)
     eventually {
@@ -1146,7 +1149,10 @@ class PendingTransactionsManagerSpec
   it should "still reject a tip cap below minTip on an ETH-family network" taggedAs (UnitTest) in new TestSetupWithBaseFee:
     override def chainConfig: BlockchainConfig =
       // eth, sepolia and hive set no min-tip, so they load go-ethereum's 1 wei default.
-      super.chainConfig.copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH, minTip = BigInt(1))
+      // London where the ETC base config had Olympia: from genesis (spec 032 FR-008).
+      super.chainConfig
+        .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH, minTip = BigInt(1))
+        .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
     val stx: SignedTransactionWithSender = newDynamicStx(BigInt(0), feeCapAtBaseFee(BigInt(61), tipCap = 0))
     pendingTransactionsManager ! AddTransactions(stx)
     eventually {
@@ -1730,7 +1736,7 @@ class PendingTransactionsManagerSpec
 
   it should "admit a peer's 0x2 tx on ETH mainnet from London" taggedAs (UnitTest) in new TestSetupAtHead(
     shippedChain("eth"),
-    headNumber = shippedChain("eth").forkBlockNumbers.olympiaBlockNumber,
+    headNumber = shippedChain("eth").forkBlockNumbers.londonBlockNumber,
     baseFee = Some(BaseFeeCalculator.InitialBaseFee)
   ):
     val stx: SignedTransactionWithSender =
@@ -1848,7 +1854,7 @@ class PendingTransactionsManagerSpec
           petersburgBlockNumber = 0,
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
-          olympiaBlockNumber = 0
+          londonBlockNumber = 0
         )
       )
 

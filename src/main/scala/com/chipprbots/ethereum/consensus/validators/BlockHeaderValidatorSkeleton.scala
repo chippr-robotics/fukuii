@@ -252,12 +252,17 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       // two independent height comparisons rather than `blockHeader.number == olympiaBlock`.
       // validateGasLimit runs BEFORE validateNumber in `validate`, so at this point the
       // parent/child height relationship is still unverified and must not be assumed.
-      val olympiaBlockNumber = blockchainConfig.forkBlockNumbers.olympiaBlockNumber
-      val parentIsPreOlympia = parentHeader.number.value < olympiaBlockNumber
-      val headerIsPostOlympia = blockHeader.number.value >= olympiaBlockNumber
+      //
+      // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia on ETC.
+      val feeMarketActivates = blockchainConfig.feeMarketActivatesAt(
+        parentHeader.number.value,
+        parentHeader.unixTimestamp,
+        blockHeader.number.value,
+        blockHeader.unixTimestamp
+      )
       val effectiveParentGasLimit: GasAmount =
         blockchainConfig.forkBlockNumbers.olympiaGasLimitElasticity match
-          case Some(multiplier) if parentIsPreOlympia && headerIsPostOlympia =>
+          case Some(multiplier) if feeMarketActivates =>
             // GasAmount has *(Long) and *(BigInt) but no *(Int) — widen explicitly.
             parentHeader.gasLimit * BigInt(multiplier)
           case _ => parentHeader.gasLimit
@@ -291,7 +296,8 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
   private def validateExtraFields(
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
-    val isOlympiaActivated = blockHeader.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+    // The fee market's fork (London on ETH, Olympia on ETC) brings the baseFeePerGas field every later shape carries.
+    val feeMarketActive = blockchainConfig.isFeeMarketActive(blockHeader.number.value, blockHeader.unixTimestamp)
     // Timestamp-gated: no ETC-family config declares an Amsterdam timestamp, so this is false on every ETC chain.
     val isAmsterdam = blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp)
 
@@ -306,13 +312,13 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       // blockAccessListHash and slotNumber — a 21-field Prague-shaped header at an Amsterdam timestamp commits to no
       // block access list at all, and used to reach execution here because only sync ran
       // `BlockHeader.validateFieldCount` — and a header before Amsterdam must not.
-      case HefPostAmsterdam(_, _, _, _, _, _, _, _) if isOlympiaActivated && isAmsterdam => Right(BlockHeaderValid)
-      case _ if isAmsterdam => Left(HeaderExtraFieldsError(blockHeader.extraFields))
-      case HefPostPrague(_, _, _, _, _, _) if isOlympiaActivated => Right(BlockHeaderValid)
-      case HefPostCancun(_, _, _, _, _) if isOlympiaActivated    => Right(BlockHeaderValid)
-      case HefPostShanghai(_, _) if isOlympiaActivated           => Right(BlockHeaderValid)
-      case HefPostOlympia(_) if isOlympiaActivated               => Right(BlockHeaderValid)
-      case HefEmpty if !isOlympiaActivated                       => Right(BlockHeaderValid)
+      case HefPostAmsterdam(_, _, _, _, _, _, _, _) if feeMarketActive && isAmsterdam => Right(BlockHeaderValid)
+      case _ if isAmsterdam                                   => Left(HeaderExtraFieldsError(blockHeader.extraFields))
+      case HefPostPrague(_, _, _, _, _, _) if feeMarketActive => Right(BlockHeaderValid)
+      case HefPostCancun(_, _, _, _, _) if feeMarketActive    => Right(BlockHeaderValid)
+      case HefPostShanghai(_, _) if feeMarketActive           => Right(BlockHeaderValid)
+      case HefPostOlympia(_) if feeMarketActive               => Right(BlockHeaderValid)
+      case HefEmpty if !feeMarketActive                       => Right(BlockHeaderValid)
       case _ =>
         Left(HeaderExtraFieldsError(blockHeader.extraFields))
 
@@ -323,8 +329,8 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       blockHeader: BlockHeader,
       parentHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
-    val isOlympiaActivated = blockHeader.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
-    if !isOlympiaActivated then Right(BlockHeaderValid)
+    val feeMarketActive = blockchainConfig.isFeeMarketActive(blockHeader.number.value, blockHeader.unixTimestamp)
+    if !feeMarketActive then Right(BlockHeaderValid)
     else
       blockHeader.baseFee match
         case None =>

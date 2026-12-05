@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.utils
 
 import org.apache.pekko.util.ByteString
 
+import scala.annotation.unused
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
@@ -130,6 +131,32 @@ case class BlockchainConfig(
       blockNumber >= forkBlockNumbers.mergeNetsplitBlockNumber ||
       isShanghaiTimestamp(timestamp)
 
+  /** Whether EIP-1559's fee market is on in the block at (`number`, `timestamp`): the one answer to "is 1559 on" for
+    * both chain families (spec 032 FR-008). The base fee, the header's `baseFeePerGas` field, type-2 admission, the
+    * miner's template and the EIP-3529 refund quotient all ask here.
+    *
+    *   - ETH: London, by block number (`london-block-number` → [[ForkBlockNumbers.londonBlockNumber]]; go-ethereum
+    *     `ChainConfig.IsLondon(num)`). The timestamp is not read.
+    *   - ETC: `number >= olympiaBlockNumber`, exactly the predicate every one of these sites used before the seam
+    *     existed. Spec 032 slice 2 is inert, so this arm is deliberately NOT yet plan D3's
+    *     `etcForkSchedule.olympiaZero`: slice 4 swaps it, and is the first to read the timestamp (hence `@unused`).
+    */
+  def isFeeMarketActive(number: BigInt, @unused timestamp: Timestamp): Boolean = networkType match
+    case NetworkType.ETH => number >= forkBlockNumbers.londonBlockNumber
+    case NetworkType.ETC => number >= forkBlockNumbers.olympiaBlockNumber
+
+  /** True when the fee market is off at the parent and on at the child: the fork-boundary predicate (the base fee's
+    * initial value, the one-shot gas-limit elasticity scale). Two independent evaluations, never `number == fork`, so a
+    * caller that has not yet checked `child = parent + 1` gets go-ethereum's answer.
+    */
+  def feeMarketActivatesAt(
+      parentNumber: BigInt,
+      parentTimestamp: Timestamp,
+      number: BigInt,
+      timestamp: Timestamp
+  ): Boolean =
+    !isFeeMarketActive(parentNumber, parentTimestamp) && isFeeMarketActive(number, timestamp)
+
   def isShanghaiTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.shanghaiTimestamp.exists(ts => timestamp.isAtOrAfter(ts))
 
@@ -231,6 +258,12 @@ case class ForkBlockNumbers(
     // out, so these are inert for every chain that does not declare them — ETC included.
     arrowGlacierBlockNumber: BigInt = Long.MaxValue,
     grayGlacierBlockNumber: BigInt = Long.MaxValue,
+    // ETH London (EIP-1559, 3198, 3529, 3541): chain conf `london-block-number`, ETH-family chains only (spec 032
+    // FR-008). Before it, `olympia-block-number` doubled as London on ETH; that key is still read there as a deprecated
+    // alias for one release (BlockchainConfig.readFeeMarketForks), and on an ETH-family chain `olympiaBlockNumber` is
+    // always the Long.MaxValue sentinel. Long.MaxValue on ETC. A block fork, so it enters the fork-id checksum chain
+    // through `all`, where Olympia's value sat before: the advertised fork id does not move.
+    londonBlockNumber: BigInt = Long.MaxValue,
     // Gas limit targets embedded in the fork schedule (EIP-7935 / ECIP-1121).
     // When Some(target), the miner converges toward that target from the fork activation
     // block onward via the standard ±1/1024 mechanism — the schedule is authoritative
@@ -297,10 +330,75 @@ object ForkBlockNumbers:
     olympiaBlockNumber = Long.MaxValue,
     mergeNetsplitBlockNumber = Long.MaxValue,
     arrowGlacierBlockNumber = Long.MaxValue,
-    grayGlacierBlockNumber = Long.MaxValue
+    grayGlacierBlockNumber = Long.MaxValue,
+    londonBlockNumber = Long.MaxValue
   )
 
-object BlockchainConfig:
+object BlockchainConfig extends Logger:
+
+  /** ETH London's activation key (spec 032 FR-008). */
+  val LondonKey: String = "london-block-number"
+
+  /** ETC Olympia's activation key; on an ETH-family chain, the deprecated alias of [[LondonKey]] for one release. */
+  val OlympiaKey: String = "olympia-block-number"
+
+  /** The (Olympia, London) activation blocks of a chain conf (spec 032 FR-008).
+    *
+    *   - ETH-family: London is `london-block-number`. A conf that still names it `olympia-block-number`, the key that
+    *     doubled as London before, is read as London with a deprecation warning, for one release. The two keys set to
+    *     different blocks is a configuration error; set to the same block, the alias is redundant and warned about.
+    *     Olympia is an ETC fork: always the Long.MaxValue sentinel here.
+    *   - ETC: Olympia is `olympia-block-number`, as before. London is not an ETC fork; a conf that sets it is refused,
+    *     since the fee market on ETC is Olympia's.
+    *
+    * A missing (or null) value reads as Long.MaxValue (not scheduled). `london-block-number`, and on an ETH-family
+    * chain its alias, must otherwise be a non-negative integer: anything else is refused, not read as unscheduled. On
+    * ETC an unparsable `olympia-block-number` still reads as unscheduled, as it always has (inert, spec 032 slice 2).
+    */
+  private[utils] def readFeeMarketForks(chainConfig: TypesafeConfig, networkType: NetworkType): (BigInt, BigInt) =
+    def strict(key: String): Option[BigInt] =
+      Option.when(chainConfig.hasPath(key)) {
+        val raw = Try(chainConfig.getString(key)).getOrElse("<not a string>").trim
+        Try(BigInt(raw)).toOption.filter(_ >= 0).getOrElse {
+          throw new IllegalArgumentException(s"$key must be a non-negative block number, found '$raw'")
+        }
+      }
+    val unscheduled = BigInt(Long.MaxValue)
+    networkType match
+      case NetworkType.ETC =>
+        val olympia = Try(BigInt(chainConfig.getString(OlympiaKey))).toOption
+        val london = Option.when(chainConfig.hasPath(LondonKey))(Try(chainConfig.getString(LondonKey)).getOrElse(""))
+        london.foreach { l =>
+          throw new IllegalArgumentException(
+            s"$LondonKey = $l on a network-type = etc chain: London is an ETH fork; ETC's fee market activates with " +
+              OlympiaKey
+          )
+        }
+        (olympia.getOrElse(unscheduled), unscheduled)
+      case NetworkType.ETH =>
+        val olympia = strict(OlympiaKey)
+        val london = strict(LondonKey)
+        val resolved = (london, olympia) match
+          case (Some(l), Some(o)) if l != o =>
+            throw new IllegalArgumentException(
+              s"$LondonKey = $l and $OlympiaKey = $o disagree; on a network-type = eth chain $OlympiaKey is a " +
+                s"deprecated alias of $LondonKey: remove it"
+            )
+          case (Some(l), Some(_)) =>
+            log.warn(
+              s"$OlympiaKey = $l is a deprecated alias of $LondonKey on a network-type = eth chain and is ignored; " +
+                "remove it"
+            )
+            l
+          case (Some(l), None) => l
+          case (None, Some(o)) =>
+            log.warn(
+              s"$OlympiaKey = $o read as London ($LondonKey) on a network-type = eth chain; the alias is deprecated " +
+                s"and goes in the next release: rename the key to $LondonKey"
+            )
+            o
+          case (None, None) => unscheduled
+        (unscheduled, resolved)
 
   // scalastyle:off method.length
   def fromRawConfig(blockchainConfig: TypesafeConfig): BlockchainConfig =
@@ -366,8 +464,6 @@ object BlockchainConfig:
     val berlinBlockNumber: BigInt = BigInt(blockchainConfig.getString("berlin-block-number"))
     val mystiqueBlockNumber: BigInt = BigInt(blockchainConfig.getString("mystique-block-number"))
     val spiralBlockNumber: BigInt = BigInt(blockchainConfig.getString("spiral-block-number"))
-    val olympiaBlockNumber: BigInt =
-      Try(BigInt(blockchainConfig.getString("olympia-block-number"))).getOrElse(BigInt(Long.MaxValue))
     val mergeNetsplitBlockNumber: BigInt =
       Try(BigInt(blockchainConfig.getString("merge-netsplit-block-number"))).getOrElse(BigInt(Long.MaxValue))
     // Absent key → Long.MaxValue sentinel → filtered out of the fork-id chain. ETC/Mordor
@@ -395,6 +491,9 @@ object BlockchainConfig:
 
     val networkType: NetworkType =
       Try(NetworkType.fromString(blockchainConfig.getString("network-type"))).getOrElse(NetworkType.ETC)
+
+    // London on ETH-family chains, Olympia on ETC (spec 032 FR-008); see readFeeMarketForks.
+    val (olympiaBlockNumber, londonBlockNumber) = readFeeMarketForks(blockchainConfig, networkType)
 
     // A negative terminal TD fails here, outside the Try (#1654): it is a uint256 (EIP-3675), and
     // HeadChainWeight.posFromGenesis would read one as "PoS from genesis" on any chain.
@@ -495,6 +594,7 @@ object BlockchainConfig:
         mergeNetsplitBlockNumber = mergeNetsplitBlockNumber,
         arrowGlacierBlockNumber = arrowGlacierBlockNumber,
         grayGlacierBlockNumber = grayGlacierBlockNumber,
+        londonBlockNumber = londonBlockNumber,
         spiralGasTarget = spiralGasTarget,
         olympiaGasTarget = olympiaGasTarget,
         olympiaGasLimitElasticity = olympiaGasLimitElasticity

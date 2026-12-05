@@ -46,7 +46,7 @@ class OpCodeTableGoldenSpec extends AnyFunSuite with Matchers:
       ("Constantinople/Petersburg", f.petersburgBlockNumber, 0L),
       ("Istanbul", f.istanbulBlockNumber, 0L),
       ("Berlin", f.berlinBlockNumber, 0L),
-      ("London", f.olympiaBlockNumber, 0L), // ETH maps London onto olympia-block-number (eth-chain.conf)
+      ("London", f.londonBlockNumber, 0L), // london-block-number (eth-chain.conf; spec 032 FR-008)
       ("Paris", 15_537_394, 0L),
       ("Shanghai", EthPostMergeBlock, ethTimestamp("shanghai")),
       ("Cancun", EthPostMergeBlock, ethTimestamp("cancun")),

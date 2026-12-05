@@ -91,8 +91,8 @@ object NativeBackends:
     * decides that set:
     *   - ETH Prague and Osaka (timestamps): BLS12-381 and KZG;
     *   - ETC Olympia (ECIP-1121), once the block dispatch reaches it at a scheduled block, on an ETC chain only (an ETH
-    *     chain's olympia-block-number is London): BLS12-381 only. Olympia has no KZG point evaluation, since ECIP-1121
-    *     defers EIP-4844 (B-548);
+    *     chain's olympia-block-number was London until spec 032 FR-008): BLS12-381 only. Olympia has no KZG point
+    *     evaluation, since ECIP-1121 defers EIP-4844 (B-548);
     *   - ETH Cancun (timestamp): KZG.
     *
     * On each chain family a fork's set contains the previous fork's, so a backend that some fork needs is needed from

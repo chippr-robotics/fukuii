@@ -113,7 +113,8 @@ class StxLedger(
       tracer: Option[ExecutionTracer]
   ): TxResult =
     val result = runSimulated(stx, blockHeader, world, tracer)
-    val totalGasToRefund = blockPreparator.calcTotalGasToRefund(stx.tx, result, blockHeader.number.value)
+    val totalGasToRefund =
+      blockPreparator.calcTotalGasToRefund(stx.tx, result, blockHeader.number.value, blockHeader.unixTimestamp)
 
     TxResult(
       result.world,
@@ -173,7 +174,8 @@ class StxLedger(
     val worldForTx = blockPreparator.updateSenderAccountBeforeExecution(tx, senderAddress, world2)
     tracer.onTxStart(senderAddress, tx.tx.receivingAddress, tx.tx.gasLimit.value, tx.tx.value, tx.tx.payload)
     val result = blockPreparator.runVMWithTracer(tx, senderAddress, blockHeader, worldForTx, tracer)
-    val totalGasToRefund = blockPreparator.calcTotalGasToRefund(tx, result, blockHeader.number.value)
+    val totalGasToRefund =
+      blockPreparator.calcTotalGasToRefund(tx, result, blockHeader.number.value, blockHeader.unixTimestamp)
     val gasUsed = tx.tx.gasLimit.value - totalGasToRefund
     tracer.onTxEnd(
       gasUsed,
@@ -457,7 +459,13 @@ class StxLedger(
   ): BigInt =
     val withRefund = BlockPreparator.addAuthorizationRefund(result, authRefund)
     stx.tx.tx.gasLimit.value -
-      blockPreparator.totalGasToRefundWithAuthorizations(stx.tx, withRefund, authRefund, blockHeader.number.value)
+      blockPreparator.totalGasToRefundWithAuthorizations(
+        stx.tx,
+        withRefund,
+        authRefund,
+        blockHeader.number.value,
+        blockHeader.unixTimestamp
+      )
 
   /** go-ethereum `StateTransition.preCheck` (London fee checks, blob checks, set-code checks), `buyGas`'s balance check
     * and `execute`'s intrinsic-gas, EIP-7623 floor and top-frame transfer checks, with nonce and EOA checks skipped as

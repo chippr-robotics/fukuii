@@ -91,7 +91,7 @@ trait AmsterdamFixtureVectors:
 
   // ── Chain config: the fixture's forkenv.json, verbatim ──────────────────────
 
-  /** All block-number forks at 0 (HIVE_FORK_LONDON=0 → `olympiaBlockNumber`), ETC forks disabled, timestamp forks at
+  /** All block-number forks at 0 (HIVE_FORK_LONDON=0 → `londonBlockNumber`), ETC forks disabled, timestamp forks at
     * Shanghai 0 / Cancun 60 / Prague 120 / Osaka 180 / Amsterdam 360.
     */
   val amsterdamConfig: BlockchainConfig =
@@ -122,6 +122,9 @@ trait AmsterdamFixtureVectors:
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
           muirGlacierBlockNumber = 0,
+          londonBlockNumber = 0,
+          // Ignored on this ETH config (spec 032 FR-008: the fee market reads London on ETH). Kept for the ETC rows
+          // several specs derive from it with `copy(networkType = NetworkType.ETC)`, which read Olympia at genesis.
           olympiaBlockNumber = 0,
           // ETC-only forks stay disabled — this is the ETH fork schedule.
           atlantisBlockNumber = BigInt(Long.MaxValue),

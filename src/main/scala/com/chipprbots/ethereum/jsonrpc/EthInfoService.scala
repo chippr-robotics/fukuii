@@ -151,7 +151,8 @@ class EthInfoService(
     private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source
     val pendingSource: PendingSource = PendingSource.Unavailable
-) extends ResolveBlock:
+) extends ResolveBlock
+    with com.chipprbots.ethereum.utils.Logger:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
@@ -224,28 +225,44 @@ class EthInfoService(
     * ETH-family chains are timestamp-gated after the Merge, so `current`/`next`/`last` are selected from the
     * `forkTimestamps` schedule and report `activationTime`. ETC/Mordor is block-gated and keeps the block-numbered
     * schedule below unchanged.
+    *
+    * An ETH-family head before the first timestamp fork (Shanghai) gets `current: null`, as go-ethereum answers
+    * (internal/ethapi/api.go `Config`: `LatestFork` is Paris there, and `Timestamp(Paris)` is nil); `next` and `last`
+    * are still the scheduled timestamp forks. It used to fall back to the block-numbered schedule, which answered
+    * London (then `olympiaBlockNumber`) with Olympia's precompiles and EIP-2935 contract (B-703). EIP-7910 requires
+    * full compliance only from Cancun.
     */
   def config(@unused req: ConfigRequest): ServiceResponse[ConfigResponse] = IO {
     val response = blockchainConfig.networkType match
-      case NetworkType.ETH => ethFamilyConfig.getOrElse(blockNumberedConfig)
+      case NetworkType.ETH => ethFamilyConfig
       case NetworkType.ETC => blockNumberedConfig
     Right(response)
   }
 
-  /** Head timestamp used to select the active fork. Mirrors the handshake's derivation (EthNodeStatus68ExchangeState)
-    * so `eth_config` and the advertised fork id cannot disagree about which fork we believe we are on.
+  /** Head timestamp used to select the active fork: the head header's own, as go-ethereum's `Config` reads
+    * `CurrentHeader().Time`. Mirrors the handshake's derivation (EthNodeStatus68ExchangeState) so `eth_config` and the
+    * advertised fork id cannot disagree about which fork we believe we are on. A zero timestamp is data (hive's
+    * genesis-at-0 chains, ETH mainnet's genesis), not a missing value: substituting wall-clock time for it reported a
+    * scheduled Shanghai as current on a pre-Shanghai head. Only a missing head header falls back, to the genesis
+    * timestamp, as the handshake does.
     */
   private def headTimestamp: Long =
-    val stored = blockchainReader
+    blockchainReader
       .getBlockHeaderByNumber(blockchainReader.getBestBlockNumber)
       .map(_.unixTimestamp)
-      .getOrElse(Timestamp.Zero)
-    if stored == Timestamp.Zero then System.currentTimeMillis() / 1000 else stored.toLong
+      .getOrElse {
+        log.warn(
+          "eth_config: no stored header for the best block, using the genesis timestamp. This indicates inconsistent " +
+            "block storage, not a zero-timestamp chain."
+        )
+        blockchainReader.genesisHeader.unixTimestamp
+      }
+      .toLong
 
-  /** EIP-7910 response for timestamp-gated (ETH-family) chains. `None` when no timestamp fork has activated yet — the
-    * caller then falls back to the block-numbered schedule rather than inventing an activation time.
+  /** EIP-7910 response for timestamp-gated (ETH-family) chains. `current` is `None` while no timestamp fork has
+    * activated (go-ethereum's null), rather than an invented activation time.
     */
-  private def ethFamilyConfig: Option[ConfigResponse] =
+  private def ethFamilyConfig: ConfigResponse =
     val ft = blockchainConfig.forkTimestamps
     // Sorted by activation time, not declaration order: EIP-7892 BPO forks interleave with
     // the named forks, and on some schedules two forks share a timestamp.
@@ -266,17 +283,15 @@ class EthInfoService(
     val head = headTimestamp
     val headNumber = blockchainReader.getBestBlockNumber
 
-    schedule.filter(_ <= head).lastOption.map { currentTs =>
-      val next = schedule.find(_ > head)
-      ConfigResponse(
-        current = Some(ethForkConfig(currentTs, headNumber)),
-        next = next.map(ethForkConfig(_, headNumber)),
-        // `last` describes the final scheduled fork. With nothing further scheduled there is no
-        // "last" distinct from "current", and EIP-7910 wants null — emitting a fabricated entry
-        // (the old 1e18 "never" sentinel) advertises a fork that does not exist.
-        last = next.map(_ => ethForkConfig(schedule.last, headNumber))
-      )
-    }
+    val next = schedule.find(_ > head)
+    ConfigResponse(
+      current = schedule.filter(_ <= head).lastOption.map(ethForkConfig(_, headNumber)),
+      next = next.map(ethForkConfig(_, headNumber)),
+      // `last` describes the final scheduled fork. With nothing further scheduled there is no
+      // "last" distinct from "current", and EIP-7910 wants null — emitting a fabricated entry
+      // (the old 1e18 "never" sentinel) advertises a fork that does not exist.
+      last = next.map(_ => ethForkConfig(schedule.last, headNumber))
+    )
 
   private def ethForkConfig(forkTimestamp: Long, headNumber: BigInt): ForkConfig =
     val ts = Timestamp(forkTimestamp)

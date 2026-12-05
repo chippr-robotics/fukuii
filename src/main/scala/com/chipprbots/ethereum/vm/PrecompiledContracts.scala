@@ -207,7 +207,7 @@ object PrecompiledContracts:
     if isOsaka then osakaContracts
     else if etcFork >= EtcForks.Olympia && !isEthereum then
       // ETC Olympia activates BLS12-381 + P256VERIFY (ECIP-1121), without KZG (EIP-4844 is deferred there). Never on an
-      // ETH chain, whose olympia-block-number is London (fukuii.sh, the shipped ETH configs): there these arrive at
+      // ETH chain, whose olympia-block-number was London before spec 032 FR-008: there these arrive at
       // Prague and Osaka by timestamp, as ModExp's EIP-7823/7883 routing does (B-177).
       olympiaContracts
     else if isPrague then
@@ -352,14 +352,14 @@ object PrecompiledContracts:
       // EIP-7823 (MODEXP input bounds, 1024-byte max) activates at:
       //   - ETH Osaka timestamp (per execution-specs prague → EIP-2565, osaka → EIP-7823/7883)
       //   - ETC Olympia (ECIP-1121) on actual ETC chains
-      // On ETH chains we MUST NOT use etcFork as a proxy — hive maps London→olympiaBlockNumber,
-      // so etcFork >= Olympia is true but EIP-7823 is not yet active pre-Osaka.
+      // On ETH chains we MUST NOT use etcFork as a proxy — an ETH config with London in olympiaBlockNumber (hive's
+      // mapping before spec 032 FR-008) reads etcFork >= Olympia, but EIP-7823 is not yet active pre-Osaka.
       val useEip7823 = isOsaka || (etcFork >= EtcForks.Olympia && !isEthereum)
 
       // EIP-7883: gas cost routing. On ETH chains, EIP-7883 activates at Osaka timestamp
       // (Prague keeps EIP-2565 per execution-specs); on ETC, it activates at Olympia.
-      // Hive maps London→olympiaBlockNumber, which we must ignore on ETH to avoid firing
-      // EIP-7883 pre-Osaka.
+      // An olympiaBlockNumber on ETH (hive's London mapping before spec 032 FR-008) must be ignored, to avoid
+      // firing EIP-7883 pre-Osaka.
       val g = gasWithOsaka(context.inputData, etcFork, ethFork, isOsaka, isEthereum)
 
       // go-ethereum `RunPrecompiledContract` (core/vm/contracts.go) charges the price first; only a call that paid it
@@ -410,10 +410,10 @@ object PrecompiledContracts:
     def gas(inputData: ByteString, etcFork: EtcFork, ethFork: EthFork): BigInt =
       gasWithOsaka(inputData, etcFork, ethFork, eip7883Active = false, isEthereum = false)
 
-    /** Variant that takes an explicit EIP-7883 activation flag AND distinguishes ETC Olympia from ETH London (both
-      * mapped to `olympiaBlockNumber` by hive). EIP-7883 activates on ETC Olympia (ECIP-1121) OR ETH Osaka+ (per
-      * execution-specs). Prague keeps EIP-2565. Never fires on plain ETH London just because hive sets
-      * olympiaBlockNumber there.
+    /** Variant that takes an explicit EIP-7883 activation flag AND distinguishes ETC Olympia from ETH London (both in
+      * `olympiaBlockNumber` before spec 032 FR-008). EIP-7883 activates on ETC Olympia (ECIP-1121) OR ETH Osaka+ (per
+      * execution-specs). Prague keeps EIP-2565. Never fires on plain ETH London, even on an ETH config that sets
+      * olympiaBlockNumber.
       */
     def gasWithOsaka(
         inputData: ByteString,
