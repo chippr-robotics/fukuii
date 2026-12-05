@@ -28,9 +28,9 @@ import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.vm.*
 
-/** Spec 032 slice 4, T043 (forge): Bastion (ECIP-1130) and Olympia Zero (ECIPs PR #592 draft 1 at 60de16d) over {Bastion
-  * only, Zero only, Bastion then Zero, Zero then Bastion, both at one activation} x {block number, timestamp}, on ETC
-  * mainnet's config past Spiral; then the draft's twelve Olympia Zero test cases.
+/** Spec 032 slice 4, T043 (forge): Bastion (ECIP-1130) and Olympia Zero (ECIPs PR #592 draft 1 at 60de16d) over
+  * {Bastion only, Zero only, Bastion then Zero, Zero then Bastion, both at one activation} x {block number, timestamp},
+  * on ETC mainnet's config past Spiral; then the draft's twelve Olympia Zero test cases.
   *
   * At every probe each fork's rules are on exactly when that fork is active at the block's own (number, timestamp), and
   * the union of both is one config whatever order they came in (spec US2).
@@ -68,6 +68,9 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
         config.isFeeMarketActive(n, ts) shouldBe zeroOn
         // what neither carries (spec Q2): Frames' EIP-7702, ETH's KZG and blob opcodes, Amsterdam
         evm.eip7702Enabled shouldBe false
+        // EIP-7623's floor (Frames', with 7825, which shares its Olympia gate) and EIP-7935's gas target (no ETC fork)
+        com.chipprbots.ethereum.ledger.BlockPreparator.eip7623Active(n, ts) shouldBe false
+        config.forkBlockNumbers.gasLimitAdjustmentStartAt(n) shouldBe config.forkBlockNumbers.spiralGasTarget
         evm.eip4844PrecompileEnabled shouldBe false
         evm.opCodes should not contain BLOBHASH
         evm.opCodes should not contain BLOBBASEFEE
@@ -261,7 +264,8 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       given BlockchainConfig = config
       val parent = headerAt(forkBlock - 1, Timestamp(T0 - 1), HefEmpty).copy(gasLimit = GasAmount(8_000_000))
       def child(gasLimit: BigInt) =
-        headerAt(forkBlock, Timestamp(T0), HefPostOlympia(0)).copy(parentHash = parent.hash, gasLimit = GasAmount(gasLimit))
+        headerAt(forkBlock, Timestamp(T0), HefPostOlympia(0))
+          .copy(parentHash = parent.hash, gasLimit = GasAmount(gasLimit))
       withClue(s"olympia-gas-limit-elasticity = ${config.forkBlockNumbers.olympiaGasLimitElasticity}: ") {
         DifficultyAgnosticValidator.validate(child(8_000_000 + 8_000_000 / 1024 - 1), parent) shouldBe
           Right(BlockHeaderValid)
@@ -306,7 +310,11 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
         EtcForkSchedule.validate(zero, com.chipprbots.ethereum.utils.NetworkType.ETC, olympia)
       ).getMessage should include("olympia-block-number is a reachable block")
     for unscheduled <- Seq(BigInt(10).pow(18), BigInt(Long.MaxValue)) do
-      noException should be thrownBy EtcForkSchedule.validate(zero, com.chipprbots.ethereum.utils.NetworkType.ETC, unscheduled)
+      noException should be thrownBy EtcForkSchedule.validate(
+        zero,
+        com.chipprbots.ethereum.utils.NetworkType.ETC,
+        unscheduled
+      )
     // Bastion has no fee market: beside Olympia its rules are a subset of Olympia's
     noException should be thrownBy EtcForkSchedule.validate(
       EtcForkSchedule(bastion = Some(ForkActivation.AtBlock(100))),
@@ -410,7 +418,17 @@ object BastionOlympiaZeroMatrixSpec:
 
   def dynamicFee(maxFee: BigInt, tip: BigInt): SignedTransaction =
     SignedTransaction.sign(
-      TransactionWithDynamicFee(Etc.chainId.value, 0, tip, maxFee, GasAmount(21000), Some(Recipient), 1, ByteString.empty, Nil),
+      TransactionWithDynamicFee(
+        Etc.chainId.value,
+        0,
+        tip,
+        maxFee,
+        GasAmount(21000),
+        Some(Recipient),
+        1,
+        ByteString.empty,
+        Nil
+      ),
       SenderKeyPair,
       Some(Etc.chainId.value)
     )
