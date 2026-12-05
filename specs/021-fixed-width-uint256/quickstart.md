@@ -285,7 +285,7 @@ The differential runs in §4 already log `[IMPORT-TIMING]`. Follow spec 020 R-4:
   - `p99_B ≤ 1.10 × p99_A` on the **EVM-side remainder**: each block's total minus its `getStorage` and `finalPersist`
     fields. *(User decision 2026-12-05: on dev-node's disk the total p99 is about 94% cold trie reads and RocksDB
     writes, which swing from run to run on page-cache state and background compaction (row 7 at S1: A and B slow on
-    different blocks, the EVM-side p99 3.50 ms for both). The remainder is the part spec 021 changes.)*
+    different blocks, while the EVM-side p99 was 1.50 ms for A and 1.20 ms for B). The remainder is the part spec 021 changes.)*
   - The total p99 is recorded, not judged.
 - **Re-judged at S3's tip and S4's tip**: the same A, with B = that tip, on the same two ranges. A breach blocks that
   slice's merge.
