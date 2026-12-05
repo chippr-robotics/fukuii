@@ -74,7 +74,19 @@ final case class EtcForkSchedule(
   def isOlympiaZeroActive(number: BigInt, timestamp: Timestamp): Boolean =
     olympiaZero.exists(_.isActive(number, timestamp))
 
-  def isFramesActive(number: BigInt, timestamp: Timestamp): Boolean = frames.exists(_.isActive(number, timestamp))
+  /** Frames is active in a block when its own activation is reached **and** both forks it requires are active in that
+    * block (ECIP Frames, Activation, rule 1). With Frames of the same kind as Bastion and Olympia Zero that is exactly
+    * Frames' own activation, since [[EtcForkSchedule.validate]] keeps Frames' value at or after theirs. With Bastion
+    * and Zero by block and Frames by timestamp (the mix the ordering rule allows once those blocks are passed), a block
+    * whose timestamp reaches Frames' before the chain reaches the required blocks (hashrate dropped, or the schedule
+    * was written too early) stays without Frames: the rules never run without the rules they depend on (Olympia Zero
+    * ECIP, Rationale). The fork id is unchanged (EIP-6122: block entries fold first, so a head short of the required
+    * blocks does not pass Frames' timestamp entry either).
+    */
+  def isFramesActive(number: BigInt, timestamp: Timestamp): Boolean =
+    frames.exists(_.isActive(number, timestamp)) &&
+      isBastionActive(number, timestamp) &&
+      isOlympiaZeroActive(number, timestamp)
 
 object EtcForkSchedule:
   val Empty: EtcForkSchedule = EtcForkSchedule()
@@ -115,9 +127,41 @@ object EtcForkSchedule:
       require(parsed >= 0, s"$key must not be negative, found $parsed")
       Some(parsed)
 
-  /** The rules of spec 032 FR-003. Bastion and Zero have no required order between them. */
-  def validate(schedule: EtcForkSchedule, networkType: NetworkType): Unit =
-    if !schedule.isEmpty then validateScheduled(schedule, networkType)
+  /** The rules of spec 032 FR-003. Bastion and Zero have no required order between them.
+    *
+    * `genesisTimestamp` is the chain's genesis timestamp where the caller knows it (the genesis loader; the chain conf
+    * alone does not carry it). With it, a Frames timestamp that cannot come after the block that activates a required
+    * block-number fork is refused: block N's timestamp is at least genesis + N (each block's timestamp exceeds its
+    * parent's), and the ordering rule asks Frames' timestamp to be later than that block's.
+    */
+  def validate(schedule: EtcForkSchedule, networkType: NetworkType, genesisTimestamp: Option[Long] = None): Unit =
+    if !schedule.isEmpty then
+      validateScheduled(schedule, networkType)
+      genesisTimestamp.foreach(validateFramesAfterRequiredBlocks(schedule, _))
+
+  /** Olympia Zero ECIP, Activation, ordering: "MUST NOT schedule a timestamp fork that requires a fork activated by
+    * block number until that block-number fork is active on the network; the timestamp MUST be later than the timestamp
+    * of the block that activated it". A required fork at block 0 is active from genesis, so any Frames timestamp
+    * follows it. Otherwise block N's timestamp is at least `genesis + N`, so Frames at a timestamp at or below that is
+    * impossible to order and is refused. Timestamps are uint64, compared unsigned.
+    */
+  private def validateFramesAfterRequiredBlocks(schedule: EtcForkSchedule, genesisTimestamp: Long): Unit =
+    schedule.frames.foreach {
+      case f @ ForkActivation.AtTimestamp(ft) =>
+        for
+          (name, required) <- List("bastion" -> schedule.bastion, "olympia-zero" -> schedule.olympiaZero)
+          case ForkActivation.AtBlock(n) <- required
+          if n > 0
+        do
+          val earliest = BigInt(java.lang.Long.toUnsignedString(genesisTimestamp)) + n
+          require(
+            BigInt(java.lang.Long.toUnsignedString(ft)) > earliest,
+            s"frames (${f.describe}) cannot come after $name (block $n): block $n's timestamp is at least $earliest " +
+              s"(genesis timestamp ${java.lang.Long.toUnsignedString(genesisTimestamp)} + $n), and a Frames timestamp " +
+              s"must be later than the timestamp of the block that activates $name"
+          )
+      case ForkActivation.AtBlock(_) => ()
+    }
 
   private def validateScheduled(schedule: EtcForkSchedule, networkType: NetworkType): Unit =
     require(

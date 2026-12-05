@@ -189,7 +189,7 @@ These come from fukuii's work so far and apply to any client that shares an impl
 
 None yet. fukuii has the activation and ordering rules (`EtcForkSchedule`: `frames-block-number` or `frames-timestamp`, PR [#2216](https://github.com/chippr-robotics/fukuii/pull/2216)), the fork identifier entries, and an empty Frames EVM overlay (`EvmConfig.FramesOverlay`, PR [#2220](https://github.com/chippr-robotics/fukuii/pull/2220)). Its Ethereum Bogotá timestamp is configured dormant (PR [#2217](https://github.com/chippr-robotics/fukuii/pull/2217)). The plan is one EIP-8141 implementation shared by Ethereum's Bogotá and ETC's Frames.
 
-fukuii's ordering check predates this draft's rule 2. It still accepts Frames by timestamp after Bastion and Olympia Zero by block number, and its Frames activation check (`EtcForkSchedule.isFramesActive`) reads only the timestamp for a timestamp schedule. Both must follow the Activation rules when Frames is implemented.
+fukuii's Frames activation check (`EtcForkSchedule.isFramesActive`) requires Frames' own activation and Bastion and Olympia Zero active in the same block, so a Frames timestamp reached before a required block-number fork leaves Frames off. Its schedule validation accepts Frames by timestamp after Bastion and Olympia Zero by block number, following Olympia Zero's ordering rule, and refuses at genesis load a Frames timestamp that cannot be later than the activating block's (at or below the genesis timestamp plus the block number). It predates this draft's rule 2, which asks for the same kind of activation as Olympia Zero.
 
 ## Security Considerations
 

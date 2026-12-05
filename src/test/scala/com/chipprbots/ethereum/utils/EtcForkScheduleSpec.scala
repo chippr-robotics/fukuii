@@ -146,6 +146,85 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
         "cannot activate by block number"
       )
     }
+
+    // ECIP ordering (Olympia Zero, Activation; Frames, Activation): a timestamp fork that requires a block-number fork
+    // runs only once that fork is active, in the same block. If the time comes first (hashrate dropped), it waits.
+    "keep Frames by timestamp inactive until both block-activated requirements are active in the same block" in {
+      val zero = BigInt(20)
+      val schedule = parse(s"bastion-block-number = 10\nolympia-zero-block-number = $zero\nframes-timestamp = $T")
+      // head at Zero - 1 with a time at or past Frames': Frames inactive
+      schedule.isFramesActive(zero - 1, Timestamp(T)) shouldBe false
+      schedule.isFramesActive(zero - 1, Timestamp(T + 1_000_000)) shouldBe false
+      // Zero's block: Frames waits for its own timestamp, then is on
+      schedule.isFramesActive(zero, Timestamp(T - 1)) shouldBe false
+      schedule.isFramesActive(zero, Timestamp(T)) shouldBe true
+      // Bastion (block 10) is required as well: a schedule with Bastion later than Zero waits for Bastion
+      val bastionLast = parse(s"bastion-block-number = 30\nolympia-zero-block-number = $zero\nframes-timestamp = $T")
+      bastionLast.isFramesActive(29, Timestamp(T)) shouldBe false
+      bastionLast.isFramesActive(30, Timestamp(T)) shouldBe true
+    }
+
+    "answer Frames of one kind with its requirements exactly by its own activation" in {
+      val byBlock = parse("bastion-block-number = 10\nolympia-zero-block-number = 20\nframes-block-number = 30")
+      byBlock.isFramesActive(29, Timestamp(Long.MaxValue)) shouldBe false
+      byBlock.isFramesActive(30, Timestamp(0L)) shouldBe true
+      val byTime = parse(s"bastion-timestamp = $T\nolympia-zero-timestamp = $T\nframes-timestamp = ${T + 10}")
+      byTime.isFramesActive(BigInt(10).pow(9), Timestamp(T + 9)) shouldBe false
+      byTime.isFramesActive(0, Timestamp(T + 10)) shouldBe true
+    }
+
+    "refuse, given the genesis timestamp, a Frames timestamp no block at a required fork's number can precede" in {
+      val genesis = 1_000_000L
+      val schedule = parse("bastion-block-number = 10\nolympia-zero-block-number = 20\nframes-timestamp = 1000020")
+      // block 20's timestamp is at least genesis + 20 = 1,000,020; Frames must be later
+      intercept[IllegalArgumentException](
+        EtcForkSchedule.validate(schedule, NetworkType.ETC, Some(genesis))
+      ).getMessage should (include("frames (timestamp 1000020)").and(include("olympia-zero (block 20)")))
+      noException should be thrownBy EtcForkSchedule.validate(
+        schedule.copy(frames = Some(ForkActivation.AtTimestamp(1_000_021L))),
+        NetworkType.ETC,
+        Some(genesis)
+      )
+      // without the genesis timestamp (the chain conf alone) the schedule cannot be judged, and loads
+      noException should be thrownBy EtcForkSchedule.validate(schedule, NetworkType.ETC)
+      // requirements at block 0 are genesis rules: any Frames timestamp follows them
+      val atGenesis = parse("bastion-block-number = 0\nolympia-zero-block-number = 0\nframes-timestamp = 5")
+      noException should be thrownBy EtcForkSchedule.validate(atGenesis, NetworkType.ETC, Some(genesis))
+      // a genesis timestamp above Long.MaxValue is compared unsigned
+      intercept[IllegalArgumentException](
+        EtcForkSchedule.validate(
+          schedule.copy(frames = Some(ForkActivation.AtTimestamp(T))),
+          NetworkType.ETC,
+          Some(-1_000L)
+        )
+      ).getMessage should include("cannot come after")
+    }
+
+    "refuse such a schedule when the genesis is loaded" in {
+      val etc = Config.blockchains.blockchains("etc")
+      given BlockchainConfig = etc.copy(etcForkSchedule =
+        EtcForkSchedule(
+          Some(ForkActivation.AtBlock(10)),
+          Some(ForkActivation.AtBlock(20)),
+          Some(ForkActivation.AtTimestamp(1_000_020L))
+        )
+      )
+      def genesis(ts: Long) = com.chipprbots.ethereum.blockchain.data.GenesisData(
+        nonce = ByteString(new Array[Byte](8)),
+        mixHash = None,
+        difficulty = "0x3e8",
+        extraData = ByteString.empty,
+        gasLimit = "0x7a1200",
+        coinbase = ByteString(new Array[Byte](20)),
+        timestamp = "0x" + ts.toHexString,
+        alloc = Map.empty
+      )
+      val loader = com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+      intercept[IllegalArgumentException](loader.genesisHeader(genesis(1_000_000L))).getMessage should include(
+        "cannot come after olympia-zero"
+      )
+      noException should be thrownBy loader.genesisHeader(genesis(999_999L))
+    }
   }
 
   // B-700 item 2 and spec 032 slice 4 guarded the schedule against a real `olympia-block-number` (a block fork after

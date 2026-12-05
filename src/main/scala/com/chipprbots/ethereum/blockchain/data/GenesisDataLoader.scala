@@ -36,6 +36,7 @@ import com.chipprbots.ethereum.rlp.RLPImplicits.given
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.Logger
 
 class GenesisDataLoader(
@@ -331,6 +332,12 @@ object GenesisDataLoader:
           s"genesis baseFeePerGas = $fee, but Olympia Zero is active at genesis and pins the base fee to 0"
         )
       }
+    // The Frames ordering rule needs the genesis timestamp, which the chain conf alone does not carry.
+    EtcForkSchedule.validate(
+      blockchainConfig.etcForkSchedule,
+      blockchainConfig.networkType,
+      Some(genesisTimestamp.toLong)
+    )
     val baseFee =
       if zeroAtGenesis then BigInt(0)
       else declaredBaseFee.getOrElse(BigInt("1000000000")) // EIP-1559 default: 1 Gwei
