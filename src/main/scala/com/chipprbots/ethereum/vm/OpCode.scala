@@ -14,9 +14,6 @@ import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.UInt256.*
 import com.chipprbots.ethereum.utils.ByteStringUtils.padToByteString
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.*
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.EtcFork
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks.EthFork
 
 // scalastyle:off magic.number
 // scalastyle:off number.of.types
@@ -253,11 +250,9 @@ object OpCode:
       postColdGasFn: FeeSchedule => BigInt,
       postWarmGasFn: FeeSchedule => BigInt
   ): BigInt =
-    val currentBlockNumber = state.env.blockHeader.number.value
-    val etcFork = state.config.blockchainConfig.etcForkForBlockNumber(currentBlockNumber)
-    val ethFork = state.config.blockchainConfig.ethForkForBlockNumber(currentBlockNumber)
-    val eip2929Enabled = isEip2929Enabled(etcFork, ethFork)
-    if eip2929Enabled then
+    // EIP-2929 (ETC Magneto, ETH Berlin), read off the block's config (spec 032 FR-009) rather than re-derived from the
+    // block number for every access.
+    if state.config.eip2929Enabled then
       if isWarm then postWarmGasFn(state.config.feeSchedule)
       else postColdGasFn(state.config.feeSchedule)
     else preGasFn(state.config.feeSchedule)
@@ -854,12 +849,8 @@ case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow):
 
 case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
-    val currentBlockNumber = state.env.blockHeader.number.value
-    val etcFork = state.config.blockchainConfig.etcForkForBlockNumber(currentBlockNumber)
-    val ethFork = state.config.blockchainConfig.ethForkForBlockNumber(currentBlockNumber)
-
-    val eip2200Enabled = isEip2200Enabled(etcFork, ethFork)
-    val eip1283Enabled = isEip1283Enabled(ethFork)
+    val eip2200Enabled = state.config.eip2200Enabled
+    val eip1283Enabled = state.config.eip1283Enabled
 
     val (Seq(offset, newValue), stack1) = state.stack.pop(2)
     // EIP-7928: the current-value read. Reaching `exec` means the full charge was paid, the pre-state part included.
@@ -903,12 +894,8 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     val (Seq(offset, newValue), _) = state.stack.pop(2)
     val currentValue = state.storage.load(offset)
 
-    val currentBlockNumber = state.env.blockHeader.number.value
-    val etcFork = state.config.blockchainConfig.etcForkForBlockNumber(currentBlockNumber)
-    val ethFork = state.config.blockchainConfig.ethForkForBlockNumber(currentBlockNumber)
-
-    val eip2200Enabled = isEip2200Enabled(etcFork, ethFork)
-    val eip1283Enabled = isEip1283Enabled(ethFork)
+    val eip2200Enabled = state.config.eip2200Enabled
+    val eip1283Enabled = state.config.eip1283Enabled
 
     if state.config.amsterdamEnabled then amsterdamVarGas(state, offset, newValue, currentValue)
     else amsterdamFreeVarGas(state, offset, newValue, currentValue, eip2200Enabled, eip1283Enabled)
@@ -1048,13 +1035,6 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     )
     if state.gas >= access.max(state.config.feeSchedule.G_callstipend + 1) then
       BlockAccessRecorder.slot(state.env.accessRecorder, state.ownAddress, offset)
-
-  // https://eips.ethereum.org/EIPS/eip-1283
-  private def isEip1283Enabled(ethFork: EthFork): Boolean = ethFork == EthForks.Constantinople
-
-  // https://eips.ethereum.org/EIPS/eip-2200
-  private def isEip2200Enabled(etcFork: EtcFork, ethFork: EthFork): Boolean =
-    ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix
 
 case object JUMP extends OpCode(0x56, 1, 0, _.G_mid) with ConstGas:
   // The transition is written once, in execAndSpendGas; exec is its zero-charge case.

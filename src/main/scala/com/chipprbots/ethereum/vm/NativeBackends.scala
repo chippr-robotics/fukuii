@@ -11,8 +11,9 @@ import ethereum.ckzg4844.CKZG4844JNI
 import ethereum.ckzg4844.CKZGException
 import org.hyperledger.besu.nativelib.bls12_381.LibEthPairings
 
+import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** The native libraries behind some precompiles, and the rule that a missing one never becomes a precompile result.
   *
@@ -90,22 +91,25 @@ object NativeBackends:
   /** The backends some configured fork's precompile set needs, decided the way [[PrecompiledContracts.getContracts]]
     * decides that set:
     *   - ETH Prague and Osaka (timestamps): BLS12-381 and KZG;
-    *   - ETC Olympia (ECIP-1121), once the block dispatch reaches it at a scheduled block, on an ETC chain only (an ETH
-    *     chain's olympia-block-number was London until spec 032 FR-008): BLS12-381 only. Olympia has no KZG point
-    *     evaluation, since ECIP-1121 defers EIP-4844 (B-548);
+    *   - ETC (block numbers, and from spec 032 slice 4 the Bastion / Olympia Zero / Frames activations): BLS12-381 when
+    *     the EVM config of the last configured ETC fork carries EIP-2537 (Olympia today, ECIP-1121). Never KZG: ETC
+    *     defers EIP-4844 (B-548). An ETH chain is never asked this (its olympia-block-number was London until spec 032
+    *     FR-008);
     *   - ETH Cancun (timestamp): KZG.
     *
     * On each chain family a fork's set contains the previous fork's, so a backend that some fork needs is needed from
-    * that fork on.
+    * that fork on, and the last configured fork's config answers for all of them.
     */
   def required(config: BlockchainConfig): Set[Backend] =
     val timestamps = config.forkTimestamps
-    val evm = BlockchainConfigForEvm(config)
-    val olympia = !evm.isEthereum && config.forkBlockNumbers.all.exists(block =>
-      block < NotScheduled && evm.etcForkForBlockNumber(block) >= EtcForks.Olympia
-    )
+    val etcBls = config.networkType != NetworkType.ETH && {
+      val schedule = config.etcForkSchedule
+      val blocks = (config.forkBlockNumbers.all ++ schedule.blockActivations).filter(_ < NotScheduled)
+      val latestTimestamp = schedule.timestampActivations.map(Timestamp(_)).foldLeft(Timestamp(0L))((a, b) => a.max(b))
+      blocks.nonEmpty && EvmConfig.forBlock(blocks.max, latestTimestamp, config).eip2537Enabled
+    }
     val pragueOrOsaka = timestamps.pragueTimestamp.isDefined || timestamps.osakaTimestamp.isDefined
-    val bls = olympia || pragueOrOsaka
+    val bls = etcBls || pragueOrOsaka
     val kzg = pragueOrOsaka || timestamps.cancunTimestamp.isDefined
     Backend.values.toSet.filter {
       case Backend.Bls12381 => bls
