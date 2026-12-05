@@ -6,13 +6,13 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="tessera, the newest fukuii agent, owns post-quantum signatures and frame transactions on both Ethereum and Ethereum Classic, the standards they follow and the test vectors that check them.">
+        <meta name="description" content="watchword, the newest fukuii agent, owns post-quantum signatures and frame transactions on both Ethereum and Ethereum Classic, the standards they follow and the test vectors that check them.">
       
       
         <meta name="author" content="Chippr Robotics LLC">
       
       
-        <link rel="canonical" href="https://docs.fukuii.com/blog/2026/12/05/meet-tessera/">
+        <link rel="canonical" href="https://docs.fukuii.com/blog/2026/12/05/meet-watchword/">
       
       
         <link rel="prev" href="../../../11/28/fukuii-0-13-1/">
@@ -27,7 +27,7 @@
     
     
       
-        <title>Meet tessera, who checks the watchword - Fukuii Documentation</title>
+        <title>Meet watchword, who checks the proof - Fukuii Documentation</title>
       
     
     
@@ -92,7 +92,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#meet-tessera-who-checks-the-watchword" class="md-skip">
+        <a href="#meet-watchword-who-checks-the-proof" class="md-skip">
           Skip to content
         </a>
       
@@ -127,7 +127,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Meet tessera, who checks the watchword
+              Meet watchword, who checks the proof
             
           </span>
         </div>
@@ -5885,10 +5885,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#who-tessera-is" class="md-nav__link">
+  <a href="#who-watchword-is" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Who tessera is
+        Who watchword is
       
     </span>
   </a>
@@ -6052,7 +6052,7 @@
 
 
   
-    <a href="https://github.com/chippr-robotics/fukuii/edit/main/docs/blog/posts/2026-12-05-meet-tessera.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+    <a href="https://github.com/chippr-robotics/fukuii/edit/main/docs/blog/posts/2026-12-05-meet-watchword.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
       
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
     </a>
@@ -6060,16 +6060,16 @@
   
 
 
-<h1 id="meet-tessera-who-checks-the-watchword">Meet tessera, who checks the watchword<a class="headerlink" href="#meet-tessera-who-checks-the-watchword" title="Permanent link">&para;</a></h1>
-<p>fukuii is built with a crew of specialist AI agents. The newest is <strong>tessera</strong>. In a Roman camp, the tessera was a
-small tablet that carried the night's watchword from the tribune down the line, and it came back to show that every
-post had seen it. That is the job here: a transaction proves who authorised it, every client agrees on what counts
-as proof, and fukuii agrees with the others byte for byte.</p>
+<h1 id="meet-watchword-who-checks-the-proof">Meet watchword, who checks the proof<a class="headerlink" href="#meet-watchword-who-checks-the-proof" title="Permanent link">&para;</a></h1>
+<p>fukuii is built with a crew of specialist AI agents. The newest is <strong>watchword</strong>. In a Roman camp, the night's watchword
+went from the tribune down the line on a small tablet, and the tablet came back to show that every post had seen it.
+That is the job here: a transaction proves who authorised it, every client agrees on what counts as proof, and fukuii
+agrees with the others byte for byte.</p>
 <!-- more -->
 
-<h2 id="who-tessera-is">Who tessera is<a class="headerlink" href="#who-tessera-is" title="Permanent link">&para;</a></h2>
-<p>tessera works where two kinds of failure meet. A consensus bug forks the chain, and everyone sees it at once. A
-cryptography bug lets someone spend what is not theirs, and nobody sees it until they do. So tessera is careful in a
+<h2 id="who-watchword-is">Who watchword is<a class="headerlink" href="#who-watchword-is" title="Permanent link">&para;</a></h2>
+<p>watchword works where two kinds of failure meet. A consensus bug forks the chain, and everyone sees it at once. A
+cryptography bug lets someone spend what is not theirs, and nobody sees it until they do. So watchword is careful in a
 specific way: it cites the exact text it follows, and it does not trust a verifier until it has watched it reject bad
 input.</p>
 <h2 id="what-it-owns">What it owns<a class="headerlink" href="#what-it-owns" title="Permanent link">&para;</a></h2>
@@ -6094,11 +6094,11 @@ a network-wide switch-off.</p>
 <p>fukuii's plan, spec 032, writes EIP-8141 once and reaches it from either chain's fork. The groundwork is merged: an
 ETC fork can now activate at a block number or a timestamp, the Amsterdam rules EIP-8141 depends on can be switched
 on one at a time for ETC, and Ethereum's <code>bogota-timestamp</code> exists, unset on every shipped chain. The frame
-transaction itself is the next slice. tessera joins before that code is written.</p>
+transaction itself is the next slice. watchword joins before that code is written.</p>
 <h2 id="the-rules-it-lives-by">The rules it lives by<a class="headerlink" href="#the-rules-it-lives-by" title="Permanent link">&para;</a></h2>
 <ol>
 <li><strong>Pin the target.</strong> Every EIP in this area is a Draft. EIP-8141 alone has had more than 80 commits since it was
-   written in January 2026. tessera works against one EIP commit, the test fixtures built from it, and the devnet that
+   written in January 2026. watchword works against one EIP commit, the test fixtures built from it, and the devnet that
    runs it, all three together. The first target is <code>bogota-devnet-3</code>.</li>
 <li><strong>Vectors before code.</strong> No verifier lands without known-answer tests from the standard's source, and without
    <em>negative</em> ones: a signature one byte too long or too short, a non-canonical encoding, a valid signature over the
@@ -6116,7 +6116,7 @@ transaction itself is the next slice. tessera joins before that code is written.
    two other clients on the same input. A mismatch is never settled against one client alone.</li>
 </ol>
 <h2 id="who-it-works-with">Who it works with<a class="headerlink" href="#who-it-works-with" title="Permanent link">&para;</a></h2>
-<p>tessera does not touch consensus alone. On Ethereum it reviews with beacon, which owns the fork wiring and the rest of
+<p>watchword does not touch consensus alone. On Ethereum it reviews with beacon, which owns the fork wiring and the rest of
 Ethereum consensus. On Ethereum Classic it reviews with forge, which owns the Frames activation, the block header and
 proof of work. herald takes the network messages, conduit the JSON-RPC types, marshal the CI gates that run the
 fixtures and Hive, eye the test tiers, and wraith the compile errors.</p>
