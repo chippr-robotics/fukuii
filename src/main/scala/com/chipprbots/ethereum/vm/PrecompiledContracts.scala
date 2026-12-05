@@ -192,6 +192,12 @@ object PrecompiledContracts:
     * frame yet (the EIP-2780 dispatch charge in `ProgramContext.apply`) can ask for it.
     */
   def getContracts(evmConfig: EvmConfig, blockHeader: BlockHeader): Map[Address, PrecompiledContract] =
+    getContracts(evmConfig, blockHeader.number.value)
+
+  /** [[getContracts]] by the block's number alone, which is all it reads of the header: eth_config's ETC rows
+    * (EIP-7910) ask it for a fork's set at that fork's activation, where there is no header.
+    */
+  def getContracts(evmConfig: EvmConfig, blockNumber: BigInt): Map[Address, PrecompiledContract] =
     // The EIPs that differ between ETC and ETH are read off the block's config (spec 032 FR-009): KZG point evaluation
     // (EIP-4844, ETH Cancun on, never ETC), BLS12-381 (EIP-2537, ETH Prague, ETC Bastion) and P256VERIFY (EIP-7951, ETH
     // Osaka, ETC Bastion). The config is built from the block's own number and timestamp, never from the header's
@@ -204,8 +210,8 @@ object PrecompiledContracts:
         (if evmConfig.eip7951Enabled then 4 else 0)
     if bits != 0 then forkContracts(bits)
     else
-      val ethFork = evmConfig.blockchainConfig.ethForkForBlockNumber(blockHeader.number.value)
-      val etcFork = evmConfig.blockchainConfig.etcForkForBlockNumber(blockHeader.number.value)
+      val ethFork = evmConfig.blockchainConfig.ethForkForBlockNumber(blockNumber)
+      val etcFork = evmConfig.blockchainConfig.etcForkForBlockNumber(blockNumber)
       if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then istanbulPhoenixContracts
       else if ethFork >= EthForks.Byzantium || etcFork >= EtcForks.Atlantis then
         // byzantium and atlantis hard fork introduce the same set of precompiled contracts
