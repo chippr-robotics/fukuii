@@ -53,7 +53,10 @@ import com.chipprbots.ethereum.rlp.RLPEncodeable
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.encode
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.BlobCells
+import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.transactions.PendingTransactionsManager.GetBlobSidecarsReq
 
 class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
 
@@ -840,6 +843,67 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
         case other                       => fail(s"not a message classifier: $other")
 
   /** On the hash layout or, with `pathLive`, the unified one (spec 018 T312: these cases run on both). */
+  // ---- eth/72 (EIP-8070): blob txs and their cells are served from the pool ----------------------------------------
+
+  it should "hand a GetPooledTransactions to the pool, which knows the peer's protocol version" taggedAs (
+    UnitTest
+  ) in new TestSetup(true):
+    val hashes: Seq[ByteString] = Seq(ByteString(Array.fill[Byte](32)(1)), ByteString(Array.fill[Byte](32)(2)))
+    blockchainHost ! BlockchainHostActor.PeerEventReceived(
+      MessageFromPeer(ETHPackets.GetPooledTransactions(BigInt(5), hashes), peerId)
+    )
+    pendingTxManager.expectMsg(PendingTransactionsManager.ServePooledTransactions(BigInt(5), hashes, peerId))
+
+  /** A blob tx's network form with one blob of `fill`: the cells are read from the blob, the rest is not looked at. */
+  private def blobForm(fill: Byte): ByteString =
+    import com.chipprbots.ethereum.rlp.RLPValue
+    ByteString(
+      0x03.toByte +: encode(
+        RLPList(
+          RLPList(RLPValue(Array[Byte](1))),
+          RLPValue(Array[Byte](1)),
+          RLPList(RLPValue(Array.fill[Byte](131072)(fill))),
+          RLPList(RLPValue(Array.fill[Byte](48)(2))),
+          RLPList(RLPValue(Array.fill[Byte](48)(3)))
+        )
+      )
+    )
+
+  it should "answer a GetCells with the requested cells of the blobs the pool holds, and leave out the others" taggedAs (
+    UnitTest
+  ) in new TestSetup(true):
+    val held: ByteString = ByteString(Array.fill[Byte](32)(7))
+    val unknown: ByteString = ByteString(Array.fill[Byte](32)(8))
+    val mask: ByteString = BlobCells.DataMask
+    blockchainHost ! BlockchainHostActor.PeerEventReceived(
+      MessageFromPeer(ETHPackets.GetCells(BigInt(9), Seq(unknown, held), mask), peerId)
+    )
+    val asked: GetBlobSidecarsReq = pendingTxManager.expectMsgType[PendingTransactionsManager.GetBlobSidecarsReq]
+    asked.hashes shouldBe Seq(unknown, held)
+    asked.replyTo ! PendingTransactionsManager.BlobSidecarsResponse(Map(held -> blobForm(5)))
+
+    networkPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg match
+      case ETHPackets.Cells(requestId, hashes, cells, echoed) =>
+        requestId shouldBe BigInt(9)
+        hashes shouldBe Seq(held)
+        echoed shouldBe mask
+        cells should have size 1
+        cells.head should have size 64
+        cells.head.foreach(_ shouldBe ByteString(Array.fill[Byte](2048)(5)))
+      case other => fail(s"expected Cells, got $other")
+
+  it should "answer a GetCells whose mask is not 16 bytes with no cells, without asking the pool" taggedAs (
+    UnitTest
+  ) in new TestSetup(true):
+    val badMask: ByteString = ByteString(Array.fill[Byte](3)(0xff.toByte))
+    blockchainHost ! BlockchainHostActor.PeerEventReceived(
+      MessageFromPeer(ETHPackets.GetCells(BigInt(4), Seq(ByteString(Array.fill[Byte](32)(7))), badMask), peerId)
+    )
+    networkPeerManager.expectMsg(
+      SendMessageCmd(ETHPackets.Cells(BigInt(4), Seq.empty, Seq.empty, badMask), peerId)
+    )
+    pendingTxManager.expectNoMessage(200.millis)
+
   class TestSetup(val pathLive: Boolean) extends EphemOnLayout:
     implicit override lazy val classicSystem: ActorSystem = ActorSystem("BlockchainHostActor_System")
 
