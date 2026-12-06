@@ -1,6 +1,10 @@
 package com.chipprbots.ethereum.consensus
 package validators
 
+import org.apache.pekko.util.ByteString
+
+import org.bouncycastle.util.encoders.Hex
+
 import com.chipprbots.ethereum.consensus.mining.GetBlockHeaderByHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
@@ -56,6 +60,11 @@ object BlockHeaderError:
   case class PoSNonceError(nonce: org.apache.pekko.util.ByteString) extends BlockHeaderError
   case object PoSOmmersError extends BlockHeaderError
   case object MissingWithdrawalsRootError extends BlockHeaderError
+
+  /** EIP-4895: an ETH header before Shanghai carries a withdrawals root (go-ethereum consensus/beacon verifyHeader). */
+  final case class UnexpectedWithdrawalsRootError(withdrawalsRoot: ByteString) extends BlockHeaderError:
+    override def toString: String =
+      s"invalid withdrawalsHash: have ${Hex.toHexString(withdrawalsRoot.toArray)}, expected nil"
   case object MissingBlobGasFieldsError extends BlockHeaderError
 
 sealed trait BlockHeaderValid

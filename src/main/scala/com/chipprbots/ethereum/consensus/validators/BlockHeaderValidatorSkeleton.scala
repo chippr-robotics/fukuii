@@ -317,7 +317,15 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
         case HefPostOlympia(_) if feeMarketActive => Right(BlockHeaderValid)
         case HefEmpty if !feeMarketActive         => Right(BlockHeaderValid)
         case _                                    => Left(HeaderExtraFieldsError(blockHeader.extraFields))
-    else validateEthExtraFields(blockHeader, feeMarketActive, isAmsterdam)
+    else
+      // go-ethereum consensus/beacon verifyHeader (v1.17.11): "invalid withdrawalsHash: have %x, expected nil" before
+      // Shanghai; consensus/ethash verifyHeader refuses any withdrawalsHash. The shape match below accepts a
+      // 17/20/21-field header wherever the fee market is active, so a pre-Shanghai ETH header carrying a withdrawals
+      // root reached execution (B-711). Its withdrawals are refused on the body side too (StdBlockValidator).
+      blockHeader.withdrawalsRoot match
+        case Some(root) if !blockchainConfig.isShanghaiTimestamp(blockHeader.unixTimestamp) =>
+          Left(UnexpectedWithdrawalsRootError(root))
+        case _ => validateEthExtraFields(blockHeader, feeMarketActive, isAmsterdam)
 
   private def validateEthExtraFields(
       blockHeader: BlockHeader,
