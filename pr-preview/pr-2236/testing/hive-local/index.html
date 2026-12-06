@@ -6006,12 +6006,14 @@ time:</p>
 </tr>
 <tr>
 <td>hive-full (sharded, runs to completion)</td>
-<td>PRs to <code>main</code> labelled <code>hive-full</code>, <code>workflow_dispatch</code></td>
+<td>weekly on <code>staging</code> (Saturday 08:00 UTC), <code>workflow_dispatch</code></td>
 </tr>
 </tbody>
 </table>
-<p>Before cutting a version, open the staging → main PR, add the <code>hive-full</code> label, and wait for
-the <code>aggregate</code> verdict.</p>
+<p>The full pass does not run on pull requests: on a promotion PR it held the runners the required
+jobs needed for hours. Before cutting a version, read the latest weekly <code>aggregate</code> verdict; to
+test a newer staging, dispatch it (<code>gh workflow run hive-full.yml --ref staging</code>). A red
+scheduled verdict opens an issue labelled <code>automated</code>.</p>
 <h2 id="the-upstream-client-definition-one-source">The upstream client definition (one source)<a class="headerlink" href="#the-upstream-client-definition-one-source" title="Permanent link">&para;</a></h2>
 <p>hive builds fukuii from its own <code>clients/fukuii/</code>, <code>FROM chipprbots/fukuii:latest</code> (the head of
 <code>main</code>). That directory and this repository's <code>hive/fukuii/</code> are one source and must stay
