@@ -6,7 +6,7 @@
 Lifecycle, vocabulary and closure procedure: [docs/development/spec-lifecycle.md](../docs/development/spec-lifecycle.md). Directories are never moved or renumbered; the Spec Kit
 scripts allocate the next number from the highest `NNN-` prefix present here.
 
-**32 specs**: Draft 2, Planned 5, Active 9, Done 9, Superseded 5, Parked 2.
+**33 specs**: Draft 3, Planned 5, Active 9, Done 9, Superseded 5, Parked 2.
 
 ## Open
 
@@ -30,6 +30,7 @@ Tasks are `done / open` boxes in `tasks.md`; a closed spec keeps its boxes as th
 | [028](./028-builtin-ephemery-hoodi/spec.md) | Ephemery and Hoodi as Built-in Networks | Active | 2026-11-12 | — | 79 / 15 | `feat/028-s4b-refresh` (S4b, in review); then S5 live checks (`dev-node`) | Built from the user's decisions of 2026-11-12: bundle Ephemery with a |
 | [031](./031-mining-pool-service/spec.md) | Mining Pool Service — Native Stratum, Solo Mining for Outside Miners, and a Separate Rewards Service | Planned | 2026-12-02 | — | — | — | `plan.md`, `research.md`, `data-model.md`, `contracts/` and `quickstart.md` exist; no R1 code. Phase 0 (B-606) ran on fukuii-fc: the getwork/submitWork/pending defects it found are fixed for core-geth parity (#2207, #2209), and every case that needs no external GPU miner passes; P0-2's miner half and P0-3 are handed over (`phase0-report.md`). No slice starts until the user rules on the gate. |
 | [032](./032-etc-fork-activation-bastion-zero-frames/spec.md) | ETC Fork Activation by Block or Timestamp, Bastion and Olympia Zero, and the Frames / Hegotá Path | Active | 2026-12-05 | — | 30 / 17 | `ccr-c5c8333d-ojfgx6` (spec, slice 1) | Slice 1 (the block-or-timestamp activation type, schedule validation and fork id) is in review as #2216 (B-693); the user answered Q1–Q8 on 2026-12-05, so slices 2 and 3 (B-694, B-695) can start. |
+| [033](./033-bogota-devnet-3/spec.md) | bogota-devnet-3 Participation (ETH Bogotá Set, Fixtures, Devnet) | Draft | 2026-12-06 | — | — | — | Written from the ethpandaops bogota-devnet-3 note (fetched 2026-12-06, client status of 2026-12-04); no plan yet, and the pins move when `tests-bogota-devnet@v3.0.0` is cut. |
 
 ## Closed
 

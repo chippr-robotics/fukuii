@@ -172,7 +172,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T082 Frame receipt type; receipts root, bloom, RPC, eth/69 encoding, storage
 - [ ] T083 Opcodes 0xaa, 0xb0–0xb5; frame context in `ProgramContext`; APPROVE in `ProgramResult`; default account code
 - [ ] T084 Frame execution loop in `BlockPreparator` (per-frame budgets, atomic batches, payer, refunds, 7976 floor)
-- [ ] T085 Block-only validation against EEST frame-tx fixtures
+- [ ] T085 Block-only validation against EEST frame-tx fixtures (moved to spec 033: the v3 fixtures run the whole Bogotá set)
 - [ ] T086 ETC Frames: EIP-7623, 7825 and 7702 (Q2; the EIP-8141 prerequisites); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
   (from slice 5: the EIP-7825 cap has two copies, `StdSignedTransactionValidator.validateTxGasLimitCap` for blocks and
   `TxAdmission.txGasLimitCapped` for the pool and eth_estimateGas, which must move to Frames together; and the ETC
@@ -182,6 +182,8 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules
 
 ## Phase 9: Cross-client verification of Hegotá / EIP-8141 (FR-013, SC-005)
+
+> T090–T096 moved to `specs/033-bogota-devnet-3/` (2026-12-06): passing the devnet-3 fixtures and following the devnet need the whole Bogotá EIP set, not EIP-8141 alone. They stay listed here for reference; T097 (ETC Frames) stays in this spec.
 
 - [ ] T090 Pin the first target triple in research.md (Q11): `bogota-devnet-3`, `tests-bogota-devnet@v3.0.0` (execution-specs #4069) and the EIP-8141 revision both are built from (PROOF frames, EIPs#12714; SETCODEFROM, EIPs#12716); re-pin per devnet
 - [ ] T091 Fixtures gate: fetch `tests-bogota-devnet@vX` blockchain + engine fixtures in CI, as the EEST Amsterdam gate; declare it in `.github/gates.yml` (marshal)
