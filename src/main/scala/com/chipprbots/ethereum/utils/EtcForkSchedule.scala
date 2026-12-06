@@ -118,10 +118,17 @@ object EtcForkSchedule:
     validate(schedule, networkType)
     schedule
 
-  private def readNumber(chainConfig: TypesafeConfig, key: String): Option[BigInt] =
+  /** A fork key's value: `None` when the key is absent or `null` (unscheduled), else a non-negative integer. Anything
+    * else present (`"abc"`, `-5`, `1.5`, an object) throws IllegalArgumentException naming the key: a typo must stop
+    * the node, not unschedule the fork and leave it on a fork id and rules its peers do not have (B-709). Shared by the
+    * ETC fork keys here and the ETH `*-timestamp` keys ([[BlockchainConfig.readForkTimestamp]]).
+    */
+  private[utils] def readNumber(chainConfig: TypesafeConfig, key: String): Option[BigInt] =
     if !chainConfig.hasPath(key) then None
     else
-      val raw = chainConfig.getString(key).trim
+      val raw = Try(chainConfig.getString(key).trim).getOrElse(
+        throw new IllegalArgumentException(s"$key must be an integer, found ${chainConfig.getValue(key).render()}")
+      )
       val parsed =
         Try(BigInt(raw)).getOrElse(throw new IllegalArgumentException(s"$key must be an integer, found '$raw'"))
       require(parsed >= 0, s"$key must not be negative, found $parsed")

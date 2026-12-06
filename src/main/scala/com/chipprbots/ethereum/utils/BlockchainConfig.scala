@@ -548,17 +548,17 @@ object BlockchainConfig extends Logger:
         .map(BlockchainConfig.parseBlockHash("checkpoint-expected-block-hash", _))
 
     val forkTimestamps: ForkTimestamps = ForkTimestamps(
-      shanghaiTimestamp = Try(blockchainConfig.getLong("shanghai-timestamp")).toOption,
-      cancunTimestamp = Try(blockchainConfig.getLong("cancun-timestamp")).toOption,
-      pragueTimestamp = Try(blockchainConfig.getLong("prague-timestamp")).toOption,
-      osakaTimestamp = Try(blockchainConfig.getLong("osaka-timestamp")).toOption,
-      amsterdamTimestamp = Try(blockchainConfig.getLong("amsterdam-timestamp")).toOption,
-      bogotaTimestamp = Try(blockchainConfig.getLong("bogota-timestamp")).toOption,
-      bpo1Timestamp = Try(blockchainConfig.getLong("bpo1-timestamp")).toOption,
-      bpo2Timestamp = Try(blockchainConfig.getLong("bpo2-timestamp")).toOption,
-      bpo3Timestamp = Try(blockchainConfig.getLong("bpo3-timestamp")).toOption,
-      bpo4Timestamp = Try(blockchainConfig.getLong("bpo4-timestamp")).toOption,
-      bpo5Timestamp = Try(blockchainConfig.getLong("bpo5-timestamp")).toOption
+      shanghaiTimestamp = readForkTimestamp(blockchainConfig, "shanghai-timestamp"),
+      cancunTimestamp = readForkTimestamp(blockchainConfig, "cancun-timestamp"),
+      pragueTimestamp = readForkTimestamp(blockchainConfig, "prague-timestamp"),
+      osakaTimestamp = readForkTimestamp(blockchainConfig, "osaka-timestamp"),
+      amsterdamTimestamp = readForkTimestamp(blockchainConfig, "amsterdam-timestamp"),
+      bogotaTimestamp = readForkTimestamp(blockchainConfig, "bogota-timestamp"),
+      bpo1Timestamp = readForkTimestamp(blockchainConfig, "bpo1-timestamp"),
+      bpo2Timestamp = readForkTimestamp(blockchainConfig, "bpo2-timestamp"),
+      bpo3Timestamp = readForkTimestamp(blockchainConfig, "bpo3-timestamp"),
+      bpo4Timestamp = readForkTimestamp(blockchainConfig, "bpo4-timestamp"),
+      bpo5Timestamp = readForkTimestamp(blockchainConfig, "bpo5-timestamp")
     )
 
     // Bogotá (spec 032 FR-012) is built on Amsterdam: go-ethereum's `newBogotaInstructionSet` starts from Amsterdam's,
@@ -689,6 +689,18 @@ object BlockchainConfig extends Logger:
           name -> HistoryPoint(number, parseBlockHash(s"$at.hash", point.getString("hash")))
         }
         .toMap
+
+  /** An ETH fork timestamp key (`shanghai-timestamp` .. `bpo5-timestamp`): `None` when absent or `null` (unscheduled),
+    * else a non-negative integer up to Long.MaxValue. A value present but unparsable, negative or wider throws
+    * IllegalArgumentException naming the key (B-709); it used to read as unscheduled, dropping the fork from the node's
+    * rules and fork id while its peers kept it. The ETC fork keys read through the same parser
+    * ([[EtcForkSchedule.readNumber]]).
+    */
+  def readForkTimestamp(chainConfig: TypesafeConfig, key: String): Option[Long] =
+    EtcForkSchedule.readNumber(chainConfig, key).map { value =>
+      require(value <= Long.MaxValue, s"$key must be at most ${Long.MaxValue}, found $value")
+      value.toLong
+    }
 
   /** A 32-byte block hash written as hex, with or without `0x`; anything else is a configuration error. */
   def parseBlockHash(key: String, raw: String): ByteString =
