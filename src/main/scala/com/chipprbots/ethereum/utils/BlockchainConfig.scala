@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.utils
 
 import org.apache.pekko.util.ByteString
 
+import scala.annotation.unused
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
@@ -10,7 +11,9 @@ import com.typesafe.config.ConfigRenderOptions
 
 import com.chipprbots.ethereum.consensus.mess.MESSConfig
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainId
+import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.NumericUtils.*
@@ -169,6 +172,31 @@ case class BlockchainConfig(
       timestamp: Timestamp
   ): Boolean =
     !isFeeMarketActive(parentNumber, parentTimestamp) && isFeeMarketActive(number, timestamp)
+
+  /** The parent gas limit a child at (`number`, `timestamp`) moves from: the parent's, scaled by
+    * [[feeMarketGasLimitElasticity]] where the fee market activates between the parent and the child
+    * ([[feeMarketActivatesAt]]), as go-ethereum's `VerifyGaslimit` caller and its miner's `prepareWork` both scale
+    * `parent.GasLimit * ElasticityMultiplier` at London. Block import's gas-limit rule
+    * (`BlockHeaderValidatorSkeleton.validateGasLimit`) and the miner (`BlockGeneratorSkeleton.calculateGasLimit`) both
+    * call this, at the child's own (number, timestamp), so a block built at an activation is one import accepts
+    * (proposer-import parity, Rule 1). On an Olympia Zero chain the multiplier is 1: the parent's limit.
+    */
+  def gasLimitParentFor(parent: BlockHeader, number: BigInt, timestamp: Timestamp): GasAmount =
+    feeMarketGasLimitElasticity match
+      case Some(multiplier) if feeMarketActivatesAt(parent.number.value, parent.unixTimestamp, number, timestamp) =>
+        parent.gasLimit * BigInt(multiplier)
+      case _ => parent.gasLimit
+
+  /** The gas-limit target the fork schedule sets for a block at (`number`, `timestamp`), or None (the miner's
+    * `gas-limit-target` then applies). Miner policy, not a consensus rule: import checks only the bound. Today only the
+    * block-number schedule has an opinion ([[ForkBlockNumbers.gasLimitAdjustmentStartAt]]: Spiral's target); no ETC
+    * fork of [[etcForkSchedule]] carries one (EIP-7935 is off on ETC, spec 032 Q2). A fork that brings a target, by
+    * block or by timestamp, adds it here, where the miner already asks with its template's own (number, timestamp).
+    */
+  // `timestamp` is read by no target yet; the miner passes its template's, so a timestamp-activated target needs no new
+  // caller (B-706).
+  def gasLimitTargetAt(number: BigInt, @unused timestamp: Timestamp): Option[BigInt] =
+    forkBlockNumbers.gasLimitAdjustmentStartAt(number)
 
   def isShanghaiTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.shanghaiTimestamp.exists(ts => timestamp.isAtOrAfter(ts))

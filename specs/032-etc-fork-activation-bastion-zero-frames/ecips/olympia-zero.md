@@ -298,7 +298,7 @@ fukuii's implementation, point by point:
 - **Schedule.** `EtcForkSchedule.validate` refuses this fork beside a reachable `olympia-block-number`, so fukuii's legacy Olympia bundle (1 gwei initial base fee, vault credit) and this fork cannot meet on one chain. That is stricter than this ECIP: fukuii does not yet implement the later floor fork as a step from zero.
 - **Unchanged and still relevant to the later floor fork:** `BaseFeeCalculator` applies `base-fee-floor` only on the decrease branch, and the vault credit is applied once per block (`baseFee × gasUsed`), not per transaction.
 - **Frames schedule.** fukuii accepts Frames by timestamp after Bastion and this fork by block number, as this ECIP's ordering rule allows, and its Frames activation check (`EtcForkSchedule.isFramesActive`) requires both of them active in the same block, so the hashrate-drop case fails safe. Where it knows the genesis timestamp, it refuses a Frames timestamp at or below the genesis timestamp plus the required fork's block number, which no activating block can precede.
-- **Not yet built:** a miner that selects ommers and its gas-limit target at the block's `(number, timestamp)`, required before any timestamp-activated ETC fork is scheduled.
+- **Miner coordinates.** The miner picks its timestamp first, then selects ommers through block import's ommers check (each ommer under its own `(number, timestamp)`, rule 9) and its gas limit through import's gas-limit rule at the block's own `(number, timestamp)`, so a block built across a timestamp activation is one import accepts.
 
 ### core-geth (checked 2026-12-03)
 

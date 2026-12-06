@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.ledger.BlockPreparator
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 class RestrictedPoWBlockGeneratorImpl(
@@ -52,8 +53,11 @@ class RestrictedPoWBlockGeneratorImpl(
       val blockNumber = pHeader.number + 1
       val parentHash = pHeader.hash
 
+      // as `PoWBlockGeneratorImpl`: the timestamp before any gate (spec 032 FR-005, B-706), never a second not past the
+      // parent's (B-671)
+      val blockTimestamp = PoWBlockGeneratorImpl.workTimestamp(clockSecond, timestamp, pHeader)
       // as `PoWBlockGeneratorImpl`: each valid ommer is kept, and none where the ancestors are not held whole
-      val validatedOmmers = validOmmers(parentHash.value, blockNumber.value, ommers)
+      val validatedOmmers = validOmmers(parentHash.value, ForkPoint(blockNumber.value, blockTimestamp), ommers)
       val prepared = prepareBlock(
         evmCodeStorage,
         parent,
@@ -63,8 +67,7 @@ class RestrictedPoWBlockGeneratorImpl(
         blockPreparator,
         validatedOmmers,
         initialWorldStateBeforeExecution,
-        // as `PoWBlockGeneratorImpl`: never a second not past the parent's (B-671)
-        Some(PoWBlockGeneratorImpl.workTimestamp(clockSecond, timestamp, pHeader))
+        Some(blockTimestamp)
       )
       val preparedHeader = prepared.pendingBlock.block.header
       val headerWithAdditionalExtraData = RestrictedPoWSigner.signHeader(preparedHeader, minerKeyPair)

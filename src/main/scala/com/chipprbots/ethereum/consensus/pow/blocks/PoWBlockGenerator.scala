@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BlockPreparator
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Logger
 
@@ -152,14 +153,21 @@ class PoWBlockGeneratorImpl(
     *
     * That is this node's own choice and no rule of the chain: where it does not hold the ancestors the ommers are
     * checked against (B-283), it takes none.
+    *
+    * `at` is the template's own (number, timestamp), chosen before this runs (spec 032 FR-005, B-706). The check is
+    * import's, with import's inputs: the including block's parent hash and number (`ValidatorsExecutor`). Each ommer is
+    * judged under its own (number, timestamp) against its own parent (spec Q6, Olympia Zero ECIP rule 9), so a
+    * timestamp activation moves which offered ommers are kept by their own timestamps, never the template's; import's
+    * ommers rule reads no timestamp of the including block. A rule that comes to read one goes into `OmmersValidator`,
+    * which this calls.
     */
-  protected def validOmmers(parentHash: ByteString, blockNumber: BigInt, offered: Ommers)(implicit
+  protected def validOmmers(parentHash: ByteString, at: ForkPoint, offered: Ommers)(implicit
       blockchainConfig: BlockchainConfig
   ): Ommers =
     try
       offered.foldLeft(emptyX) { (kept, ommer) =>
         val withIt = kept :+ ommer
-        validators.ommersValidator.validate(parentHash, blockNumber, withIt, blockchainReader) match
+        validators.ommersValidator.validate(parentHash, at.number, withIt, blockchainReader) match
           case Left(_)  => kept
           case Right(_) => withIt
       }
@@ -203,7 +211,7 @@ class PoWBlockGeneratorImpl(
       // transactions and the execution are all judged at this block's (number, timestamp).
       val blockTimestamp = PoWBlockGeneratorImpl.workTimestamp(clockSecond, timestamp, pHeader)
 
-      val ommers = validOmmers(parentHash.value, blockNumber.value, x)
+      val ommers = validOmmers(parentHash.value, ForkPoint(blockNumber.value, blockTimestamp), x)
 
       val prepared = prepareBlock(
         evmCodeStorage,

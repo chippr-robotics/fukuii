@@ -89,7 +89,15 @@ class MinerGasLimitConvergenceSpec
 
     def calcGasLimit(parentGas: BigInt, blockNumber: BigInt = BigInt(0))(implicit
         bc: BlockchainConfig
-    ): BigInt = calculateGasLimit(parentGas, blockNumber)
+    ): BigInt =
+      calculateGasLimit(
+        com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
+          number = com.chipprbots.ethereum.domain.BlockNumber((blockNumber - 1).max(0)),
+          gasLimit = com.chipprbots.ethereum.domain.GasAmount(parentGas)
+        ),
+        blockNumber,
+        com.chipprbots.ethereum.domain.Timestamp(0L)
+      )
 
   "The miner's gas limit" should "converge from 8M to a 60M target" taggedAs (
     OlympiaTest,
