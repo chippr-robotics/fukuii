@@ -22,16 +22,24 @@ with it. Facts from the note:
 - **Fork layout.** The EL activates **Bogotá** at the CL's Heze fork epoch, while the CL stays on Gloas with
   `FRAMES_ENABLED=true`. In Kurtosis this is `gloas_fork_epoch: 0` and `heze_fork_epoch: 1`, with genesis from
   `ethereum-genesis-generator:6.2.10`. The CL image is `lighthouse:unstable-8e0aeef`.
-- **Hegotá's final scope** is set at ACDE #251 (2026-12-17). A PQ EL breakout on 2026-12-08 covers several things:
-  - the companion EIPs (8250, 7906, 8272);
-  - `SELFDESTRUCT`/`TCREATE`;
+- **Hegotá's final scope** is set at ACDE #251 (2026-12-17). A PQ EL breakout on 2026-12-08 covers:
+  - the companion EIPs (8250 with the `7851`/default-code key, 7906, 8272);
+  - `SELFDESTRUCT`/`TCREATE` and refills;
   - `SETCODEFROM` against its alternatives;
   - EIP-8151;
-  - the leanSPHINCS parameter freeze;
-  - the Hegotá migration alternatives (EIPs PR-12794, 12797, 12803).
+  - the leanSPHINCS parameter freeze.
 
-  Devnet-3's text is fixed; Hegotá's is not.
-- **No EL client is ready.** No client passed v3 on 2026-12-04, and no `bogota-devnet-3` images are published.
+  The Hegotá migration alternatives (EIPs PR-12794, 12797, 12803) are evaluated the same day, separately.
+- **Devnet-3's text is not final either.** On the note's date:
+  - EIP-8141 PR-12714 was a draft in last call, and blocking;
+  - EELS#4125 (PROOF frames) was approved but awaiting merge;
+  - the `eips/bogota/eip-7906-8250-8272` update was a pending, blocking PR;
+  - EELS#4087 (EIP-8253) was open.
+
+  The pins below are the note's; the commits `tests-bogota-devnet@v3.0.0` is filled from are the authority (see
+  Assumptions).
+- **No EL client is ready.** v3 is not released, and on 2026-12-04 no client had published a `bogota-devnet-3` image.
+  geth had no public devnet-3 branch.
 
 The devnet-3 EIP set, with the revision each is pinned at in the note:
 
@@ -48,8 +56,9 @@ The devnet-3 EIP set, with the revision each is pinned at in the note:
 
 Out of scope for devnet-3, and so for this spec:
 - EIP-8360 (`TCREATE`), which is not expected in devnet-4 either.
-- EIP-7668, EIP-3298 and EIP-8288, which belong to the separate `pq-el-devnet-agg` series.
-- EIP-7805 FOCIL, withdrawn as Hegotá headliner.
+- EIP-7668 and EIP-3298, dropped at ACDT #105.
+- EIP-8288, which belongs to the separate `pq-el-devnet-agg` series.
+- EIP-7805 FOCIL, withdrawn as Hegotá headliner pending a formal decision at ACDC.
 - EIP-8198.
 
 What fukuii has today:
@@ -57,9 +66,10 @@ What fukuii has today:
 - A dormant `bogota-timestamp` fork (spec 032 slice 7) with a fork-id slot and an empty EVM overlay.
 - The go-ethereum fork-order check (B-705).
 
-It implements none of the eight EIPs above. Because v3's blockchain and engine fixtures run the whole Bogotá set at
-the fork, a client that has only EIP-8141 cannot pass even the frame-transaction fixtures. EIP-8253's nonce bump of
-28 accounts at the fork block alone changes every post-fork state root. That is why this spec exists.
+It implements none of the eight EIPs above. v3's blockchain and engine fixtures run the whole Bogotá set at the fork:
+frame transactions use keyed nonces (8250) and may carry `ASSERT` frames (7906), and the pure verifier context
+depends on whether EIP-8151 is active. A client with only EIP-8141 cannot pass even the frame-transaction fixtures.
+That is why this spec exists.
 
 Spec 032's Phase 9 (T090–T096) and its fixture task T085 move here. T097, the ETC Frames comparison against core-geth,
 stays in spec 032.
@@ -103,10 +113,11 @@ two other clients' RPC.
 **Acceptance Scenarios**:
 
 1. **Given** the devnet-3 genesis and config from ethpandaops/bogota-devnets, **When** fukuii starts with a Lighthouse
-   CL, **Then** it reaches the head and its fork id matches the other clients' at genesis, at Amsterdam and at Bogotá.
-2. **Given** the devnet's spamoor `frametx` load, **When** fukuii imports those blocks, **Then** it agrees with geth
-   or Nethermind (whichever runs) on every block hash, state root and receipts root for 24 h, with no unexplained
-   missed slot attributed to fukuii.
+   CL, **Then** it reaches the head and its fork id matches the other clients' at every fork point the published config
+   defines (Amsterdam is at genesis under `gloas_fork_epoch: 0`; BPO points included).
+2. **Given** the devnet's spamoor `frametx` load, **When** fukuii imports those blocks, **Then** it agrees with at
+   least two of the devnet's other ELs (the note's Kurtosis set is besu, nethermind, erigon, reth and ethrex) on every
+   block hash, state root and receipts root for 24 h, with no unexplained missed slot attributed to fukuii.
 3. **Given** a type-0x06 transaction gossiped by a peer, **When** fukuii receives it, **Then** it validates it, pools
    it and re-gossips it under the devnet's mempool rules.
 
@@ -159,10 +170,15 @@ consensus.
   reviewed change, never a floating tag.
 - **Hegotá scope differs from devnet-3** (ACDE #251). This spec describes devnet-3; a later devnet or Hegotá itself
   is a re-pin, and what Hegotá drops is removed by config before the code.
-- **EIP-8253's 28 accounts are named per network.** The list in the EIP applies to the devnet's genesis. fukuii must
-  not apply the bump on a chain whose config does not list the accounts.
-- **SETCODEFROM writes back late.** The code change lands at the end of the transaction, frame or creation. A
-  re-entrant read inside that window must see the old code, and the block access list records only the net change.
+- **EIP-8253's account list is chain configuration.** The 28 accounts are Mainnet's list. A chain where EIP-161 was
+  active from genesis has an empty list unless its genesis allocates accounts of the targeted shape, so the devnet's
+  list is whatever its config publishes. Fixtures supply their own list through the chain configuration. The
+  transition is unconditional over the list: a wrong list is a consensus fault, not something fukuii repairs.
+- **EIP-8253 and block access lists.** Each bump is one `NonceChange` `[0, 1]` at `block_access_index = 0`, merged
+  with the same block's other changes to that account.
+- **SETCODEFROM writes back late.** The code change lands at the end of the transaction, or when the creation of an
+  account under construction completes. A read inside that window sees the old code, and the block access list records
+  only the net change.
 - **ETC.** None of these EIPs activates on ETC, and no ETC config may schedule Bogotá. The ETC Frames profile is spec
   032's.
 - **Hive.** The `bogota` and `bogota-quick` suites switch to the v3 fixtures when they are released. fukuii's hive
@@ -175,33 +191,51 @@ consensus.
 **Execution (Bogotá fork, ETH family only)**
 
 - **FR-001**: On a chain whose config schedules Bogotá, fukuii MUST apply EIP-8298 (`SETCODEFROM`, `0xA7`) as pinned:
-  - deferred writeback at the end of the transaction, frame or creation;
-  - the own-code check before charging source gas;
+  - deferred writeback at the end of the transaction, or at creation completion for an account under construction;
+  - the own-code check, by code hash: the frame must execute the current account's own code. That is its deployed
+    code; its initcode, in its creation frame only; or, for an EIP-7702-delegated account, the delegation target's
+    code. A `DELEGATECALL` or `CALLCODE` frame passes only if the code it executes has that hash;
+  - a source that holds valid regular deployed code, not created in the current transaction;
+  - `SETCODEFROM_SOURCE_GAS` charged before source validation, and no code-deposit gas;
   - a creation halt when `SETCODEFROM` is followed by a non-empty `RETURN`;
   - the net-change BAL record and the `snap/2` rules.
-- **FR-002**: fukuii MUST apply EIP-8151 (account-code-restricted `ecRecover`), including its public mempool rules for
-  recovered signers.
-- **FR-003**: fukuii MUST apply EIP-7906: `ASSERT` frames at mode 4 and the storage-kept nonce.
+- **FR-002**: fukuii MUST apply EIP-8151 (account-code-restricted `ecRecover`). This includes the EIP-8141 pure-context
+  rule that halts a protocol verifier calling `ECRECOVER` (`0x01`) while EIP-8151 is active; spec 032's verifier code
+  reads this spec's flag. Mempool rules for recovered signers are specified here and built in spec 032 T088.
+- **FR-003**: fukuii MUST apply EIP-7906: `ASSERT` frames at mode 4 and the storage-kept nonce. EIP-8141's frame-mode
+  check (spec 032) accepts mode 4 only while EIP-7906 is active, since "an EIP that extends frame transactions with
+  a new mode adds its value to this set".
 - **FR-004**: fukuii MUST apply EIP-8250:
   - keyed nonces;
   - `TXPARAM` selectors `0x0C`–`0x0F`;
   - the keyed-nonce transaction hash rules and the EIP's vectors.
+
+  Spec 032 T081 owns the type-0x06 RLP and signature hash. It must encode the nonce field as EIP-8250 defines it at the
+  pin, and this spec supplies the vectors.
 - **FR-005**: fukuii MUST apply EIP-8272 (recent roots).
 - **FR-006**: fukuii MUST apply EIP-4758 (`SENDALL`) behind its own config flag, separate from the Bogotá activation,
   so that a later devnet can drop it by config alone.
-- **FR-007**: fukuii MUST apply EIP-8253 at the Bogotá fork block, bumping the nonce of exactly the accounts the
-  chain's config lists. On a chain that lists none, it applies no bump.
+- **FR-007**: fukuii MUST apply EIP-8253 at the start of the Bogotá fork block, before any system call or
+  transaction. It sets the nonce of each account on the chain's configured list to 1, with no gas, receipt or log, and
+  leaves balance, code and storage as they are. On a chain whose list is empty, nothing changes. A listed account whose
+  nonce is not 0 is a misconfigured list: fukuii fails loudly.
 - **FR-008**: Each EIP MUST have its own enable flag in the EVM and fork configuration (spec 032's per-EIP flag
-  pattern), so that a devnet, Hegotá or a test can enable a subset.
+  pattern), off by default, so that a devnet, Hegotá or a test can enable a subset.
 - **FR-009**: No EIP in this spec MAY change behaviour on any shipped chain (ETH mainnet, Sepolia, Hoodi, Platåberget,
-  ETC, Mordor) or on any hive shape that does not schedule Bogotá. Shipped-chain goldens stay byte-identical.
+  Ephemery, ETC, Mordor) or on any hive shape that does not schedule Bogotá. Shipped-chain goldens stay byte-identical.
+  Two guards back this up:
+  - Ephemery accepts a genesis `bogotaTime`, so an Ephemery iteration that sets it is refused until this spec's EIPs are
+    complete.
+  - An ETC-family config that schedules `bogota-timestamp` is refused at load. Today only Bogotá-without-Amsterdam is
+    refused.
 
 **Conformance and interoperability**
 
 - **FR-010**: CI MUST run the pinned `tests-bogota-devnet` blockchain and engine fixtures for the Bogotá fork as a gate
   declared in `.github/gates.yml`, with an expected-failures file. This takes over spec 032 T085 and T091.
-- **FR-011**: The hive adapter MUST map the Bogotá fork (`HIVE_FORK_BOGOTA` → `bogota-timestamp`), so that hive's
-  `bogota` and `bogota-quick` suites run fukuii. Takes over spec 032 T092.
+- **FR-011**: hive's `bogota` and `bogota-quick` suites MUST run fukuii and pass. The adapter already maps
+  `HIVE_BOGOTA_TIMESTAMP` → `bogota-timestamp` (slice 7). What remains is any per-EIP parameter hive passes, such as
+  the EIP-8253 list, and the one sync of `hive/fukuii` upstream at the end of spec 032. Takes over spec 032 T092.
 - **FR-012**: fukuii MUST load the devnet-3 genesis and config from ethpandaops/bogota-devnets, including the Gloas and
   Heze timing as the EL sees it, and follow the chain with a Lighthouse CL. Takes over spec 032 T094.
 - **FR-013**: fukuii MUST gossip and serve type-0x06 transactions and their receipts over the devnet's eth protocol
@@ -229,7 +263,7 @@ consensus.
   - the `bogota-timestamp` activation;
   - one flag per EIP;
   - the EIP-4758 flag;
-  - the EIP-8253 account list for the chain.
+  - the EIP-8253 account list for the chain, empty unless the chain's config lists accounts.
 - **Expected-failures list**: fixtures known to fail at the pin, each with a reason and a tracking item.
 
 ## Success Criteria *(mandatory)*
@@ -249,9 +283,14 @@ consensus.
 
 ## Assumptions
 
-- **Dependency on spec 032 slice 8.** EIP-8141 lands there first: the type-0x06 transaction, frame execution,
-  `PROOF` frames, the three protocol verifiers including leanSPHINCS, and `HASCLAIM`. This spec's EIPs build on its
-  frame context: modes 3 and 4, and `TXPARAM`.
+- **Dependency on spec 032 slice 8.** EIP-8141 lands there first (T080–T084, T087, T088):
+  - the type-0x06 transaction and its signature hash;
+  - frame execution and `PROOF` frames (mode 3);
+  - the three protocol verifiers `0x81a1`–`0x81a3`, including leanSPHINCS, and their pure context;
+  - `HASCLAIM` and `TXPARAM_STATE_GAS_LEFT`;
+  - the mempool.
+
+  This spec's EIPs plug into it at the points FR-002, FR-003 and FR-004 name.
 - **The tests release is the authority.** Where the note, the EIP text and EELS disagree, the EELS commit that
   `tests-bogota-devnet@v3.0.0` is filled from wins. The note itself flagged the PROOF-mode disagreement (EELS#4125
   moves it to 3).

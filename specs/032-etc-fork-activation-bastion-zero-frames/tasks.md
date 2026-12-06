@@ -165,13 +165,14 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
   in `EphemeryReleaseSpec`, dormant on every shipped chain in `ChainConfigMatrixSpec`, eth_config in
   `EthConfigForkSelectionSpec`)
 
-## Phase 8: Slice 8 — EIP-8141 (after ACDE ~2026-12-17; `dev/frames-hegota`)
+## Phase 8: Slice 8 — EIP-8141 (started 2026-12-06 against the bogota-devnet-3 pin; the rest of the Bogotá set is spec 033)
 
-- [ ] T080 Pin the EIP-8141 commit of the devnet-3 target (T090, Q11); re-read 8250 for the nonce field
+- [ ] T080 Pin EIP-8141 at PR-12714 `75fa26cc` (bogota-devnet-3; spec 033 FR-016 holds the target triple); re-read 8250 for the nonce field (spec 033 FR-004 supplies the vectors)
 - [ ] T081 Signature ADT sweep (`SignedTransaction` with no outer ECDSA signature) + Type06 RLP + sighash, round-trip vectors
 - [ ] T082 Frame receipt type; receipts root, bloom, RPC, eth/69 encoding, storage
-- [ ] T083 Opcodes 0xaa, 0xb0–0xb5; frame context in `ProgramContext`; APPROVE in `ProgramResult`; default account code
-- [ ] T084 Frame execution loop in `BlockPreparator` (per-frame budgets, atomic batches, payer, refunds, 7976 floor)
+- [ ] T083 Opcodes 0xaa, 0xb0–0xb4 (`HASCLAIM` 0xb4), `TXPARAM_STATE_GAS_LEFT` 0x0B; frame context in `ProgramContext`; APPROVE in `ProgramResult`; default account code
+- [ ] T084 Frame execution loop in `BlockPreparator` (per-frame budgets, atomic batches, payer, refunds, 7976 floor); the mode set (mode 4 only while EIP-7906 is on, spec 033 FR-003)
+- [ ] T084a `PROOF` frames (mode 3) and the claim-only protocol verifiers `0x81a1`–`0x81a3`: secp256k1, P-256 and leanSPHINCS at the pinned parameters (they freeze 2026-12-08, so re-pin then); the pure context, which halts `ECRECOVER` under EIP-8151 (spec 033 FR-002); EIP vectors for each
 - [ ] T085 Block-only validation against EEST frame-tx fixtures (moved to spec 033: the v3 fixtures run the whole Bogotá set)
 - [ ] T086 ETC Frames: EIP-7623, 7825 and 7702 (Q2; the EIP-8141 prerequisites); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
   (from slice 5: the EIP-7825 cap has two copies, `StdSignedTransactionValidator.validateTxGasLimitCap` for blocks and
@@ -179,7 +180,7 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
   stateless filter keeps EIP-7623's floor off on purpose, so check that Frames' `eip7976Enabled` does not switch a
   scheduled-but-inactive floor on through the filter config)
 - [ ] T087 Engine API windows once execution-apis defines Hegotá's methods
-- [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules
+- [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules, EIP-8151 recovered-signer rules and EIP-8298 mutable-code rules (specified in spec 033)
 
 ## Phase 9: Cross-client verification of Hegotá / EIP-8141 (FR-013, SC-005)
 
