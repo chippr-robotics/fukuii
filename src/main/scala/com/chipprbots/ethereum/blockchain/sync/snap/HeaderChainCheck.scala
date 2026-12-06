@@ -9,6 +9,7 @@ import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValidatorSkeleton
+import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
@@ -104,6 +105,23 @@ object HeaderChainCheck:
 
   /** The `reason` of the `chain.header.rejected` metric for a rule `error`: its name, so the label set stays bounded.
     */
+  /** The metric's reason for a header at the history cutoff whose hash is not the configured one (spec 018 C9 d4). */
+  val HistoryCutoffReason: String = "HistoryCutoff"
+
+  /** Whether `header` is at the block a configured history cutoff names and has another hash: the header chain is not
+    * the one the point names (go-ethereum `beaconsync.go:277-295` checks the header at the cutoff the same way). No
+    * cutoff, or another height, is never off it.
+    *
+    * An anchored cutoff (`pivot`'s, or a checkpoint import's) is not a configured point but this node's record of where
+    * its last hand-off was (spec 018 C9 d1a): a re-SNAP onto a heavier branch that forks below it downloads that
+    * branch's headers through the anchor's height before its hand-off re-anchors it
+    * ([[com.chipprbots.ethereum.db.storage.history.PivotCutoff]]). Fork choice decides the chain, not the record:
+    * refusing those headers would blacklist every peer that serves the heavier chain and hold the hand-off for ever. So
+    * it is never off an anchored cutoff.
+    */
+  def offTheCutoff(header: BlockHeader, cutoff: Option[HistoryCutoff]): Boolean =
+    cutoff.exists(c => !c.anchored && c.contradictedBy(header))
+
   def rejectionReason(error: BlockHeaderError): String = error.getClass.getSimpleName.stripSuffix("$")
 
   case object LinkOnly extends HeaderChainCheck:

@@ -46,7 +46,6 @@ class PreOlympiaForkComplianceSpec extends AnyFlatSpec with Matchers with Parall
         berlinBlockNumber = Long.MaxValue,
         mystiqueBlockNumber = Long.MaxValue,
         spiralBlockNumber = Long.MaxValue,
-        olympiaBlockNumber = Long.MaxValue,
         chainId = ChainId(0x3d)
       )
     )

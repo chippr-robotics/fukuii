@@ -177,18 +177,18 @@ class P256VerifyForkOutputSpec extends AnyFlatSpec with Matchers with AmsterdamF
     )
     new VM[MockWorldState, MockStorage].run(context)
 
-  "ETC Olympia: P256VERIFY (ECIP-1121)" should "return no output for a signature that does not verify" taggedAs (
+  "ETC Bastion: P256VERIFY (ECIP-1130)" should "return no output for a signature that does not verify" taggedAs (
     VMTest,
     ConsensusTest,
     OlympiaTest
   ) in {
-    val olympia = EvmConfig.OlympiaConfigBuilder(Fixtures.blockchainConfig)
-    runEtc(olympia, Fixtures.OlympiaBlockNumber, notVerifying).returnData shouldBe observed(0)
-    runEtc(olympia, Fixtures.OlympiaBlockNumber, tooLong).returnData shouldBe observed(0)
-    runEtc(olympia, Fixtures.OlympiaBlockNumber, valid).returnData shouldBe observed(32)
+    val bastion = Fixtures.bastionConfig
+    runEtc(bastion, Fixtures.PostSpiralBlockNumber, notVerifying).returnData shouldBe observed(0)
+    runEtc(bastion, Fixtures.PostSpiralBlockNumber, tooLong).returnData shouldBe observed(0)
+    runEtc(bastion, Fixtures.PostSpiralBlockNumber, valid).returnData shouldBe observed(32)
   }
 
-  "ETC Spiral (before Olympia)" should "have no precompile at 0x100: every call returns no output, as before" taggedAs (
+  "ETC Spiral (before Bastion)" should "have no precompile at 0x100: every call returns no output, as before" taggedAs (
     VMTest,
     ConsensusTest,
     OlympiaTest

@@ -67,7 +67,7 @@ pairing; they do **not** apply to ETC/Mordor (PoW, no CL).
 
 | Skill | Workflow | Backing source |
 | :--- | :--- | :--- |
-| `fukuii-sprint-retro` | At each minor/patch release: review the sprint's PRs, turn them into an agent eval suite with gold answers, propose agent-file edits, and keep only the ones that win a blind A/B test against this and every earlier sprint's suite | `.claude/evals/` (suites, ledger), `.claude/agents/` |
+| `fukuii-sprint-retro` | At each minor/patch release: review the sprint's PRs, turn them into an agent eval suite with gold answers, propose agent-file edits, and keep only the ones that win a blind A/B test against this and every earlier sprint's suite | `$FUKUII_EVALS_DIR` (private suites, ledger), `.claude/agents/` |
 
 ## Communications
 

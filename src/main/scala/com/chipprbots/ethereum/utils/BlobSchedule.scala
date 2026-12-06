@@ -62,10 +62,11 @@ object BlobParams:
   * (Cancun, Prague, BPO1..BPO5). Each entry applies from its fork's activation timestamp, which lives in
   * [[ForkTimestamps]], not here: tests rewrite `forkTimestamps` with `copy`, and the schedule follows.
   *
-  * Named forks after Prague (Osaka, Amsterdam) carry no entry of their own and inherit the latest active one, as in
-  * go-ethereum master ("Named forks such as Osaka or Amsterdam inherit the most recently configured BPO entry and must
-  * not declare their own BlobConfig"). The loader accepts an `osaka` / `amsterdam` key, which EIP-7892's example and
-  * Ephemery's genesis declare, only when it equals the entry it would inherit; see [[BlobSchedule.fromConfig]].
+  * Named forks after Prague (Osaka, Amsterdam, Bogotá) carry no entry of their own and inherit the latest active one,
+  * as in go-ethereum master ("Named forks such as Osaka or Amsterdam inherit the most recently configured BPO entry and
+  * must not declare their own BlobConfig"; its BlobScheduleConfig has no Bogota field either). The loader accepts an
+  * `osaka` / `amsterdam` / `bogota` key, which EIP-7892's example and Ephemery's genesis declare, only when it equals
+  * the entry it would inherit; see [[BlobSchedule.fromConfig]].
   *
   * The BPO forks are go-ethereum's five (`BPO1`..`BPO5`, the most its chain config can schedule); [[bpos]] is the same
   * five entries in fork order, and every rule below treats them alike.
@@ -132,9 +133,9 @@ object BlobSchedule:
   /** The BPO fork names, `bpo1`..`bpo5`, in fork order. */
   val BpoKeys: List[String] = (1 to ForkTimestamps.BpoForkCount).map(n => s"bpo$n").toList
 
-  /** Schedule keys in fork order. `osaka` and `amsterdam` are inheritance-checked only. */
+  /** Schedule keys in fork order. `osaka`, `amsterdam` and `bogota` are inheritance-checked only. */
   private val ScheduledKeys: List[String] = List("cancun", "prague") ++ BpoKeys
-  private val InheritingKeys: Set[String] = Set("osaka", "amsterdam")
+  private val InheritingKeys: Set[String] = Set("osaka", "amsterdam", "bogota")
   private val ParamKeys: Set[String] = Set("target", "max", "base-fee-update-fraction")
 
   /** A `bpoN-timestamp` chain-conf key. One beyond bpo5 is an error, not a silently ignored fork. */
@@ -188,11 +189,12 @@ object BlobSchedule:
       validate(schedule, forks)
       // osaka / amsterdam: EIP-7892 lets a named fork add an entry, but go-ethereum master ignores one (its
       // BlobScheduleConfig has no such field). A value that differs from what the fork inherits would therefore be
-      // honoured by fukuii and ignored by geth: refuse it instead of picking a side silently. Amsterdam inherits from
-      // BPO2 at most: go-ethereum's fork order puts BPO3..BPO5 after Amsterdam (validate).
+      // honoured by fukuii and ignored by geth: refuse it instead of picking a side silently. Amsterdam and Bogotá
+      // inherit from BPO2 at most: go-ethereum's fork order puts BPO3..BPO5 after both (validate).
       def inherited(fork: String): Option[BlobParams] = fork match
-        case "osaka"     => schedule.prague.orElse(schedule.cancun)
-        case "amsterdam" => schedule.bpo2.orElse(schedule.bpo1).orElse(schedule.prague).orElse(schedule.cancun)
+        case "osaka" => schedule.prague.orElse(schedule.cancun)
+        case "amsterdam" | "bogota" =>
+          schedule.bpo2.orElse(schedule.bpo1).orElse(schedule.prague).orElse(schedule.cancun)
       InheritingKeys.filter(keys.contains).toSeq.sorted.foreach { fork =>
         val declared = readParams(block.getConfig(fork), fork)
         if !inherited(fork).contains(declared) then
@@ -222,9 +224,10 @@ object BlobSchedule:
     *     zero target or max; a blob fork with no blobs has no use, and max 0 divides by zero in EIP-7918's branch);
     *   - every blob fork with a declared timestamp (cancun, prague, bpo1..bpo5) has an entry (go-ethereum
     *     `CheckConfigForkOrder`: "missing entry for fork %q in blobSchedule");
-    *   - the declared timestamps are ordered cancun ≤ prague ≤ osaka ≤ bpo1 ≤ bpo2 ≤ amsterdam ≤ bpo3 ≤ bpo4 ≤ bpo5
-    *     (go-ethereum `CheckConfigForkOrder`'s list, which puts BPO3..BPO5 after Amsterdam; undeclared forks are
-    *     skipped), so the fork-order resolution in [[BlobSchedule.paramsAt]] is also the time order.
+    *   - the declared timestamps are ordered cancun ≤ prague ≤ osaka ≤ bpo1 ≤ bpo2 ≤ amsterdam ≤ bogota ≤ bpo3 ≤ bpo4 ≤
+    *     bpo5 (go-ethereum `CheckConfigForkOrder`'s list, which puts Bogotá after Amsterdam and BPO3..BPO5 after both;
+    *     undeclared forks are skipped), so the fork-order resolution in [[BlobSchedule.paramsAt]] is also the time
+    *     order.
     */
   def validate(schedule: BlobSchedule, forks: ForkTimestamps): Unit =
     val blobForks: List[(String, Option[Long], Option[BlobParams])] =
@@ -252,6 +255,7 @@ object BlobSchedule:
       "bpo1" -> forks.bpo1Timestamp,
       "bpo2" -> forks.bpo2Timestamp,
       "amsterdam" -> forks.amsterdamTimestamp,
+      "bogota" -> forks.bogotaTimestamp,
       "bpo3" -> forks.bpo3Timestamp,
       "bpo4" -> forks.bpo4Timestamp,
       "bpo5" -> forks.bpo5Timestamp

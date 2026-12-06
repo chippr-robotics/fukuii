@@ -1,6 +1,10 @@
 package com.chipprbots.ethereum.consensus
 package validators
 
+import org.apache.pekko.util.ByteString
+
+import org.bouncycastle.util.encoders.Hex
+
 import com.chipprbots.ethereum.consensus.mining.GetBlockHeaderByHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
@@ -56,6 +60,24 @@ object BlockHeaderError:
   case class PoSNonceError(nonce: org.apache.pekko.util.ByteString) extends BlockHeaderError
   case object PoSOmmersError extends BlockHeaderError
   case object MissingWithdrawalsRootError extends BlockHeaderError
+
+  /** EIP-4895: an ETH header before Shanghai carries a withdrawals root (go-ethereum consensus/beacon verifyHeader). */
+  final case class UnexpectedWithdrawalsRootError(withdrawalsRoot: ByteString) extends BlockHeaderError:
+    override def toString: String =
+      s"invalid withdrawalsHash: have ${Hex.toHexString(withdrawalsRoot.toArray)}, expected nil"
+
+  /** EIP-4844 / EIP-4788: an ETH header before Cancun carries `field` (go-ethereum consensus/beacon verifyHeader). */
+  final case class UnexpectedCancunFieldError(field: String, value: String) extends BlockHeaderError:
+    override def toString: String =
+      if field == "parentBeaconRoot" then s"invalid parentBeaconRoot, have $value, expected nil"
+      else s"invalid $field: have $value, expected nil"
+
+  /** EIP-7685: an ETH header before Prague carries a requests hash other than that of no requests (go-ethereum
+    * core/block_validator.go ValidateState).
+    */
+  final case class UnexpectedRequestsHashError(remote: ByteString, local: ByteString) extends BlockHeaderError:
+    override def toString: String =
+      s"invalid requests hash (remote: ${Hex.toHexString(remote.toArray)} local: ${Hex.toHexString(local.toArray)})"
   case object MissingBlobGasFieldsError extends BlockHeaderError
 
 sealed trait BlockHeaderValid

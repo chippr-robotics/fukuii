@@ -101,7 +101,7 @@ Fukuii is a **multi-network EVM client** supporting two independent chain famili
 - **ETH/Sepolia** (chain-ID 1/11155111): Proof-of-Stake (post-Merge), Engine API
   driven, EIP-1559, EIP-4844 blobs, timestamp fork dispatch. No mining.
 
-See `CLAUDE.md` for the authoritative code-path rules (OlympiaOpCodes vs OsakaOpCodes).
+See `CLAUDE.md` for the authoritative code-path rules (the ETC ladder and `EtcForkSchedule` vs `OsakaOpCodes`).
 Do NOT recommend ETH-mainnet procedures for ETC networks, or ETC/PoW procedures for
 ETH/Sepolia networks. Always identify the target chain before advising on consensus,
 mining, fee, or fork-related operations.

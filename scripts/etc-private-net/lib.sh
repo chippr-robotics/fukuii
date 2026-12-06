@@ -76,6 +76,15 @@ load_net() {
   . "$NET_DIR/net.env"
 }
 
+# require_fork_schedule: after load_net, in the commands that run or check the fork schedule (start.sh, check.sh).
+# stop.sh, connect.sh, load.sh and make-fork.sh do not read it, so a net from before spec 032 slice 6 can still be
+# stopped. Such a net.env has OLYMPIA_BLOCK and no ZERO_BLOCK: say so, not "unbound variable".
+require_fork_schedule() {
+  [ -n "${ZERO_BLOCK:-}" ] && [ -n "${BASTION_BLOCK:-}" ] ||
+    die "$NET_DIR/net.env predates spec 032 slice 6 (it has no ZERO_BLOCK/BASTION_BLOCK; Olympia is retired):" \
+      "re-run init.sh --force with --bastion-block and --olympia-zero-block, and start the nodes from fresh datadirs"
+}
+
 # nodes.tsv columns: name kind host p2p_port rpc_port metrics_port mine coinbase
 # node_field NAME COLUMN
 node_field() {

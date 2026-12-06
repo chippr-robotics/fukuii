@@ -6,10 +6,13 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.ForkTimestamps
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** EIP-7702: intrinsic gas is `PER_EMPTY_ACCOUNT_COST` (25,000) per authorization tuple. A
   * `REFUND_PER_EXISTING_ACCOUNT` (12,500) is returned during execution for each auth whose target account already
@@ -23,17 +26,35 @@ class EIP7702AuthGasSpec
     with BlockchainConfigBuilder
     with com.chipprbots.ethereum.TestInstanceConfigProvider:
 
-  val olympiaBlock: BigInt = 10
+  // ETH Prague, the fork that carries EIP-7702. ETC has it at no fork until Frames (spec 032 Q2, T086); this spec ran on
+  // the retired Olympia until T060. Every ETH block fork from genesis, Shanghai to Prague by timestamp at 0.
+  val config: BlockchainConfig = blockchainConfig
+    .copy(
+      networkType = NetworkType.ETH,
+      forkTimestamps =
+        ForkTimestamps(shanghaiTimestamp = Some(0L), cancunTimestamp = Some(0L), pragueTimestamp = Some(0L))
+    )
+    .withUpdatedForkBlocks(
+      _.copy(
+        homesteadBlockNumber = 0,
+        eip150BlockNumber = 0,
+        eip155BlockNumber = 0,
+        eip160BlockNumber = 0,
+        eip161BlockNumber = 0,
+        byzantiumBlockNumber = 0,
+        constantinopleBlockNumber = 0,
+        petersburgBlockNumber = 0,
+        istanbulBlockNumber = 0,
+        berlinBlockNumber = 0,
+        londonBlockNumber = 0
+      )
+    )
 
-  val config: BlockchainConfig = blockchainConfig.withUpdatedForkBlocks(
-    _.copy(olympiaBlockNumber = olympiaBlock)
-  )
-
-  val evmConfig: EvmConfig = EvmConfig.forBlock(olympiaBlock, config)
+  val evmConfig: EvmConfig = EvmConfig.forBlock(10, Timestamp(0L), config)
 
   val emptyPayload: ByteString = ByteString.empty
 
-  "EIP-7702 auth tuple gas" should "be 25000 per authorization" taggedAs (OlympiaTest, VMTest) in {
+  "EIP-7702 auth tuple gas" should "be 25000 per authorization" taggedAs (VMTest) in {
     val gasWithAuth = evmConfig.calcTransactionIntrinsicGas(
       emptyPayload,
       isContractCreation = false,
@@ -55,7 +76,7 @@ class EIP7702AuthGasSpec
     (gasWithAuth - gasWithoutAuth) shouldBe BigInt(25000)
   }
 
-  it should "scale linearly with authorization list size" taggedAs (OlympiaTest, VMTest) in {
+  it should "scale linearly with authorization list size" taggedAs (VMTest) in {
     val gas0 = evmConfig.calcTransactionIntrinsicGas(
       emptyPayload,
       isContractCreation = false,
@@ -88,7 +109,7 @@ class EIP7702AuthGasSpec
     (gas3 - gas0) shouldBe BigInt(75000)
   }
 
-  it should "combine with access list and calldata costs" taggedAs (OlympiaTest, VMTest) in {
+  it should "combine with access list and calldata costs" taggedAs (VMTest) in {
     import com.chipprbots.ethereum.domain.{AccessListItem, Address, StorageKey}
 
     val payload = ByteString(Array.fill(100)(0x01.toByte)) // 100 nonzero bytes

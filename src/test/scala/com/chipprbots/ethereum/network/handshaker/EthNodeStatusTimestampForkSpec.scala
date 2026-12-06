@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.forkid.ForkId
 import com.chipprbots.ethereum.network.ForkResolver
+import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.PeerChurnStats
 import com.chipprbots.ethereum.network.PeerManagerActor.PeerConfiguration
 import com.chipprbots.ethereum.network.p2p.messages.Capability
@@ -257,17 +258,99 @@ class EthNodeStatusTimestampForkSpec extends AnyFlatSpec with Matchers:
         EthNodeStatus70ExchangeState(handshakerConfig, Capability.ETH70).applyResponseMessage(status70(f))
       )
     )
+    // The exchange runs on this thread (SyncIO), so only this thread's lines are its own: a periodic summary or another
+    // spec's line logged in the window is not (B-618).
     exchanges.foreach { case (name, exchange) =>
       val before = PeerChurnStats.global.current.forkIdRejected
-      val (rejected, rejectedEvents) = LogCapture.capture("com.chipprbots.ethereum")(exchange(staleForkId))
+      val (rejected, rejectedEvents) =
+        LogCapture.captureFrom(LogCapture.callingThread, "com.chipprbots.ethereum")(exchange(staleForkId))
       withClue(s"$name rejection: ") {
         rejected.toString should include("DisconnectedState")
         LogCapture.atInfoOrAbove(rejectedEvents) shouldBe empty
         PeerChurnStats.global.current.forkIdRejected should be >= (before + 1)
       }
-      val (accepted, acceptedEvents) = LogCapture.capture("com.chipprbots.ethereum")(exchange(upgradedForkId))
+      val (accepted, acceptedEvents) =
+        LogCapture.captureFrom(LogCapture.callingThread, "com.chipprbots.ethereum")(exchange(upgradedForkId))
       withClue(s"$name acceptance: ") {
         accepted.toString should include("ConnectedState")
         LogCapture.atInfoOrAbove(acceptedEvents) shouldBe empty
       }
     }
+
+  // B-552 (spec 018 C9a), go-ethereum handshake.go errInvalidBlockRange: a Status whose earliest block is above its
+  // latest block is malformed, and the peer is refused as a protocol breach; the range of an accepted one is kept.
+  behavior of "the block range of an eth/69+ Status"
+
+  private def status69(forkId: ForkId, hashes: TestSetup, earliest: BigInt, latest: BigInt): Status69 =
+    ETHPackets.Status69.Status69(
+      Capability.ETH69.version,
+      Config.Network.peer.networkId,
+      hashes.genesisHeader.hash.value,
+      forkId,
+      earliest,
+      latest,
+      hashes.bestHeader.hash.value
+    )
+
+  private def status70(forkId: ForkId, hashes: TestSetup, earliest: BigInt, latest: BigInt): Status70 =
+    ETHPackets.Status70.Status70(
+      Capability.ETH70.version,
+      Config.Network.peer.networkId,
+      hashes.genesisHeader.hash.value,
+      forkId,
+      earliest,
+      latest,
+      hashes.bestHeader.hash.value
+    )
+
+  it should "refuse an eth/69 Status whose earliest block is above its latest block" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new TestSetup:
+    val state: EthNodeStatus69ExchangeState = EthNodeStatus69ExchangeState(handshakerConfig, Capability.ETH69)
+    state.applyResponseMessage(status69(upgradedForkId, this, BigInt(10), BigInt(9))) match
+      case DisconnectedState(Disconnect.Reasons.BreachOfProtocol, false) => succeed
+      case other => fail(s"expected a BreachOfProtocol disconnect, got: $other")
+
+  it should "refuse an eth/70 Status whose earliest block is above its latest block" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new TestSetup:
+    val state: EthNodeStatus70ExchangeState = EthNodeStatus70ExchangeState(handshakerConfig, Capability.ETH70)
+    state.applyResponseMessage(status70(upgradedForkId, this, BigInt(10), BigInt(9))) match
+      case DisconnectedState(Disconnect.Reasons.BreachOfProtocol, false) => succeed
+      case other => fail(s"expected a BreachOfProtocol disconnect, got: $other")
+
+  it should "accept a Status whose earliest block equals its latest block, and keep the range (eth/69 and eth/70)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new TestSetup:
+    def rangeOf(result: Any): Option[(BigInt, BigInt)] = result match
+      case ConnectedState(info: PeerInfo) => info.remoteStatus.advertisedRange
+      case other                          => fail(s"expected Connected, got: $other")
+    rangeOf(
+      EthNodeStatus69ExchangeState(handshakerConfig, Capability.ETH69)
+        .applyResponseMessage(status69(upgradedForkId, this, BigInt(7), BigInt(7)))
+    ) shouldBe Some((BigInt(7), BigInt(7)))
+    rangeOf(
+      EthNodeStatus70ExchangeState(handshakerConfig, Capability.ETH70)
+        .applyResponseMessage(status70(upgradedForkId, this, BigInt(3), BigInt(1000)))
+    ) shouldBe Some((BigInt(3), BigInt(1000)))
+
+  it should "advertise no range for an eth/68 peer, which has no earliest block" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new TestSetup:
+    val status: Status68 = ETHPackets.Status68.Status68(
+      Capability.ETH68.version,
+      Config.Network.peer.networkId,
+      0,
+      bestHeader.hash.value,
+      genesisHeader.hash.value,
+      upgradedForkId
+    )
+    EthNodeStatus68ExchangeState(handshakerConfig, Capability.ETH68).applyResponseMessage(status) match
+      case ConnectedState(info: PeerInfo) =>
+        info.remoteStatus.advertisedRange shouldBe None
+        info.remoteStatus.mayHoldBlock(BigInt(1)) shouldBe true
+      case other => fail(s"expected Connected, got: $other")

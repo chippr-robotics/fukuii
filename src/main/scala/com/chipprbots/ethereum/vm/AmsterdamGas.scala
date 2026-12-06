@@ -136,8 +136,8 @@ object AmsterdamGas:
     * Amsterdam config — and nothing else: initcode-word and per-authorization charges are intrinsic-only and never
     * enter the floor.
     *
-    * Amsterdam-only. The EIP-7623 floor of ETH Prague/Osaka and ETC Olympia is `BlockPreparator.calcFloorDataGas`,
-    * which this does not replace.
+    * Amsterdam-only. The EIP-7623 floor of ETH Prague/Osaka is `BlockPreparator.calcFloorDataGas`, which this does not
+    * replace.
     */
   def calldataFloorGas(baseExecutionGas: BigInt, txData: ByteString, accessList: Seq[AccessListItem]): BigInt =
     baseExecutionGas + BigInt(txData.length) * TxDataTokenStandard * TxDataTokenFloor + accessListDataCost(accessList)

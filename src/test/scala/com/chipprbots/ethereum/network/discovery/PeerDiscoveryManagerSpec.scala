@@ -458,3 +458,31 @@ class PeerDiscoveryManagerSpec extends AnyFlatSpecLike with Matchers with Eventu
           interrupted.get shouldBe true
         }
   }
+
+  it should "release the discovery service and stop its random-node feeder when stopped without a Stop message" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in test {
+    new Fixture:
+      // Before this, only a Stop message released the service: a manager stopped by its parent or by the actor system
+      // left the feeder fiber looking up nodes for the life of the JVM, logging into whatever ran next.
+      val released = new AtomicBoolean(false)
+      val lookups = new AtomicInteger(0)
+      override lazy val discoveryServiceResource: Resource[IO, DiscoveryService] =
+        Resource.make(IO.pure(discoveryService))(_ => IO(released.set(true)))
+      override lazy val discoveryConfig: DiscoveryConfig =
+        defaultConfig.copy(discoveryEnabled = true, reuseKnownNodes = false)
+
+      (() => discoveryService.getRandomNodes)
+        .expects()
+        .onCall(() => IO(lookups.incrementAndGet()).as(Set.empty[ENode]))
+        .anyNumberOfTimes()
+
+      override def test(): Unit =
+        peerDiscoveryManager ! PeerDiscoveryManager.Start
+        eventually(lookups.get should be > 0)
+        released.get shouldBe false
+
+        testKit.stop(peerDiscoveryManager, Guard)
+        eventually(released.get shouldBe true)
+  }

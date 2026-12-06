@@ -1,7 +1,7 @@
 # Development Backlog
 
-This list moved to the shared backlog, which the [Tracker](tracker/index.md) page shows (constitution Principle
-VIII). Its items were migrated on 2026-11-08 at their stated priorities (Medium → P2, Low → P3), each with its old id
+This list moved to the shared backlog (constitution Principle VIII), which is now private: see the
+[Tracker](tracker/index.md) page. Its items were migrated on 2026-11-08 at their stated priorities (Medium → P2, Low → P3), each with its old id
 in `refs`:
 
 | Old id | Shared backlog | Old id | Shared backlog |

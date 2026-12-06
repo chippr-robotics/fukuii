@@ -96,7 +96,8 @@ object CallOverridesJson:
         )
 
   /** `blockOverrides` of eth_call and eth_estimateGas (params[`argIndex`]): `beaconRoot` and `withdrawals` are refused,
-    * as geth's `BlockOverrides.Apply` refuses them (override.go:148-153), once the whole object has decoded.
+    * as geth's `BlockOverrides.Apply` refuses them (override.go:148-157, an `invalidParamsError`, -32602), once the
+    * whole object has decoded.
     */
   def decodeBlockOverrides(value: JValue, argIndex: Int): Either[JsonRpcError, Option[BlockOverrides]] =
     decodeBlock(value, argIndex).flatMap {
@@ -110,7 +111,7 @@ object CallOverridesJson:
     decodeBlock(value, argIndex)
 
   private def unsupported(name: String): JsonRpcError =
-    JsonRpcError.LogicError(s"""block override "$name" is not supported for this RPC method""")
+    JsonRpcError.InvalidParams(s"""block override "$name" is not supported for this RPC method""")
 
   // ---------------------------------------------------------------------------------------------
   // the objects

@@ -96,6 +96,11 @@ abstract class BaseNode extends Node:
     // A static node or bootnode that is not on the enabled node allowlist refuses the start too (spec 030 FR-053),
     // before any listener or the P2P server starts.
     StdNode.failIfRefused(nodeAllowlistStore)
+    // The history policy (spec 018 C9 decision 3, Bc-B1): a refused policy, or one this datadir cannot keep, refuses the
+    // start here, before the metrics listener, any start-up repair or store writer, P2P and the RPC servers. Only the
+    // datadir's open and AppState reads have happened. On a start, the cutoff is recorded here, before the stored-body
+    // repair and the chain import, which read the floor.
+    checkHistoryAtStart()
 
     // Phase -1 (spec 030 FR-010): every TLS listener's material is validated before the first port binds. The first
     // failure is the refusal, so a listener never comes up half-configured next to one that did.
@@ -126,6 +131,7 @@ abstract class BaseNode extends Node:
     )
     loadGenesisData()
     repairStoredBodies() // after genesis is loaded, before the sync controller reads the backfill cursors
+    deriveHistoryRange() // after the body repair (it may lower the body cursor), before P2P and RPC read the range
     importChainData() // Must complete before APIs so queries return chain data
     refuseRegularSyncWithNoStateOnTheGuard() // after the genesis and a chain file: what they leave is what syncs
     tuiStarted(StartupPhase.Storage)
@@ -1073,6 +1079,33 @@ abstract class BaseNode extends Node:
             )
       }
 
+  /** `fukuii.history.chain`, resolved against this node's chain: a refusal is thrown as the start-up refusal
+    * ([[StdNode.startupRefusal]]), so the caller reports one line and exits 1.
+    */
+  def checkHistoryAtStart(): Unit =
+    // spec 018 C9 d10: the transaction-index window, before any writer of bodies runs
+    storagesInstance.storages.appStateStorage.setTxIndexWindow(historySettings.transactions)
+    StdNode
+      .historyRefusal(
+        instanceConfig.config,
+        instanceConfig.blockchains.network,
+        blockchainConfig,
+        storagesInstance.storages.appStateStorage,
+        n => blockchainReader.getBlockHeaderByNumber(n),
+        fullSyncCertain = StdNode.fullSyncCertain(
+          syncConfig.doSnapSync,
+          checkpointImport = syncConfig.checkpointSyncFile.isDefined || syncConfig.checkpointSyncUrl.isDefined
+        )
+      )
+      .foreach(message => throw StdNode.startupRefusal(message))
+
+  /** Spec 018 C9 d6: the held range of history, derived once at start from what the datadir recorded, and held for the
+    * Status and BlockRangeUpdate sends and the range methods of JSON-RPC. After [[repairStoredBodies]], which may lower
+    * the body cursor; before the P2P server and the RPC servers start.
+    */
+  def deriveHistoryRange(): Unit =
+    storagesInstance.storages.appStateStorage.historyRange.deriveAtStart()
+
   def fixDatabase(): Unit =
     val bestBlockInfo = storagesInstance.storages.appStateStorage.getBestBlockInfo()
     if bestBlockInfo.hash == ByteString.empty && bestBlockInfo.number > 0 then
@@ -1156,6 +1189,40 @@ object StdNode:
     */
   private[nodebuilder] def repairsAtStart(holdsStateInPlace: Boolean)(onUnified: () => Unit, onHash: () => Unit): Unit =
     if holdsStateInPlace then onUnified() else onHash()
+
+  /** The history policy's start-up check (spec 018 C9 decision 3): the refusal's message, or None after recording the
+    * configured cutoff (cursors raised in the same synced write) and logging its WARNs. A missing `history.chain` key
+    * is `none`.
+    */
+  def historyRefusal(
+      config: com.typesafe.config.Config,
+      network: String,
+      chain: com.chipprbots.ethereum.utils.BlockchainConfig,
+      appState: AppStateStorage,
+      canonicalHeader: BigInt => Option[com.chipprbots.ethereum.domain.BlockHeader],
+      fullSyncCertain: Boolean,
+      nowSeconds: Long = System.currentTimeMillis() / 1000
+  ): Option[String] =
+    import com.chipprbots.ethereum.db.storage.history.HistoryPolicy
+    import com.chipprbots.ethereum.db.storage.history.HistoryStartup
+    val raw = if config.hasPath("history.chain") then config.getString("history.chain") else "none"
+    HistoryPolicy.of(raw, network, chain) match
+      case Left(why) => Some(s"Refusing to start: $why")
+      case Right(policy) =>
+        val facts = HistoryStartup.factsOf(
+          appState,
+          canonicalHeader,
+          fullSyncCertain = fullSyncCertain,
+          proofOfStake = chain.terminalTotalDifficulty.isDefined,
+          nowSeconds = nowSeconds,
+          namedPoints = chain.historyPoints.toSeq.sortBy(_._2.number).map(_._1)
+        )
+        HistoryStartup.run(policy, appState, facts)
+
+  /** Whether this node is certain to sync from genesis, so that `pivot` has no pivot (spec 018 C9 d1a): SNAP off and no
+    * checkpoint import configured (an import records its block as the pivot).
+    */
+  def fullSyncCertain(doSnapSync: Boolean, checkpointImport: Boolean): Boolean = !doSnapSync && !checkpointImport
 
   /** The refusal to start, for the caller (`Fukuii.run`, or one instance of the multi-instance runtime) to report. */
   def startupRefusal(message: String): EngineApiStartupRefusal = new EngineApiStartupRefusal(message)

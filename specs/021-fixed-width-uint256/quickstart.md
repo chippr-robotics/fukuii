@@ -20,7 +20,7 @@ from this host are marked **VERIFY** and are checked the first time they run.*
 | # | Prerequisite | Needed by | State (2026-11-07) |
 |---|---|---|---|
 | P-1 | A frozen post-Amsterdam ETH range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia (spec 020 F-13). Freeze it by spec 020 R-4 (stop the unit, copy the datadir, fetch `debug_getRawBlock` for H+1…H+N; never `admin_exportChain`). N = 2,000, with at least 200 blocks of ≥ 30 Mgas | GT-3 row 5, GT-4 | to do before S1's GT-3 |
-| P-2 | A Mordor export, blocks 0 to ≥ 10,000,000: `java -jar <jar> mordor export mordor-0-10000000.rlp.gz 0 10000000`, on the **stopped** Mordor node | GT-3 row 9 | to do before S1's GT-3 |
+| P-2 | A **fukuii** Mordor export, blocks 0 to ≥ 10,000,000, made by `mordor export` from a fukuii datadir that holds the range: core-geth's blocks prove nothing about fukuii, so another client's raw blocks never stand in for it *(user decision, 2026-12-01, B-047)*. No such datadir exists (every fukuii Mordor datadir is SNAP or checkpoint synced), so: (1) pull blocks 0–10,000,000 from the core-geth Mordor node with `debug_getRawBlock`, as **input only**; (2) strict-import them with **jar A** (the pre-S1 tree) into a fresh datadir, which executes every block; (3) `java -jar <jarA> mordor export mordor-0-10000000.rlp.gz 0 10000000` from that datadir. The export must be byte-identical to the input, and the hashes at the fork blocks and at 10,000,000 must match the core-geth node's. Its SHA-256 goes on B-047. Step 2 is row 9's jar-A leg, run with `differential.sh`'s flags (§5.3), so its `[IMPORT-TIMING]` is recorded. It runs after P-6 step 1 (B-046) frees the disk | GT-3 row 9 | to do before S1's GT-3 |
 | P-3 | The ETC mainnet chain file at `~/fukuii-artifacts/etc-0-5100000.rlp.gz` on `fukuii-fc`, SHA-256 `8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8`; on the NFS share later. Runs read this copy only, never a path in a node's tree. Check it before each run: `sha256sum ~/fukuii-artifacts/etc-0-5100000.rlp.gz` | GT-3 row 10 | **present** |
 | P-4 | Trace fixture blocks: the last 64 blocks of each fixed range, with state retained in the differential's final datadir. **VERIFY** the pruning window; if it is shorter, use the last N blocks it does retain | GT-4 §5.2 | checked at S0's baseline run |
 | P-5 | Jars: A = the tree before the slice; B = the slice's tip. `sbt assembly`, nodes stopped | GT-3, GT-4 | per slice |
@@ -48,18 +48,23 @@ sbt "testOnly *UInt256Spec *UInt256RlpEncodingSpec *TimestampUnsignedSpec"
 
 **Expected output.**
 - One line per operation: `op=<name> cases=<n> seed=<hex> diffs=0`.
-- The named rows E, C, P and L, each listed as passed.
+- The named rows E (E10 split into E10a and E10b), C, P and L (L01–L12), each listed as passed.
 - At the end, `0 differences`.
 
 A single difference fails the suite. Its line prints the seed and the operands as hex, so it can be replayed exactly
 (fixed seeds, shrinking off).
 
 **Exclusions** (the suite prints them):
-- `<<`, `>>` and `sshift` are compared on shifts 0–255;
+- `<<`, `>>` and `sshift` above 255 are compared against the oracle wrapped with the EIP-145 guard (s ≥ 256 → `Zero`,
+  or the sign fill for `sshift`), on full-word shift generators; E29 and E30 are no longer exclusions (RP-2,
+  research R-12);
 - `apply` of more than 32 bytes is compared as "both throw".
 
 **Coverage of the kernels** (research §B row 2; the target is 100% of statements and branches, including Algorithm
-D's add-back):
+D's add-back and L12's r̂ ≥ 2⁶⁴ stop). The measurement comes from the fast suite plus the named rows, because CI's
+Coverage job excludes `DifferentialTest`, and the allocation budgets (`AllocationTest`) are excluded there too, since
+scoverage's probes allocate (RP-2, T039). A local `sbt coverage test` has no such exclusion: after T035, run it as
+`sbt coverage "test -- -l AllocationTest"`:
 
 ```bash
 sbt "coverage; testOnly *UInt256DifferentialSpec *UInt256Spec; coverageReport"
@@ -74,6 +79,10 @@ for c in target/scala-3.9.0/classes/com/chipprbots/ethereum/domain/UInt256*.clas
 done
 # from S3, also vm/Stack*.class and the arithmetic opcode classes (vm/ADD$.class … vm/CLZ$.class)
 ```
+
+From S1 the scripted form is `scripts/spec021/check_no_closures.sh` (T031), which also finds lazy-val members and
+covers `UInt256$*.class` and `UInt256$package*.class` (T037, RP-2). Run it on uninstrumented classes only, never after
+`sbt coverage`.
 
 **DifferentialTest tag.** The full suite is excluded from `testEssential` and `testStandard` by `-l DifferentialTest`
 in their aliases. CI runs it as a step nightly and on PRs that touch `domain/UInt256*` or `vm/`. **VERIFY at S1** that
@@ -145,6 +154,11 @@ sbt "testOnly *TraceGoldenSpec"          # structLog (memory capture off AND on)
                                          # RETURNDATACOPY overflow, CREATE initcode limit and preflight OOG, the EIP-8037
                                          # shortfall, a CALL that fails without revert and one that reverts)
 ```
+
+*(RP-2, 2026-12-01.)* RP-2 added S0-level rows that land in S1's tests-first commit and then join this list unchanged:
+F08 (SHL, SHR and SAR opcodes on every shift), F09 (EXP gas across the ETC eras) and P23 in `EtcOpCodeEdgeRowsSpec`;
+F08, L10's opcode half and P25 in `OpCodeEdgeRowsSpec`; P17 in `UInt256GoldenBytesSpec`. The trace goldens' baseline
+is b864d46f1c (B-609), and the security forward-port's regression specs (plan S0) are pins too.
 
 **Expected**: green at S0's tip, then green with **no change to any expected value** at every later slice. A diff to
 a golden file in a slice PR fails review by definition (S2, DC-8).
@@ -248,7 +262,8 @@ jfr view allocation-by-class /tmp/021-trace-s<k>.jfr | head -30
 ```
 
 **Record** allocation per traced block, p50 and p99 seconds per block, and the `BigInteger` samples on the arithmetic
-path (§B row 6). From S2 on, the structLog stack is rendered by `toHexQuantity`, and the S0 trace goldens prove the
+path (§B row 6). Both jars are built from trees that contain b864d46f1c (B-609), so the new tracer work (cumulative
+storage, `returnData`) is not counted in the before/after difference (RP-2). From S2 on, the structLog stack is rendered by `toHexQuantity`, and the S0 trace goldens prove the
 output is unchanged.
 
 ### 5.3 `[IMPORT-TIMING]` and S8
@@ -279,7 +294,7 @@ The differential runs in §4 already log `[IMPORT-TIMING]`. Follow spec 020 R-4:
 | Slice | Before code | At the end |
 |---|---|---|
 | S0 | RP-1 signed (incl. F01–F07) | §3 green (the O and F rows, the opcode-table golden, the trace goldens); §5 baseline rows recorded (A = S0 tip), including row 10's wall time |
-| S1 | RP-2 signed; P-6 done, including its clean jar-A run of row 10b | §1, §2 (full, 0 differences, coverage, javap), §3 unchanged, §4 all rows including 10b, §5 recorded; `testEssential` once; the release rule in force until S2 lands |
+| S1 | RP-2 signed (re-sign of the applied changes); P-6 done, including its clean jar-A run of row 10b | §1, §2 (full, 0 differences, coverage, javap), §3 unchanged, §4 all rows including 10b, §5 recorded; `testEssential` once; the release rule in force until S2 lands |
 | S2 | RP-3 signed | §1 (the check now includes the opcode fence), §2, §3 unchanged, §4 including 10b, §5 with **S8 judged** on Mordor and the ETC head window; `testEssential` once |
 | S3 | RP-4 signed | §1, §2 (+ the stack-vs-value kernel differential), §3 unchanged (trace goldens, F06), §4 all rows including 10b, §5 (SC-003, **S8 re-judged**); `testEssential` once |
 | S4 | RP-5 signed | §1, §2 (the UInt256 suites still green), **§2b** (memory differential, full, 0 differences; the heap bounds), §3 unchanged (trace goldens with memory capture), §4 all rows including 10b, §5 (**S8 re-judged**; memory share, §B rows 6 and 12); `testEssential` once |

@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.NetworkType
 
 class BaseFeeCalculatorSpec
     extends AnyFlatSpec
@@ -20,10 +21,13 @@ class BaseFeeCalculatorSpec
     with com.chipprbots.ethereum.TestInstanceConfigProvider
     with ParallelTestExecution:
 
+  // ETH London: the only fee market with a computed base fee since spec 032 T060 retired ETC's Olympia (ETC's Olympia
+  // Zero pins it at 0). The name is kept from the Olympia-era spec.
   val olympiaBlock: BigInt = 10
 
   val config: BlockchainConfig = blockchainConfig
-    .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = olympiaBlock))
+    .copy(networkType = NetworkType.ETH)
+    .withUpdatedForkBlocks(_.copy(londonBlockNumber = olympiaBlock))
     .copy(baseFeeFloor = BaseFeeCalculator.InitialBaseFee)
 
   // ETH / Hive config: baseFeeFloor = 0 (Big0). This is the regime where the EIP-1559
@@ -32,7 +36,8 @@ class BaseFeeCalculatorSpec
   // bug shows, masking it. With floor = 0 the raw 1/8 delta can integer-floor to 0 and
   // must HOLD the base fee, exactly as go-ethereum CalcBaseFee does.
   val configFloorZero: BlockchainConfig = blockchainConfig
-    .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = olympiaBlock))
+    .copy(networkType = NetworkType.ETH)
+    .withUpdatedForkBlocks(_.copy(londonBlockNumber = olympiaBlock))
     .copy(baseFeeFloor = BigInt(0))
 
   def makeHeader(
@@ -51,7 +56,7 @@ class BaseFeeCalculatorSpec
       extraFields = extraFields
     )
 
-  "BaseFeeCalculator" should "return initial baseFee (1 gwei) when parent is pre-Olympia" taggedAs (
+  "BaseFeeCalculator" should "return initial baseFee (1 gwei) when parent is before the fee market" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
@@ -223,11 +228,11 @@ class BaseFeeCalculatorSpec
     result shouldBe BigInt(875000000)
   }
 
-  it should "suppress the fee market (return InitialBaseFee) when parent is pre-Olympia under baseFeeFloor=0" taggedAs (
+  it should "suppress the fee market (return InitialBaseFee) when parent is before the fee market under baseFeeFloor=0" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
-    // parent.number = olympiaBlock - 1 => pre-activation: calc returns InitialBaseFee regardless of floor.
+    // parent.number = olympiaBlock - 1 => before London: calc returns InitialBaseFee regardless of floor.
     val parent = makeHeader(
       number = olympiaBlock - 1,
       gasLimit = hiveGasLimit,

@@ -64,7 +64,7 @@ services:
     container_name: lighthouse-sepolia
     restart: unless-stopped
     ports:
-      - "5052:5052"
+      - "127.0.0.1:5052:5052"  # Beacon API: loopback only
       - "5054:5054"   # Prometheus metrics
       - "9100:9000/tcp"
       - "9100:9000/udp"

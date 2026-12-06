@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.blockchain.checkpoint
 
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.concurrent.atomic.AtomicLong
 
 import cats.implicits.*
 
@@ -13,6 +14,8 @@ import com.monovore.decline.Opts
 import com.chipprbots.ethereum.db.components.RocksDbDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.components.Storages.DefaultStorages
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.nodebuilder.PruningConfigBuilder
@@ -88,11 +91,29 @@ object CheckpointCli extends Logger:
         runExport(args) match
           case Right(r) =>
             log.info(
-              s"Exported block ${r.blockNumber} (nodes=${r.nodesExported}, bytecodes=${r.bytecodesExported}, elapsed=${r.elapsedMs / 1000}s)"
+              s"Exported block ${r.blockNumber} (nodes=${r.nodesExported}, bytecodes=${r.bytecodesExported}, " +
+                s"elapsed=${r.elapsedMs / 1000}s, reverseIndexBytes=${indexBytesBuilt.get})"
             )
           case Left(err) =>
             log.error(s"Export failed: $err")
             sys.exit(1)
+
+  /** The reverse index bound the offline export runs with: a quarter of the heap, at most 2 GiB. The command runs with
+    * the node stopped and one reader, so it may hold what a node serving many readers must not. A node's own bound is
+    * its config's (`min(state.overlay.max-bytes / 2, 64 MiB)`) and is not changed by this.
+    */
+  private[checkpoint] def exportIndexBytesCap(maxMemory: Long): Long = (maxMemory / 4).min(MaxExportIndexBytes)
+  private val MaxExportIndexBytes: Long = 2L * 1024 * 1024 * 1024
+
+  /** `settings` as the export runs them: the one bound raised, nothing else. */
+  private[checkpoint] def exportCommitSettings(
+      settings: PathStateStorage.CommitSettings,
+      maxMemory: Long
+  ): PathStateStorage.CommitSettings =
+    settings.copy(maxReverseIndexBytes = exportIndexBytesCap(maxMemory).max(settings.maxReverseIndexBytes))
+
+  /** The size of the largest reverse index the export built: what the live gate reads to size the bound. */
+  private val indexBytesBuilt = new AtomicLong(0L)
 
   private def runExport(args: ExportArgs): Either[CheckpointExporter.ExportError, CheckpointExporter.ExportResult] =
     val builder = new ExportBuilder
@@ -146,6 +167,19 @@ object CheckpointCli extends Logger:
         with Storages.DefaultStorages
         with InstanceConfigProvider:
         override def instanceConfig: InstanceConfig = Config
+        override protected def stateSettings(
+            settings: PathStateStorage.CommitSettings
+        ): PathStateStorage.CommitSettings =
+          val raised = exportCommitSettings(settings, Runtime.getRuntime.maxMemory)
+          log.info(
+            s"Reverse index bound for this export: ${raised.maxReverseIndexBytes} bytes " +
+              s"(the node's own: ${settings.maxReverseIndexBytes})"
+          )
+          raised
+        override protected def stateObserver: PathStateStorage.CommitObserver = new PathStateStorage.CommitObserver:
+          override def indexBuilt(bytes: Long): Unit =
+            indexBytesBuilt.accumulateAndGet(bytes, Math.max)
+            StateMetrics.indexBuilt(bytes)
       // The layout guard, as a node asks it (spec 018 data-model 5.3): an export read from the state store the
       // directory does not hold would be an empty archive, or a wrong one. The guard's value is the one these
       // storages are built with.

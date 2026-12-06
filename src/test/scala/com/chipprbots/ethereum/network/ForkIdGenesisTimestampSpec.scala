@@ -37,9 +37,8 @@ class ForkIdGenesisTimestampSpec extends AnyWordSpec with Matchers:
   private def confWithForksAt(first: Long, second: Long): BlockchainConfig =
     val hive = blockchains.blockchains("hive")
     hive.copy(
-      // Olympia at 0 keeps gatherBlockForks empty: the shipped sentinel would otherwise be
-      // re-appended as a pending block fork and halt accumulation before any timestamp.
-      forkBlockNumbers = hive.forkBlockNumbers.copy(olympiaBlockNumber = 0),
+      // London at 0 (as fukuii.sh maps HIVE_FORK_LONDON=0) keeps gatherBlockForks empty.
+      forkBlockNumbers = hive.forkBlockNumbers.copy(londonBlockNumber = 0),
       forkTimestamps = hive.forkTimestamps.copy(
         shanghaiTimestamp = Some(first),
         cancunTimestamp = Some(second),

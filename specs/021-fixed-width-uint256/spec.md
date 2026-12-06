@@ -10,6 +10,8 @@ scheduled behind a storage gate. GT-1 reported 2026-11-06, and the Clarification
 interpreter design (fixed-width type plus an in-place word stack). The Gates and Design constraints sections are
 binding on the implementation.
 
+**In flight**: cloud-dc960fdc (B-049): RP-2 signed 2026-12-01; S1 next (tests first), its swap gated on P-6 (B-046) and P-2 (B-047)
+
 **Release**: 0.14.0 (moved out of 0.13.0 on 2026-11-26 at the user's decision: 86 of 104 tasks are open, and the S1 swap waits on T008, T022 and the B-046/B-047 datasets, whose planned stops follow the spec 018 live gates). The S1 pre-swap tests (T023–T031) merged in #2129.
 
 **Sequence**: after spec 020 (Scala 3.9 LTS toolchain), in parallel with spec 017 (they touch different packages:
@@ -49,7 +51,9 @@ stable client is to build correctly." One code path for both chains, and the end
 - Q (D2): the `<<`, `>>` and `sshift` members truncate the shift amount to 31 or 32 bits and can exhaust memory or
   throw. → A: The new members implement **EVM semantics for every shift amount**. GT-2 compares the members with the
   oracle on shifts 0–255 only, where the oracle is defined, and compares the opcode wrappers (SHL, SHR, SAR) on every
-  shift. Cases E29 and E30 are recorded as unreachable from EVM paths.
+  shift. Cases E29 and E30 are recorded as unreachable from EVM paths. *(Amended at RP-2, 2026-12-01: above 255 the
+  members are compared against the oracle wrapped with the EIP-145 guard, so E29 and E30 are no longer exclusions;
+  rows L10 and F08 implement the comparison (research R-12).)*
 - Q (D3): building a value from more than 32 bytes throws. → A: **Keep it.** It is input validation, not arithmetic.
 - Q (D4, OQ-4): what happens to the stack's representation? → A: It is **in scope** as part of the word stack. Its
   design constraints come from GT-1 part A §6 (DC-8).
@@ -66,7 +70,10 @@ precompiles and ETC. Both read code only; nothing was run.
 - **Part A:** 139 entries: 48 change representation only, 41 keep a conversion, 50 are semantic hazards. The **62-row
   edge-case table** becomes GT-2's named cases. No existing departure from the EVM rules was found on any reachable input.
 - **Part B:** 112 conversion sites in `src/main`: 30 change representation only, 77 `uint256ToBigInt` conversions stay
-  (59 of them per opcode), and 5 are hazards (masking, in `ledger/`). `long2UInt256` and `byte2UInt256` have no callers.
+  (59 of them per opcode), and 5 are hazards (masking, in `ledger/`). *(Part B refresh, entered at RP-2 on
+  2026-12-01: the per-opcode set is 81 on all chains, 69 on ETC at Olympia and 60 on ETC today, and S8's exposure is
+  the ETC figure; SSTORE converts 9–11 times per executed SSTORE at Phoenix and later, 6 before (research R-8,
+  R-14).)* `long2UInt256` and `byte2UInt256` have no callers.
   Tests rely on 709 `int2UInt256` sites and on cooperative `equals`.
   - The hot-path T-005 list, in order:
     1. `calcMemCost` (16 sites; size sums must stay unbounded)
@@ -141,6 +148,16 @@ target is "one small flat object per result, no `BigInteger` on the path".
 - **NG-6 Precompile internals.** `PrecompiledContracts` (ecrecover, modexp, BN254, BLS12-381, KZG) keep their current
   libraries; only their `UInt256` inputs/outputs change representation.
 
+### Routed outside 021 *(RP-2, 2026-12-01)*
+
+Flag-only items the RP-2 reviews found. They are not 021 tasks, and no 021 slice changes them.
+- **`UInt256RLPImplicits`' unused decoders** (`rlp/UInt256RLPImplicits.scala` lines 14 and 17–18,
+  `RLPValue(b) => UInt256(b)`): no `src/main` caller (GT-1 part B §4c), and they would accept non-canonical input if
+  anything started calling them. They need a `dead-code-review` verdict (forge).
+- **P21's strictness question**: P21 pins today's lenient `Account` decode of nonce and balance. geth's RLP decoder
+  rejects a uint256 with a leading zero or more than 32 bytes. Whether SNAP and state decoding should do the same is a
+  separate item for herald and vault (beacon).
+
 ## Gates *(mandatory; nothing past them proceeds until they pass)*
 
 **GT-1 — Impact analysis (`beacon` and `forge`, before any code).** *(Reported 2026-11-06; see Clarifications,
@@ -158,7 +175,9 @@ the current `BigInt`-backed implementation as the oracle, for every operation, o
 indices 0..40; divisors and moduli of 0 and 1; the full GT-1 edge-case table. At least 10⁷ generated cases per
 operation plus the table, in CI as a tagged suite. Zero differences, or the spec stops. *(Clarified 2026-11-07, D1 and
 D2.)* `/` is retired, so it has no case. The shift members are compared with the oracle on shifts 0–255, and the opcode
-wrappers on every shift. Inputs where the oracle throws are excluded, and each exclusion is named. The table is GT-1's
+wrappers on every shift. Inputs where the oracle throws are excluded, and each exclusion is named. *(RP-2,
+2026-12-01: above 255 the shift members are compared against the EIP-145-guarded oracle, research R-12.)* The
+table is GT-1's
 62 rows plus part B's conversion rows, and every word satisfies `toBigInt.signum >= 0` and `bitLength <= 256` (S1).
 
 **GT-3 — Consensus oracles (before merge).** ethereum/tests (GeneralStateTests and VMTests) on both chains, the EEST
@@ -205,13 +224,19 @@ the tracers keep `BigInt` legitimately and are out of the check's scope. Spec 01
 spec's own script until 017's DC-15 tooling exists.
 
 **DC-4 — Scala 3 at the type.** Written on the spec 020 toolchain: an opaque type over the limb class is **not** used
-(it would still allocate and would hide the class from JFR); instead a `final class` with `inline` accessors, `given`
-`Ordering`, `CanEqual` derivation, and `Numeric`-free arithmetic. No reflection, no exceptions on the arithmetic path
+(it would still allocate and would hide the class from JFR); instead a `final class` over four `Long` limbs with
+`inline` kernels and plain `private[ethereum] val` limbs, and `Numeric`-free arithmetic. The unsigned `Ordering` is
+supplied by `Ordered[UInt256]` through `Ordering.ordered`. A `given Ordering` and `derives CanEqual` are added only if
+`javap` on `UInt256$.class` shows no `$lzy` or `$lzyINIT` member and no LambdaMetafactory site (research R-16).
+`derives CanEqual` is inert (no `strictEquality`) and is dropped if it fails that check. *(Amended at RP-2,
+2026-12-01, mithril C1; it said "`given` `Ordering`, `CanEqual` derivation".)* No reflection, no exceptions on the
+arithmetic path
 (G-4). `hashCode`/`equals` are value-based over the four limbs and consistent with the current ones wherever
 `UInt256` is a `Map` key.
 
 **DC-5 — Guest-compilable.** The type and its operations are inside spec 019's bounded subset by construction: no
-`BigInt`, no exceptions, fixed-size arrays only, no closures capturing mutable state. Spec 019's subset checker (its
+`BigInt`, no exceptions, fixed-size arrays only, no closures capturing mutable state (checked as: no
+`LambdaMetafactory` call sites in `UInt256*`, T031). Spec 019's subset checker (its
 DC-8) runs over `domain/UInt256` once it exists.
 
 **DC-6 — Measured on the paths that matter.** GT-4's figures are taken on trace re-execution (the read path 018 Track R

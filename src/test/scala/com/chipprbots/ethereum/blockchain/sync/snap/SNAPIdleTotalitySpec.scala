@@ -16,6 +16,10 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeStats
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
+import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
+import com.chipprbots.ethereum.db.storage.history.HistoryIntent
+import com.chipprbots.ethereum.db.storage.history.HistoryPolicy
+import com.chipprbots.ethereum.db.storage.history.PivotCutoff
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.Tags.*
@@ -62,6 +66,9 @@ class SNAPIdleTotalitySpec
   private val hash = ByteString(Array.fill(32)(0x5a.toByte))
   private val root = SnapControllerFixture.Root
 
+  private val intentCutoff = HistoryCutoff(21, hash, anchored = true)
+  private val intentAnswers = testKit.createTestProbe[HistoryIntent.Recorded]()
+
   /** One sample per Command subtype (the same values as `SNAPSyncingDispatchTableSpec`). */
   private val samples: Seq[Command] = Seq(
     AccountRangeResponse(SNAP.AccountRange(BigInt(9101), Seq.empty, Seq.empty)),
@@ -77,6 +84,12 @@ class SNAPIdleTotalitySpec
     Start,
     CLPivotHint(hash, None),
     MinPivotBlock(BigInt(5)),
+    RecordHistoryCutoff(intentCutoff, intentAnswers.ref),
+    HistoryCutoffRecorded(HistoryIntent.Recorded(intentCutoff, "idle totality", None)),
+    HistoryHandOffDecided(
+      PivotCutoff.HandOff.Decided(PivotCutoff.HandOff.Key(hash, None, HistoryPolicy.Pivot), PivotCutoff.AtHandOff.Keep)
+    ),
+    HistoryHandOffWalkFailed(new RuntimeException("idle totality")),
     BootstrapComplete(None),
     PivotBootstrapFailed("idle totality"),
     RetrySnapSyncStart,
@@ -207,4 +220,21 @@ class SNAPIdleTotalitySpec
     it should title taggedAs UnitTest in {
       run(command) shouldBe expected(name)
     }
+  }
+
+  // spec 018 C9 d5 (a): an intent before SNAP starts has no chain downloader to go to (none is storing), so the sync
+  // writes it and answers; the answer to an intent `idle` never sent is dropped and changes nothing
+  it should "write a history intent that comes before SNAP starts, and answer it" taggedAs UnitTest in {
+    val f = new SnapControllerFixture(testKit)
+    f.storeGenesis()
+    val snap = f.spawnController(SNAPSyncConfig())
+    f.status(snap) shouldBe SyncProtocol.Status.NotSyncing
+    val answers = testKit.createTestProbe[HistoryIntent.Recorded]()
+    snap ! RecordHistoryCutoff(intentCutoff, answers.ref)
+    answers.expectMessage(HistoryIntent.Recorded(intentCutoff, "snap-sync", None))
+    f.appStateStorage.getHistoryCutoff() shouldBe Some(intentCutoff)
+    snap ! HistoryCutoffRecorded(HistoryIntent.Recorded(HistoryCutoff(31, hash, anchored = true), "other", None))
+    f.status(snap) shouldBe SyncProtocol.Status.NotSyncing
+    f.appStateStorage.getHistoryCutoff() shouldBe Some(intentCutoff)
+    testKit.stop(snap)
   }

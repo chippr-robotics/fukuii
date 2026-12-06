@@ -5,7 +5,7 @@ routing rules (CLAUDE.md "Specialist subagents" section) plus the
 is built from the candidate directory.
 
   python3 -I .claude/skills/fukuii-sprint-retro/scripts/make_router.py \
-      --agents .claude/evals/runs/0.12.1/r1/B > .claude/evals/runs/0.12.1/r1/B/router.md
+      --agents $RUNS/0.12.1/r1/B > $RUNS/0.12.1/r1/B/router.md
 """
 import argparse, glob, os, re
 

@@ -64,7 +64,7 @@ object TuiFixtures:
   private val GiB: Double = 1024.0 * 1024 * 1024
 
   /** ETC mainnet's block-number forks (core-geth `params/config_classic.go`, as `MilestoneLogSpec` has them); the
-    * ETH-only forks and Olympia are not scheduled.
+    * ETH-only forks are not scheduled, nor are the forks after Spiral (spec 032; the empty `etcForkSchedule`).
     */
   val etcForks: ForkBlockNumbers = ForkBlockNumbers(
     frontierBlockNumber = 0,
@@ -89,8 +89,7 @@ object TuiFixtures:
     magnetoBlockNumber = 13_189_133,
     berlinBlockNumber = Long.MaxValue,
     mystiqueBlockNumber = 14_525_000,
-    spiralBlockNumber = 19_250_000,
-    olympiaBlockNumber = Long.MaxValue
+    spiralBlockNumber = 19_250_000
   )
 
   /** Mordor's block-number forks (core-geth `params/config_mordor.go`). */

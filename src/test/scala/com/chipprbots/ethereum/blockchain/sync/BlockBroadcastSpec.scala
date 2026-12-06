@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.PeerListSupportNg.PeerWithInfo
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast.BlockToBroadcast
+import com.chipprbots.ethereum.db.storage.history.HistoryRange
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -393,7 +394,7 @@ class BlockBroadcastSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike 
     networkPeerManagerProbe.expectNoMessage()
 
     // proof of stake: nothing of this
-    val onStake = new BlockBroadcast(networkPeerManagerProbe.ref, isPoWChain = false)
+    val onStake = new BlockBroadcast(networkPeerManagerProbe.ref, () => HistoryRange.Full, isPoWChain = false)
     onStake.broadcastBlock(BlockToBroadcast(block, ourChainWeight), peers)
     networkPeerManagerProbe.expectNoMessage()
 
@@ -693,7 +694,7 @@ class BlockBroadcastSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike 
     // Both PoW and PoS configurations must send NewBlock to ETH68 peers
     for isPoW <- Seq(true, false) do
       val pm: TestProbe = TestProbe()(using testKit.system.classicSystem)
-      val bb = new BlockBroadcast(pm.ref, isPoWChain = isPoW)
+      val bb = new BlockBroadcast(pm.ref, () => HistoryRange.Full, isPoWChain = isPoW)
 
       val blockHeader: BlockHeader = Fixtures.Blocks.Block3125369.header.copy(number = BlockNumber(1001))
       val ourWeight: ChainWeight = ChainWeight.totalDifficultyOnly(BigInt(99999))
@@ -920,7 +921,7 @@ class BlockBroadcastSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike 
   class TestSetup(implicit system: org.apache.pekko.actor.ActorSystem):
     val networkPeerManagerProbe: TestProbe = TestProbe()
 
-    val blockBroadcast = new BlockBroadcast(networkPeerManagerProbe.ref, isPoWChain = true)
+    val blockBroadcast = new BlockBroadcast(networkPeerManagerProbe.ref, () => HistoryRange.Full, isPoWChain = true)
 
     val baseBlockHeader = Fixtures.Blocks.Block3125369.header
 
@@ -963,4 +964,5 @@ class BlockBroadcastSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike 
 
   /** Same as TestSetup but with isPoWChain=false (PoS / ETH / Sepolia). */
   class PoSTestSetup(implicit system: org.apache.pekko.actor.ActorSystem) extends TestSetup:
-    override val blockBroadcast = new BlockBroadcast(networkPeerManagerProbe.ref, isPoWChain = false)
+    override val blockBroadcast =
+      new BlockBroadcast(networkPeerManagerProbe.ref, () => HistoryRange.Full, isPoWChain = false)

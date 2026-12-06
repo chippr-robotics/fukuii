@@ -3,14 +3,16 @@
 history-free snapshot of the repo at the task's base commit.
 
   python3 -I .claude/skills/fukuii-sprint-retro/scripts/run_trial.py \
-      --task .claude/evals/suites/0.12.1/tasks/diagnose-1733.json \
-      --agent-file .claude/evals/runs/0.12.1/r1/A/forge.md \
-      --arm A --rep 1 --out .claude/evals/runs/0.12.1/r1
+      --task $FUKUII_EVALS_DIR/suites/0.12.1/tasks/diagnose-1733.json \
+      --agent-file $RUNS/0.12.1/r1/A/forge.md \
+      --arm A --rep 1 --out $RUNS/0.12.1/r1
 
 Writes <out>/trials/<task-id>.<arm>.<rep>.json (the record score.py reads) and
 <out>/transcripts/<task-id>.<arm>.<rep>.jsonl. The snapshot carries no git
 history, so the agent cannot read the fix out of a later commit, and
-.claude/evals/ is removed from it, so it cannot read a gold answer either.
+.claude/evals/ is removed from it if present. The eval suites (gold answers) live in the PRIVATE repo
+(chippr-tf-modules evals/fukuii/, $FUKUII_EVALS_DIR), and $RUNS must be OUTSIDE that clone and outside this one
+(default ~/.cache/fukuii-evals/runs) so a trial cannot walk up from its snapshot into the gold.
 """
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time
 
@@ -61,6 +63,8 @@ def snapshot(repo, sha, dest):
     if arch.returncode:
         sys.exit(arch.stderr.decode())
     sh(["tar", "-x", "-C", dest], inp=arch.stdout)
+    # Old commits still carry .claude/evals/ (it was removed from the tree, not from history, B-599): a snapshot of
+    # a base_sha from before that must never contain eval data.
     shutil.rmtree(os.path.join(dest, ".claude", "evals"), ignore_errors=True)
     g = ["git", "-c", "user.name=trial", "-c", "user.email=trial@localhost"]
     sh(g + ["init", "-q"], cwd=dest)
@@ -80,6 +84,13 @@ def main():
     a = ap.parse_args()
 
     repo = sh(["git", "rev-parse", "--show-toplevel"]).stdout.decode().strip()
+    top = repo
+    if top and os.path.commonpath([os.path.abspath(a.out), top]) == top:
+        sys.exit(f"--out {os.path.abspath(a.out)} is inside the repository {top}: keep trial runs in $RUNS "
+                 "(default ~/.cache/fukuii-evals/runs), outside every clone")
+    if not os.path.exists(a.task):
+        sys.exit(f"--task {a.task} not found: the suites live in $FUKUII_EVALS_DIR "
+                 "(evals/fukuii of a chippr-tf-modules clone); set it, never copy them into this repository")
     task = json.load(open(a.task))
     exp = task.get("expected", {})
     agent_text = open(a.agent_file).read()

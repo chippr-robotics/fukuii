@@ -1,5 +1,10 @@
 package com.chipprbots.ethereum.blockchain.sync
 
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
 import org.apache.pekko.actor.typed
 import org.apache.pekko.actor.typed.Behavior
 import org.apache.pekko.actor.typed.Scheduler
@@ -36,8 +41,8 @@ import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.rlp.encode
 import com.chipprbots.ethereum.rlp.rawDecode
+import com.chipprbots.ethereum.transactions.BlobCells
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
-import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransactionsResponse
 import com.chipprbots.ethereum.utils.ByteStringUtils
 
 /** BlockchainHost actor is in charge of replying to the peer's requests for blockchain data, which includes both node
@@ -68,6 +73,35 @@ object BlockchainHostActor:
     */
   private val MaxBlockAccessListsServe: Int = 1024
 
+  /** The peers with a parity `GetCells` queued or running: at most one each. Cleared when the task ends, however it
+    * ends, so a peer that disconnects leaves nothing behind.
+    */
+  private val parityPeers: java.util.Set[com.chipprbots.ethereum.network.PeerId] =
+    java.util.concurrent.ConcurrentHashMap.newKeySet[com.chipprbots.ethereum.network.PeerId]()
+
+  /** Where the KZG work of a `GetCells` runs: two daemon threads and 32 waiting requests, never the actor's dispatcher.
+    */
+  private val kzgExecutor: ThreadPoolExecutor =
+    val executor = new ThreadPoolExecutor(
+      2,
+      2,
+      30,
+      TimeUnit.SECONDS,
+      new ArrayBlockingQueue[Runnable](32),
+      (r: Runnable) =>
+        val t = new Thread(r, "host-cells-kzg")
+        t.setDaemon(true)
+        t
+    )
+    executor.allowCoreThreadTimeOut(true)
+    executor
+
+  /** go-ethereum `softResponseLimit`: about 2 MiB of cells in one `Cells` reply. */
+  private val CellsSoftLimitBytes: Int = 2 * 1024 * 1024
+
+  /** Most hashes one `GetCells` is answered for (go-ethereum `maxCellsServe`). */
+  private val MaxCellsServe: Int = 4096
+
   /** An EIP-8159 entry for a list this node does not hold: the RLP empty string, 0x80. */
   private val UnavailableBlockAccessList: RLPValue = RLPValue(Array.emptyByteArray)
 
@@ -83,6 +117,8 @@ object BlockchainHostActor:
     given ec: ExecutionContext = context.executionContext
     given timeout: Timeout = Timeout(3.seconds)
     given scheduler: Scheduler = context.system.scheduler
+    // The logger, taken here: an ask's callback runs off the actor thread, where `context` may not be used.
+    val log = context.log
 
     // Typed subscriber ref: PEA's Classic shell captures sender() as the subscriber. The adapter lifts
     // delivered PeerEvents into this behavior's Command, then routes them back through the Classic event bus.
@@ -91,36 +127,100 @@ object BlockchainHostActor:
 
     peerEventBusActor ! SubscribeCmd(MessageClassifier(requestMsgsCodes, PeerSelector.AllPeers), peerEventAdapter)
 
+    /** A peer's GetPooledTransactions is answered by the pool, which knows the peer's protocol version: from eth/72 on
+      * a blob tx is served without its blobs (EIP-8070).
+      */
     def handleGetPooledTransactions(
         txHashes: Seq[ByteString],
-        requestIdOpt: Option[BigInt],
+        requestId: BigInt,
         peerId: com.chipprbots.ethereum.network.PeerId
     ): Unit =
-      val hashSet = txHashes.toSet
+      pendingTransactionsManager ! PendingTransactionsManager.ServePooledTransactions(requestId, txHashes, peerId)
+
+    /** ETH72 GetCells (EIP-8070): the requested cells of the blob txs the pool holds, from their stored sidecars. As
+      * go-ethereum's answerGetCells: a tx this node holds no blobs of is left out of the reply, the rest keep their
+      * request order, and the mask is echoed. The reply stops after about 2 MiB of cells (go-ethereum
+      * `softResponseLimit / cell size`) and after [[MaxCellsServe]] hashes looked at, so one request cannot cost
+      * unbounded KZG work.
+      */
+    def handleGetCells(
+        requestId: BigInt,
+        hashes: Seq[ByteString],
+        mask: ByteString,
+        peerId: com.chipprbots.ethereum.network.PeerId
+    ): Unit =
       import org.apache.pekko.actor.typed.scaladsl.AskPattern.*
-      pendingTransactionsManager
-        .ask[PendingTransactionsResponse](ref => PendingTransactionsManager.GetPendingTransactionsReq(ref))
-        .foreach { response =>
-          val matchingTxs = response.pendingTransactions
-            .map(_.stx.tx)
-            .filter(tx => hashSet.contains(tx.hash.value))
-          // Include blob tx sidecar bytes for EIP-4844 network wrapping in PooledTransactions
-          val matchingBlobBytes = response.blobTxNetworkBytes.filter { case (hash, _) => hashSet.contains(hash) }
-          val responseMsg: MessageSerializable = requestIdOpt match
-            case Some(requestId) =>
-              ETHPackets.PooledTransactions(requestId, matchingTxs, blobTxRawBytes = matchingBlobBytes)
-            case None => ETHPackets.PooledTransactions(0, matchingTxs) // requestId=0 for no-requestId case
-          networkPeerManagerActor ! NetworkPeerManagerActor.SendMessageCmd(responseMsg, peerId)
-        }
+      val asked = hashes.take(MaxCellsServe)
+      if !BlobCells.wellFormed(mask) then
+        log.debug("HOST_CELLS: requestId={} has a {}-byte mask, answering with none", requestId, mask.length)
+        networkPeerManagerActor ! NetworkPeerManagerActor.SendMessageCmd(
+          ETHPackets.Cells(requestId, Seq.empty, Seq.empty, mask),
+          peerId
+        )
+      else
+        pendingTransactionsManager
+          .ask[PendingTransactionsManager.BlobSidecarsResponse](ref =>
+            PendingTransactionsManager.GetBlobSidecarsReq(asked, ref)
+          )
+          .foreach { response =>
+            def reply(answered: Seq[(ByteString, Seq[ByteString])]): Unit =
+              log.debug(
+                "HOST_CELLS: requestId={} requested={} returned={} cells={}",
+                requestId,
+                hashes.size,
+                answered.size,
+                answered.iterator.map(_._2.size).sum
+              )
+              networkPeerManagerActor ! NetworkPeerManagerActor.SendMessageCmd(
+                ETHPackets.Cells(requestId, answered.map(_._1), answered.map(_._2), mask),
+                peerId
+              )
+            val budget = CellsSoftLimitBytes / BlobCells.CellSize
+            if !BlobCells.needsParity(mask) then
+              // Data cells are slices of the blob, no KZG: answered here, whatever the executor below is busy with.
+              reply(BlobCells.answer(asked, response.networkForms, mask, budget))
+            else if !parityPeers.add(peerId) then
+              // One parity request per peer at a time: it is how a peer keeps the executor full.
+              log.debug("HOST_CELLS: peer {} already has a parity request queued, answering with none", peerId)
+              reply(Nil)
+            else
+              // Off the dispatcher: a parity cell is a KZG computation of its whole blob. The pool is bounded; a request
+              // it has no room for is answered with no cells, which asks nothing of the peer but to try later.
+              try
+                kzgExecutor.execute { () =>
+                  try
+                    // no native KZG library: a LinkageError, which Try does not take; the peer is answered all the same
+                    val answered =
+                      try BlobCells.answer(asked, response.networkForms, mask, budget)
+                      catch case _: LinkageError => Nil
+                    reply(answered)
+                  finally parityPeers.remove(peerId)
+                }
+              catch
+                case _: RejectedExecutionException =>
+                  parityPeers.remove(peerId)
+                  reply(Nil)
+          }
+
+    /** Cutoff first, as JSON-RPC (spec 018 C9 d8, herald's note): a block below the history cutoff is served as not
+      * held, whether its rows still exist or not, so a peer is answered by what this node advertises. The prefix rule
+      * below then gives an empty reply to an ascending run that starts below the cutoff and the prefix of a descending
+      * one, as go-ethereum's handlers do for a pruned node. Reads no header with no cutoff recorded.
+      */
+    def servedAboveTheCutoff(): ByteString => Boolean =
+      val cutoff = blockchainReader.historyRange.current.cutoff
+      if cutoff <= 0 then _ => true
+      else hash => blockchainReader.getBlockHeaderByHash(BlockHash(hash)).forall(_.number.value >= cutoff)
 
     /** Receipts for the requested blocks, stopping at the first block we lack, as go-ethereum does (`if results == nil
       * { break }`). A reply is matched to the request by position, so skipping a block would shift every later block's
       * receipts onto the wrong hash in the requester's hands.
       */
     def receiptsPrefix(blockHashes: Seq[ByteString]): Seq[Seq[Receipt]] =
+      val served = servedAboveTheCutoff()
       blockHashes.iterator
         .take(peerConfiguration.fastSyncHostConfiguration.maxReceiptsPerMessage)
-        .map(hash => blockchainReader.getReceiptsByHash(BlockHash(hash)))
+        .map(hash => Option.when(served(hash))(()).flatMap(_ => blockchainReader.getReceiptsByHash(BlockHash(hash))))
         .takeWhile(_.isDefined)
         .flatten
         .toSeq
@@ -145,9 +245,10 @@ object BlockchainHostActor:
       import com.chipprbots.ethereum.domain.BlockBody.BlockBodyEnc
       val SoftResponseLimitBytes = 2L * 1024 * 1024 // go-ethereum eth/protocols/eth/handler.go softResponseLimit
 
+      val served = servedAboveTheCutoff()
       val available = blockHashes.iterator
         .take(peerConfiguration.fastSyncHostConfiguration.maxBlocksBodiesPerMessage)
-        .map(hash => blockchainReader.getBlockBodyByHash(BlockHash(hash)))
+        .map(hash => Option.when(served(hash))(()).flatMap(_ => blockchainReader.getBlockBodyByHash(BlockHash(hash))))
         .takeWhile(_.isDefined)
         .flatten
         .toSeq
@@ -264,6 +365,7 @@ object BlockchainHostActor:
       case ETHPackets.GetReceipts70(requestId, firstBlockReceiptIndex, blockHashes) =>
         import ETHPackets.ReceiptBloomFreeEnc
         val MaxResponseBytes = 10L * 1024 * 1024 // maxPacketSize per go-ethereum eth/handler.go
+        val served = servedAboveTheCutoff() // a block below the history cutoff is not held (spec 018 C9 d8)
 
         // State: (accumulated per-block RLP lists, lastBlockIncomplete, cumulative bytes, done flag)
         val (blockReceiptLists, lastBlockIncomplete, _, _) =
@@ -273,7 +375,7 @@ object BlockchainHostActor:
             .foldLeft((Vector.empty[RLPList], false, 0L, false)) {
               case (acc @ (_, _, _, true), _) => acc // already stopped serving — skip remaining
               case ((lists, _, cumBytes, false), (hash, blockIdx)) =>
-                blockchainReader.getReceiptsByHash(BlockHash(hash)) match
+                Option.when(served(hash))(()).flatMap(_ => blockchainReader.getReceiptsByHash(BlockHash(hash))) match
                   case None => (lists, false, cumBytes, true) // unknown block — stop, like the nil-results break below
                   case Some(receipts) =>
                     val toServe = if blockIdx == 0 then receipts.drop(firstBlockReceiptIndex.toInt) else receipts
@@ -333,18 +435,6 @@ object BlockchainHostActor:
           bytes
         )
         Some(ETHPackets.BlockAccessLists(requestId, entries))
-
-      // ETH72 GetCells (EIP-8070). fukuii has no PeerDAS cell/blob storage, so it answers with the
-      // fully-empty response (zero hashes, zero cells) rather than invent cell data — the same
-      // "honest absence" go-ethereum's own answerGetCells gives for any hash it has no blob data
-      // for. The requested mask is echoed back unchanged, matching go-ethereum's ReplyCells.
-      case ETHPackets.GetCells(requestId, hashes, mask) =>
-        context.log.debug(
-          "HOST_CELLS: requestId={} requested={} (empty, no cell storage)",
-          requestId,
-          hashes.size
-        )
-        Some(ETHPackets.Cells(requestId, Seq.empty, Seq.empty, mask))
 
       case _ => None
 
@@ -420,7 +510,9 @@ object BlockchainHostActor:
         // Handle GetPooledTransactions asynchronously (requires ask to PendingTransactionsManager)
         message match
           case ETHPackets.GetPooledTransactions(requestId, txHashes) =>
-            handleGetPooledTransactions(txHashes, Some(requestId), peerId)
+            handleGetPooledTransactions(txHashes, requestId, peerId)
+          case ETHPackets.GetCells(requestId, hashes, mask) =>
+            handleGetCells(requestId, hashes, mask, peerId)
           case _ =>
             val responseOpt = handleBlockFastDownload(message)
             responseOpt.foreach { response =>

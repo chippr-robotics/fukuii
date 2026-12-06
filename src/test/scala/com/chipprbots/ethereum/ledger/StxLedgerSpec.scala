@@ -157,7 +157,12 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
     vmResult.gasRemaining should be > BigInt(0)
 
     val totalRefunded: BigInt =
-      mining.blockPreparator.calcTotalGasToRefund(refundStx, vmResult, block32Header.number.value)
+      mining.blockPreparator.calcTotalGasToRefund(
+        refundStx,
+        vmResult,
+        block32Header.number.value,
+        block32Header.unixTimestamp
+      )
 
     // The refund counter is credited on top of the unspent gas. Expressed relationally rather than as a magic
     // constant: signalling this case as a ProgramError collapses `totalRefunded` to exactly `gasRemaining`.

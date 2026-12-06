@@ -31,7 +31,16 @@ object SyncProtocol:
   object ProgressProtocol:
     case object StartedFetching extends ProgressProtocol
     case class StartingFrom(blockNumber: BigInt) extends ProgressProtocol
-    case class GotNewBlock(blockNumber: BigInt) extends ProgressProtocol
+
+    /** The best block the network is known to have reached is `blockNumber`. `announcedParent`: the parent hash of that
+      * block, when it was announced whole (NewBlock) and is that block; None when only its number is known (a hash
+      * announce, a BlockRangeUpdate, a header batch). Regular sync's status reads it one block below that block: built
+      * on its head, the node is following the head (B-682).
+      */
+    case class GotNewBlock(
+        blockNumber: BigInt,
+        announcedParent: Option[com.chipprbots.ethereum.domain.BlockHash] = None
+    ) extends ProgressProtocol
     case class ImportedBlock(blockNumber: BigInt, internally: Boolean) extends ProgressProtocol
 
   sealed trait SyncProtocolMsg
@@ -135,6 +144,16 @@ object SyncProtocol:
     * what it wrote is cleared, and it is begun again.
     */
   case object PivotOffTheBranch extends SyncProtocolMsg with SyncControllerReply
+
+  /** The intent write of a history cutoff (spec 018 C9 d5 (a), V-B6): SyncController routes it to the backfill
+    * downloader that is alive (SNAP's, through SNAPSyncController, or its own resumer), which writes it in its own
+    * message, between its stores; with none alive it writes it itself. `replyTo` hears when it is written, or why not.
+    */
+  final case class RecordHistoryCutoff(
+      cutoff: com.chipprbots.ethereum.db.storage.history.HistoryCutoff,
+      replyTo: org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.db.storage.history.HistoryIntent.Recorded]
+  ) extends SyncProtocolMsg
+      with SyncControllerReply
 
   /** Sent by NetworkPeerManagerActor to SyncController when a TD-PROXY-GAP is detected at peer handshake.
     * SyncController uses the peer's STATUS-message TD and block number to interpolate and write the correct cumulative

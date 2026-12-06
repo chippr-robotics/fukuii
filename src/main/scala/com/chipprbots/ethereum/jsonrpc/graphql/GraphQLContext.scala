@@ -42,7 +42,8 @@ case class GraphQLContext(
 object GraphQLTypes:
 
   /** An account at a specific block. Resolvers fetch `balance`/`code`/`nonce`/`storage` on demand. `pending` marks the
-    * account `Pending.account` returns, whose `transactionCount` is the pool's next nonce (go-ethereum
+    * account `Pending.account` returns: its `balance`, `code` and `storage` are read from the pending block's state
+    * (`blockNumber` is not used for them), and its `transactionCount` is the pool's next nonce (go-ethereum
     * `Account.TransactionCount` under the pending block number).
     */
   final case class GAccount(address: ByteString, blockNumber: BigInt, pending: Boolean = false)

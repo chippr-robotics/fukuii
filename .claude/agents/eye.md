@@ -53,9 +53,9 @@ sbt "IntegrationTest / test"
 - Numerical / `UInt256` / gas: deterministic and overflow-correct.
 - EVM execution: state root, gas used, and logs match expected.
 - **ETC/Mordor path**: chain ID 61; ECIP-1017 rewards exact; hard-fork transitions
-  (Atlantis/Agharta/Phoenix/Thanos/Magneto/Mystique/Olympia) correct; **no**
-  EIP-1559 base-fee burn, PoS, blob, or withdrawal features present; block-number
-  fork dispatch via `OlympiaOpCodes`.
+  (Atlantis/Agharta/Phoenix/Thanos/Magneto/Mystique/Spiral, then Bastion / Olympia Zero)
+  correct; **no** base-fee burn (Olympia Zero pins it at 0), PoS, blob, or withdrawal
+  features present; fork dispatch via `forBlock()` and `EtcForkSchedule`, never `forTimestamp()`.
 - **ETH/Sepolia path**: chain ID 11155111; timestamp fork dispatch via
   `OsakaOpCodes`; EIP-1559 base-fee burned (not redirected); withdrawals and
   blob fields present post-Cancun; **no** Ethash/mining code paths.

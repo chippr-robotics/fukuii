@@ -254,7 +254,7 @@ decision, see D1-D3).
 | E07 | SDIV | −2^255, −1 | 0x80…00 (= −2^255) (U:139; `boundBigInt(2^255)` keeps it) | −2^255 (YP SDIV's explicit clause; ES `sdiv`) | S |
 | E08 | SDIV | x, 0; −1, −1; −1, MaxValue | 0; 1; 1 | YP SDIV | S |
 | E09 | SDIV truncation | −7, 2 / 7, −2 / −7, −2 | −3 (0xFF…FD) / −3 / 3: truncation toward zero (`BigInteger.divide`) | sgn(a÷b)·⌊\|a÷b\|⌋, toward zero (YP SDIV). A floor-division implementation gives −4: discriminator | S |
-| E10 | SDIV | −2^255, 1 / −2^255, −2^255 / 1, −2^255 / 2^255−1, −2^255 | −2^255 / 1 / 0 / −1 | YP SDIV | S |
+| E10 | SDIV | −2^255, 1 / −2^255, −2^255 / 1, −2^255 / −2^255, 2^255−1 / 2^255−1, −2^255 | −2^255 / 1 / 0 / −1 / 0 (erratum at RP-2, 2026-12-01: the fourth pair was transposed; data-model §9 splits it into E10a and E10b) | YP SDIV | S |
 | E11 | MOD | x, 0 / MaxValue, 1 / x, MaxValue | 0 / 0 / x (x < MaxValue) | YP MOD | S |
 | E12 | SMOD sign | −7, 2 / 7, −2 / −7, −2 | −1 / 1 / −1 (`remainder`; the sign follows the dividend) | sgn(a)·(\|a\| mod \|b\|) (YP SMOD; ES `smod`). Python-style floor mod gives 1 for (−7, 2): discriminator | S |
 | E13 | SMOD | −2^255, −1 / −2^255, −2^255 / x, 0 / −2^255, 2^255−1 / 2^255−1, −2^255 | 0 / 0 / 0 / −1 / 2^255−1 | YP SMOD | S |

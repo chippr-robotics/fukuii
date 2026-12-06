@@ -5,10 +5,12 @@ import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.jsonrpc.EthSimulateService.BlockOverrides
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
+import com.chipprbots.ethereum.transactions.ForkPoint
+import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.utils.NetworkType
 
 /** Turns [[TxArgs]] into the message fukuii executes for every message-call endpoint: eth_call, eth_estimateGas,
   * eth_createAccessList, debug_traceCall(Many), trace_call(Many) and GraphQL `call` / `estimateGas`.
@@ -56,6 +58,41 @@ object CallTxBuilder:
       options: StxLedger.CallOptions
   )
 
+  /** The message and the world a call runs on, with the call's state and block overrides applied: the one path of every
+    * RPC that takes them (eth_call, eth_estimateGas, eth_createAccessList and debug_traceCall; geth `doCall` and
+    * `TraceCall`). The world is the pending block's, or the state of `header` with the state overrides applied. It is
+    * taken by the resolved block's own header: the header the message runs under is not the header of any block.
+    *
+    * geth builds the precompile rules from the block context after the block overrides (api.go:758-769), so a number or
+    * time override moves which precompiles `movePrecompileToAddress` may name.
+    */
+  def prepareWithOverrides(
+      stxLedger: StxLedger,
+      args: TxArgs,
+      header: BlockHeader,
+      pendingState: Option[InMemoryWorldStateProxy],
+      stateOverrides: Option[Map[Address, EthSimulateService.StateOverride]],
+      blockOverrides: Option[BlockOverrides],
+      defaultFrom: => Address,
+      gas: BigInt,
+      skipExecutionGasCap: Boolean
+  )(using blockchainConfig: BlockchainConfig): Either[JsonRpcError, (CallMessage, InMemoryWorldStateProxy)] =
+    // The pending block's world is the node's, shared by every reader of it, and a call persists the worlds it makes
+    // into the storage of the world it runs on: each call runs on a world of its own over the same state (B-662).
+    val pendingScratch = pendingState.map(PendingScratch.over)
+    for
+      overridden <- stateOverrides match
+        case None => Right((pendingScratch, Map.empty[Address, Address]))
+        case Some(overrides) =>
+          val base = pendingScratch.getOrElse(stxLedger.worldAt(header))
+          val active = EthSimulateService.activePrecompiles(applyBlockOverrides(header, blockOverrides))
+          EthSimulateService
+            .applyStateOverrides(base, overrides, active, blockchainConfig.accountStartNonce)
+            .map { case (w, relocations) => (Some(w), relocations) }
+      (world, relocations) = overridden
+      msg <- build(args, header, blockOverrides, defaultFrom, gas, relocations, skipExecutionGasCap)
+    yield (msg, world.getOrElse(stxLedger.callWorld(stateOf = header, executing = msg.header)))
+
   def gasCapFrom(fukuiiConfig: com.typesafe.config.Config): BigInt =
     if fukuiiConfig.hasPath(GasCapPath) then BigInt(fukuiiConfig.getLong(GasCapPath)) else DefaultGasCap
 
@@ -68,19 +105,15 @@ object CallTxBuilder:
 
   /** The highest gas eth_estimateGas tries (go-ethereum `gasestimator.Estimate`): the requested gas if it is at least
     * 21,000, else the block's gas limit; clamped to EIP-7825's per-transaction cap where that cap bounds `tx.gas` (geth
-    * gasestimator.go: `hi > params.MaxTxGas && isOsaka && !isAmsterdam`; on ETC from Olympia, ECIP-1121, as S0's pool
+    * gasestimator.go: `hi > params.MaxTxGas && isOsaka && !isAmsterdam`; never on ETC since spec 032 T060, as S0's pool
     * rule and the validator apply it); then the RPC gas cap.
     */
   def estimateGasCeiling(args: TxArgs, header: BlockHeader, gasCap: BigInt)(using
       blockchainConfig: BlockchainConfig
   ): BigInt =
     val requested = args.gas.map(_.value).filter(_ >= TxGas).getOrElse(header.gasLimit.value)
-    val ts = header.unixTimestamp
-    val txGasCapped =
-      !blockchainConfig.isAmsterdamTimestamp(ts) &&
-        (blockchainConfig.isOsakaTimestamp(ts) ||
-          (blockchainConfig.networkType == NetworkType.ETC &&
-            header.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber))
+    // The call's own block (its number and timestamp, spec 032 FR-005), by the pool's predicate.
+    val txGasCapped = TxAdmission.txGasLimitCapped(ForkPoint.of(header))
     val hi = if txGasCapped then requested.min(StdSignedTransactionValidator.TxGasLimitCap) else requested
     if gasCap > 0 && hi > gasCap then gasCap else hi
 
@@ -152,8 +185,8 @@ object CallTxBuilder:
       )
 
   /** go-ethereum `CallDefaults` with a nil base fee: "maxFeePerGas and maxPriorityFeePerGas are not valid before London
-    * is active" (-32000). Applies to every block without a base fee: ETH before London, ETC before Olympia (core-geth's
-    * CallDefaults is the same). The base fee is the block context's, block overrides applied.
+    * is active" (-32000). Applies to every block without a base fee: ETH before London, ETC before Olympia Zero
+    * (core-geth's CallDefaults is the same). The base fee is the block context's, block overrides applied.
     */
   private[jsonrpc] def checkLondon(args: TxArgs, header: BlockHeader): Either[JsonRpcError, Unit] =
     if header.baseFee.isEmpty && args.hasDynamicFee then
@@ -212,9 +245,9 @@ object CallTxBuilder:
     * `estimate-fork-inactive-access-list`). That is `StxLedger.callPreCheck`, which sees the same synthetic message:
     *   - accessList where EIP-2930 is not active (ETH before Berlin, ETC before Magneto);
     *   - blobVersionedHashes before Cancun (every ETC block);
-    *   - authorizationList where EIP-7702 is not active (ETC before Olympia, ETH before Prague).
+    *   - authorizationList where EIP-7702 is not active (ETC until Frames, ETH before Prague).
     *
-    * maxFeePerGas / maxPriorityFeePerGas at a block without a base fee (ETC before Olympia, ETH before London) are
+    * maxFeePerGas / maxPriorityFeePerGas at a block without a base fee (ETC before Olympia Zero, ETH before London) are
     * -32000 "maxFeePerGas and maxPriorityFeePerGas are not valid before London is active", geth's `CallDefaults` error
     * ([[checkLondon]], which runs first).
     */
@@ -222,7 +255,7 @@ object CallTxBuilder:
       blockchainConfig: BlockchainConfig
   ): Either[JsonRpcError, Unit] =
     val t = args.txType.getOrElse(TxArgs.LegacyType)
-    if TxTypeGate.activeTypes(header).contains(t) then Right(())
+    if TxTypeGate.activeTypes(ForkPoint.of(header)).contains(t) then Right(())
     else
       Left(
         JsonRpcError.InvalidParams(

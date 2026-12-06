@@ -218,13 +218,13 @@ class TxDefaultsSpec extends AnyFlatSpec with Matchers:
     gate(TxArgs(accessList = Some(al))) shouldBe Right(())
     gate(TxArgs(txType = Some(TxArgs.LegacyType))) shouldBe Right(())
     gate(TxArgs(maxFeePerGas = Some(1))) shouldBe
-      Left("transaction type not supported: type 2 rejected, pool not yet in Olympia")
+      Left("transaction type not supported: type 2 rejected, pool not yet in Olympia Zero")
     gate(TxArgs(blobVersionedHashes = Some(Nil))) shouldBe
       Left("transaction type not supported: type 3 rejected, pool not yet in Cancun")
     gate(TxArgs(authorizationList = Some(auths))) shouldBe
-      Left("transaction type not supported: type 4 rejected, pool not yet in Olympia")
+      Left("transaction type not supported: type 4 rejected, pool not yet in Frames")
     gate(TxArgs(txType = Some(TxArgs.DynamicFeeType))) shouldBe
-      Left("transaction type not supported: type 2 rejected, pool not yet in Olympia")
+      Left("transaction type not supported: type 2 rejected, pool not yet in Olympia Zero")
   }
 
   it should "allow every type on ETH mainnet after Osaka" taggedAs (UnitTest, RPCTest) in {
@@ -265,7 +265,7 @@ object TxDefaultsSpec:
     )
   )
 
-  /** Mordor today: Magneto active, Olympia unscheduled. */
+  /** Mordor today: Magneto active, Olympia Zero unscheduled. */
   lazy val mordorHead: BlockHeader = base.copy(number = BlockNumber(10000000), extraFields = HefEmpty)
 
   def env(head: BlockHeader, cfg: BlockchainConfig): TxDefaults.Env =

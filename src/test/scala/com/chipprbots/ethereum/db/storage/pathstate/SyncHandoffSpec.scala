@@ -318,6 +318,56 @@ class SyncHandoffSpec extends AnyFlatSpec with Matchers:
     s.appState.getBestBlockInfo().number shouldBe 5000
   }
 
+  // spec 018 T334 (C9a PR4, d1a): pivot's cutoff is recorded in the hand-off's one synced write, with the done flag and
+  // the state's anchor, its cursors at the pivot after the write's own cursor clamp; nothing of it when the store
+  // refuses the hand-off
+  it should "write pivot's history cutoff, with its cursors at the pivot, in the one synced write" taggedAs UnitTest in {
+    val s = new Synced
+    // a body cursor a stale run left above the pivot (no header cursor above it: the index has nothing to trim)
+    s.appState.putBackfillBestBody(5200).commit()
+    s.source.plain = 0
+    val cutoff = com.chipprbots.ethereum.db.storage.history.HistoryCutoff(5001, s.pivot.hash.value, anchored = true)
+    s.handoff.commit(
+      s.pivot,
+      s.weight,
+      storageRecoveryDone = true,
+      bytecodeRecoveryDone = true,
+      cleanDecision = true,
+      history = Some(s.appState.recordPivotCutoff(cutoff, 5000))
+    )
+    withClue("one write, synced: ")((s.source.synced, s.source.plain) shouldBe (1, 0))
+    s.appState.getHistoryCutoff() shouldBe Some(cutoff)
+    s.appState.isSnapSyncDone() shouldBe true
+    s.appState.get(AppStateStorage.Keys.BackfillBestBody) shouldBe Some("5000")
+    s.appState.get(AppStateStorage.Keys.BackfillBestReceipt) shouldBe Some("5000")
+
+    val refused = new Synced
+    refused.commit()
+    val again = refused.pivot.copy(number = BlockNumber(5001))
+    an[IllegalStateException] should be thrownBy refused.handoff.commit(
+      again,
+      refused.weight,
+      storageRecoveryDone = true,
+      bytecodeRecoveryDone = true,
+      cleanDecision = true,
+      history = Some(refused.appState.recordPivotCutoff(cutoff.copy(number = 5002), 5001))
+    )
+    refused.appState.getHistoryCutoff() shouldBe None
+  }
+
+  it should "write a checkpoint import's pivot cutoff last, over the cursor clamp of the same write" taggedAs UnitTest in {
+    val s = new Synced
+    s.appState.putBackfillBestHeader(5200).and(s.appState.putBackfillBestBody(4000)).commit()
+    val cutoff = com.chipprbots.ethereum.db.storage.history.HistoryCutoff(5001, s.pivot.hash.value, anchored = true)
+    s.handoff.commitCheckpoint(
+      s.pivot,
+      s.weights.put(s.pivot.hash.value, s.weight),
+      history = Some(s.appState.recordPivotCutoff(cutoff, 5000))
+    )
+    s.appState.getHistoryCutoff() shouldBe Some(cutoff)
+    s.appState.get(AppStateStorage.Keys.BackfillBestBody) shouldBe Some("5000")
+  }
+
   it should "say what is missing of the window below the pivot, by the stores it reads" taggedAs UnitTest in {
     val s = new Synced
     val parent = s.pivot.copy(number = BlockNumber(4999))

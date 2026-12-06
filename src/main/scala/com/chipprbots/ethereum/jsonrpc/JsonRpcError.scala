@@ -69,6 +69,18 @@ object JsonRpcError extends JsonMethodsImplicits:
   val NodeNotFound: JsonRpcError = JsonRpcError(-32000, "missing trie node", None)
   val BlockNotFound: JsonRpcError = JsonRpcError(-32000, "header not found", None)
 
+  /** A range method (`eth_getLogs`, `eth_getFilterLogs`, `trace_filter`, GraphQL `logs`) reached a block whose body or
+    * receipts are not held: in the gap below the earliest held block, or a hole above it (spec 018 C9 d7). The words
+    * are go-ethereum's (`GetBody`, called by its filter system). Single-block methods answer null there instead.
+    */
+  val BlockBodyNotFound: JsonRpcError = JsonRpcError(-32000, "block body not found", None)
+
+  /** A block below the history cutoff: its body and receipts are not kept by policy (spec 018 C9 d7), whether their
+    * rows still exist or not (cutoff first). go-ethereum's `PrunedHistoryError` (`core/history/historymode.go`), code
+    * 4444.
+    */
+  val PrunedHistory: JsonRpcError = JsonRpcError(4444, "pruned history unavailable", None)
+
   // What a client is told on the unified state layout when a block's state cannot be read (spec 018 Track C). None of
   // them is an execution error (code 3), which clients take for a revert.
 
@@ -80,7 +92,7 @@ object JsonRpcError extends JsonMethodsImplicits:
 
   /** The state is held and is not handed out right now: as many reads behind the head as may be are in flight. */
   val StateBusy: JsonRpcError =
-    JsonRpcError(-32005, "too many reads of states behind the head are in flight, ask again", None)
+    JsonRpcError(-32005, "too many reads of states behind the head are in flight, ask again shortly", None)
 
   /** A write of the head, or a read on it, was refused with nothing written: another thread's adoption is moving the
     * head to another branch (B-294, B-462). Asking again once it ends finds the head settled.

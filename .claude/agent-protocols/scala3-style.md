@@ -71,7 +71,9 @@ needed a `using` (PR 5a); an implicit parameter passed without `using` is now a 
 mapping). What stays `implicit` stays on purpose or by decision. Some of the kinds, not an exhaustive list:
 - override-chain definitions: `implicit` members that something overrides, and the overrides (9 `implicit override`
   definitions in 7 files). `given` is final, so they must stay (see `scala3-given-migration.md` G3 for the list);
-- `implicit def` conversions (`UInt256` x5, `FunctorOps`) and the codec and serializer instances;
+- `implicit def` conversions (`UInt256` x5, `FunctorOps`) and the codec and serializer instances. Spec 021's `UInt256`
+  implicit conversions stay `implicit` until the fixed-width swap lands, because a `given Conversion` is a lazy val
+  plus a closure, which spec 021's bytecode check rejects (spec 021 RP-2, mithril C9);
 - the Pekko-HTTP `Json4sSupport` and `JsonRpcHttpServer` members, whose signatures follow the library;
 - `implicit override` and `implicit private` members (controllers, services, `PeerManagerActor`, ...): 30 of the
   73 sites (`implicit` followed or preceded by `override`, `private` or `protected`). Each is a candidate for a decision, not yet one.
