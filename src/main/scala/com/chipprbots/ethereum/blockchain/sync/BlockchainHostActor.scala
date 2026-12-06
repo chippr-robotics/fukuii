@@ -113,14 +113,25 @@ object BlockchainHostActor:
           networkPeerManagerActor ! NetworkPeerManagerActor.SendMessageCmd(responseMsg, peerId)
         }
 
+    /** Cutoff first, as JSON-RPC (spec 018 C9 d8, herald's note): a block below the history cutoff is served as not
+      * held, whether its rows still exist or not, so a peer is answered by what this node advertises. The prefix rule
+      * below then gives an empty reply to an ascending run that starts below the cutoff and the prefix of a descending
+      * one, as go-ethereum's handlers do for a pruned node. Reads no header with no cutoff recorded.
+      */
+    def servedAboveTheCutoff(): ByteString => Boolean =
+      val cutoff = blockchainReader.historyRange.current.cutoff
+      if cutoff <= 0 then _ => true
+      else hash => blockchainReader.getBlockHeaderByHash(BlockHash(hash)).forall(_.number.value >= cutoff)
+
     /** Receipts for the requested blocks, stopping at the first block we lack, as go-ethereum does (`if results == nil
       * { break }`). A reply is matched to the request by position, so skipping a block would shift every later block's
       * receipts onto the wrong hash in the requester's hands.
       */
     def receiptsPrefix(blockHashes: Seq[ByteString]): Seq[Seq[Receipt]] =
+      val served = servedAboveTheCutoff()
       blockHashes.iterator
         .take(peerConfiguration.fastSyncHostConfiguration.maxReceiptsPerMessage)
-        .map(hash => blockchainReader.getReceiptsByHash(BlockHash(hash)))
+        .map(hash => Option.when(served(hash))(()).flatMap(_ => blockchainReader.getReceiptsByHash(BlockHash(hash))))
         .takeWhile(_.isDefined)
         .flatten
         .toSeq
@@ -145,9 +156,10 @@ object BlockchainHostActor:
       import com.chipprbots.ethereum.domain.BlockBody.BlockBodyEnc
       val SoftResponseLimitBytes = 2L * 1024 * 1024 // go-ethereum eth/protocols/eth/handler.go softResponseLimit
 
+      val served = servedAboveTheCutoff()
       val available = blockHashes.iterator
         .take(peerConfiguration.fastSyncHostConfiguration.maxBlocksBodiesPerMessage)
-        .map(hash => blockchainReader.getBlockBodyByHash(BlockHash(hash)))
+        .map(hash => Option.when(served(hash))(()).flatMap(_ => blockchainReader.getBlockBodyByHash(BlockHash(hash))))
         .takeWhile(_.isDefined)
         .flatten
         .toSeq
@@ -264,6 +276,7 @@ object BlockchainHostActor:
       case ETHPackets.GetReceipts70(requestId, firstBlockReceiptIndex, blockHashes) =>
         import ETHPackets.ReceiptBloomFreeEnc
         val MaxResponseBytes = 10L * 1024 * 1024 // maxPacketSize per go-ethereum eth/handler.go
+        val served = servedAboveTheCutoff() // a block below the history cutoff is not held (spec 018 C9 d8)
 
         // State: (accumulated per-block RLP lists, lastBlockIncomplete, cumulative bytes, done flag)
         val (blockReceiptLists, lastBlockIncomplete, _, _) =
@@ -273,7 +286,7 @@ object BlockchainHostActor:
             .foldLeft((Vector.empty[RLPList], false, 0L, false)) {
               case (acc @ (_, _, _, true), _) => acc // already stopped serving — skip remaining
               case ((lists, _, cumBytes, false), (hash, blockIdx)) =>
-                blockchainReader.getReceiptsByHash(BlockHash(hash)) match
+                Option.when(served(hash))(()).flatMap(_ => blockchainReader.getReceiptsByHash(BlockHash(hash))) match
                   case None => (lists, false, cumBytes, true) // unknown block — stop, like the nil-results break below
                   case Some(receipts) =>
                     val toServe = if blockIdx == 0 then receipts.drop(firstBlockReceiptIndex.toInt) else receipts

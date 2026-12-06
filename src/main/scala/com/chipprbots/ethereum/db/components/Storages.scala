@@ -35,6 +35,12 @@ object Storages:
       */
     protected def stateConfig: StateConfig = StateConfig(Config.config)
 
+    /** What the settings the unified layout runs on are made into, and who is told of what the store does. A node takes
+      * them as the config gives them; the offline checkpoint export raises the bound of one reverse index (B-596).
+      */
+    protected def stateSettings(settings: PathStateStorage.CommitSettings): PathStateStorage.CommitSettings = settings
+    protected def stateObserver: PathStateStorage.CommitObserver = StateMetrics
+
     override val storages: Storages = new DefaultStorages(pruningMode)
 
     class DefaultStorages(override val pruningMode: PruningMode) extends Storages with AppCaches:
@@ -95,10 +101,12 @@ object Storages:
             config.overlay.maxViewAgeMoves,
             // No finalized block is named yet: nothing follows a consensus client on this layout before the overlay
             // (C4d), and without one the floor is the larger, `state.retention.without-finality`.
-            PathStateStorage.CommitSettings
-              .of(config, finalized = () => None, observer = StateMetrics)
-              // test mode sets a new genesis on one datadir before each test, which on this layout means destroying
-              // the state it holds; nothing else may
-              .copy(allowsStateDestruction = stateMayBeDestroyed)
+            stateSettings(
+              PathStateStorage.CommitSettings
+                .of(config, finalized = () => None, observer = stateObserver)
+                // test mode sets a new genesis on one datadir before each test, which on this layout means destroying
+                // the state it holds; nothing else may
+                .copy(allowsStateDestruction = stateMayBeDestroyed)
+            )
           )
         }

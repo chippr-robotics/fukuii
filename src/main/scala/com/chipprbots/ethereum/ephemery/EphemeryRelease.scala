@@ -104,6 +104,7 @@ object EphemeryRelease:
       "bpo1Time",
       "bpo2Time",
       "amsterdamTime",
+      "bogotaTime",
       "bpo3Time",
       "bpo4Time",
       "bpo5Time"
@@ -173,7 +174,8 @@ object EphemeryRelease:
         blobSchedule = blobs,
         depositContract = deposit,
         bootnodes = nodes,
-        publishedHash = published
+        publishedHash = published,
+        bogota = times.bogota
       )
       conf = ChainConfRenderer.render(params)
       hash <- genesisHash(conf, encoded.json)
@@ -290,6 +292,7 @@ object EphemeryRelease:
       bpo1: Option[Long],
       bpo2: Option[Long],
       amsterdam: Option[Long],
+      bogota: Option[Long],
       bpo3: Option[Long],
       bpo4: Option[Long],
       bpo5: Option[Long]
@@ -297,8 +300,8 @@ object EphemeryRelease:
     def named: List[(String, Long)] =
       List("shanghaiTime" -> shanghai, "cancunTime" -> cancun, "pragueTime" -> prague) ++
         osaka.map("osakaTime" -> _) ++ bpo1.map("bpo1Time" -> _) ++ bpo2.map("bpo2Time" -> _) ++
-        amsterdam.map("amsterdamTime" -> _) ++ bpo3.map("bpo3Time" -> _) ++ bpo4.map("bpo4Time" -> _) ++
-        bpo5.map("bpo5Time" -> _)
+        amsterdam.map("amsterdamTime" -> _) ++ bogota.map("bogotaTime" -> _) ++ bpo3.map("bpo3Time" -> _) ++
+        bpo4.map("bpo4Time" -> _) ++ bpo5.map("bpo5Time" -> _)
     def declared(fork: String): Boolean = named.exists(_._1 == s"${fork}Time")
 
   /** R6: integers or null; shanghai, cancun and prague are required. */
@@ -328,6 +331,7 @@ object EphemeryRelease:
         times("bpo1Time"),
         times("bpo2Time"),
         times("amsterdamTime"),
+        times("bogotaTime"),
         times("bpo3Time"),
         times("bpo4Time"),
         times("bpo5Time")
@@ -351,6 +355,8 @@ object EphemeryRelease:
       ("bpo1Time", times.bpo1, "osakaTime", times.osaka),
       ("bpo2Time", times.bpo2, "bpo1Time", times.bpo1),
       ("amsterdamTime", times.amsterdam, "osakaTime", times.osaka),
+      // Bogotá is built on Amsterdam (spec 032 FR-012); BlockchainConfig refuses one without the other
+      ("bogotaTime", times.bogota, "amsterdamTime", times.amsterdam),
       // go-ethereum's CheckConfigForkOrder puts BPO3..BPO5 after Amsterdam
       ("bpo3Time", times.bpo3, "amsterdamTime", times.amsterdam),
       ("bpo4Time", times.bpo4, "bpo3Time", times.bpo3),

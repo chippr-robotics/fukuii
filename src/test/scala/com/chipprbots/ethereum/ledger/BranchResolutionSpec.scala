@@ -779,6 +779,14 @@ class BranchResolutionSpec
       blockchainReader.getBlockByNumber.expects(*, BigInt(11)).anyNumberOfTimes().returning(None)
       blockchainReader.getHashByBlockNumber.expects(*, BigInt(11)).anyNumberOfTimes().returning(None)
       (() => blockchainReader.getSnapSyncPivotBlock).expects().anyNumberOfTimes().returning(None)
+      (() => blockchainReader.historyRange)
+        .expects()
+        .anyNumberOfTimes()
+        .returning(
+          new com.chipprbots.ethereum.db.storage.AppStateStorage(
+            com.chipprbots.ethereum.db.dataSource.EphemDataSource()
+          ).historyRange
+        )
       blockchainReader.getCanonicalHashByNumber
         .expects(BigInt(9))
         .anyNumberOfTimes()
@@ -895,6 +903,48 @@ class BranchResolutionSpec
         weightsStored()
       val (_, abovePivot) = capturingLogs(noPivot.branchResolution.compareBranch(noPivot.extendsFromSix))
       abovePivot.map(_._1) shouldBe List(Level.ERROR)
+
+    "say a gap below the history cutoff and 90,000 below the head at WARN: a prune leaves it by design (C9a PR5, F-N1)" taggedAs (
+      UnitTest,
+      StateTest
+    ) in new GapSetup:
+      val deep: BigInt = BigInt(5) + 90000 + 1
+      ownChain(missing = Some(5), pivot = None, head = deep)
+      weightsStored()
+      historyAppState
+        .recordHistoryCutoff(
+          com.chipprbots.ethereum.db.storage.history.HistoryCutoff(8, own(7).hash.value)
+        )
+        .commit()
+      historyAppState.historyRange.refresh()
+      val (_, pruned) = capturingLogs {
+        branchResolution.compareBranch(extendsFromSix)
+        branchResolution.compareBranch(extendsFromSix)
+      }
+      pruned.map(_._1) shouldBe List(Level.WARN) // once a minute at most, as at the pivot
+
+    "keep a gap at ERROR where the head is not 90,000 past it, or no cutoff covers it (C9a PR5)" taggedAs (
+      UnitTest,
+      StateTest
+    ) in new GapSetup:
+      // a cutoff above the gap, the head too near: the prune would not have reached it
+      ownChain(missing = Some(5), pivot = None, head = BigInt(5) + 90000)
+      weightsStored()
+      historyAppState
+        .recordHistoryCutoff(com.chipprbots.ethereum.db.storage.history.HistoryCutoff(8, own(7).hash.value))
+        .commit()
+      historyAppState.historyRange.refresh()
+      capturingLogs(branchResolution.compareBranch(extendsFromSix))._2.map(_._1) shouldBe List(Level.ERROR)
+      // the head deep, the gap above the cutoff: not a prune's doing
+      val aboveCutoff: GapSetup = new GapSetup:
+        ownChain(missing = Some(5), pivot = None, head = BigInt(5) + 90001)
+        weightsStored()
+        historyAppState
+          .recordHistoryCutoff(com.chipprbots.ethereum.db.storage.history.HistoryCutoff(5, own(4).hash.value))
+          .commit()
+        historyAppState.historyRange.refresh()
+      capturingLogs(aboveCutoff.branchResolution.compareBranch(aboveCutoff.extendsFromSix))._2.map(_._1) shouldBe
+        List(Level.ERROR)
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -1072,6 +1122,11 @@ class BranchResolutionSpec
 
   /** This node's chain 1..10 (`difficulty` each) over `base`, the head at 10, and batches against it. */
   class GapSetup(difficulty: BigInt = 100) extends BranchResolutionTestSetupImpl:
+    /** The AppState the history range is read from: no cutoff recorded, as with `history.chain = none`. */
+    val historyAppState = new com.chipprbots.ethereum.db.storage.AppStateStorage(
+      com.chipprbots.ethereum.db.dataSource.EphemDataSource()
+    )
+
     val base: ByteString = randomHash()
     val own: List[Block] = getChain(1, 10, base, difficulty = difficulty)
 
@@ -1098,10 +1153,13 @@ class BranchResolutionSpec
         missing: Option[BigInt],
         withoutBody: Set[BigInt] = Set.empty,
         headerMissing: Set[BigInt] = Set.empty,
-        pivot: Option[BigInt] = None
+        pivot: Option[BigInt] = None,
+        head: BigInt = 10
     ): Unit =
-      (() => blockchainReader.getBestBlockNumber).expects().anyNumberOfTimes().returning(BigInt(10))
+      (() => blockchainReader.getBestBlockNumber).expects().anyNumberOfTimes().returning(head)
       (() => blockchainReader.getSnapSyncPivotBlock).expects().anyNumberOfTimes().returning(pivot)
+      // spec 018 C9a PR5: a gap below the history cutoff and 90,000 below the head is no fault of the datadir
+      (() => blockchainReader.historyRange).expects().anyNumberOfTimes().returning(historyAppState.historyRange)
       own.foreach { block =>
         val number = block.number.value
         val whole = !missing.contains(number) && !withoutBody(number) && !headerMissing(number)

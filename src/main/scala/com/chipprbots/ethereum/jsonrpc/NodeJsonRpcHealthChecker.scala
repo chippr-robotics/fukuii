@@ -75,18 +75,28 @@ class NodeJsonRpcHealthChecker(
         )
     )
 
+  // NotSyncing is said both before a sync starts and by a node following the head one block behind the block a peer
+  // announced (B-682): only a node with no block past genesis is STARTING (beacon review)
   private val syncStatusHC =
     JsonRpcHealthcheck
       .fromTask(
         "syncStatus",
-        syncingController.askForTyped[SyncProtocol.Status](replyTo =>
-          SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo))
-        )
+        syncingController
+          .askForTyped[SyncProtocol.Status](replyTo =>
+            SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo))
+          )
+          .flatMap {
+            case NotSyncing =>
+              ethBlocksService
+                .bestBlockNumber(EthBlocksService.BestBlockNumberRequest())
+                .map(best => (NotSyncing, best.exists(_.bestBlockNumber > 0)))
+            case other => IO.pure((other, true))
+          }
       )
       .map(_.withInfo {
-        case NotSyncing                                          => "STARTING"
-        case s: Syncing if isConsideredSyncing(s.blocksProgress) => "SYNCING"
-        case _                                                   => "SYNCED"
+        case (NotSyncing, false)                                      => "STARTING"
+        case (s: Syncing, _) if isConsideredSyncing(s.blocksProgress) => "SYNCING"
+        case _                                                        => "SYNCED"
       })
 
   override def healthCheck: IO[HealthcheckResponse] =
@@ -141,8 +151,9 @@ class NodeJsonRpcHealthChecker(
       .askForTyped[SyncProtocol.Status](replyTo => SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo)))
       .flatMap {
         case NotSyncing | SyncDone =>
+          // the head, not the pending block: a node with no pending block (B-624) is not an unhealthy one
           ethBlocksService
-            .getBlockByNumber(BlockByNumberRequest(BlockParam.Pending, fullTxs = true))
+            .getBlockByNumber(BlockByNumberRequest(BlockParam.Latest, fullTxs = true))
             .map(_.map(_.blockResponse.map(_.number)))
         case Syncing(_, progress, _) => IO.pure(Right(Some(progress.current)))
       }

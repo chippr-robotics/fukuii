@@ -15,11 +15,16 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlymp
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 
 /** L9 — EIP-1559 fee market validation at the transaction validator layer.
   *
   * Covers validateMaxFeeAgainstBaseFee for Type-2 (dynamic fee), Type-3 (blob), and legacy transactions on ETC with
-  * Olympia (EIP-1559) active. All fee-market validations happen before state access.
+  * Olympia Zero (ETC's EIP-1559 fee market) active. All fee-market validations happen before state access.
+  *
+  * The headers carry a non-zero base fee although Olympia Zero pins it at 0 (header validation is not under test here):
+  * the comparison is the one a later fee-policy fork that lifts the pin reaches, and that ETH runs from London.
   */
 class EIP1559FeeMarketSpec
     extends AnyFlatSpec
@@ -27,13 +32,14 @@ class EIP1559FeeMarketSpec
     with BlockchainConfigBuilder
     with com.chipprbots.ethereum.TestInstanceConfigProvider:
 
-  implicit val config: BlockchainConfig = blockchainConfig.withUpdatedForkBlocks(
-    _.copy(
-      homesteadBlockNumber = 0,
-      eip155BlockNumber = 0,
-      olympiaBlockNumber = 0
+  implicit val config: BlockchainConfig = blockchainConfig
+    .withUpdatedForkBlocks(
+      _.copy(
+        homesteadBlockNumber = 0,
+        eip155BlockNumber = 0
+      )
     )
-  )
+    .copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(0))))
 
   private val secureRandom = new SecureRandom()
   private val senderKeys = crypto.generateKeyPair(secureRandom)

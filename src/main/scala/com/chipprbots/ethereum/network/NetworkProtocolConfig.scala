@@ -16,7 +16,7 @@ import com.chipprbots.ethereum.network.p2p.messages.Capability
   * is why the newer versions stay off by default rather than being advertised everywhere.
   *
   * Reference survey (2026-09-23; all versions implemented — see MessageDecoders.scala):
-  *   - eth68/eth69: universal — all production clients; ETC baseline at Olympia
+  *   - eth68/eth69: universal — all production clients; the ETC baseline
   *   - eth70 (EIP-7975 receipts), eth71 (EIP-8159 BALs), eth72 (EIP-8070 cells): geth master, ETH-family only
   *   - snap1: universal SNAP baseline
   *   - snap2 (EIP-8189): geth master; drops GetTrieNodes/TrieNodes, adds GetAccessLists/AccessLists; geth itself does

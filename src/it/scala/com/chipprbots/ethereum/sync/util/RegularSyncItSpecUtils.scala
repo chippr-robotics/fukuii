@@ -168,7 +168,7 @@ object RegularSyncItSpecUtils:
     val broadcasterRef: typed.ActorRef[BlockBroadcasterActor.BroadcasterMsg] =
       system.spawn(
         BlockBroadcasterActor.apply(
-          new BlockBroadcast(etcPeerManager),
+          new BlockBroadcast(etcPeerManager, () => blockchainReader.historyRange.current),
           peerEventBus,
           etcPeerManager,
           blacklist,
@@ -240,7 +240,8 @@ object RegularSyncItSpecUtils:
           blockTopic,
           this,
           system.toTyped.ignoreRef[com.chipprbots.ethereum.blockchain.sync.SyncController.Command],
-          importLock
+          importLock,
+          () => blockchainReader.historyRange.current
         )
       )
       .toClassic

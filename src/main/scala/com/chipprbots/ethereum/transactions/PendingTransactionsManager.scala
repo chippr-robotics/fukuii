@@ -64,6 +64,11 @@ object PendingTransactionsManager:
     */
   private[transactions] val MaxTxAnnounces: Int = 4096
 
+  /** How many mined local tx hashes the pool remembers, to take one back as local if a reorganisation moves its block
+    * off the chain (B-712 review). Older ones are forgotten: one taken back after that is pooled as a peer's tx.
+    */
+  private[transactions] val MinedLocalMemory: Int = 4096
+
   sealed trait Command
 
   case class AddTransactions(signedTransactions: Set[SignedTransactionWithSender]) extends Command
@@ -164,8 +169,9 @@ object PendingTransactionsManager:
       chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
       txGossipGate: TxGossipGate = TxGossipGate.alwaysOpen,
       metrics: TxPoolMetrics = TxPoolMetrics.Node,
-      // The clock the announcement tracker reads, in epoch milliseconds: when a request was sent, and so when it times
-      // out. A spec moves it by hand, so that a request times out when the spec says and not when a thread gets to it.
+      // The clock the pool reads, in epoch milliseconds: when a request was sent, and so when it times out; when a tx
+      // was pooled (`addTimestamp`), and so when a peer's tx ages out (B-712). A spec moves it by hand, so that a request
+      // times out, or a tx ages out, when the spec says and not when a thread gets to it.
       clock: () => Long = () => System.currentTimeMillis()
   ): Behavior[Command] = Behaviors.setup { context =>
 
@@ -251,10 +257,11 @@ object PendingTransactionsManager:
         blobSidecarBytes -= networkForm.length
       }
 
-    /** stores all pending transactions */
+    /** stores all pending transactions. Not aged by the cache (B-712): [[refresh]] ages out the transactions peers
+      * sent, never the ones submitted here.
+      */
     val pendingTransactions: Cache[ByteString, PendingTransaction] = CacheBuilder
       .newBuilder()
-      .expireAfterWrite(txPoolConfig.transactionTimeout._1, txPoolConfig.transactionTimeout._2)
       .maximumSize(txPoolConfig.txPoolSize)
       .removalListener(
         new com.google.common.cache.RemovalListener[ByteString, PendingTransaction]:
@@ -264,18 +271,74 @@ object PendingTransactionsManager:
           def onRemoval(notification: RemovalNotification[ByteString, PendingTransaction]): Unit =
             if notification.getCause != RemovalCause.REPLACED then
               if notification.wasEvicted() then
-                context.log
-                  .debug("Evicting transaction: {} due to {}", notification.getKey.toHex, notification.getCause)
-                // Counted, for the dashboard (spec 029 FR-034): pushed out for room, or aged out unmined.
-                notification.getCause match
-                  case RemovalCause.SIZE    => metrics.evicted()
-                  case RemovalCause.EXPIRED => metrics.expired()
-                  case _                    => ()
+                // A transaction this node's user submitted (and got a hash for) leaving unmined is said where an
+                // operator sees it (B-712); a peer's is routine.
+                if Option(notification.getValue).exists(_.receivedFromLocalSource) then
+                  context.log.warn(
+                    "Dropping local transaction {} from the pool unmined: {} (pool size {})",
+                    notification.getKey.toHex,
+                    notification.getCause,
+                    txPoolConfig.txPoolSize
+                  )
+                else
+                  context.log
+                    .debug("Evicting transaction: {} due to {}", notification.getKey.toHex, notification.getCause)
+                // Counted, for the dashboard (spec 029 FR-034): pushed out for room. Aged out is counted by `refresh`.
+                if notification.getCause == RemovalCause.SIZE then metrics.evicted()
               knownTransactions.remove(notification.getKey)
               dropSidecar(notification.getKey)
               authoritiesByTx -= notification.getKey
       )
       .build()
+
+    /** The earliest time (on `clock`) a pooled peer tx can be due to age out: [[refresh]] scans the pool only from
+      * then. Lowered by every peer tx put, set by every scan; `Long.MaxValue` when the pool holds no peer tx.
+      */
+    var nextRemoteExpiry: Long = Long.MaxValue
+
+    /** Hashes of local txs that left the pool in a block (a [[HeadReset]]'s `included`), newest last, at most
+      * [[MinedLocalMemory]]: a reorganisation that moves such a block off the chain takes the tx back as local, so that
+      * it does not age out as a peer's would (B-712 review).
+      */
+    var minedLocal: VectorMap[ByteString, Unit] = VectorMap.empty
+
+    /** The pool's cache maintenance, then the peers' transactions older than `transaction-timeout` aged out (B-712).
+      *
+      * A transaction submitted here (eth_sendRawTransaction and the other local paths, `receivedFromLocalSource`) does
+      * not age out: its submitter was given a hash for it, and go-ethereum exempts locals from its pool `lifetime` too.
+      * It used to: the cache aged every entry out `transaction-timeout` (2 minutes) after its write, at debug level. A
+      * PoW node that took a tx while generating its first Ethash DAG, which takes minutes, mined no block before the tx
+      * was gone, and nothing said so.
+      *
+      * Read on the pool's own clock (`clock`, epoch milliseconds), as `addTimestamp` is written, so a spec moves it.
+      *
+      * The pool is scanned only once the earliest peer tx can be due ([[nextRemoteExpiry]]), not on every message: a
+      * scan either ages a tx out or finds the one it waited for already gone (mined, replaced), and then waits for the
+      * next. GetPoolSizeReq, read once a second by the TUI and copy-free by design (B-196), does not call it.
+      */
+    def refresh(): Unit =
+      pendingTransactions.cleanUp()
+      val now = clock()
+      if now >= nextRemoteExpiry then
+        val maxAgeMillis = txPoolConfig.transactionTimeout.toMillis.max(1L)
+        val (stale, alive) = pendingTransactions
+          .asMap()
+          .asScala
+          .iterator
+          .filterNot(_._2.receivedFromLocalSource)
+          .toSeq
+          .partition { case (_, ptx) => now - ptx.addTimestamp >= maxAgeMillis }
+        nextRemoteExpiry = alive.iterator.map(_._2.addTimestamp + maxAgeMillis).minOption.getOrElse(Long.MaxValue)
+        if stale.nonEmpty then
+          context.log.debug(
+            "Ageing out {} peer transaction(s) unmined after {}, e.g. {}",
+            stale.size,
+            txPoolConfig.transactionTimeout,
+            stale.iterator.take(3).map(_._1.toHex).mkString(", ")
+          )
+          // Counted, for the dashboard (spec 029 FR-034): aged out unmined.
+          stale.foreach(_ => metrics.expired())
+          pendingTransactions.invalidateAll(stale.map(_._1).asJava)
 
     /** Put `ptx` in the pool, recording a set-code transaction's authorities. */
     def putPooled(ptx: PendingTransaction): Unit =
@@ -328,6 +391,14 @@ object PendingTransactionsManager:
         while blobSidecarBytes > budget do
           val (oldest, _) = blobTxNetworkBytes.head
           context.log.debug("Blob sidecar budget of {} bytes reached: evicting blob tx {}", budget, oldest.toHex)
+          // A local tx (one its submitter was given a hash for) leaving unmined is said, as on a size eviction (B-712).
+          Option(pendingTransactions.getIfPresent(oldest)).filter(_.receivedFromLocalSource).foreach { _ =>
+            context.log.warn(
+              "Dropping local transaction {} from the pool unmined: blob sidecar budget of {} bytes reached",
+              oldest.toHex,
+              budget
+            )
+          }
           // dropSidecar first: progress is guaranteed even for a sidecar whose tx has somehow already left the pool.
           dropSidecar(oldest)
           // Pushed out for room, like a transaction past the pool's size: the cache calls this removal explicit, so
@@ -506,11 +577,11 @@ object PendingTransactionsManager:
       }
 
       // 2. Minimum tip: the pool's rule for the head, stated once in TxAdmission.tipRejection (ETH: tip cap >= minTip,
-      // geth's txpool.pricelimit; ETC, ECIP-1122: the tip paid at the current base fee >= 1 wei before Olympia,
+      // geth's txpool.pricelimit; ETC, ECIP-1122: the tip paid at the current base fee >= 1 wei (min-tip is not read on ETC),
       // minTip from it).
       val bestHeaderOpt = Option(blockchainReader).flatMap(_.getBestBlock).map(_.header)
       // 3. Type active at the head: TxAdmission.typeRejection, the gate local submission applies (go-ethereum and
-      // core-geth reject in txpool.ValidateTransaction). Without it a pre-Olympia ETC pool admitted and gossiped peer
+      // core-geth reject in txpool.ValidateTransaction). Without it an ETC pool admitted and gossiped peer
       // 0x2/0x4 txs the miner could then select. No head (a pool built without a reader): no gate, as before.
       val afterTipAndTypeCheck = afterPendingNonceCheck.filter { stx =>
         val rejection = TxAdmission
@@ -654,14 +725,15 @@ object PendingTransactionsManager:
         (kept.result(), violation)
 
     /** Admit `signedTransactions` to the pool: those not already pending that pass [[validateAgainstState]]. Blob txs
-      * get their sidecar from `blobSidecars` (network form, by tx hash) once admitted, never before. Returns the txs
-      * admitted.
+      * get their sidecar from `blobSidecars` (network form, by tx hash) once admitted, never before. A tx whose hash
+      * `local` holds is pooled as locally submitted (a reinjected local tx). Returns the txs admitted.
       */
     def admit(
         signedTransactions: Set[SignedTransactionWithSender],
-        blobSidecars: Map[ByteString, ByteString]
+        blobSidecars: Map[ByteString, ByteString],
+        local: ByteString => Boolean = _ => false
     ): Set[SignedTransactionWithSender] =
-      pendingTransactions.cleanUp()
+      refresh()
       val pool = pendingTransactions.asMap()
       val newTxs = signedTransactions.filterNot(stx => pool.containsKey(stx.tx.hash.value))
       context.log.debug(
@@ -675,7 +747,7 @@ object PendingTransactionsManager:
       val transactionsToAdd = checked.txs
       if transactionsToAdd.isEmpty then Set.empty
       else
-        val timestamp = System.currentTimeMillis()
+        val timestamp = clock()
         // The pool by sender, read at most once for the whole batch: only where the pool-state rules apply, and only
         // when the first tx reaches them (#1675).
         val senderIndex: Option[PoolSenderIndex.Deferred] =
@@ -687,7 +759,10 @@ object PendingTransactionsManager:
         transactionsToAdd.toSeq.sortBy(t => (t.senderAddress.toUnprefixedString, t.tx.tx.nonce)).foreach { t =>
           val hash = t.tx.hash.value
           if poolAdmits(t, checked, senderIndex) then
-            putPooled(PendingTransaction(t, timestamp))
+            val isLocal = local(hash)
+            putPooled(PendingTransaction(t, timestamp, receivedFromLocalSource = isLocal))
+            if !isLocal then
+              nextRemoteExpiry = nextRemoteExpiry.min(timestamp + txPoolConfig.transactionTimeout.toMillis.max(1L))
             // Held now: no announcement of it is fetched again, whoever announced it (B-028 review).
             if pool.containsKey(hash) then pendingAnnouncements.remove(hash)
             // Not built yet: the build will read this tx from the pool.
@@ -777,7 +852,7 @@ object PendingTransactionsManager:
 
     /** Put a local tx in the pool, first dropping any pooled tx from the same sender with the same nonce. */
     def addOrOverride(newStx: SignedTransaction, newStxSender: Address, blobRawBytesOpt: Option[ByteString]): Unit =
-      pendingTransactions.cleanUp()
+      refresh()
       context.log.debug("Overriding transaction: {}", newStx.hash.toHex)
       // The same tx sent again is not obsolete: the put below replaces it in place and its state stays.
       val obsoleteTxs = pendingTransactions
@@ -790,7 +865,7 @@ object PendingTransactionsManager:
       pendingTransactions.invalidateAll(obsoleteTxs.keys.asJava)
       metrics.replaced(obsoleteTxs.size)
 
-      val timestamp = System.currentTimeMillis()
+      val timestamp = clock()
       val newPendingTx = SignedTransactionWithSender(newStx, newStxSender)
       putPooled(PendingTransaction(newPendingTx, timestamp, receivedFromLocalSource = true))
       pendingAnnouncements.remove(newStx.hash.value)
@@ -807,7 +882,7 @@ object PendingTransactionsManager:
         handshakeResult match
           case pi: PeerInfo => connectedPeerCapabilities += (peer.id -> pi.remoteStatus.capability)
           case _            => // non-ETH handshake result — leave unset, falls back to the ETH68 wire shape
-        pendingTransactions.cleanUp()
+        refresh()
         val stxs = pendingTransactions.asMap().values().asScala.toSeq.map(_.stx)
         context.self ! NotifyPeers(stxs, Seq(peer))
         Behaviors.same
@@ -852,7 +927,7 @@ object PendingTransactionsManager:
         Behaviors.same
 
       case SubmitLocalTransaction(stx, sender, account, head, blobRawBytesOpt, replyTo) =>
-        pendingTransactions.cleanUp()
+        refresh()
         val hash = stx.hash.value
         val rejection =
           if !TxAdmission.poolStateRulesApply then None
@@ -877,7 +952,7 @@ object PendingTransactionsManager:
         Behaviors.same
 
       case NotifyPeers(signedTransactions, peers) =>
-        pendingTransactions.cleanUp()
+        refresh()
         context.log.debug(
           "Notifying peers {} about transactions {}",
           peers.map(_.nodeId.map(_.toHex)),
@@ -996,12 +1071,14 @@ object PendingTransactionsManager:
 
       // The pool's size without a copy of it (B-196): what a once-a-second watcher needs.
       case GetPoolSizeReq(replyTo) =>
+        // Cache maintenance only, no scan for aged peer txs: a peer tx past its age counts until the next message
+        // that reads the pool's contents ages it out.
         pendingTransactions.cleanUp()
         replyTo ! PoolSize(pendingTransactions.size().toInt, blobTxNetworkBytes.size, txPoolConfig.txPoolSize)
         Behaviors.same
 
       case GetPendingTransactionsReq(replyTo) =>
-        pendingTransactions.cleanUp()
+        refresh()
         replyTo ! PendingTransactionsResponse(
           pendingTransactions.asMap().asScala.values.toSeq,
           blobTxNetworkBytes
@@ -1014,11 +1091,16 @@ object PendingTransactionsManager:
 
       case HeadReset(included, reinject) =>
         val removed = included.flatten
-        pendingTransactions.cleanUp()
+        refresh()
         val pool = pendingTransactions.asMap()
         // read before the removal, which empties what they are read from
         val removedSenders: Set[Address] =
           removed.iterator.flatMap(tx => Option(pool.get(tx.hash.value))).map(_.stx.senderAddress).toSet
+        // local txs mined: remembered, so that a reorganisation that moves their block off takes them back as local
+        removed.iterator.filter(tx => Option(pool.get(tx.hash.value)).exists(_.receivedFromLocalSource)).foreach { tx =>
+          minedLocal = minedLocal.updated(tx.hash.value, ())
+        }
+        if minedLocal.size > MinedLocalMemory then minedLocal = minedLocal.drop(minedLocal.size - MinedLocalMemory)
         remove(removed)
         val reinjected = SignedTransactionWithSender.getSignedTransactions(reinject, headTimestamp())
         val senders = removedSenders ++ reinjected.map(_.senderAddress)
@@ -1026,7 +1108,8 @@ object PendingTransactionsManager:
         // below: lifted for these senders, so that the state check alone (nonce not below the account's at the new
         // head) decides on their reinjected txs, as go-ethereum's reset decides on them against its new noncer
         pendingNonces = pendingNonces -- senders
-        val admitted = admit(replacing(reinjected), Map.empty)
+        val admitted = admit(replacing(reinjected), Map.empty, minedLocal.contains)
+        minedLocal = minedLocal -- reinjected.map(_.tx.hash.value)
         // and set again from what the pool now holds of them: the next nonce after the highest
         updatePendingNonces(
           pendingTransactions
@@ -1066,6 +1149,8 @@ object PendingTransactionsManager:
         pendingTransactions.invalidateAll()
         pendingNonces = Map.empty
         authoritiesByTx = Map.empty
+        minedLocal = VectorMap.empty
+        nextRemoteExpiry = Long.MaxValue
         knownTransactions.clear()
         pendingAnnouncements.clear()
         blobTxNetworkBytes = VectorMap.empty

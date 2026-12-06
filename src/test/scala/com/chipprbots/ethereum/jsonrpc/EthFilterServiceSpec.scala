@@ -43,6 +43,31 @@ class EthFilterServiceSpec
     cmd.replyTo ! FM.NewFilterResponse(123)
     res.futureValue shouldEqual Right(NewFilterResponse(123))
 
+  // B-653: the manager knows what its pending source serves; a range it refuses is the answer, not a filter id
+  it should "answer newFilter with the error of a range the manager refuses" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val filter: Filter = Filter(Some(BlockParam.Pending), Some(BlockParam.Latest), None, Seq.empty)
+    val res: Future[Either[JsonRpcError, NewFilterResponse]] =
+      ethFilterService.newFilter(NewFilterRequest(filter)).unsafeToFuture()
+    val cmd: FM.NewLogFilter = filterManager.expectMessageType[FM.NewLogFilter]
+    cmd.fromBlock shouldEqual Some(BlockParam.Pending)
+    cmd.replyTo ! FM.NewLogFilterRefused(FM.InvalidBlockRange)
+    res.futureValue shouldEqual Left(FM.InvalidBlockRange)
+
+  it should "answer getLogs with the error of a range the manager cannot serve" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    (() => mockBlockchainReader.getBestBlockNumber).when().returns(BigInt(100))
+    val filter: Filter = Filter(Some(BlockParam.Pending), Some(BlockParam.Pending), None, Seq.empty)
+    val res: Future[Either[JsonRpcError, GetLogsResponse]] =
+      ethFilterService.getLogs(GetLogsRequest(filter)).unsafeToFuture()
+    val cmd: FM.GetLogs = filterManager.expectMessageType[FM.GetLogs]
+    cmd.replyTo ! FM.LogsUnavailable(FM.PendingLogsUnsupported)
+    res.futureValue shouldEqual Left(FM.PendingLogsUnsupported)
+
   it should "handle newBlockFilter request" taggedAs (UnitTest, RPCTest) in new TestSetup:
     val res: Future[Either[JsonRpcError, NewFilterResponse]] =
       ethFilterService.newBlockFilter(NewBlockFilterRequest()).unsafeToFuture()

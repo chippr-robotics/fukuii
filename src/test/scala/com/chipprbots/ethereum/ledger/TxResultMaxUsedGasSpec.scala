@@ -13,6 +13,8 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.AmsterdamGas
@@ -242,13 +244,20 @@ class TxResultMaxUsedGasSpec extends AnyFlatSpec with Matchers with AmsterdamFix
     r.executionGasUsed.max(r.stateGasUsed) should be <= r.maxUsedGas
   }
 
-  // ── ETC: Olympia at block 1,000 (ECIP-1121), Spiral at 900 ──────────────────────────────────────────────────────
+  // ── ETC: Bastion and Olympia Zero at block 1,000, Spiral at 900 ─────────────────────────────────────────────────
 
   private val OlympiaBlock = BigInt(1000)
 
   private val etcOlympiaConfig: BlockchainConfig =
     setup.blockchainConfig
-      .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
+      .copy(
+        networkType = NetworkType.ETC,
+        forkTimestamps = ForkTimestamps(),
+        etcForkSchedule = EtcForkSchedule(
+          bastion = Some(ForkActivation.AtBlock(OlympiaBlock)),
+          olympiaZero = Some(ForkActivation.AtBlock(OlympiaBlock))
+        )
+      )
       .withUpdatedForkBlocks(
         _.copy(
           frontierBlockNumber = 0,
@@ -267,8 +276,7 @@ class TxResultMaxUsedGasSpec extends AnyFlatSpec with Matchers with AmsterdamFix
           magnetoBlockNumber = 0,
           berlinBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 900,
-          olympiaBlockNumber = OlympiaBlock
+          spiralBlockNumber = 900
         )
       )
 
@@ -277,10 +285,10 @@ class TxResultMaxUsedGasSpec extends AnyFlatSpec with Matchers with AmsterdamFix
       number = BlockNumber(number),
       gasLimit = GasAmount(30_000_000),
       gasUsed = GasAmount.Zero,
-      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(1)) else HefEmpty
+      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(0)) else HefEmpty
     )
 
-  "TxResult.maxUsedGas on ETC before Olympia" should "be the gas before the refund, with no floor" taggedAs (
+  "TxResult.maxUsedGas on ETC before Bastion and Olympia Zero" should "be the gas before the refund, with no floor" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
@@ -288,12 +296,14 @@ class TxResultMaxUsedGasSpec extends AnyFlatSpec with Matchers with AmsterdamFix
     results(etcHeader(OlympiaBlock - 1), etcOlympiaConfig).map(gas) shouldBe WithoutFloor
   }
 
-  "TxResult.maxUsedGas on ETC at Olympia" should "be the gas before the refund, raised to the ECIP-1121 floor" taggedAs (
+  // Spec 032 Q2: ECIP-1121's EIP-7623 floor moves to Frames (T086), so it is off under Bastion and Olympia Zero. The
+  // retired Olympia raised these to the floor (WithFloor).
+  "TxResult.maxUsedGas on ETC under Bastion and Olympia Zero" should "be the gas before the refund, with no floor" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
   ) in {
-    results(etcHeader(OlympiaBlock), etcOlympiaConfig).map(gas) shouldBe WithFloor
+    results(etcHeader(OlympiaBlock), etcOlympiaConfig).map(gas) shouldBe WithoutFloor
   }
 
   "TxResult.maxUsedGas" should "never be below gasUsed, on any fork, for any of the seven transactions" taggedAs (

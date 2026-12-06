@@ -13,6 +13,8 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.crypto.KzgTestSetup
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.vm.NativeBackends.*
 
 /** B-135: a missing or broken native backend never becomes a precompile result.
@@ -149,8 +151,8 @@ class NativeBackendsSpec extends AnyFlatSpec with Matchers:
   private def shipped(name: String): BlockchainConfig =
     BlockchainConfig.fromRawConfig(shippedRoot.getConfig(s"fukuii.blockchains.$name"))
 
-  private def withOlympiaAt(config: BlockchainConfig, block: BigInt): BlockchainConfig =
-    config.copy(forkBlockNumbers = config.forkBlockNumbers.copy(olympiaBlockNumber = block))
+  private def withSchedule(config: BlockchainConfig, schedule: EtcForkSchedule): BlockchainConfig =
+    config.copy(etcForkSchedule = schedule)
 
   "The backends a chain needs" should "be both on the ETH chains, from Cancun and Prague" taggedAs (
     UnitTest,
@@ -160,18 +162,28 @@ class NativeBackendsSpec extends AnyFlatSpec with Matchers:
     NativeBackends.required(shipped("sepolia")) shouldBe Set(Backend.Bls12381, Backend.Kzg)
   }
 
-  it should "be none on ETC and Mordor while Olympia is not scheduled" taggedAs (UnitTest, VMTest) in {
-    NativeBackends.required(shipped("etc")) shouldBe empty
-    NativeBackends.required(shipped("mordor")) shouldBe empty
-    NativeBackends.required(withOlympiaAt(shipped("etc"), BigInt(Long.MaxValue))) shouldBe empty
-  }
-
-  it should "be BLS12-381 only on ETC and Mordor once Olympia is scheduled: ECIP-1121 defers EIP-4844, so no KZG" taggedAs (
+  it should "be none on ETC and Mordor while Bastion is not scheduled, Olympia Zero alone included" taggedAs (
     UnitTest,
     VMTest
   ) in {
-    NativeBackends.required(withOlympiaAt(shipped("etc"), BigInt(25_000_000))) shouldBe Set(Backend.Bls12381)
-    NativeBackends.required(withOlympiaAt(shipped("mordor"), BigInt(15_000_000))) shouldBe Set(Backend.Bls12381)
+    NativeBackends.required(shipped("etc")) shouldBe empty
+    NativeBackends.required(shipped("mordor")) shouldBe empty
+    val zeroOnly = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(25_000_000)))
+    NativeBackends.required(withSchedule(shipped("etc"), zeroOnly)) shouldBe empty
+  }
+
+  it should "be BLS12-381 only on ETC and Mordor once Bastion is scheduled: ECIP-1121 defers EIP-4844, so no KZG" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    def bastionAt(at: ForkActivation) = EtcForkSchedule(bastion = Some(at))
+    NativeBackends.required(withSchedule(shipped("etc"), bastionAt(ForkActivation.AtBlock(25_000_000)))) shouldBe
+      Set(Backend.Bls12381)
+    NativeBackends.required(withSchedule(shipped("mordor"), bastionAt(ForkActivation.AtBlock(15_000_000)))) shouldBe
+      Set(Backend.Bls12381)
+    NativeBackends.required(
+      withSchedule(shipped("mordor"), bastionAt(ForkActivation.AtTimestamp(1_900_000_000L)))
+    ) shouldBe Set(Backend.Bls12381)
   }
 
   "The startup self-check" should "name each required backend whose probe fails" taggedAs (UnitTest, VMTest) in {

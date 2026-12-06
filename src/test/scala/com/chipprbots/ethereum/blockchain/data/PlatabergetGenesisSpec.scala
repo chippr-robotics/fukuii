@@ -71,7 +71,7 @@ class PlatabergetGenesisSpec extends AnyFlatSpec with Matchers:
     plataberget.isAmsterdamTimestamp(Timestamp(GenesisTimestamp)) shouldBe false
     plataberget.isAmsterdamTimestamp(Timestamp(AmsterdamTimestamp - 1)) shouldBe false
     plataberget.isAmsterdamTimestamp(Timestamp(AmsterdamTimestamp)) shouldBe true
-    plataberget.forkBlockNumbers.olympiaBlockNumber shouldBe BigInt(0)
+    plataberget.forkBlockNumbers.londonBlockNumber shouldBe BigInt(0)
     plataberget.depositContractAddress shouldBe Some(Address("0x00000000219ab540356cBB839Cbe05303d7705Fa"))
   }
 

@@ -244,6 +244,7 @@ object App extends Logger:
         |  fukuii cli generate-private-key       # Generate a new private key
         |  fukuii cli generate-key-pairs         # Generate node key pair (for node.key)
         |  fukuii cli generate-key-pairs 5       # Generate 5 key pairs
+        |  fukuii cli state-fault-inject --help  # Put known faults into a STOPPED test node's state (spec 018 EG-5)
         |  fukuii faucet                         # Start faucet server (testnet)
         |  fukuii signature-validator <pk> <sig> <hash>  # Validate a signature
         |  fukuii mordor export mordor.rlp.gz 0 100000   # Export Mordor blocks 0..100000 (node stopped)

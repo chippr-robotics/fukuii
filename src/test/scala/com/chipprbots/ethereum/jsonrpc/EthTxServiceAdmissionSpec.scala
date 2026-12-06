@@ -27,12 +27,15 @@ import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransaction
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.SubmitLocalTransaction
 import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.transactions.testing.AcceptLocalSubmissions
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.Hex
 
 /** eth_sendRawTransaction admission (#1629 S0): a locally submitted transaction meets the pool's rules for the chain
@@ -41,7 +44,7 @@ import com.chipprbots.ethereum.utils.Hex
   * announced to peers.
   *
   * ETH runs on the shipped Sepolia and mainnet configs, with the head placed before or after each fork; ETC on the
-  * shipped Mordor config, where Olympia is unscheduled, so only types 0x0 and 0x1 are admissible.
+  * shipped Mordor config, where Olympia Zero is unscheduled, so only types 0x0 and 0x1 are admissible.
   */
 class EthTxServiceAdmissionSpec
     extends ScalaTestWithActorTestKit
@@ -335,7 +338,7 @@ class EthTxServiceAdmissionSpec
   it should "refuse 0x2 before London and 0x1 before Berlin (mainnet block forks)" taggedAs (UnitTest, RPCTest) in {
     val id = ethMainnet.chainId.value
     val berlin = ethMainnet.forkBlockNumbers.berlinBlockNumber
-    val london = ethMainnet.forkBlockNumbers.olympiaBlockNumber
+    val london = ethMainnet.forkBlockNumbers.londonBlockNumber
     val k = newKey()
 
     val beforeLondon = new Fixture(ethMainnet, london - 1, 1_620_000_000L, baseFee = None)
@@ -540,12 +543,12 @@ class EthTxServiceAdmissionSpec
   }
 
   // ---------------------------------------------------------------------------------------------------------------
-  // ETC (Mordor): block-number forks, Olympia unscheduled
+  // ETC (Mordor): block-number forks, Olympia Zero unscheduled
   // ---------------------------------------------------------------------------------------------------------------
 
-  private val mordorHead: BigInt = 10_000_000 // post-Spiral, pre-Olympia (unscheduled)
+  private val mordorHead: BigInt = 10_000_000 // post-Spiral, before Olympia Zero (unscheduled)
 
-  "eth_sendRawTransaction on Mordor" should "admit 0x0 and 0x1 and refuse 0x2, 0x3 and 0x4 before Olympia" taggedAs (
+  "eth_sendRawTransaction on Mordor" should "admit 0x0 and 0x1 and refuse 0x2, 0x3 and 0x4 before Olympia Zero" taggedAs (
     UnitTest,
     RPCTest
   ) in {
@@ -557,18 +560,20 @@ class EthTxServiceAdmissionSpec
     f.admitted(sign(accessListTx(id), k1, Some(id)))
     f.refused(
       sign(dynamicFeeTx(id), k, Some(id)),
-      "transaction type not supported: type 2 rejected, pool not yet in Olympia"
+      "transaction type not supported: type 2 rejected, pool not yet in Olympia Zero"
     )
     f.refused(sign(blobTx(id), k, Some(id)), "transaction type not supported: type 3 rejected, pool not yet in Cancun")
     f.refused(
       sign(setCodeTx(id), k, Some(id)),
-      "transaction type not supported: type 4 rejected, pool not yet in Olympia"
+      "transaction type not supported: type 4 rejected, pool not yet in Frames"
     )
   }
 
   it should "refuse 0x1 before Magneto" taggedAs (UnitTest, RPCTest) in {
     val magneto = mordor.forkBlockNumbers.magnetoBlockNumber
-    val f = new Fixture(mordor, magneto - 1, 1_600_000_000L, baseFee = None)
+    // The ETC pool reads the pending block (head.number + 1, spec 032 D6): with the head two blocks before Magneto the
+    // next block is still before it. One block before, the next block is Magneto's and type 1 is admitted.
+    val f = new Fixture(mordor, magneto - 2, 1_600_000_000L, baseFee = None)
     val id = mordor.chainId.value
     val k = newKey()
     f.fund(k)
@@ -585,11 +590,11 @@ class EthTxServiceAdmissionSpec
     f.refused(sign(legacy(), k, Some(61)), "invalid sender: invalid chain id for signer: have 61 want 63")
   }
 
-  it should "admit a legacy tx priced at 1 gwei before Olympia, and refuse a zero price (1 wei pricelimit)" taggedAs (
+  it should "admit a legacy tx priced at 1 gwei before Olympia Zero, and refuse a zero price (1 wei pricelimit)" taggedAs (
     UnitTest,
     RPCTest
   ) in {
-    // Mordor's base-fee-floor is 1 gwei, but before Olympia there is no base fee: the tip is the whole gas price, and
+    // Mordor's base-fee-floor is 1 gwei, but before Olympia Zero there is no base fee: the tip is the whole gas price, and
     // the floor is core-geth's 1 wei pricelimit (ECIP-1122). Charging the floor as a base fee refused this tx.
     val f = new Fixture(mordor, mordorHead, 1_700_000_000L, baseFee = None)
     val id = mordor.chainId.value
@@ -609,26 +614,33 @@ class EthTxServiceAdmissionSpec
   "TxTypeGate" should "name the types active at the head per chain family" taggedAs (UnitTest) in {
     def header(n: BigInt, t: Long) =
       Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(n), unixTimestamp = Timestamp(t))
-    TxTypeGate.activeTypes(header(mordorHead, 0))(using mordor) shouldBe Set[Byte](0, 1)
-    TxTypeGate.activeTypes(header(9_000_000, sepoliaShanghai))(using sepolia) shouldBe Set[Byte](0, 1, 2)
-    TxTypeGate.activeTypes(header(9_000_000, sepoliaCancun))(using sepolia) shouldBe Set[Byte](0, 1, 2, 3)
-    TxTypeGate.activeTypes(header(9_000_000, sepoliaPrague))(using sepolia) shouldBe Set[Byte](0, 1, 2, 3, 4)
+    TxTypeGate.activeTypes(ForkPoint.of(header(mordorHead, 0)))(using mordor) shouldBe Set[Byte](0, 1)
+    TxTypeGate.activeTypes(ForkPoint.of(header(9_000_000, sepoliaShanghai)))(using sepolia) shouldBe Set[Byte](0, 1, 2)
+    TxTypeGate.activeTypes(ForkPoint.of(header(9_000_000, sepoliaCancun)))(using sepolia) shouldBe Set[Byte](0, 1, 2, 3)
+    TxTypeGate.activeTypes(ForkPoint.of(header(9_000_000, sepoliaPrague)))(using sepolia) shouldBe Set[Byte](0, 1, 2, 3,
+      4)
   }
 
-  "TxAdmission.tipRejection" should "read no base fee before Olympia on ETC, and the floor from Olympia" taggedAs (
+  // ECIP-1122's minimum tip is not in force on ETC (spec 032 T060): its 1 gwei floor belonged to the retired Olympia,
+  // and Olympia Zero pins the base fee at 0. The ETC pool keeps core-geth's 1 wei pricelimit, before Olympia Zero and
+  // under it, and does not read `min-tip` until a fee-policy fork schedules it.
+  "TxAdmission.tipRejection" should "hold ETC to the 1 wei floor before Olympia Zero and under it, whatever min-tip says" taggedAs (
     UnitTest
   ) in {
-    val preOlympia = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(mordorHead))
-    TxAdmission.tipRejection(legacy(gasPrice = OneGwei), Some(preOlympia))(using mordor) shouldBe None
-    TxAdmission.tipRejection(legacy(gasPrice = 0), Some(preOlympia))(using mordor) shouldBe
+    val preZero = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(mordorHead))
+    TxAdmission.tipRejection(legacy(gasPrice = OneGwei), Some(preZero))(using mordor) shouldBe None
+    TxAdmission.tipRejection(legacy(gasPrice = 0), Some(preZero))(using mordor) shouldBe
       Some(TxAdmission.Rejection.TipBelowMinimum(0, 1))
 
-    // Olympia scheduled at the head (a synthetic config: Olympia is not scheduled on any ETC chain).
-    val olympia = mordor.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = mordorHead))
-    val postOlympia = preOlympia.copy(extraFields = HefPostOlympia(OneGwei))
-    TxAdmission.tipRejection(legacy(gasPrice = 2 * OneGwei), Some(postOlympia))(using olympia) shouldBe None
-    TxAdmission.tipRejection(legacy(gasPrice = OneGwei + 1), Some(postOlympia))(using olympia) shouldBe
-      Some(TxAdmission.Rejection.TipBelowMinimum(1, olympia.minTip))
+    // Olympia Zero at the head, and a 1 gwei min-tip that ETC does not read.
+    val zero = mordor.copy(
+      etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(mordorHead))),
+      minTip = OneGwei
+    )
+    val underZero = preZero.copy(extraFields = HefPostOlympia(BigInt(0)))
+    TxAdmission.tipRejection(legacy(gasPrice = 1), Some(underZero))(using zero) shouldBe None
+    TxAdmission.tipRejection(legacy(gasPrice = 0), Some(underZero))(using zero) shouldBe
+      Some(TxAdmission.Rejection.TipBelowMinimum(0, 1))
   }
 
   it should "count the blob fee in the upfront cost" taggedAs (UnitTest) in {

@@ -107,9 +107,11 @@ class CheckpointV2TrustSpec extends AnyWordSpec with Matchers with EitherValues:
     "read each public chain's pinned expected hash from its chain config, the operator's winning over it" taggedAs UnitTest in {
       val shipped = ConfigFactory.load()
       // A chain is pinned once its first format version 2 archive is exported and published (B-379). ETC: the EG-12
-      // export, block 25,808,558 (spec 018 c7-gate-report). The rest pin none yet.
+      // export, block 25,808,558 (spec 018 c7-gate-report). Mordor: the EG-9 export, block 17,488,374. The rest pin
+      // none yet.
       val shippedPins = Map(
-        "etc" -> ByteString(Hex.decode("7b3be997e45d25215ab47131b8595516cc0b7cde746f461c82abe8d42e399422"))
+        "etc" -> ByteString(Hex.decode("7b3be997e45d25215ab47131b8595516cc0b7cde746f461c82abe8d42e399422")),
+        "mordor" -> ByteString(Hex.decode("adf7947fc2a7e335890458d46f546702f25cd53ef4d7824ad427b49d1cc942a3"))
       )
       Seq("etc", "mordor", "eth", "sepolia", "hoodi").foreach { name =>
         val raw = shipped.getConfig(s"fukuii.blockchains.$name")

@@ -28,7 +28,7 @@ import com.chipprbots.ethereum.vm.PrecompiledContracts.*
   */
 class BlsMsmGasSpec extends AnyFlatSpec with Matchers:
 
-  private val etc = EtcForks.Olympia
+  private val etc = EtcForks.Spiral
   private val eth = EthForks.Berlin
 
   /** test_valid_gas_g1msm: exact gas for k = 1..129 pairs of 160 bytes. */

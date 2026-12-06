@@ -273,6 +273,33 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     reader.next().left.toOption.get.describe should include("expected an RLP list")
   }
 
+  /** A complete RLP list that is not a block (B-658): framed correctly, so a reader can step over it. */
+  private val undecodableItem: Array[Byte] =
+    import com.chipprbots.ethereum.rlp.{RLPList, RLPValue}
+    com.chipprbots.ethereum.rlp.encode(RLPList(RLPValue(Array[Byte](1)), RLPValue(Array[Byte](2))))
+
+  it should "step over a complete item that is not a block, saying so, and read the next block (B-658)" taggedAs
+    UnitTest in {
+      val bytes = ChainFile.encode(fixtureBlocks(0)) ++ undecodableItem ++ ChainFile.encode(fixtureBlocks(1))
+      val reader = new ChainFile.Reader(new ByteArrayInputStream(bytes), "undecodable")
+      reader.next().map(_.map(_.hash)) shouldBe Right(Some(fixtureBlocks(0).hash))
+      val err = reader.next().left.toOption.get
+      err.recoverable shouldBe true
+      err.index shouldBe 1
+      err.describe should include("not a valid block")
+      reader.next().map(_.map(_.hash)) shouldBe Right(Some(fixtureBlocks(1).hash))
+      reader.next() shouldBe Right(None)
+    }
+
+  it should "never call a framing error recoverable" taggedAs UnitTest in {
+    val truncated = new ChainFile.Reader(new ByteArrayInputStream(fixtureBytes.dropRight(10)), "truncated")
+    Iterator.continually(truncated.next()).collectFirst { case Left(e) => e }.get.recoverable shouldBe false
+    val notAList = ChainFile.encode(fixtureBlocks(0)) ++ Array[Byte](0x05, 0x01, 0x02)
+    val corrupt = new ChainFile.Reader(new ByteArrayInputStream(notAList), "corrupt")
+    corrupt.next()
+    corrupt.next().left.toOption.get.recoverable shouldBe false
+  }
+
   "importChainFileStrict" should "import go-ethereum's chain through full validation" taggedAs (
     UnitTest,
     ConsensusTest
@@ -368,6 +395,15 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     failure.describe should include("truncated")
     failure.progress.imported shouldBe 59
     node.head.number.value shouldBe 59
+  }
+
+  it should "stop at a block that does not decode, as an operator's restore must" taggedAs UnitTest in {
+    val node = new Node
+    val bytes = concat(fixtureBlocks.take(20)) ++ undecodableItem ++ concat(fixtureBlocks.drop(20))
+    val failure = node.importStrict(write(bytes)).left.toOption.get
+    failure.describe should include("not a valid block")
+    failure.progress.imported shouldBe 20
+    node.head.hash shouldBe fixtureBlocks(19).hash
   }
 
   it should "stop at an invalid block and name it" taggedAs UnitTest in {
@@ -567,6 +603,16 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     node.importer.importChainFile(write(concat(fixtureBlocks.init :+ tampered :+ bad)).toString).counts shouldBe
       (60, 0, 1)
     node.head.hash shouldBe bad.hash
+  }
+
+  // B-658: hive's bc4895-withdrawalsAmountBounds places blocks that do not decode (a 20-byte withdrawal amount) before a
+  // valid one; the valid one must still be imported, and the chain end on it.
+  it should "count a block that does not decode as failed and import the valid block after it" taggedAs UnitTest in {
+    val node = new Node
+    given BlockchainConfig = node.blockchainConfig
+    val bytes = concat(fixtureBlocks.init) ++ undecodableItem ++ undecodableItem ++ ChainFile.encode(fixtureBlocks.last)
+    node.importer.importChainFile(write(bytes).toString).counts shouldBe (60, 0, 2)
+    node.head.hash shouldBe fixtureBlocks.last.hash
   }
 
   // B-455: on the hash store a block built on the head goes through the node's own import of one block onto the head,

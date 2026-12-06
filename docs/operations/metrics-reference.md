@@ -253,3 +253,4 @@ defined in code but only appear on `/metrics` after their emitting subsystem fir
 | `app_sync_block_*` | Per-imported-block stats | `number`, `gasUsed`/`gasLimit`, `transactions`, `uncles`, `difficulty`, `timeBetweenParent_seconds` | Node Health: Block time, Transactions/Gas per block |
 | `app_chain_mess_*` | ECBP-1100 (MESS) reorg arbitration | `rejected_total`, `accepted_total`, `gravity_gauge` | — |
 | `app_mining_*` | Internal Ethash miner | `minedblocks_evaluation_timer` | — |
+| `app_history_*` | History expiry: the prune, its compaction and the transaction-index window ([History Expiry](history-expiry.md)) | `prune_blocks_total`, `prune_bytes_total`, `prune_txrows_total`, `prune_cursor` (next block visited), `compaction_slice` (0 to 767), `txindex_unindexed_total`, `txindex_reindexed_total`, `txindex_tail` | — |

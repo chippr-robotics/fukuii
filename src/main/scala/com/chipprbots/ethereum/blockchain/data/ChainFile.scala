@@ -33,7 +33,15 @@ import com.chipprbots.ethereum.utils.Logger
 object ChainFile extends Logger:
 
   /** A malformed or unreadable chain file. `index` is the 0-based position of the block in the file. */
-  final case class FormatError(index: Long, offset: Long, message: String):
+  /** Why a chain file cannot be read further, or (when `recoverable`) why one block of it cannot be decoded.
+    *
+    * `recoverable` is true only for a complete RLP item, read to its end, that does not decode into a valid block (an
+    * over-wide integer, a wrong field count): the reader is already past it, so the next block can be read. A framing
+    * error (a truncated or corrupt item, a bad length, a gzip error) is never recoverable: nothing after it can be
+    * found. The strict import stops on either; the lenient import, which hive's consensus simulator feeds whole
+    * fixtures with deliberately invalid blocks, counts a recoverable one as a failed block and goes on (B-658).
+    */
+  final case class FormatError(index: Long, offset: Long, message: String, recoverable: Boolean = false):
     def describe: String = s"chain file: block #$index in file (byte offset $offset): $message"
 
   /** Upper bound on one block's encoded size. Bigger than any block a chain can produce (blocks are bounded by gas,
@@ -88,13 +96,14 @@ object ChainFile extends Logger:
           val bytes =
             if lengthPrefixed then readLengthPrefixed(first, start)
             else readRlpItem(first, start)
-          val block =
-            try bytes.toBlock
+          val decoded: Either[FormatError, Block] =
+            try Right(bytes.toBlock)
             catch
               case e: Exception =>
-                throw ChainFileException(FormatError(index, start, s"not a valid block: ${e.getMessage}"))
+                Left(FormatError(index, start, s"not a valid block: ${e.getMessage}", recoverable = true))
+          // the item was read to its end either way, so the next one starts at `offset`
           index += 1
-          Right(Some(block))
+          decoded.map(Some(_))
       catch
         case ChainFileException(err) => Left(err)
         case e: java.util.zip.ZipException =>

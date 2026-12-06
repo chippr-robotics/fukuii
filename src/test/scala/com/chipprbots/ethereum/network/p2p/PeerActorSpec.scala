@@ -399,7 +399,7 @@ class PeerActorSpec extends ScalaTestWithActorTestKit(ManualTime.config) with An
       totalDifficulty = daoForkBlockChainTotalDifficulty + 100000, // remote is after the fork
       bestHash = ByteString("blockhash"),
       genesisHash = genesisHash,
-      forkId = ForkId.create(genesisHash, 0L, PeerActorSpec.this.blockchainConfig)(daoForkBlockNumber)
+      forkId = ForkId.create(genesisHash, 0L, PeerActorSpec.this.blockchainConfig)(daoForkBlockNumber, 0L)
     )
     // Node status exchange
     expectStatusMessage()
@@ -462,16 +462,17 @@ class PeerActorSpec extends ScalaTestWithActorTestKit(ManualTime.config) with An
   ) in new TestSetup:
     val before: Long =
       com.chipprbots.ethereum.network.PeerChurnStats.global.current.closedByReason.getOrElse("useless-peer", 0L)
-    val (_, events) = LogCapture.capture("com.chipprbots.ethereum.network") {
-      peer ! PeerActor.ConnectTo(new URI("encode://localhost:9000"))
-      rlpxConnection.expectMessageType[RLPxConnectionHandler.ConnectTo]
-      peer ! RLPxConnectionHandler.ConnectionEstablished(remoteNodeId)
-      eth68Handshake(
-        remoteHello = Hello(4, "test-client", Seq(Capability.ETH68), 9000, ByteString("unused")),
-        remoteStatus = etcStatus68(genesisHash = genesisHash.drop(2))
-      )
-      rlpxConnection.expectMessage(RLPxConnectionHandler.SendMessage(Disconnect(Disconnect.Reasons.UselessPeer)))
-    }
+    val (_, events) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(system.name), "com.chipprbots.ethereum.network") {
+        peer ! PeerActor.ConnectTo(new URI("encode://localhost:9000"))
+        rlpxConnection.expectMessageType[RLPxConnectionHandler.ConnectTo]
+        peer ! RLPxConnectionHandler.ConnectionEstablished(remoteNodeId)
+        eth68Handshake(
+          remoteHello = Hello(4, "test-client", Seq(Capability.ETH68), 9000, ByteString("unused")),
+          remoteStatus = etcStatus68(genesisHash = genesisHash.drop(2))
+        )
+        rlpxConnection.expectMessage(RLPxConnectionHandler.SendMessage(Disconnect(Disconnect.Reasons.UselessPeer)))
+      }
     LogCapture.atInfoOrAbove(events) shouldBe empty
     events.exists(_.getFormattedMessage.startsWith("HANDSHAKE_FAILURE")) shouldBe true
     events.exists(_.getFormattedMessage.startsWith("DISCONNECT_SENT")) shouldBe true
@@ -790,5 +791,5 @@ class PeerActorSpec extends ScalaTestWithActorTestKit(ManualTime.config) with An
         totalDifficulty = daoForkBlockChainTotalDifficulty + 100000,
         bestHash = ByteString("blockhash"),
         genesisHash = genesisHash,
-        forkId = ForkId.create(this.genesisHash, 0L, handshakerConfiguration.blockchainConfig)(daoForkBlockNumber)
+        forkId = ForkId.create(this.genesisHash, 0L, handshakerConfiguration.blockchainConfig)(daoForkBlockNumber, 0L)
       )

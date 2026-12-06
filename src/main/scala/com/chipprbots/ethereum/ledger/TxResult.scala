@@ -18,7 +18,7 @@ import com.chipprbots.ethereum.vm.ProgramError
   * @param maxUsedGas
   *   go-ethereum's `ExecutionResult.MaxUsedGas` (core/state_transition.go `settleGas`): the gas this transaction had
   *   used at its peak, before any refund — `tx.gas - gas_left - state_gas_reservoir` — raised to the calldata floor
-  *   from EIP-7623 on (ETH Prague, ETC Olympia). Never below `gasUsed`. Set by `BlockPreparator.executeTransaction` and
+  *   from EIP-7623 on (ETH Prague; no ETC fork). Never below `gasUsed`. Set by `BlockPreparator.executeTransaction` and
   *   `executeTransactionForSimulation`, and read only by eth_simulateV1, which reports it as `maxUsedGas`. Nothing that
   *   executes, charges, refunds, builds a receipt or computes a root reads it: block import and block building take
   *   `gasUsed`, `executionGasUsed` and `stateGasUsed` and ignore this. 0 on the bare-VM RPC paths

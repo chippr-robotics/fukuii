@@ -4,11 +4,13 @@ trace fix PRs back to the sprint PR whose lines they changed.
 
 Usage (from the repo root):
   python3 -I .claude/skills/fukuii-sprint-retro/scripts/sprint_prs.py \
-      [--from REF] [--to REF] [--json]
+      [--from REF] [--to REF] [--ledger PATH] [--json]
 
---from defaults to the `to_sha` of the last row in .claude/evals/ledger.tsv,
-else to the staging commit that bumped version.sbt to the version on
-origin/main (the last released version). --to defaults to origin/staging.
+--from defaults to the `to_sha` of the last row of the eval ledger, which lives in the PRIVATE repo
+(chippr-robotics/chippr-tf-modules, evals/fukuii/ledger.tsv): --ledger PATH, else $FUKUII_EVALS_DIR/ledger.tsv. When
+FUKUII_EVALS_DIR is unset or missing the script exits with an error; it never looks inside this clone. With an empty
+ledger it falls back to the staging commit that bumped version.sbt to the version on origin/main (the last released
+version). Passing --from needs no ledger. --to defaults to origin/staging.
 """
 import argparse, json, os, re, subprocess, sys
 from collections import Counter
@@ -38,8 +40,25 @@ def git(*a, check=True):
     return r.stdout
 
 
-def default_from():
-    led = ".claude/evals/ledger.tsv"
+def evals_dir():
+    d = os.environ.get("FUKUII_EVALS_DIR")
+    if not d:
+        sys.exit("FUKUII_EVALS_DIR is not set: point it at evals/fukuii in a chippr-robotics/chippr-tf-modules clone "
+                 "(the eval suites and ledger are private; they never live in this repository)")
+    if not os.path.isdir(d):
+        sys.exit(f"FUKUII_EVALS_DIR={d} is not a directory: clone chippr-robotics/chippr-tf-modules and point it "
+                 "at its evals/fukuii")
+    return d
+
+
+def ledger_path(explicit=None):
+    if explicit:
+        return explicit
+    return os.path.join(evals_dir(), "ledger.tsv")
+
+
+def default_from(explicit=None):
+    led = ledger_path(explicit)
     if os.path.exists(led):
         rows = [l.split("\t") for l in open(led) if l.strip() and not l.startswith("#")]
         if rows and len(rows[-1]) > 3:
@@ -115,10 +134,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--from", dest="frm")
     ap.add_argument("--to", default="origin/staging")
+    ap.add_argument("--ledger", help="eval ledger (default: $FUKUII_EVALS_DIR/ledger.tsv)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--no-lineage", action="store_true")
     a = ap.parse_args()
-    frm = a.frm or default_from()
+    frm = a.frm or default_from(a.ledger)
     log = git("log", "--reverse", "--format=%H%x1f%P%x1f%s%x1f%b%x1e", f"{frm}..{a.to}")
     rows, in_range = [], {}
     for rec in log.split("\x1e"):

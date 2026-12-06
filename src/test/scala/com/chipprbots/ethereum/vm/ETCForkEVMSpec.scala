@@ -22,7 +22,8 @@ import Fixtures.blockchainConfig
   * results.
   *
   * Fixtures.blockchainConfig uses chainId=0x3d=61 (ETC mainnet). Fork blocks: Atlantis=0, Agharta=0, Phoenix=600,
-  * Mystique=800, Spiral=900, Olympia=1000.
+  * Mystique=800, Spiral=900; Olympia Zero's overlay is applied at 1000 (spec 032 slice 6 retired Olympia, whose BASEFEE
+  * this section tested).
   */
 class ETCForkEVMSpec extends AnyWordSpec with Matchers:
 
@@ -33,7 +34,7 @@ class ETCForkEVMSpec extends AnyWordSpec with Matchers:
   val configPhoenix: EvmConfig = EvmConfig.PhoenixConfigBuilder(blockchainConfig)
   val configMystique: EvmConfig = EvmConfig.MystiqueConfigBuilder(blockchainConfig)
   val configSpiral: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configOlympia: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  val configZero: EvmConfig = Fixtures.olympiaZeroConfig
 
   // ── Block headers at representative heights ───────────────────────────────
 
@@ -42,10 +43,10 @@ class ETCForkEVMSpec extends AnyWordSpec with Matchers:
   val hdrMystique: BlockHeader =
     BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.MystiqueBlockNumber))
   val hdrSpiral: BlockHeader = BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.SpiralBlockNumber))
-  val hdrOlympia: BlockHeader =
+  val hdrZero: BlockHeader =
     BlockFixtures.ValidBlock.header.copy(
-      number = BlockNumber(Fixtures.OlympiaBlockNumber),
-      extraFields = HefPostOlympia(BigInt("1000000000")) // 1 Gwei base fee
+      number = BlockNumber(Fixtures.PostSpiralBlockNumber),
+      extraFields = HefPostOlympia(BigInt("1000000000")) // 1 Gwei: a word BASEFEE must push (Zero pins 0)
     )
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -312,22 +313,22 @@ class ETCForkEVMSpec extends AnyWordSpec with Matchers:
     }
   }
 
-  // ── Olympia: BASEFEE opcode ───────────────────────────────────────────────
+  // ── Olympia Zero: BASEFEE opcode ──────────────────────────────────────────
 
-  "Olympia EVM (block 1000)" when {
+  "Olympia Zero EVM (block 1000)" when {
 
     "BASEFEE opcode availability" should {
 
-      "be present in opCodes at Olympia" taggedAs (UnitTest, VMTest) in {
-        configOlympia.opCodes should contain(BASEFEE)
+      "be present in opCodes under Olympia Zero" taggedAs (UnitTest, VMTest) in {
+        configZero.opCodes should contain(BASEFEE)
       }
 
-      "be absent in opCodes pre-Olympia (Spiral block 900)" taggedAs (UnitTest, VMTest) in {
+      "be absent in opCodes before Olympia Zero (Spiral block 900)" taggedAs (UnitTest, VMTest) in {
         configSpiral.opCodes should not contain BASEFEE
       }
     }
 
-    "BASEFEE is executed with a post-Olympia header" should {
+    "BASEFEE is executed with a fee-market header" should {
 
       "return the block's base fee (1 Gwei = 1_000_000_000)" taggedAs (UnitTest, VMTest) in {
         val code = Assembly(
@@ -341,18 +342,18 @@ class ETCForkEVMSpec extends AnyWordSpec with Matchers:
           0,
           RETURN
         )
-        val result = runCode(code, hdrOlympia, configOlympia)
+        val result = runCode(code, hdrZero, configZero)
         result.error shouldBe None
         result.returnData shouldBe bytes32(BigInt("1000000000"))
       }
 
-      "return 0 when header has no baseFee field (pre-Olympia header at Olympia config)" taggedAs (
+      "return 0 when header has no baseFee field (Spiral header at an Olympia Zero config)" taggedAs (
         UnitTest,
         VMTest
       ) in {
         // Legacy header has no extraFields → baseFee = None → BASEFEE opcode returns 0
         val code = Assembly(BASEFEE, PUSH1, 0, MSTORE, PUSH1, 32, PUSH1, 0, RETURN)
-        val result = runCode(code, hdrSpiral, configOlympia) // Spiral header, Olympia config
+        val result = runCode(code, hdrSpiral, configZero) // Spiral header, Olympia Zero config
         result.error shouldBe None
         result.returnData shouldBe bytes32(BigInt(0))
       }

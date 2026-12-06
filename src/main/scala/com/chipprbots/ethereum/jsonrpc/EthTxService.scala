@@ -82,7 +82,9 @@ class EthTxService(
     val rpcTxSubmission: RpcTxSubmission = RpcTxSubmission.Default,
     // NodeBuilder passes the node's one oracle (shared with EthBlocksService); tests get their own
     gasPriceOracleOpt: Option[GasPriceOracle] = None,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 )(implicit val blockchainConfig: BlockchainConfig)
     extends TransactionPicker
     with ResolveBlock
@@ -121,7 +123,7 @@ class EthTxService(
       req: GetTransactionByBlockHashAndIndexRequest
   ): ServiceResponse[RawTransactionResponse] =
     getTransactionByBlockHashAndIndex(req.blockHash, req.transactionIndex)
-      .map(asRawTransactionResponse)
+      .map(_.map(td => RawTransactionResponse(td.map(_.stx))))
 
   private def asRawTransactionResponse(txResponse: Option[TransactionData]): Right[Nothing, RawTransactionResponse] =
     Right(RawTransactionResponse(txResponse.map(_.stx)))
@@ -209,15 +211,21 @@ class EthTxService(
       req: GetTransactionByBlockHashAndIndexRequest
   ): ServiceResponse[GetTransactionByBlockHashAndIndexResponse] =
     getTransactionByBlockHashAndIndex(req.blockHash, req.transactionIndex)
-      .map(td => Right(GetTransactionByBlockHashAndIndexResponse(td.map(TransactionResponse(_)))))
+      .map(_.map(td => GetTransactionByBlockHashAndIndexResponse(td.map(TransactionResponse(_)))))
 
-  private def getTransactionByBlockHashAndIndex(blockHash: ByteString, transactionIndex: BigInt) =
+  /** 4444 for a block below the history cutoff (spec 018 C9 d7; the raw variant too, a listed departure, Cd-C2). */
+  private def getTransactionByBlockHashAndIndex(
+      blockHash: ByteString,
+      transactionIndex: BigInt
+  ): IO[Either[JsonRpcError, Option[TransactionData]]] =
     IO {
-      for
-        blockWithTx <- blockchainReader.getBlockByHash(BlockHash(blockHash))
-        blockTxs = blockWithTx.body.transactionList if transactionIndex >= 0 && transactionIndex < blockTxs.size
-        transaction <- blockTxs.lift(transactionIndex.toInt)
-      yield TransactionData(transaction, Some(blockWithTx.header), Some(transactionIndex.toInt))
+      cutoffFirstByHash(blockHash).map { _ =>
+        for
+          blockWithTx <- blockchainReader.getBlockByHash(BlockHash(blockHash))
+          blockTxs = blockWithTx.body.transactionList if transactionIndex >= 0 && transactionIndex < blockTxs.size
+          transaction <- blockTxs.lift(transactionIndex.toInt)
+        yield TransactionData(transaction, Some(blockWithTx.header), Some(transactionIndex.toInt))
+      }
     }
 
   /** The gas price oracle behind eth_gasPrice, eth_maxPriorityFeePerGas and the send/sign/fill fee defaults. Lazy so a
@@ -227,7 +235,7 @@ class EthTxService(
     gasPriceOracleOpt.getOrElse(new GasPriceOracle(blockchainReader, GasPriceOracle.defaultConfig))
 
   /** go-ethereum `EthereumAPI.GasPrice`: the oracle's tip plus the head's base fee, or the tip alone when the head has
-    * no base fee (ETC/Mordor before Olympia, ETH before London), where it is the legacy gas price suggestion.
+    * no base fee (ETC/Mordor before Olympia Zero, ETH before London), where it is the legacy gas price suggestion.
     */
   private[jsonrpc] def suggestGasPrice(): BigInt = gasPriceOracle.suggestGasPrice()
 
@@ -420,6 +428,9 @@ class EthTxService(
   }
 
   private def getTransactionDataByBlockNumberAndIndex(block: BlockParam, transactionIndex: BigInt) =
+    cutoffFirst(block).flatMap(_ => transactionDataByBlockNumberAndIndex(block, transactionIndex))
+
+  private def transactionDataByBlockNumberAndIndex(block: BlockParam, transactionIndex: BigInt) =
     resolveBlock(block)
       .map { blockWithTx =>
         val blockTxs = blockWithTx.block.body.transactionList

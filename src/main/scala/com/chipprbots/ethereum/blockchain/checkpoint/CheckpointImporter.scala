@@ -406,16 +406,29 @@ final class CheckpointImporter(
         .and(appStateStorage.bytecodeRecoveryDone())
         .and(appStateStorage.storageRecoveryDone())
         .and(appStateStorage.endCheckpointImport())
+        // spec 018 C9 d6: nothing below C + 1 has its receipts (the window carries none), and every block above C is
+        // executed by regular sync, so C + 1 is the lowest block from which every block to the head is held
+        .and(appStateStorage.putHistoryEarliest(blockNum.value + 1))
       // an operator-requested retry that works: the archive is no longer refused, in the same write
       val finalRecords =
         if appStateStorage.isCheckpointArchiveRefused(archiveId) then
           withBodies.and(appStateStorage.forgetRefusedCheckpoint(archiveId))
         else withBodies
+      // spec 018 C9 d1a: with `pivot`, the import's block is the pivot, and (C + 1, anchored on C's hash) is recorded in
+      // this same synced write, last, with the cursors at C; with any other policy nothing of history is written here.
+      // Never lowered: a cutoff a datadir recorded above C + 1 stays.
+      val pivotCutoff =
+        Option
+          .when(appStateStorage.historyPolicy == com.chipprbots.ethereum.db.storage.history.HistoryPolicy.Pivot)(
+            com.chipprbots.ethereum.db.storage.history.PivotCutoff.of(c)
+          )
+          .filterNot(cut => appStateStorage.getHistoryCutoff().exists(_.number > cut.number))
+      val historyRecords = pivotCutoff.map(appStateStorage.recordPivotCutoff(_, blockNum.value))
       unified match
         case Some(u) =>
           // Step 6: one synced batch through `commitHandoff`, which adds the done flag, `state.origin` and the anchor.
           // The nodes are in the log already (no write of this import goes round it), so this write syncs them.
-          try Right(u.handoff.commitCheckpoint(c, finalRecords))
+          try Right(u.handoff.commitCheckpoint(c, finalRecords, historyRecords))
           catch case e: IllegalStateException => Left(HandoffRefused(e.getMessage))
         case None =>
           // Durability barrier (#1581): under pruning.mode=inmemory the nodes written above sit only in the node cache,
@@ -427,8 +440,9 @@ final class CheckpointImporter(
           // counts every occurrence of every node (archive format version 2 holds a shared subtree under each
           // position, and `HashNodeSink` stores each one), exactly as block import does, so the counts are exact. A
           // kill or a refusal never reaches this write, so the stamp is never present over a partial import.
-          val withStamp =
+          val stamped =
             if countsExactBefore then finalRecords.and(appStateStorage.markRefCountsExact()) else finalRecords
+          val withStamp = historyRecords.fold(stamped)(stamped.and(_))
           // Under the head's lock (B-511), as every writer of the best block on this layout that may run beside a
           // consensus client's fork choice: the import runs at the start of sync, but the Engine API may be up. One
           // write, so the hold is short.
@@ -474,6 +488,11 @@ final class CheckpointImporter(
             )
         Left(err)
       case Right(_) =>
+        appStateStorage.getHistoryCutoff().filter(_.anchored).foreach { cutoff =>
+          if cutoff.checkAt == blockNum.value then
+            log.info("[HISTORY] pivot: history cutoff recorded at the checkpoint import: {}", cutoff.describe)
+        }
+        appStateStorage.historyRange.refresh()
         val elapsed = System.currentTimeMillis() - startMs
         log.info(
           "[CHECKPOINT IMPORT] complete: block={} nodes={} ({} MiB) bytecodes={} ({} MiB) elapsed={}s. " +

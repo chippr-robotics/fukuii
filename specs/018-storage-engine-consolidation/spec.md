@@ -4,9 +4,9 @@
 
 **Created**: 2026-10-17
 
-**Status**: Active (2026-11-27). Track C slices C1 to C6 are merged behind the `fukuii.state.path-live` guard, and C7, the live exit gate, is in progress: the T248 Mordor rehearsal and EG-6's Mordor half passed, EG-12's ETC mainnet sync passed and is in its 24 h follow on dev-node, the Sepolia gates wait for a GCP VM, and the Platåberget gate is dropped (2026-11-25); C0's pinned-jar comparisons and the destructive slices C8a and C8b remain; **C9, history expiry (C9a, with a `pivot` cutoff for small devices) and the tiered freezer (C9b), one design for every chain, ETC included, was added as P1 on 2026-11-27 (B-552) and has not started**; Tracks E, F, H and R are planned only. Per-slice state and PRs: [tasks.md](./tasks.md).
+**Status**: Active (2026-11-30). Track C slices C1 to C6 are merged behind the `fukuii.state.path-live` guard, and C7, the live exit gate, is in progress: the T248 Mordor rehearsal, EG-6's Mordor half and EG-4's 24 h Sepolia follow passed, EG-12's ETC mainnet sync passed every node-side criterion and awaits the user's verdict on one harness-scored row, EG-5 and the EG-16 rerun are pending, and the Platåberget gate is dropped (2026-11-25); C0's pinned-jar comparisons and the destructive slices C8a and C8b remain; **C9, history expiry (C9a, with a `pivot` cutoff for small devices) and the tiered freezer (C9b), one design for every chain, ETC included, was added as P1 on 2026-11-27 (B-552); C9a is built in five PRs: PR1 to PR3 merged on 2026-11-30 (#2185, #2182, #2192), PR4 and PR5 on 2026-12-01 (#2195, #2196, #2198), so C9a's code is complete and its live runs remain**; Tracks E, F, H and R are planned only. Per-slice state and PRs: [tasks.md](./tasks.md).
 
-**In flight**: `dev-node` (B-393): the C7 live gates (EG-12 in its 24 h follow; the Sepolia gates on a GCP VM next)
+**In flight**: `dev-node` (B-393): the C7 live gates (EG-5, the EG-9 Sepolia and EG-16 reruns); `cloud-dc960fdc` (B-552): C9a's live runs (T313, T339) and DC-14 record (T314), then C9b
 
 **Plan**: [plan.md](./plan.md) (design), [data-model.md](./data-model.md), [tasks.md](./tasks.md) (Track C),
 [research.md](./research.md) (the Phase 0 evaluation), [implementation-log.md](./implementation-log.md) (the dated
@@ -666,6 +666,12 @@ Sepolia node needed 1,400 GB to finish EG-4's 24 h follow.
 - `pivot` on a node that will sync from genesis: refused at start; a SNAP node that falls back to genesis runs as
   `none` with a WARN; a re-SNAP never lowers the cutoff (FR-042).
 - A transaction included in a pruned uncle and in a kept canonical block: its index row stays (FR-036).
+- A PoW reorg that replaces block P + 1 of a `pivot` node, then a restart: the node starts, because the check compares
+  the anchor P's hash (FR-042).
+- A pre-C9a datadir, or backfill cursors cleared to 0, under a cutoff: the floor applies on read, so the backfill
+  resumer neither queues nor refetches below the cutoff and ends (FR-035).
+- A re-SNAP whose new pivot's ancestor window falls below the cutoff: the window bodies are exempt from the floor and
+  the hand-off completes (FR-042).
 - Expiry on ETC: one-way; there is no era1 archive to restore from (FR-040).
 
 ## Requirements *(mandatory)*
@@ -761,65 +767,91 @@ Sepolia node needed 1,400 GB to finish EG-4's 24 h follow.
     configuration are removed (OQ-5).
 
 FR-034 to FR-043 are slice C9 (B-552, added 2026-11-27; revised the same day: one design for every chain, ETC
-included, and the `pivot` cutoff). go-ethereum references are to `master` at `6fe8b63d41`; plan.md "C9: history expiry"
-has the line citations and the decisions these requirements cite.
+included, and the `pivot` cutoff; revised again on 2026-11-30 by the before-code review, T293). go-ethereum references
+are to `master` at `6fe8b63d41`; plan.md "C9: history expiry" has the line citations and the decisions these
+requirements cite.
 
 - **FR-034** The system MUST provide a history cutoff, `fukuii.history.chain`, with **the same kinds on every chain**:
-  `none`; a named fork point from the chain file (ETH: `merge`, `prague`, `osaka`, equal to go-ethereum's points for
-  mainnet, Sepolia and Hoodi; ETC and Mordor: activated ETC forks only, at least `spiral`, the set chosen by `forge`, no
-  unscheduled fork named); `"<number>:<hash>"` (the hash required); or `pivot` (FR-042). Each ETC point's hash MUST come
-  from a verified archive checked against two clients, signed by `forge` and pinned by a test. The default MUST be
-  `none` on every chain, as go-ethereum's default is `all`. A named mode with no point on the chain (for example
-  `merge` on Hoodi or on ETC, `spiral` on Sepolia) and a malformed custom point MUST be refused at start.
-- **FR-035** With a cutoff, the backfill MUST NOT request or store bodies or receipts below it, and MUST still store
-  every header; the header at the cutoff MUST match the configured hash. Every write of the backfill's body and receipt
-  cursors, including resets, fork lowerings, stored-body repairs and re-pegs, MUST go through one floor, `max(cutoff - 1,
-  n)`; a cursor N MUST mean "every block from the cutoff to N is held"; a response below the floor MUST be dropped at the
-  store. The ancestor window and the pivot body are exempt (they are consensus inputs).
-- **FR-036** History already stored below a configured cutoff MUST be pruned in the background, in bounded atomic
-  batches with a persisted cursor, after a synced intent write (the target, the cursor, the floor and a compaction
-  marker) that makes every read treat the target as the cutoff before the first delete, serialized with the backfill's
-  stores; a kill MUST resume without deleting anything at or above the cutoff. A transaction-index row MUST be deleted
-  only if it names the pruned block, under the lock that canonical-index rewrites take. The prune MUST delete only below
+  `none`; a named fork point (ETH: `merge`, `prague`, `osaka`, equal to go-ethereum's points for mainnet, Sepolia and
+  Hoodi in plan.md's verified table, with go-ethereum's spellings `all`, `postmerge`, `postprague`, `postosaka` accepted
+  as aliases and no `amsterdam` point until go-ethereum has one; ETC and Mordor: `spiral` only, chosen by `forge`, no
+  unscheduled fork named); `"<number>:<hash>"` (the hash required); or `pivot` (FR-042). A fork point's number MUST be
+  read from the chain's existing fork key where one exists (`spiral-block-number`), its hash held beside it. Each ETC
+  point's hash MUST come from a verified archive checked against two independent clients, signed by `forge` and pinned
+  by a test; each ETH chain file's genesis hash MUST equal go-ethereum's for that network. The default MUST be `none`
+  on every chain, as go-ethereum's default is `all`. A named mode with no point on the chain and a malformed custom
+  point MUST be refused at start.
+- **FR-035** With a cutoff, the body and receipt backfill MUST NOT request or store bodies or receipts below it, and
+  the node MUST still download and store every header from genesis (including under `pivot`); the header at the cutoff
+  MUST match the configured hash. A full sync from genesis and a chain import still fetch and execute every body; the
+  prune removes them. Every write **and every read** of the backfill's body and receipt cursors MUST see one floor,
+  `max(cutoff - 1, n)`, and every write that records a cutoff MUST raise the cursors in the same batch; a cursor N
+  MUST mean "every block from the cutoff to N is held"; a response below the floor MUST be dropped at the store, except
+  the ancestor window (asked for ahead) and the pivot body. With `none`, the floor MUST be the recorded cutoff if the
+  datadir has one, else 0. The genesis body is never pruned.
+- **FR-036** History already stored below a configured cutoff MUST be pruned in the background, by a pruner that
+  `SyncController` alone starts and stops (stopped on an escalation and a SNAP restart; never while SNAP runs; also on
+  a full-synced node), in bounded atomic batches from block 1 with a persisted cursor, after a synced intent write (the
+  target, the cursor, the raised cursors and a compaction marker) that makes every read treat the target as the cutoff
+  before the first delete, routed to the live backfill downloader and acknowledged before any delete. The intent MUST
+  check that the canonical header at the cutoff (the anchor, for `pivot`) has the configured hash, and stop with an
+  ERROR otherwise. A kill MUST resume without deleting anything at or above the cutoff. A transaction-index row MUST
+  be deleted only if it names the pruned block, under the lock that canonical-index rewrites take (`CanonicalHeadLock`
+  on the hash layout, the state's head-move lock on the unified layout). The prune MUST delete only below
   `min(cutoff, head - 90,000)`. Space MUST be reclaimed by a compaction run in slices under an I/O budget and resumed
-  after a kill. Headers, chain weights and block-access lists MUST NOT be pruned. A datadir pruned beyond the configured
-  cutoff, or whose canonical header at the cutoff has another hash, MUST be refused at start before the P2P server, any
-  listener or any store writer starts; `none` on a pruned datadir MUST start, record the real earliest block and WARN.
-- **FR-037** JSON-RPC MUST answer every block-reading method through one predicate: the block is held, answer; it is
-  not and lies below the cutoff, error code 4444, "pruned history unavailable"; it is not and lies at or above the cutoff
-  (not yet backfilled), -32000 "block body not found" (go-ethereum's missing-body error). Headers MUST still be
-  answered; lookups by transaction hash below the cutoff MUST answer null; `earliest` MUST resolve to the cutoff;
-  `eth_getLogs` and `trace_filter` MUST check their range up front and refuse it whole; `engine_getPayloadBodiesBy*`
-  MUST answer `null` entries; `eth_capabilities` MUST report the cutoff; state methods MUST be unchanged. The full
-  per-method table is plan.md "C9" decision 7.
-- **FR-038** eth/69 and eth/70 `Status` and `BlockRangeUpdate` MUST advertise `min(latest, max(cutoff, L))`, where L is
-  the cutoff unless an unfinished backfill target T is recorded (then T + 1, judged on the lower of the body and receipt
-  cursors), so a node that never ran a backfill advertises the cutoff; a `BlockRangeUpdate` MUST be due at a prune's
-  intent write; a decreasing earliest MUST be allowed in both directions (EIP-7642 sets no monotonicity rule);
-  `GetBlockBodies` and `GetReceipts` MUST stop at the first block not held; the backfill MUST ask eth/69+ peers only
-  within their advertised range and MUST NOT blacklist a peer whose range moved or an eth/68 peer for an empty reply.
+  after a kill. Headers, chain weights, block-access lists and the genesis body MUST NOT be pruned. The start-up checks
+  MUST run before anything with side effects (Phase -1 of `StdNode.start()`, before the metrics listener): a datadir
+  pruned beyond the configured cutoff, or whose canonical header at the cutoff (the anchor) has another hash, MUST be
+  refused; an absent header there MUST pass; `none` on a pruned datadir MUST start, keep its recorded cutoff as the
+  floor, record the real earliest block and WARN.
+- **FR-037** JSON-RPC MUST answer through one gate in the RPC layer (not in `BlockchainReader`), **cutoff first**: a
+  block below the cutoff, error code 4444 "pruned history unavailable", whether its rows still exist or not; held,
+  the answer; above the cutoff and not yet backfilled (the gap), **null for single-block methods** and the prefix for
+  `eth_feeHistory`, as go-ethereum, and -32000 "block body not found" **only for range methods** (`eth_getLogs`,
+  `eth_getFilterLogs`, `trace_filter`, GraphQL `logs`), which MUST check their range up front and never return a short
+  or filter-dependent result. Headers MUST still be answered (`debug_getRawHeader` by number and by hash included);
+  lookups by transaction hash below the cutoff MUST answer null; `earliest` MUST resolve to the cutoff at every site;
+  `eth_newFilter` MUST NOT be refused at creation; `engine_getPayloadBodiesBy*` MUST answer `null` entries and
+  `engine_newPayload` below the cutoff MUST never answer INVALID; `eth_capabilities` MUST report `max(cutoff, L)`;
+  state methods MUST be unchanged. The per-method table, with each listed departure from go-ethereum, is plan.md "C9"
+  decision 7.
+- **FR-038** Every eth/69+ `Status` and every `BlockRangeUpdate` MUST advertise `min(latest, max(cutoff, L))`, where L
+  is anchored on the recorded SNAP pivot or checkpoint (P + 1 or C + 1) until a positive marker (`history.earliest`)
+  says the history below is held, and is the cutoff only on a datadir with no pivot or checkpoint recorded; the number
+  MUST be read at send time with **no new send triggers**; a decreasing earliest MUST be allowed in both directions
+  (EIP-7642 sets no monotonicity rule); a peer's `Status` with `earliest > latest` MUST be refused; `GetBlockBodies` and
+  `GetReceipts` MUST apply the cutoff first and stop at the first block not held; each peer's advertised range MUST be
+  stored, the backfill and regular sync MUST ask eth/69+ peers only within it and clip batches at it, and an empty reply
+  from an eth/68 peer or a peer whose range moved MUST skip that peer for that range with an expiry, not blacklist it.
 - **FR-039** SNAP serving MUST be unchanged by any cutoff.
-- **FR-040** With `none`, no freezer and no transaction-index window, the bodies, receipts and transaction index MUST
-  be byte-identical to a node without C9, and every RPC answer unchanged, **on ETH, ETC and Mordor alike**. ETC
-  consensus inputs under a cutoff (ECIP-1017 rewards, MESS and total difficulty, ommer validation) MUST be unaffected;
-  `forge` checks them. Expiry on ETC MUST be documented as one-way (there is no era1 archive for ETC).
+- **FR-040** With `none`, no recorded cutoff, no freezer and no transaction-index window, the bodies, receipts and
+  transaction index MUST be byte-identical to a node without C9 and every RPC answer unchanged, **on ETH, ETC and Mordor
+  alike**, except two listed differences on a node mid-backfill: the advertised earliest block, and the range methods'
+  gap error. ETC consensus inputs under a cutoff (ECIP-1017 rewards, MESS and total difficulty, ommer validation: 6
+  ancestor headers and at most 5 bodies) MUST be unaffected; `forge` checks them. Expiry on ETC MUST be documented as
+  one-way (there is no era1 archive for ETC). EG-12 MUST run with `none`.
 - **FR-041** As an operator opt-in on any chain, the system MUST be able to keep frozen canonical bodies and receipts
-  on a second path: blocks at or below `max(finalized, head - 90,000)` move there in the background (append and fsync of
-  the files and their directory, a synced high-water mark, then the hot delete); each record MUST carry its block hash
-  and a CRC32C; a repair that would truncate below the high-water mark MUST refuse the start; reads MUST fall through in
-  `BlockchainReader` with the record's hash checked against the requested hash, with answers identical to a node
-  without the freezer; a kill MUST lose no block; expiry MUST truncate the freezer's tail. Side-chain bodies and receipts
-  are not frozen. Its format MUST be the one FR-022's segment store uses, and it MUST NOT depend on the `ColdStore` seam
-  (FR-024), which may drop data.
-- **FR-042** The system MUST provide the `pivot` cutoff on every chain (a fukuii extension; go-ethereum has none): the
-  cutoff is P + 1 for the SNAP pivot P recorded at the hand-off, or C + 1 for a checkpoint v2 import at C, recorded in
-  that hand-off's or import's final synced batch; nothing below it is backfilled; on PoW the ancestor window's bodies are
-  kept for ommer validation; a re-SNAP MAY raise the cutoff and MUST never lower it; `pivot` MUST be refused at start
-  when a sync from genesis is certain on a datadir with no recorded pivot, and a SNAP node that falls back to a sync from
-  genesis MUST run as `none` with a WARN.
+  on a second path: blocks at or below `max(finalized, head - 90,000)` move there in the background (append, fsync of
+  the data file before its offset index and of the directory, a synced high-water mark, then the hot delete); each
+  record MUST carry its block hash and a CRC32C; a repair that would truncate below the high-water mark MUST refuse the
+  start; reads MUST fall through in `BlockchainReader` with the record's hash checked against the requested hash, with
+  answers identical to a node without the freezer; a kill MUST lose no block; expiry MUST truncate the freezer's tail,
+  its marker written after the intent and before the earliest block. Side-chain bodies and receipts are not frozen. Its
+  format MUST be the one FR-022's segment store uses, and it MUST NOT depend on the `ColdStore` seam (FR-024).
+- **FR-042** The system MUST provide the `pivot` cutoff on every chain (a fukuii extension; go-ethereum has none),
+  recorded as the cutoff number P + 1 with **the anchor P's hash** for the SNAP pivot P (C + 1 and C's hash for a
+  checkpoint v2 import at C), in that hand-off's or import's final synced batch; no body or receipt below it is
+  backfilled, while the header download from genesis runs; on PoW the ancestor window's bodies (P down to P-4) MUST be
+  kept for ommer validation, exempt from the floor, and `StoredBodyRepair` MUST keep repairing them without re-arming;
+  a re-SNAP MUST rewrite the anchor, MAY raise the cutoff, MUST never lower it, and MUST judge "held" by walking parent
+  hashes; `pivot` MUST be refused at start when a sync from genesis is certain on a datadir with no recorded pivot, a
+  PoW SNAP node that falls back to genesis MUST run as `none` with a WARN, and on a PoS chain `pivot` or a custom point
+  younger than about 146 days (the consensus layer's block-serving window) MUST log one WARN naming the consensus-client
+  setting.
 - **FR-043** The system MUST provide a transaction-index window, `fukuii.history.transactions` (go-ethereum's
   `--history.transactions` meaning; 0 = every held block, the default), whose un-indexer deletes rows only when they
-  name the block being un-indexed and resumes after a kill.
+  name the block being un-indexed, under the prune's lock, and resumes after a kill; the backfill MUST store bodies
+  below the window without their index rows; a larger window, or 0, MUST re-index below the tail.
 
 ### Key Entities
 
@@ -906,11 +938,11 @@ has the line citations and the decisions these requirements cite.
   on PoS those above the finalized block), with every other canonical body and receipt on the second path. #1483's
   acceptance ("the SSD footprint bounded by state plus a recent-block window").
 - **SC-019** *(C9a and C9b, answers)* On the fixtures of tasks.md T298 to T300, every JSON-RPC and devp2p answer below,
-  at and above the cutoff, and in a not-yet-backfilled gap, equals **the answer table of plan.md "C9" decision 7 and
-  decision 8**, and is the same with and without the freezer. **The oracle:** on ETH, that table is go-ethereum's at
-  `6fe8b63d41` with the same cutoff; **on ETC and Mordor, the oracle is the same ETH-side table** (core-geth has no
-  expiry, so core-geth parity holds only with `none`, SC-021's invariant). A prune or a freeze killed at each step loses
-  no block and deletes none at or above the cutoff.
+  at and above the cutoff, and in a not-yet-backfilled gap, equals **the answer table of plan.md "C9" decision 7 (which
+  names each place it departs from go-ethereum) and decision 8**, and is the same with and without the freezer. On ETH
+  that table is go-ethereum's at `6fe8b63d41` with the same cutoff except its listed departures; **on ETC and Mordor
+  the oracle is the same table** (core-geth has no expiry, so core-geth parity holds only with `none`, SC-021's
+  invariant). A prune or a freeze killed at each step loses no block and deletes none at or above the cutoff.
 - **SC-020** *(C9a, `pivot`: the small-device target; unmeasured until T313)* A fresh Sepolia node with
   `history.chain = pivot`, after SNAP and a 24 h follow, uses **at most 150 GB** (the expectation EG-4 had, moved here on
   2026-11-27). Derivation: state about 95 to 110 GB (#1483: the path families are about 95 GB on Sepolia), every
@@ -919,9 +951,10 @@ has the line citations and the decisions these requirements cite.
   changesets and overlay of the retention window a few GB, and about 15% compaction headroom: about 125 to 145 GB. The
   figure is a derivation, not a measurement; T313 (c) measures it, and it is set again from that. The Mordor `pivot`
   figure is recorded by T313 (f) with no target set beforehand.
-- **SC-021** *(C9a, `none` inert)* With `none`, no freezer and no transaction-index window, a fixed range imported on
-  Sepolia, ETC and Mordor configurations leaves the bodies, receipts and transaction index byte-identical to a node
-  without C9, and rpc-compat (40) and graphql (2) unchanged (tasks.md T341).
+- **SC-021** *(C9a, `none` inert)* With `none`, no recorded cutoff, no freezer and no transaction-index window, a fixed
+  range imported on Sepolia, ETC and Mordor configurations leaves the bodies, receipts and transaction index
+  byte-identical to a node without C9, and rpc-compat (40) and graphql (2) unchanged; the only differences, on a node
+  mid-backfill, are the advertised earliest block and the range methods' gap error (tasks.md T341).
 
 ## Assumptions
 
@@ -1115,3 +1148,5 @@ item that carries the decision; "Source" is where it was recorded. The design no
 | 2026-11-27 | ETC follows ETH: ETC and Mordor get the same C9 design (the same cutoff kinds, `none` by default on every chain, the same RPC and devp2p answers, the same optional freezer); every ETC-only rule and refusal is removed. ETC offers named points for its activated forks ("spiral or other named forks"; forge picks the set; each hash from a verified archive checked against two clients); no unscheduled fork is named. | FR-034, FR-040, SC-019, SC-021, T293, T329, T339, T340 | plan "C9", decision 1 |
 | 2026-11-27 | Open item 7: option (b). EG-4 keeps running and is accepted on its current run, with its disk figure marked without expiry; the ~150 GB expectation moves to T313. | EG-4, T256, T313, SC-020 | plan "Remaining open items" 7 |
 | 2026-11-27 | Open item 8: a `pivot` cutoff is added (history from the sync's pivot on, on every chain); the default stays `none` (geth's `all`) and may be revisited after T313 measures `pivot`. | FR-042, SC-020, T334, T342 | plan "C9", decision 1a; open item 8 |
+| 2026-11-30 | C9a's before-code review (T293) is accepted, signed with changes by forge, vault, beacon, conduit and herald, no REFUSE; every finding is applied. The ETC named points are `spiral` only, on ETC and Mordor (forge's pick within the user's "spiral or other named forks"), with hashes from T329's two-client procedure. C9a is built in beacon's five PRs. | FR-034 to FR-043, SC-019, SC-021, T293, T329, T343 | implementation-log "C9a before-code review (T293), 2026-11-30" |
+| 2026-11-30 | The plan is accepted (T017; research.md 17's cost row follows T016). Open item 4 is closed: EG-14 runs on dev-node and the miners' Ethash DAG is not needed (T011). T003: Mordor genesis to 2,600,000, no ETH mainnet range, and a live Sepolia Amsterdam-era window S..S+5,000 from the EG-9 checkpoint, compared by running the pinned 0.12.1 jar and the current build through it on the gate VM. | B-053 | plan "Decision log" |

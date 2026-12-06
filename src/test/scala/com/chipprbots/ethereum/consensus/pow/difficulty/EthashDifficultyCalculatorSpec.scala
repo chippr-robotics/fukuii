@@ -72,8 +72,7 @@ class EthashDifficultyCalculatorSpec extends AnyFlatSpec with Matchers with Scal
     magnetoBlockNumber = 13189133,
     berlinBlockNumber = 13189133,
     mystiqueBlockNumber = 14525000,
-    spiralBlockNumber = 19250000,
-    olympiaBlockNumber = Long.MaxValue
+    spiralBlockNumber = 19250000
   )
 
   implicit private val blockchainConfig: BlockchainConfig = BlockchainConfig(

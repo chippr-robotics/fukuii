@@ -53,7 +53,9 @@ class BlockFetcher(
     val syncConfig: SyncConfig,
     val blockValidator: BlockValidator,
     context: ActorContext[BlockFetcher.FetchCommand],
-    timers: TimerScheduler[BlockFetcher.FetchCommand]
+    timers: TimerScheduler[BlockFetcher.FetchCommand],
+    // B-663: told each time a full batch of headers that follows the queue is taken in, a download under way
+    val onFullHeaderBatch: () => Unit = () => ()
 ) extends AbstractBehavior[BlockFetcher.FetchCommand](context):
 
   import BlockFetcher.*
@@ -289,6 +291,7 @@ class BlockFetcher(
                     // concurrent slots, also drain any other in-flight windows (they'd fail
                     // chain validation anyway since the chain ends at lastHeader).
                     val finalState = if orderedHeaders.size.toLong >= syncConfig.blockHeadersPerRequest then
+                      onFullHeaderBatch()
                       val lastHeader = orderedHeaders.maxBy(_.number)
                       updatedState.withPossibleNewTopAt((lastHeader.number + 1L).value)
                     else
@@ -599,7 +602,7 @@ class BlockFetcher(
         .withPeerForBlocks(peerId, Seq(newBlockNr))
         .handedOver(newBlockNr)
       state.importer ! ImportNewBlock(block, peerId)
-      supervisor ! ProgressProtocol.GotNewBlock(newState.knownTop)
+      supervisor ! ProgressProtocol.GotNewBlock(newState.knownTop, announcedParentAtTop(block, newState))
       processFetchCommands(newState)
     else
       log.debug(
@@ -621,8 +624,17 @@ class BlockFetcher(
       state.isOnTop
     )
     val newState = state.withPossibleNewTopAt(block.number.value)
-    supervisor ! ProgressProtocol.GotNewBlock(newState.knownTop)
+    supervisor ! ProgressProtocol.GotNewBlock(newState.knownTop, announcedParentAtTop(block, newState))
     fetchBlocks(newState)
+
+  /** The parent hash of the announced `block` when it is the known top: regular sync's status asks whether the top is
+    * built on its head (B-682). None when the top is another block, of which only the number is known.
+    */
+  private def announcedParentAtTop(
+      block: Block,
+      state: BlockFetcherState
+  ): Option[com.chipprbots.ethereum.domain.BlockHash] =
+    Option.when(state.knownTop == block.number.value)(block.header.parentHash)
 
   private def handlePickedBlocks(
       state: BlockFetcherState,
@@ -753,7 +765,9 @@ class BlockFetcher(
       hashes.headOption.map(ByteStringUtils.hash2string),
       hashes.lastOption.map(ByteStringUtils.hash2string)
     )
-    bodiesFetcher ! BodiesFetcher.FetchBodies(hashes, triedPeers, retryCount)
+    // the waiting headers are consecutive blocks: the first hash is the block of the first waiting header
+    val firstBlock = state.waitingHeaders.headOption.map(_.number.value)
+    bodiesFetcher ! BodiesFetcher.FetchBodies(hashes, triedPeers, retryCount, firstBlock)
 
 object BlockFetcher:
 
@@ -773,11 +787,21 @@ object BlockFetcher:
       peerEventBus: ActorRef[PeerEventBusCommand],
       supervisor: ActorRef[RegularSync.ProgressProtocol],
       syncConfig: SyncConfig,
-      blockValidator: BlockValidator
+      blockValidator: BlockValidator,
+      onFullHeaderBatch: () => Unit = () => ()
   ): Behavior[FetchCommand] =
     Behaviors.setup(context =>
       Behaviors.withTimers(timers =>
-        new BlockFetcher(peersClient, peerEventBus, supervisor, syncConfig, blockValidator, context, timers)
+        new BlockFetcher(
+          peersClient,
+          peerEventBus,
+          supervisor,
+          syncConfig,
+          blockValidator,
+          context,
+          timers,
+          onFullHeaderBatch
+        )
       )
     )
 

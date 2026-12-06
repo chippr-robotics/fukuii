@@ -14,9 +14,13 @@ import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.jsonrpc.JsonMethodsImplicits
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
+import com.chipprbots.ethereum.network.snapserver.SnapServer
 import com.chipprbots.ethereum.rlp
+import com.chipprbots.ethereum.rlp.RLPList
+import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.rlp.UInt256RLPImplicits.*
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.vm.InvalidJump
 import com.chipprbots.ethereum.vm.MockWorldState
 import com.chipprbots.ethereum.vm.PinHarness
@@ -262,4 +266,26 @@ class UInt256GoldenBytesSpec extends AnyFunSuite with Matchers:
     json.encodeAsHex(u(0xf)).s shouldBe "0xf"
     json.encodeAsHex(u(pow2(255))).s shouldBe "0x8" + "0" * 63
     json.encodeAsHex(UInt256.MaxValue).s shouldBe "0x" + "f" * 64
+  }
+
+  // ── P17 (GT-1 part B §11, RP-2): SNAP slim-account integers ─────────────────────────────────────────────────────
+
+  test("P17 SNAP slim-account nonce and balance bytes are the word's bytes without leading zeros", UnitTest) {
+    val values: Seq[BigInt] =
+      Seq(BigInt(0), BigInt(1), BigInt(0x7f), BigInt(0x80), BigInt(0xff), BigInt(0x100), pow2(64) - 1, pow2(64)) ++
+        Seq(pow2(255), pow2(256) - 1)
+    for v <- values do
+      withClue(s"0x${v.toString(16)}: ") {
+        val word = u(v)
+        val expected = word.bytes.dropWhile(_ == 0) // the RLP string payload; zero is empty
+        // SnapServer.toSlimAccountRlp's call, through the implicit UInt256 => BigInt conversion.
+        val viaImplicit: Array[Byte] = ByteUtils.bigIntToUnsignedByteArray(word)
+        hex(viaImplicit) shouldBe hex(expected)
+        if v == 0 then viaImplicit shouldBe empty
+        SnapServer.toSlimAccountRlp(Account(nonce = word, balance = word)) match
+          case RLPList(RLPValue(nonce), RLPValue(balance), _, _) =>
+            hex(nonce) shouldBe hex(expected)
+            hex(balance) shouldBe hex(expected)
+          case other => fail(s"unexpected slim account $other")
+      }
   }

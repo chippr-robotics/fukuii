@@ -56,6 +56,11 @@ class CheckpointImporterSpec extends AnyWordSpec with Matchers with EitherValues
       freshStorage.storages.appStateStorage.isBytecodeRecoveryDone() shouldBe true
       freshStorage.storages.appStateStorage.isStorageRecoveryDone() shouldBe true
 
+      // spec 018 C9 d6 (B-552): nothing below C + 1 has its receipts, recorded in the same batch, and the node's held
+      // range (what its eth/69+ Status and BlockRangeUpdate carry) moves there with the import
+      freshStorage.storages.appStateStorage.getHistoryEarliest() shouldBe Some(checkpoint.number.value + 1)
+      freshStorage.storages.appStateStorage.historyRange.current.lowestHeld shouldBe checkpoint.number.value + 1
+
       // Header retrievable
       blockReader.getBlockHeaderByNumber(checkpoint.number.value).value shouldBe checkpoint
 
@@ -86,6 +91,28 @@ class CheckpointImporterSpec extends AnyWordSpec with Matchers with EitherValues
       importer(inMemory, trust).importFromStream(new ByteArrayInputStream(bytes)).value
       inMemory.storages.appStateStorage.isSnapSyncDone() shouldBe true
       ds.nodeDurableAtFlags shouldBe Some(true)
+
+    // spec 018 T334 (C9a PR4, d1a): with pivot, the import's own synced write records (C + 1, anchored on C's hash), the
+    // cursors raised to C; with none it records nothing
+    "record pivot's history cutoff (C + 1, anchored on C) in its synced write, and none with none" taggedAs UnitTest in new Setup:
+      val (bytes, trust) = crafted(root, nodes, CheckpointV2TestKit.sortedCodes(bytecodes), checkpointChainId)
+      val appState = freshStorage.storages.appStateStorage
+      appState.setHistoryPolicy(com.chipprbots.ethereum.db.storage.history.HistoryPolicy.Pivot)
+      importer(freshStorage, trust).importFromStream(new ByteArrayInputStream(bytes)).value
+      val checkpoint: BlockHeader =
+        trust.expectedBlockHash.flatMap(h => blockReader.getBlockHeaderByHash(BlockHash(h))).value
+      val c = checkpoint.number.value
+      appState.getHistoryCutoff() shouldBe Some(
+        com.chipprbots.ethereum.db.storage.history.HistoryCutoff(c + 1, checkpoint.hash.value, anchored = true)
+      )
+      appState.get(com.chipprbots.ethereum.db.storage.AppStateStorage.Keys.BackfillBestBody) shouldBe Some(c.toString)
+      appState.historyRange.current.cutoff shouldBe c + 1
+      appState.historyRange.current.advertisedEarliest(c) shouldBe c
+
+      val none: Setup = new Setup {}
+      val (bytes2, trust2) = crafted(root, nodes, CheckpointV2TestKit.sortedCodes(bytecodes), checkpointChainId)
+      none.importer(none.freshStorage, trust2).importFromStream(new ByteArrayInputStream(bytes2)).value
+      none.freshStorage.storages.appStateStorage.getHistoryCutoff() shouldBe None
 
     "reject an archive of another chain id, before any write" taggedAs UnitTest in new Setup:
       val (bytes, trust) = crafted(root, nodes, CheckpointV2TestKit.sortedCodes(bytecodes), checkpointChainId)

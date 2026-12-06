@@ -539,6 +539,17 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
       ).and(SnapSyncProgressStorage.forgetAudit(dataSource)).commitSync()
       true
 
+  /** Owes this datadir one more full audit pass: the clean anchor goes, with the audit's place and its record of bad
+    * entries, in one write for the caller to commit (with the writes it belongs with, if any). Unlike
+    * [[forceAuditPassOnce]] it leaves no once-only key: it is what the offline fault-injection tool (`fukuii cli
+    * state-fault-inject --owe-audit`, spec 018 T257) uses, so that a datadir whose audit has run clean is audited again
+    * after faults are put into it. The audit runs only for a node that finished SNAP or a checkpoint
+    * ([[isSnapSyncDone]]); the tool refuses otherwise.
+    */
+  def oweAuditPass(): DataSourceBatchUpdate =
+    update(toRemove = Seq(Keys.SnapAuditCleanAnchor), toUpsert = Nil)
+      .and(SnapSyncProgressStorage.forgetAudit(dataSource))
+
   /** A node SNAP or a checkpoint finished owes one clean pass per anchor, and one pass of any kind while a recovery
     * flag is down: a flag says a pass ran, and the audit is what pays it (decision 14), so with the anchor matching and
     * a flag down, as after a bulk recovery that left it, nothing else would. A node that never finished either owes
@@ -1154,32 +1165,90 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   def removeBackfillTargetHash(): DataSourceBatchUpdate =
     remove(Keys.BackfillTargetHash)
 
-  /** Highest block number N such that every block from 1 to N has a `storeBlockBody` commit on disk — a verified
-    * contiguous prefix (`ChainDownloader.advanceBodyCursor`, #33), not merely the highest individual body that has ever
-    * been stored (bodies land out of order across concurrent peers). May lag the header cursor.
+  /** Highest block number N such that every block from the history floor to N has a `storeBlockBody` commit on disk — a
+    * verified contiguous prefix (`ChainDownloader.advanceBodyCursor`, #33), not merely the highest individual body that
+    * has ever been stored (bodies land out of order across concurrent peers). May lag the header cursor. The floor is
+    * the recorded history cutoff ([[historyFloor]], spec 018 C9 d4), 1 with none: with none recorded this is "every
+    * block from 1 to N", as it always was.
     *
-    * "Every block from 1 to N" is only as trustworthy as the header cursor it walks against: `advanceBodyCursor` checks
-    * a block's body via its header, so a gap in the HEADERS themselves (see `getBackfillBestHeader`'s doc) bounds how
-    * far this can validly advance too, not just how far bodies happen to be fetched.
+    * "Every block from the floor to N" is only as trustworthy as the header cursor it walks against:
+    * `advanceBodyCursor` checks a block's body via its header, so a gap in the HEADERS themselves (see
+    * `getBackfillBestHeader`'s doc) bounds how far this can validly advance too, not just how far bodies happen to be
+    * fetched.
+    *
+    * Read as `max(stored, floor - 1)` (V-B5): a value written before the cutoff was recorded (a pre-C9a datadir, a
+    * point set mid-backfill, a key removed by [[clearBackfillCursors]]) must not send the backfill below the floor.
     */
   def getBackfillBestBody(): BigInt =
-    getBigInt(Keys.BackfillBestBody)
+    atTheFloor(getBigInt(Keys.BackfillBestBody))
 
+  /** Stores `max(floor - 1, n)` (V-B5): no writer of the cursor (a reset to 0, a rewind, a repair's re-arm, a clear's
+    * set-back) puts it below the history floor.
+    */
   def putBackfillBestBody(n: BigInt): DataSourceBatchUpdate =
-    put(Keys.BackfillBestBody, n.toString)
+    put(Keys.BackfillBestBody, atTheFloor(n).toString)
 
-  /** Highest block number N such that every block from 1 to N has a `storeReceipts` commit on disk — a verified
-    * contiguous prefix (`ChainDownloader.advanceReceiptCursor`, #33), not merely the highest individual receipt set
-    * that has ever been stored. May lag the body cursor.
+  /** Highest block number N such that every block from the history floor to N has a `storeReceipts` commit on disk — a
+    * verified contiguous prefix (`ChainDownloader.advanceReceiptCursor`, #33), not merely the highest individual
+    * receipt set that has ever been stored. May lag the body cursor. Floored on read and write as
+    * [[getBackfillBestBody]].
     *
     * Same header-contiguity caveat as `getBackfillBestBody`'s doc: this cursor's own scan is only as trustworthy as the
     * headers it checks against.
     */
   def getBackfillBestReceipt(): BigInt =
-    getBigInt(Keys.BackfillBestReceipt)
+    atTheFloor(getBigInt(Keys.BackfillBestReceipt))
 
   def putBackfillBestReceipt(n: BigInt): DataSourceBatchUpdate =
-    put(Keys.BackfillBestReceipt, n.toString)
+    put(Keys.BackfillBestReceipt, atTheFloor(n).toString)
+
+  /** `max(n, floor - 1)`: a body or receipt cursor never names a block below the one under the history floor. */
+  private def atTheFloor(n: BigInt): BigInt = n.max(historyFloor - 1)
+
+  /** The history cutoff this datadir recorded (spec 018 C9, decisions 1 and 3): the first block whose body and receipts
+    * it keeps, and the hash that identifies it. Written at start when a cutoff is configured (and, with `pivot`, at the
+    * hand-off), always with the cursors raised in the same batch ([[recordHistoryCutoff]]). Kept with `none` too: a
+    * datadir does not fetch back what it did not keep. Not among [[stateClearRemovals]] (V-W5): it survives an
+    * escalation's clear.
+    */
+  def getHistoryCutoff(): Option[history.HistoryCutoff] =
+    get(Keys.HistoryCutoff).map(history.HistoryCutoff.decode)
+
+  /** The first block the backfill fetches and stores bodies and receipts for (spec 018 C9 d4): the recorded cutoff, or
+    * 0 when none is recorded (`none` on a datadir that never had one).
+    */
+  def historyFloor: BigInt = getHistoryCutoff().fold(BigInt(0))(_.number)
+
+  /** The write that records `cutoff`, with the body and receipt cursors raised to `cutoff - 1` in the same batch (V-B5:
+    * every write that records a cutoff raises them). The cursors are written as stored values, not read through the
+    * floor, so the batch is right whatever cutoff was recorded before it.
+    */
+  def recordHistoryCutoff(cutoff: history.HistoryCutoff): DataSourceBatchUpdate =
+    val under = cutoff.number - 1
+    put(Keys.HistoryCutoff, cutoff.encode)
+      .and(put(Keys.BackfillBestBody, getBigInt(Keys.BackfillBestBody).max(under).toString))
+      .and(put(Keys.BackfillBestReceipt, getBigInt(Keys.BackfillBestReceipt).max(under).toString))
+
+  /** The write that records a cutoff at a hand-off at `pivot` (spec 018 C9 d1a), for the hand-off's own batch, after
+    * its other cursor writes: the body and receipt cursors are no higher than the pivot and no lower than the block
+    * under the cutoff (V-B5), whatever an earlier write of the same batch set.
+    */
+  def recordPivotCutoff(cutoff: history.HistoryCutoff, pivot: BigInt): DataSourceBatchUpdate =
+    val under = cutoff.number - 1
+    def cursor(key: String): String = getBigInt(key).min(pivot).max(under).toString
+    put(Keys.HistoryCutoff, cutoff.encode)
+      .and(put(Keys.BackfillBestBody, cursor(Keys.BackfillBestBody)))
+      .and(put(Keys.BackfillBestReceipt, cursor(Keys.BackfillBestReceipt)))
+
+  @volatile private var historyPolicyInForce: history.HistoryPolicy = history.HistoryPolicy.KeepAll
+
+  /** The history policy this run resolved at start ([[history.HistoryStartup]]), `none` until then: what a SNAP
+    * hand-off and a checkpoint import read to know whether to record the pivot as the cutoff. Not stored: a datadir
+    * keeps its recorded cutoff, and the mode is the operator's for each run.
+    */
+  def historyPolicy: history.HistoryPolicy = historyPolicyInForce
+
+  def setHistoryPolicy(policy: history.HistoryPolicy): Unit = historyPolicyInForce = policy
 
   /** Clear all backfill cursors + target. A full reset — no code currently calls this on the "backfill just finished,
     * still-alive downloader may run again" path (see `removeBackfillTarget`); this remains for a genuine fresh-start
@@ -1214,10 +1283,120 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   def removeBackfillTarget(): DataSourceBatchUpdate =
     remove(Keys.BackfillTarget)
 
+  /** `history.earliest` (spec 018 C9, decision 6): the lowest block from which every block to the head has its body and
+    * its receipts, written only where that is proven: by the batch of a backfill's last cursor, by a checkpoint
+    * import's final batch (its block + 1), or once at start ([[history.HistoryRange.Live.deriveAtStart]]). Read by
+    * [[history.HistoryRange.lowestHeld]], never alone. Not among [[stateClearRemovals]] (spec 018 T303, V-W5): a SNAP
+    * pivot's record guards it through the cursors instead. A number in decimal; text after a `:` is reserved for the
+    * hash a later writer may add, and is ignored here.
+    */
+  def getHistoryEarliest(): Option[BigInt] =
+    get(Keys.HistoryEarliest).map { v =>
+      val number = v.takeWhile(_ != ':')
+      scala.util
+        .Try(BigInt(number))
+        .toOption
+        .filter(_ >= 0)
+        .getOrElse(throw new IllegalStateException(s"AppState ${Keys.HistoryEarliest} is not a block number: '$v'"))
+    }
+
+  def putHistoryEarliest(number: BigInt): DataSourceBatchUpdate =
+    require(number >= 0, s"${Keys.HistoryEarliest} is a block number, not $number")
+    put(Keys.HistoryEarliest, number.toString)
+
+  /** `history.earliest` as the end of a prune writes it (spec 018 C9 d5 (c), decision 6): `<number>:0x<hash>`, the hash
+    * that of the cutoff block the prune ran to. The hash is the positive record that ''everything below the number was
+    * pruned'' ([[getHistoryPrunedTo]]), which a marker with no hash ([[putHistoryEarliest]]'s) never says.
+    */
+  def putHistoryEarliest(number: BigInt, hash: ByteString): DataSourceBatchUpdate =
+    require(number >= 0, s"${Keys.HistoryEarliest} is a block number, not $number")
+    require(hash.length == 32, s"${Keys.HistoryEarliest}'s hash is 32 bytes, not ${hash.length}")
+    put(Keys.HistoryEarliest, s"$number:0x${Hex.toHexString(hash.toArray)}")
+
+  /** The hash `history.earliest` carries, if the marker was written by a prune ([[putHistoryEarliest]] with a hash). */
+  def getHistoryEarliestHash(): Option[ByteString] =
+    get(Keys.HistoryEarliest).flatMap { v =>
+      Option.when(v.contains(':'))(v.dropWhile(_ != ':').drop(1)).flatMap(history.HistoryPolicy.parseHash)
+    }
+
+  /** The block below which a completed prune deleted every body, receipt and transaction-index row: the number of
+    * `history.earliest` when it carries a hash. A marker with no hash (a backfill's, a checkpoint import's) says only
+    * that blocks from it are held, and is no such record.
+    */
+  def getHistoryPrunedTo(): Option[BigInt] =
+    getHistoryEarliestHash().flatMap(_ => getHistoryEarliest())
+
+  /** `history.prune.cursor` (spec 018 C9 d5): the next block the prune visits, written in the batch of the deletes that
+    * end at the block before it. Present from the prune's intent until its end write.
+    */
+  def getHistoryPruneCursor(): Option[BigInt] =
+    get(Keys.HistoryPruneCursor).map(v =>
+      scala.util
+        .Try(BigInt(v))
+        .toOption
+        .filter(_ >= 1)
+        .getOrElse(throw new IllegalStateException(s"AppState ${Keys.HistoryPruneCursor} is not a block number: '$v'"))
+    )
+
+  def putHistoryPruneCursor(next: BigInt): DataSourceBatchUpdate =
+    require(next >= 1, s"${Keys.HistoryPruneCursor} is at least 1: the genesis body is never pruned, not $next")
+    put(Keys.HistoryPruneCursor, next.toString)
+
+  def removeHistoryPruneCursor(): DataSourceBatchUpdate = remove(Keys.HistoryPruneCursor)
+
+  /** `history.compaction.pending` (spec 018 C9 d5 (d)): the next slice of the compaction a prune owes, as `<namespace
+    * index>:<slice>`. Set with the prune's intent, advanced by each compacted slice and removed after the last; never
+    * set without a prune.
+    */
+  def getHistoryCompactionPending(): Option[history.CompactionSlice] =
+    get(Keys.HistoryCompactionPending).map(history.CompactionSlice.decode)
+
+  def putHistoryCompactionPending(next: history.CompactionSlice): DataSourceBatchUpdate =
+    put(Keys.HistoryCompactionPending, next.encode)
+
+  def removeHistoryCompactionPending(): DataSourceBatchUpdate = remove(Keys.HistoryCompactionPending)
+
+  /** `history.txindex.tail` (spec 018 C9 d10): the first block whose transactions are in the index `l`, while a window
+    * is set. None: every held block is indexed.
+    */
+  def getHistoryTxIndexTail(): Option[BigInt] =
+    get(Keys.HistoryTxIndexTail).map(v =>
+      scala.util
+        .Try(BigInt(v))
+        .toOption
+        .filter(_ >= 0)
+        .getOrElse(throw new IllegalStateException(s"AppState ${Keys.HistoryTxIndexTail} is not a block number: '$v'"))
+    )
+
+  def putHistoryTxIndexTail(tail: BigInt): DataSourceBatchUpdate =
+    require(tail >= 0, s"${Keys.HistoryTxIndexTail} is a block number, not $tail")
+    put(Keys.HistoryTxIndexTail, tail.toString)
+
+  def removeHistoryTxIndexTail(): DataSourceBatchUpdate = remove(Keys.HistoryTxIndexTail)
+
+  @volatile private var txIndexWindowValue: BigInt = BigInt(0)
+
+  /** `fukuii.history.transactions` (spec 018 C9 d10): how many recent blocks keep their transactions in the index; 0 is
+    * every held block. Set once at start from the configuration, before any writer runs; read by the backfill's body
+    * store (no `l` rows below `head - W`) and by the un-indexer. Held here for the same reason as [[historyRange]]: one
+    * per datadir, which every writer shares.
+    */
+  def txIndexWindow: BigInt = txIndexWindowValue
+
+  def setTxIndexWindow(window: BigInt): Unit =
+    require(window >= 0, s"fukuii.history.transactions is not negative: $window")
+    txIndexWindowValue = window
+
+  /** The range of history this datadir holds, as its readers see it at send time (spec 018 C9, decisions 6 and 8). One
+    * per AppState, so every reader and writer of the node shares it; built on first use.
+    */
+  lazy val historyRange: history.HistoryRange.Live = new history.HistoryRange.Live(this)
+
   /** True iff SNAP is done AND a backfill target was previously persisted AND any of the three cursors is below the
     * target. `SyncController.start()` uses this to spawn a standalone `ChainDownloader` alongside regular sync.
     */
   def needsBackfillResume(): Boolean =
+    // the body and receipt cursors are read through the history floor: below it nothing is to be resumed (spec 018 C9 d4)
     if !isSnapSyncDone() then false
     else
       val target = getBackfillTarget()
@@ -1295,6 +1474,11 @@ object AppStateStorage:
     val BackfillTargetHash = "BackfillTargetHash"
     val BackfillBestBody = "BackfillBestBody"
     val BackfillBestReceipt = "BackfillBestReceipt"
+    val HistoryEarliest = "history.earliest"
+    val HistoryCutoff = "history.cutoff"
+    val HistoryPruneCursor = "history.prune.cursor"
+    val HistoryCompactionPending = "history.compaction.pending"
+    val HistoryTxIndexTail = "history.txindex.tail"
     val SnapHealInvariant = "snap.heal.invariant"
     val CheckpointImportInProgress = "checkpoint.import.inProgress"
     val CheckpointImportRefused = "checkpoint.import.refused"

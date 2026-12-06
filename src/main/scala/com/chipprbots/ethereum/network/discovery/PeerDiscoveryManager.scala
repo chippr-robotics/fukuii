@@ -1,7 +1,13 @@
 package com.chipprbots.ethereum.network.discovery
 
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
 import org.apache.pekko.actor.typed.ActorRef
 import org.apache.pekko.actor.typed.Behavior
+import org.apache.pekko.actor.typed.PostStop
+import org.apache.pekko.actor.typed.Signal
+import org.apache.pekko.actor.typed.scaladsl.ActorContext
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.util.ByteString
 
@@ -146,18 +152,35 @@ object PeerDiscoveryManager:
               case Failure(ex) => log.warn("Failed to add DNS nodes to discovery: {}", ex.getMessage)
             }(using runtime.compute)
 
+      // The allocated service's release, run exactly once: by Stop, or by PostStop when the actor is stopped without a
+      // Stop (its parent or the actor system stopping it). Without the PostStop path a stopped manager left the service
+      // and its random-node feeder fiber running for the life of the JVM. Both sides set their own flag, then check the
+      // other's, and take the release with getAndSet, so an allocation that finishes as the actor stops is still released.
+      val heldRelease = new AtomicReference[Option[IO[Unit]]](None)
+      val actorStopped = new AtomicBoolean(false)
+
+      def takeRelease(): IO[Unit] = heldRelease.getAndSet(None).getOrElse(IO.unit)
+
+      def releaseAfterStop(): Unit =
+        takeRelease()
+          .handleErrorWith(ex => IO(log.warn("Failed to release peer discovery after the manager stopped", ex)))
+          .unsafeRunAndForget()(using runtime)
+
       def startDiscoveryService(): Unit =
         given IORuntime = runtime
         discoveryResources.allocated
           .unsafeToFuture()
           .onComplete {
-            case Failure(ex)     => ctx.self ! StartAttempt(Left(ex))
-            case Success(result) => ctx.self ! StartAttempt(Right(result))
+            case Failure(ex) => ctx.self ! StartAttempt(Left(ex))
+            case Success(result) =>
+              heldRelease.set(Some(result._2))
+              if actorStopped.get then releaseAfterStop()
+              else ctx.self ! StartAttempt(Right(result))
           }(using runtime.compute)
 
-      def stopDiscoveryService(release: IO[Unit]): Unit =
+      def stopDiscoveryService(): Unit =
         given IORuntime = runtime
-        release
+        takeRelease()
           .unsafeToFuture()
           .onComplete {
             case Failure(ex) => ctx.self ! StopAttempt(Left(ex))
@@ -213,140 +236,155 @@ object PeerDiscoveryManager:
           }(using runtime.compute)
 
       // The service hasn't been started yet; serves static known nodes only.
-      def init(): Behavior[Command] = Behaviors.receiveMessage {
-        case GetDiscoveredNodesInfoReq(replyTo) =>
-          sendDiscoveredNodesInfo(None, replyTo)
-          Behaviors.same
+      val onPostStop: PartialFunction[(ActorContext[Command], Signal), Behavior[Command]] = { case (_, PostStop) =>
+        actorStopped.set(true)
+        stopDnsWalk()
+        releaseAfterStop()
+        Behaviors.same
+      }
 
-        case GetRandomNodeInfoReq(_) =>
-          // Discovery not running; no reply — caller retries on next tick.
-          Behaviors.same
-
-        case Start =>
-          // DNS seeding is a candidate source in its own right, so it runs even with discv4 itself disabled.
-          startDnsWalk()
-          if discoveryConfig.discoveryEnabled then
-            ctx.log.info("Starting peer discovery...")
-            startDiscoveryService()
-            starting()
-          else
-            ctx.log.info("Peer discovery is disabled.")
+      def init(): Behavior[Command] = Behaviors
+        .receiveMessage[Command] {
+          case GetDiscoveredNodesInfoReq(replyTo) =>
+            sendDiscoveredNodesInfo(None, replyTo)
             Behaviors.same
 
-        case DnsNodesFound(nodes) =>
-          acceptDnsNodes(nodes)
-          Behaviors.same
+          case GetRandomNodeInfoReq(_) =>
+            // Discovery not running; no reply — caller retries on next tick.
+            Behaviors.same
 
-        case Stop =>
-          stopDnsWalk()
-          Behaviors.same
+          case Start =>
+            // DNS seeding is a candidate source in its own right, so it runs even with discv4 itself disabled.
+            startDnsWalk()
+            if discoveryConfig.discoveryEnabled then
+              ctx.log.info("Starting peer discovery...")
+              startDiscoveryService()
+              starting()
+            else
+              ctx.log.info("Peer discovery is disabled.")
+              Behaviors.same
 
-        case _: StartAttempt | _: StopAttempt =>
-          Behaviors.same
-      }
+          case DnsNodesFound(nodes) =>
+            acceptDnsNodes(nodes)
+            Behaviors.same
+
+          case Stop =>
+            stopDnsWalk()
+            Behaviors.same
+
+          case _: StartAttempt | _: StopAttempt =>
+            Behaviors.same
+        }
+        .receiveSignal(onPostStop)
 
       // Waiting for discoveryResources.allocated to complete; still serves static nodes.
-      def starting(): Behavior[Command] = Behaviors.receiveMessage {
-        case GetDiscoveredNodesInfoReq(replyTo) =>
-          sendDiscoveredNodesInfo(None, replyTo)
-          Behaviors.same
+      def starting(): Behavior[Command] = Behaviors
+        .receiveMessage[Command] {
+          case GetDiscoveredNodesInfoReq(replyTo) =>
+            sendDiscoveredNodesInfo(None, replyTo)
+            Behaviors.same
 
-        case GetRandomNodeInfoReq(_) =>
-          Behaviors.same
+          case GetRandomNodeInfoReq(_) =>
+            Behaviors.same
 
-        case Start =>
-          Behaviors.same
+          case Start =>
+            Behaviors.same
 
-        case DnsNodesFound(nodes) =>
-          acceptDnsNodes(nodes)
-          Behaviors.same
+          case DnsNodesFound(nodes) =>
+            acceptDnsNodes(nodes)
+            Behaviors.same
 
-        case Stop =>
-          ctx.log.info("Stopping peer discovery...")
-          stopDnsWalk()
-          stopping()
+          case Stop =>
+            ctx.log.info("Stopping peer discovery...")
+            stopDnsWalk()
+            stopping()
 
-        case StartAttempt(Right((discovery, release))) =>
-          ctx.log.info("Peer discovery started.")
-          // DNS nodes that beat the service to it are enrolled now.
-          enrollDnsNodes(discovery._1, dnsNodes)
-          started(discovery, release)
+          case StartAttempt(Right((discovery, _))) =>
+            ctx.log.info("Peer discovery started.")
+            // DNS nodes that beat the service to it are enrolled now.
+            enrollDnsNodes(discovery._1, dnsNodes)
+            started(discovery)
 
-        case StartAttempt(Left(ex)) =>
-          ctx.log.warn(
-            "Failed to start peer discovery; will keep running without discovery (static/known nodes only).",
-            ex
-          )
-          init()
+          case StartAttempt(Left(ex)) =>
+            ctx.log.warn(
+              "Failed to start peer discovery; will keep running without discovery (static/known nodes only).",
+              ex
+            )
+            init()
 
-        case _: StopAttempt =>
-          Behaviors.same
-      }
+          case _: StopAttempt =>
+            Behaviors.same
+        }
+        .receiveSignal(onPostStop)
 
       // Discovery service running; can serve live nodes.
-      def started(discovery: Discovery, release: IO[Unit]): Behavior[Command] = Behaviors.receiveMessage {
-        case GetDiscoveredNodesInfoReq(replyTo) =>
-          sendDiscoveredNodesInfo(Some(discovery._1), replyTo)
-          Behaviors.same
+      def started(discovery: Discovery): Behavior[Command] = Behaviors
+        .receiveMessage[Command] {
+          case GetDiscoveredNodesInfoReq(replyTo) =>
+            sendDiscoveredNodesInfo(Some(discovery._1), replyTo)
+            Behaviors.same
 
-        case GetRandomNodeInfoReq(replyTo) =>
-          sendRandomNodeInfo(discovery._2, replyTo)
-          Behaviors.same
+          case GetRandomNodeInfoReq(replyTo) =>
+            sendRandomNodeInfo(discovery._2, replyTo)
+            Behaviors.same
 
-        case Start =>
-          Behaviors.same
+          case Start =>
+            Behaviors.same
 
-        case DnsNodesFound(nodes) =>
-          enrollDnsNodes(discovery._1, acceptDnsNodes(nodes))
-          Behaviors.same
+          case DnsNodesFound(nodes) =>
+            enrollDnsNodes(discovery._1, acceptDnsNodes(nodes))
+            Behaviors.same
 
-        case Stop =>
-          ctx.log.info("Stopping peer discovery...")
-          stopDnsWalk()
-          stopDiscoveryService(release)
-          stopping()
+          case Stop =>
+            ctx.log.info("Stopping peer discovery...")
+            stopDnsWalk()
+            stopDiscoveryService()
+            stopping()
 
-        case _: StartAttempt | _: StopAttempt =>
-          Behaviors.same
-      }
+          case _: StartAttempt | _: StopAttempt =>
+            Behaviors.same
+        }
+        .receiveSignal(onPostStop)
 
       // Either stop was requested before start completed, or the running service is being shut down.
-      def stopping(): Behavior[Command] = Behaviors.receiveMessage {
-        case GetDiscoveredNodesInfoReq(replyTo) =>
-          sendDiscoveredNodesInfo(None, replyTo)
-          Behaviors.same
+      def stopping(): Behavior[Command] = Behaviors
+        .receiveMessage[Command] {
+          case GetDiscoveredNodesInfoReq(replyTo) =>
+            sendDiscoveredNodesInfo(None, replyTo)
+            Behaviors.same
 
-        case GetRandomNodeInfoReq(_) =>
-          Behaviors.same
+          case GetRandomNodeInfoReq(_) =>
+            Behaviors.same
 
-        case Start | Stop =>
-          Behaviors.same
+          case Start | Stop =>
+            Behaviors.same
 
-        case DnsNodesFound(nodes) =>
-          acceptDnsNodes(nodes)
-          Behaviors.same
+          case DnsNodesFound(nodes) =>
+            acceptDnsNodes(nodes)
+            Behaviors.same
 
-        case StartAttempt(Right((_, release))) =>
-          // Start completed just as we were stopping — immediately stop the newly started service.
-          ctx.log.info("Peer discovery started, now stopping...")
-          stopDiscoveryService(release)
-          Behaviors.same
+          case StartAttempt(Right(_)) =>
+            // Start completed just as we were stopping — immediately stop the newly started service.
+            ctx.log.info("Peer discovery started, now stopping...")
+            stopDiscoveryService()
+            Behaviors.same
 
-        case StartAttempt(Left(ex)) =>
-          ctx.log.warn(
-            "Failed to start peer discovery while stopping; discovery will remain disabled.",
-            ex
-          )
-          init()
+          case StartAttempt(Left(ex)) =>
+            ctx.log.warn(
+              "Failed to start peer discovery while stopping; discovery will remain disabled.",
+              ex
+            )
+            init()
 
-        case StopAttempt(Right(_)) =>
-          ctx.log.info("Peer discovery stopped.")
-          init()
+          case StopAttempt(Right(_)) =>
+            ctx.log.info("Peer discovery stopped.")
+            init()
 
-        case StopAttempt(Left(ex)) =>
-          ctx.log.error("Failed to stop peer discovery.", ex)
-          init()
-      }
+          case StopAttempt(Left(ex)) =>
+            ctx.log.error("Failed to stop peer discovery.", ex)
+            init()
+        }
+        .receiveSignal(onPostStop)
 
       init()
     }

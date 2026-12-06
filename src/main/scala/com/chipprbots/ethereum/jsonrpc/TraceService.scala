@@ -110,7 +110,9 @@ class TraceService(
     gasCap: BigInt = CallTxBuilder.DefaultGasCap,
     // the rules of the chain the blocks are replayed under: the node's, unless a caller serves another chain
     chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
@@ -172,6 +174,7 @@ class TraceService(
     StateRead
       .reading {
         for
+          _ <- cutoffFirst(req.block) // spec 018 C9 d7: 4444 below the history cutoff
           resolved <- resolveBlock(req.block)
           block = resolved.block
           parentHeader <- blockchainReader
@@ -261,7 +264,8 @@ class TraceService(
       .reading {
         for
           resolved <- resolveBlock(req.block)
-          result <- traceCallResult(req.call, resolved, req.options)
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          result <- StateRead.guardingPending(pendingSource, resolved)(traceCallResult(req.call, resolved, req.options))
         yield TraceCallResponse(result)
       }
       .recover { case _: MissingNodeException =>
@@ -277,13 +281,17 @@ class TraceService(
   def traceCallMany(req: TraceCallManyRequest): ServiceResponse[TraceCallManyResponse] =
     StateRead
       .reading {
-        for resolved <- resolveBlock(req.block)
-        yield
-          val results: Seq[JValue] = req.calls.map { case (callTx, options) =>
-            traceCallResult(callTx, resolved, options)
-              .getOrElse(JNull)
+        for
+          resolved <- resolveBlock(req.block)
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          response <- StateRead.guardingPending(pendingSource, resolved) {
+            val results: Seq[JValue] = req.calls.map { case (callTx, options) =>
+              traceCallResult(callTx, resolved, options)
+                .getOrElse(JNull)
+            }
+            Right(TraceCallManyResponse(results))
           }
-          TraceCallManyResponse(results)
+        yield response
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
@@ -428,24 +436,32 @@ class TraceService(
     * approach to keep HTTP semantics simple.
     *
     * Algorithm:
-    *   1. Resolve fromBlock / toBlock to block numbers 2. Validate range: fromBlock <= toBlock, range <=
-    *      MaxTraceFilterRange 3. For each block in range: get flat traces via traceAllTxsFlat, apply address filters 4.
-    *      Apply pagination (after = offset, count = limit)
+    *   1. Resolve fromBlock / toBlock to block numbers, by their headers 2. Validate range: fromBlock <= toBlock, range
+    *      <= MaxTraceFilterRange 3. Check the range up front against the held history 4. For each block in range: get
+    *      flat traces via traceAllTxsFlat, apply address filters 5. Apply pagination (after = offset, count = limit)
+    *
+    * The ends are resolved by header (spec 018 C9 d7, conduit C7): an end whose body is not held is named, and the
+    * range check answers for it, where resolving through the body made it -32602. A range that reaches the blocks not
+    * held yet is refused whole, and a block of the range that is missing refuses it too: the answer is never cut short.
+    * The range ends at the best block ("pending" names the block above it, which has nothing to trace: as an end of the
+    * range it is the head, and needs no pending block, B-624).
     */
   def traceFilter(req: TraceFilterRequest): ServiceResponse[TraceFilterResponse] =
     IO {
       for
-        fromResolved <- resolveBlock(req.fromBlock)
-        toResolved <- resolveBlock(req.toBlock)
-        fromNum = fromResolved.block.header.number.toLong
-        toNum = toResolved.block.header.number.toLong
+        fromResolved <- resolveHeader(req.fromBlock)
+        toResolved <- resolveHeader(if req.toBlock == BlockParam.Pending then BlockParam.Latest else req.toBlock)
+        fromNum = fromResolved.header.number.toLong
+        toNum = toResolved.header.number.toLong
         _ <- Either.cond(fromNum <= toNum, (), JsonRpcError.InvalidParams("fromBlock must be <= toBlock"))
         _ <- Either.cond(
           toNum - fromNum <= MaxTraceFilterRange,
           (),
           JsonRpcError.InvalidParams(s"Requested range exceeds max of $MaxTraceFilterRange blocks")
         )
-        allTraces <- (fromNum to toNum).foldLeft[Either[JsonRpcError, Vector[JValue]]](Right(Vector.empty)) {
+        lastNum = BigInt(toNum).min(blockchainReader.getBestBlockNumber).toLong
+        _ <- HistoryGate.checkRange(blockchainReader.historyRange.current, fromNum, lastNum)
+        allTraces <- (fromNum to lastNum).foldLeft[Either[JsonRpcError, Vector[JValue]]](Right(Vector.empty)) {
           case (acc, blockNum) => acc.flatMap(done => traceFilterBlock(blockNum, req).map(done ++ _))
         }
         paginatedTraces =
@@ -460,7 +476,8 @@ class TraceService(
   /** One block of trace_filter's range: its flat traces after the address filters. A read of the parent's state that
     * the disk moved under is run again on a fresh view, the whole block of it ([[StateRead.attempting]]), so one stale
     * read does not fail the range; a state that stays unreadable ends the range with the error
-    * [[StateRead.unavailable]] says.
+    * [[StateRead.unavailable]] says. A block of the range, or its parent's header, that is not held ends it with -32000
+    * "block body not found" (spec 018 C9 d7): it is never skipped.
     */
   private def traceFilterBlock(blockNum: Long, req: TraceFilterRequest): Either[JsonRpcError, Seq[JValue]] =
     if blockNum == 0 then Right(Nil) // skip genesis — no parent state
@@ -475,7 +492,7 @@ class TraceService(
               .map(flat => applyAddressFilter(flat, req.fromAddress, req.toAddress))
           }
         }
-        .getOrElse(Right(Nil))
+        .getOrElse(Left(JsonRpcError.BlockBodyNotFound))
 
   /** Applies fromAddress/toAddress filters to a flat trace sequence.
     *
@@ -520,11 +537,15 @@ class TraceService(
       failure.toLeft(json)
     }
 
-  /** The world a call runs on: the pending block's, or the state of the resolved block, taken by that block's own
-    * header. The message's header, which the call runs under, is not the header of any block.
+  /** The world a call runs on: one of its own over the pending block's state (the pending world is the node's, shared
+    * by its readers, and a call persists what it makes into the storage it runs on, B-662), or the state of the
+    * resolved block, taken by that block's own header. The message's header, which the call runs under, is not the
+    * header of any block.
     */
   private def callWorld(resolved: ResolvedBlock, msg: CallTxBuilder.CallMessage): InMemoryWorldStateProxy =
-    resolved.pendingState.getOrElse(stxLedger.callWorld(stateOf = resolved.block.header, executing = msg.header))
+    resolved.pendingState
+      .map(PendingScratch.over)
+      .getOrElse(stxLedger.callWorld(stateOf = resolved.block.header, executing = msg.header))
 
   /** The message a trace call runs (go-ethereum `eth/tracers/api.go` `TraceCall`: `CallDefaults` with the RPC gas cap,
     * `ToMessage`, the base fee lowered to 0 for a zero-price message), built by the same [[CallTxBuilder]] as eth_call.

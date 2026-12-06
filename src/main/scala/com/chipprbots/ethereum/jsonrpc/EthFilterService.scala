@@ -14,8 +14,8 @@ import scala.annotation.unused
 
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.FilterManager as FM
-import com.chipprbots.ethereum.jsonrpc.FilterManager.FilterChanges
-import com.chipprbots.ethereum.jsonrpc.FilterManager.FilterLogs
+import com.chipprbots.ethereum.jsonrpc.FilterManager.FilterChangesFound
+import com.chipprbots.ethereum.jsonrpc.FilterManager.FilterLogsFound
 import com.chipprbots.ethereum.jsonrpc.FilterManager.LogFilterLogs
 import com.chipprbots.ethereum.utils.*
 
@@ -38,10 +38,10 @@ object EthFilterService:
   case class UninstallFilterResponse(success: Boolean)
 
   case class GetFilterChangesRequest(filterId: BigInt)
-  case class GetFilterChangesResponse(filterChanges: FilterChanges)
+  case class GetFilterChangesResponse(filterChanges: FilterChangesFound)
 
   case class GetFilterLogsRequest(filterId: BigInt)
-  case class GetFilterLogsResponse(filterLogs: FilterLogs)
+  case class GetFilterLogsResponse(filterLogs: FilterLogsFound)
 
   case class GetLogsRequest(filter: Filter)
   case class GetLogsResponse(filterLogs: LogFilterLogs)
@@ -60,12 +60,14 @@ class EthFilterService(
 
     IO.fromFuture(
       IO(
-        filterManager.ask[FM.NewFilterResponse](replyTo =>
+        filterManager.ask[FM.NewLogFilterReply](replyTo =>
           FM.NewLogFilter(fromBlock, toBlock, address, topics, replyTo)
         )
       )
-    ).map { resp =>
-      Right(NewFilterResponse(resp.id))
+    ).map {
+      case FM.NewFilterResponse(id) => Right(NewFilterResponse(id))
+      // a range that names `pending` where this node serves no pending logs, or starts there and ends elsewhere (B-653)
+      case FM.NewLogFilterRefused(error) => Left(error)
     }
 
   def newBlockFilter(@unused req: NewBlockFilterRequest): ServiceResponse[NewFilterResponse] =
@@ -90,15 +92,17 @@ class EthFilterService(
   def getFilterChanges(req: GetFilterChangesRequest): ServiceResponse[GetFilterChangesResponse] =
     IO.fromFuture(
       IO(filterManager.ask[FM.FilterChanges](replyTo => FM.GetFilterChanges(req.filterId, replyTo)))
-    ).map { filterChanges =>
-      Right(GetFilterChangesResponse(filterChanges))
+    ).map {
+      case FM.LogsUnavailable(error)            => Left(error)
+      case filterChanges: FM.FilterChangesFound => Right(GetFilterChangesResponse(filterChanges))
     }
 
   def getFilterLogs(req: GetFilterLogsRequest): ServiceResponse[GetFilterLogsResponse] =
     IO.fromFuture(
       IO(filterManager.ask[FM.FilterLogs](replyTo => FM.GetFilterLogs(req.filterId, replyTo)))
-    ).map { filterLogs =>
-      Right(GetFilterLogsResponse(filterLogs))
+    ).map {
+      case FM.LogsUnavailable(error)      => Left(error)
+      case filterLogs: FM.FilterLogsFound => Right(GetFilterLogsResponse(filterLogs))
     }
 
   def getLogs(req: GetLogsRequest): ServiceResponse[GetLogsResponse] =
@@ -110,7 +114,11 @@ class EthFilterService(
     else
       // Resolve block numbers for range validation
       val bestBlockNum = blockchainReader.getBestBlockNumber
-      val fromNum = fromBlock.collect { case BlockParam.WithNumber(n) => n }.getOrElse(BigInt(0))
+      val fromNum = fromBlock match
+        case Some(BlockParam.WithNumber(n)) => n
+        // `earliest` is the first block kept (spec 018 C9 d7, Cd-C9), as FilterManager resolves it
+        case Some(BlockParam.Earliest) => blockchainReader.historyRange.current.cutoff
+        case _                         => BigInt(0)
       val toNum = toBlock.collect { case BlockParam.WithNumber(n) => n }.getOrElse(bestBlockNum)
 
       // Validate: block range must not exceed current head
@@ -120,10 +128,12 @@ class EthFilterService(
       else
         // If blockHash specified, resolve to block number and use as from=to.
         // Returns None when the hash resolves to no block (emit empty logs).
+        // By its header (spec 018 C9 d7, conduit C4): a block whose body is not held is still named, and the range
+        // check then answers for it, where resolving through the body made it an empty answer.
         val resolvedPair: Option[(Option[BlockParam], Option[BlockParam])] =
           if blockHash.isDefined then
             val blockNum =
-              blockHash.flatMap(h => blockchainReader.getBlockByHash(BlockHash(h)).map(_.header.number.value))
+              blockHash.flatMap(h => blockchainReader.getBlockHeaderByHash(BlockHash(h)).map(_.number.value))
             blockNum match
               case Some(n) =>
                 val bp = Some(BlockParam.WithNumber(n))
@@ -137,10 +147,11 @@ class EthFilterService(
           case Some((resolvedFrom, resolvedTo)) =>
             IO.fromFuture(
               IO(
-                filterManager.ask[FM.LogFilterLogs](replyTo =>
+                filterManager.ask[FM.LogsReply](replyTo =>
                   FM.GetLogs(resolvedFrom, resolvedTo, address, topics, replyTo)
                 )
               )
-            ).map { filterLogs =>
-              Right(GetLogsResponse(filterLogs))
+            ).map {
+              case filterLogs: FM.LogFilterLogs => Right(GetLogsResponse(filterLogs))
+              case FM.LogsUnavailable(error)    => Left(error)
             }

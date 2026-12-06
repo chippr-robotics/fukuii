@@ -65,7 +65,11 @@ object StateConfig:
       maxForwardLayers: Int,
       residentReverseBlocks: Int,
       maxLayerBytes: Long,
-      maxViewAgeMoves: Int
+      maxViewAgeMoves: Int,
+      maxReadsBehindHead: Int,
+      maxSharersPerBlockBehindHead: Int,
+      nearHeadBlocks: Int = 8,
+      maxReadsNearHead: Int = 16
   )
   final case class Recovery(
       maxBlocks: Int,
@@ -111,7 +115,15 @@ object StateConfig:
         maxForwardLayers = state.getInt("overlay.max-forward-layers"),
         residentReverseBlocks = state.getInt("overlay.resident-reverse-blocks"),
         maxLayerBytes = state.getLong("overlay.max-layer-bytes"),
-        maxViewAgeMoves = state.getInt("overlay.max-view-age-moves")
+        maxViewAgeMoves = state.getInt("overlay.max-view-age-moves"),
+        maxReadsBehindHead = state.getInt("overlay.max-reads-behind-head"),
+        maxSharersPerBlockBehindHead = state.getInt("overlay.max-sharers-per-block-behind-head"),
+        // B-616: optional, so that a datadir's own configuration written before them reads as it did; the defaults
+        // are `Overlay`'s. `near-head-blocks = 0` counts every read behind the head as a deep one.
+        nearHeadBlocks =
+          if state.hasPath("overlay.near-head-blocks") then state.getInt("overlay.near-head-blocks") else 8,
+        maxReadsNearHead =
+          if state.hasPath("overlay.max-reads-near-head") then state.getInt("overlay.max-reads-near-head") else 16
       ),
       maxBlocksPerMoveBatch = state.getInt("move.max-blocks-per-batch"),
       archiveViewReach = state.getInt("archive.view-reach"),

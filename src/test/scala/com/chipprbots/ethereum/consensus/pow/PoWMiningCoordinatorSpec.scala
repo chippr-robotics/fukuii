@@ -80,6 +80,8 @@ class PoWMiningCoordinatorSpec
             blockCreator,
             blockchainReader,
             this,
+            work = templateWork,
+            etherbase = () => etherbaseChosen,
             minerOpt = Some(testMiner)
           ),
           coordinatorName
@@ -113,6 +115,8 @@ class PoWMiningCoordinatorSpec
             blockCreator,
             blockchainReader,
             this,
+            work = templateWork,
+            etherbase = () => etherbaseChosen,
             minerOpt = Some(testMiner)
           ),
           coordinatorName
@@ -204,6 +208,8 @@ class PoWMiningCoordinatorSpec
             blockCreator,
             blockchainReader,
             this,
+            work = templateWork,
+            etherbase = () => etherbaseChosen,
             minerOpt = Some(testMiner)
           ),
           coordinatorName
@@ -236,6 +242,8 @@ class PoWMiningCoordinatorSpec
             blockCreator,
             blockchainReader,
             this,
+            work = templateWork,
+            etherbase = () => etherbaseChosen,
             minerOpt = Some(testMiner),
             notReadyRetryDelay = 100.millis
           ),
@@ -379,6 +387,86 @@ class PoWMiningCoordinatorSpec
         coordinator ! StopMining // B-279: pauses; the test ends the actor itself
         testKit.stop(coordinator, Timeouts.veryLongTimeout)
 
+      // B-648: core-geth's miner refuses to mine without an etherbase
+      "does not mine while no etherbase is chosen, and mines once one is (B-648)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new TestSetup:
+        override def coordinatorName: String = s"NoEtherbaseWaits-${System.nanoTime()}"
+        val testMiner = new InstantMiner(blockCreator, sync.ref, ethMiningService)
+        etherbaseChosen = None
+        override val coordinator: org.apache.pekko.actor.typed.ActorRef[CoordinatorProtocol] =
+          spawnWaiting(coordinatorName, testMiner)
+
+        (() => blockchainReader.getBestBlock).expects().returns(Some(parentBlock)).anyNumberOfTimes()
+        setBlockForMining(parentBlock)
+        coordinator ! SetMiningMode(RecurrentMining)
+
+        sync.expectNoMessage(600.millis)
+        testMiner.turns.get() shouldBe 0
+
+        etherbaseChosen = Some(miningConfig.coinbase)
+        sync.expectMsgType[SyncController.WrappedSyncProtocol](Timeouts.veryLongTimeout).msg shouldBe a[MinedBlock]
+
+        coordinator ! StopMining
+        testKit.stop(coordinator, Timeouts.veryLongTimeout)
+
+      // B-626: a round that finds no template waits for a turn, and is not asked again at once (B-424's spin)
+      "waits for a turn, without spinning, when a round finds no template (B-626)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new TestSetup:
+        override def coordinatorName: String = s"NoTemplateWaits-${System.nanoTime()}"
+        val rounds = new AtomicInteger(0)
+        val noTemplate: Miner = new Miner:
+          def processMining(bestBlock: Block)(implicit
+              blockchainConfig: BlockchainConfig
+          ): Future[CoordinatorProtocol] =
+            rounds.incrementAndGet()
+            Future.successful(NoTemplate("the head is still being moved"))
+        override val coordinator: org.apache.pekko.actor.typed.ActorRef[CoordinatorProtocol] =
+          spawnWaiting(coordinatorName, noTemplate)
+
+        (() => blockchainReader.getBestBlock).expects().returns(Some(parentBlock)).anyNumberOfTimes()
+        coordinator ! SetMiningMode(RecurrentMining)
+
+        sync.expectNoMessage(1.second)
+        // one round every 100 ms: about ten in the second, not thousands
+        rounds.get() should ((be >= 2).and(be <= 15))
+
+        coordinator ! StopMining
+        testKit.stop(coordinator, Timeouts.veryLongTimeout)
+
+      // B-626: the built-in miner seals the pending source's template, and only one made for the etherbase
+      "seal only a template for the etherbase, and say why there is none (B-626)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new TestSetup:
+        override def coordinatorName: String = s"SealsTemplate-${System.nanoTime()}"
+        val etherbase: Address = miningConfig.coinbase
+        def minerOver(template: Either[String, Block]): com.chipprbots.ethereum.consensus.pow.miners.EthashMiner =
+          new com.chipprbots.ethereum.consensus.pow.miners.EthashMiner(
+            new com.chipprbots.ethereum.consensus.pow.miners.EthashDAGManager(blockCreator),
+            blockCreator,
+            sync.ref,
+            ethMiningService,
+            () => IO.pure(template.map(block => PendingBlockAndState(PendingBlock(block, Nil), fakeWorld))),
+            () => Some(etherbase)
+          )(using IORuntime.global)
+        def round(template: Either[String, Block]): CoordinatorProtocol =
+          scala.concurrent.Await.result(minerOver(template).processMining(parentBlock), 10.seconds)
+
+        round(Left("the node is syncing")) shouldBe NoTemplate("the node is syncing")
+        val forAnother: Block = parentBlock.copy(header = parentBlock.header.copy(beneficiary = Address(0x99).bytes))
+        round(Right(forAnother)) shouldBe a[NoTemplate]
+        // nothing was sealed, so nothing was handed to the sync controller
+        sync.expectNoMessage(200.millis)
+
+        com.chipprbots.ethereum.consensus.pow.miners.EthashMiner.sealable(forAnother, None) shouldBe
+          Some(com.chipprbots.ethereum.consensus.pow.miners.EthashMiner.NoEtherbase)
+        val forIt: Block = parentBlock.copy(header = parentBlock.header.copy(beneficiary = etherbase.bytes))
+        com.chipprbots.ethereum.consensus.pow.miners.EthashMiner.sealable(forIt, Some(etherbase)) shouldBe None
+
       "runs one round at a time when a stop and a start come during a round (B-279, forge)" taggedAs (
         UnitTest,
         ConsensusTest
@@ -392,6 +480,8 @@ class PoWMiningCoordinatorSpec
             blockCreator,
             blockchainReader,
             this,
+            work = templateWork,
+            etherbase = () => etherbaseChosen,
             minerOpt = Some(gated)
           ),
           coordinatorName
@@ -429,6 +519,8 @@ class PoWMiningCoordinatorSpec
             blockCreator,
             blockchainReader,
             this,
+            work = templateWork,
+            etherbase = () => etherbaseChosen,
             minerOpt = Some(testMiner)
           ),
           coordinatorName
@@ -544,13 +636,21 @@ class PoWMiningCoordinatorSpec
       system = classicSystem
     )
 
+    // B-626: the template the built-in miner seals (the pending source's `work`); none here: the tests that mine hand the
+    // coordinator a miner of their own
+    def templateWork: () => IO[Either[String, PendingBlockAndState]] = () => IO.pure(Left("no template in this test"))
+    // B-648: the etherbase an operator chose; None: the miner does not mine
+    @volatile var etherbaseChosen: Option[Address] = Some(miningConfig.coinbase)
+
     val coordinator: typed.ActorRef[CoordinatorProtocol] = testKit.spawn(
       PoWMiningCoordinator(
         sync.ref,
         ethMiningService,
         blockCreator,
         blockchainReader,
-        this
+        this,
+        work = templateWork,
+        etherbase = () => etherbaseChosen
       ),
       coordinatorName
     )
@@ -652,6 +752,8 @@ class PoWMiningCoordinatorSpec
           blockCreator,
           blockchainReader,
           this,
+          work = templateWork,
+          etherbase = () => etherbaseChosen,
           minerOpt = Some(miner),
           notReadyRetryDelay = 100.millis,
           syncStatusTimeout = 100.millis
