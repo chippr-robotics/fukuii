@@ -27,7 +27,7 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
   *   - a mixed program: full-range arithmetic, memory, SHA3, storage, LOG, a nested CALL with input and output,
   *     BALANCE;
   *   - (RP-3, beacon) stack words 2^64, 2^128 + 1 and one with an inner limb 0x00ff..., which `toHexQuantity` (S2) must
-  *     render exactly as `"0x" + toBigInt.toString(16)` did, in structLog and vmTrace.
+  *     render exactly as `"0x" + toBigInt.toString(16)` did, in structLog and vmTrace;
   *   - bytes undefined in the fork's table, one named in a later fork (0x4b SLOTNUM) in a subcall and one named in none
   *     (0x0c) in the root frame: each halts on a step go-ethereum logs (B-690, added after S0);
   *   - a CALLCODE of no value, a DELEGATECALL, a CREATE and a CREATE2: the frames the tracer hook names and addresses
@@ -155,6 +155,7 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
     Seq(PUSH17, word(pow2(128) + 1).drop(15)),
     Seq(PUSH32, word(innerLimb)),
     Seq(ADD, ADD, PUSH1, 0, MSTORE, STOP)
+  )
 
   /** Memory, a subcall halted by a byte with a name, then a root halted by a byte with none. */
   private val undefinedOpcode = program(
