@@ -172,15 +172,6 @@ on:
         required: false
         type: string
         default: ''
-      ref:
-        description: |
-          The fukuii git ref to check out and build. Empty (the default) is the commit that
-          triggered the caller, as every per-push gate wants. hive-full.yml's weekly schedule
-          sets `staging`: a scheduled run starts on the default branch, but the signal it is
-          for is the code the next promotion will carry.
-        required: false
-        type: string
-        default: ''
     outputs:
       passed:
         description: 'Number of simulator tests that passed'
@@ -243,7 +234,6 @@ jobs:
       - name: Checkout fukuii
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.ref }}
           submodules: recursive
           fetch-depth: 1
 
