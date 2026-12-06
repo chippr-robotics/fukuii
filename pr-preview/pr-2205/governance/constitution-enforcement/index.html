@@ -6078,7 +6078,7 @@ matrix schedules the promotions; this file records what is true today.</p>
 </tr>
 <tr>
 <td>I.3</td>
-<td>ETC and ETH code paths do not mix (<code>OlympiaOpCodes</code>/<code>forBlock()</code> vs <code>OsakaOpCodes</code>/<code>forTimestamp()</code>)</td>
+<td>ETC and ETH code paths do not mix (<code>forBlock()</code> / <code>EtcForkSchedule</code> vs <code>OsakaOpCodes</code>/<code>forTimestamp()</code>)</td>
 <td><code>enforced</code></td>
 <td><code>gate:ci-test-build</code> — <code>ChainIsolationSpec</code> (Tier-1) asserts the invariant for every shipped chain config</td>
 </tr>

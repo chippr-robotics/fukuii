@@ -8151,8 +8151,8 @@
 <tr>
 <td>EIP-2935</td>
 <td>Serve historical block hashes from state</td>
-<td>✅ Implemented</td>
-<td>Via ETC Olympia (ECIP-1121), unmodified — system contract, 8191 history window; deployed by EIP-2935's deploy transaction before Olympia (<a href="../../runbooks/olympia-eip2935-deployment/">runbook</a>)</td>
+<td>✅ Implemented (ETH)</td>
+<td>ETH Prague. Not on ETC: ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2); the Olympia-era <a href="../../runbooks/olympia-eip2935-deployment/">runbook</a> is superseded</td>
 </tr>
 <tr>
 <td>EIP-6110</td>
@@ -8340,7 +8340,7 @@
 <hr />
 <h3 id="praguepectra-fusaka-eips-activated-may-7-2025">Prague/Pectra (Fusaka) EIPs - Activated May 7, 2025<a class="headerlink" href="#praguepectra-fusaka-eips-activated-may-7-2025" title="Permanent link">&para;</a></h3>
 <h4 id="13-eip-2935-serve-historical-block-hashes-from-state-implemented"><del>13. EIP-2935: Serve Historical Block Hashes from State</del> ✅ IMPLEMENTED<a class="headerlink" href="#13-eip-2935-serve-historical-block-hashes-from-state-implemented" title="Permanent link">&para;</a></h4>
-<p>Implemented via ETC Olympia (ECIP-1121), which adopts EIP-2935 unmodified. From Olympia each block stores its parent hash in the system contract at <code>0x0000F90827F1C53a10cb7A02335B175320002935</code> (ring buffer, 8191 history window). The client does not deploy the contract (B-528): EIP-2935's own deploy transaction must land on each ETC network before Olympia, or the history stays empty until it does; see <a href="../../runbooks/olympia-eip2935-deployment/">Olympia: deploying the EIP-2935 history contract</a>.</p>
+<p>On ETH from Prague: each block stores its parent hash in the system contract at <code>0x0000F90827F1C53a10cb7A02335B175320002935</code> (ring buffer, 8191 history window). Not on ETC: Olympia (ECIP-1121) adopted it, but ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2), so fukuii runs the system call on ETH only. The <a href="../../runbooks/olympia-eip2935-deployment/">Olympia deployment runbook</a> is superseded and kept for the day an ECIP claims EIP-2935 again.</p>
 <h4 id="14-eip-6110-supply-validator-deposits-on-chain">14. EIP-6110: Supply Validator Deposits on Chain<a class="headerlink" href="#14-eip-6110-supply-validator-deposits-on-chain" title="Permanent link">&para;</a></h4>
 <p><strong>Priority</strong>: 🔴 Critical (Execution-Consensus Integration)<br />
 <strong>Complexity</strong>: High<br />

@@ -6312,8 +6312,12 @@
 3. Wait for the import to complete</p>
 <h3 id="out-of-memory-errors">Out of Memory Errors<a class="headerlink" href="#out-of-memory-errors" title="Permanent link">&para;</a></h3>
 <p>If you encounter OOM errors during build:
-1. The JVM options are already set to use up to 4GB of heap
-2. You may need to increase the Codespace machine size in GitHub settings</p>
+1. <code>.jvmopts</code> gives sbt up to 6 GB of heap: the root's test sources compile in nine units (B-633), and a clean
+   <code>compile-all</code> peaks at about 3.7 GB. The forked test JVM gets 3 GB (<code>Test / javaOptions</code> in <code>build.sbt</code>;
+   <code>FUKUII_TEST_HEAP</code> overrides it), and so does each IntegrationTest suite's fork, which runs one at a time. sbt at its
+   peak plus a test run fits a machine with 12 GB of memory.
+2. Check that <code>SBT_OPTS</code> does not set <code>-Xmx</code>: the sbt launcher applies <code>SBT_OPTS</code> after <code>.jvmopts</code>, so a smaller
+   <code>-Xmx</code> there wins. (<code>JAVA_OPTS</code> comes before <code>.jvmopts</code>, so the devcontainer's <code>-Xmx4g</code> does not reach sbt.)</p>
 <h3 id="build-failures">Build Failures<a class="headerlink" href="#build-failures" title="Permanent link">&para;</a></h3>
 <p>Make sure git submodules are initialized:
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>git<span class="w"> </span>submodule<span class="w"> </span>update<span class="w"> </span>--init<span class="w"> </span>--recursive

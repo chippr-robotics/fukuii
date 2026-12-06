@@ -6728,7 +6728,10 @@ without them, as it does in the job above. A second job of the same workflow che
 (<code>Constantinople/BlockchainTests</code> and <code>Cancun/BlockchainTests</code>, 14,193 files), pinned by commit (<code>LEGACY_TESTS_SHA</code>),
 and runs the spec with <code>FUKUII_LEGACY_TESTS_REQUIRED=1</code>, under which a missing or partial corpus fails instead of
 cancelling. Two slices: Frontier/Homestead/EIP150/EIP158 (6,817 vectors) and Byzantium..Berlin (54,497). Their
-known-failure lists are empty, so any failing vector fails the job. To run it locally:</p>
+known-failure lists are empty, so any failing vector fails the job. Use a legacytests checkout, not the
+<code>ets/tests/LegacyTests</code> tree: the submodule (ethereum/tests <code>5490db3</code>, May 2021) predates legacytests PR #5
+(<code>7cee603</code>/<code>1938508</code>, April 2024), which refilled 10 CREATE/CREATE2 collision fixtures for EIP-7610, so 21 of its
+vectors fail on gas used (B-619); the spec refuses that path. To run it locally:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nv">FUKUII_LEGACY_TESTS_REQUIRED</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nv">FUKUII_LEGACY_TESTS_DIRS</span><span class="o">=</span>&lt;legacytests&gt;/Constantinople/BlockchainTests:&lt;legacytests&gt;/Cancun/BlockchainTests<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>sbt<span class="w"> </span>-J-Xmx6g<span class="w"> </span>-J-Xss4M<span class="w"> </span><span class="s2">"IntegrationTest / testOnly *LegacyPreByzantiumBlockchainTestsSpec"</span>

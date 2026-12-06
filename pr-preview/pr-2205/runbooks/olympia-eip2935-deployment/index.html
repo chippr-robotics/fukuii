@@ -6141,6 +6141,12 @@
 
 
 <h1 id="olympia-deploying-the-eip-2935-history-contract">Olympia: deploying the EIP-2935 history contract<a class="headerlink" href="#olympia-deploying-the-eip-2935-history-contract" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>Superseded (spec 032, 2026-12-05). Do not send this transaction for any scheduled ETC fork.</strong> ETC no longer
+carries EIP-2935: ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2, ECIPs discussion #593). fukuii
+runs the history-contract system call on ETH Prague only (<code>BlockExecution.applyEip2935</code>). This runbook is kept for
+the day an ECIP claims EIP-2935 again; the deploy transaction below is still the right one then.</p>
+</blockquote>
 <p><strong>Audience</strong>: operators and release coordinators of ETC mainnet and Mordor
 <strong>When</strong>: once per network, before the Olympia activation block
 <strong>Applies to</strong>: Olympia (ECIP-1121), which brings EIP-2935 ("Serve historical block hashes from state") to ETC
