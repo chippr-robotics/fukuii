@@ -18,16 +18,19 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
   }
 
   test("PUSH0 should push zero onto the stack", UnitTest, VMTest) {
-    forAll(Generators.getProgramStateGen()) { stateIn =>
-      val stateOut = PUSH0.execute(stateIn)
+    forAll(Generators.getProgramStateGen()) { generated =>
+      // snapshot-before-execute: PUSH0 pushes onto the frame's live stack (spec 021 S3); memory too (S4 review, M2)
+      val stateIn = MemoryTestOps.frozen(generated)
+      val stateOut = PUSH0.execute(generated)
 
       // Should not error if stack has room
       if stateIn.stack.size < stateIn.stack.maxSize then
         stateOut.error shouldBe None
         stateOut.stack.size shouldEqual stateIn.stack.size + 1
-        val (top, _) = stateOut.stack.pop()
+        val top = stateOut.stack.peek(0)
         top shouldEqual UInt256.Zero
         stateOut.pc shouldEqual stateIn.pc + 1
+        stateOut.memory shouldEqual stateIn.memory // PUSH0 touches no memory
     }
   }
 
@@ -43,7 +46,7 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
 
   test("PUSH0 should fail with StackOverflow when stack is full", UnitTest, VMTest) {
     // Create a full stack by pushing 1024 items
-    val fullStack = (1 to 1024).foldLeft(Stack.empty(1024))((stack, _) => stack.push(UInt256.One))
+    val fullStack = Stack.of(Seq.fill(1024)(UInt256.One)*)
     val stateIn = Generators.getProgramStateGen().sample.get.withStack(fullStack)
     val stateOut = PUSH0.execute(stateIn)
 
@@ -74,16 +77,17 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
       .withStack(Stack.empty())
       .copy(gas = 1000)
 
+    val before = initialState.stack.size
     val state1 = PUSH0.execute(initialState)
     state1.error shouldBe None
-    state1.stack.size shouldEqual initialState.stack.size + 1
+    state1.stack.size shouldEqual before + 1
 
     val state2 = PUSH0.execute(state1)
     state2.error shouldBe None
-    state2.stack.size shouldEqual initialState.stack.size + 2
+    state2.stack.size shouldEqual before + 2
 
-    val (top1, stack1) = state2.stack.pop()
-    val (top2, _) = stack1.pop()
+    val top1 = state2.stack.peek(0)
+    val top2 = state2.stack.peek(1)
 
     top1 shouldEqual UInt256.Zero
     top2 shouldEqual UInt256.Zero
@@ -130,7 +134,7 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
 
     result.error shouldBe None
     result.stack.size shouldBe 1
-    val (value, _) = result.stack.pop()
+    val value = result.stack.peek(0)
     value shouldEqual UInt256.Zero
   }
 
@@ -153,12 +157,7 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
     state.stack.size shouldBe 1024
 
     // Verify all items are zero
-    var currentStack = state.stack
-    (1 to 1024).foreach { _ =>
-      val (value, newStack) = currentStack.pop()
-      value shouldEqual UInt256.Zero
-      currentStack = newStack
-    }
+    state.stack.toSeq.foreach(_ shouldEqual UInt256.Zero)
   }
 
   test("EIP-3855 test case: 1025 PUSH0 operations should fail", UnitTest, VMTest) {

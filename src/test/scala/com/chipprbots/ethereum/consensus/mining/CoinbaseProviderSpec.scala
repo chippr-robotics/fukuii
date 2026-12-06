@@ -35,6 +35,24 @@ class CoinbaseProviderSpec extends AnyFlatSpec with Matchers:
     provider.ownBlocksEtherbase(miningEnabled = false) shouldBe Some(chosen)
   }
 
+  "CoinbaseProvider.workEtherbase" should "be the chosen etherbase, and none for the shipped default (B-648)" taggedAs UnitTest in {
+    CoinbaseProvider.of(MiningConfigs.miningConfig.copy(coinbase = chosen)).workEtherbase shouldBe Some(chosen)
+    CoinbaseProvider
+      .of(MiningConfigs.miningConfig.copy(coinbase = MiningConfig.DefaultCoinbase))
+      .workEtherbase shouldBe None
+  }
+
+  // B-739, core-geth: a zero etherbase is unset (`Ethereum.Etherbase` fails, the worker refuses to mine without one), so
+  // no work is given or sealed for it, configured or set by miner_setEtherbase
+  it should "be none for the zero address, configured or set at run time (B-739)" taggedAs UnitTest in {
+    val configured = CoinbaseProvider.of(MiningConfigs.miningConfig.copy(coinbase = Address(0)))
+    configured.workEtherbase shouldBe None
+    configured.update(chosen)
+    configured.workEtherbase shouldBe Some(chosen)
+    configured.update(Address(0))
+    configured.workEtherbase shouldBe None
+  }
+
   "MiningConfig.DefaultCoinbase" should "be the coinbase conf/base/mining.conf ships" taggedAs UnitTest in {
     val shipped = ConfigFactory.parseResources("conf/base/mining.conf").getString("mining.coinbase")
     Address(shipped) shouldBe MiningConfig.DefaultCoinbase

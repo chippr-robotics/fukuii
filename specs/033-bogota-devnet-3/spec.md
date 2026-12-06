@@ -71,8 +71,11 @@ frame transactions use keyed nonces (8250) and may carry `ASSERT` frames (7906),
 depends on whether EIP-8151 is active. A client with only EIP-8141 cannot pass even the frame-transaction fixtures.
 That is why this spec exists.
 
-Spec 032's Phase 9 (T090–T096) and its fixture task T085 move here. T097, the ETC Frames comparison against core-geth,
-stays in spec 032.
+Spec 032's Phase 9 (T090–T096) and its fixture task T085 move here. On 2026-12-06 (the user's decision) its mempool
+task T088 moved here too, with the backlog items B-746 (the proposer's blob fee for type 0x06, wired with T088), B-735
+and B-744 (run and re-pin against the v3.0.0 fixtures); `tasks.md` lists them with their spec 032 origins. T097, the
+ETC Frames comparison against core-geth, moved to [spec 034](../034-etc-frames-activation/spec.md) with the rest of ETC
+Frames.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -180,7 +183,7 @@ consensus.
   account under construction completes. A read inside that window sees the old code, and the block access list records
   only the net change.
 - **ETC.** None of these EIPs activates on ETC, and no ETC config may schedule Bogotá. The ETC Frames profile is spec
-  032's.
+  034's (moved from spec 032 on 2026-12-06).
 - **Hive.** The `bogota` and `bogota-quick` suites switch to the v3 fixtures when they are released. fukuii's hive
   adapter must map the Bogotá fork, or hive skips fukuii.
 
@@ -201,7 +204,7 @@ consensus.
   - the net-change BAL record and the `snap/2` rules.
 - **FR-002**: fukuii MUST apply EIP-8151 (account-code-restricted `ecRecover`). This includes the EIP-8141 pure-context
   rule that halts a protocol verifier calling `ECRECOVER` (`0x01`) while EIP-8151 is active; spec 032's verifier code
-  reads this spec's flag. Mempool rules for recovered signers are specified here and built in spec 032 T088.
+  reads this spec's flag. Mempool rules for recovered signers are specified and built here (T007, from spec 032 T088).
 - **FR-003**: fukuii MUST apply EIP-7906: `ASSERT` frames at mode 4 and the storage-kept nonce. EIP-8141's frame-mode
   check (spec 032) accepts mode 4 only while EIP-7906 is active, since "an EIP that extends frame transactions with
   a new mode adds its value to this set".
@@ -283,12 +286,14 @@ consensus.
 
 ## Assumptions
 
-- **Dependency on spec 032 slice 8.** EIP-8141 lands there first (T080–T084, T087, T088):
+- **Dependency on spec 032 slice 8.** EIP-8141 lands there first (T080–T084a, #2235):
   - the type-0x06 transaction and its signature hash;
   - frame execution and `PROOF` frames (mode 3);
   - the three protocol verifiers `0x81a1`–`0x81a3`, including leanSPHINCS, and their pure context;
-  - `HASCLAIM` and `TXPARAM_STATE_GAS_LEFT`;
-  - the mempool.
+  - `HASCLAIM` and `TXPARAM_STATE_GAS_LEFT`.
+
+  The mempool (spec 032 T088) moved here as T007 on 2026-12-06; the Engine API windows (spec 032 T087) moved to spec
+  034.
 
   This spec's EIPs plug into it at the points FR-002, FR-003 and FR-004 name.
 - **The tests release is the authority.** Where the note, the EIP text and EELS disagree, the EELS commit that
@@ -299,6 +304,6 @@ consensus.
 - **Lighthouse stays the CL pairing.** Lighthouse `unstable-8e0aeef` is the CL the note uses; any CL with Heze support
   would do.
 - **This spec is ETH-only.** No ETC config schedules Bogotá. ETC adopts frame transactions only through the Frames
-  profile in spec 032.
+  profile in spec 034.
 - **Devnet-3 may launch before fukuii is ready.** The 24 h follow (SC-002) runs whenever fukuii is ready, on
   devnet-3 or on whichever devnet is then current, after a re-pin.

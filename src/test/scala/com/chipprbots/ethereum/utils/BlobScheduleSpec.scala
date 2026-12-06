@@ -98,8 +98,8 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
     UnitTest
   ) in {
     // London and Shanghai at genesis: go-ethereum CheckConfigForkOrder requires both before any later fork (B-705).
-    val raw = shippedRoot
-      .getConfig("fukuii.blockchains.hive")
+    val raw = HiveForkShapes
+      .preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive"))
       .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
     shippedChain("hive").blobSchedule shouldBe BlobSchedule.GethDefaults
     // All at genesis, staggered, and the rpc-compat fixture's own schedule.
@@ -125,8 +125,8 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
 
   it should "take each value from the -D overrides hive/fukuii/fukuii.sh passes, as strings" taggedAs (UnitTest) in {
     val c = BlockchainConfig.fromRawConfig(
-      shippedRoot
-        .getConfig("fukuii.blockchains.hive")
+      HiveForkShapes
+        .preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive"))
         .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
         .withValue("shanghai-timestamp", ConfigValueFactory.fromAnyRef(0L))
         .withValue("cancun-timestamp", ConfigValueFactory.fromAnyRef(0L))
@@ -155,8 +155,8 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
 
   // London and Shanghai at genesis, as every hive shape with a blob fork has them: go-ethereum CheckConfigForkOrder
   // refuses a later fork without both (B-705).
-  private val base: TypesafeConfig = shippedRoot
-    .getConfig("fukuii.blockchains.hive")
+  private val base: TypesafeConfig = HiveForkShapes
+    .preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive"))
     .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
     .withValue("shanghai-timestamp", ConfigValueFactory.fromAnyRef(0L))
 

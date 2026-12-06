@@ -6,14 +6,10 @@ import org.scalatest.Tag
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
 import com.chipprbots.ethereum.domain.*
-import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.utils.ForkTimestamps
-import com.chipprbots.ethereum.utils.NetworkType
 
 /** EIP-1559: once the fee market is active, EVERY transaction must be willing to pay the block's base fee. A legacy
   * (type 0) or access-list (type 1) transaction's `gasPrice` is its fee cap, so `gasPrice < baseFee` makes the block
@@ -24,11 +20,15 @@ import com.chipprbots.ethereum.utils.NetworkType
   *     gas_price`, then `assert transaction.max_fee_per_gas >= block.base_fee_per_gas`.
   *   - execution-specs (London onwards) `check_transaction`: `if tx.gas_price < base_fee_per_gas: raise`.
   *   - go-ethereum `preCheck` (core/state_transition.go): from `IsLondon`, `msg.GasFeeCap.Cmp(BaseFee) < 0` returns
-  *     `ErrFeeCapTooLow`, and `GasFeeCap` is the gas price for types 0 and 1. core-geth applies the same check once
-  *     EIP-1559 is enabled, which on ETC is Olympia (ECIP-1111).
+  *     `ErrFeeCapTooLow`, and `GasFeeCap` is the gas price for types 0 and 1.
   *
   * The cases drive `BlockPreparator.executeTransactions` — the block-import loop — with the real validator, on ETH
-  * Osaka and Amsterdam (by timestamp) and on ETC at Olympia (by block number). Each header carries a base fee of 7.
+  * Osaka and Amsterdam (by timestamp). Each header carries a base fee of 7.
+  *
+  * No ETC case (B-739): an ETC header has no base fee before Olympia Zero and a base fee pinned to 0 from it
+  * (`BlockHeaderValidatorSkeleton.validateExtraFields`, `BaseFeeCalculator.calcBaseFee`), so a positive base fee is a
+  * header import rejects, and a gas price below the base fee cannot occur. ETC's zero-base-fee blocks, legacy
+  * transactions included, are covered by `BastionOlympiaZeroBlockSpec`.
   */
 // scalastyle:off magic.number
 class LegacyGasPriceBelowBaseFeeSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
@@ -44,36 +44,6 @@ class LegacyGasPriceBelowBaseFeeSpec extends AnyFlatSpec with Matchers with Amst
 
   final private case class Chain(label: String, config: BlockchainConfig, header: BlockHeader, tag: Tag)
 
-  private val OlympiaBlock = BigInt(1000)
-
-  /** Mordor-style ETC: chain id 63, every fork by block number, Olympia (EIP-1559 with the base fee to the treasury) at
-    * [[OlympiaBlock]].
-    */
-  private val etcOlympiaConfig: BlockchainConfig =
-    setup.blockchainConfig
-      .copy(networkType = NetworkType.ETC, chainId = ChainId(63), forkTimestamps = ForkTimestamps())
-      .withUpdatedForkBlocks(
-        _.copy(
-          frontierBlockNumber = 0,
-          homesteadBlockNumber = 0,
-          eip150BlockNumber = 0,
-          eip155BlockNumber = 0,
-          eip160BlockNumber = 0,
-          eip161BlockNumber = 0,
-          byzantiumBlockNumber = 0,
-          constantinopleBlockNumber = 0,
-          petersburgBlockNumber = 0,
-          istanbulBlockNumber = 0,
-          atlantisBlockNumber = 0,
-          aghartaBlockNumber = 0,
-          phoenixBlockNumber = 0,
-          magnetoBlockNumber = 0,
-          berlinBlockNumber = 0,
-          mystiqueBlockNumber = 0,
-          spiralBlockNumber = 0
-        )
-      )
-
   private val chains: Seq[Chain] = Seq(
     Chain(
       "ETH Osaka (forTimestamp)",
@@ -86,18 +56,6 @@ class LegacyGasPriceBelowBaseFeeSpec extends AnyFlatSpec with Matchers with Amst
       amsterdamConfig,
       amsterdamHeader(47, 360).copy(beneficiary = Coinbase.bytes),
       ConsensusTest
-    ),
-    Chain(
-      "ETC Mordor-style, Olympia active (forBlock)",
-      etcOlympiaConfig,
-      Fixtures.Blocks.ValidBlock.header.copy(
-        number = BlockNumber(OlympiaBlock),
-        beneficiary = Coinbase.bytes,
-        gasLimit = GasAmount(8_000_000),
-        gasUsed = GasAmount.Zero,
-        extraFields = HefPostOlympia(BaseFee)
-      ),
-      OlympiaTest
     )
   )
 

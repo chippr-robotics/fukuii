@@ -41,8 +41,10 @@ object FrameOpCodes:
     then true
     else if c == 0xfa then
       // STATICCALL: only to an active precompile, and not to one that reads state (ECRECOVER under EIP-8151).
-      state.stack.toSeq.lift(1).forall { word =>
-        val to = com.chipprbots.ethereum.domain.Address(word)
+      // Rule P (spec 021 word-stack.md §1): read by peek. A stack shorter than 2 words is allowed here; the
+      // underflow check that follows halts it.
+      state.stack.size < 2 || {
+        val to = state.stack.addressAt(1)
         val precompiles = PrecompiledContracts.getContracts(state.config, state.env.blockHeader)
         !precompiles.contains(to) || (state.config.eip8151Enabled && to == PrecompiledContracts.EcDsaRecAddr)
       }
@@ -58,11 +60,19 @@ object FrameOpCodes:
 case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
-      case None => state.withError(FrameOpCodes.OutsideFrameTx)
+      case None      => state.withError(FrameOpCodes.OutsideFrameTx)
       case Some(env) =>
-        val (Seq(offset, length, scope), stack1) = state.stack.pop(3)
-        val (ret, mem1) = state.memory.load(offset, length)
-        val loaded = state.withStack(stack1).withMemory(mem1)
+        // As RETURN (spec 021 S3/S4): every exit below carries the post-pop stack and the expanded memory, as it did
+        // on the immutable stack and memory. Rules M1, M2: a size-zero region reads the full word and touches nothing.
+        val stack = state.stack
+        val empty = stack.isZeroAt(1)
+        val offset = stack.int31At(0)
+        val size = stack.int31At(1)
+        val scope = stack.peek(2)
+        stack.drop(3)
+        // An owned copy, for reason (R), retention, as RETURN's (memory.md Rule M4, RP-5 B12): this frame is ending.
+        val ret = if empty then ByteString.empty else state.memory.copyOut(offset, size)
+        if !empty then state.memory.expand(offset + size)
         FrameApproval.approve(
           state.world,
           env,
@@ -71,10 +81,10 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
           scope,
           state.stateGasReservoir
         ) match
-          case FrameApproval.Outcome.Reverted => loaded.revert(ByteString.empty)
-          case FrameApproval.Outcome.Halted   => loaded.copy(gas = 0).withError(OutOfGas)
+          case FrameApproval.Outcome.Reverted => state.revert(ByteString.empty)
+          case FrameApproval.Outcome.Halted   => state.copy(gas = 0).withError(OutOfGas)
           case FrameApproval.Outcome.Approved(world, journal, left) =>
-            loaded
+            state
               .chargeFrameStateGas(state.stateGasReservoir - left, None)
               .withWorld(world)
               .copy(frameJournal = journal)
@@ -82,8 +92,7 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
               .halt
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(offset, length), _) = state.stack.pop(2)
-    state.config.calcMemCost(state.memory.size, offset, length)
+    state.config.calcMemCost(state.memory.size, state.stack.peek(0), state.stack.peek(1))
 
 /** TXPARAM (0xb0): transaction-scoped parameters. */
 case object TXPARAM extends OpCode(0xb0, 1, 1, _.G_base):
@@ -91,9 +100,10 @@ case object TXPARAM extends OpCode(0xb0, 1, 1, _.G_base):
 
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
-      case None => state.withError(FrameOpCodes.OutsideFrameTx)
+      case None      => state.withError(FrameOpCodes.OutsideFrameTx)
       case Some(env) =>
-        val (param, stack1) = state.stack.pop()
+        // Rule V (spec 021 word-stack.md §2): read, decide, then mutate; the halt carries the pre-instruction stack.
+        val param = state.stack.peek(0)
         val tx = env.tx
         val value: Option[UInt256] = FrameOpCodes.index(param, 0x0c).flatMap {
           case 0x00 => Some(UInt256(BigInt(FrameTransaction.Type.toInt)))
@@ -109,8 +119,11 @@ case object TXPARAM extends OpCode(0xb0, 1, 1, _.G_base):
           case _    => None
         }
         value match
-          case Some(v) => state.withStack(stack1.push(v)).step()
-          case None    => FrameOpCodes.halt(state, s"undefined TXPARAM $param")
+          case Some(v) =>
+            state.stack.drop(1)
+            state.stack.push(v)
+            state.step()
+          case None => FrameOpCodes.halt(state, s"undefined TXPARAM $param")
 
 /** FRAMEDATALOAD (0xb1): `offset`, `frameIndex`; CALLDATALOAD over the chosen frame's data. */
 case object FRAMEDATALOAD extends OpCode(0xb1, 2, 1, _.G_verylow):
@@ -118,29 +131,41 @@ case object FRAMEDATALOAD extends OpCode(0xb1, 2, 1, _.G_verylow):
 
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
-      case None => state.withError(FrameOpCodes.OutsideFrameTx)
+      case None      => state.withError(FrameOpCodes.OutsideFrameTx)
       case Some(env) =>
-        val (Seq(offset, frameIndex), stack1) = state.stack.pop(2)
+        // Rule V: read, decide, then mutate; the halt carries the pre-instruction stack.
+        val offset = state.stack.peek(0)
+        val frameIndex = state.stack.peek(1)
         FrameOpCodes.frameData(env, frameIndex) match
-          case None       => FrameOpCodes.halt(state, "unreadable frame data")
-          case Some(data) => state.withStack(stack1.push(UInt256(OpCode.sliceBytes(data, offset, 32)))).step()
+          case None => FrameOpCodes.halt(state, "unreadable frame data")
+          case Some(data) =>
+            state.stack.drop(2)
+            state.stack.push(UInt256(OpCode.sliceBytes(data, offset, 32)))
+            state.step()
 
 /** FRAMEDATACOPY (0xb2): `memOffset`, `dataOffset`, `length`, `frameIndex`; CALLDATACOPY over the chosen frame's data.
   */
 case object FRAMEDATACOPY extends OpCode(0xb2, 4, 0, _.G_verylow):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
-      case None => state.withError(FrameOpCodes.OutsideFrameTx)
+      case None      => state.withError(FrameOpCodes.OutsideFrameTx)
       case Some(env) =>
-        val (Seq(memOffset, dataOffset, size, frameIndex), stack1) = state.stack.pop(4)
+        // Rule V: read, decide, then mutate; the halt carries the pre-instruction stack and memory (Rule M5).
+        val memOffset = state.stack.peek(0)
+        val dataOffset = state.stack.peek(1)
+        val size = state.stack.peek(2)
+        val frameIndex = state.stack.peek(3)
         FrameOpCodes.frameData(env, frameIndex) match
           case None => FrameOpCodes.halt(state, "unreadable frame data")
           case Some(data) =>
-            val mem1 = state.memory.store(memOffset, OpCode.sliceBytes(data, dataOffset, size))
-            state.withStack(stack1).withMemory(mem1).step()
+            state.stack.drop(4)
+            // CALLDATACOPY's write over the frame's data: zero-padded to `size`, nothing for size 0 (spec 021 T094).
+            OpCode.copyPadded(state.memory, memOffset, dataOffset, size, data)
+            state.step()
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    val (Seq(offset, _, size), _) = state.stack.pop(3)
+    val offset = state.stack.peek(0)
+    val size = state.stack.peek(2)
     state.config.calcMemCost(state.memory.size, offset, size) + state.config.feeSchedule.G_copy * wordsForBytes(size)
 
 /** FRAMEPARAM (0xb3): `frameIndex` on top, `param` second. */
@@ -149,9 +174,11 @@ case object FRAMEPARAM extends OpCode(0xb3, 2, 1, _.G_base):
 
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
-      case None => state.withError(FrameOpCodes.OutsideFrameTx)
+      case None      => state.withError(FrameOpCodes.OutsideFrameTx)
       case Some(env) =>
-        val (Seq(frameIndexWord, param), stack1) = state.stack.pop(2)
+        // Rule V: read, decide, then mutate; the halt carries the pre-instruction stack.
+        val frameIndexWord = state.stack.peek(0)
+        val param = state.stack.peek(1)
         val tx = env.tx
         val value: Option[UInt256] = for
           i <- FrameOpCodes.index(frameIndexWord, tx.frames.size)
@@ -174,8 +201,11 @@ case object FRAMEPARAM extends OpCode(0xb3, 2, 1, _.G_base):
               done.map(d => UInt256(d.stateGasUsed - state.frameJournal.crossFrameRefills.getOrElse(i, BigInt(0))))
         yield v
         value match
-          case Some(v) => state.withStack(stack1.push(v)).step()
-          case None    => FrameOpCodes.halt(state, s"undefined FRAMEPARAM($frameIndexWord, $param)")
+          case Some(v) =>
+            state.stack.drop(2)
+            state.stack.push(v)
+            state.step()
+          case None => FrameOpCodes.halt(state, s"undefined FRAMEPARAM($frameIndexWord, $param)")
 
 /** HASCLAIM (0xb4): `verifier`, `key`, `msg`; 1 iff a proof frame proved exactly that claim. */
 case object HASCLAIM extends OpCode(0xb4, 3, 1, _.G_verylow):
@@ -185,5 +215,8 @@ case object HASCLAIM extends OpCode(0xb4, 3, 1, _.G_verylow):
     state.env.frameTx match
       case None => state.withError(FrameOpCodes.OutsideFrameTx)
       case Some(env) =>
-        val (Seq(verifier, key, msg), stack1) = state.stack.pop(3)
-        state.withStack(stack1.push(UInt256(env.claims.contains((verifier, key, msg))))).step()
+        val verifier = state.stack.pop()
+        val key = state.stack.pop()
+        val msg = state.stack.pop()
+        state.stack.push(UInt256(env.claims.contains((verifier, key, msg))))
+        state.step()

@@ -11,6 +11,7 @@ import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.UInt256
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 import Fixtures.blockchainConfig
@@ -47,7 +48,9 @@ object Generators extends ObjectGenerators:
       size <- Gen.choose(minElems, maxElems)
       list <- Gen.listOfN(size, valueGen)
       stack = Stack.empty(maxSize)
-    yield stack.push(list)
+    yield
+      stack.push(list)
+      stack
 
   def getStackGen(elems: Int, uint256Gen: Gen[UInt256]): Gen[Stack] =
     getStackGen(minElems = elems, maxElems = elems, uint256Gen)
@@ -62,7 +65,7 @@ object Generators extends ObjectGenerators:
     getStackGen(valueGen = getUInt256Gen(max = maxWord), maxSize = testStackMaxSize)
 
   def getMemoryGen(maxSize: Int = 0): Gen[Memory] =
-    getByteStringGen(0, maxSize).map(Memory.empty.store(0, _))
+    getByteStringGen(0, maxSize).map(Memory.empty.stored(0, _))
 
   def getStorageGen(maxSize: Int = 0, uint256Gen: Gen[UInt256] = getUInt256Gen()): Gen[MockStorage] =
     getListGen(0, maxSize, uint256Gen).map(MockStorage.fromSeq)

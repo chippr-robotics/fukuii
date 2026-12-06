@@ -51,13 +51,13 @@ object PinHarness:
       .saveCode(Owner, code)
 
   /** A stack holding `words` with the FIRST on top: the order an instruction pops its operands. */
-  def operands(words: UInt256*): Stack = Stack.empty().push(words.reverse)
+  def operands(words: UInt256*): Stack = Stack.of(words.reverse*)
 
   /** The stack's words, top first. */
   def words(stack: Stack): Seq[UInt256] = stack.toSeq
 
   /** Memory holding `bytes` from offset 0. */
-  def memoryOf(bytes: ByteString): Memory = Memory.empty.store(UInt256.Zero, bytes)
+  def memoryOf(bytes: ByteString): Memory = MemoryTestOps.memoryOf(bytes)
 
   def header(number: BigInt, timestamp: Long = 0L): BlockHeader =
     BlockFixtures.ValidBlock.header.copy(

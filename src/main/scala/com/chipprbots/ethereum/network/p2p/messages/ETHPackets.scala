@@ -1657,10 +1657,8 @@ object ETHPackets:
   //                 inner list is that hash's cells. `hashes`/`cells` may be a SUBSET of the
   //                 request: go-ethereum's answerGetCells (handlers.go) simply omits any hash it
   //                 has no cell data for — unlike GetBlockAccessLists, there is no positional
-  //                 empty-entry sentinel here. fukuii has no blob/cell storage, so it always
-  //                 serves the fully-empty response (zero hashes, zero cells, mask echoed back)
-  //                 rather than fabricate cell data — the same "honest absence" answer go-ethereum
-  //                 gives for any hash it can't find blob data for.
+  //                 empty-entry sentinel here. BlockchainHostActor answers from the pool's whole sidecars
+  //                 (BlobCells.answer) and leaves out any tx it holds no blobs of.
   //
   // Reference: go-ethereum eth/protocols/eth/protocol.go GetCellsRequestPacket / CellsPacket
 
@@ -1737,13 +1735,14 @@ object ETHPackets:
   //
   // Wire: [types, sizes, [hashes], mask]
   //
-  // fukuii has no blob/cell storage, so outbound announcements (PendingTransactionsManager) always
-  // send an all-zero mask ("I custody nothing") rather than fabricate custody we can't back —
-  // see NewPooledTransactionHashes72.NoCustody.
+  // Outbound (PendingTransactionsManager): a message that announces a blob tx carries the all-ones mask
+  // (BlobCells.AllMask) because the pool holds every blob tx whole, so it is a provider for each; any other message
+  // carries NoCustody, which a recipient ignores. Inbound, only an announcer with the all-ones mask is asked for a blob
+  // tx: this node fetches blob txs in full and keeps no partial sidecar.
 
   object NewPooledTransactionHashes72:
-    /** All-zero custody bitmap: fukuii has no PeerDAS cell storage, so every outbound ETH72 announcement honestly
-      * advertises zero custody rather than claiming (via `CustodyBitmapAll`) cells it cannot actually serve.
+    /** All-zero cell mask, for an announcement that carries no blob tx: the field is still 16 bytes, and the recipient
+      * ignores it (EIP-8070). An announcement of a blob tx carries `BlobCells.AllMask`.
       */
     val NoCustody: ByteString = ByteString(new Array[Byte](16))
 

@@ -17,15 +17,30 @@ name: Hive · full pass
 # reported green on a workflow conclusion alone.
 #
 # Cost: 58 jobs, ~150 runner-hours per pass; legacy-cancun alone holds 111,983 tests. It is
-# therefore a RELEASE gate, not a per-push or nightly check:
-#   * label the staging -> main release PR `hive-full` (it re-runs on each push while labelled),
-#   * or workflow_dispatch before cutting a version.
+# therefore a WEEKLY check plus a manual release check, never per push or per PR. On the staging ->
+# main promotion PR of 2026-12 (#2236) it starved the required engine and smoke jobs of runners
+# for ~7.5 h, so it no longer runs on pull requests (user decision, 2026-12-06):
+#   * schedule: Saturdays 08:00 UTC. The scheduled run does ONE thing: it dispatches this
+#     workflow on `staging` (`kick` job). The pass itself is therefore a workflow_dispatch run on
+#     staging: staging's workflow files, scripts and shard plan, in staging's own cache scope.
+#     (An earlier version checked out `staging` from a run on main, which CodeQL flagged as
+#     actions/cache-poisoning on #2236: code from another ref running in the default branch's
+#     cache scope.) The schedule itself fires only from the default branch. A red weekly verdict
+#     opens an issue (labelled `automated`), as docs-link-check.yml does.
+#   * workflow_dispatch: optional before cutting a version; run it on the branch to test
+#     (`gh workflow run hive-full.yml --ref staging`). `weekly=true` is set only by `kick`.
+# One pass at a time, because two at once would starve every other job. A running pass is never
+# cancelled, but GitHub keeps only ONE pending run per concurrency group: a pass queued while
+# another is running replaces any pass already pending (a dispatch made during a pass can drop a
+# pending weekly one: no verdict, no issue that week).
 # Day-to-day targeted runs belong on a local hive checkout (docs/testing/hive-local.md).
 
 on:
-  pull_request:
-    types: [labeled, synchronize, reopened]
-    branches: [main, master]
+  schedule:
+    # Saturday 08:00 UTC: clear of nightly.yml and docs-link-check.yml (Sunday 00:00), the daily
+    # 02:00, 05:30 and 06:17 jobs and dependency-check.yml (Monday 09:00). A pass takes most of a
+    # day of wall time and is done before Sunday.
+    - cron: '0 8 * * 6'
   workflow_dispatch:
     inputs:
       suites:
@@ -36,21 +51,37 @@ on:
         description: 'ethereum/hive git ref'
         required: false
         default: 'master'
+      weekly:
+        description: 'Set by the weekly schedule (kick): a red verdict opens an issue'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: hive-full-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Passes share one group: never two at once, never cancel a running one (a newer pending run
+  # still replaces an older pending one; see the header). The scheduled `kick` run takes seconds
+  # and has its own group, so it never waits behind a pass.
+  group: ${{ github.event_name == 'schedule' && 'hive-full-kick' || 'hive-full' }}
+  cancel-in-progress: false
 
 jobs:
+  # Scheduled: start the pass on staging, in staging's context, and do nothing else here.
+  kick:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the weekly pass on staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run hive-full.yml --repo "${{ github.repository }}" --ref staging -f weekly=true
+
   plan:
-    # On PRs only when labelled `hive-full`; a different label being added is not a trigger.
-    if: >-
-      github.event_name != 'pull_request' ||
-      (contains(github.event.pull_request.labels.*.name, 'hive-full') &&
-       (github.event.action != 'labeled' || github.event.label.name == 'hive-full'))
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
@@ -117,6 +148,9 @@ jobs:
     needs: [plan, shard]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
@@ -124,7 +158,10 @@ jobs:
           pattern: hive-logs-*
           path: artifacts
       - name: Verdict per suite
-        run: python3 scripts/hive/aggregate-full.py artifacts --suites "${{ needs.plan.outputs.suites }}"
+        run: |
+          set -o pipefail
+          python3 scripts/hive/aggregate-full.py artifacts --suites "${{ needs.plan.outputs.suites }}" \
+            | tee artifacts/verdict.md
       - name: Upload failing-test lists
         if: always()
         uses: actions/upload-artifact@v6
@@ -132,3 +169,27 @@ jobs:
           name: hive-full-verdict
           path: artifacts/failing-*.txt
           retention-days: 30
+      # The weekly pass has no PR to show its result on, so a red verdict opens an issue (the
+      # docs-link-check.yml pattern). A manual dispatch is watched by whoever started it.
+      - name: Issue body
+        if: failure() && inputs.weekly
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REF: ${{ github.sha }}
+        run: |
+          {
+            echo "Weekly Hive full pass FAILED on \`staging\` at \`${REF}\`: ${RUN_URL}"
+            echo
+            echo "Failing-test lists: the \`hive-full-verdict\` artifact of that run."
+            echo
+            # An issue body is capped at 65,536 characters; the full lists are in the artifact.
+            head -c 60000 artifacts/verdict.md 2>/dev/null || echo "(the aggregate step wrote no verdict; read the run log)"
+          } > issue.md
+      - name: Create issue on failure
+        if: failure() && inputs.weekly
+        uses: peter-evans/create-issue-from-file@v6
+        with:
+          title: Weekly Hive full pass failed
+          content-filepath: ./issue.md
+          labels: |
+            automated

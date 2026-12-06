@@ -11,6 +11,7 @@ import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.ByteUtils
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 import Fixtures.blockchainConfig
@@ -37,14 +38,14 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "return 1" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.One
+      call.stateOut.stack.peek(0) shouldEqual UInt256.One
     }
 
     "should store contract's return data in memory" in {
       // here the passed data size is equal to the contract's return data size (half of the input data)
 
       val expectedData = fxt.inputData.take(fxt.inputData.size / 2)
-      val actualData = call.stateOut.memory.load(call.outOffset, call.outSize)._1
+      val actualData = call.stateOut.memory.loaded(call.outOffset, call.outSize)._1
       actualData shouldEqual expectedData
 
       val expectedSize = (call.outOffset + call.outSize).toInt
@@ -59,7 +60,7 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "return 0" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.Zero
+      call.stateOut.stack.peek(0) shouldEqual UInt256.Zero
     }
 
   def callValueGreaterThanBalance(fxt: CallOpFixture, call: CallResult): Unit =
@@ -69,7 +70,7 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "return 0" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.Zero
+      call.stateOut.stack.peek(0) shouldEqual UInt256.Zero
     }
 
   def callAbnormalTermination(fxt: CallOpFixture, call: CallResult): Unit =
@@ -78,7 +79,7 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "return 0" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.Zero
+      call.stateOut.stack.peek(0) shouldEqual UInt256.Zero
     }
 
     "extend memory" in {
@@ -93,7 +94,7 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "return 1" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.One
+      call.stateOut.stack.peek(0) shouldEqual UInt256.One
     }
 
   def callPrecompiled(fxt: CallOpFixture, call: CallResult): Unit =
@@ -101,14 +102,14 @@ trait CallOpCodesBehaviors extends Matchers:
     "compute a correct result" in {
       // For invalid signature the return data should be empty, so the memory should not be modified.
       // This is more interesting than checking valid signatures which are tested elsewhere
-      val (result, _) = call.stateOut.memory.load(call.outOffset, call.outSize)
+      val (result, _) = call.stateOut.memory.loaded(call.outOffset, call.outSize)
       val expected = call.inputData
 
       result shouldEqual expected
     }
 
     "return 1" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.One
+      call.stateOut.stack.peek(0) shouldEqual UInt256.One
     }
 
     "update precompiled contract's balance" in {
@@ -142,11 +143,11 @@ trait CallOpCodesBehaviors extends Matchers:
     val call = fxt.ExecuteCall(op = CALL, context)
 
     "return 0" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.Zero
+      call.stateOut.stack.peek(0) shouldEqual UInt256.Zero
     }
 
     "store cause of reversion in memory" in {
-      val resultingMemoryBytes = call.stateOut.memory.load(call.outOffset, 1)._1
+      val resultingMemoryBytes = call.stateOut.memory.loaded(call.outOffset, 1)._1
       resultingMemoryBytes shouldEqual ByteString(fxt.valueToReturn.toByte)
     }
 
@@ -157,7 +158,7 @@ trait CallOpCodesBehaviors extends Matchers:
   def callMoreGasProvided(fxt: CallOpFixture): Unit =
     def call(config: EvmConfig): fxt.ExecuteCall =
       val context: PC = fxt.context.copy(evmConfig = config)
-      fxt.ExecuteCall(op = CALL, context = context, gas = UInt256.MaxValue / 2)
+      fxt.ExecuteCall(op = CALL, context = context, gas = UInt256.MaxValue.div(2))
 
     def callVarMemCost(config: EvmConfig): fxt.ExecuteCall =
 
@@ -181,7 +182,7 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "cap the provided gas after EIP-150" in {
-      call(EvmConfig.PostEIP150ConfigBuilder(blockchainConfig)).stateOut.stack.pop()._1 shouldEqual UInt256.One
+      call(EvmConfig.PostEIP150ConfigBuilder(blockchainConfig)).stateOut.stack.peek(0) shouldEqual UInt256.One
     }
 
     "go OOG before EIP-150 becaouse of extensive memory cost" in {
@@ -190,7 +191,7 @@ trait CallOpCodesBehaviors extends Matchers:
 
     "cap memory cost post EIP-150" in {
       val CallResult = callVarMemCost(EvmConfig.PostEIP150ConfigBuilder(blockchainConfig))
-      CallResult.stateOut.stack.pop()._1 shouldEqual UInt256.One
+      CallResult.stateOut.stack.peek(0) shouldEqual UInt256.One
     }
 
   def callCodeNormalTermination(fxt: CallOpFixture, call: CallResult): Unit =
@@ -211,14 +212,14 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "return 1" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256(1)
+      call.stateOut.stack.peek(0) shouldEqual UInt256(1)
     }
 
     "should store contract's return data in memory" in {
       // here the passed data size is greater than the contract's return data size
 
       val expectedData = fxt.inputData.take(fxt.inputData.size / 2).padTo(call.outSize.toInt, 0)
-      val actualData = call.stateOut.memory.load(call.outOffset, call.outSize)._1
+      val actualData = call.stateOut.memory.loaded(call.outOffset, call.outSize)._1
       actualData shouldEqual expectedData
 
       val expectedSize = (call.outOffset + call.outSize).toInt
@@ -233,19 +234,19 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "return 1" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256(1)
+      call.stateOut.stack.peek(0) shouldEqual UInt256(1)
     }
 
   def callCodePrecompiled(fxt: CallOpFixture, call: CallResult): Unit =
     "compute a correct result" in {
-      val (result, _) = call.stateOut.memory.load(call.outOffset, call.outSize)
+      val (result, _) = call.stateOut.memory.loaded(call.outOffset, call.outSize)
       val expected = sha256(call.inputData)
 
       result shouldEqual expected
     }
 
     "return 1" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.One
+      call.stateOut.stack.peek(0) shouldEqual UInt256.One
     }
 
     "not update precompiled contract's balance" in {
@@ -271,14 +272,14 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "return 1" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256(1)
+      call.stateOut.stack.peek(0) shouldEqual UInt256(1)
     }
 
     "should store contract's return data in memory" in {
       // here the passed data size is less than the contract's return data size
 
       val expectedData = fxt.inputData.take(call.outSize.toInt)
-      val actualData = call.stateOut.memory.load(call.outOffset, call.outSize)._1
+      val actualData = call.stateOut.memory.loaded(call.outOffset, call.outSize)._1
       actualData shouldEqual expectedData
 
       val expectedSize = (call.outOffset + call.outSize).toInt
@@ -288,14 +289,14 @@ trait CallOpCodesBehaviors extends Matchers:
 
   def delegateCallPrecompile(fxt: CallOpFixture, call: CallResult): Unit =
     "compute a correct result" in {
-      val (result, _) = call.stateOut.memory.load(call.outOffset, call.outSize)
+      val (result, _) = call.stateOut.memory.loaded(call.outOffset, call.outSize)
       val expected = ByteUtils.padLeft(ripemd160(call.inputData), 32)
 
       result shouldEqual expected
     }
 
     "return 1" in {
-      call.stateOut.stack.pop()._1 shouldEqual UInt256.One
+      call.stateOut.stack.peek(0) shouldEqual UInt256.One
     }
 
     "not update precompiled contract's balance" in {
@@ -547,14 +548,14 @@ class CallOpcodesSpec extends AnyWordSpec with CallOpCodesBehaviors with Matcher
     "more gas than available is provided" should {
       def call(config: EvmConfig): fxt.ExecuteCall =
         val context: PC = fxt.context.copy(evmConfig = config)
-        fxt.ExecuteCall(op = CALLCODE, context = context, gas = UInt256.MaxValue / 2)
+        fxt.ExecuteCall(op = CALLCODE, context = context, gas = UInt256.MaxValue.div(2))
 
       "go OOG before EIP-150" in {
         call(EvmConfig.HomesteadConfigBuilder(blockchainConfig)).stateOut.error shouldEqual Some(OutOfGas)
       }
 
       "cap the provided gas after EIP-150" in {
-        call(EvmConfig.PostEIP150ConfigBuilder(blockchainConfig)).stateOut.stack.pop()._1 shouldEqual UInt256.One
+        call(EvmConfig.PostEIP150ConfigBuilder(blockchainConfig)).stateOut.stack.peek(0) shouldEqual UInt256.One
       }
     }
   }
@@ -657,14 +658,14 @@ class CallOpcodesSpec extends AnyWordSpec with CallOpCodesBehaviors with Matcher
     "more gas than available is provided" should {
       def call(config: EvmConfig): fxt.ExecuteCall =
         val context: PC = fxt.context.copy(evmConfig = config)
-        fxt.ExecuteCall(op = DELEGATECALL, context = context, gas = UInt256.MaxValue / 2)
+        fxt.ExecuteCall(op = DELEGATECALL, context = context, gas = UInt256.MaxValue.div(2))
 
       "go OOG before EIP-150" in {
         call(EvmConfig.HomesteadConfigBuilder(blockchainConfig)).stateOut.error shouldEqual Some(OutOfGas)
       }
 
       "cap the provided gas after EIP-150" in {
-        call(EvmConfig.PostEIP150ConfigBuilder(blockchainConfig)).stateOut.stack.pop()._1 shouldEqual UInt256.One
+        call(EvmConfig.PostEIP150ConfigBuilder(blockchainConfig)).stateOut.stack.peek(0) shouldEqual UInt256.One
       }
     }
 
@@ -719,8 +720,8 @@ class CallOpcodesSpec extends AnyWordSpec with CallOpCodesBehaviors with Matcher
 
             val expectedSize = inputData.size + outOffset
             val expectedMemoryBytes =
-              call.stateIn.memory.store(outOffset, fxt.valueToReturn.toByte).load(0, expectedSize)._1
-            val resultingMemoryBytes = call.stateOut.memory.load(0, expectedSize)._1
+              call.stateIn.memory.stored(outOffset, fxt.valueToReturn.toByte).loaded(0, expectedSize)._1
+            val resultingMemoryBytes = call.stateOut.memory.loaded(0, expectedSize)._1
 
             call.stateOut.memory.size shouldEqual expectedSize
             resultingMemoryBytes shouldEqual expectedMemoryBytes

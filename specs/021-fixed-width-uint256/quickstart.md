@@ -21,10 +21,10 @@ from this host are marked **VERIFY** and are checked the first time they run.*
 |---|---|---|---|
 | P-1 | A frozen post-Amsterdam ETH range: Platåberget if glamsterdam-devnet-8 still produces blocks, else post-Amsterdam Sepolia (spec 020 F-13). Freeze it by spec 020 R-4 (stop the unit, copy the datadir, fetch `debug_getRawBlock` for H+1…H+N; never `admin_exportChain`). N = 2,000, with at least 200 blocks of ≥ 30 Mgas | GT-3 row 5, GT-4 | to do before S1's GT-3 |
 | P-2 | A **fukuii** Mordor export, blocks 0 to ≥ 10,000,000, made by `mordor export` from a fukuii datadir that holds the range: core-geth's blocks prove nothing about fukuii, so another client's raw blocks never stand in for it *(user decision, 2026-12-01, B-047)*. No such datadir exists (every fukuii Mordor datadir is SNAP or checkpoint synced), so: (1) pull blocks 0–10,000,000 from the core-geth Mordor node with `debug_getRawBlock`, as **input only**; (2) strict-import them with **jar A** (the pre-S1 tree) into a fresh datadir, which executes every block; (3) `java -jar <jarA> mordor export mordor-0-10000000.rlp.gz 0 10000000` from that datadir. The export must be byte-identical to the input, and the hashes at the fork blocks and at 10,000,000 must match the core-geth node's. Its SHA-256 goes on B-047. Step 2 is row 9's jar-A leg, run with `differential.sh`'s flags (§5.3), so its `[IMPORT-TIMING]` is recorded. It runs after P-6 step 1 (B-046) frees the disk | GT-3 row 9 | to do before S1's GT-3 |
-| P-3 | The ETC mainnet chain file at `~/fukuii-artifacts/etc-0-5100000.rlp.gz` on `fukuii-fc`, SHA-256 `8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8`; on the NFS share later. Runs read this copy only, never a path in a node's tree. Check it before each run: `sha256sum ~/fukuii-artifacts/etc-0-5100000.rlp.gz` | GT-3 row 10 | **present** |
+| P-3 | The ETC mainnet chain file `etc-0-5100000.rlp.gz` (on dev-node's NAS at `/chipprbots/blockchain/exports/p3-etc/etc-0-5100000.rlp.gz` since 2026-12-01, 3,126,739,512 bytes, verified and recorded on B-046; the original stays on `fukuii-fc`), SHA-256 `8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8`. Runs read this copy only, never a path in a node's tree. Check it before each run: `sha256sum /chipprbots/blockchain/exports/p3-etc/etc-0-5100000.rlp.gz` | GT-3 row 10 | **present** |
 | P-4 | Trace fixture blocks: the last 64 blocks of each fixed range, with state retained in the differential's final datadir. **VERIFY** the pruning window; if it is shorter, use the last N blocks it does retain | GT-4 §5.2 | checked at S0's baseline run |
 | P-5 | Jars: A = the tree before the slice; B = the slice's tip. `sbt assembly`, nodes stopped | GT-3, GT-4 | per slice |
-| P-6 | **The ETC mainnet head window** (forge C2). ETC mainnet is synced on `fukuii-fc` (SNAP pivot 25,688,690, root verified). (1) On a **planned stop** of that node, copy its datadir: state at head H, root verified. (2) At a later planned stop, export H+1..H+5,000 with `java -jar <jar> etc export etc-head-<H+1>-<H+5000>.rlp.gz <H+1> <H+5000>`, and record H, the range and its SHA-256. **Never copy a live datadir.** Row 10's runs already stop the node, so P-6 needs no extra outage. (3) **Run row 10b once with jar A** (the pre-S1 tree) before it gates S1 (forge R4-a). The datadir comes from a SNAP-synced node, so a state hole would fail jar B for reasons unrelated to 021. A clean jar-A import of the same 5,000 blocks proves the copy and the window, and gives S8's A figure on that range | GT-3 row 10b; S8 (C5) | to do before S1's GT-3 |
+| P-6 | **The ETC mainnet head window** (forge C2). ETC mainnet is synced on `fukuii-fc` (SNAP pivot 25,688,690, root verified). (1) On a **planned stop** of that node, copy its datadir: state at head H, root verified. *Done 2026-12-01 on dev-node from a stopped copy of the EG-12 datadir: H = 25,839,698 (B-046).* (2) At a later planned stop, export H+1..H+5,000 with `java -jar <jar> etc export etc-head-<H+1>-<H+5000>.rlp.gz <H+1> <H+5000>`, and record H, the range and its SHA-256. **Never copy a live datadir.** Row 10's runs already stop the node, so P-6 needs no extra outage. (3) **Run row 10b once with jar A** (the pre-S1 tree) before it gates S1 (forge R4-a). The datadir comes from a SNAP-synced node, so a state hole would fail jar B for reasons unrelated to 021. A clean jar-A import of the same 5,000 blocks proves the copy and the window, and gives S8's A figure on that range | GT-3 row 10b; S8 (C5) | to do before S1's GT-3 |
 
 ## 1. Every commit
 
@@ -165,6 +165,16 @@ a golden file in a slice PR fails review by definition (S2, DC-8).
 
 ## 4. GT-3: the consensus oracles (before each slice merges)
 
+> **Gate decision (user, 2026-12-06).** The per-slice live gates no longer block merges. Each slice (S1–S4) merges
+> to `staging` on green PR CI plus its own `testEssential`, as other PRs do: GT-3's live rows, GT-4 and S8 are not
+> merge gates at S2, S3 or S4, and the A-versus-B comparisons against the pre-S1 jar stop (no second row-7 runs, no
+> row 6 run). Evidence already taken stays recorded in research.md §B. **Release condition** for any release carrying
+> spec 021: the release candidate follows the ETC, Mordor and Hoodi heads for a day on dev-node with no state-root
+> divergence, and replays row 10b (the ETC head window). Rows 9 and 10 at S4's tip, already queued on dev-node,
+> finish as non-blocking evidence that the rewrite executes ETC 0–5.1M and Mordor 0–10M byte-for-byte. Posture:
+> the old `BigInt` code is not coming back, so a fault found after merge is fixed forward.
+
+
 The pass rule is spec 020 R-4: the canonical header is the oracle. Every block of a range imports (state root,
 receipts root and gas used validated against its header), with 0 failed.
 
@@ -178,8 +188,10 @@ gh workflow run eest-amsterdam.yml   --repo chippr-robotics/fukuii --ref <branch
 gh workflow run hive-consensus.yml   --repo chippr-robotics/fukuii --ref <branch>     # 40–80 min per suite
 
 # import differentials (measurement host, nodes stopped)
-scripts/spec020/differential.sh ephemery <jarB> s<k>        # 135,638–147,609 (N = 11,972)
-# the P-1 range: a new case in the same script (or a spec021 copy), added when P-1 is frozen
+# P-1, the post-Amsterdam range (row 8 since 2026-12-02): Ephemery-166 blocks H+1..H+2,000 into a copy of the datadir
+# frozen at H, jar A and jar B on the same base and file (the P-6 recipe). It replaces the Ephemery-164 range
+# 135,638–147,609, retired by the user on 2026-12-02: its file was deleted and cannot be rebuilt past #137593 (B-654).
+FUKUII_CONF_DIR=<conf-pointing-at-a-copy-of-P-1's-datadir> java -Xss8M -jar <jar> ephemery import ephemery-166-<H+1>-<H+2000>.rlp.gz
 ```
 
 **Pass.**
@@ -198,9 +210,9 @@ FUKUII_DEV=true FUKUII_LEGACY_TESTS_NETWORK_TYPE=ETC \
 scripts/spec020/differential.sh mordor <jarB> s<k>           # 17,207,612–17,212,611 (N = 5,000)
 FUKUII_CONF_DIR=<fresh-conf-with-empty-datadir> java -Xss8M -jar <jarB> mordor import mordor-0-10000000.rlp.gz
 
-# (d) ETC mainnet from genesis, on fukuii-fc (P-3), from the artifact copy only
-sha256sum ~/fukuii-artifacts/etc-0-5100000.rlp.gz   # must be 8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8
-FUKUII_CONF_DIR=<fresh-conf-with-empty-datadir> java -Xss8M -jar <jarB> etc import ~/fukuii-artifacts/etc-0-5100000.rlp.gz
+# (d) ETC mainnet from genesis (P-3), from the NAS artifact copy only
+sha256sum /chipprbots/blockchain/exports/p3-etc/etc-0-5100000.rlp.gz   # must be 8c52ee9dcb20e733065fad51a2cf289cc300546f61f13371748cc442ce1f89e8
+FUKUII_CONF_DIR=<fresh-conf-with-empty-datadir> java -Xss8M -jar <jarB> etc import /chipprbots/blockchain/exports/p3-etc/etc-0-5100000.rlp.gz
 
 # (10b) the ETC mainnet head window, on fukuii-fc (P-6), from S1 on; a fresh copy of P-6's datadir per run
 FUKUII_CONF_DIR=<conf-pointing-at-a-copy-of-P-6's-datadir> java -Xss8M -jar <jarB> etc import etc-head-<H+1>-<H+5000>.rlp.gz
@@ -278,8 +290,15 @@ The differential runs in §4 already log `[IMPORT-TIMING]`. Follow spec 020 R-4:
 **S8 (forge).**
 - S1's figure is recorded.
 - **The budget is judged at S2's tip**: A = the pre-S1 tree, B = the S2 tip, on **both** the Mordor fixed range and
-  the ETC head window (row 10b, P-6). The condition, on each range, is `p50_B ≤ 1.10 × p50_A` and
-  `p99_B ≤ 1.10 × p99_A`.
+  the ETC head window (row 10b, P-6). The condition, on each range:
+  - `p50_B ≤ 1.10 × p50_A` and `wall_B ≤ 1.10 × wall_A`, on the total `[IMPORT-TIMING]`;
+  - `p99_B ≤ 1.10 × p99_A` on the **EVM-side remainder**: each block's total minus its `getStorage` and `finalPersist`
+    fields. *(User decision 2026-12-05: on dev-node's disk the total p99 is about 94% cold trie reads and RocksDB
+    writes, which swing from run to run on page-cache state and background compaction (row 7 at S1: A and B slow on
+    different blocks, while the EVM-side p99 was 1.50 ms for A and 1.20 ms for B). The remainder is the part spec 021 changes.)*
+  - The total p99 is recorded, not judged.
+- **Row 6 (§4.2 (a), the ETC-typed legacy suite) and rows 9 and 10 (§4.2 (c) from genesis, (d)) run once, at S4's tip,** for S1–S4's combined code; S2 and S3 run rows
+  1–8 and 10b. No release carrying spec 021 is cut before they pass there *(user decision 2026-12-05)*.
 - **Re-judged at S3's tip and S4's tip**: the same A, with B = that tip, on the same two ranges. A breach blocks that
   slice's merge.
 - **The release rule**:

@@ -20,6 +20,7 @@ Examples:
 - [VM-006: EIP-6049 Implementation](VM-006-eip-6049-implementation.md) - Accepted
 - [VM-007: EIP-161 noEmptyAccounts Configuration Fix](VM-007-eip-161-noemptyaccounts-fix.md) - Accepted
 - [VM-008: A Windows-capable BLS12-381 backend for the EIP-2537 precompiles](VM-008-windows-bls12-381-backend.md) - Proposed
+- [VM-009: Fixed-width UInt256 on four `Long` limbs](VM-009-fixed-width-uint256.md) - Accepted
 
 ## Related Specifications
 

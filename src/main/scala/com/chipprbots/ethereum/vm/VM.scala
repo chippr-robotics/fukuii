@@ -132,7 +132,19 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
               else Nil
 
             if PrecompiledContracts.isDefinedAt(context1) then
-              val precompileResult = PrecompiledContracts.run(context1)
+              // Spec 021 S4, Rule M7: the precompile's output is always owned. Its input is a view of the caller's
+              // memory, and the identity precompile returns that input: left as is, RETURNDATA would alias the caller's
+              // buffer, and the caller's next write would change what RETURNDATACOPY reads; before Byzantium and
+              // Atlantis the CALL output write-back would copy the buffer into itself (M15 (a), forge-3). Copied here,
+              // for every precompile on every fork, so no precompile changes (NG-6); paid by each precompile's gas.
+              // A failure's `PreCompiledContractFail(input)` keeps the input VIEW on purpose (S4 review, N2): it is
+              // read only inside this call (`onCallExit`'s error text in the `finally` below), and the callers of
+              // `call` compare the error and drop it. Copying it would cost O(input) per failing call while a failure
+              // costs the precompile's constant gas: the per-call copy Rule M7 exists to prevent.
+              val ran = PrecompiledContracts.run(context1)
+              val precompileResult =
+                if ran.returnData.isEmpty then ran
+                else ran.copy(returnData = ByteString.fromArrayUnsafe(ran.returnData.toArray))
               if transferLogs.isEmpty then precompileResult
               else precompileResult.copy(logs = transferLogs ++ precompileResult.logs)
             else
@@ -331,12 +343,17 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       case Some(opCode) =>
         tracer.foreach(_.onStepStart(opCode, state))
         state.env.tracer.foreach(_.onStepStart(opCode, state))
+        // Spec 021 S3 (contracts/word-stack.md §5): every copy of a frame's state shares its live stack, which
+        // `execute` changes in place, so a tracer's `prevState` carries a snapshot of the pre-step stack. Taken once,
+        // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
+        val traced = tracer.isDefined || state.env.tracer.isDefined
+        val before = if traced then state.withStack(state.stack.snapshot()) else state
         val newState = opCode.execute(state)
         // Per-opcode hook. VM-level `tracer` and the tracer carried in state.env.tracer
         // may both be set (VM ctor vs. per-context wiring); fire both so consumers wired
         // either way observe the step.
-        tracer.foreach(_.onStep(opCode, state, newState))
-        state.env.tracer.foreach(_.onStep(opCode, state, newState))
+        tracer.foreach(_.onStep(opCode, before, newState))
+        state.env.tracer.foreach(_.onStep(opCode, before, newState))
         import newState.*
         log.trace(
           "op={} pc={} depth={} gasUsed={} gas={} stack={}",

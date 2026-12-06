@@ -11,6 +11,7 @@ import scala.util.Random
 
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
+import com.chipprbots.ethereum.consensus.mining.CoinbaseProvider
 import com.chipprbots.ethereum.consensus.pow.EthashUtils
 import com.chipprbots.ethereum.consensus.pow.PoWBlockCreator
 import com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator
@@ -123,6 +124,9 @@ object EthashMiner:
   def sealable(template: Block, etherbase: Option[Address]): Option[String] =
     etherbase match
       case None => Some(NoEtherbase)
+      // the zero address is no etherbase (core-geth: "Refusing to mine without etherbase"); a template paying it is the
+      // pending block of the readers of `pending`, never sealed
+      case Some(base) if base == CoinbaseProvider.ZeroAddress => Some(NoEtherbase)
       case Some(base) if template.header.beneficiary != base.bytes =>
         Some(
           s"the template was made for coinbase ${ByteStringUtils.hash2string(template.header.beneficiary)} and the " +

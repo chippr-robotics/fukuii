@@ -49,6 +49,7 @@ EVM implementations, EIPs, and VM-specific features.
 - [VM-006: EIP-6049 Implementation](vm/VM-006-eip-6049-implementation.md) - Accepted
 - [VM-007: EIP-161 noEmptyAccounts Configuration Fix](vm/VM-007-eip-161-noemptyaccounts-fix.md) - Accepted
 - [VM-008: A Windows-capable BLS12-381 backend for the EIP-2537 precompiles](vm/VM-008-windows-bls12-381-backend.md) - Proposed
+- [VM-009: Fixed-width UInt256 on four `Long` limbs](vm/VM-009-fixed-width-uint256.md) - Accepted
 
 **Related Specifications:**
 - [Ethereum Mainnet EVM Compatibility](../specifications/ETHEREUM_MAINNET_EVM_COMPATIBILITY.md) - Comprehensive analysis of EIPs and opcodes for Ethereum mainnet compatibility

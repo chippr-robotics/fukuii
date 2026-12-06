@@ -498,6 +498,23 @@ object TxAdmission:
             }
       case _ => None
 
+  /** The shape of the sidecar of a blob transaction an eth/72 peer delivered without its blobs (EIP-8070), checked
+    * before its cells are fetched, so that a peer cannot make this node fetch cells the sidecar could never verify:
+    * between one and [[MaxBlobsPerTx]] blobs' worth of commitments, a known version, and the proof count the version
+    * calls for (one per blob for version 0, `CellProofsPerBlob` per blob for version 1). Every failure is a sidecar
+    * format error, which drops the peer ([[dropsPeer]]), as go-ethereum's pool treats `ErrSidecarFormatError`. Whether
+    * the version suits the fork is decided when the whole sidecar is checked ([[peerSidecarRejection]]).
+    */
+  def bloblessSidecarRejection(tx: BlobTransaction, sc: BlobSidecar): Option[Rejection] =
+    val n = tx.blobVersionedHashes.size
+    val wantProofs = if sc.version == BlobSidecar.Version1 then n * CellProofsPerBlob else n
+    if n == 0 || n > MaxBlobsPerTx then Some(Rejection.SidecarFormat(s"invalid number of blobs: $n"))
+    else if sc.version != BlobSidecar.Version0 && sc.version != BlobSidecar.Version1 then
+      Some(Rejection.SidecarFormat(s"unexpected sidecar version ${sc.version}"))
+    else if sc.proofs.size != wantProofs then
+      Some(Rejection.SidecarFormat(s"invalid number of ${sc.proofs.size} blob proofs expected $wantProofs"))
+    else None
+
   /** Whether a peer that delivered a transaction refused with `rejection` is dropped:
     *   - go-ethereum's handler drops it for a missing sidecar, commitments that do not match the versioned hashes, and
     *     a wrong blob count ([[peerDeliveryRejection]]);

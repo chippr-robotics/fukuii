@@ -84,6 +84,12 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
       london.fold(base)(v => base.withValue(BlockchainConfig.LondonKey, ConfigValueFactory.fromAnyRef(v)))
     olympia.fold(withLondon)(v => withLondon.withValue(BlockchainConfig.OlympiaKey, ConfigValueFactory.fromAnyRef(v)))
 
+  /** `c` without Arrow and Gray Glacier: they follow London in go-ethereum's fork order, which refuses them with London
+    * unscheduled or above them (B-720).
+    */
+  private def withoutGlaciers(c: TypesafeConfig): TypesafeConfig =
+    c.withoutPath("arrow-glacier-block-number").withoutPath("gray-glacier-block-number")
+
   "olympia-block-number on an ETH-family chain" should "still be read as London, for one release" taggedAs (UnitTest) in {
     val viaAlias = BlockchainConfig.fromRawConfig(ethWith(london = None, olympia = Some("12965000")))
     viaAlias.forkBlockNumbers.londonBlockNumber shouldBe BigInt(12_965_000)
@@ -106,9 +112,11 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   it should "leave London unscheduled when neither key is set" taggedAs (UnitTest) in {
     // Without its timestamp forks: go-ethereum CheckConfigForkOrder refuses Shanghai without London (B-705).
     val preMerge = Seq("shanghai", "cancun", "prague", "osaka", "bpo1", "bpo2")
-      .foldLeft(ethWith(None, None))((c, fork) => c.withoutPath(s"$fork-timestamp"))
+      .foldLeft(withoutGlaciers(ethWith(None, None)))((c, fork) => c.withoutPath(s"$fork-timestamp"))
     BlockchainConfig.fromRawConfig(preMerge).forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
-    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(ethWith(None, None))).getMessage should include(
+    intercept[IllegalArgumentException](
+      BlockchainConfig.fromRawConfig(withoutGlaciers(ethWith(None, None)))
+    ).getMessage should include(
       "london-block-number is not scheduled, but shanghai-timestamp is scheduled"
     )
   }
@@ -116,7 +124,9 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   // ── hive (forge S1): hive builds clients/fukuii with its own copy of fukuii.sh, which may be the pre-FR-008 one ───
 
   private def hiveWith(key: String, value: String): BlockchainConfig =
-    BlockchainConfig.fromRawConfig(rawChain("hive").withValue(key, ConfigValueFactory.fromAnyRef(value)))
+    BlockchainConfig.fromRawConfig(
+      HiveForkShapes.preLondonAtGenesis(rawChain("hive")).withValue(key, ConfigValueFactory.fromAnyRef(value))
+    )
 
   "the shipped hive conf" should "declare no London, so an old fukuii.sh's olympia-block-number still starts" taggedAs (
     UnitTest
@@ -263,7 +273,10 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   it should "be accepted on ETH whatever it holds that London accepts (the B-702 alias), not refused as on ETC" taggedAs (
     UnitTest
   ) in {
-    BlockchainConfig.fromRawConfig(ethWith(None, Some("30000000"))).forkBlockNumbers.londonBlockNumber shouldBe
+    BlockchainConfig
+      .fromRawConfig(withoutGlaciers(ethWith(None, Some("30000000"))))
+      .forkBlockNumbers
+      .londonBlockNumber shouldBe
       BigInt(30_000_000)
   }
 

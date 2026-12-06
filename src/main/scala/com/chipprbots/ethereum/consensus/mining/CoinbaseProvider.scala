@@ -44,7 +44,21 @@ class CoinbaseProvider(initialCoinbase: Address, initiallyChosen: Boolean = true
   def ownBlocksEtherbase(miningEnabled: Boolean): Option[Address] =
     Option.when(miningEnabled || chosen)(get())
 
+  /** The etherbase work is given and sealed for (B-648): the built-in miner, `eth_getWork` and the work notifications.
+    * The one an operator set ([[ownBlocksEtherbase]] with `miningEnabled = false`), and never the zero address:
+    * core-geth treats a zero etherbase as unset (`Ethereum.Etherbase` fails, "etherbase must be explicitly specified";
+    * the worker logs "Refusing to mine without etherbase" and seals nothing; `miner_start` answers "etherbase
+    * missing"). A block built for the zero address is the pending block of the readers of `pending` only, and no work
+    * for it is kept or taken ([[com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl.ZeroCoinbase]]), so
+    * the built-in miner must not seal one either.
+    */
+  def workEtherbase: Option[Address] =
+    ownBlocksEtherbase(miningEnabled = false).filterNot(_ == CoinbaseProvider.ZeroAddress)
+
 object CoinbaseProvider:
+
+  /** The zero address: never an etherbase work is given for ([[CoinbaseProvider.workEtherbase]]). */
+  val ZeroAddress: Address = Address(0)
 
   /** The node's provider: its configured coinbase, counted as chosen unless it is the shipped default. HOCON does not
     * say whether a key was set by the operator or by the base configuration, so the default value stands for "not set";
