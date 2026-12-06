@@ -142,8 +142,12 @@ class StructLogTracer(
         // (execution-apis opcode-tracer.yaml StructLog). A REVERT completes: it has its cost and no error.
         val halted = nextState.error.filterNot(_ == RevertOccurs)
         steps(index) = steps(index).copy(
-          gasCost = if halted.isDefined then BigInt(0) else gasCost(opCode, prevState, nextState, handedBack(0)),
-          storage = if halted.isDefined then None else storageSnapshot(opCode, prevState, nextState),
+          // The pre-step state goes on by its members only (its stack, its gas, its owner): its memory is the live,
+          // post-step buffer (ExecutionTracer memory rule 2; check_tracer_no_prestate_memory.sh).
+          gasCost = if halted.isDefined then BigInt(0) else gasCost(opCode, prevState.gas, nextState, handedBack(0)),
+          storage =
+            if halted.isDefined then None
+            else storageSnapshot(opCode, prevState.stack, prevState.env.ownerAddr, nextState),
           error = halted.map(ProgramErrorText.vmErrorMessage)
         )
 
@@ -159,7 +163,7 @@ class StructLogTracer(
     */
   private def gasCost[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
-      prev: ProgramState[W, S],
+      prevGas: BigInt,
       next: ProgramState[W, S],
       handedBack: BigInt
   ): BigInt =
@@ -169,8 +173,8 @@ class StructLogTracer(
     else
       opCode match
         case _: CreateOp if next.error.isEmpty => next.opcodeGasCost
-        case _: CallOp                         => prev.gas - next.gas + handedBack
-        case _                                 => prev.gas - next.gas
+        case _: CallOp                         => prevGas - next.gas + handedBack
+        case _                                 => prevGas - next.gas
 
   private def memorySnapshot[W <: WorldStateProxy[W, S], S <: Storage[S]](
       state: ProgramState[W, S]
@@ -180,7 +184,9 @@ class StructLogTracer(
       // geth's `memory` is omitted while the memory is empty
       if mem.size > 0 then
         val words = (0 until mem.size by 32).map { offset =>
-          val word = mem.load(UInt256(offset), UInt256(32))._1
+          // The live pre-step buffer (ExecutionTracer memory rule 1), read as an in-step view: rendered to hex here and
+          // never kept, and it never expands the buffer (spec 021 S4). Zeros past the stored part, as before.
+          val word = mem.view(offset, 32)
           // Schema (execution-apis src/schemas/opcode-tracer.yaml, StructLog.memory.items): each
           // chunk is a 0x-prefixed bytes32 (^0x[0-9a-f]{64}$). The un-prefixed hex below was
           // previously emitted bare and failed that pattern — see StructLogTracerSpec.
@@ -196,7 +202,8 @@ class StructLogTracer(
 
   private def storageSnapshot[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
-      prevState: ProgramState[W, S],
+      prevStack: Stack,
+      contract: com.chipprbots.ethereum.domain.Address,
       nextState: ProgramState[W, S]
   ): Option[Map[String, String]] =
     if enableStorage then
@@ -205,13 +212,12 @@ class StructLogTracer(
       // streaming text writer's (`writeSnapshot`), which no debug_trace* method returns (B-617).
       def word(v: BigInt): String = "0x" + v.toString(16).reverse.padTo(64, '0').reverse
       val entry: Option[(String, String)] = opCode match
-        case SLOAD if prevState.stack.size >= 1 =>
-          Some(word(prevState.stack.peek(0).toBigInt) -> word(nextState.stack.peek(0).toBigInt))
-        case SSTORE if prevState.stack.size >= 2 =>
-          Some(word(prevState.stack.peek(0).toBigInt) -> word(prevState.stack.peek(1).toBigInt))
+        case SLOAD if prevStack.size >= 1 =>
+          Some(word(prevStack.peek(0).toBigInt) -> word(nextState.stack.peek(0).toBigInt))
+        case SSTORE if prevStack.size >= 2 =>
+          Some(word(prevStack.peek(0).toBigInt) -> word(prevStack.peek(1).toBigInt))
         case _ => None
       entry.map { kv =>
-        val contract = prevState.env.ownerAddr
         val snapshot = touched.getOrElse(contract, Map.empty[String, String]) + kv
         touched(contract) = snapshot
         snapshot

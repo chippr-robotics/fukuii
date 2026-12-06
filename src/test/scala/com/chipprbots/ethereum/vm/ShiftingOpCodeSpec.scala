@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.vm.Fixtures.blockchainConfig
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.PC
 import com.chipprbots.ethereum.vm.MockWorldState.TestVM
 
@@ -207,7 +208,7 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
       val context: PC = getContext(newWorld)
       val env = ExecEnv(context, ByteString.empty, context.originAddr)
 
-      val initMemory = Memory.empty.store(UInt256.Zero, assemblyCode)
+      val initMemory = Memory.empty.stored(UInt256.Zero, assemblyCode)
       val initStack: Seq[UInt256] = Seq(UInt256(arg1), UInt256(arg2))
 
       ProgramState(vm, context, env)

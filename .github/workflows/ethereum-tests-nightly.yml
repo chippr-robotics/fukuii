@@ -271,12 +271,12 @@ jobs:
 
   # Spec 021 T028: GT-2's full differential, UInt256DifferentialFullSpec (tag DifferentialTest): every UInt256 member
   # against the BigInt oracle on >= 10^7 cases per operation, plus every named row. testEssential and testStandard
-  # exclude the tag; ci.yml also runs it on PRs that touch UInt256 or vm/. It took about 8 min on 4 cores, after
-  # the compile, before the swap (2026-11-25).
+  # exclude the tag; ci.yml also runs it on PRs that touch UInt256 or vm/. With S3's word-stack and S4's memory
+  # differentials it takes about 17 + 30 min on a GitHub runner, after the compile (#2243, 2026-12-06).
   uint256-differential:
     name: UInt256 GT-2 full differential (spec 021)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
 
     steps:
       - name: Checkout code
@@ -305,7 +305,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       - name: Run UInt256DifferentialFullSpec
-        run: sbt "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee gt2-full-output.log
+        run: sbt "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee gt2-full-output.log
         shell: bash -o pipefail {0}
         env:
           FUKUII_DEV: true

@@ -352,7 +352,9 @@ Spec 019's SP-1b translates `UInt256` without a `BigInt` shim.
   operation sequences) and GT-3 pass, and it MUST preserve:
   - memory-expansion gas and its overflow and out-of-gas behaviour;
   - byte-identical reads, writes and zero fill;
-  - the pre-step view the tracers read (copy or snapshot, as DC-8 requires for the stack);
+  - the pre-step view the tracers read (copy or snapshot, as DC-8 requires for the stack). *(RP-5, 2026-12-03: the
+    tracers read memory in `onStepStart`, where the live buffer is the pre-step memory, so no snapshot is taken; a
+    tracer must not read `prevState.memory`, research R-11.3 (h).)*
   - memory left unchanged when an operation fails a check before it writes.
 
 ### Key Entities

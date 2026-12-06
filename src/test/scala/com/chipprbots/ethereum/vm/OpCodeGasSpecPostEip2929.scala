@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.UInt256.*
 import com.chipprbots.ethereum.vm.Generators.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.PC
 import com.chipprbots.ethereum.vm.MockWorldState.TestVM
 import com.chipprbots.ethereum.vm.PersistentStack.*
@@ -51,7 +52,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       val addr = Address(addrUint)
       stateIn.accessedAddresses shouldNot contain(addr)
 
-      val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()))
+      val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
 
       verifyGas(G_cold_account_access, stateIn, stateOut)
       stateOut.accessedAddresses should contain(addr)
@@ -64,7 +65,11 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       val world1 = stateIn.world.saveCode(addr, program.code)
       val stateInWithExtCode = stateIn.withWorld(world1).addAccessedAddress(addr)
 
-      val stateOut = op.execute(stateInWithExtCode.withStack(stateInWithExtCode.stack.snapshot()))
+      val stateOut = op.execute(
+        stateInWithExtCode
+          .withStack(stateInWithExtCode.stack.snapshot())
+          .withMemory(stateInWithExtCode.memory.snapshot())
+      )
 
       verifyGas(G_warm_storage_read, stateIn, stateOut)
       stateOut.accessedAddresses should contain(addr)
@@ -97,12 +102,15 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       val addr =
         getUInt256Gen(max = 1000).map(Address(_)).retryUntil(!initState.accessedAddresses.contains(_)).sample.get
       val stackIn = Stack.of(Seq(size, Zero, Zero, addr.toUInt256)*)
-      val memIn = Memory.empty.store(addr.toUInt256, Array.fill[Byte](size.toInt)(-1))
+      val memIn = Memory.empty.stored(addr.toUInt256, Array.fill[Byte](size.toInt)(-1))
       val stateIn = initState.withStack(stackIn).withMemory(memIn).copy(gas = expectedGas)
 
       val stateOut =
-        if accessed then op.execute(stateIn.addAccessedAddress(addr).withStack(stateIn.stack.snapshot()))
-        else op.execute(stateIn.withStack(stateIn.stack.snapshot()))
+        if accessed then
+          op.execute(
+            stateIn.addAccessedAddress(addr).withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot())
+          )
+        else op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
 
       verifyGas(expectedGas, stateIn, stateOut, allowOOG = false)
       stateOut.accessedAddresses should contain(addr)
@@ -118,7 +126,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
     )
 
     forAll(stateGen) { stateIn =>
-      val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()))
+      val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
 
       val (Seq(address, offset, _, size), _) = stateIn.stack.popped(4)
       val addr = Address(address)
@@ -143,7 +151,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       stateIn.accessedStorageKeys shouldBe empty
       val (offset, _) = stateIn.stack.popped()
 
-      val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()))
+      val stateOut = op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
 
       verifyGas(G_cold_sload, stateIn, stateOut)
       assert(stateOut.accessedStorageKeys.contains((stateIn.ownAddress, StorageKey(offset.toBigInt))))
@@ -175,8 +183,13 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       whenever(stateIn.world.getAccount(refundAddress).isEmpty && stateIn.ownBalance > 0) {
         val stateOut =
           if addressAlreadyAccessed then
-            op.execute(stateIn.addAccessedAddress(refundAddress).withStack(stateIn.stack.snapshot()))
-          else op.execute(stateIn.withStack(stateIn.stack.snapshot()))
+            op.execute(
+              stateIn
+                .addAccessedAddress(refundAddress)
+                .withStack(stateIn.stack.snapshot())
+                .withMemory(stateIn.memory.snapshot())
+            )
+          else op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
         stateOut.gasRefund shouldEqual R_selfdestruct
         if addressAlreadyAccessed then verifyGas(G_selfdestruct + G_newaccount, stateIn, stateOut)
         else verifyGas(G_selfdestruct + G_newaccount + G_cold_account_access, stateIn, stateOut)
@@ -191,7 +204,10 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       val updatedStateIn = stateIn.withWorld(world)
       val stateOut =
         if addressAlreadyAccessed then op.execute(updatedStateIn.addAccessedAddress(refundAddress))
-        else op.execute(updatedStateIn.withStack(updatedStateIn.stack.snapshot()))
+        else
+          op.execute(
+            updatedStateIn.withStack(updatedStateIn.stack.snapshot()).withMemory(updatedStateIn.memory.snapshot())
+          )
       if addressAlreadyAccessed then verifyGas(G_selfdestruct, updatedStateIn, stateOut)
       else verifyGas(G_selfdestruct + G_cold_account_access, updatedStateIn, stateOut)
       stateOut.gasRefund shouldEqual R_selfdestruct
@@ -205,7 +221,10 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
         val updatedStateIn = stateIn.withAddressToDelete(stateIn.env.ownerAddr)
         val stateOut =
           if addressAlreadyAccessed then op.execute(updatedStateIn.addAccessedAddress(refundAddress))
-          else op.execute(updatedStateIn.withStack(updatedStateIn.stack.snapshot()))
+          else
+            op.execute(
+              updatedStateIn.withStack(updatedStateIn.stack.snapshot()).withMemory(updatedStateIn.memory.snapshot())
+            )
         if addressAlreadyAccessed then verifyGas(G_selfdestruct + G_newaccount, updatedStateIn, stateOut)
         else verifyGas(G_selfdestruct + G_newaccount + G_cold_account_access, updatedStateIn, stateOut)
         stateOut.gasRefund shouldEqual 0
@@ -237,7 +256,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       val stateOut =
         if alreadyAccessed then
           op.execute(stateIn.addAccessedStorageKey(stateIn.ownAddress, StorageKey(offset.toBigInt)))
-        else op.execute(stateIn.withStack(stateIn.stack.snapshot()))
+        else op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
       verifyGas(expectedGasConsumption, stateIn, stateOut, allowOOG = false)
     }
 
@@ -256,7 +275,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
 
       val stateOut =
         if alreadyAccessed then op.execute(stateIn.addAccessedStorageKey(stateIn.ownAddress, StorageKey(offset)))
-        else op.execute(stateIn.withStack(stateIn.stack.snapshot()))
+        else op.execute(stateIn.withStack(stateIn.stack.snapshot()).withMemory(stateIn.memory.snapshot()))
       verifyGas(expectedGasConsumption, stateIn, stateOut, allowOOG = false)
     }
   }

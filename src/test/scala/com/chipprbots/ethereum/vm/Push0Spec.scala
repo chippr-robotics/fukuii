@@ -19,8 +19,8 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
 
   test("PUSH0 should push zero onto the stack", UnitTest, VMTest) {
     forAll(Generators.getProgramStateGen()) { generated =>
-      // snapshot-before-execute: PUSH0 pushes onto the frame's live stack (spec 021 S3)
-      val stateIn = generated.withStack(generated.stack.snapshot())
+      // snapshot-before-execute: PUSH0 pushes onto the frame's live stack (spec 021 S3); memory too (S4 review, M2)
+      val stateIn = MemoryTestOps.frozen(generated)
       val stateOut = PUSH0.execute(generated)
 
       // Should not error if stack has room
@@ -30,6 +30,7 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
         val top = stateOut.stack.peek(0)
         top shouldEqual UInt256.Zero
         stateOut.pc shouldEqual stateIn.pc + 1
+        stateOut.memory shouldEqual stateIn.memory // PUSH0 touches no memory
     }
   }
 

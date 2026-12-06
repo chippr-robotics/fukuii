@@ -57,7 +57,7 @@ object PinHarness:
   def words(stack: Stack): Seq[UInt256] = stack.toSeq
 
   /** Memory holding `bytes` from offset 0. */
-  def memoryOf(bytes: ByteString): Memory = Memory.empty.store(UInt256.Zero, bytes)
+  def memoryOf(bytes: ByteString): Memory = MemoryTestOps.memoryOf(bytes)
 
   def header(number: BigInt, timestamp: Long = 0L): BlockHeader =
     BlockFixtures.ValidBlock.header.copy(

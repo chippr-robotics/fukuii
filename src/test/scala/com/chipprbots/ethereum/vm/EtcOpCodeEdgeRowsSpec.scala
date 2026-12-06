@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.domain.EthereumUInt256Mpt
 import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.PS
 
 /** Spec 021 S0: forge's ETC rows F03 to F05, on the ETC chain config as shipped, by block number (EtcForkMatrix).
@@ -207,7 +208,7 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
     val out = CALL.execute(state(era.evmConfig, era.header, stack, gas = pow2(32), world = world))
     out.error shouldBe None
     words(out.stack) shouldBe Seq(UInt256.One)
-    UInt256(out.memory.load(Zero, u(32))._1) shouldBe u(pow2(31) + 5 - 2)
+    UInt256(out.memory.loaded(Zero, u(32))._1) shouldBe u(pow2(31) + 5 - 2)
   }
 
   // ── F05 ────────────────────────────────────────────────────────────────────────────────────────────────────────

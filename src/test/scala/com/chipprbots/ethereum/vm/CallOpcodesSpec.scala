@@ -11,6 +11,7 @@ import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.ByteUtils
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 import Fixtures.blockchainConfig
@@ -44,7 +45,7 @@ trait CallOpCodesBehaviors extends Matchers:
       // here the passed data size is equal to the contract's return data size (half of the input data)
 
       val expectedData = fxt.inputData.take(fxt.inputData.size / 2)
-      val actualData = call.stateOut.memory.load(call.outOffset, call.outSize)._1
+      val actualData = call.stateOut.memory.loaded(call.outOffset, call.outSize)._1
       actualData shouldEqual expectedData
 
       val expectedSize = (call.outOffset + call.outSize).toInt
@@ -101,7 +102,7 @@ trait CallOpCodesBehaviors extends Matchers:
     "compute a correct result" in {
       // For invalid signature the return data should be empty, so the memory should not be modified.
       // This is more interesting than checking valid signatures which are tested elsewhere
-      val (result, _) = call.stateOut.memory.load(call.outOffset, call.outSize)
+      val (result, _) = call.stateOut.memory.loaded(call.outOffset, call.outSize)
       val expected = call.inputData
 
       result shouldEqual expected
@@ -146,7 +147,7 @@ trait CallOpCodesBehaviors extends Matchers:
     }
 
     "store cause of reversion in memory" in {
-      val resultingMemoryBytes = call.stateOut.memory.load(call.outOffset, 1)._1
+      val resultingMemoryBytes = call.stateOut.memory.loaded(call.outOffset, 1)._1
       resultingMemoryBytes shouldEqual ByteString(fxt.valueToReturn.toByte)
     }
 
@@ -218,7 +219,7 @@ trait CallOpCodesBehaviors extends Matchers:
       // here the passed data size is greater than the contract's return data size
 
       val expectedData = fxt.inputData.take(fxt.inputData.size / 2).padTo(call.outSize.toInt, 0)
-      val actualData = call.stateOut.memory.load(call.outOffset, call.outSize)._1
+      val actualData = call.stateOut.memory.loaded(call.outOffset, call.outSize)._1
       actualData shouldEqual expectedData
 
       val expectedSize = (call.outOffset + call.outSize).toInt
@@ -238,7 +239,7 @@ trait CallOpCodesBehaviors extends Matchers:
 
   def callCodePrecompiled(fxt: CallOpFixture, call: CallResult): Unit =
     "compute a correct result" in {
-      val (result, _) = call.stateOut.memory.load(call.outOffset, call.outSize)
+      val (result, _) = call.stateOut.memory.loaded(call.outOffset, call.outSize)
       val expected = sha256(call.inputData)
 
       result shouldEqual expected
@@ -278,7 +279,7 @@ trait CallOpCodesBehaviors extends Matchers:
       // here the passed data size is less than the contract's return data size
 
       val expectedData = fxt.inputData.take(call.outSize.toInt)
-      val actualData = call.stateOut.memory.load(call.outOffset, call.outSize)._1
+      val actualData = call.stateOut.memory.loaded(call.outOffset, call.outSize)._1
       actualData shouldEqual expectedData
 
       val expectedSize = (call.outOffset + call.outSize).toInt
@@ -288,7 +289,7 @@ trait CallOpCodesBehaviors extends Matchers:
 
   def delegateCallPrecompile(fxt: CallOpFixture, call: CallResult): Unit =
     "compute a correct result" in {
-      val (result, _) = call.stateOut.memory.load(call.outOffset, call.outSize)
+      val (result, _) = call.stateOut.memory.loaded(call.outOffset, call.outSize)
       val expected = ByteUtils.padLeft(ripemd160(call.inputData), 32)
 
       result shouldEqual expected
@@ -719,8 +720,8 @@ class CallOpcodesSpec extends AnyWordSpec with CallOpCodesBehaviors with Matcher
 
             val expectedSize = inputData.size + outOffset
             val expectedMemoryBytes =
-              call.stateIn.memory.store(outOffset, fxt.valueToReturn.toByte).load(0, expectedSize)._1
-            val resultingMemoryBytes = call.stateOut.memory.load(0, expectedSize)._1
+              call.stateIn.memory.stored(outOffset, fxt.valueToReturn.toByte).loaded(0, expectedSize)._1
+            val resultingMemoryBytes = call.stateOut.memory.loaded(0, expectedSize)._1
 
             call.stateOut.memory.size shouldEqual expectedSize
             resultingMemoryBytes shouldEqual expectedMemoryBytes

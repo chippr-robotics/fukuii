@@ -15,7 +15,8 @@ pending (plan, Gates).
 **Resolved here**:
 - OQ-1 (R-1), OQ-2 (R-2), OQ-3 (R-8) and OQ-5 (R-9);
 - the word-stack choices against DC-8 (R-10);
-- the mutable `Memory` design (R-11, for G-6 and FR-012, added 2026-11-07).
+- the mutable `Memory` design (R-11, for G-6 and FR-012, added 2026-11-07; amended at RP-5, T081, 2026-12-03:
+  beacon's corrections B1–B12 and forge's ETC conditions, rp5-memory-tables.md §5–§7).
 
 OQ-4 was resolved in the spec. Technical Context has no NEEDS CLARIFICATION left.
 
@@ -395,7 +396,7 @@ reworked once. S3 leaves `Memory` and its `UInt256`-typed API as they are.*
 `vm/Memory.scala` is `class Memory private (underlying: ByteString, size: Int)`, immutable.
 
 **`size` and the materialised prefix.**
-- `size` is the EVM memory size in bytes: the highest end touched, **not rounded to 32**. MSIZE (`OpCode.scala:1075`)
+- `size` is the EVM memory size in bytes: the highest end touched, **not rounded to 32**. MSIZE (`OpCode.scala:1182`)
   and `calcMemCost` round it at the point of use with `wordsForBytes`.
 - Only `underlying`, the prefix up to the highest end **written**, is materialised. Every byte in
   `[underlying.length, size)` is zero and is never allocated.
@@ -415,12 +416,15 @@ Materialising either one died with `OutOfMemoryError`. **The lazy zero tail must
 - `equals` and `hashCode` are on content: `size` plus the stored bytes without trailing zeros, independent of how much
   is materialised (`:135-141`).
 
-**Who reads it.**
-- `ProgramState.memory` (`ProgramState.scala:93`) is replaced by `withMemory` at about 20 sites in `OpCode.scala`.
-- StructLogTracer reads `prevState.memory` when `enableMemory` is set (`StructLogTracer.scala:56-67`: every 32-byte
-  word, rendered as hex).
-- VmTracer reads `nextState.memory.load(offset, 32 or 1)` after MSTORE and MSTORE8 (`VmTracer.scala:87-94`).
-- No other main code reads it (grep).
+**Who reads it** (refreshed at RP-5, rp5-memory-tables.md §3.1).
+- `ProgramState.memory` (`ProgramState.scala:96`) is replaced by `withMemory` at 16 sites in `OpCode.scala`.
+- StructLogTracer reads the live state's memory in `onStepStart`, which is the pre-step memory, when `enableMemory` is
+  set (`StructLogTracer.scala:90`, rendered at `:195-212`: every 32-byte word as hex). It has done so since B-026
+  (#2077); it never reads `prevState.memory`.
+- CallTracer reads CREATE2's initcode in `onStepStart`, **before gas is charged**, to compute the address
+  (`CallTracer.scala:118-131`), and keeps the `input` that `onCallEnter` hands it (`:188`).
+- VmTracer reads `nextState.memory.load(offset, 32 or 1)` after MSTORE and MSTORE8 (`VmTracer.scala:87-96`).
+- **No tracer reads `prevState.memory`** (grep). No other main code reads memory.
 
 ### R-11.2 GT-1 part A facts that bind S4
 
@@ -447,14 +451,17 @@ Materialising either one died with `OutOfMemoryError`. **The lazy zero tail must
 and memory never shrinks within a frame, so a fresh capacity region is already zero.
 
 **(b) Growth policy.**
-- A write ending at `e > buf.length` reallocates to `max(e, buf.length + buf.length / 2, 1024)`, clamped to the JVM
-  array limit (`Int.MaxValue − 8`), and copies `[0, written)`.
+- A write ending at `e ≥ buf.length` reallocates to `max(e + 1, buf.length + buf.length / 2, 1024)`, clamped to the
+  JVM array limit (`Int.MaxValue − 8`), and copies `[0, written)`.
+- **Capacity invariant (RP-5 B7): `buf.length > written` at all times.** No view of `buf` is then ever full-length, so
+  Pekko's `toArrayUnsafe`, `compact`, `asInputStream` and `++` of adjacent views can never hand out `buf` itself. It
+  is the zero page's +1 trick applied to the buffer (rp5-memory-tables.md §4).
 - Growth is amortised O(1) per byte, with at most 50% slack.
 - The first array is allocated on the first write, so a frame that never writes memory allocates no buffer.
 - **Only writes materialise.** Loads, `expand` and SHA3 move `size` only. That is today's rule and the
   `randomStatetest94` fix.
-- A write whose end exceeds the array limit fails as today's `new Array[Byte](newLen)` does. Gas makes it unreachable
-  below 2⁶³ gas (part A §5a).
+- A write whose end exceeds the array limit fails as today's `new Array[Byte](newLen)` does. Gas makes it unreachable:
+  memory near 2³¹ bytes costs about 2⁴³ gas (8.8 · 10¹², part A §5a; corrected at the S4 review, N1).
 - go-ethereum resizes its slice to the exact rounded size on every expansion. That is not copied, because fukuii's
   `size` is unrounded and the zero tail is lazy.
 
@@ -473,54 +480,83 @@ In both, the unwritten tail is never materialised, so the `static_Call1MB1024Cal
 
 **Rule: copy only what the escape pays for.** An owned copy costs O(bytes). It is allowed only where the operation's
 gas already pays per byte of that escape. Anything else gets a view, and an owned copy is taken only at the point
-where the view would outlive its validity.
+where the view would outlive its validity. One exception is accepted at RP-5: CREATE initcode before EIP-3860 is
+owned though nothing pays per byte, on go-ethereum and core-geth parity, with its bound stated (B11; forge, RP-5 §7.2).
 
 **Why CALL input must be a view, not a copy.**
 - A CALL costs a constant amount of gas once its input region is paid for: 100 to a warm address under EIP-2929, and
   40 before EIP-150.
 - A per-call `copyOut` would turn that into O(input) bytes copied per call. Writing 256 KiB costs about 0.16 Mgas,
-  after which an ETC block of about 8 Mgas (**VERIFY** the current limit) fits about 60,000 warm CALLs: about 15 GB
-  copied by one block. It is worse before EIP-150, and worse again on ETH's larger blocks.
+  after which an ETC block of 8 Mgas fits about 60,000 warm CALLs: about 15 GB copied by one block. It is worse before
+  EIP-150, worse again on ETH's larger blocks, and about 7.5 times worse on ETC at Olympia's 60 Mgas target.
+- **The ETC block gas limit** (T009; forge at RP-5, rp5-memory-tables.md §7.3). Measured on 2026-12-03 with
+  `eth_getBlockByNumber`: **8,000,000** at the ETC head (25,851,681) and at the Mordor head (17,513,684). No rule fixes
+  it: it is miner-voted (±1/1024 per block), no ETC chain config sets `spiral-gas-target` or `olympia-gas-target`, and
+  the client defaults (core-geth `GasCeil` 30 M, fukuii `mining.gas-limit-target` 60 M) are not what the pools vote.
+  The pre-Spiral history went higher: a sampled maximum of 10,009,678 on ETC (block 14,450,000) and of 100,000,000 on
+  Mordor (blocks 8,250,000–8,350,000). Re-measure with `eth_getBlockByNumber("latest", false).gasLimit` on a synced
+  node; take the exact pre-Spiral maximum from the P-2 and P-3 headers when they are imported.
 - That is a liveness DoS that no gate would see: S8 measures ordinary traffic, and GT-2 compares memory states.
 - Today the immutable `load` shares a slice, at O(1) per CALL. go-ethereum passes a slice of the caller's memory
-  (`GetPtr`; **VERIFY** at a pinned commit).
+  (`GetPtr`, `core/vm/instructions.go:746, 792, 828, 860` at master `84f3aa3cc3`; verified at RP-5), and so does
+  core-geth (`GetPtr`, `instructions.go:668, 704, 737, 766` at its master of 2026-12-03).
 
 **Why a view is safe for CALL input.**
 - The view is valid for the duration of `vm.call`. The caller's frame is suspended, and Rule M6 lets no other frame
   write its buffer. Re-entry into the same contract is a new frame with a new buffer.
 - The callee only reads its input. CALLDATACOPY writes the bytes into the callee's own buffer, and CALLDATALOAD
   reads them into its stack.
+- Two more reads of the view stay inside `vm.call` and need no copy: `PreCompiledContractFail`'s input, read only by
+  `onCallExit`'s error text in `VM.call`'s `finally` (`PrecompiledContracts.scala:256`, `VM.scala:136-143`), and the
+  child's CALLDATALOAD and CALLDATACOPY, which copy.
 - Where the input outlives the call, an owned copy is taken at that point:
   - `InternalTransaction.data`, which is retained only when `traceInternalTransactions` is set
-    (`ProgramState.scala:295-296`; the default is false, `EvmConfig.scala:142,153`);
-  - the tracers' `onCallEnter`, only when a tracer is active.
+    (`ProgramState.scala:299-300`; the default is false, `EvmConfig.scala:153, 164`, and no main config sets it). The
+    copy is taken **before the CALL output write-back**, so an overlapping out region does not replace the recorded
+    input (RP-5 B4);
+  - `onCallEnter`'s `input`: **the VM passes the view, and the tracer that keeps it copies it** (RP-5 B5). Only
+    CallTracer keeps it (`CallTracer.scala:188`). A VM-side copy under any tracer would make `debug_trace*` of a
+    CALL-loop block O(input) per CALL, R1-a's DoS moved to the RPC.
 - **Precompile output is always owned.** The VM's precompile-call wrapper copies `returnData` before it leaves
   `vm.call`.
   - The identity precompile returns its input. Without the copy, RETURNDATA would alias the caller's buffer, and a
-    later MSTORE would change RETURNDATACOPY's result: a consensus bug (row M15 (a)).
-  - The copy is bounded by gas: identity charges per word. go-ethereum's `dataCopy` copies for the same reason
-    (**VERIFY**).
+    later MSTORE would change RETURNDATACOPY's result: a consensus bug (row M15 (a)). Before Byzantium and Atlantis
+    the CALL output write-back is the consumer: its source would be its own destination buffer (forge-3).
+  - The copy is bounded by gas: identity charges per word. go-ethereum's `dataCopy.Run` copies for the same reason
+    (`common.CopyBytes`, `contracts.go:406-407` at `84f3aa3cc3`; core-geth `contracts.go:207`; verified at RP-5).
   - NG-6 holds, because the copy sits in the VM wrapper, not in the precompiles.
+- **CallTracer's CREATE2 read** (`CallTracer.scala:118-131`) runs in `onStepStart`, before gas is charged. It becomes a
+  non-expanding `view`, guarded by `calcMemCost(size, offset, size) <= state.gas`, which covers the offset as well as
+  the size (RP-5 B2).
 - **The `toArrayUnsafe` audit (RP-5).** Pekko's `toArrayUnsafe` returns the backing array itself when a view covers
   the whole array. Every `toArrayUnsafe` in `vm/`, in the precompiles and in their crypto calls must be shown to be
   read-only. Today's immutable memory already relies on this rule; a mutable buffer makes a breach worse.
 
+An owned copy has one of two reasons (RP-5 §1): **(A) aliasing**, the producing frame is alive and will write its
+buffer again; **(R) retention**, the producing frame is dead, but a view would pin its whole buffer for as long as the
+bytes live (deployed code in the code cache, for example). Line references to `OpCode.scala` were refreshed at T090
+(S4's commit-order refactor, RP-5 §5 row 12); those to `Memory.scala` are S3's tip, the immutable class R-11.1
+describes. RP-5 §1.1 has all 14 escape sites.
+
 | Site (`OpCode.scala`) | Today | Escapes to | S4: view or owned copy | What pays for the bytes |
 |---|---|---|---|---|
-| CALL-family input (`:1547`) | `load` (shared slice) | the child's `ExecEnv.inputData` and precompile input, for the duration of `vm.call` | **view** | nothing per byte, so no copy (R1-a) |
-| — retained input: `InternalTransaction.data` | (shared slice) | `internalTxs`, only when `traceInternalTransactions` | **owned copy**, at retention | an opt-in tracing mode, off on import |
-| — retained input: tracer `onCallEnter` | (shared slice) | tracer output | **owned copy**, only when a tracer is active | the trace request |
-| Precompile output (VM wrapper) | shared (identity returns its input) | the caller's RETURNDATA; CALL output write-back | **owned copy** in the wrapper | the precompile's per-word gas (identity 3 per word) |
-| CREATE/CREATE2 initcode (`:1297`) | `load` | the child's program code (and any code or jump-table cache keyed on it); the deployed code comes from its RETURN | **owned copy** | the 32,000 base plus EIP-3860's initcode word gas, and the memory expansion |
-| RETURN (`:1819`), REVERT (`:1829`) | `load` | `returnData`: the caller's RETURNDATA buffer, deployed contract code (state), transaction output | **owned copy** | the returning frame's own memory expansion (only written bytes are copied; the tail is zero-page views) |
-| LOG0..LOG4 data (`:1245`) | `load` | `TxLogEntry.data`: receipts and the receipts root | **owned copy** | `G_logdata`, 8 gas per byte |
-| SHA3 (`:592`) | `loadZeroPadded`, then `prefix.toArray` | the digest only (within the step) | the overlap copied into the digest input, as today's `toArray` does; the tail streamed. A zero-copy digest overload would touch `crypto/` and is not in this spec | 6 gas per word |
-| MLOAD (`:797`) | `load` → `UInt256(ByteString)` | the stack (within the step) | in-step read into the new top slot's limbs (word transfer) | — |
-| MCOPY source (`:2083`) | `load` then `store` | none | in place: (e) | — |
-| CALL output write-back (`:1615-1633`, `:1670`) | `store(outOffset, output).expand(...)` | none (writes) | written in place from the child's `returnData` (always owned: RETURN's copy, or the precompile wrapper's) | the out region's expansion |
-| Tracers | `load` | tracer output | **owned copy**, or a snapshot (h) | the trace request |
+| CALL-family input (`:1697`) | `load` (shared slice) | the child's `ExecEnv.inputData` and precompile input, for the duration of `vm.call` | **view** | nothing per byte, so no copy (R1-a) |
+| — `PreCompiledContractFail` input (`PrecompiledContracts.scala:256`) | (shared slice) | the error text, read in `VM.call`'s `finally` | **view**, read inside `vm.call` only | — |
+| — retained input: `InternalTransaction.data` | (shared slice) | `internalTxs`, only when `traceInternalTransactions` | **owned copy (A)**, at retention, before the output write-back (B4) | an opt-in tracing mode, off on import |
+| — retained input: `onCallEnter` | (shared slice) | CallTracer's `CallFrame.input` only | **view to the hook; CallTracer copies what it keeps** (B5) | the trace request |
+| Precompile output (VM wrapper, `VM.scala:118-121`) | shared (identity returns its input) | the caller's RETURNDATA; CALL output write-back on every era | **owned copy (A)** in the wrapper | the precompile's per-word gas (identity 3 per word) |
+| CREATE/CREATE2 initcode (`:1442`) | `load` | the child's program code; `create2Address`; `InternalTransaction`; `onCallEnter`; VmTracer's `frame.code`. The deployed code comes from the child's RETURN | **owned copy (A)**, on every fork of both chains (B11; forge's ruling, RP-5 §7.2) | from ETH Shanghai and ETC Spiral: EIP-3860's 2 per word and its cap (≤ 16 B/gas); CREATE2 from ETH Constantinople and ETC Agharta: 6 per word. **Before EIP-3860 nothing pays per byte** for CREATE: the bound is RP-5 §1.3 (ETC ≈ 0.27 GB per block at its sampled pre-Spiral peak, Mordor ≈ 8.7 GB at 100 Mgas). Accepted on go-ethereum and core-geth parity (`GetCopy`); that window is closed history on every live chain |
+| RETURN (`:1995`), REVERT (`:2010`) | `load` | `returnData`: the caller's RETURNDATA buffer, deployed contract code (state), transaction output | **owned copy (R)**: the frame is dead, so a view could not alias, but it would pin the whole buffer (B12). No later optimisation may turn these into views | the returning frame's own memory expansion (only written bytes are copied; the tail is zero-page views) |
+| LOG0..LOG4 data (`:1374`) | `load` | `TxLogEntry.data`: receipts and the receipts root (not the bloom, which takes the address and topics; not a state root) | **owned copy (A)** | `G_logdata`, 8 gas per byte |
+| SHA3 (`:677-678`) | `loadZeroPadded`, then `prefix.toArray` | the digest only (within the step) | the overlap copied into the digest input, as today's `toArray` does; the tail streamed. A zero-copy digest overload would touch `crypto/` and is not in this spec | 6 gas per word |
+| MLOAD (`:885`) | `load` → `UInt256(ByteString)` | the stack (within the step) | in-step read into the new top slot's limbs (word transfer) | — |
+| MCOPY source (`:2268-2270`) | `load` then `store` | none | in place: (e) | — |
+| CALL output write-back (`:1771`, then `:1779-1782` (revert) and `:1825-1827` (success)) | `store(outOffset, output).expand(...)` | none (writes) | `write` of `min(outSize, len)` bytes, **never `writePadded`**: the rest of the out region is untouched (B8; go-ethereum and core-geth `Memory.Set`). The source is the child's `returnData`, always owned (RETURN's copy, REVERT's, or the precompile wrapper's) | the out region's expansion |
+| StructLogTracer memory capture | `load(i, 32)` per word, in `onStepStart` | owned `String`s | **in-step** read of the live (pre-step) buffer | the trace request |
+| VmTracer `exMem` | `nextState.memory.load` | `VmOp.exMem`, kept to `getResult` | **owned copy (A)**, `copyOut` during `onStep` (B3) | the trace request (≤ 32 bytes) |
+| CallTracer CREATE2 initcode | `load`, expanded `Memory` discarded | the address hash | **in-step `view`**, non-expanding and guarded (B2) | — |
 
-A missed copy is a receipt-root or code-hash divergence that GT-2 cannot see, because GT-2 compares memory, not its
+A missed copy is a receipts-root or code-hash divergence that GT-2 cannot see, because GT-2 compares memory, not its
 consumers. It is caught by:
 - the escape rows M06 and M15 (data-model §9): write the region again after the escape, and the escaped bytes are
   unchanged;
@@ -530,19 +566,30 @@ A copy made where nothing pays per byte is a DoS. M15 (c) catches it: allocated 
 input size.
 
 **(d) Region reads never expand; expansion commits with the operation.**
-- Today a `load` returns a new, expanded `Memory`, and a path that fails attaches the *old* memory instead. Two
-  examples:
-  - CREATE's EIP-3860 initcode limit and its preflight out-of-gas return `state0` (`:1290-1292, :1334`);
-  - RETURNDATACOPY's overflow stores nothing (`:748`).
+- Today a `load` returns a new, expanded `Memory`, and a path that fails attaches the *old* memory instead. Examples:
+  - CREATE's EIP-3860 initcode limit (`:1427-1432`), its preflight out-of-gas (`:1412`) and its EIP-8037 shortfall
+    (`:1475-1478`) return the unexpanded memory;
+  - RETURNDATACOPY's overflow stores nothing (`:834`).
+- **These all halt their own frame**, and a halted frame's memory is never read again by consensus
+  (`ProgramState.toResult` carries none). They are trace-visible only. The consensus-visible failure cases are CALL's
+  and CREATE's outcomes in the **caller**, which goes on running (RP-5 §0, §2.2, §2.3). M10 asserts the halting rows at
+  the opcode level, and the caller-side rows through the caller's MSIZE and its next expansion.
 - In place, `copyOut`, `view` and `hashRegion` **do not change `size`**.
 - MLOAD's `loadWordInto` is the exception (forge re-check R1-d). It sets `size = max(size, offset + 32)`, as today,
   because MLOAD has no failure path after its gas check: it commits within its own step. M13 pins MSIZE after a read.
 - Every other opcode calls `expand(end)` or writes **at the point where today's code attaches the expanded memory to
   its result**:
-  - CREATE expands on every outcome after the initcode check. The comment at `:1388-1394` records why
-    (go-ethereum resizes before `opCreate`; Platåberget block 319,453 tx 3);
-  - CALL expands in and out on every outcome and writes its output only on success or revert (`:1621-1633`);
+  - CREATE: `copyOut` of the initcode before `vm.create`; `expand` only on the caller-visible outcomes, after the
+    EIP-3860 check **and the EIP-8037 shortfall check** (RP-5 B6). The comment at `:1534-1537` records why it expands
+    on failure (go-ethereum resizes before `opCreate`; Platåberget block 319,453 tx 3);
+  - CALL expands in and out on every outcome and writes its output only on success or revert (`:1771-1837`);
   - the copy opcodes write only after their checks.
+- **CALL's forwarded gas reads the pre-expansion size (RP-5 B1, Critical).** `calcStartGas` (`:1720`) recomputes the
+  memory cost from `state.memory.size` inside `exec`, and the 63/64 cap (`gasCap`) depends on it. With a mutable buffer,
+  expanding the in region before that line changes the gas the child receives. So `calcStartGas` runs before any
+  `expand` or write in the step, or takes a `size` captured at the start of `exec`. go-ethereum and core-geth fix
+  `callGasTemp` in the dynamic-gas function, before `mem.Resize`. On ETC the slip is invisible before EIP-150 (`gasCap`
+  returns the raw request) and visible from 2,500,000 (forge-1).
 - RP-5's table lists every memory-touching path, including the error paths: what `size` and which bytes each leaves
   today. Row M10 asserts them. This is FR-012's "memory left unchanged when an operation fails a check before it
   writes".
@@ -553,8 +600,11 @@ input size.
   - a Frontier CREATE whose code deposit cannot be paid: success with empty code, and memory expanded to the initcode
     region. From Homestead the same case is a failure, again with memory expanded;
   - F04's pre-EIP-150 CALL requests (2⁶⁴+5 and MaxValue), out of gas in `calcGas`: memory `size` and bytes unchanged;
-  - LOG data (M06) on a pre-Atlantis config, so that receipts with intermediate state roots carry the escaped bytes.
-    GT-3 row 10 is the consumer-side oracle.
+  - LOG data (M06) on a pre-Atlantis config: the receipts there carry intermediate state roots, and the escaped bytes
+    reach the receipts root (not the bloom, not the state root; RP-5 §7.1 row 3). GT-3 row 10 is the consumer-side
+    oracle (forge-2);
+  - B1's forwarded-gas pin from the EIP-150 era on (forge-1), and the identity precompile's write-back with an
+    overlapping out region (forge-3).
 
 **(e) MCOPY (EIP-5656).**
 - The source is read "as if an intermediate buffer was used", which is memmove semantics. `System.arraycopy` is
@@ -581,28 +631,43 @@ input size.
 - MLOAD, MSTORE and MSTORE8 transfer between the buffer and the stack's limbs with no `UInt256` and no 32-byte
   `ByteString`.
 
-**(h) The tracers' pre-step view, and what it costs.**
-- `ExecutionTracer` gains `readsPreStepMemory: Boolean = false`. StructLogTracer returns its `enableMemory`. It is
-  the only tracer that reads `prevState.memory`.
-- When a tracer that returns `true` is active, `VM.exec` installs `state.memory.snapshot()` in the `prevState` it
-  passes. That is a new `Memory` holding a copy of `[0, written)` and the same `size`; the zero tail stays lazy.
-- **Cost**: one O(written) copy per step, only under `debug_trace*` with memory capture on. StructLogTracer already
-  renders all of `size` as hex on every such step (`:56-67`), so the snapshot is cheaper than the rendering it
-  serves. No tracer, or a tracer without memory capture (the default), means no snapshot.
-- VmTracer reads `nextState.memory`, the live buffer, synchronously in `onStep`, through `copyOut`. It complies as is.
-- Rows M11 and the S0 trace goldens (with memory capture on) pin this.
+**(h) The tracers' pre-step view: no snapshot (RP-5 §3.2, B9).**
+- *(Revised at RP-5. The first design added `ExecutionTracer.readsPreStepMemory` and a `VM.exec` memory snapshot for
+  StructLogTracer's `prevState.memory`. StructLogTracer has read memory in `onStepStart` since B-026 (#2077), as
+  go-ethereum's `OnOpcode` does, and no tracer reads `prevState.memory`, so the snapshot would cost an O(written) copy
+  per traced step that nothing reads.)*
+- **No pre-step memory snapshot in `VM.exec`**, and no `readsPreStepMemory` member.
+- The rules, written in `ExecutionTracer`'s scaladoc next to the stack rules:
+  1. `onStepStart`: `state.memory` is the live buffer, which is exactly the pre-step memory. It is read-only and valid
+     during the call; a tracer renders it or `copyOut`s what it keeps before returning.
+  2. `onStep`: `nextState.memory` is the live post-step buffer, read through `copyOut` during the call. Under S4,
+     `prevState.memory` is **the same live buffer** (`before` replaces only the stack), so it is post-step and a tracer
+     must not read it.
+  3. `onCallEnter`'s `input` may be a view of the caller's buffer, valid during the call; a tracer that keeps it copies
+     it. `onCallExit`'s `output` is always owned.
+- Rule 2 is enforced by a check script in `scripts/spec021/`, like `check_tracer_no_mutator.sh`: no `prevState.memory`
+  and no `before.memory` in `M/vm/*Tracer.scala`.
+- VmTracer reads `nextState.memory` synchronously in `onStep` through `copyOut` (B3). CallTracer's CREATE2 read is a
+  guarded, non-expanding view (B2).
+- **Cost**: nothing beyond today's rendering. Row M11 and the S0 trace goldens with memory capture on pin it; M11
+  passes through `onStepStart` on today's tree and must still pass after the swap.
 
 **(i) `ProgramState`.**
 - The `memory` field keeps its type. Its meaning becomes the frame's live buffer, shared by every `copy` of the state,
   as for the stack.
-- `withMemory` stays, for installing a snapshot and for tests. Its about 20 uses in `OpCode.scala` go, because
-  writes happen in place.
+- `withMemory` stays, for tests. Its 16 uses in `OpCode.scala` go, because writes happen in place.
+- Every `copy` of a state shares the buffer, so a test that compares a state before and after `execute` compares one
+  buffer with itself unless it took `snapshot()` first (T095).
 - `equals`, `hashCode` and `toString` keep today's content semantics, materialisation-independent (row M12).
 
 ### R-11.4 Alternatives considered
 
-- **Copy-on-write snapshots** (O(1) snapshot, with a copy on the first write after it). A cheaper trace path, but it
-  adds a branch to every write on the import path. Not chosen; eager snapshots cost only when memory capture is on.
+- **Copy-on-write snapshots** (O(1) snapshot, with a copy on the first write after it). It adds a branch to every
+  write on the import path. Not chosen; and since RP-5 no tracer needs a snapshot at all ((h)).
+- **A pre-step memory snapshot for tracers** (`readsPreStepMemory`, the first S4 design). Dropped at RP-5: no tracer
+  reads `prevState.memory` ((h)).
+- **Initcode as a view before EIP-3860** (RP-5 §7 option (b)). Dropped: three retention points, one of them VmTracer's
+  `frame.code` for the frame's whole trace; the owned copy is go-ethereum's and core-geth's (RP-5 §7.2).
 - **A buffer pool across frames**, as go-ethereum does: it saves allocation per frame, but it makes every
   `ByteString` view of memory a hazard. Not chosen, since every escape copies anyway.
 - **Off-heap (`MemorySegment`) or `ByteBuffer`**: no gain over a heap `Array[Byte]` for this access pattern, and
@@ -903,9 +968,15 @@ rows 9 to 12), so that the next spec starts from numbers.
 | 11 | `ProgramState` copy and gas `BigInt`: share of interpreter allocation (R-17) | | | | | |
 | 12 | `Memory`: share of interpreter allocation (copy-on-store until S4; escaped copies after) (R-11) | | | | | |
 | 13 | GT-3 rows 1–10b: pass / fail, with the run reference (10b from S1 on) | — | Rows 1–3, 5/8, 7, 10 and 10b PASS; row 4 retired (B-654); rows 6 and 9 run once at S4's tip (user decisions 2026-12-05 and 2026-12-06: row 6, the ETC-typed legacy suite, was never run at S1, since the nightly's legacy job runs the ETH type; waived for S1). **Evidence by commit:** at b36bcddcce (jar B 0394b253…632c): row 1 nightly 46942961370 (counts equal to baseline 46714603524; legacy ETH-typed pre-Byzantium 6,817/6,817 and Byzantium..Berlin 54,497/54,497; Comprehensive 99/2 canceled, as baseline), row 2 EEST 46942967182 (26,503/0), row 3 hive 46942972721 (1,306 passed; the 2 failures were staging's B-658), row 8 P-1 A and B 2000/0, row 10 and row 10b; at 829a265177: hive 46964524636 (1,018/0 inside the time limit, B-658's tests passing). The union of the two hive runs covers the 1,143-test consensus suite (beacon). **Rows 1–3 re-run at f8781e435a** after staging's spec 032 merge (beacon's condition): nightly 47665677387, hive 47665679715, EEST 47665325397, results pending. Sign lines: see T040 | | | |
-| 14 | S4 memory differential: sequences / operations / differences / wall time | — | — | — | — | |
-| 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | | |
-| 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | | |
+| 14 | S4 memory differential: sequences / operations / differences / wall time | — | — | — | — | 10⁶ / 32,496,204 / 0 / 1,330 s on 4 cores, heap check after every op (`MemoryDifferentialFullSpec`, at a3e68f39a5) |
+| 15 | Heap: `randomStatetest94` and `static_Call1MB1024Calldepth` under the bench's 512 MB heap (pass, peak heap) | | | | not taken (the immutable class's lazy tail passed both in hive) | PASS, Berlin and Istanbul cases; heap at GC ≤ 91 MB and ≤ 78 MB, 128 MB committed (`-Xmx512m`, hive's flags; JDK 21, so `-XX:-ReduceAllocationMerges` ignored) |
+| 16 | M15 (c): allocated bytes per warm value-free CALL with 1 KiB and 1 MiB written inputs; must not depend on the input size | | | | ETH Osaka 16,513 / 15,830; ETC Olympia 15,727 / 15,357; ETC EIP-150 13,409 / 13,352 (a slice). CREATE over STOP initcode, 1 KiB / 1 MiB (48 KiB at Spiral), not gated: ETH Frontier 14,379 / 14,349; ETC Mystique 15,618 / 15,618; ETC Spiral 15,857 / 15,977 | ETH Osaka 14,650 / 14,654; ETC Olympia 14,320 / 14,344; ETC EIP-150 12,320 / 12,320: no dependence. CREATE, not gated (owned initcode, RP-5 §7.2): ETH Frontier 14,294 / 1,061,827; ETC Mystique 15,356 / 1,062,908; ETC Spiral 15,636 / 63,884 (`MemoryAllocationSpec`, VM level) |
+
+*(T097, T098, 2026-12-03, at S4's tip.)* Rows 14–16's S4 cells were measured locally. Row 16 is measured at the VM
+level by `MemoryAllocationSpec` (per-thread allocated bytes of a frame running the loop, two loop counts, the difference
+over the count difference), not by the `m15-call-input-bt.json` bench fixture T087 names: a BlockchainTest fixture needs
+a signed transaction, a genesis whose hash links to the block, and the post-state roots computed by a reference client,
+and a VM-level figure isolates the CALL. Rows 4, 6, 7, 7b and 12 at S4's tip, GT-3 (row 13) and S8 are dev-node's.
 
 *(T039, 2026-12-01.)* Row 2's run: `sbt clean coverage "testOnly UInt256Spec UInt256DifferentialSpec
 UInt256GoldenBytesSpec OpCodeEdgeRowsSpec EtcOpCodeEdgeRowsSpec -- -l DifferentialTest -l AllocationTest" coverageReport`

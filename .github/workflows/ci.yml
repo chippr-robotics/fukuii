@@ -114,6 +114,14 @@ jobs:
           scripts/spec021/test_check_tracer_no_mutator.sh
           scripts/spec021/check_tracer_no_mutator.sh
 
+      # Spec 021 S4 (T093, RP-5 B9, contracts/memory.md §4): the frame's memory is one mutable buffer, and onStep's
+      # prevState shares it with nextState, so it is post-step: no vm/*Tracer.scala may read prevState.memory (or an
+      # alias, or after importing it). Source-only, so it runs before the compile.
+      - name: Check no tracer reads the pre-step state's memory (spec 021 S4)
+        run: |
+          scripts/spec021/test_check_tracer_no_prestate_memory.sh
+          scripts/spec021/check_tracer_no_prestate_memory.sh
+
       # sbt-retry.sh runs sbt again only when it failed to download something (sbt's launcher or a dependency
       # answered 429, 5xx or a reset); a compile, format or test failure fails at once (B-417).
       # B-635: the sbt JVM logs its GC to /tmp/sbt-gc-<pid>.log (one file per JVM, so a retried run writes another;
@@ -177,7 +185,8 @@ jobs:
         timeout-minutes: 25  # Tier 1 runs ~11–15 min on GitHub runners (incl. ~1.5 min for scalanetDiscovery / test, B-416); 15 left no headroom (spec 016 S0d, #1514)
 
       # Spec 021 T028: GT-2's full differential, UInt256DifferentialFullSpec (tag DifferentialTest, >= 10^7 cases per
-      # operation against the BigInt oracle), on PRs that touch UInt256, vm/, the suite and its oracle, the allocation
+      # operation against the BigInt oracle), with S3's word-stack and S4's memory differentials (>= 10^6 sequences
+      # against vm.oracle.ImmutableMemory), on PRs that touch UInt256, vm/, the suite and its oracle, the allocation
       # budgets, or scripts/spec021/. Tiers 1 and 2 exclude the tag. PR-only: a direct push to staging is not covered
       # here, and the nightly uint256-differential job in ethereum-tests-nightly.yml is the backstop.
       - name: Detect UInt256 or vm/ changes (spec 021 GT-2)
@@ -187,7 +196,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if git diff --name-only "origin/$BASE_REF...HEAD" \
-               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^src/test/scala/com/chipprbots/ethereum/vm/WordStack|^scripts/spec021/'; then
+               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^src/test/scala/com/chipprbots/ethereum/vm/(WordStack|MemoryDifferential|SubjectMemory|oracle/)|^scripts/spec021/'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -200,7 +209,19 @@ jobs:
           sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
         env:
           FUKUII_DEV: true
-        timeout-minutes: 30  # about 8 min on 4 cores before the swap (2026-11-25)
+        timeout-minutes: 30  # about 17 min on a GitHub runner at S4 (UInt256 12, word stack 5; 2026-12-06)
+
+      # S4's memory differential in its own step, so its time is budgeted and a timeout names it: 10^6 sequences with a
+      # heap check after every operation, 22 min on 4 cores locally (1,330 s), more on a GitHub runner. In the step
+      # above it pushed GT-2 past 30 minutes (#2243).
+      - name: Memory differential full (spec 021 S4)
+        if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
+        run: |
+          set -o pipefail
+          sbt -v "testOnly com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-memory-full.log
+        env:
+          FUKUII_DEV: true
+        timeout-minutes: 50
       
       - name: Run Standard Tests (Tier 2)
         # Uninstrumented pass/fail gate: `testStandard` = compile-all + every non-Tier-3 suite (SlowTest included).
