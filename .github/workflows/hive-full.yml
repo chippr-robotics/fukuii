@@ -17,15 +17,25 @@ name: Hive · full pass
 # reported green on a workflow conclusion alone.
 #
 # Cost: 58 jobs, ~150 runner-hours per pass; legacy-cancun alone holds 111,983 tests. It is
-# therefore a RELEASE gate, not a per-push or nightly check:
-#   * label the staging -> main release PR `hive-full` (it re-runs on each push while labelled),
-#   * or workflow_dispatch before cutting a version.
+# therefore a WEEKLY check plus a manual release check, never per push or per PR. On the staging ->
+# main promotion PR of 2026-12 (#2236) it starved the required engine and smoke jobs of runners
+# for ~7.5 h, so it no longer runs on pull requests (user decision, 2026-12-06):
+#   * schedule: Saturdays 08:00 UTC, against `staging` (the code the next promotion carries).
+#     The workflow file itself is read from the default branch, so a change here takes effect
+#     on schedule only once it reaches main. A failed scheduled verdict opens an issue
+#     (labelled `automated`), as docs-link-check.yml does for its weekly run.
+#   * workflow_dispatch: optional before cutting a version; run it on the branch to test
+#     (`gh workflow run hive-full.yml --ref staging`).
+# One pass at a time: a scheduled and a manual run queue behind each other rather than run
+# together or cancel each other, because two passes at once would starve every other job.
 # Day-to-day targeted runs belong on a local hive checkout (docs/testing/hive-local.md).
 
 on:
-  pull_request:
-    types: [labeled, synchronize, reopened]
-    branches: [main, master]
+  schedule:
+    # Saturday 08:00 UTC: clear of nightly.yml and docs-link-check.yml (Sunday 00:00), the daily
+    # 02:00, 05:30 and 06:17 jobs and dependency-check.yml (Monday 09:00). A pass takes most of a
+    # day of wall time and is done before Sunday.
+    - cron: '0 8 * * 6'
   workflow_dispatch:
     inputs:
       suites:
@@ -41,22 +51,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: hive-full-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # One group for every ref and event: never two passes at once, and never cancel a running one.
+  group: hive-full
+  cancel-in-progress: false
+
+env:
+  # The fukuii ref under test: `staging` on schedule, the dispatched ref otherwise.
+  FUKUII_REF: ${{ github.event_name == 'schedule' && 'staging' || github.ref }}
 
 jobs:
   plan:
-    # On PRs only when labelled `hive-full`; a different label being added is not a trigger.
-    if: >-
-      github.event_name != 'pull_request' ||
-      (contains(github.event.pull_request.labels.*.name, 'hive-full') &&
-       (github.event.action != 'labeled' || github.event.label.name == 'hive-full'))
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
       suites: ${{ steps.m.outputs.suites }}
+      ref: ${{ steps.m.outputs.ref }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.FUKUII_REF }}
       - id: m
         env:
           SUITES: ${{ github.event.inputs.suites || 'consume-engine,consume-rlp,consensus' }}
@@ -83,6 +96,9 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"matrix={json.dumps({'include': include})}\n")
               f.write(f"suites={','.join(wanted)}\n")
+              # Pin every shard to the commit this plan was read from, so a push to the branch
+              # mid-pass cannot mix two builds into one verdict.
+              f.write(f"ref={os.popen('git rev-parse HEAD').read().strip()}\n")
           print(f"{len(include)} shards: " + ", ".join(i["name"] for i in include))
           EOF
 
@@ -112,19 +128,28 @@ jobs:
       # A shard that produced almost nothing is a broken shard, not a pass.
       min_tests: 20
       hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
+      ref: ${{ needs.plan.outputs.ref }}
 
   aggregate:
     needs: [plan, shard]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/download-artifact@v5
         with:
           pattern: hive-logs-*
           path: artifacts
       - name: Verdict per suite
-        run: python3 scripts/hive/aggregate-full.py artifacts --suites "${{ needs.plan.outputs.suites }}"
+        run: |
+          set -o pipefail
+          python3 scripts/hive/aggregate-full.py artifacts --suites "${{ needs.plan.outputs.suites }}" \
+            | tee artifacts/verdict.md
       - name: Upload failing-test lists
         if: always()
         uses: actions/upload-artifact@v6
@@ -132,3 +157,27 @@ jobs:
           name: hive-full-verdict
           path: artifacts/failing-*.txt
           retention-days: 30
+      # A scheduled run has no PR to show its result on, so a red verdict opens an issue
+      # (the docs-link-check.yml pattern). A manual dispatch is watched by whoever started it.
+      - name: Issue body
+        if: failure() && github.event_name == 'schedule'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REF: ${{ needs.plan.outputs.ref }}
+        run: |
+          {
+            echo "Weekly Hive full pass FAILED on \`staging\` at \`${REF}\`: ${RUN_URL}"
+            echo
+            echo "Failing-test lists: the \`hive-full-verdict\` artifact of that run."
+            echo
+            # An issue body is capped at 65,536 characters; the full lists are in the artifact.
+            head -c 60000 artifacts/verdict.md 2>/dev/null || echo "(the aggregate step wrote no verdict; read the run log)"
+          } > issue.md
+      - name: Create issue on failure
+        if: failure() && github.event_name == 'schedule'
+        uses: peter-evans/create-issue-from-file@v6
+        with:
+          title: Weekly Hive full pass failed
+          content-filepath: ./issue.md
+          labels: |
+            automated
