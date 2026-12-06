@@ -108,6 +108,49 @@ class ForkIdBogotaSpec extends AnyWordSpec with Matchers:
       ForkId.gatherTimestampForks(fixtureConf, genesisTimestamp = Bogota) shouldBe Nil
     }
 
+    // B-710. go-ethereum's forkid_test.go (master, checked 2026-12-06) has no Bogotá vector, and the bogota-devnet-2
+    // genesis hash is not obtainable offline, so the closest oracle is Sepolia: its Amsterdam checksum 0x6c1d9423 is
+    // go-ethereum's own vector (ForkIdSepoliaSpec), and the Python computation named above reproduces every Sepolia
+    // vector from the genesis hash to it. Bogotá is then added at devnet-2's bogotaTime, 1793288040 (research.md
+    // § 11); it is a synthetic schedule on Sepolia, not a published one.
+    "fold Bogotá after Amsterdam on Sepolia's real chain" taggedAs (UnitTest, NetworkTest) in {
+      val sepolia = blockchains.blockchains("sepolia")
+      val sepoliaGenesis =
+        ByteString(Hex.decode("25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9"))
+      val sepoliaGenesisTs = 1633267481L
+      val bogotaTs = 1793288040L
+      val withBogota = sepolia.copy(forkTimestamps = sepolia.forkTimestamps.copy(bogotaTimestamp = Some(bogotaTs)))
+      def at(ts: Long) = ForkId.create(sepoliaGenesis, sepoliaGenesisTs, withBogota)(1735372, ts)
+      at(1791294816) shouldBe ForkId(0x6c1d9423L, Some(BigInt(bogotaTs))) // go-ethereum's Amsterdam hash, Bogotá next
+      at(bogotaTs - 1) shouldBe ForkId(0x6c1d9423L, Some(BigInt(bogotaTs)))
+      at(bogotaTs) shouldBe ForkId(0x7c3c0e6eL, None)
+    }
+
+    "advertise only Bogotá on a devnet whose every earlier fork is at genesis (bogota-devnet-2's shape)" taggedAs (
+      UnitTest,
+      NetworkTest
+    ) in {
+      // chain id 7076692741, genesis time 1793284200, bogotaTime 1793288040, everything through Amsterdam at 0. Forks at
+      // or before the genesis time drop out (go-ethereum gatherForks), so the id is crc32(genesis hash), next = Bogotá.
+      val devnetGenesisTs = 1793284200L
+      val devnetBogota = 1793288040L
+      val devnet = fixtureConf.copy(forkTimestamps =
+        fixtureConf.forkTimestamps.copy(
+          cancunTimestamp = Some(0L),
+          pragueTimestamp = Some(0L),
+          osakaTimestamp = Some(0L),
+          bpo1Timestamp = None,
+          bpo2Timestamp = None,
+          amsterdamTimestamp = Some(0L),
+          bogotaTimestamp = Some(devnetBogota)
+        )
+      )
+      ForkId.gatherTimestampForks(devnet, devnetGenesisTs) shouldBe List(BigInt(devnetBogota))
+      def at(ts: Long) = ForkId.create(fixtureGenesisHash, devnetGenesisTs, devnet)(0, ts)
+      at(devnetGenesisTs) shouldBe ForkId(checksum(Nil), Some(BigInt(devnetBogota)))
+      at(devnetBogota) shouldBe ForkId(checksum(List(BigInt(devnetBogota))), None)
+    }
+
     "accept an up-to-date peer and refuse a stale one across Bogotá" taggedAs (UnitTest, NetworkTest) in {
       import ForkIdValidator.syncIoLogger
       def validate(ts: Long, remote: ForkId) =

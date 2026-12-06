@@ -30,7 +30,19 @@ object ForkId:
     BigInt("1000000000000000000") -> "Olympia"
   )
 
+  /** Block-number-only convenience: the head timestamp is fixed at 0, so no timestamp fork ever counts as passed.
+    *
+    * That is only right on a chain with no timestamp fork after genesis (ETC, Mordor). On any other config it would
+    * advertise the pre-timestamp checksum for ever, which every up-to-date peer refuses (WI-13 / #1429), so it throws
+    * there. Production code passes the head timestamp through the two-argument overload.
+    */
   def create(genesisHash: ByteString, genesisTimestamp: Long, config: BlockchainConfig)(head: BigInt): ForkId =
+    val timestampForks = gatherTimestampForks(config, genesisTimestamp)
+    require(
+      timestampForks.isEmpty,
+      s"ForkId.create(head) fixes the head timestamp at 0 but the config schedules timestamp forks " +
+        s"(${timestampForks.mkString(", ")}); use create(head, headTimestamp)"
+    )
     create(genesisHash, genesisTimestamp, config)(head, 0L)
 
   /** EIP-2124 + EIP-6122: ForkId computation with both block number and timestamp. Block-number forks are compared
