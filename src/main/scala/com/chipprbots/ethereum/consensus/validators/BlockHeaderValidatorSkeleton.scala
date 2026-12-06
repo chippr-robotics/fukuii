@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.consensus.validators
 
+import org.bouncycastle.util.encoders.Hex
+
 import com.chipprbots.ethereum.consensus.difficulty.DifficultyCalculator
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.mining.GetBlockHeaderByHash
@@ -13,6 +15,7 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostPragu
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.GasAmount
+import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.DaoForkConfig
 import com.chipprbots.ethereum.utils.NetworkType
@@ -322,10 +325,30 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       // Shanghai; consensus/ethash verifyHeader refuses any withdrawalsHash. The shape match below accepts a
       // 17/20/21-field header wherever the fee market is active, so a pre-Shanghai ETH header carrying a withdrawals
       // root reached execution (B-711). Its withdrawals are refused on the body side too (StdBlockValidator).
-      blockHeader.withdrawalsRoot match
-        case Some(root) if !blockchainConfig.isShanghaiTimestamp(blockHeader.unixTimestamp) =>
+      //
+      // The same for Cancun's fields (B-711 review W1): beacon verifyHeader, before Cancun, "invalid excessBlobGas: have
+      // %d, expected nil", then blobGasUsed, then parentBeaconRoot. And for Prague's requestsHash: go-ethereum has no
+      // header rule, but core/block_validator.go ValidateState compares a non-nil requestsHash with
+      // CalcRequestsHash(requests), and requests are nil before Prague, so only the empty-requests hash passes ("invalid
+      // requests hash (remote: %x local: %x)"). Requests are always empty before Prague, so it is checked here, with
+      // the header; BlockExecution.validateRequestsHash checks it from Prague on.
+      val ts = blockHeader.unixTimestamp
+      val cancun = blockchainConfig.isCancunTimestamp(ts)
+      (blockHeader.withdrawalsRoot, blockHeader.excessBlobGas, blockHeader.blobGasUsed) match
+        case (Some(root), _, _) if !blockchainConfig.isShanghaiTimestamp(ts) =>
           Left(UnexpectedWithdrawalsRootError(root))
-        case _ => validateEthExtraFields(blockHeader, feeMarketActive, isAmsterdam)
+        case (_, Some(excess), _) if !cancun => Left(UnexpectedCancunFieldError("excessBlobGas", excess.toString))
+        case (_, _, Some(used)) if !cancun   => Left(UnexpectedCancunFieldError("blobGasUsed", used.toString))
+        case _ =>
+          (blockHeader.parentBeaconBlockRoot, blockHeader.requestsHash) match
+            case (Some(root), _) if !cancun =>
+              Left(UnexpectedCancunFieldError("parentBeaconRoot", s"0x${Hex.toHexString(root.value.toArray)}"))
+            case (_, Some(hash)) if !blockchainConfig.isPragueTimestamp(ts) && hash != EmptyRequestsHash =>
+              Left(UnexpectedRequestsHashError(hash, EmptyRequestsHash))
+            case _ => validateEthExtraFields(blockHeader, feeMarketActive, isAmsterdam)
+
+  /** EIP-7685 `requests_hash` of no requests, sha256 of nothing (go-ethereum `CalcRequestsHash` of an empty list). */
+  private val EmptyRequestsHash = BlockExecution.computeRequestsHash(Nil)
 
   private def validateEthExtraFields(
       blockHeader: BlockHeader,

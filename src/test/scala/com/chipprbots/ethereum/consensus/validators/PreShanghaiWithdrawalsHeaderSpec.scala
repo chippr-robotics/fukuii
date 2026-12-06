@@ -10,17 +10,21 @@ import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PoSBlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderExtraFieldsError
+import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.UnexpectedCancunFieldError
+import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.UnexpectedRequestsHashError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.UnexpectedWithdrawalsRootError
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostCancun
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostPrague
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -128,6 +132,99 @@ class PreShanghaiWithdrawalsHeaderSpec
       val header = child(2000L, HefPostShanghai(_, withdrawalsRoot))
       DifficultyAgnosticValidator.validate(header, parentAt(2000L))(using etc).left.toOption.get shouldBe
         a[HeaderExtraFieldsError]
+    }
+  }
+
+  // ── B-711 review W1: Cancun's and Prague's header fields before their forks ──────────────────────────────────────
+  //
+  // go-ethereum v1.17.11 consensus/beacon verifyHeader: before Cancun, "invalid excessBlobGas: have %d, expected nil"
+  // (then blobGasUsed, then parentBeaconRoot). Before Prague, core/block_validator.go ValidateState compares a non-nil
+  // requestsHash with CalcRequestsHash of no requests: only the empty-requests hash passes.
+
+  private val CancunTs: Long = 7000L
+  private val PragueTs: Long = 9000L
+
+  private val laterForks: BlockchainConfig = config.copy(forkTimestamps =
+    ForkTimestamps(
+      shanghaiTimestamp = Some(ShanghaiTs),
+      cancunTimestamp = Some(CancunTs),
+      pragueTimestamp = Some(PragueTs)
+    )
+  )
+
+  private val beaconRoot: ByteString = Fixtures.Blocks.ValidBlock.header.parentHash.value
+  private val EmptyRequestsHash: ByteString = BlockExecution.computeRequestsHash(Nil)
+  private val otherRequestsHash: ByteString = withdrawalsRoot
+
+  private def cancunShape(baseFee: BigInt): HeaderExtraFields =
+    HefPostCancun(baseFee, withdrawalsRoot, BigInt(0), BigInt(0), beaconRoot)
+
+  private def pragueShape(requestsHash: ByteString)(baseFee: BigInt): HeaderExtraFields =
+    HefPostPrague(baseFee, withdrawalsRoot, BigInt(0), BigInt(0), beaconRoot, requestsHash)
+
+  private def validateOn(c: BlockchainConfig, header: BlockHeader) =
+    DifficultyAgnosticValidator.validate(header, parentAt(header.unixTimestamp.toLong))(using c)
+
+  "an ETH header after Shanghai and before Cancun" should {
+    "be refused when it carries the blob fields (go-ethereum: invalid excessBlobGas)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val result = validateOn(laterForks, child(6000L, cancunShape))
+      result shouldBe Left(UnexpectedCancunFieldError("excessBlobGas", "0"))
+      result.left.toOption.get.toString shouldBe "invalid excessBlobGas: have 0, expected nil"
+      PoSBlockHeaderValidator.validate(child(6000L, cancunShape), parentAt(6000L))(using laterForks) shouldBe
+        Left(UnexpectedCancunFieldError("excessBlobGas", "0"))
+    }
+
+    "be refused with the Prague shape as well" taggedAs (UnitTest, ConsensusTest) in {
+      validateOn(laterForks, child(6000L, pragueShape(EmptyRequestsHash))) shouldBe
+        Left(UnexpectedCancunFieldError("excessBlobGas", "0"))
+    }
+  }
+
+  "an ETH header after Cancun and before Prague" should {
+    "be accepted in the Cancun shape" taggedAs (UnitTest, ConsensusTest) in {
+      validateOn(laterForks, child(8000L, cancunShape)) shouldBe Right(BlockHeaderValid)
+    }
+
+    "be refused with a requests hash other than that of no requests (go-ethereum ValidateState)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val result = validateOn(laterForks, child(8000L, pragueShape(otherRequestsHash)))
+      result shouldBe Left(UnexpectedRequestsHashError(otherRequestsHash, EmptyRequestsHash))
+      result.left.toOption.get.toString should startWith("invalid requests hash (remote: ")
+    }
+
+    "be accepted with the requests hash of no requests, as go-ethereum accepts it" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      validateOn(laterForks, child(8000L, pragueShape(EmptyRequestsHash))) shouldBe Right(BlockHeaderValid)
+    }
+  }
+
+  "an ETH header from Prague on" should {
+    "be accepted in the Prague shape" taggedAs (UnitTest, ConsensusTest) in {
+      validateOn(laterForks, child(PragueTs, pragueShape(otherRequestsHash))) shouldBe Right(BlockHeaderValid)
+    }
+  }
+
+  "hive's osaka@0 shape without Cancun and Prague" should {
+    // EvmConfigPerEipFlagsSpec HiveShapes: london 0, shanghai 0, osaka 0, no cancun or prague. go-ethereum's IsCancun is
+    // false there (CancunTime nil), so its headers are the Shanghai shape, and blob fields are refused, as in geth.
+    val hiveOsaka =
+      config.copy(forkTimestamps = ForkTimestamps(shanghaiTimestamp = Some(0L), osakaTimestamp = Some(0L)))
+
+    "accept the Shanghai-shaped header the chain builds" taggedAs (UnitTest, ConsensusTest) in {
+      val header = child(2000L, HefPostShanghai(_, withdrawalsRoot))
+      validateOn(hiveOsaka, header) shouldBe Right(BlockHeaderValid)
+      PoSBlockHeaderValidator.validate(header, parentAt(2000L))(using hiveOsaka) shouldBe Right(BlockHeaderValid)
+    }
+
+    "refuse blob fields, as go-ethereum does on that config" taggedAs (UnitTest, ConsensusTest) in {
+      validateOn(hiveOsaka, child(2000L, cancunShape)) shouldBe Left(UnexpectedCancunFieldError("excessBlobGas", "0"))
     }
   }
 // scalastyle:on magic.number
