@@ -89,3 +89,10 @@ case object MaxCodeSizeExceeded extends ProgramError
   * `ProgramResult.codeDepositShortfall` records it.
   */
 case object CodeStoreOutOfGas extends ProgramError
+
+/** EIP-8141: an exceptional halt the frame-transaction rules add — a frame instruction outside a frame transaction or
+  * in the pure context, an instruction the pure context forbids, or a message call to a claim-only protocol verifier.
+  * It consumes all gas, as every exceptional halt does.
+  */
+case class FrameHalt(reason: String) extends ProgramError:
+  override def toString: String = s"FrameHalt($reason)"

@@ -100,6 +100,14 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       try
         val r =
           if !isValidCall(context) then invalidCallResult(context, Set.empty, Set.empty)
+          // EIP-8141 "Protocol Verifiers": a message call to a claim-only address halts exceptionally in the callee,
+          // whatever its code or balance; the callee consumes the forwarded gas and the value transfer is rolled back.
+          // Only a proof frame invokes a verifier, natively and never through here.
+          else if context.evmConfig.eip8141Enabled &&
+            context.recipientAddr.exists(com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers.contains)
+          then
+            invalidCallResult(context, Set.empty, Set.empty)
+              .copy(error = Some(FrameHalt("message call to a claim-only protocol verifier")), gasRemaining = 0)
           else
             val recipientAddr = context.recipientAddr.getOrElse(
               throw new IllegalArgumentException("Recipient address must be defined for message call")
@@ -167,6 +175,11 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       // The account's own code is read once: its delegation designator, if any, is both what redirects execution to
       // the target's code and the address the frame must warm (it used to be parsed from a second getCode).
       SetCodeTransaction.parseDelegation(code) match
+        // EIP-8141: a delegation to a protocol verifier resolves to empty code, as one to a precompile does.
+        case Some(target)
+            if config.eip8141Enabled && com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers
+              .contains(target) =>
+          (ByteString.empty, None, Some(target))
         case Some(target) =>
           val (targetCode, targetHash) = world.getCodeAndHash(target)
           (targetCode, targetHash, Some(target))
@@ -453,7 +466,10 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
         val stateCostFromGasLeft: BigInt = (codeDepositStateCost - result.stateGasReservoir).max(0)
 
         val maxCodeSizeExceeded = exceedsMaxContractSize(context, config, contractCode)
-        val codeStoreOutOfGas = result.gasRemaining < codeDepositExecutionCost + stateCostFromGasLeft
+        // EIP-8141: inside a frame transaction state gas comes from the frame's state pool only; a shortfall there is
+        // the same exceptional halt, and execution gas is never spent on it ("Frame gas pools").
+        val codeStoreOutOfGas = result.gasRemaining < codeDepositExecutionCost + stateCostFromGasLeft ||
+          (context.frameTx.isDefined && stateCostFromGasLeft > 0)
         // EIP-3541: Reject new contracts starting with 0xEF byte
         val startsWithEF = config.eip3541Enabled && contractCode.nonEmpty && contractCode.head == 0xef.toByte
 

@@ -32,7 +32,7 @@ trait SignedTransactionBehavior extends Matchers with ScalaCheckPropertyChecks w
           val signedTransaction = SignedTransaction.sign(tx, key, Some(chainId))
           val result = SignedTransactionWithSender(signedTransaction, Address(key))
 
-          allowedPointSigns(chainId) should contain(result.tx.signature.v)
+          allowedPointSigns(chainId) should contain(result.tx.ecdsaSignature.get.v)
           address shouldEqual result.senderAddress
       }
     }

@@ -36,10 +36,8 @@ object ProposerTxSelection:
   def effectiveTip(tx: Transaction, baseFee: BigInt): BigInt =
     Transaction.effectiveGasPrice(tx, Some(baseFee)) - baseFee
 
-  /** Blobs carried, 0 for anything but a blob transaction. */
-  def blobCount(tx: Transaction): Int = tx match
-    case b: BlobTransaction => b.blobVersionedHashes.size
-    case _                  => 0
+  /** Blobs carried: a blob transaction's, or (EIP-8141) a frame transaction's. */
+  def blobCount(tx: Transaction): Int = Transaction.blobVersionedHashes(tx).size
 
   /** Can the child block pay for this transaction at all? Base fee for everyone; the blob base fee for blob
     * transactions, which are not payable at all before Cancun (`blobBaseFee = None`).

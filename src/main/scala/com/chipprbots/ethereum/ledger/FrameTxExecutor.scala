@@ -1,0 +1,405 @@
+package com.chipprbots.ethereum.ledger
+
+import org.apache.pekko.util.ByteString
+
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
+import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.vm.BlockAccessRecorder
+import com.chipprbots.ethereum.vm.CompletedFrame
+import com.chipprbots.ethereum.vm.EvmConfig
+import com.chipprbots.ethereum.vm.FrameApproval
+import com.chipprbots.ethereum.vm.FrameJournal
+import com.chipprbots.ethereum.vm.FrameTxEnv
+import com.chipprbots.ethereum.vm.PrecompiledContracts
+import com.chipprbots.ethereum.vm.ProgramContext
+import com.chipprbots.ethereum.vm.ProtocolVerifiers
+import com.chipprbots.ethereum.vm.RevertOccurs
+
+/** The EIP-8141 frame loop (ETH Bogotá), pinned at EIPs PR-12714 @ 75fa26cc: "Behavior", "Proof Frames", "Default
+  * code", "Gas Accounting" (frame gas pools, state-gas attribution, settlement, block-level accounting) and atomic
+  * batches.
+  *
+  * Block import and block building both reach it through `BlockPreparator.executeTransactions`, so a proposer and an
+  * importer run the same code (proposer-import parity). A transaction the rules make invalid during execution — a
+  * VERIFY or PROOF frame that fails, a SENDER frame before execution approval, no payer at the end — is a `Left`, which
+  * makes an imported block invalid and drops the transaction from a block being built.
+  */
+private[ledger] object FrameTxExecutor:
+
+  /** What one frame transaction did: the block-level result and its receipt (cumulative gas still to be added). */
+  final case class Outcome(result: TxResult, payer: Address, frames: Vector[FrameReceipt])
+
+  /** The blob base fee the validator's fee-budget check uses; the two must agree. */
+  def blobBaseFeeAt(header: BlockHeader)(implicit blockchainConfig: BlockchainConfig): BigInt =
+    BlobGasUtils.getBlobGasPrice(header.excessBlobGas.getOrElse(BigInt(0)), header.unixTimestamp, blockchainConfig)
+
+  /** Everything a frame revert or an atomic-batch unroll restores. */
+  final private case class Journaled(
+      world: InMemoryWorldStateProxy,
+      warm: Set[Address],
+      warmStorage: Set[(Address, StorageKey)],
+      journal: FrameJournal,
+      refund: BigInt,
+      toDelete: Set[Address],
+      created: Set[Address],
+      receipts: Vector[FrameReceipt]
+  )
+
+  def execute(
+      preparator: BlockPreparator,
+      vm: VMImpl,
+      tx: FrameTransaction,
+      header: BlockHeader,
+      world0: InMemoryWorldStateProxy,
+      accessRecorder: Option[BlockAccessRecorder]
+  )(implicit blockchainConfig: BlockchainConfig): Either[String, Outcome] =
+    val config = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
+    if !config.eip8141Enabled then Left("frame transaction before Bogotá")
+    else executeAtBogota(preparator, vm, tx, header, world0, accessRecorder, config)
+
+  private def executeAtBogota(
+      preparator: BlockPreparator,
+      vm: VMImpl,
+      tx: FrameTransaction,
+      header: BlockHeader,
+      world0: InMemoryWorldStateProxy,
+      accessRecorder: Option[BlockAccessRecorder],
+      config: EvmConfig
+  )(implicit blockchainConfig: BlockchainConfig): Either[String, Outcome] =
+    val fees = config.feeSchedule
+    val sender = tx.sender
+    val coinbase = Address(header.beneficiary)
+    val baseFee = header.baseFee.getOrElse(BigInt(0))
+    val blobBaseFee = blobBaseFeeAt(header)
+    val sigHash = FrameTransaction.signatureHash(tx)
+    val maxCost = FrameTransaction.maxCost(tx, baseFee, blobBaseFee)
+    val gasPrice = UInt256(FrameTransaction.gasPriceAt(tx, baseFee, blobBaseFee))
+    val precompiles = PrecompiledContracts.getContracts(config, header).keySet
+    val frames = tx.frames
+    BlockAccessRecorder.account(accessRecorder, sender)
+
+    def word(b: ByteString): UInt256 = UInt256(b)
+    def padded(a: Address): UInt256 = a.toUInt256
+    // A valid transaction proves every claim, and proof frames lead, so the claim set is fixed before any other frame.
+    val claims: Set[(UInt256, UInt256, UInt256)] = frames.collect {
+      case f if f.isProof =>
+        val msg = f.data.slice(32, 64)
+        (padded(f.resolvedTarget(sender)), word(f.data.take(32)), word(if msg.forall(_ == 0) then sigHash else msg))
+    }.toSet
+    def accessCost(warm: Set[Address], a: Address): BigInt =
+      if warm.contains(a) then fees.G_warm_storage_read else fees.G_cold_account_access
+    def inBatch(i: Int): Boolean = frames(i).isAtomicBatch || (i > 0 && frames(i - 1).isAtomicBatch)
+    def batchEnd(i: Int): Int = (i until frames.size).find(j => !frames(j).isAtomicBatch).getOrElse(frames.size - 1)
+    def batchStart(i: Int): Boolean = frames(i).isAtomicBatch && (i == 0 || !frames(i - 1).isAtomicBatch)
+
+    def env(i: Int, receipts: Vector[FrameReceipt], pure: Boolean): FrameTxEnv =
+      FrameTxEnv(
+        tx,
+        sigHash,
+        i,
+        frames(i).resolvedTarget(sender),
+        claims,
+        receipts.map(r => CompletedFrame(r.status, r.executionGasUsed, r.stateGasUsed)),
+        maxCost,
+        pure
+      )
+
+    def context(
+        s: Journaled,
+        i: Int,
+        caller: Address,
+        target: Address,
+        startGas: BigInt,
+        stateGasLeft: BigInt,
+        input: ByteString,
+        value: BigInt,
+        static: Boolean,
+        pure: Boolean,
+        warm: Set[Address]
+    ): PC =
+      ProgramContext(
+        callerAddr = caller,
+        originAddr = caller,
+        recipientAddr = Some(target),
+        gasPrice = gasPrice,
+        startGas = startGas,
+        inputData = input,
+        value = UInt256(value),
+        endowment = UInt256(value),
+        // Value only ever leaves `sender` (SENDER frames). Ether moves only when the value is not zero (execution-specs
+        // `process_message`, `should_transfer_value and value != 0`; go-ethereum bogota-devnet-2 skips the zero-value
+        // transfer of a top-level frame), so a zero-value DEFAULT or SENDER frame neither debits its caller (ENTRY_POINT
+        // need not exist) nor touches its target: an existing empty target is not removed under EIP-161. A VERIFY frame
+        // keeps the touch of a STATICCALL (FRAME-TRANSACTIONS.md, "Readings").
+        doTransfer = value > 0,
+        blockHeader = header,
+        callDepth = 0,
+        world = if static && !pure then s.world.touchAccounts(target) else s.world,
+        initialAddressesToDelete = s.toDelete,
+        evmConfig = config,
+        staticCtx = static,
+        originalWorld = world0,
+        warmAddresses = warm,
+        warmStorage = if pure then Set.empty else s.warmStorage,
+        transientStorage = Map.empty, // EIP-8141: transient storage is discarded between frames
+        createdAddresses = s.created,
+        blobVersionedHashes = tx.blobVersionedHashes.map(_.value),
+        stateGasReservoir = stateGasLeft,
+        // EIP-8141 "Protocol Verifiers": "For a contract verifier, record its address and the addresses of any
+        // precompiles it actually calls." The pure context halts every other access before it is recorded (the pure
+        // gate runs ahead of EIP-7928 recording in OpCode.execute and CallOp.execute), so the one recorder serves both.
+        accessRecorder = accessRecorder,
+        frameTx = Some(env(i, s.receipts, pure)),
+        frameJournal = s.journal
+      )
+
+    // ── Proof frames ("Proof Frames", "Pure Context") ──
+    def proof(s: Journaled, i: Int, f: Frame): Either[String, FrameReceipt] =
+      val target = f.resolvedTarget(sender)
+      val access = precompiles ++ FrameTransaction.ProtocolVerifiers
+      val charge = accessCost(access, target)
+      val msg = f.data.slice(32, 64)
+      val input = f.data.take(32) ++ (if msg.forall(_ == 0) then sigHash else msg) ++ f.data.drop(64)
+      val holds =
+        if charge > f.executionLimit then false
+        else
+          val gasLeft = f.executionLimit - charge
+          ProtocolVerifiers.forAddress(target) match
+            case Some(v)                              => ProtocolVerifiers.claimHolds(v, input, gasLeft)
+            case None if precompiles.contains(target) => false
+            case None =>
+              val code = s.world.getCode(target)
+              // Empty code: the default code reverts in a proof frame. A delegation indicator halts.
+              if code.isEmpty || SetCodeTransaction.parseDelegation(code).isDefined then false
+              else
+                BlockAccessRecorder.account(accessRecorder, target)
+                val ctx =
+                  context(s, i, FrameTransaction.EntryPoint, target, gasLeft, 0, input, 0, true, true, access + target)
+                vm.run(ctx).error.isEmpty
+      if holds then Right(FrameReceipt(FrameReceipt.Success, f.executionLimit, 0, Nil))
+      else Left(s"proof frame $i: the claim does not hold")
+
+    // ── One non-proof frame ("Behavior") ──
+    // Right((state after the frame, its receipt, whether it failed)); Left: the transaction is invalid.
+    def run(s: Journaled, i: Int, f: Frame): Either[String, (Journaled, FrameReceipt, Boolean)] =
+      val target = f.resolvedTarget(sender)
+      val mode = f.mode
+      if mode != Frame.ModeDefault && mode != Frame.ModeVerify && mode != Frame.ModeSender then
+        throw new IllegalStateException(s"frame $i: mode $mode reached the frame loop; the validator admits 0..3 only")
+      val caller = if mode == Frame.ModeSender then sender else FrameTransaction.EntryPoint
+      val exec = f.executionLimit
+      val halted: (Journaled, FrameReceipt, Boolean) = (s, FrameReceipt(FrameReceipt.Failure, exec, 0, Nil), true)
+      def reverted(used: BigInt): (Journaled, FrameReceipt, Boolean) =
+        (s, FrameReceipt(FrameReceipt.Failure, used, 0, Nil), true)
+      val isVerifier = FrameTransaction.ProtocolVerifiers.contains(target)
+      lazy val code = s.world.getCode(target)
+      // EELS `resolve_delegated_code_address`: a delegation designation at a protocol verifier's address is not
+      // followed (the frame halts at the verifier whatever it holds).
+      lazy val delegation =
+        if config.eip7702Enabled && !isVerifier then SetCodeTransaction.parseDelegation(code) else None
+      val entry = accessCost(s.warm, target)
+      lazy val delegationCharge = delegation.fold(BigInt(0))(d => accessCost(s.warm + target, d))
+      lazy val creation =
+        if f.value > 0 && s.world.isAccountDead(target) then FrameTransaction.NewAccountStateGas else BigInt(0)
+      lazy val isDefaultVerify =
+        mode == Frame.ModeVerify && !isVerifier && !precompiles.contains(target) && code.isEmpty
+
+      // Frame entry in the order of execution-specs `forks/bogota` `execute_frame` and `create_evm_from_frame` (and
+      // go-ethereum bogota-devnet-2 `executeFrame`): the entry access, the VERIFY default code, the caller's balance,
+      // the new-account state charge, then the EIP-7702 delegation access, then dispatch.
+      if mode == Frame.ModeSender && !s.journal.senderApproved then
+        Left(s"frame $i: SENDER frame before execution approval")
+      else if entry > exec then Right(halted)
+      else
+        BlockAccessRecorder.account(accessRecorder, target)
+        if isDefaultVerify then
+          Right(defaultVerify(s, i, f, target, entry, f.stateLimit, s.warm + target, halted, reverted))
+        else if f.value != 0 && s.world.getBalance(caller).toBigInt < f.value then
+          // "the frame reverts, consuming the gas charged so far": the entry access only. The delegation is not
+          // resolved yet, so its target is neither charged nor recorded.
+          Right(reverted(entry))
+        else if creation > f.stateLimit then Right(halted)
+        else if entry + delegationCharge > exec then Right(halted)
+        else
+          // EIP-7928: the delegated code load is an access, recorded once its charge is paid (as for a top-level call,
+          // BlockPreparator.recordPreExecutionReads).
+          delegation.foreach(BlockAccessRecorder.account(accessRecorder, _))
+          if isVerifier then Right(halted)
+          else
+            val warm = s.warm + target ++ delegation
+            val stateLeft = f.stateLimit - creation
+            val gasLeft = exec - entry - delegationCharge
+            val ctx =
+              context(
+                s,
+                i,
+                caller,
+                target,
+                gasLeft,
+                stateLeft,
+                f.data,
+                f.value,
+                mode == Frame.ModeVerify,
+                false,
+                warm
+              )
+            Right(completed(s, f, vm.run(ctx), halted, reverted))
+
+    // "Default code", VERIFY: no execution gas of its own; the frame's only charge was the entry access.
+    def defaultVerify(
+        s: Journaled,
+        i: Int,
+        f: Frame,
+        target: Address,
+        entry: BigInt,
+        stateLeft: BigInt,
+        warm: Set[Address],
+        halted: (Journaled, FrameReceipt, Boolean),
+        reverted: BigInt => (Journaled, FrameReceipt, Boolean)
+    ): (Journaled, FrameReceipt, Boolean) =
+      val scope = f.flags & Frame.ApproveScopeMask
+      val claimed = claims.contains((padded(FrameTransaction.Secp256k1Verifier), padded(target), word(sigHash)))
+      if scope == Frame.ApproveNone || f.data.nonEmpty || !claimed then reverted(entry)
+      else
+        FrameApproval.approve(s.world, env(i, s.receipts, false), s.journal, target, UInt256(scope), stateLeft) match
+          case FrameApproval.Outcome.Approved(world, journal, left) =>
+            (
+              s.copy(world = world, warm = warm, journal = journal),
+              FrameReceipt(FrameReceipt.Success, entry, f.stateLimit - left, Nil),
+              false
+            )
+          case FrameApproval.Outcome.Reverted => reverted(entry)
+          case FrameApproval.Outcome.Halted   => halted
+
+    def completed(
+        s: Journaled,
+        f: Frame,
+        r: PR,
+        halted: (Journaled, FrameReceipt, Boolean),
+        reverted: BigInt => (Journaled, FrameReceipt, Boolean)
+    ): (Journaled, FrameReceipt, Boolean) =
+      val exec = f.executionLimit
+      r.error match
+        case None =>
+          val journal = r.frameJournal.getOrElse(s.journal)
+          // Refills this frame made against earlier frames' charges lower those receipts now.
+          val receipts = journal.crossFrameRefills.foldLeft(s.receipts) { case (rs, (o, amount)) =>
+            rs.updated(o, rs(o).copy(stateGasUsed = rs(o).stateGasUsed - amount))
+          }
+          val next = Journaled(
+            r.world,
+            r.accessedAddresses,
+            r.accessedStorageKeys,
+            journal.copy(crossFrameRefills = Map.empty),
+            s.refund + r.gasRefund,
+            r.addressesToDelete,
+            r.createdAddresses,
+            receipts
+          )
+          val receipt =
+            FrameReceipt(FrameReceipt.Success, exec - r.gasRemaining, f.stateLimit - r.stateGasReservoir, r.logs)
+          (next, receipt, false)
+        case Some(RevertOccurs) => reverted(exec - r.gasRemaining)
+        case Some(_)            => halted
+
+    // ── The loop, with atomic batches ──
+    @scala.annotation.tailrec
+    def loop(s: Journaled, i: Int, batchSnapshot: Option[Journaled]): Either[String, Journaled] =
+      if i >= frames.size then Right(s)
+      else
+        val f = frames(i)
+        if f.isProof then
+          proof(s, i, f) match
+            case Left(why) => Left(why)
+            case Right(r)  => loop(s.copy(receipts = s.receipts :+ r), i + 1, batchSnapshot)
+        else
+          val snapshot = if batchStart(i) then Some(s) else batchSnapshot
+          run(s, i, f) match
+            case Left(why)                                         => Left(why)
+            case Right((_, _, true)) if f.mode == Frame.ModeVerify => Left(s"VERIFY frame $i failed")
+            case Right((_, receipt, true)) if inBatch(i)           =>
+              // Unroll the batch: back to its start, executed frames keep status and execution gas with no logs and no
+              // state gas, the rest of the batch is skipped.
+              val snap = snapshot.getOrElse(throw new IllegalStateException("batch without a snapshot"))
+              val executed = (s.receipts.drop(snap.receipts.size) :+ receipt).map(_.copy(stateGasUsed = 0, logs = Nil))
+              val end = batchEnd(i)
+              val skipped = Vector.fill(end - i)(FrameReceipt(FrameReceipt.Skipped, 0, 0, Nil))
+              loop(snap.copy(receipts = snap.receipts ++ executed ++ skipped), end + 1, None)
+            case Right((next, receipt, _)) => loop(next.copy(receipts = next.receipts :+ receipt), i + 1, snapshot)
+
+    val start = Journaled(
+      world0,
+      precompiles + sender + coinbase,
+      Set.empty,
+      FrameJournal.Empty,
+      0,
+      Set.empty,
+      Set.empty,
+      Vector.empty
+    )
+    loop(start, 0, None).flatMap { s =>
+      s.journal.payer match
+        case None        => Left("no frame approved payment")
+        case Some(payer) => settle(preparator, tx, header, maxCost, baseFee, blobBaseFee, s, payer, accessRecorder)
+    }
+
+  end executeAtBogota
+
+  private def settle(
+      preparator: BlockPreparator,
+      tx: FrameTransaction,
+      header: BlockHeader,
+      maxCost: BigInt,
+      baseFee: BigInt,
+      blobBaseFee: BigInt,
+      s: Journaled,
+      payer: Address,
+      accessRecorder: Option[BlockAccessRecorder]
+  )(implicit blockchainConfig: BlockchainConfig): Either[String, Outcome] =
+    val frames = tx.frames
+    val coinbase = Address(header.beneficiary)
+    // ── Settlement ("Transaction settlement", "Block-level gas accounting") ──
+    val unused = frames.indices.map { k =>
+      val r = s.receipts(k)
+      (frames(k).executionLimit - r.executionGasUsed) + (frames(k).stateLimit - r.stateGasUsed)
+    }.sum
+    val gasUsedBeforeRefund = FrameTransaction.standardGasLimit(tx) - unused
+    val appliedRefund = s.refund.min(gasUsedBeforeRefund / 5)
+    val gasUsedAfterRefund = gasUsedBeforeRefund - appliedRefund
+    val txStateGas = s.receipts.map(_.stateGasUsed).sum
+    val floor = FrameTransaction.calldataFloorGas(tx)
+    val gasUsed = (gasUsedAfterRefund - txStateGas).max(floor) + txStateGas
+    val blockExecutionGas = (gasUsedBeforeRefund - txStateGas).max(floor)
+    val baseFeePaid = gasUsed * baseFee + FrameTransaction.blobGas(tx) * blobBaseFee
+    val priorityFeePaid = (tx.maxPriorityFeePerGas * gasUsed).min(maxCost - baseFeePaid)
+    val payerRefund = maxCost - baseFeePaid - priorityFeePaid
+    if payerRefund < 0 || priorityFeePaid < 0 then
+      throw new IllegalStateException(s"frame transaction settlement went negative: refund $payerRefund")
+
+    // The refund is execution-specs `create_ether` -> `modify_state`: a payer it leaves empty is removed (EIP-161 touch).
+    val paid = preparator
+      .pay(payer, UInt256(payerRefund), withTouch = true)
+      .andThen(preparator.pay(coinbase, UInt256(priorityFeePaid), withTouch = true))(s.world)
+    BlockAccessRecorder.account(accessRecorder, coinbase)
+    val world2 = preparator
+      .clearSelfDestructedAccounts(s.toDelete)
+      .andThen(preparator.deleteEmptyTouchedAccounts)
+      .andThen(InMemoryWorldStateProxy.persistState)(paid)
+    val logs = s.receipts.flatMap(_.logs)
+    Right(
+      Outcome(
+        TxResult(
+          world2,
+          gasUsed,
+          logs,
+          ByteString.empty,
+          None,
+          executionGasUsed = blockExecutionGas,
+          stateGasUsed = txStateGas,
+          maxUsedGas = gasUsedBeforeRefund.max(floor)
+        ),
+        payer,
+        s.receipts
+      )
+    )
