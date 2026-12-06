@@ -22,9 +22,10 @@ import com.chipprbots.ethereum.vm.oracle.ImmutableMemory
   *     instruction's offset through `toInt` (its low 31 bits) and an `Int` end. For offsets 2^31 - 32 .. 2^31 - 1 the
   *     end overflows and nothing is read; 2^31 reads the bytes at 0; 2^256 - 1 reads nothing. S4 moves the read to
   *     `copyOut` and must keep every byte. Changing these is a separate trace item, not S4's.
-  *   - '''B2, CallTracer's CREATE2 address''': read in `onStepStart`, before the opcode is charged. At offsets 2^31 -
-  *     1, 2^31 and 2^256 - 1 with size 32 the frame halts out of gas and creates nothing, so the callTracer output is
-  *     the root frame with its error. S4 makes the read a non-expanding `view`, guarded by the memory charge.
+  *   - '''B2, CallTracer's CREATE2 address''': S4 first made CallTracer's `onStepStart` read a non-expanding `view`,
+  *     guarded by the memory charge; since B-615 (#2233) the VM hands the tracer the address it creates, worked out
+  *     from the paid-for initcode, and CallTracer reads no memory. At offsets 2^31 - 1, 2^31 and 2^256 - 1 with size 32
+  *     the frame halts out of gas and creates nothing, so the callTracer output is the root frame with its error.
   *
   * Each frame first writes a word at 0, so the bytes at 0 are not zeros. On ETH Osaka and ETC Spiral. The goldens,
   * `spec021/vmtrace-halted-mstore.txt` and `spec021/calltracer-create2-offsets.txt`, were captured before the change.
@@ -81,7 +82,7 @@ class TracerMemoryGoldenSpec extends AnyFunSuite with Matchers:
     PinHarness.assertGolden("spec021/calltracer-create2-offsets.txt", lines.mkString("", "\n", "\n"))
   }
 
-  test("B2: the guarded read takes the initcode when the charge fits, and the address equals the created one", VMTest) {
+  test("B2: when the charge fits, the frame's `to` equals the created address", VMTest) {
     for chain <- chains do
       val init = ByteString(0x00) // STOP
       val code = program(
