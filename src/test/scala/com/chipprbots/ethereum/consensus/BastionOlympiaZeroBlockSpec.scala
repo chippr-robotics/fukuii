@@ -138,6 +138,54 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     val oracle = new Host(zeroAtOne)
     oracle.blockchainConfig.treasuryAddress shouldBe Address(0)
     val parent = oracle.genesis
+    val block = sealCases7And8(oracle)
+    val fees = (Gwei * 2 + Gwei) * 21000
+    def balance(at: Block, who: Address): BigInt =
+      oracle.blockchainReader.accountAt(at.header, who).map(_.balance.toBigInt).getOrElse(BigInt(0))
+    balance(block, Sender) shouldBe balance(parent, Sender) - fees
+    balance(block, Miner) shouldBe balance(parent, Miner) + fees + EraZeroReward
+    oracle.blockchainReader.accountAt(block.header, Payee) shouldBe None
+    oracle.blockchainReader.accountAt(block.header, Address(0)) shouldBe None
+  }
+
+  // ECIP rule 5 with the vault address fukuii ships (blockchains.conf `fukuii.olympia.treasury-address`, read by
+  // etc-chain.conf's `treasury-address`): "an implementation that carries an ECIP-1111 vault address MUST NOT create an
+  // empty account at it", and no account is credited or touched for the base fee.
+  it should "create no account at the shipped treasury address, and leave a funded one's balance and nonce alone (rule 5)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    zeroAtOneShippedTreasury.treasuryAddress shouldBe ShippedTreasury
+    ShippedTreasury shouldBe Address(Hex.decode("d6165F3aF4281037bce810621F62B43077Fb0e37"))
+
+    // absent at the fork block's parent: still absent after it
+    val absent = new Host(zeroAtOneShippedTreasury)
+    absent.blockchainReader.accountAt(absent.genesis.header, ShippedTreasury) shouldBe None
+    val block = sealCases7And8(absent)
+    absent.blockchainReader.accountAt(block.header, ShippedTreasury) shouldBe None
+    val fees = (Gwei * 2 + Gwei) * 21000
+    def balanceIn(host: Host, at: Block, who: Address): BigInt =
+      host.blockchainReader.accountAt(at.header, who).map(_.balance.toBigInt).getOrElse(BigInt(0))
+    balanceIn(absent, block, Miner) shouldBe balanceIn(absent, absent.genesis, Miner) + fees + EraZeroReward
+
+    // present, with a balance and a nonce: neither moves, and its storage and code stay as they were
+    val funded = new Host(
+      zeroAtOneShippedTreasury,
+      Map(
+        Hex.toHexString(ShippedTreasury.bytes.toArray) ->
+          GenesisAccount(None, UInt256(BigInt(123_456_789)), None, Some(UInt256(7)), None)
+      )
+    )
+    val before = funded.blockchainReader.accountAt(funded.genesis.header, ShippedTreasury).get
+    before.balance shouldBe UInt256(BigInt(123_456_789))
+    before.nonce shouldBe UInt256(BigInt(7))
+    val fundedBlock = sealCases7And8(funded)
+    funded.blockchainReader.accountAt(fundedBlock.header, ShippedTreasury) shouldBe Some(before)
+  }
+
+  /** ECIPs PR #592 cases 7 and 8 sealed in one block at Zero's fork block on `oracle`'s genesis. */
+  private def sealCases7And8(oracle: Host): Block =
+    val parent = oracle.genesis
     val txs = Seq(
       // case 7: maxFeePerGas 10 gwei, maxPriorityFeePerGas 2 gwei
       SignedTransaction.sign(
@@ -165,14 +213,7 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     val block = oracle.seal(parent, difficulty = 1000, timestamp = parent.header.unixTimestamp.toLong + 15, 0x07, txs)
     block.header.extraFields shouldBe HefPostOlympia(0)
     block.header.gasUsed shouldBe GasAmount(42000)
-    val fees = (Gwei * 2 + Gwei) * 21000
-    def balance(at: Block, who: Address): BigInt =
-      oracle.blockchainReader.accountAt(at.header, who).map(_.balance.toBigInt).getOrElse(BigInt(0))
-    balance(block, Sender) shouldBe balance(parent, Sender) - fees
-    balance(block, Miner) shouldBe balance(parent, Miner) + fees + EraZeroReward
-    oracle.blockchainReader.accountAt(block.header, Payee) shouldBe None
-    oracle.blockchainReader.accountAt(block.header, Address(0)) shouldBe None
-  }
+    block
 
   "A heavier branch from before a timestamp activation" should "replace one across it, dropping Bastion's effects" taggedAs (
     UnitTest,
@@ -271,6 +312,13 @@ object BastionOlympiaZeroBlockSpec:
   val zeroAtOne: BlockchainConfig =
     withSchedule(EtcForkSchedule(None, Some(ForkActivation.AtBlock(1)), None)).copy(treasuryAddress = Address(0))
 
+  /** The vault address ETC mainnet's conf carries (etc-chain.conf `treasury-address`). */
+  val ShippedTreasury: Address = etcAtGenesis.treasuryAddress
+
+  /** Olympia Zero alone at block 1, with the shipped treasury address left in place: ECIP rule 5. */
+  val zeroAtOneShippedTreasury: BlockchainConfig =
+    withSchedule(EtcForkSchedule(None, Some(ForkActivation.AtBlock(1)), None))
+
   private def withSchedule(schedule: EtcForkSchedule): BlockchainConfig =
     EtcForkSchedule.validate(schedule, etcAtGenesis.networkType)
     etcAtGenesis.copy(etcForkSchedule = schedule)
@@ -289,7 +337,8 @@ object BastionOlympiaZeroBlockSpec:
   /** An in-memory node on `config`, with real execution: it seals blocks by executing them, and imports blocks through
     * ConsensusAdapter as block import does.
     */
-  final class Host(config: BlockchainConfig) extends EphemBlockchainTestSetup:
+  final class Host(config: BlockchainConfig, extraAlloc: Map[String, GenesisAccount] = Map.empty)
+      extends EphemBlockchainTestSetup:
     implicit val runtime: IORuntime = IORuntime.global
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
@@ -310,7 +359,7 @@ object BastionOlympiaZeroBlockSpec:
                 GenesisAccount(None, UInt256(BigInt(10).pow(20)), None, None, None),
               Hex.toHexString(Recorder.bytes.toArray) ->
                 GenesisAccount(None, UInt256.Zero, Some(RecorderCode), None, None)
-            )
+            ) ++ extraAlloc
           )
         )
         .get

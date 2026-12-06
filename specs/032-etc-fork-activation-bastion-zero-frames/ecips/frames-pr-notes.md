@@ -15,7 +15,7 @@ Front matter: `author` stays TBD until the authors are agreed with draft 1's aut
 
 - The fork is narrowed to EIP-8141 and its requirement closure. EIP-7623, EIP-7825 and EIP-7702, which ECIP-1130
   deferred, return because EIP-8141 requires them. EIP-2935, EIP-7910, EIP-7934 and EIP-7935 stay off.
-- Activation by block number or timestamp, with the same kind as Bastion and Olympia Zero.
+- Activation by block number or timestamp; by timestamp only once its block-activated requirements are active.
 - An ETC profile of EIP-8141 (no blobs, base fee zero, the EIP-3607 waiver for type 6 only, the blob opcodes undefined,
   `EXPIRY_VERIFIER` deployment).
 - The header layout is left open with three options.
@@ -42,5 +42,5 @@ Front matter: `author` stays TBD until the authors are agreed with draft 1's aut
   is extended.
 - Header options: BAL transport on proof of work, EIP-7928's size rule, the body shape under option B, and receipt
   `cumulative_gas_used` under EIP-8037.
-- Ordering: Frames uses the same kind of activation as Bastion and Olympia Zero, following Olympia Zero's ordering
-  rule. An earlier version allowed Frames by timestamp after both by block number.
+- Ordering follows Olympia Zero's rule: a Frames timestamp may follow block-activated Bastion and Olympia Zero only
+  once both are active, at a later timestamp, and a Frames block requires both active in the same block.

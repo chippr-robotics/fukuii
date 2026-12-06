@@ -66,7 +66,7 @@ abstract class BlockGeneratorSkeleton(
       logsBloom = BloomFilter.Empty,
       difficulty = difficultyCalc.calculateDifficulty(blockNumber, blockTimestamp, parent.header),
       number = BlockNumber(blockNumber),
-      gasLimit = GasAmount(calculateGasLimit(parent.header.gasLimit.value, blockNumber)),
+      gasLimit = GasAmount(calculateGasLimit(parent.header, blockNumber, blockTimestamp)),
       gasUsed = GasAmount.Zero,
       unixTimestamp = blockTimestamp,
       extraData = blockchainConfig.daoForkConfig
@@ -219,22 +219,29 @@ abstract class BlockGeneratorSkeleton(
 
     transactionsForBlock
 
-  /** Calculates the gas limit for the next block, converging toward the target at ±1/1024 per block.
+  /** Calculates the gas limit for the block at (`blockNumber`, `blockTimestamp`) on `parent`, converging toward the
+    * target at ±1/1024 per block.
     *
-    * The target is resolved via the fork-embedded gas schedule (ForkBlockNumbers.gasLimitAdjustmentStartAt). When the
-    * schedule returns Some(target), it is authoritative — the operator's gas-limit-target config is ignored entirely
-    * for this fork era. When None, falls back to miningConfig.gasLimitTarget (existing behavior).
+    * Both inputs are judged at the template's own (number, timestamp) (spec 032 FR-005, B-706), as block import judges
+    * the header: a fork from Bastion on may activate by timestamp.
+    *   - The parent limit it moves from is import's, `BlockchainConfig.gasLimitParentFor`: scaled by the fee market's
+    *     elasticity at its activation (London's 2 on ETH; 1 on Olympia Zero), the value
+    *     `BlockHeaderValidatorSkeleton.validateGasLimit` bounds the child by (proposer-import parity, Rule 1).
+    *     go-ethereum's miner does the same (`prepareWork`: `parentGasLimit * ElasticityMultiplier` before London).
+    *   - The target is the fork schedule's, `BlockchainConfig.gasLimitTargetAt`. When it returns Some(target), it is
+    *     authoritative — the operator's gas-limit-target config is ignored entirely for this fork era. When None, falls
+    *     back to miningConfig.gasLimitTarget. A miner with a stale operator config (e.g. gas-limit-target = 8M)
+    *     therefore converges toward a fork's target from its activation without any config change.
     *
-    * This guarantees that a Fukuii miner with a stale operator config (e.g. gas-limit-target = 8M) will automatically
-    * begin converging toward the fork's target at its activation without any config change. The algorithm matches
-    * core-geth's CalcGasLimit() and besu's OlympiaTargetingGasLimitCalculator.
+    * The algorithm matches core-geth's CalcGasLimit() and besu's OlympiaTargetingGasLimitCalculator.
     */
-  protected def calculateGasLimit(parentGas: BigInt, blockNumber: BigInt)(implicit
+  protected def calculateGasLimit(parent: BlockHeader, blockNumber: BigInt, blockTimestamp: Timestamp)(implicit
       blockchainConfig: BlockchainConfig
   ): BigInt =
-    val target = blockchainConfig.forkBlockNumbers
-      .gasLimitAdjustmentStartAt(blockNumber)
+    val target = blockchainConfig
+      .gasLimitTargetAt(blockNumber, blockTimestamp)
       .getOrElse(miningConfig.gasLimitTarget)
+    val parentGas = blockchainConfig.gasLimitParentFor(parent, blockNumber, blockTimestamp).value
     // Arithmetic lives in GasLimitCalculator so the ETC miner and the ETH testing block builder
     // cannot drift apart. Target resolution stays here — it is ETC fork-schedule specific.
     GasLimitCalculator.calcGasLimit(parentGas, target)

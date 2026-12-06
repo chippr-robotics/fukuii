@@ -256,20 +256,11 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       // parent/child height relationship is still unverified and must not be assumed.
       //
       // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia Zero on ETC.
-      val feeMarketActivates = blockchainConfig.feeMarketActivatesAt(
-        parentHeader.number.value,
-        parentHeader.unixTimestamp,
-        blockHeader.number.value,
-        blockHeader.unixTimestamp
-      )
       // On an Olympia Zero chain the multiplier is 1 (spec Q4; ECIPs PR #592 rule 6): nothing scales at the fork block
-      // whatever `olympia-gas-limit-elasticity` says (BlockchainConfig.feeMarketGasLimitElasticity).
+      // whatever `olympia-gas-limit-elasticity` says (BlockchainConfig.feeMarketGasLimitElasticity). The miner reaches
+      // the same value through the same function (B-706).
       val effectiveParentGasLimit: GasAmount =
-        blockchainConfig.feeMarketGasLimitElasticity match
-          case Some(multiplier) if feeMarketActivates =>
-            // GasAmount has *(Long) and *(BigInt) but no *(Int) — widen explicitly.
-            parentHeader.gasLimit * BigInt(multiplier)
-          case _ => parentHeader.gasLimit
+        blockchainConfig.gasLimitParentFor(parentHeader, blockHeader.number.value, blockHeader.unixTimestamp)
 
       // BOTH the diff and the bound are taken from the scaled parent. Computing the divisor
       // from the raw parent would leave a 2× too-tight window at exactly the activation block.

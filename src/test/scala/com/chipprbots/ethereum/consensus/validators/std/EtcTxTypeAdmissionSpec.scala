@@ -37,7 +37,9 @@ class EtcTxTypeAdmissionSpec
     .withUpdatedForkBlocks(
       _.copy(
         homesteadBlockNumber = 0,
-        eip155BlockNumber = 0
+        eip155BlockNumber = 0,
+        // Type 1 is valid from Magneto (B-718); the Olympia Zero tests below need it active before the fork block.
+        magnetoBlockNumber = 0
       )
     )
     .copy(etcForkSchedule =
@@ -335,8 +337,8 @@ class EtcTxTypeAdmissionSpec
     OlympiaTest,
     ConsensusTest
   ) in {
-    // ETC keeps its own arm: Type-1 is not gated at block level, Type-4 waits for Frames, whatever Prague's timestamp.
-    // An ETC config with Berlin unscheduled and a Prague timestamp set answers exactly as without them.
+    // ETC keeps its own arm: Type-1 waits for Magneto (B-718, here block 0), Type-4 waits for Frames, whatever Prague's
+    // timestamp. An ETC config with Berlin unscheduled and a Prague timestamp set answers exactly as without them.
     val etc = config
       .copy(forkTimestamps = config.forkTimestamps.copy(pragueTimestamp = Some(pragueTs)))
       .withUpdatedForkBlocks(_.copy(berlinBlockNumber = Long.MaxValue))
@@ -385,4 +387,98 @@ class EtcTxTypeAdmissionSpec
       )
     onEtc(preForkHeader) shouldBe a[Left[?, ?]]
     onEtc(forkHeader) shouldBe a[Right[?, ?]]
+  }
+
+  // ── ETC: Type 1 waits for Magneto (B-718) ──────────────────────────────────────────────────────────────────────
+  //
+  // core-geth v1.12.23 signs a block's transactions with `types.MakeSigner(config, header.Number, header.Time)`
+  // (core/state_processor.go:80). Before EIP2930FBlock (Magneto) that is the EIP155Signer, whose Sender returns
+  // ErrTxTypeNotSupported for any typed transaction (core/types/transaction_signing.go:422-425): the block is invalid.
+
+  private val magnetoBlock: BigInt = BigInt(40)
+
+  private val etcMagneto: BlockchainConfig =
+    config.withUpdatedForkBlocks(_.copy(magnetoBlockNumber = magnetoBlock, berlinBlockNumber = Long.MaxValue))
+
+  private def onEtcMagneto(stx: SignedTransaction, header: BlockHeader) =
+    StdSignedTransactionValidator.validate(stx, senderAccount, header, BigInt(0), BigInt(0))(using etcMagneto)
+
+  "ETC block validation (B-718)" should "reject Type-1 one block before Magneto and accept it at Magneto" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val before = onEtcMagneto(signType1(), preForkHeader.copy(number = BlockNumber(magnetoBlock - 1)))
+    reason(before) should include("TYPE_1_TX_NOT_SUPPORTED")
+    reason(before) should include("Magneto")
+    onEtcMagneto(signType1(), preForkHeader.copy(number = BlockNumber(magnetoBlock))) shouldBe a[Right[?, ?]]
+    onEtcMagneto(signLegacy(), preForkHeader.copy(number = BlockNumber(magnetoBlock - 1))) shouldBe a[Right[?, ?]]
+  }
+
+  it should "read the block's own number, never its timestamp" taggedAs (UnitTest, ConsensusTest) in {
+    // A late timestamp does not activate a block-number fork.
+    val late = preForkHeader.copy(number = BlockNumber(magnetoBlock - 1), unixTimestamp = Timestamp(4_000_000_000L))
+    reason(onEtcMagneto(signType1(), late)) should include("TYPE_1_TX_NOT_SUPPORTED")
+  }
+
+  it should "agree with the pool's gate (TxTypeGate) at both sides of Magneto" taggedAs (UnitTest, ConsensusTest) in {
+    import com.chipprbots.ethereum.transactions.TxTypeGate
+    given BlockchainConfig = etcMagneto
+    for n <- Seq(magnetoBlock - 1, magnetoBlock) do
+      val header = preForkHeader.copy(number = BlockNumber(n))
+      val poolRefuses = TxTypeGate.inactiveFork(signType1().tx, ForkPoint.of(header)).isDefined
+      onEtcMagneto(signType1(), header).isLeft shouldBe poolRefuses
+  }
+
+  it should "accept Type-1 where only Berlin is scheduled on an ETC test conf, as EvmConfig and the pool do" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val berlinOnly =
+      config.withUpdatedForkBlocks(_.copy(magnetoBlockNumber = Long.MaxValue, berlinBlockNumber = magnetoBlock))
+    def onEtc(n: BigInt) =
+      StdSignedTransactionValidator.validate(
+        signType1(),
+        senderAccount,
+        preForkHeader.copy(number = BlockNumber(n)),
+        BigInt(0),
+        BigInt(0)
+      )(using berlinOnly)
+    reason(onEtc(magnetoBlock - 1)) should include("TYPE_1_TX_NOT_SUPPORTED")
+    onEtc(magnetoBlock) shouldBe a[Right[?, ?]]
+  }
+
+  it should "take Magneto from the shipped ETC and Mordor confs (core-geth EIP2930FBlock)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val root = com.typesafe.config.ConfigFactory.parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()
+    def shipped(name: String) = BlockchainConfig.fromRawConfig(root.getConfig(s"fukuii.blockchains.$name"))
+    // params/config_classic.go:93 and params/config_mordor.go:75 at core-geth v1.12.23.
+    for (name, magneto) <- Seq("etc" -> BigInt(13_189_133), "mordor" -> BigInt(3_985_893)) do
+      val cfg = shipped(name)
+      cfg.forkBlockNumbers.magnetoBlockNumber.min(cfg.forkBlockNumbers.berlinBlockNumber) shouldBe magneto
+      val stx = SignedTransaction.sign(
+        TransactionWithAccessList(
+          chainId = cfg.chainId.value,
+          nonce = BigInt(0),
+          gasPrice = GasPrice(1_000_000_000),
+          gasLimit = GasAmount(21000),
+          receivingAddress = Some(Address(1)),
+          value = BigInt(0),
+          payload = ByteString.empty,
+          accessList = Nil
+        ),
+        senderKeys,
+        Some(cfg.chainId.value)
+      )
+      def at(n: BigInt) =
+        StdSignedTransactionValidator.validate(
+          stx,
+          senderAccount,
+          preForkHeader.copy(number = BlockNumber(n)),
+          BigInt(0),
+          BigInt(0)
+        )(using cfg)
+      reason(at(magneto - 1)) should include("TYPE_1_TX_NOT_SUPPORTED")
+      at(magneto) shouldBe a[Right[?, ?]]
   }

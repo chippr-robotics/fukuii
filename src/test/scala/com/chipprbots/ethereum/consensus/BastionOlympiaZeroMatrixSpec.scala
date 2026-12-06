@@ -290,12 +290,14 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       InvalidOpCode(TSTORE.code)
   }
 
-  "PR #592 case 10 (SOVEREIGNTY_VAULT unset)" should "be the shipped ETC config: no treasury-address needed by Zero" taggedAs (
+  "PR #592 case 10 (SOVEREIGNTY_VAULT unset)" should "load and schedule Zero with the treasury address unset (Address(0))" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     // The block-processing half (only sender, coinbase and ommer balances change, and no TREASURY SAFETY throw,
-    // OLYMPIA SAFETY before spec 032 T060) is executed in BastionOlympiaZeroBlockSpec. Here: the config loads, with a zero treasury, and schedules Zero.
+    // OLYMPIA SAFETY before spec 032 T060) is executed in BastionOlympiaZeroBlockSpec. Here: ETC's config with its
+    // shipped treasury address replaced by Address(0) still pins the base fee and schedules Zero. The shipped address
+    // itself is rule 5, in BastionOlympiaZeroBlockSpec.
     val unset = zeroByBlock.copy(treasuryAddress = Address(0))
     unset.isPinnedZeroBaseFee shouldBe true
     unset.isFeeMarketActive(forkBlock, Timestamp(T0)) shouldBe true
@@ -325,8 +327,14 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
         headerAt(forkBlock, Timestamp(T0), HefPostOlympia(0))
           .copy(parentHash = parent.hash, gasLimit = GasAmount(gasLimit))
       withClue(s"olympia-gas-limit-elasticity = ${config.forkBlockNumbers.olympiaGasLimitElasticity}: ") {
+        // the strict bound |child - parent| < parent / 1024 = 7,812: 7,992,189 to 8,007,811 valid, one past either invalid
+        8_000_000 / 1024 shouldBe 7_812
         DifficultyAgnosticValidator.validate(child(8_000_000 + 8_000_000 / 1024 - 1), parent) shouldBe
           Right(BlockHeaderValid)
+        DifficultyAgnosticValidator.validate(child(8_007_811), parent) shouldBe Right(BlockHeaderValid)
+        DifficultyAgnosticValidator.validate(child(8_007_812), parent) shouldBe Left(HeaderGasLimitError)
+        DifficultyAgnosticValidator.validate(child(7_992_189), parent) shouldBe Right(BlockHeaderValid)
+        DifficultyAgnosticValidator.validate(child(7_992_188), parent) shouldBe Left(HeaderGasLimitError)
         DifficultyAgnosticValidator.validate(child(16_000_000), parent) shouldBe Left(HeaderGasLimitError)
       }
   }
