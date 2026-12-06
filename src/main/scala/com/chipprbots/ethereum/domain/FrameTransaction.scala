@@ -160,7 +160,23 @@ trait FrameTransactionRules:
     val g = maxGas(tx)
     baseFee + (if g == 0 then BigInt(0) else maxPriorityFee(tx, baseFee, blobBaseFee).max(0) / g)
 
-  // ── Static constraints (EIP-8141 "Constraints") ──
+  // ── Static constraints (EIP-8141 "Constraints", "Expiry Verifier Frame") ──
+
+  /** "Expiry Verifier Frame": a VERIFY frame whose `frame.target` is `EXPIRY_VERIFIER`. The frame's own `target` field,
+    * not the resolved target (go-ethereum `Frame.IsExpiryVerifier` reads it the same way).
+    */
+  def isExpiryVerifierFrame(f: Frame): Boolean = f.mode == Frame.ModeVerify && f.target.contains(ExpiryVerifier)
+
+  /** An expiry verifier frame is invalid unless `flags == 0`, `value == 0`, `limits.state == 0` and `len(data) ==
+    * EXPIRY_DATA_LENGTH`.
+    */
+  private def expiryViolation(i: Int, f: Frame): Option[String] =
+    if f.flags != 0 then Some(s"frame $i: expiry verifier frame with flags")
+    else if f.value != 0 then Some(s"frame $i: expiry verifier frame with value")
+    else if f.stateLimit != 0 then Some(s"frame $i: expiry verifier frame with state gas")
+    else if f.data.length != ExpiryDataLength then
+      Some(s"frame $i: expiry verifier frame data is ${f.data.length} bytes, not $ExpiryDataLength")
+    else None
 
   /** The first static constraint the transaction breaks, or `None`. `eip7906` admits mode 4 (spec 033 FR-003);
     * `eip8250` admits the keyed nonce form (spec 033 FR-004). Both are false until spec 033 implements them.
@@ -191,6 +207,7 @@ trait FrameTransactionRules:
       then Some(s"frame $i: invalid atomic batch")
       else if (f.isAtomicBatch || (i > 0 && frames(i - 1).isAtomicBatch)) && f.approveScope != 0 then
         Some(s"frame $i: approval scope inside an atomic batch")
+      else if isExpiryVerifierFrame(f) then expiryViolation(i, f)
       else None
 
     val nonceViolation = tx.frameNonce match
@@ -216,6 +233,9 @@ trait FrameTransactionRules:
     else
       nonceViolation
         .orElse(framesViolation)
+        .orElse(
+          Option.when(frames.count(isExpiryVerifierFrame) > 1)("more than one expiry verifier frame")
+        )
         .orElse(
           Option.when(executionReservation(tx) > TxMaxGasLimit)(
             s"intrinsic and execution gas ${executionReservation(tx)} exceed TX_MAX_GAS_LIMIT"

@@ -159,3 +159,37 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     val lateProof = base.copy(frames = Vector(f.copy(mode = Frame.ModeDefault, value = 0), proof))
     FrameTransaction.staticViolation(lateProof, eip7906 = false, eip8250 = false) shouldBe defined
   }
+
+  "an expiry verifier frame" should "be valid only with no flags, no value, no state gas and 8 bytes of data, once" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def ok(t: FrameTransaction) = FrameTransaction.staticViolation(t, eip7906 = false, eip8250 = false)
+    val expiry = Frame(
+      Frame.ModeVerify,
+      0,
+      Some(FrameTransaction.ExpiryVerifier),
+      50000,
+      0,
+      0,
+      ByteString(Hex.decode("000000006553f100"))
+    )
+    def withExpiry(fs: Frame*) = base.copy(frames = base.frames ++ fs)
+    ok(base) shouldBe None
+    ok(withExpiry(expiry)) shouldBe None
+    // EIP-8141 "Expiry Verifier Frame": each rule on its own
+    ok(withExpiry(expiry.copy(flags = Frame.ApprovePayment))).get should include("expiry verifier frame with flags")
+    ok(withExpiry(expiry.copy(stateLimit = 1))).get should include("expiry verifier frame with state gas")
+    ok(withExpiry(expiry.copy(data = expiry.data.take(7)))).get should include("data is 7 bytes")
+    ok(withExpiry(expiry.copy(data = expiry.data ++ ByteString(0)))).get should include("data is 9 bytes")
+    ok(withExpiry(expiry, expiry)).get shouldBe "more than one expiry verifier frame"
+    // Value outside SENDER is refused by the general rule first; either way the transaction is invalid.
+    ok(withExpiry(expiry.copy(value = 1))) shouldBe defined
+    // Only a VERIFY frame is an expiry verifier frame: a DEFAULT frame to the address is an ordinary frame, and a
+    // second one does not count against the limit of one.
+    val asDefault = expiry.copy(mode = Frame.ModeDefault, data = ByteString(1, 2, 3))
+    ok(withExpiry(expiry, asDefault)) shouldBe None
+    FrameTransaction.isExpiryVerifierFrame(asDefault) shouldBe false
+    // A null target resolves to the sender, never to EXPIRY_VERIFIER: the rule reads the frame's own target.
+    FrameTransaction.isExpiryVerifierFrame(expiry.copy(target = None)) shouldBe false
+  }
