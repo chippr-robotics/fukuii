@@ -139,8 +139,8 @@ Never use `forBlock()` for post-merge ETH fork logic.
 | Post-Cancun headers | `withdrawalsRoot`, `excessBlobGas`, `blobGasUsed`, `parentBeaconBlockRoot` |
 
 **Do not** apply ETC block-reward or Ethash code paths to the ETH fork.
-**Do not** redirect the base-fee to any Treasury contract (that is ETC's
-Olympia variant — ETH burns it).
+**Do not** redirect the base-fee to any Treasury contract (ETC's retired
+Olympia variant did; ETH burns it).
 
 ## Path pre-check
 
@@ -150,8 +150,8 @@ the codebase evolves quickly. If a path has moved, search for the file by name.
 ## The ETH modules
 
 - EVM: `src/main/scala/com/chipprbots/ethereum/vm/`
-  - `OsakaOpCodes` (ETH, timestamp-gated) — distinct from `OlympiaOpCodes`
-    (ETC, block-gated). Never merge their activation logic.
+  - `OsakaOpCodes` (ETH, timestamp-gated) — distinct from the ETC ladder (`SpiralOpCodes` plus the
+    `BastionOverlay` / `OlympiaZeroOverlay` tables, keyed by `EtcForkSchedule`). Never merge their activation logic.
 - Domain: `Block.scala`, `BlockHeader.scala`, `Transaction.scala` — ETH-specific
   post-Cancun fields (`withdrawalsRoot`, `excessBlobGas`, etc.)
 - **No mining module** — never touch `consensus/mining/` for ETH work (ETC only)
