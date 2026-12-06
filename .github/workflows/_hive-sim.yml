@@ -177,7 +177,8 @@ on:
           The fukuii git ref to check out and build. Empty (the default) is the commit that
           triggered the caller, as every per-push gate wants. hive-full.yml's weekly schedule
           sets `staging`: a scheduled run starts on the default branch, but the signal it is
-          for is the code the next promotion will carry.
+          for is the code the next promotion will carry. With a ref set, the sbt caches are
+          restored but never saved (no cache poisoning from the checked-out ref).
         required: false
         type: string
         default: ''
@@ -252,10 +253,28 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '25'
-          cache: 'sbt'
+          # No setup-java cache when building another ref (`inputs.ref`): its post step would SAVE a
+          # cache built from that code, which a run on the default branch could then restore
+          # (CodeQL actions/cache-poisoning). The step below restores instead.
+          cache: ${{ inputs.ref == '' && 'sbt' || '' }}
 
+      # The triggering commit (every per-push gate): restore and save, as before.
       - name: Cache Coursier / Ivy / sbt
+        if: inputs.ref == ''
         uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: sbt-${{ runner.os }}-${{ hashFiles('**/*.sbt', 'project/**') }}
+          restore-keys: sbt-${{ runner.os }}-
+
+      # Another ref (hive-full's weekly or dispatched pass): restore only, never save, so code from
+      # that ref cannot write a cache entry the default branch later trusts.
+      - name: Restore Coursier / Ivy / sbt (read-only)
+        if: inputs.ref != ''
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cache/coursier
