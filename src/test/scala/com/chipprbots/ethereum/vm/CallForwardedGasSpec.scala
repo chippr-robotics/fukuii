@@ -69,7 +69,7 @@ class CallForwardedGasSpec extends AnyFunSuite with Matchers:
       val left = StartGas - pushGas(op) - access - memCost
       request.min(config.gasCap(left)) - 2
 
-  private val capped = Seq(EthTangerineWhistle, EthBerlin, EthOsaka, EtcPostEip150, EtcAtlantis, EtcMagneto, EtcOlympia)
+  private val capped = Seq(EthTangerineWhistle, EthBerlin, EthOsaka, EtcPostEip150, EtcAtlantis, EtcMagneto, EtcBastion)
   private val uncapped = Seq(EthFrontier, EtcFrontier, EtcHomestead)
 
   private val lines = ArrayBuffer.empty[String]

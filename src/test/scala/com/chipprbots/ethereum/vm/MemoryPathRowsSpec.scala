@@ -46,7 +46,7 @@ class MemoryPathRowsSpec extends AnyFunSuite with Matchers:
   private val ff64: Seq[ByteCode] = mstore(0, Ff) ++ mstore(32, Ff)
 
   private val ethCallChains = Seq(EthFrontier, EthHomestead, EthTangerineWhistle, EthByzantium, EthBerlin, EthOsaka)
-  private val etcCallChains = Seq(EtcFrontier, EtcHomestead, EtcPostEip150, EtcAtlantis, EtcMagneto, EtcOlympia)
+  private val etcCallChains = Seq(EtcFrontier, EtcHomestead, EtcPostEip150, EtcAtlantis, EtcMagneto, EtcBastion)
   private val callChains = ethCallChains ++ Seq(EthAmsterdam) ++ etcCallChains
 
   private def hasRevert(chain: Chain): Boolean = chain.config.opCodeFor(REVERT.code).isDefined
@@ -63,7 +63,7 @@ class MemoryPathRowsSpec extends AnyFunSuite with Matchers:
   // ── M06 ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   private val logged: BigInt = pow2(255) + 0x1061
-  private val logChains = Seq(EthFrontier, EthByzantium, EthOsaka, EtcFrontier, EtcPostEip150, EtcAtlantis, EtcOlympia)
+  private val logChains = Seq(EthFrontier, EthByzantium, EthOsaka, EtcFrontier, EtcPostEip150, EtcAtlantis, EtcBastion)
 
   private def receiptsRoot(receipts: Seq[Receipt]): ByteString =
     val mpt = MerklePatriciaTrie[Int, Receipt](source = StateStorage.getReadOnlyStorage(EphemDataSource()))(using
@@ -103,7 +103,7 @@ class MemoryPathRowsSpec extends AnyFunSuite with Matchers:
   }
 
   test("M06 RETURN and REVERT data keep their bytes after the caller rewrites memory", VMTest) {
-    for chain <- Seq(EthByzantium, EthOsaka, EtcAtlantis, EtcOlympia) do
+    for chain <- Seq(EthByzantium, EthOsaka, EtcAtlantis, EtcBastion) do
       withClue(s"$chain: ") {
         for (target, expectedWord) <- Seq((Returner32, ReturnedWord), (Reverter32, RevertedWord)) do
           val code = program(
@@ -130,7 +130,7 @@ class MemoryPathRowsSpec extends AnyFunSuite with Matchers:
 
   test("M06 CREATE initcode and its deployed code keep their bytes after the creator rewrites the region", VMTest) {
     val init = initCodeDeploying(0x5b)
-    for chain <- Seq(EthFrontier, EthShanghai, EthAmsterdam, EtcFrontier, EtcPostEip150, EtcSpiral, EtcOlympia) do
+    for chain <- Seq(EthFrontier, EthShanghai, EthAmsterdam, EtcFrontier, EtcPostEip150, EtcSpiral, EtcBastion) do
       withClue(s"$chain: ") {
         val code = program(
           writeBytes(0, init),
@@ -244,7 +244,7 @@ class MemoryPathRowsSpec extends AnyFunSuite with Matchers:
   // ── M10: CREATE and CREATE2, every outcome (RP-5 §2.3, B6) ──────────────────────────────────────────────────────
 
   private val createChains = Seq(EthFrontier, EthHomestead, EthShanghai, EthAmsterdam) ++
-    Seq(EtcFrontier, EtcHomestead, EtcPostEip150, EtcAtlantis, EtcSpiral, EtcOlympia)
+    Seq(EtcFrontier, EtcHomestead, EtcPostEip150, EtcAtlantis, EtcSpiral, EtcBastion)
 
   /** Initcode written at 0x100, then CREATE over [0x100, 0x100 + 0x40): size after is 0x140. */
   private def createRow(init: ByteString, value: BigInt = 0, op: CreateOp = CREATE): ByteString =
@@ -349,13 +349,13 @@ class MemoryPathRowsSpec extends AnyFunSuite with Matchers:
     "M10 halting rows: initcode limit, preflight out of gas, RETURNDATACOPY overflow, out of gas before exec",
     VMTest
   ) {
-    for chain <- Seq(EthShanghai, EthOsaka, EthAmsterdam, EtcSpiral, EtcOlympia) do
+    for chain <- Seq(EthShanghai, EthOsaka, EthAmsterdam, EtcSpiral, EtcBastion) do
       withClue(s"$chain initcode limit: ") {
         val out =
           haltsWithMemoryUnchanged(chain, CREATE, Seq(UInt256.Zero, UInt256(0x100), UInt256(0x30000)), 10_000_000)
         out.error shouldBe Some(InitCodeSizeLimit)
       }
-    for chain <- Seq(EthFrontier, EthOsaka, EtcFrontier, EtcOlympia) do
+    for chain <- Seq(EthFrontier, EthOsaka, EtcFrontier, EtcBastion) do
       withClue(s"$chain CREATE preflight: ") {
         val out = haltsWithMemoryUnchanged(chain, CREATE, Seq(UInt256.Zero, UInt256(0x100), UInt256(0x40)), 1_000)
         out.error shouldBe Some(OutOfGas)
@@ -364,7 +364,7 @@ class MemoryPathRowsSpec extends AnyFunSuite with Matchers:
         val out = haltsWithMemoryUnchanged(chain, MSTORE, Seq(UInt256(pow2(31) - 32), UInt256(Ff)), 100_000)
         out.error shouldBe Some(OutOfGas)
       }
-    for chain <- Seq(EthByzantium, EthOsaka, EtcAtlantis, EtcOlympia) do
+    for chain <- Seq(EthByzantium, EthOsaka, EtcAtlantis, EtcBastion) do
       withClue(s"$chain RETURNDATACOPY overflow: ") {
         val out = haltsWithMemoryUnchanged(chain, RETURNDATACOPY, Seq(UInt256(0x100), UInt256(4), UInt256(7)), 100_000)
         out.error shouldBe Some(ReturnDataOverflow)
@@ -390,7 +390,7 @@ class MemoryPathRowsSpec extends AnyFunSuite with Matchers:
   // ── M13: MSIZE after each kind of expansion (also the pre-Atlantis ETC eras) ───────────────────────────────────
 
   test("M13 MSIZE after MLOAD, after a store, after CALL's out region, after a failed CALL", VMTest) {
-    for chain <- Seq(EthFrontier, EthOsaka) ++ EtcPreAtlantis ++ Seq(EtcOlympia) do
+    for chain <- Seq(EthFrontier, EthOsaka) ++ EtcPreAtlantis ++ Seq(EtcBastion) do
       withClue(s"$chain: ") {
         dumpedMsize(row("M13 MLOAD", chain, program(push4(100), Seq(MLOAD, POP), dump))) shouldBe 160
         dumpedMsize(row("M13 MSTORE8", chain, program(Seq(PUSH1, 1), push4(200), Seq(MSTORE8), dump))) shouldBe 224

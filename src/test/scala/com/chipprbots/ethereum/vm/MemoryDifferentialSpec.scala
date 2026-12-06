@@ -159,8 +159,8 @@ class MemoryDifferentialSpec extends AnyFunSuite with Matchers:
     m.size shouldBe 116 // covers the source region too, as MCOPY's load then store did
   }
 
-  test("M05 MCOPY of size 0 at offsets 2^256 - 1 expands nothing (ETH Cancun, Osaka; ETC Olympia)", VMTest) {
-    for chain <- Seq(EthCancun, EthOsaka, EtcOlympia) do
+  test("M05 MCOPY of size 0 at offsets 2^256 - 1 expands nothing (ETH Cancun, Osaka; ETC Bastion)", VMTest) {
+    for chain <- Seq(EthCancun, EthOsaka, EtcBastion) do
       withClue(s"$chain: ") {
         val code = program(Seq(PUSH1, 0), push32(pow2(256) - 1), push32(pow2(256) - 1), Seq(MCOPY), dump)
         val result = runFrame(chain, code)
@@ -204,7 +204,7 @@ class MemoryDifferentialSpec extends AnyFunSuite with Matchers:
 
   test("M14 CALLDATACOPY, CODECOPY, EXTCODECOPY past the source's end write zeros over written memory", VMTest) {
     val input = pattern(8, 0x31)
-    for chain <- Seq(EthFrontier, EthOsaka, EtcFrontier, EtcOlympia) do
+    for chain <- Seq(EthFrontier, EthOsaka, EtcFrontier, EtcBastion) do
       withClue(s"$chain: ") {
         val calldata =
           runFrame(chain, program(ff64, push4(32), push4(2), push4(0), Seq(CALLDATACOPY), dump), input = input)
@@ -222,7 +222,7 @@ class MemoryDifferentialSpec extends AnyFunSuite with Matchers:
   }
 
   test("M14 RETURNDATACOPY in range over written memory (it cannot run past its end: the overflow check)", VMTest) {
-    for chain <- Seq(EthByzantium, EthOsaka, EtcAtlantis, EtcOlympia) do
+    for chain <- Seq(EthByzantium, EthOsaka, EtcAtlantis, EtcBastion) do
       withClue(s"$chain: ") {
         val code = program(
           ff64,
@@ -242,7 +242,7 @@ class MemoryDifferentialSpec extends AnyFunSuite with Matchers:
   }
 
   test("M14 sibling (B8): a CALL returning 10 bytes into a 32-byte out region leaves bytes 10-31 unchanged", VMTest) {
-    for chain <- Seq(EthFrontier, EthByzantium, EthOsaka, EtcFrontier, EtcAtlantis, EtcOlympia) do
+    for chain <- Seq(EthFrontier, EthByzantium, EthOsaka, EtcFrontier, EtcAtlantis, EtcBastion) do
       withClue(s"$chain: ") {
         val code = program(ff64, callOp(CALL, Returner10, 0, 0, 16, 32), Seq(POP), dump)
         val r = runFrame(chain, code)

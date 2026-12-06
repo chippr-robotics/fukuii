@@ -39,7 +39,7 @@ class CallInputViewSpec extends AnyFunSuite with Matchers:
     "M15 (a) identity output is owned: RETURNDATACOPY and structLog returnData keep R after it is rewritten",
     VMTest
   ) {
-    for chain <- Seq(EthByzantium, EthOsaka, EthAmsterdam, EtcAtlantis, EtcMagneto, EtcOlympia) do
+    for chain <- Seq(EthByzantium, EthOsaka, EthAmsterdam, EtcAtlantis, EtcMagneto, EtcBastion) do
       withClue(s"$chain: ") {
         val code = program(
           mstore(0x100, R),
@@ -81,7 +81,7 @@ class CallInputViewSpec extends AnyFunSuite with Matchers:
 
   // ── (b) ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private val chainsB = Seq(EthFrontier, EthByzantium, EthOsaka, EtcFrontier, EtcPostEip150, EtcAtlantis, EtcOlympia)
+  private val chainsB = Seq(EthFrontier, EthByzantium, EthOsaka, EtcFrontier, EtcPostEip150, EtcAtlantis, EtcBastion)
 
   /** R at 0x100 (and its neighbour word), a CALL to Rewriter (returns NOT of its first input word) with the given in
     * and out regions, then R's region rewritten by the caller.

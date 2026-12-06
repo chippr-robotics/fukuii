@@ -54,7 +54,7 @@ object MemoryRowHarness:
   lazy val EtcMagneto: Chain = etc(EtcForkMatrix.Magneto)
   lazy val EtcMystique: Chain = etc(EtcForkMatrix.Mystique)
   lazy val EtcSpiral: Chain = etc(EtcForkMatrix.Spiral)
-  lazy val EtcOlympia: Chain = etc(EtcForkMatrix.Olympia)
+  lazy val EtcBastion: Chain = etc(EtcForkMatrix.BastionZero)
 
   /** The pre-Atlantis ETC eras (forge R1-b). */
   lazy val EtcPreAtlantis: Seq[Chain] = Seq(EtcFrontier, EtcHomestead, EtcPostEip150)

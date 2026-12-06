@@ -202,7 +202,7 @@ class MemoryAllocationSpec extends AnyFunSuite:
     AllocationTest
   ) {
     assumeMeasurable()
-    for chain <- Seq(EthOsaka, EtcOlympia, EtcPostEip150) do
+    for chain <- Seq(EthOsaka, EtcBastion, EtcPostEip150) do
       val (small, large) = perIterationPair(chain, (1024, MiB), callLoop, 50_000_000, 200, 1200)
       info(f"M15 (c) $chain: $small%.1f bytes per CALL with a 1 KiB input, $large%.1f with 1 MiB")
       // not vacuous: a CALL builds a frame, a context and a result, so a figure near zero means the harness is blind

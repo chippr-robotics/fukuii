@@ -43,7 +43,7 @@ class TracerPreStepMemorySpec extends AnyFunSuite with Matchers:
 
   private val pre: Seq[ByteCode] = mstore(0, P)
 
-  private val chains = Seq(EthOsaka, EtcAtlantis, EtcOlympia)
+  private val chains = Seq(EthOsaka, EtcAtlantis, EtcBastion)
 
   test("M11 MSTORE and MSTORE8: the step shows the memory before the write", VMTest) {
     for chain <- chains do
@@ -93,8 +93,8 @@ class TracerPreStepMemorySpec extends AnyFunSuite with Matchers:
       }
   }
 
-  test("M11 MCOPY: the step shows the memory before the copy (ETH Osaka, ETC Olympia), and F05's vectors", VMTest) {
-    for chain <- Seq(EthOsaka, EtcOlympia) do
+  test("M11 MCOPY: the step shows the memory before the copy (ETH Osaka, ETC Bastion), and F05's vectors", VMTest) {
+    for chain <- Seq(EthOsaka, EtcBastion) do
       withClue(s"$chain: ") {
         val (at, after) =
           around(steps(chain, program(pre, push4(32) ++ push4(0) ++ push4(32) :+ MCOPY, Seq(STOP))), "MCOPY")
