@@ -1,21 +1,16 @@
 package com.chipprbots.ethereum.testmode
 
-import org.apache.pekko.util.ByteString
-
 import com.chipprbots.ethereum.consensus.mining.Mining
-import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
-import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.jsonrpc.BaseBlockResponse
-import com.chipprbots.ethereum.jsonrpc.BaseTransactionResponse
 import com.chipprbots.ethereum.jsonrpc.BlockResponse
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.BlockByBlockHashResponse
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.BlockByNumberResponse
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.ServiceResponse
-import com.chipprbots.ethereum.jsonrpc.TransactionData
 import com.chipprbots.ethereum.ledger.BlockQueue
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.*
@@ -77,51 +72,18 @@ class TestEthBlockServiceWrapper(
     .getBlockByNumber(request)
     .map(_.map(response => BlockByNumberResponse(response.blockResponse.map(withTotalDifficulty))))
 
-  /** The block with `totalDifficulty` emitted, whatever the network type. */
+  /** The block with `totalDifficulty` emitted, whatever the network type, and always a quantity: retesteth reads it as
+    * a string and refuses null. A block with no stored chain weight (the pending block) gets its parent's total
+    * difficulty plus its own difficulty, as import would store it; with no parent weight either, its own difficulty.
+    */
   private def withTotalDifficulty(response: BaseBlockResponse): BaseBlockResponse = response match
-    case block: BlockResponse => block.copy(emitTotalDifficulty = true)
-    case other                => other
-
-final case class EthTransactionResponse(
-    hash: ByteString,
-    nonce: BigInt,
-    blockHash: Option[ByteString],
-    blockNumber: Option[BigInt],
-    transactionIndex: Option[BigInt],
-    from: Option[ByteString],
-    to: Option[ByteString],
-    value: BigInt,
-    gasPrice: BigInt,
-    gas: BigInt,
-    input: ByteString,
-    r: BigInt,
-    s: BigInt,
-    v: BigInt
-) extends BaseTransactionResponse
-
-object EthTransactionResponse:
-
-  def apply(tx: TransactionData)(using blockchainConfig: BlockchainConfig): EthTransactionResponse =
-    EthTransactionResponse(tx.stx, tx.blockHeader, tx.transactionIndex)
-
-  def apply(
-      stx: SignedTransaction,
-      blockHeader: Option[BlockHeader] = None,
-      transactionIndex: Option[Int] = None
-  )(using blockchainConfig: BlockchainConfig): EthTransactionResponse =
-    EthTransactionResponse(
-      hash = stx.hash.value,
-      nonce = stx.tx.nonce,
-      blockHash = blockHeader.map(_.hash.value),
-      blockNumber = blockHeader.map(_.number.value),
-      transactionIndex = transactionIndex.map(txIndex => BigInt(txIndex)),
-      from = SignedTransaction.getSender(stx).map(_.bytes),
-      to = stx.tx.receivingAddress.map(_.bytes),
-      value = stx.tx.value,
-      gasPrice = stx.tx.gasPrice.value,
-      gas = stx.tx.gasLimit.value,
-      input = stx.tx.payload,
-      r = stx.signature.r,
-      s = stx.signature.s,
-      v = stx.signature.v
-    )
+    case block: BlockResponse =>
+      val td = block.totalDifficulty.getOrElse {
+        val parentTd = blockchainReader
+          .getChainWeightByHash(BlockHash(block.parentHash))
+          .map(_.totalDifficulty.value)
+          .getOrElse(BigInt(0))
+        parentTd + block.difficulty
+      }
+      block.copy(totalDifficulty = Some(td), emitTotalDifficulty = true)
+    case other => other

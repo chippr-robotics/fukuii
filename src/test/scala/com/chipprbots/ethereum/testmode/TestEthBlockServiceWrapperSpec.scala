@@ -119,6 +119,23 @@ class TestEthBlockServiceWrapperSpec
       .get shouldBe a[JsonRpcError]
   )
 
+  it should "give a block with no stored chain weight a total difficulty, never null (retesteth reads a string)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    val unweighted: Block = Block(Fixtures.Blocks.DaoForkBlock.header, Fixtures.Blocks.DaoForkBlock.body)
+    blockchainWriter.storeBlock(unweighted).commit()
+    val json: JValue = EthBlocksJsonMethodsImplicits.eth_getBlockByHash.encodeJson(
+      testModeService
+        .getByBlockHash(BlockByBlockHashRequest(unweighted.header.hash.value, fullTxs = false))
+        .unsafeRunSync()
+        .toOption
+        .get
+    )
+    // No parent weight is stored either: its own difficulty.
+    (json \ "totalDifficulty") shouldBe encodeAsHex(unweighted.header.difficulty.value)
+  )
+
   "the standard ETH-family read path" should "still omit totalDifficulty (execution-apis)" taggedAs (
     UnitTest,
     RPCTest
