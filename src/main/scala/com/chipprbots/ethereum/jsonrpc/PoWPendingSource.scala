@@ -205,10 +205,11 @@ final class PoWPendingSource(
   private def pushesWork: Boolean = ethash.config.generic.notifyUrls.nonEmpty && etherbase.isDefined
 
   /** The etherbase the node gives work for: the one an operator set, in `mining.coinbase` or by `miner_setEtherbase`
-    * ([[CoinbaseProvider.ownBlocksEtherbase]]), whether or not the built-in miner runs. None: no etherbase is set (the
-    * shipped default counts as none), and core-geth refuses to give work ("Refusing to mine without etherbase").
+    * ([[CoinbaseProvider.workEtherbase]]), whether or not the built-in miner runs. None: no etherbase is set (the
+    * shipped default and the zero address count as none), and core-geth refuses to give work ("Refusing to mine without
+    * etherbase").
     */
-  def etherbase: Option[Address] = coinbaseProvider.ownBlocksEtherbase(miningEnabled = false)
+  def etherbase: Option[Address] = coinbaseProvider.workEtherbase
 
   // whether the node pushed its work when it started, or when an etherbase was last set: that beginning is the start of
   // a worker for the miners that only listen to the notify URLs (B-688)
