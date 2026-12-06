@@ -68,7 +68,11 @@ case class ProgramResult[W <: WorldStateProxy[W, S], S <: Storage[S]](
       * a top-level contract-creation result ever carries it, as only go-ethereum's top-level message result carries the
       * error (`stateTransition.executeCreate` returns it as `vmerr`, with the gas and the state kept).
       */
-    codeDepositShortfall: Boolean = false
+    codeDepositShortfall: Boolean = false,
+    /** EIP-8141: the frame journal as a SUCCESSFUL call frame of a frame transaction leaves it; `None` means unchanged
+      * (every failed call, every precompile, every other transaction).
+      */
+    frameJournal: Option[FrameJournal] = None
 ):
 
   /** Roll this frame's state gas back to its baseline. See `ProgramState.restoreStateGasToBaseline`; this is the same

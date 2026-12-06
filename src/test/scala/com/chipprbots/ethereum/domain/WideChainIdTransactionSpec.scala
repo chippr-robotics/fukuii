@@ -45,7 +45,7 @@ class WideChainIdTransactionSpec extends AnyFlatSpec with Matchers:
       )
       val stx = SignedTransaction.sign(tx, signingKey, Some(WideChainId))
 
-      stx.signature.v should (equal(WideChainId * 2 + 35).or(equal(WideChainId * 2 + 36)))
+      stx.ecdsaSignature.get.v should (equal(WideChainId * 2 + 35).or(equal(WideChainId * 2 + 36)))
 
       val decoded = stx.toBytes.toSignedTransaction
       decoded shouldBe stx

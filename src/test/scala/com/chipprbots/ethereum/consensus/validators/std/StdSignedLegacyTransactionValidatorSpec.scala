@@ -139,28 +139,29 @@ class StdSignedLegacyTransactionValidatorSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "report as syntactic invalid a tx with long s" taggedAs (UnitTest, ConsensusTest) in {
-    val signatureWithInvalidS = signedTxBeforeHomestead.signature.copy(s =
-      new BigInteger(1, (0 until ECDSASignature.SLength + 1).map(_ => 1.toByte).toArray)
-    )
-    val signedTxWithInvalidSignatureLength = signedTxBeforeHomestead.copy(signature = signatureWithInvalidS)
+    val signatureWithInvalidS = signedTxBeforeHomestead.ecdsaSignature.get
+      .copy(s = new BigInteger(1, (0 until ECDSASignature.SLength + 1).map(_ => 1.toByte).toArray))
+    val signedTxWithInvalidSignatureLength =
+      signedTxBeforeHomestead.copy(signature = TxSignature.Ecdsa(signatureWithInvalidS))
     validateStx(signedTxWithInvalidSignatureLength, fromBeforeHomestead = true) match
       case Left(_: TransactionSyntaxError) => succeed
       case _                               => fail()
   }
 
   it should "report as syntactic invalid a tx with long r" taggedAs (UnitTest, ConsensusTest) in {
-    val signatureWithInvalidR = signedTxBeforeHomestead.signature.copy(r =
-      new BigInteger(1, (0 until ECDSASignature.RLength + 1).map(_ => 1.toByte).toArray)
-    )
-    val signedTxWithInvalidSignatureLength = signedTxBeforeHomestead.copy(signature = signatureWithInvalidR)
+    val signatureWithInvalidR = signedTxBeforeHomestead.ecdsaSignature.get
+      .copy(r = new BigInteger(1, (0 until ECDSASignature.RLength + 1).map(_ => 1.toByte).toArray))
+    val signedTxWithInvalidSignatureLength =
+      signedTxBeforeHomestead.copy(signature = TxSignature.Ecdsa(signatureWithInvalidR))
     validateStx(signedTxWithInvalidSignatureLength, fromBeforeHomestead = true) match
       case Left(_: TransactionSyntaxError) => succeed
       case _                               => fail()
   }
 
   it should "report a tx with invalid r as having invalid signature" taggedAs (UnitTest, ConsensusTest) in {
-    val signatureWithInvalidR = signedTxBeforeHomestead.signature.copy(r = new BigInteger("0"))
-    val signedTxWithInvalidSignatureRandom = signedTxAfterHomestead.copy(signature = signatureWithInvalidR)
+    val signatureWithInvalidR = signedTxBeforeHomestead.ecdsaSignature.get.copy(r = new BigInteger("0"))
+    val signedTxWithInvalidSignatureRandom =
+      signedTxAfterHomestead.copy(signature = TxSignature.Ecdsa(signatureWithInvalidR))
     validateStx(signedTxWithInvalidSignatureRandom, fromBeforeHomestead = false) match
       case Left(TransactionSignatureError) => succeed
       case _                               => fail()
@@ -168,8 +169,8 @@ class StdSignedLegacyTransactionValidatorSpec extends AnyFlatSpec with Matchers:
 
   it should "report a tx with invalid s as having invalid signature" taggedAs (UnitTest, ConsensusTest) in {
     val signatureWithInvalidS =
-      signedTxAfterHomestead.signature.copy(s = (StdSignedTransactionValidator.secp256k1n / 2 + 1).bigInteger)
-    val signedTxWithInvalidSignature = signedTxAfterHomestead.copy(signature = signatureWithInvalidS)
+      signedTxAfterHomestead.ecdsaSignature.get.copy(s = (StdSignedTransactionValidator.secp256k1n / 2 + 1).bigInteger)
+    val signedTxWithInvalidSignature = signedTxAfterHomestead.copy(signature = TxSignature.Ecdsa(signatureWithInvalidS))
     validateStx(signedTxWithInvalidSignature, fromBeforeHomestead = false) match
       case Left(TransactionSignatureError) => succeed
       case _                               => fail()

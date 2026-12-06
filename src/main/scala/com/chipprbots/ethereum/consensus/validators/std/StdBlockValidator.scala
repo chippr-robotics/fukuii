@@ -6,13 +6,13 @@ import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.pow.blocks.OmmersSeqEnc
 import com.chipprbots.ethereum.consensus.validators.BlockValidator
 import com.chipprbots.ethereum.crypto.*
-import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SignedTransaction
+import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.Withdrawal
 import com.chipprbots.ethereum.domain.Withdrawal.WithdrawalEnc
 import com.chipprbots.ethereum.domain.Withdrawal.toWithdrawal
@@ -181,11 +181,8 @@ object StdBlockValidator extends BlockValidator:
     * the signed-transaction validator), so both arms are inert there.
     */
   private def validateBlobGasUsed(block: Block): Either[BlockError, BlockValid] =
-    val blobs = block.body.transactionList.iterator.map { stx =>
-      stx.tx match
-        case bt: BlobTransaction => bt.blobVersionedHashes.size
-        case _                   => 0
-    }.sum
+    // Type 3 and, from Bogota, type 6 (EIP-8141 "Blob handling"): Transaction.blobVersionedHashes covers both.
+    val blobs = block.body.transactionList.iterator.map(stx => Transaction.blobVersionedHashes(stx.tx).size).sum
     block.header.blobGasUsed match
       case Some(headerBlobGasUsed) =>
         val computed = BigInt(blobs) * BlobGasUtils.GAS_PER_BLOB

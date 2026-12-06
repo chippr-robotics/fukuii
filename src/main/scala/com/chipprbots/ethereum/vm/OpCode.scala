@@ -210,6 +210,11 @@ object OpCodes:
     */
   val AmsterdamOpCodes: List[OpCode] = List(SLOTNUM, DUPN, SWAPN, EXCHANGE) ++ OsakaOpCodes
 
+  /** ETH Bogotá: Amsterdam + EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4). Reached only through the
+    * Bogotá overlay of the timestamp cascade.
+    */
+  val BogotaOpCodes: List[OpCode] = FrameOpCodes.All ++ AmsterdamOpCodes
+
 object OpCode:
 
   /** Zero gas, as one shared value: the default state-gas delta and the variable gas of a constant-gas instruction are
@@ -340,6 +345,10 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     // `availableInContext` is only consulted inside a static frame: outside one it is true for every instruction (see
     // its contract below), and asking costs a virtual call and a function application per instruction.
     if state.staticCtx && !availableInContext(state) then state.withError(OpCodeNotAvailableInStaticContext(code))
+    // EIP-8141 "Pure Context": a contract verifier in a proof frame runs static, so this is asked inside a static frame
+    // only, and only while a proof frame runs.
+    else if state.staticCtx && FrameOpCodes.inPureContext(state) && FrameOpCodes.pureForbids(this, state) then
+      state.withError(FrameHalt(s"instruction 0x${(code & 0xff).toHexString} in the pure context"))
     else if state.stack.size < delta then state.withError(stackUnderflow(state.stack))
     else if state.stack.size - delta + alpha > state.stack.maxSize then state.withError(stackOverflow(state.stack))
     else
@@ -362,12 +371,19 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
         // restored on that arm only. Armed only here and only when the delta is positive: SSTORE and SELFDESTRUCT
         // from Amsterdam; never on ETC, whose delta is zero in every era (F07).
         if stateGas.signum > 0 then state.stack.checkpoint(delta)
+        // EIP-8141: the slot a state charge or refill is attributed to is read from the operands BEFORE `exec`
+        // consumes them in place (spec 021 S3, Rule P). Asked only when there is a delta and a frame transaction
+        // runs, so the non-frame path pays nothing.
+        val frameSlot: Option[(Address, BigInt)] =
+          if stateGas.signum != 0 && state.env.frameTx.isDefined then stateGasSlot(state) else None
         val executed = execAndSpendGas(state, gas)
         // signum, not `== 0` / `< 0`: comparing a BigInt with an Int literal boxes the literal and goes through
         // BoxesRunTime's numeric equality on every instruction. Same outcomes.
         if stateGas.signum == 0 then executed
-        else if stateGas.signum < 0 then executed.refillStateGas(-stateGas)
-        else if executed.stateGasShortfall(stateGas) > executed.gas then
+        else if stateGas.signum < 0 then
+          if executed.env.frameTx.isEmpty then executed.refillStateGas(-stateGas)
+          else executed.refillFrameStateGas(-stateGas, frameSlot)
+        else if executed.cannotFundStateGas(stateGas, executed.gas) then
           // A state charge that cannot be met is an EXCEPTIONAL HALT, not a partial charge. This is the
           // measured `tx-emit-*` case: the execution component is affordable, GAS_STORAGE_SET is not, and
           // the transaction consumes its whole limit having written nothing.
@@ -377,7 +393,8 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
           // The charge is met: the checkpoint this step armed is not needed (beacon B3). Disarmed here so that no
           // later rollback can restore it.
           state.stack.clearCheckpoint()
-          executed.chargeStateGas(stateGas)
+          if executed.env.frameTx.isEmpty then executed.chargeStateGas(stateGas)
+          else executed.chargeFrameStateGas(stateGas, frameSlot)
 
   /** The stack is shallower than the `delta` items this instruction pops: go-ethereum's `ErrStackUnderflow{stackLen,
     * required: minStack}` (core/vm/interpreter.go:204-205), `minStack` being the pops.
@@ -409,6 +426,15 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
       @unused state: ProgramState[W, S]
   ): BigInt =
     OpCode.NoGas
+
+  /** EIP-8141 "State-gas attribution and refills": the storage slot whose outstanding charge `stateGasDelta` makes or
+    * refills, read from the state BEFORE execution. Only SSTORE has one; asked only inside a frame transaction. Rule P
+    * (spec 021 word-stack.md §1): an override reads the stack with the peek accessors only; `execute` asks it before
+    * `exec` consumes the operands.
+    */
+  protected[vm] def stateGasSlot[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      @unused state: ProgramState[W, S]
+  ): Option[(Address, BigInt)] = None
 
   /** EIP-7928 "Gas Validation Before State Access": the reads this instruction makes when its full charge is not
     * affordable but the part execution-specs checks BEFORE touching state is.
@@ -1086,6 +1112,11 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       else if originalValue == 0 && currentValue != 0 && newValue.isZero then -AmsterdamGas.GasStorageSet
       else BigInt(0)
 
+  override protected[vm] def stateGasSlot[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): Option[(Address, BigInt)] =
+    Some((state.ownAddress, state.stack.peek(0).toBigInt))
+
   private def amsterdamFreeVarGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
       key: BigInt,
@@ -1476,8 +1507,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
             BlockAccessRecorder.account(state0.env.accessRecorder, destination)
             if world1.isAccountDead(destination) then AmsterdamGas.GasNewAccount else BigInt(0)
 
-      val stateGasShortfall = (newAccountStateGas - state0.stateGasReservoir).max(0)
-      if stateGasShortfall > availableGas then
+      if state0.cannotFundStateGas(newAccountStateGas, availableGas) then
         // EIP-8037: "a failed charge exceptionally halts the creating frame — exactly as for CALL*". The op's cost,
         // which execute put on state0, stays on the halted state for a tracer (B-026).
         state0.copy(gas = 0).withError(OutOfGas)
@@ -1517,7 +1547,9 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
           evmStateGasUsed = state.evmStateGasUsed,
           // EIP-7928: the create frame records into the same index's recorder, whatever its outcome.
           accessRecorder = state.env.accessRecorder,
-          blobBaseFeeOverride = state.env.blobBaseFeeOverride
+          blobBaseFeeOverride = state.env.blobBaseFeeOverride,
+          frameTx = state.env.frameTx,
+          frameJournal = state.frameJournal
         )
 
         val (result, newAddress) = this match
@@ -1574,7 +1606,10 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
               .withReturnData(ByteString.empty)
               .addAccessedStorageKeys(result.accessedStorageKeys)
               .addAccessedAddresses(result.accessedAddresses + newAddress)
-              .copy(transientStorage = result.transientStorage)
+              .copy(
+                transientStorage = result.transientStorage,
+                frameJournal = result.frameJournal.getOrElse(state.frameJournal)
+              )
               .step()
 
   override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
@@ -1658,6 +1693,9 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
 
   override def execute[S <: Storage[S], W <: WorldStateProxy[W, S]](state0: ProgramState[W, S]): ProgramState[W, S] =
     if !availableInContext(state0) then state0.withError(OpCodeNotAvailableInStaticContext(code.toByte))
+    // EIP-8141 "Pure Context": CALL, CALLCODE and DELEGATECALL halt; STATICCALL only reaches an active precompile.
+    else if state0.staticCtx && FrameOpCodes.inPureContext(state0) && FrameOpCodes.pureForbids(this, state0) then
+      state0.withError(FrameHalt(s"instruction 0x${(code & 0xff).toHexString} in the pure context"))
     else if state0.stack.size < delta then state0.withError(stackUnderflow(state0.stack))
     else if state0.stack.size - delta + alpha > state0.stack.maxSize then state0.withError(stackOverflow(state0.stack))
     else
@@ -1676,7 +1714,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
         //
         // Only evaluated when there is a state charge. With none (every ETC and pre-Amsterdam CALL) the old
         // condition, `0 > state0.gas - executionCost`, was false by the check above, so skipping it is the same.
-        if stateGas.signum > 0 && state0.stateGasShortfall(stateGas) > state0.gas - ownExecutionCost(state0) then
+        if stateGas.signum > 0 && state0.cannotFundStateGas(stateGas, state0.gas - ownExecutionCost(state0)) then
           // EIP-8037: a failed state charge exceptionally halts the calling frame.
           state0.copy(gas = 0, opcodeGasCost = executionCost).withError(OutOfGas)
         else
@@ -1768,7 +1806,9 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       evmStateGasUsed = state.evmStateGasUsed,
       // EIP-7928: the child records into the same index's recorder, whatever its outcome.
       accessRecorder = state.env.accessRecorder,
-      blobBaseFeeOverride = state.env.blobBaseFeeOverride
+      blobBaseFeeOverride = state.env.blobBaseFeeOverride,
+      frameTx = state.env.frameTx,
+      frameJournal = state.frameJournal
     )
 
     // Recomputed rather than threaded: the world is unchanged since `execute` decided it, so this is the
@@ -1847,7 +1887,10 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
           .withReturnData(result.returnData)
           .addAccessedStorageKeys(result.accessedStorageKeys)
           .addAccessedAddresses(result.accessedAddresses + toAddr)
-          .copy(transientStorage = result.transientStorage)
+          .copy(
+            transientStorage = result.transientStorage,
+            frameJournal = result.frameJournal.getOrElse(state.frameJournal)
+          )
           .step()
 
   protected def internalTransaction(

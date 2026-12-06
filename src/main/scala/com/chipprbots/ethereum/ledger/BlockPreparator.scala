@@ -454,6 +454,25 @@ class BlockPreparator(
       overrides: SimulationOverrides,
       accessRecorder: Option[BlockAccessRecorder],
       tracer: Option[ExecutionTracer]
+  )(implicit blockchainConfig: BlockchainConfig): TxResult = stx.tx match
+    // EIP-8141: a frame transaction replayed outside block execution (trace replays of an imported block) runs the
+    // same frame loop as `executeTransactions`. It was valid when its block was imported, so a Left here means the
+    // replay diverged from import: fail loudly. No tracer sees inside frames yet.
+    case ft: FrameTransaction =>
+      FrameTxExecutor.execute(this, vm, ft, blockHeader, world, accessRecorder) match
+        case Right(outcome) => outcome.result
+        case Left(why) =>
+          throw new IllegalStateException(s"frame transaction ${stx.hash.toHex} is invalid on replay: $why")
+    case _ => executeSingleCallTransaction(stx, senderAddress, blockHeader, world, overrides, accessRecorder, tracer)
+
+  private def executeSingleCallTransaction(
+      stx: SignedTransaction,
+      senderAddress: Address,
+      blockHeader: BlockHeader,
+      world: InMemoryWorldStateProxy,
+      overrides: SimulationOverrides,
+      accessRecorder: Option[BlockAccessRecorder],
+      tracer: Option[ExecutionTracer]
   )(implicit blockchainConfig: BlockchainConfig): TxResult =
     log.debug(s"Transaction ${stx.hash.toHex} execution start")
     // EIP-7928: execution-specs `check_transaction` reads the sender before anything else.
@@ -930,59 +949,97 @@ class BlockPreparator(
           )
         yield accData
 
-        validatedStx match
-          case Right((account, address)) =>
-            val accessRecorder = accessList.map(_ => new BlockAccessRecorder)
-            val TxResult(newWorld, gasUsed, logs, _, vmError, txExecutionGas, txStateGas, _) =
-              ImportProfile.tx(
-                executeTransaction(stx, address, blockHeader, world.saveAccount(address, account), accessRecorder)
-              )
-            for
-              builder <- accessList
-              recorder <- accessRecorder
-            do ImportProfile.balBuild(builder.addIndex(acumReceipts.size + 1L, recorder, world, newWorld))
+        // EIP-8141: a frame transaction runs the frame loop, which can still find it invalid. The world passed in is the
+        // raw one: the sender is created, if at all, by its own approval (the account-creation state charge reads it).
+        val frameOutcome: Option[Either[String, (FrameTxExecutor.Outcome, Option[BlockAccessRecorder])]] =
+          (stx.tx, validatedStx) match
+            case (ft: FrameTransaction, Right(_)) =>
+              val recorder = accessList.map(_ => new BlockAccessRecorder)
+              Some(FrameTxExecutor.execute(this, vm, ft, blockHeader, world, recorder).map((_, recorder)))
+            case _ => None
 
-            // spec: https://github.com/ethereum/EIPs/blob/master/EIPS/eip-658.md
-            val transactionOutcome =
-              if blockHeader.number.value >= blockchainConfig.forkBlockNumbers.byzantiumBlockNumber ||
-                blockHeader.number.value >= blockchainConfig.forkBlockNumbers.atlantisBlockNumber
-              then if vmError.isDefined then FailureOutcome else SuccessOutcome
-              else HashOutcome(newWorld.stateRootHash)
-
-            val legacyReceipt = LegacyReceipt(
-              postTransactionStateHash = transactionOutcome,
-              cumulativeGasUsed = acumGas + gasUsed,
-              logsBloomFilter =
-                com.chipprbots.ethereum.domain.BloomFilter(com.chipprbots.ethereum.ledger.BloomFilter.create(logs)),
-              logs = logs
-            )
-            val receipt = stx.tx match
-              case _: LegacyTransaction         => legacyReceipt
-              case _: TransactionWithAccessList => Type01Receipt(legacyReceipt)
-              case _: TransactionWithDynamicFee => Type02Receipt(legacyReceipt)
-              case _: BlobTransaction           => Type03Receipt(legacyReceipt)
-              case _: SetCodeTransaction        => Type04Receipt(legacyReceipt)
-
-            log.debug(s"Receipt generated for tx ${stx.hash.toHex}, $receipt")
-
-            executeTransactions(
-              otherStxs,
-              newWorld,
-              blockHeader,
-              receipt.cumulativeGasUsed,
-              acumReceipts :+ receipt,
-              acumExecutionGas + txExecutionGas,
-              acumStateGas + txStateGas,
-              accessList
-            )
-          case Left(error) =>
+        frameOutcome match
+          case Some(Left(why)) =>
             Left(
               TxsExecutionError(
                 stx,
                 StateBeforeFailure(world, acumGas, acumReceipts, acumExecutionGas, acumStateGas),
-                error.toString
+                s"invalid frame transaction: $why"
               )
             )
+          case Some(Right((outcome, recorder))) =>
+            for
+              builder <- accessList
+              rec <- recorder
+            do ImportProfile.balBuild(builder.addIndex(acumReceipts.size + 1L, rec, world, outcome.result.worldState))
+            val receipt = FrameTxReceipt(acumGas + outcome.result.gasUsed, outcome.payer, outcome.frames)
+            executeTransactions(
+              otherStxs,
+              outcome.result.worldState,
+              blockHeader,
+              receipt.cumulativeGasUsed,
+              acumReceipts :+ receipt,
+              acumExecutionGas + outcome.result.executionGasUsed,
+              acumStateGas + outcome.result.stateGasUsed,
+              accessList
+            )
+          case None =>
+            validatedStx match
+              case Right((account, address)) =>
+                val accessRecorder = accessList.map(_ => new BlockAccessRecorder)
+                val TxResult(newWorld, gasUsed, logs, _, vmError, txExecutionGas, txStateGas, _) =
+                  ImportProfile.tx(
+                    executeTransaction(stx, address, blockHeader, world.saveAccount(address, account), accessRecorder)
+                  )
+                for
+                  builder <- accessList
+                  recorder <- accessRecorder
+                do ImportProfile.balBuild(builder.addIndex(acumReceipts.size + 1L, recorder, world, newWorld))
+
+                // spec: https://github.com/ethereum/EIPs/blob/master/EIPS/eip-658.md
+                val transactionOutcome =
+                  if blockHeader.number.value >= blockchainConfig.forkBlockNumbers.byzantiumBlockNumber ||
+                    blockHeader.number.value >= blockchainConfig.forkBlockNumbers.atlantisBlockNumber
+                  then if vmError.isDefined then FailureOutcome else SuccessOutcome
+                  else HashOutcome(newWorld.stateRootHash)
+
+                val legacyReceipt = LegacyReceipt(
+                  postTransactionStateHash = transactionOutcome,
+                  cumulativeGasUsed = acumGas + gasUsed,
+                  logsBloomFilter =
+                    com.chipprbots.ethereum.domain.BloomFilter(com.chipprbots.ethereum.ledger.BloomFilter.create(logs)),
+                  logs = logs
+                )
+                val receipt = stx.tx match
+                  case _: LegacyTransaction         => legacyReceipt
+                  case _: TransactionWithAccessList => Type01Receipt(legacyReceipt)
+                  case _: TransactionWithDynamicFee => Type02Receipt(legacyReceipt)
+                  case _: BlobTransaction           => Type03Receipt(legacyReceipt)
+                  case _: SetCodeTransaction        => Type04Receipt(legacyReceipt)
+                  case _: FrameTransaction          =>
+                    // A frame transaction that passed validation took the frame loop above; none reaches here.
+                    throw new IllegalStateException(s"frame transaction ${stx.hash.toHex} in the single-call executor")
+
+                log.debug(s"Receipt generated for tx ${stx.hash.toHex}, $receipt")
+
+                executeTransactions(
+                  otherStxs,
+                  newWorld,
+                  blockHeader,
+                  receipt.cumulativeGasUsed,
+                  acumReceipts :+ receipt,
+                  acumExecutionGas + txExecutionGas,
+                  acumStateGas + txStateGas,
+                  accessList
+                )
+              case Left(error) =>
+                Left(
+                  TxsExecutionError(
+                    stx,
+                    StateBeforeFailure(world, acumGas, acumReceipts, acumExecutionGas, acumStateGas),
+                    error.toString
+                  )
+                )
 
   @tailrec
   final private[ledger] def executePreparedTransactions(

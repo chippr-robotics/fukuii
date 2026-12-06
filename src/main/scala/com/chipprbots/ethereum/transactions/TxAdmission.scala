@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.SetCodeAuthorization
 import com.chipprbots.ethereum.domain.SetCodeTransaction
@@ -65,6 +66,9 @@ object TxTypeGate:
       case _: SetCodeTransaction =>
         if isEth then Option.unless(cfg.isPragueTimestamp(timestamp))("Prague")
         else Some("Frames") // EIP-7702 is Frames' (spec 032 Q2, T086); until slice 8 no ETC fork carries it
+      case _: FrameTransaction =>
+        if isEth then Option.unless(cfg.isBogotaTimestamp(timestamp))("Bogota")
+        else Some("Frames") // EIP-8141 on ETC is the Frames fork's (T086)
 
   /** The transaction types active at `at`, as type bytes (0 = legacy). */
   def activeTypes(at: ForkPoint)(using cfg: BlockchainConfig): Set[Byte] =
@@ -305,7 +309,14 @@ object TxAdmission:
 
   /** [[TxTypeGate]]: `tx`'s type must be active at the pool's point for `head` ([[ForkPoint.admission]]). */
   def typeRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
-    TxTypeGate.inactiveFork(tx, ForkPoint.admission(head)).map(Rejection.TypeNotSupported(txType(tx), _))
+    TxTypeGate.inactiveFork(tx, ForkPoint.admission(head)).map(Rejection.TypeNotSupported(txType(tx), _)).orElse {
+      // EIP-8141 frame transactions are block-valid from Bogotá, but the pool refuses them at every fork until it
+      // implements the EIP's mempool rules (validation-prefix limits, per-payer reservations; spec 032 T088). Without
+      // them a peer could make the node run unbounded validation for transactions that never pay.
+      tx match
+        case _: FrameTransaction => Some(Rejection.TypeNotSupported(6, "EIP-8141 frame-transaction mempool (T088)"))
+        case _                   => None
+    }
 
   /** The checks against the sender's account at the head (`ValidateTransactionWithState`): nonce not below the
     * account's, balance covering [[upfrontCost]]. A nonce above the account's is not refused: the transaction waits.
@@ -364,6 +375,7 @@ object TxAdmission:
       case _: TransactionWithDynamicFee => 2
       case _: BlobTransaction           => 3
       case _: SetCodeTransaction        => 4
+      case _: FrameTransaction          => 6
 
   private def initCodeRejection(tx: Transaction, evmConfig: EvmConfig): Option[Rejection] =
     if !tx.isContractInit || !evmConfig.eip3860Enabled then None
@@ -401,6 +413,7 @@ object TxAdmission:
       case twdf: TransactionWithDynamicFee => Some(twdf.chainId)
       case btx: BlobTransaction            => Some(btx.chainId)
       case sct: SetCodeTransaction         => Some(sct.chainId)
+      case ft: FrameTransaction            => Some(ft.chainId)
     signedFor.filter(_ != want) match
       case Some(have) => Left(Rejection.InvalidChainId(have, want))
       case None       => SignedTransaction.getSender(stx).toRight(Rejection.InvalidSignature)

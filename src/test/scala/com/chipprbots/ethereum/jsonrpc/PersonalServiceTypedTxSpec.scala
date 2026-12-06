@@ -362,7 +362,7 @@ class PersonalServiceTypedTxSpec
       ByteString.empty,
       Nil
     )
-    filled.stx.signature shouldBe com.chipprbots.ethereum.crypto.ECDSASignature(0, 0, 0)
+    filled.stx.signature shouldBe TxSignature.Ecdsa(com.chipprbots.ethereum.crypto.ECDSASignature(0, 0, 0))
     filled.sidecar shouldBe None
     txPool.expectNoMessage()
 

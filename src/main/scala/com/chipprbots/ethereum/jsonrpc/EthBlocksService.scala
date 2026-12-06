@@ -659,8 +659,11 @@ class EthBlocksService(
                 val cumulative = receipts.map(_.cumulativeGasUsed)
                 val perTxGas = cumulative.zip(BigInt(0) +: cumulative).map((cum, prev) => cum - prev)
                 val baseFee = header.baseFee.getOrElse(BigInt(0))
+                // A blob-carrying frame transaction's price (EIP-8141 GASPRICE) reads the block's blob base fee.
+                val blobBaseFee = com.chipprbots.ethereum.consensus.engine.BlobGasUtils
+                  .blobBaseFeeOf(header, blockchainConfig)
                 block.body.transactionList.zip(perTxGas).map { case (stx, gas) =>
-                  val tip = (Transaction.effectiveGasPrice(stx.tx, header.baseFee) - baseFee).max(0)
+                  val tip = (Transaction.effectiveGasPrice(stx.tx, header.baseFee, blobBaseFee) - baseFee).max(0)
                   (tip, gas)
                 }
               }

@@ -1345,6 +1345,9 @@ class EthSimulateService(
         case _: TransactionWithDynamicFee => Type02Receipt(legacyReceipt)
         case _: BlobTransaction           => Type03Receipt(legacyReceipt)
         case _: SetCodeTransaction        => Type04Receipt(legacyReceipt)
+        case _: FrameTransaction          =>
+          // eth_simulateV1 builds its calls from TxArgs, which has no frame form.
+          throw new IllegalStateException("eth_simulateV1 cannot run an EIP-8141 frame transaction")
 
       accumGas += gasUsed
       accumExecutionGas += txExecutionGas

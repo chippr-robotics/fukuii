@@ -185,8 +185,9 @@ object EvmConfig:
     // chain this overlay restates the Amsterdam one above; EIP-8141 adds its rules here.
     if blockchainConfig.isBogotaTimestamp(timestamp) then
       config = config
-        .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = AmsterdamOpCodes)
+        .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = BogotaOpCodes)
         .withAmsterdamEips
+        .copy(eip8141Enabled = true)
     config
 
   /** returns the evm config that should be used for given block
@@ -253,6 +254,7 @@ object EvmConfig:
   val CancunOpCodes: OpCodeList = OpCodeList(OpCodes.CancunOpCodes)
   val OsakaOpCodes: OpCodeList = OpCodeList(OpCodes.OsakaOpCodes)
   val AmsterdamOpCodes: OpCodeList = OpCodeList(OpCodes.AmsterdamOpCodes)
+  val BogotaOpCodes: OpCodeList = OpCodeList(OpCodes.BogotaOpCodes)
 
   val FrontierConfigBuilder: EvmConfigBuilder = config =>
     EvmConfig(
@@ -452,7 +454,19 @@ case class EvmConfig(
       */
     eip8038Enabled: Boolean = false,
     /** EIP-8246: SELFDESTRUCT no longer burns a same-transaction contract's balance sent to itself. */
-    eip8246Enabled: Boolean = false
+    eip8246Enabled: Boolean = false,
+    /** EIP-8141 frame transactions (ETH Bogotá; spec 032 slice 8), pinned at EIPs PR-12714 @ 75fa26cc: type 0x06, the
+      * frame opcodes, APPROVE, PROOF frames and the claim-only protocol verifiers. Set by the Bogotá overlay only.
+      */
+    eip8141Enabled: Boolean = false,
+    /** Seam for EIP-7906 (spec 033): frame mode 4 (ASSERT). Off on every config; while off, mode 4 is invalid. */
+    eip7906Enabled: Boolean = false,
+    /** Seam for EIP-8151 (spec 033): ECRECOVER halts inside a PROOF frame's pure context. Off on every config. */
+    eip8151Enabled: Boolean = false,
+    /** Seam for EIP-8250 (spec 033): the keyed-nonce form of the type-0x06 nonce field. Off on every config; while off,
+      * a frame transaction in the keyed form is invalid (the codec still reads it, so the hash stays computable).
+      */
+    eip8250Enabled: Boolean = false
 ):
 
   import feeSchedule.*
