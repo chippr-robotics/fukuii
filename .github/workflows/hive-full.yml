@@ -26,8 +26,13 @@ name: Hive · full pass
 #     (labelled `automated`), as docs-link-check.yml does for its weekly run.
 #   * workflow_dispatch: optional before cutting a version; run it on the branch to test
 #     (`gh workflow run hive-full.yml --ref staging`).
-# One pass at a time: a scheduled and a manual run queue behind each other rather than run
-# together or cancel each other, because two passes at once would starve every other job.
+# One pass at a time, because two at once would starve every other job. A running pass is never
+# cancelled, but GitHub keeps only ONE pending run per concurrency group: a run queued while a
+# pass is running replaces any run already pending, so a dispatch made during a pass can drop a
+# pending scheduled run (no verdict, no issue that week).
+# Version skew on schedule: the workflow files come from main while scripts/ci, scripts/hive
+# and .github/hive-shards.json come from staging. If staging changes the interface of one of
+# those, the scheduled run can break until the change reaches main; dispatch on staging instead.
 # Day-to-day targeted runs belong on a local hive checkout (docs/testing/hive-local.md).
 
 on:
@@ -51,7 +56,8 @@ permissions:
   contents: read
 
 concurrency:
-  # One group for every ref and event: never two passes at once, and never cancel a running one.
+  # One group for every ref and event: never two passes at once, never cancel a running one
+  # (a newer pending run still replaces an older pending one; see the header).
   group: hive-full
   cancel-in-progress: false
 
