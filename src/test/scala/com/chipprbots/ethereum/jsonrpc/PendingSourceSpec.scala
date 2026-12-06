@@ -312,10 +312,13 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers with Eventually:
     builds.get shouldBe 2
 
     // and the next block is the one served when it is built
-    eventually(peeked shouldBe Some(ByteString("build 2")))
+    // the block is published before it is told of (PendingSource.told runs after): wait for both
+    eventually {
+      peeked shouldBe Some(ByteString("build 2"))
+      told.get shouldBe 2
+    }
     source.pending().map(_.pendingBlock.block.header.extraData) shouldBe Some(ByteString("build 2"))
     builds.get shouldBe 2
-    told.get shouldBe 2
 
   it should "serve the new block to a reader that comes while it is built, if it is built within the wait" taggedAs (
     UnitTest,
@@ -363,9 +366,12 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers with Eventually:
 
     moveHead()
     source.tellHeadMoved()
-    eventually(peeked shouldBe Some(ByteString("build 2")))
+    // the block is published before it is told of (PendingSource.told runs after): wait for both
+    eventually {
+      peeked shouldBe Some(ByteString("build 2"))
+      told.get shouldBe 2
+    }
     builds.get shouldBe 2
-    told.get shouldBe 2
     // the block is on the head now, and a reader is given it with no build
     source.pending().map(_.pendingBlock.block.header.extraData) shouldBe Some(ByteString("build 2"))
     source.pending() should not be Some(first)
