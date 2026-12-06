@@ -418,6 +418,47 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     addresses should not contain Accepting
   }
 
+  it should "not follow a delegation stored at a protocol verifier's address, nor record its target" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val verifier = FrameTransaction.Secp256k1Verifier
+    val w = withCode(withCode(world, Accepting, code("00")), verifier, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
+    // 10,000 covers the cold entry and a cold delegation access; were the delegation followed, Accepting would be charged
+    // and recorded before the halt at the verifier (execution-specs `resolve_delegated_code_address`).
+    val call = frame(Frame.ModeSender, 0, Some(verifier), 10000, 0)
+    val (out, addresses) = recorded(signed(Vector(proofPlaceholder, selfApprove, call)), w)
+    out.map(o => (o.frames(2).status, o.frames(2).executionGasUsed, o.frames(2).stateGasUsed)) shouldBe
+      Right((0, BigInt(10000), BigInt(0)))
+    addresses should not contain Accepting
+  }
+
+  "A value frame to an absent account" should "halt, consuming the whole limit, when its state limit cannot cover the new-account charge" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val absent = Address(Hex.decode("00000000000000000000000000000000000ab5e7"))
+    world.getAccount(absent) shouldBe None
+    val short = frame(
+      Frame.ModeSender,
+      0,
+      Some(absent),
+      10000,
+      FrameTransaction.NewAccountStateGas - 1,
+      value = 1
+    )
+    val (out, _) = recorded(signed(Vector(proofPlaceholder, selfApprove, short)), world)
+    out.map(o => (o.frames(2).status, o.frames(2).executionGasUsed, o.frames(2).stateGasUsed)) shouldBe
+      Right((0, BigInt(10000), BigInt(0)))
+    out.map(_.result.worldState.getAccount(absent)) shouldBe Right(None)
+    // The same frame with the charge covered runs and creates the account.
+    val (covered, _) =
+      recorded(signed(Vector(proofPlaceholder, selfApprove, short.copy(stateLimit = short.stateLimit + 1))), world)
+    covered.map(o => (o.frames(2).status, o.frames(2).stateGasUsed)) shouldBe
+      Right((1, FrameTransaction.NewAccountStateGas))
+    covered.map(_.result.worldState.getBalance(absent)) shouldBe Right(UInt256(1))
+  }
+
   // ── A payer drained to an empty account (execution-specs `modify_state`, go-ethereum `finaliseAmsterdam`) ──
 
   private val drainedPayerKey =

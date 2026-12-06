@@ -88,6 +88,14 @@ class TransactionResponseGasPriceSpec extends AnyFlatSpec with Matchers with Sec
     GasPriceOracle.effectiveTip(t, Some(10), blobBaseFee) shouldBe 500
     // Pending: no block, so no base fee and no blob base fee; the fee cap, as for every type.
     TransactionResponse(SignedTransaction(t)).gasPrice shouldBe t.gasPrice.value
+
+    // A type-3 blob transaction pays its blob fee per blob gas, outside its gas price: the same block's non-zero blob
+    // base fee leaves its effective gas price at min(maxFeePerGas, baseFee + tip) = 10 + 2.
+    blobBaseFee should be > BigInt(0)
+    val blobTx =
+      BlobTransaction(1, 0, tip, maxFee, GasAmount(21_000), Some(Address(1)), 0, ByteString.empty, Nil, 1, List(hash))
+    Transaction.effectiveGasPrice(blobTx, Some(10), blobBaseFee) shouldBe 12
+    TransactionResponse(signed(blobTx), Some(header), Some(0)).gasPrice shouldBe 12
   }
 
   /** #1629 G10: the object is built with the serving node's chain config, not the JVM-global one. An EIP-155 legacy
