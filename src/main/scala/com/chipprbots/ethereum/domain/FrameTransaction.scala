@@ -16,8 +16,8 @@ import com.chipprbots.ethereum.utils.ByteUtils
   * Pinned text: EIP-8141 at EIPs PR-12714 @ 75fa26cc (bogota-devnet-3). `mode` and `flags` are kept as decoded (any
   * uint64); which values are valid is a validity rule ([[FrameTransaction.staticViolation]]), not a shape rule. They
   * hold the uint64's 64-bit pattern, so a value of 2^63 or more is a negative `Long`: read them as unsigned
-  * ([[Frame.unsigned]]) wherever the number itself matters (encoding, FRAMEPARAM, messages), so an invalid
-  * transaction still re-encodes, and hashes, byte-exactly.
+  * ([[Frame.unsigned]]) wherever the number itself matters (encoding, FRAMEPARAM, messages), so an invalid transaction
+  * still re-encodes, and hashes, byte-exactly.
   */
 final case class Frame(
     mode: Long,

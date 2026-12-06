@@ -220,7 +220,19 @@ private[ledger] object FrameTxExecutor:
             else
               val gasLeft = exec - entry - delegationCharge
               val ctx =
-                context(s, i, caller, target, gasLeft, stateLeft, f.data, f.value, mode == Frame.ModeVerify, false, warm)
+                context(
+                  s,
+                  i,
+                  caller,
+                  target,
+                  gasLeft,
+                  stateLeft,
+                  f.data,
+                  f.value,
+                  mode == Frame.ModeVerify,
+                  false,
+                  warm
+                )
               Right(completed(s, f, vm.run(ctx), halted, reverted))
 
     // "Default code", VERIFY: no execution gas of its own; the frame's only charge was the entry access.

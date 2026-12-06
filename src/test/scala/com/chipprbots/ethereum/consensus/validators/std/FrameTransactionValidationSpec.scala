@@ -129,7 +129,9 @@ class FrameTransactionValidationSpec extends AnyFlatSpec with Matchers:
   ) in {
     given BlockchainConfig = ethBogota
     def blobs(n: Int) =
-      (1 to n).toList.map(i => BlobVersionedHash(org.apache.pekko.util.ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(i.toByte))))
+      (1 to n).toList.map(i =>
+        BlobVersionedHash(org.apache.pekko.util.ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(i.toByte)))
+      )
     validate(tx.copy(blobVersionedHashes = blobs(6))) shouldBe Right(SignedTransactionValid)
     validate(tx.copy(blobVersionedHashes = blobs(7))) match
       case Left(TransactionSyntaxError(why)) => why should include("too many blobs (7 > 6)")

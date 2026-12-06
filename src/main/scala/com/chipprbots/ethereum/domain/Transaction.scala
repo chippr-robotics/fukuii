@@ -51,9 +51,9 @@ object Transaction:
       case _: LegacyTransaction          => Nil
       case _: FrameTransaction           => Nil // EIP-8141 "No access list"
 
-  /** The EIP-4844 versioned hashes a transaction carries: a blob transaction's, and a frame transaction's (EIP-8141 "Blob
-    * handling": type 6 contributes to the block's `blob_gas_used` and counts against the blob limits like type 3).
-    * Empty for every other type. Every count of a block's blobs reads this, so no type is left out.
+  /** The EIP-4844 versioned hashes a transaction carries: a blob transaction's, and a frame transaction's (EIP-8141
+    * "Blob handling": type 6 contributes to the block's `blob_gas_used` and counts against the blob limits like type
+    * 3). Empty for every other type. Every count of a block's blobs reads this, so no type is left out.
     */
   def blobVersionedHashes(tx: Transaction): Seq[BlobVersionedHash] = tx match
     case bt: BlobTransaction  => bt.blobVersionedHashes
@@ -69,9 +69,9 @@ object Transaction:
     */
   def effectiveGasPrice(tx: Transaction, baseFee: Option[BigInt]): BigInt = effectiveGasPrice(tx, baseFee, BigInt(0))
 
-  /** [[effectiveGasPrice]] with the including block's EIP-4844 blob base fee, which only a frame transaction's
-    * GASPRICE reads (EIP-8141 "Fee budget": `base_fee_per_gas + max_priority_fee // max_gas`, where
-    * `max_priority_fee` is capped by `max_fee - required_max_fee` and `required_max_fee` includes the blob fee).
+  /** [[effectiveGasPrice]] with the including block's EIP-4844 blob base fee, which only a frame transaction's GASPRICE
+    * reads (EIP-8141 "Fee budget": `base_fee_per_gas + max_priority_fee // max_gas`, where `max_priority_fee` is capped
+    * by `max_fee - required_max_fee` and `required_max_fee` includes the blob fee).
     */
   def effectiveGasPrice(tx: Transaction, baseFee: Option[BigInt], blobBaseFee: BigInt): BigInt =
     tx match

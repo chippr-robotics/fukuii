@@ -340,7 +340,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     out.isRight shouldBe true
     // EIP-8141 "Protocol Verifiers": the contract verifier and the precompile it actually calls; never the native
     // verifier, and no precompile it did not call.
-    addresses should contain allOf (Accepting, Address(4), senderAddress, coinbase)
+    (addresses should contain).allOf(Accepting, Address(4), senderAddress, coinbase)
     addresses should not contain FrameTransaction.Secp256k1Verifier
     addresses should not contain Address(2)
   }
@@ -349,19 +349,21 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     UnitTest,
     ConsensusTest
   ) in {
-    val w = withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
+    val w =
+      withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
     val call = frame(Frame.ModeSender, 0, Some(Delegating), 10000, 0)
     val (out, addresses) = recorded(signed(Vector(proofPlaceholder, selfApprove, call)), w)
     // cold entry 3,000 + cold delegation access 3,000 + STOP
     out.map(_.frames(2).executionGasUsed) shouldBe Right(BigInt(6000))
-    addresses should contain allOf (Delegating, Accepting)
+    (addresses should contain).allOf(Delegating, Accepting)
   }
 
   it should "consume the gas charged so far, the delegation access included, when the caller cannot cover the value" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    val w = withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
+    val w =
+      withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
     val tooMuch = frame(Frame.ModeSender, 0, Some(Delegating), 10000, 200000, value = Initial * 10)
     val (out, _) = recorded(signed(Vector(proofPlaceholder, selfApprove, tooMuch)), w)
     // EIP-8141 "Behavior": "the frame reverts, consuming the gas charged so far" (entry 3,000 + delegation 3,000)
@@ -383,7 +385,9 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     val sig = ECDSASignature.sign(FrameTransaction.signatureHash(withBlob).toArray, senderKeyPair)
     val proof = ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
       ByteString(UInt256(sig.s).bytes.toArray)
-    val t = withBlob.copy(frames = withBlob.frames.updated(0, proofPlaceholder.copy(data = proofPlaceholder.data.take(64) ++ proof)))
+    val t = withBlob.copy(frames =
+      withBlob.frames.updated(0, proofPlaceholder.copy(data = proofPlaceholder.data.take(64) ++ proof))
+    )
     val result = preparator
       .executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
       .fold(e => fail(e.reason), identity)
@@ -436,8 +440,8 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     halted("60095fb1600155" + "00") shouldBe (0, BigInt(100000), BigInt(0)) // frame 9 does not exist
   }
 
-  /** A proof frame at index 1 proving `key || msg || proof` with `verifier`, then a probe storing
-    * HASCLAIM(verifier, key, msg) at slot 1.
+  /** A proof frame at index 1 proving `key || msg || proof` with `verifier`, then a probe storing HASCLAIM(verifier,
+    * key, msg) at slot 1.
     */
   private def protocolProof(verifier: Address, key: ByteString, msg: ByteString, proof: ByteString, exec: BigInt) =
     val p = Frame(Frame.ModeProof, 0, Some(verifier), exec, 0, 0, key ++ msg ++ proof)
@@ -445,8 +449,12 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       Hex.toHexString(verifier.bytes.takeRight(2).toArray) + "b4600155" + "00"
     val w = withCode(world, Reader, code(probeCode))
     val probe = frame(Frame.ModeSender, 0, Some(Reader), 100000, 97920)
-    preparator.executeTransactions(Seq(SignedTransaction(signed(Vector(proofPlaceholder, p, selfApprove, probe)))), w, header)(
-      using bogota
+    preparator.executeTransactions(
+      Seq(SignedTransaction(signed(Vector(proofPlaceholder, p, selfApprove, probe)))),
+      w,
+      header
+    )(using
+      bogota
     )
 
   private def flipLast(b: ByteString): ByteString = b.take(b.length - 1) ++ ByteString((b.last ^ 1).toByte)

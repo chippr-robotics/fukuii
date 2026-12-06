@@ -232,7 +232,8 @@ class StdBlockValidatorBlobGasSpec extends AnyFlatSpec with Matchers:
           case other      => fail(s"rawTransaction: $other")
       finally src.close()
     val ft = FrameTransaction.decode(rlp.rawDecodeExact(raw.tail))
-    val hashes = (1 to n).toList.map(i => BlobVersionedHash(ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(i.toByte))))
+    val hashes =
+      (1 to n).toList.map(i => BlobVersionedHash(ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(i.toByte))))
     SignedTransaction(ft.copy(blobVersionedHashes = hashes))
 
   private def txRoot(txs: Seq[SignedTransaction]): TrieRoot =

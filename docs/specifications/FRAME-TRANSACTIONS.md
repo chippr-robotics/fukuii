@@ -33,7 +33,7 @@ already reads byte-exactly, is invalid while off).
 | Transaction hash | `proofDigests`, `witnessHash`, `transactionHash`; `SignedTransaction.hash` | 5 EIP vectors | EIP assets | Done |
 | Validity before execution (chain id, nonce, fee budget, block reservation, activation) | `StdSignedTransactionValidator.validateFrameTransaction` | `FrameTransactionValidationSpec` | EIP text | Done |
 | Receipt encoding | `domain/Receipt.scala` `FrameTxReceipt`; `ReceiptCodecs`; `ReceiptStorage` | `FrameTxReceiptSpec` (bytes derived by hand from the grammar; the EIP has no receipt vectors) | nothing outside fukuii | **Uncompared**: no outside known answer until the `tests-bogota-devnet` fixtures are cut |
-| Networking: eth/69 receipt, eth/68 | `ETHPackets.ReceiptBloomFreeEnc` / `ReceiptBloomEnc` | `FrameTxReceiptSpec` | EIP text | Done; blob sidecar wrapping of type 6 not done |
+| Networking: eth/69 receipt, eth/68 | `ETHPackets.ReceiptBloomFreeEnc` / `ReceiptBloomEnc` | `FrameTxReceiptSpec` | EIP text | Done; blob sidecar wrapping of type 6 not done (filed, see Blob handling) |
 | Protocol verifiers (native evaluation) | `vm/ProtocolVerifiers.scala` | `ProtocolVerifiersSpec`: EIP-155 example (secp256k1), go-ethereum P256VERIFY vectors @ 91bc0a9 in low-s form, EthLib leanSPHINCS known answer; negatives, and on both curves boundary signatures built from ECDSA's equation: s = N/2 accepted, s = N/2 + 1 refused (a valid signature P256VERIFY itself accepts), r = 0, s = 0, r = N, r = 2^256 - 1 | geth vectors, EthLib | Done (library) |
 | leanSPHINCS | `crypto/.../leansphincs/` | `LeanSphincsSpec`: all 26 EthLib verify vectors, key_gen and sign known answers (test-only signer), bit-flip negatives (one per 16-byte field and per counter); no differential test against EthLib on random inputs yet (watchword rule 5, filed) | EthLib f0e41b61, leanVM fa4b4393 | Done |
 | Proof frames, pure context, verifier-address halts, delegation to a verifier | `ledger/FrameTxExecutor.scala` (`proof`); `vm/FrameOpCodes.pureForbids`, checked in `OpCode.execute` and `CallOp.execute`; `VM.call` halts a message call to `0x81a1`..`0x81a3` from Bogotá; `VM.resolveCode` resolves a delegation to a verifier to empty code | `FrameTxExecutionSpec`: secp256k1 claim, a claim over another message, a contract verifier (STOP, STATICCALL to identity) and its halts (ADDRESS, SLOAD, STATICCALL to a non-precompile, REVERT), a precompile or codeless target, a direct call to `0x81a1`; P-256 (a go-ethereum vector in low-s form) and leanSPHINCS (EthLib's known answer) proof frames through the frame loop, each charged its whole limit, seen by HASCLAIM, and refused one gas short or tampered; a contract verifier's BAL entries | EIP text | Done; no fixture yet |
@@ -59,18 +59,39 @@ already reads byte-exactly, is invalid while off).
 
 ## Readings of the EIP text that a fixture must confirm
 
-- No reference client or EELS commit was diffed for this slice: the fixtures for the pin are not cut. The EIP text is
-  the authority until `tests-bogota-devnet@v3.0.0` exists.
+- No reference client or EELS commit at the pin was diffed for this slice: the fixtures for the pin are not cut. The EIP
+  text is the authority until `tests-bogota-devnet@v3.0.0` exists.
+- go-ethereum compared (2026-12-06): PR #35666's head (`refs/pull/35666/head`) and the `bogota-devnet-2` branch, read
+  through raw.githubusercontent.com. Both still implement the devnet-2 design (a signature list, no PROOF frames), so
+  they are not the pin; the devnet-3 branch was not reachable. Where the frame loop did not change between the designs
+  (`core/state_transition.go` `executeFrame`, `core/vm/evm.go` `Call`/`StaticCall`, `core/vm/instructions_frame.go`
+  `FrameApprove`) the comparison is recorded under each reading below as "geth devnet-2".
 - Frame entry to an EIP-7702 delegated account also charges the delegation target's warm/cold access from the frame's
-  `limits.execution` ("the usual delegation access charges ... still apply").
+  `limits.execution` ("the usual delegation access charges ... still apply"). fukuii charges it right after the entry
+  access, before the value-balance check and the account-creation state charge. **geth devnet-2 differs in order**: entry
+  access, balance check, creation charge, then the delegation access (the EIP's bullet order, which lists delegated-code
+  semantics under dispatch). Same total when the frame runs; different receipt when one of the checks fails (a failed
+  balance check reports entry only in geth, entry + delegation in fukuii; a delegation charge the budget cannot cover
+  halts after, not before, the creation charge), and the delegation target reaches the BAL only in geth's later
+  position. Open for a user decision.
 - A zero-value frame does not debit its caller (ENTRY_POINT need not exist); it touches the target as a zero-value
-  CALL would, so an empty target is removed under EIP-161 when the frame succeeds.
+  CALL would, so an empty target is removed under EIP-161 when the frame succeeds. VERIFY keeps the touch (review nit,
+  2026-12-06): "Execute the frame as a STATICCALL", and a STATICCALL touches its target (geth `StaticCall`'s zero
+  `AddBalance`, kept for `stRevertTest/RevertPrecompiledTouchExactOOG`); "only APPROVE can modify the state" is read as
+  the static-call rule, which a touch does not break, and geth devnet-2 touches the VERIFY target the same way.
+  **geth devnet-2 differs for DEFAULT and SENDER**: a zero-value top-level frame skips the transfer ("so that the entry
+  point is not touched into the block access list"), so it does not touch the target either; fukuii does. The two
+  differ only when an existing empty account is the target of a successful zero-value DEFAULT or SENDER frame (fukuii
+  deletes it). Open for a user decision.
 - "Does not exist under the existence rule of EIP-8037", for APPROVE's sender-account charge and the value frame's
-  account charge, is read as EIP-161 dead (absent or empty), as fukuii's CALL account-creation charge reads it.
+  account charge, is read as EIP-161 dead (absent or empty), as fukuii's CALL account-creation charge reads it. geth
+  devnet-2 agrees: `statedb.Empty` in both `executeFrame` and `FrameApprove`.
 - EIP-7928 recording in a frame transaction: the sender, each frame's resolved target once its entry charge is paid,
   its EIP-7702 delegation target once the delegation charge is paid, a contract verifier and the precompiles it calls
   (the pure context halts every other access before it is recorded), the coinbase, and every access the EVM records
   itself; a native verifier is not recorded. Tested in `FrameTxExecutionSpec` (2026-12-06: before, a contract
-  verifier ran with no recorder and a delegation target was not recorded).
+  verifier ran with no recorder and a delegation target was not recorded). geth devnet-2 records the resolved target
+  after its entry charge and the delegation target after its charge (`GetCode`), the same accesses; its ordering
+  differs as noted above.
 - Mode 4 (EIP-7906) never reaches the loop while `eip7906Enabled` is off (the validator refuses it); the loop throws if
   it does.
