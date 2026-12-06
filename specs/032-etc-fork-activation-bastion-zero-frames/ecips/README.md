@@ -63,8 +63,6 @@ Related gaps outside the tests:
   genesis loader, refuses a Frames timestamp at or below the genesis timestamp plus a required fork's block number.
   `EtcForkScheduleSpec` "keep Frames by timestamp inactive until both block-activated requirements are active in the
   same block" (head at Zero − 1, time ≥ Frames: inactive), "refuse, given the genesis timestamp, …" and "refuse such a
-  schedule when the genesis is loaded". The fork id is unchanged (EIP-6122). Open: `frames.md` rule 2 asks for the same
-  kind of activation as Olympia Zero, while its own ordering paragraph and `olympia-zero.md` allow Frames by timestamp
-  after block-activated requirements; fukuii follows the latter.
+  schedule when the genesis is loaded". The fork id is unchanged (EIP-6122). `frames.md` rule 2 states the same rule.
 - **`research.md` § 2b and § 3** describe EIP-8141's pre-#12714 signature-list format (beacon). They are stale against
   EIPs master `7188434f` (PROOF frames, `HASCLAIM`, protocol verifiers).

@@ -24,7 +24,7 @@ Bring Ethereum's frame transactions (EIP-8141, transaction type `0x06`) to Ether
 
 ## Abstract
 
-Frames activates EIP-8141 in the revision Ethereum activates in Hegotá, together with the EIPs in EIP-8141's requirement closure that ETC does not have yet: EIP-7623, EIP-7702 and EIP-7825, and the Amsterdam execution EIPs listed below. It applies an ETC profile: no blob data, the base fee pinned at zero by Olympia Zero, and the EIP-3607 waiver for frame transactions only. It requires Bastion (ECIP-1130) and Olympia Zero, and may share Olympia Zero's activation. It activates by block number or by timestamp, with the same kind of activation as Bastion and Olympia Zero.
+Frames activates EIP-8141 in the revision Ethereum activates in Hegotá, together with the EIPs in EIP-8141's requirement closure that ETC does not have yet: EIP-7623, EIP-7702 and EIP-7825, and the Amsterdam execution EIPs listed below. It applies an ETC profile: no blob data, the base fee pinned at zero by Olympia Zero, and the EIP-3607 waiver for frame transactions only. It requires Bastion (ECIP-1130) and Olympia Zero, and may share Olympia Zero's activation. It activates by block number or by timestamp; by timestamp only under Olympia Zero's ordering rule.
 
 The block header layout at Frames is not decided. This draft lists the options.
 
@@ -48,7 +48,7 @@ Every rule is evaluated against the block's own `(number, timestamp)`; an ommer 
 Ordering follows Olympia Zero's rule: no block-number fork after any timestamp fork, and a timestamp activation for Frames only once the forks it requires are active, at a timestamp later than the block that activated them. Where Olympia Zero is not yet active, Frames activates by block number.
 
 1. Frames requires Bastion and Olympia Zero. Both MUST be scheduled on any network that schedules Frames, and Frames MUST NOT activate before either.
-2. Frames MUST use the same kind of activation as Bastion and Olympia Zero. Where Olympia Zero activates by block number, Frames activates by block number too; where it activates by timestamp, so does Frames.
+2. Where Bastion or Olympia Zero activates by block number, Frames MAY activate by timestamp only once both are active, at a timestamp later than the block that activated the later of them; until then it activates by block number. A Frames block is valid only if Bastion and Olympia Zero are active in that same block.
 3. Frames' value MUST be greater than or equal to each required fork's. Frames MAY share an activation with Olympia Zero, with Bastion, or with both.
 
 Fork identifier: as in Olympia Zero (block entries, then timestamp entries; no placeholder `next`).
@@ -132,7 +132,7 @@ fukuii decodes and validates the ETC header separately from Ethereum's today (`B
 
 ### Requirements on other forks
 
-- **Olympia Zero.** Required; may share the activation. Frames uses the same kind of activation (Activation, rule 2).
+- **Olympia Zero.** Required; may share the activation. Frames may follow it by timestamp once it is active (Activation, rule 2).
 - **Bastion.** Required; may share the activation. EIP-8141's `P256_VERIFIER` (6,900 gas) verifies through `P256VERIFY` (EIP-7951), which Bastion brings.
 
 ## Rationale
@@ -141,7 +141,7 @@ fukuii decodes and validates the ETC header separately from Ethereum's today (`B
 
 **EIP-8141 and its requirement closure, nothing else.** The fork carries what EIP-8141 needs and no more. EIP-7623, EIP-7825 and EIP-7702, which ECIP-1130 deferred, return here because EIP-8141 requires them. EIP-7928, EIP-8038 and EIP-8246 are in the closure through EIP-2780, EIP-8037 and EIP-7708. EIP-2935, EIP-7910, EIP-7934 and EIP-7935 stay off, because EIP-8141 does not need them. EIP-7928's header commitment is tied to the header decision.
 
-**Block or timestamp activation.** Ethereum schedules Hegotá by time. Allowing a timestamp activation lets ETC follow Ethereum's schedule closely if it chooses; block activation stays available. Frames must use the same kind as Olympia Zero, because a timestamp fork that requires a block-number fork can become active first if hashrate drops (Olympia Zero, Rationale).
+**Block or timestamp activation.** Ethereum schedules Hegotá by time. Allowing a timestamp activation lets ETC follow Ethereum's schedule closely if it chooses; block activation stays available. A Frames timestamp is set only after its block-activated requirements are active, because a timestamp fork that requires a block-number fork can otherwise become active first if hashrate drops (Olympia Zero, Rationale); requiring them in the same block makes a misconfigured schedule fail safe.
 
 ## Backwards Compatibility
 
@@ -189,7 +189,7 @@ These come from fukuii's work so far and apply to any client that shares an impl
 
 None yet. fukuii has the activation and ordering rules (`EtcForkSchedule`: `frames-block-number` or `frames-timestamp`, PR [#2216](https://github.com/chippr-robotics/fukuii/pull/2216)), the fork identifier entries, and an empty Frames EVM overlay (`EvmConfig.FramesOverlay`, PR [#2220](https://github.com/chippr-robotics/fukuii/pull/2220)). Its Ethereum Bogotá timestamp is configured dormant (PR [#2217](https://github.com/chippr-robotics/fukuii/pull/2217)). The plan is one EIP-8141 implementation shared by Ethereum's Bogotá and ETC's Frames.
 
-fukuii's Frames activation check (`EtcForkSchedule.isFramesActive`) requires Frames' own activation and Bastion and Olympia Zero active in the same block, so a Frames timestamp reached before a required block-number fork leaves Frames off. Its schedule validation accepts Frames by timestamp after Bastion and Olympia Zero by block number, following Olympia Zero's ordering rule, and refuses at genesis load a Frames timestamp that cannot be later than the activating block's (at or below the genesis timestamp plus the block number). It predates this draft's rule 2, which asks for the same kind of activation as Olympia Zero.
+fukuii's Frames activation check (`EtcForkSchedule.isFramesActive`) requires Frames' own activation and Bastion and Olympia Zero active in the same block, so a Frames timestamp reached before a required block-number fork leaves Frames off. Its schedule validation accepts Frames by timestamp after Bastion and Olympia Zero by block number, following Olympia Zero's ordering rule, and refuses at genesis load a Frames timestamp that cannot be later than the activating block's (at or below the genesis timestamp plus the block number).
 
 ## Security Considerations
 
