@@ -22,6 +22,8 @@ import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.encode
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.ForkTimestamps
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** EIP-7702: SetCode authorization execution behavioral tests.
   *
@@ -35,11 +37,31 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
   private val setup = new TestSetup {}
   private val secureRandom = new SecureRandom()
 
-  private val olympiaConfig: BlockchainConfig = setup.blockchainConfig.withUpdatedForkBlocks(
-    _.copy(olympiaBlockNumber = BigInt(1), homesteadBlockNumber = BigInt(0), eip155BlockNumber = BigInt(0))
-  )
+  // ETH Prague, the fork that carries EIP-7702: every ETH block fork from genesis, Shanghai to Prague by timestamp at 0.
+  // ETC has EIP-7702 at no fork until Frames (spec 032 Q2); this spec ran on the retired Olympia bundle until T060.
+  private val pragueConfig: BlockchainConfig = setup.blockchainConfig
+    .copy(
+      networkType = NetworkType.ETH,
+      forkTimestamps =
+        ForkTimestamps(shanghaiTimestamp = Some(0L), cancunTimestamp = Some(0L), pragueTimestamp = Some(0L))
+    )
+    .withUpdatedForkBlocks(
+      _.copy(
+        homesteadBlockNumber = 0,
+        eip150BlockNumber = 0,
+        eip155BlockNumber = 0,
+        eip160BlockNumber = 0,
+        eip161BlockNumber = 0,
+        byzantiumBlockNumber = 0,
+        constantinopleBlockNumber = 0,
+        petersburgBlockNumber = 0,
+        istanbulBlockNumber = 0,
+        berlinBlockNumber = 0,
+        londonBlockNumber = 0
+      )
+    )
 
-  private val olympiaHeader: BlockHeader = Fixtures.Blocks.ValidBlock.header.copy(
+  private val pragueHeader: BlockHeader = Fixtures.Blocks.ValidBlock.header.copy(
     number = BlockNumber(2),
     gasLimit = GasAmount(30_000_000),
     gasUsed = GasAmount.Zero,
@@ -84,7 +106,7 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
       senderNonce: BigInt = 0
   ): SignedTransaction =
     val tx = SetCodeTransaction(
-      chainId = olympiaConfig.chainId.value,
+      chainId = pragueConfig.chainId.value,
       nonce = senderNonce,
       maxPriorityFeePerGas = BigInt(0),
       maxFeePerGas = BigInt(2_000_000_000),
@@ -95,10 +117,10 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
       accessList = Nil,
       authorizationList = authList
     )
-    SignedTransaction.sign(tx, senderKeyPair, Some(olympiaConfig.chainId.value))
+    SignedTransaction.sign(tx, senderKeyPair, Some(pragueConfig.chainId.value))
 
   private def execTx(stx: SignedTransaction, world: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
-    setup.prep.executeTransaction(stx, senderAddress, olympiaHeader, world)(using olympiaConfig).worldState
+    setup.prep.executeTransaction(stx, senderAddress, pragueHeader, world)(using pragueConfig).worldState
 
   // ── Tests ────────────────────────────────────────────────────────────────
 
@@ -108,7 +130,7 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
   ) in {
     val authKeys = generateKeyPair(secureRandom)
     val authority = Address(authKeys)
-    val auth = signAuth(authKeys, olympiaConfig.chainId.value, targetAddress, nonce = 0)
+    val auth = signAuth(authKeys, pragueConfig.chainId.value, targetAddress, nonce = 0)
     val result = execTx(makeSetCodeTx(List(auth)), buildWorld())
     result.getCode(authority) shouldBe addressToDelegation(targetAddress)
   }
@@ -116,7 +138,7 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
   it should "increment authority nonce after applying authorization" taggedAs (OlympiaTest, ConsensusTest) in {
     val authKeys = generateKeyPair(secureRandom)
     val authority = Address(authKeys)
-    val auth = signAuth(authKeys, olympiaConfig.chainId.value, targetAddress, nonce = 0)
+    val auth = signAuth(authKeys, pragueConfig.chainId.value, targetAddress, nonce = 0)
     val result = execTx(makeSetCodeTx(List(auth)), buildWorld())
     result.getAccount(authority).map(_.nonce.toBigInt) shouldBe Some(BigInt(1))
   }
@@ -151,7 +173,7 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
       extra = Map(authority -> Account(nonce = UInt256(0), balance = UInt256(0))),
       extraCode = Map(authority -> existingCode)
     )
-    val auth = signAuth(authKeys, olympiaConfig.chainId.value, Address(0L), nonce = 0)
+    val auth = signAuth(authKeys, pragueConfig.chainId.value, Address(0L), nonce = 0)
     val result = execTx(makeSetCodeTx(List(auth)), world)
     result.getCode(authority) shouldBe ByteString.empty
   }
@@ -162,7 +184,7 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
     OlympiaTest,
     ConsensusTest
   ) in {
-    val chainId = olympiaConfig.chainId.value
+    val chainId = pragueConfig.chainId.value
     val sigHash = kec256(
       encode(
         PrefixedRLPEncodable(0x05, RLPList(toEncodeable(chainId), toEncodeable(targetAddress.toArray), toEncodeable(0)))
@@ -179,7 +201,7 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
   it should "skip authorization if authority nonce does not match" taggedAs (OlympiaTest, ConsensusTest) in {
     val authKeys = generateKeyPair(secureRandom)
     val authority = Address(authKeys)
-    val auth = signAuth(authKeys, olympiaConfig.chainId.value, targetAddress, nonce = 5)
+    val auth = signAuth(authKeys, pragueConfig.chainId.value, targetAddress, nonce = 5)
     val result = execTx(makeSetCodeTx(List(auth)), buildWorld())
     result.getCode(authority) shouldBe ByteString.empty
   }
@@ -187,19 +209,19 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
   it should "issue a gas refund for pre-existing authority accounts" taggedAs (OlympiaTest, ConsensusTest) in {
     val authKeys = generateKeyPair(secureRandom)
     val authority = Address(authKeys)
-    val auth = signAuth(authKeys, olympiaConfig.chainId.value, targetAddress, nonce = 0)
+    val auth = signAuth(authKeys, pragueConfig.chainId.value, targetAddress, nonce = 0)
     val stx = makeSetCodeTx(List(auth))
 
     val gasWithExisting = setup.prep
       .executeTransaction(
         stx,
         senderAddress,
-        olympiaHeader,
+        pragueHeader,
         buildWorld(extra = Map(authority -> Account(nonce = UInt256(0), balance = UInt256(100))))
-      )(using olympiaConfig)
+      )(using pragueConfig)
       .gasUsed
     val gasWithoutExisting = setup.prep
-      .executeTransaction(stx, senderAddress, olympiaHeader, buildWorld())(using olympiaConfig)
+      .executeTransaction(stx, senderAddress, pragueHeader, buildWorld())(using pragueConfig)
       .gasUsed
 
     gasWithExisting should be < gasWithoutExisting
@@ -217,7 +239,7 @@ class SetCodeAuthorizationSpec extends AnyFlatSpec with Matchers:
       extra = Map(authority -> Account(nonce = UInt256(0), balance = UInt256(0))),
       extraCode = Map(authority -> contractCode)
     )
-    val auth = signAuth(authKeys, olympiaConfig.chainId.value, targetAddress, nonce = 0)
+    val auth = signAuth(authKeys, pragueConfig.chainId.value, targetAddress, nonce = 0)
     val result = execTx(makeSetCodeTx(List(auth)), world)
     result.getCode(authority) shouldBe contractCode
   }

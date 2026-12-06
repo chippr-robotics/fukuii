@@ -41,16 +41,22 @@ object ChainConfRenderer:
       blobSchedule: Seq[(String, BigInt, BigInt, BigInt)],
       depositContract: String,
       bootnodes: Seq[String],
-      publishedHash: String
+      publishedHash: String,
+      bogota: Option[Long] = None
   )
 
-  /** The blob forks, in the order their entries are written: go-ethereum's fork order, which puts BPO3..BPO5 after
-    * Amsterdam (`BlobSchedule.validate`).
+  /** The blob forks, in the order their entries are written: go-ethereum's fork order, which puts Bogotá after
+    * Amsterdam and BPO3..BPO5 after both (`BlobSchedule.validate`).
     */
   val BlobForks: List[String] =
-    List("cancun", "prague", "osaka", "bpo1", "bpo2", "amsterdam", "bpo3", "bpo4", "bpo5")
+    List("cancun", "prague", "osaka", "bpo1", "bpo2", "amsterdam", "bogota", "bpo3", "bpo4", "bpo5")
 
   private def ts(value: Option[Long]): String = value.fold("null")(_.toString)
+
+  /** Bogotá's line (spec 032 FR-012), written only when the genesis declares `bogotaTime`: the files rendered before
+    * Bogotá existed stay byte-identical (the golden fixtures and the bundled iteration).
+    */
+  private def bogotaLine(p: Params): String = p.bogota.fold("")(t => s"  bogota-timestamp = $t\n")
 
   private def blobSchedule(p: Params): String =
     BlobForks
@@ -90,7 +96,7 @@ object ChainConfRenderer:
   bpo1-timestamp = ${ts(p.bpo1)}
   bpo2-timestamp = ${ts(p.bpo2)}
   amsterdam-timestamp = ${ts(p.amsterdam)}
-  bpo3-timestamp = ${ts(p.bpo3)}
+${bogotaLine(p)}  bpo3-timestamp = ${ts(p.bpo3)}
   bpo4-timestamp = ${ts(p.bpo4)}
   bpo5-timestamp = ${ts(p.bpo5)}
 
@@ -137,8 +143,8 @@ ${blobSchedule(p)}  }
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
 
-  # London (EIP-1559) from genesis. MUST be "0", not the 10^18 sentinel (see plataberget-chain.conf).
-  olympia-block-number = "0"
+  # London (EIP-1559) from genesis. MUST be "0" (see plataberget-chain.conf).
+  london-block-number = "0"
   olympia-gas-limit-elasticity = 2
   treasury-address = "0000000000000000000000000000000000000000"
   account-start-nonce = "0"

@@ -1910,6 +1910,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         def blockchain = on.node.blockchain
         def blockchainReader = on.reader
         def mining = on.node.mining
+        def pendingSource = com.chipprbots.ethereum.jsonrpc.PendingSource.Unavailable
         override def forkChoiceManagerOpt: Option[ForkChoiceManager] = Some(on.node.forkChoiceManager)
       def safeNow: BigInt =
         tags

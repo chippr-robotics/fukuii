@@ -2777,7 +2777,8 @@ object SyncController:
               timers.cancel(SnapPeersRecountKey)
               timers.cancel(SnapPeersWaitOverKey)
               log.warn(
-                s"[SNAP-PEERS] No snap-capable peer came in ${port.snapPeers.powWait.toMinutes} min " +
+                s"[SNAP-PEERS] No snap-capable peer, or no peer ahead of this node's head (B-664), came in " +
+                  s"${port.snapPeers.powWait.toMinutes} min " +
                   s"(${pending.count.fold("no count")(_.describe)}). On a proof-of-work chain this node syncs by " +
                   "regular sync from its genesis instead, on the unified state layout. A SNAP sync never starts over the " +
                   "state it then holds: to sync by SNAP, start again on a fresh datadir with a snap-serving peer " +
@@ -2793,8 +2794,16 @@ object SyncController:
             case com.chipprbots.ethereum.network.NetworkPeerManagerActor.HandshakedPeers(peers)
                 if snapPeers.isDefined =>
               val pending = snapPeers.get
+              // B-664: the peers ahead of this node's head are counted too; with none, SNAP does not begin
+              val head = blockchainReader.getBestBlockHeader.map(h =>
+                (h.number.value, blockchainReader.getChainWeightByHash(h.hash))
+              )
               val count =
-                PathLiveSync.countSnapPeers(peers.map((peer, info) => (peer.nodeId, info)), port.snapPeers.declaredNow)
+                PathLiveSync.countSnapPeers(
+                  peers.map((peer, info) => (peer.nodeId, info)),
+                  port.snapPeers.declaredNow,
+                  head
+                )
               val counted = pending.copy(count = Some(count))
               snapPeers = Some(counted)
               concluded(

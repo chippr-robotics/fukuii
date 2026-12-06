@@ -205,21 +205,22 @@ class RLPxConnectionHandlerSpec
     NetworkTest
   ) in new TestSetup:
     val failuresBefore: Int = RLPxConnectionHandler.authFailedCount.get()
-    val (_, events) = LogCapture.capture("com.chipprbots.ethereum.network.rlpx") {
-      rlpxConnection ! RLPxConnectionHandler.ConnectTo(uri)
-      tcpActorProbe.expectMsg(Tcp.Connect(inetAddress))
-      val initPacket: ByteString = ByteString("Init packet")
-      mockHandshaker.initiateHandler = Some(_ => initPacket -> mockHandshaker)
-      tcpActorProbe.reply(Tcp.Connected(inetAddress, inetAddress))
-      tcpActorProbe.expectMsgClass(classOf[Tcp.Register])
-      val outboundBridge = tcpActorProbe.lastSender
-      tcpActorProbe.expectMsg(Tcp.Write(initPacket, RLPxConnectionHandler.Ack))
-      mockHandshaker.handleResponseMessageHandler = Some(_ => AuthHandshakeError)
-      mockHandshaker.handleResponseMessageV4Handler = Some(_ => AuthHandshakeError)
-      outboundBridge ! Tcp.Received(ByteString((0 until AuthHandshaker.ResponsePacketLength).map(_.toByte).toArray))
-      rlpxConnectionParent.expectMsg(RLPxConnectionHandler.ConnectionFailed)
-      rlpxConnectionParent.expectTerminated(rlpxConnection)
-    }
+    val (_, events) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(system.name), "com.chipprbots.ethereum.network.rlpx") {
+        rlpxConnection ! RLPxConnectionHandler.ConnectTo(uri)
+        tcpActorProbe.expectMsg(Tcp.Connect(inetAddress))
+        val initPacket: ByteString = ByteString("Init packet")
+        mockHandshaker.initiateHandler = Some(_ => initPacket -> mockHandshaker)
+        tcpActorProbe.reply(Tcp.Connected(inetAddress, inetAddress))
+        tcpActorProbe.expectMsgClass(classOf[Tcp.Register])
+        val outboundBridge = tcpActorProbe.lastSender
+        tcpActorProbe.expectMsg(Tcp.Write(initPacket, RLPxConnectionHandler.Ack))
+        mockHandshaker.handleResponseMessageHandler = Some(_ => AuthHandshakeError)
+        mockHandshaker.handleResponseMessageV4Handler = Some(_ => AuthHandshakeError)
+        outboundBridge ! Tcp.Received(ByteString((0 until AuthHandshaker.ResponsePacketLength).map(_.toByte).toArray))
+        rlpxConnectionParent.expectMsg(RLPxConnectionHandler.ConnectionFailed)
+        rlpxConnectionParent.expectTerminated(rlpxConnection)
+      }
     LogCapture.atInfoOrAbove(events) shouldBe empty
     events.exists(_.getFormattedMessage.contains("[Stopping Connection] Auth handshake FAILED")) shouldBe true
     RLPxConnectionHandler.authFailedCount.get() should be > failuresBefore

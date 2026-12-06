@@ -26,7 +26,7 @@ class AmsterdamCodeReadSurchargeSpec extends AnyFunSuite with Matchers:
   private val osaka: EvmConfig =
     EvmConfig.BerlinConfigBuilder(blockchainConfig).copy(feeSchedule = new FeeSchedule.OsakaFeeSchedule)
   private val amsterdam: EvmConfig =
-    osaka.copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, amsterdamEnabled = true)
+    osaka.copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule).withAmsterdamEips
 
   private val target = Address(0xdead)
 

@@ -804,9 +804,72 @@ object TransactionHistoryServiceBuilder:
         classicSystem.toTyped.scheduler
       )
 
+/** The node's one pending block source (B-624): the block `eth_getWork` serves and every reader of the `pending` tag
+  * shows, built once for a head. Chosen by the mining protocol, one code path for each of the two chain families.
+  */
+trait PendingSourceBuilder:
+  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
+    PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EngineApiBuilder &
+    EventTopicsBuilder & SyncControllerRefBuilder & SecureRandomBuilder & InstanceConfigProvider =>
+
+  /** Whether the node is syncing, as `eth_syncing` says it (B-649): the PoW pending block builds nothing while it is,
+    * and `eth_getWork` gives no work. One probe for both, which keeps its answer for a second.
+    */
+  lazy val syncingProbe: SyncingProbe = SyncingProbe.fromController(syncController, classicSystem.toTyped.scheduler)
+
+  /** The work notifier's client context (spec 030 FR-044); a profile that does not load stops the start, whatever the
+    * protocol: `pendingSource` reads it first.
+    */
+  lazy val workNotifyTls: org.apache.pekko.http.scaladsl.HttpsConnectionContext =
+    com.chipprbots.ethereum.tls.OutboundTls
+      .forSite(instanceConfig.config, "mining.notify-tls-profile", secureRandom)
+      .fold(e => throw new IllegalStateException(e.message), com.chipprbots.ethereum.tls.OutboundTls.pekkoHttpsContext)
+
+  lazy val pendingSource: PendingSource =
+    import com.chipprbots.ethereum.consensus.mining.Protocol
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    val notifyTls = workNotifyTls
+    miningConfig.protocol match
+      case Protocol.PoW | Protocol.MockedPow | Protocol.RestrictedPoW =>
+        mining.ifEthash[PendingSource](ethash =>
+          // B-652, core-geth's worker: a block is built on every new head the importer announces, and kept as the
+          // pending snapshot; nothing is built while the node is syncing (B-649)
+          new PoWPendingSource(
+            blockchainReader,
+            ethash,
+            ommersPool,
+            pendingTransactionsManager,
+            txPoolConfig.getTransactionFromPoolTimeout,
+            coinbaseProvider,
+            classicSystem,
+            blockchainConfig,
+            IORuntime.global,
+            blockTopic = Some(blockTopic),
+            syncing = syncingProbe,
+            workNotifyTls = notifyTls,
+            // B-627, B-650: the pool's new transactions are built into the template again
+            pendingTxTopic = Some(pendingTxTopic)
+          )
+        )(PendingSource.Unavailable)
+      // B-624: go-ethereum >= 1.14's `Miner.getPending`: a block built on demand on the head by the Engine API's own
+      // proposer path, on scratch state, served for `pendingTTL` = 2 s or until the head moves. Its fee recipient is
+      // go-ethereum's `PendingFeeRecipient`: the etherbase an operator chose, else the zero address.
+      case Protocol.EngineApi =>
+        new com.chipprbots.ethereum.jsonrpc.EnginePendingSource(
+          blockchainReader,
+          engineApiService,
+          () =>
+            com.chipprbots.ethereum.jsonrpc.EnginePendingSource
+              .pendingFeeRecipient(coinbaseProvider.ownBlocksEtherbase(miningEnabled = false)),
+          blockchainConfig,
+          IORuntime.global,
+          // go-ethereum's `miner.ExtraData` (B-631)
+          extraData = miningConfig.headerExtraData
+        )
+
 trait FilterManagerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & StorageBuilder & KeyStoreBuilder & PendingTransactionsManagerBuilder &
-    FilterConfigBuilder & TxPoolConfigBuilder & MiningBuilder =>
+    FilterConfigBuilder & TxPoolConfigBuilder & MiningBuilder & PendingSourceBuilder =>
 
   lazy val filterManager: org.apache.pekko.actor.typed.ActorRef[FilterManager.Command] =
     classicSystem.spawn(
@@ -814,7 +877,7 @@ trait FilterManagerBuilder:
         .supervise(
           FilterManager(
             blockchainReader,
-            mining.blockGenerator,
+            pendingSource,
             keyStore,
             pendingTransactionsManager,
             filterConfig,
@@ -834,12 +897,13 @@ trait DebugServiceBuilder:
   lazy val debugService = new DebugService(peerManager, networkPeerManager)(using classicSystem.toTyped.scheduler)
 
 trait EthProofServiceBuilder:
-  self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & EthBlocksServiceBuilder =>
+  self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & EthBlocksServiceBuilder &
+    PendingSourceBuilder =>
 
   lazy val ethProofService: ProofService = new EthProofService(
     blockchain,
     blockchainReader,
-    mining.blockGenerator,
+    pendingSource,
     blockchainConfig.ethCompatibleStorage,
     forkChoiceManagerForRpc
   )
@@ -847,7 +911,7 @@ trait EthProofServiceBuilder:
 trait EthInfoServiceBuilder:
   self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StxLedgerBuilder &
     KeyStoreBuilder & SyncControllerBuilder & AsyncConfigBuilder & InstanceConfigProvider & ActorSystemBuilder &
-    EthBlocksServiceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder =>
 
   lazy val ethInfoService = new EthInfoService(
     blockchain,
@@ -862,7 +926,8 @@ trait EthInfoServiceBuilder:
     classicSystem.toTyped.scheduler,
     com.chipprbots.ethereum.jsonrpc.CallTxBuilder.gasCapFrom(instanceConfig.config),
     () => stateAdoptionForRpc(),
-    forkChoiceManagerForRpc
+    forkChoiceManagerForRpc,
+    pendingSource
   )
 
   /** The adoption of a long branch under way on the unified layout, for `eth_syncing` (spec 018 C4d part 4b).
@@ -871,7 +936,8 @@ trait EthInfoServiceBuilder:
   def stateAdoptionForRpc: () => Option[com.chipprbots.ethereum.ledger.StateRecovery.Progress] = () => None
 
 trait EthSimulateServiceBuilder:
-  self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & EthBlocksServiceBuilder =>
+  self: StorageBuilder & BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & EthBlocksServiceBuilder &
+    PendingSourceBuilder =>
 
   lazy val ethSimulateService = new com.chipprbots.ethereum.jsonrpc.EthSimulateService(
     blockchain,
@@ -880,29 +946,26 @@ trait EthSimulateServiceBuilder:
     mining.blockPreparator,
     mining,
     blockchainConfig,
-    forkChoiceManagerForRpc
+    forkChoiceManagerForRpc,
+    pendingSource
   )
 
 trait EthMiningServiceBuilder:
-  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & JSONRpcConfigBuilder & OmmersPoolBuilder &
-    SyncControllerBuilder & PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder &
-    SecureRandomBuilder & InstanceConfigProvider =>
+  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & JSONRpcConfigBuilder & SyncControllerBuilder &
+    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder =>
 
   lazy val ethMiningService = new EthMiningService(
     blockchainReader,
     mining,
     jsonRpcConfig,
-    ommersPool,
     syncController,
-    pendingTransactionsManager,
-    txPoolConfig.getTransactionFromPoolTimeout,
     this,
     coinbaseProvider,
-    classicSystem,
-    // the work notifier's client context (spec 030 FR-044); a profile that does not load stops the start
-    com.chipprbots.ethereum.tls.OutboundTls
-      .forSite(instanceConfig.config, "mining.notify-tls-profile", secureRandom)
-      .fold(e => throw new IllegalStateException(e.message), com.chipprbots.ethereum.tls.OutboundTls.pekkoHttpsContext)
+    // the work is the pending block: the same one the `pending` tag shows (B-624); it tells the notify URLs of each new
+    // one (B-652)
+    pendingSource,
+    // no work while the node is syncing (B-649)
+    syncingProbe
   )
 
 /** The node's one gas price oracle (go-ethereum `eth/gasprice`), shared by eth_gasPrice, eth_maxPriorityFeePerGas,
@@ -920,7 +983,7 @@ trait GasPriceOracleBuilder:
 trait EthTxServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & PendingTransactionsManagerBuilder & MiningBuilder &
     TxPoolConfigBuilder & StorageBuilder & ActorSystemBuilder & InstanceConfigProvider & GasPriceOracleBuilder &
-    EthBlocksServiceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder =>
 
   lazy val ethTxService = new EthTxService(
     blockchain,
@@ -932,12 +995,13 @@ trait EthTxServiceBuilder:
     classicSystem.toTyped.scheduler,
     com.chipprbots.ethereum.jsonrpc.RpcTxSubmission.fromConfig(instanceConfig.config),
     gasPriceOracleOpt = Some(gasPriceOracle),
-    _forkChoiceManagerOpt = forkChoiceManagerForRpc
+    _forkChoiceManagerOpt = forkChoiceManagerForRpc,
+    pendingSource = pendingSource
   )
 
 trait EthBlocksServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & BlockQueueBuilder & StorageBuilder &
-    GasPriceOracleBuilder =>
+    GasPriceOracleBuilder & PendingSourceBuilder =>
 
   /** Override in subtraits that have access to ForkChoiceManager (e.g. EngineApiBuilder) */
   def forkChoiceManagerForRpc: Option[com.chipprbots.ethereum.consensus.engine.ForkChoiceManager] = None
@@ -952,11 +1016,13 @@ trait EthBlocksServiceBuilder:
       storagesInstance.pruningMode,
       // This node's chain config, not the constructor's global default: it renders every transaction object.
       blockchainConfig,
-      gasPriceOracleOpt = Some(gasPriceOracle)
+      gasPriceOracleOpt = Some(gasPriceOracle),
+      pendingSource = pendingSource
     )
 
 trait EthUserServiceBuilder:
-  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StorageBuilder & EthBlocksServiceBuilder =>
+  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StorageBuilder & EthBlocksServiceBuilder &
+    PendingSourceBuilder =>
 
   lazy val ethUserService = new EthUserService(
     blockchain,
@@ -964,7 +1030,8 @@ trait EthUserServiceBuilder:
     mining,
     storagesInstance.storages.evmCodeStorage,
     this,
-    forkChoiceManagerForRpc
+    forkChoiceManagerForRpc,
+    pendingSource
   )
 
 trait EthFilterServiceBuilder:
@@ -1102,7 +1169,7 @@ trait TxPoolServiceBuilder:
 
 trait DebugTracingServiceBuilder:
   this: BlockchainBuilder & StxLedgerBuilder & StorageBuilder & MiningBuilder & InstanceConfigProvider &
-    EthBlocksServiceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder =>
 
   lazy val debugTracingService: com.chipprbots.ethereum.jsonrpc.DebugTracingService =
     new com.chipprbots.ethereum.jsonrpc.DebugTracingService(
@@ -1112,12 +1179,13 @@ trait DebugTracingServiceBuilder:
       stxLedger,
       storagesInstance.storages.transactionMappingStorage,
       com.chipprbots.ethereum.jsonrpc.CallTxBuilder.gasCapFrom(instanceConfig.config),
-      _forkChoiceManagerOpt = forkChoiceManagerForRpc
+      _forkChoiceManagerOpt = forkChoiceManagerForRpc,
+      pendingSource = pendingSource
     )
 
 trait TraceServiceBuilder:
   this: BlockchainBuilder & StxLedgerBuilder & StorageBuilder & MiningBuilder & InstanceConfigProvider &
-    EthBlocksServiceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder =>
 
   lazy val traceService: com.chipprbots.ethereum.jsonrpc.TraceService =
     new com.chipprbots.ethereum.jsonrpc.TraceService(
@@ -1127,7 +1195,8 @@ trait TraceServiceBuilder:
       stxLedger,
       storagesInstance.storages.transactionMappingStorage,
       com.chipprbots.ethereum.jsonrpc.CallTxBuilder.gasCapFrom(instanceConfig.config),
-      _forkChoiceManagerOpt = forkChoiceManagerForRpc
+      _forkChoiceManagerOpt = forkChoiceManagerForRpc,
+      pendingSource = pendingSource
     )
 
 trait JSONRpcConfigBuilder:
@@ -1264,7 +1333,9 @@ trait EngineApiBuilder extends Logger:
       stateHeldInPlace = storagesInstance.storages.pathStateStorage.map(state => () => state.anchor.map(_.hash)),
       stateRecovery = stateRecovery,
       escalationWatch = escalationWatch,
-      txPoolHead = txPoolHead
+      txPoolHead = txPoolHead,
+      // go-ethereum's `miner.ExtraData` for payloads (B-666): mining.header-extra-data, "fukuii" unless configured
+      builderExtraData = mining.config.generic.headerExtraData
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which
@@ -1918,6 +1989,7 @@ trait Node
     with EthProofServiceBuilder
     with EthSimulateServiceBuilder
     with EthMiningServiceBuilder
+    with PendingSourceBuilder
     with GasPriceOracleBuilder
     with EthBlocksServiceBuilder
     with EthTxServiceBuilder

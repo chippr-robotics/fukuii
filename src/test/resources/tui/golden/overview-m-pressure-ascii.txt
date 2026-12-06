@@ -8,8 +8,8 @@
        ETC        |   Blocks   ~o[COMPLETE +]@@                                    21,884,102                           
                   |-----------------------------------------------------------------------------------------------------
                   | Forks (block)                                                                                       
-                  |   Phoenix + - ECIP-1099 + - Magneto + - Mystique + - Spiral + ========> Olympia not scheduled       
- etc              |   block 21,884,102 . Spiral since 19,250,000 . Olympia not scheduled on this network                
+                  |   Phoenix + - ECIP-1099 + - Magneto + - Mystique + - Spiral + ========> Bastion not scheduled       
+ etc              |   block 21,884,102 . Spiral since 19,250,000 . Bastion not scheduled on this network                
  PoW . id 61      |-----------------------------------------------------------------------------------------------------
  main network     | Node    /var/lib/fukuii/etc . SNAP sync . archive pruning . 50 peers max . mining on                
                   | Health  P2P ####- . Chain ##### . RPC ----- . DB ----- . Disk #---- . Mem -----                     

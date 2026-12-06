@@ -14,9 +14,6 @@ import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.UInt256.*
 import com.chipprbots.ethereum.utils.ByteStringUtils.padToByteString
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.*
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.EtcFork
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks.EthFork
 
 // scalastyle:off magic.number
 // scalastyle:off number.of.types
@@ -163,26 +160,32 @@ object OpCodes:
   val SpiralOpCodes: List[OpCode] =
     PUSH0 +: PhoenixOpCodes
 
-  /** EIP-7939 / ECIP-1121: CLZ included in Olympia for ETC's block-based fork path. ETC uses forBlock() →
-    * OlympiaConfigBuilder; Osaka uses forTimestamp() (ETH only). Besu ClassicEVMs.olympiaOperations() confirms CLZ is
-    * required here for ETC.
+  /** ETC Bastion and Olympia Zero together over Spiral: Bastion's CLZ, TLOAD, TSTORE and MCOPY and Zero's BASEFEE. It
+    * was the Olympia table (ECIP-1121), the same list, until spec 032 slice 6 retired Olympia. Excludes EIP-4844
+    * (BLOBHASH) and EIP-7516 (BLOBBASEFEE), which are ETH-only: core-geth's ETC configs have no EIP4844FBlock or
+    * EIP7516FBlock, and Besu's ClassicEVMs agree.
     */
-  val OlympiaOpCodes: List[OpCode] =
-    CLZ :: (List(BASEFEE, BLOBHASH, BLOBBASEFEE, TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
-
-  /** ETC Olympia opcode list (ECIP-1121 via block-based fork). Excludes EIP-4844 (BLOBHASH) and EIP-7516 (BLOBBASEFEE)
-    * which are ETH-only: core-geth ETC Olympia config has no EIP4844FBlock or EIP7516FBlock. Besu
-    * ClassicEVMs.olympiaOperations() confirms these are absent for ETC.
-    */
-  val EtcOlympiaOpCodes: List[OpCode] =
+  val EtcBastionZeroOpCodes: List[OpCode] =
     CLZ :: (List(BASEFEE, TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
+
+  /** ETC Bastion (ECIP-1130) over Spiral: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656), CLZ (EIP-7939). No BASEFEE:
+    * Bastion has no fee market. Selected by `EvmConfig.BastionOverlay` (spec 032 slice 4).
+    */
+  val EtcBastionOpCodes: List[OpCode] =
+    CLZ :: (List(TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
+
+  /** ETC Olympia Zero (ECIPs PR #592) over Spiral: BASEFEE (EIP-3198) only. Selected by `EvmConfig.OlympiaZeroOverlay`.
+    * With Bastion as well the table is [[EtcBastionZeroOpCodes]].
+    */
+  val EtcOlympiaZeroOpCodes: List[OpCode] =
+    BASEFEE :: SpiralOpCodes
 
   // ── ETH-only opcode tables (never selected on an ETC chain) ─────────────────────────────────
   //
-  // ETH London/Paris are block-gated through `LondonConfigBuilder`, the branch `forBlock()` takes only when
-  // `spiralBlockNumber > olympiaBlockNumber` (the ETH fork shape; no shipped ETC config satisfies it). Shanghai onward
+  // ETH London/Paris are block-gated through `LondonConfigBuilder`, the builder `forBlock()` takes at
+  // `londonBlockNumber` on an ETH-family chain only (spec 032 FR-008). Shanghai onward
   // are applied by the timestamp overlay, which is inert on ETC because ETC configs declare no fork timestamps. None of
-  // the ETC tables above (Magneto/Spiral/EtcOlympia) is modified or referenced by these.
+  // the ETC tables above (Magneto/Spiral/EtcBastion/EtcOlympiaZero/EtcBastionZero) is modified or referenced by these.
   //
   // Each list is exactly the previous ETH fork plus that fork's EIPs, cross-checked against go-ethereum
   // core/vm/jump_table.go (newLondonInstructionSet … newOsakaInstructionSet) and EEST v5.4.0 test_all_opcodes.
@@ -253,11 +256,9 @@ object OpCode:
       postColdGasFn: FeeSchedule => BigInt,
       postWarmGasFn: FeeSchedule => BigInt
   ): BigInt =
-    val currentBlockNumber = state.env.blockHeader.number.value
-    val etcFork = state.config.blockchainConfig.etcForkForBlockNumber(currentBlockNumber)
-    val ethFork = state.config.blockchainConfig.ethForkForBlockNumber(currentBlockNumber)
-    val eip2929Enabled = isEip2929Enabled(etcFork, ethFork)
-    if eip2929Enabled then
+    // EIP-2929 (ETC Magneto, ETH Berlin), read off the block's config (spec 032 FR-009) rather than re-derived from the
+    // block number for every access.
+    if state.config.eip2929Enabled then
       if isWarm then postWarmGasFn(state.config.feeSchedule)
       else postColdGasFn(state.config.feeSchedule)
     else preGasFn(state.config.feeSchedule)
@@ -271,7 +272,7 @@ object OpCode:
     * its access charge (plus the delegation target's, under EIP-7702). The EIP-8038 text says the same.
     */
   private[vm] def codeReadSurcharge[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
-    if state.config.amsterdamEnabled then state.config.feeSchedule.G_warm_storage_read else NoGas
+    if state.config.eip8038Enabled then state.config.feeSchedule.G_warm_storage_read else NoGas
 
   // ── EIP-8024 immediate decoding (execution-specs forks/amsterdam vm/stack.py) ──────────────────
   //
@@ -330,7 +331,7 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
         // made from the pre-execution state — the SSTORE table keys on the slot's original, current and
         // new values, all of which are only available before `exec` runs.
         // Only asked from Amsterdam on: before it, every instruction's delta is zero (see its contract below).
-        val stateGas: BigInt = if state.config.amsterdamEnabled then stateGasDelta(state) else OpCode.NoGas
+        val stateGas: BigInt = if state.config.eip8037Enabled then stateGasDelta(state) else OpCode.NoGas
         val executed = execAndSpendGas(state, gas)
         // signum, not `== 0` / `< 0`: comparing a BigInt with an Int literal boxes the literal and goes through
         // BoxesRunTime's numeric equality on every instruction. Same outcomes.
@@ -364,7 +365,7 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     * Zero for every opcode that does not create or destroy state, and zero for every opcode on every pre-Amsterdam and
     * ETC path — which is what keeps the hook above a no-op outside the fork.
     *
-    * Contract: an override returns zero whenever `!state.config.amsterdamEnabled` (EIP-8037 state gas begins at
+    * Contract: an override returns zero whenever `!state.config.eip8037Enabled` (EIP-8037 state gas begins at
     * Amsterdam). `execute` relies on it and does not call this method before the fork; OpCodeContractSpec checks it for
     * every opcode of every opcode table.
     */
@@ -855,12 +856,8 @@ case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow):
 
 case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
-    val currentBlockNumber = state.env.blockHeader.number.value
-    val etcFork = state.config.blockchainConfig.etcForkForBlockNumber(currentBlockNumber)
-    val ethFork = state.config.blockchainConfig.ethForkForBlockNumber(currentBlockNumber)
-
-    val eip2200Enabled = isEip2200Enabled(etcFork, ethFork)
-    val eip1283Enabled = isEip1283Enabled(ethFork)
+    val eip2200Enabled = state.config.eip2200Enabled
+    val eip1283Enabled = state.config.eip1283Enabled
 
     val (Seq(offset, newValue), stack1) = state.stack.pop(2)
     // EIP-7928: the current-value read. Reaching `exec` means the full charge was paid, the pre-state part included.
@@ -868,7 +865,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     val currentValue = state.storage.load(offset)
 
     val refund: BigInt =
-      if state.config.amsterdamEnabled then amsterdamRefund(state, offset, newValue, currentValue)
+      if state.config.eip8037Enabled then amsterdamRefund(state, offset, newValue, currentValue)
       else if eip2200Enabled || eip1283Enabled then
         val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
         if currentValue != newValue.toBigInt then
@@ -904,14 +901,10 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     val (Seq(offset, newValue), _) = state.stack.pop(2)
     val currentValue = state.storage.load(offset)
 
-    val currentBlockNumber = state.env.blockHeader.number.value
-    val etcFork = state.config.blockchainConfig.etcForkForBlockNumber(currentBlockNumber)
-    val ethFork = state.config.blockchainConfig.ethForkForBlockNumber(currentBlockNumber)
+    val eip2200Enabled = state.config.eip2200Enabled
+    val eip1283Enabled = state.config.eip1283Enabled
 
-    val eip2200Enabled = isEip2200Enabled(etcFork, ethFork)
-    val eip1283Enabled = isEip1283Enabled(ethFork)
-
-    if state.config.amsterdamEnabled then amsterdamVarGas(state, offset, newValue, currentValue)
+    if state.config.eip8037Enabled then amsterdamVarGas(state, offset, newValue, currentValue)
     else amsterdamFreeVarGas(state, offset, newValue, currentValue, eip2200Enabled, eip1283Enabled)
 
   /** EIP-8038 SSTORE pricing: three independent components, of which only the first two are execution gas.
@@ -990,7 +983,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   override protected[vm] def stateGasDelta[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): BigInt =
-    if !state.config.amsterdamEnabled then BigInt(0)
+    if !state.config.eip8037Enabled then BigInt(0)
     else
       val (Seq(offset, newValue), _) = state.stack.pop(2)
       val currentValue = state.storage.load(offset)
@@ -1049,13 +1042,6 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     )
     if state.gas >= access.max(state.config.feeSchedule.G_callstipend + 1) then
       BlockAccessRecorder.slot(state.env.accessRecorder, state.ownAddress, offset)
-
-  // https://eips.ethereum.org/EIPS/eip-1283
-  private def isEip1283Enabled(ethFork: EthFork): Boolean = ethFork == EthForks.Constantinople
-
-  // https://eips.ethereum.org/EIPS/eip-2200
-  private def isEip2200Enabled(etcFork: EtcFork, ethFork: EthFork): Boolean =
-    ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix
 
 case object JUMP extends OpCode(0x56, 1, 0, _.G_mid) with ConstGas:
   // The transition is written once, in execAndSpendGas; exec is its zero-charge case.
@@ -1329,7 +1315,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
       // the two agree by construction; and the charge is decided by EIP-161 EXISTENCE alone, independently
       // of the EIP-684 collision outcome — a colliding destination is existent, so it is never charged.
       val newAccountStateGas: BigInt =
-        if !state0.config.amsterdamEnabled then BigInt(0)
+        if !state0.config.eip8037Enabled then BigInt(0)
         else
           val senderCanFund = endowment <= state0.ownBalance
           val depthOk = state0.env.callDepth + 1 <= EvmConfig.MaxCallDepth
@@ -1488,7 +1474,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       to: Address,
       endowment: UInt256
   ): BigInt =
-    if state.config.amsterdamEnabled && this == CALL && endowment > UInt256.Zero && state.world.isAccountDead(to) then
+    if state.config.eip8037Enabled && this == CALL && endowment > UInt256.Zero && state.world.isAccountDead(to) then
       AmsterdamGas.GasNewAccount
     else BigInt(0)
 
@@ -1630,7 +1616,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     // same number, and recomputing avoids widening `exec`'s signature on a hot path.
     val chargedNewAccountStateGas = newAccountStateGas(state, toAddr, endowment)
 
-    val result = state.vm.call(context, owner)
+    val result = state.vm.call(context, owner, this)
 
     lazy val sizeCap = outSize.min(result.returnData.size).toInt
     lazy val output = result.returnData.take(sizeCap)
@@ -1777,7 +1763,8 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       state: ProgramState[W, S],
       addr: Address
   ): BigInt =
-    // Before EIP-7702 (ETH pre-Prague, ETC pre-Olympia) 0xef0100-prefixed code is not a designator and costs nothing.
+    // Before EIP-7702 (ETH pre-Prague; on ETC at every block until Frames, spec 032 T086) 0xef0100-prefixed code is not
+    // a designator and costs nothing.
     if !state.config.eip7702Enabled then BigInt(0)
     else
       SetCodeTransaction.parseDelegation(state.world.getCode(addr)) match
@@ -1879,7 +1866,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     val gasRefund: BigInt =
       if state.addressesToDelete contains state.ownAddress then 0 else state.config.feeSchedule.R_selfdestruct
 
-    // EIP-6780: Post-Cancun (ETH) / post-Olympia (ETC), SELFDESTRUCT only destroys contracts created in the same
+    // EIP-6780: Post-Cancun (ETH) / post-Bastion (ETC), SELFDESTRUCT only destroys contracts created in the same
     // transaction. Pre-existing contracts only have their balance transferred.
     //
     // `createdAddresses` is authoritative: it is populated by VM.create for the address it is creating and propagated
@@ -1907,7 +1894,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     //    execution-specs `move_ether` to itself, go-ethereum `opSelfdestruct6780` skipping the burn.
     val world =
       if state.ownAddress == refundAddr then
-        if shouldDelete && !state.config.amsterdamEnabled then state.world.removeAllEther(state.ownAddress)
+        if shouldDelete && !state.config.eip8246Enabled then state.world.removeAllEther(state.ownAddress)
         else state.world.touchAccounts(state.ownAddress)
       else state.world.transfer(state.ownAddress, refundAddr, state.ownBalance)
 
@@ -1929,7 +1916,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     // transfer log, at the time the transfer executes. Distinct from the `traceTransfers` log above,
     // which is a simulation-only affordance emitted from 0xeee… and is not consensus data.
     val eip7708Logs =
-      if state.config.amsterdamEnabled && state.ownBalance > UInt256.Zero && state.ownAddress != refundAddr then
+      if state.config.eip7708Enabled && state.ownBalance > UInt256.Zero && state.ownAddress != refundAddr then
         Seq(AmsterdamGas.transferLog(state.ownAddress, refundAddr, state.ownBalance))
       else Seq.empty
 
@@ -1967,7 +1954,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     // component of creating the beneficiary's leaf. Under Amsterdam `G_newaccount` above is 0, because its
     // state-creation component moved wholly to the state dimension (see `stateGasDelta`).
     val accountWriteCharge: BigInt =
-      if state.config.amsterdamEnabled && isValueTransfer && state.world.isAccountDead(refundAddress) then
+      if state.config.eip8038Enabled && isValueTransfer && state.world.isAccountDead(refundAddress) then
         AmsterdamGas.AccountWrite
       else BigInt(0)
 
@@ -1986,7 +1973,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
   override protected[vm] def stateGasDelta[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
   ): BigInt =
-    if !state.config.amsterdamEnabled then BigInt(0)
+    if !state.config.eip8037Enabled then BigInt(0)
     else
       val (refundAddr, _) = state.stack.pop()
       if state.ownBalance > UInt256.Zero && state.world.isAccountDead(Address(refundAddr)) then
@@ -2016,8 +2003,8 @@ case object SELFBALANCE extends OpCode(0x47, 0, 1, _.G_low) with ConstGas:
     val stack2 = state.stack.push(state.ownBalance)
     state.withStack(stack2).step()
 
-/** EIP-3198: BASEFEE opcode — pushes the block's baseFee onto the stack. Returns 0 for pre-Olympia blocks where baseFee
-  * is not set.
+/** EIP-3198: BASEFEE opcode — pushes the block's baseFee onto the stack. Returns 0 for a block without a fee market,
+  * where baseFee is not set.
   */
 case object BASEFEE extends OpCode(0x48, 0, 1, _.G_base) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =

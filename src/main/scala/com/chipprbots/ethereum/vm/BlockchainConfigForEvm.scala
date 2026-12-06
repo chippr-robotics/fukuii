@@ -12,7 +12,6 @@ import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.BeforeAtlantis
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.EtcFork
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Magneto
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Mystique
-import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Olympia
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Phoenix
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks.Spiral
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks.BeforeByzantium
@@ -46,16 +45,14 @@ case class BlockchainConfigForEvm(
     berlinBlockNumber: BigInt,
     mystiqueBlockNumber: BigInt,
     spiralBlockNumber: BigInt,
-    olympiaBlockNumber: BigInt,
     chainId: ChainId,
     // Timestamp-based ETH forks (post-merge)
     pragueTimestamp: Option[Long] = None,
     osakaTimestamp: Option[Long] = None,
     bpo1Timestamp: Option[Long] = None,
     bpo2Timestamp: Option[Long] = None,
-    // Network type — true for Ethereum chains, false for Ethereum Classic.
-    // Needed to distinguish ECIP Olympia (enables EIP-7883 MODEXP gas) from ETH London
-    // which hive also maps to olympiaBlockNumber but must NOT enable EIP-7883 before Osaka.
+    // Network type — true for Ethereum chains, false for Ethereum Classic. EvmConfig.forBlock reads it to keep ETH's
+    // timestamp forks and slot 17 (London) off ETC, and the ETC overlays (Bastion, Olympia Zero, Frames) off ETH.
     isEthereum: Boolean = false,
     // EIP-7840 blob schedule and the Cancun activation it starts at (#1637), for BLOBBASEFEE's update fraction.
     // The default is BlockchainConfig's in-code default (go-ethereum's Default*BlobConfig).
@@ -63,7 +60,11 @@ case class BlockchainConfigForEvm(
     blobSchedule: BlobSchedule = BlobSchedule.GethDefaults,
     bpo3Timestamp: Option[Long] = None,
     bpo4Timestamp: Option[Long] = None,
-    bpo5Timestamp: Option[Long] = None
+    bpo5Timestamp: Option[Long] = None,
+    // ETH London (spec 032 FR-008): the block EvmConfig.forBlock selects LondonConfigBuilder from on an ETH-family
+    // chain. Long.MaxValue (not scheduled) on ETC, where the same ladder slot was the retired Olympia
+    // bundle's.
+    londonBlockNumber: BigInt = Long.MaxValue
 ):
 
   /** BPO1..BPO5 activation timestamps in fork order, as [[com.chipprbots.ethereum.utils.ForkTimestamps.bpoTimestamps]].
@@ -113,8 +114,7 @@ case class BlockchainConfigForEvm(
     case _ if blockNumber < magnetoBlockNumber  => Phoenix
     case _ if blockNumber < mystiqueBlockNumber => Magneto
     case _ if blockNumber < spiralBlockNumber   => Mystique
-    case _ if blockNumber < olympiaBlockNumber  => Spiral
-    case _ if blockNumber >= olympiaBlockNumber => Olympia
+    case _                                      => Spiral
 
   def ethForkForBlockNumber(blockNumber: BigInt): BlockchainConfigForEvm.EthForks.Value = blockNumber match
     case _ if blockNumber < byzantiumBlockNumber      => BeforeByzantium
@@ -128,7 +128,10 @@ object BlockchainConfigForEvm:
 
   object EtcForks extends Enumeration:
     type EtcFork = Value
-    val BeforeAtlantis, Atlantis, Agharta, Phoenix, Magneto, Mystique, Spiral, Olympia = Value
+    // The ETC block-ladder forks. Spiral is the last: ETC's later forks (Bastion, Olympia Zero, Frames) activate by
+    // block or timestamp through `EtcForkSchedule`, and Olympia, which followed Spiral here, is retired (spec 032
+    // slice 6).
+    val BeforeAtlantis, Atlantis, Agharta, Phoenix, Magneto, Mystique, Spiral = Value
 
   object EthForks extends Enumeration:
     type EthFork = Value
@@ -155,31 +158,6 @@ object BlockchainConfigForEvm:
   def isEip6049DeprecationEnabled(etcFork: EtcFork): Boolean =
     etcFork >= EtcForks.Spiral
 
-  // Olympia fork EIP enablement (ECIP-1111/1112/1121)
-  def isEip1559Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip1153Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip5656Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip6780Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip7702Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip2935Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip2537Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
-  def isEip7951Enabled(etcFork: EtcFork): Boolean =
-    etcFork >= EtcForks.Olympia
-
   def apply(blockchainConfig: BlockchainConfig): BlockchainConfigForEvm =
     import blockchainConfig.*
     val isEth = networkType == com.chipprbots.ethereum.utils.NetworkType.ETH
@@ -202,7 +180,6 @@ object BlockchainConfigForEvm:
       berlinBlockNumber = forkBlockNumbers.berlinBlockNumber,
       mystiqueBlockNumber = forkBlockNumbers.mystiqueBlockNumber,
       spiralBlockNumber = forkBlockNumbers.spiralBlockNumber,
-      olympiaBlockNumber = forkBlockNumbers.olympiaBlockNumber,
       chainId = chainId,
       pragueTimestamp = forkTimestamps.pragueTimestamp,
       osakaTimestamp = forkTimestamps.osakaTimestamp,
@@ -213,5 +190,6 @@ object BlockchainConfigForEvm:
       blobSchedule = blockchainConfig.blobSchedule,
       bpo3Timestamp = forkTimestamps.bpo3Timestamp,
       bpo4Timestamp = forkTimestamps.bpo4Timestamp,
-      bpo5Timestamp = forkTimestamps.bpo5Timestamp
+      bpo5Timestamp = forkTimestamps.bpo5Timestamp,
+      londonBlockNumber = forkBlockNumbers.londonBlockNumber
     )

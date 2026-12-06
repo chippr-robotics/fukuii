@@ -82,7 +82,9 @@ class EthTxService(
     val rpcTxSubmission: RpcTxSubmission = RpcTxSubmission.Default,
     // NodeBuilder passes the node's one oracle (shared with EthBlocksService); tests get their own
     gasPriceOracleOpt: Option[GasPriceOracle] = None,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 )(implicit val blockchainConfig: BlockchainConfig)
     extends TransactionPicker
     with ResolveBlock
@@ -233,7 +235,7 @@ class EthTxService(
     gasPriceOracleOpt.getOrElse(new GasPriceOracle(blockchainReader, GasPriceOracle.defaultConfig))
 
   /** go-ethereum `EthereumAPI.GasPrice`: the oracle's tip plus the head's base fee, or the tip alone when the head has
-    * no base fee (ETC/Mordor before Olympia, ETH before London), where it is the legacy gas price suggestion.
+    * no base fee (ETC/Mordor before Olympia Zero, ETH before London), where it is the legacy gas price suggestion.
     */
   private[jsonrpc] def suggestGasPrice(): BigInt = gasPriceOracle.suggestGasPrice()
 

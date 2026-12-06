@@ -267,38 +267,86 @@ object EthBlocksJsonMethodsImplicits extends JsonMethodsImplicits:
           )
           .getOrElse(JNull)
 
+  /** The reward percentiles of `eth_feeHistory`, argument 2, as the RPC layer decodes a Go `[]float64` (`rpc/json.go`
+    * `parseArgumentArray`, the same in core-geth at 4720ac33): `null` is no list, an entry that is not a number is
+    * `-32602 invalid argument 2: json: cannot unmarshal <kind> into Go value of type float64`, and so is a value that
+    * is not a list (`[]float64`). Their values are checked by the service, as `Oracle.FeeHistory` does. An entry that
+    * was not a number used to be dropped without a word.
+    */
+  private def extractRewardPercentiles(input: JValue): Either[JsonRpcError, Option[Seq[Double]]] =
+    def cannotUnmarshal(value: JValue, goType: String): JsonRpcError =
+      val kind = value match
+        case JString(_) => "string"
+        case JBool(_)   => "bool"
+        case JObject(_) => "object"
+        case JArray(_)  => "array"
+        case JNull      => "null"
+        case _          => "number"
+      JsonRpcError.InvalidParams(s"invalid argument 2: json: cannot unmarshal $kind into Go value of type $goType")
+    def asFloat64(item: JValue): Either[JsonRpcError, Double] = item match
+      case JInt(i)     => Right(i.toDouble)
+      case JLong(l)    => Right(l.toDouble)
+      case JDouble(d)  => Right(d)
+      case JDecimal(d) => Right(d.toDouble)
+      case other       => Left(cannotUnmarshal(other, "float64"))
+    input match
+      case JNull => Right(None)
+      case JArray(items) =>
+        items
+          .foldLeft[Either[JsonRpcError, Vector[Double]]](Right(Vector.empty))((done, item) =>
+            done.flatMap(values => asFloat64(item).map(values :+ _))
+          )
+          .map(Some(_))
+      case other => Left(cannotUnmarshal(other, "[]float64"))
+
   // eth_feeHistory
   given eth_feeHistory: (JsonMethodDecoder[FeeHistoryRequest] & JsonEncoder[FeeHistoryResponse]) =
     new JsonMethodDecoder[FeeHistoryRequest] with JsonEncoder[FeeHistoryResponse]:
+      /** The three arguments are all required, as go-ethereum and core-geth's RPC layer takes a Go function's
+        * non-pointer arguments (`rpc/json.go` `parsePositionalArguments`, `parseArgumentArray`, the same at 4720ac33):
+        * the arguments given are decoded in order, then a missing one is `-32602 missing value for required argument N`
+        * (`N` the index of the first one not given), and a fourth is `-32602 too many arguments, want at most 3`. A
+        * `null` third argument is no list of percentiles, as there.
+        */
       def decodeJson(params: Option[JArray]): Either[JsonRpcError, FeeHistoryRequest] =
+        def missing(index: Int): Either[JsonRpcError, FeeHistoryRequest] =
+          Left(InvalidParams(s"missing value for required argument $index"))
         params match
+          case None | Some(JArray(Nil))        => missing(0)
+          case Some(JArray(blockCount :: Nil)) => extractQuantity(blockCount).flatMap(_ => missing(1))
           case Some(JArray(blockCount :: newestBlock :: Nil)) =>
             for
-              count <- extractQuantity(blockCount)
-              block <- extractBlockParam(newestBlock)
-            yield FeeHistoryRequest(count, block, None)
-          case Some(JArray(blockCount :: newestBlock :: JArray(percentiles) :: Nil)) =>
+              _ <- extractQuantity(blockCount)
+              _ <- extractBlockParam(newestBlock)
+              request <- missing(2)
+            yield request
+          case Some(JArray(blockCount :: newestBlock :: percentiles :: rest)) =>
             for
               count <- extractQuantity(blockCount)
               block <- extractBlockParam(newestBlock)
-            yield FeeHistoryRequest(
-              count,
-              block,
-              Some(percentiles.collect { case JDouble(d) => d; case JInt(i) => i.toDouble })
-            )
-          case _ => Left(InvalidParams())
+              wanted <- extractRewardPercentiles(percentiles)
+              _ <- Either.cond(rest.isEmpty, (), InvalidParams("too many arguments, want at most 3"))
+            yield FeeHistoryRequest(count, block, wanted)
 
+      /** The fields of go-ethereum's `feeHistoryResult` (`internal/ethapi/api.go`), by its struct tags: `oldestBlock`
+        * and `gasUsedRatio` are always there, `gasUsedRatio` as `null` when there is no block (a nil slice), and
+        * `reward`, `baseFeePerGas`, `baseFeePerBlobGas` and `blobGasUsedRatio` are `omitempty`, so left out when empty.
+        * The answer for no block is therefore `{"oldestBlock":"0x0","gasUsedRatio":null}` (B-683); with blocks, every
+        * list has an entry per block, and `baseFeePerGas` and `baseFeePerBlobGas` one more.
+        */
       def encodeJson(t: FeeHistoryResponse): JValue =
-        val base = List(
-          "oldestBlock" -> encodeAsHex(t.oldestBlock),
-          "baseFeePerGas" -> JArray(t.baseFeePerGas.toList.map(encodeAsHex)),
-          "gasUsedRatio" -> JArray(t.gasUsedRatio.toList.map(JDouble.apply)),
-          "baseFeePerBlobGas" -> JArray(t.baseFeePerBlobGas.toList.map(encodeAsHex)),
-          "blobGasUsedRatio" -> JArray(t.blobGasUsedRatio.toList.map(JDouble.apply))
-        )
-        val rewardField =
-          t.reward.map(rs => "reward" -> JArray(rs.toList.map(r => JArray(r.toList.map(encodeAsHex))))).toList
-        JObject(base ::: rewardField)
+        def hexes(values: Seq[BigInt]): JValue = JArray(values.toList.map(encodeAsHex))
+        def ratios(values: Seq[Double]): JValue = JArray(values.toList.map(JDouble.apply))
+        val gasUsedRatio: JValue = if t.gasUsedRatio.isEmpty then JNull else ratios(t.gasUsedRatio)
+        val always: List[(String, JValue)] =
+          List("oldestBlock" -> encodeAsHex(t.oldestBlock), "gasUsedRatio" -> gasUsedRatio)
+        val omitEmpty: List[(String, JValue)] = List[Option[(String, JValue)]](
+          Option.when(t.baseFeePerGas.nonEmpty)("baseFeePerGas" -> hexes(t.baseFeePerGas)),
+          Option.when(t.baseFeePerBlobGas.nonEmpty)("baseFeePerBlobGas" -> hexes(t.baseFeePerBlobGas)),
+          Option.when(t.blobGasUsedRatio.nonEmpty)("blobGasUsedRatio" -> ratios(t.blobGasUsedRatio)),
+          t.reward.filter(_.nonEmpty).map(rs => "reward" -> JArray(rs.toList.map(r => hexes(r))))
+        ).flatten
+        JObject(always ::: omitEmpty)
 
   // eth_maxPriorityFeePerGas
   given eth_maxPriorityFeePerGas

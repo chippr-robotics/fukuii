@@ -568,6 +568,11 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
 
     "return SYNCING for a payload on a canonical parent whose state is missing" taggedAs UnitTest in
       (new EngineApiTestSetup:
+        // Withdrawals are credited only from the Shanghai timestamp (spec 032 slice 4 review C1: never on ETC), so this
+        // case runs on the test chain with Shanghai at genesis; the default test chain puts it far in the future.
+        implicit override lazy val blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig =
+          val base = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
+          base.copy(forkTimestamps = base.forkTimestamps.copy(shanghaiTimestamp = Some(0L)))
         val (validBlock, _) = buildValidBlock1()
         // block 1 is canonical, and its state root is not in the store: a hole under the payload (#1694)
         val holed: BlockHeader =

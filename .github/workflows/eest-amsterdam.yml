@@ -116,7 +116,9 @@ jobs:
           EEST_REPORT: ${{ github.workspace }}/eest-report.txt
           EEST_TRACE: "1"
           EEST_BUILDER_REPORT: ${{ github.workspace }}/eest-builder-report.txt
-          SBT_OPTS: -Xmx6g -Xss4M
+          # The corpus replays in the forked test JVM (3g by default, build.sbt). 4g is what this job had before B-632
+          # made the fork's heap explicit (a quarter of the runner's 16 GB); sbt's own heap comes from .jvmopts.
+          FUKUII_TEST_HEAP: 4g
 
       - name: Replay the corpus with the position mirror
         run: sbt "testOnly *EestFixtureCorpusSpec"
@@ -126,7 +128,7 @@ jobs:
           EEST_REPORT: ${{ github.workspace }}/eest-positions-report.txt
           EEST_POSITIONS: "1"
           EEST_TRACE: "1"
-          SBT_OPTS: -Xmx6g -Xss4M
+          FUKUII_TEST_HEAP: 4g
 
       - name: Summary
         if: always()

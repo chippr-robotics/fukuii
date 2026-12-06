@@ -282,6 +282,53 @@ class PathLiveSyncSpec extends AnyFlatSpec with Matchers:
       RegularSyncFromGenesis
   }
 
+  // B-664: SNAP clears the genesis state; with no peer further on there is nothing to sync from
+  it should "count the peers on this chain ahead of the head, by block or by total difficulty (B-664)" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.domain.ChainWeight
+    import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
+    import com.chipprbots.ethereum.network.NetworkPeerManagerActor.RemoteStatus
+    def info(td: BigInt, best: BigInt, onChain: Boolean = true) =
+      val status = RemoteStatus(
+        com.chipprbots.ethereum.network.p2p.messages.Capability.ETH68,
+        networkId = 1,
+        chainWeight = ChainWeight.totalDifficultyOnly(td),
+        bestHash = org.apache.pekko.util.ByteString("best"),
+        genesisHash = org.apache.pekko.util.ByteString("genesis"),
+        supportsSnap = true
+      )
+      PeerInfo(status, status.chainWeight, onChain, best, status.bestHash)
+    val genesisHead = Some(BigInt(0) -> Some(ChainWeight.totalDifficultyOnly(1000)))
+    val atGenesis = Seq(None -> info(1000, 0), None -> info(0, 0))
+    PathLiveSync.countSnapPeers(atGenesis, Set.empty, genesisHead).ahead shouldBe Some(0)
+    val further = atGenesis ++ Seq(
+      None -> info(1001, 0), // heavier, its height not known (eth/68)
+      None -> info(0, 5), // higher, its weight not known (eth/69 at a cold start)
+      None -> info(5000, 50, onChain = false) // of another chain: not counted
+    )
+    PathLiveSync.countSnapPeers(further, Set.empty, genesisHead).ahead shouldBe Some(2)
+    withClue("no head given: not judged: ")(PathLiveSync.countSnapPeers(further, Set.empty).ahead shouldBe None)
+  }
+
+  it should "not begin SNAP while no peer is ahead of the genesis head, and regular-sync from it at the end of the wait (B-664)" taggedAs UnitTest in {
+    import PathLiveSync.SnapPeerVerdict.*
+    def count(snap: Int, ahead: Int) =
+      Some(PathLiveSync.SnapPeerCount(connected = 4, snapCapable = snap, declaredSnapCapable = 0, ahead = Some(ahead)))
+    def verdict(c: Option[PathLiveSync.SnapPeerCount], over: Boolean) =
+      PathLiveSync.snapPeerVerdict(c, proofOfWork = true, holdsOnlyGenesis = true, minSnapPeers = 2, waitOver = over)
+
+    // the fresh snap-capable nodes of a private net, all at their genesis
+    verdict(count(snap = 3, ahead = 0), over = false) shouldBe Wait
+    verdict(count(snap = 3, ahead = 0), over = true) shouldBe RegularSyncFromGenesis
+    // a network further on: as before
+    verdict(count(snap = 2, ahead = 1), over = false) shouldBe Begin
+    verdict(count(snap = 1, ahead = 1), over = true) shouldBe Begin
+    verdict(count(snap = 0, ahead = 3), over = true) shouldBe RegularSyncFromGenesis
+    // a node that holds more than its genesis is not asked about peers ahead
+    PathLiveSync.snapPeerVerdict(count(3, 0), proofOfWork = true, holdsOnlyGenesis = false, 2, waitOver = true) shouldBe
+      Begin
+    PathLiveSync.SnapPeerCount(4, 3, 0, ahead = Some(0)).describe should endWith("0 peer(s) ahead of this node's head")
+  }
+
   it should "ship 2 snap peers and a wait of 10 minutes, with none declared" taggedAs UnitTest in {
     import scala.concurrent.duration.*
     val shipped = PathLiveSync.SnapPeerPrecondition.Default

@@ -258,15 +258,19 @@ class EthNodeStatusTimestampForkSpec extends AnyFlatSpec with Matchers:
         EthNodeStatus70ExchangeState(handshakerConfig, Capability.ETH70).applyResponseMessage(status70(f))
       )
     )
+    // The exchange runs on this thread (SyncIO), so only this thread's lines are its own: a periodic summary or another
+    // spec's line logged in the window is not (B-618).
     exchanges.foreach { case (name, exchange) =>
       val before = PeerChurnStats.global.current.forkIdRejected
-      val (rejected, rejectedEvents) = LogCapture.capture("com.chipprbots.ethereum")(exchange(staleForkId))
+      val (rejected, rejectedEvents) =
+        LogCapture.captureFrom(LogCapture.callingThread, "com.chipprbots.ethereum")(exchange(staleForkId))
       withClue(s"$name rejection: ") {
         rejected.toString should include("DisconnectedState")
         LogCapture.atInfoOrAbove(rejectedEvents) shouldBe empty
         PeerChurnStats.global.current.forkIdRejected should be >= (before + 1)
       }
-      val (accepted, acceptedEvents) = LogCapture.capture("com.chipprbots.ethereum")(exchange(upgradedForkId))
+      val (accepted, acceptedEvents) =
+        LogCapture.captureFrom(LogCapture.callingThread, "com.chipprbots.ethereum")(exchange(upgradedForkId))
       withClue(s"$name acceptance: ") {
         accepted.toString should include("ConnectedState")
         LogCapture.atInfoOrAbove(acceptedEvents) shouldBe empty

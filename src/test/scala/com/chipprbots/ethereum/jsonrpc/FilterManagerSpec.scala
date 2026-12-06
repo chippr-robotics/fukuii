@@ -7,6 +7,8 @@ import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.testkit.TestProbe
 import org.apache.pekko.util.ByteString
 
+import cats.effect.IO
+
 import scala.concurrent.duration.*
 
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
@@ -17,8 +19,8 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.Timeouts
-import com.chipprbots.ethereum.consensus.blocks.BlockGenerator
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
+import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.generateKeyPair
 import com.chipprbots.ethereum.domain.*
@@ -28,7 +30,10 @@ import com.chipprbots.ethereum.jsonrpc.FilterManager.FilterChanges
 import com.chipprbots.ethereum.jsonrpc.FilterManager.FilterLogs
 import com.chipprbots.ethereum.jsonrpc.FilterManager.LogFilterChanges
 import com.chipprbots.ethereum.jsonrpc.FilterManager.LogFilterLogs
+import com.chipprbots.ethereum.jsonrpc.FilterManager.LogsUnavailable
 import com.chipprbots.ethereum.jsonrpc.FilterManager.NewFilterResponse
+import com.chipprbots.ethereum.jsonrpc.FilterManager.NewLogFilterRefused
+import com.chipprbots.ethereum.jsonrpc.FilterManager.NewLogFilterReply
 import com.chipprbots.ethereum.jsonrpc.FilterManager.PendingTransactionFilterLogs
 import com.chipprbots.ethereum.keystore.KeyStore
 import com.chipprbots.ethereum.ledger.BloomFilter as LedgerBloomFilter
@@ -56,8 +61,8 @@ class FilterManagerSpec
 
     (() => blockchainReader.getBestBlockNumber).expects().returning(3)
 
-    val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewFilterResponse] =
-      testKit.createTestProbe[NewFilterResponse]()
+    val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewLogFilterReply] =
+      testKit.createTestProbe[NewLogFilterReply]()
     filterManager ! FilterManager.NewLogFilter(
       Some(BlockParam.WithNumber(1)),
       Some(BlockParam.Latest),
@@ -236,8 +241,8 @@ class FilterManagerSpec
 
     (() => blockchainReader.getBestBlockNumber).expects().returning(2)
 
-    val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewFilterResponse] =
-      testKit.createTestProbe[NewFilterResponse]()
+    val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewLogFilterReply] =
+      testKit.createTestProbe[NewLogFilterReply]()
     filterManager ! FilterManager.NewLogFilter(
       Some(BlockParam.WithNumber(2)),
       Some(BlockParam.WithNumber(2)),
@@ -312,11 +317,9 @@ class FilterManagerSpec
     val topics: Seq[Seq[ByteString]] = Seq(Seq(), Seq(ByteString(Hex.decode("4567"))))
 
     (() => blockchainReader.getBestBlockNumber).expects().returning(3)
-    // the hash layout's pending block (on the unified layout "pending" is the head, spec 018 B-293)
-    (() => blockchainReader.holdsStateInPlace).expects().returning(false).anyNumberOfTimes()
 
-    val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewFilterResponse] =
-      testKit.createTestProbe[NewFilterResponse]()
+    val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewLogFilterReply] =
+      testKit.createTestProbe[NewLogFilterReply]()
     filterManager ! FilterManager.NewLogFilter(
       Some(BlockParam.WithNumber(1)),
       Some(BlockParam.Pending),
@@ -394,23 +397,21 @@ class FilterManagerSpec
       )
     )
     val block2: Block = Block(bh2, BlockBody(blockTransactions2, Nil))
-    (() => blockGenerator.getPendingBlock)
-      .expects()
-      .returning(
-        Some(
-          PendingBlock(
-            block2,
-            Seq(
-              LegacyReceipt.withHashOutcome(
-                postTransactionStateHash = ByteString(),
-                cumulativeGasUsed = 0,
-                logsBloomFilter = BloomFilter(LedgerBloomFilter.create(logs2)),
-                logs = logs2
-              )
-            )
+    // the pending block of the node, as its source holds it (B-624): on either state layout, since the source keeps it
+    // only while it stands on the head
+    pendingBlock = Some(
+      PendingBlock(
+        block2,
+        Seq(
+          LegacyReceipt.withHashOutcome(
+            postTransactionStateHash = ByteString(),
+            cumulativeGasUsed = 0,
+            logsBloomFilter = BloomFilter(LedgerBloomFilter.create(logs2)),
+            logs = logs2
           )
         )
       )
+    )
 
     val logsProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterLogs] =
       testKit.createTestProbe[FilterLogs]()
@@ -441,6 +442,143 @@ class FilterManagerSpec
       topics = logs2.head.logTopics,
       blockTimestamp = Some(BigInt(block2.header.unixTimestamp.toLong))
     )
+
+  // B-653, core-geth `Filter.Logs` (eth/filters/filter.go): `pending`..`pending` is the logs of the pending block, no
+  // block's, and nothing is read from the chain for it
+  it should "answer a pending..pending range with the logs of the pending block alone" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    pendingBlock = Some(pendingBlockOf(4, Seq(Seq(pendingLog("one")))))
+
+    val probe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterManager.LogsReply] =
+      testKit.createTestProbe[FilterManager.LogsReply]()
+    // `blockchainReader` is a strict mock with no expectation: a read of a block would stop the actor, and fail this
+    filterManager ! FilterManager.GetLogs(Some(BlockParam.Pending), Some(BlockParam.Pending), None, Nil, probe.ref)
+    val reply: LogFilterLogs = probe.expectMessageType[LogFilterLogs]
+    reply.logs.map(_.blockNumber) shouldBe Seq(BigInt(4))
+    reply.logs.map(_.data) shouldBe Seq(pendingLog("one").data)
+
+    // none of them when there is no pending block, and still no error
+    pendingBlock = None
+    filterManager ! FilterManager.GetLogs(Some(BlockParam.Pending), Some(BlockParam.Pending), None, Nil, probe.ref)
+    probe.expectMessage(LogFilterLogs(Nil))
+
+  it should "refuse a range that starts at pending and ends elsewhere, as core-geth's invalid block range" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    pendingBlock = Some(pendingBlockOf(4, Seq(Seq(pendingLog("one")))))
+
+    // `toBlock` left out is `latest`
+    val ends: Seq[Option[BlockParam]] = Seq(None, Some(BlockParam.Latest), Some(BlockParam.WithNumber(5)))
+    for to <- ends
+    do
+      val probe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterManager.LogsReply] =
+        testKit.createTestProbe[FilterManager.LogsReply]()
+      filterManager ! FilterManager.GetLogs(Some(BlockParam.Pending), to, None, Nil, probe.ref)
+      probe.expectMessage(LogsUnavailable(FilterManager.InvalidBlockRange))
+
+      // and `eth_newFilter` refuses it when it is made, as `SubscribeLogs` does, and installs nothing
+      val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewLogFilterReply] =
+        testKit.createTestProbe[NewLogFilterReply]()
+      filterManager ! FilterManager.NewLogFilter(Some(BlockParam.Pending), to, None, Nil, createProbe.ref)
+      createProbe.expectMessage(NewLogFilterRefused(FilterManager.InvalidBlockRange))
+
+  it should "refuse pending at either end of a range when its source serves no pending logs, as go-ethereum >= 1.14" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    pendingLogsServed = false
+    // a pending block at hand is not served all the same
+    pendingBlock = Some(pendingBlockOf(4, Seq(Seq(pendingLog("one")))))
+
+    val ranges: Seq[(Option[BlockParam], Option[BlockParam])] = Seq(
+      (Some(BlockParam.Pending), Some(BlockParam.Pending)),
+      (Some(BlockParam.WithNumber(1)), Some(BlockParam.Pending)),
+      (Some(BlockParam.Pending), Some(BlockParam.Latest)),
+      (Some(BlockParam.Pending), None),
+      (None, Some(BlockParam.Pending))
+    )
+    for (from, to) <- ranges
+    do
+      val probe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterManager.LogsReply] =
+        testKit.createTestProbe[FilterManager.LogsReply]()
+      filterManager ! FilterManager.GetLogs(from, to, None, Nil, probe.ref)
+      probe.expectMessage(LogsUnavailable(FilterManager.PendingLogsUnsupported))
+
+      val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewLogFilterReply] =
+        testKit.createTestProbe[NewLogFilterReply]()
+      filterManager ! FilterManager.NewLogFilter(from, to, None, Nil, createProbe.ref)
+      createProbe.expectMessage(NewLogFilterRefused(FilterManager.PendingLogsUnsupported))
+
+  it should "hand out the pending logs of a pending..pending filter once for each log, and read no block" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    (() => blockchainReader.getBestBlockNumber).expects().returning(3).anyNumberOfTimes()
+    pendingBlock = Some(pendingBlockOf(4, Seq(Seq(pendingLog("one")))))
+
+    val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewLogFilterReply] =
+      testKit.createTestProbe[NewLogFilterReply]()
+    filterManager ! FilterManager.NewLogFilter(
+      Some(BlockParam.Pending),
+      Some(BlockParam.Pending),
+      None,
+      Nil,
+      createProbe.ref
+    )
+    val id: BigInt = createProbe.expectMessageType[NewFilterResponse].id
+
+    def changes(): Seq[FilterManager.TxLog] =
+      val probe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterChanges] =
+        testKit.createTestProbe[FilterChanges]()
+      filterManager ! FilterManager.GetFilterChanges(id, probe.ref)
+      probe.expectMessageType[LogFilterChanges].logs
+
+    def allLogs(): Seq[FilterManager.TxLog] =
+      val probe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterLogs] =
+        testKit.createTestProbe[FilterLogs]()
+      filterManager ! FilterManager.GetFilterLogs(id, probe.ref)
+      probe.expectMessageType[LogFilterLogs].logs
+
+    changes().map(_.data) shouldBe Seq(pendingLog("one").data)
+    // the same pending block on the next poll: nothing new
+    changes() shouldBe empty
+    // the pending block is built again, with the same transaction and a new one: only the new one's log is new
+    pendingBlock = Some(pendingBlockOf(4, Seq(Seq(pendingLog("one")), Seq(pendingLog("two")))))
+    changes().map(_.data) shouldBe Seq(pendingLog("two").data)
+    changes() shouldBe empty
+    // `eth_getFilterLogs` is all of the pending block's logs, whatever was handed out
+    allLogs().map(_.data) shouldBe Seq(pendingLog("one").data, pendingLog("two").data)
+
+  it should "hand out the blocks' logs since the last poll and the pending ones once for a from..pending filter" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    // no block mined between the polls: the range of the blocks is empty, and reads none
+    (() => blockchainReader.getBestBlockNumber).expects().returning(3).anyNumberOfTimes()
+    pendingBlock = Some(pendingBlockOf(4, Seq(Seq(pendingLog("one")))))
+
+    val createProbe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[NewLogFilterReply] =
+      testKit.createTestProbe[NewLogFilterReply]()
+    filterManager ! FilterManager.NewLogFilter(
+      Some(BlockParam.WithNumber(1)),
+      Some(BlockParam.Pending),
+      None,
+      Nil,
+      createProbe.ref
+    )
+    val id: BigInt = createProbe.expectMessageType[NewFilterResponse].id
+
+    def changes(): Seq[FilterManager.TxLog] =
+      val probe: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[FilterChanges] =
+        testKit.createTestProbe[FilterChanges]()
+      filterManager ! FilterManager.GetFilterChanges(id, probe.ref)
+      probe.expectMessageType[LogFilterChanges].logs
+
+    changes().map(_.data) shouldBe Seq(pendingLog("one").data)
+    changes() shouldBe empty
 
   it should "handle block filter" taggedAs (UnitTest, RPCTest) in new TestSetup:
 
@@ -576,13 +714,23 @@ class FilterManagerSpec
     val blockchainReader: BlockchainReader = mock[BlockchainReader]
     val blockchain: BlockchainImpl = mock[BlockchainImpl]
     val keyStore: KeyStore = mock[KeyStore]
-    val blockGenerator: BlockGenerator = mock[BlockGenerator]
+    // The pending block the filter manager reads the logs of (B-624). It asks `peek`: the actor never waits for a
+    // build. A test that has one sets it before it asks.
+    @volatile var pendingBlock: Option[PendingBlock] = None
+    // Whether the source is core-geth's (a miner that serves work, and pending logs with it) or go-ethereum >= 1.14's,
+    // which serves none (B-653). A test of the second sets it off before it asks.
+    @volatile var pendingLogsServed: Boolean = true
+    val pendingSource: PendingSource = new PendingSource:
+      def peek(): Option[PendingBlock] = pendingBlock
+      def pending(): Option[PendingBlockAndState] = None
+      def template: IO[Either[String, PendingBlockAndState]] = IO.pure(Left("no pending block"))
+      override def servesWork: Boolean = pendingLogsServed
     val ptmProbe: TestProbe = TestProbe()(using testKit.system.classicSystem)
 
     val filterManager: ActorRef[FilterManager.Command] = testKit.spawn(
       FilterManager(
         blockchainReader,
-        blockGenerator,
+        pendingSource,
         keyStore,
         ptmProbe.ref.toTyped[PendingTransactionsManager.Command],
         filterConfig,
@@ -590,6 +738,36 @@ class FilterManagerSpec
         () => com.chipprbots.ethereum.db.storage.history.HistoryRange.Full
       )
     )
+
+    /** A log of the pending block, told apart from another by `tag`. */
+    def pendingLog(tag: String): TxLogEntry = TxLogEntry(Address("0x1234"), Seq(ByteString(tag)), ByteString(tag))
+
+    /** A pending block with a transaction for each entry of `txLogs` (told apart by its gas price) that logged them. */
+    def pendingBlockOf(number: Int, txLogs: Seq[Seq[TxLogEntry]]): PendingBlock =
+      val txs: Seq[SignedTransaction] = txLogs.indices.map { i =>
+        SignedTransaction(
+          tx = LegacyTransaction(
+            nonce = BigInt(i),
+            gasPrice = GasPrice(100 + i),
+            gasLimit = GasAmount(321),
+            receivingAddress = Some(Address("0x1234")),
+            value = 0,
+            payload = ByteString()
+          ),
+          signature = ECDSASignature(0, 0, 27)
+        )
+      }
+      val receipts: Seq[Receipt] = txLogs.map { logs =>
+        LegacyReceipt.withHashOutcome(
+          postTransactionStateHash = ByteString(),
+          cumulativeGasUsed = 0,
+          logsBloomFilter = BloomFilter(LedgerBloomFilter.create(logs)),
+          logs = logs
+        )
+      }
+      val bloom: BloomFilter = BloomFilter(LedgerBloomFilter.create(txLogs.flatten))
+      val header: BlockHeader = blockHeader.copy(number = BlockNumber(number), logsBloom = bloom)
+      PendingBlock(Block(header, BlockBody(txs, Nil)), receipts)
 
     val blockHeader: BlockHeader = BlockHeader(
       parentHash =

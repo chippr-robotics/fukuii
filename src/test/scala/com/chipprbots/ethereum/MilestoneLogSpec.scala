@@ -1,10 +1,20 @@
 package com.chipprbots.ethereum
 
+import scala.jdk.CollectionConverters.*
+
+import com.typesafe.config.ConfigFactory
+import com.typesafe.config.ConfigValueType
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.console.ChainFacts
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkBlockNumbers
+import com.chipprbots.ethereum.utils.ForkTimestamps
+import com.chipprbots.ethereum.utils.NetworkType
 
 // scalastyle:off magic.number
 class MilestoneLogSpec extends AnyFlatSpec with Matchers:
@@ -24,13 +34,17 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
     val forks = ForkBlockNumbers.Empty // only Frontier=0, rest=Long.MaxValue
     val result = MilestoneLog.formatMilestones(forks)
     (result should not).include("Homestead")
-    (result should not).include("Olympia")
+    (result should not).include("London")
   }
 
-  it should "include Olympia when activated" taggedAs UnitTest in {
-    val forks = ForkBlockNumbers.Empty.copy(olympiaBlockNumber = BigInt(30_000_000))
+  it should "include London when activated" taggedAs UnitTest in {
+    val forks = ForkBlockNumbers.Empty.copy(londonBlockNumber = BigInt(12_965_000))
     val result = MilestoneLog.formatMilestones(forks)
-    result should include("Olympia:30000000")
+    result should include("London:12965000")
+  }
+
+  it should "not list the retired Olympia bundle (spec 032 slice 6)" taggedAs UnitTest in {
+    (MilestoneLog.formatMilestones(ForkBlockNumbers.Empty.copy(londonBlockNumber = 0)) should not).include("Olympia")
   }
 
   it should "wrap output in brackets (Besu format)" taggedAs UnitTest in {
@@ -43,16 +57,17 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
   it should "list milestones in order" taggedAs UnitTest in {
     val forks = ForkBlockNumbers.Empty.copy(
       homesteadBlockNumber = BigInt(1_150_000),
-      spiralBlockNumber = BigInt(19_250_000),
-      olympiaBlockNumber = BigInt(30_000_000)
+      berlinBlockNumber = BigInt(12_244_000),
+      spiralBlockNumber = BigInt(19_250_000)
     )
     val result = MilestoneLog.formatMilestones(forks)
     val homesteadIdx = result.indexOf("Homestead")
+    val berlinIdx = result.indexOf("Berlin")
     val spiralIdx = result.indexOf("Spiral")
-    val olympiaIdx = result.indexOf("Olympia")
 
-    homesteadIdx should be < spiralIdx
-    spiralIdx should be < olympiaIdx
+    homesteadIdx should be >= 0
+    homesteadIdx should be < berlinIdx
+    berlinIdx should be < spiralIdx
   }
 
   it should "produce correct milestone output for ETC mainnet" taggedAs UnitTest in {
@@ -82,8 +97,7 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       magnetoBlockNumber = 13_189_133,
       berlinBlockNumber = Long.MaxValue,
       mystiqueBlockNumber = 14_525_000,
-      spiralBlockNumber = 19_250_000,
-      olympiaBlockNumber = Long.MaxValue // not yet scheduled on ETC mainnet
+      spiralBlockNumber = 19_250_000
     )
     val result = MilestoneLog.formatMilestones(forks)
     result should include("Frontier:0")
@@ -134,8 +148,7 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       magnetoBlockNumber = 3_985_893,
       berlinBlockNumber = Long.MaxValue,
       mystiqueBlockNumber = 5_520_000,
-      spiralBlockNumber = 9_957_000,
-      olympiaBlockNumber = Long.MaxValue // not yet activated on Mordor
+      spiralBlockNumber = 9_957_000
     )
     val result = MilestoneLog.formatMilestones(forks)
     result should include("Frontier:0")
@@ -178,8 +191,7 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       magnetoBlockNumber = 13_189_133,
       berlinBlockNumber = 13_189_133,
       mystiqueBlockNumber = 14_525_000,
-      spiralBlockNumber = 19_250_000,
-      olympiaBlockNumber = Long.MaxValue // pending
+      spiralBlockNumber = 19_250_000
     )
     val result = MilestoneLog.formatMilestones(forks)
     result should include("Frontier:0")
@@ -190,9 +202,9 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
   }
 
   // Spec 027 T063: the TUI's Chain view reads the names (ChainFacts); the visibility widens, the list does not change.
-  "MilestoneLog.namedMilestones" should "be readable from com.chipprbots.ethereum, in order, with every name" taggedAs UnitTest in {
+  "MilestoneLog.blockLadder" should "be readable from com.chipprbots.ethereum, in order, with every name" taggedAs UnitTest in {
     val forks = ForkBlockNumbers.Empty.copy(homesteadBlockNumber = BigInt(1_150_000), spiralBlockNumber = BigInt(7))
-    val named = MilestoneLog.namedMilestones(forks)
+    val named = MilestoneLog.blockLadder(forks)
     named.map(_._1) shouldBe Seq(
       "Frontier",
       "Homestead",
@@ -215,14 +227,102 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       "Muir Glacier",
       "Magneto",
       "Berlin",
+      "London",
       "Mystique",
-      "Spiral",
-      "Olympia"
+      "Spiral"
     )
     named.toMap.apply("Homestead") shouldBe BigInt(1_150_000)
     named.toMap.apply("Spiral") shouldBe BigInt(7)
-    named.toMap.apply("Olympia") shouldBe BigInt(Long.MaxValue)
+    named.toMap.get("Olympia") shouldBe None // retired, spec 032 slice 6
     // formatMilestones is the same list, filtered.
     MilestoneLog.formatMilestones(forks) shouldBe "[Frontier:0, Homestead:1150000, Spiral:7]"
   }
+
+  // B-716: one list of names for the startup log and the TUI's Chain view, the forks after Spiral and the ETH timestamp
+  // forks included.
+  "MilestoneLog.namedMilestones" should "name ETC's forks after Spiral, by block, by timestamp or unscheduled" taggedAs UnitTest in {
+    val schedule = EtcForkSchedule(
+      bastion = Some(ForkActivation.AtBlock(10)),
+      olympiaZero = Some(ForkActivation.AtTimestamp(1_900_000_000L)),
+      frames = None
+    )
+    val forks = ForkBlockNumbers.Empty.copy(spiralBlockNumber = BigInt(5))
+    val named = MilestoneLog.namedMilestones(forks, schedule, ForkTimestamps(), NetworkType.ETC)
+    named.takeRight(3) shouldBe Seq(
+      NamedMilestone("Bastion", Some(ForkActivation.AtBlock(10)), MilestoneGroup.EtcAfterSpiral),
+      NamedMilestone("Olympia Zero", Some(ForkActivation.AtTimestamp(1_900_000_000L)), MilestoneGroup.EtcAfterSpiral),
+      NamedMilestone("Frames", None, MilestoneGroup.EtcAfterSpiral)
+    )
+    named.dropRight(3).map(_.name) shouldBe MilestoneLog.blockLadder(forks).map(_._1)
+    // ETH's timestamp forks are not ETC's: an ETC chain lists none of them.
+    MilestoneLog
+      .namedMilestones(forks, schedule, ForkTimestamps(shanghaiTimestamp = Some(1L)), NetworkType.ETC)
+      .map(_.name) should not contain "Shanghai"
+  }
+
+  it should "log ETC's forks after Spiral with how each activates, and leave an unscheduled one out" taggedAs UnitTest in {
+    val config = BlockchainConfig
+      .fromRawConfig(shipped.getConfig("fukuii.blockchains.etc"))
+      .copy(etcForkSchedule =
+        EtcForkSchedule(
+          bastion = Some(ForkActivation.AtBlock(25_000_000)),
+          olympiaZero = Some(ForkActivation.AtTimestamp(-1L)), // uint64 max: printed unsigned
+          frames = None
+        )
+      )
+    val line = MilestoneLog.formatMilestones(config)
+    line should endWith("Spiral:19250000, Bastion:25000000, Olympia Zero:time=18446744073709551615]")
+    (line should not).include("Frames")
+  }
+
+  it should "name ETH's timestamp forks, Bogota and BPO3..BPO5 as optional, and log the scheduled ones" taggedAs UnitTest in {
+    val sepolia = BlockchainConfig.fromRawConfig(shipped.getConfig("fukuii.blockchains.sepolia"))
+    val named = MilestoneLog.namedMilestones(sepolia)
+    named.filter(_.group == MilestoneGroup.EthTimestamp).map(_.name) shouldBe
+      Seq("Shanghai", "Cancun", "Prague", "Osaka", "Amsterdam", "BPO1", "BPO2")
+    named.filter(_.group == MilestoneGroup.EthOptional).map(_.name) shouldBe Seq("Bogota", "BPO3", "BPO4", "BPO5")
+    named.map(_.name) should not contain "Bastion"
+    val line = MilestoneLog.formatMilestones(sepolia)
+    line should include(s"Shanghai:time=${sepolia.forkTimestamps.shanghaiTimestamp.get}")
+    line should include(s"London:${sepolia.forkBlockNumbers.londonBlockNumber}")
+    val bogota = sepolia.copy(forkTimestamps = sepolia.forkTimestamps.copy(bogotaTimestamp = Some(2_000_000_000L)))
+    MilestoneLog.formatMilestones(bogota) should include("Bogota:time=2000000000")
+  }
+
+  it should "keep every entry of the old block-only log line, for every shipped chain" taggedAs UnitTest in {
+    shippedChainNames.foreach { name =>
+      val config = BlockchainConfig.fromRawConfig(shipped.getConfig(s"fukuii.blockchains.$name"))
+      def entries(line: String) = line.stripPrefix("[").stripSuffix("]").split(", ").filter(_.nonEmpty).toSeq
+      val before = entries(MilestoneLog.formatMilestones(config.forkBlockNumbers))
+      val now = entries(MilestoneLog.formatMilestones(config))
+      withClue(s"$name: ") {
+        // The old line, the block ladder alone, is where it was; what is new follows it.
+        now.take(before.size) shouldBe before
+        now.drop(before.size).foreach(_ should include(":"))
+      }
+    }
+  }
+
+  it should "be the only source of the names the TUI's Chain view lists, for every shipped chain" taggedAs UnitTest in {
+    shippedChainNames.foreach { name =>
+      val config = BlockchainConfig.fromRawConfig(shipped.getConfig(s"fukuii.blockchains.$name"))
+      val facts = ChainFacts.from(config)
+      val listed = facts.forks.map(_.name) ++ facts.notScheduled ++ facts.byTimestamp.map(_.name)
+      withClue(s"$name: ") {
+        MilestoneLog.namedMilestones(config).map(_.name) should contain allElementsOf listed
+      }
+    }
+  }
+
+  private lazy val shipped = ConfigFactory.parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()
+
+  private def shippedChainNames: Seq[String] =
+    shipped
+      .getConfig("fukuii.blockchains")
+      .root()
+      .entrySet()
+      .asScala
+      .collect { case e if e.getValue.valueType == ConfigValueType.OBJECT => e.getKey }
+      .toSeq
+      .sorted
 // scalastyle:on magic.number

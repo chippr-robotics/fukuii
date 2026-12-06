@@ -10,6 +10,7 @@ import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.actor.typed.scaladsl.TimerScheduler
 import org.apache.pekko.util.Timeout
 
+import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.duration.*
@@ -19,11 +20,12 @@ import scala.util.Try
 
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
+import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator.CoordinatorProtocol
 import com.chipprbots.ethereum.consensus.pow.miners.EthashDAGManager
 import com.chipprbots.ethereum.consensus.pow.miners.EthashMiner
 import com.chipprbots.ethereum.consensus.pow.miners.Miner
-import com.chipprbots.ethereum.consensus.pow.miners.SettledHeadBuild
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.jsonrpc.EthMiningService
@@ -31,9 +33,6 @@ import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 
 object PoWMiningCoordinator:
   trait CoordinatorProtocol
-
-  /** How long the miner waits for a move of the head to end before a turn is given up (spec 018 B-293). */
-  val HeadSettleWaitMillis: Long = 2000L
 
   /** How long the miner waits before it asks again whether it can mine, while it cannot (B-424): the node is syncing,
     * or holds no best block, or not the state of it. A turn is asked for again after this, never at once: at once, a
@@ -56,6 +55,12 @@ object PoWMiningCoordinator:
 
   case object MiningUnsuccessful extends CoordinatorProtocol
 
+  /** A round found no template to seal, for `why` (B-626): the pending source built none on the head (the head is not
+    * settled, the build failed, the node syncs), or none for the etherbase. The miner waits for a turn, as it does when
+    * it cannot mine, rather than asking again at once.
+    */
+  final case class NoTemplate(why: String) extends CoordinatorProtocol
+
   /** The sync controller's answer to the miner's GetStatus, or the ask's failure (B-424). */
   final private case class SyncStatusReply(status: Try[SyncProtocol.Status]) extends CoordinatorProtocol
 
@@ -64,6 +69,9 @@ object PoWMiningCoordinator:
     * (B-279, forge: a round that ended after a stop and a start ran beside the resumed one, two loops for good).
     */
   private case object RoundDone extends CoordinatorProtocol
+
+  /** A round ended with no template to seal (B-626): the next turn is asked for after the retry delay. */
+  final private case class RoundFoundNoTemplate(why: String) extends CoordinatorProtocol
 
   /** The key of the timer that asks for a turn again while the miner cannot mine: one at a time. */
   private case object NotReadyRetryKey
@@ -77,6 +85,11 @@ object PoWMiningCoordinator:
 
   case object MiningComplete extends MiningResponse
 
+  /** @param work
+    *   the node's template to seal (B-626): the pending source's `work`, the block `eth_getWork` serves
+    * @param etherbase
+    *   the etherbase an operator chose, if any (B-648): with none the miner does not mine
+    */
   def apply(
       syncController: TypedActorRef[com.chipprbots.ethereum.blockchain.sync.SyncController.Command],
       ethMiningService: EthMiningService,
@@ -85,7 +98,9 @@ object PoWMiningCoordinator:
       configBuilder: BlockchainConfigBuilder,
       minerOpt: Option[Miner] = None,
       notReadyRetryDelay: FiniteDuration = NotReadyRetryDelay,
-      syncStatusTimeout: FiniteDuration = SyncStatusTimeout
+      syncStatusTimeout: FiniteDuration = SyncStatusTimeout,
+      work: () => IO[Either[String, PendingBlockAndState]],
+      etherbase: () => Option[Address]
   ): Behavior[CoordinatorProtocol] =
     Behaviors
       .setup[CoordinatorProtocol](context =>
@@ -100,7 +115,9 @@ object PoWMiningCoordinator:
             configBuilder,
             minerOpt,
             notReadyRetryDelay,
-            syncStatusTimeout
+            syncStatusTimeout,
+            work,
+            etherbase
           )
         )
       )
@@ -115,7 +132,9 @@ class PoWMiningCoordinator private (
     configBuilder: BlockchainConfigBuilder,
     minerOpt: Option[Miner],
     notReadyRetryDelay: FiniteDuration,
-    syncStatusTimeout: FiniteDuration
+    syncStatusTimeout: FiniteDuration,
+    work: () => IO[Either[String, PendingBlockAndState]],
+    etherbase: () => Option[Address]
 ) extends AbstractBehavior[CoordinatorProtocol](context):
 
   import configBuilder.*
@@ -177,6 +196,11 @@ class PoWMiningCoordinator private (
         context.self ! MineNext
         Behaviors.same
 
+      case RoundFoundNoTemplate(why) =>
+        roundInFlight = false
+        waitForTurn(why)
+        Behaviors.same
+
       case SyncStatusReply(reply) =>
         reply match
           case Success(SyncProtocol.Status.SyncDone) =>
@@ -212,7 +236,7 @@ class PoWMiningCoordinator private (
       case SetMiningMode(mode) =>
         log.info("Received message {}", SetMiningMode(mode))
         switchMiningMode(mode)
-      case RoundDone =>
+      case RoundDone | RoundFoundNoTemplate(_) =>
         // the round that ran across the stop has ended; a start from here begins one at once
         roundInFlight = false
         Behaviors.same
@@ -250,6 +274,8 @@ class PoWMiningCoordinator private (
       case Some(block) if !blockchainReader.holdsStateOf(block.header) =>
         waitForTurn("the state of the best block is not held")
       case Some(_) if roundInFlight => () // a status reply or a start that came while a round runs
+      // B-648: core-geth's miner refuses to mine without an etherbase; nothing is built or sealed for none
+      case Some(_) if etherbase().isEmpty => waitForTurn(EthashMiner.NoEtherbase)
       case Some(block) =>
         waitingFor.foreach(_ => log.info("Mining resumes on block {}", block.number))
         waitingFor = None
@@ -263,17 +289,18 @@ class PoWMiningCoordinator private (
 
   private def mineWithEthash(bestBlock: Block): Unit =
     log.debug("Mining with Ethash")
+    // B-626: the template the pending source keeps for the head, the one `eth_getWork` serves, built on a settled head
+    // (spec 018 B-293) for the etherbase; not a block of the miner's own
     val miner = minerOpt.getOrElse(
-      new EthashMiner(
-        dagManager,
-        blockCreator,
-        syncController,
-        ethMiningService,
-        Some(new SettledHeadBuild(blockchainReader, PoWMiningCoordinator.HeadSettleWaitMillis, SettledHeadBuild.Builds))
-      )
+      new EthashMiner(dagManager, blockCreator, syncController, ethMiningService, work, etherbase)
     )
     mine(miner, bestBlock)
 
   private def mine(miner: Miner, bestBlock: Block): Unit =
     roundInFlight = true
-    miner.processMining(bestBlock).onComplete(_ => context.self ! RoundDone)(using context.executionContext)
+    miner
+      .processMining(bestBlock)
+      .onComplete {
+        case Success(NoTemplate(why)) => context.self ! RoundFoundNoTemplate(why)
+        case _                        => context.self ! RoundDone
+      }(using context.executionContext)

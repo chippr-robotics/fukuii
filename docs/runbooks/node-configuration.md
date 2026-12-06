@@ -45,7 +45,7 @@ src/main/resources/conf/
 └── chains/
     ├── etc-chain.conf     # ETC chain parameters
     ├── mordor-chain.conf  # Mordor chain parameters
-    ├── gorgoroth-chain.conf # Gorgoroth (Olympia test) parameters
+    ├── gorgoroth-chain.conf # Gorgoroth (private ETC test net) parameters
     └── test-chain.conf    # Test/dev chain parameters
 ```
 
@@ -98,7 +98,7 @@ Chain configuration files define blockchain-specific parameters such as fork blo
 |------------|---------|------------|----------|
 | `etc-chain.conf` | Ethereum Classic | 1 | 0x3d (61) |
 | `mordor-chain.conf` | Mordor Testnet | 7 | 0x3f (63) |
-| `gorgoroth-chain.conf` | Gorgoroth (Olympia) | 7 | 0x3f (63) |
+| `gorgoroth-chain.conf` | Gorgoroth (private ETC test net) | 7 | 0x3f (63) |
 | `test-chain.conf` | Test/Dev | Varies | Varies |
 
 ### Chain Configuration Parameters
@@ -153,9 +153,9 @@ Chain configs define when specific protocol upgrades activate:
   # Spiral (ETC-specific, EIP-3855, EIP-3651, EIP-3860)
   spiral-block-number = "19250000"
 
-  # Olympia (ECIP-1111/1112/1121: EIP-1559, EVM modernization, EIP-7702)
-  # Unscheduled: deferred on every chain until a confirmed test block number exists.
-  olympia-block-number = "1000000000000000000"
+  # The forks after Spiral (spec 032: bastion, olympia-zero, frames; each <name>-block-number or <name>-timestamp)
+  # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
+  # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 }
 ```
 

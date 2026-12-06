@@ -27,9 +27,12 @@ import com.chipprbots.ethereum.utils.NetworkType
   * is the only one that checks per-transaction state byte-for-byte — which is exactly the rule set ETC mainnet history
   * below Atlantis executes under.
   *
-  * The fixtures are not vendored (the `ets/tests` submodule does not carry `LegacyTests`). Point
-  * `FUKUII_LEGACY_TESTS_DIRS` at one or more (colon-separated) `LegacyTests/<Era>/BlockchainTests` checkouts of
-  * https://github.com/ethereum/legacytests; the spec cancels when none is present.
+  * The fixtures are not vendored. Point `FUKUII_LEGACY_TESTS_DIRS` at one or more (colon-separated)
+  * `<Era>/BlockchainTests` checkouts of https://github.com/ethereum/legacytests; the spec cancels when none is present.
+  * Do not use the `ets/tests/LegacyTests` tree: the submodule is pinned at ethereum/tests 5490db3 (May 2021), whose
+  * copy predates legacytests 7cee603/1938508 (PR #5, April 2024), the EIP-7610 refill of 10 CREATE/CREATE2 collision
+  * fixtures (InitCollision, create2collisionStorage, RevertInCreateInInit(Create2), dynamicAccountOverwriteEmpty), so
+  * 21 of its vectors expect the pre-EIP-7610 result and fail (B-619). The spec refuses such a root.
   *
   * CI runs it nightly (`.github/workflows/ethereum-tests-nightly.yml`, job `legacy-blockchain-tests`) over a sparse
   * checkout of legacytests pinned by commit, with `FUKUII_LEGACY_TESTS_REQUIRED=1`.
@@ -136,6 +139,11 @@ class LegacyPreByzantiumBlockchainTestsSpec extends EthereumTestsSpec:
         listed should not be empty
         listed.filterNot(_.isDirectory).map(_.getPath) shouldBe empty
       }
+    // B-619: the ets/tests submodule's LegacyTests copy (ethereum/tests 5490db3) predates the EIP-7610 refill of
+    // legacytests, so it fails 21 collision vectors that the pinned legacytests passes. Refuse it loudly.
+    withClue("FUKUII_LEGACY_TESTS_DIRS points into the stale ets/tests/LegacyTests copy; use ethereum/legacytests: ") {
+      listed.map(_.getCanonicalPath).filter(_.contains("/ets/tests/LegacyTests")) shouldBe empty
+    }
     assume(roots.nonEmpty, "FUKUII_LEGACY_TESTS_DIRS not set or not a directory")
     val nameFilter = sys.env.get("FUKUII_LEGACY_TESTS_FILTER").map(_.r)
 
