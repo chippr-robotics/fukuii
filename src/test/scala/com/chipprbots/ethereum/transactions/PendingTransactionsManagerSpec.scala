@@ -61,8 +61,6 @@ import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.TxPoolConfig
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions
-import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions
-import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.GetCells
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.Cells
 
