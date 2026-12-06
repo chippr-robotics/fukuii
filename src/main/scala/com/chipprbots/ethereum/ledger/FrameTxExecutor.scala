@@ -377,8 +377,9 @@ private[ledger] object FrameTxExecutor:
     if payerRefund < 0 || priorityFeePaid < 0 then
       throw new IllegalStateException(s"frame transaction settlement went negative: refund $payerRefund")
 
+    // The refund is execution-specs `create_ether` -> `modify_state`: a payer it leaves empty is removed (EIP-161 touch).
     val paid = preparator
-      .pay(payer, UInt256(payerRefund), withTouch = false)
+      .pay(payer, UInt256(payerRefund), withTouch = true)
       .andThen(preparator.pay(coinbase, UInt256(priorityFeePaid), withTouch = true))(s.world)
     BlockAccessRecorder.account(accessRecorder, coinbase)
     val world2 = preparator

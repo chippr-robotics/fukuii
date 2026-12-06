@@ -93,7 +93,13 @@ object FrameApproval:
       else
         val bumped = world.increaseNonce(sender)
         val payerAccount = bumped.getAccount(target).getOrElse(bumped.getEmptyAccount)
-        val collected = bumped.saveAccount(target, payerAccount.increaseBalance(UInt256(-env.maxCost)))
+        val debited = bumped.saveAccount(target, payerAccount.increaseBalance(UInt256(-env.maxCost)))
+        // execution-specs `attempt_approval` collects with `set_account_balance` -> `modify_state`, which destroys an
+        // account the modification leaves empty; go-ethereum devnet-2 removes it in `finaliseAmsterdam`. A payer other
+        // than the sender, codeless with nonce 0, drained to 0 is marked for the end-of-transaction EIP-161 removal: an
+        // empty account and an absent one read alike for every in-transaction rule (`isAccountDead`), so the later
+        // removal leaves the same state (FRAME-TRANSACTIONS.md, "Readings").
+        val collected = if debited.isAccountDead(target) then debited.touchAccounts(target) else debited
         Approved(collected, j.copy(payer = Some(target)), stateGasLeft - creation)
     def solvent: Boolean = world.getBalance(target).toBigInt >= env.maxCost
 

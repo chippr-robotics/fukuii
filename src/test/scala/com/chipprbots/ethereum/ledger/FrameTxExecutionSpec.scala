@@ -418,12 +418,17 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     addresses should not contain Accepting
   }
 
-  "A zero-value frame" should "not touch its target, so a payer drained to an empty account stays (execution-specs)" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
-    val payerKey = keyPairFromPrvKey(Hex.decode("0b5e1e0c7d63ae46bd0a5a72e0aa2bd40a3a8b51c4e65b2fc8a3e2b6a0c1d2e3"))
-    val payer = Address(payerKey)
+  // ── A payer drained to an empty account (execution-specs `modify_state`, go-ethereum `finaliseAmsterdam`) ──
+
+  private val drainedPayerKey =
+    keyPairFromPrvKey(Hex.decode("0b5e1e0c7d63ae46bd0a5a72e0aa2bd40a3a8b51c4e65b2fc8a3e2b6a0c1d2e3"))
+  private val drainedPayer = Address(drainedPayerKey)
+
+  /** A codeless, nonce-0 payer other than the sender, funded with exactly `max_cost` and approving payment through the
+    * default code, followed by `after`. The fee budget is one wei above the base-fee reservation and the tip always
+    * reaches it, so `max_cost` is spent whole and the refund is 0: the `max_cost` collection leaves the payer empty.
+    */
+  private def drainPayer(after: Vector[Frame]): (BlockResult, BigInt) =
     def proofFor(a: Address) = Frame(
       Frame.ModeProof,
       0,
@@ -435,13 +440,10 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     )
     val frames = Vector(
       proofFor(senderAddress),
-      proofFor(payer),
+      proofFor(drainedPayer),
       selfApprove.copy(flags = Frame.ApproveExecution, stateLimit = 0),
-      frame(Frame.ModeVerify, Frame.ApprovePayment, Some(payer), 5000, 0),
-      frame(Frame.ModeDefault, 0, Some(payer), 10000, 0) // zero value, to the drained payer
-    )
-    // A fee budget one wei above the base-fee reservation and a tip that always reaches it: the payer's `max_cost` is
-    // spent whole, so the refund is 0.
+      frame(Frame.ModeVerify, Frame.ApprovePayment, Some(drainedPayer), 5000, 0)
+    ) ++ after
     val unsigned = tx(frames)
     val required = FrameTransaction.requiredMaxFee(unsigned, baseFee, 0)
     val budgeted = unsigned.copy(maxFee = required + 1, maxPriorityFeePerGas = BigInt(10).pow(12))
@@ -452,22 +454,55 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
         f.data.take(64) ++ ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
           ByteString(UInt256(sig.s).bytes.toArray)
       )
-    val t = budgeted.copy(frames = proof(senderKeyPair, frames(0)) +: proof(payerKey, frames(1)) +: frames.drop(2))
+    val t =
+      budgeted.copy(frames = proof(senderKeyPair, frames(0)) +: proof(drainedPayerKey, frames(1)) +: frames.drop(2))
     val maxCost = FrameTransaction.maxCost(t, baseFee, 0)
     maxCost shouldBe required + 1
 
-    val w = eip161World.saveAccount(payer, Account(nonce = UInt256(0), balance = UInt256(maxCost)))
+    val w = eip161World.saveAccount(drainedPayer, Account(nonce = UInt256(0), balance = UInt256(maxCost)))
     w.noEmptyAccounts shouldBe true
     val result =
       preparator
         .executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
         .fold(e => fail(e.reason), r => r)
     val receipt = only(result)
-    receipt.payer shouldBe payer
+    receipt.payer shouldBe drainedPayer
+    // max_cost spent whole: the settlement refund is 0, so nothing re-creates the payer at settlement.
+    (result, maxCost)
+
+  "A payer drained to an empty account by max_cost" should "be removed (execution-specs modify_state, geth finaliseAmsterdam)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val (result, _) = drainPayer(Vector.empty)
+    // execution-specs `attempt_approval` collects `max_cost` with `set_account_balance` -> `modify_state`, which
+    // destroys an account the modification leaves with nonce 0, empty code and balance 0.
+    result.worldState.getAccount(drainedPayer) shouldBe None
+  }
+
+  it should "be removed when a later zero-value frame targets it, which neither touches nor re-creates it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val (result, _) = drainPayer(Vector(frame(Frame.ModeDefault, 0, Some(drainedPayer), 10000, 0)))
+    only(result).frames(4).status shouldBe 1
+    result.worldState.getAccount(drainedPayer) shouldBe None
+  }
+
+  it should "be re-created by a later frame that sends it value, paying the new-account state charge" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val value = BigInt(12345)
+    val send =
+      frame(Frame.ModeSender, 0, Some(drainedPayer), 10000, FrameTransaction.NewAccountStateGas, value = value)
+    val (result, _) = drainPayer(Vector(send))
+    val receipt = only(result)
     receipt.frames(4).status shouldBe 1
-    // Drained to 0 with no refund: an empty account (nonce 0, balance 0, no code) that execution-specs keeps, since it
-    // never removes a touched empty account, and that the zero-value frame to it does not touch.
-    result.worldState.getAccount(payer) shouldBe Some(Account(nonce = UInt256(0), balance = UInt256(0)))
+    // execution-specs: destroyed at the collection, so the value frame finds it absent (dead under EIP-8037) and
+    // `move_ether` re-creates it holding the value; nonce 0, no code, no storage.
+    receipt.frames(4).stateGasUsed shouldBe FrameTransaction.NewAccountStateGas
+    result.worldState.getAccount(drainedPayer) shouldBe Some(Account(nonce = UInt256(0), balance = UInt256(value)))
   }
 
   "A blob-carrying frame transaction" should "read its hashes with BLOBHASH and burn blob_gas x blob_base_fee" taggedAs (
