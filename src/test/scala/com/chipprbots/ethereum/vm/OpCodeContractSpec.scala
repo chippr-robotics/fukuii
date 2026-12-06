@@ -231,7 +231,11 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
       }
   }
 
-  test("W04 the CALL family to an EIP-7702-delegated account: ETH Osaka, and ETC Bastion where it is plain code (forge-3)", UnitTest, VMTest) {
+  test(
+    "W04 the CALL family to an EIP-7702-delegated account: ETH Osaka, and ETC Bastion where it is plain code (forge-3)",
+    UnitTest,
+    VMTest
+  ) {
     val Delegated = Address(0xde1e)
     val Target = Address(0x7a29)
     val world = PinHarness

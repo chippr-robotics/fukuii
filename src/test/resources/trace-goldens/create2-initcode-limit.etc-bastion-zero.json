@@ -1,6 +1,6 @@
 {
   "fixture":"create2-initcode-limit",
-  "chain":"etc-olympia",
+  "chain":"etc-bastion-zero",
   "code":"0x60777f8000000000000000000000000000000000000000000000000000000000005a176200c00160006000f500",
   "result":{
     "error":"InitCodeSizeLimit",

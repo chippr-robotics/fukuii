@@ -109,9 +109,9 @@ Five tracers read the stack (rp4-stack-tables.md §3.1):
 
 | Tracer | Reads |
 |---|---|
-| StructLogTracer | the structLog `stack` column from `onStepStart`; a `toSeq` copy of `nextState.stack` into `FrameSnap`; SLOAD and SSTORE's key and value from `prevState` and `nextState` |
+| StructLogTracer | the structLog `stack` column from `onStepStart` and `onUndefinedOpcode` (B-690 replaced the `toSeq` copy into `FrameSnap`); SLOAD and SSTORE's key and value from `prevState` and `nextState` |
 | VmTracer | `nextState.stack.toSeq.take(alpha)` (`exPush`), error steps included; MSTORE, MSTORE8 and SSTORE from `prevState` |
-| CallTracer | CREATE and CREATE2's operands from the live stack in `onStepStart`; SELFDESTRUCT's beneficiary from `prevState` |
+| CallTracer | none in `onStepStart` since B-615 (the VM hands it the created address); SELFDESTRUCT's beneficiary from `prevState` |
 | PrestateTracer | the top word of `prevState` for SLOAD, SSTORE, BALANCE, EXTCODE\* and SELFDESTRUCT, kept in a set |
 | AccessListTracer | the top word of `prevState` for SLOAD, SSTORE, BALANCE, EXTCODE\* and SELFDESTRUCT; **the callee at depth 1 for CALL, CALLCODE, DELEGATECALL and STATICCALL** |
 
@@ -148,7 +148,7 @@ They need no checkpoint because nothing is mutated before those exits:
 - CALL's `getParams` splits into a peek form, used by `varGas`, `callTarget`, `recordCallTargets`, `ownExecutionCost`
   and the `execute` checks, and a consume form for `exec`.
 
-Fork dispatch, the opcode tables (`EtcOlympiaOpCodes`, `OsakaOpCodes`, `AmsterdamOpCodes` and their peers),
+Fork dispatch, the opcode tables (`SpiralOpCodes` with the Bastion and Olympia Zero overlays since spec 032, `OsakaOpCodes`, `AmsterdamOpCodes` and their peers),
 `forBlock` and `forTimestamp` are untouched (forge S5). Row F06's opcode-table golden, captured in S0, tests this
 through S1 to S4.
 
