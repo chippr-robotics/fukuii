@@ -206,10 +206,22 @@ jobs:
         if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
         run: |
           set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
+          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
         env:
           FUKUII_DEV: true
-        timeout-minutes: 30  # about 8 min on 4 cores before the swap (2026-11-25)
+        timeout-minutes: 30  # about 17 min on a GitHub runner at S4 (UInt256 12, word stack 5; 2026-12-06)
+
+      # S4's memory differential in its own step, so its time is budgeted and a timeout names it: 10^6 sequences with a
+      # heap check after every operation, 22 min on 4 cores locally (1,330 s), more on a GitHub runner. In the step
+      # above it pushed GT-2 past 30 minutes (#2243).
+      - name: Memory differential full (spec 021 S4)
+        if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
+        run: |
+          set -o pipefail
+          sbt -v "testOnly com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-memory-full.log
+        env:
+          FUKUII_DEV: true
+        timeout-minutes: 50
       
       - name: Run Standard Tests (Tier 2)
         # Uninstrumented pass/fail gate: `testStandard` = compile-all + every non-Tier-3 suite (SlowTest included).
