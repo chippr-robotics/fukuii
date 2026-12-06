@@ -355,7 +355,8 @@ class IrregularStateChangeDaoForkHandshakerSpec extends AnyFlatSpec with Matcher
             // ForkId should be calculated using actual block number (1000), matching core-geth
             val expectedForkId =
               ForkId.create(genesisBlock.header.hash.value, genesisBlock.header.unixTimestamp.toLong, blockchainConfig)(
-                lowBlockNumber
+                lowBlockNumber,
+                lowBlock.header.unixTimestamp.toLong
               )
             statusMsg.forkId shouldBe expectedForkId
           case other =>
@@ -402,7 +403,8 @@ class IrregularStateChangeDaoForkHandshakerSpec extends AnyFlatSpec with Matcher
             // ForkId should be calculated using actual block number (19,200,000), matching core-geth
             val expectedForkId =
               ForkId.create(genesisBlock.header.hash.value, genesisBlock.header.unixTimestamp.toLong, blockchainConfig)(
-                highBlockNumber
+                highBlockNumber,
+                highBlock.header.unixTimestamp.toLong
               )
             statusMsg.forkId shouldBe expectedForkId
           case other =>
