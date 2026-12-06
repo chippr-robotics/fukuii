@@ -138,6 +138,9 @@ object PendingTransactionsManager:
   /** The most blob txs whose cells are being fetched at once, across peers: a held tx is a blob-less sidecar. */
   private[transactions] val MaxCellFetchTxs: Int = 256
 
+  /** The most blob tx hashes whose providers are remembered ([[PendingTransactionsManager]] `blobProviders`). */
+  private[transactions] val MaxBlobProviderHashes: Int = 4096
+
   /** The most txs one GetCells asks about. A reply is bounded by the responder's soft limit (go-ethereum: about 1024
     * cells, which is less than three six-blob txs' data cells), so a reply to a big request is cut short and the rest
     * is asked again.
@@ -517,11 +520,52 @@ object PendingTransactionsManager:
         )
       }
 
-    /** Forget the cell requests that `drop` selects: their txs are wanted again if announced again. */
-    def dropCellFetches(drop: ((PeerId, BigInt), CellFetch) => Boolean): Int =
+    /** Forget the cell requests that `drop` selects, returning them; the caller decides whether their txs are tried
+      * again ([[retryFromOtherProviders]]).
+      */
+    def dropCellFetches(drop: ((PeerId, BigInt), CellFetch) => Boolean): Seq[(PeerId, CellFetch)] =
       val (dropped, kept) = cellFetches.partition { case (key, fetch) => drop(key, fetch) }
       cellFetches = kept
       dropped.valuesIterator.foreach(f => cellsInFlight --= f.txs.map(_.stx.tx.hash.value))
+      dropped.map { case ((peerId, _), fetch) => peerId -> fetch }.toSeq
+
+    /** Peers that announced a blob tx as a provider (every cell), with the size each announced, so that a tx whose
+      * cells could not be had from one of them is fetched from another (go-ethereum's blob fetcher keeps alternates).
+      * Insertion-ordered and held to [[MaxBlobProviderHashes]]: the oldest hash goes first. An entry goes when its tx
+      * is pooled, and a peer's goes when it fails to serve.
+      */
+    var blobProviders: VectorMap[ByteString, Map[PeerId, BigInt]] = VectorMap.empty
+
+    def noteBlobProvider(hash: ByteString, peerId: PeerId, size: BigInt): Unit =
+      blobProviders = blobProviders.updated(hash, blobProviders.getOrElse(hash, Map.empty).updated(peerId, size))
+      while blobProviders.size > MaxBlobProviderHashes do blobProviders = blobProviders.tail
+
+    /** `hashes` could not be had from `failed` (its cells timed out, never came, or were bad, or it left): announce
+      * them again as from the other providers that announced them and are still connected, and ask the first. `failed`
+      * is forgotten as a provider of them, so each provider is tried at most once. The tx is fetched afresh, with that
+      * peer's own sidecar proofs, so a bad copy from `failed` is not held against the next one.
+      */
+    def retryFromOtherProviders(hashes: Seq[ByteString], failed: PeerId, why: String): Unit =
+      val toAsk = Set.newBuilder[PeerId]
+      hashes.foreach { hash =>
+        blobProviders.get(hash).foreach { providers =>
+          val others = providers - failed
+          blobProviders = if others.isEmpty then blobProviders - hash else blobProviders.updated(hash, others)
+          others.foreach { case (peer, size) =>
+            if connectedPeers.contains(peer) && !pendingTransactions.asMap().containsKey(hash) then
+              pendingAnnouncements.announce(hash, com.chipprbots.ethereum.domain.Transaction.Type03, size, peer)
+              toAsk += peer
+          }
+        }
+      }
+      fetchFrom(toAsk.result(), why)
+
+    /** Give up the cell requests that `drop` selects and try their txs from other providers. */
+    def abandonCellFetches(why: String)(drop: ((PeerId, BigInt), CellFetch) => Boolean): Int =
+      val dropped = dropCellFetches(drop)
+      dropped.foreach { case (peerId, fetch) =>
+        retryFromOtherProviders(fetch.txs.map(_.stx.tx.hash.value), peerId, why)
+      }
       dropped.size
 
     /** Announce transaction hashes to connected peers via NewPooledTransactionHashes. */
@@ -966,11 +1010,13 @@ object PendingTransactionsManager:
       peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId)
       fetchFrom(pendingAnnouncements.removePeer(peerId), "requester dropped")
 
-    /** A peer's answer to a GetCells of ours (EIP-8070). Checked as go-ethereum's handler and blob fetcher check it:
-      * the hashes are ones asked about, each at most once, with exactly the cells asked for (a responder may leave a tx
-      * out, never cut one short), and, from a version-1 sidecar, every cell proves against its blob's commitment. A
-      * failure drops the peer and ends the processing of its reply. The blobs rebuilt from the cells make the full
-      * network form, which then goes through the checks of a tx delivered whole before it is admitted.
+    /** A peer's answer to a GetCells of ours (EIP-8070). Checked as go-ethereum's handler checks it: the hashes are
+      * ones asked about, each at most once, with exactly the cells asked for (a responder may leave a tx out, never cut
+      * one short). The blobs rebuilt from the cells make the full network form, which then goes through the checks of a
+      * tx delivered whole before it is admitted: there the KZG proofs are verified against the commitments (the cell
+      * proofs of a version-1 sidecar, the blob proof of a version-0 one), which a wrong cell fails, so the peer that
+      * sent it is dropped. A failure drops the peer and ends the processing of its reply; what was not delivered is
+      * asked of another provider.
       */
     def onCells(msg: ETHPackets.Cells, peerId: PeerId): Unit =
       cellFetches.get((peerId, msg.requestId)) match
@@ -979,6 +1025,7 @@ object PendingTransactionsManager:
           context.log.debug("Ignoring Cells {} from peer {}: no such request", msg.requestId, peerId)
         case Some(fetch) =>
           cellFetches -= ((peerId, msg.requestId))
+          cellsInFlight --= fetch.txs.map(_.stx.tx.hash.value)
           val asked = fetch.txs.map(t => t.stx.tx.hash.value -> t).toMap
           val cellsPerBlob = BlobCells.indices(fetch.mask).size
           def expectedCells(t: BloblessTx): Int = t.sidecar.commitments.size * cellsPerBlob
@@ -996,10 +1043,11 @@ object PendingTransactionsManager:
                   case (h, cells) if cells.exists(_.length != BlobCells.CellSize) =>
                     s"a cell of ${h.toHex} is not ${BlobCells.CellSize} bytes"
                 }
+          val allHashes = fetch.txs.map(_.stx.tx.hash.value)
           framing match
             case Some(reason) =>
-              cellsInFlight --= fetch.txs.map(_.stx.tx.hash.value)
               dropPeerOverCells(peerId, reason)
+              retryFromOtherProviders(allHashes, peerId, "cells refused")
             case None =>
               val forms = Map.newBuilder[ByteString, ByteString]
               val delivered = Vector.newBuilder[SignedTransactionWithSender]
@@ -1008,33 +1056,35 @@ object PendingTransactionsManager:
               while remaining.hasNext && violation.isEmpty do
                 val (hash, cells) = remaining.next()
                 val t = asked(hash)
-                TxAdmission.cellsRejection(t.sidecar, BlobCells.indices(fetch.mask), cells) match
-                  case Some(r) =>
-                    context.log.debug("Cells of blob tx {} not admitted: {}", hash.toHex, r.message)
-                    if TxAdmission.dropsPeer(r) then violation = Some(s"tx ${hash.toHex}: ${r.message}")
-                  case None =>
-                    val blobs = BlobCells.blobsFromDataCells(cells, t.sidecar.commitments.size)
-                    BlobCells.withBlobs(t.form, blobs) match
-                      case Right(full) =>
-                        forms += (hash -> full)
-                        delivered += t.stx
-                      case Left(error) => violation = Some(s"tx ${hash.toHex}: $error")
-              cellsInFlight --= fetch.txs.map(_.stx.tx.hash.value)
-              violation match
-                case Some(reason) => dropPeerOverCells(peerId, reason)
+                val blobs = BlobCells.blobsFromDataCells(cells, t.sidecar.commitments.size)
+                BlobCells.withBlobs(t.form, blobs) match
+                  case Right(full) =>
+                    forms += (hash -> full)
+                    delivered += t.stx
+                  case Left(error) => violation = Some(s"tx ${hash.toHex}: $error")
+              val fullForms = forms.result()
+              val (validTxs, _, fullViolation) =
+                if violation.isEmpty then withValidSidecars(delivered.result(), fullForms, headTimestamp(), false)
+                else (Nil, Nil, violation)
+              if validTxs.nonEmpty then
+                admit(validTxs.toSet, fullForms)
+                setPooledTxsKnown(validTxs, peerId)
+                validTxs.foreach(t => blobProviders -= t.tx.hash.value)
+              fullViolation match
+                case Some(reason) =>
+                  dropPeerOverCells(peerId, reason)
+                  retryFromOtherProviders(
+                    allHashes.filterNot(h => validTxs.exists(_.tx.hash.value == h)),
+                    peerId,
+                    "cells refused"
+                  )
                 case None =>
-                  val head = headTimestamp()
-                  val fullForms = forms.result()
-                  val (validTxs, _, fullViolation) = withValidSidecars(delivered.result(), fullForms, head, false)
-                  if validTxs.nonEmpty then
-                    admit(validTxs.toSet, fullForms)
-                    setPooledTxsKnown(validTxs, peerId)
-                  fullViolation match
-                    case Some(reason) => dropPeerOverCells(peerId, reason)
-                    case None         =>
-                      // A reply cut short is asked for the rest, once: a peer that answered none of it has none.
-                      val unanswered = fetch.txs.filterNot(t => msg.hashes.contains(t.stx.tx.hash.value))
-                      if unanswered.nonEmpty && msg.hashes.nonEmpty then requestCells(unanswered, peerId)
+                  val unanswered = fetch.txs.filterNot(t => msg.hashes.contains(t.stx.tx.hash.value))
+                  // A reply cut short is asked for the rest from the same peer; one that answered none of it has none:
+                  // another provider is asked.
+                  if unanswered.nonEmpty then
+                    if msg.hashes.nonEmpty then requestCells(unanswered, peerId)
+                    else retryFromOtherProviders(unanswered.map(_.stx.tx.hash.value), peerId, "no cells")
 
     // scalastyle:off method.length
     val receive: Behavior[Command] = Behaviors.receiveMessage {
@@ -1052,7 +1102,7 @@ object PendingTransactionsManager:
         connectedPeers -= peerId
         connectedPeerCapabilities -= peerId
         fetchWhenGossipResumes -= peerId
-        dropCellFetches((key, _) => key._1 == peerId)
+        abandonCellFetches("cell requester disconnected")((key, _) => key._1 == peerId)
         // Its outstanding requests will never be answered: ask the peers that also announced those txs.
         fetchFrom(pendingAnnouncements.removePeer(peerId), "requester disconnected")
         Behaviors.same
@@ -1065,7 +1115,7 @@ object PendingTransactionsManager:
         metrics.fetchTimedOut((pendingAnnouncements.unansweredRequests - unansweredBefore).toInt)
         fetchFrom(timedOut, "request timed out")
         val cellDeadline = clock() - txPoolConfig.announcementFetchTimeout.toMillis
-        val cellTimeouts = dropCellFetches((_, fetch) => fetch.sentAt <= cellDeadline)
+        val cellTimeouts = abandonCellFetches("cells timed out")((_, fetch) => fetch.sentAt <= cellDeadline)
         if cellTimeouts > 0 then context.log.debug("{} GetCells request(s) timed out", cellTimeouts)
         if fetchWhenGossipResumes.nonEmpty && txGossipGate.acceptTxs then
           fetchFrom(fetchWhenGossipResumes, "tx gossip resumed")
@@ -1165,6 +1215,11 @@ object PendingTransactionsManager:
           // cell can serve one: go-ethereum's blob fetcher likewise ignores a partial announcement of a tx it fetches
           // in full. The rest of the message is unaffected.
           val provider = msg.mask == BlobCells.AllMask
+          if provider then
+            msg.hashes.iterator.zip(msg.types).zip(msg.sizes).map { case ((h, t), sz) => (h, t, sz) }.foreach {
+              case (h, t, size) =>
+                if t == com.chipprbots.ethereum.domain.Transaction.Type03 then noteBlobProvider(h, peerId, size)
+            }
           val (hashes, types, sizes) = (msg.hashes.toIndexedSeq, msg.types.toIndexedSeq, msg.sizes.toIndexedSeq)
           val keep =
             hashes.indices.filter(i => provider || types(i) != com.chipprbots.ethereum.domain.Transaction.Type03)
@@ -1266,7 +1321,7 @@ object PendingTransactionsManager:
         else
           // The reply to a request sent before the node stopped taking peer txs: what it asked for is given up.
           cellFetches.get((peerId, msg.requestId)).foreach { _ =>
-            dropCellFetches((key, _) => key == ((peerId, msg.requestId)))
+            dropCellFetches((key, _) => key == ((peerId, msg.requestId))).size
           }
         Behaviors.same
 

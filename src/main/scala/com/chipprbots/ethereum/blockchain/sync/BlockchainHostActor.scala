@@ -1,5 +1,10 @@
 package com.chipprbots.ethereum.blockchain.sync
 
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
 import org.apache.pekko.actor.typed
 import org.apache.pekko.actor.typed.Behavior
 import org.apache.pekko.actor.typed.Scheduler
@@ -68,6 +73,23 @@ object BlockchainHostActor:
     */
   private val MaxBlockAccessListsServe: Int = 1024
 
+  /** Where the KZG work of a `GetCells` runs: two daemon threads and 32 waiting requests, never the actor's dispatcher.
+    */
+  private val kzgExecutor: ThreadPoolExecutor =
+    val executor = new ThreadPoolExecutor(
+      2,
+      2,
+      30,
+      TimeUnit.SECONDS,
+      new ArrayBlockingQueue[Runnable](32),
+      (r: Runnable) =>
+        val t = new Thread(r, "host-cells-kzg")
+        t.setDaemon(true)
+        t
+    )
+    executor.allowCoreThreadTimeOut(true)
+    executor
+
   /** go-ethereum `softResponseLimit`: about 2 MiB of cells in one `Cells` reply. */
   private val CellsSoftLimitBytes: Int = 2 * 1024 * 1024
 
@@ -135,20 +157,25 @@ object BlockchainHostActor:
             PendingTransactionsManager.GetBlobSidecarsReq(asked, ref)
           )
           .foreach { response =>
-            val answered =
-              BlobCells.answer(asked, response.networkForms, mask, CellsSoftLimitBytes / BlobCells.CellSize)
-            val cellCount = answered.iterator.map(_._2.size).sum
-            log.debug(
-              "HOST_CELLS: requestId={} requested={} returned={} cells={}",
-              requestId,
-              hashes.size,
-              answered.size,
-              cellCount
-            )
-            networkPeerManagerActor ! NetworkPeerManagerActor.SendMessageCmd(
-              ETHPackets.Cells(requestId, answered.map(_._1), answered.map(_._2), mask),
-              peerId
-            )
+            def reply(answered: Seq[(ByteString, Seq[ByteString])]): Unit =
+              log.debug(
+                "HOST_CELLS: requestId={} requested={} returned={} cells={}",
+                requestId,
+                hashes.size,
+                answered.size,
+                answered.iterator.map(_._2.size).sum
+              )
+              networkPeerManagerActor ! NetworkPeerManagerActor.SendMessageCmd(
+                ETHPackets.Cells(requestId, answered.map(_._1), answered.map(_._2), mask),
+                peerId
+              )
+            // Off the dispatcher: a parity cell is a KZG computation of its whole blob. The pool is bounded; a request
+            // it has no room for is answered with no cells, which asks nothing of the peer but to try later.
+            try
+              kzgExecutor.execute(() =>
+                reply(BlobCells.answer(asked, response.networkForms, mask, CellsSoftLimitBytes / BlobCells.CellSize))
+              )
+            catch case _: RejectedExecutionException => reply(Nil)
           }
 
     /** Cutoff first, as JSON-RPC (spec 018 C9 d8, herald's note): a block below the history cutoff is served as not

@@ -50,8 +50,11 @@ import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.handshaker.Handshaker.HandshakeResult
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.Cells
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.GetCells
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.NewPooledTransactionHashes
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.NewPooledTransactionHashes72
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.NoRandomAccessSeq
@@ -60,9 +63,6 @@ import com.chipprbots.ethereum.testing.Tags.UnitTest
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.TxPoolConfig
-import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions
-import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.GetCells
-import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.Cells
 
 /** Test suite for PendingTransactionsManager actor.
   *
@@ -1598,6 +1598,14 @@ class PendingTransactionsManagerSpec
       b
     val commitment: Array[Byte] = CKZG4844JNI.blobToKzgCommitment(blob)
     val versionedHash: ByteString = ByteString(0x01.toByte) ++ ByteString(crypto.sha256(commitment).drop(1))
+
+    /** A blob whose every cell differs (each field element has a zero first byte, below the BLS modulus), so a cell
+      * taken from the wrong place, or a wrong slice of the blob, shows.
+      */
+    val patterned: Array[Byte] =
+      Array.tabulate[Byte](CKZG4844JNI.BYTES_PER_BLOB)(i => if i % 32 == 0 then 0 else ((i * 31 + i / 7) & 0xff).toByte)
+    val patternedCommitment: Array[Byte] = CKZG4844JNI.blobToKzgCommitment(patterned)
+    val patternedHash: ByteString = ByteString(0x01.toByte) ++ ByteString(crypto.sha256(patternedCommitment).drop(1))
     def blobProof(of: Array[Byte]): Array[Byte] =
       CKZG4844JNI.computeBlobKzgProof(of, CKZG4844JNI.blobToKzgCommitment(of))
     def cellProofs(of: Array[Byte]): Seq[Array[Byte]] =
@@ -1612,13 +1620,23 @@ class PendingTransactionsManagerSpec
         case other                       => other
 
     /** EIP-4844 network form: 0x03 || rlp([tx, blobs, commitments, proofs]). */
-    def version0(stx: SignedTransaction, blobs: Seq[Array[Byte]], proofs: Seq[Array[Byte]]): ByteString =
+    def version0(
+        stx: SignedTransaction,
+        blobs: Seq[Array[Byte]],
+        proofs: Seq[Array[Byte]],
+        commitment: Array[Byte] = commitment
+    ): ByteString =
       ByteString(
         0x03.toByte +: rlp.encode(rlp.RLPList(body(stx), values(blobs), values(Seq(commitment)), values(proofs)))
       )
 
     /** EIP-7594 network form: 0x03 || rlp([tx, 1, blobs, commitments, cell_proofs]). */
-    def version1(stx: SignedTransaction, blobs: Seq[Array[Byte]], proofs: Seq[Array[Byte]]): ByteString =
+    def version1(
+        stx: SignedTransaction,
+        blobs: Seq[Array[Byte]],
+        proofs: Seq[Array[Byte]],
+        commitment: Array[Byte] = commitment
+    ): ByteString =
       ByteString(
         0x03.toByte +: rlp.encode(
           rlp.RLPList(body(stx), rlp.RLPValue(Array(1.toByte)), values(blobs), values(Seq(commitment)), values(proofs))
@@ -1626,7 +1644,7 @@ class PendingTransactionsManagerSpec
       )
 
   class BlobDeliverySetup(headTimestamp: Long) extends TestSetupWithHead(headTimestamp):
-    def realBlobTx(): SignedTransaction =
+    def realBlobTx(versionedHash: ByteString = RealSidecar.versionedHash): SignedTransaction =
       val keyPair = crypto.generateKeyPair(secureRandom)
       SignedTransaction.sign(
         BlobTransaction(
@@ -1640,7 +1658,7 @@ class PendingTransactionsManagerSpec
           payload = ByteString.empty,
           accessList = Nil,
           maxFeePerBlobGas = BigInt(10).pow(9),
-          blobVersionedHashes = List(BlobVersionedHash(RealSidecar.versionedHash))
+          blobVersionedHashes = List(BlobVersionedHash(versionedHash))
         ),
         keyPair,
         Some(chainConfig.chainId.value)
@@ -1956,7 +1974,13 @@ class PendingTransactionsManagerSpec
       PendingTransactionsManager(txPoolConfig, TestProbe().ref, bEtc.ref, TestProbe().ref, pendingTxTopic),
       s"ptm-b-${java.util.UUID.randomUUID()}"
     )
-    val (blob, full) = pooledBlobTx()
+    val blob: SignedTransaction = realBlobTx(RealSidecar.patternedHash)
+    val full: ByteString = RealSidecar.version1(
+      blob,
+      Seq(RealSidecar.patterned),
+      RealSidecar.cellProofs(RealSidecar.patterned),
+      RealSidecar.patternedCommitment
+    )
     handshake(nodeB, peer1, eth72) // peer1 stands for node A on B's side
     nodeB ! AddOrOverrideTransaction(blob, Some(full))
     val announcement: NewPooledTransactionHashes72 = bEtc.expectMsgType[SendMessageCmd].message.underlyingMsg match
@@ -1987,6 +2011,107 @@ class PendingTransactionsManagerSpec
 
     eventually(pooled shouldBe Seq(blob.hash.value))
     sidecars shouldBe Map(blob.hash.value -> full)
+    peerManager.expectNoMessage(200.millis)
+
+  it should "ask the same peer for the cells a reply left out, once the rest is admitted" taggedAs (
+    UnitTest
+  ) in new CellSetup(headTimestamp = 200L):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+    val first: SignedTransaction = realBlobTx()
+    val second: SignedTransaction = realBlobTx()
+    val form: ByteString = RealSidecar.version1(first, Nil, RealSidecar.cellProofs(RealSidecar.blob))
+    deliver(
+      Seq(first, second),
+      Map(
+        first.hash.value -> form,
+        second.hash.value -> RealSidecar.version1(second, Nil, RealSidecar.cellProofs(RealSidecar.blob))
+      )
+    )
+    val request: ETHPackets.GetCells = expectGetCells()
+    request.hashes.toSet shouldBe Set(first.hash.value, second.hash.value)
+    val answeredHash: ByteString = request.hashes.head
+    val leftOut: ByteString = request.hashes.last
+    answerCells(request, answeredHash, RealSidecar.blob, request.mask)
+
+    val again: ETHPackets.GetCells = expectGetCells()
+    again.hashes shouldBe Seq(leftOut)
+    eventually(pooled shouldBe Seq(answeredHash))
+    answerCells(again, leftOut, RealSidecar.blob, again.mask)
+    eventually(pooled.toSet shouldBe Set(first.hash.value, second.hash.value))
+    peerManager.expectNoMessage(200.millis)
+
+  it should "drop the peer that answers a GetCells with a hash twice" taggedAs (UnitTest) in new CellSetup(
+    headTimestamp = 200L
+  ):
+    connect(com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72)
+    val blob: SignedTransaction = realBlobTx()
+    deliver(
+      Seq(blob),
+      Map(blob.hash.value -> RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob)))
+    )
+    val request: ETHPackets.GetCells = expectGetCells()
+    val cells: Seq[ByteString] = BlobCells.cellsOf(Seq(ByteString(RealSidecar.blob)), request.mask)
+    pendingTransactionsManager ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(
+        ETHPackets.Cells(request.requestId, Seq(blob.hash.value, blob.hash.value), Seq(cells, cells), request.mask),
+        peer1.id
+      )
+    )
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  it should "fetch a blob tx from another provider when the one asked for its cells has none" taggedAs (
+    UnitTest
+  ) in new CellSetup(headTimestamp = 200L):
+    val eth72 = com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72
+    connect(eth72)
+    handshake(pendingTransactionsManager, peer2, eth72)
+    val blob: SignedTransaction = realBlobTx()
+    val form: ByteString = RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob))
+    announceFrom(pendingTransactionsManager, peer1, blob.hash.value, form.length)
+    announceFrom(pendingTransactionsManager, peer2, blob.hash.value, form.length)
+
+    def expectPooledRequest(peer: Peer): BigInt =
+      val sent = etcPeerManager.expectMsgType[SendMessageCmd]
+      sent.peerId shouldBe peer.id
+      sent.message.underlyingMsg match
+        case ETHPackets.GetPooledTransactions(id, hashes) =>
+          hashes shouldBe Seq(blob.hash.value)
+          id
+        case other => fail(s"expected GetPooledTransactions, got $other")
+    def deliverFrom(peer: Peer, id: BigInt): Unit =
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.PooledTransactions(id, Seq(blob), blobTxRawBytes = Map(blob.hash.value -> form)),
+          peer.id
+        )
+      )
+
+    // peer1 is asked for the tx, serves it, and has no cells
+    deliverFrom(peer1, expectPooledRequest(peer1))
+    val request: ETHPackets.GetCells = expectGetCells()
+    pendingTransactionsManager ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(ETHPackets.Cells(request.requestId, Nil, Nil, request.mask), peer1.id)
+    )
+    // so peer2, which announced it too, is asked for it afresh, and for its cells
+    deliverFrom(peer2, expectPooledRequest(peer2))
+    val second: SendMessageCmd = etcPeerManager.expectMsgType[SendMessageCmd]
+    second.peerId shouldBe peer2.id
+    val secondRequest: ETHPackets.GetCells = second.message.underlyingMsg match
+      case r: ETHPackets.GetCells => r
+      case other                  => fail(s"expected GetCells, got $other")
+    pendingTransactionsManager ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(
+        ETHPackets.Cells(
+          secondRequest.requestId,
+          Seq(blob.hash.value),
+          Seq(BlobCells.cellsOf(Seq(ByteString(RealSidecar.blob)), secondRequest.mask)),
+          secondRequest.mask
+        ),
+        peer2.id
+      )
+    )
+    eventually(pooled shouldBe Seq(blob.hash.value))
     peerManager.expectNoMessage(200.millis)
 
   // ---- eth/72 announcements -------------------------------------------------------------------------------------

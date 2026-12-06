@@ -112,29 +112,44 @@ object BlobCells:
     require(cells.size == blobCount * DataCellsPerBlob, "need DataCellsPerBlob cells per blob")
     cells.grouped(DataCellsPerBlob).map(_.foldLeft(ByteString.empty)(_ ++ _)).toSeq
 
+  /** The most blobs one `Cells` reply computes parity cells of. A cell past the data half costs a full c-kzg
+    * `compute_cells_and_kzg_proofs` of its blob (the JNI has no cells-only call), however few cells the mask asks for,
+    * so cells alone cannot bound the work: one parity bit over every blob tx would cost one computation per blob. Two
+    * six-blob txs.
+    */
+  val MaxParityBlobsPerReply: Int = 12
+
   /** The entries of a `Cells` reply (go-ethereum `answerGetCells`): for each of `hashes` in request order whose network
     * form is in `forms` with blobs in it, the cells `mask` selects of every blob, blob-major. A tx this node holds no
     * blobs of, or whose cells cannot be had, is left out. Stops once `maxCells` cells are in the reply, checked before
-    * a tx is added as go-ethereum does, so the last tx may take it past the limit.
+    * a tx is added as go-ethereum does, so the last tx may take it past the limit; and, for a mask that selects parity
+    * cells, before a tx that would take the blobs computed past `maxParityBlobs` ([[MaxParityBlobsPerReply]]): what
+    * fits is returned, and the rest is for the peer to ask again, as for a reply cut at the size limit.
     */
   def answer(
       hashes: Seq[ByteString],
       forms: Map[ByteString, ByteString],
       mask: ByteString,
-      maxCells: Int
+      maxCells: Int,
+      maxParityBlobs: Int = MaxParityBlobsPerReply
   ): Vector[(ByteString, Seq[ByteString])] =
+    val needsParity = indices(mask).exists(i => i >= DataCellsPerBlob && i < CellsPerBlob)
     val served = Vector.newBuilder[(ByteString, Seq[ByteString])]
     var cellCount = 0
+    var parityBlobs = 0
+    var full = false
     val remaining = hashes.iterator
-    while remaining.hasNext && cellCount < maxCells do
+    while remaining.hasNext && cellCount < maxCells && !full do
       val hash = remaining.next()
-      for
-        form <- forms.get(hash)
-        sidecar <- BlobSidecar.fromNetworkForm(form.toArray[Byte]).toOption
-        if sidecar.blobs.nonEmpty
-        cells <- scala.util.Try(cellsOf(sidecar.blobs, mask)).toOption // KZG fails only for a cell past the data half
-        if cells.nonEmpty
-      do
-        served += (hash -> cells)
-        cellCount += cells.size
+      val sidecar = forms.get(hash).flatMap(form => BlobSidecar.fromNetworkForm(form.toArray[Byte]).toOption)
+      sidecar.filter(_.blobs.nonEmpty).foreach { sc =>
+        if needsParity && parityBlobs + sc.blobs.size > maxParityBlobs then full = true
+        else
+          // KZG fails only for a cell past the data half, when the trusted setup is not loaded
+          scala.util.Try(cellsOf(sc.blobs, mask)).toOption.filter(_.nonEmpty).foreach { cells =>
+            if needsParity then parityBlobs += sc.blobs.size
+            served += (hash -> cells)
+            cellCount += cells.size
+          }
+      }
     served.result()

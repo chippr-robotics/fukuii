@@ -502,34 +502,6 @@ object TxAdmission:
       Some(Rejection.SidecarFormat(s"invalid number of ${sc.proofs.size} blob proofs expected $wantProofs"))
     else None
 
-  /** The check of cells a peer delivered for a blob tx (go-ethereum `ValidateCells`): of a version-1 sidecar, every
-    * cell must prove against its blob's commitment, with the sidecar's proof for that cell. `cells` is blob-major,
-    * `indices` (the cells asked for, ascending) per blob. A version-0 sidecar has no cell proofs: its blobs, rebuilt
-    * from the cells, are checked against its blob proofs when the whole sidecar is ([[peerSidecarRejection]]).
-    */
-  def cellsRejection(sc: BlobSidecar, indices: Seq[Int], cells: Seq[ByteString]): Option[Rejection] =
-    if sc.version != BlobSidecar.Version1 then None
-    else if cells.size != sc.commitments.size * indices.size then
-      Some(Rejection.CellProofVerification("wrong number of cells"))
-    else
-      val perCell = cells.indices
-      val columns = perCell.map(i => indices(i % indices.size))
-      val blobOf = perCell.map(_ / indices.size)
-      if blobOf.exists(b => (b + 1) * CellProofsPerBlob > sc.proofs.size) then
-        Some(Rejection.SidecarFormat("too few cell proofs"))
-      else
-        kzg(
-          KzgCellProofs.verifyCells(
-            blobOf.map(b => sc.commitments(b).toArray[Byte]),
-            columns,
-            cells.map(_.toArray[Byte]),
-            perCell.map(i => sc.proofs(blobOf(i) * CellProofsPerBlob + columns(i)).toArray[Byte])
-          )
-        ) match
-          case Right(true)   => None
-          case Right(false)  => Some(Rejection.CellProofVerification("invalid cell proof"))
-          case Left(failure) => Some(failure.rejection(Rejection.CellProofVerification(_)))
-
   /** Whether a peer that delivered a transaction refused with `rejection` is dropped:
     *   - go-ethereum's handler drops it for a missing sidecar, commitments that do not match the versioned hashes, and
     *     a wrong blob count ([[peerDeliveryRejection]]);

@@ -130,33 +130,25 @@ class BlobCellsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     both.map(_._1) shouldBe Seq(hash(3), hash(1))
   }
 
+  it should "compute parity cells of at most the blob budget, however few cells the mask asks for" taggedAs UnitTest in {
+    val full = networkForm(1)
+    val hashes = (1 to 20).map(hash)
+    val forms = hashes.map(_ -> full).toMap
+    val oneParityCell = ByteString(Array.tabulate[Byte](16)(i => if i == 8 then 0x01 else 0))
+    val parity = BlobCells.answer(hashes, forms, oneParityCell, maxCells = 1024, maxParityBlobs = 3)
+    parity.map(_._1) shouldBe hashes.take(3)
+    parity.foreach(_._2 should have size 1)
+    // a tx that would take the reply past the budget ends it, as the size limit does
+    BlobCells.answer(hashes, forms, oneParityCell, maxCells = 1024, maxParityBlobs = 0) shouldBe empty
+    // data cells are slices: no budget
+    BlobCells.answer(hashes, forms, BlobCells.DataMask, maxCells = 1024, maxParityBlobs = 0).size shouldBe 16
+    BlobCells.MaxParityBlobsPerReply should be <= 12
+  }
+
   // ---- what the receiver checks -----------------------------------------------------------------------------------
 
   private def sidecar(version: Int, proofs: Seq[ByteString] = allProofs.toSeq.map(ByteString(_))): BlobSidecar =
     BlobSidecar(version, Nil, Seq(ByteString(commitment)), proofs)
-
-  "cellsRejection" should "accept the data cells of a version-1 sidecar" taggedAs UnitTest in {
-    val cells = BlobCells.cellsOf(Seq(ByteString(blob)), BlobCells.DataMask)
-    TxAdmission.cellsRejection(sidecar(1), BlobCells.indices(BlobCells.DataMask), cells) shouldBe None
-  }
-
-  it should "refuse a cell that does not prove against the commitment, and the peer that sent it" taggedAs UnitTest in {
-    val cells = BlobCells.cellsOf(Seq(ByteString(blob)), BlobCells.DataMask)
-    val corrupted = cells.updated(5, ByteString(cells(5).toArray.updated(31, (cells(5)(31) ^ 1).toByte)))
-    val rejection = TxAdmission.cellsRejection(sidecar(1), BlobCells.indices(BlobCells.DataMask), corrupted)
-    rejection.map(_.isInstanceOf[TxAdmission.Rejection.CellProofVerification]) shouldBe Some(true)
-    TxAdmission.dropsPeer(rejection.get) shouldBe true
-  }
-
-  it should "refuse a cell served against another cell's index" taggedAs UnitTest in {
-    val cells = BlobCells.cellsOf(Seq(ByteString(blob)), BlobCells.DataMask)
-    val swapped = cells.updated(0, cells(1)).updated(1, cells(0))
-    TxAdmission.cellsRejection(sidecar(1), BlobCells.indices(BlobCells.DataMask), swapped) should not be None
-  }
-
-  it should "leave a version-0 sidecar to its blob proof, which has no cell proofs" taggedAs UnitTest in {
-    TxAdmission.cellsRejection(sidecar(0), BlobCells.indices(BlobCells.DataMask), Nil) shouldBe None
-  }
 
   "bloblessSidecarRejection" should "accept the proof count its version calls for, and refuse any other" taggedAs UnitTest in {
     import com.chipprbots.ethereum.domain.*

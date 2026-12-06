@@ -55,8 +55,8 @@ import com.chipprbots.ethereum.rlp.encode
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.BlobCells
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
-import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.GetBlobSidecarsReq
+import com.chipprbots.ethereum.utils.Config
 
 class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
 
