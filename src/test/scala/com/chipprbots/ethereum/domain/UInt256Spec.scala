@@ -518,3 +518,12 @@ class UInt256Spec extends AnyFunSuite with ScalaCheckPropertyChecks:
     assert(minSigned.sdiv(UInt256(-1)) == minSigned)
     assert(minSigned.sdiv(UInt256(-1)).toBigInt == BigInt(2).pow(255))
   }
+
+  test("fromLimbs reads little-endian limbs, limb 0 lowest, each limb unsigned", UnitTest) {
+    assert(UInt256.fromLimbs(1L, 0L, 0L, 0L) == UInt256(1))
+    assert(UInt256.fromLimbs(-1L, 0L, 0L, 0L).toBigInt == BigInt(2).pow(64) - 1)
+    assert(UInt256.fromLimbs(0L, 1L, 0L, 0L).toBigInt == BigInt(2).pow(64))
+    assert(UInt256.fromLimbs(0L, 0L, 1L, 0L).toBigInt == BigInt(2).pow(128))
+    assert(UInt256.fromLimbs(0L, 0L, 0L, Long.MinValue).toBigInt == BigInt(2).pow(255))
+    assert(UInt256.fromLimbs(-1L, -1L, -1L, -1L) == UInt256.MaxValue)
+  }
