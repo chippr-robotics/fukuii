@@ -14,8 +14,10 @@ It supports two independent chain families:
 
 **ETC keeps**: PoW/Ethash, ECIP-1017 fixed-supply emission, traditional gas
 model, pre-merge opcodes, block-number fork dispatch. Hard forks: Atlantis →
-Agharta → Phoenix → Thanos (ECIP-1099) → Magneto → Mystique → **Olympia**
-(planned: ECIP-1111/1112/1121).
+Agharta → Phoenix → Thanos (ECIP-1099) → Magneto → Mystique → Spiral. Planned
+(spec 032): **Bastion** (ECIP-1130) and **Olympia Zero** (base fee pinned at 0),
+independent, by block number or timestamp; then **Frames** (EIP-8141). Olympia
+(ECIP-1111/1121) is retired on ETC.
 
 **ETH/Sepolia has**: PoS consensus, timestamp fork dispatch, EIP-1559 base-fee
 burned, validator withdrawals, blob transactions (EIP-4844), Osaka fork. Next:
@@ -23,8 +25,10 @@ burned, validator withdrawals, blob transactions (EIP-4844), Osaka fork. Next:
 Sepolia 2026-10-06 (`amsterdam-timestamp = 1791294816`), mainnet unscheduled.
 Target release 0.9.0; status and schedule in `docs/specifications/GLAMSTERDAM.md`.
 
-**Do not mix these code paths.** ETC fork config uses `OlympiaOpCodes` /
-`forBlock()`; ETH fork config uses `OsakaOpCodes` / `forTimestamp()`.
+**Do not mix these code paths.** ETC fork config uses `forBlock()` over the ETC
+ladder (`SpiralOpCodes`, then the `BastionOverlay` / `OlympiaZeroOverlay` tables,
+keyed by `EtcForkSchedule`, which may activate an ETC fork by timestamp); ETH fork
+config uses `OsakaOpCodes` / `forTimestamp()`.
 
 ## Build & test commands
 
@@ -133,6 +137,7 @@ session is the orchestrator** — subagents cannot spawn other subagents, so you
 | `conduit` | JSON-RPC, HTTP, WebSocket, IPC, GraphQL: method compliance, codec, subscriptions (`jsonrpc/`) | On API / transport bugs |
 | `flow`    | Pekko Streams: Source/Sink/Flow graphs, materialization, backpressure, `preMaterialize` anti-patterns, stream test synchronization | On streaming graph bugs / silent element drops |
 | `marshal` | Release train and CI (not client code): versioning, release prep, promotion, tags and `release.yml`, Docker/packaging, GitHub workflows, Hive/EEST gates (`gates.yml`), changelog and backlog tooling | **Before** a release step or a gate/workflow change; first stop when a release or gate fails |
+| `watchword` | **Post-quantum signatures and frame transactions**, both chains (ETH Bogotá, ETC Frames; spec 032 slices 8–9): EIP-8141, protocol verifiers (leanSPHINCS, P-256, secp256k1), ECDSA retirement, PQ precompiles and keys; pinned revision, vectors, conformance matrix | **Before**, with `beacon` (ETH) and/or `forge` (ETC), any frame-tx or PQ change |
 | `crier`   | Communications: release announcements (Discord post + card), blog posts for releases and specs on the docs site (`docs/blog/`), Discord posting on approval | **After** a release is cut; when a spec closes |
 
 ### Consensus-Critical Change Protocol (mandatory)
@@ -143,6 +148,7 @@ rewards, transaction validation/signing, hard-fork config, mining/PoW, crypto �
 
 0. **Identify the chain**: ETC/Mordor → use `forge`. ETH/Sepolia → use `beacon`.
    Both chains affected → use both in sequence.
+   Frame transactions (EIP-8141) or post-quantum signatures → `watchword` as well, with the chain's owner.
 1. **Plan** (main session): read the spec completely, identify every affected
    component, map side effects.
 2. **`forge` or `beacon`** — consult *before* implementing for impact analysis,
