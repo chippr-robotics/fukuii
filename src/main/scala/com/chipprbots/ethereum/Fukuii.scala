@@ -78,7 +78,7 @@ object Fukuii extends Logger:
     JvmFlagGuard.check()
 
     NodeStatusReporter.report()
-    MilestoneLog.logMilestones(Config.blockchains.blockchainConfig.forkBlockNumbers)
+    MilestoneLog.logMilestones(Config.blockchains.blockchainConfig)
 
     val configErrors = ConfigValidator.validate(Config.config)
     if configErrors.nonEmpty then
