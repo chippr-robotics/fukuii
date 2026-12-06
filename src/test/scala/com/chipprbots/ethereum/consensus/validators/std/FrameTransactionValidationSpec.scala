@@ -122,3 +122,26 @@ class FrameTransactionValidationSpec extends AnyFlatSpec with Matchers:
       case Left(TransactionSyntaxError(why)) => why should include("unknown mode 4")
       case other                             => fail(s"expected a syntax error, got $other")
   }
+
+  it should "carry at most EIP-7594's six blobs, and report GASPRICE with the block's blob base fee" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    given BlockchainConfig = ethBogota
+    def blobs(n: Int) =
+      (1 to n).toList.map(i => BlobVersionedHash(org.apache.pekko.util.ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(i.toByte))))
+    validate(tx.copy(blobVersionedHashes = blobs(6))) shouldBe Right(SignedTransactionValid)
+    validate(tx.copy(blobVersionedHashes = blobs(7))) match
+      case Left(TransactionSyntaxError(why)) => why should include("too many blobs (7 > 6)")
+      case other                             => fail(s"expected a syntax error, got $other")
+    // EIP-8141 "Fee budget": the blob fee comes out of max_fee before the tip, so a budget that covers the full tip at
+    // blob base fee 0 does not at a blob base fee of 10^6, and GASPRICE (effectiveGasPrice) sees the difference.
+    val baseFee = BigInt(7)
+    val t = tx.copy(blobVersionedHashes = blobs(1), maxPriorityFeePerGas = 1000)
+    val g = FrameTransaction.maxGas(t)
+    val budget = t.copy(maxFee = g * baseFee + FrameTransaction.GasPerBlob * 1_000_000 + g * 1000 / 2)
+    Transaction.effectiveGasPrice(budget, Some(baseFee)) shouldBe baseFee + 1000
+    Transaction.effectiveGasPrice(budget, Some(baseFee), BigInt(1_000_000)) shouldBe
+      FrameTransaction.gasPriceAt(budget, baseFee, BigInt(1_000_000))
+    Transaction.effectiveGasPrice(budget, Some(baseFee), BigInt(1_000_000)) shouldBe baseFee + 500
+  }

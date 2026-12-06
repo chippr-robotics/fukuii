@@ -1,18 +1,31 @@
 package com.chipprbots.ethereum.consensus.validators.std
 
+import org.apache.pekko.util.ByteString
+
+import scala.io.Source
+
 import org.bouncycastle.util.encoders.Hex
+import org.json4s.*
+import org.json4s.native.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator.*
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlobTransaction
+import com.chipprbots.ethereum.domain.BlobVersionedHash
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.Block.toBlock
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostPrague
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
+import com.chipprbots.ethereum.domain.FrameTransaction
+import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.TrieRoot
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** EIP-4844 body rule: a header's `blobGasUsed` must equal (number of blob versioned hashes carried by the block's
@@ -206,4 +219,54 @@ class StdBlockValidatorBlobGasSpec extends AnyFlatSpec with Matchers:
         case other            => fail(s"unexpected extra fields $other")
     )
     StdBlockValidator.validateHeaderAndBody(header, emptyBody) shouldBe Right(BlockValid)
+  }
+
+  // ── EIP-8141 "Blob handling": a frame transaction's blobs count like a blob transaction's ──
+
+  private def frameTxWithBlobs(n: Int): SignedTransaction =
+    val src = Source.fromResource("eip8141/eips-75fa26cc/tx-hash-vectors.json")
+    val raw =
+      try
+        parse(src.mkString).children.head \ "rawTransaction" match
+          case JString(h) => Hex.decode(h.stripPrefix("0x"))
+          case other      => fail(s"rawTransaction: $other")
+      finally src.close()
+    val ft = FrameTransaction.decode(rlp.rawDecodeExact(raw.tail))
+    val hashes = (1 to n).toList.map(i => BlobVersionedHash(ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(i.toByte))))
+    SignedTransaction(ft.copy(blobVersionedHashes = hashes))
+
+  private def txRoot(txs: Seq[SignedTransaction]): TrieRoot =
+    val trie = MerklePatriciaTrie[Int, SignedTransaction](StateStorage.getReadOnlyStorage(EphemDataSource()))(using
+      MptListValidator.intByteArraySerializable,
+      SignedTransaction.byteArraySerializable
+    )
+    TrieRoot(ByteString(txs.zipWithIndex.foldLeft(trie)((t, r) => t.put(r._2, r._1)).getRootHash))
+
+  private def withBody(block: Block, txs: Seq[SignedTransaction], blobGas: BigInt) =
+    val header = block.header.copy(
+      transactionsRoot = txRoot(txs),
+      extraFields = block.header.extraFields match
+        case p: HefPostPrague => p.copy(blobGasUsed = blobGas)
+        case other            => fail(s"unexpected extra fields $other")
+    )
+    (header, block.body.copy(transactionList = txs))
+
+  it should "count a frame transaction's blobs in blobGasUsed, alone and beside a blob transaction" taggedAs (
+    ConsensusTest,
+    UnitTest
+  ) in {
+    val block = decode(validOneBlob)
+    val frameTx = frameTxWithBlobs(2)
+    val (h2, b2) = withBody(block, Seq(frameTx), BigInt(262144))
+    StdBlockValidator.validateHeaderAndBody(h2, b2) shouldBe Right(BlockValid)
+    val (h0, b0) = withBody(block, Seq(frameTx), BigInt(0))
+    StdBlockValidator.validateHeaderAndBody(h0, b0) shouldBe
+      Left(BlockBlobGasUsedError(headerBlobGasUsed = BigInt(0), computedBlobGasUsed = BigInt(262144)))
+    // the fixture's one-blob type-3 transaction plus the frame transaction's two
+    val mixed = block.body.transactionList :+ frameTx
+    val (h3, b3) = withBody(block, mixed, BigInt(3 * 131072))
+    StdBlockValidator.validateHeaderAndBody(h3, b3) shouldBe Right(BlockValid)
+    // a frame transaction without blobs adds nothing
+    val (hz, bz) = withBody(block, Seq(frameTxWithBlobs(0)), BigInt(0))
+    StdBlockValidator.validateHeaderAndBody(hz, bz) shouldBe Right(BlockValid)
   }

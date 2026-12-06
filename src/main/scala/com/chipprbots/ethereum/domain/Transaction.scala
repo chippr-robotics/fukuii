@@ -51,10 +51,29 @@ object Transaction:
       case _: LegacyTransaction          => Nil
       case _: FrameTransaction           => Nil // EIP-8141 "No access list"
 
+  /** The EIP-4844 versioned hashes a transaction carries: a blob transaction's, and a frame transaction's (EIP-8141 "Blob
+    * handling": type 6 contributes to the block's `blob_gas_used` and counts against the blob limits like type 3).
+    * Empty for every other type. Every count of a block's blobs reads this, so no type is left out.
+    */
+  def blobVersionedHashes(tx: Transaction): Seq[BlobVersionedHash] = tx match
+    case bt: BlobTransaction  => bt.blobVersionedHashes
+    case ft: FrameTransaction => ft.blobVersionedHashes
+    case _                    => Nil
+
   /** Compute the effective gas price for a transaction given the block's baseFee. For Type-2 (EIP-1559):
     * min(maxFeePerGas, baseFee + maxPriorityFeePerGas) For Legacy and Type-1: gasPrice (baseFee is ignored)
+    *
+    * A frame transaction (EIP-8141) reads its GASPRICE, which also depends on the including block's blob base fee when
+    * it carries blobs; this form passes 0, exact only for a frame transaction without blobs. Use the three-argument
+    * form wherever the block is known.
     */
-  def effectiveGasPrice(tx: Transaction, baseFee: Option[BigInt]): BigInt =
+  def effectiveGasPrice(tx: Transaction, baseFee: Option[BigInt]): BigInt = effectiveGasPrice(tx, baseFee, BigInt(0))
+
+  /** [[effectiveGasPrice]] with the including block's EIP-4844 blob base fee, which only a frame transaction's
+    * GASPRICE reads (EIP-8141 "Fee budget": `base_fee_per_gas + max_priority_fee // max_gas`, where
+    * `max_priority_fee` is capped by `max_fee - required_max_fee` and `required_max_fee` includes the blob fee).
+    */
+  def effectiveGasPrice(tx: Transaction, baseFee: Option[BigInt], blobBaseFee: BigInt): BigInt =
     tx match
       case tx: TransactionWithDynamicFee =>
         val base = baseFee.getOrElse(BigInt(0))
@@ -65,8 +84,8 @@ object Transaction:
       case tx: SetCodeTransaction =>
         val base = baseFee.getOrElse(BigInt(0))
         tx.maxFeePerGas.min(base + tx.maxPriorityFeePerGas)
-      // EIP-8141 "Fee budget": the GASPRICE value, with no blob gas (see FrameTransaction.gasPriceAt for blobs)
-      case tx: FrameTransaction => FrameTransaction.gasPriceAt(tx, baseFee.getOrElse(BigInt(0)), BigInt(0))
+      // EIP-8141 "Fee budget": the GASPRICE value
+      case tx: FrameTransaction => FrameTransaction.gasPriceAt(tx, baseFee.getOrElse(BigInt(0)), blobBaseFee)
       case _                    => tx.gasPrice.value
 
   extension (transactionType: Byte)

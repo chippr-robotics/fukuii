@@ -364,3 +364,31 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     out.map(o => (o.frames(2).status, o.frames(2).executionGasUsed, o.frames(2).stateGasUsed)) shouldBe
       Right((0, BigInt(6000), BigInt(0)))
   }
+
+  "A blob-carrying frame transaction" should "read its hashes with BLOBHASH and burn blob_gas x blob_base_fee" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val BlobReader = Address(Hex.decode("0000000000000000000000000000000000000b10"))
+    val hash = ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(0x5a))
+    val w = withCode(world, BlobReader, code("5f495f5500")) // SSTORE(0, BLOBHASH(0))
+    val read = frame(Frame.ModeSender, 0, Some(BlobReader), 50000, 97920)
+    val unsignedFrames = Vector(proofPlaceholder, selfApprove, read)
+    // The blob hashes are part of the signature hash: sign the transaction that carries them.
+    val withBlob = tx(unsignedFrames).copy(blobVersionedHashes = List(BlobVersionedHash(hash)))
+    val sig = ECDSASignature.sign(FrameTransaction.signatureHash(withBlob).toArray, senderKeyPair)
+    val proof = ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
+      ByteString(UInt256(sig.s).bytes.toArray)
+    val t = withBlob.copy(frames = withBlob.frames.updated(0, proofPlaceholder.copy(data = proofPlaceholder.data.take(64) ++ proof)))
+    val result = preparator
+      .executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
+      .fold(e => fail(e.reason), identity)
+    result.worldState.getStorage(BlobReader).load(UInt256(0)) shouldBe UInt256(hash).toBigInt
+    val gasUsed = only(result).cumulativeGasUsed
+    val blobBaseFee = FrameTxExecutor.blobBaseFeeAt(header)(using bogota)
+    blobBaseFee should be > BigInt(0)
+    // EIP-8141 "Blob handling": the payer is also the blob-fee payer, and the blob fee is burned (not the coinbase's).
+    result.worldState.getBalance(senderAddress).toBigInt shouldBe
+      Initial - gasUsed * (baseFee + 1) - FrameTransaction.GasPerBlob * blobBaseFee
+    result.worldState.getBalance(coinbase).toBigInt shouldBe gasUsed
+  }

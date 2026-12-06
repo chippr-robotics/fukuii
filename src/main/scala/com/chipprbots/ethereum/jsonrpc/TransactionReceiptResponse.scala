@@ -107,7 +107,15 @@ object TransactionReceiptResponse:
       case _: SetCodeTransaction        => BigInt(4)
       case _: FrameTransaction          => BigInt(6)
 
-    val effectiveGasPrice = Transaction.effectiveGasPrice(stx.tx, blockHeader.baseFee)
+    // A frame transaction's GASPRICE (EIP-8141) depends on the block's blob base fee when it carries blobs.
+    val effectiveGasPrice = Transaction.effectiveGasPrice(
+      stx.tx,
+      blockHeader.baseFee,
+      blockHeader.excessBlobGas.fold(BigInt(0))(eg =>
+        com.chipprbots.ethereum.consensus.engine.BlobGasUtils
+          .getBlobGasPrice(eg, blockHeader.unixTimestamp, blockchainConfig)
+      )
+    )
 
     val blobGasUsed: Option[BigInt] = stx.tx match
       case blob: BlobTransaction => Some(BigInt(blob.blobVersionedHashes.size) * BigInt(131072))

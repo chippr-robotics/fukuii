@@ -635,11 +635,7 @@ class EngineApiService(
       // tampered second call hits the dedup branch and silently returns VALID.
       payload.expectedBlobVersionedHashes.exists { expected =>
         val payloadHashes: Seq[ByteString] =
-          block.body.transactionList.flatMap {
-            case SignedTransaction(blobTx: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
-              blobTx.blobVersionedHashes.map(_.value)
-            case _ => Nil
-          }
+          block.body.transactionList.flatMap(stx => Transaction.blobVersionedHashes(stx.tx).map(_.value))
         expected != payloadHashes
       }
     then
@@ -804,10 +800,8 @@ class EngineApiService(
               Some(s"INCORRECT_EXCESS_BLOB_GAS: expected $expectedExcess got $actual")
             else
               // Validate blobGasUsed: count blob txs * GAS_PER_BLOB
-              val blobTxCount = block.body.transactionList.collect {
-                case SignedTransaction(blobTx: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
-                  blobTx.blobVersionedHashes.size
-              }.sum
+              // Blob and (EIP-8141) frame transactions alike.
+              val blobTxCount = block.body.transactionList.map(stx => Transaction.blobVersionedHashes(stx.tx).size).sum
               val expectedBlobGas = BigInt(blobTxCount) * BlobGasUtils.GAS_PER_BLOB
               val actualBlobGas = block.header.blobGasUsed.getOrElse(BigInt(0))
               if actualBlobGas != expectedBlobGas then
@@ -820,11 +814,7 @@ class EngineApiService(
       // compare. Mismatch ⇒ INVALID (same response shape as an INCORRECT_* header error).
       val versionedHashesInvalid: Option[String] = payload.expectedBlobVersionedHashes.flatMap { expected =>
         val payloadHashes: Seq[ByteString] =
-          block.body.transactionList.flatMap {
-            case SignedTransaction(blobTx: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
-              blobTx.blobVersionedHashes.map(_.value)
-            case _ => Nil
-          }
+          block.body.transactionList.flatMap(stx => Transaction.blobVersionedHashes(stx.tx).map(_.value))
         if expected == payloadHashes then None
         else
           Some(
@@ -2475,10 +2465,8 @@ class EngineApiService(
         ByteString(trie.getRootHash)
 
       // Blob-gas accounting: sum GAS_PER_BLOB * blob_count across blob txs.
-      val blobGasUsed: BigInt = skeletonBlock.body.transactionList.map {
-        case SignedTransaction(blobTx: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
-          BigInt(blobTx.blobVersionedHashes.size) * BlobGasUtils.GAS_PER_BLOB
-        case _ => BigInt(0)
+      val blobGasUsed: BigInt = skeletonBlock.body.transactionList.map { stx =>
+        BigInt(Transaction.blobVersionedHashes(stx.tx).size) * BlobGasUtils.GAS_PER_BLOB
       }.sum
 
       // Finalize extraFields with execution-derived values.

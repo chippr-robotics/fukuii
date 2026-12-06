@@ -104,6 +104,9 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     *   - the "Constraints" rules ([[FrameTransaction.staticViolation]]), with mode 4 only under EIP-7906 and the keyed
     *     nonce only under EIP-8250 (both seams off);
     *   - "Behavior" step 1–2: `tx.chain_id == CHAINID` and `tx.nonce == state[tx.sender].nonce`;
+    *   - "Blob handling": the per-transaction blob limit of EIP-7594 applies unchanged (go-ethereum
+    *     `params.BlobTxMaxBlobs`, as for type 3 in [[validateBlobTransactionShape]]); each hash's version byte is a
+    *     static constraint;
     *   - "Fee budget": `max_fee >= required_max_fee` at the including block's base fees;
     *   - "Block-level gas accounting": the worst case fits each EIP-8037 dimension.
     *
@@ -135,6 +138,12 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
         case None =>
           if ft.chainId != blockchainConfig.chainId.value then
             Left(TransactionSyntaxError(s"EIP-8141: chain_id ${ft.chainId} != ${blockchainConfig.chainId.value}"))
+          else if blockchainConfig.isOsakaTimestamp(ts) && ft.blobVersionedHashes.size > StxLedger.BlobTxMaxBlobs then
+            Left(
+              TransactionSyntaxError(
+                s"EIP-8141: too many blobs (${ft.blobVersionedHashes.size} > ${StxLedger.BlobTxMaxBlobs})"
+              )
+            )
           else if senderAccount.nonce != UInt256(ft.nonce) then
             Left(TransactionNonceError(UInt256(ft.nonce), senderAccount.nonce))
           else if ft.maxFee < required then
