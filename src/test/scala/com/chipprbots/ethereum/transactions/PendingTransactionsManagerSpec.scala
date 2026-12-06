@@ -14,6 +14,7 @@ import org.apache.pekko.util.ByteString
 
 import scala.concurrent.duration.*
 
+import ch.qos.logback.classic.Logger
 import com.typesafe.config.ConfigFactory
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.scalatest.concurrent.Eventually
@@ -1012,6 +1013,118 @@ class PendingTransactionsManagerSpec
       pendingTxsAfter.pendingTransactions.map(_.stx).toSet shouldBe Set.empty
     }
 
+  // B-712: a tx submitted over RPC got its hash, then left the pool unmined `transaction-timeout` after it was taken,
+  // at debug level. On a PoW devnet the first Ethash DAG took longer than that, so the tx was gone before the first
+  // block. Here the timeout is far shorter than any wait for the reply: before the fix the local tx was always gone.
+  it should "keep a locally submitted tx past transaction-timeout (B-712)" taggedAs (UnitTest) in new TestSetup:
+    val frozen: Long = 1_000_000L
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(timeout = 1.nanosecond), clock = () => frozen)
+    val local: SignedTransactionWithSender = newStx()
+    ptm ! AddOrOverrideTransaction(local.tx)
+    ptm
+      .ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref))
+      .futureValue
+      .pendingTransactions
+      .map(_.stx) shouldBe Seq(local)
+
+  it should "age out a peer's tx after transaction-timeout on its own clock, never a local one (B-712)" taggedAs (
+    UnitTest
+  ) in new TestSetup:
+    val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+    val aged = new TxPoolMetrics
+    val ptm: ActorRef[Command] =
+      spawnPtm(config = poolConfig(timeout = 2.minutes), metrics = aged, clock = () => now.get())
+    val local: SignedTransactionWithSender = newStx()
+    val remote: SignedTransactionWithSender = newStx()
+    ptm ! AddOrOverrideTransaction(local.tx)
+    ptm ! AddTransactions(remote)
+    def pooled: Set[SignedTransactionWithSender] =
+      ptm
+        .ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref))
+        .futureValue
+        .pendingTransactions
+        .map(_.stx)
+        .toSet
+    pooled shouldBe Set(local, remote)
+    // Just short of the timeout: both stay.
+    now.addAndGet(2.minutes.toMillis - 1)
+    pooled shouldBe Set(local, remote)
+    aged.snapshot.expired shouldBe 0L
+    // At it: the peer's tx ages out and is counted; the local one stays, however long the first block takes.
+    now.addAndGet(1)
+    pooled shouldBe Set(local)
+    aged.snapshot.expired shouldBe 1L
+    now.addAndGet(3.hours.toMillis)
+    pooled shouldBe Set(local)
+
+  // B-712 review: a local tx mined, then moved off the chain by a reorganisation, comes back through the peers' path. It
+  // used to come back as a peer's tx, and so aged out unmined after the timeout: the original bug, one reorg later.
+  it should "take a mined local tx back as local when a reorganisation moves its block off the chain (B-712)" taggedAs (
+    UnitTest
+  ) in new TestSetup:
+    val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(timeout = 2.minutes), clock = () => now.get())
+    val local: SignedTransaction = SignedTransaction.sign(tx.copy(gasLimit = GasAmount(21000)), keyPair2, Some(0x3d))
+    def pooled: Seq[PendingTransaction] =
+      ptm.ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref)).futureValue.pendingTransactions
+    ptm ! AddOrOverrideTransaction(local)
+    ptm ! HeadReset(Seq(Seq(local)), Nil)
+    pooled shouldBe empty
+    ptm ! HeadReset(Nil, Seq(local))
+    pooled.map(p => (p.stx.tx, p.receivedFromLocalSource)) shouldBe Seq((local, true))
+    now.addAndGet(3.minutes.toMillis)
+    pooled.map(_.stx.tx) shouldBe Seq(local)
+
+  it should "warn when the blob sidecar budget pushes a local blob tx out of the pool (B-712)" taggedAs (UnitTest) in new TestSetup:
+    // logback-test.xml keeps the root at ERROR: admit WARN for the pool's loggers for this test only.
+    val poolLogger: Logger = org.slf4j.LoggerFactory
+      .getLogger("com.chipprbots.ethereum.transactions")
+      .asInstanceOf[ch.qos.logback.classic.Logger]
+    val previousLevel = poolLogger.getLevel
+    poolLogger.setLevel(ch.qos.logback.classic.Level.WARN)
+    try
+      val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 200000L))
+      val first: SignedTransaction = blobStx(keyPair1)
+      ptm ! AddOrOverrideTransaction(first, Some(networkForm(131330)))
+      pool(this, ptm).pendingTransactions.map(_.stx.tx) shouldBe Seq(first)
+      org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+        .warn(s"Dropping local transaction ${first.hash.toHex} from the pool unmined: blob sidecar budget")
+        .expect {
+          ptm ! AddOrOverrideTransaction(blobStx(keyPair2), Some(networkForm(131330)))
+        }
+      pool(this, ptm).pendingTransactions.map(_.stx.tx) should not contain first
+    finally poolLogger.setLevel(previousLevel)
+
+  it should "not scan the pool for aged peer txs before the earliest can be due (B-712)" taggedAs (UnitTest) in new TestSetup:
+    val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+    val aged = new TxPoolMetrics
+    val ptm: ActorRef[Command] =
+      spawnPtm(config = poolConfig(timeout = 2.minutes), metrics = aged, clock = () => now.get())
+    val early: SignedTransactionWithSender = newStx()
+    val late: SignedTransactionWithSender = newStx()
+    def pooled: Set[SignedTransactionWithSender] =
+      ptm
+        .ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref))
+        .futureValue
+        .pendingTransactions
+        .map(_.stx)
+        .toSet
+    ptm ! AddTransactions(early)
+    pooled shouldBe Set(early)
+    now.addAndGet(1.minute.toMillis)
+    ptm ! AddTransactions(late)
+    pooled shouldBe Set(early, late)
+    // Each ages out at its own time: the scan after the first expiry waits for the second one's.
+    now.addAndGet(1.minute.toMillis)
+    pooled shouldBe Set(late)
+    now.addAndGet(1.minute.toMillis - 1)
+    pooled shouldBe Set(late)
+    now.addAndGet(1)
+    pooled shouldBe empty
+    aged.snapshot.expired shouldBe 2L
+    // The size, read every second by the TUI, scans nothing: it reports what the cache holds.
+    ptm.ask[PoolSize](ref => GetPoolSizeReq(ref)).futureValue.size shouldBe 0
+
   // ── ECIP-1122 pool admission integration tests ──────────────────────────────
   //
   // These tests exercise the validateAgainstState rejection path for zero/low
@@ -1403,16 +1516,24 @@ class PendingTransactionsManagerSpec
     response.pendingTransactions.map(_.stx.tx.hash) shouldBe Seq(other.hash)
     response.blobTxNetworkBytes shouldBe empty
 
+  // A peer's blob tx: since B-712 a locally submitted tx does not age out.
   it should "drop a blob tx's sidecar when the tx times out" taggedAs (UnitTest) in new TestSetup:
-    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(timeout = 1.second))
-    ptm ! AddOrOverrideTransaction(blobStx(keyPair1), Some(networkForm(131330)))
+    val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(timeout = 1.second), clock = () => now.get())
+    val blob: SignedTransaction = blobStx(keyPair1)
+    ptm ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(
+        ETHPackets
+          .PooledTransactions(BigInt(0), Seq(blob), blobTxRawBytes = Map(blob.hash.value -> networkForm(131330))),
+        peer1.id
+      )
+    )
     pool(this, ptm).blobTxNetworkBytes should have size 1
 
-    eventually {
-      val response = pool(this, ptm)
-      response.pendingTransactions shouldBe empty
-      response.blobTxNetworkBytes shouldBe empty
-    }
+    now.addAndGet(1.second.toMillis)
+    val response: PendingTransactionsResponse = pool(this, ptm)
+    response.pendingTransactions shouldBe empty
+    response.blobTxNetworkBytes shouldBe empty
 
   it should "evict the oldest blob txs, sidecar and tx together, past the sidecar byte budget" taggedAs (
     UnitTest

@@ -388,25 +388,49 @@ object BlockchainConfig extends Logger:
     */
   private val UnscheduledBlock: BigInt = BigInt(OlympiaUnscheduled)
 
-  /** go-ethereum's `ChainConfig.CheckConfigForkOrder` (params/config.go, v1.17.11) for the forks from London on, on a
-    * `network-type = eth` chain (B-705). Refuses:
-    *   - a fork declared while the last non-optional fork before it is not: Shanghai without London, or any later
-    *     timestamp fork without Shanghai. Cancun, Prague, Osaka, BPO1..BPO5, Amsterdam and Bogotá are optional in
-    *     go-ethereum: an undeclared one is skipped, so `osaka-timestamp` without `prague-timestamp` loads (hive runs
-    *     that shape);
-    *   - two declared timestamp forks out of go-ethereum's fork order, shanghai ≤ cancun ≤ prague ≤ osaka ≤ bpo1 ≤ bpo2
-    *     ≤ amsterdam ≤ bogota ≤ bpo3 ≤ bpo4 ≤ bpo5 (uint64 comparison).
+  /** go-ethereum's `ChainConfig.CheckConfigForkOrder` (params/config.go; v1.17.11 for the timestamp forks, B-705, and
+    * v1.16.4 for the block forks, B-720, whose list is the same in both) on a `network-type = eth` chain. Refuses:
+    *   - a fork declared while the last non-optional fork before it is not. In go-ethereum's order: Homestead, the DAO
+    *     fork (optional), EIP-150, EIP-155, EIP-158, Byzantium, Constantinople, Petersburg, Istanbul, Muir Glacier
+    *     (optional), Berlin, London, Arrow Glacier, Gray Glacier and the merge netsplit (all three optional), Shanghai;
+    *     then Cancun, Prague, Osaka, BPO1, BPO2, Amsterdam, Bogotá, BPO3..BPO5, all optional: an undeclared optional
+    *     fork is skipped, so `osaka-timestamp` without `prague-timestamp` loads (hive runs that shape);
+    *   - two declared block forks out of that order (a later fork at a lower block), and two declared timestamp forks
+    *     out of it (uint64 comparison).
     *
-    * A block fork and a timestamp fork are never compared by value, as in go-ethereum. The block forks before London
-    * are not checked here. Bogotá without Amsterdam is refused separately (fromRawConfig), stricter than go-ethereum.
+    * A block fork at or above 10^18 ([[UnscheduledBlock]], the shipped confs' and hive's "never") is not declared.
+    * go-ethereum's EIP-158 block is fukuii's `eip161-block-number` (state clearing; go-ethereum activates EIP-158, 160
+    * and 161 at the one block); `eip160-block-number` is not checked. A block fork and a timestamp fork are never
+    * compared by value, as in go-ethereum. Bogotá without Amsterdam is refused separately (fromRawConfig), stricter
+    * than go-ethereum. Never applied to an ETC chain, whose ladder and fork names are its own.
     */
-  private[utils] def checkEthForkOrder(londonBlockNumber: BigInt, forks: ForkTimestamps): Unit =
+  private[utils] def checkEthForkOrder(
+      blocks: ForkBlockNumbers,
+      daoForkBlock: Option[BigInt],
+      forks: ForkTimestamps
+  ): Unit =
     final case class Fork(key: String, block: Option[BigInt], timestamp: Option[Long], optional: Boolean):
       def declared: Boolean = block.isDefined || timestamp.isDefined
       def at: String = block.map(b => s"block $b").orElse(timestamp.map(t => s"timestamp $t")).getOrElse("")
     def ts(name: String, t: Option[Long]): Fork = Fork(s"$name-timestamp", None, t, optional = true)
+    def block(key: String, number: BigInt, optional: Boolean = false): Fork =
+      Fork(key, Some(number).filter(_ < UnscheduledBlock), None, optional)
     val sequence = List(
-      Fork(LondonKey, Some(londonBlockNumber).filter(_ < UnscheduledBlock), None, optional = false),
+      block("homestead-block-number", blocks.homesteadBlockNumber),
+      Fork("dao.fork-block-number", daoForkBlock.filter(_ < UnscheduledBlock), None, optional = true),
+      block("eip150-block-number", blocks.eip150BlockNumber),
+      block("eip155-block-number", blocks.eip155BlockNumber),
+      block("eip161-block-number", blocks.eip161BlockNumber),
+      block("byzantium-block-number", blocks.byzantiumBlockNumber),
+      block("constantinople-block-number", blocks.constantinopleBlockNumber),
+      block("petersburg-block-number", blocks.petersburgBlockNumber),
+      block("istanbul-block-number", blocks.istanbulBlockNumber),
+      block("muir-glacier-block-number", blocks.muirGlacierBlockNumber, optional = true),
+      block("berlin-block-number", blocks.berlinBlockNumber),
+      block(LondonKey, blocks.londonBlockNumber),
+      block("arrow-glacier-block-number", blocks.arrowGlacierBlockNumber, optional = true),
+      block("gray-glacier-block-number", blocks.grayGlacierBlockNumber, optional = true),
+      block("merge-netsplit-block-number", blocks.mergeNetsplitBlockNumber, optional = true),
       ts("shanghai", forks.shanghaiTimestamp).copy(optional = false),
       ts("cancun", forks.cancunTimestamp),
       ts("prague", forks.pragueTimestamp),
@@ -426,6 +450,13 @@ object BlockchainConfig extends Logger:
             s"unsupported fork ordering: ${prev.key} is not scheduled, but ${cur.key} is scheduled at ${cur.at} " +
               "(go-ethereum CheckConfigForkOrder)"
           )
+        (prev.block, cur.block) match
+          case (Some(a), Some(b)) if a > b =>
+            throw new IllegalArgumentException(
+              s"unsupported fork ordering: ${prev.key} ($a) is after ${cur.key} ($b) " +
+                "(go-ethereum CheckConfigForkOrder)"
+            )
+          case _ => ()
         (prev.timestamp, cur.timestamp) match
           case (Some(a), Some(b)) if java.lang.Long.compareUnsigned(a, b) > 0 =>
             throw new IllegalArgumentException(
@@ -661,11 +692,6 @@ object BlockchainConfig extends Logger:
     // blob fork, max < target, zero fraction, unordered blob-fork timestamps, a BPO fork beyond bpo5).
     val blobSchedule: BlobSchedule = BlobSchedule.fromConfig(blockchainConfig, forkTimestamps)
 
-    // go-ethereum CheckConfigForkOrder (B-705). After the blob schedule, which already orders Cancun onwards and keeps
-    // its InvalidBlobSchedule refusals; this adds London and Shanghai. ETH-family only: ETC's forks after Spiral are
-    // scheduled in etcForkSchedule, and London is never scheduled on ETC.
-    if networkType == NetworkType.ETH then checkEthForkOrder(londonBlockNumber, forkTimestamps)
-
     val messConfig: MESSConfig = Try {
       val messConf = blockchainConfig.getConfig("mess")
       MESSConfig(
@@ -677,7 +703,7 @@ object BlockchainConfig extends Logger:
       )
     }.getOrElse(MESSConfig())
 
-    BlockchainConfig(
+    val config = BlockchainConfig(
       powTargetTime = powTargetTime,
       forkBlockNumbers = ForkBlockNumbers(
         frontierBlockNumber = frontierBlockNumber,
@@ -736,6 +762,13 @@ object BlockchainConfig extends Logger:
       historyPoints = readHistoryPoints(blockchainConfig),
       etcForkSchedule = EtcForkSchedule.fromConfig(blockchainConfig, networkType)
     )
+    // go-ethereum CheckConfigForkOrder (B-705, B-720). After the blob schedule, which already orders Cancun onwards and
+    // keeps its InvalidBlobSchedule refusals; this adds the block forks, London and Shanghai. ETH-family only: ETC's
+    // ladder and fork names are its own, its forks after Spiral are scheduled in etcForkSchedule, and London is never
+    // scheduled on ETC.
+    if networkType == NetworkType.ETH then
+      checkEthForkOrder(config.forkBlockNumbers, daoForkConfig.map(_.forkBlockNumber), forkTimestamps)
+    config
   // scalastyle:on method.length
 
   /** The chain conf's `history-cutoffs` (spec 018 C9 decision 1, F-W1): per name a `hash`, and a `number` that, where
