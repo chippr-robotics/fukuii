@@ -2060,59 +2060,82 @@ class PendingTransactionsManagerSpec
     peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
     pooled shouldBe empty
 
-  it should "fetch a blob tx from another provider when the one asked for its cells has none" taggedAs (
-    UnitTest
-  ) in new CellSetup(headTimestamp = 200L):
-    val eth72 = com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72
-    connect(eth72)
-    handshake(pendingTransactionsManager, peer2, eth72)
-    val blob: SignedTransaction = realBlobTx()
-    val form: ByteString = RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob))
-    announceFrom(pendingTransactionsManager, peer1, blob.hash.value, form.length)
-    announceFrom(pendingTransactionsManager, peer2, blob.hash.value, form.length)
+  for flooded <- Seq(false, true) do
+    it should s"fetch a blob tx from another provider when the one asked for its cells has none${
+        if flooded then ", though a third peer announced thousands of hashes it does not hold" else ""
+      }" taggedAs (
+      UnitTest
+    ) in new CellSetup(headTimestamp = 200L):
+      val eth72 = com.chipprbots.ethereum.network.p2p.messages.Capability.ETH72
+      connect(eth72)
+      handshake(pendingTransactionsManager, peer2, eth72)
+      val blob: SignedTransaction = realBlobTx()
+      val form: ByteString = RealSidecar.version1(blob, Nil, RealSidecar.cellProofs(RealSidecar.blob))
+      announceFrom(pendingTransactionsManager, peer1, blob.hash.value, form.length)
+      announceFrom(pendingTransactionsManager, peer2, blob.hash.value, form.length)
+      if flooded then
+        // announcements that do not stay: each of peer3's hashes is a provider entry of its own, and must not push peer1's
+        // and peer2's out
+        handshake(pendingTransactionsManager, peer3, eth72)
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(
+            ETHPackets.NewPooledTransactionHashes72(
+              Seq.fill(5000)(Transaction.Type03),
+              Seq.fill(5000)(BigInt(100)),
+              (0 until 5000).map(i => ByteString(java.nio.ByteBuffer.allocate(32).putInt(i).array())),
+              BlobCells.AllMask
+            ),
+            peer3.id
+          )
+        )
+      // peer3's own requests are not what this test reads
+      def nextSent(): SendMessageCmd =
+        Iterator.continually(etcPeerManager.expectMsgType[SendMessageCmd]).dropWhile(_.peerId == peer3.id).next()
 
-    def expectPooledRequest(peer: Peer): BigInt =
-      val sent = etcPeerManager.expectMsgType[SendMessageCmd]
-      sent.peerId shouldBe peer.id
-      sent.message.underlyingMsg match
-        case ETHPackets.GetPooledTransactions(id, hashes) =>
-          hashes shouldBe Seq(blob.hash.value)
-          id
-        case other => fail(s"expected GetPooledTransactions, got $other")
-    def deliverFrom(peer: Peer, id: BigInt): Unit =
+      def expectPooledRequest(peer: Peer): BigInt =
+        val sent = nextSent()
+        sent.peerId shouldBe peer.id
+        sent.message.underlyingMsg match
+          case ETHPackets.GetPooledTransactions(id, hashes) =>
+            hashes shouldBe Seq(blob.hash.value)
+            id
+          case other => fail(s"expected GetPooledTransactions, got $other")
+      def deliverFrom(peer: Peer, id: BigInt): Unit =
+        pendingTransactionsManager ! WrappedPeerEvent(
+          PeerEvent.MessageFromPeer(
+            ETHPackets.PooledTransactions(id, Seq(blob), blobTxRawBytes = Map(blob.hash.value -> form)),
+            peer.id
+          )
+        )
+
+      // peer1 is asked for the tx, serves it, and has no cells
+      deliverFrom(peer1, expectPooledRequest(peer1))
+      val request: ETHPackets.GetCells = nextSent().message.underlyingMsg match
+        case r: ETHPackets.GetCells => r
+        case other                  => fail(s"expected GetCells, got $other")
+      pendingTransactionsManager ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(ETHPackets.Cells(request.requestId, Nil, Nil, request.mask), peer1.id)
+      )
+      // so peer2, which announced it too, is asked for it afresh, and for its cells
+      deliverFrom(peer2, expectPooledRequest(peer2))
+      val second: SendMessageCmd = etcPeerManager.expectMsgType[SendMessageCmd]
+      second.peerId shouldBe peer2.id
+      val secondRequest: ETHPackets.GetCells = second.message.underlyingMsg match
+        case r: ETHPackets.GetCells => r
+        case other                  => fail(s"expected GetCells, got $other")
       pendingTransactionsManager ! WrappedPeerEvent(
         PeerEvent.MessageFromPeer(
-          ETHPackets.PooledTransactions(id, Seq(blob), blobTxRawBytes = Map(blob.hash.value -> form)),
-          peer.id
+          ETHPackets.Cells(
+            secondRequest.requestId,
+            Seq(blob.hash.value),
+            Seq(BlobCells.cellsOf(Seq(ByteString(RealSidecar.blob)), secondRequest.mask)),
+            secondRequest.mask
+          ),
+          peer2.id
         )
       )
-
-    // peer1 is asked for the tx, serves it, and has no cells
-    deliverFrom(peer1, expectPooledRequest(peer1))
-    val request: ETHPackets.GetCells = expectGetCells()
-    pendingTransactionsManager ! WrappedPeerEvent(
-      PeerEvent.MessageFromPeer(ETHPackets.Cells(request.requestId, Nil, Nil, request.mask), peer1.id)
-    )
-    // so peer2, which announced it too, is asked for it afresh, and for its cells
-    deliverFrom(peer2, expectPooledRequest(peer2))
-    val second: SendMessageCmd = etcPeerManager.expectMsgType[SendMessageCmd]
-    second.peerId shouldBe peer2.id
-    val secondRequest: ETHPackets.GetCells = second.message.underlyingMsg match
-      case r: ETHPackets.GetCells => r
-      case other                  => fail(s"expected GetCells, got $other")
-    pendingTransactionsManager ! WrappedPeerEvent(
-      PeerEvent.MessageFromPeer(
-        ETHPackets.Cells(
-          secondRequest.requestId,
-          Seq(blob.hash.value),
-          Seq(BlobCells.cellsOf(Seq(ByteString(RealSidecar.blob)), secondRequest.mask)),
-          secondRequest.mask
-        ),
-        peer2.id
-      )
-    )
-    eventually(pooled shouldBe Seq(blob.hash.value))
-    peerManager.expectNoMessage(200.millis)
+      eventually(pooled shouldBe Seq(blob.hash.value))
+      peerManager.expectNoMessage(200.millis)
 
   // ---- eth/72 announcements -------------------------------------------------------------------------------------
 

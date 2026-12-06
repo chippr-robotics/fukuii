@@ -73,6 +73,12 @@ object BlockchainHostActor:
     */
   private val MaxBlockAccessListsServe: Int = 1024
 
+  /** The peers with a parity `GetCells` queued or running: at most one each. Cleared when the task ends, however it
+    * ends, so a peer that disconnects leaves nothing behind.
+    */
+  private val parityPeers: java.util.Set[com.chipprbots.ethereum.network.PeerId] =
+    java.util.concurrent.ConcurrentHashMap.newKeySet[com.chipprbots.ethereum.network.PeerId]()
+
   /** Where the KZG work of a `GetCells` runs: two daemon threads and 32 waiting requests, never the actor's dispatcher.
     */
   private val kzgExecutor: ThreadPoolExecutor =
@@ -169,13 +175,31 @@ object BlockchainHostActor:
                 ETHPackets.Cells(requestId, answered.map(_._1), answered.map(_._2), mask),
                 peerId
               )
-            // Off the dispatcher: a parity cell is a KZG computation of its whole blob. The pool is bounded; a request
-            // it has no room for is answered with no cells, which asks nothing of the peer but to try later.
-            try
-              kzgExecutor.execute(() =>
-                reply(BlobCells.answer(asked, response.networkForms, mask, CellsSoftLimitBytes / BlobCells.CellSize))
-              )
-            catch case _: RejectedExecutionException => reply(Nil)
+            val budget = CellsSoftLimitBytes / BlobCells.CellSize
+            if !BlobCells.needsParity(mask) then
+              // Data cells are slices of the blob, no KZG: answered here, whatever the executor below is busy with.
+              reply(BlobCells.answer(asked, response.networkForms, mask, budget))
+            else if !parityPeers.add(peerId) then
+              // One parity request per peer at a time: it is how a peer keeps the executor full.
+              log.debug("HOST_CELLS: peer {} already has a parity request queued, answering with none", peerId)
+              reply(Nil)
+            else
+              // Off the dispatcher: a parity cell is a KZG computation of its whole blob. The pool is bounded; a request
+              // it has no room for is answered with no cells, which asks nothing of the peer but to try later.
+              try
+                kzgExecutor.execute { () =>
+                  try
+                    // no native KZG library: a LinkageError, which Try does not take; the peer is answered all the same
+                    val answered =
+                      try BlobCells.answer(asked, response.networkForms, mask, budget)
+                      catch case _: LinkageError => Nil
+                    reply(answered)
+                  finally parityPeers.remove(peerId)
+                }
+              catch
+                case _: RejectedExecutionException =>
+                  parityPeers.remove(peerId)
+                  reply(Nil)
           }
 
     /** Cutoff first, as JSON-RPC (spec 018 C9 d8, herald's note): a block below the history cutoff is served as not

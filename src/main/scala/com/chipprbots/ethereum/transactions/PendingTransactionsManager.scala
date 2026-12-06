@@ -141,6 +141,9 @@ object PendingTransactionsManager:
   /** The most blob tx hashes whose providers are remembered ([[PendingTransactionsManager]] `blobProviders`). */
   private[transactions] val MaxBlobProviderHashes: Int = 4096
 
+  /** The most blob tx hashes one peer is remembered as a provider of. */
+  private[transactions] val MaxBlobProvidersPerPeer: Int = 256
+
   /** The most txs one GetCells asks about. A reply is bounded by the responder's soft limit (go-ethereum: about 1024
     * cells, which is less than three six-blob txs' data cells), so a reply to a big request is cut short and the rest
     * is asked again.
@@ -536,8 +539,17 @@ object PendingTransactionsManager:
       */
     var blobProviders: VectorMap[ByteString, Map[PeerId, BigInt]] = VectorMap.empty
 
+    /** Remember `peerId` as a provider of `hash`, for at most [[MaxBlobProvidersPerPeer]] hashes per peer: a peer that
+      * announces thousands of hashes it does not hold cannot push the entries of real announcers out, only its own
+      * oldest.
+      */
     def noteBlobProvider(hash: ByteString, peerId: PeerId, size: BigInt): Unit =
       blobProviders = blobProviders.updated(hash, blobProviders.getOrElse(hash, Map.empty).updated(peerId, size))
+      val mine = blobProviders.iterator.collect { case (h, ps) if ps.contains(peerId) => h }.toVector
+      mine.take(mine.size - MaxBlobProvidersPerPeer).foreach { h =>
+        val rest = blobProviders(h) - peerId
+        blobProviders = if rest.isEmpty then blobProviders - h else blobProviders.updated(h, rest)
+      }
       while blobProviders.size > MaxBlobProviderHashes do blobProviders = blobProviders.tail
 
     /** `hashes` could not be had from `failed` (its cells timed out, never came, or were bad, or it left): announce
@@ -848,7 +860,11 @@ object PendingTransactionsManager:
                     for form <- networkForms.get(hash); sc <- parsedForm.flatMap(_.toOption) do
                       needCells += BloblessTx(t, form, sc)
                 case Some(r) =>
-                  context.log.debug("Peer blob tx {} not admitted: {}", t.tx.hash.toHex, r.message)
+                  r match
+                    // not the peer's fault, and the operator's to fix: said where it is seen
+                    case _: TxAdmission.Rejection.KzgUnavailable =>
+                      context.log.warn("Peer blob tx {} not admitted, KZG unavailable: {}", t.tx.hash.toHex, r.message)
+                    case _ => context.log.debug("Peer blob tx {} not admitted: {}", t.tx.hash.toHex, r.message)
                   if TxAdmission.dropsPeer(r) then violation = Some(s"tx ${t.tx.hash.toHex}: ${r.message}")
             case _ => kept += t
         (kept.result(), needCells.result(), violation)

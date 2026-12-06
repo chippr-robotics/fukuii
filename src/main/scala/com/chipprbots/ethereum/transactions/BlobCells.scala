@@ -97,7 +97,7 @@ object BlobCells:
     */
   def cellsOf(blobs: Seq[ByteString], mask: ByteString): Seq[ByteString] =
     val wanted = indices(mask).filter(_ < CellsPerBlob)
-    val needsKzg = wanted.exists(_ >= DataCellsPerBlob)
+    val needsKzg = needsParity(mask)
     blobs.flatMap { blob =>
       if needsKzg then
         val (all, _) = KzgCellProofs.computeCellsAndKzgProofs(blob.toArray[Byte])
@@ -111,6 +111,9 @@ object BlobCells:
   def blobsFromDataCells(cells: Seq[ByteString], blobCount: Int): Seq[ByteString] =
     require(cells.size == blobCount * DataCellsPerBlob, "need DataCellsPerBlob cells per blob")
     cells.grouped(DataCellsPerBlob).map(_.foldLeft(ByteString.empty)(_ ++ _)).toSeq
+
+  /** Whether `mask` selects a cell past the data half: serving it costs a KZG computation per blob. */
+  def needsParity(mask: ByteString): Boolean = indices(mask).exists(i => i >= DataCellsPerBlob && i < CellsPerBlob)
 
   /** The most blobs one `Cells` reply computes parity cells of. A cell past the data half costs a full c-kzg
     * `compute_cells_and_kzg_proofs` of its blob (the JNI has no cells-only call), however few cells the mask asks for,
@@ -133,7 +136,7 @@ object BlobCells:
       maxCells: Int,
       maxParityBlobs: Int = MaxParityBlobsPerReply
   ): Vector[(ByteString, Seq[ByteString])] =
-    val needsParity = indices(mask).exists(i => i >= DataCellsPerBlob && i < CellsPerBlob)
+    val parity = needsParity(mask)
     val served = Vector.newBuilder[(ByteString, Seq[ByteString])]
     var cellCount = 0
     var parityBlobs = 0
@@ -143,11 +146,11 @@ object BlobCells:
       val hash = remaining.next()
       val sidecar = forms.get(hash).flatMap(form => BlobSidecar.fromNetworkForm(form.toArray[Byte]).toOption)
       sidecar.filter(_.blobs.nonEmpty).foreach { sc =>
-        if needsParity && parityBlobs + sc.blobs.size > maxParityBlobs then full = true
+        if parity && parityBlobs + sc.blobs.size > maxParityBlobs then full = true
         else
           // KZG fails only for a cell past the data half, when the trusted setup is not loaded
           scala.util.Try(cellsOf(sc.blobs, mask)).toOption.filter(_.nonEmpty).foreach { cells =>
-            if needsParity then parityBlobs += sc.blobs.size
+            if parity then parityBlobs += sc.blobs.size
             served += (hash -> cells)
             cellCount += cells.size
           }
