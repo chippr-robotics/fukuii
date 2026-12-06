@@ -6517,7 +6517,7 @@ proposing), <a href="https://eips.ethereum.org/EIPS/eip-8061">8061</a> (increase
 <tr>
 <td><a href="https://eips.ethereum.org/EIPS/eip-8070">8070</a></td>
 <td>eth/72 — sparse blobpool</td>
-<td><strong>Not implemented</strong> (<a href="https://github.com/chippr-robotics/fukuii/issues/1431">#1431</a>); not needed to follow the chain</td>
+<td><strong>Implemented as a provider</strong> (B-749, <a href="https://github.com/chippr-robotics/fukuii/issues/1431">#1431</a>): the eth/72 wire format (<code>cell_mask</code> in announcements, blob-less <code>PooledTransactions</code>, <code>GetCells</code>/<code>Cells</code>), serving cells from the pool's whole sidecars, and fetching and KZG-verifying the data cells of every blob tx before pooling it. This node always acts as the spec's eager provider (p = 1.0); it has no sampler role or stored custody set (<code>custodyColumns</code> is validated and ignored), so it takes blob txs only from announcers that hold every cell. Needed for two fukuii nodes to gossip blob txs on eth/72</td>
 </tr>
 <tr>
 <td><a href="https://eips.ethereum.org/EIPS/eip-8189">8189</a></td>

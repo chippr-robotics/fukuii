@@ -1474,10 +1474,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#bootstrap-checkpoints-default-behavior" class="md-nav__link">
+  <a href="#bootstrap-checkpoints" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Bootstrap Checkpoints (Default Behavior)
+        Bootstrap Checkpoints
       
     </span>
   </a>
@@ -6612,10 +6612,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#bootstrap-checkpoints-default-behavior" class="md-nav__link">
+  <a href="#bootstrap-checkpoints" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Bootstrap Checkpoints (Default Behavior)
+        Bootstrap Checkpoints
       
     </span>
   </a>
@@ -7124,94 +7124,94 @@
 - Hardware performance (especially disk I/O)
 - Number of available peers</p>
 <p><strong>Mainnet ETC blockchain size</strong>: ~200-400 GB (as of 2025)</p>
-<h3 id="bootstrap-checkpoints-default-behavior">Bootstrap Checkpoints (Default Behavior)<a class="headerlink" href="#bootstrap-checkpoints-default-behavior" title="Permanent link">&para;</a></h3>
-<p><strong>New in v1.1.0</strong>: Fukuii now includes bootstrap checkpoints that significantly improve initial sync times.</p>
-<h4 id="what-are-bootstrap-checkpoints">What are Bootstrap Checkpoints?<a class="headerlink" href="#what-are-bootstrap-checkpoints" title="Permanent link">&para;</a></h4>
-<p>Bootstrap checkpoints are trusted block references at known heights (typically major fork activation blocks) that allow your node to begin syncing immediately without waiting for peer consensus. This solves the "bootstrap problem" where a new node had to wait for at least 3 peers before it could determine where to start syncing.</p>
-<h4 id="benefits">Benefits<a class="headerlink" href="#benefits" title="Permanent link">&para;</a></h4>
-<ul>
-<li><strong>Faster Initial Sync</strong>: Node begins syncing immediately without waiting for peers</li>
-<li><strong>Improved Reliability</strong>: Less dependent on network conditions and peer availability</li>
-<li><strong>Better User Experience</strong>: See sync progress much sooner after starting</li>
-</ul>
+<h3 id="bootstrap-checkpoints">Bootstrap Checkpoints<a class="headerlink" href="#bootstrap-checkpoints" title="Permanent link">&para;</a></h3>
+<p>A node can be given bootstrap checkpoints: trusted block references (number and hash) that let it pick a sync pivot
+without waiting for peers to agree on one. Without them, a new node waits for at least 3 peers before it decides where
+to start syncing.</p>
 <h4 id="how-it-works">How It Works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h4>
 <ol>
-<li>When starting with an empty database, Fukuii loads pre-configured checkpoint block references</li>
-<li>These checkpoints serve as trusted starting points for the sync process</li>
-<li>The node can begin validating and syncing blocks immediately</li>
-<li>All blocks are still fully validated; checkpoints are just starting hints</li>
+<li>When starting with an empty database, Fukuii reads the checkpoint hints in its config, if any</li>
+<li>A hint serves as a trusted starting point for the sync process, so the node does not wait for peer consensus</li>
+<li>All blocks are still fully validated; checkpoints are only starting hints</li>
 </ol>
 <h4 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h4>
-<p>Bootstrap checkpoints are <strong>enabled by default</strong> and configured in the network chain configuration files:
-- <strong>ETC Mainnet</strong>: Uses major fork blocks (Spiral, Mystique, Magneto, Phoenix)
-- <strong>Mordor Testnet</strong>: Uses testnet fork blocks</p>
-<p>To disable bootstrap checkpoints and force traditional pivot sync:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># Using command-line flag</span>
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>./bin/fukuii<span class="w"> </span>etc<span class="w"> </span>--force-pivot-sync
-</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
-</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="c1"># Or via configuration</span>
-</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>fukuii.blockchains.use-bootstrap-checkpoints<span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">false</span>
+<p>Two settings under <code>fukuii.sync</code> control this:</p>
+<ul>
+<li><code>use-bootstrap-checkpoints</code> (default <code>true</code>) turns the feature on.</li>
+<li><code>bootstrap-checkpoints</code> lists the hints, each as <code>"&lt;block number&gt;:&lt;block hash&gt;"</code>.</li>
+</ul>
+<p><strong>No shipped chain file sets <code>bootstrap-checkpoints</code>.</strong> On a stock ETC or Mordor config the list is empty, so a fresh
+node chooses its pivot from peers as before. To give it a hint, add one in your config:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>fukuii.sync.bootstrap-checkpoints = [
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>  "&lt;block number&gt;:0x&lt;block hash&gt;"   # a block you have verified on a node you trust
+</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>]
 </span></code></pre></div>
+<p>To turn the hints off (for example, to test peer-driven pivot selection):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>fukuii.sync.use-bootstrap-checkpoints = false
+</span></code></pre></div>
+<p>A bootstrap checkpoint is only a starting hint: a block number and hash. It is not a <strong>checkpoint archive</strong>: an
+archive carries the pivot's state and is imported with checkpoint sync. To use one, see
+<a href="../checkpoint-service/">Checkpoint Service</a>.</p>
 <h4 id="when-to-disable-checkpoints">When to Disable Checkpoints<a class="headerlink" href="#when-to-disable-checkpoints" title="Permanent link">&para;</a></h4>
-<p>You might want to use <code>--force-pivot-sync</code> if:
+<p>Set <code>use-bootstrap-checkpoints = false</code> if:
 - You want to verify the node syncs without any trusted hints
 - You're testing sync behavior
-- You're running on a private network without configured checkpoints</p>
+- You're running on a private network whose blocks the configured hints do not name</p>
 <p>For more details, see <a href="../../adr/consensus/CON-002-bootstrap-checkpoints/">CON-002: Bootstrap Checkpoints</a>.</p>
 <h2 id="verification">Verification<a class="headerlink" href="#verification" title="Permanent link">&para;</a></h2>
 <h3 id="check-node-is-running">Check Node is Running<a class="headerlink" href="#check-node-is-running" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># Check process</span>
-</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>ps<span class="w"> </span>aux<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>fukuii
-</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
-</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="c1"># For Docker</span>
-</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>docker<span class="w"> </span>ps<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>fukuii
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Check process</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>ps<span class="w"> </span>aux<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>fukuii
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
+</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="c1"># For Docker</span>
+</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a>docker<span class="w"> </span>ps<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>fukuii
 </span></code></pre></div>
 <h3 id="verify-network-connectivity">Verify Network Connectivity<a class="headerlink" href="#verify-network-connectivity" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Check if RPC is responding</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"web3_clientVersion","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="c1"># Check if RPC is responding</span>
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"web3_clientVersion","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div>
 <p>Expected response:
-<div class="language-json highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="p">{</span>
-</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="w">  </span><span class="nt">"jsonrpc"</span><span class="p">:</span><span class="s2">"2.0"</span><span class="p">,</span>
-</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span>
-</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="w">  </span><span class="nt">"result"</span><span class="p">:</span><span class="s2">"Fukuii/v&lt;version&gt;/..."</span>
-</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a><span class="p">}</span>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="p">{</span>
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="w">  </span><span class="nt">"jsonrpc"</span><span class="p">:</span><span class="s2">"2.0"</span><span class="p">,</span>
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span>
+</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="w">  </span><span class="nt">"result"</span><span class="p">:</span><span class="s2">"Fukuii/v&lt;version&gt;/..."</span>
+</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a><span class="p">}</span>
 </span></code></pre></div></p>
 <h3 id="check-synchronization-status">Check Synchronization Status<a class="headerlink" href="#check-synchronization-status" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># Check sync status</span>
-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_syncing","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="c1"># Check sync status</span>
+</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_syncing","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div>
 <p><strong>If syncing:</strong>
-<div class="language-json highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="p">{</span>
-</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="w">  </span><span class="nt">"jsonrpc"</span><span class="p">:</span><span class="s2">"2.0"</span><span class="p">,</span>
-</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span>
-</span><span id="__span-20-4"><a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a><span class="w">  </span><span class="nt">"result"</span><span class="p">:{</span>
-</span><span id="__span-20-5"><a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a><span class="w">    </span><span class="nt">"startingBlock"</span><span class="p">:</span><span class="s2">"0x0"</span><span class="p">,</span>
-</span><span id="__span-20-6"><a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a><span class="w">    </span><span class="nt">"currentBlock"</span><span class="p">:</span><span class="s2">"0x1a2b3c"</span><span class="p">,</span>
-</span><span id="__span-20-7"><a id="__codelineno-20-7" name="__codelineno-20-7" href="#__codelineno-20-7"></a><span class="w">    </span><span class="nt">"highestBlock"</span><span class="p">:</span><span class="s2">"0xffffff"</span>
-</span><span id="__span-20-8"><a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a><span class="w">  </span><span class="p">}</span>
-</span><span id="__span-20-9"><a id="__codelineno-20-9" name="__codelineno-20-9" href="#__codelineno-20-9"></a><span class="p">}</span>
-</span></code></pre></div></p>
-<p><strong>If fully synced:</strong>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="p">{</span>
 </span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">  </span><span class="nt">"jsonrpc"</span><span class="p">:</span><span class="s2">"2.0"</span><span class="p">,</span>
 </span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a><span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span>
-</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a><span class="w">  </span><span class="nt">"result"</span><span class="p">:</span><span class="kc">false</span>
-</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="p">}</span>
+</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a><span class="w">  </span><span class="nt">"result"</span><span class="p">:{</span>
+</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="w">    </span><span class="nt">"startingBlock"</span><span class="p">:</span><span class="s2">"0x0"</span><span class="p">,</span>
+</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a><span class="w">    </span><span class="nt">"currentBlock"</span><span class="p">:</span><span class="s2">"0x1a2b3c"</span><span class="p">,</span>
+</span><span id="__span-21-7"><a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a><span class="w">    </span><span class="nt">"highestBlock"</span><span class="p">:</span><span class="s2">"0xffffff"</span>
+</span><span id="__span-21-8"><a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a><span class="w">  </span><span class="p">}</span>
+</span><span id="__span-21-9"><a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a><span class="p">}</span>
+</span></code></pre></div></p>
+<p><strong>If fully synced:</strong>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="p">{</span>
+</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="w">  </span><span class="nt">"jsonrpc"</span><span class="p">:</span><span class="s2">"2.0"</span><span class="p">,</span>
+</span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a><span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span>
+</span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a><span class="w">  </span><span class="nt">"result"</span><span class="p">:</span><span class="kc">false</span>
+</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a><span class="p">}</span>
 </span></code></pre></div></p>
 <h3 id="check-peer-count">Check Peer Count<a class="headerlink" href="#check-peer-count" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div>
 <p>Healthy nodes typically have 10-50 peers. See <a href="../peering/">peering.md</a> if peer count is low.</p>
 <h3 id="monitor-logs">Monitor Logs<a class="headerlink" href="#monitor-logs" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="c1"># For binary installation</span>
-</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a>tail<span class="w"> </span>-f<span class="w"> </span>~/.fukuii/etc/logs/fukuii.log
-</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a>
-</span><span id="__span-23-4"><a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a><span class="c1"># For Docker</span>
-</span><span id="__span-23-5"><a id="__codelineno-23-5" name="__codelineno-23-5" href="#__codelineno-23-5"></a>docker<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>fukuii
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="c1"># For binary installation</span>
+</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>tail<span class="w"> </span>-f<span class="w"> </span>~/.fukuii/etc/logs/fukuii.log
+</span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a>
+</span><span id="__span-24-4"><a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a><span class="c1"># For Docker</span>
+</span><span id="__span-24-5"><a id="__codelineno-24-5" name="__codelineno-24-5" href="#__codelineno-24-5"></a>docker<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>fukuii
 </span></code></pre></div>
 <p>Key log indicators of healthy operation:
 - <code>Starting blockchain synchronization...</code>
@@ -7221,34 +7221,34 @@
 <h3 id="configure-log-rotation-binary-installation">Configure Log Rotation (Binary Installation)<a class="headerlink" href="#configure-log-rotation-binary-installation" title="Permanent link">&para;</a></h3>
 <p>Fukuii automatically rotates logs when they reach 10 MB, keeping up to 50 archived logs. To adjust:</p>
 <p>Edit the logging configuration or set environment variables before starting:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">FUKUII_LOG_LEVEL</span><span class="o">=</span>INFO
-</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>./bin/fukuii<span class="w"> </span>etc
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">FUKUII_LOG_LEVEL</span><span class="o">=</span>INFO
+</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>./bin/fukuii<span class="w"> </span>etc
 </span></code></pre></div>
 <h3 id="enable-metrics-optional">Enable Metrics (Optional)<a class="headerlink" href="#enable-metrics-optional" title="Permanent link">&para;</a></h3>
 <p>Fukuii supports Prometheus metrics for monitoring. To enable:</p>
 <ol>
 <li>Configure metrics in your config file:</li>
 </ol>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>fukuii {
-</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>  metrics {
-</span><span id="__span-25-3"><a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>    enabled = true
-</span><span id="__span-25-4"><a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a>    port = 9095
-</span><span id="__span-25-5"><a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a>  }
-</span><span id="__span-25-6"><a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a>}
+<div class="language-text highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>fukuii {
+</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>  metrics {
+</span><span id="__span-26-3"><a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a>    enabled = true
+</span><span id="__span-26-4"><a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a>    port = 9095
+</span><span id="__span-26-5"><a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a>  }
+</span><span id="__span-26-6"><a id="__codelineno-26-6" name="__codelineno-26-6" href="#__codelineno-26-6"></a>}
 </span></code></pre></div>
 <ol>
 <li>Access metrics:</li>
 </ol>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>curl<span class="w"> </span>http://localhost:9095/metrics
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>curl<span class="w"> </span>http://localhost:9095/metrics
 </span></code></pre></div>
 <p>See the <a href="../../deployment/docker/">Docker Deployment Guide</a> for a complete monitoring stack with Prometheus and Grafana.</p>
 <h3 id="configure-firewall">Configure Firewall<a class="headerlink" href="#configure-firewall" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="c1"># Ubuntu/Debian with ufw</span>
-</span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/udp<span class="w"> </span>comment<span class="w"> </span><span class="s2">"Fukuii discovery"</span>
-</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/tcp<span class="w"> </span>comment<span class="w"> </span><span class="s2">"Fukuii P2P"</span>
-</span><span id="__span-27-4"><a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a>
-</span><span id="__span-27-5"><a id="__codelineno-27-5" name="__codelineno-27-5" href="#__codelineno-27-5"></a><span class="c1"># Optional: Allow RPC (only if needed externally - SECURITY RISK)</span>
-</span><span id="__span-27-6"><a id="__codelineno-27-6" name="__codelineno-27-6" href="#__codelineno-27-6"></a><span class="c1"># sudo ufw allow 8546/tcp comment "Fukuii RPC"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="c1"># Ubuntu/Debian with ufw</span>
+</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/udp<span class="w"> </span>comment<span class="w"> </span><span class="s2">"Fukuii discovery"</span>
+</span><span id="__span-28-3"><a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/tcp<span class="w"> </span>comment<span class="w"> </span><span class="s2">"Fukuii P2P"</span>
+</span><span id="__span-28-4"><a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a>
+</span><span id="__span-28-5"><a id="__codelineno-28-5" name="__codelineno-28-5" href="#__codelineno-28-5"></a><span class="c1"># Optional: Allow RPC (only if needed externally - SECURITY RISK)</span>
+</span><span id="__span-28-6"><a id="__codelineno-28-6" name="__codelineno-28-6" href="#__codelineno-28-6"></a><span class="c1"># sudo ufw allow 8546/tcp comment "Fukuii RPC"</span>
 </span></code></pre></div>
 <p><strong>Security Warning</strong>: Do NOT expose RPC ports (8546/8545) to the public internet without proper authentication and rate limiting.</p>
 <h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
@@ -7258,21 +7258,21 @@
 <ol>
 <li>
 <p><strong>Port already in use</strong>
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="c1"># Check what's using the port</span>
-</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a>sudo<span class="w"> </span>lsof<span class="w"> </span>-i<span class="w"> </span>:30303
-</span><span id="__span-28-3"><a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>sudo<span class="w"> </span>lsof<span class="w"> </span>-i<span class="w"> </span>:30303
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="c1"># Check what's using the port</span>
+</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>sudo<span class="w"> </span>lsof<span class="w"> </span>-i<span class="w"> </span>:30303
+</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>sudo<span class="w"> </span>lsof<span class="w"> </span>-i<span class="w"> </span>:30303
 </span></code></pre></div>
    Solution: Stop conflicting service or change Fukuii ports</p>
 </li>
 <li>
 <p><strong>Insufficient disk space</strong>
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>df<span class="w"> </span>-h<span class="w"> </span>~/.fukuii/
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>df<span class="w"> </span>-h<span class="w"> </span>~/.fukuii/
 </span></code></pre></div>
    Solution: Free up disk space (see <a href="../disk-management/">disk-management.md</a>)</p>
 </li>
 <li>
 <p><strong>Java version mismatch</strong>
-   <div class="language-bash highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>java<span class="w"> </span>-version
+   <div class="language-bash highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>java<span class="w"> </span>-version
 </span></code></pre></div>
    Solution: Install JDK 25</p>
 </li>
@@ -7302,8 +7302,8 @@
 <ol>
 <li>
 <p>Check JVM heap settings in <code>.jvmopts</code>:
-   <div class="language-text highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>-Xms1g
-</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a>-Xmx4g
+   <div class="language-text highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>-Xms1g
+</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>-Xmx4g
 </span></code></pre></div></p>
 </li>
 <li>
