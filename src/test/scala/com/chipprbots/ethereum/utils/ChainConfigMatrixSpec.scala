@@ -324,6 +324,21 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     (ethChains should contain).allOf("eth", "sepolia", "hoodi", "plataberget", "hive")
   }
 
+  "the shipped testmode conf (retesteth)" should "load its test chain as an ETH-family chain (B-707)" taggedAs (
+    UnitTest
+  ) in {
+    // testmode.conf's own keys over the shipped chains, as its `include "app.conf"` lays them at runtime (the include
+    // is dropped: from the test classpath it does not reach the shipped blockchains.conf).
+    val own = scala.io.Source.fromResource("conf/testmode.conf").mkString.replaceAll("""(?m)^\s*include\s+.*$""", "")
+    val testmode = ConfigFactory.parseString(own).withFallback(shippedRoot).resolve()
+    testmode.getBoolean("fukuii.testmode") shouldBe true
+    val chain = BlockchainConfig.fromRawConfig(testmode.getConfig("fukuii.blockchains.test"))
+    chain.networkType shouldBe NetworkType.ETH
+    chain.chainId.value shouldBe BigInt(1)
+    chain.forkTimestamps shouldBe ForkTimestamps()
+    chain.forkBlockNumbers.londonBlockNumber shouldBe BigInt(Long.MaxValue)
+  }
+
   // ── Nothing after Spiral scheduled (user directive, 2026-09-27; spec 032 slice 6) ──────────────────
   //
   // No ETC fork after Spiral may activate on a shipped chain until a confirmed test block number exists. Until slice 6
