@@ -15,6 +15,22 @@ class ForkIdSpec extends AnyWordSpec with Matchers:
   val config = blockchains
 
   "ForkId" must {
+    // B-710: create(head) fixes the head timestamp at 0, the bug behind #1429 on a timestamp-fork chain.
+    "refuse the one-argument create where a timestamp fork is scheduled" in {
+      val sepolia = blockchains.blockchains("sepolia")
+      val genesis = ByteString(Hex.decode("25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9"))
+      an[IllegalArgumentException] should be thrownBy ForkId.create(genesis, 1633267481L, sepolia)(1735372)
+      // the two-argument form is the one that carries the timestamp
+      ForkId.create(genesis, 1633267481L, sepolia)(1735372, 1791294816L) shouldBe ForkId(0x6c1d9423L, None)
+    }
+
+    "keep the one-argument create for a block-only chain, where it equals the two-argument form at timestamp 0" in {
+      val etc = blockchains.blockchains("etc")
+      val genesis = ByteString(Hex.decode("d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3"))
+      ForkId.gatherTimestampForks(etc, 0L) shouldBe empty
+      ForkId.create(genesis, 0L, etc)(20000000) shouldBe ForkId.create(genesis, 0L, etc)(20000000, 0L)
+    }
+
     "gatherForks for all chain configurations without errors" in {
       config.blockchains.map { case (name, conf) => (name, gatherForks(conf, 0L)) }
     }

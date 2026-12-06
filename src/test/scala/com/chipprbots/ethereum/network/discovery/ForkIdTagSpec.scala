@@ -39,6 +39,15 @@ class ForkIdTagSpec extends AnyWordSpec with Matchers:
   private def enrWithLegacyEntry(forkId: ForkId): EthereumNodeRecord =
     EthereumNodeRecord(dummySig, 0L, ethKey -> ByteVector(encode(forkId.toRLPEncodable)))
 
+  // The next ETC fork, by block number (as in NetworkForkIdFilteringSpec): Bastion at 30M.
+  private val bastionConf: BlockchainConfig = etcConf.copy(
+    etcForkSchedule = com.chipprbots.ethereum.utils.EtcForkSchedule(
+      Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(30000000)),
+      None,
+      None
+    )
+  )
+
   private val enrWithoutEth: EthereumNodeRecord =
     EthereumNodeRecord(dummySig, 0L)
 
@@ -99,6 +108,27 @@ class ForkIdTagSpec extends AnyWordSpec with Matchers:
       // Remote: ETH mainnet. Hash 0x668db0af never appears in ETC's checksum chain.
       val ethPetersburg = ForkId(0x668db0afL, None)
       tag.toFilter(enrWith(ethPetersburg)) shouldBe a[Left[?, ?]]
+    }
+
+    // B-710: an ENR written by a fukuii before spec 032 Q1 advertises the 10^18 Olympia placeholder as `next`.
+    // EIP-2124 reads `next` as a block number (a timestamp only above 1438269973), so 10^18 is a fork no head has
+    // reached: it matches nothing, and only the hash decides, as in go-ethereum's `forkid.go` rule 1.
+    "accept an old fukuii ENR (Spiral hash, next = 10^18) from a node with nothing scheduled" in {
+      val old = ForkId(0xbe46d57cL, Some(BigInt("1000000000000000000")))
+      makeTag(20000000).toFilter(enrWith(old)) shouldBe Right(())
+    }
+
+    "accept an old fukuii ENR (Spiral hash, next = 10^18) while a real next fork is pending locally" in {
+      // Same hash: the remote has not reached the fork we are heading for either, whatever it says comes next (rule 1).
+      val old = ForkId(0xbe46d57cL, Some(BigInt("1000000000000000000")))
+      makeTag(25000000, bastionConf).toFilter(enrWith(old)) shouldBe Right(())
+    }
+
+    "reject an old fukuii ENR (Spiral hash, next = 10^18) once the local head is past the next fork" in {
+      // Local has passed Bastion, so its hash is past Spiral. The remote is on the Spiral prefix but its next fork is
+      // not ours: a remote that never learned Bastion is stale (rule 2). The placeholder buys it nothing.
+      val old = ForkId(0xbe46d57cL, Some(BigInt("1000000000000000000")))
+      makeTag(35000000, bastionConf).toFilter(enrWith(old)) shouldBe a[Left[?, ?]]
     }
 
     "reject an ENR with malformed eth key bytes" in {
