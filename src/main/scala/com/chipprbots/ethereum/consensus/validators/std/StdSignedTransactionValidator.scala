@@ -58,6 +58,29 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       accumExecutionGas: BigInt,
       accumStateGas: BigInt
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
+    stx.tx match
+      case ft: FrameTransaction =>
+        validateFrameTransaction(ft, senderAccount, blockHeader, accumExecutionGas, accumStateGas)
+      case _ =>
+        validateNonFrame(
+          stx,
+          senderAccount,
+          blockHeader,
+          upfrontGasCost,
+          accumGasUsed,
+          accumExecutionGas,
+          accumStateGas
+        )
+
+  private def validateNonFrame(
+      stx: SignedTransaction,
+      senderAccount: Account,
+      blockHeader: BlockHeader,
+      upfrontGasCost: BigInt,
+      accumGasUsed: BigInt,
+      accumExecutionGas: BigInt,
+      accumStateGas: BigInt
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
     for
       _ <- validateTxTypeActivation(stx, blockHeader)
       _ <- validateBlobTransactionSupport(stx, blockHeader)
@@ -74,6 +97,53 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       _ <- validateAccountHasEnoughGasToPayUpfrontCost(senderAccount.balance, upfrontGasCost)
       _ <- validateBlockHasEnoughGasLimitForTx(stx, blockHeader, accumGasUsed, accumExecutionGas, accumStateGas)
     yield SignedTransactionValid
+
+  /** EIP-8141 (pinned at EIPs PR-12714 @ 75fa26cc) — a frame transaction's validity before any frame executes:
+    *   - type 0x06 exists only from Bogotá (ETH). ETC refuses it at every block until the Frames fork carries it
+    *     (T086);
+    *   - the "Constraints" rules ([[FrameTransaction.staticViolation]]), with mode 4 only under EIP-7906 and the keyed
+    *     nonce only under EIP-8250 (both seams off);
+    *   - "Behavior" step 1–2: `tx.chain_id == CHAINID` and `tx.nonce == state[tx.sender].nonce`;
+    *   - "Fee budget": `max_fee >= required_max_fee` at the including block's base fees;
+    *   - "Block-level gas accounting": the worst case fits each EIP-8037 dimension.
+    *
+    * No ECDSA check (a frame transaction carries no signature) and no sender-balance check: the payer is whoever
+    * APPROVEs payment during execution, and `max_cost` is collected then; an unpaid transaction is invalid at the end
+    * of its validation prefix, which execution decides.
+    */
+  private def validateFrameTransaction(
+      ft: FrameTransaction,
+      senderAccount: Account,
+      blockHeader: BlockHeader,
+      accumExecutionGas: BigInt,
+      accumStateGas: BigInt
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
+    val ts = blockHeader.unixTimestamp
+    val config = EvmConfig.forBlock(blockHeader.number.value, ts, blockchainConfig)
+    lazy val baseFee = blockHeader.baseFee.getOrElse(BigInt(0))
+    lazy val blobBaseFee =
+      BlobGasUtils.getBlobGasPrice(blockHeader.excessBlobGas.getOrElse(BigInt(0)), ts, blockchainConfig)
+    lazy val required = FrameTransaction.requiredMaxFee(ft, baseFee, blobBaseFee)
+    lazy val execReservation = FrameTransaction.executionReservation(ft)
+    lazy val stateReservation = FrameTransaction.totalStateLimit(ft)
+    val limit = blockHeader.gasLimit.value
+    if blockchainConfig.networkType != com.chipprbots.ethereum.utils.NetworkType.ETH || !config.eip8141Enabled then
+      Left(TransactionSyntaxError("TYPE_6_TX_NOT_SUPPORTED: EIP-8141 frame transactions require Bogota activation"))
+    else
+      FrameTransaction.staticViolation(ft, config.eip7906Enabled, config.eip8250Enabled) match
+        case Some(why) => Left(TransactionSyntaxError(s"EIP-8141: $why"))
+        case None =>
+          if ft.chainId != blockchainConfig.chainId.value then
+            Left(TransactionSyntaxError(s"EIP-8141: chain_id ${ft.chainId} != ${blockchainConfig.chainId.value}"))
+          else if senderAccount.nonce != UInt256(ft.nonce) then
+            Left(TransactionNonceError(UInt256(ft.nonce), senderAccount.nonce))
+          else if ft.maxFee < required then
+            Left(TransactionSyntaxError(s"EIP-8141: max_fee ${ft.maxFee} < required_max_fee $required"))
+          else if execReservation > limit - accumExecutionGas then
+            Left(TransactionExecutionGasExceedsBlockCapacity(execReservation, accumExecutionGas, limit))
+          else if stateReservation > limit - accumStateGas then
+            Left(TransactionStateGasExceedsBlockCapacity(stateReservation, accumStateGas, limit))
+          else Right(SignedTransactionValid)
 
   /** EIP-4844 Type-3 (blob) transactions require Cancun activation. ETC never activates Cancun, so blob transactions
     * are always rejected on ETC networks.
@@ -297,9 +367,14 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     else if gasPrice.value > maxGasValue then
       Left(TransactionSyntaxError(s"Invalid gasPrice: $gasPrice > $maxGasValue"))
     else if value > maxValue then Left(TransactionSyntaxError(s"Invalid value: $value > $maxValue"))
-    else if signature.r > maxR then Left(TransactionSyntaxError(s"Invalid signatureRandom: ${signature.r} > $maxR"))
-    else if signature.s > maxS then Left(TransactionSyntaxError(s"Invalid signature: ${signature.s} > $maxS"))
-    else Right(SignedTransactionValid)
+    else
+      stx.signature match
+        case TxSignature.Ecdsa(sig) if sig.r > maxR =>
+          Left(TransactionSyntaxError(s"Invalid signatureRandom: ${sig.r} > $maxR"))
+        case TxSignature.Ecdsa(sig) if sig.s > maxS =>
+          Left(TransactionSyntaxError(s"Invalid signature: ${sig.s} > $maxS"))
+        case TxSignature.Ecdsa(_)    => Right(SignedTransactionValid)
+        case TxSignature.FrameProofs => Left(TransactionSignatureError)
 
   /** Validates if the transaction signature is valid as stated in appendix F in YP
     *
@@ -314,8 +389,17 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       stx: SignedTransaction,
       blockNumber: BigInt
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
-    val r = stx.signature.r
-    val s = stx.signature.s
+    stx.signature match
+      case TxSignature.FrameProofs => Left(TransactionSignatureError)
+      case TxSignature.Ecdsa(sig)  => validateEcdsaSignature(stx, sig, blockNumber)
+
+  private def validateEcdsaSignature(
+      stx: SignedTransaction,
+      signature: ECDSASignature,
+      blockNumber: BigInt
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
+    val r = signature.r
+    val s = signature.s
 
     val beforeHomestead = blockNumber < blockchainConfig.forkBlockNumbers.homesteadBlockNumber
     val beforeEIP155 = blockNumber < blockchainConfig.forkBlockNumbers.eip155BlockNumber
@@ -325,20 +409,21 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
 
     // Validate signing schema based on transaction type
     val validSigningSchema = stx.tx match
+      case _: FrameTransaction   => false // never ECDSA-signed; validateSignature refuses it before this
       case _: SetCodeTransaction =>
         // EIP-7702 Type-4 transactions use y-parity (0 or 1) for v
-        stx.signature.v == ECDSASignature.negativeYParity || stx.signature.v == ECDSASignature.positiveYParity
+        signature.v == ECDSASignature.negativeYParity || signature.v == ECDSASignature.positiveYParity
       case _: TransactionWithDynamicFee =>
         // EIP-1559 Type-2 transactions use y-parity (0 or 1) for v, same as Type-1
-        stx.signature.v == ECDSASignature.negativeYParity || stx.signature.v == ECDSASignature.positiveYParity
+        signature.v == ECDSASignature.negativeYParity || signature.v == ECDSASignature.positiveYParity
       case _: BlobTransaction =>
         // EIP-4844 Type-3 transactions use y-parity (0 or 1) for v, same as Type-1/Type-2
-        stx.signature.v == ECDSASignature.negativeYParity || stx.signature.v == ECDSASignature.positiveYParity
+        signature.v == ECDSASignature.negativeYParity || signature.v == ECDSASignature.positiveYParity
       case _: TransactionWithAccessList =>
         // EIP-2930+ transactions use y-parity (0 or 1) for v
-        stx.signature.v == ECDSASignature.negativeYParity || stx.signature.v == ECDSASignature.positiveYParity
+        signature.v == ECDSASignature.negativeYParity || signature.v == ECDSASignature.positiveYParity
       case _: LegacyTransaction =>
-        val v = stx.signature.v
+        val v = signature.v
         // Legacy transactions can use:
         // 1. Unprotected signatures (v = 27 or 28)
         // 2. EIP-155 protected signatures (v = chainId * 2 + 35 or chainId * 2 + 36)

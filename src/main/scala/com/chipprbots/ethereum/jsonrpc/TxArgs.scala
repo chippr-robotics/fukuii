@@ -7,6 +7,7 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.BlobVersionedHash
 import com.chipprbots.ethereum.domain.ChainId
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyTransaction
@@ -387,3 +388,6 @@ object TxArgs:
           accessList = Some(t.accessList),
           authorizationList = Some(t.authorizationList)
         )
+      case _: FrameTransaction =>
+        // EIP-8141 frames have no TxArgs (JSON-RPC call object) form; no RPC builds or signs one.
+        throw new IllegalArgumentException("EIP-8141 frame transactions have no TxArgs form")

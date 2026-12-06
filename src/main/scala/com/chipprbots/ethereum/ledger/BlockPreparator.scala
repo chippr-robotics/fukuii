@@ -962,6 +962,9 @@ class BlockPreparator(
               case _: TransactionWithDynamicFee => Type02Receipt(legacyReceipt)
               case _: BlobTransaction           => Type03Receipt(legacyReceipt)
               case _: SetCodeTransaction        => Type04Receipt(legacyReceipt)
+              case _: FrameTransaction          =>
+                // Frame transactions run in their own loop with their own receipt (EIP-8141, T084); none reaches here.
+                throw new IllegalStateException(s"frame transaction ${stx.hash.toHex} in the single-call executor")
 
             log.debug(s"Receipt generated for tx ${stx.hash.toHex}, $receipt")
 

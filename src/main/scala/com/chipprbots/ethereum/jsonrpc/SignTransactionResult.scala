@@ -7,6 +7,7 @@ import org.json4s.JsonAST.*
 
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.domain.BlobTransaction
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
@@ -42,19 +43,20 @@ object SignTransactionResult:
     */
   def encodeTransaction(stx: SignedTransaction, sidecar: Option[BlobTxSidecar]): JObject =
     val tx = stx.tx
-    val sig = stx.signature
+    // A frame transaction (EIP-8141) carries no ECDSA signature: v, r, s and yParity are absent.
+    val sig = stx.ecdsaSignature
     val (txType, chainId, gasPrice, tip, maxFee) = tx match
       case t: LegacyTransaction =>
         // geth isProtectedV: v other than 0, 1, 27, 28 is EIP-155; chain id = (v - 35) / 2
-        val protectedChainId = Option.when(!Set(BigInt(0), BigInt(1), BigInt(27), BigInt(28)).contains(sig.v))(
-          (sig.v - 35) / 2
-        )
+        val protectedChainId =
+          sig.map(_.v).filterNot(Set(BigInt(0), BigInt(1), BigInt(27), BigInt(28)).contains).map(v => (v - 35) / 2)
         (0, protectedChainId, Some(t.gasPrice.value), None, None)
       case t: TransactionWithAccessList => (1, Some(t.chainId), Some(t.gasPrice.value), None, None)
       case t: TransactionWithDynamicFee =>
         (2, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), Some(t.maxFeePerGas))
       case t: BlobTransaction    => (3, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), Some(t.maxFeePerGas))
       case t: SetCodeTransaction => (4, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), Some(t.maxFeePerGas))
+      case t: FrameTransaction   => (6, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), Some(t.maxFee))
     val accessList = tx match
       case _: LegacyTransaction => None
       case t                    => Some(Transaction.accessList(t))
@@ -80,10 +82,10 @@ object SignTransactionResult:
       "accessList" -> accessList.map(TxArgsJson.encodeAccessList),
       "blobVersionedHashes" -> nonEmpty(blobFields._2).map(hs => JArray(hs.map(bytes))),
       "authorizationList" -> nonEmpty(authList).map(TxArgsJson.encodeAuthorizationList),
-      "v" -> Some(q(sig.v)),
-      "r" -> Some(q(sig.r)),
-      "s" -> Some(q(sig.s)),
-      "yParity" -> Option.when(txType != 0)(q(sig.v)),
+      "v" -> sig.map(s => q(s.v)),
+      "r" -> sig.map(s => q(s.r)),
+      "s" -> sig.map(s => q(s.s)),
+      "yParity" -> sig.filter(_ => txType != 0).map(s => q(s.v)),
       "blobs" -> sidecar.flatMap(sc => nonEmpty(sc.blobs)).map(xs => JArray(xs.map(bytes))),
       "commitments" -> sidecar.flatMap(sc => nonEmpty(sc.commitments)).map(xs => JArray(xs.map(bytes))),
       "proofs" -> sidecar.flatMap(sc => nonEmpty(sc.proofs)).map(xs => JArray(xs.map(bytes))),

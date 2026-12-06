@@ -38,6 +38,8 @@ object Transaction:
     case tx: TransactionWithDynamicFee => tx.copy(gasLimit = gl)
     case tx: BlobTransaction           => tx.copy(gasLimit = gl)
     case tx: SetCodeTransaction        => tx.copy(gasLimit = gl)
+    // EIP-8141: a frame transaction has no gas field; its limits are per frame and its `gasLimit` is derived.
+    case tx: FrameTransaction => tx
   }
 
   def accessList(tx: Transaction): List[AccessListItem] =
@@ -47,6 +49,7 @@ object Transaction:
       case tx: BlobTransaction           => tx.accessList
       case tx: SetCodeTransaction        => tx.accessList
       case _: LegacyTransaction          => Nil
+      case _: FrameTransaction           => Nil // EIP-8141 "No access list"
 
   /** Compute the effective gas price for a transaction given the block's baseFee. For Type-2 (EIP-1559):
     * min(maxFeePerGas, baseFee + maxPriorityFeePerGas) For Legacy and Type-1: gasPrice (baseFee is ignored)
@@ -62,7 +65,9 @@ object Transaction:
       case tx: SetCodeTransaction =>
         val base = baseFee.getOrElse(BigInt(0))
         tx.maxFeePerGas.min(base + tx.maxPriorityFeePerGas)
-      case _ => tx.gasPrice.value
+      // EIP-8141 "Fee budget": the GASPRICE value, with no blob gas (see FrameTransaction.gasPriceAt for blobs)
+      case tx: FrameTransaction => FrameTransaction.gasPriceAt(tx, baseFee.getOrElse(BigInt(0)), BigInt(0))
+      case _                    => tx.gasPrice.value
 
   extension (transactionType: Byte)
     def isValidTransactionType: Boolean = transactionType >= MinAllowedType && transactionType <= MaxAllowedType
@@ -313,3 +318,39 @@ object SetCodeTransaction:
 
   def addressToDelegation(addr: Address): ByteString =
     ByteString(DelegationPrefix) ++ addr.bytes
+
+/** An EIP-8141 frame transaction, type 0x06: `[chain_id, nonce, sender, frames, [max_fee, max_priority_fee_per_gas],
+  * blob_versioned_hashes]`.
+  *
+  * It has no outer signature ([[TxSignature.FrameProofs]]), no recipient, no value and no calldata of its own; the
+  * generic [[Transaction]] members answer for it as follows, and every execution path must take the frame branch rather
+  * than read them:
+  *   - `gasLimit`: `max_gas`, which depends on the transaction alone;
+  *   - `gasPrice`: `max_fee / max_gas`, the per-gas budget the pool can order by;
+  *   - `receivingAddress`: `None`, and `isContractInit` is false;
+  *   - `value` 0 and `payload` empty.
+  */
+final case class FrameTransaction(
+    chainId: BigInt,
+    frameNonce: FrameNonce,
+    sender: Address,
+    frames: Vector[Frame],
+    maxFee: BigInt,
+    maxPriorityFeePerGas: BigInt,
+    blobVersionedHashes: List[BlobVersionedHash]
+) extends TypedTransaction:
+  override def nonce: BigInt = frameNonce.sequence
+  override def gasLimit: GasAmount = GasAmount(FrameTransaction.maxGas(this))
+  override def gasPrice: GasPrice =
+    val g = gasLimit.value
+    GasPrice(if g == 0 then BigInt(0) else maxFee / g)
+  override def receivingAddress: Option[Address] = None
+  override def isContractInit: Boolean = false
+  override def value: BigInt = 0
+  override def payload: ByteString = ByteString.empty
+
+  override def toString: String =
+    s"FrameTransaction { chainId: $chainId nonce: $frameNonce sender: $sender frames: ${frames.size} " +
+      s"maxFee: $maxFee maxPriorityFeePerGas: $maxPriorityFeePerGas blobs: ${blobVersionedHashes.size} }"
+
+object FrameTransaction extends FrameTransactionRules

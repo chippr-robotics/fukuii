@@ -75,6 +75,8 @@ object RpcTxSubmission:
   def isProtected(stx: SignedTransaction): Boolean =
     stx.tx match
       case _: LegacyTransaction =>
-        val v = if stx.signature.v < 0 then stx.signature.v + 256 else stx.signature.v
-        !(v == 27 || v == 28 || v == 0 || v == 1)
+        stx.ecdsaSignature.forall { sig =>
+          val v = if sig.v < 0 then sig.v + 256 else sig.v
+          !(v == 27 || v == 28 || v == 0 || v == 1)
+        }
       case _ => true

@@ -96,13 +96,20 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
       )
       def at(ts: Long): EvmConfig = EvmConfig.forBlock(0, Timestamp(ts), withBogota)
 
-      "apply Amsterdam's opcodes, fee schedule and gas model, unchanged" taggedAs (UnitTest, ConsensusTest) in {
+      "apply Amsterdam's opcodes, fee schedule and gas model, plus EIP-8141 alone" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in {
         val bogota = at(BogotaTs)
         val amsterdam = at(BogotaTs - 1)
         bogota.amsterdamEnabled shouldBe true
         bogota.feeSchedule shouldBe a[FeeSchedule.AmsterdamFeeSchedule]
         bogota.opCodeList shouldBe EvmConfig.AmsterdamOpCodes
-        bogota.copy(feeSchedule = amsterdam.feeSchedule) shouldBe amsterdam
+        bogota.eip8141Enabled shouldBe true
+        amsterdam.eip8141Enabled shouldBe false
+        // Spec 033's seams stay off at Bogotá.
+        (bogota.eip7906Enabled, bogota.eip8151Enabled, bogota.eip8250Enabled) shouldBe (false, false, false)
+        bogota.copy(feeSchedule = amsterdam.feeSchedule, eip8141Enabled = false) shouldBe amsterdam
       }
 
       "leave every earlier timestamp on its own rules" taggedAs (UnitTest, ConsensusTest) in {

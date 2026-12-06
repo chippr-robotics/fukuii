@@ -1,0 +1,161 @@
+package com.chipprbots.ethereum.domain
+
+import org.apache.pekko.util.ByteString
+
+import scala.io.Source
+
+import org.bouncycastle.util.encoders.Hex
+import org.json4s.*
+import org.json4s.native.JsonMethods.parse
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.*
+import com.chipprbots.ethereum.rlp
+import com.chipprbots.ethereum.rlp.RLPException
+import com.chipprbots.ethereum.rlp.RLPList
+import com.chipprbots.ethereum.rlp.RLPValue
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.Config
+
+/** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIPs PR-12714 @ 75fa26cc,
+  * `src/test/resources/eip8141/eips-75fa26cc/`, provenance in its SOURCE.md): decode, byte-exact re-encode, signature
+  * hash (and the mixed vector's signing preimage), proof digests, witness hash and identifying hash, through the domain
+  * codec and through the wire codec. Then the negative shapes: a decoder that accepts two encodings of one transaction
+  * gives two hashes for it (watchword rule 3).
+  */
+class FrameTransactionSpec extends AnyFlatSpec with Matchers:
+
+  private given BlockchainConfig = Config.blockchains.blockchainConfig
+
+  private val vectors: List[JValue] =
+    val src = Source.fromResource("eip8141/eips-75fa26cc/tx-hash-vectors.json")
+    try parse(src.mkString).children
+    finally src.close()
+
+  private def hex(s: String): Array[Byte] = Hex.decode(s.stripPrefix("0x"))
+  private def str(v: JValue, k: String): String = (v \ k) match
+    case JString(s) => s
+    case other      => fail(s"$k is not a string: $other")
+  private def strs(v: JValue, k: String): List[String] = (v \ k) match
+    case JArray(items) => items.collect { case JString(s) => s }
+    case other         => fail(s"$k is not an array: $other")
+
+  private def decodeRaw(raw: Array[Byte]): FrameTransaction =
+    raw.head shouldBe FrameTransaction.Type
+    FrameTransaction.decode(rlp.rawDecodeExact(raw.tail))
+
+  "the EIP-8141 hash vectors" should "be the five the pin carries" taggedAs (UnitTest, ConsensusTest) in {
+    vectors.map(str(_, "name")) shouldBe List(
+      "no-proofs",
+      "empty-proof",
+      "mixed",
+      "replace-uncommitted",
+      "replace-committed"
+    )
+  }
+
+  they should "decode, re-encode byte-exactly and give every hash" taggedAs (UnitTest, ConsensusTest) in {
+    vectors.foreach { v =>
+      val name = str(v, "name")
+      withClue(name) {
+        val raw = hex(str(v, "rawTransaction"))
+        val tx = decodeRaw(raw)
+        Hex.toHexString(FrameTransaction.encode(tx)) shouldBe Hex.toHexString(raw)
+        FrameTransaction.signatureHash(tx) shouldBe ByteString(hex(str(v, "sigHash")))
+        FrameTransaction.proofDigests(tx) shouldBe strs(v, "proofDigests").map(h => ByteString(hex(h)))
+        FrameTransaction.witnessHash(tx) shouldBe ByteString(hex(str(v, "witnessHash")))
+        FrameTransaction.transactionHash(tx) shouldBe ByteString(hex(str(v, "txHash")))
+        FrameTransaction.staticViolation(tx, eip7906 = false, eip8250 = false) shouldBe None
+      }
+    }
+  }
+
+  they should "give the mixed vector's signing preimage" taggedAs (UnitTest, ConsensusTest) in {
+    val mixed = vectors.find(str(_, "name") == "mixed").get
+    val tx = decodeRaw(hex(str(mixed, "rawTransaction")))
+    val preimage = hex(str(mixed \ "partial", "signingPreimage"))
+    Hex.toHexString(FrameTransaction.signingPreimage(tx)) shouldBe Hex.toHexString(preimage)
+    ByteString(kec256(preimage)) shouldBe ByteString(hex(str(mixed, "sigHash")))
+  }
+
+  they should "round-trip through the wire codec as a SignedTransaction with the identifying hash" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    vectors.foreach { v =>
+      val raw = hex(str(v, "rawTransaction"))
+      val stx = raw.toSignedTransaction
+      withClue(str(v, "name")) {
+        stx.signature shouldBe TxSignature.FrameProofs
+        stx.hash.value shouldBe ByteString(hex(str(v, "txHash")))
+        Hex.toHexString(stx.toBytes) shouldBe Hex.toHexString(raw)
+        SignedTransaction.getSender(stx).shouldBe(Some(stx.tx.asInstanceOf[FrameTransaction].sender))
+      }
+    }
+  }
+
+  // ── Negative shapes ──
+
+  private val base: FrameTransaction = decodeRaw(hex(str(vectors.head, "rawTransaction")))
+
+  private def mutatePayload(f: Vector[rlp.RLPEncodeable] => Vector[rlp.RLPEncodeable]): rlp.RLPEncodeable =
+    RLPList(f(FrameTransaction.payload(base).items.toVector)*)
+
+  "the type-0x06 decoder" should "refuse a non-canonical integer, a short address and a wrong arity" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // chain id with a leading zero byte
+    an[RLPException] should be thrownBy FrameTransaction.decode(
+      mutatePayload(_.updated(0, RLPValue(Array[Byte](0, 1))))
+    )
+    // nonce encoded as 0x00 rather than the empty string
+    an[RLPException] should be thrownBy FrameTransaction.decode(mutatePayload(_.updated(1, RLPValue(Array[Byte](0)))))
+    // a 19-byte sender
+    an[RLPException] should be thrownBy FrameTransaction.decode(
+      mutatePayload(_.updated(2, RLPValue(Array.fill[Byte](19)(0x11))))
+    )
+    // an extra trailing field, and a missing one
+    an[RLPException] should be thrownBy FrameTransaction.decode(mutatePayload(_ :+ RLPValue(Array.emptyByteArray)))
+    an[RLPException] should be thrownBy FrameTransaction.decode(mutatePayload(_.dropRight(1)))
+  }
+
+  it should "round-trip the EIP-8250 keyed nonce form, which is invalid while EIP-8250 is off" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val keyed = base.copy(frameNonce = FrameNonce.Keyed(Vector(BigInt(1), BigInt(7)), BigInt(3)))
+    val raw = FrameTransaction.encode(keyed)
+    rlp.rawDecodeExact(raw.tail).asInstanceOf[RLPList].items.size shouldBe 7
+    decodeRaw(raw) shouldBe keyed
+    keyed.nonce shouldBe 3
+    FrameTransaction.staticViolation(keyed, eip7906 = false, eip8250 = false) shouldBe defined
+  }
+
+  "the static constraints" should "refuse mode 4 unless EIP-7906 is on, and more than 64 frames" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val assertFrame = base.frames.last.copy(mode = Frame.ModeAssert)
+    val withAssert = base.copy(frames = base.frames :+ assertFrame)
+    FrameTransaction.staticViolation(withAssert, eip7906 = false, eip8250 = false) shouldBe defined
+    FrameTransaction.staticViolation(withAssert, eip7906 = true, eip8250 = false) shouldBe None
+    val tooMany = base.copy(frames = Vector.fill(FrameTransaction.MaxFrames + 1)(base.frames.last))
+    FrameTransaction.staticViolation(tooMany, eip7906 = false, eip8250 = false) shouldBe defined
+  }
+
+  it should "refuse value outside a SENDER frame and a PROOF frame after a non-PROOF frame" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = base.frames.last
+    val defaultWithValue = base.copy(frames = Vector(f.copy(mode = Frame.ModeDefault, value = 1)))
+    FrameTransaction.staticViolation(defaultWithValue, eip7906 = false, eip8250 = false) shouldBe defined
+    val proof =
+      f.copy(mode = Frame.ModeProof, flags = 0, stateLimit = 0, value = 0, data = ByteString(new Array[Byte](64)))
+    val lateProof = base.copy(frames = Vector(f.copy(mode = Frame.ModeDefault, value = 0), proof))
+    FrameTransaction.staticViolation(lateProof, eip7906 = false, eip8250 = false) shouldBe defined
+  }

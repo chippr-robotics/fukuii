@@ -568,7 +568,14 @@ object ETHPackets:
     implicit class SignedTransactionEnc(val signedTx: SignedTransaction) extends RLPSerializable:
       override def toRLPEncodable: RLPEncodeable =
         val receivingAddressBytes = signedTx.tx.receivingAddress.map(_.toArray).getOrElse(Array.empty[Byte])
+        // Every type but a frame transaction carries one outer ECDSA signature; a mismatched pair is a bug upstream.
+        lazy val sig = signedTx.signature.ecdsa.getOrElse(
+          throw new IllegalStateException(s"${signedTx.tx.getClass.getSimpleName} without an ECDSA signature")
+        )
         signedTx.tx match
+          case ft: FrameTransaction =>
+            // EIP-8141: type 0x06, no outer signature
+            PrefixedRLPEncodable(FrameTransaction.Type, FrameTransaction.payload(ft))
           case TransactionWithDynamicFee(
                 chainId,
                 nonce,
@@ -592,9 +599,9 @@ object ETHPackets:
                 RLPValue(ByteUtils.bigIntToUnsignedByteArray(value)),
                 RLPValue(payload.toArray),
                 toRlpList(accessList),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.v)),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.r)),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.s))
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.v)),
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.r)),
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.s))
               )
             )
           case TransactionWithAccessList(chainId, nonce, gasPrice, gasLimit, _, value, payload, accessList) =>
@@ -609,9 +616,9 @@ object ETHPackets:
                 RLPValue(ByteUtils.bigIntToUnsignedByteArray(value)),
                 RLPValue(payload.toArray),
                 toRlpList(accessList),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.v)),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.r)),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.s))
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.v)),
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.r)),
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.s))
               )
             )
           case BlobTransaction(
@@ -641,9 +648,9 @@ object ETHPackets:
                 toRlpList(accessList),
                 RLPValue(ByteUtils.bigIntToUnsignedByteArray(maxFeePerBlobGas)),
                 RLPList(blobVersionedHashes.map(h => RLPValue(h.value.toArray))*),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.v)),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.r)),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.s))
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.v)),
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.r)),
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.s))
               )
             )
           case SetCodeTransaction(
@@ -671,9 +678,9 @@ object ETHPackets:
                 RLPValue(payload.toArray),
                 toRlpList(accessList),
                 toRlpList(authorizationList),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.v)),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.r)),
-                RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.s))
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.v)),
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.r)),
+                RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.s))
               )
             )
           case LegacyTransaction(nonce, gasPrice, gasLimit, _, value, payload) =>
@@ -684,14 +691,16 @@ object ETHPackets:
               receivingAddressBytes,
               RLPValue(ByteUtils.bigIntToUnsignedByteArray(value)),
               RLPValue(payload.toArray),
-              RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.v)),
-              RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.r)),
-              RLPValue(ByteUtils.bigIntToUnsignedByteArray(signedTx.signature.s))
+              RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.v)),
+              RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.r)),
+              RLPValue(ByteUtils.bigIntToUnsignedByteArray(sig.s))
             )
 
     // scalastyle:off method.length
     extension (rlpEncodeable: RLPEncodeable)
       def toSignedTransaction: SignedTransaction = rlpEncodeable match
+        case PrefixedRLPEncodable(FrameTransaction.Type, payload) =>
+          SignedTransaction(FrameTransaction.decode(payload))
         case PrefixedRLPEncodable(
               Transaction.Type04,
               RLPList(
@@ -875,7 +884,8 @@ object ETHPackets:
       def toSignedTransaction: SignedTransaction =
         val first = bytes(0)
         (first match
-          case Transaction.Type04 => PrefixedRLPEncodable(Transaction.Type04, rawDecodeExact(bytes.tail))
+          case FrameTransaction.Type => PrefixedRLPEncodable(FrameTransaction.Type, rawDecodeExact(bytes.tail))
+          case Transaction.Type04    => PrefixedRLPEncodable(Transaction.Type04, rawDecodeExact(bytes.tail))
           case Transaction.Type03 =>
             rawDecodeExact(bytes.tail) match
               case outer: RLPList if isBlobTxNetworkWrapperSize(outer.items.size) =>

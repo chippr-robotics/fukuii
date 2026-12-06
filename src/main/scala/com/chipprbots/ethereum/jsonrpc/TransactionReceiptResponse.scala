@@ -105,6 +105,7 @@ object TransactionReceiptResponse:
       case _: TransactionWithDynamicFee => BigInt(2)
       case _: BlobTransaction           => BigInt(3)
       case _: SetCodeTransaction        => BigInt(4)
+      case _: FrameTransaction          => BigInt(6)
 
     val effectiveGasPrice = Transaction.effectiveGasPrice(stx.tx, blockHeader.baseFee)
 

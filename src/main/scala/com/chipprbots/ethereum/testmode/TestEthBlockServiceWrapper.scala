@@ -186,7 +186,7 @@ object EthTransactionResponse:
       gasPrice = stx.tx.gasPrice.value,
       gas = stx.tx.gasLimit.value,
       input = stx.tx.payload,
-      r = stx.signature.r,
-      s = stx.signature.s,
-      v = stx.signature.v
+      r = stx.ecdsaSignature.fold(BigInt(0))(_.r),
+      s = stx.ecdsaSignature.fold(BigInt(0))(_.s),
+      v = stx.ecdsaSignature.fold(BigInt(0))(_.v)
     )

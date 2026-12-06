@@ -72,7 +72,7 @@ object TransactionResponse:
       stx.tx match
         case _: LegacyTransaction =>
           // EIP-155: extract chainId from v value for replay-protected legacy txs
-          val legacyChainId = if stx.signature.v > 35 then Some((stx.signature.v - 35) / 2) else None
+          val legacyChainId = stx.ecdsaSignature.map(_.v).filter(_ > 35).map(v => (v - 35) / 2)
           (BigInt(0), legacyChainId, None, None, None, None, None, None)
         case tx: TransactionWithAccessList =>
           (BigInt(1), Some(tx.chainId), None, None, Some(encodeAccessList(tx.accessList)), None, None, None)
@@ -109,6 +109,10 @@ object TransactionResponse:
             None,
             Some(encodeAuthorizationList(tx.authorizationList))
           )
+        case tx: FrameTransaction =>
+          // EIP-8141: the frames have no JSON shape in eth_getTransaction* yet (B-698 follow-up); type, chain id and the
+          // fee budget are reported, `maxFeePerGas` carrying `max_fee`.
+          (BigInt(6), Some(tx.chainId), Some(tx.maxFee), Some(tx.maxPriorityFeePerGas), None, None, None, None)
 
     // A mined tx reports the price it paid: min(maxFeePerGas, baseFee + tip) for the fee-market types. A pending tx has
     // paid nothing yet, so it reports its fee cap (maxFeePerGas; gasPrice for legacy and access-list txs), as
@@ -139,10 +143,10 @@ object TransactionResponse:
       blobVersionedHashes = txBlobHashes,
       authorizationList = txAuthList,
       // yParity only for typed transactions (type >= 1), not legacy
-      yParity = if txType > 0 then Some(stx.signature.v) else None,
-      v = Some(stx.signature.v),
-      r = Some(stx.signature.r),
-      s = Some(stx.signature.s),
+      yParity = stx.ecdsaSignature.filter(_ => txType > 0).map(_.v),
+      v = stx.ecdsaSignature.map(_.v),
+      r = stx.ecdsaSignature.map(_.r),
+      s = stx.ecdsaSignature.map(_.s),
       // uint64 bit pattern -> unsigned BigInt; see BlockResponse.scala for the sign-extension bug this avoids.
       blockTimestamp = blockHeader.map(h => h.unixTimestamp.toUnsignedBigInt)
     )

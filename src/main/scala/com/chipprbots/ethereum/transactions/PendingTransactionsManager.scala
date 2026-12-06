@@ -400,6 +400,7 @@ object PendingTransactionsManager:
                 case _: TransactionWithDynamicFee => Transaction.Type02
                 case _: BlobTransaction           => Transaction.Type03
                 case _: SetCodeTransaction        => Transaction.Type04
+                case _: FrameTransaction          => FrameTransaction.Type
             }
             // A blob tx travels in its network form, 0x03 || rlp([tx, blobs, commitments, proofs]). That is
             // what GetPooledTransactions serves, so its length is the size a peer checks the reply against.
@@ -934,6 +935,7 @@ object PendingTransactionsManager:
                   case _: TransactionWithDynamicFee => Transaction.Type02
                   case _: BlobTransaction           => Transaction.Type03
                   case _: SetCodeTransaction        => Transaction.Type04
+                  case _: FrameTransaction          => FrameTransaction.Type
                 val typeMismatch = actualType != announcedType
                 // Wire size from the PooledTransactions decode, against the announcement with go-ethereum's slack: it
                 // drops a peer only when the two are more than 8 bytes apart (eth/fetcher/tx_fetcher.go), because the

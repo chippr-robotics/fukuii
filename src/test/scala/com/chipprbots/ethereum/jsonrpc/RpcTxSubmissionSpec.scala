@@ -89,14 +89,14 @@ class RpcTxSubmissionSpec extends AnyFlatSpec with Matchers with SecureRandomBui
     val key = crypto.generateKeyPair(secureRandom)
     val legacy = LegacyTransaction(0, GasPrice(1), GasAmount(21_000), Some(Address(1)), 0, ByteString.empty)
     val unprotected = SignedTransaction.sign(legacy, key, None)
-    Set(BigInt(27), BigInt(28)) should contain(unprotected.signature.v)
+    Set(BigInt(27), BigInt(28)) should contain(unprotected.ecdsaSignature.get.v)
     RpcTxSubmission.isProtected(unprotected) shouldBe false
 
     val mainnet = SignedTransaction.sign(legacy, key, Some(1))
-    Set(BigInt(37), BigInt(38)) should contain(mainnet.signature.v)
+    Set(BigInt(37), BigInt(38)) should contain(mainnet.ecdsaSignature.get.v)
     RpcTxSubmission.isProtected(mainnet) shouldBe true
     val mordor = SignedTransaction.sign(legacy, key, Some(63))
-    Set(BigInt(161), BigInt(162)) should contain(mordor.signature.v)
+    Set(BigInt(161), BigInt(162)) should contain(mordor.ecdsaSignature.get.v)
     RpcTxSubmission.isProtected(mordor) shouldBe true
 
     val accessList =

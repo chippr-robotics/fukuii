@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.BlockHeaderEnc
 import com.chipprbots.ethereum.domain.FailureOutcome
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.HashOutcome
@@ -119,6 +120,7 @@ object GraphQLSchema:
     case _: TransactionWithDynamicFee => 2L
     case _: BlobTransaction           => 3L
     case _: SetCodeTransaction        => 4L
+    case _: FrameTransaction          => 6L
 
   private def txAccessList(tx: Transaction): Option[List[AccessListItem]] = tx match
     case t: TransactionWithAccessList => Some(t.accessList)
@@ -126,6 +128,7 @@ object GraphQLSchema:
     case t: BlobTransaction           => Some(t.accessList)
     case t: SetCodeTransaction        => Some(t.accessList)
     case _: LegacyTransaction         => None
+    case _: FrameTransaction          => None // EIP-8141: no access list
 
   private def txBlobVersionedHashes(tx: Transaction): Option[List[ByteString]] = tx match
     case t: BlobTransaction => Some(t.blobVersionedHashes.map(_.value))
@@ -172,7 +175,7 @@ object GraphQLSchema:
   /** The yParity of a typed transaction's signature; geth's `Transaction.YParity` is null for a legacy one. */
   private def txYParity(stx: SignedTransaction): Option[BigInt] = stx.tx match
     case _: LegacyTransaction => None
-    case _                    => Some(stx.signature.v)
+    case _                    => stx.ecdsaSignature.map(_.v)
 
   /** `null` for pre-Byzantium receipts (which store a state root instead of a status byte — see EIP-658). Hive test 30
     * expects `status: null` for a Frontier-era transaction.
@@ -805,9 +808,10 @@ object GraphQLSchema:
               }
             }
         ),
-        Field("r", BigIntType, resolve = _.value.stx.signature.r),
-        Field("s", BigIntType, resolve = _.value.stx.signature.s),
-        Field("v", BigIntType, resolve = _.value.stx.signature.v),
+        // A frame transaction (EIP-8141) has no ECDSA signature: r, s and v read 0, keeping the non-null schema.
+        Field("r", BigIntType, resolve = _.value.stx.ecdsaSignature.fold(BigInt(0))(_.r)),
+        Field("s", BigIntType, resolve = _.value.stx.ecdsaSignature.fold(BigInt(0))(_.s)),
+        Field("v", BigIntType, resolve = _.value.stx.ecdsaSignature.fold(BigInt(0))(_.v)),
         Field("yParity", OptionType(BigIntType), resolve = c => txYParity(c.value.stx)),
         Field("type", OptionType(LongType), resolve = c => Some(txType(c.value.stx.tx))),
         // geth builds the list from tx.AccessList(), which is empty (not null) for a legacy transaction.
