@@ -6,7 +6,7 @@
 Lifecycle, vocabulary and closure procedure: [docs/development/spec-lifecycle.md](../docs/development/spec-lifecycle.md). Directories are never moved or renumbered; the Spec Kit
 scripts allocate the next number from the highest `NNN-` prefix present here.
 
-**33 specs**: Draft 3, Planned 5, Active 9, Done 9, Superseded 5, Parked 2.
+**34 specs**: Draft 4, Planned 5, Active 9, Done 9, Superseded 5, Parked 2.
 
 ## Open
 
@@ -29,8 +29,9 @@ Tasks are `done / open` boxes in `tasks.md`; a closed spec keeps its boxes as th
 | [027](./027-tui-dashboard/spec.md) | TUI Dashboard — "the worm goes to the brain" | Active | 2026-11-10 | — | 132 / 18 | — | Slice 1 (worms, glyphs, tiers) merged as #1752, slice 4a (peer scoring) as #1782, slice 2 (tick, motion, non-blocking loop) as #1783 slice 3 (views, layout, alerts) as #1784 and slice 4 (log tail, peer details) as #1787; slice 5 (consensus-layer and mining panels) as #1789, the last, one PR each, from the plan and 150 tasks merged as #1742. The manual gate runs (T029, T057, T081, T106, T123, T149) are one UAT across all slices once they are code complete (user, 2026-11-09; backlog B-189). |
 | [028](./028-builtin-ephemery-hoodi/spec.md) | Ephemery and Hoodi as Built-in Networks | Active | 2026-11-12 | — | 79 / 15 | `feat/028-s4b-refresh` (S4b, in review); then S5 live checks (`dev-node`) | Built from the user's decisions of 2026-11-12: bundle Ephemery with a |
 | [031](./031-mining-pool-service/spec.md) | Mining Pool Service — Native Stratum, Solo Mining for Outside Miners, and a Separate Rewards Service | Planned | 2026-12-02 | — | — | — | `plan.md`, `research.md`, `data-model.md`, `contracts/` and `quickstart.md` exist; no R1 code. Phase 0 (B-606) ran on fukuii-fc: the getwork/submitWork/pending defects it found are fixed for core-geth parity (#2207, #2209), and every case that needs no external GPU miner passes; P0-2's miner half and P0-3 are handed over (`phase0-report.md`). No slice starts until the user rules on the gate. |
-| [032](./032-etc-fork-activation-bastion-zero-frames/spec.md) | ETC Fork Activation by Block or Timestamp, Bastion and Olympia Zero, and the Frames / Hegotá Path | Active | 2026-12-05 | — | 30 / 18 | `ccr-c5c8333d-ojfgx6` (spec, slice 1) | Slice 1 (the block-or-timestamp activation type, schedule validation and fork id) is in review as #2216 (B-693); the user answered Q1–Q8 on 2026-12-05, so slices 2 and 3 (B-694, B-695) can start. |
-| [033](./033-bogota-devnet-3/spec.md) | bogota-devnet-3 Participation (ETH Bogotá Set, Fixtures, Devnet) | Draft | 2026-12-06 | — | — | — | Written from the ethpandaops bogota-devnet-3 note (fetched 2026-12-06, client status of 2026-12-04); no plan yet, and the pins move when `tests-bogota-devnet@v3.0.0` is cut. |
+| [032](./032-etc-fork-activation-bastion-zero-frames/spec.md) | ETC Fork Activation by Block or Timestamp, Bastion and Olympia Zero, and the Frames / Hegotá Path | Active | 2026-12-05 | 0.13.65 (slices 1–7, #2236); closure targeted for 0.14.0 | 31 / 23 | #2235 (slice 8, `claude/slice8-eip8141-1796518060`) | Slices 1–7 are merged and were promoted to `main` in 0.13.65 (#2236); slice 8 (EIP-8141) is #2235, open, waiting on spec 021 S4 (#2243) and then ported onto the new stack; the work blocked on other teams moved to spec 034 and spec 033 on 2026-12-06, so this spec closes in 0.14.0. |
+| [033](./033-bogota-devnet-3/spec.md) | bogota-devnet-3 Participation (ETH Bogotá Set, Fixtures, Devnet) | Draft | 2026-12-06 | — | 0 / 12 | — | Written from the ethpandaops bogota-devnet-3 note (fetched 2026-12-06, client status of 2026-12-04); no plan yet, and the pins move when `tests-bogota-devnet@v3.0.0` is cut. |
+| [034](./034-etc-frames-activation/spec.md) | ETC Frames Activation and Spec 032's Externally Blocked Work | Draft | 2026-12-06 | — | 0 / 10 | — | Holds the spec 032 work that waits on other teams (the Frames ECIP, core-geth, execution-apis and hive), moved here on 2026-12-06 so that spec 032 can close in 0.14.0; no part starts before its named blocker clears. |
 
 ## Closed
 
