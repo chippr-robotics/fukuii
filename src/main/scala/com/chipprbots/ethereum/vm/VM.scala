@@ -73,20 +73,28 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           create(context)._1
 
   /** Message call - Θ function in YP
+    *
+    * @param callOp
+    *   the opcode that opened the frame, which a tracer is told (a sub-call's only). The context does not tell a
+    *   CALLCODE of no value from a DELEGATECALL: both carry no transfer and no endowment (B-615).
     */
-  private[vm] def call(context: PC, ownerAddr: Address): PR =
+  private[vm] def call(context: PC, ownerAddr: Address, callOp: CallOp = CALL): PR =
     val isSubCall = context.callDepth > 0
     if isSubCall then
-      tracer.foreach(
-        _.onCallEnter(
-          callTypeName(context),
-          context.callerAddr,
+      // go-ethereum's captureBegin (core/vm/evm.go): a DELEGATECALL is entered from the calling frame's address
+      // (`caller`, not the `originCaller` it forwards as msg.sender) with the calling frame's value, which it inherits.
+      // Inside the hook: an untraced call does no work for it (forge, #2233 N1).
+      tracer.foreach { t =>
+        val isDelegate = callOp == DELEGATECALL
+        t.onCallEnter(
+          callOp.toString,
+          if isDelegate then ownerAddr else context.callerAddr,
           context.recipientAddr.getOrElse(Address(0)),
           context.startGas,
-          context.endowment,
+          if isDelegate then context.value else context.endowment,
           context.inputData
         )
-      )
+      }
     var exitResult: PR = invalidCallResult(context, Set.empty, Set.empty)
     val result =
       try
@@ -188,7 +196,14 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     val opName = if salt.isDefined then "CREATE2" else "CREATE"
     if isSubCall then
       tracer.foreach(
-        _.onCallEnter(opName, context.callerAddr, Address(0), context.startGas, context.endowment, context.inputData)
+        _.onCallEnter(
+          opName,
+          context.callerAddr,
+          tracedCreateAddress(context, salt),
+          context.startGas,
+          context.endowment,
+          context.inputData
+        )
       )
     var exitResult: PR = invalidCallResult(context, Set.empty, Set.empty)
     val (result, newAddress) =
@@ -339,17 +354,27 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
         else exec(newState)
 
       case None =>
+        // Not an opcode of this fork's table, whatever its name in another: the step is announced before it halts, as
+        // go-ethereum's interpreter announces its `opUndefined` slot (B-690). Tracer-only, so execution is unchanged.
+        tracer.foreach(_.onUndefinedOpcode(byte, state))
+        state.env.tracer.foreach(_.onUndefinedOpcode(byte, state))
         state.withError(InvalidOpCode(byte)).halt
 
-  /** Derives the EVM opcode name for a sub-call from its ProgramContext. All four CALL variants reach VM.call() via the
-    * same method but differ in staticCtx/doTransfer/endowment (verified against OpCode.scala CallOp.exec() lines
-    * ~1125-1143).
+  /** The address a sub-call CREATE or CREATE2 creates, for the tracer's `onCallEnter`: go-ethereum's `Create` and
+    * `Create2` work it out before `create` checks anything and hand it to `captureBegin` (core/vm/evm.go), so a
+    * creation refused before it starts reports it too (B-615). The same calls `create` makes below on the same world
+    * (the creator's nonce already bumped, as `CreateOp` and the transaction-level step do). Read-only and run only for
+    * a tracer; a read that throws (a pruned node) must not turn into a different execution, so it falls back to the
+    * zero address the hook was given before.
     */
-  private def callTypeName(context: PC): String =
-    if context.staticCtx then "STATICCALL"
-    else if !context.doTransfer && context.endowment == UInt256.Zero then "DELEGATECALL"
-    else if !context.doTransfer then "CALLCODE"
-    else "CALL"
+  private def tracedCreateAddress(context: PC, salt: Option[UInt256]): Address =
+    scala.util
+      .Try(
+        salt
+          .map(s => context.world.create2Address(context.callerAddr, s, context.inputData))
+          .getOrElse(context.world.createAddress(context.callerAddr))
+      )
+      .getOrElse(Address(0))
 
   protected def isValidCall(context: PC): Boolean =
     context.endowment <= context.world.getBalance(context.callerAddr) &&

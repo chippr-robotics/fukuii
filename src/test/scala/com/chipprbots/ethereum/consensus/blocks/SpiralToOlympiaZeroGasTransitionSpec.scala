@@ -147,7 +147,14 @@ class SpiralToOlympiaZeroGasTransitionSpec
       throw new UnsupportedOperationException
 
     def calcGasLimit(parentGas: BigInt, blockNumber: BigInt)(implicit bc: BlockchainConfig): BigInt =
-      calculateGasLimit(parentGas, blockNumber)
+      calculateGasLimit(
+        com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
+          number = com.chipprbots.ethereum.domain.BlockNumber((blockNumber - 1).max(0)),
+          gasLimit = com.chipprbots.ethereum.domain.GasAmount(parentGas)
+        ),
+        blockNumber,
+        com.chipprbots.ethereum.domain.Timestamp(0L)
+      )
 
   "Spiral-to-Olympia Zero gas transition (EIP-7935)" when {
 

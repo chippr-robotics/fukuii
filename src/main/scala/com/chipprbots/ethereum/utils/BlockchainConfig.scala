@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.utils
 
 import org.apache.pekko.util.ByteString
 
+import scala.annotation.unused
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
@@ -10,7 +11,9 @@ import com.typesafe.config.ConfigRenderOptions
 
 import com.chipprbots.ethereum.consensus.mess.MESSConfig
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainId
+import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.NumericUtils.*
@@ -169,6 +172,31 @@ case class BlockchainConfig(
       timestamp: Timestamp
   ): Boolean =
     !isFeeMarketActive(parentNumber, parentTimestamp) && isFeeMarketActive(number, timestamp)
+
+  /** The parent gas limit a child at (`number`, `timestamp`) moves from: the parent's, scaled by
+    * [[feeMarketGasLimitElasticity]] where the fee market activates between the parent and the child
+    * ([[feeMarketActivatesAt]]), as go-ethereum's `VerifyGaslimit` caller and its miner's `prepareWork` both scale
+    * `parent.GasLimit * ElasticityMultiplier` at London. Block import's gas-limit rule
+    * (`BlockHeaderValidatorSkeleton.validateGasLimit`) and the miner (`BlockGeneratorSkeleton.calculateGasLimit`) both
+    * call this, at the child's own (number, timestamp), so a block built at an activation is one import accepts
+    * (proposer-import parity, Rule 1). On an Olympia Zero chain the multiplier is 1: the parent's limit.
+    */
+  def gasLimitParentFor(parent: BlockHeader, number: BigInt, timestamp: Timestamp): GasAmount =
+    feeMarketGasLimitElasticity match
+      case Some(multiplier) if feeMarketActivatesAt(parent.number.value, parent.unixTimestamp, number, timestamp) =>
+        parent.gasLimit * BigInt(multiplier)
+      case _ => parent.gasLimit
+
+  /** The gas-limit target the fork schedule sets for a block at (`number`, `timestamp`), or None (the miner's
+    * `gas-limit-target` then applies). Miner policy, not a consensus rule: import checks only the bound. Today only the
+    * block-number schedule has an opinion ([[ForkBlockNumbers.gasLimitAdjustmentStartAt]]: Spiral's target); no ETC
+    * fork of [[etcForkSchedule]] carries one (EIP-7935 is off on ETC, spec 032 Q2). A fork that brings a target, by
+    * block or by timestamp, adds it here, where the miner already asks with its template's own (number, timestamp).
+    */
+  // `timestamp` is read by no target yet; the miner passes its template's, so a timestamp-activated target needs no new
+  // caller (B-706).
+  def gasLimitTargetAt(number: BigInt, @unused timestamp: Timestamp): Option[BigInt] =
+    forkBlockNumbers.gasLimitAdjustmentStartAt(number)
 
   def isShanghaiTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.shanghaiTimestamp.exists(ts => timestamp.isAtOrAfter(ts))
@@ -354,6 +382,61 @@ object BlockchainConfig extends Logger:
     * warning, so an operator's copied conf still loads; any other value is refused.
     */
   val OlympiaUnscheduled: String = "1000000000000000000"
+
+  /** The block at and above which a chain conf's block fork is "not scheduled": the shipped confs and hive's
+    * `fukuii.sh` write 10^18, and an absent `london-block-number` reads as Long.MaxValue.
+    */
+  private val UnscheduledBlock: BigInt = BigInt(OlympiaUnscheduled)
+
+  /** go-ethereum's `ChainConfig.CheckConfigForkOrder` (params/config.go, v1.17.11) for the forks from London on, on a
+    * `network-type = eth` chain (B-705). Refuses:
+    *   - a fork declared while the last non-optional fork before it is not: Shanghai without London, or any later
+    *     timestamp fork without Shanghai. Cancun, Prague, Osaka, BPO1..BPO5, Amsterdam and Bogotá are optional in
+    *     go-ethereum: an undeclared one is skipped, so `osaka-timestamp` without `prague-timestamp` loads (hive runs
+    *     that shape);
+    *   - two declared timestamp forks out of go-ethereum's fork order, shanghai ≤ cancun ≤ prague ≤ osaka ≤ bpo1 ≤ bpo2
+    *     ≤ amsterdam ≤ bogota ≤ bpo3 ≤ bpo4 ≤ bpo5 (uint64 comparison).
+    *
+    * A block fork and a timestamp fork are never compared by value, as in go-ethereum. The block forks before London
+    * are not checked here. Bogotá without Amsterdam is refused separately (fromRawConfig), stricter than go-ethereum.
+    */
+  private[utils] def checkEthForkOrder(londonBlockNumber: BigInt, forks: ForkTimestamps): Unit =
+    final case class Fork(key: String, block: Option[BigInt], timestamp: Option[Long], optional: Boolean):
+      def declared: Boolean = block.isDefined || timestamp.isDefined
+      def at: String = block.map(b => s"block $b").orElse(timestamp.map(t => s"timestamp $t")).getOrElse("")
+    def ts(name: String, t: Option[Long]): Fork = Fork(s"$name-timestamp", None, t, optional = true)
+    val sequence = List(
+      Fork(LondonKey, Some(londonBlockNumber).filter(_ < UnscheduledBlock), None, optional = false),
+      ts("shanghai", forks.shanghaiTimestamp).copy(optional = false),
+      ts("cancun", forks.cancunTimestamp),
+      ts("prague", forks.pragueTimestamp),
+      ts("osaka", forks.osakaTimestamp),
+      ts("bpo1", forks.bpo1Timestamp),
+      ts("bpo2", forks.bpo2Timestamp),
+      ts("amsterdam", forks.amsterdamTimestamp),
+      ts("bogota", forks.bogotaTimestamp),
+      ts("bpo3", forks.bpo3Timestamp),
+      ts("bpo4", forks.bpo4Timestamp),
+      ts("bpo5", forks.bpo5Timestamp)
+    )
+    sequence.foldLeft(Option.empty[Fork]) { (last, cur) =>
+      last.foreach { prev =>
+        if !prev.declared && cur.declared then
+          throw new IllegalArgumentException(
+            s"unsupported fork ordering: ${prev.key} is not scheduled, but ${cur.key} is scheduled at ${cur.at} " +
+              "(go-ethereum CheckConfigForkOrder)"
+          )
+        (prev.timestamp, cur.timestamp) match
+          case (Some(a), Some(b)) if java.lang.Long.compareUnsigned(a, b) > 0 =>
+            throw new IllegalArgumentException(
+              s"unsupported fork ordering: ${prev.key} ($a) is after ${cur.key} ($b) " +
+                "(go-ethereum CheckConfigForkOrder)"
+            )
+          case _ => ()
+      }
+      if !cur.optional || cur.declared then Some(cur) else last
+    }
+    ()
 
   /** ETH London's activation block of a chain conf (spec 032 FR-008).
     *
@@ -548,17 +631,17 @@ object BlockchainConfig extends Logger:
         .map(BlockchainConfig.parseBlockHash("checkpoint-expected-block-hash", _))
 
     val forkTimestamps: ForkTimestamps = ForkTimestamps(
-      shanghaiTimestamp = Try(blockchainConfig.getLong("shanghai-timestamp")).toOption,
-      cancunTimestamp = Try(blockchainConfig.getLong("cancun-timestamp")).toOption,
-      pragueTimestamp = Try(blockchainConfig.getLong("prague-timestamp")).toOption,
-      osakaTimestamp = Try(blockchainConfig.getLong("osaka-timestamp")).toOption,
-      amsterdamTimestamp = Try(blockchainConfig.getLong("amsterdam-timestamp")).toOption,
-      bogotaTimestamp = Try(blockchainConfig.getLong("bogota-timestamp")).toOption,
-      bpo1Timestamp = Try(blockchainConfig.getLong("bpo1-timestamp")).toOption,
-      bpo2Timestamp = Try(blockchainConfig.getLong("bpo2-timestamp")).toOption,
-      bpo3Timestamp = Try(blockchainConfig.getLong("bpo3-timestamp")).toOption,
-      bpo4Timestamp = Try(blockchainConfig.getLong("bpo4-timestamp")).toOption,
-      bpo5Timestamp = Try(blockchainConfig.getLong("bpo5-timestamp")).toOption
+      shanghaiTimestamp = readForkTimestamp(blockchainConfig, "shanghai-timestamp"),
+      cancunTimestamp = readForkTimestamp(blockchainConfig, "cancun-timestamp"),
+      pragueTimestamp = readForkTimestamp(blockchainConfig, "prague-timestamp"),
+      osakaTimestamp = readForkTimestamp(blockchainConfig, "osaka-timestamp"),
+      amsterdamTimestamp = readForkTimestamp(blockchainConfig, "amsterdam-timestamp"),
+      bogotaTimestamp = readForkTimestamp(blockchainConfig, "bogota-timestamp"),
+      bpo1Timestamp = readForkTimestamp(blockchainConfig, "bpo1-timestamp"),
+      bpo2Timestamp = readForkTimestamp(blockchainConfig, "bpo2-timestamp"),
+      bpo3Timestamp = readForkTimestamp(blockchainConfig, "bpo3-timestamp"),
+      bpo4Timestamp = readForkTimestamp(blockchainConfig, "bpo4-timestamp"),
+      bpo5Timestamp = readForkTimestamp(blockchainConfig, "bpo5-timestamp")
     )
 
     // Bogotá (spec 032 FR-012) is built on Amsterdam: go-ethereum's `newBogotaInstructionSet` starts from Amsterdam's,
@@ -577,6 +660,11 @@ object BlockchainConfig extends Logger:
     // Throws BlobSchedule.InvalidBlobSchedule on a schedule fukuii would mis-execute (missing entry for a declared
     // blob fork, max < target, zero fraction, unordered blob-fork timestamps, a BPO fork beyond bpo5).
     val blobSchedule: BlobSchedule = BlobSchedule.fromConfig(blockchainConfig, forkTimestamps)
+
+    // go-ethereum CheckConfigForkOrder (B-705). After the blob schedule, which already orders Cancun onwards and keeps
+    // its InvalidBlobSchedule refusals; this adds London and Shanghai. ETH-family only: ETC's forks after Spiral are
+    // scheduled in etcForkSchedule, and London is never scheduled on ETC.
+    if networkType == NetworkType.ETH then checkEthForkOrder(londonBlockNumber, forkTimestamps)
 
     val messConfig: MESSConfig = Try {
       val messConf = blockchainConfig.getConfig("mess")
@@ -689,6 +777,18 @@ object BlockchainConfig extends Logger:
           name -> HistoryPoint(number, parseBlockHash(s"$at.hash", point.getString("hash")))
         }
         .toMap
+
+  /** An ETH fork timestamp key (`shanghai-timestamp` .. `bpo5-timestamp`): `None` when absent or `null` (unscheduled),
+    * else a non-negative integer up to Long.MaxValue. A value present but unparsable, negative or wider throws
+    * IllegalArgumentException naming the key (B-709); it used to read as unscheduled, dropping the fork from the node's
+    * rules and fork id while its peers kept it. The ETC fork keys read through the same parser
+    * ([[EtcForkSchedule.readNumber]]).
+    */
+  def readForkTimestamp(chainConfig: TypesafeConfig, key: String): Option[Long] =
+    EtcForkSchedule.readNumber(chainConfig, key).map { value =>
+      require(value <= Long.MaxValue, s"$key must be at most ${Long.MaxValue}, found $value")
+      value.toLong
+    }
 
   /** A 32-byte block hash written as hex, with or without `0x`; anything else is a configuration error. */
   def parseBlockHash(key: String, raw: String): ByteString =

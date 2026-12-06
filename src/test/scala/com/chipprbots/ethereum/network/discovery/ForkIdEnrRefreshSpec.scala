@@ -102,6 +102,57 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
       v5.get shouldBe enr0
     }
 
+    "bump the seq on each fork-id change, from a wall-clock seed (B-708)" taggedAs (UnitTest, NetworkTest) in {
+      head.set(BigInt(1000))
+      val node = ENode(pub, ENode.Address(InetAddress.getLoopbackAddress, 30303, 30303))
+      val seed = System.currentTimeMillis()
+      val v5 = new AtomicReference(
+        EthereumNodeRecord.fromNode(node, privateKey, seq = seed, tag.toAttr.toSeq*).require
+      )
+      val v4s = new StubV4
+      v4s.current = tag.toAttr.map(_._2)
+
+      head.set(BigInt(15000000)) // past some ETC block forks
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      val seq1 = v5.get.content.seq
+      head.set(BigInt(20000000)) // past more
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      val seq2 = v5.get.content.seq
+      seq1 shouldBe seed + 1
+      seq2 shouldBe seed + 2
+    }
+
+    "follow a reorg back across a fork: the entry returns, the seq still only rises (B-710)" taggedAs (
+      UnitTest,
+      NetworkTest
+    ) in {
+      head.set(BigInt(1000))
+      val v4s = new StubV4
+      val v5 = initialV5()
+      val before = tag.toAttr.get._2
+      v4s.current = Some(before)
+      val seq0 = v5.get.content.seq
+
+      head.set(BigInt(20000000)) // import past the forks
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      val after = v4s.current.get
+      after should not be before
+      v5.get.content.seq shouldBe seq0 + 1
+
+      head.set(BigInt(1000)) // reorg to a branch that never crossed them
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      v4s.current shouldBe Some(before)
+      v5.get.content.attrs(ethKey) shouldBe before
+      v5.get.content.seq shouldBe seq0 + 2
+      EthereumNodeRecord.validateSignature(v5.get, pub).require shouldBe true
+
+      // and back over the forks again: a new record each time, never a repeat of an older seq
+      head.set(BigInt(20000000))
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      v4s.current shouldBe Some(after)
+      v5.get.content.seq shouldBe seq0 + 3
+    }
+
     "keep the v5 ENR's other attributes" taggedAs (UnitTest, NetworkTest) in {
       head.set(BigInt(1000))
       val v5 = initialV5()

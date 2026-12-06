@@ -104,7 +104,13 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "leave London unscheduled when neither key is set" taggedAs (UnitTest) in {
-    BlockchainConfig.fromRawConfig(ethWith(None, None)).forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
+    // Without its timestamp forks: go-ethereum CheckConfigForkOrder refuses Shanghai without London (B-705).
+    val preMerge = Seq("shanghai", "cancun", "prague", "osaka", "bpo1", "bpo2")
+      .foldLeft(ethWith(None, None))((c, fork) => c.withoutPath(s"$fork-timestamp"))
+    BlockchainConfig.fromRawConfig(preMerge).forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(ethWith(None, None))).getMessage should include(
+      "london-block-number is not scheduled, but shanghai-timestamp is scheduled"
+    )
   }
 
   // ── hive (forge S1): hive builds clients/fukuii with its own copy of fukuii.sh, which may be the pre-FR-008 one ───

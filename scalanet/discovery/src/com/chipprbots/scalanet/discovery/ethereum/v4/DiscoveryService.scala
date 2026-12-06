@@ -111,8 +111,8 @@ object DiscoveryService:
           _ <- checkKeySize("private key", privateKey.value, sigalg.PrivateKeyBytesSize)
           _ <- checkKeySize("node ID", node.id.value, sigalg.PublicKeyBytesSize)
 
-          // Use the current time to set the ENR sequence to something fresh.
-          now <- temporal.monotonic.map(_.toMillis)
+          // Use the wall-clock time to set the ENR sequence to something fresh (B-708).
+          now <- initialEnrSeq
           enr <- IO {
             EthereumNodeRecord.fromNode(node, privateKey, seq = now, tags.flatMap(_.toAttr)*).require
           }
@@ -155,6 +155,18 @@ object DiscoveryService:
     */
   protected[v4] def publishEnrSeq(ref: AtomicReference[Option[Long]], seq: Long): Unit =
     val _ = ref.accumulateAndGet(Some(seq), (a, b) => if a.exists(_ >= b.get) then a else b)
+
+  /** The ENR sequence a freshly started node begins at: the wall-clock time in milliseconds since the epoch.
+    *
+    * Peers keep the highest sequence they have seen for a node id and ignore a record at or below it, so a restart must
+    * begin above every sequence the previous run reached. go-ethereum persists the sequence in its node database and
+    * falls back to `time.Now().UnixMilli()` for a new one (`p2p/enode/nodedb.go` `localSeq`, `localnode.go`
+    * `NewLocalNode`). Fukuii keeps no such store, so the wall clock stands in: a restart is later than the last run's
+    * start and a run bumps the sequence only on an ENR change, far slower than once a millisecond. The monotonic clock
+    * does not do: it counts from boot and starts again at a small value after a reboot.
+    */
+  def initialEnrSeq(implicit temporal: Temporal[IO]): IO[Long] =
+    temporal.realTime.map(_.toMillis)
 
   protected[v4] def checkKeySize(name: String, key: BitVector, expectedBytesSize: Int): IO[Unit] =
     IO

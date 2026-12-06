@@ -1069,6 +1069,44 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         state.enr.content.attrs.get(ethKey) shouldBe Some(ethV1)
   }
 
+  behavior of "initialEnrSeq"
+
+  it should "seed from the wall clock, not the monotonic clock (B-708)" in {
+    val run = for
+      before <- IO(System.currentTimeMillis())
+      seed <- DiscoveryService.initialEnrSeq
+      after <- IO(System.currentTimeMillis())
+    yield
+      seed should be >= before
+      seed should be <= after
+    run.unsafeToFuture()
+  }
+
+  it should "seed a later start above an earlier one by the wall-clock millis between them" in {
+    // A restart begins above the previous run's last seq only while that run made fewer ENR changes than the
+    // milliseconds it lasted (one per change); fukuii keeps no seq store to close the rest (B-727). This pins the
+    // property the seed gives: it advances with the wall clock, by at least the time that passed.
+    val run = for
+      first <- DiscoveryService.initialEnrSeq
+      _ <- IO.sleep(50.millis)
+      second <- DiscoveryService.initialEnrSeq
+    yield (second - first) should be >= 50L
+    run.unsafeToFuture()
+  }
+
+  it should "leave every ENR change strictly above the one before within a run" in test {
+    new Fixture:
+      override val test = for
+        s0 <- stateRef.get.map(_.enr.content.seq)
+        _ <- service.updateLocalAttrs(ethKey -> ethV1)
+        s1 <- stateRef.get.map(_.enr.content.seq)
+        _ <- service.updateLocalAttrs(ethKey -> ethV2)
+        s2 <- stateRef.get.map(_.enr.content.seq)
+        _ <- service.updateExternalAddress(InetAddress.getByName("192.0.2.1"))
+        s3 <- stateRef.get.map(_.enr.content.seq)
+      yield List(s0, s1, s2, s3).sliding(2).forall { case List(a, b) => b > a } shouldBe true
+  }
+
   behavior of "getLocalNode"
 
   it should "return the latest local node record" in test {
