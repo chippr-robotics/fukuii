@@ -660,6 +660,22 @@ class EthMiningServiceSpec
       ethMiningService.getMining(GetMiningRequest()).unsafeRunSync() shouldEqual Right(GetMiningResponse(false))
     )
 
+  // B-739, core-geth: the zero address is no etherbase even when an operator configures it (`Ethereum.Etherbase` fails;
+  // "Refusing to mine without etherbase"). Work for a block paying it could never be submitted: the generator keeps none.
+  it should "give no work, asking no pool, for a configured zero-address coinbase (B-739)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    override lazy val coinbaseProvider = new CoinbaseProvider(Address(0), initiallyChosen = true)
+    blockchainWriter.save(parentBlock, Nil, ChainWeight.totalDifficultyOnly(parentBlock.header.difficulty.value), true)
+
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldEqual
+      Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+    pendingTransactionsManager.expectNoMessage(200.millis)
+    ommersPool.expectNoMessage(50.millis)
+    ethMiningService.getMining(GetMiningRequest()).unsafeRunSync() shouldEqual Right(GetMiningResponse(false))
+  )
+
   it should "give work, with that etherbase, once miner_setEtherbase has set one (B-648)" taggedAs (
     UnitTest,
     RPCTest

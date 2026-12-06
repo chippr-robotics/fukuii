@@ -46,6 +46,7 @@ done
 { is_uint "$WINDOW" && is_uint "$CONF"; } || die "--window and --confirmations take integers"
 need_cmd jq curl python3
 load_net "$(realpath -m "$NET_DIR_ARG")"
+require_fork_schedule
 
 FAILS=0
 fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }

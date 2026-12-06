@@ -466,6 +466,11 @@ class PoWMiningCoordinatorSpec
           Some(com.chipprbots.ethereum.consensus.pow.miners.EthashMiner.NoEtherbase)
         val forIt: Block = parentBlock.copy(header = parentBlock.header.copy(beneficiary = etherbase.bytes))
         com.chipprbots.ethereum.consensus.pow.miners.EthashMiner.sealable(forIt, Some(etherbase)) shouldBe None
+        // B-739: the zero address is no etherbase, even a configured one and a template that pays it (core-geth:
+        // "Refusing to mine without etherbase"): its reward would be paid to no one
+        val forZero: Block = parentBlock.copy(header = parentBlock.header.copy(beneficiary = Address(0).bytes))
+        com.chipprbots.ethereum.consensus.pow.miners.EthashMiner.sealable(forZero, Some(Address(0))) shouldBe
+          Some(com.chipprbots.ethereum.consensus.pow.miners.EthashMiner.NoEtherbase)
 
       "runs one round at a time when a stop and a start come during a round (B-279, forge)" taggedAs (
         UnitTest,

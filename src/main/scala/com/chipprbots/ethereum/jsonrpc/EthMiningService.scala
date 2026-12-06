@@ -189,7 +189,7 @@ class EthMiningService(
         // before it had a pending block.
         reportActive()
         IO.pure(Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet)))
-      else if coinbaseProvider.ownBlocksEtherbase(miningEnabled = false).isEmpty then
+      else if coinbaseProvider.workEtherbase.isEmpty then
         // core-geth refuses to mine without an etherbase, and gives no work (B-648): no one is to be paid for a block
         // found for the shipped default, which no one owns, or the zero address. Only an etherbase the operator set
         // counts, whether or not the built-in miner runs (the user's decision, 2026-12-02). Not counted as a miner
