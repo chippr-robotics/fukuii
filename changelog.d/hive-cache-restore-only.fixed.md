@@ -1,1 +1,0 @@
-- Hive full pass: when `_hive-sim.yml` builds another ref (`inputs.ref`, set by the weekly and dispatched full pass), it restores the sbt caches but never saves them, so code from that ref cannot write a cache entry the default branch later restores (CodeQL `actions/cache-poisoning`, raised on #2236).
