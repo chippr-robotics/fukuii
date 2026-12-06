@@ -119,12 +119,14 @@ object FrameReceipt:
   *
   * The payload carries no bloom and no transaction-level status. The transaction's logs are its frames' logs
   * concatenated in frame order; the bloom is derived from them for the header's `logsBloom`. The single status that
-  * [[Receipt]] (and the RPC) needs is derived too: success only when every frame succeeded — a derivation the EIP
-  * leaves to each interface ("An interface that has to present a single status ... derives it").
+  * [[Receipt]] (and the RPC) needs is derived too, as the EIP leaves to each interface ("An interface that has to
+  * present a single status ... derives it"). Decided (user, 2026-12-06): 1 iff the transaction was not reverted as a
+  * whole. A frame transaction that fails as a whole is invalid and never in a block, so an included one is always 1; a
+  * failed or skipped frame shows in its own frame status. To be revisited against EELS when the `tests-bogota-devnet`
+  * fixtures are cut.
   */
 final case class FrameTxReceipt(cumulativeGasUsed: BigInt, payer: Address, frames: Vector[FrameReceipt])
     extends Receipt:
   def logs: Seq[TxLogEntry] = frames.flatMap(_.logs)
   lazy val logsBloomFilter: BloomFilter = BloomFilter(com.chipprbots.ethereum.ledger.BloomFilter.create(logs))
-  def postTransactionStateHash: TransactionOutcome =
-    if frames.forall(_.status == FrameReceipt.Success) then SuccessOutcome else FailureOutcome
+  def postTransactionStateHash: TransactionOutcome = SuccessOutcome

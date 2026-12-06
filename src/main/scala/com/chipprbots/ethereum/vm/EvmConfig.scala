@@ -174,7 +174,7 @@ object EvmConfig:
     // chain this overlay restates the Amsterdam one above; EIP-8141 adds its rules here.
     if blockchainConfig.isBogotaTimestamp(timestamp) then
       config = config
-        .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = AmsterdamOpCodes)
+        .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = BogotaOpCodes)
         .withAmsterdamEips
         .copy(eip8141Enabled = true)
     config
@@ -243,6 +243,7 @@ object EvmConfig:
   val CancunOpCodes: OpCodeList = OpCodeList(OpCodes.CancunOpCodes)
   val OsakaOpCodes: OpCodeList = OpCodeList(OpCodes.OsakaOpCodes)
   val AmsterdamOpCodes: OpCodeList = OpCodeList(OpCodes.AmsterdamOpCodes)
+  val BogotaOpCodes: OpCodeList = OpCodeList(OpCodes.BogotaOpCodes)
 
   val FrontierConfigBuilder: EvmConfigBuilder = config =>
     EvmConfig(

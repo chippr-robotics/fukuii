@@ -51,7 +51,8 @@ class FrameTxReceiptSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "derive its logs, bloom and single status from the frames" taggedAs (UnitTest, ConsensusTest) in {
-    receipt.postTransactionStateHash shouldBe FailureOutcome // a skipped frame
+    // Decided (user, 2026-12-06): 1 iff not reverted as a whole, which an included frame transaction never is.
+    receipt.postTransactionStateHash shouldBe SuccessOutcome // even with a skipped frame
     val ok = FrameTxReceipt(1, payer, Vector(FrameReceipt(1, 1, 0, Seq(log)), FrameReceipt(1, 1, 0, Seq(log, log))))
     ok.postTransactionStateHash shouldBe SuccessOutcome
     ok.logs shouldBe Seq(log, log, log)

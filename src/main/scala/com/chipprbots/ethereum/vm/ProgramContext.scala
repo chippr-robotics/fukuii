@@ -301,5 +301,11 @@ case class ProgramContext[W <: WorldStateProxy[W, S], S <: Storage[S]](
       * import, block building and every call without the override — derives it, as always. Handed to each child frame
       * unchanged.
       */
-    blobBaseFeeOverride: Option[BigInt] = None
+    blobBaseFeeOverride: Option[BigInt] = None,
+    /** EIP-8141: the frame transaction this execution belongs to, with the running frame. `None` on every other
+      * transaction. Handed to each child frame unchanged.
+      */
+    frameTx: Option[FrameTxEnv] = None,
+    /** EIP-8141: the approval context and state-gas attribution records as this call frame starts. */
+    frameJournal: FrameJournal = FrameJournal.Empty
 )

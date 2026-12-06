@@ -36,21 +36,38 @@ already reads byte-exactly, is invalid while off).
 | Networking: eth/69 receipt, eth/68 | `ETHPackets.ReceiptBloomFreeEnc` / `ReceiptBloomEnc` | `FrameTxReceiptSpec` | EIP text | Done; blob sidecar wrapping of type 6 not done |
 | Protocol verifiers (native evaluation) | `vm/ProtocolVerifiers.scala` | `ProtocolVerifiersSpec`: EIP-155 example (secp256k1), go-ethereum P256VERIFY vectors @ 91bc0a9 in low-s form, EthLib leanSPHINCS known answer; negatives | geth vectors, EthLib | Done (library) |
 | leanSPHINCS | `crypto/.../leansphincs/` | `LeanSphincsSpec`: all 26 EthLib verify vectors, key_gen and sign known answers (test-only signer), bit-flip negatives | EthLib f0e41b61, leanVM fa4b4393 | Done |
-| Proof frames, pure context, verifier-address halts, delegation to a verifier | not built | none | — | **Open (T084a part 2)** |
-| Behavior (frame loop, modes, caller/ORIGIN, entry access charge, value) | not built | none | — | **Open (T084)** |
-| Default code | not built | none | — | **Open (T083)** |
-| APPROVE (0xaa) | not built | none | — | **Open (T083)** |
-| TXPARAM, FRAMEDATALOAD, FRAMEDATACOPY, FRAMEPARAM, HASCLAIM (0xb0–0xb4) | not built | none | — | **Open (T083)** |
-| Gas accounting: per-frame pools, state-gas attribution and refills, settlement, block 2D accounting | formulas in `FrameTransactionRules` (intrinsic, floor, max_gas, max_cost, GASPRICE); runtime not built | formulas exercised through the validator | — | **Open (T084)** |
-| Atomic batches | not built | none | — | **Open (T084)** |
-| Blob handling | `blobGas`, `requiredMaxFee`; header blob accounting not wired | none | — | **Open** |
-| Expiry verifier frame | static rules in `staticViolation` | none | — | Static part only |
+| Proof frames, pure context, verifier-address halts, delegation to a verifier | `ledger/FrameTxExecutor.scala` (`proof`); `vm/FrameOpCodes.pureForbids`, checked in `OpCode.execute` and `CallOp.execute`; `VM.call` halts a message call to `0x81a1`..`0x81a3` from Bogotá; `VM.resolveCode` resolves a delegation to a verifier to empty code | `FrameTxExecutionSpec`: secp256k1 claim, a claim over another message, a contract verifier (STOP, STATICCALL to identity) and its halts (ADDRESS, SLOAD, STATICCALL to a non-precompile, REVERT), a precompile or codeless target, a direct call to `0x81a1` | EIP text | Done; no fixture yet |
+| Behavior (frame loop, modes, caller/ORIGIN, entry access charge, value) | `FrameTxExecutor.execute`, reached from `BlockPreparator.executeTransactions` (import and building) and from replays (`executeTransaction`, `StxLedger.simulateTransactionWithTracer`) | `FrameTxExecutionSpec`: self-paying EOA, SENDER before approval, no payer, VERIFY failure | EIP text | Done; no fixture yet |
+| Default code | `FrameTxExecutor.run` (VERIFY natively; SENDER/DEFAULT run the empty code; PROOF invalid) | `FrameTxExecutionSpec` | EIP text | Done |
+| APPROVE (0xaa) | `vm/FrameOpCodes.scala` `APPROVE`, `vm/FrameTx.scala` `FrameApproval` (shared with the default code) | `FrameTxExecutionSpec`: smart account APPROVE(3), a scope outside the flags | EIP text | Done |
+| TXPARAM, FRAMEDATALOAD, FRAMEDATACOPY, FRAMEPARAM, HASCLAIM (0xb0–0xb4) | `vm/FrameOpCodes.scala`, Bogotá table `EvmConfig.BogotaOpCodes` | `FrameTxExecutionSpec` (TXPARAM 0x02/0x0A, HASCLAIM, FRAMEPARAM status; halt outside a frame transaction); `EvmConfigTimestampForkSpec` (table) | EIP text | Done; FRAMEDATALOAD/COPY untested |
+| Gas accounting: per-frame pools, state-gas attribution and refills, settlement, block 2D accounting | the reservoir is `state_gas_left`, a shortfall halts (`ProgramState.cannotFundStateGas`, code deposit in `VM.saveNewContract`); `FrameJournal` holds SSTORE owners and cross-frame refills; settlement in `FrameTxExecutor.settle` | `FrameTxExecutionSpec`: exact settlement and balances, the state pool halting a new slot, a refill lowering an earlier frame's receipt | EIP text | Done; no fixture yet |
+| Atomic batches | `FrameTxExecutor` (snapshot at batch start, unroll, skip) | `FrameTxExecutionSpec` | EIP text | Done |
+| Blob handling | blob fee inside `max_cost` and settlement (`FrameTxExecutor`); BLOBHASH reads the frame transaction's hashes, halts in a proof frame; header `blob_gas_used` not wired | none | — | **Open (B-734)** |
+| Expiry verifier frame | static rules in `staticViolation`; at runtime the deployed contract runs like any other VERIFY target (no native shortcut) | none | — | Static part tested |
 | Mempool | pool refuses type 6 at every fork (`TxAdmission.typeRejection`) | — | — | **Deferred (T088)** |
-| JSON-RPC | type 6, chain id, `max_fee`; derived status | none | — | Partial: no `payer`/frame receipts or frames in JSON |
+| JSON-RPC | type 6, chain id, `max_fee`; single status as decided below; GraphQL r/s/v read 0 | none | — | Partial: no `payer`/frame receipts or frames in JSON, tracers do not see inside frames (B-733) |
 
-## Where the EIP text and others may disagree
+## Decisions
 
-- The receipt's single status is derived by fukuii (success only if every frame succeeded). The EIP leaves this to each
-  interface; go-ethereum's choice was not checked.
+- **Single receipt status** (user, 2026-12-06). The `ReceiptPayload` has no transaction-level status and the EIP leaves a
+  single status to each interface. fukuii's is 1 iff the transaction was not reverted as a whole. A frame transaction
+  that fails as a whole is invalid and never in a block, so every included one reads 1; failed and skipped frames show in
+  their own frame statuses. Revisit against EELS when the `tests-bogota-devnet` fixtures are cut.
+- **GraphQL `r`/`s`/`v`** (user, 2026-12-06). They stay non-null and read 0 for a frame transaction, which has no
+  transaction signature; the schema is unchanged.
+
+## Readings of the EIP text that a fixture must confirm
+
 - No reference client or EELS commit was diffed for this slice: the fixtures for the pin are not cut. The EIP text is
   the authority until `tests-bogota-devnet@v3.0.0` exists.
+- Frame entry to an EIP-7702 delegated account also charges the delegation target's warm/cold access from the frame's
+  `limits.execution` ("the usual delegation access charges ... still apply").
+- A zero-value frame does not debit its caller (ENTRY_POINT need not exist); it touches the target as a zero-value
+  CALL would, so an empty target is removed under EIP-161 when the frame succeeds.
+- "Does not exist under the existence rule of EIP-8037", for APPROVE's sender-account charge and the value frame's
+  account charge, is read as EIP-161 dead (absent or empty), as fukuii's CALL account-creation charge reads it.
+- EIP-7928 recording in a frame transaction: the sender, each frame's resolved target once its entry charge is paid, a
+  contract verifier, the coinbase, and every access the EVM records itself; a native verifier is not recorded.
+- Mode 4 (EIP-7906) never reaches the loop while `eip7906Enabled` is off (the validator refuses it); the loop throws if
+  it does.

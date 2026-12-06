@@ -1,0 +1,307 @@
+package com.chipprbots.ethereum.ledger
+
+import org.apache.pekko.util.ByteString
+
+import org.bouncycastle.util.encoders.Hex
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
+import com.chipprbots.ethereum.crypto.ECDSASignature
+import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.vm.FrameHalt
+import com.chipprbots.ethereum.vm.PrecompiledContracts
+
+/** The EIP-8141 frame loop (EIPs PR-12714 @ 75fa26cc), run whole blocks through the real VM and
+  * [[StdSignedTransactionValidator]]. No reference fixture exists for the pin yet (`tests-bogota-devnet@v3.0.0` is not
+  * cut), so every figure is derived by hand from the EIP text:
+  *
+  *   - entry access: warm 100, cold 3,000 (EIP-8038's COLD_ACCOUNT_ACCESS at Amsterdam);
+  *   - a value frame to an absent account: 120 x 1,530 = 183,600 state gas;
+  *   - a new storage slot: 97,920 state gas; a proof frame is charged its whole `limits.execution`;
+  *   - settlement: `gas_used = max(before_refund - state, floor) + state`, `max_cost = max_gas x (base fee + tip)` when
+  *     the tip fits, and the payer gets `max_cost - gas_used x (base fee + tip)` back.
+  */
+// scalastyle:off magic.number
+class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
+
+  private val preparator =
+    new BlockPreparator(setup.vm, StdSignedTransactionValidator, setup.blockchain, setup.blockchainReader)
+
+  private val bogota: BlockchainConfig =
+    amsterdamConfig.copy(forkTimestamps = amsterdamConfig.forkTimestamps.copy(bogotaTimestamp = Some(400L)))
+  private val header: BlockHeader = amsterdamHeader(50, 500)
+  private val coinbase = Address(header.beneficiary)
+  private val baseFee = BigInt(7)
+
+  private val recipient = Address(Hex.decode("00000000000000000000000000000000000c0ffe"))
+  private val Reverter = Address(Hex.decode("000000000000000000000000000000000000dead"))
+  private val Probe = Address(Hex.decode("0000000000000000000000000000000000000b0b"))
+  private val Initial = BigInt(10).pow(21)
+  private val Smart = Address(Hex.decode("00000000000000000000000000000000005a7a27"))
+  private val Toggle = Address(Hex.decode("0000000000000000000000000000000000070661"))
+  private val Accepting = Address(Hex.decode("000000000000000000000000000000000000acce"))
+
+  private def code(hex: String) = ByteString(Hex.decode(hex))
+
+  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, sender, sig_hash) at 2, FRAMEPARAM(1, status) at 3 and
+    * TXPARAM(sender) at 4.
+    */
+  private val ProbeCode: ByteString = code(
+    "600ab0600155" + "6008b0" + "73" + Hex.toHexString(senderAddress.toArray) + "6181a1b4600255" +
+      "60056001b3600355" + "6002b0600455" + "00"
+  )
+
+  private def withCode(w: InMemoryWorldStateProxy, a: Address, c: ByteString) =
+    w.saveAccount(a, Account(nonce = UInt256(0), balance = UInt256(0), codeHash = CodeHash(kec256(c)))).saveCode(a, c)
+
+  private def world: InMemoryWorldStateProxy =
+    val w = setup.emptyWorld.saveAccount(senderAddress, Account(nonce = UInt256(0), balance = UInt256(Initial)))
+    val smart = withCode(w, Smart, code("60035f5faa")) // APPROVE(0, 0, EXECUTION_AND_PAYMENT)
+      .saveAccount(
+        Smart,
+        Account(nonce = UInt256(0), balance = UInt256(Initial), codeHash = CodeHash(kec256(code("60035f5faa"))))
+      )
+    val toggled = withCode(smart, Toggle, code("5f35600155")) // SSTORE(1, calldata word 0)
+    withCode(withCode(toggled, Reverter, code("5f5ffd")), Probe, ProbeCode)
+
+  private def frame(mode: Long, flags: Long, target: Option[Address], exec: BigInt, state: BigInt, value: BigInt = 0) =
+    Frame(mode, flags, target, exec, state, value, ByteString.empty)
+
+  private val proofPlaceholder =
+    Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.Secp256k1Verifier),
+      10000,
+      0,
+      0,
+      ByteString(new Array[Byte](12)) ++ senderAddress.bytes ++ ByteString(new Array[Byte](32 + 65))
+    )
+  private val selfApprove = frame(Frame.ModeVerify, Frame.ApproveExecutionAndPayment, None, 5000, 200000)
+
+  private def tx(frames: Vector[Frame]) = FrameTransaction(
+    chainId = bogota.chainId.value,
+    frameNonce = FrameNonce.Account(0),
+    sender = senderAddress,
+    frames = frames,
+    maxFee = BigInt(10).pow(15),
+    maxPriorityFeePerGas = 1,
+    blobVersionedHashes = Nil
+  )
+
+  /** Signs the canonical signature hash into the leading proof frame; the hash elides the proof, so it is unchanged. */
+  private def signed(frames: Vector[Frame], over: Option[ByteString] = None): FrameTransaction =
+    val unsigned = tx(frames)
+    val digest = over.getOrElse(FrameTransaction.signatureHash(unsigned))
+    val sig = ECDSASignature.sign(digest.toArray, senderKeyPair)
+    val proof =
+      ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
+        ByteString(UInt256(sig.s).bytes.toArray)
+    val f0 = frames.head.copy(data = frames.head.data.take(64) ++ proof)
+    tx(f0 +: frames.tail)
+
+  private def run(t: FrameTransaction) =
+    preparator.executeTransactions(Seq(SignedTransaction(t)), world, header)(using bogota)
+
+  private def ok(t: FrameTransaction): BlockResult = run(t).fold(e => fail(s"rejected: ${e.reason}"), identity)
+  private def rejected(t: FrameTransaction): String = run(t).fold(_.reason, r => fail(s"executed: $r"))
+  private def only(r: BlockResult): FrameTxReceipt = r.receipts match
+    case Seq(fr: FrameTxReceipt) => fr
+    case other                   => fail(s"receipts: $other")
+
+  "A self-paying EOA frame transaction" should "verify its proof, approve through the default code and settle exactly" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val send = frame(Frame.ModeSender, 0, Some(recipient), 10000, 200000, value = 1)
+    val t = signed(Vector(proofPlaceholder, selfApprove, send))
+    val result = ok(t)
+    val receipt = only(result)
+    receipt.payer shouldBe senderAddress
+    receipt.frames.map(f => (f.status, f.executionGasUsed, f.stateGasUsed)) shouldBe Vector(
+      (1, BigInt(10000), BigInt(0)), // a proof frame is charged its whole limit
+      (1, BigInt(100), BigInt(0)), // the default code: the sender's warm entry access only
+      (1, BigInt(3000), BigInt(183600)) // cold recipient, created by the value
+    )
+    receipt.frames(2).logs.size shouldBe 1 // the EIP-7708 transfer log
+
+    val intrinsic = FrameTransaction.intrinsicGas(t)
+    val gasUsed = intrinsic + 13100 + 183600
+    FrameTransaction.calldataFloorGas(t) should be < (intrinsic + 13100)
+    receipt.cumulativeGasUsed shouldBe gasUsed
+    result.executionGasUsed shouldBe intrinsic + 13100
+    result.stateGasUsed shouldBe BigInt(183600)
+
+    val w = result.worldState
+    w.getAccount(senderAddress).map(_.nonce) shouldBe Some(UInt256(1))
+    // max_cost = max_gas x 8 collected, (max_gas - gas_used) x 8 refunded: the sender pays gas_used x (7 + 1) and 1 wei.
+    w.getBalance(senderAddress).toBigInt shouldBe Initial - gasUsed * (baseFee + 1) - 1
+    w.getBalance(coinbase).toBigInt shouldBe gasUsed // the tip; the base fee is burned
+    w.getBalance(recipient).toBigInt shouldBe BigInt(1)
+  }
+
+  it should "be invalid without the proof the default code requires" taggedAs (UnitTest, ConsensusTest) in {
+    rejected(tx(Vector(selfApprove))) should include("VERIFY frame 0 failed")
+  }
+
+  it should "be invalid when the proof signs another message" taggedAs (UnitTest, ConsensusTest) in {
+    val t = signed(Vector(proofPlaceholder, selfApprove), over = Some(ByteString(kec256("other".getBytes))))
+    rejected(t) should include("proof frame 0: the claim does not hold")
+  }
+
+  it should "be invalid when a SENDER frame runs before execution approval" taggedAs (UnitTest, ConsensusTest) in {
+    val send = frame(Frame.ModeSender, 0, Some(recipient), 10000, 200000, value = 1)
+    rejected(signed(Vector(proofPlaceholder, send, selfApprove))) should include(
+      "SENDER frame before execution approval"
+    )
+  }
+
+  it should "be invalid when no frame approves payment" taggedAs (UnitTest, ConsensusTest) in {
+    val executionOnly = selfApprove.copy(flags = Frame.ApproveExecution)
+    rejected(signed(Vector(proofPlaceholder, executionOnly))) should include("no frame approved payment")
+  }
+
+  "An atomic batch" should "unroll as a whole when one of its frames reverts and skip the rest" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val pay = frame(Frame.ModeSender, Frame.AtomicBatchFlag, Some(recipient), 10000, 200000, value = 1)
+    val revert = frame(Frame.ModeSender, Frame.AtomicBatchFlag, Some(Reverter), 10000, 0)
+    val last = frame(Frame.ModeSender, 0, Some(recipient), 10000, 200000, value = 1)
+    val result = ok(signed(Vector(proofPlaceholder, selfApprove, pay, revert, last)))
+    only(result).frames.drop(2).map(f => (f.status, f.executionGasUsed, f.stateGasUsed, f.logs.size)) shouldBe Vector(
+      (1, BigInt(3000), BigInt(0), 0), // executed: keeps status and execution gas, loses state gas and logs
+      (0, BigInt(3004), BigInt(0), 0), // cold entry + PUSH0 + PUSH0 + REVERT
+      (2, BigInt(0), BigInt(0), 0) // skipped
+    )
+    result.worldState.getAccount(recipient) shouldBe None // the batch's transfer is rolled back
+    result.stateGasUsed shouldBe BigInt(0)
+  }
+
+  "The frame introspection opcodes" should "read the transaction, the frames and the claims" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val probe = frame(Frame.ModeSender, 0, Some(Probe), 100000, 4 * 97920)
+    val t = signed(Vector(proofPlaceholder, selfApprove, probe))
+    val result = ok(t)
+    only(result).frames(2).status shouldBe 1
+    only(result).frames(2).stateGasUsed shouldBe BigInt(4 * 97920)
+    val storage = result.worldState.getStorage(Probe)
+    storage.load(UInt256(1)) shouldBe BigInt(2) // TXPARAM_CURRENT_FRAME_INDEX
+    storage.load(UInt256(2)) shouldBe BigInt(1) // HASCLAIM over the canonical signature hash
+    storage.load(UInt256(3)) shouldBe BigInt(1) // FRAMEPARAM_STATUS of frame 1
+    storage.load(UInt256(4)) shouldBe senderAddress.toUInt256.toBigInt // TXPARAM_SENDER
+  }
+
+  it should "halt the frame when its state pool cannot cover a new slot, never drawing on execution gas" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val probe = frame(Frame.ModeSender, 0, Some(Probe), 100000, 97919)
+    val result = ok(signed(Vector(proofPlaceholder, selfApprove, probe)))
+    val f = only(result).frames(2)
+    (f.status, f.executionGasUsed, f.stateGasUsed) shouldBe (0, BigInt(100000), BigInt(0))
+    result.worldState.getStorage(Probe).load(UInt256(1)) shouldBe BigInt(0)
+  }
+
+  "Outside a frame transaction, a frame opcode" should "halt exceptionally" taggedAs (UnitTest, ConsensusTest) in {
+    val w = withCode(world, recipient, code("5fb000"))
+    val stx = dynamicFeeTx(Some(recipient), value = 0, gasLimit = 100000, config = bogota)
+    val r = preparator.executeTransaction(stx, senderAddress, header, w)(using bogota)
+    r.vmError.collect { case h: FrameHalt => h } shouldBe defined
+    r.gasUsed shouldBe BigInt(100000)
+  }
+
+  "A message call to a protocol verifier" should "halt in the callee, whatever the address holds" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val stx = dynamicFeeTx(Some(FrameTransaction.Secp256k1Verifier), value = 0, gasLimit = 100000, config = bogota)
+    val r = preparator.executeTransaction(stx, senderAddress, header, world)(using bogota)
+    r.vmError.collect { case h: FrameHalt => h } shouldBe defined
+    PrecompiledContracts
+      .getContracts(
+        com.chipprbots.ethereum.vm.EvmConfig.forBlock(header.number.value, header.unixTimestamp, bogota),
+        header
+      )
+      .keySet should not contain FrameTransaction.Secp256k1Verifier
+  }
+
+  "A smart account" should "approve with the APPROVE instruction and pay from its own balance" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val verify = frame(Frame.ModeVerify, Frame.ApproveExecutionAndPayment, None, 5000, 0)
+    val send = frame(Frame.ModeSender, 0, Some(recipient), 10000, 200000, value = 1)
+    val t = tx(Vector(verify, send)).copy(sender = Smart)
+    val result = ok(t)
+    only(result).payer shouldBe Smart
+    only(result).frames.head.executionGasUsed shouldBe BigInt(107) // warm entry 100 + PUSH1 + PUSH0 + PUSH0, APPROVE 0
+    result.worldState.getAccount(Smart).map(_.nonce) shouldBe Some(UInt256(1))
+    result.worldState.getBalance(recipient).toBigInt shouldBe BigInt(1)
+  }
+
+  it should "be invalid when APPROVE asks for a scope the frame's flags do not allow" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val verify = frame(Frame.ModeVerify, Frame.ApprovePayment, None, 5000, 0)
+    rejected(tx(Vector(verify)).copy(sender = Smart)) should include("VERIFY frame 0 failed")
+  }
+
+  "A refill of a slot an earlier frame created" should "lower the earlier frame's state gas, not credit the current pool" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val set = frame(Frame.ModeSender, 0, Some(Toggle), 30000, 97920).copy(data = ByteString(UInt256(1).bytes.toArray))
+    val clear = frame(Frame.ModeSender, 0, Some(Toggle), 30000, 0)
+    val result = ok(signed(Vector(proofPlaceholder, selfApprove, set, clear)))
+    only(result).frames.drop(2).map(f => (f.status, f.executionGasUsed, f.stateGasUsed)) shouldBe Vector(
+      (1, BigInt(15108), BigInt(0)), // cold entry 3,000 + 8 + cold slot 2,100 + write 10,000; its charge refilled later
+      (1, BigInt(208), BigInt(0)) // warm entry 100 + 8 + warm slot 100
+    )
+    result.stateGasUsed shouldBe BigInt(0)
+  }
+
+  "A contract verifier" should "prove a claim in the pure context, which HASCLAIM then sees" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def contractProof(c: String) = Frame(
+      Frame.ModeProof,
+      0,
+      Some(Accepting),
+      50000,
+      0,
+      0,
+      ByteString(UInt256(1).bytes.toArray) ++ ByteString(UInt256(0x22).bytes.toArray) ++ code("beef")
+    ) -> c
+    def attempt(verifierCode: String) =
+      val (p, c) = contractProof(verifierCode)
+      val w = withCode(world, Accepting, code(c))
+      val t = signed(Vector(proofPlaceholder, p, selfApprove))
+      preparator.executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
+    // STOP accepts; a STATICCALL to the identity precompile is allowed.
+    attempt("00").map(r => only(r).frames(1).executionGasUsed) shouldBe Right(BigInt(50000))
+    attempt("5f5f5f5f60045afa5000").map(_ => "ok").left.map(_.reason) shouldBe Right("ok")
+    // ADDRESS, SLOAD and a STATICCALL to an account that is not a precompile halt; so does REVERT.
+    attempt("3000").left.map(_.reason).left.getOrElse("") should include("proof frame 1")
+    attempt("5f5400").isLeft shouldBe true
+    attempt("5f5f5f5f610b0b5afa5000").isLeft shouldBe true
+    attempt("5f5ffd").isLeft shouldBe true
+  }
+
+  "A proof frame" should "be invalid when it targets a precompile or an account without code" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val p = proofPlaceholder.copy(target = Some(Address(4)))
+    rejected(signed(Vector(proofPlaceholder, p, selfApprove))) should include("proof frame 1")
+    val empty = proofPlaceholder.copy(target = Some(recipient))
+    rejected(signed(Vector(proofPlaceholder, empty, selfApprove))) should include("proof frame 1")
+  }
