@@ -303,7 +303,7 @@ GT-2 has zero differences against the `BigInt` oracle (FR-002), and the DC-3 che
 
 - [x] T039 [US1] *(Done 2026-12-01: research.md §B rows 1–3 and the T039 note.)* GT-2 full: 0 differences at ≥ 10⁷ per operation; scoverage 100% of M/domain/UInt256*.scala statements and branches from GT-2, with L07 reaching D6. Record D/research.md §B rows 1–3
   - **RP-2:** the scoverage figure comes from the fast differential suite plus the named rows under `coverage`, not from the 10⁷-case suite, because the Coverage job excludes `DifferentialTest`. It must also show L12 reaching D3's r̂ ≥ 2⁶⁴ stop. The RP-2 rows (the Pin tests note above) are present and green, and E29 and E30 are no longer in `Exclusions`.
-- [ ] T040 [US1] *(User decision 2026-12-05: rows 9 (Mordor 0–10M) and 10 (ETC 0–5.1M) run **once, at S4's tip** (T097), not at every slice. At S1, row 10's resumed run is finished since it was already past 3.39M; row 9 is not run here.)* GT-3 rows 1–10b at S1's tip, per D/quickstart.md §4. [forge] signs ETC and [beacon] ETH; record §B row 13:
+- [ ] T040 [US1] *(User decision 2026-12-05: rows 9 (Mordor 0–10M) and 10 (ETC 0–5.1M) run **once, at S4's tip** (T097), not at every slice. At S1, row 10's resumed run is finished since it was already past 3.39M; row 9 is not run here. Row 6 (the ETC-typed legacy suite) is waived at S1 and runs at S4's tip (user decision 2026-12-06).)* GT-3 rows 1–10b at S1's tip, per D/quickstart.md §4. [forge] signs ETC and [beacon] ETH; record §B row 13:
   - ETH: the `ethereum-tests-nightly`, `eest-amsterdam` and `hive-consensus` dispatches; the Ephemery and P-1 differentials;
   - ETC: the ETC-typed legacy suite, Mordor fixed and from genesis, ETC 0–5.1M, and row 10b.
 - [ ] T041 [US2] GT-4 at S1's tip, D/research.md §B rows 4–8, 7b and 7c. S8 is recorded, not judged. **The release rule** applies until S2 merges: no release, image or deployment from a `staging` commit that has S1 without S2
@@ -487,7 +487,7 @@ tracer snapshots, and arithmetic opcodes with no per-opcode word allocation (FR-
 
 ### Exit gate
 
-- [ ] T097 [US1] The memory differential, full: 0 differences over ≥ 10⁶ sequences plus M01–M15. The UInt256 suites are green, and S0's pins unchanged (the trace goldens with memory capture). GT-3 rows 1–10b, **including rows 9 (Mordor 0–10M) and 10 (ETC 0–5.1M), run here once for S1–S4's combined code** (user decision 2026-12-05). **No release carrying spec 021 is cut before rows 9 and 10 pass here**; [forge] and [beacon] sign. Record D/research.md §B rows 13–14
+- [ ] T097 [US1] The memory differential, full: 0 differences over ≥ 10⁶ sequences plus M01–M15. The UInt256 suites are green, and S0's pins unchanged (the trace goldens with memory capture). GT-3 rows 1–10b, **including rows 9 (Mordor 0–10M) and 10 (ETC 0–5.1M), and row 6 (the legacy suite with `FUKUII_LEGACY_TESTS_NETWORK_TYPE=ETC`, A and B with identical failure reports), run here once for S1–S4's combined code** (user decision 2026-12-05). **No release carrying spec 021 is cut before rows 9 and 10 pass here**; [forge] and [beacon] sign. Record D/research.md §B rows 13–14
 - [ ] T098 [US2] M07 and M08 pass under 512 MB, and M15 (c)'s allocated bytes per CALL do not depend on the input size; a dependence fails S4. **S8 re-judged** at S4's tip. GT-4: §B rows 4, 6, 12, 15 and 16
 - [ ] T099 S4 exit: `testEssential` once and `sbt formatCheck` green; the PR merged
 
