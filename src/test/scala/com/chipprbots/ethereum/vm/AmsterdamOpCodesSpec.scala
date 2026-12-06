@@ -31,9 +31,9 @@ class AmsterdamOpCodesSpec extends AnyFlatSpec with Matchers:
     .BerlinConfigBuilder(blockchainConfig)
     .copy(
       opCodeList = EvmConfig.AmsterdamOpCodes,
-      feeSchedule = new FeeSchedule.AmsterdamFeeSchedule,
-      amsterdamEnabled = true
+      feeSchedule = new FeeSchedule.AmsterdamFeeSchedule
     )
+    .withAmsterdamEips
   private val osaka: EvmConfig = EvmConfig
     .BerlinConfigBuilder(blockchainConfig)
     .copy(opCodeList = EvmConfig.OsakaOpCodes, feeSchedule = new FeeSchedule.OsakaFeeSchedule)

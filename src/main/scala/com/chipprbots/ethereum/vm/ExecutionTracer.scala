@@ -67,6 +67,14 @@ trait ExecutionTracer:
     */
   def onStepStart[W <: WorldStateProxy[W, S], S <: Storage[S]](opCode: OpCode, state: ProgramState[W, S]): Unit = ()
 
+  /** Called when the byte at the frame's pc is not an opcode in the fork's table, with the state it halts: the frame
+    * ends with `InvalidOpCode(code)` and neither `onStepStart` nor `onStep` fires. go-ethereum fills every unassigned
+    * slot of a fork's jump table with `opUndefined` (core/vm/jump_table.go), so its interpreter calls `OnOpcode` for
+    * the step (cost 0, no error) and then `OnFault` with the `ErrInvalidOpCode` that `opUndefined` returns
+    * (core/vm/interpreter.go execTraced): a tracer sees that step (B-615, B-690).
+    */
+  def onUndefinedOpcode[W <: WorldStateProxy[W, S], S <: Storage[S]](code: Byte, state: ProgramState[W, S]): Unit = ()
+
   /** Called after each opcode execution in the VM exec loop. Corresponds to Besu's tracePostExecution. prevState gives
     * the pre-execution view of everything but the memory; its stack is a snapshot the tracer may keep. nextState's
     * stack is live and valid only during the call. Both states' memory is the live post-step buffer: read
@@ -89,16 +97,19 @@ trait ExecutionTracer:
   /** Called when entering an internal CALL/CALLCODE/DELEGATECALL/STATICCALL/CREATE/CREATE2. Only fires for internal
     * sub-calls (callDepth > 0), not the top-level transaction. Corresponds to Besu's traceContextEnter.
     *
+    * The arguments are go-ethereum's `captureBegin` ones (core/vm/evm.go Call, CallCode, DelegateCall, StaticCall,
+    * create).
+    *
     * @param opCode
-    *   the opcode name: "CALL", "STATICCALL", "DELEGATECALL", "CALLCODE", "CREATE", "CREATE2"
+    *   the opcode that opened the frame: "CALL", "STATICCALL", "DELEGATECALL", "CALLCODE", "CREATE", "CREATE2"
     * @param from
-    *   calling address
+    *   the calling frame's address (a DELEGATECALL's too, not the `msg.sender` it forwards)
     * @param to
-    *   called address (for CREATE/CREATE2, the newly computed address)
+    *   called address (for CREATE/CREATE2, the address it creates, worked out whether or not the creation can start)
     * @param gas
     *   gas allocated to the sub-call
     * @param value
-    *   ETH value transferred
+    *   ETH value transferred (a DELEGATECALL's is the calling frame's value, which it inherits; a STATICCALL's is 0)
     * @param input
     *   call data or init code. Call data may be a view of the caller's memory, valid during this call only: a tracer
     *   that keeps it takes a copy (memory rule 3 above). The VM makes none for tracers, so a `debug_trace*` of a CALL

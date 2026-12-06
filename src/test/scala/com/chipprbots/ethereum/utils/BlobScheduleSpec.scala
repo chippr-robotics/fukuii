@@ -91,12 +91,16 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
     hoodi.blobParamsAt(Timestamp(1761677592L)) shouldBe Some(BlobParams(6, 9, BigInt(5007716))) // Osaka inherits
     hoodi.blobParamsAt(Timestamp(1762365720L)) shouldBe Some(BlobParams(10, 15, BigInt(8346193))) // BPO1
     hoodi.blobParamsAt(Timestamp(1762955544L)) shouldBe Some(BlobParams(14, 21, BigInt(11684671))) // BPO2
+    hoodi.blobParamsAt(Timestamp(1797361944L)) shouldBe Some(BlobParams(14, 21, BigInt(11684671))) // Amsterdam inherits
   }
 
   "the shipped hive chain conf" should "resolve to the pre-#1637 values under any fork schedule hive can set" taggedAs (
     UnitTest
   ) in {
-    val raw = shippedRoot.getConfig("fukuii.blockchains.hive")
+    // London and Shanghai at genesis: go-ethereum CheckConfigForkOrder requires both before any later fork (B-705).
+    val raw = HiveForkShapes
+      .preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive"))
+      .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
     shippedChain("hive").blobSchedule shouldBe BlobSchedule.GethDefaults
     // All at genesis, staggered, and the rpc-compat fixture's own schedule.
     val schedules = Seq(
@@ -121,8 +125,10 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
 
   it should "take each value from the -D overrides hive/fukuii/fukuii.sh passes, as strings" taggedAs (UnitTest) in {
     val c = BlockchainConfig.fromRawConfig(
-      shippedRoot
-        .getConfig("fukuii.blockchains.hive")
+      HiveForkShapes
+        .preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive"))
+        .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
+        .withValue("shanghai-timestamp", ConfigValueFactory.fromAnyRef(0L))
         .withValue("cancun-timestamp", ConfigValueFactory.fromAnyRef(0L))
         .withValue("bpo1-timestamp", ConfigValueFactory.fromAnyRef(100L))
         .withValue("blob-schedule.bpo1.target", ConfigValueFactory.fromAnyRef("8"))
@@ -147,7 +153,12 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
 
   // --- validation ---------------------------------------------------------------------------------------------
 
-  private val base: TypesafeConfig = shippedRoot.getConfig("fukuii.blockchains.hive")
+  // London and Shanghai at genesis, as every hive shape with a blob fork has them: go-ethereum CheckConfigForkOrder
+  // refuses a later fork without both (B-705).
+  private val base: TypesafeConfig = HiveForkShapes
+    .preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive"))
+    .withValue("london-block-number", ConfigValueFactory.fromAnyRef("0"))
+    .withValue("shanghai-timestamp", ConfigValueFactory.fromAnyRef(0L))
 
   private def load(hocon: String): BlockchainConfig =
     BlockchainConfig.fromRawConfig(
@@ -269,6 +280,25 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
     )
     glam.blobParamsAt(Timestamp(19L)) shouldBe Some(BlobParams.Bpo2)
     glam.blobParamsAt(Timestamp(20L)) shouldBe Some(BlobParams.Bpo3)
+  }
+
+  // Spec 032 slice 7: Bogotá sits between Amsterdam and BPO3 in go-ethereum's CheckConfigForkOrder (params/config.go,
+  // master 91bc0a9) and, like every named fork, has no blob entry of its own.
+  it should "order Bogota after Amsterdam and before BPO3, inheriting BPO2's entry" taggedAs (UnitTest) in {
+    val hegota = load(
+      eestSchedule + "amsterdam-timestamp = 10\nbogota-timestamp = 15\nbpo3-timestamp = 20\n" +
+        "blob-schedule.bogota { target = 14, max = 21, base-fee-update-fraction = 11684671 }"
+    )
+    hegota.blobParamsAt(Timestamp(15L)) shouldBe Some(BlobParams.Bpo2)
+    hegota.blobParamsAt(Timestamp(20L)) shouldBe Some(BlobParams.Bpo3)
+    failure(eestSchedule + "amsterdam-timestamp = 20\nbogota-timestamp = 10") should
+      include("amsterdam-timestamp (20) is after bogota-timestamp (10)")
+    failure(eestSchedule + "amsterdam-timestamp = 10\nbogota-timestamp = 30\nbpo3-timestamp = 20") should
+      include("bogota-timestamp (30) is after bpo3-timestamp (20)")
+    failure(
+      eestSchedule + "amsterdam-timestamp = 10\nbogota-timestamp = 15\n" +
+        "blob-schedule.bogota { target = 21, max = 32, base-fee-update-fraction = 20609697 }"
+    ) should include("bogota declares")
   }
 
   "a code-built schedule" should "fall back to the previous entry for a BPO fork it has no entry for" taggedAs (

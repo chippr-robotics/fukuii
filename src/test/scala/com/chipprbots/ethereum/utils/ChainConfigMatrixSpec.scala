@@ -71,6 +71,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
         ft.pragueTimestamp shouldBe None
         ft.osakaTimestamp shouldBe None
         ft.amsterdamTimestamp shouldBe None
+        ft.bogotaTimestamp shouldBe None
         ft.bpo1Timestamp shouldBe None
         ft.bpo2Timestamp shouldBe None
       }
@@ -101,6 +102,12 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     // 2026-10-06 13:53:36 UTC, Gloas epoch 353024: eth-clients/sepolia metadata/genesis.json `amsterdamTime`,
     // go-ethereum params.SepoliaChainConfig, the EIP-7773 activation table.
     shippedChain("sepolia").forkTimestamps.amsterdamTimestamp shouldBe Some(1791294816L)
+  }
+
+  it should "declare Amsterdam on Hoodi at exactly its published activation" taggedAs (UnitTest) in {
+    // 2026-12-15 19:12:24 UTC, Gloas epoch 143616: eth-clients/hoodi metadata/genesis.json `amsterdamTime`,
+    // go-ethereum v1.17.11 params/chainspecs/hoodi.json, Besu 26.11.3 hoodi.json (B-691).
+    shippedChain("hoodi").forkTimestamps.amsterdamTimestamp shouldBe Some(1797361944L)
   }
 
   it should "declare Amsterdam on Platåberget at exactly its published activation" taggedAs (UnitTest) in {
@@ -135,6 +142,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
           ft.pragueTimestamp,
           ft.osakaTimestamp,
           ft.amsterdamTimestamp,
+          ft.bogotaTimestamp,
           ft.bpo1Timestamp,
           ft.bpo2Timestamp
         )
@@ -203,29 +211,245 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     parsed.isAmsterdamTimestamp(Timestamp(360L)) shouldBe true
   }
 
-  // ── Olympia stays unscheduled (user directive, 2026-09-27) ──────────────────
+  // ── Bogotá stays dormant (spec 032 FR-012, slice 7) ──────────────────────────
   //
-  // Olympia must not activate on any chain until a confirmed test block number exists. The ETC-family
-  // configs carry the unscheduled sentinel 10^18, the value ForkId.gatherBlockForks recognises and
-  // advertises as the pending Olympia fork. Scheduling Olympia anywhere means changing these assertions
-  // on purpose, not just editing a config.
+  // Hegotá's execution-layer fork has no scope decision and no testnet date, so no shipped chain may set it: a node
+  // that did would fork off its chain at that timestamp with Amsterdam's rules where peers run Hegotá's.
 
-  private val OlympiaUnscheduled: BigInt = BigInt("1000000000000000000")
+  "every shipped chain config" should "leave bogota-timestamp unset (FR-012: dormant)" taggedAs (UnitTest) in {
+    shippedChainNames should not be empty
+    shippedChainNames.foreach { name =>
+      withClue(s"$name-chain.conf declared a Bogota activation timestamp: ") {
+        shippedChain(name).forkTimestamps.bogotaTimestamp shouldBe None
+        shippedChain(name).isBogotaTimestamp(Timestamp(Long.MaxValue)) shouldBe false
+      }
+    }
+  }
 
-  "the ETC-family shipped chain configs" should "leave Olympia unscheduled" taggedAs (UnitTest) in {
+  // The positive control, as for Amsterdam: the assertion above would pass if the key were never read.
+  "the Bogota reader" should "parse bogota-timestamp after Amsterdam" taggedAs (UnitTest) in {
+    val sepolia = shippedRoot.getConfig("fukuii.blockchains.sepolia")
+    val withBogota = ConfigFactory.parseString("bogota-timestamp = 1800000000").withFallback(sepolia)
+    val parsed = BlockchainConfig.fromRawConfig(withBogota)
+    parsed.forkTimestamps.bogotaTimestamp shouldBe Some(1800000000L)
+    parsed.isBogotaTimestamp(Timestamp(1799999999L)) shouldBe false
+    parsed.isBogotaTimestamp(Timestamp(1800000000L)) shouldBe true
+    parsed.isAmsterdamTimestamp(Timestamp(1800000000L)) shouldBe true
+  }
+
+  it should "refuse bogota-timestamp on a chain without amsterdam-timestamp" taggedAs (UnitTest) in {
+    val eth = shippedRoot.getConfig("fukuii.blockchains.eth") // mainnet: Amsterdam not scheduled
+    val withBogota = ConfigFactory.parseString("bogota-timestamp = 1800000000").withFallback(eth)
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(withBogota)).getMessage should include(
+      "declared without amsterdam-timestamp"
+    )
+  }
+
+  it should "refuse Bogota before Amsterdam, or after BPO3 (go-ethereum's fork order)" taggedAs (UnitTest) in {
+    val sepolia = shippedRoot.getConfig("fukuii.blockchains.sepolia") // amsterdam-timestamp = 1791294816
+    val early = ConfigFactory.parseString("bogota-timestamp = 1791294815").withFallback(sepolia)
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(early)).getMessage should include(
+      "amsterdam-timestamp (1791294816) is after bogota-timestamp"
+    )
+    val afterBpo3 = ConfigFactory
+      .parseString("""bogota-timestamp = 1800000600
+                     |bpo3-timestamp = 1800000000
+                     |blob-schedule.bpo3 { target = 21, max = 32, base-fee-update-fraction = 20609697 }""".stripMargin)
+      .withFallback(sepolia)
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(afterBpo3)).getMessage should include(
+      "bogota-timestamp (1800000600) is after bpo3-timestamp"
+    )
+  }
+
+  // ── ETH fork order (B-705): go-ethereum CheckConfigForkOrder, params/config.go v1.17.11 ─────────────
+  //
+  // London and Shanghai are non-optional; Cancun onwards are optional and skipped when undeclared; the declared
+  // timestamps are ordered. ETH-family chains only.
+
+  private def ethForkOrder(hocon: String): TypesafeConfig =
+    ConfigFactory
+      .parseString(hocon)
+      .withFallback(HiveForkShapes.preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive")))
+
+  private def refusedForkOrder(c: TypesafeConfig): String =
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(c)).getMessage
+
+  "the ETH fork order check" should "accept Osaka without Cancun and Prague, as go-ethereum does (hive)" taggedAs (
+    UnitTest
+  ) in {
+    val parsed = BlockchainConfig.fromRawConfig(
+      ethForkOrder("london-block-number = 0\nshanghai-timestamp = 0\nosaka-timestamp = 0")
+    )
+    parsed.forkTimestamps.osakaTimestamp shouldBe Some(0L)
+    parsed.forkTimestamps.pragueTimestamp shouldBe None
+    // Equal timestamps are in order (go-ethereum compares with >).
+    BlockchainConfig
+      .fromRawConfig(
+        ethForkOrder(
+          "london-block-number = 0\nshanghai-timestamp = 0\ncancun-timestamp = 0\nprague-timestamp = 15\n" +
+            "osaka-timestamp = 15"
+        )
+      )
+      .forkTimestamps
+      .osakaTimestamp shouldBe Some(15L)
+  }
+
+  it should "refuse a timestamp fork without Shanghai" taggedAs (UnitTest) in {
+    refusedForkOrder(ethForkOrder("london-block-number = 0\nosaka-timestamp = 0")) should include(
+      "shanghai-timestamp is not scheduled, but osaka-timestamp is scheduled at timestamp 0"
+    )
+    refusedForkOrder(ethForkOrder("london-block-number = 0\ncancun-timestamp = 5")) should include(
+      "shanghai-timestamp is not scheduled, but cancun-timestamp is scheduled at timestamp 5"
+    )
+  }
+
+  it should "refuse Shanghai without London" taggedAs (UnitTest) in {
+    refusedForkOrder(ethForkOrder("shanghai-timestamp = 0")) should include(
+      "london-block-number is not scheduled, but shanghai-timestamp is scheduled at timestamp 0"
+    )
+  }
+
+  it should "refuse declared timestamp forks out of order" taggedAs (UnitTest) in {
+    val sepolia = shippedRoot.getConfig("fukuii.blockchains.sepolia")
+    refusedForkOrder(ConfigFactory.parseString("shanghai-timestamp = 1706655073").withFallback(sepolia)) should
+      include("shanghai-timestamp (1706655073) is after cancun-timestamp (1706655072)")
+    refusedForkOrder(ConfigFactory.parseString("osaka-timestamp = 1741159775").withFallback(sepolia)) should
+      include("prague-timestamp (1741159776) is after osaka-timestamp (1741159775)")
+    // A skipped fork does not break the chain: Prague is compared with Shanghai when Cancun is absent.
+    refusedForkOrder(
+      ethForkOrder("london-block-number = 0\nshanghai-timestamp = 20\nprague-timestamp = 10")
+    ) should include("shanghai-timestamp (20) is after prague-timestamp (10)")
+  }
+
+  it should "load every shipped ETH-type chain config" taggedAs (UnitTest) in {
+    val ethChains = shippedChainNames.filter(name => shippedChain(name).networkType == NetworkType.ETH)
+    (ethChains should contain).allOf("eth", "sepolia", "hoodi", "plataberget", "hive")
+  }
+
+  // ── ETH fork order before London (B-720): go-ethereum CheckConfigForkOrder, params/config.go v1.16.4 ─────────
+  //
+  // homestead, dao (optional), eip150, eip155, eip158 (fukuii's eip161), byzantium, constantinople, petersburg,
+  // istanbul, muir glacier (optional), berlin, london, arrow and gray glacier and the merge netsplit (optional). A
+  // block at or above 10^18 is not scheduled. ETH-family chains only.
+
+  /** Mainnet's conf with `hocon` over it. */
+  private def mainnetWith(hocon: String): TypesafeConfig =
+    ConfigFactory.parseString(hocon).withFallback(shippedRoot.getConfig("fukuii.blockchains.eth"))
+
+  it should "load the ETH-type confs outside the shipped set: both Ephemery fixtures and a hive London-and-later shape" taggedAs (
+    UnitTest
+  ) in {
+    Seq(164, 165).foreach { n =>
+      val conf = ConfigFactory.parseResources(s"ephemery/ephemery-$n/ephemery-chain.conf")
+      withClue(s"ephemery-$n: ") {
+        BlockchainConfig.fromRawConfig(conf).networkType shouldBe NetworkType.ETH
+      }
+    }
+    // hive's shapes: every fork up to London at genesis, then the timestamp forks a test turns on
+    BlockchainConfig
+      .fromRawConfig(ethForkOrder("london-block-number = 0\nshanghai-timestamp = 0\ncancun-timestamp = 0"))
+      .forkBlockNumbers
+      .berlinBlockNumber shouldBe BigInt(0)
+  }
+
+  it should "refuse a block fork before London that is not scheduled while a later one is" taggedAs (UnitTest) in {
+    refusedForkOrder(mainnetWith("berlin-block-number = \"1000000000000000000\"")) should include(
+      "berlin-block-number is not scheduled, but london-block-number is scheduled at block 12965000"
+    )
+    refusedForkOrder(mainnetWith("eip161-block-number = \"1000000000000000000\"")) should include(
+      "eip161-block-number is not scheduled, but byzantium-block-number is scheduled at block 4370000"
+    )
+    refusedForkOrder(mainnetWith("homestead-block-number = \"1000000000000000000\"")) should include(
+      "homestead-block-number is not scheduled, but dao.fork-block-number is scheduled at block 1920000"
+    )
+  }
+
+  it should "refuse block forks out of go-ethereum's order" taggedAs (UnitTest) in {
+    refusedForkOrder(mainnetWith("constantinople-block-number = 4000000")) should include(
+      "byzantium-block-number (4370000) is after constantinople-block-number (4000000)"
+    )
+    // The DAO fork, optional, is still ordered between Homestead and EIP-150 when it is set.
+    refusedForkOrder(mainnetWith("dao.fork-block-number = 2500000")) should include(
+      "dao.fork-block-number (2500000) is after eip150-block-number (2463000)"
+    )
+    // London's successors: an optional fork that is set is ordered too.
+    refusedForkOrder(mainnetWith("arrow-glacier-block-number = 12000000")) should include(
+      "london-block-number (12965000) is after arrow-glacier-block-number (12000000)"
+    )
+  }
+
+  it should "skip the optional forks before London when they are not scheduled" taggedAs (UnitTest) in {
+    val skipped = BlockchainConfig.fromRawConfig(
+      mainnetWith(
+        "muir-glacier-block-number = \"1000000000000000000\"\narrow-glacier-block-number = \"1000000000000000000\"\n" +
+          "gray-glacier-block-number = \"1000000000000000000\"\ndao = null"
+      )
+    )
+    skipped.forkBlockNumbers.muirGlacierBlockNumber shouldBe BigInt("1000000000000000000")
+    skipped.daoForkConfig shouldBe None
+    // Equal blocks are in order (go-ethereum compares with >): Constantinople and Petersburg share 7280000 on mainnet.
+    shippedChain("eth").forkBlockNumbers.petersburgBlockNumber shouldBe BigInt(7_280_000)
+  }
+
+  it should "not apply go-ethereum's order to an ETC chain, whose ladder is its own" taggedAs (UnitTest) in {
+    // Gorgoroth runs Byzantium at 0 with EIP-158 (fukuii's eip161) never: go-ethereum's order would refuse it.
+    val gorgoroth = shippedChain("gorgoroth")
+    gorgoroth.networkType shouldBe NetworkType.ETC
+    gorgoroth.forkBlockNumbers.eip161BlockNumber shouldBe BigInt("1000000000000000000")
+    gorgoroth.forkBlockNumbers.byzantiumBlockNumber shouldBe BigInt(0)
+    // ETC mainnet: Homestead after a never EIP-158, Atlantis and later by their own keys.
+    shippedChain("etc").forkBlockNumbers.eip161BlockNumber shouldBe BigInt("1000000000000000000")
+    // The same block shape on an ETH chain is refused.
+    refusedForkOrder(
+      ConfigFactory
+        .parseString("network-type = \"eth\"\nlondon-block-number = \"1000000000000000000\"")
+        .withFallback(shippedRoot.getConfig("fukuii.blockchains.gorgoroth"))
+    ) should include("eip161-block-number is not scheduled, but byzantium-block-number is scheduled at block 0")
+  }
+
+  "the shipped testmode conf (retesteth)" should "load its test chain as an ETH-family chain (B-707)" taggedAs (
+    UnitTest
+  ) in {
+    // testmode.conf's own keys over the shipped chains, as its `include "app.conf"` lays them at runtime (the include
+    // is dropped: from the test classpath it does not reach the shipped blockchains.conf).
+    val own = scala.io.Source.fromResource("conf/testmode.conf").mkString.replaceAll("""(?m)^\s*include\s+.*$""", "")
+    val testmode = ConfigFactory.parseString(own).withFallback(shippedRoot).resolve()
+    testmode.getBoolean("fukuii.testmode") shouldBe true
+    val chain = BlockchainConfig.fromRawConfig(testmode.getConfig("fukuii.blockchains.test"))
+    chain.networkType shouldBe NetworkType.ETH
+    chain.chainId.value shouldBe BigInt(1)
+    chain.forkTimestamps shouldBe ForkTimestamps()
+    chain.forkBlockNumbers.londonBlockNumber shouldBe BigInt(Long.MaxValue)
+  }
+
+  // ── Nothing after Spiral scheduled (user directive, 2026-09-27; spec 032 slice 6) ──────────────────
+  //
+  // No ETC fork after Spiral may activate on a shipped chain until a confirmed test block number exists. Until slice 6
+  // that was the Olympia bundle, at the unscheduled sentinel 10^18; it is retired, and its key is gone from every
+  // ETC-family conf (refused at load unless absent or 10^18). Its successors are Bastion, Olympia Zero and Frames.
+  // Scheduling one anywhere means changing these assertions on purpose, not just editing a config.
+
+  private val NotScheduled: BigInt = BigInt("1000000000000000000")
+
+  "the ETC-family shipped chain configs" should "schedule no fork after Spiral and drop olympia-block-number" taggedAs (
+    UnitTest
+  ) in {
     EtcFamilyChains.foreach { name =>
-      withClue(s"$name-chain.conf schedules Olympia: ") {
-        shippedChain(name).forkBlockNumbers.olympiaBlockNumber shouldBe OlympiaUnscheduled
+      withClue(s"$name-chain.conf schedules a fork after Spiral: ") {
+        shippedChain(name).etcForkSchedule.isEmpty shouldBe true
+      }
+      withClue(s"$name-chain.conf still sets olympia-block-number: ") {
+        shippedRoot.getConfig(s"fukuii.blockchains.$name").hasPath(BlockchainConfig.OlympiaKey) shouldBe false
       }
     }
   }
 
   it should "keep the MESS reactivation window unscheduled with it" taggedAs (UnitTest) in {
-    // Olympia reopens ECIP-1100 MESS. etc and mordor declare ecbp1100-reactivate-block-number;
-    // gorgoroth declares none, so the reader falls back to olympia-block-number.
+    // Each declares ecbp1100-reactivate-block-number at 10^18 (gorgoroth since spec 032 slice 4, which dropped the
+    // reader's fallback to olympia-block-number: no fork reactivates MESS, Q3).
     EtcFamilyChains.foreach { name =>
-      withClue(s"$name-chain.conf reopens MESS while Olympia is unscheduled: ") {
-        shippedChain(name).messConfig.reactivationBlock shouldBe Some(OlympiaUnscheduled)
+      withClue(s"$name-chain.conf reopens MESS: ") {
+        shippedChain(name).messConfig.reactivationBlock shouldBe Some(NotScheduled)
       }
     }
   }
@@ -245,12 +469,19 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     ConfigFactory.parseResources("conf/gorgoroth.conf").getString("fukuii.mining.protocol") shouldBe "pow"
   }
 
-  "the enterprise network template" should "leave Olympia unscheduled" taggedAs (UnitTest) in {
+  "the enterprise network template" should "schedule no fork after Spiral and set no olympia-block-number" taggedAs (
+    UnitTest
+  ) in {
     // conf/enterprise-template.conf is the ETC-type starting point for private networks; it set
-    // Olympia at genesis until the deferral. Read at the HOCON level: the template declares no
-    // eip106-block-number, so BlockchainConfig.fromRawConfig cannot read its chain as shipped.
+    // Olympia at genesis until the deferral, and at 10^18 until spec 032 slice 6 retired the key on ETC. Read at the
+    // HOCON level: the template declares no eip106-block-number, so BlockchainConfig.fromRawConfig cannot read its
+    // chain as shipped.
     val template = ConfigFactory.parseResources("conf/enterprise-template.conf").resolve()
     template.getString("fukuii.blockchains.network") shouldBe "enterprise-network"
-    BigInt(template.getString("fukuii.blockchains.enterprise-network.olympia-block-number")) shouldBe
-      OlympiaUnscheduled
+    val chain = template.getConfig("fukuii.blockchains.enterprise-network")
+    chain.hasPath(BlockchainConfig.OlympiaKey) shouldBe false
+    Seq("bastion", "olympia-zero", "frames").foreach { fork =>
+      chain.hasPath(s"$fork-block-number") shouldBe false
+      chain.hasPath(s"$fork-timestamp") shouldBe false
+    }
   }

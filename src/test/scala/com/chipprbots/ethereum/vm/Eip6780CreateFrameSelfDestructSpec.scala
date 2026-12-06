@@ -18,7 +18,7 @@ import Fixtures.blockchainConfig
 /** EIP-6780 regression: SELFDESTRUCT executed *inside the initcode of the CREATE that made the account* must still
   * delete the account, because the account was created in this transaction.
   *
-  * Why this is not covered by OlympiaSelfDestructSpec: that spec hand-builds `originalWorld` and never routes through
+  * Why this is not covered by BastionSelfDestructSpec: that spec hand-builds `originalWorld` and never routes through
   * `VM.create`. `VM.create` replaces the frame's `originalWorld` with `originalWorld.initialiseAccount(contractAddr)`
   * (needed for EIP-1283/2200 original-value lookups), which makes the new address *exist* in `originalWorld`. The
   * EIP-6780 predicate `!state.originalWorld.accountExists(ownAddress)` then reads false and the account survives.
@@ -31,11 +31,11 @@ import Fixtures.blockchainConfig
   */
 class Eip6780CreateFrameSelfDestructSpec extends AnyWordSpec with Matchers:
 
-  private val configEip6780: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  private val configEip6780: EvmConfig = Fixtures.bastionConfig
   private val configPre6780: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
 
   private val header: BlockHeader =
-    BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.OlympiaBlockNumber))
+    BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber))
 
   private val creator: Address = Address(0xca11)
   private val beneficiary: Address = Address(0xface)
@@ -70,7 +70,7 @@ class Eip6780CreateFrameSelfDestructSpec extends AnyWordSpec with Matchers:
 
   "SELFDESTRUCT inside the creating frame's initcode" when {
 
-    "EIP-6780 is enabled (ETH Cancun / ETC Olympia)" should {
+    "EIP-6780 is enabled (ETH Cancun / ETC Bastion)" should {
 
       "mark the freshly created account for deletion" taggedAs (UnitTest, VMTest, ConsensusTest) in {
         val expectedAddr = world.createAddress(creator)
@@ -160,7 +160,7 @@ class Eip6780CreateFrameSelfDestructSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "EIP-6780 is disabled (pre-Cancun / pre-Olympia)" should {
+    "EIP-6780 is disabled (pre-Cancun / pre-Bastion)" should {
       "still delete the created account (unconditional SELFDESTRUCT)" taggedAs (UnitTest, VMTest, ConsensusTest) in {
         val expectedAddr = world.createAddress(creator)
         val result = new VM[MockWorldState, MockStorage].run(createContext(configPre6780))

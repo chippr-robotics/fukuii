@@ -81,8 +81,10 @@ import com.chipprbots.ethereum.utils.FunctorOps.*
 
 object BlockImporter:
 
-  private val rewindLog =
-    org.slf4j.LoggerFactory.getLogger("com.chipprbots.ethereum.blockchain.sync.regular.BlockImporter")
+  /** The importer's logger name, the one logback.xml configures. */
+  val LoggerName: String = "com.chipprbots.ethereum.blockchain.sync.regular.BlockImporter"
+
+  private val rewindLog = org.slf4j.LoggerFactory.getLogger(LoggerName)
 
   /** How many fetched nodes in a row the position store may decline before the fetch is taken as exhausted. A decline
     * is the anchor moving under the fetch, or another node sitting at the position (spec 018 data-model 7.5); the
@@ -626,7 +628,10 @@ final private class BlockImporterLogic(
 
   given runtime: IORuntime = IORuntime.global
 
-  private val log: LoggingAdapter = Logging(ctx.system.classicSystem, classOf[BlockImporterImpl])
+  // The classic actor's logger name, which logback.xml configures (INFO). The Typed migration named it after an anchor
+  // class, `BlockImporterImpl`, which logback files under `sync.regular` (ERROR): every warning of the importer was lost
+  // (spec 031 Phase 0, D-2).
+  private val log: LoggingAdapter = Logging(ctx.system.classicSystem, BlockImporter.LoggerName)
   private val selfRef = ctx.self
 
   private val branchResolverAdapter: TypedActorRef[FastSyncBranchResolverActor.BranchResolverResponse] =
@@ -3245,6 +3250,3 @@ final private class BlockImporterLogic(
     )
 
   private def bestKnownBlockNumber: BigInt = blockchainReader.getBestBlockNumber
-
-// Logger name anchor — never instantiated
-final private class BlockImporterImpl

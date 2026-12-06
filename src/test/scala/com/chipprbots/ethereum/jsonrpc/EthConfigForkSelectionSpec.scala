@@ -109,21 +109,93 @@ class EthConfigForkSelectionSpec
     response.current.value.activationTime shouldBe Some(480L)
     response.current.value.blobSchedule.value shouldBe BlobScheduleConfig(BigInt(6), BigInt(9), BigInt(5007716))
 
+  // B-703 (spec 032 slice 2): before the first timestamp fork go-ethereum's `Config` has no current fork
+  // (`LatestFork` is Paris, `Timestamp(Paris)` is nil), and still names the scheduled ones. fukuii used to fall back to
+  // the block-numbered schedule and answer London with Olympia's precompiles and EIP-2935 contract.
+  it should "report current as null before Shanghai, with the scheduled forks as next and last" in (new TestSetup:
+    override def headTime: Long = 300L // before shanghai (390)
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response.current shouldBe None
+    response.next.value.activationTime shouldBe Some(390L)
+    response.next.value.precompiles.keySet should not contain "KZG_POINT_EVALUATION"
+    response.next.value.systemContracts shouldBe empty
+    response.last.value.activationTime shouldBe Some(540L)
+  )
+
+  // A head timestamp of 0 is data (hive's genesis-at-0 chains, mainnet's genesis), and go-ethereum's `Config` reads
+  // `CurrentHeader().Time` as it is. fukuii used to substitute wall-clock time for 0, which put every scheduled fork in
+  // the past and answered the last one as current on a pre-Shanghai head.
+  it should "read a head timestamp of 0 as-is: current null before Shanghai" in (new TestSetup:
+    override def headTime: Long = 0L
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response.current shouldBe None
+    response.next.value.activationTime shouldBe Some(390L)
+    response.last.value.activationTime shouldBe Some(540L)
+  )
+
+  it should "read a head timestamp of 0 as-is with Shanghai at genesis: current is Shanghai" in (new TestSetup:
+    override def headTime: Long = 0L
+    override def forkTimestamps: ForkTimestamps =
+      ForkTimestamps(shanghaiTimestamp = Some(0L), cancunTimestamp = Some(420L))
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response.current.value.activationTime shouldBe Some(0L)
+    response.next.value.activationTime shouldBe Some(420L)
+  )
+
+  it should "report all three as null on a chain that schedules no timestamp fork" in new TestSetup:
+    override def headTime: Long = 300L
+    override def forkTimestamps: ForkTimestamps = ForkTimestamps()
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response shouldBe ConfigResponse(None, None, None)
+
+  // Spec 032 slice 7 (T071): a chain that sets `bogota-timestamp` (no shipped chain does) lists Bogotá as a fork of its
+  // own, with Amsterdam's precompiles and system contracts and the BPO2 blob entry it inherits (go-ethereum
+  // `BlobConfig(forks.Bogota)` has no Bogota entry and walks down the BPO chain).
+  it should "list a scheduled Bogota after Amsterdam, inheriting Amsterdam's contracts and BPO2's blobs" in new TestSetup:
+    override def headTime: Long = 570L
+    override def forkTimestamps: ForkTimestamps =
+      super.forkTimestamps.copy(amsterdamTimestamp = Some(570L), bogotaTimestamp = Some(600L))
+
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    val amsterdam = response.current.value
+    val bogota = response.next.value
+    amsterdam.activationTime shouldBe Some(570L)
+    bogota.activationTime shouldBe Some(600L)
+    response.last.value shouldBe bogota
+    bogota.blobSchedule.value shouldBe BlobScheduleConfig(BigInt(14), BigInt(21), BigInt(11684671))
+    bogota.precompiles shouldBe amsterdam.precompiles
+    bogota.systemContracts shouldBe amsterdam.systemContracts
+    bogota.systemContracts.keySet should contain("BUILDER_DEPOSIT_CONTRACT_ADDRESS")
+    // The fork-id value is not compared here: this fixture's base config keeps unpassed block forks at head 0, where
+    // the fold stops, so every entry carries one hash. ForkIdBogotaSpec pins Bogota's checksum.
+
+  it should "report Bogota as current once the head reaches it, with nothing after it" in new TestSetup:
+    override def headTime: Long = 600L
+    override def forkTimestamps: ForkTimestamps =
+      super.forkTimestamps.copy(amsterdamTimestamp = Some(570L), bogotaTimestamp = Some(600L))
+
+    val response: ConfigResponse = ethService.config(ConfigRequest()).unsafeRunSync().toOption.value
+    response.current.value.activationTime shouldBe Some(600L)
+    response.next shouldBe None
+    response.last shouldBe None
+
   class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup:
     def headTime: Long = 540L
     def blobSchedule: BlobSchedule = BlobSchedule.GethDefaults
 
     /** hive rpc-compat fixture schedule (tests/genesis.json). */
+    def forkTimestamps: ForkTimestamps = ForkTimestamps(
+      shanghaiTimestamp = Some(390L),
+      cancunTimestamp = Some(420L),
+      pragueTimestamp = Some(450L),
+      osakaTimestamp = Some(480L),
+      bpo1Timestamp = Some(510L),
+      bpo2Timestamp = Some(540L)
+    )
+
     override lazy val blockchainConfig: BlockchainConfig = super.blockchainConfig.copy(
       networkType = NetworkType.ETH,
-      forkTimestamps = ForkTimestamps(
-        shanghaiTimestamp = Some(390L),
-        cancunTimestamp = Some(420L),
-        pragueTimestamp = Some(450L),
-        osakaTimestamp = Some(480L),
-        bpo1Timestamp = Some(510L),
-        bpo2Timestamp = Some(540L)
-      ),
+      forkTimestamps = forkTimestamps,
       blobSchedule = blobSchedule
     )
 

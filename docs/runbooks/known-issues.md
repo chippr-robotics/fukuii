@@ -817,7 +817,7 @@ What already carries it:
 | Debian package (`/usr/bin/fukuii`) | `debian/fukuii-wrapper.sh` |
 | Docker images (`chipprbots/fukuii`, mainnet, mordor, bootnode, distroless, dev, hive) | `ENV JDK_JAVA_OPTIONS` (also covers composes that override the entrypoint to `java`) |
 | `ops/start.sh`, `hive/fukuii/fukuii.sh` | explicit flags |
-| sbt, and forked test JVMs | `.jvmopts`, `build.sbt` `Test / javaOptions` |
+| sbt, and forked test JVMs (IntegrationTest's per-suite forks too, since B-634) | `.jvmopts`, `build.sbt` `Test / javaOptions` |
 
 What does **not**: a hand-written `java -jar fukuii-assembly.jar ...` (shell, systemd, your own
 image). Add the flags yourself:

@@ -34,8 +34,9 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
     EvmConfig.ConstantinopleOpCodes,
     EvmConfig.PhoenixOpCodes,
     EvmConfig.SpiralOpCodes,
-    EvmConfig.OlympiaOpCodes,
-    EvmConfig.EtcOlympiaOpCodes,
+    EvmConfig.EtcBastionOpCodes,
+    EvmConfig.EtcOlympiaZeroOpCodes,
+    EvmConfig.EtcBastionZeroOpCodes,
     EvmConfig.LondonOpCodes,
     EvmConfig.ShanghaiOpCodes,
     EvmConfig.CancunOpCodes,
@@ -62,9 +63,8 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
     EvmConfig.BerlinConfigBuilder,
     EvmConfig.MystiqueConfigBuilder,
     EvmConfig.SpiralConfigBuilder,
-    EvmConfig.LondonConfigBuilder,
-    EvmConfig.OlympiaConfigBuilder
-  ).map(_(blockchainConfig))
+    EvmConfig.LondonConfigBuilder
+  ).map(_(blockchainConfig)) ++ Seq(Fixtures.bastionConfig, Fixtures.olympiaZeroConfig, Fixtures.bastionZeroConfig)
 
   // Deep enough for every instruction's operands (CALL reads 7), with small words so memory and storage stay cheap.
   private val stackGen = getStackGen(minElems = 7, maxElems = 10, valueGen = getUInt256Gen(max = UInt256(64)))
@@ -124,7 +124,7 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
 
   test("SLOTNUM and DUPN/SWAPN/EXCHANGE are in the Amsterdam table and in no earlier one", UnitTest, VMTest) {
     val amsterdamOnly = Seq(0x4b, 0xe6, 0xe7, 0xe8).map(_.toByte)
-    // ETC's tables (Frontier..Spiral, EtcOlympia) and ETH's before Amsterdam: none holds these bytes, so an ETC
+    // ETC's tables (Frontier..Spiral, EtcBastion, EtcOlympiaZero, EtcBastionZero) and ETH's before Amsterdam: none holds these bytes, so an ETC
     // chain executing any of them keeps its pre-existing InvalidOpCode halt.
     for table <- preAmsterdamTables; byte <- amsterdamOnly do
       withClue(f"0x${byte & 0xff}%02x: ")(table.byteToOpCode.get(byte) shouldBe None)
@@ -135,7 +135,7 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
   }
 
   test("the state-gas check is not vacuous: from Amsterdam an SSTORE creating a slot has a delta", UnitTest, VMTest) {
-    val amsterdam = EvmConfig.PhoenixConfigBuilder(blockchainConfig).copy(amsterdamEnabled = true)
+    val amsterdam = EvmConfig.PhoenixConfigBuilder(blockchainConfig).withAmsterdamEips
     // The generated storage and original world are empty, so SSTORE(slot 7, value 1) creates a slot.
     val createSlot = Stack.of(UInt256(1), UInt256(7))
     forAll(getProgramStateGen(evmConfig = amsterdam)) { state =>
@@ -231,7 +231,7 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
       }
   }
 
-  test("W04 the CALL family to an EIP-7702-delegated account: ETC Olympia and ETH Osaka (forge-3)", UnitTest, VMTest) {
+  test("W04 the CALL family to an EIP-7702-delegated account: ETH Osaka, and ETC Bastion where it is plain code (forge-3)", UnitTest, VMTest) {
     val Delegated = Address(0xde1e)
     val Target = Address(0x7a29)
     val world = PinHarness
@@ -240,9 +240,9 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
       .saveCode(Delegated, SetCodeTransaction.addressToDelegation(Target))
       .saveAccount(Target, Account.empty())
     val delegated = UInt256(Delegated.bytes)
-    val olympia = EtcForkMatrix.Olympia
+    val bastion = EtcForkMatrix.BastionZero
     val chains = Seq(
-      ("ETC Olympia", olympia.evmConfig, olympia.header),
+      ("ETC Bastion", bastion.evmConfig, bastion.header),
       ("ETH Osaka", ethOsakaConfig, PinHarness.ethOsaka._2)
     )
     for
@@ -253,7 +253,8 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
       static <- Seq(false, true)
       recorder <- Seq(false, true)
     do
-      config.eip7702Enabled shouldBe true
+      // spec 032 retired Olympia: ETC runs the designator as code, ETH follows it
+      config.eip7702Enabled shouldBe name.startsWith("ETH")
       val params =
         if op == DELEGATECALL || op == STATICCALL then
           Seq(request, delegated, UInt256(1), UInt256(2), UInt256(3), UInt256(4))

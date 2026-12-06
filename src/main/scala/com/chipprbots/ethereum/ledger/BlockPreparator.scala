@@ -37,8 +37,8 @@ class BlockPreparator(
     *   1. Miner receives 100% of the block reward 2. Miner receives a reward for the inclusion of ommers 3. Ommer
     *      miners receive a reward for their inclusion in this block
     *
-    * From Olympia, ECIP-1111's treasury credit comes first. The rewards themselves are [[BlockRewards.payProofOfWork]];
-    * eth_simulateV1 pays its miner and ommer part, [[BlockRewards.payMinerAndOmmers]].
+    * Under an ETC fee market, ECIP-1111's treasury credit comes first. The rewards themselves are
+    * [[BlockRewards.payProofOfWork]]; eth_simulateV1 pays its miner and ommer part, [[BlockRewards.payMinerAndOmmers]].
     *
     * @param block
     *   the block being processed
@@ -268,7 +268,8 @@ class BlockPreparator(
   private[ledger] def calcTotalGasToRefund(
       stx: SignedTransaction,
       result: PR,
-      blockNumber: BigInt
+      blockNumber: BigInt,
+      timestamp: Timestamp
   )(implicit blockchainConfig: BlockchainConfig): BigInt =
     // EIP-8037: `tx_gas_used_before_refund = tx.gas - gas_left - state_gas_reservoir`. Whatever survives in
     // the reservoir was never spent and goes back to the sender alongside `gasRemaining`, on EVERY exit path
@@ -282,8 +283,13 @@ class BlockPreparator(
         val gasUsed = stx.tx.gasLimit.value - result.gasRemaining - unspentReservoir
         val blockchainConfigForEvm = BlockchainConfigForEvm(blockchainConfig)
         val etcFork = blockchainConfigForEvm.etcForkForBlockNumber(blockNumber)
-        // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2)
-        val isPostLondon = blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+        // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2). London on ETH (the fee market); on ETC,
+        // Mystique only (above). Olympia Zero does not carry EIP-3529 (ECIPs PR #592: 1559 and 3198), and Olympia,
+        // whose fee market this arm also read on ETC, is retired (spec 032 slice 6). Every ETC chain that schedules
+        // Zero has Mystique before it, so this moves nothing there; it keeps a devnet that puts Zero first honest.
+        val isPostLondon =
+          blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH &&
+            blockchainConfig.isFeeMarketActive(blockNumber, timestamp)
         val maxRefundQuotient = if BlockchainConfigForEvm.isEip3529Enabled(etcFork) || isPostLondon then 5 else 2
         result.gasRemaining + unspentReservoir + (gasUsed / maxRefundQuotient).min(result.gasRefund)
 
@@ -521,12 +527,13 @@ class BlockPreparator(
       stx,
       resultWithAuthRefund,
       authExistingAccountRefund,
-      blockHeader.number.value
+      blockHeader.number.value,
+      blockHeader.unixTimestamp
     )
     val executionGasBase = gasLimit - GasAmount(totalGasToRefundBase)
 
     if DebugTrace.enabledForBlock(blockHeader.number.value) then
-      val evmConfig = EvmConfig.forBlock(blockHeader.number.value, blockchainConfig)
+      val evmConfig = EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig)
       val isCreate = stx.tx.isContractInit
       val intrinsicGas = evmConfig.calcTransactionIntrinsicGas(
         stx.tx.payload,
@@ -545,7 +552,7 @@ class BlockPreparator(
           s"gasToRefundBase=$totalGasToRefundBase executionGas=$executionGasBase"
       )
 
-    // EIP-7623 activation — ETH Prague timestamp, ETC Olympia block (ECIP-1121). The validator's `tx.gas >= floor`
+    // EIP-7623 activation — ETH Prague timestamp; no ETC fork until Frames (T086). The validator's `tx.gas >= floor`
     // rule reads the same predicate; see BlockPreparator.eip7623Active.
     val eip7623Active = BlockPreparator.eip7623Active(blockHeader.number.value, blockHeader.unixTimestamp)
     // EIP-7623's floor sits on the transaction's base cost. Pre-Amsterdam that base is the flat 21,000;
@@ -555,9 +562,9 @@ class BlockPreparator(
     //
     // Amsterdam also reprices the floor itself: EIP-7976 charges 64 gas per calldata byte, zero or not, and
     // EIP-7981 adds the access list's data cost. That is a different function, not a different base, so
-    // the pre-Amsterdam call below — ETH Prague/Osaka and ETC Olympia — is untouched.
+    // the pre-Amsterdam call below — ETH Prague/Osaka — is untouched.
     val floorDataGas =
-      if evmConfigForTx.amsterdamEnabled then
+      if evmConfigForTx.eip7976Enabled then
         evmConfigForTx.calcAmsterdamCalldataFloorGas(
           stx.tx.payload,
           Transaction.accessList(stx.tx),
@@ -574,7 +581,7 @@ class BlockPreparator(
     // `tx_gas_used = max(tx_gas_used_after_refund, calldata_floor_gas_cost)` (EIP-8037, unchanged in shape
     // from EIP-7623). This is what the sender pays and what the receipt accumulates.
     val executionGasToPayToMiner =
-      if eip7623Active || evmConfigForTx.amsterdamEnabled then executionGasBase.max(GasAmount(floorDataGas))
+      if eip7623Active || evmConfigForTx.eip7976Enabled then executionGasBase.max(GasAmount(floorDataGas))
       else executionGasBase
 
     // ── EIP-8037 / EIP-7778: the block's two dimensions ──────────────────────
@@ -591,20 +598,20 @@ class BlockPreparator(
     val gasUsedBeforeRefund: BigInt =
       gasLimit.value - resultWithAuthRefund.gasRemaining - resultWithAuthRefund.stateGasReservoir
     val txExecutionGas: BigInt =
-      if !evmConfigForTx.amsterdamEnabled then executionGasToPayToMiner.value
+      if !evmConfigForTx.eip7778Enabled then executionGasToPayToMiner.value
       else (gasUsedBeforeRefund - txStateGas).max(floorDataGas)
 
     // go-ethereum `settleGas`: `peakUsed = gasUsedBeforeRefund`, then `max(peakUsed, floorDataGas)` from Prague. The
     // floor applies on exactly the condition `executionGasToPayToMiner` charges it on, so `maxUsedGas >= gasUsed`
     // always. Report-only: nothing below this line reads it, and only TxResult carries it out (eth_simulateV1).
     val maxUsedGas: BigInt =
-      if eip7623Active || evmConfigForTx.amsterdamEnabled then gasUsedBeforeRefund.max(floorDataGas)
+      if eip7623Active || evmConfigForTx.eip7976Enabled then gasUsedBeforeRefund.max(floorDataGas)
       else gasUsedBeforeRefund
 
     val totalGasToRefund = gasLimit - executionGasToPayToMiner
 
     // Only the calldata floor can charge more than the gas limit, and only when tx.gas < floor — which EIP-7623 (ETH
-    // Prague, ETC Olympia) and EIP-7976 (Amsterdam) make INVALID, and StdSignedTransactionValidator rejects before
+    // Prague) and EIP-7976 (Amsterdam) make INVALID, and StdSignedTransactionValidator rejects before
     // anything executes. A negative refund here therefore means a transaction reached execution without that check
     // (#1438). Carried on, `refundAmount.toUInt256` below would wrap it modulo 2^256 and silently credit the sender
     // almost 2^256 wei, or debit it past its upfront payment. Fail loudly instead.
@@ -665,7 +672,7 @@ class BlockPreparator(
       val authListSize = tx match
         case sct: SetCodeTransaction => sct.authorizationList.size
         case _                       => 0
-      val evmConfig = EvmConfig.forBlock(blockHeader.number.value, blockchainConfig)
+      val evmConfig = EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig)
       val intrinsicGas = evmConfig.calcTransactionIntrinsicGas(
         tx.payload,
         tx.isContractInit,
@@ -768,9 +775,10 @@ class BlockPreparator(
       stx: SignedTransaction,
       resultWithAuthRefund: PR,
       authExistingAccountRefund: BigInt,
-      blockNumber: BigInt
+      blockNumber: BigInt,
+      timestamp: Timestamp
   )(implicit blockchainConfig: BlockchainConfig): BigInt =
-    val totalGasToRefundVm = calcTotalGasToRefund(stx, resultWithAuthRefund, blockNumber)
+    val totalGasToRefundVm = calcTotalGasToRefund(stx, resultWithAuthRefund, blockNumber, timestamp)
     val authRefundOnFailure: BigInt =
       if resultWithAuthRefund.error.isDefined && authExistingAccountRefund > 0 then
         ((stx.tx.gasLimit.value - totalGasToRefundVm) / 5).min(authExistingAccountRefund)
@@ -1026,7 +1034,8 @@ class BlockPreparator(
           getBlockHashByNumber = AncestorBlockHashes.forBlock(block.header, blockchainReader),
           accountStartNonce = blockchainConfig.accountStartNonce,
           stateRootHash = parent.stateRoot.value,
-          noEmptyAccounts = EvmConfig.forBlock(block.header.number.value, blockchainConfig).noEmptyAccounts,
+          noEmptyAccounts =
+            EvmConfig.forBlock(block.header.number.value, block.header.unixTimestamp, blockchainConfig).noEmptyAccounts,
           ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
         )
       )
@@ -1350,17 +1359,17 @@ object BlockPreparator:
     val tokens = nonZeroBytes * 4 + zeroBytes
     baseCost + tokens * 10
 
-  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp, ETC from the Olympia block
-    * (ECIP-1121).
+  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp. No ETC fork carries it until
+    * Frames (spec 032 Q2, T086); Olympia, which did (ECIP-1121), is retired (slice 6). No ETC conf declares a Prague
+    * timestamp.
     *
     * One definition for the two places that must agree: the floor [[BlockPreparator.executeTransaction]] charges, and
     * the validity rule `tx.gas >= floor` that `StdSignedTransactionValidator` enforces. A transaction the charge could
     * take above its gas limit is therefore always one the validator has already rejected.
     *
-    * Do NOT test `number >= olympiaBlockNumber` alone: hive and the shipped ETH chain configs map London to
-    * `olympiaBlockNumber`, which would apply the floor on ETH from London on.
+    * `blockNumber` is unread until Frames, which may activate by block number (T086).
     */
-  def eip7623Active(blockNumber: BigInt, timestamp: Timestamp)(implicit blockchainConfig: BlockchainConfig): Boolean =
-    blockchainConfig.isPragueTimestamp(timestamp) ||
-      (blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC &&
-        blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber)
+  def eip7623Active(@scala.annotation.unused blockNumber: BigInt, timestamp: Timestamp)(implicit
+      blockchainConfig: BlockchainConfig
+  ): Boolean =
+    blockchainConfig.isPragueTimestamp(timestamp)

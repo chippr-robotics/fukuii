@@ -3,9 +3,11 @@
 Hoodi is a public Ethereum testnet (chain id and network id 560048), post-merge from genesis (2025-03-17 12:00:00 UTC),
 used to test validator and staking changes. fukuii has it built in: no genesis file, no chain config to fetch.
 
-Shape of the chain (eth-clients/hoodi and go-ethereum `params.HoodiChainConfig`, checked 2026-11-12): merged at genesis
-(TTD 0), Shanghai and Cancun active at genesis, Prague at 1742999832, Osaka at 1761677592, BPO1 at 1762365720, BPO2 at
-1762955544. **No Amsterdam is scheduled.** Deposit contract `0x00000000219ab540356cBB839Cbe05303d7705Fa`. Genesis hash
+Shape of the chain (eth-clients/hoodi and go-ethereum `params.HoodiChainConfig`, checked 2026-11-12; Amsterdam checked
+2026-12-03 against go-ethereum v1.17.11): merged at genesis (TTD 0), Shanghai and Cancun active at genesis, Prague at
+1742999832, Osaka at 1761677592, BPO1 at 1762365720, BPO2 at 1762955544, **Amsterdam (Glamsterdam) at 1797361944**
+(2026-12-15 19:12:24 UTC, Gloas epoch 143616; your consensus client must be a Gloas-ready release by then, see
+[Glamsterdam](../specifications/GLAMSTERDAM.md)). Deposit contract `0x00000000219ab540356cBB839Cbe05303d7705Fa`. Genesis hash
 `0xbbe312868b376a3001692a646dd2d7d1e4406380dfd86b98aa8a34d1557c971b`.
 
 ## 1. Launch the execution client

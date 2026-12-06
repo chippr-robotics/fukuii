@@ -60,12 +60,14 @@ class EthFilterService(
 
     IO.fromFuture(
       IO(
-        filterManager.ask[FM.NewFilterResponse](replyTo =>
+        filterManager.ask[FM.NewLogFilterReply](replyTo =>
           FM.NewLogFilter(fromBlock, toBlock, address, topics, replyTo)
         )
       )
-    ).map { resp =>
-      Right(NewFilterResponse(resp.id))
+    ).map {
+      case FM.NewFilterResponse(id) => Right(NewFilterResponse(id))
+      // a range that names `pending` where this node serves no pending logs, or starts there and ends elsewhere (B-653)
+      case FM.NewLogFilterRefused(error) => Left(error)
     }
 
   def newBlockFilter(@unused req: NewBlockFilterRequest): ServiceResponse[NewFilterResponse] =

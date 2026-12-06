@@ -1,15 +1,20 @@
 package com.chipprbots.ethereum.blockchain.sync.regular
 
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
 import org.apache.pekko.actor.typed.Behavior
 import org.apache.pekko.actor.typed.SupervisorStrategy
 import org.apache.pekko.actor.typed.scaladsl.ActorContext
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.actor.typed.scaladsl.TimerScheduler
+import org.apache.pekko.util.ByteString
 
 import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.blockchain.sync.Blacklist
+import com.chipprbots.ethereum.blockchain.sync.HeadChainWeight
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
@@ -22,12 +27,16 @@ import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.validators.BlockValidator
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
+import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.ledger.BranchResolution
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
+import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.PeerEventBusActor.Command as PeerEventBusCommand
+import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.ommers.OmmersPool
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
@@ -122,6 +131,24 @@ object RegularSync:
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
+        // B-655: the peers regular sync would download from, as the broadcaster last saw them (None: not yet). Written
+        // on the broadcaster's thread, read on this actor's when its status is asked.
+        val syncPeers = new AtomicReference[Option[Vector[PeerInfo]]](None)
+        val isPoWChain = configBuilder.blockchainConfig.terminalTotalDifficulty.isEmpty
+        // B-663: when a fetcher last took in a full batch of headers that follow its queue (by System.nanoTime)
+        val lastFullHeaderBatch = new AtomicLong(RegularSync.NeverDownloaded)
+        // Whether a peer is ahead of this node's head: proof of work only. After the merge every weight is frozen at
+        // the terminal total difficulty, and the consensus layer says what the head is.
+        val peerAhead: () => Boolean =
+          if isPoWChain then
+            () =>
+              RegularSync.peerAhead(
+                syncPeers.get,
+                RegularSync.headWeight(blockchainReader),
+                storedWeight = hash => blockchainReader.getChainWeightByHash(BlockHash(hash)),
+                downloading = RegularSync.downloading(lastFullHeaderBatch.get, System.nanoTime())
+              )
+          else () => true
         val broadcaster: TypedActorRef[BlockBroadcasterActor.BroadcasterMsg] =
           ctx.spawn(
             Behaviors
@@ -130,12 +157,13 @@ object RegularSync:
                   new BlockBroadcast(
                     networkPeerManager,
                     historyRange,
-                    isPoWChain = configBuilder.blockchainConfig.terminalTotalDifficulty.isEmpty
+                    isPoWChain = isPoWChain
                   ),
                   peerEventBus,
                   networkPeerManager,
                   blacklist,
-                  syncConfig
+                  syncConfig,
+                  onSyncPeers = peers => syncPeers.set(Some(peers.toVector))
                 )
               )
               .onFailure[Throwable](SupervisorStrategy.restart),
@@ -151,7 +179,14 @@ object RegularSync:
           // Pekko restart would re-run it and ghost the old ones. No supervision: any failure stops it, and the whole
           // pipeline is replaced (see `running`).
           val fetcher = ctx.spawn(
-            BlockFetcher(peersClient, peerEventBus, ctx.self.narrow[ProgressProtocol], syncConfig, blockValidator),
+            BlockFetcher(
+              peersClient,
+              peerEventBus,
+              ctx.self.narrow[ProgressProtocol],
+              syncConfig,
+              blockValidator,
+              onFullHeaderBatch = () => lastFullHeaderBatch.set(System.nanoTime())
+            ),
             s"block-fetcher-$epoch"
           )
           ctx.watchWith(fetcher, SyncProtocol.PipelineComponentStopped(epoch, "block-fetcher"))
@@ -196,9 +231,12 @@ object RegularSync:
         )
         timers.startTimerWithFixedDelay(PrintStatusKey, SyncProtocol.PrintStatusTick, 60.seconds)
 
-        new Logic(ctx, timers, supervisor, broadcaster, spawnPipeline, pipelineBackoff, onCaughtUp).awaitingStart(
-          ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
-        )
+        // B-682: the hash of this node's head, read when the status asks whether the block announced on top is built on it
+        val headHash: () => Option[BlockHash] = () => blockchainReader.getBestBlockHeader.map(_.hash)
+        new Logic(ctx, timers, supervisor, broadcaster, spawnPipeline, pipelineBackoff, onCaughtUp, peerAhead, headHash)
+          .awaitingStart(
+            ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
+          )
       }
     }
   // scalastyle:on parameter.number
@@ -220,7 +258,11 @@ object RegularSync:
       broadcaster: TypedActorRef[BlockBroadcasterActor.BroadcasterMsg],
       spawnPipeline: Option[FiniteDuration] => Pipeline,
       backoff: PipelineBackoff,
-      onCaughtUp: () => Unit
+      onCaughtUp: () => Unit,
+      // B-655: whether a peer this node would sync from has more total difficulty than its head (see `peerAhead`)
+      peerAhead: () => Boolean,
+      // B-682: the hash of this node's head
+      headHash: () => Option[BlockHash]
   ):
 
     def awaitingStart(progress: ProgressState): Behavior[Command] =
@@ -288,7 +330,13 @@ object RegularSync:
           Behaviors.same
 
         case msg: SyncProtocol.GetStatus =>
-          msg.replyTo ! progress.toStatus
+          // B-682: the head is read only when it decides (one block below a top announced whole); B-655: the weights only
+          // when they decide (behind the best block told, and not following the head)
+          val head = if progress.oneBehindAnnouncedTop then headHash() else None
+          msg.replyTo ! progress.toStatusWith(
+            peerAhead = !progress.behindAnnounced || progress.followingTheHead(head) || peerAhead(),
+            head = head
+          )
           Behaviors.same
 
         case ProgressProtocol.StartedFetching =>
@@ -298,9 +346,16 @@ object RegularSync:
           RegularSyncMetrics.setCurrentBlock(blockNumber)
           next(progress.copy(initialBlock = blockNumber, currentBlock = blockNumber))
 
-        case ProgressProtocol.GotNewBlock(blockNumber) =>
+        case ProgressProtocol.GotNewBlock(blockNumber, announcedParent) =>
           ctx.log.debug("Got information about new block [number = {}]", blockNumber)
-          val newState = progress.copy(bestKnownNetworkBlock = blockNumber)
+          // B-682: the parents of the blocks announced whole at the top's number, gathered while the top stays there: two
+          // blocks there on different parents are both kept, so a sibling is never hidden by the block on the head. A
+          // hash announce or a range update at the same number adds nothing and forgets nothing: its peers name the
+          // block sent whole, as a rule, and go-ethereum weighs no peer anew for a hash announce. A new top forgets them
+          val topParents =
+            if blockNumber == progress.bestKnownNetworkBlock then progress.topParents ++ announcedParent
+            else announcedParent.toSet
+          val newState = progress.copy(bestKnownNetworkBlock = blockNumber, topParents = topParents)
           RegularSyncMetrics.setBestKnownNetworkBlock(blockNumber)
           if newState.toStatus == Status.SyncDone then onCaughtUp()
           next(newState)
@@ -403,11 +458,136 @@ object RegularSync:
       currentBlock: BigInt,
       bestKnownNetworkBlock: BigInt,
       lastPrintBlock: BigInt = BigInt(0),
-      lastPrintTimeMs: Long = 0L
+      lastPrintTimeMs: Long = 0L,
+      // B-682: the parents of the blocks announced whole (NewBlock) at `bestKnownNetworkBlock`, empty when none was
+      topParents: Set[BlockHash] = Set.empty
   ):
-    def toStatus: SyncProtocol.Status =
-      if startedFetching && bestKnownNetworkBlock != 0 && currentBlock < bestKnownNetworkBlock then
-        Status.Syncing(initialBlock, Progress(currentBlock, bestKnownNetworkBlock), None)
-      else if startedFetching && bestKnownNetworkBlock != 0 && currentBlock >= bestKnownNetworkBlock then
-        Status.SyncDone
+    /** The status with a peer ahead taken as given and no head known: what decides whether the node has caught up
+      * ([[Status.SyncDone]]), which no peer's weight changes.
+      */
+    def toStatus: SyncProtocol.Status = toStatusWith(peerAhead = true)
+
+    /** Fetching has begun and the node is below the best block it was told of. */
+    def behindAnnounced: Boolean =
+      startedFetching && bestKnownNetworkBlock != 0 && currentBlock < bestKnownNetworkBlock
+
+    /** Below the best block it was told of by no more than [[FollowingGap]], that block announced whole: whether it is
+      * built on the head is then known, and asked (B-682).
+      */
+    def oneBehindAnnouncedTop: Boolean =
+      behindAnnounced && bestKnownNetworkBlock - currentBlock <= BigInt(FollowingGap) && topParents.nonEmpty
+
+    /** The node is following the head (B-682): one block below the best block it was told of, and every block announced
+      * whole at that number is built on `head`, this node's head. A sibling of that block, on another parent, is a
+      * branch the peers decide on (B-655), as core-geth weighs its peer at its parent; so is a top known by its number
+      * alone (a hash announce, a range update), whose parent is not known.
+      */
+    def followingTheHead(head: Option[BlockHash]): Boolean =
+      oneBehindAnnouncedTop && head.exists(h => topParents.forall(_ == h))
+
+    /** The status. Below the best block it was told of, the node is syncing only while a peer it would sync from has
+      * more total difficulty than its head (`peerAhead`, B-655): the best block told is any peer's claim
+      * (NewBlockHashes, a BlockRangeUpdate, a header), never lowered, and one peer that claims a block it does not give
+      * held the node at "syncing" for good, and with it `eth_getWork` and the built-in miner. core-geth's chain syncer
+      * starts its downloader only toward the peer with the highest total difficulty, and only when that is above its
+      * own (`eth/sync.go` `nextSyncOp`); with none above, nothing is downloaded and the miner mines. Such a node is
+      * [[Status.NotSyncing]], not [[Status.SyncDone]]: it has not caught up with what it was told, and a later peer
+      * that is ahead makes it syncing again.
+      *
+      * One block below it, that block announced whole and built on `head` ([[followingTheHead]], B-682), the node is
+      * following the head, whatever the peers weigh: a block announced on top of the head (NewBlock) is told before it
+      * is imported, and the peer that announced it is heavier by that block. It said "syncing" for the import of every
+      * network block, so the built-in miner paused at each one, and `eth_syncing` flickered. core-geth's fetcher
+      * imports an announced block with no download (`eth/fetcher`), and its handler weighs the announcing peer at the
+      * block's parent, not the block (`eth/handler_eth.go` `handleBlockBroadcast`: `trueTD = td - block.Difficulty()`),
+      * which is no heavier than a head that is that parent: `nextSyncOp` starts nothing. A block on another parent
+      * leaves the peer heavier there, and core-geth downloads: here the peers decide, as further behind.
+      * [[Status.NotSyncing]], not [[Status.SyncDone]]: the block is not imported yet, and caught up (`onCaughtUp`)
+      * still means at the best block told.
+      *
+      * @param head
+      *   this node's head hash, when it was read (only one block below a top announced whole)
+      */
+    def toStatusWith(peerAhead: Boolean, head: Option[BlockHash] = None): SyncProtocol.Status =
+      if followingTheHead(head) then Status.NotSyncing
+      else if behindAnnounced then
+        if peerAhead then Status.Syncing(initialBlock, Progress(currentBlock, bestKnownNetworkBlock), None)
+        else Status.NotSyncing
+      else if startedFetching && bestKnownNetworkBlock != 0 then Status.SyncDone
       else Status.NotSyncing
+
+  /** How far below the best block it was told of the node may still be following the head (B-682): the block announced
+    * on top of its head, being imported. The same bound as `jsonrpc.SyncingProbe.FollowingGap`, which `eth_getWork` and
+    * the PoW pending block apply to this status on their own, to any block one above; this status asks more, that the
+    * block be built on the head ([[ProgressState.followingTheHead]]).
+    */
+  val FollowingGap: Int = 1
+
+  /** This node's head, its number and its total difficulty, when the stored weight can be compared with a peer's: the
+    * node's weights hold their invariant, or the head's follows from its parent's ([[HeadChainWeight.classify]], as the
+    * network peer manager trusts it). None otherwise (a head SNAP stored with an estimate): no comparison is made.
+    */
+  def headWeight(reader: BlockchainReader): Option[(BigInt, ChainWeight)] =
+    reader.getBestBlockHeader.flatMap { head =>
+      val comparable = reader.hasChainWeightInvariant || (HeadChainWeight.classify(reader, head) match
+        case _: HeadChainWeight.Status.Exact => true
+        case _                               => false
+      )
+      if comparable then reader.getChainWeightByHash(head.hash).map(head.number.value -> _) else None
+    }
+
+  /** The value of the last full header batch before any (B-663). */
+  val NeverDownloaded: Long = Long.MinValue
+
+  /** How long after the last full batch of headers a download counts as under way (B-663). A batch is asked of one peer
+    * at a time with a response timeout of seconds, so a download that delivers takes in one well within this; one that
+    * has delivered nothing for this long is a download that failed, as core-geth's downloader ends a sync whose peer
+    * does not deliver.
+    */
+  val DeliveryWindow: FiniteDuration = 60.seconds
+
+  /** Whether a download is under way: a full batch of headers that follow the fetcher's queue came within
+    * [[DeliveryWindow]] (B-663). Both times by `System.nanoTime`.
+    */
+  def downloading(lastFullBatchNanos: Long, nowNanos: Long): Boolean =
+    lastFullBatchNanos != NeverDownloaded && nowNanos - lastFullBatchNanos < DeliveryWindow.toNanos
+
+  /** Whether a peer regular sync would download from is ahead of this node's head (B-655): core-geth's chain syncer
+    * downloads only toward a peer with more total difficulty than its own (`eth/sync.go` `nextSyncOp`). With no list of
+    * the peers yet, or no head weight to compare, the answer is yes: the node says it is syncing, as it did before.
+    *
+    *   - An eth/68 peer: its total difficulty, from its status and the NewBlocks it sent, against the head's. A peer
+    *     whose weight is not known (zero) is ahead when it claims a higher block.
+    *   - An eth/69 peer (B-663): eth/69 carries no total difficulty, and the weight the peer manager keeps for it is an
+    *     estimate from the block number it claims, which a false BlockRangeUpdate sets as it likes. Its weight counts
+    *     only when this node stores the block it claims as its head (`storedWeight` of its head hash: a block this node
+    *     has, so verified). Otherwise a higher block it claims counts only while a download is under way
+    *     (`downloading`): core-geth's downloader ends a sync whose peer fails to deliver, and a claim no header comes
+    *     for holds nothing. A download toward it that delivers keeps the node syncing.
+    *
+    * @param peers
+    *   the peers regular sync would download from, None before the first list
+    * @param head
+    *   this node's head number and weight ([[headWeight]])
+    * @param storedWeight
+    *   the weight this node stores for a block hash, if it has the block
+    * @param downloading
+    *   a download is under way ([[downloading]])
+    */
+  def peerAhead(
+      peers: Option[Iterable[PeerInfo]],
+      head: Option[(BigInt, ChainWeight)],
+      storedWeight: ByteString => Option[ChainWeight] = _ => None,
+      downloading: Boolean = true
+  ): Boolean =
+    (peers, head) match
+      case (Some(candidates), Some((headNumber, headWeight))) =>
+        candidates.exists { info =>
+          if Capability.isEth69Plus(info.remoteStatus.capability) then
+            storedWeight(info.bestBlockHash) match
+              case Some(verified) => verified > headWeight
+              case None           => downloading && info.maxBlockNumber > headNumber
+          else if info.chainWeight.totalDifficulty.value > 0 then info.chainWeight > headWeight
+          else info.maxBlockNumber > headNumber
+        }
+      case _ => true

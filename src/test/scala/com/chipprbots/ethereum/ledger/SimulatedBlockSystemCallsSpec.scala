@@ -237,8 +237,7 @@ class SimulatedBlockSystemCallsSpec extends AnyFlatSpec with Matchers with Amste
           magnetoBlockNumber = 0,
           berlinBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 900,
-          olympiaBlockNumber = 1000
+          spiralBlockNumber = 900
         )
       )
 

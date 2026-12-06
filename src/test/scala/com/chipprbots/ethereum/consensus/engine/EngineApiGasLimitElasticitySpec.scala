@@ -46,9 +46,11 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
     def elasticity: Option[Int]
 
     implicit override def blockchainConfig: BlockchainConfig =
-      initBlockchainConfig.withUpdatedForkBlocks(
-        _.copy(olympiaBlockNumber = BigInt(1), olympiaGasLimitElasticity = elasticity)
-      )
+      initBlockchainConfig
+        .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
+        .withUpdatedForkBlocks(
+          _.copy(londonBlockNumber = BigInt(1), olympiaGasLimitElasticity = elasticity)
+        )
 
     override lazy val vm: VMImpl = new VMImpl
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)

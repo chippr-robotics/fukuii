@@ -256,8 +256,8 @@ gates:
       45903228406: 1471/1471, 4 cut off. Green on every completed run since 2026-11-20;
       the red runs from 2026-09-23 to 2026-11-19 were those 4 cut-off tests scored as
       failures, which _hive-sim.yml now counts as cut_off (#1957). The 80m limit reaches
-      about 1,500-1,700 of the 47,589 tests, so this gate samples; Hive full pass runs the
-      suite to completion.
+      about 1,500-1,700 of the 47,589 tests, so this gate samples; Hive full pass (weekly, on
+      staging) runs the suite to completion.
 
   - id: hive-engine
     workflow: hive-engine.yml
@@ -295,7 +295,8 @@ gates:
     min_tests: 874
     covers: >-
       EELS consume-engine — payload import via Engine API. Runs the fixed shard consume-engine-13
-      of .github/hive-shards.json (874 tests, ~44 min) to completion; the whole suite runs in hive-full.
+      of .github/hive-shards.json (874 tests, ~44 min) to completion; the whole suite runs in
+      hive-full, weekly on staging.
 
   - id: hive-full
     workflow: hive-full.yml
@@ -310,9 +311,11 @@ gates:
       .github/hive-shards.json (an exact partition, proven by scripts/hive/gen-shards.py).
       The release-PR hive-consume-*/hive-consensus workflows only sample these suites.
     status_note: >-
-      Release gate: runs on a `hive-full`-labelled PR to main, or workflow_dispatch —
-      ~33 jobs x ~3.5 h per pass, so never per push or nightly. Verdict comes from the aggregate job, never the workflow
-      conclusion.
+      Weekly (Saturday 08:00 UTC, against staging) and workflow_dispatch, optional before a
+      release; ~58 jobs, ~150 runner-hours per pass, so never per push, per PR or nightly. It ran
+      on `hive-full`-labelled promotion PRs until 2026-12-06, when one pass starved the required
+      jobs of #2236 for ~7.5 h. A red scheduled verdict opens an `automated` issue. Verdict comes
+      from the aggregate job, never the workflow conclusion.
 
   - id: hive-rpc-compat
     workflow: hive-rpc-compat.yml
@@ -494,7 +497,7 @@ first_required_slice:
 #   scripts/hive/gen-shards.py). `Hive · consume-engine` (hive-consume-engine.yml)
 #   runs shard consume-engine-13 to completion on every PR into main, 874 tests
 #   of both forks with min_tests = 874, and `Hive · full pass` (hive-full.yml)
-#   runs all 13 shards to completion at release; both go through _hive-sim.yml.
+#   runs all 13 shards to completion weekly on staging; both go through _hive-sim.yml.
 #   Osaka had no coverage to lose: it needs a fixture release with Osaka in it,
 #   which is #1419's remaining Hive item for consume-engine and consume-rlp.
 #   Until then no CI job runs fork_Osaka fixtures; `eest-amsterdam` (outside

@@ -110,7 +110,9 @@ class TraceService(
     gasCap: BigInt = CallTxBuilder.DefaultGasCap,
     // the rules of the chain the blocks are replayed under: the node's, unless a caller serves another chain
     chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
@@ -262,7 +264,8 @@ class TraceService(
       .reading {
         for
           resolved <- resolveBlock(req.block)
-          result <- traceCallResult(req.call, resolved, req.options)
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          result <- StateRead.guardingPending(pendingSource, resolved)(traceCallResult(req.call, resolved, req.options))
         yield TraceCallResponse(result)
       }
       .recover { case _: MissingNodeException =>
@@ -278,13 +281,17 @@ class TraceService(
   def traceCallMany(req: TraceCallManyRequest): ServiceResponse[TraceCallManyResponse] =
     StateRead
       .reading {
-        for resolved <- resolveBlock(req.block)
-        yield
-          val results: Seq[JValue] = req.calls.map { case (callTx, options) =>
-            traceCallResult(callTx, resolved, options)
-              .getOrElse(JNull)
+        for
+          resolved <- resolveBlock(req.block)
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          response <- StateRead.guardingPending(pendingSource, resolved) {
+            val results: Seq[JValue] = req.calls.map { case (callTx, options) =>
+              traceCallResult(callTx, resolved, options)
+                .getOrElse(JNull)
+            }
+            Right(TraceCallManyResponse(results))
           }
-          TraceCallManyResponse(results)
+        yield response
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
@@ -436,13 +443,14 @@ class TraceService(
     * The ends are resolved by header (spec 018 C9 d7, conduit C7): an end whose body is not held is named, and the
     * range check answers for it, where resolving through the body made it -32602. A range that reaches the blocks not
     * held yet is refused whole, and a block of the range that is missing refuses it too: the answer is never cut short.
-    * The range ends at the best block ("pending" names the block above it, which has nothing to trace).
+    * The range ends at the best block ("pending" names the block above it, which has nothing to trace: as an end of the
+    * range it is the head, and needs no pending block, B-624).
     */
   def traceFilter(req: TraceFilterRequest): ServiceResponse[TraceFilterResponse] =
     IO {
       for
         fromResolved <- resolveHeader(req.fromBlock)
-        toResolved <- resolveHeader(req.toBlock)
+        toResolved <- resolveHeader(if req.toBlock == BlockParam.Pending then BlockParam.Latest else req.toBlock)
         fromNum = fromResolved.header.number.toLong
         toNum = toResolved.header.number.toLong
         _ <- Either.cond(fromNum <= toNum, (), JsonRpcError.InvalidParams("fromBlock must be <= toBlock"))
@@ -529,11 +537,15 @@ class TraceService(
       failure.toLeft(json)
     }
 
-  /** The world a call runs on: the pending block's, or the state of the resolved block, taken by that block's own
-    * header. The message's header, which the call runs under, is not the header of any block.
+  /** The world a call runs on: one of its own over the pending block's state (the pending world is the node's, shared
+    * by its readers, and a call persists what it makes into the storage it runs on, B-662), or the state of the
+    * resolved block, taken by that block's own header. The message's header, which the call runs under, is not the
+    * header of any block.
     */
   private def callWorld(resolved: ResolvedBlock, msg: CallTxBuilder.CallMessage): InMemoryWorldStateProxy =
-    resolved.pendingState.getOrElse(stxLedger.callWorld(stateOf = resolved.block.header, executing = msg.header))
+    resolved.pendingState
+      .map(PendingScratch.over)
+      .getOrElse(stxLedger.callWorld(stateOf = resolved.block.header, executing = msg.header))
 
   /** The message a trace call runs (go-ethereum `eth/tracers/api.go` `TraceCall`: `CallDefaults` with the RPC gas cap,
     * `ToMessage`, the base fee lowered to 0 for a zero-price message), built by the same [[CallTxBuilder]] as eth_call.

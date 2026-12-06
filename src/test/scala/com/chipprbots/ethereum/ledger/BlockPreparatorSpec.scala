@@ -220,6 +220,52 @@ class BlockPreparatorSpec extends AnyWordSpec with Matchers with ScalaCheckPrope
 
   }
 
+  /** Spec 032 slice 6 forge review N1: Olympia Zero carries EIP-1559 and EIP-3198 only (ECIPs PR #592), so on a chain
+    * that schedules Zero before Mystique the refund cap stays gasUsed / 2 until Mystique (EIP-3529, as core-geth gates
+    * it). Slice 4 gave gasUsed / 5 from Zero there, through the fee-market arm this pin keeps off ETC.
+    */
+  "cap the refund at gasUsed / 2 under Olympia Zero before Mystique, and gasUsed / 5 from Mystique (EIP-3529)" taggedAs (
+    UnitTest,
+    StateTest
+  ) in new TestSetup:
+    val zeroFirst: BlockchainConfig = blockchainConfig.copy(
+      networkType = com.chipprbots.ethereum.utils.NetworkType.ETC,
+      // The ladder through Magneto at genesis, Mystique at 100 (etcForkForBlockNumber needs every earlier fork).
+      forkBlockNumbers = blockchainConfig.forkBlockNumbers.copy(
+        atlantisBlockNumber = 0,
+        aghartaBlockNumber = 0,
+        phoenixBlockNumber = 0,
+        magnetoBlockNumber = 0,
+        mystiqueBlockNumber = 100,
+        spiralBlockNumber = 200
+      ),
+      etcForkSchedule = com.chipprbots.ethereum.utils.EtcForkSchedule(
+        olympiaZero = Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(10))
+      )
+    )
+    val tx: LegacyTransaction = defaultTx.copy(gasPrice = defaultGasPrice, gasLimit = GasAmount(100000))
+    val stx: SignedTransaction = SignedTransaction.sign(tx, originKeyPair, Some(zeroFirst.chainId.value))
+    // All 100,000 gas used, 40,000 refund accrued.
+    val result: PR = com.chipprbots.ethereum.vm.ProgramResult(
+      bEmpty,
+      gasRemaining = 0,
+      world = initialWorld,
+      addressesToDelete = Set.empty,
+      logs = Nil,
+      internalTxs = Nil,
+      gasRefund = 40000,
+      error = None,
+      accessedAddresses = Set.empty,
+      accessedStorageKeys = Set.empty
+    )
+    def refundAt(number: BigInt): BigInt =
+      mining.blockPreparator.calcTotalGasToRefund(stx, result, number, Timestamp(0L))(using zeroFirst)
+
+    zeroFirst.isFeeMarketActive(50, Timestamp(0L)) shouldBe true
+    refundAt(5) shouldBe BigInt(40000) // before Zero: min(100,000 / 2, 40,000)
+    refundAt(50) shouldBe BigInt(40000) // Zero active, Mystique not: still / 2
+    refundAt(100) shouldBe BigInt(20000) // Mystique: 100,000 / 5
+
   "clear logs only if vm execution results in an error" taggedAs (UnitTest, StateTest) in new TestSetup:
 
     val defaultsLogs: Seq[TxLogEntry] = Seq(defaultLog)

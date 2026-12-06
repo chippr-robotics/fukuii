@@ -37,17 +37,12 @@ case class StructLog(
   *   maximum number of steps to capture (0 = unlimited)
   * @param enableReturnData
   *   include the frame's return data buffer (the output of its latest subcall) at each step where it is not empty
-  * @param rootStartGas
-  *   the gas the root frame starts with, the transaction's less its intrinsic cost, when the caller knows it; the hooks
-  *   tell the transaction's gas limit only, and a root frame that halts on an undefined first opcode has no step to
-  *   show the gas it started with
   */
 class StructLogTracer(
     enableMemory: Boolean = false,
     enableStorage: Boolean = false,
     limit: Int = 0,
-    enableReturnData: Boolean = false,
-    rootStartGas: Option[BigInt] = None
+    enableReturnData: Boolean = false
 ) extends ExecutionTracer:
   private val steps = scala.collection.mutable.ArrayBuffer[StructLog]()
   private var _gas: BigInt = 0
@@ -61,37 +56,58 @@ class StructLogTracer(
   // The gas each open sub-frame started with (onCallEnter), to learn what it hands back at onCallExit.
   private val frameStartGas = scala.collection.mutable.Stack[BigInt]()
 
-  // Where each open frame stands, as its last completed step left it (the first step's, a frame not yet stepped): the
-  // step an undefined opcode halts is not announced to a tracer, as the interpreter finds no opcode to run, so it is
-  // made from this when the frame ends with that error.
-  final private class FrameSnap(var pc: Int, var gas: BigInt, var stack: Seq[UInt256])
-  private val frames = scala.collection.mutable.Stack[FrameSnap]()
-  private val UndefinedOpcodeError = """invalid opcode: (opcode 0x[0-9a-f]+ not defined)""".r
-
   override def onStepStart[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
       state: ProgramState[W, S]
   ): Unit =
     // A frame with no code runs nothing: go-ethereum's interpreter returns before its loop, so it logs no step. (The
     // implicit STOP at the end of code a frame does run is a step.)
-    if state.program.length == 0 || (limit > 0 && steps.size >= limit) then open.push((-1, Array(BigInt(0))))
+    if state.program.length == 0 || full then open.push((-1, Array(BigInt(0))))
     else
       open.push((steps.size, Array(BigInt(0))))
-      steps += StructLog(
-        pc = state.pc,
-        op = opName(opCode),
-        gas = state.gas,
-        gasCost = 0,
-        depth = state.env.callDepth + 1, // go-ethereum uses 1-based depth
-        // go-ethereum's structLog stack is bottom-first (oldest push first); Stack.toSeq is top-first, so the
-        // bottom-first copy is taken. It is an owned copy of the live stack (spec 021 S3: the stack is mutable and
-        // shared). The words are rendered at getResult with toHexQuantity, without a BigInt (spec 021 S2).
-        stack = state.stack.toSeqBottomFirst,
-        memory = memorySnapshot(state),
-        storage = None,
-        error = None,
-        returnData = Option.when(enableReturnData && state.returnData.nonEmpty)(state.returnData)
+      steps += stepAt(state, opName(opCode), error = None)
+
+  /** The step an undefined opcode halts: go-ethereum's `OnOpcode` for its `opUndefined` slot (pc, the gas before it,
+    * cost 0, the stack, memory and return data), then `OnFault`, which sets the error (`ErrInvalidOpCode`, "invalid
+    * opcode: " + `OpCode.String()`) and leaves the costs 0 (eth/tracers/logger/logger.go `updateCachedFault`). `op` is
+    * `OpCode.String()` too: the name the byte has in any fork ("BLOBHASH" for 0x49 on ETC), else "opcode 0x.. not
+    * defined". Not an SLOAD or SSTORE, so no storage. Which bytes reach here is the fork's table's choice (`exec`'s
+    * undefined arm), not the error text's (B-690).
+    */
+  override def onUndefinedOpcode[W <: WorldStateProxy[W, S], S <: Storage[S]](
+      code: Byte,
+      state: ProgramState[W, S]
+  ): Unit =
+    if !full then
+      steps += stepAt(
+        state,
+        ProgramErrorText.opCodeName(code),
+        Some(ProgramErrorText.vmErrorMessage(InvalidOpCode(code)))
       )
+
+  private def full: Boolean = limit > 0 && steps.size >= limit
+
+  /** A step as its opcode starts: what it costs and what storage it shows are known when it completes (`onStep`). */
+  private def stepAt[W <: WorldStateProxy[W, S], S <: Storage[S]](
+      state: ProgramState[W, S],
+      op: String,
+      error: Option[String]
+  ): StructLog =
+    StructLog(
+      pc = state.pc,
+      op = op,
+      gas = state.gas,
+      gasCost = 0,
+      depth = state.env.callDepth + 1, // go-ethereum uses 1-based depth
+      // go-ethereum's structLog stack is bottom-first (oldest push first); Stack.toSeq is top-first, so the
+      // bottom-first copy is taken. It is an owned copy of the live stack (spec 021 S3: the stack is mutable and
+      // shared). The words are rendered at getResult with toHexQuantity, without a BigInt (spec 021 S2).
+      stack = state.stack.toSeqBottomFirst,
+      memory = memorySnapshot(state),
+      storage = None,
+      error = error,
+      returnData = Option.when(enableReturnData && state.returnData.nonEmpty)(state.returnData)
+    )
 
   /** The name the step carries: the mnemonic of the EIP that defines the opcode (execution-apis StructLog `op`), where
     * fukuii's differs.
@@ -107,54 +123,18 @@ class StructLogTracer(
       gas: BigInt,
       value: BigInt,
       input: ByteString
-  ): Unit =
-    frameStartGas.push(gas)
-    frames.push(FrameSnap(0, gas, Nil))
+  ): Unit = frameStartGas.push(gas)
 
   override def onCallExit(gasUsed: BigInt, output: ByteString, error: Option[String]): Unit =
     if frameStartGas.nonEmpty then
       val handedBack = frameStartGas.pop() - gasUsed
       if open.nonEmpty then open.top._2(0) += handedBack
-    endFrame(error)
-
-  override def onTxStart(
-      from: com.chipprbots.ethereum.domain.Address,
-      to: Option[com.chipprbots.ethereum.domain.Address],
-      gas: BigInt,
-      value: BigInt,
-      input: ByteString
-  ): Unit = frames.push(FrameSnap(0, rootStartGas.getOrElse(gas), Nil))
-
-  /** A frame ended: if an undefined opcode halted it, its step is the one entry that tells so. */
-  private def endFrame(error: Option[String]): Unit =
-    if frames.nonEmpty then
-      val depth = frames.size
-      val snap = frames.pop()
-      error.collect { case UndefinedOpcodeError(name) => name }.foreach { name =>
-        if limit == 0 || steps.size < limit then
-          steps += StructLog(
-            pc = snap.pc,
-            op = name,
-            gas = snap.gas,
-            gasCost = 0,
-            depth = depth,
-            stack = snap.stack,
-            memory = None,
-            storage = None,
-            error = error
-          )
-      }
 
   override def onStep[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
       prevState: ProgramState[W, S],
       nextState: ProgramState[W, S]
   ): Unit =
-    if frames.nonEmpty then
-      val snap = frames.top
-      snap.pc = nextState.pc
-      snap.gas = nextState.gas
-      snap.stack = nextState.stack.toSeqBottomFirst // an owned copy: nextState.stack is live (spec 021 S3)
     if open.nonEmpty then
       val (index, handedBack) = open.pop()
       if index >= 0 then
@@ -227,6 +207,9 @@ class StructLogTracer(
       nextState: ProgramState[W, S]
   ): Option[Map[String, String]] =
     if enableStorage then
+      // go-ethereum's JSON writes each slot and value as `common.Hash.Hex()`, 0x and 64 hex digits
+      // (eth/tracers/logger/logger.go toLegacyJSON: `storage[i.Hex()] = storageValue.Hex()`). The bare `%x` is the
+      // streaming text writer's (`writeSnapshot`), which no debug_trace* method returns (B-617).
       def word(v: BigInt): String = "0x" + v.toString(16).reverse.padTo(64, '0').reverse
       val entry: Option[(String, String)] = opCode match
         case SLOAD if prevStack.size >= 1 =>
@@ -251,7 +234,6 @@ class StructLogTracer(
     // go-ethereum's `Return()` is nothing after any failure but a revert, whose data it reports as the return value
     _returnValue = if error.forall(_.contains("execution reverted")) then output else ByteString.empty
     _failed = error.isDefined
-    endFrame(error)
 
   def getSteps: Seq[StructLog] = steps.toSeq
   def gas: BigInt = _gas
@@ -285,8 +267,8 @@ class StructLogTracer(
 
     obj
 
-  /** A stack word as a hex quantity: `"0x"` and the minimal lowercase digits, as `"0x" + toBigInt.toString(16)` was
-    * (spec 021 S2, the trace goldens).
+  /** A stack word as go-ethereum's `hexutil.U256` (`Hex()`): `"0x"` and the minimal lowercase digits, `"0x0"` for zero,
+    * as `"0x" + toBigInt.toString(16)` was (spec 021 S2, the trace goldens).
     */
   private def encodeHex(value: UInt256): JString =
     JString(value.toHexQuantity)

@@ -20,10 +20,10 @@ import com.chipprbots.ethereum.vm.FeeSchedule
 import com.chipprbots.ethereum.vm.Fixtures.blockchainConfig
 
 // scalastyle:off magic.number
-/** Tests for spec-009: ETC Olympia opcode cleanup.
+/** Tests for spec-009: ETC opcode cleanup (Olympia then; Bastion + Olympia Zero since spec 032 slice 6).
   *
   * Verifies:
-  *   - ETC Olympia excludes BLOBHASH (0x49) and BLOBBASEFEE (0x4a)
+  *   - ETC Bastion + Olympia Zero excludes BLOBHASH (0x49) and BLOBBASEFEE (0x4a)
   *   - ETH Cancun retains BLOBHASH and BLOBBASEFEE (regression guard)
   *   - BLOBBASEFEE implements the correct EIP-4844 CalcBlobFee formula (test vectors from go-ethereum)
   *
@@ -31,14 +31,16 @@ import com.chipprbots.ethereum.vm.Fixtures.blockchainConfig
   */
 class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
-  // ETC Olympia config — now uses EtcOlympiaOpCodes (BLOBHASH/BLOBBASEFEE excluded)
-  val etcOlympiaConfig: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  // ETC Bastion + Olympia Zero config (EtcBastionZeroOpCodes: BLOBHASH/BLOBBASEFEE excluded). It was the Olympia
+  // config, the same table, until spec 032 slice 6 retired Olympia.
+  val etcOlympiaConfig: EvmConfig = Fixtures.bastionZeroConfig
 
-  // ETH Cancun config — uses OlympiaOpCodes directly (BLOBHASH/BLOBBASEFEE included)
+  // ETH Cancun config — CancunOpCodes (BLOBHASH/BLOBBASEFEE included). It used the Olympia ETH-shaped list, CLZ and
+  // all, which no fork ran; that list went with Olympia (spec 032 slice 6).
   val ethCancunConfig: EvmConfig = EvmConfig
     .SpiralConfigBuilder(blockchainConfig)
     .copy(
-      opCodeList = EvmConfig.OlympiaOpCodes,
+      opCodeList = EvmConfig.CancunOpCodes,
       feeSchedule = new FeeSchedule.OlympiaFeeSchedule,
       eip6780Enabled = true
     )
@@ -51,7 +53,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       )
     )
     .copy(
-      opCodeList = EvmConfig.OlympiaOpCodes,
+      opCodeList = EvmConfig.CancunOpCodes,
       feeSchedule = new FeeSchedule.OlympiaFeeSchedule,
       eip6780Enabled = true
     )
@@ -65,7 +67,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       )
     )
     .copy(
-      opCodeList = EvmConfig.OlympiaOpCodes,
+      opCodeList = EvmConfig.CancunOpCodes,
       feeSchedule = new FeeSchedule.OlympiaFeeSchedule,
       eip6780Enabled = true
     )
@@ -80,7 +82,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       )
     )
     .copy(
-      opCodeList = EvmConfig.OlympiaOpCodes,
+      opCodeList = EvmConfig.CancunOpCodes,
       feeSchedule = new FeeSchedule.OlympiaFeeSchedule,
       eip6780Enabled = true
     )
@@ -90,7 +92,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
   def cancunHeader(excessBlobGas: BigInt = BigInt(0), timestamp: Long = 0L): BlockHeader =
     BlockFixtures.ValidBlock.header.copy(
-      number = BlockNumber(Fixtures.OlympiaBlockNumber),
+      number = BlockNumber(Fixtures.PostSpiralBlockNumber),
       unixTimestamp = Timestamp(timestamp),
       extraFields = HefPostCancun(
         baseFee = BigInt(1000000000L),
@@ -103,7 +105,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
   def bpo1Header(excessBlobGas: BigInt = BigInt(0)): BlockHeader =
     BlockFixtures.ValidBlock.header.copy(
-      number = BlockNumber(Fixtures.OlympiaBlockNumber),
+      number = BlockNumber(Fixtures.PostSpiralBlockNumber),
       unixTimestamp = Timestamp(2000L), // matches bpo1Timestamp = Some(2000L) in ethBpo1Config
       extraFields = HefPostPrague(
         baseFee = BigInt(1000000000L),
@@ -117,7 +119,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
   def bpo2Header(excessBlobGas: BigInt = BigInt(0)): BlockHeader =
     BlockFixtures.ValidBlock.header.copy(
-      number = BlockNumber(Fixtures.OlympiaBlockNumber),
+      number = BlockNumber(Fixtures.PostSpiralBlockNumber),
       unixTimestamp = Timestamp(3000L), // matches bpo2Timestamp = Some(3000L) in ethBpo2Config
       extraFields = HefPostPrague(
         baseFee = BigInt(1000000000L),
@@ -131,7 +133,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
   def pragueHeader(excessBlobGas: BigInt = BigInt(0)): BlockHeader =
     BlockFixtures.ValidBlock.header.copy(
-      number = BlockNumber(Fixtures.OlympiaBlockNumber),
+      number = BlockNumber(Fixtures.PostSpiralBlockNumber),
       unixTimestamp = Timestamp(1000L), // matches pragueTimestamp = Some(1000L) in ethPragueConfig
       extraFields = HefPostPrague(
         baseFee = BigInt(1000000000L),
@@ -145,7 +147,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
   def etcOlympiaHeader: BlockHeader =
     BlockFixtures.ValidBlock.header.copy(
-      number = BlockNumber(Fixtures.OlympiaBlockNumber),
+      number = BlockNumber(Fixtures.PostSpiralBlockNumber),
       extraFields = HefPostOlympia(BigInt(1000000000L))
     )
 
@@ -179,49 +181,49 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       blobVersionedHashes = blobVersionedHashes
     )
 
-  "EtcOlympiaOpCodes list" should {
+  "EtcBastionZeroOpCodes list" should {
 
     "exclude BLOBHASH (0x49)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcOlympiaOpCodes.contains(BLOBHASH) shouldBe false
+      OpCodes.EtcBastionZeroOpCodes.contains(BLOBHASH) shouldBe false
     }
 
     "exclude BLOBBASEFEE (0x4a)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcOlympiaOpCodes.contains(BLOBBASEFEE) shouldBe false
+      OpCodes.EtcBastionZeroOpCodes.contains(BLOBBASEFEE) shouldBe false
     }
 
     "include CLZ (EIP-7939 / ECIP-1121)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcOlympiaOpCodes.contains(CLZ) shouldBe true
+      OpCodes.EtcBastionZeroOpCodes.contains(CLZ) shouldBe true
     }
 
     "include TLOAD (EIP-1153)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcOlympiaOpCodes.contains(TLOAD) shouldBe true
+      OpCodes.EtcBastionZeroOpCodes.contains(TLOAD) shouldBe true
     }
 
     "include TSTORE (EIP-1153)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcOlympiaOpCodes.contains(TSTORE) shouldBe true
+      OpCodes.EtcBastionZeroOpCodes.contains(TSTORE) shouldBe true
     }
 
     "include MCOPY (EIP-5656)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcOlympiaOpCodes.contains(MCOPY) shouldBe true
+      OpCodes.EtcBastionZeroOpCodes.contains(MCOPY) shouldBe true
     }
 
     "include BASEFEE (EIP-3198)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcOlympiaOpCodes.contains(BASEFEE) shouldBe true
+      OpCodes.EtcBastionZeroOpCodes.contains(BASEFEE) shouldBe true
     }
   }
 
-  "OlympiaOpCodes (ETH) list — regression guard" should {
+  "CancunOpCodes (ETH) list — regression guard" should {
 
     "still contain BLOBHASH (0x49)" taggedAs (UnitTest, VMTest) in {
-      OpCodes.OlympiaOpCodes.contains(BLOBHASH) shouldBe true
+      OpCodes.CancunOpCodes.contains(BLOBHASH) shouldBe true
     }
 
     "still contain BLOBBASEFEE (0x4a)" taggedAs (UnitTest, VMTest) in {
-      OpCodes.OlympiaOpCodes.contains(BLOBBASEFEE) shouldBe true
+      OpCodes.CancunOpCodes.contains(BLOBBASEFEE) shouldBe true
     }
   }
 
-  "OlympiaConfigBuilder (ETC block-based fork)" should {
+  "the ETC Bastion + Olympia Zero config" should {
 
     "not include BLOBHASH in jump table" taggedAs (UnitTest, VMTest, OlympiaTest) in {
       etcOlympiaConfig.byteToOpCode.get(0x49.toByte) shouldBe None
@@ -249,7 +251,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
   "BLOBHASH opcode (0x49)" when {
 
-    "executed on ETC Olympia block" should {
+    "executed on an ETC Bastion + Olympia Zero block" should {
 
       "be treated as invalid opcode" taggedAs (UnitTest, VMTest, OlympiaTest) in {
         val code = Assembly(BLOBHASH, STOP).code
@@ -285,7 +287,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
   "BLOBBASEFEE opcode (0x4a)" when {
 
-    "executed on ETC Olympia block" should {
+    "executed on an ETC Bastion + Olympia Zero block" should {
 
       "be treated as invalid opcode" taggedAs (UnitTest, VMTest, OlympiaTest) in {
         val code = Assembly(BLOBBASEFEE, STOP).code

@@ -26,7 +26,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *   - F04 (C13): pre-EIP-150 CALL, CALLCODE and DELEGATECALL with a request of 2^64 + 5 or 2^256 - 1: out of gas in
   *     `calcGas`, the stack unchanged, the full request charged (`gasCap` returns the raw request when
   *     `subGasCapDivisor` is `None`).
-  *   - F05 (C15): the Olympia opcodes on the ETC table: MCOPY, CLZ, BASEFEE, TLOAD and TSTORE.
+  *   - F05 (C15): the Bastion + Olympia Zero opcodes on the ETC table (Olympia's until spec 032 slice 6 retired it):
+  *     MCOPY, CLZ, BASEFEE, TLOAD and TSTORE.
   *
   * RP-2 added, at S0 level (landing in S1's tests-first commit, as S0 has merged):
   *   - F08 and L10's opcode half: SHL, SHR and SAR on every shift, on each era from Agharta on (ShiftOpcodeRows);
@@ -212,10 +213,14 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
 
   // ── F05 ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  test("F05 the Olympia opcodes on the ETC table: MCOPY, CLZ, BASEFEE, TLOAD, TSTORE", UnitTest, VMTest) {
-    val era = EtcForkMatrix.Olympia
+  test(
+    "F05 the Bastion + Olympia Zero opcodes on the ETC table: MCOPY, CLZ, BASEFEE, TLOAD, TSTORE",
+    UnitTest,
+    VMTest
+  ) {
+    val era = EtcForkMatrix.BastionZero
     val config = era.evmConfig
-    config.opCodeList shouldBe EvmConfig.EtcOlympiaOpCodes
+    config.opCodeList shouldBe EvmConfig.EtcBastionZeroOpCodes
     for op <- Seq(MCOPY, CLZ, BASEFEE, TLOAD, TSTORE) do config.opCodeFor(op.code) shouldBe Some(op)
     def run(op: OpCode, stack: Stack, gas: BigInt = StartGas, memory: Memory = Memory.empty): PS =
       op.execute(state(config, era.header, stack, gas = gas, memory = memory))
@@ -250,7 +255,7 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
 
     // BASEFEE (EIP-3198): the header's base fee.
     val baseFee = run(BASEFEE, Stack.empty())
-    words(baseFee.stack) shouldBe Seq(u(EtcForkMatrix.OlympiaBaseFee))
+    words(baseFee.stack) shouldBe Seq(u(EtcForkMatrix.TestHeaderBaseFee))
     (StartGas - baseFee.gas) shouldBe 2
 
     // TSTORE then TLOAD (EIP-1153), with keys on the sign bit and at the top.
@@ -269,11 +274,16 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
 
   // ── F08 and L10 (RP-2): SHL, SHR and SAR on every shift, on each era from Agharta on ─────────────────────────────
 
-  test("F08 the eras from Agharta on are Agharta, Phoenix, Magneto, Mystique, Spiral and Olympia", UnitTest, VMTest) {
+  test(
+    "F08 the eras from Agharta on are Agharta, Phoenix, Magneto, Mystique, Spiral and Bastion + Olympia Zero",
+    UnitTest,
+    VMTest
+  ) {
     import EtcForkMatrix.*
-    ShiftOpcodeRows.etcFromAgharta.map(_.name) shouldBe Seq(Agharta, Phoenix, Magneto, Mystique, Spiral, Olympia).map(
-      _.toString
-    )
+    ShiftOpcodeRows.etcFromAgharta.map(_.name) shouldBe Seq(Agharta, Phoenix, Magneto, Mystique, Spiral, BastionZero)
+      .map(
+        _.toString
+      )
     // Before Agharta the table has no shift opcodes (EIP-145 came to ETC with ECIP-1056).
     for op <- ShiftOpcodeRows.ShiftOps do EtcForkMatrix.Atlantis.evmConfig.opCodeFor(op.code) shouldBe None
   }
@@ -360,12 +370,19 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
     // (chain, config, chain id, number, gas limit, difficulty): today's magnitudes, then the uint64 and word edges.
     val cases: Seq[(String, EvmConfig, BlockHeader, BigInt, BigInt, BigInt, BigInt)] =
       val spiral = EtcForkMatrix.Spiral
-      val olympia = EtcForkMatrix.Olympia
+      val bastionZero = EtcForkMatrix.BastionZero
       Seq(
         ("ETC Spiral", spiral, BigInt(61), spiral.block, BigInt(8_000_000), BigInt("2900000000000000")),
         ("ETC Spiral", spiral, BigInt(61), BigInt(23_456_789), BigInt(60_000_000), pow2(63)),
         ("ETC Spiral", spiral, BigInt(61), pow2(63), pow2(64) - 1, pow2(255)),
-        ("ETC Olympia (test block)", olympia, BigInt(61), olympia.block, BigInt(8_000_000), BigInt("2900000000000000"))
+        (
+          "ETC Bastion + Olympia Zero (test block)",
+          bastionZero,
+          BigInt(61),
+          bastionZero.block,
+          BigInt(8_000_000),
+          BigInt("2900000000000000")
+        )
       ).map((c, era, id, n, g, d) => (c, era.evmConfig, era.header, id, n, g, d)) ++ Seq(
         (
           "Mordor",
@@ -387,15 +404,17 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
         )
         push(NUMBER, config, hdr) shouldBe Seq(u(number))
         push(GASLIMIT, config, hdr) shouldBe Seq(u(gasLimit))
-        // A PoW header, also at Olympia where it carries a base fee: DIFFICULTY reads the difficulty, not mixHash.
+        // A PoW header, also under Olympia Zero where it carries a base fee: DIFFICULTY reads the difficulty, not
+        // mixHash.
         push(DIFFICULTY, config, hdr) shouldBe Seq(u(difficulty))
         push(CHAINID, config, hdr) shouldBe Seq(u(chainId))
       }
     mordorConfig.blockchainConfig.chainId.value shouldBe 63
 
-    // BASEFEE at the Olympia test block (ECIP-1111), at the header's value and at large ones.
-    val olympia = EtcForkMatrix.Olympia
-    push(BASEFEE, olympia.evmConfig, olympia.header) shouldBe Seq(u(EtcForkMatrix.OlympiaBaseFee))
+    // BASEFEE at the Bastion + Olympia Zero test block, at the header's value and at large ones. The opcode reads the
+    // header; a valid Zero header holds 0 (BastionOlympiaZeroMatrixSpec), these are the word edges.
+    val olympia = EtcForkMatrix.BastionZero
+    push(BASEFEE, olympia.evmConfig, olympia.header) shouldBe Seq(u(EtcForkMatrix.TestHeaderBaseFee))
     for fee <- Seq(BigInt(1), pow2(63), pow2(64) - 1, pow2(64), pow2(255), pow2(256) - 1) do
       withClue(s"BASEFEE $fee: ") {
         push(BASEFEE, olympia.evmConfig, olympia.header.copy(extraFields = HefPostOlympia(fee))) shouldBe Seq(u(fee))

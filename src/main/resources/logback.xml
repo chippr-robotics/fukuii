@@ -167,6 +167,10 @@
     <!-- Genesis and checkpoint loading -->
     <logger name="com.chipprbots.ethereum.blockchain.data.GenesisDataLoader" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.data.BootstrapCheckpointLoader" level="INFO" />
+    <!-- `fukuii <network> export|import` (ChainTool): the range, the progress lines and the summary. Under the ERROR root
+         a successful export said nothing at all (B-620). -->
+    <logger name="com.chipprbots.ethereum.blockchain.data.ChainExporter$" level="INFO" />
+    <logger name="com.chipprbots.ethereum.blockchain.data.ChainImporter" level="INFO" />
 
     <!-- A precompile failure with no go-ethereum reason (B-176): fukuii rejected an input go-ethereum runs. A divergence
          signal, at WARN with json.rpc.precompile.unexplained.counter; under ROOT=ERROR it would never show. -->
@@ -315,6 +319,11 @@
          cancelled, refused or failed, one INFO line each. Kept at INFO whatever the root level is. -->
     <logger name="fukuii.tui.ops" level="INFO" />
     <logger name="com.chipprbots.ethereum.jsonrpc" level="ERROR" />
+    <!-- Remote mining: a solution refused for its seal or its age, at WARN as core-geth logs "Invalid proof-of-work
+         submitted" and "Work submitted is too old" (B-621, B-636); a pending build that failed (B-624). -->
+    <logger name="com.chipprbots.ethereum.jsonrpc.EthMiningService" level="WARN" />
+    <logger name="com.chipprbots.ethereum.jsonrpc.PoWPendingSource" level="WARN" />
+    <logger name="com.chipprbots.ethereum.jsonrpc.EnginePendingSource" level="WARN" />
     <logger name="com.chipprbots.ethereum.jsonrpc.JsonRpcController" level="ERROR" />
     <logger name="com.chipprbots.ethereum.jsonrpc.server.http" level="ERROR" />
     

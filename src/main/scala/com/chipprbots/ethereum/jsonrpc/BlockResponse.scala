@@ -135,7 +135,8 @@ object BlockResponse:
       difficulty = block.header.difficulty.value,
       totalDifficulty = td,
       extraData = block.header.extraData,
-      size = Block.size(block),
+      // a pending block is measured as geth's, whose header has no beacon root (B-665)
+      size = if pendingBlock then EnginePendingSource.gethPendingSize(block) else Block.size(block),
       gasLimit = block.header.gasLimit.value,
       gasUsed = block.header.gasUsed.value,
       // uint64 bit pattern -> unsigned BigInt. A signed BigInt(...toLong) sign-extends timestamps
@@ -151,7 +152,9 @@ object BlockResponse:
       withdrawals = withdrawals,
       blobGasUsed = block.header.blobGasUsed,
       excessBlobGas = block.header.excessBlobGas,
-      parentBeaconBlockRoot = block.header.parentBeaconBlockRoot.map(_.value),
+      // a pending block has none: geth's getPending builds it with a nil beacon root (B-628), and the zero hash its
+      // header carries here is no root of the chain
+      parentBeaconBlockRoot = if pendingBlock then None else block.header.parentBeaconBlockRoot.map(_.value),
       requestsHash = block.header.requestsHash,
       blockAccessListHash = block.header.blockAccessListHash,
       slotNumber = block.header.slotNumber,

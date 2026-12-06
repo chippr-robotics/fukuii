@@ -19,6 +19,8 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlymp
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
@@ -40,8 +42,10 @@ import com.chipprbots.ethereum.utils.NetworkType
   *   - tx 4: a REVERT, which keeps its remaining gas. tx 5: an exceptional halt, which consumes all of it.
   *   - tx 6: a plain value transfer for exactly 21,000.
   *
-  * The scenarios: ETH Cancun (no floor), ETH Prague, ETH Osaka, ETH Amsterdam; ETC before Olympia (no floor) and ETC at
-  * Olympia (the ECIP-1121 floor).
+  * The scenarios: ETH Cancun (no floor), ETH Prague, ETH Osaka, ETH Amsterdam; ETC before Bastion and Olympia Zero (no
+  * floor) and ETC under them (no floor either: spec 032 Q2 moves EIP-7623 to Frames). The ETC-at-Olympia scenario, with
+  * the floor, went with Olympia in spec 032 T060; its goldens were receipts ok/61000 ok/82206 ok/111206 ok/172206
+  * fail/193212 fail/293212 ok/314212, state root 3059d911...1f66.
   */
 // scalastyle:off magic.number
 class TxResultBlockImportPinSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
@@ -166,13 +170,20 @@ class TxResultBlockImportPinSpec extends AnyFlatSpec with Matchers with Amsterda
         |stateRoot: fa61fe21963a4ec60167210e2ae2f39f65dd7974066076734b19879966b8b865""".stripMargin
   }
 
-  // ── ETC: Olympia at block 1,000 (ECIP-1121), Spiral at 900 ──────────────────────────────────────────────────────
+  // ── ETC: Bastion and Olympia Zero at block 1,000, Spiral at 900 ─────────────────────────────────────────────────
 
   private val OlympiaBlock = BigInt(1000)
 
   private val etcOlympiaConfig: BlockchainConfig =
     setup.blockchainConfig
-      .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
+      .copy(
+        networkType = NetworkType.ETC,
+        forkTimestamps = ForkTimestamps(),
+        etcForkSchedule = EtcForkSchedule(
+          bastion = Some(ForkActivation.AtBlock(OlympiaBlock)),
+          olympiaZero = Some(ForkActivation.AtBlock(OlympiaBlock))
+        )
+      )
       .withUpdatedForkBlocks(
         _.copy(
           frontierBlockNumber = 0,
@@ -191,8 +202,7 @@ class TxResultBlockImportPinSpec extends AnyFlatSpec with Matchers with Amsterda
           magnetoBlockNumber = 0,
           berlinBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 900,
-          olympiaBlockNumber = OlympiaBlock
+          spiralBlockNumber = 900
         )
       )
 
@@ -201,10 +211,10 @@ class TxResultBlockImportPinSpec extends AnyFlatSpec with Matchers with Amsterda
       number = BlockNumber(number),
       gasLimit = GasAmount(30_000_000),
       gasUsed = GasAmount.Zero,
-      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(1)) else HefEmpty
+      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(0)) else HefEmpty
     )
 
-  "Block import on ETC before Olympia" should "charge, refund and commit exactly what it did before maxUsedGas" taggedAs (
+  "Block import on ETC before Bastion and Olympia Zero" should "charge, refund and commit exactly what it did before maxUsedGas" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
@@ -216,14 +226,16 @@ class TxResultBlockImportPinSpec extends AnyFlatSpec with Matchers with Amsterda
         |stateRoot: c09b21440a10e28bc0e5f06b8a09d4ef56905b05fd2f94cdeedd2e19f3fa0617""".stripMargin
   }
 
-  "Block import on ETC at Olympia" should "charge, refund and commit exactly what it did before maxUsedGas" taggedAs (
+  // Under Bastion and Olympia Zero the base fee is 0 and the miner keeps the whole gas price, as before the fee market,
+  // and no floor binds: every figure, both roots included, is the one before the forks.
+  "Block import on ETC under Bastion and Olympia Zero" should "charge, refund and commit what it does before them" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
   ) in {
     run(etcHeader(OlympiaBlock), etcOlympiaConfig) shouldBe
-      """receipts: ok/61000 ok/82206 ok/111206 ok/172206 fail/193212 fail/293212 ok/314212
-        |gasUsed: 314212 execution: 314212 state: 0
-        |receiptsRoot: 45d45fc731969b9f490bf3978db15943723525497685699c56c5b5921fcfce09
-        |stateRoot: 3059d91167de737a82c99f3dcee2b986703f65bacff797fa94b9b3f89eae1f66""".stripMargin
+      """receipts: ok/37000 ok/58206 ok/82612 ok/119818 fail/140824 fail/240824 ok/261824
+        |gasUsed: 261824 execution: 261824 state: 0
+        |receiptsRoot: 973474d3579db9a0efce55638987cd52c90a53b2aeb1f6a6f6c127f70b1b2353
+        |stateRoot: c09b21440a10e28bc0e5f06b8a09d4ef56905b05fd2f94cdeedd2e19f3fa0617""".stripMargin
   }

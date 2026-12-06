@@ -73,20 +73,28 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           create(context)._1
 
   /** Message call - Θ function in YP
+    *
+    * @param callOp
+    *   the opcode that opened the frame, which a tracer is told (a sub-call's only). The context does not tell a
+    *   CALLCODE of no value from a DELEGATECALL: both carry no transfer and no endowment (B-615).
     */
-  private[vm] def call(context: PC, ownerAddr: Address): PR =
+  private[vm] def call(context: PC, ownerAddr: Address, callOp: CallOp = CALL): PR =
     val isSubCall = context.callDepth > 0
     if isSubCall then
-      tracer.foreach(
-        _.onCallEnter(
-          callTypeName(context),
-          context.callerAddr,
+      // go-ethereum's captureBegin (core/vm/evm.go): a DELEGATECALL is entered from the calling frame's address
+      // (`caller`, not the `originCaller` it forwards as msg.sender) with the calling frame's value, which it inherits.
+      // Inside the hook: an untraced call does no work for it (forge, #2233 N1).
+      tracer.foreach { t =>
+        val isDelegate = callOp == DELEGATECALL
+        t.onCallEnter(
+          callOp.toString,
+          if isDelegate then ownerAddr else context.callerAddr,
           context.recipientAddr.getOrElse(Address(0)),
           context.startGas,
-          context.endowment,
+          if isDelegate then context.value else context.endowment,
           context.inputData
         )
-      )
+      }
     var exitResult: PR = invalidCallResult(context, Set.empty, Set.empty)
     val result =
       try
@@ -110,7 +118,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
             // then follows the frame's fate automatically, and a reverted frame drops it along with the
             // transfer it recorded.
             val transferLogs: Seq[com.chipprbots.ethereum.domain.TxLogEntry] =
-              if context.evmConfig.amsterdamEnabled && context.doTransfer &&
+              if context.evmConfig.eip7708Enabled && context.doTransfer &&
                 context.endowment > UInt256.Zero && context.callerAddr != recipientAddr
               then Seq(AmsterdamGas.transferLog(context.callerAddr, recipientAddr, context.endowment))
               else Nil
@@ -156,9 +164,9 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     result
 
   /** EIP-7702: Resolve delegation code one level deep. If the account has a delegation prefix (0xef0100), load the
-    * target's code instead. Only once EIP-7702 is active (`eip7702Enabled`: Prague on ETH, Olympia on ETC) — before
-    * that the account's own code runs, and its leading 0xEF is an undefined opcode (go-ethereum `resolveCode` gates on
-    * `IsPrague`; core-geth has no EIP-7702 at all).
+    * target's code instead. Only once EIP-7702 is active (`eip7702Enabled`: Prague on ETH; on ETC at Frames, not yet
+    * implemented) — before that the account's own code runs, and its leading 0xEF is an undefined opcode (go-ethereum
+    * `resolveCode` gates on `IsPrague`; core-geth has no EIP-7702 at all).
     */
   private def resolveCode(
       config: EvmConfig,
@@ -187,7 +195,14 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     val opName = if salt.isDefined then "CREATE2" else "CREATE"
     if isSubCall then
       tracer.foreach(
-        _.onCallEnter(opName, context.callerAddr, Address(0), context.startGas, context.endowment, context.inputData)
+        _.onCallEnter(
+          opName,
+          context.callerAddr,
+          tracedCreateAddress(context, salt),
+          context.startGas,
+          context.endowment,
+          context.inputData
+        )
       )
     var exitResult: PR = invalidCallResult(context, Set.empty, Set.empty)
     val (result, newAddress) =
@@ -283,7 +298,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
               // EIP-7708: a CREATE/CREATE2 endowment is a value transfer to the created account and
               // carries the same log, emitted at the time the transfer executes.
               val endowedState =
-                if context.evmConfig.amsterdamEnabled && context.endowment > UInt256.Zero &&
+                if context.evmConfig.eip7708Enabled && context.endowment > UInt256.Zero &&
                   context.callerAddr != contractAddr
                 then initialState.withLog(AmsterdamGas.transferLog(context.callerAddr, contractAddr, context.endowment))
                 else initialState
@@ -343,17 +358,27 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
         else exec(newState)
 
       case None =>
+        // Not an opcode of this fork's table, whatever its name in another: the step is announced before it halts, as
+        // go-ethereum's interpreter announces its `opUndefined` slot (B-690). Tracer-only, so execution is unchanged.
+        tracer.foreach(_.onUndefinedOpcode(byte, state))
+        state.env.tracer.foreach(_.onUndefinedOpcode(byte, state))
         state.withError(InvalidOpCode(byte)).halt
 
-  /** Derives the EVM opcode name for a sub-call from its ProgramContext. All four CALL variants reach VM.call() via the
-    * same method but differ in staticCtx/doTransfer/endowment (verified against OpCode.scala CallOp.exec() lines
-    * ~1125-1143).
+  /** The address a sub-call CREATE or CREATE2 creates, for the tracer's `onCallEnter`: go-ethereum's `Create` and
+    * `Create2` work it out before `create` checks anything and hand it to `captureBegin` (core/vm/evm.go), so a
+    * creation refused before it starts reports it too (B-615). The same calls `create` makes below on the same world
+    * (the creator's nonce already bumped, as `CreateOp` and the transaction-level step do). Read-only and run only for
+    * a tracer; a read that throws (a pruned node) must not turn into a different execution, so it falls back to the
+    * zero address the hook was given before.
     */
-  private def callTypeName(context: PC): String =
-    if context.staticCtx then "STATICCALL"
-    else if !context.doTransfer && context.endowment == UInt256.Zero then "DELEGATECALL"
-    else if !context.doTransfer then "CALLCODE"
-    else "CALL"
+  private def tracedCreateAddress(context: PC, salt: Option[UInt256]): Address =
+    scala.util
+      .Try(
+        salt
+          .map(s => context.world.create2Address(context.callerAddr, s, context.inputData))
+          .getOrElse(context.world.createAddress(context.callerAddr))
+      )
+      .getOrElse(Address(0))
 
   protected def isValidCall(context: PC): Boolean =
     context.endowment <= context.world.getBalance(context.callerAddr) &&
@@ -437,10 +462,10 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
         // Amsterdam fee schedule sets G_codedeposit to 0, so the legacy 200/byte term vanishes here rather
         // than being double-counted.
         val codeDepositExecutionCost: BigInt =
-          if config.amsterdamEnabled then config.feeSchedule.G_sha3word * wordsForBytes(contractCode.size)
+          if config.eip8037Enabled then config.feeSchedule.G_sha3word * wordsForBytes(contractCode.size)
           else config.calcCodeDepositCost(contractCode)
         val codeDepositStateCost: BigInt =
-          if config.amsterdamEnabled then AmsterdamGas.Cpsb * contractCode.size else BigInt(0)
+          if config.eip8037Enabled then AmsterdamGas.Cpsb * contractCode.size else BigInt(0)
         // State gas draws from the reservoir first and from gas_left only for the remainder.
         val stateCostFromGasLeft: BigInt = (codeDepositStateCost - result.stateGasReservoir).max(0)
 
@@ -462,7 +487,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           // size before it charges the deposit, every fork before it charges first. (core-geth checks the size
           // first on every fork; #1727 takes go-ethereum's order for both chains.)
           val error: ProgramError =
-            if config.amsterdamEnabled then if maxCodeSizeExceeded then MaxCodeSizeExceeded else CodeStoreOutOfGas
+            if config.eip8037Enabled then if maxCodeSizeExceeded then MaxCodeSizeExceeded else CodeStoreOutOfGas
             else if codeStoreOutOfGas then CodeStoreOutOfGas
             else MaxCodeSizeExceeded
           result.copy(error = Some(error), gasRemaining = 0).withStateGasRestoredToBaseline
@@ -502,7 +527,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     if tracing then
       val contractCodeSize = result.returnData.size
       val codeDepositCost =
-        if config.amsterdamEnabled then
+        if config.eip8037Enabled then
           config.feeSchedule.G_sha3word * wordsForBytes(contractCodeSize) + AmsterdamGas.Cpsb * contractCodeSize
         else config.calcCodeDepositCost(result.returnData)
       val maxCodeSizeExceeded = exceedsMaxContractSize(context, config, result.returnData)

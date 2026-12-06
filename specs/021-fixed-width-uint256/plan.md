@@ -113,7 +113,8 @@ testnets.
   may be revised from the first profile; research R-14 estimates about 2.6× for an arithmetic opcode, because the
   `ProgramState` copy and `BigInt` gas remain.
 - G-6 (S4): no O(memory) copy per MSTORE, MLOAD, MCOPY, copy opcode or RETURN. Escapes cost O(region).
-- SC-004 and forge's S8: `[IMPORT-TIMING]` p50 and p99 within 10% on the fixed ranges.
+- SC-004 and forge's S8: `[IMPORT-TIMING]` within 10% on the fixed ranges: total p50 and wall time, and the EVM-side p99
+  (total − getStorage − finalPersist; the total p99 is recorded, user decision 2026-12-05).
 
 **Constraints**:
 - Byte-identical on both chains (DC-1, NG-1).
@@ -175,7 +176,7 @@ They do not change this plan's structure.
 | RP-4 | beacon presents three tables: the 64 pop sites (peek or consume), the 22 `withError` sites (the stack each returns) and the tracer contract. forge signs the ETC-only paths: pre-EIP-150 CALL gas read unbounded through `peek` (C13), the pre-Phoenix SSTORE path, the Olympia opcodes, and W04–W06 over the ETC (config, block) matrix (C14) | before S3's code | contracts/word-stack.md §1–§6; rp4-stack-tables.md. **Signed 2026-12-02** (T059, design only, against S2's tip `0a2e1b756e`): **beacon SIGN WITH CHANGES** (conditions 1–10), **forge SIGN WITH CHANGES** (forge-1 to forge-6, rp4-stack-tables.md §6.6). Nothing refused. beacon's condition 10, the design-doc corrections, is applied in this commit: contract §2 (CREATE2's initcode-limit stack), §5 (five tracers, `onStepStart`), §6 (`CreateOp.execute` and `CallOp.execute`), data-model §6 and W05–W07, research R-10 (the go-ethereum and core-geth citation, line references, the `.pop(` count), spec DC-8. Conditions 1–9 and forge-1 to forge-6 bind S3 and are written into T060–T075. The one disagreement: beacon kept TLOAD, TSTORE and MCOPY in W06 as defence; they are dropped, and C15 stays pinned by F05 (§6.5) |
 | RP-5 | beacon presents three tables and an audit. **The memory escape table**: per site, view (in-step, or for the duration of `vm.call`) or owned copy, and **what pays for each owned copy's bytes** (R-11.3 (c); forge R1-c). **The memory path table**: for every memory-touching path, error paths included, the `size` and bytes it leaves today (Rule M5), on the ETH forks and the pre-Atlantis ETC eras (R1-b). **The tracer capability** (`readsPreStepMemory`). **The `toArrayUnsafe` audit** (Rule M7). forge signs the ETC paths: pre-Byzantium CALL failures expanding in and out, Frontier and Homestead CREATE, LOG data into pre-Atlantis receipts | before S4's code | contracts/memory.md, research R-11; rp5-memory-tables.md. **Signed 2026-12-03** (T081, design only, against S3's tip `3949a5e004`): **beacon SIGN WITH CHANGES** (B1–B12; B1 is Critical: CALL's `calcStartGas` reads the live memory size inside `exec`, so the in region must not be expanded before the forwarded gas is fixed), **forge SIGN WITH CHANGES** (forge-1 to forge-7, rp5-memory-tables.md §7.5). Nothing refused. The §5 corrections are applied: contracts/memory.md, research R-11, data-model §6, §8 and §9, this plan, spec FR-012. The conditions bind S4 and are written into T082–T095. forge's rulings: pre-Spiral initcode is an **owned copy** on every ETC era (§7.2); the ETC block gas limit is **8,000,000** on both ETC chains (measured 2026-12-03; pre-Spiral sampled peaks 10,009,678 on ETC and 100,000,000 on Mordor, §7.3). The disagreements with beacon's tables are corrections of fact (LOG data reaches the receipts root, not the bloom or a state root; B1 cannot be seen before EIP-150 on ETC), not of design (§7.4) |
 | GT-2 | 0 differences, ≥ 10⁷ per op plus every named row; for S4, ≥ 10⁶ memory sequences plus M01–M15 | before S1, S2, S3 and S4 merge (S3 adds the stack-vs-value kernel differential; S4 adds the memory differential) | quickstart §2, §2b; research §B rows 1–3, 14 |
-| GT-3 | rows 1–10b of research R-13 green; forge signs ETC, beacon ETH | before S1, S2, S3 and S4 merge | quickstart §4, §B row 13 |
+| GT-3 | **Not a merge gate after 2026-12-06 (user); see tasks.md's gate decision and the release condition.** rows 1–10b of research R-13 green; forge signs ETC, beacon ETH | before S1, S2, S3 and S4 merge | quickstart §4, §B row 13 |
 | GT-4 | recorded at every slice tip, including row 10's wall time (C8). **S8 is a gate**: judged at S2's tip on Mordor and the ETC head window, re-judged at S3's tip (C5, C7) and at S4's | every slice | quickstart §5, §B rows 4–12, 15 |
 
 ## Slices
@@ -321,7 +322,8 @@ S7 vector in S0 (C10).
 
 **Gate**:
 - GT-2; S0's pins unchanged; `testEssential` once; GT-3 rows 1–10b;
-- **S8 judged here** (C5): A = pre-S1, B = S2 tip, within 10% on p50 and p99 (quickstart §5.3), on **both** the
+- **S8 judged here** (C5): A = pre-S1, B = S2 tip, within 10% on the total p50 and wall time and on the EVM-side
+  p99 (total − getStorage − finalPersist; user decision 2026-12-05) (quickstart §5.3), on **both** the
   Mordor fixed range and the ETC head window (row 10b);
 - the storage-boundary conversion counts recorded for OQ-3 (§B rows 9 and 10).
 

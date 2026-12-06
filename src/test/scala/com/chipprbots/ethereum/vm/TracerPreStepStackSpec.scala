@@ -30,8 +30,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
   * `onStep`'s `prevState.stack` holds the words `onStepStart` saw; each real tracer's output must name the operand it
   * reads from `prevState`: the slot, the address, the callee, the memory offset, the stored key and value.
   *
-  * Run on ETH Cancun, Osaka and Amsterdam, and on every ETC era where the instruction is defined. At ETC Olympia (and
-  * ETH Osaka) the CALL family also calls an EIP-7702-delegated account, and SELFDESTRUCT runs both for a contract that
+  * Run on ETH Cancun, Osaka and Amsterdam, and on every ETC era where the instruction is defined. On ETH Osaka the CALL
+  * family also calls an EIP-7702-delegated account, and SELFDESTRUCT runs both for a contract that
   * existed before the transaction and for one created in it (EIP-6780). TLOAD, TSTORE and MCOPY are not here: no tracer
   * reads their operands from `prevState` (rp4-stack-tables.md §6.5).
   *
@@ -242,7 +242,7 @@ class TracerPreStepStackSpec extends AnyFunSuite with Matchers:
           t.accessList.touchedSet.keySet should contain(Beneficiary)
           t.json(t.callTracer) should include(hex(Beneficiary))
           t.json(t.callTracer) should include("SELFDESTRUCT")
-          // EIP-6780 (ETH Cancun on, ETC Olympia): a pre-existing contract keeps its account
+          // EIP-6780 (ETH Cancun on, ETC Bastion): a pre-existing contract keeps its account
           if c.config.eip6780Enabled && !createdInTx then t.result.addressesToDelete should not contain Owner
           else t.result.addressesToDelete should contain(Owner)
         }
@@ -274,7 +274,7 @@ class TracerPreStepStackSpec extends AnyFunSuite with Matchers:
       callee <- Seq(Eoa, Delegated)
     do
       forChains(op) { c =>
-        // the delegated callee only where EIP-7702 is on (ETC Olympia, ETH Prague on)
+        // the delegated callee only where EIP-7702 is on (ETH Prague on; no ETC era since spec 032 retired Olympia)
         if callee == Eoa || c.config.eip7702Enabled then
           withClue(s"callee $callee: ") {
             val to = UInt256(callee.bytes)
@@ -292,8 +292,9 @@ class TracerPreStepStackSpec extends AnyFunSuite with Matchers:
 
   test("W06 the cases cover every ETC era and the ETH chains", UnitTest, VMTest) {
     etcChains.size shouldBe 10
-    EtcForkMatrix.Olympia.evmConfig.eip7702Enabled shouldBe true
-    EtcForkMatrix.Olympia.evmConfig.eip6780Enabled shouldBe true
+    // spec 032: Bastion + Olympia Zero carries Olympia's table without EIP-7702, so no ETC era delegates
+    EtcForkMatrix.eras.map(_.evmConfig.eip7702Enabled).toSet shouldBe Set(false)
+    EtcForkMatrix.BastionZero.evmConfig.eip6780Enabled shouldBe true
     PinHarness.ethOsaka._1.eip7702Enabled shouldBe true
     OwnerBalance should be > UInt256.Zero
     Max should not be UInt256.Zero

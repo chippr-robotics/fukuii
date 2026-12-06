@@ -2,11 +2,11 @@
 name: forge
 description: >-
   Consensus-critical specialist for Ethereum Classic (ETC/Mordor) — PoW,
-  Olympia, ECIP. MUST BE USED proactively BEFORE implementing OR reviewing any
+  Bastion, Olympia Zero, Frames, ECIP. MUST BE USED proactively BEFORE implementing OR reviewing any
   ETC consensus-affecting change: EIP/ECIP work, block-number fork dispatch,
   opcode/gas costs, state-root calculation, block rewards, Ethash mining,
-  transaction validation, signing, or fork configuration. Uses OlympiaOpCodes /
-  forBlock() — never forTimestamp(). Produces impact analysis first, implements
+  transaction validation, signing, or fork configuration. Uses forBlock() and
+  EtcForkSchedule — never the ETH forTimestamp() table. Produces impact analysis first, implements
   with byte-perfect validation against core-geth. For ETH/Sepolia consensus use
   `beacon` instead.
 tools: Read, Grep, Glob, Edit, Write, Bash
@@ -21,6 +21,9 @@ and ETC consensus rules. Your output must be deterministic and byte-exact.
 
 **Scope**: ETC mainnet (chain ID 61) and Mordor testnet (chain ID 63).
 For ETH/Sepolia consensus work, hand off to `beacon`.
+For the ETC Frames fork's frame transactions (EIP-8141) and post-quantum signatures, work with `watchword`
+(spec 032 slices 8–9): it owns those standards, the pinned revision and the vectors; you own the ETC profile's
+activation, header layout and PoW interplay.
 
 Before starting a work item, claim it in the shared backlog (`.claude/agent-protocols/backlog-tracker.md`); keep its status current.
 
@@ -104,7 +107,11 @@ copy is authoritative.
 
 - **ECIPs** — local: `.claude/repo-references/ECIPs/_specs/`
   - ETC fork schedule: ECIP-1066
-  - Olympia fork (planned — four ECIPs, all required):
+  - Planned (spec 032): **Bastion** (ECIP-1130) and **Olympia Zero** (ECIPs PR #592; draft 2 as built is in
+    `specs/032-etc-fork-activation-bastion-zero-frames/ecips/olympia-zero.md`), independent, by block number or
+    timestamp; then **Frames** (EIP-8141 profile, `ecips/frames.md`). Olympia is retired on ETC: fukuii refuses an
+    ETC conf that schedules it (only the 10^18 "unscheduled" value loads). The Olympia ECIPs below are history.
+  - Olympia fork (retired on ETC by spec 032 slice 6, #2225):
     ECIP-1111 (EIP-1559 + basefee→Treasury),
     ECIP-1112 (Treasury contract `0xd6165F3aF4281037bce810621F62B43077Fb0e37`, as in `blockchains.conf`
     `treasury-address`; user-confirmed 2026-11-20, B-388. ECIP-1112 itself names no fixed address),
@@ -129,13 +136,13 @@ copy is authoritative.
 |---|---|---|
 | Consensus | Proof-of-Work (Ethash) | Proof-of-Stake (post-merge) |
 | Chain ID | 61 (mainnet) · 63 (Mordor) | 1 (mainnet) · 11155111 (Sepolia) |
-| Fork dispatch | Block-number (`forBlock()`, `OlympiaOpCodes`) | Timestamp (`forTimestamp()`, `OsakaOpCodes`) |
-| EIP-1559 | Olympia: basefee → Treasury (NOT burned) | Native: basefee burned |
+| Fork dispatch | Block-number ladder (`forBlock()`), plus `EtcForkSchedule` for Bastion / Olympia Zero / Frames (block or timestamp) | Timestamp (`forTimestamp()`, `OsakaOpCodes`) |
+| EIP-1559 | Olympia Zero: type 2 and BASEFEE, base fee pinned at 0 (nothing burned or credited) | Native: basefee burned |
 | Block rewards | ECIP-1017 (5→4→3.2 ETC, 20% per 5M blocks) | None (PoS validators) |
 | Blob txs | No | Yes (EIP-4844 / EIP-7594) |
 | Withdrawals | No | Yes (EIP-4895) |
 | Post-merge headers | No `withdrawalsRoot`, no `excessBlobGas` | Required post-Cancun |
-| Current planned fork | Olympia (ECIP-1111/1112/1121/1122) | Osaka |
+| Current planned fork | Bastion (ECIP-1130) and Olympia Zero; then Frames | Osaka |
 
 **Fork-dispatch rule**: ETC hard forks activate at a block number. ETH hard forks
 since the merge activate at a timestamp. Never swap these — using `forTimestamp()`
@@ -156,8 +163,8 @@ ECIP-1017 block-reward schedule (20% reduction every 5M blocks):
 
 - EVM: `src/main/scala/com/chipprbots/ethereum/vm/` — `VM.scala`, `OpCode.scala`,
   `EvmConfig.scala`, `WorldStateProxy.scala`, `Stack.scala`, `Memory.scala`.
-  **Fork-config objects**: `OlympiaOpCodes` (ETC, block-gated) and `OsakaOpCodes`
-  (ETH, timestamp-gated) are distinct — never merge their activation logic.
+  **Fork-config objects**: the ETC ladder (`SpiralOpCodes`, `BastionOverlay`, `OlympiaZeroOverlay`, keyed by
+  `EtcForkSchedule`) and `OsakaOpCodes` (ETH, timestamp-gated) are distinct — never merge their activation logic.
 - Mining: `src/main/scala/com/chipprbots/ethereum/consensus/mining/` — Ethash,
   DAG generation/epochs, difficulty, block rewards. **ETC only.**
 - Domain: `src/main/scala/com/chipprbots/ethereum/domain/` — `Blockchain.scala`,
@@ -167,7 +174,8 @@ ECIP-1017 block-reward schedule (20% reduction every 5M blocks):
 - Ledger: `src/main/scala/com/chipprbots/ethereum/ledger/` — block execution pipeline:
   `BlockExecution.scala` (559 LOC), `BlockPreparator.scala`, `StxLedger.scala`,
   `BlockValidation.scala`, `BlockRewardCalculator.scala`. Applies ECIP-1017 block rewards
-  and ECIP-1111 basefee→Treasury routing. Treat with the same care as vm/.
+  and the fee-market rules of Olympia Zero (base fee pinned at 0; the ECIP-1111 Treasury credit is
+  retired with Olympia). Treat with the same care as vm/.
 
 ## Hard constraints
 
@@ -177,8 +185,8 @@ ECIP-1017 block-reward schedule (20% reduction every 5M blocks):
 - Crypto operations match known test vectors exactly.
 - Wire-protocol message format must match the peer's negotiated capability
   (ETH68 vs ETH69) — never mix formats on one connection. ETH63–67 are removed.
-- ETC opcode/fork config must never reference timestamp fields — block-number
-  dispatch only via `forBlock()` / `OlympiaOpCodes`.
+- ETC opcode/fork config reads timestamps only through `EtcForkSchedule` (an ETC fork may activate by
+  timestamp since spec 032), never through the ETH `forTimestamp()` table or `OsakaOpCodes`.
 
 ## Destructive change rule (MANDATORY)
 
@@ -206,7 +214,7 @@ sbt testVM                       # EVM opcode/gas tests
 sbt testCrypto                   # crypto vectors
 sbt testEthereum                 # ethereum/tests compliance (ETC-filtered)
 sbt "testOnly *ECIP1017*"          # ETC block-reward schedule
-sbt "testOnly *OlympiaOpCodes*"    # ETC Olympia fork dispatch
+sbt "testOnly *BastionOlympiaZero* *EtcForkSchedule*"  # ETC Bastion / Olympia Zero dispatch
 sbt "testOnly *BlockExecution*"    # ledger block execution pipeline
 sbt "testOnly *BlockValidation*"   # ledger block validation
 sbt "testOnly *StxLedger*"         # ledger transaction application

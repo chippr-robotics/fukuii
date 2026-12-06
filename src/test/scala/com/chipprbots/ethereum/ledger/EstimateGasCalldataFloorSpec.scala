@@ -21,6 +21,8 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
@@ -30,13 +32,14 @@ import com.chipprbots.ethereum.utils.NetworkType
   * The floor is charged after execution, not by the VM, and the search started at 21,000 on every fork. It settled on
   * the intrinsic cost, so for a transaction whose floor is above that it answered a gas limit every node rejects:
   *   - ETH Prague / Osaka, EIP-7623 (a validity rule since #1438): 37,000 against a 61,000 floor.
-  *   - ETC Olympia, EIP-7623 under ECIP-1121 (core-geth's Olympia branch rejects sub-floor transactions too): the same.
+  *   - ETC under Bastion and Olympia Zero: no floor, since spec 032 Q2 moves EIP-7623 to Frames (T086); the retired
+  *     Olympia applied it, as core-geth's Olympia branch did.
   *   - ETH Amsterdam, EIP-7976 / EIP-7981: 31,000 against a 79,000 floor. Amsterdam also starts lower: EIP-2780 makes a
   *     self-transfer valid at 12,000, which a 21,000 start overstated.
   *
   * Each answer is checked against the chain, not only against a number: the block validator accepts the estimate and
   * rejects one gas less, and block execution at the estimate succeeds and charges exactly it. Where no floor rule
-  * exists (ETH before Prague, ETC before Olympia) the search starts at 21,000 and answers what it did before.
+  * exists (ETH before Prague, ETC until Frames) the search starts at 21,000 and answers what it did before.
   */
 // scalastyle:off magic.number
 class EstimateGasCalldataFloorSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
@@ -189,13 +192,20 @@ class EstimateGasCalldataFloorSpec extends AnyFlatSpec with Matchers with Amster
     estimate(selfTransfer(preAmsterdamConfig)(Cap), atAmsterdam) shouldBe BigInt(21000)
     estimate(calldataCall(preAmsterdamConfig)(Cap), atAmsterdam) shouldBe BigInt(61000)
 
-  // ── ETC: Olympia at block 1,000 (ECIP-1121), Spiral at 900 ──────────────────────────────────────────────────────
+  // ── ETC: Bastion and Olympia Zero at block 1,000, Spiral at 900 ─────────────────────────────────────────────────
 
   private val OlympiaBlock = BigInt(1000)
 
   private val etcOlympiaConfig: BlockchainConfig =
     setup.blockchainConfig
-      .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
+      .copy(
+        networkType = NetworkType.ETC,
+        forkTimestamps = ForkTimestamps(),
+        etcForkSchedule = EtcForkSchedule(
+          bastion = Some(ForkActivation.AtBlock(OlympiaBlock)),
+          olympiaZero = Some(ForkActivation.AtBlock(OlympiaBlock))
+        )
+      )
       .withUpdatedForkBlocks(
         _.copy(
           frontierBlockNumber = 0,
@@ -214,8 +224,7 @@ class EstimateGasCalldataFloorSpec extends AnyFlatSpec with Matchers with Amster
           magnetoBlockNumber = 0,
           berlinBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 900,
-          olympiaBlockNumber = OlympiaBlock
+          spiralBlockNumber = 900
         )
       )
 
@@ -224,23 +233,19 @@ class EstimateGasCalldataFloorSpec extends AnyFlatSpec with Matchers with Amster
       number = BlockNumber(number),
       gasLimit = GasAmount(30_000_000),
       gasUsed = GasAmount.Zero,
-      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(1)) else HefEmpty
+      extraFields = if number >= OlympiaBlock then HefPostOlympia(BigInt(0)) else HefEmpty
     )
 
-  "eth_estimateGas on ETC Olympia" should "answer the EIP-7623 floor, as the Olympia validity rule requires" taggedAs (
+  "eth_estimateGas on ETC under Bastion and Olympia Zero" should "start at 21,000 and answer the intrinsic cost: no floor until Frames" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
   ) in new Ledger(etcOlympiaConfig):
-    lowerBound(calldataCall(etcOlympiaConfig)(Cap), etcHeader(OlympiaBlock)) shouldBe BigInt(61000)
-    assertTight(
-      calldataCall(etcOlympiaConfig),
-      etcHeader(OlympiaBlock),
-      61000,
-      TransactionNotEnoughGasForFloorError(60999, 61000)
-    )
+    lowerBound(calldataCall(etcOlympiaConfig)(Cap), etcHeader(OlympiaBlock)) shouldBe BigInt(21000)
+    estimate(calldataCall(etcOlympiaConfig)(Cap), etcHeader(OlympiaBlock)) shouldBe BigInt(37000)
+    validate(calldataCall(etcOlympiaConfig)(37000), etcHeader(OlympiaBlock)) shouldBe Right(SignedTransactionValid)
 
-  "eth_estimateGas on ETC before Olympia" should "start at 21,000 and answer the intrinsic cost, as before" taggedAs (
+  "eth_estimateGas on ETC before Bastion and Olympia Zero" should "start at 21,000 and answer the intrinsic cost, as before" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest
@@ -249,7 +254,7 @@ class EstimateGasCalldataFloorSpec extends AnyFlatSpec with Matchers with Amster
     estimate(calldataCall(etcOlympiaConfig)(Cap), etcHeader(OlympiaBlock - 1)) shouldBe BigInt(37000)
     validate(calldataCall(etcOlympiaConfig)(37000), etcHeader(OlympiaBlock - 1)) shouldBe Right(SignedTransactionValid)
 
-  it should "start at 21,000 on the loaded ETC test chain, which has no Olympia block" taggedAs (
+  it should "start at 21,000 on the loaded ETC test chain, which schedules neither" taggedAs (
     UnitTest,
     StateTest,
     OlympiaTest

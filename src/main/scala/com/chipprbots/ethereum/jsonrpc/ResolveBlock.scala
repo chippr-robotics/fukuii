@@ -1,6 +1,5 @@
 package com.chipprbots.ethereum.jsonrpc
 
-import com.chipprbots.ethereum.consensus.blocks.BlockGenerator
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.mining.Mining
 import com.chipprbots.ethereum.domain.*
@@ -35,14 +34,17 @@ trait ResolveHeader:
   def blockchainReader: BlockchainReader
   def forkChoiceManagerOpt: Option[ForkChoiceManager] = None
 
-  /** The generator whose last build "pending" names, with its state, where the state is not held in place. */
-  protected def pendingBlockGenerator: BlockGenerator
+  /** Where the block "pending" names comes from, with its state (B-624): the one block built on the head, which
+    * `eth_getWork` serves too.
+    */
+  protected def pendingSource: PendingSource
 
   /** The header of the block `blockParam` names, for the methods that read state: geth's `HeaderByNumber` /
     * `StateAndHeaderByNumber`. It needs the header and the number index, not the body: after a checkpoint import, or a
     * SNAP hand-off whose pivot body is not backfilled, a block has its header, index and state but no body, and
     * `eth_getBalance` at it must still answer. The tags mean what they do in `ResolveBlock.resolveBlock`, "pending"
-    * included. Methods that return block or transaction content keep `resolveBlock`.
+    * included: the pending block and its state, or [[ResolveBlock.PendingNotAvailable]], never the head. Methods that
+    * return block or transaction content keep `resolveBlock`.
     */
   def resolveHeader(blockParam: BlockParam): Either[JsonRpcError, ResolvedHeader] =
     def plain(header: BlockHeader) = ResolvedHeader(header, pendingState = None)
@@ -83,23 +85,23 @@ trait ResolveHeader:
           .map(h => Right(plain(h)))
           .getOrElse(Left(JsonRpcError.InvalidParams("finalized block not available")))
       case BlockParam.Pending =>
-        // as resolveBlock: the head on the unified layout, else the block the generator last built, with its state
-        Option
-          .unless(blockchainReader.holdsStateInPlace)(pendingBlockGenerator.getPendingBlockAndState)
-          .flatten
+        // geth `StateAndHeaderByNumber`: the miner's pending block with its state, or "pending state is not
+        // available"; never the head (B-624)
+        pendingSource
+          .pending()
           .map(pb => ResolvedHeader(pb.pendingBlock.block.header, pendingState = Some(pb.worldState)))
-          .map(Right.apply)
-          .getOrElse(resolveHeader(BlockParam.Latest))
+          .toRight(ResolveBlock.PendingNotAvailable)
 
   /** The history cutoff the RPC layer answers by (spec 018 C9 d7): 0 with none recorded. */
   protected def historyCutoff: BigInt = blockchainReader.historyRange.current.cutoff
 
   /** Cutoff first (spec 018 C9 d7, Cd-C1): 4444 "pruned history unavailable" when `blockParam` names a block below the
     * history cutoff, found by its header (headers are all kept), whether its body and receipts still exist or not. A
-    * block not found passes: the method's own answer for it follows. Reads nothing when no cutoff is recorded.
+    * block not found passes: the method's own answer for it follows. Reads nothing when no cutoff is recorded, nor for
+    * "pending", which is above the head and so never below a cutoff (and which would build the pending block).
     */
   def cutoffFirst(blockParam: BlockParam): Either[JsonRpcError, Unit] =
-    if historyCutoff <= 0 then Right(())
+    if historyCutoff <= 0 || blockParam == BlockParam.Pending then Right(())
     else
       resolveHeader(blockParam).toOption
         .fold(Right(()))(h => HistoryGate.cutoffFirst(blockchainReader.historyRange.current, h.header.number.value))
@@ -150,8 +152,6 @@ trait ResolveBlock extends ResolveHeader:
   def blockchain: Blockchain
   def mining: Mining
 
-  protected def pendingBlockGenerator: BlockGenerator = mining.blockGenerator
-
   def resolveBlock(blockParam: BlockParam): Either[JsonRpcError, ResolvedBlock] =
     blockParam match
       case BlockParam.WithNumber(blockNumber) =>
@@ -188,15 +188,14 @@ trait ResolveBlock extends ResolveHeader:
           .map(b => Right(ResolvedBlock(b, pendingState = None)))
           .getOrElse(Left(JsonRpcError.InvalidParams("finalized block not available")))
       case BlockParam.Pending =>
-        // On the unified state layout the pending block's state is held nowhere: the block was built on a layer that
-        // was dropped, and only the state of the head is on disk. So "pending" is the head there, which is what it
-        // is on any node with no pending block. With the guard off it is the block the generator last built.
-        Option
-          .unless(blockchainReader.holdsStateInPlace)(pendingBlockGenerator.getPendingBlockAndState)
-          .flatten
+        // The one block built on the head (B-624): the same one `eth_getWork` serves, on either state layout, since the
+        // source keeps it only while the head and its generation are those it was built on. With none (the head is not
+        // settled, the build failed, a node with no source) there is no pending block: geth's `BlockByNumber` answers
+        // null for it, and a method that needs its state "pending state is not available". Never the head.
+        pendingSource
+          .pending()
           .map(pb => ResolvedBlock(pb.pendingBlock.block, pendingState = Some(pb.worldState)))
-          .map(Right.apply)
-          .getOrElse(resolveBlock(BlockParam.Latest)) // Default behavior in other clients
+          .toRight(ResolveBlock.PendingNotAvailable)
 
   /** On the unified state layout the head moves with the state, and the adoption of a long branch walks it down to the
     * fork before the consensus client names a new safe block (spec 018 C4d part 4b): a safe block the head has left is
@@ -241,6 +240,12 @@ object ResolveBlock:
     * `StateAndHeaderByNumberOrHash`), a plain error, so the RPC layer's default code `-32000`.
     */
   val NotCanonical: JsonRpcError = JsonRpcError.LogicError("hash is not currently canonical")
+
+  /** What a read answers for the pending block when the node has none: geth's `errors.New("pending state is not
+    * available")` (eth/api_backend.go `StateAndHeaderByNumber`), a plain error, so `-32000`. The readers of a block
+    * alone take it as no block, and answer null.
+    */
+  val PendingNotAvailable: JsonRpcError = JsonRpcError.LogicError("pending state is not available")
 
   /** How far below a safe block the head's chain is looked for, at most: one block read each. */
   val SafeAncestorSearch: Int = 1_024
