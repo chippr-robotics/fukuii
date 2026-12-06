@@ -11,10 +11,10 @@ import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.FailureOutcome
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.HashOutcome
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.Receipt
-import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SuccessOutcome

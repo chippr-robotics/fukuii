@@ -13,10 +13,10 @@ import com.chipprbots.ethereum.testing.Tags.*
   * verbatim from `crypto/src/test/resources/leansphincs/ethlib-f0e41b61/` (provenance in its SOURCE.md).
   *
   *   - 26 `verify` cases: 3 accepted, 19 rejected (one changed input each), 4 malformed lengths (EthLib `null`).
-  *   - 2 `key_gen` and 3 `sign` cases, through the test-only reference signer: they check the hash, the address
-  *     layout and the tree order the verifier shares with the signer, end to end.
-  *   - Negative cases beyond the vectors (watchword rule 2): a valid signature over another message, under another
-  *     key, one byte too long or short, and a flipped bit in every 16-byte field of a fresh signature.
+  *   - 2 `key_gen` and 3 `sign` cases, through the test-only reference signer: they check the hash, the address layout
+  *     and the tree order the verifier shares with the signer, end to end.
+  *   - Negative cases beyond the vectors (watchword rule 2): a valid signature over another message, under another key,
+  *     one byte too long or short, and a flipped bit in every 16-byte field of a fresh signature.
   */
 class LeanSphincsSpec extends AnyFlatSpec with Matchers:
 

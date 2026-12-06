@@ -80,7 +80,7 @@ object LeanSphincs:
   private[leansphincs] val TopOffset: Int = MiddleOffset + layerSigSize(LowerHeight)
 
   /** The three layers of the hypertree, from the bottom: `(layer number, height, index bits below it)`. */
-  private[leansphincs] final case class Layer(number: Int, height: Int, below: Int)
+  final private[leansphincs] case class Layer(number: Int, height: Int, below: Int)
   private[leansphincs] val Bottom: Layer = Layer(0, LowerHeight, 0)
   private[leansphincs] val Middle: Layer = Layer(1, LowerHeight, LowerHeight)
   private[leansphincs] val Top: Layer = Layer(2, TopHeight, 2 * LowerHeight)
@@ -132,7 +132,8 @@ object LeanSphincs:
       digest.doFinal(out, 0)
       java.util.Arrays.copyOf(out, N)
 
-  /** Bit-level read of `base_2b`: `width` bits from bit `offset`, most significant bit first; bits past the end are 0. */
+  /** Bit-level read of `base_2b`: `width` bits from bit `offset`, most significant bit first; bits past the end are 0.
+    */
   private[leansphincs] def msbField(x: Array[Byte], offset: Int, width: Int): Int =
     var value = 0
     var j = 0
@@ -244,7 +245,8 @@ object LeanSphincs:
         roots.flatten
       )
 
-    /** The root one layer's signature leads to from the message it signs, or `None` if its counter gives no codeword. */
+    /** The root one layer's signature leads to from the message it signs, or `None` if its counter gives no codeword.
+      */
     private def layerRoot(layer: Layer, idx: Long, layerMsg: Array[Byte], offset: Int): Option[Array[Byte]] =
       val tree = keyTree(layer, idx)
       val leafIx = keyLeaf(layer, idx)

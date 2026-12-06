@@ -12,7 +12,7 @@ object LeanSphincsReferenceSigner:
 
   final case class KeyPair(seed: Array[Byte], publicKey: Array[Byte])
 
-  private final case class Expanded(pkSeed: Array[Byte], skPrf: Array[Byte])
+  final private case class Expanded(pkSeed: Array[Byte], skPrf: Array[Byte])
 
   private def expand(h: Hasher, seed: Array[Byte]): Expanded =
     Expanded(
@@ -23,7 +23,7 @@ object LeanSphincsReferenceSigner:
   private def be32(i: Int): Array[Byte] = Array((i >>> 24).toByte, (i >>> 16).toByte, (i >>> 8).toByte, i.toByte)
 
   /** A built tree: `levels(z)(j)` is node `j` at height `z`. */
-  private final case class Built(levels: Vector[Vector[Array[Byte]]]):
+  final private case class Built(levels: Vector[Vector[Array[Byte]]]):
     def root: Array[Byte] = levels.last.head
     def path(leaf: Int): IndexedSeq[Array[Byte]] =
       (0 until levels.size - 1).map(z => levels(z)((leaf >>> z) ^ 1))
@@ -46,9 +46,11 @@ object LeanSphincsReferenceSigner:
 
     def prf(adrsBytes: Array[Byte]): Array[Byte] = h.th(pkSeed, adrsBytes, seed)
 
-    def chainWalk(layer: Layer, tree: Long, leaf: Int, i: Int, start: Int, steps: Int, v0: Array[Byte]) =
+    def chainWalk(layer: Layer, tree: Long, leaf: Int, i: Int, start: Int, steps: Int, v0: Array[Byte]): Array[Byte] =
       var v = v0
-      (start until start + steps).foreach(mu => v = h.th(pkSeed, adrs(layer.number, tree, AdrsWotsHash, leaf, i, mu), v))
+      (start until start + steps).foreach(mu =>
+        v = h.th(pkSeed, adrs(layer.number, tree, AdrsWotsHash, leaf, i, mu), v)
+      )
       v
 
     def otsLeaf(layer: Layer, tree: Long, leaf: Int): Array[Byte] =
@@ -91,8 +93,7 @@ object LeanSphincsReferenceSigner:
       val forsTree = keyTree(Bottom, idx)
       val forsKeyPair = keyLeaf(Bottom, idx)
       val (openings, roots) = (0 until ForsTrees).map { kappa =>
-        val secretOf = (s: Int) =>
-          prf(adrs(0, forsTree, AdrsForsPrf, forsKeyPair, 0, forsTreeIndex(kappa, 0, s)))
+        val secretOf = (s: Int) => prf(adrs(0, forsTree, AdrsForsPrf, forsKeyPair, 0, forsTreeIndex(kappa, 0, s)))
         val built = build(
           ForsHeight,
           s => h.th(pkSeed, adrsFors(idx, 0, forsTreeIndex(kappa, 0, s)), secretOf(s)),
