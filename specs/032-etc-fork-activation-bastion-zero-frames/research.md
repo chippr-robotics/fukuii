@@ -16,6 +16,8 @@ clone dates and commits are below. Where something comes from memory or was not 
 | ECIPs PR #592 (two drafts: `_specs/ecip-xxxx(1).md` Olympia Zero, `_specs/ecip-xxxx(2).md` Frames) | `git fetch origin pull/592/head` | head `60de16d`, 2026-12-03 |
 | ECIPs discussion #593 | WebFetch of https://github.com/orgs/ethereumclassic/discussions/593 (small-model summary, **not read verbatim**) | 2026-12-05 |
 | `ethereum/EIPs` EIPS/eip-8141, 8081, 7773, 2780, 7708, 7778, 7928, 7976, 8037, 8038, 8246, 8250, 7906, 8151 | sparse clone, master `2531ce0` (2026-12-05) | |
+| `ethereum/EIPs` EIPS/eip-8141 (refresh, B-715) | raw fetch at `7188434f` (2026-12-05, #12714) and at master; master `a3b04ff8` (2026-12-05 23:30 UTC) holds the same file byte for byte | §3 EIP-8141 |
+| `ethereum/execution-specs` branch `forks/bogota` | blobless clone, `95094cf` (2026-12-04); tags `tests-bogota-devnet@v1.1.0`, `@v1.1.1`, `@v2.0.0` (no v3) | §3 EIP-8141 |
 | `etclabscore/core-geth` `params/` | sparse clone, master `4720ac3` (2026-11-08) | |
 | fukuii (local) | grep of `/home/user/fukuii` at `323dd72e`, to spot-check claims made in PR #592 | |
 
@@ -141,6 +143,11 @@ mainnet TBD (after Ethereum mainnet activates Hegotá).
 7. `EXPIRY_VERIFIER` keyless deployment: a pre-EIP-155 type-0 tx (gasPrice 0xe8d4a51000 = 1000 gwei, gas 250,000),
    which replays on ETC at the same address; its sender needs about 0.25 ETC of funding. The final ECIP must name the funder or specify an irregular state change.
 8. No opcode or address collisions: `APPROVE` 0xaa, 0xb0–0xb5, `ENTRY_POINT` = address 0xaa vs ETC precompiles 0x01–0x09, BLS, 0x100.
+   *Refresh (B-715, EIPs `7188434f`):* the draft was written against the earlier 8141. Its opcodes are now 0xaa and
+   0xb0–0xb4 (`HASCLAIM` at 0xb4; `SIGPARAM` and `SIGDATACOPY` are gone, so 0xb5 is free), and it adds three claim-only
+   protocol verifier addresses, 0x81a1–0x81a3 (provisional devnet assignments, §3). None collides with ETC's precompiles
+   (0x01–0x09, Bastion's BLS at 0x0b–0x11, 0x100): the verifiers sit in EIP-1352's precompile range, outside both. Item 7 of this
+   list (keyless deployment) is unchanged; item 9's mempool rules now admit any number of leading `PROOF` frames.
 9. The mempool VERIFY-frame opcode bans stay unchanged, even where the values are constant on ETC.
 10. EIP-7928 BALs are built by mining pools.
 
@@ -173,33 +180,64 @@ Activation table empty (Sepolia, Hoodi, Mainnet all blank). It is **stale relati
 
 ### EIP-8141 "Frame Transaction"
 Status **Draft**, Core; created 2026-01-29; authors Vitalik Buterin, lightclient, Felix Lange, Yoav Weiss et al.;
-discussion https://ethereum-magicians.org/t/frame-transaction/27617. **Last commit touching the file: 2026-11-01
-(`dc5d5fa`, "Transaction nonce check boundary")**, as of EIPs master 2026-12-05.
+discussion https://ethereum-magicians.org/t/frame-transaction/27617. **Refreshed to EIPs `7188434f` (B-715).** That
+commit, #12714 (2026-12-05, titled "Update EIP-7906: Add `PROOF` frame mode"), rewrote 8141 as well: the signature list
+is replaced by `PROOF` frames. Master `a3b04ff8` (2026-12-05 23:30 UTC) holds the same file. The previous change was
+`dc5d5fa` (2026-11-01, "Transaction nonce check boundary"), which the first version of this section was read at.
 `requires: 1559, 2718, 2780, 3529, 3607, 4844, 7594, 7702, 7708, 7778, 7825, 7976, 8037`.
 
 - **Type byte:** `FRAME_TX_TYPE = 0x06`.
-- **Payload:** `rlp([chain_id, nonce, sender, frames, signatures, fees, blob_versioned_hashes])`
+- **Payload:** `rlp([chain_id, nonce, sender, frames, fees, blob_versioned_hashes])`. The `signatures` list is gone:
+  signatures are proofs in `PROOF` frames.
   - `frames = [[mode, flags, target, limits, value, data], ...]`, `limits = [execution, state]`
-  - `signatures = [[scheme, signer, msg, signature], ...]`
   - `fees = [max_fee, max_priority_fee_per_gas]`. Note that `max_fee` is a **total wei budget**, not a per-gas cap.
 - **Constants:** intrinsic 12,000; per-frame 475; `ENTRY_POINT = address(0xaa)`;
-  `EXPIRY_VERIFIER = 0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf`; `MAX_FRAMES = 64`. Reused constants:
+  `EXPIRY_VERIFIER = 0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf`; `MAX_FRAMES = 64`; protocol verifiers
+  `SECP256K1_VERIFIER = address(0x81a1)`, `P256_VERIFIER = address(0x81a2)`, `LEANSPHINCS_VERIFIER = address(0x81a3)`,
+  which the EIP calls "provisional devnet assignments" (final addresses must lie in EIP-1352's range, outside the active
+  precompiles and EIP-7587's RIP range). Reused constants:
   `TX_MAX_GAS_LIMIT` 2^24 (7825), `TX_VALUE_COST` 6000 (2780), `CPSB` 1530 and `STATE_BYTES_PER_NEW_ACCOUNT` 120 (8037),
   token costs 4/16 (7976), `MAX_REFUND_QUOTIENT` 5.
 - **Modes:** 0 `DEFAULT` (caller = ENTRY_POINT), 1 `VERIFY` (runs as STATICCALL; a revert or halt makes the **tx invalid**;
-  only APPROVE may change context), 2 `SENDER` (caller = tx.sender; requires `sender_approved`, else tx invalid).
-  `value` must be 0 except in SENDER mode. `ORIGIN` returns the frame's caller at all depths.
-- **Flags:** bits 0–1 = approval scope allowed; bit 2 = `ATOMIC_BATCH_FLAG` (0x4, not on VERIFY, not on the last frame;
-  frames in a batch cannot approve); `flags < 8`. A skipped-frame receipt status is **0x2**.
-- **Signatures (validated before any frame runs; any invalid → tx invalid):** scheme 0x0 `ARBITRARY`
-  (100 gas, signer must be empty, bytes readable via SIGDATACOPY, validated by account code), 0x1 `SECP256K1`
-  (2800 gas, `v‖r‖s` 65 bytes, v ∈ {0,1}, low-s), 0x2 `P256` (6700 gas, `r‖s‖qx‖qy`, low-s, signer =
-  keccak(qx‖qy)[12:], verified via P256VERIFY); 0x3–0xff reserved. `msg` empty = canonical sighash, or an explicit
-  non-zero 32-byte digest. Sighash = `keccak(0x06 ‖ rlp(tx))` with each empty-`msg` signature's bytes replaced
-  by their length. Ecrecover/P256VERIFY used here are **not** recorded in the BAL.
-- **Default code** (target has an empty code hash, no 7702 delegation): a VERIFY frame looks for a SECP256K1 signature
-  (index 0 if the scope includes execution, else index 1) from the target over the sighash, then `APPROVE(scope)`;
-  in SENDER/DEFAULT mode it behaves as empty code. This is how existing EOAs use frames. A 7702-delegated target runs its delegated code.
+  only APPROVE may change context), 2 `SENDER` (caller = tx.sender; requires `sender_approved`, else tx invalid),
+  **3 `PROOF`** (proves a claim with the verifier at `target`; below). Only these four are valid; a later EIP adds a mode
+  by adding a value. `value` must be 0 except in SENDER mode. `ORIGIN` returns the frame's caller at all depths.
+  **EELS numbers them differently:** `forks/bogota` at `95094cf` has `FrameMode.PROOF = Uint(4)`
+  (`transactions/frame_transaction.py`), so EELS-generated vectors and the EIP disagree on the `PROOF` byte until one
+  side moves. An implementation must pin which it follows.
+- **Flags:** bits 0–1 = approval scope (valid with DEFAULT, VERIFY, SENDER); bit 2 = `ATOMIC_BATCH_FLAG` (0x4, DEFAULT and
+  SENDER only, not on the last frame; frames in a batch cannot approve); bit 3 = `PROOF_COMMIT_FLAG` (0x8, PROOF only:
+  the signature hash commits to the proof's digest, and the frame needs an explicit `msg`); bits 4 and up reserved. A
+  flag not valid under the frame's mode makes the tx invalid. A skipped-frame receipt status is **0x2**.
+- **Proof frames** (replace the signature list): `data = key (32) ‖ msg (32) ‖ proof`; the claim is
+  `(verifier = resolved target, key, msg)`, `key` non-zero, and a zero `msg` stands for the canonical signature hash.
+  Proof frames lead the frame list (each is frame 0 or follows a proof frame), have `value` 0 and `limits.state` 0, and
+  are charged their full `limits.execution`. Any claim that does not hold makes the tx invalid, so every claim in a valid
+  tx holds before any other frame runs. A **contract verifier** runs in a *pure context* (STATICCALL plus a halt on every
+  context, account, chain, block and tx read, SLOAD, TLOAD, and the new opcodes; a 7702-delegated verifier or an active
+  precompile halts), on input `key ‖ msg ‖ proof`; the claim holds iff the call succeeds. It uses its own EIP-2929
+  access sets (always cold, warms nothing). No frame can read a proof frame's `data`.
+- **Protocol verifiers:** claim-only addresses, not precompiles, evaluated natively, reading no state and not added to
+  the BAL. `SECP256K1_VERIFIER` (key = signer address, proof `v ‖ r ‖ s`, 3000 gas), `P256_VERIFIER` (key =
+  `keccak(qx ‖ qy)[12:]`, proof `r ‖ s ‖ qx ‖ qy`, 6900 gas), `LEANSPHINCS_VERIFIER` (key = the public key itself, proof a
+  7740-byte signature, 13200 gas). Any other call to these addresses halts in the called context (forwarded gas consumed,
+  value rolled back, `0` pushed); a 7702 delegation to one resolves to empty code.
+- **Signature hash:** `compute_sig_hash` hashes `0x06 ‖ rlp(tx)` with every proof elided to `[claim, len(proof)]`, or
+  `[claim, len(proof), keccak(proof)]` under `PROOF_COMMIT_FLAG`. A signer must know every proof's length in advance.
+  `TXPARAM(0x08)` returns this hash.
+- **Transaction hash (two-level):** `keccak(0x06 ‖ rlp([sig_hash, witness_hash]))`, with
+  `witness_hash = keccak(keccak(proof_1) ‖ … ‖ keccak(proof_n))` over the proof frames in order (`keccak(b"")` when there
+  are none). JSON-RPC submission and lookup, and `transactionHash` in receipts and logs, use it. The two-item list is only
+  a preimage: the EIP-2718 transaction trie still stores `type ‖ payload`, so the trie leaf is not the identifying hash's
+  preimage. fukuii's `SignedTransaction.hash`, keccak of the encoded bytes (`SignedTransaction.scala:566`), does not
+  hold for type 0x06.
+- **Signatures (superseded at `7188434f`):** the earlier `signatures` list (schemes `ARBITRARY` 0x0, `SECP256K1` 0x1 at
+  2800 gas, `P256` 0x2 at 6700 gas, validated before any frame ran) is gone; the protocol verifiers above take its place,
+  at 3000 and 6900 gas, plus leanSPHINCS.
+- **Default code** (target has an empty code hash, no 7702 delegation): a VERIFY frame with a non-empty scope and empty
+  `data` approves its scope iff `HASCLAIM(SECP256K1_VERIFIER, target, sig_hash)` holds, else reverts; a PROOF frame
+  reverts (an account without code is not a verifier); SENDER/DEFAULT behave as empty code. This is how existing EOAs use
+  frames: a leading secp256k1 proof frame plus a VERIFY frame. A 7702-delegated target runs its delegated code.
 - **New opcodes:**
   | Op | Name | Gas |
   |---|---|---|
@@ -208,13 +246,16 @@ discussion https://ethereum-magicians.org/t/frame-transaction/27617. **Last comm
   | 0xb1 | `FRAMEDATALOAD(offset, frameIndex)` | 3 |
   | 0xb2 | `FRAMEDATACOPY` | as CALLDATACOPY (3 + copy + memory) |
   | 0xb3 | `FRAMEPARAM(frameIndex, param)` | 2 |
-  | 0xb4 | `SIGPARAM(sigIndex, param)` | 2 |
-  | 0xb5 | `SIGDATACOPY` (ARBITRARY only) | as CALLDATACOPY |
-  All of them halt exceptionally outside a frame tx. APPROVE scopes: 0x1 PAYMENT, 0x2 EXECUTION, 0x3 both. PAYMENT
+  | 0xb4 | `HASCLAIM(verifier, key, msg)`: 1 if some proof frame's resolved claim equals it, else 0 | 3 |
+  All of them halt exceptionally outside a frame tx. `SIGPARAM` (formerly 0xb4) and `SIGDATACOPY` (0xb5) are gone;
+  `FRAMEDATALOAD`/`FRAMEDATACOPY` halt on a proof frame's data and inside a proof frame. EELS `forks/bogota` at `95094cf`
+  has the same opcode bytes (`TXPARAM = 0xB0` … `HASCLAIM = 0xB4`). APPROVE scopes: 0x1 PAYMENT, 0x2 EXECUTION, 0x3 both. PAYMENT
   requires `sender_approved`, increments the sender nonce, sets `payer` and collects `max_cost` up front.
   No payer after all frames → tx invalid.
 - **Gas accounting:** two dimensions (EIP-8037) with explicit per-frame budgets (the reservoir model is not used).
-  `frame_tx_intrinsic_gas = 12000 + 475·frames + calldata(frame data) + signature data + signature verification + 6000·value frames to a non-sender`.
+  `frame_tx_intrinsic_gas = 12000 + 475·frames + calldata(frame data) + 6000·value frames to a non-sender`; a proof is
+  priced by length only (4 tokens a byte, as if all non-zero), and its verification is paid from the frame's
+  `limits.execution`. The signature data and verification terms of the earlier draft are gone.
   `max_gas = max(standard_gas_limit, calldata_floor_gas + Σstate)`. Fee: `required_max_fee = max_gas·base_fee + blob_gas·blob_base_fee`;
   invalid if `max_fee < required_max_fee`. `GASPRICE = base_fee + max_priority_fee // max_gas`. Refunds: a
   tx-scoped counter capped at 1/5; floor per 7976. The block counts execution gas **pre-refund** (7778) and state
@@ -223,7 +264,8 @@ discussion https://ethereum-magicians.org/t/frame-transaction/27617. **Last comm
 - **Receipt:** `[cumulative_gas_used, payer, [[status, [exec_used, state_used], logs], ...]]`, with **no tx-level status**.
   Logs (for bloom and indexing) are the frame logs concatenated in order. The wire `Receipts` message adds tx-type in front.
 - **Mempool:** public pool only for the validation prefixes `[self_verify]`, `[deploy, self_verify]`, `[only_verify, pay]`
-  and `[deploy, only_verify, pay]` (an optional leading `expiry_verify` is ignored); `MAX_VERIFY_GAS` 100k,
+  and `[deploy, only_verify, pay]`, each of which may be preceded by any number of `proof` frames (an optional leading
+  `expiry_verify` is ignored); `MAX_VERIFY_GAS` 100k,
   `MAX_VERIFY_STATE_GAS` 500k; ERC-7562-style banned opcodes (GASPRICE, BLOCKHASH, COINBASE, TIMESTAMP except
   the expiry verifier, NUMBER, PREVRANDAO, GASLIMIT, BASEFEE, BLOBBASEFEE, SLOTNUM, GAS unless followed by CALL,
   CREATE/CREATE2/SETDELEGATE except in the deploy frame, BALANCE, SELFBALANCE, SSTORE, SELFDESTRUCT, INVALID);
@@ -234,6 +276,11 @@ discussion https://ethereum-magicians.org/t/frame-transaction/27617. **Last comm
   and is gossiped in the 7594 cell-proof wrapper. Without blobs, it is a plain payload.
 - **7702 interaction:** no authorization list (deliberately ECDSA-free); a delegated target runs delegated code;
   3607 is waived only for frame txs (other types still require empty code or a delegation indicator).
+- **Open around it (2026-12-05):** **SETCODEFROM, EIP-8298 PR #12716**, is not merged: its head `8e888ebe`
+  (2026-12-03, "address Jochem's review") is not in master `a3b04ff8` (its open/closed state was not re-read: no GitHub
+  API in this session). 8141 already reasons about it: under 8298 only a verifier whose code holds no `SETCODEFROM`
+  computes a fixed function. **`tests-bogota-devnet` v3 is not tagged:** execution-specs carries `@v1.1.0`, `@v1.1.1`
+  and `@v2.0.0` only, so no released vector set covers `PROOF` frames yet.
 - Companions: **8250** (Draft, last changed 2026-11-28) replaces `nonce` with `(nonce_keys, nonce_seq)`, with a
   `NONCE_MANAGER` system contract; **7906** (Draft) adds an `ASSERT` frame mode with `TXTRACE`/`EVENTDATACOPY`;
   **8151** (Draft) makes ecRecover return empty when the recovered account has non-delegation code.
