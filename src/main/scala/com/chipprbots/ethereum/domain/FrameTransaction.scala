@@ -14,7 +14,10 @@ import com.chipprbots.ethereum.utils.ByteUtils
 /** One frame of an EIP-8141 frame transaction: `[mode, flags, target, [execution, state], value, data]`.
   *
   * Pinned text: EIP-8141 at EIPs PR-12714 @ 75fa26cc (bogota-devnet-3). `mode` and `flags` are kept as decoded (any
-  * uint64); which values are valid is a validity rule ([[FrameTransaction.staticViolation]]), not a shape rule.
+  * uint64); which values are valid is a validity rule ([[FrameTransaction.staticViolation]]), not a shape rule. They
+  * hold the uint64's 64-bit pattern, so a value of 2^63 or more is a negative `Long`: read them as unsigned
+  * ([[Frame.unsigned]]) wherever the number itself matters (encoding, FRAMEPARAM, messages), so an invalid
+  * transaction still re-encodes, and hashes, byte-exactly.
   */
 final case class Frame(
     mode: Long,
@@ -34,6 +37,9 @@ final case class Frame(
   def resolvedTarget(sender: Address): Address = target.getOrElse(sender)
 
 object Frame:
+
+  /** The uint64 a `mode` or `flags` field holds: its 64 bits read as unsigned. */
+  def unsigned(v: Long): BigInt = BigInt(java.lang.Long.toUnsignedString(v))
   // ── Modes (EIP-8141 "Mode"; PROOF moved to 3 at 75fa26cc, EELS#4125) ──
   val ModeDefault: Long = 0
   val ModeVerify: Long = 1
@@ -186,7 +192,7 @@ trait FrameTransactionRules:
       Option.when(eip7906)(Frame.ModeAssert)
     val frames = tx.frames
     def frameViolation(i: Int, f: Frame, totalSoFar: BigInt): Option[String] =
-      if !modes.contains(f.mode) then Some(s"frame $i: unknown mode ${f.mode}")
+      if !modes.contains(f.mode) then Some(s"frame $i: unknown mode ${Frame.unsigned(f.mode)}")
       else if f.value >= BigInt(2).pow(256) then Some(s"frame $i: value out of range")
       else if f.mode != Frame.ModeSender && f.value != 0 then Some(s"frame $i: value outside a SENDER frame")
       else if totalSoFar >= Uint64Limit then Some(s"frame $i: total frame gas exceeds 2^64")
@@ -250,8 +256,8 @@ trait FrameTransactionRules:
 
   private def frameItem(f: Frame, data: RLPEncodeable): RLPList =
     RLPList(
-      int(BigInt(f.mode)),
-      int(BigInt(f.flags)),
+      int(Frame.unsigned(f.mode)),
+      int(Frame.unsigned(f.flags)),
       addressOrEmpty(f.target),
       RLPList(int(f.executionLimit), int(f.stateLimit)),
       int(f.value),

@@ -161,8 +161,8 @@ case object FRAMEPARAM extends OpCode(0xb3, 2, 1, _.G_base):
           v <- p match
             case 0x00 => Some(f.resolvedTarget(tx.sender).toUInt256)
             case 0x01 => Some(UInt256(f.executionLimit))
-            case 0x02 => Some(UInt256(BigInt(f.mode)))
-            case 0x03 => Some(UInt256(BigInt(f.flags)))
+            case 0x02 => Some(UInt256(Frame.unsigned(f.mode)))
+            case 0x03 => Some(UInt256(Frame.unsigned(f.flags)))
             case 0x04 => Some(UInt256(BigInt(f.data.size)))
             case 0x05 => done.map(d => UInt256(BigInt(d.status)))
             case 0x06 => Some(UInt256(BigInt(f.flags & Frame.ApproveScopeMask)))

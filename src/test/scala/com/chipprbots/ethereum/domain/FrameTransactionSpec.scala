@@ -193,3 +193,31 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     // A null target resolves to the sender, never to EXPIRY_VERIFIER: the rule reads the frame's own target.
     FrameTransaction.isExpiryVerifierFrame(expiry.copy(target = None)) shouldBe false
   }
+
+  "the type-0x06 codec" should "keep a mode or flags of 2^63 and above exact, so the invalid transaction re-encodes" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val maxU64 = RLPValue(Array.fill[Byte](8)(0xff.toByte))
+    val high = RLPValue(Array[Byte](0x80.toByte, 0, 0, 0, 0, 0, 0, 0))
+    def withFirstFrame(mode: Option[RLPValue], flags: Option[RLPValue]): rlp.RLPEncodeable =
+      mutatePayload { items =>
+        val frames = items(3).asInstanceOf[RLPList].items.toVector
+        val f0 = frames.head.asInstanceOf[RLPList].items.toVector
+        val f0b = f0.updated(0, mode.getOrElse(f0(0))).updated(1, flags.getOrElse(f0(1)))
+        items.updated(3, RLPList(frames.updated(0, RLPList(f0b*))*))
+      }
+    for (mode, flags) <- Seq((Some(maxU64), None), (None, Some(maxU64)), (Some(high), Some(high))) do
+      val payload = withFirstFrame(mode, flags)
+      val raw = FrameTransaction.Type +: rlp.encode(payload)
+      val tx = FrameTransaction.decode(payload)
+      // Byte-exact re-encode, so the hash reported for the (invalid) transaction is the hash of its bytes.
+      FrameTransaction.encode(tx).toSeq shouldBe raw.toSeq
+      FrameTransaction.decode(rlp.rawDecodeExact(FrameTransaction.encode(tx).tail)) shouldBe tx
+      FrameTransaction.staticViolation(tx, eip7906 = false, eip8250 = false) shouldBe defined
+    val tx = FrameTransaction.decode(withFirstFrame(Some(maxU64), None))
+    Frame.unsigned(tx.frames.head.mode) shouldBe BigInt(2).pow(64) - 1
+    FrameTransaction.staticViolation(tx, eip7906 = false, eip8250 = false).get should include(
+      "unknown mode 18446744073709551615"
+    )
+  }
