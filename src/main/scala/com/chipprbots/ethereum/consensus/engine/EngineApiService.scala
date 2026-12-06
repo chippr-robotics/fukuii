@@ -3176,6 +3176,14 @@ object BlobGasUtils:
   ): BigInt =
     fakeExponential(MIN_BLOB_BASE_FEE, excessBlobGas, paramsAt(blockTimestamp, blockchainConfig).baseFeeUpdateFraction)
 
+  /** The blob base fee of `header`'s block, 0 for a block before Cancun (no `excessBlobGas`). An EIP-8141 frame
+    * transaction's GASPRICE reads it when the transaction carries blobs, so the RPC views of a mined transaction's
+    * price pass it to [[com.chipprbots.ethereum.domain.Transaction.effectiveGasPrice]], as `TransactionReceiptResponse`
+    * does.
+    */
+  def blobBaseFeeOf(header: BlockHeader, blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig): BigInt =
+    header.excessBlobGas.fold(BigInt(0))(getBlobGasPrice(_, header.unixTimestamp, blockchainConfig))
+
   /** Fork-aware blob-base-fee update fraction from the chain's `blob-schedule`. */
   def updateFractionFor(
       blockTimestamp: Timestamp,

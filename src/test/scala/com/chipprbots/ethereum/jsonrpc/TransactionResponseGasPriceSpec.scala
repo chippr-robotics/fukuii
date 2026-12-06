@@ -6,6 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
@@ -56,6 +57,37 @@ class TransactionResponseGasPriceSpec extends AnyFlatSpec with Matchers with Sec
     TransactionResponse(legacy).gasPrice shouldBe 7
     TransactionResponse(legacy, Some(minedAt(5)), Some(0)).gasPrice shouldBe 7
     TransactionResponse(legacy, Some(Fixtures.Blocks.ValidBlock.header), Some(0)).gasPrice shouldBe 7
+  }
+
+  it should "read the block's blob base fee for a mined blob-carrying frame transaction, as the receipt does" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val zero32 = ByteString(new Array[Byte](32))
+    val header = Fixtures.Blocks.ValidBlock.header
+      .copy(extraFields = BlockHeader.HeaderExtraFields.HefPostCancun(10, zero32, 131072, 200_000_000, zero32))
+    val blobBaseFee = BlobGasUtils.blobBaseFeeOf(header, summon[BlockchainConfig])
+    val hash = BlobVersionedHash(ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(7)))
+    val unbudgeted = FrameTransaction(
+      chainId = 1,
+      frameNonce = FrameNonce.Account(0),
+      sender = Address(1),
+      frames = Vector(Frame(Frame.ModeSender, 0, Some(Address(2)), 50_000, 0, 0, ByteString.empty)),
+      maxFee = 0,
+      maxPriorityFeePerGas = 1000,
+      blobVersionedHashes = List(hash)
+    )
+    val g = FrameTransaction.maxGas(unbudgeted)
+    // EIP-8141 "Fee budget": after the base fee and the blob fee, the budget leaves half the tip.
+    val t = unbudgeted.copy(maxFee = g * 10 + FrameTransaction.GasPerBlob * blobBaseFee + g * 500)
+    // At a blob base fee of 0 the whole tip would fit: the difference the block's blob base fee makes.
+    FrameTransaction.GasPerBlob * blobBaseFee should be >= g * 500
+    Transaction.effectiveGasPrice(t, Some(10)) shouldBe 1010
+
+    TransactionResponse(SignedTransaction(t), Some(header), Some(0)).gasPrice shouldBe 510
+    GasPriceOracle.effectiveTip(t, Some(10), blobBaseFee) shouldBe 500
+    // Pending: no block, so no base fee and no blob base fee; the fee cap, as for every type.
+    TransactionResponse(SignedTransaction(t)).gasPrice shouldBe t.gasPrice.value
   }
 
   /** #1629 G10: the object is built with the serving node's chain config, not the JVM-global one. An EIP-155 legacy

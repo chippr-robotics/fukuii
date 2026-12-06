@@ -111,10 +111,7 @@ object TransactionReceiptResponse:
     val effectiveGasPrice = Transaction.effectiveGasPrice(
       stx.tx,
       blockHeader.baseFee,
-      blockHeader.excessBlobGas.fold(BigInt(0))(eg =>
-        com.chipprbots.ethereum.consensus.engine.BlobGasUtils
-          .getBlobGasPrice(eg, blockHeader.unixTimestamp, blockchainConfig)
-      )
+      com.chipprbots.ethereum.consensus.engine.BlobGasUtils.blobBaseFeeOf(blockHeader, blockchainConfig)
     )
 
     val blobGasUsed: Option[BigInt] = stx.tx match

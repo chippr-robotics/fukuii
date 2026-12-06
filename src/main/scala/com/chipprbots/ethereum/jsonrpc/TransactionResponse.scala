@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.jsonrpc
 
 import org.apache.pekko.util.ByteString
 
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -118,9 +119,11 @@ object TransactionResponse:
     // paid nothing yet, so it reports its fee cap (maxFeePerGas; gasPrice for legacy and access-list txs), as
     // go-ethereum's newRPCTransaction does. Before this, a pending typed tx reported min(maxFee, 0 + tip) = its tip.
     // A block without a base fee (pre-London/pre-Olympia Zero) cannot carry a fee-market tx; it falls back to the fee cap.
-    val effectiveGasPrice = blockHeader.flatMap(_.baseFee) match
-      case Some(baseFee) => Transaction.effectiveGasPrice(stx.tx, Some(baseFee))
-      case None          => stx.tx.gasPrice.value
+    // A blob-carrying frame transaction's GASPRICE (EIP-8141) reads the block's blob base fee, as in the receipt.
+    val effectiveGasPrice = blockHeader.flatMap(h => h.baseFee.map(h -> _)) match
+      case Some((header, baseFee)) =>
+        Transaction.effectiveGasPrice(stx.tx, Some(baseFee), BlobGasUtils.blobBaseFeeOf(header, blockchainConfig))
+      case None => stx.tx.gasPrice.value
 
     TransactionResponse(
       hash = stx.hash.value,

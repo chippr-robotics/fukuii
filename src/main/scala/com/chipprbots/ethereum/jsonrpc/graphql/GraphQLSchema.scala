@@ -165,12 +165,17 @@ object GraphQLSchema:
   /** The price a mined transaction paid per gas, as geth's `Transaction.EffectiveGasPrice` and `GasPrice` resolvers
     * compute it for a block that has a base fee: min(feeCap, baseFee + tip) for the fee-market types, the gas price for
     * the others. Without a base fee (pre-London/pre-Olympia Zero block, or a pending transaction) it is the fee cap,
-    * which `tx.gasPrice` is for every type.
+    * which `tx.gasPrice` is for every type. A blob-carrying frame transaction's price (EIP-8141 GASPRICE) reads the
+    * block's blob base fee, as `TransactionReceiptResponse` does.
     */
-  private def paidGasPrice(tx: Transaction, baseFee: Option[BigInt]): BigInt =
-    baseFee match
-      case Some(bf) => Transaction.effectiveGasPrice(tx, Some(bf))
-      case None     => tx.gasPrice.value
+  private def paidGasPrice(
+      tx: Transaction,
+      header: Option[BlockHeader],
+      config: com.chipprbots.ethereum.utils.BlockchainConfig
+  ): BigInt =
+    header.flatMap(h => h.baseFee.map(h -> _)) match
+      case Some((h, bf)) => Transaction.effectiveGasPrice(tx, Some(bf), BlobGasUtils.blobBaseFeeOf(h, config))
+      case None          => tx.gasPrice.value
 
   /** The yParity of a typed transaction's signature; geth's `Transaction.YParity` is null for a legacy one. */
   private def txYParity(stx: SignedTransaction): Option[BigInt] = stx.tx match
@@ -726,7 +731,7 @@ object GraphQLSchema:
         Field(
           "gasPrice",
           BigIntType,
-          resolve = c => paidGasPrice(c.value.stx.tx, c.value.blockInfo.flatMap(_.block.header.baseFee))
+          resolve = c => paidGasPrice(c.value.stx.tx, c.value.blockInfo.map(_.block.header), c.ctx.blockchainConfig)
         ),
         Field("maxFeePerGas", OptionType(BigIntType), resolve = c => txMaxFeePerGas(c.value.stx.tx)),
         Field("maxPriorityFeePerGas", OptionType(BigIntType), resolve = c => txMaxPriorityFeePerGas(c.value.stx.tx)),
@@ -757,7 +762,8 @@ object GraphQLSchema:
         Field(
           "effectiveGasPrice",
           OptionType(BigIntType),
-          resolve = c => c.value.blockInfo.map(bi => paidGasPrice(c.value.stx.tx, bi.block.header.baseFee))
+          resolve = c =>
+            c.value.blockInfo.map(bi => paidGasPrice(c.value.stx.tx, Some(bi.block.header), c.ctx.blockchainConfig))
         ),
         Field(
           "blobGasUsed",
