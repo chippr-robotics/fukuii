@@ -52,7 +52,7 @@ class VmTracer extends ExecutionTracer:
       pc: Int,
       cost: BigInt,
       exUsed: BigInt,
-      exPush: Seq[BigInt],
+      exPush: Seq[UInt256], // immutable words, owned by the op
       exMem: Option[(BigInt, ByteString)], // (offset, data written)
       exStore: Option[(BigInt, BigInt)], // (key, value written)
       var sub: Option[JValue] = None
@@ -79,8 +79,8 @@ class VmTracer extends ExecutionTracer:
       val cost = prevState.gas - nextState.gas
       val exUsed = nextState.gas
 
-      val exPush: Seq[BigInt] =
-        if opCode.alpha > 0 then nextState.stack.toSeq.take(opCode.alpha).map(_.toBigInt)
+      val exPush: Seq[UInt256] =
+        if opCode.alpha > 0 then nextState.stack.toSeq.take(opCode.alpha)
         else Seq.empty
 
       val exMem: Option[(BigInt, ByteString)] = opCode match
@@ -144,7 +144,8 @@ class VmTracer extends ExecutionTracer:
           ("data" -> encodeHexBytes(data)) ~ ("off" -> JInt(off.bigInteger))
         }
         .getOrElse(JNull: JValue)) ~
-        ("push" -> JArray(op.exPush.map(v => JString("0x" + v.toString(16))).toList)) ~
+        // A hex quantity per pushed word, as `"0x" + toBigInt.toString(16)` was (spec 021 S2, the trace goldens).
+        ("push" -> JArray(op.exPush.map(v => JString(v.toHexQuantity)).toList)) ~
         ("store" -> op.exStore
           .map { case (k, v) =>
             ("key" -> JString("0x" + k.toString(16))) ~ ("val" -> JString("0x" + v.toString(16)))

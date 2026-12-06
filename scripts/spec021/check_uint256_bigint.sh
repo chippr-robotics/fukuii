@@ -10,18 +10,32 @@
 #   ...
 #   // DC-3 end
 # The allow-list (R-15): toBigInt, apply(BigInt), the toUInt256 extension and uint256ToBigInt (conversions that
-# stay, DC-2), the string renderers, equals' cooperative branch, and toSign with the constant it uses (S1 to T054
-# only: removed with SAR's move to isNegative). Each fence names its member.
+# stay, DC-2), the string renderers and equals' cooperative branch. Each fence names its member. (toSign was on it
+# from S1 to T054, which retired it with SAR's move to isNegative; see the sunset below.)
 #
 # Comments are not usage: whole-line comments (`//`, `/*`, `*`) and a trailing ` // ...` are ignored. A fence that is
 # unnamed, nested, unterminated or closed without an opening is itself a failure.
 #
-# The opcode half (vm/OpCode.scala and vm/Stack.scala inside `// DC-3 arithmetic` ... `// DC-3 end`) is added at
-# S2's end, T046.
+# The opcode half (S2, T046; R-15): it fails on `BigInt`, `BigInteger`, `toBigInt` or `toSign` INSIDE fenced
+# arithmetic regions of
+#   src/main/scala/com/chipprbots/ethereum/vm/OpCode.scala   (required)
+#   src/main/scala/com/chipprbots/ethereum/vm/Stack.scala    (optional; its in-place kernels are fenced at S3)
+# opened by `// DC-3 arithmetic` and closed by `// DC-3 end`. In OpCode.scala the declarations of UnaryOp, BinaryOp,
+# TernaryOp and ShiftingOp, and the case objects ADD to CLZ, must each be inside such a region; one that is missing or
+# outside is a failure; OpCode.scala has exactly one such fence, and an indented line after `// DC-3 end` that
+# continues a fenced declaration's body is a failure, so the fence cannot be dropped, split or shrunk. `uint256ToBigInt`
+# is caught like `toBigInt`. An implicit conversion has no name in the source, so the bytecode half
+# (check_opcode_no_bigint.sh) checks the compiled classes. Gas is out of DC-3's scope (FeeSchedule's types are
+# `BigInt`), so two gas forms are not usage: the type `FeeSchedule => BigInt`, and the `: BigInt` result of a
+# `baseGas` or `varGas` signature line. A body is never exempt.
+#
+# The `toSign` sunset (RP-2): after T054 there is no `toSign`, so a `// DC-3 allow: toSign` fence in UInt256.scala,
+# or R-15's `toSign` allow-list entry in specs/021-fixed-width-uint256/research.md, is a failure.
 #
 # Usage: check_uint256_bigint.sh [repo-root]    (default: this repository)
 #        check_uint256_bigint.sh --self-test    (runs test_check_uint256_bigint.sh)
-# Exit: 0 clean; 1 a reference outside a fence or a malformed fence; 2 a required file is missing.
+# Exit: 0 clean; 1 a reference outside a fence, inside an arithmetic fence, a malformed fence, an unfenced arithmetic
+# declaration or a toSign leftover; 2 a required file is missing.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,7 +75,7 @@ for f in "${files[@]}"; do
       }
       if (line ~ /^[[:space:]]*(\/\/|\/\*|\*)/) next          # a whole-line comment
       sub(/[[:space:]]\/\/.*$/, "", line)                     # a trailing comment
-      if (!open && (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /toBigInt/))
+      if (!open && (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /[tT]oBigInt/))
         fail("BigInt outside a DC-3 allow fence: " $0)
     }
     END {
@@ -73,9 +87,101 @@ for f in "${files[@]}"; do
   fi
 done
 
+# ── The opcode half (T046) ───────────────────────────────────────────────────────────────────────────────────────
+vm="$root/src/main/scala/com/chipprbots/ethereum/vm"
+opcode="$vm/OpCode.scala"
+if [ ! -f "$opcode" ]; then
+  echo "ERROR: $opcode is missing" >&2
+  exit 2
+fi
+
+ops=0
+# The declarations each arithmetic fence must hold (R-15): the four op classes, and ADD to CLZ.
+required_decls="class UnaryOp,class BinaryOp,class TernaryOp,class ShiftingOp"
+for o in ADD MUL SUB DIV SDIV MOD SMOD ADDMOD MULMOD EXP SIGNEXTEND LT GT SLT SGT EQ ISZERO AND OR XOR NOT BYTE \
+  SHL SHR SAR CLZ; do
+  required_decls="$required_decls,case object $o"
+done
+
+arith_files=("$opcode")
+[ -f "$vm/Stack.scala" ] && arith_files+=("$vm/Stack.scala")
+for f in "${arith_files[@]}"; do
+  req=""
+  [ "$f" = "$opcode" ] && req="$required_decls"
+  if ! awk -v file="$f" -v required="$req" '
+    function fail(msg) { printf "%s:%d: %s\n", file, NR, msg; bad = 1 }
+    BEGIN {
+      n = split(required, names, ",")
+      for (i = 1; i <= n; i++) state[names[i]] = "missing"
+    }
+    {
+      line = $0
+      if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 arithmetic[[:space:]]*$/) {
+        if (open) fail("DC-3 arithmetic fence opened inside the fence opened at line " openAt)
+        fences++
+        if (n > 0 && fences > 1) fail("a second DC-3 arithmetic fence: OpCode.scala has exactly one, UnaryOp to CLZ")
+        open = 1; openAt = NR; next
+      }
+      if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 end[[:space:]]*$/) {
+        if (!open) fail("DC-3 end without an opening arithmetic fence")
+        open = 0; next
+      }
+      if (line ~ /^[[:space:]]*(\/\/|\/\*|\*)/) next          # a whole-line comment
+      sub(/[[:space:]]\/\/.*$/, "", line)                     # a trailing comment
+      # The body of a declaration must not run past the fence that holds it: a column-0 line starts a
+      # declaration, and an indented line after `// DC-3 end` that belongs to a fenced declaration is a failure.
+      if (line ~ /^[^[:space:]]/) declFenced = open
+      else if (line !~ /^[[:space:]]*$/ && !open && declFenced)
+        fail("the body of a fenced declaration continues after DC-3 end: " $0)
+      for (i = 1; i <= n; i++) {
+        d = names[i]
+        if (index(line, d) && match(line, "(^|[^A-Za-z0-9_])" d "([^A-Za-z0-9_]|$)")) {
+          if (state[d] == "missing" || state[d] == "inside") state[d] = open ? "inside" : "outside"
+          if (!open) state[d] = "outside"
+        }
+      }
+      if (!open) next
+      # Gas is out of scope (DC-3): the base-gas function type, and a gas signature line, are not usage.
+      gsub(/FeeSchedule[[:space:]]*=>[[:space:]]*BigInt/, "", line)
+      if (line ~ /def[[:space:]]+(baseGas|varGas)[^A-Za-z0-9_]/) sub(/:[[:space:]]*BigInt[[:space:]]*=[[:space:]]*$/, ":=", line)
+      if (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /[tT]oBigInt/ ||
+          line ~ /(^|[^A-Za-z0-9_])toSign([^A-Za-z0-9_]|$)/)
+        fail("BigInt inside a DC-3 arithmetic fence: " $0)
+    }
+    END {
+      if (open) { printf "%s:%d: DC-3 arithmetic fence opened here is never closed\n", file, openAt; bad = 1 }
+      for (i = 1; i <= n; i++) {
+        if (state[names[i]] == "missing") { printf "%s: \"%s\" not found: it must be inside a DC-3 arithmetic fence\n", file, names[i]; bad = 1 }
+        else if (state[names[i]] == "outside") { printf "%s: \"%s\" is outside the DC-3 arithmetic fences\n", file, names[i]; bad = 1 }
+      }
+      exit bad
+    }
+  ' "$f"; then
+    ops=1
+  fi
+done
+
+# The toSign sunset (RP-2): no fence for it, and no allow-list entry for it in R-15.
+if grep -nE '^[[:space:]]*//[[:space:]]*DC-3 allow:[[:space:]]*toSign[[:space:]]*$' "$domain/UInt256.scala"; then
+  echo "$domain/UInt256.scala: the DC-3 allow fence for toSign remains (retired at T054)"
+  ops=1
+fi
+research="$root/specs/021-fixed-width-uint256/research.md"
+if [ -f "$research" ] && grep -nE '^- `toSign` \(S1 to T054' "$research"; then
+  echo "$research: R-15's allow-list still names toSign (retired at T054)"
+  ops=1
+fi
+
 if [ "$found" -ne 0 ]; then
   echo "ERROR: DC-3: BigInt on UInt256's arithmetic path (spec 021 FR-004). Use the limb kernels, or fence a" >&2
   echo "       conversion that stays with '// DC-3 allow: <member>' ... '// DC-3 end' (research R-15)." >&2
+fi
+if [ "$ops" -ne 0 ]; then
+  echo "ERROR: DC-3 opcode half: BigInt in the arithmetic opcodes, an arithmetic declaration outside the" >&2
+  echo "       '// DC-3 arithmetic' ... '// DC-3 end' fences, or a toSign leftover (research R-15, T046)." >&2
+fi
+if [ "$found" -ne 0 ] || [ "$ops" -ne 0 ]; then
   exit 1
 fi
 echo "OK: DC-3 domain half: no BigInt outside the allow-list fences."
+echo "OK: DC-3 opcode half: no BigInt inside the arithmetic fences, which hold UnaryOp to ShiftingOp and ADD to CLZ."

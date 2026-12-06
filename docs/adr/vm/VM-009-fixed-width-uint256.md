@@ -1,6 +1,6 @@
 # VM-009: Fixed-width UInt256 on four `Long` limbs
 
-**Status**: Accepted (S1, 2026-12-01). S2 to S4 are planned; this record is extended when each lands.
+**Status**: Accepted (S1 and S2, 2026-12-01). S3 and S4 are planned; this record is extended when each lands.
 
 **Date**: December 2026
 
@@ -62,14 +62,33 @@ The arithmetic lives once, in `domain/UInt256Kernels.scala`:
 
 ### 4. What stays `BigInt` (R-8, R-15)
 
-The storage trie (`MerklePatriciaTrie[BigInt, BigInt]`) and `Storage.load`/`store` are out of scope. S2 converts
-each word once per method instead of once per use. `toSign` stays behind a DC-3 fence until S2 removes its last
-callers, and `scripts/spec021/check_uint256_bigint.sh` keeps every other `BigInt` use inside the allow-list.
+The storage trie (`MerklePatriciaTrie[BigInt, BigInt]`) and `Storage.load`/`store` are out of scope. SLOAD and
+SSTORE convert each word once per method instead of once per use, and `BlockAccessRecorder.slot` keeps the `UInt256`.
+Gas stays `BigInt` too (DC-3): `calcMemCost` returns a `BigInt`, and its out-of-gas sentinel is one precomputed value.
+`scripts/spec021/check_uint256_bigint.sh` keeps every other `BigInt` use inside the allow-list. Since S2 it also
+fences the opcode bodies from `UnaryOp` to `CLZ`, exempting only the `FeeSchedule => BigInt` type and a gas method's
+signature line, never a method body. A text check cannot see an implicit conversion (`v.bitLength` on a word
+compiles to `uint256ToBigInt` with no name in the source), so `scripts/spec021/check_opcode_no_bigint.sh` reads the
+compiled opcode classes with `javap` as well, in the required CI job.
 
-### 5. What comes next
+### 5. S2: the hot paths read the limbs (RP-3)
 
-- **S2 (T-005)** removes the hot `BigInt` round trips that remain: `calcMemCost` typed on `UInt256`, `wordsForBytes`,
-  SLOAD/SSTORE, JUMP, BLOBHASH, CLZ and the tracers. The design is signed off at RP-3 before any code.
+S2 removed the `BigInt` round trips that S1 left on the paths every block runs. The design was signed at RP-3 by
+forge (C9, C11, C12) and beacon before any code.
+
+- **New members:** `isValidInt`, `isNegative` (`w3 < 0L`), `numberOfLeadingZeros` and `toHexQuantity`. Each matches
+  the expression it replaces on 10⁷ generated cases.
+- **`calcMemCost`** takes the operands as words. A zero size is tested first, and an operand counts as ≥ 2³¹ only
+  through `!isValidInt`. MCOPY passes `max(dst, src)` and `size`, so an end offset is never wrapped into a word.
+- **`wordsForBytes`** has a `Long` path that cannot overflow (no signed `(n + 31) / 32`), and a `Long` overload, so
+  an `Int` argument resolves by widening instead of through `int2UInt256`. The `BigInt` overload stays.
+- **JUMP/JUMPI and BLOBHASH** test `isValidInt` before `toInt`, so a word above 2³¹ can never alias a small one.
+- **Tracers:** structLog stacks and vmTrace pushes render with `toHexQuantity`: lowercase, inner limbs padded to 16
+  digits. Every trace golden is byte-identical.
+- **`toSign`, `Modulus` and `MaxSignedValue` are gone**; `isNegative` and the sign bit replace them.
+
+### 6. What comes next
+
 - **S3: the word stack.** It is a mutable `Array[Long]` of four limbs per slot, growing to at most 32 KiB at
   depth 1,024. Opcodes read and write slots through the same inline kernels, so a word allocates only where it escapes.
 - **S4: mutable `Memory`.** It is a per-frame growable byte buffer that removes today's copy on every store; only
@@ -94,15 +113,21 @@ callers, and `scripts/spec021/check_uint256_bigint.sh` keeps every other `BigInt
   it is not a defect.
 - **The release rule:** staging is not released between S1 and S2. S1 alone adds a scratch allocation on paths
   that S2 removes, so S1 is not released on its own.
+- S2's allocation budgets (T045) are per-thread byte counts from `ThreadMXBean`, not a heap histogram, because other
+  threads in the test JVM make a whole-heap count unstable.
 
 ## Validation
 
-- **GT-2:** 0 differences against the `BigInt` oracle, at 10⁷ cases per operation (64 operations).
+- **GT-2:** 0 differences against the `BigInt` oracle, at 10⁷ cases per operation (64 operations in S1). S2's
+  new members add 10⁷ cases each, also with 0 differences.
+- **S2 allocation:** on small operands `calcMemCost`, `wordsForBytes` and the JUMP check allocate nothing, and a
+  structLog stack word costs 328 bytes, down from 2,985.
 - **beacon:** an independent model of go-ethereum's uint256 semantics on 300,000 generated cases, with 0
   failures. It also built inputs that force the D3 correction, the D6 add-back and the r̂ overflow, and broke each
   branch on purpose to show the inputs reach it.
 - **GT-3:** the import differentials on Mordor 0–10M (P-2), ETC mainnet 0–5.1M (P-3), the ETC head window (P-6) and
-  the ETH ranges, signed by forge for ETC and beacon for ETH, and recorded in `research.md` §B row 13.
+  the ETH ranges, signed by forge for ETC and beacon for ETH, and recorded in `research.md` §B row 13. S2 adds T056 (the same
+  import differentials) and T057 (throughput within 10% of pre-S1).
 
 ## References
 

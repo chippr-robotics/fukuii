@@ -106,10 +106,8 @@ object UInt256:
 
   implicit def bool2UInt256(b: Boolean): UInt256 = UInt256(b)
 
-  // DC-3 allow: toSign
-  /** 2^256, for `toSign` only; it goes with `toSign` at T054 (R-15). */
-  private val Modulus: BigInt = BigInt(2).pow(256)
-  // DC-3 end
+  /** The lowercase hex digits, for `toHexQuantity`. */
+  private val HexDigits: String = "0123456789abcdef"
 
 /** Represents 256 bit unsigned integers with standard arithmetic, byte-wise operation and EVM-specific extensions.
   *
@@ -156,6 +154,9 @@ final class UInt256 private[domain] (
   def byteSize: Int =
     if isZero then 0 else (256 - UInt256Kernels.numberOfLeadingZeros(w0, w1, w2, w3) + 7) / 8
 
+  /** The number of zero bits above the most significant set bit: 256 for zero (CLZ, EIP-7939; E31, L02). */
+  def numberOfLeadingZeros: Int = UInt256Kernels.numberOfLeadingZeros(w0, w1, w2, w3)
+
   /** BYTE: byte `that` counted from the most significant; `Zero` for an index of 32 or more, of any size (E25). */
   def getByte(that: UInt256): UInt256 =
     if UInt256Kernels.isAtLeast(that.w0, that.w1, that.w2, that.w3, 32L) then Zero
@@ -200,6 +201,14 @@ final class UInt256 private[domain] (
   def max(that: UInt256): UInt256 = if compare(that) > 0 then this else that
 
   def isZero: Boolean = UInt256Kernels.isZero(w0, w1, w2, w3)
+
+  /** Bit 255, the EVM sign bit: the word is negative in two's complement (data-model §1.3; E28). */
+  def isNegative: Boolean = w3 < 0L
+
+  /** The value is below 2^31, so `toInt` is exact (data-model §1.4; O04, O05). Every limb is tested: a word whose low
+    * 31 bits are small but has any higher bit set is not a valid `Int`.
+    */
+  def isValidInt: Boolean = (w1 | w2 | w3) == 0L && (w0 >>> 31) == 0L
 
   /** EIP-145's "the shift is 256 or more", for this word as a shift amount: the one predicate the shift members and the
     * SHL, SHR and SAR opcodes share (data-model §1.4).
@@ -387,10 +396,24 @@ final class UInt256 private[domain] (
     "0x" + extraZero + hex
   // DC-3 end
 
-  // DC-3 allow: toSign
-  /** The signed reading as a `BigInt`. Retired at T054, when SAR moves to the sign bit (R-15). */
-  def toSign: BigInt = if w3 < 0L then toBigInt - Modulus else toBigInt
-  // DC-3 end
+  /** `"0x"` and the minimal lowercase hex digits: `"0x0"` for zero (data-model §1.5; C08). Equal to `"0x" +
+    * toBigInt.toString(16)`, built from the limbs: every limb below the most significant non-zero one gives exactly 16
+    * digits. The structLog stack and vmTrace's `push` render with it (S2, T053).
+    */
+  def toHexQuantity: String =
+    if isZero then "0x0"
+    else
+      val digits = (256 - numberOfLeadingZeros + 3) >>> 2
+      val out = new Array[Char](digits + 2)
+      out(0) = '0'
+      out(1) = 'x'
+      var nibble = 0 // counted from the least significant
+      while nibble < digits do
+        val k = nibble >>> 4
+        val limb = if k == 0 then w0 else if k == 1 then w1 else if k == 2 then w2 else w3
+        out(digits + 1 - nibble) = HexDigits.charAt(((limb >>> ((nibble & 15) << 2)) & 0xfL).toInt)
+        nibble += 1
+      new String(out)
 
   // conversions
 

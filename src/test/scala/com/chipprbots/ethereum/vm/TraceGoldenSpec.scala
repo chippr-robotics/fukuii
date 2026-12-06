@@ -26,6 +26,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
   *   - a CALL whose child halts without REVERT, and one whose child reverts;
   *   - a mixed program: full-range arithmetic, memory, SHA3, storage, LOG, a nested CALL with input and output,
   *     BALANCE;
+  *   - (RP-3, beacon) stack words 2^64, 2^128 + 1 and one with an inner limb 0x00ff..., which `toHexQuantity` (S2) must
+  *     render exactly as `"0x" + toBigInt.toString(16)` did, in structLog and vmTrace;
   *   - bytes undefined in the fork's table, one named in a later fork (0x4b SLOTNUM) in a subcall and one named in none
   *     (0x0c) in the root frame: each halts on a step go-ethereum logs (B-690, added after S0);
   *   - a CALLCODE of no value, a DELEGATECALL, a CREATE and a CREATE2: the frames the tracer hook names and addresses
@@ -144,6 +146,17 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
     Seq(PUSH1, 192, PUSH1, 0, RETURN)
   )
 
+  /** RP-3 (beacon): stack words whose hex quantity crosses the limbs. 2^64 and 2^128 + 1 have zero inner limbs, and the
+    * third word's w2 is 0x00ff00ff00ff00ff: an inner limb with leading zero digits that `toHexQuantity` must pad to 16.
+    */
+  private val innerLimb: BigInt = pow2(192) + (BigInt("00ff00ff00ff00ff", 16) << 128) + 0x0f
+  private val wideLimbs = program(
+    Seq(PUSH9, word(pow2(64)).drop(23)),
+    Seq(PUSH17, word(pow2(128) + 1).drop(15)),
+    Seq(PUSH32, word(innerLimb)),
+    Seq(ADD, ADD, PUSH1, 0, MSTORE, STOP)
+  )
+
   /** Memory, a subcall halted by a byte with a name, then a root halted by a byte with none. */
   private val undefinedOpcode = program(
     Seq(PUSH1, 0xaa, PUSH1, 0, MSTORE),
@@ -217,6 +230,7 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
         Fixture("call-child-halts", chain, config, hdr, callChildHalts, gas = 200_000),
         Fixture("call-child-reverts", chain, config, hdr, callChildReverts, gas = 200_000),
         Fixture("mixed", chain, config, hdr, mixed(hasMcopy), gas = 1_000_000, input = input64),
+        Fixture("wide-limbs", chain, config, hdr, wideLimbs, gas = 100_000),
         Fixture("undefined-opcode", chain, config, hdr, undefinedOpcode, gas = 200_000),
         Fixture("call-kinds-and-creates", chain, config, hdr, callKindsAndCreates, gas = 1_000_000)
       )
@@ -307,6 +321,7 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
         errorOf("call-child-halts", chain) shouldBe None
         errorOf("call-child-reverts", chain) shouldBe None
         errorOf("mixed", chain) shouldBe None
+        errorOf("wide-limbs", chain) shouldBe None
         errorOf("undefined-opcode", chain) shouldBe Some("InvalidOpCode(0x0c)")
         errorOf("call-kinds-and-creates", chain) shouldBe None
       }

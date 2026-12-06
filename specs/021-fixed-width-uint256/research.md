@@ -819,11 +819,10 @@ copies the whole materialised memory. §B row 4's memory-dense fixture shows tha
   (DC-2), and their signatures name `BigInt`.
 - The string renderers.
 - `equals`' cooperative branch.
-- `toSign` (S1 to T054 only; removed with SAR's move to `isNegative`). *(Added at RP-2.)* It is fenced
-  `// DC-3 allow: toSign` … `// DC-3 end` at T037, and the fence also covers the constants it uses (`Modulus`; T035's
-  `toSign` reads the sign bit, so `MaxSignedValue` went with `signedN`). Any `BigInt` constant left outside a fence (for example `Mask`, or `Modulus` if anything other than `toSign` still uses it) fails the domain half, so
-  it goes with the limb rewrite of `apply(BigInt)`. The opcode-half check (T046) fails if any `toSign` fence or this
-  allow-list entry remains after T054.
+
+*(T054, 2026-12-01.)* `toSign` was on this list from S1 to T054, fenced with `Modulus`, the constant it used. T054
+retired it with SAR's move to `isNegative`, with its fence and its entry here, and the opcode-half check (T046) fails
+if either returns. Any `BigInt` constant outside a fence fails the domain half.
 
 Gas (`FeeSchedule`), storage (NG-3) and the tracers are out of scope, as DC-3 says.
 

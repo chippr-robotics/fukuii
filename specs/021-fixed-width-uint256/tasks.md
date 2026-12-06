@@ -338,30 +338,30 @@ S0's O and F rows and its trace goldens (T013–T018) already pin every call sit
 
 ### Failing-first tests (red on S1's tip)
 
-- [ ] T044 [P] [US1] GT-2 rows and properties for the new members `isValidInt`, `isNegative`, `numberOfLeadingZeros` and `toHexQuantity`, at ≥ 10⁷ each in the full suite, in T/domain/UInt256DifferentialRows.scala
-- [ ] T045 [P] [US2] Hot-path allocation in T/vm/HotPathAllocationSpec.scala (`ThreadMXBean` and a class histogram): JUMP to a valid destination, `calcMemCost` and `wordsForBytes` on small operands, and one structLog stack render allocate no `BigInt` or `BigInteger`
-- [ ] T046 [P] [US3] The DC-3 check, opcode half: add the arithmetic-region rule to scripts/spec021/check_uint256_bigint.sh and its self-test. It is red while CLZ uses `toBigInt` and SAR uses `toSign`
+- [x] T044 [P] [US1] GT-2 rows and properties for the new members `isValidInt`, `isNegative`, `numberOfLeadingZeros` and `toHexQuantity`, at ≥ 10⁷ each in the full suite, in T/domain/UInt256DifferentialRows.scala *(Done 2026-12-01, with T047 in 30d60f1caa: the members did not exist to compile against before it. Ops against the call sites' expressions; rows E31, E28, O04, O05, C08 and L02's member half.)*
+- [x] T045 [P] [US2] Hot-path allocation in T/vm/HotPathAllocationSpec.scala (`ThreadMXBean` and a class histogram): JUMP to a valid destination, `calcMemCost` and `wordsForBytes` on small operands, and one structLog stack render allocate no `BigInt` or `BigInteger` *(Done 2026-12-01, e643d9c80e: red on S1 at 24, +24, 96, 48, 48 and 2,985 B; per-thread `ThreadMXBean` budgets of 8 B (328 + 32 B per rendered word) in place of a heap-wide class histogram, which a forked JVM's other threads would make flaky. All green at T053.)*
+- [x] T046 [P] [US3] The DC-3 check, opcode half: add the arithmetic-region rule to scripts/spec021/check_uint256_bigint.sh and its self-test. It is red while CLZ uses `toBigInt` and SAR uses `toSign` *(Done 2026-12-01, e643d9c80e: arithmetic declarations required inside the fence; gas types `FeeSchedule => BigInt` and a gas signature's `: BigInt` exempt, as DC-3 scopes gas out; self-test 37 cases.)*
   - **RP-2:** the check also fails if any `// DC-3 allow: toSign` fence in M/domain/UInt256.scala, or R-15's `toSign` allow-list entry, remains after T054. Add a planted-fence case to the self-test.
 
 ### Implementation (one commit each, with its bench measurement in the commit message)
 
-- [ ] T047 [US1] Add `isValidInt`, `isNegative`, `numberOfLeadingZeros` and `toHexQuantity` (D/data-model.md §1.4–§1.5) to M/domain/UInt256.scala, so that T044 turns green
-- [ ] T048 [US1] `calcMemCost` typed on `UInt256`, in today's exact order, in M/vm/EvmConfig.scala:
+- [x] T047 [US1] Add `isValidInt`, `isNegative`, `numberOfLeadingZeros` and `toHexQuantity` (D/data-model.md §1.4–§1.5) to M/domain/UInt256.scala, so that T044 turns green *(Done 2026-12-01, 30d60f1caa; data-model §1.4 gains the `isNegative` row.)*
+- [x] T048 [US1] `calcMemCost` typed on `UInt256`, in today's exact order, in M/vm/EvmConfig.scala: *(Done 2026-12-01, 5078a93823: the `BigInt` overload is gone, MCOPY passes `max(dst, src)` and `size`; 96 → 0 and 48 → 0 B per call.)*
   1. size zero, tested on the full word;
   2. an operand ≥ 2³¹ → the sentinel;
   3. the `Long` sum, and > 2³¹−1 → the sentinel;
   4. ≤ memSize → 0;
   5. otherwise `c(m) − c(memSize)`.
-- [ ] T049 [US1] SLOAD and SSTORE in M/vm/OpCode.scala: one `toBigInt` per method, passed to `load`, `store`, `StorageKey` and `addressAndKey`; `BlockAccessRecorder.slot` keeps the `UInt256` offset (RP-3, forge C12). The reverse conversions are unchanged
-- [ ] T050 [US1] JUMP and JUMPI: `isJumpDestination` via `isValidInt`, in M/vm/OpCode.scala (after T049: same file)
-- [ ] T051 [US1] `wordsForBytes(UInt256)` in M/vm/package.scala, with its callers in M/vm/OpCode.scala: the `Long` path iff w1 = w2 = w3 = 0 and w0 ≥ 0, the `BigInt` path otherwise
-- [ ] T052 [P] [US1] In M/vm/WorldStateProxy.scala, `getBalance`'s `UInt256(a.balance)` becomes `a.balance` (P16)
-- [ ] T053 [US2] Render structLog stacks and VmTracer's `exPush` with `toHexQuantity`, in M/vm/StructLogTracer.scala and M/vm/VmTracer.scala, and correct the stale "toSeq = underlying.reverse" comment
-- [ ] T054 [US1] In M/vm/OpCode.scala and M/domain/UInt256.scala:
+- [x] T049 [US1] SLOAD and SSTORE in M/vm/OpCode.scala: one `toBigInt` per method, passed to `load`, `store`, `StorageKey` and `addressAndKey`; `BlockAccessRecorder.slot` keeps the `UInt256` offset (RP-3, forge C12). The reverse conversions are unchanged *(Done 2026-12-01, 4bcde49ec1: 2 per SLOAD, 4 per SSTORE; `amsterdamVarGas` takes the `BigInt` only, as `-Wunused:all` rejects an unused word.)*
+- [x] T050 [US1] JUMP and JUMPI: `isJumpDestination` via `isValidInt`, in M/vm/OpCode.scala (after T049: same file) *(Done 2026-12-01, b1e2b0e744: 24 → 0 B per call.)*
+- [x] T051 [US1] `wordsForBytes(UInt256)` in M/vm/package.scala, with its callers in M/vm/OpCode.scala: the `Long` path iff w1 = w2 = w3 = 0 and w0 ≥ 0, the `BigInt` path otherwise *(Done 2026-12-01, 05498459eb: plus a `Long` overload, so every `Int` caller resolves by widening (checked in the bytecode); 48 → 0 B.)*
+- [x] T052 [P] [US1] In M/vm/WorldStateProxy.scala, `getBalance`'s `UInt256(a.balance)` becomes `a.balance` (P16) *(Done 2026-12-01, 6b2e6e059e.)*
+- [x] T053 [US2] Render structLog stacks and VmTracer's `exPush` with `toHexQuantity`, in M/vm/StructLogTracer.scala and M/vm/VmTracer.scala, and correct the stale "toSeq = underlying.reverse" comment *(Done 2026-12-01, e0ca9b280c: `StructLog.stack` and `exPush` hold the words; every golden byte-identical, `wide-limbs` included; 2,985 → 328 B per word.)*
+- [x] T054 [US1] In M/vm/OpCode.scala and M/domain/UInt256.scala: *(Done 2026-12-01, 8f20d77e28.)*
   - CLZ via `numberOfLeadingZeros`;
   - SAR via `isNegative`, and retire `toSign`, with its `// DC-3 allow: toSign` fence and its constants (`Modulus`, `MaxSignedValue`), and remove R-15's `toSign` entry in D/research.md (RP-2);
   - BLOBHASH bounds via `isValidInt` (O05).
-- [ ] T055 [US3] Add the arithmetic-region fence to M/vm/OpCode.scala, so that T046 turns green (it stays red while any `toSign` fence or allow-list entry remains, RP-2)
+- [x] T055 [US3] Add the arithmetic-region fence to M/vm/OpCode.scala, so that T046 turns green (it stays red while any `toSign` fence or allow-list entry remains, RP-2) *(Done 2026-12-01, 93111f77b5.)*
 
 ### Exit gate
 

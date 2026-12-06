@@ -200,8 +200,6 @@ class BigIntUInt256 private (private val n: BigInt) extends Ordered[BigIntUInt25
     val extraZero = if hex.length % 2 == 0 then "" else "0"
     s"0x$extraZero$hex"
 
-  def toSign: BigInt = signedN
-
   // conversions
   def toBigInt: BigInt = n
 
