@@ -383,6 +383,61 @@ object BlockchainConfig extends Logger:
     */
   val OlympiaUnscheduled: String = "1000000000000000000"
 
+  /** The block at and above which a chain conf's block fork is "not scheduled": the shipped confs and hive's
+    * `fukuii.sh` write 10^18, and an absent `london-block-number` reads as Long.MaxValue.
+    */
+  private val UnscheduledBlock: BigInt = BigInt(OlympiaUnscheduled)
+
+  /** go-ethereum's `ChainConfig.CheckConfigForkOrder` (params/config.go, v1.17.11) for the forks from London on, on a
+    * `network-type = eth` chain (B-705). Refuses:
+    *   - a fork declared while the last non-optional fork before it is not: Shanghai without London, or any later
+    *     timestamp fork without Shanghai. Cancun, Prague, Osaka, BPO1..BPO5, Amsterdam and Bogotá are optional in
+    *     go-ethereum: an undeclared one is skipped, so `osaka-timestamp` without `prague-timestamp` loads (hive runs
+    *     that shape);
+    *   - two declared timestamp forks out of go-ethereum's fork order, shanghai ≤ cancun ≤ prague ≤ osaka ≤ bpo1 ≤ bpo2
+    *     ≤ amsterdam ≤ bogota ≤ bpo3 ≤ bpo4 ≤ bpo5 (uint64 comparison).
+    *
+    * A block fork and a timestamp fork are never compared by value, as in go-ethereum. The block forks before London
+    * are not checked here. Bogotá without Amsterdam is refused separately (fromRawConfig), stricter than go-ethereum.
+    */
+  private[utils] def checkEthForkOrder(londonBlockNumber: BigInt, forks: ForkTimestamps): Unit =
+    final case class Fork(key: String, block: Option[BigInt], timestamp: Option[Long], optional: Boolean):
+      def declared: Boolean = block.isDefined || timestamp.isDefined
+      def at: String = block.map(b => s"block $b").orElse(timestamp.map(t => s"timestamp $t")).getOrElse("")
+    def ts(name: String, t: Option[Long]): Fork = Fork(s"$name-timestamp", None, t, optional = true)
+    val sequence = List(
+      Fork(LondonKey, Some(londonBlockNumber).filter(_ < UnscheduledBlock), None, optional = false),
+      ts("shanghai", forks.shanghaiTimestamp).copy(optional = false),
+      ts("cancun", forks.cancunTimestamp),
+      ts("prague", forks.pragueTimestamp),
+      ts("osaka", forks.osakaTimestamp),
+      ts("bpo1", forks.bpo1Timestamp),
+      ts("bpo2", forks.bpo2Timestamp),
+      ts("amsterdam", forks.amsterdamTimestamp),
+      ts("bogota", forks.bogotaTimestamp),
+      ts("bpo3", forks.bpo3Timestamp),
+      ts("bpo4", forks.bpo4Timestamp),
+      ts("bpo5", forks.bpo5Timestamp)
+    )
+    sequence.foldLeft(Option.empty[Fork]) { (last, cur) =>
+      last.foreach { prev =>
+        if !prev.declared && cur.declared then
+          throw new IllegalArgumentException(
+            s"unsupported fork ordering: ${prev.key} is not scheduled, but ${cur.key} is scheduled at ${cur.at} " +
+              "(go-ethereum CheckConfigForkOrder)"
+          )
+        (prev.timestamp, cur.timestamp) match
+          case (Some(a), Some(b)) if java.lang.Long.compareUnsigned(a, b) > 0 =>
+            throw new IllegalArgumentException(
+              s"unsupported fork ordering: ${prev.key} ($a) is after ${cur.key} ($b) " +
+                "(go-ethereum CheckConfigForkOrder)"
+            )
+          case _ => ()
+      }
+      if !cur.optional || cur.declared then Some(cur) else last
+    }
+    ()
+
   /** ETH London's activation block of a chain conf (spec 032 FR-008).
     *
     *   - ETH-family: London is `london-block-number`. A conf that still names it `olympia-block-number`, the key that
@@ -605,6 +660,11 @@ object BlockchainConfig extends Logger:
     // Throws BlobSchedule.InvalidBlobSchedule on a schedule fukuii would mis-execute (missing entry for a declared
     // blob fork, max < target, zero fraction, unordered blob-fork timestamps, a BPO fork beyond bpo5).
     val blobSchedule: BlobSchedule = BlobSchedule.fromConfig(blockchainConfig, forkTimestamps)
+
+    // go-ethereum CheckConfigForkOrder (B-705). After the blob schedule, which already orders Cancun onwards and keeps
+    // its InvalidBlobSchedule refusals; this adds London and Shanghai. ETH-family only: ETC's forks after Spiral are
+    // scheduled in etcForkSchedule, and London is never scheduled on ETC.
+    if networkType == NetworkType.ETH then checkEthForkOrder(londonBlockNumber, forkTimestamps)
 
     val messConfig: MESSConfig = Try {
       val messConf = blockchainConfig.getConfig("mess")

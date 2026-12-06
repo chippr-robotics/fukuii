@@ -261,6 +261,84 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     )
   }
 
+  // ── ETH fork order (B-705): go-ethereum CheckConfigForkOrder, params/config.go v1.17.11 ─────────────
+  //
+  // London and Shanghai are non-optional; Cancun onwards are optional and skipped when undeclared; the declared
+  // timestamps are ordered. ETH-family chains only.
+
+  private def ethForkOrder(hocon: String): TypesafeConfig =
+    ConfigFactory.parseString(hocon).withFallback(shippedRoot.getConfig("fukuii.blockchains.hive"))
+
+  private def refusedForkOrder(c: TypesafeConfig): String =
+    intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(c)).getMessage
+
+  "the ETH fork order check" should "accept Osaka without Cancun and Prague, as go-ethereum does (hive)" taggedAs (
+    UnitTest
+  ) in {
+    val parsed = BlockchainConfig.fromRawConfig(
+      ethForkOrder("london-block-number = 0\nshanghai-timestamp = 0\nosaka-timestamp = 0")
+    )
+    parsed.forkTimestamps.osakaTimestamp shouldBe Some(0L)
+    parsed.forkTimestamps.pragueTimestamp shouldBe None
+    // Equal timestamps are in order (go-ethereum compares with >).
+    BlockchainConfig
+      .fromRawConfig(
+        ethForkOrder(
+          "london-block-number = 0\nshanghai-timestamp = 0\ncancun-timestamp = 0\nprague-timestamp = 15\n" +
+            "osaka-timestamp = 15"
+        )
+      )
+      .forkTimestamps
+      .osakaTimestamp shouldBe Some(15L)
+  }
+
+  it should "refuse a timestamp fork without Shanghai" taggedAs (UnitTest) in {
+    refusedForkOrder(ethForkOrder("london-block-number = 0\nosaka-timestamp = 0")) should include(
+      "shanghai-timestamp is not scheduled, but osaka-timestamp is scheduled at timestamp 0"
+    )
+    refusedForkOrder(ethForkOrder("london-block-number = 0\ncancun-timestamp = 5")) should include(
+      "shanghai-timestamp is not scheduled, but cancun-timestamp is scheduled at timestamp 5"
+    )
+  }
+
+  it should "refuse Shanghai without London" taggedAs (UnitTest) in {
+    refusedForkOrder(ethForkOrder("shanghai-timestamp = 0")) should include(
+      "london-block-number is not scheduled, but shanghai-timestamp is scheduled at timestamp 0"
+    )
+  }
+
+  it should "refuse declared timestamp forks out of order" taggedAs (UnitTest) in {
+    val sepolia = shippedRoot.getConfig("fukuii.blockchains.sepolia")
+    refusedForkOrder(ConfigFactory.parseString("shanghai-timestamp = 1706655073").withFallback(sepolia)) should
+      include("shanghai-timestamp (1706655073) is after cancun-timestamp (1706655072)")
+    refusedForkOrder(ConfigFactory.parseString("osaka-timestamp = 1741159775").withFallback(sepolia)) should
+      include("prague-timestamp (1741159776) is after osaka-timestamp (1741159775)")
+    // A skipped fork does not break the chain: Prague is compared with Shanghai when Cancun is absent.
+    refusedForkOrder(
+      ethForkOrder("london-block-number = 0\nshanghai-timestamp = 20\nprague-timestamp = 10")
+    ) should include("shanghai-timestamp (20) is after prague-timestamp (10)")
+  }
+
+  it should "load every shipped ETH-type chain config" taggedAs (UnitTest) in {
+    val ethChains = shippedChainNames.filter(name => shippedChain(name).networkType == NetworkType.ETH)
+    (ethChains should contain).allOf("eth", "sepolia", "hoodi", "plataberget", "hive")
+  }
+
+  "the shipped testmode conf (retesteth)" should "load its test chain as an ETH-family chain (B-707)" taggedAs (
+    UnitTest
+  ) in {
+    // testmode.conf's own keys over the shipped chains, as its `include "app.conf"` lays them at runtime (the include
+    // is dropped: from the test classpath it does not reach the shipped blockchains.conf).
+    val own = scala.io.Source.fromResource("conf/testmode.conf").mkString.replaceAll("""(?m)^\s*include\s+.*$""", "")
+    val testmode = ConfigFactory.parseString(own).withFallback(shippedRoot).resolve()
+    testmode.getBoolean("fukuii.testmode") shouldBe true
+    val chain = BlockchainConfig.fromRawConfig(testmode.getConfig("fukuii.blockchains.test"))
+    chain.networkType shouldBe NetworkType.ETH
+    chain.chainId.value shouldBe BigInt(1)
+    chain.forkTimestamps shouldBe ForkTimestamps()
+    chain.forkBlockNumbers.londonBlockNumber shouldBe BigInt(Long.MaxValue)
+  }
+
   // ── Nothing after Spiral scheduled (user directive, 2026-09-27; spec 032 slice 6) ──────────────────
   //
   // No ETC fork after Spiral may activate on a shipped chain until a confirmed test block number exists. Until slice 6
