@@ -361,7 +361,11 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
     tracer.onTxEnd(100_000 - result.gasRemaining, result.returnData, result.error.map(ProgramErrorText.vmErrorMessage))
     (result, tracer)
 
-  test("W05 forge-4: on ETC, an undefined byte logs its step with the pre stack, named or not, every era", UnitTest, VMTest) {
+  test(
+    "W05 forge-4: on ETC, an undefined byte logs its step with the pre stack, named or not, every era",
+    UnitTest,
+    VMTest
+  ) {
     val rows: Seq[(EtcForkMatrix.Era, Int, String)] =
       Seq(EtcForkMatrix.BastionZero, EtcForkMatrix.Spiral, EtcForkMatrix.Mystique, EtcForkMatrix.Frontier)
         .map(era => (era, 0x0c, "opcode 0xc not defined")) ++ Seq(

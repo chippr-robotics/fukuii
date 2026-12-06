@@ -31,9 +31,9 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
   * reads from `prevState`: the slot, the address, the callee, the memory offset, the stored key and value.
   *
   * Run on ETH Cancun, Osaka and Amsterdam, and on every ETC era where the instruction is defined. On ETH Osaka the CALL
-  * family also calls an EIP-7702-delegated account, and SELFDESTRUCT runs both for a contract that
-  * existed before the transaction and for one created in it (EIP-6780). TLOAD, TSTORE and MCOPY are not here: no tracer
-  * reads their operands from `prevState` (rp4-stack-tables.md §6.5).
+  * family also calls an EIP-7702-delegated account, and SELFDESTRUCT runs both for a contract that existed before the
+  * transaction and for one created in it (EIP-6780). TLOAD, TSTORE and MCOPY are not here: no tracer reads their
+  * operands from `prevState` (rp4-stack-tables.md §6.5).
   *
   * Pins: green on S2's tip, where states cannot share a stack; it is S3's in-place stack, and its pre-step snapshot,
   * that they guard.
