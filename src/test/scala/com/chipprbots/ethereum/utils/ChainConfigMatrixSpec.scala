@@ -267,7 +267,9 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   // timestamps are ordered. ETH-family chains only.
 
   private def ethForkOrder(hocon: String): TypesafeConfig =
-    ConfigFactory.parseString(hocon).withFallback(shippedRoot.getConfig("fukuii.blockchains.hive"))
+    ConfigFactory
+      .parseString(hocon)
+      .withFallback(HiveForkShapes.preLondonAtGenesis(shippedRoot.getConfig("fukuii.blockchains.hive")))
 
   private def refusedForkOrder(c: TypesafeConfig): String =
     intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(c)).getMessage
@@ -322,6 +324,87 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   it should "load every shipped ETH-type chain config" taggedAs (UnitTest) in {
     val ethChains = shippedChainNames.filter(name => shippedChain(name).networkType == NetworkType.ETH)
     (ethChains should contain).allOf("eth", "sepolia", "hoodi", "plataberget", "hive")
+  }
+
+  // ── ETH fork order before London (B-720): go-ethereum CheckConfigForkOrder, params/config.go v1.16.4 ─────────
+  //
+  // homestead, dao (optional), eip150, eip155, eip158 (fukuii's eip161), byzantium, constantinople, petersburg,
+  // istanbul, muir glacier (optional), berlin, london, arrow and gray glacier and the merge netsplit (optional). A
+  // block at or above 10^18 is not scheduled. ETH-family chains only.
+
+  /** Mainnet's conf with `hocon` over it. */
+  private def mainnetWith(hocon: String): TypesafeConfig =
+    ConfigFactory.parseString(hocon).withFallback(shippedRoot.getConfig("fukuii.blockchains.eth"))
+
+  it should "load the ETH-type confs outside the shipped set: both Ephemery fixtures and a hive London-and-later shape" taggedAs (
+    UnitTest
+  ) in {
+    Seq(164, 165).foreach { n =>
+      val conf = ConfigFactory.parseResources(s"ephemery/ephemery-$n/ephemery-chain.conf")
+      withClue(s"ephemery-$n: ") {
+        BlockchainConfig.fromRawConfig(conf).networkType shouldBe NetworkType.ETH
+      }
+    }
+    // hive's shapes: every fork up to London at genesis, then the timestamp forks a test turns on
+    BlockchainConfig
+      .fromRawConfig(ethForkOrder("london-block-number = 0\nshanghai-timestamp = 0\ncancun-timestamp = 0"))
+      .forkBlockNumbers
+      .berlinBlockNumber shouldBe BigInt(0)
+  }
+
+  it should "refuse a block fork before London that is not scheduled while a later one is" taggedAs (UnitTest) in {
+    refusedForkOrder(mainnetWith("berlin-block-number = \"1000000000000000000\"")) should include(
+      "berlin-block-number is not scheduled, but london-block-number is scheduled at block 12965000"
+    )
+    refusedForkOrder(mainnetWith("eip161-block-number = \"1000000000000000000\"")) should include(
+      "eip161-block-number is not scheduled, but byzantium-block-number is scheduled at block 4370000"
+    )
+    refusedForkOrder(mainnetWith("homestead-block-number = \"1000000000000000000\"")) should include(
+      "homestead-block-number is not scheduled, but dao.fork-block-number is scheduled at block 1920000"
+    )
+  }
+
+  it should "refuse block forks out of go-ethereum's order" taggedAs (UnitTest) in {
+    refusedForkOrder(mainnetWith("constantinople-block-number = 4000000")) should include(
+      "byzantium-block-number (4370000) is after constantinople-block-number (4000000)"
+    )
+    // The DAO fork, optional, is still ordered between Homestead and EIP-150 when it is set.
+    refusedForkOrder(mainnetWith("dao.fork-block-number = 2500000")) should include(
+      "dao.fork-block-number (2500000) is after eip150-block-number (2463000)"
+    )
+    // London's successors: an optional fork that is set is ordered too.
+    refusedForkOrder(mainnetWith("arrow-glacier-block-number = 12000000")) should include(
+      "london-block-number (12965000) is after arrow-glacier-block-number (12000000)"
+    )
+  }
+
+  it should "skip the optional forks before London when they are not scheduled" taggedAs (UnitTest) in {
+    val skipped = BlockchainConfig.fromRawConfig(
+      mainnetWith(
+        "muir-glacier-block-number = \"1000000000000000000\"\narrow-glacier-block-number = \"1000000000000000000\"\n" +
+          "gray-glacier-block-number = \"1000000000000000000\"\ndao = null"
+      )
+    )
+    skipped.forkBlockNumbers.muirGlacierBlockNumber shouldBe BigInt("1000000000000000000")
+    skipped.daoForkConfig shouldBe None
+    // Equal blocks are in order (go-ethereum compares with >): Constantinople and Petersburg share 7280000 on mainnet.
+    shippedChain("eth").forkBlockNumbers.petersburgBlockNumber shouldBe BigInt(7_280_000)
+  }
+
+  it should "not apply go-ethereum's order to an ETC chain, whose ladder is its own" taggedAs (UnitTest) in {
+    // Gorgoroth runs Byzantium at 0 with EIP-158 (fukuii's eip161) never: go-ethereum's order would refuse it.
+    val gorgoroth = shippedChain("gorgoroth")
+    gorgoroth.networkType shouldBe NetworkType.ETC
+    gorgoroth.forkBlockNumbers.eip161BlockNumber shouldBe BigInt("1000000000000000000")
+    gorgoroth.forkBlockNumbers.byzantiumBlockNumber shouldBe BigInt(0)
+    // ETC mainnet: Homestead after a never EIP-158, Atlantis and later by their own keys.
+    shippedChain("etc").forkBlockNumbers.eip161BlockNumber shouldBe BigInt("1000000000000000000")
+    // The same block shape on an ETH chain is refused.
+    refusedForkOrder(
+      ConfigFactory
+        .parseString("network-type = \"eth\"\nlondon-block-number = \"1000000000000000000\"")
+        .withFallback(shippedRoot.getConfig("fukuii.blockchains.gorgoroth"))
+    ) should include("eip161-block-number is not scheduled, but byzantium-block-number is scheduled at block 0")
   }
 
   // ── Nothing after Spiral scheduled (user directive, 2026-09-27; spec 032 slice 6) ──────────────────
