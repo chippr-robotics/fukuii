@@ -16,7 +16,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   *   - 2 `key_gen` and 3 `sign` cases, through the test-only reference signer: they check the hash, the address layout
   *     and the tree order the verifier shares with the signer, end to end.
   *   - Negative cases beyond the vectors (watchword rule 2): a valid signature over another message, under another key,
-  *     one byte too long or short, and a flipped bit in every 16-byte field of a fresh signature.
+  *     one byte too long or short, and a flipped bit in every 16-byte field and every counter of a fresh signature.
   */
 class LeanSphincsSpec extends AnyFlatSpec with Matchers:
 
@@ -129,7 +129,12 @@ class LeanSphincsSpec extends AnyFlatSpec with Matchers:
     LeanSphincs.verify(pk :+ 0.toByte, msg, sig) shouldBe Left(LeanSphincsError.BadPublicKeySize(33))
     LeanSphincs.verify(pk, msg.drop(1), sig) shouldBe Left(LeanSphincsError.BadMessageSize(31))
 
-    // One flipped bit in each 16-byte field and each counter: a strongly unforgeable scheme accepts none of them.
+    // A flipped bit every 16 bytes across the whole signature, plus one in the last byte of each layer's 4-byte counter;
+    // a strongly unforgeable scheme accepts none of them. Up to the bottom layer (offset 4240) the stride lands on the
+    // first byte of each field. From there each layer's 4-byte counter shifts the fields off the stride, so it lands
+    // part-way into each field (12 bytes into the bottom layer's, 8 into the middle's, 4 into the top's). The stride hits
+    // the bottom counter at 4240; the middle and top counters are hit only by the explicit `+ 3` flips. Every 16-byte
+    // field still takes exactly one flip.
     val fieldStarts = (0 until SignatureSize by N) ++
       Seq(LeanSphincs.BottomOffset, LeanSphincs.MiddleOffset, LeanSphincs.TopOffset).map(_ + 3)
     fieldStarts.foreach { at =>

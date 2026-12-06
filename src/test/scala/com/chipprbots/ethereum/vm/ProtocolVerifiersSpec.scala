@@ -121,3 +121,66 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
     ProtocolVerifiers.leanSphincs(input(ethlib("verify_wrong_message"))) shouldBe false
     ProtocolVerifiers.leanSphincs(good.dropRight(1)) shouldBe false
   }
+
+  // ── Boundary signatures (watchword rule 2): r or s of zero, r at or above N, s at N/2 and N/2 + 1 ──
+
+  /** A signature (r, s) with a chosen `s`, valid under ECDSA's own equation: pick the private key `d` and the nonce
+    * `k`, so `R = kG` and `r = R.x mod n`, then solve for the digest `z = s k - r d (mod n)`. Both sides of the low-s
+    * bound are then real signatures, so only the verifier's bound can tell them apart.
+    */
+  private def signWithS(curveName: String, d: BigInt, k: BigInt, sTarget: BigInt) =
+    val p = org.bouncycastle.crypto.ec.CustomNamedCurves.getByName(curveName)
+    val n = BigInt(p.getN)
+    val rPoint = p.getG.multiply(k.bigInteger).normalize()
+    val r = BigInt(rPoint.getAffineXCoord.toBigInteger).mod(n)
+    val z = (sTarget * k - r * d).mod(n)
+    val q = p.getG.multiply(d.bigInteger).normalize()
+    val qxy = ByteString(q.getEncoded(false).drop(1))
+    val yOdd = rPoint.getAffineYCoord.toBigInteger.testBit(0)
+    (word(z), r, sTarget, qxy, if yOdd then 1 else 0, n)
+
+  private def addressKey(qxy: ByteString) = ByteString(new Array[Byte](12)) ++ ByteString(kec256(qxy.toArray).drop(12))
+
+  "SECP256K1_VERIFIER" should "accept s = N/2 and refuse s = N/2 + 1, r or s of zero and r at or above N" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val d = BigInt("4646464646464646464646464646464646464646464646464646464646464646", 16)
+    val k = BigInt("1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef", 16)
+    val n = BigInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
+    val (z, r0, sHalf, q, v, _) = signWithS("secp256k1", d, k, n / 2)
+    val key = addressKey(q)
+    ProtocolVerifiers.claimHolds(Verifier.Secp256k1, k1(key, z, v, r0, sHalf), 3000) shouldBe true
+    // s = N/2 + 1 over its own digest: a valid ECDSA signature that recovers the same key, refused by the bound alone
+    val (z1, r1, sOver, _, v1, _) = signWithS("secp256k1", d, k, n / 2 + 1)
+    com.chipprbots.ethereum.crypto
+      .ECDSASignature(r1, sOver, BigInt(v1 + com.chipprbots.ethereum.crypto.ECDSASignature.negativePointSign))
+      .publicKey(z1.toArray)
+      .map(pub => addressKey(ByteString(pub))) shouldBe Some(key)
+    ProtocolVerifiers.secp256k1(k1(key, z1, v1, r1, sOver)) shouldBe false
+    ProtocolVerifiers.secp256k1(k1(key, z, v, 0, sHalf)) shouldBe false // r = 0
+    ProtocolVerifiers.secp256k1(k1(key, z, v, r0, 0)) shouldBe false // s = 0
+    ProtocolVerifiers.secp256k1(k1(key, z, v, n, sHalf)) shouldBe false // r = N
+    ProtocolVerifiers.secp256k1(k1(key, z, v, BigInt(2).pow(256) - 1, sHalf)) shouldBe false
+  }
+
+  "P256_VERIFIER" should "accept s = N/2 and refuse s = N/2 + 1, r or s of zero and r at or above N" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val d = BigInt("c477f9f65c22cce20657faa5b2d1d8122336f851a508a1ed04e479c34985bf96", 16)
+    val k = BigInt("7a1a7e52797fc8caaa435d2a4dace39158504bf204fbe19f14dbb427faee50ae", 16)
+    val n = BigInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16)
+    def in(z: ByteString, r: BigInt, s: BigInt, q: ByteString) = addressKey(q) ++ z ++ word(r) ++ word(s) ++ q
+    val (z, r0, sHalf, q, _, _) = signWithS("secp256r1", d, k, n / 2)
+    ProtocolVerifiers.claimHolds(Verifier.P256, in(z, r0, sHalf, q), 6900) shouldBe true
+    // s = N/2 + 1: P256VERIFY itself accepts it (EIP-8141: "P256VERIFY itself accepts high-s signatures"); the
+    // verifier's low-s bound refuses it.
+    val (z1, r1, sOver, _, _, _) = signWithS("secp256r1", d, k, n / 2 + 1)
+    PrecompiledContracts.P256Verify.exec(z1 ++ word(r1) ++ word(sOver) ++ q).exists(_.nonEmpty) shouldBe true
+    ProtocolVerifiers.p256(in(z1, r1, sOver, q)) shouldBe false
+    ProtocolVerifiers.p256(in(z, 0, sHalf, q)) shouldBe false // r = 0
+    ProtocolVerifiers.p256(in(z, r0, 0, q)) shouldBe false // s = 0
+    ProtocolVerifiers.p256(in(z, n, sHalf, q)) shouldBe false // r = N
+    ProtocolVerifiers.p256(in(z, BigInt(2).pow(256) - 1, sHalf, q)) shouldBe false
+  }
