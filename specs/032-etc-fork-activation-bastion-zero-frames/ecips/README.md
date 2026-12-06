@@ -36,8 +36,9 @@ Update both drafts when:
 - **slice 6** (retire Olympia: `olympiaBlockNumber`, `EtcForks.Olympia`, and `eth_config`'s Olympia row replaced by
   Bastion and Olympia Zero rows, T060) lands: the Implementation section and the `eth_config` guidance in
   `olympia-zero.md`, and the "refused beside a reachable Olympia block" note, describe the code before it;
-- **slice 8** (EIP-8141, T080–T088) starts: `frames.md` gets the pinned EIP-8141 revision, the header decision once the
-  ECIP takes one, and results in place of planned tests;
+- **slice 8** (EIP-8141, T080–T084a) lands: `frames.md` gets the pinned EIP-8141 revision;
+- spec 034 (ETC Frames, moved from this spec's T086 on 2026-12-06) takes the header decision once the ECIP takes one,
+  and replaces planned tests with results;
 - the upstream discussion (#593) or PR #592 changes either draft.
 
 ## Test gaps closed before submission

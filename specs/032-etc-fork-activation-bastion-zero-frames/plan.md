@@ -2,6 +2,11 @@
 
 **Spec**: [spec.md](./spec.md) · **Research**: [research.md](./research.md) · **Issue**: #2215
 
+> 2026-12-06: the work that waits on other teams moved out (spec.md, "Moved out"). The ETC Frames activation (D8's ETC
+> profile and header, T086), the Engine API windows (D8 (f), T087) and the core-geth comparison (D9, T097) are
+> [spec 034](../034-etc-frames-activation/spec.md)'s; the mempool (D8 (g), T088) and the rest of D9 (T085, T090–T096)
+> are [spec 033](../033-bogota-devnet-3/spec.md)'s. This plan keeps slices 1–8; it closes in 0.14.0.
+
 ## Summary
 
 Replace ETC's single `Olympia` gate with a schedule of independent forks (Bastion, Olympia Zero, Frames), each activated
@@ -96,15 +101,21 @@ Pending-block proxy (head.number+1, head.timestamp) on ETC; ETH admission keeps 
 Remove `olympiaBlockNumber`, `EtcForks.Olympia`, `OlympiaConfigBuilder`, `isEip*Enabled(etcFork)` once grep shows no use
 (dead-code-review.md: Delete it, with the git history noted).
 
-### D8. Hegotá and EIP-8141 (slices 7–8, after ACDE ~2026-12-17)
+### D8. Hegotá and EIP-8141 (slices 7–8)
 
 7. ETH `bogota-timestamp` (genesis `bogotaTime`), dormant (FR-012).
-8. EIP-8141 pinned to an EIPs commit: (a) signature ADT sweep + Type06 RLP + sighash; (b) frame receipt; (c) opcodes
-   0xaa, 0xb0–0xb5 and frame context; (d) frame execution loop; (e) block-only validation vs EEST fixtures; (f) Engine
-   API windows; (g) mempool. ETC profile (empty blobs, base fee 0, 3607 waiver for type 6) on the Frames activation.
-   ETC Frames carries EIP-7623, 7825 and 7702 (Q2) and needs the header layout that the Frames ECIP specifies (Q7).
+8. EIP-8141 at EIPs `7188434f` (research.md § 3: `PROOF` frames replace the signature list), pinned for slice 8 at
+   PR-12714 `75fa26cc`, the bogota-devnet-3 revision (T080): (a) signature ADT sweep + Type06 RLP + sighash; (b) frame
+   receipt; (c) opcodes `APPROVE` 0xaa and `TXPARAM` … `HASCLAIM` 0xb0–0xb4 (`HASCLAIM` at 0xb4; `SIGPARAM` and
+   `SIGDATACOPY` are gone), `TXPARAM` 0x0B, and frame context; (d) frame execution loop; (d') `PROOF` frames and the
+   claim-only protocol verifiers `0x81a1`–`0x81a3` (secp256k1, P-256, leanSPHINCS) with the pure context (T084a).
+   The PROOF mode byte is 3 in the EIP and 4 in EELS `forks/bogota` at `95094cf` (`FrameMode.PROOF = Uint(4)`); the
+   EELS commit the v3.0.0 fixtures are filled from decides (B-744, spec 033).
+   Moved out on 2026-12-06: (e) block-only validation vs EEST fixtures (spec 033); (f) Engine API windows (spec 034);
+   (g) mempool (spec 033). The ETC profile (empty blobs, base fee 0, 3607 waiver for type 6) on the Frames activation,
+   EIP-7623, 7825 and 7702 on ETC (Q2) and the header layout the Frames ECIP specifies (Q7) are spec 034's.
 
-### D9. Cross-client verification (FR-013)
+### D9. Cross-client verification (FR-013; moved to spec 033, and the core-geth half to spec 034, on 2026-12-06)
 
 Pin one EIP-8141 revision together with the matching `tests-bogota-devnet@vX` fixtures and `bogota-devnet-N`; a
 revision without all three is not a target. The first target is devnet-3 with fixtures v3.0.0 (Q11); devnet-2's
@@ -128,8 +139,10 @@ is back in scope.
 | 5 | D6 | devnet only | `dev/bastion-zero` |
 | 6 | D7 | — | `dev/bastion-zero` |
 | 7 | D8.7 | yes | `main` |
-| 8 | D8.8 | devnet only | `dev/frames-hegota` |
-| 9 | D9 (runs alongside 8) | — | CI gates + devnet hosts |
+| 8 | D8.8 | devnet only (ETH Bogotá, unscheduled) | `staging` (#2235, after spec 021 S4, #2243) |
+| 9 | D9 (runs alongside 8) | — | moved to spec 033 (ETC half: spec 034) |
+
+Slices 1–7 are merged and were promoted to `main` in 0.13.65 (#2236).
 
 ## Risks
 
