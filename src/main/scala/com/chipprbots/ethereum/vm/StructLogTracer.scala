@@ -15,7 +15,7 @@ case class StructLog(
     gas: BigInt,
     gasCost: BigInt,
     depth: Int,
-    stack: Seq[UInt256],
+    stack: Seq[UInt256], // bottom-first; immutable words, owned by the step, never a view of the live stack
     memory: Option[Seq[String]],
     storage: Option[Map[String, String]],
     error: Option[String],
@@ -100,8 +100,8 @@ class StructLogTracer(
       gasCost = 0,
       depth = state.env.callDepth + 1, // go-ethereum uses 1-based depth
       // go-ethereum's structLog stack is bottom-first (oldest push first). Stack.toSeq is
-      // top-first (see Stack.scala: toSeq = underlying.reverse), so it must be reversed here
-      // to avoid a schema-valid-but-wrong-order response.
+      // top-first (see Stack.scala), so it must be reversed here to avoid a schema-valid-but-wrong-order
+      // response. The words are rendered at getResult with toHexQuantity, without a BigInt (spec 021 S2).
       stack = state.stack.toSeq.reverse,
       memory = memorySnapshot(state),
       storage = None,
@@ -261,9 +261,11 @@ class StructLogTracer(
 
     obj
 
-  // go-ethereum's `hexutil.U256` (`Hex()`): 0x and the shortest hex, "0x0" for zero
+  /** A stack word as go-ethereum's `hexutil.U256` (`Hex()`): `"0x"` and the minimal lowercase digits, `"0x0"` for zero,
+    * as `"0x" + toBigInt.toString(16)` was (spec 021 S2, the trace goldens).
+    */
   private def encodeHex(value: UInt256): JString =
-    JString("0x" + value.toBigInt.toString(16))
+    JString(value.toHexQuantity)
 
   private def encodeHexBytes(bs: ByteString): JString =
     if bs.isEmpty then JString("0x")

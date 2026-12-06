@@ -218,15 +218,18 @@ object OpCode:
     */
   private[vm] val NoGas: BigInt = BigInt(0)
 
+  /** A word's size in bytes, 32, as a word: MLOAD's and MSTORE's memory operand, allocated once. */
+  private[vm] val WordBytes: UInt256 = UInt256(UInt256.Size)
+
   /** Whether `pos` is a valid JUMP/JUMPI destination of `program`.
     *
-    * This was `pos == UInt256(pos.toInt) && program.validJumpDestinations.contains(pos.toInt)`. `toInt` keeps the low
-    * 31 bits, so the round trip holds exactly when pos <= Int.MaxValue, i.e. when pos, which is never negative, is a
-    * valid Int — tested here without building a UInt256 to compare against. The bit set is then queried with an unboxed
-    * Int.
+    * This was `pos == UInt256(pos.toInt) && program.validJumpDestinations.contains(pos.toInt)`, then
+    * `pos.toBigInt.isValidInt && ...`. `toInt` keeps the low 31 bits, so it is exact only when pos < 2^31; that is
+    * `isValidInt`, tested first on every limb from the word itself (spec 021 S2, RP-3; O04), so 2^31 + d, 2^63 + d,
+    * 2^128 + d or 2^192 + d never alias d. The bit set is then queried with an unboxed Int.
     */
   private[vm] def isJumpDestination(program: Program, pos: UInt256): Boolean =
-    pos.toBigInt.isValidInt && program.validJumpDestinations.contains(pos.toInt)
+    pos.isValidInt && program.validJumpDestinations.contains(pos.toInt)
 
   def sliceBytes(bytes: ByteString, offset: UInt256, size: UInt256): ByteString =
     val start = offset.min(bytes.size).toInt
@@ -483,6 +486,10 @@ case object STOP extends OpCode(0x00, 0, 0, _.G_zero) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.withReturnData(ByteString.empty).halt
 
+// Spec 021 DC-3 (R-15, T055): from UnaryOp to CLZ, the arithmetic opcodes compute on the limb members only. No
+// BigInt, BigInteger, toBigInt or toSign inside this fence (scripts/spec021/check_uint256_bigint.sh); gas is out of
+// scope, so `FeeSchedule => BigInt` and a gas signature's `: BigInt` are allowed.
+// DC-3 arithmetic
 sealed abstract class UnaryOp(code: Int, baseGasFn: FeeSchedule => BigInt)(val f: UInt256 => UInt256)
     extends OpCode(code, 1, 1, baseGasFn)
     with ConstGas
@@ -590,15 +597,16 @@ case object SAR extends OpCode(0x1d, 2, 1, _.G_verylow) with ConstGas with Stack
     val (Seq(shift, value), remainingStack) = state.stack.pop(2)
 
     val result =
-      if shift.isWideShift then if value.w3 >= 0L then Zero else UInt256(-1)
+      if shift.isWideShift then if value.isNegative then UInt256.MaxValue else Zero
       else value.sshift(shift)
 
     remainingStack.push(result)
 
 /** EIP-7939: Count Leading Zero bits. Pops one 256-bit value and pushes the count of leading zero bits (0..256). For
-  * the zero input, result is 256.
+  * the zero input, result is 256. ETH Osaka and ETC Olympia share it (E31).
   */
-case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(256 - v.toBigInt.bitLength)) with ConstGas
+case object CLZ extends UnaryOp(0x1e, _.G_low)(v => UInt256(v.numberOfLeadingZeros)) with ConstGas
+// DC-3 end
 
 case object SHA3 extends OpCode(0x20, 2, 1, _.G_sha3):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -816,7 +824,7 @@ case object MLOAD extends OpCode(0x51, 1, 1, _.G_verylow):
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, UInt256.Size)
+    state.config.calcMemCost(state.memory.size, offset, OpCode.WordBytes)
 
 case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -826,16 +834,17 @@ case object MSTORE extends OpCode(0x52, 2, 0, _.G_verylow):
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, UInt256.Size)
+    state.config.calcMemCost(state.memory.size, offset, OpCode.WordBytes)
 
 case object SLOAD extends OpCode(0x54, 1, 1, _.G_sload) with StorageAccessGas with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val (offset, stack1) = state.stack.pop()
-    // EIP-7928: read once the access cost is paid, which is all SLOAD costs.
+    val key = offset.toBigInt // the storage boundary is BigInt (NG-3): converted once per method (spec 021 C12)
+    // EIP-7928: read once the access cost is paid, which is all SLOAD costs. The recorder takes the word.
     BlockAccessRecorder.slot(state.env.accessRecorder, state.ownAddress, offset)
-    val value = state.storage.load(offset)
+    val value = state.storage.load(key)
     val stack2 = stack1.push(UInt256(value))
-    state.withStack(stack2).addAccessedStorageKey(state.ownAddress, StorageKey(offset.toBigInt)).step()
+    state.withStack(stack2).addAccessedStorageKey(state.ownAddress, StorageKey(key)).step()
 
   protected def addressAndKey[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S]
@@ -852,7 +861,7 @@ case object MSTORE8 extends OpCode(0x53, 2, 0, _.G_verylow):
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val (offset, _) = state.stack.pop()
-    state.config.calcMemCost(state.memory.size, offset, 1)
+    state.config.calcMemCost(state.memory.size, offset, UInt256.One)
 
 case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -860,15 +869,19 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     val eip1283Enabled = state.config.eip1283Enabled
 
     val (Seq(offset, newValue), stack1) = state.stack.pop(2)
+    // The storage boundary is BigInt (NG-3): the key and the value are converted once per method (spec 021 C12).
+    val key = offset.toBigInt
+    val newBig = newValue.toBigInt
     // EIP-7928: the current-value read. Reaching `exec` means the full charge was paid, the pre-state part included.
+    // The recorder takes the word.
     BlockAccessRecorder.slot(state.env.accessRecorder, state.ownAddress, offset)
-    val currentValue = state.storage.load(offset)
+    val currentValue = state.storage.load(key)
 
     val refund: BigInt =
-      if state.config.eip8037Enabled then amsterdamRefund(state, offset, newValue, currentValue)
+      if state.config.eip8037Enabled then amsterdamRefund(state, key, newValue, newBig, currentValue)
       else if eip2200Enabled || eip1283Enabled then
-        val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
-        if currentValue != newValue.toBigInt then
+        val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
+        if currentValue != newBig then
           if originalValue == currentValue then // fresh slot
             if originalValue != 0 && newValue.isZero then state.config.feeSchedule.R_sclear
             else 0
@@ -881,7 +894,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
               else BigInt(0)
 
             val reset =
-              if originalValue == newValue.toBigInt then
+              if originalValue == newBig then
                 if UInt256(originalValue).isZero then state.config.feeSchedule.G_sset - state.config.feeSchedule.G_sload
                 else state.config.feeSchedule.G_sreset - state.config.feeSchedule.G_sload
               else BigInt(0)
@@ -889,9 +902,9 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
         else BigInt(0)
       else if newValue.isZero && !UInt256(currentValue).isZero then state.config.feeSchedule.R_sclear
       else 0
-    val updatedStorage = state.storage.store(offset, newValue)
+    val updatedStorage = state.storage.store(key, newBig)
     state
-      .addAccessedStorageKey(state.ownAddress, StorageKey(offset.toBigInt))
+      .addAccessedStorageKey(state.ownAddress, StorageKey(key))
       .withStack(stack1)
       .withStorage(updatedStorage)
       .refundGas(refund)
@@ -899,13 +912,15 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     val (Seq(offset, newValue), _) = state.stack.pop(2)
-    val currentValue = state.storage.load(offset)
+    val key = offset.toBigInt // once per method (spec 021 C12)
+    val newBig = newValue.toBigInt
+    val currentValue = state.storage.load(key)
 
     val eip2200Enabled = state.config.eip2200Enabled
     val eip1283Enabled = state.config.eip1283Enabled
 
-    if state.config.eip8037Enabled then amsterdamVarGas(state, offset, newValue, currentValue)
-    else amsterdamFreeVarGas(state, offset, newValue, currentValue, eip2200Enabled, eip1283Enabled)
+    if state.config.eip8037Enabled then amsterdamVarGas(state, key, newBig, currentValue)
+    else amsterdamFreeVarGas(state, key, newValue, newBig, currentValue, eip2200Enabled, eip1283Enabled)
 
   /** EIP-8038 SSTORE pricing: three independent components, of which only the first two are execution gas.
     *
@@ -921,18 +936,18 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     */
   private def amsterdamVarGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
-      offset: UInt256,
-      newValue: UInt256,
+      key: BigInt,
+      newBig: BigInt,
       currentValue: BigInt
   ): BigInt =
     if state.gas <= state.config.feeSchedule.G_callstipend then
       state.config.feeSchedule.G_callstipend + 1 // forces the OutOfGas branch in OpCode.execute
     else
-      val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
+      val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
       val writeCost: BigInt =
-        if newValue.toBigInt != currentValue && currentValue == originalValue then AmsterdamGas.StorageWrite
+        if newBig != currentValue && currentValue == originalValue then AmsterdamGas.StorageWrite
         else BigInt(0)
-      val accessCost = OpCode.storageAccessCost(state, state.ownAddress, StorageKey(offset.toBigInt))(
+      val accessCost = OpCode.storageAccessCost(state, state.ownAddress, StorageKey(key))(
         _ => 0,
         _.G_cold_sload,
         _.G_warm_storage_read
@@ -950,11 +965,12 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     */
   private def amsterdamRefund[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
-      offset: UInt256,
+      key: BigInt,
       newValue: UInt256,
+      newBig: BigInt,
       currentValue: BigInt
   ): BigInt =
-    val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
+    val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
     val newIsZero = newValue.isZero
     val currentIsZero = currentValue == 0
     val originalIsZero = originalValue == 0
@@ -965,7 +981,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       else BigInt(0)
 
     val writeRefund: BigInt =
-      if newValue.toBigInt == originalValue && newValue.toBigInt != currentValue then AmsterdamGas.StorageWrite
+      if newBig == originalValue && newBig != currentValue then AmsterdamGas.StorageWrite
       else BigInt(0)
 
     clearRefund + writeRefund
@@ -986,16 +1002,18 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
     if !state.config.eip8037Enabled then BigInt(0)
     else
       val (Seq(offset, newValue), _) = state.stack.pop(2)
-      val currentValue = state.storage.load(offset)
-      val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
+      val key = offset.toBigInt // once per method (spec 021 C12)
+      val currentValue = state.storage.load(key)
+      val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
       if originalValue == 0 && currentValue == 0 && !newValue.isZero then AmsterdamGas.GasStorageSet
       else if originalValue == 0 && currentValue != 0 && newValue.isZero then -AmsterdamGas.GasStorageSet
       else BigInt(0)
 
   private def amsterdamFreeVarGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
-      offset: UInt256,
+      key: BigInt,
       newValue: UInt256,
+      newBig: BigInt,
       currentValue: BigInt,
       eip2200Enabled: Boolean,
       eip1283Enabled: Boolean
@@ -1004,10 +1022,10 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       if eip2200Enabled && state.gas <= state.config.feeSchedule.G_callstipend then
         state.config.feeSchedule.G_callstipend + 1 // Out of gas error
       else if eip2200Enabled || eip1283Enabled then
-        if currentValue == newValue.toBigInt then // no-op
+        if currentValue == newBig then // no-op
           state.config.feeSchedule.G_sload
         else
-          val originalValue = state.originalWorld.getStorage(state.ownAddress).load(offset)
+          val originalValue = state.originalWorld.getStorage(state.ownAddress).load(key)
           if originalValue == currentValue then // fresh slot
             if originalValue == 0 then state.config.feeSchedule.G_sset
             else state.config.feeSchedule.G_sreset
@@ -1017,7 +1035,7 @@ case object SSTORE extends OpCode(0x55, 2, 0, _.G_zero):
       else if UInt256(currentValue).isZero && !newValue.isZero then state.config.feeSchedule.G_sset
       else state.config.feeSchedule.G_sreset
 
-    originalCharge + OpCode.storageAccessCost(state, state.ownAddress, StorageKey(offset.toBigInt))(
+    originalCharge + OpCode.storageAccessCost(state, state.ownAddress, StorageKey(key))(
       _ => 0,
       _.G_cold_sload,
       _ => 0
@@ -2019,8 +2037,9 @@ case object BLOBHASH extends OpCode(0x49, 1, 1, _.G_verylow) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     val (index, stack1) = state.stack.pop()
     val hashes = state.env.blobVersionedHashes
+    // isValidInt first (RP-3, beacon; O05): `toInt` keeps the low 31 bits, so it is read only below 2^31.
     val result =
-      if index.toBigInt < hashes.size && index.toBigInt >= 0 then UInt256(hashes(index.toInt))
+      if index.isValidInt && index.toInt < hashes.size then UInt256(hashes(index.toInt))
       else UInt256.Zero
     state.withStack(stack1.push(result)).step()
 
@@ -2097,13 +2116,13 @@ case object MCOPY extends OpCode(0x5e, 3, 0, _.G_verylow):
     else
       // Word copy cost: G_copy (3) * ceil(size / 32)
       val copyCost = state.config.feeSchedule.G_copy * wordsForBytes(size)
-      // Memory expansion to max(src, dst) + size, computed in unbounded BigInt. `src + size` on UInt256 wraps
+      // Memory expansion to max(src, dst) + size, in a Long after the limb checks. `src + size` on UInt256 wraps
       // modulo 2^256: MCOPY(dst = 0, src = 2^256 - 1, size = 1) then priced as an expansion to 1 byte, the frame
       // did not run out of gas, and `memory.load` was handed an offset no Int can hold (EEST
       // `MCOPY_memory_expansion_cost[huge_*]`). go-ethereum: `memoryMcopy` → calcMemSize64(max(dst, src), size),
       // whose overflow is ErrGasUintOverflow — an out-of-gas halt, which `calcMemCost`'s MaxMemory cap reproduces.
-      val srcEnd = src.toBigInt + size.toBigInt
-      val dstEnd = dst.toBigInt + size.toBigInt
-      val maxEnd = srcEnd.max(dstEnd)
-      val memCost = state.config.calcMemCost(state.memory.size, BigInt(0), maxEnd)
+      // So the end is never formed as a word: `calcMemCost` takes max(dst, src) and size, sends either at 2^31 or
+      // more to the sentinel, and adds them in a Long (spec 021 RP-3, forge C9: no `UInt256(maxEnd)`, which reaches
+      // 2^257 - 2). size is non-zero here, so this is the expansion to max(dst, src) + size, as before.
+      val memCost = state.config.calcMemCost(state.memory.size, dst.max(src), size)
       copyCost + memCost

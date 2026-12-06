@@ -98,7 +98,7 @@ class OpCodeGasSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
     )
 
     forAll(testData) { (memSize, offset, dataSize, expectedCost) =>
-      config.calcMemCost(memSize, offset, dataSize) shouldEqual expectedCost
+      config.calcMemCost(memSize.toLong, offset, dataSize) shouldEqual expectedCost // memSize < 2^63: toLong is exact
     }
 
     val uint = getUInt256Gen(max = Two ** 32)
@@ -114,7 +114,7 @@ class OpCodeGasSpec extends AnyFunSuite with OpCodeTesting with Matchers with Sc
         else if memSize > memNeeded then 0
         else c(memNeeded) - c(memSize)
 
-      config.calcMemCost(memSize, offset, dataSize) shouldEqual expectedCost
+      config.calcMemCost(memSize.toLong, offset, dataSize) shouldEqual expectedCost
     }
   }
 

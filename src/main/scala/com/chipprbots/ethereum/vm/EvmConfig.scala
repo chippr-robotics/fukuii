@@ -31,6 +31,12 @@ object EvmConfig:
     */
   val MemCostSentinel: UInt256 = UInt256.MaxValue.div(UInt256.Two)
 
+  /** [[MemCostSentinel]] as the `BigInt` `calcMemCost` returns, computed once (spec 021 RP-3, forge C9). */
+  private[vm] val MemCostSentinelBigInt: BigInt = MemCostSentinel.toBigInt
+
+  /** [[MaxMemory]] as a `Long`, for `calcMemCost`'s sum. */
+  private val MaxMemoryLong: Long = MaxMemory.toLong
+
   /** returns the evm config that should be used for given block
     */
   def forBlock(blockNumber: BigInt, blockchainConfig: BlockchainConfig): EvmConfig =
@@ -518,17 +524,26 @@ case class EvmConfig(
     * @return
     *   gas cost
     */
-  def calcMemCost(memSize: BigInt, offset: BigInt, dataSize: BigInt): BigInt =
+  def calcMemCost(memSize: Long, offset: UInt256, dataSize: UInt256): BigInt =
+    // Spec 021 S2 (RP-3, forge C9), in the order the BigInt form had: (1) size zero, on the whole word, needs no
+    // memory; (2) an operand of 2^31 or more needs more than MaxMemory, decided by `isValidInt` on every limb (a
+    // signed compare on w0 or a truncating `toInt` would read 2^63 or 2^32 as small, and a wrapping UInt256 `+`
+    // turns (2^31, 2^256 - 2^31) into 0); (3) otherwise the sum fits a Long, and more than MaxMemory is the
+    // sentinel; (4) no expansion costs 0; (5) else c(memNeeded) - c(memSize). The sentinel is a value (P15, F01).
+    if !dataSize.isZero && (!offset.isValidInt || !dataSize.isValidInt) then MemCostSentinelBigInt
+    else
+      val memNeeded: Long = if dataSize.isZero then 0L else offset.toLong + dataSize.toLong
+      if memNeeded > MaxMemoryLong then MemCostSentinelBigInt
+      else if memNeeded <= memSize then 0
+      else memCostOf(memNeeded) - memCostOf(memSize)
 
-    /** See YP H.1 (222) */
-    def c(m: BigInt): BigInt =
-      val a = wordsForBytes(m)
-      G_memory * a + a * a / 512
-
-    val memNeeded = if dataSize == 0 then BigInt(0) else offset + dataSize
-    if memNeeded > MaxMemory then MemCostSentinel
-    else if memNeeded <= memSize then 0
-    else c(memNeeded) - c(memSize)
+  /** See YP H.1 (222): G_memory · a + a² / 512 for a = ceil(m / 32), with 0 <= m < 2^31 (a < 2^26, so a² fits a Long).
+    * `calcMemCost` reaches it only when memSize < memNeeded <= MaxMemory, so both arguments are below 2^31 even though
+    * its `memSize` parameter is a `Long` (a larger memSize returns 0 one step earlier).
+    */
+  private def memCostOf(m: Long): BigInt =
+    val a = if m == 0L then 0L else (m - 1) / UInt256.Size + 1
+    G_memory * a + a * a / 512
 
   /** Calculates transaction intrinsic gas. See YP section 6.2
     *
