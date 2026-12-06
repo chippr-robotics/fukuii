@@ -12,7 +12,6 @@ import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
-import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
@@ -93,22 +92,19 @@ object DebugTracingService:
   /** What a tracer needs about the transaction it traces, which the execution hooks do not tell it: the address a
     * contract-creating transaction creates, and how many logs the block's earlier transactions emitted (the
     * callTracer's log `index` is the receipt's `logIndex`; for debug_traceCall, where no receipt exists, it starts at
-    * zero).
+    * zero). The gas a root frame starts with is no longer needed: a frame halted by an undefined opcode now reports its
+    * step from the state it halts (`ExecutionTracer.onUndefinedOpcode`, B-690).
     */
   final case class TracedTx(
       rootCreateAddress: Option[Address] = None,
-      logIndexBase: BigInt = 0,
-      rootStartGas: Option[BigInt] = None
+      logIndexBase: BigInt = 0
   )
 
   object TracedTx:
-    def of(stx: SignedTransactionWithSender, header: BlockHeader, logIndexBase: BigInt)(using
-        BlockchainConfig
-    ): TracedTx =
+    def of(stx: SignedTransactionWithSender, logIndexBase: BigInt): TracedTx =
       TracedTx(
         Option.when(stx.tx.tx.receivingAddress.isEmpty)(CallErrors.createAddress(stx.senderAddress, stx.tx.tx.nonce)),
-        logIndexBase,
-        Some(stx.tx.tx.gasLimit.value - StxLedger.intrinsicAndFloor(stx.tx.tx, stx.senderAddress, header)._1)
+        logIndexBase
       )
 
   case class TraceTransactionRequest(txHash: ByteString, config: TraceConfig = TraceConfig())
@@ -212,7 +208,7 @@ class DebugTracingService(
                 .getReceiptsByHash(block.header.hash)
                 .map(_.take(txIndex).map(r => BigInt(r.logs.size)).sum)
                 .getOrElse(BigInt(0))
-          tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, block.header, logsBefore))
+          tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, logsBefore))
           _ = stxLedger.replayTransaction(targetStx, block.header, world, Some(tracer))
         yield TraceTransactionResponse(tracer.getResult)
       }
@@ -344,7 +340,7 @@ class DebugTracingService(
           val resultsBuf = scala.collection.mutable.ArrayBuffer[TxTraceResult]()
           var logsBefore = BigInt(0)
           stxs.foreach { stx =>
-            val tracer = selectTracer(config, Some(currentWorld), TracedTx.of(stx, block.header, logsBefore))
+            val tracer = selectTracer(config, Some(currentWorld), TracedTx.of(stx, logsBefore))
             val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, Some(tracer))
             resultsBuf += TxTraceResult(stx.tx.hash.value, tracer.getResult)
             currentWorld = txResult.worldState
@@ -377,8 +373,7 @@ class DebugTracingService(
         new StructLogTracer(
           enableMemory = config.enableMemory,
           enableStorage = !config.disableStorage,
-          enableReturnData = config.enableReturnData,
-          rootStartGas = tx.rootStartGas
+          enableReturnData = config.enableReturnData
         )
       case Some("callTracer") =>
         new CallTracer(config.onlyTopCall, config.withLog, tx.logIndexBase, tx.rootCreateAddress)
@@ -480,7 +475,7 @@ class DebugTracingService(
                 var logsBefore = BigInt(0)
                 stxs.zipWithIndex.map { case (stx, txIndex) =>
                   val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-                  val tracer = selectTracer(config, Some(world), TracedTx.of(stx, block.header, logsBefore))
+                  val tracer = selectTracer(config, Some(world), TracedTx.of(stx, logsBefore))
                   val txResult = stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
                   if config.withLog then logsBefore += txResult.logs.size
                   tracer.getResult
@@ -563,7 +558,7 @@ class DebugTracingService(
   private def tracedTx(callTx: TxArgs, msg: CallTxBuilder.CallMessage, world: InMemoryWorldStateProxy): TracedTx =
     val sender = msg.stx.senderAddress
     TracedTx
-      .of(msg.stx, msg.header, logIndexBase = 0)
+      .of(msg.stx, logIndexBase = 0)
       .copy(rootCreateAddress = Option.when(callTx.to.isEmpty) {
         val nonce = callTx.nonce.getOrElse(
           Option(world)

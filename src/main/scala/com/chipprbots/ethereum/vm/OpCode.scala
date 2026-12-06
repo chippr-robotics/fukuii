@@ -1615,7 +1615,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     // same number, and recomputing avoids widening `exec`'s signature on a hot path.
     val chargedNewAccountStateGas = newAccountStateGas(state, toAddr, endowment)
 
-    val result = state.vm.call(context, owner)
+    val result = state.vm.call(context, owner, this)
 
     lazy val sizeCap = outSize.min(result.returnData.size).toInt
     lazy val output = result.returnData.take(sizeCap)
