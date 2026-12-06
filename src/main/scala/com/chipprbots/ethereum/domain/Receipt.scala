@@ -103,3 +103,28 @@ case class Type03Receipt(legacyReceipt: LegacyReceipt) extends TypedLegacyReceip
 /** EIP-7702 receipt for Transaction type 4 */
 case class Type04Receipt(legacyReceipt: LegacyReceipt) extends TypedLegacyReceipt(Transaction.Type04, legacyReceipt):
   override def toString: String = legacyReceipt.toPrettyString("Type04Receipt")
+
+/** One frame's sub-receipt in an EIP-8141 receipt: `[status, [execution, state], logs]`. `status` is the frame's
+  * top-level return code, or [[FrameReceipt.Skipped]] for a frame skipped by a failed atomic batch.
+  */
+final case class FrameReceipt(status: Int, executionGasUsed: BigInt, stateGasUsed: BigInt, logs: Seq[TxLogEntry])
+
+object FrameReceipt:
+  val Failure: Int = 0
+  val Success: Int = 1
+  val Skipped: Int = 2
+
+/** EIP-8141 receipt for transaction type 6 (pinned at EIPs PR-12714 @ 75fa26cc, "Receipt Encoding"): `0x06 ||
+  * rlp([cumulative_gas_used, payer, [frame_receipt, ...]])`.
+  *
+  * The payload carries no bloom and no transaction-level status. The transaction's logs are its frames' logs
+  * concatenated in frame order; the bloom is derived from them for the header's `logsBloom`. The single status that
+  * [[Receipt]] (and the RPC) needs is derived too: success only when every frame succeeded — a derivation the EIP
+  * leaves to each interface ("An interface that has to present a single status ... derives it").
+  */
+final case class FrameTxReceipt(cumulativeGasUsed: BigInt, payer: Address, frames: Vector[FrameReceipt])
+    extends Receipt:
+  def logs: Seq[TxLogEntry] = frames.flatMap(_.logs)
+  lazy val logsBloomFilter: BloomFilter = BloomFilter(com.chipprbots.ethereum.ledger.BloomFilter.create(logs))
+  def postTransactionStateHash: TransactionOutcome =
+    if frames.forall(_.status == FrameReceipt.Success) then SuccessOutcome else FailureOutcome

@@ -1367,7 +1367,20 @@ object ETHPackets:
     * they could not fetch the receipts of any block holding a typed tx from fukuii.
     */
   implicit class ReceiptBloomEnc(r: Receipt) extends RLPSerializable:
-    override def toRLPEncodable: RLPEncodeable =
+    override def toRLPEncodable: RLPEncodeable = r match
+      // EIP-8141: the consensus encoding, `0x06 || rlp(ReceiptPayload)`, held in one byte string as other typed receipts.
+      case fr: FrameTxReceipt =>
+        RLPValue(
+          com.chipprbots.ethereum.rlp.encode(
+            PrefixedRLPEncodable(
+              FrameTransaction.Type,
+              com.chipprbots.ethereum.blockchain.sync.codec.ReceiptCodecs.frameTxReceiptPayload(fr)
+            )
+          )
+        )
+      case _ => nonFrame
+
+    private def nonFrame: RLPEncodeable =
       val receipt = RLPList(
         receiptStateHash(r),
         RLPValue(ByteUtils.bigIntToUnsignedByteArray(r.cumulativeGasUsed)),
@@ -1380,11 +1393,12 @@ object ETHPackets:
 
   /** The EIP-2718 type of the transaction a receipt belongs to; 0 for a legacy receipt. */
   private def receiptTxType(r: Receipt): Byte = r match
-    case _: LegacyReceipt => 0
-    case _: Type01Receipt => Transaction.Type01
-    case _: Type02Receipt => Transaction.Type02
-    case _: Type03Receipt => Transaction.Type03
-    case _: Type04Receipt => Transaction.Type04
+    case _: LegacyReceipt  => 0
+    case _: Type01Receipt  => Transaction.Type01
+    case _: Type02Receipt  => Transaction.Type02
+    case _: Type03Receipt  => Transaction.Type03
+    case _: Type04Receipt  => Transaction.Type04
+    case _: FrameTxReceipt => FrameTransaction.Type
     case other: TypedLegacyReceipt =>
       throw new IllegalArgumentException(s"No transaction type for receipt class ${other.getClass.getSimpleName}")
 
@@ -1395,13 +1409,18 @@ object ETHPackets:
     * absent, so a block's receipts come out with the wrong root.
     */
   implicit class ReceiptBloomFreeEnc(r: Receipt) extends RLPSerializable:
-    override def toRLPEncodable: RLPEncodeable =
-      RLPList(
-        receiptTxType(r),
-        receiptStateHash(r),
-        RLPValue(ByteUtils.bigIntToUnsignedByteArray(r.cumulativeGasUsed)),
-        RLPList(r.logs.map(_.toRLPEncodable)*)
-      )
+    override def toRLPEncodable: RLPEncodeable = r match
+      // EIP-8141 "Networking": `[tx-type, cumulative-gas, payer, [[status, [execution, state], logs], ...]]`.
+      case fr: FrameTxReceipt =>
+        val payload = com.chipprbots.ethereum.blockchain.sync.codec.ReceiptCodecs.frameTxReceiptPayload(fr)
+        RLPList((RLPValue(Array(FrameTransaction.Type)) +: payload.items)*)
+      case _ =>
+        RLPList(
+          receiptTxType(r),
+          receiptStateHash(r),
+          RLPValue(ByteUtils.bigIntToUnsignedByteArray(r.cumulativeGasUsed)),
+          RLPList(r.logs.map(_.toRLPEncodable)*)
+        )
 
   // ── RECEIPTS — version-suffixed: EIP-7642 removes bloom in ETH69 ─────────────
   //
