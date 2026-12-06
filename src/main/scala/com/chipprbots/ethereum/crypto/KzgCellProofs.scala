@@ -33,6 +33,30 @@ object KzgCellProofs:
     val proofs = flatProofs.grouped(BYTES_PER_PROOF).toArray
     (cells, proofs)
 
+  /** go-ethereum `kzg4844.VerifyCells`: batch-verify delivered cells, each against its blob's commitment and its cell
+    * proof (EIP-7594 `verify_cell_kzg_proof_batch`). The four sequences are parallel, one entry per cell; `indices` are
+    * the cell's column in the extended blob (`0 until CELLS_PER_EXT_BLOB`).
+    *
+    * @throws ethereum.ckzg4844.CKZGException
+    *   if the trusted setup is not loaded or an input is malformed.
+    */
+  def verifyCells(
+      commitments: Seq[Array[Byte]],
+      indices: Seq[Int],
+      cells: Seq[Array[Byte]],
+      proofs: Seq[Array[Byte]]
+  ): Boolean =
+    require(
+      commitments.size == indices.size && indices.size == cells.size && cells.size == proofs.size,
+      "commitments, indices, cells and proofs must be parallel"
+    )
+    CKZG4844JNI.verifyCellKzgProofBatch(
+      commitments.toArray.flatten,
+      indices.map(_.toLong).toArray,
+      cells.toArray.flatten,
+      proofs.toArray.flatten
+    )
+
   /** go-ethereum `kzg4844.VerifyBlobProof`: one EIP-4844 blob proof (sidecar version 0) against its blob and
     * commitment.
     *

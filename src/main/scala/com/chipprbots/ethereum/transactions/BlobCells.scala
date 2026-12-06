@@ -1,0 +1,140 @@
+package com.chipprbots.ethereum.transactions
+
+import org.apache.pekko.util.ByteString
+
+import com.chipprbots.ethereum.crypto.KzgCellProofs
+import com.chipprbots.ethereum.rlp
+import com.chipprbots.ethereum.rlp.RLPList
+import com.chipprbots.ethereum.rlp.RLPValue
+
+/** The cell side of EIP-8070 (eth/72, sparse blobpool): the custody bitmap, the blob-less form a blob transaction
+  * travels in on eth/72, and the cells that stand in for the blobs.
+  *
+  * This node is a full-blob node (EIP-8070's "eager mode": a provider with p = 1.0 for every blob transaction): its
+  * pool holds whole sidecars, it announces every blob transaction with an all-ones bitmap, and it fetches the data
+  * cells of every blob transaction it learns of. It keeps no partial sidecar, so there is no custody policy and no
+  * stored cell set.
+  *
+  * Reference: go-ethereum core/types/custody_bitmap.go (`CustodyBitmap`: 16 bytes, bit `i % 8` of byte `i / 8` is cell
+  * `i`) and eth/fetcher/blob_fetcher.go (a full fetch asks for `CustodyBitmapData`, the first 64 cells).
+  */
+object BlobCells:
+
+  /** kzg4844.CellsPerBlob (EIP-7594 `CELLS_PER_EXT_BLOB`). */
+  val CellsPerBlob: Int = KzgCellProofs.CELLS_PER_EXT_BLOB
+
+  /** kzg4844.DataPerBlob: the cells (the first half of the extended blob) that hold the blob itself. */
+  val DataCellsPerBlob: Int = CellsPerBlob / 2
+
+  /** kzg4844.CellSize, in bytes. */
+  val CellSize: Int = KzgCellProofs.BYTES_PER_CELL
+
+  /** A blob's size, in bytes: its data cells end to end. */
+  val BlobSize: Int = DataCellsPerBlob * CellSize
+
+  /** Width of a custody bitmap on the wire, in bytes. */
+  val MaskBytes: Int = CellsPerBlob / 8
+
+  /** Every cell: what a provider announces. */
+  val AllMask: ByteString = ByteString(Array.fill[Byte](MaskBytes)(0xff.toByte))
+
+  /** The data cells (indices 0 until 64): what a provider asks a provider for (go-ethereum `CustodyBitmapData`). */
+  val DataMask: ByteString = ByteString(
+    Array.tabulate[Byte](MaskBytes)(i => if i < MaskBytes / 2 then 0xff.toByte else 0)
+  )
+
+  /** No cell: what a node that holds no blob data would announce. */
+  val NoMask: ByteString = ByteString(new Array[Byte](MaskBytes))
+
+  /** The cell indices a bitmap sets, ascending (go-ethereum `CustodyBitmap.Indices`). */
+  def indices(mask: ByteString): Vector[Int] =
+    Vector.tabulate(mask.length * 8)(i => i).filter(i => (mask(i / 8) >> (i % 8) & 1) == 1)
+
+  /** Whether `mask` is a well-formed bitmap: exactly [[MaskBytes]] bytes. */
+  def wellFormed(mask: ByteString): Boolean = mask.length == MaskBytes
+
+  /** Where a network-form blob transaction keeps its blobs: item 1 of the 4-item EIP-4844 wrapper `[tx, blobs,
+    * commitments, proofs]`, item 2 of the 5-item EIP-7594 wrapper `[tx, version, blobs, commitments, cell_proofs]`.
+    */
+  private def blobsIndex(itemCount: Int): Option[Int] = itemCount match
+    case 4 => Some(1)
+    case 5 => Some(2)
+    case _ => None
+
+  private def withBlobItem(networkForm: ByteString, blobs: Seq[ByteString]): Either[String, ByteString] =
+    if networkForm.isEmpty then Left("empty network form")
+    else
+      scala.util
+        .Try(rlp.rawDecodeExact(networkForm.drop(1).toArray[Byte]))
+        .toEither
+        .left
+        .map(e => Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+        .flatMap {
+          case l: RLPList =>
+            blobsIndex(l.items.size) match
+              case Some(at) =>
+                val items = l.items.updated(at, RLPList(blobs.map(b => RLPValue(b.toArray[Byte]))*))
+                Right(ByteString(networkForm.head) ++ ByteString(rlp.encode(RLPList(items*))))
+              case None => Left("not a blob transaction network wrapper")
+          case _ => Left("not a blob transaction network wrapper")
+        }
+
+  /** The form a blob transaction is served in on eth/72: its network form with the blobs field the RLP empty list
+    * (0xc0), "MUST NOT be encoded as the RLP empty byte string (0x80)" (EIP-8070). Commitments and proofs are kept.
+    */
+  def stripBlobs(networkForm: ByteString): Either[String, ByteString] = withBlobItem(networkForm, Seq.empty)
+
+  /** The full network form of the blob-less `bloblessForm`, once its blobs are known. */
+  def withBlobs(bloblessForm: ByteString, blobs: Seq[ByteString]): Either[String, ByteString] =
+    withBlobItem(bloblessForm, blobs)
+
+  /** The cells `mask` selects of every blob, blob-major (all of a blob's cells, ascending, then the next blob's): the
+    * order of a `Cells` entry. A data cell is a slice of the blob, so a request for data cells alone needs no KZG work;
+    * any other cell is computed from the blob.
+    *
+    * @throws ethereum.ckzg4844.CKZGException
+    *   if a cell past the data half is asked for and the trusted setup is not loaded
+    */
+  def cellsOf(blobs: Seq[ByteString], mask: ByteString): Seq[ByteString] =
+    val wanted = indices(mask).filter(_ < CellsPerBlob)
+    val needsKzg = wanted.exists(_ >= DataCellsPerBlob)
+    blobs.flatMap { blob =>
+      if needsKzg then
+        val (all, _) = KzgCellProofs.computeCellsAndKzgProofs(blob.toArray[Byte])
+        wanted.map(i => ByteString(all(i)))
+      else wanted.map(i => blob.slice(i * CellSize, (i + 1) * CellSize))
+    }
+
+  /** The blobs of the data cells of `blobCount` blobs, blob-major: each blob is its [[DataCellsPerBlob]] cells end to
+    * end. `cells` must hold exactly `blobCount * DataCellsPerBlob` cells.
+    */
+  def blobsFromDataCells(cells: Seq[ByteString], blobCount: Int): Seq[ByteString] =
+    require(cells.size == blobCount * DataCellsPerBlob, "need DataCellsPerBlob cells per blob")
+    cells.grouped(DataCellsPerBlob).map(_.foldLeft(ByteString.empty)(_ ++ _)).toSeq
+
+  /** The entries of a `Cells` reply (go-ethereum `answerGetCells`): for each of `hashes` in request order whose network
+    * form is in `forms` with blobs in it, the cells `mask` selects of every blob, blob-major. A tx this node holds no
+    * blobs of, or whose cells cannot be had, is left out. Stops once `maxCells` cells are in the reply, checked before
+    * a tx is added as go-ethereum does, so the last tx may take it past the limit.
+    */
+  def answer(
+      hashes: Seq[ByteString],
+      forms: Map[ByteString, ByteString],
+      mask: ByteString,
+      maxCells: Int
+  ): Vector[(ByteString, Seq[ByteString])] =
+    val served = Vector.newBuilder[(ByteString, Seq[ByteString])]
+    var cellCount = 0
+    val remaining = hashes.iterator
+    while remaining.hasNext && cellCount < maxCells do
+      val hash = remaining.next()
+      for
+        form <- forms.get(hash)
+        sidecar <- BlobSidecar.fromNetworkForm(form.toArray[Byte]).toOption
+        if sidecar.blobs.nonEmpty
+        cells <- scala.util.Try(cellsOf(sidecar.blobs, mask)).toOption // KZG fails only for a cell past the data half
+        if cells.nonEmpty
+      do
+        served += (hash -> cells)
+        cellCount += cells.size
+    served.result()
