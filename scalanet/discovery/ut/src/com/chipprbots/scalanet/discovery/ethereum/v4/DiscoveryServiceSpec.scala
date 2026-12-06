@@ -1082,15 +1082,15 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
     run.unsafeToFuture()
   }
 
-  it should "start a restarted node above the sequence the previous run reached" in {
-    // Run one starts, rotates its ENR three times; run two starts later. Peers ignore a record at or below the seq
-    // they hold, so run two must begin above run one's last.
+  it should "seed a later start above an earlier one by the wall-clock millis between them" in {
+    // A restart begins above the previous run's last seq only while that run made fewer ENR changes than the
+    // milliseconds it lasted (one per change); fukuii keeps no seq store to close the rest (B-727). This pins the
+    // property the seed gives: it advances with the wall clock, by at least the time that passed.
     val run = for
       first <- DiscoveryService.initialEnrSeq
-      lastOfFirstRun = first + 3
       _ <- IO.sleep(50.millis)
       second <- DiscoveryService.initialEnrSeq
-    yield second should be > lastOfFirstRun
+    yield (second - first) should be >= 50L
     run.unsafeToFuture()
   }
 
