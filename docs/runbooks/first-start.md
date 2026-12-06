@@ -288,26 +288,17 @@ The first sync can take several hours to days depending on:
 
 **Mainnet ETC blockchain size**: ~200-400 GB (as of 2025)
 
-### Bootstrap Checkpoints (Default Behavior)
+### Bootstrap Checkpoints
 
-**New in v1.1.0**: Fukuii now includes bootstrap checkpoints that significantly improve initial sync times.
-
-#### What are Bootstrap Checkpoints?
-
-Bootstrap checkpoints are trusted block references at known heights (typically major fork activation blocks) that allow your node to begin syncing immediately without waiting for peer consensus. This solves the "bootstrap problem" where a new node had to wait for at least 3 peers before it could determine where to start syncing.
-
-#### Benefits
-
-- **Faster Initial Sync**: Node begins syncing immediately without waiting for peers
-- **Improved Reliability**: Less dependent on network conditions and peer availability
-- **Better User Experience**: See sync progress much sooner after starting
+A node can be given bootstrap checkpoints: trusted block references (number and hash) that let it pick a sync pivot
+without waiting for peers to agree on one. Without them, a new node waits for at least 3 peers before it decides where
+to start syncing.
 
 #### How It Works
 
-1. When starting with an empty database, Fukuii loads pre-configured checkpoint block references
-2. These checkpoints serve as trusted starting points for the sync process
-3. The node can begin validating and syncing blocks immediately
-4. All blocks are still fully validated; checkpoints are just starting hints
+1. When starting with an empty database, Fukuii reads the checkpoint hints in its config, if any
+2. A hint serves as a trusted starting point for the sync process, so the node does not wait for peer consensus
+3. All blocks are still fully validated; checkpoints are only starting hints
 
 #### Configuration
 
