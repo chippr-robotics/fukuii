@@ -34,10 +34,9 @@ import com.chipprbots.ethereum.utils.Hex
   * when there are none. `input` is always there.
   *
   * What the execution hooks give and what the schema asks:
-  *   - a CREATE's address is worked out at the opcode (`onStepStart`: from the creator's nonce, or CREATE2's salt and
-  *     initcode) and the root's by the caller (`rootCreateAddress`), as `onCallEnter` is told none;
-  *   - a DELEGATECALL's `from` is the calling frame's context address (not the `msg.sender` it forwards) and its value
-  *     the calling frame's; a CALLCODE's `from` is the calling frame's context;
+  *   - `onCallEnter` carries go-ethereum's `captureBegin` arguments: the opcode that opened the frame, a CREATE's
+  *     address, a DELEGATECALL's `from` (the calling frame's address) and value (the calling frame's) (B-615); the root
+  *     CREATE's address is the caller's (`rootCreateAddress`), as `onTxStart` is told none;
   *   - a SELFDESTRUCT is a frame of its own (gas and gasUsed 0, `to` the beneficiary, `value` the balance), made when
   *     the opcode completes;
   *   - a log (`withLog`) is read from the LOG opcode's completed step, at the position the frame's subcalls give; the
@@ -97,39 +96,6 @@ class CallTracer(
   private var rootFrame: Option[CallFrame] = None
   // every log of the transaction in emission order, collected or not: the numbering counts them all
   private val allLogs = mutable.ArrayBuffer[CallLog]()
-  // the address the CREATE / CREATE2 opcode now executing creates, for the frame it opens
-  private var pendingCreate: Option[Address] = None
-  // the CALL-family opcode now executing: the frame it opens is named by it (the VM tells a DELEGATECALL from a
-  // CALLCODE of no value by nothing the frame carries, and names both DELEGATECALL)
-  private var pendingCall: Option[String] = None
-
-  override def onStepStart[W <: WorldStateProxy[W, S], S <: Storage[S]](
-      opCode: OpCode,
-      state: ProgramState[W, S]
-  ): Unit =
-    pendingCreate = None
-    pendingCall = opCode match
-      case _: CallOp => Some(opCode.toString)
-      case _         => None
-    opCode match
-      case CREATE if state.stack.size >= 3 =>
-        pendingCreate =
-          scala.util.Try(state.world.increaseNonce(state.env.ownerAddr).createAddress(state.env.ownerAddr)).toOption
-      case CREATE2 if state.stack.size >= 4 =>
-        pendingCreate = scala.util.Try {
-          // peek, not toSeq: the three words, not a copy of the whole stack (spec 021 S3 review, M5)
-          val offset = state.stack.peek(1)
-          val size = state.stack.peek(2)
-          val salt = state.stack.peek(3)
-          // The opcode has not paid for its memory yet: a size that the frame's gas cannot expand memory to (3 per
-          // word plus words^2 / 512) halts it out of gas and creates nothing, and must not be read (a size near 2^31
-          // would allocate gigabytes here).
-          val words = (size.toBigInt + 31) / 32
-          if words * 3 + words * words / 512 > state.gas then throw new IllegalStateException("not payable")
-          val initCode = state.memory.load(offset, size)._1
-          state.world.create2Address(state.env.ownerAddr, salt, initCode)
-        }.toOption
-      case _ => ()
 
   override def onTxStart(from: Address, to: Option[Address], gas: BigInt, value: BigInt, input: ByteString): Unit =
     val created = if to.isEmpty then rootCreateAddress else None
@@ -153,7 +119,7 @@ class CallTracer(
       close(frame, gasUsed, output, error)
 
   override def onCallEnter(
-      hookOpCode: String,
+      opCode: String,
       from: Address,
       to: Address,
       gas: BigInt,
@@ -161,30 +127,19 @@ class CallTracer(
       input: ByteString
   ): Unit =
     val parent = callStack.headOption
-    val opCode =
-      if hookOpCode == "CREATE" || hookOpCode == "CREATE2" then hookOpCode else pendingCall.getOrElse(hookOpCode)
-    pendingCall = None
-    val created = if opCode == "CREATE" || opCode == "CREATE2" then pendingCreate else None
-    pendingCreate = None
-    // a DELEGATECALL runs with its caller's value (0 under a STATICCALL, which has none); a STATICCALL has none
-    val contextValue = opCode match
-      case "DELEGATECALL" => parent.map(_.contextValue).getOrElse(value)
-      case "STATICCALL"   => BigInt(0)
-      case _              => value
+    // a DELEGATECALL runs with its caller's value, which the hook gives (0 under a STATICCALL); a STATICCALL has none
+    val contextValue = if opCode == "STATICCALL" then BigInt(0) else value
+    // a DELEGATECALL or CALLCODE runs as its caller (the hook's `from`); a CALL, STATICCALL or CREATE as `to`
     val context = opCode match
-      case "DELEGATECALL" | "CALLCODE" => parent.map(_.context).getOrElse(from)
-      case "CREATE" | "CREATE2"        => created.getOrElse(Address(0))
+      case "DELEGATECALL" | "CALLCODE" => from
       case _                           => to
     val frame = CallFrame(
       opCode = opCode,
       parent = parent,
-      from = if opCode == "DELEGATECALL" then parent.map(_.context).getOrElse(from) else from,
-      to = if created.isDefined || (opCode != "CREATE" && opCode != "CREATE2") then created.orElse(Some(to)) else None,
+      from = from,
+      to = Some(to),
       gas = gas,
-      value = opCode match
-        case "STATICCALL"   => None
-        case "DELEGATECALL" => Some(contextValue)
-        case _              => Some(value),
+      value = if opCode == "STATICCALL" then None else Some(value),
       input = input,
       context = context,
       contextValue = contextValue

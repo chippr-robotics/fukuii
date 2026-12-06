@@ -54,7 +54,6 @@ class CallTracerFramesSpec extends AnyFreeSpec with Matchers:
       berlinBlockNumber = Long.MaxValue,
       mystiqueBlockNumber = Long.MaxValue,
       spiralBlockNumber = Long.MaxValue,
-      olympiaBlockNumber = Long.MaxValue,
       chainId = ChainId(0x3d)
     )
   )

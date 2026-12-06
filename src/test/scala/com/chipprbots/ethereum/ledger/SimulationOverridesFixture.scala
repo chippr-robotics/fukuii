@@ -70,10 +70,10 @@ trait SimulationOverridesFixture extends AmsterdamFixtureVectors with Matchers:
     )
     require(
       config.networkType == NetworkType.ETC && config.chainId.value == 61 &&
-        header.number.value < config.forkBlockNumbers.olympiaBlockNumber,
-      "expected the shipped ETC mainnet config, chain id 61, with Olympia not active at the test block"
+        config.etcForkSchedule.isEmpty,
+      "expected the shipped ETC mainnet config, chain id 61, with no fork after Spiral scheduled"
     )
-    Chain("ETC mainnet (Spiral, Olympia deferred)", config, header, blobs = false)
+    Chain("ETC mainnet (Spiral, nothing after it scheduled)", config, header, blobs = false)
 
   val Chains: Seq[Chain] = Seq(EtcMainnet, EthOsaka)
 

@@ -83,9 +83,9 @@ cat > /opt/fukuii/chains/myenterprise-chain.conf << 'EOF'
   magneto-block-number = "0"
   mystique-block-number = "0"
   spiral-block-number = "0"
-  # Olympia (ECIP-1111/1112/1121) is unscheduled, as on ETC mainnet and Mordor: deferred on
-  # every chain until a confirmed test block number exists.
-  olympia-block-number = "1000000000000000000"
+  # The forks after Spiral (spec 032: bastion, olympia-zero, frames; each <name>-block-number or <name>-timestamp)
+  # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
+  # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 
   # Enable ETH-specific forks for maximum compatibility
   muir-glacier-block-number = "0"

@@ -318,7 +318,7 @@ object TestConverter:
           petersburgBlockNumber = 0,
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
-          olympiaBlockNumber = 0 // London = EIP-1559, mapped to Olympia in Fukuii
+          londonBlockNumber = 0 // London = EIP-1559 (spec 032 FR-008: its own field)
         )
       case "merge" | "paris" | "themerge" =>
         ForkBlockNumbers.Empty.copy(
@@ -333,7 +333,7 @@ object TestConverter:
           petersburgBlockNumber = 0,
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
-          olympiaBlockNumber = 0
+          londonBlockNumber = 0
         )
       case "shanghai" =>
         ForkBlockNumbers.Empty.copy(
@@ -348,7 +348,7 @@ object TestConverter:
           petersburgBlockNumber = 0,
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
-          olympiaBlockNumber = 0
+          londonBlockNumber = 0
         )
       case "cancun" =>
         ForkBlockNumbers.Empty.copy(
@@ -363,7 +363,7 @@ object TestConverter:
           petersburgBlockNumber = 0,
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
-          olympiaBlockNumber = 0
+          londonBlockNumber = 0
         )
       case "prague" =>
         ForkBlockNumbers.Empty.copy(
@@ -378,7 +378,7 @@ object TestConverter:
           petersburgBlockNumber = 0,
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
-          olympiaBlockNumber = 0
+          londonBlockNumber = 0
         )
       case "osaka" =>
         // Osaka (Sepolia active) — post-Prague, timestamp-gated. Same fork-block
@@ -395,7 +395,7 @@ object TestConverter:
           petersburgBlockNumber = 0,
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
-          olympiaBlockNumber = 0
+          londonBlockNumber = 0
         )
       case _ =>
         // Default to Frontier for unknown networks
@@ -404,7 +404,7 @@ object TestConverter:
     // These vectors target the ETH execution path (chainId=1, timestamp fork dispatch).
     // The base config defaults to networkType=ETC; force ETH so the ETC-Olympia
     // block-number guards (e.g. EIP-2935 history contract, EIP-7623 calldata floor)
-    // do NOT fire pre-Prague just because olympiaBlockNumber is mapped to 0 here.
+    // do NOT fire pre-Prague (ETH uses londonBlockNumber; olympiaBlockNumber stays unscheduled here).
     // Without this, the EIP-2935 ETC path writes HistoryStorage slots at Cancun and
     // throws "Account not found" when persisting that contract's storage.
     val configWithForks = baseConfig.copy(

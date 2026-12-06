@@ -113,7 +113,7 @@ object EestBlockchainReplay:
             istanbulBlockNumber = 0,
             berlinBlockNumber = 0,
             muirGlacierBlockNumber = 0,
-            olympiaBlockNumber = 0,
+            londonBlockNumber = 0,
             atlantisBlockNumber = BigInt(Long.MaxValue),
             aghartaBlockNumber = BigInt(Long.MaxValue),
             phoenixBlockNumber = BigInt(Long.MaxValue),

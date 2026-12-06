@@ -51,7 +51,7 @@ class HoodiGenesisSpec extends AnyFlatSpec with Matchers:
     shippedRoot.getString("fukuii.blockchains.hoodi.genesis-hash") shouldBe s"0x$GenesisHash"
   }
 
-  it should "carry the published fork schedule and no Amsterdam" taggedAs (UnitTest) in {
+  it should "carry the published fork schedule, Amsterdam included" taggedAs (UnitTest) in {
     val ft = hoodi.forkTimestamps
     ft.shanghaiTimestamp shouldBe Some(0L)
     ft.cancunTimestamp shouldBe Some(0L)
@@ -59,8 +59,8 @@ class HoodiGenesisSpec extends AnyFlatSpec with Matchers:
     ft.osakaTimestamp shouldBe Some(1761677592L)
     ft.bpo1Timestamp shouldBe Some(1762365720L)
     ft.bpo2Timestamp shouldBe Some(1762955544L)
-    ft.amsterdamTimestamp shouldBe None
-    hoodi.forkBlockNumbers.olympiaBlockNumber shouldBe BigInt(0)
+    ft.amsterdamTimestamp shouldBe Some(1797361944L) // B-691: eth-clients/hoodi amsterdamTime, go-ethereum v1.17.11
+    hoodi.forkBlockNumbers.londonBlockNumber shouldBe BigInt(0)
     hoodi.depositContractAddress shouldBe Some(Address("0x00000000219ab540356cBB839Cbe05303d7705Fa"))
   }
 

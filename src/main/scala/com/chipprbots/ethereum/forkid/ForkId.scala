@@ -25,11 +25,24 @@ case class ForkId(hash: BigInt, next: Option[BigInt]):
 
 object ForkId:
 
+  /** Placeholder `next` values other clients may still advertise, named for logs. fukuii advertises none of them. */
   val knownSentinels: Map[BigInt, String] = Map(
     BigInt("1000000000000000000") -> "Olympia"
   )
 
+  /** Block-number-only convenience: the head timestamp is fixed at 0, so no timestamp fork ever counts as passed.
+    *
+    * That is only right on a chain with no timestamp fork after genesis (ETC, Mordor). On any other config it would
+    * advertise the pre-timestamp checksum for ever, which every up-to-date peer refuses (WI-13 / #1429), so it throws
+    * there. Production code passes the head timestamp through the two-argument overload.
+    */
   def create(genesisHash: ByteString, genesisTimestamp: Long, config: BlockchainConfig)(head: BigInt): ForkId =
+    val timestampForks = gatherTimestampForks(config, genesisTimestamp)
+    require(
+      timestampForks.isEmpty,
+      s"ForkId.create(head) fixes the head timestamp at 0 but the config schedules timestamp forks " +
+        s"(${timestampForks.mkString(", ")}); use create(head, headTimestamp)"
+    )
     create(genesisHash, genesisTimestamp, config)(head, 0L)
 
   /** EIP-2124 + EIP-6122: ForkId computation with both block number and timestamp. Block-number forks are compared
@@ -68,12 +81,19 @@ object ForkId:
   // (BlockchainConfig.fromRawConfig and ForkBlockNumbers.Empty). It must be filtered
   // out of the EIP-2124 fork-id checksum chain as it is not a real fork block.
   // 10^18 is the genesis JSON "not yet scheduled" sentinel. Many ETH-specific fork
-  // fields in the ETC config also sit at 10^18 (forks ETC never activated); filtering
-  // all 10^18 values from forkBlockNumbers.all prevents those from polluting the fork
-  // list. Olympia is re-appended explicitly below when olympiaBlockNumber itself is
-  // the sentinel, ensuring ETC/Mordor advertise Olympia as the next fork.
+  // fields in the ETC config also sit at 10^18 (forks ETC never activated), and so did
+  // the retired Olympia bundle; filtering all 10^18 values from forkBlockNumbers.all keeps
+  // them out of the fork list. Nothing is re-appended: no placeholder is
+  // advertised, so ETC/Mordor advertise `next = 0` as core-geth does (spec 032 Q1).
   private val maxBlockSentinel: BigInt = BigInt(Long.MaxValue)
   private val olympiaSentinel: BigInt = BigInt("1000000000000000000")
+
+  /** True when a configured fork block is an EIP-2124 fork-id entry: not 0 (active at genesis, part of the genesis
+    * ruleset), not the 10^18 "not yet scheduled" sentinel and not the `Long.MaxValue` "key absent" fallback. The rule
+    * for [[gatherBlockForks]], and for eth_config's ETC rows (EthInfoService), so the two cannot drift.
+    */
+  def isBlockForkEntry(block: BigInt): Boolean =
+    block != 0 && block != olympiaSentinel && block != maxBlockSentinel
 
   def gatherForks(config: BlockchainConfig, genesisTimestamp: Long): List[BigInt] =
     (gatherBlockForks(config) ++ gatherTimestampForks(config, genesisTimestamp)).distinct.sorted
@@ -83,14 +103,14 @@ object ForkId:
       if daoConf.includeOnForkIdList then Some(daoConf.forkBlockNumber)
       else None
     }
-    val realForks = (maybeDaoBlock.toList ++ config.forkBlockNumbers.all)
-      .filterNot(v => v == 0 || v == olympiaSentinel || v == maxBlockSentinel)
+    // No placeholder fork is advertised. fukuii used to append the 10^18 Olympia sentinel as ETC's `next` while Olympia
+    // was unscheduled; core-geth advertises `next = 0` there, and a 10^18 block fork that is never passed stops the fold
+    // in `create`, so a timestamp-activated ETC fork behind it would never enter the hash (spec 032 Q1, decided
+    // 2026-12-05: drop it). EIP-2124 still accepts a peer that advertises 10^18: same hash, and a `next` not yet reached.
+    (maybeDaoBlock.toList ++ config.forkBlockNumbers.all ++ config.etcForkSchedule.blockActivations)
+      .filter(isBlockForkEntry)
       .distinct
       .sorted
-    // Advertise Olympia sentinel as the next fork when not yet scheduled
-    val olympiaNext =
-      if config.forkBlockNumbers.olympiaBlockNumber == olympiaSentinel then List(olympiaSentinel) else Nil
-    realForks ++ olympiaNext
 
   /** EIP-6122: Timestamp-based forks for post-Merge chains.
     *
@@ -103,7 +123,7 @@ object ForkId:
     * across the whole `Genesis=1` family.
     */
   def gatherTimestampForks(config: BlockchainConfig, genesisTimestamp: Long): List[BigInt] =
-    List(
+    (List(
       config.forkTimestamps.shanghaiTimestamp.map(BigInt(_)),
       config.forkTimestamps.cancunTimestamp.map(BigInt(_)),
       config.forkTimestamps.pragueTimestamp.map(BigInt(_)),
@@ -118,11 +138,20 @@ object ForkId:
       // of all six. 27 of that suite's 34 failures were the resulting
       // `wrong fork ID in status` handshake rejection.
       config.forkTimestamps.amsterdamTimestamp.map(BigInt(_)),
+      // Bogotá (Hegotá's EL fork, spec 032 FR-012): go-ethereum gathers `BogotaTime` like every `*Time` field, and its
+      // CheckConfigForkOrder places it after Amsterdam and before BPO3 (params/config.go, master 91bc0a9). The list is
+      // sorted below, so the slot only documents the order; the checksum depends on the values alone.
+      config.forkTimestamps.bogotaTimestamp.map(BigInt(_)),
       // EIP-7892: every BPO fork is a fork for EIP-2124/6122 (go-ethereum gathers each `BPO{1..5}Time` field).
       config.forkTimestamps.bpo3Timestamp.map(BigInt(_)),
       config.forkTimestamps.bpo4Timestamp.map(BigInt(_)),
       config.forkTimestamps.bpo5Timestamp.map(BigInt(_))
-    ).flatten.filterNot(_ <= Timestamp(genesisTimestamp).toUnsignedBigInt).distinct.sorted
+    ).flatten ++
+      // Spec 032: ETC forks activated by timestamp (Bastion, Olympia Zero, Frames), read as uint64.
+      config.etcForkSchedule.timestampActivations.map(ts => Timestamp(ts).toUnsignedBigInt))
+      .filterNot(_ <= Timestamp(genesisTimestamp).toUnsignedBigInt)
+      .distinct
+      .sorted
 
   extension (forkId: ForkId)
     def toRLPEncodable: RLPEncodeable =

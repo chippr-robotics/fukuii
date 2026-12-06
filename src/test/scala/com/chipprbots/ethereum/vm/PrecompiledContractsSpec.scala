@@ -304,13 +304,7 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
     // EIP-2565: max(200, ceil(256/8)^2 / 3) = max(200, 341) = 341.
     ModExp.gas(truncatedBaseLen, EtcForks.Magneto, EthForks.Berlin) shouldEqual 341
     // EIP-7883: max(500, 2 * ceil(256/8)^2) = 2,048.
-    ModExp.gasWithOsaka(
-      truncatedBaseLen,
-      EtcForks.Magneto,
-      EthForks.Berlin,
-      eip7883Active = true,
-      isEthereum = true
-    ) shouldEqual 2048
+    ModExp.gasFor(truncatedBaseLen, EtcForks.Magneto, EthForks.Berlin, eip7883 = true) shouldEqual 2048
 
     // execution-specs test_modexp[truncated_lengths_2]: baseLen 1, then an expLen word cut to 26 bytes ending 0x05.
     // Right-padded, expLen is 5 * 2^48, so the call runs out of gas at any block gas limit. Read as the 26-byte
@@ -335,8 +329,8 @@ class PrecompiledContractsSpec extends AnyFunSuite with Matchers with ScalaCheck
         ModExp.gas(padded, EtcForks.BeforeAtlantis, EthForks.BeforeByzantium)
       ModExp.gas(input, EtcForks.Magneto, EthForks.Berlin) shouldEqual
         ModExp.gas(padded, EtcForks.Magneto, EthForks.Berlin)
-      ModExp.gasWithOsaka(input, EtcForks.Magneto, EthForks.Berlin, eip7883Active = true, isEthereum = true) shouldEqual
-        ModExp.gasWithOsaka(padded, EtcForks.Magneto, EthForks.Berlin, eip7883Active = true, isEthereum = true)
+      ModExp.gasFor(input, EtcForks.Magneto, EthForks.Berlin, eip7883 = true) shouldEqual
+        ModExp.gasFor(padded, EtcForks.Magneto, EthForks.Berlin, eip7883 = true)
     }
   }
 

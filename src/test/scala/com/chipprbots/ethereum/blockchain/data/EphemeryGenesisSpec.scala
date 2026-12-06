@@ -129,7 +129,7 @@ class EphemeryGenesisSpec extends AnyFlatSpec with Matchers:
     ephemery.networkType shouldBe NetworkType.ETH
     ephemery.terminalTotalDifficulty shouldBe Some(BigInt(0))
     ephemery.depositContractAddress shouldBe Some(Address("0x00000000219ab540356cBB839Cbe05303d7705Fa"))
-    ephemery.forkBlockNumbers.olympiaBlockNumber shouldBe BigInt(0) // London (EIP-1559) at genesis
+    ephemery.forkBlockNumbers.londonBlockNumber shouldBe BigInt(0) // London (EIP-1559) at genesis
   }
 
   it should "activate Shanghai..Osaka at genesis, BPO1/BPO2 at their release timestamps, and never Amsterdam" taggedAs (

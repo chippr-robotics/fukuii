@@ -7,7 +7,7 @@ proposer-builder separation ([EIP-7732](https://eips.ethereum.org/EIPS/eip-7732)
 access lists ([EIP-7928](https://eips.ethereum.org/EIPS/eip-7928), EL).
 
 !!! warning "ETH-family only"
-    Glamsterdam applies to Ethereum networks (mainnet, Sepolia, Platåberget, hive). It does **not** apply to
+    Glamsterdam applies to Ethereum networks (mainnet, Sepolia, Hoodi, Platåberget, hive). It does **not** apply to
     Ethereum Classic, Mordor or Gorgoroth. Amsterdam rules are reachable only through the timestamp fork
     `amsterdam-timestamp`, which no ETC-family chain config declares — `ChainConfigMatrixSpec` fails the build
     if one ever does. ETC's own upgrade path is Olympia (ECIP-1111/1112/1121).
@@ -23,26 +23,32 @@ access lists ([EIP-7928](https://eips.ethereum.org/EIPS/eip-7928), EL).
 |---|---|---|---|---|---|
 | Platåberget | 7091047534 | 2026-08-20 07:50:24 | `1787212224` | 1536 | `conf/base/chains/plataberget-chain.conf` |
 | Sepolia | 11155111 | **2026-10-06 13:53:36** | `1791294816` | 353024 | `conf/base/chains/sepolia-chain.conf` |
-| Hoodi | 560048 | not scheduled | — | — | not a fukuii network |
+| Hoodi | 560048 | **2026-12-15 19:12:24** | `1797361944` | 143616 | `conf/base/chains/hoodi-chain.conf` |
 | Mainnet | 1 | not scheduled | — | — | `conf/base/chains/eth-chain.conf` (deliberately unset) |
 
 Sources: the EIP-7773 activation table; [eth-clients/sepolia](https://github.com/eth-clients/sepolia)
 `metadata/genesis.json` (`amsterdamTime`) and `metadata/config.yaml` (`GLOAS_FORK_EPOCH: 353024`); go-ethereum
 `params.SepoliaChainConfig.AmsterdamTime`; ethpandaops
 [glamsterdam-devnets](https://github.com/ethpandaops/glamsterdam-devnets) `network-configs/devnet-8` for Platåberget.
+Hoodi (B-691, checked 2026-12-03): [eth-clients/hoodi](https://github.com/eth-clients/hoodi) `metadata/genesis.json`
+(`amsterdamTime`, 2026-11-28), go-ethereum v1.17.11 `params/chainspecs/hoodi.json` and Besu 26.11.3 `hoodi.json`; Gloas
+epoch 143616 = beacon genesis 1742213400 + 143616 × 384 s.
 
-Neither network adds a blob-parameter fork at Amsterdam: blob target/max/update-fraction stay at BPO2's
-14 / 21 / 11684671 (Platåberget's `eth_config` reports exactly this).
+No network adds a blob-parameter fork at Amsterdam: blob target/max/update-fraction stay at BPO2's
+14 / 21 / 11684671 (Platåberget's `eth_config` reports exactly this; Hoodi's upstream `blobSchedule` has no
+`amsterdam` entry).
 
 ### Fork identifiers (EIP-2124 / EIP-6122)
 
 A node that disagrees on these is refused at the `Status` handshake, so they are pinned in tests
-(`ForkIdSepoliaSpec`, `ForkIdPlatabergetSpec`).
+(`ForkIdSepoliaSpec`, `ForkIdHoodiSpec`, `ForkIdPlatabergetSpec`).
 
 | Network | Head | Fork hash | Next | Ground truth |
 |---|---|---|---|---|
 | Sepolia | BPO2 … Amsterdam − 1 | `0x268956b6` | `1791294816` | go-ethereum `core/forkid/forkid_test.go` |
 | Sepolia | Amsterdam onward | `0x6c1d9423` | `0` | go-ethereum `core/forkid/forkid_test.go` |
+| Hoodi | BPO2 … Amsterdam − 1 | `0x23aa1351` | `1797361944` | go-ethereum v1.17.11 `core/forkid/forkid_test.go` |
+| Hoodi | Amsterdam onward | `0x3ae0b2e6` | `0` | go-ethereum v1.17.11 `core/forkid/forkid_test.go`, CRC32 recomputed |
 | Platåberget | genesis … Amsterdam − 1 | `0x94ebe4ed` | `1787212224` | CRC32(genesis hash), computed independently |
 | Platåberget | Amsterdam onward | `0x05842a50` | `0` | live `eth_config` → `current.forkId` |
 
@@ -89,7 +95,7 @@ proposing), [8061](https://eips.ethereum.org/EIPS/eip-8061) (increase exit and c
 |---|---|---|
 | [7975](https://eips.ethereum.org/EIPS/eip-7975) | eth/70 — partial block receipt lists | Implemented. Advertised on Ethereum, Sepolia and Platåberget ([#1475](https://github.com/chippr-robotics/fukuii/pull/1475)); off by default elsewhere (`fukuii.network.protocols.eth70`) |
 | [8159](https://eips.ethereum.org/EIPS/eip-8159) | eth/71 — block access list exchange | Serving implemented ([#1428](https://github.com/chippr-robotics/fukuii/issues/1428)): `GetBlockAccessLists` is answered from the stored lists within a 2 MiB / 1,024-entry limit. Regular-sync catch-up also fetches the lists from an eth/71 peer and uses them only to prefetch state ([#1468](https://github.com/chippr-robotics/fukuii/pull/1468)). Advertised on Ethereum, Sepolia and Platåberget ([#1475](https://github.com/chippr-robotics/fukuii/pull/1475)); off by default elsewhere (`fukuii.network.protocols.eth71`) |
-| [8070](https://eips.ethereum.org/EIPS/eip-8070) | eth/72 — sparse blobpool | **Not implemented** ([#1431](https://github.com/chippr-robotics/fukuii/issues/1431)); not needed to follow the chain |
+| [8070](https://eips.ethereum.org/EIPS/eip-8070) | eth/72 — sparse blobpool | **Implemented as a provider** (B-749, [#1431](https://github.com/chippr-robotics/fukuii/issues/1431)): the eth/72 wire format (`cell_mask` in announcements, blob-less `PooledTransactions`, `GetCells`/`Cells`), serving cells from the pool's whole sidecars, and fetching and KZG-verifying the data cells of every blob tx before pooling it. This node always acts as the spec's eager provider (p = 1.0); it has no sampler role or stored custody set (`custodyColumns` is validated and ignored), so it takes blob txs only from announcers that hold every cell. Needed for two fukuii nodes to gossip blob txs on eth/72 |
 | [8189](https://eips.ethereum.org/EIPS/eip-8189) | snap/2 — BAL-based state healing | Opt-in capability (`fukuii.network.protocols.snap2`, default `false`); fukuii's sync uses snap/1 |
 | [8136](https://eips.ethereum.org/EIPS/eip-8136) | Cell-level deltas for data column broadcast | CL only |
 

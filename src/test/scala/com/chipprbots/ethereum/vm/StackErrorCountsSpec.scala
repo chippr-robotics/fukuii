@@ -27,14 +27,14 @@ import Fixtures.blockchainConfig
 // scalastyle:off magic.number
 class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
 
-  private val etcOlympia: EvmConfig = EvmConfig.OlympiaConfigBuilder(blockchainConfig)
+  private val etcBastionZero: EvmConfig = Fixtures.bastionZeroConfig
   private val ethAmsterdam: EvmConfig = EvmConfig
     .BerlinConfigBuilder(blockchainConfig)
     .copy(
       opCodeList = EvmConfig.AmsterdamOpCodes,
-      feeSchedule = new FeeSchedule.AmsterdamFeeSchedule,
-      amsterdamEnabled = true
+      feeSchedule = new FeeSchedule.AmsterdamFeeSchedule
     )
+    .withAmsterdamEips
 
   private def stackOf(depth: Int): Stack = Stack.of((1 to depth).map(i => UInt256(i))*)
 
@@ -46,7 +46,7 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
       .withStack(stackOf(depth))
       .copy(gas = 1000000)
 
-  private def run(op: OpCode, depth: Int, config: EvmConfig = etcOlympia, immediate: Option[Int] = None): (PS, PS) =
+  private def run(op: OpCode, depth: Int, config: EvmConfig = etcBastionZero, immediate: Option[Int] = None): (PS, PS) =
     val in = stateFor(config, ByteString(op.code) ++ ByteString(immediate.map(_.toByte).toArray), depth)
     // `in` is returned with a snapshot of its stack: `execute` works on the live one, which `out` shares, so comparing
     // `out` with `in` would otherwise compare a stack with itself (forge N1).
@@ -57,10 +57,10 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
     VMTest
   ) in {
     for
-      config <- Seq(etcOlympia, ethAmsterdam)
+      config <- Seq(etcBastionZero, ethAmsterdam)
       op <- config.opCodes if op.delta > 0
     do
-      withClue(s"$op on ${if config.amsterdamEnabled then "ETH Amsterdam" else "ETC Olympia"}: ") {
+      withClue(s"$op on ${if config.amsterdamEnabled then "ETH Amsterdam" else "ETC Bastion + Olympia Zero"}: ") {
         val (in, out) = run(op, op.delta - 1, config)
         out shouldBe in.withError(StackUnderflow(op.delta - 1, op.delta))
       }
@@ -71,10 +71,10 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
     VMTest
   ) in {
     for
-      config <- Seq(etcOlympia, ethAmsterdam)
+      config <- Seq(etcBastionZero, ethAmsterdam)
       op <- config.opCodes if op.alpha > op.delta
     do
-      withClue(s"$op on ${if config.amsterdamEnabled then "ETH Amsterdam" else "ETC Olympia"}: ") {
+      withClue(s"$op on ${if config.amsterdamEnabled then "ETH Amsterdam" else "ETC Bastion + Olympia Zero"}: ") {
         val (in, out) = run(op, Stack.DefaultMaxSize, config)
         out shouldBe in.withError(StackOverflow(1024, 1024 + op.delta - op.alpha))
       }
@@ -131,7 +131,7 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
 
   "A frame that halts on a stack error" should "consume its gas, as it did" taggedAs (UnitTest, VMTest) in {
     // ADD on an empty stack, then the frame's result
-    val in = stateFor(etcOlympia, ByteString(ADD.code), 0)
+    val in = stateFor(etcBastionZero, ByteString(ADD.code), 0)
     val result = in.vm.exec(in).toResult
     result.error shouldBe Some(StackUnderflow(0, 2))
     result.gasRemaining shouldBe 0

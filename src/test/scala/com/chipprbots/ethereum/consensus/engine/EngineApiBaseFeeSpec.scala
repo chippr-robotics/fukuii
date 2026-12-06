@@ -47,9 +47,14 @@ class EngineApiBaseFeeSpec extends AnyWordSpec with Matchers:
   private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
-      initBlockchainConfig.withUpdatedForkBlocks(
-        _.copy(olympiaBlockNumber = BigInt(0), olympiaGasLimitElasticity = Some(BaseFeeCalculator.ElasticityMultiplier))
-      )
+      initBlockchainConfig
+        .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
+        .withUpdatedForkBlocks(
+          _.copy(
+            londonBlockNumber = BigInt(0),
+            olympiaGasLimitElasticity = Some(BaseFeeCalculator.ElasticityMultiplier)
+          )
+        )
 
     override lazy val vm: VMImpl = new VMImpl
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)

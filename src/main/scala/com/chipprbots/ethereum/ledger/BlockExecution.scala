@@ -22,6 +22,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.DaoForkConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.utils.StateReadCacheConfig
 import com.chipprbots.ethereum.vm.AmsterdamGas
 import com.chipprbots.ethereum.vm.BlockAccessRecorder
@@ -279,17 +280,43 @@ class BlockExecution(
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockResult] =
     executeBlock(block, isProposer = true)
 
+  /** [[executeForProposer]] for a block that is never imported: an Engine-API node's pending block (B-624; go-ethereum
+    * `Miner.getPending`, whose statedb is never committed). The same execution, on scratch state: on the hash store the
+    * read-only buffer over it (`getReadOnlyMptStorage`, which the PoW generator and `eth_call` execute on), so nothing
+    * the execution persists reaches the store, where [[executeForProposer]] writes the trie nodes of every build
+    * through to it. A pending block is built on demand for RPC readers, as often as every two seconds, and its nodes
+    * would be written for no block. On the unified layout [[buildInitialWorld]] already gives a proposer a layer of its
+    * own.
+    *
+    * The returned world reads the post-execution state from that buffer for as long as its holder keeps it. No existing
+    * caller's execution changes: this is a separate entry point.
+    *
+    * The EIP-4788 beacon-root call is not made (B-628). go-ethereum's `getPending` passes `beaconRoot: nil`, so its
+    * pending header has no `parentBeaconBlockRoot` and `core.PreExecution` skips `ProcessBeaconBlockRoot` (EIP-2935's
+    * call still runs from Prague). This node's Cancun header cannot leave the field out (it carries the zero hash), so
+    * the pending block's execution is told to skip the call instead: its state, and so its state root and, from
+    * Amsterdam, its block access list, are go-ethereum's. Such a block is never imported, and its hash is never served.
+    */
+  def executeForPending(
+      block: Block
+  )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockResult] =
+    val scratch =
+      Option.unless(blockchainReader.holdsStateInPlace)(StagedBlockState.direct(blockchain.getReadOnlyMptStorage()))
+    executeBlock(block, isProposer = true, staged = scratch, withoutBeaconRoot = true)
+
   /** Executes a block (executes transactions and pays rewards), logging where its time went at INFO. */
   private def executeBlock(
       block: Block,
       isProposer: Boolean = false,
       staged: Option[StagedBlockState] = None,
-      suppliedBlockAccessList: Option[BlockAccessList] = None
+      suppliedBlockAccessList: Option[BlockAccessList] = None,
+      // the node's pending block alone ([[executeForPending]], B-628): no EIP-4788 call
+      withoutBeaconRoot: Boolean = false
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockResult] =
     val timing = !isProposer && ImportProfile.begin()
     var snapshot: Option[ImportProfile.Snapshot] = None
     val result =
-      try executeBlockUntimed(block, isProposer, staged, suppliedBlockAccessList)
+      try executeBlockUntimed(block, isProposer, staged, suppliedBlockAccessList, withoutBeaconRoot)
       finally if timing then snapshot = Some(ImportProfile.end())
     snapshot.foreach { s =>
       val gas = result.toOption.fold(BigInt(0))(_.gasUsed)
@@ -302,7 +329,8 @@ class BlockExecution(
       block: Block,
       isProposer: Boolean,
       staged: Option[StagedBlockState],
-      suppliedBlockAccessList: Option[BlockAccessList]
+      suppliedBlockAccessList: Option[BlockAccessList],
+      withoutBeaconRoot: Boolean
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockResult] =
     // EIP-7928: an Amsterdam block builds its access list as it executes, one block access index at a time — 0 for the
     // preamble system calls, i + 1 per transaction, n + 1 for the withdrawals and the request system calls below.
@@ -317,7 +345,7 @@ class BlockExecution(
           .toRight(MissingParentError) // Should not never occur because validated earlier
         initialWorld = buildInitialWorld(block, parentHeader, isProposer, staged)
         _ = prefetch = startPrefetch(block, parentHeader, isProposer, staged, suppliedBlockAccessList)
-        execResult <- executeBlockTransactions(block, initialWorld, accessList)
+        execResult <- executeBlockTransactions(block, initialWorld, accessList, withoutBeaconRoot)
         worldAfterReward <- Either
           .catchOnly[MPTException](blockPreparator.payBlockReward(block, execResult.worldState))
           .leftMap(BlockExecutionError.MPTError.apply)
@@ -399,13 +427,19 @@ class BlockExecution(
       blockchainConfig: BlockchainConfig
   ): InMemoryWorldStateProxy =
     // `isProposer` originally switched to `getReadOnlyMptStorage()` to keep proposer-mode tx
-    // state from leaking into the canonical DB. That did not actually work: ReadOnlyNodeStorage
-    // buffers writes but its `persist()` still flushes them to the wrapped storage, which is
-    // what `InMemoryWorldStateProxy.persistState` ends up calling. Meanwhile the read-only
-    // wrapping broke the Shanghai withdrawals stateRoot: proposer-computed and newPayload-computed
+    // state from leaking into the canonical DB. It was dropped because the read-only wrapping
+    // broke the Shanghai withdrawals stateRoot: proposer-computed and newPayload-computed
     // roots diverged for reasons we haven't fully isolated (likely buffered-node read ordering
-    // inside SerializingMptStorage/MerklePatriciaTrie). Use the writable backing in both modes;
-    // we still get idempotence because the MPT hash is deterministic given the same inputs.
+    // inside SerializingMptStorage/MerklePatriciaTrie; until #1607 the buffer also dropped a node
+    // an update replaced, leaving an earlier root of the same build unreadable). The commit that
+    // dropped it (2cd0a1191) also said the isolation never held, because ReadOnlyNodeStorage's
+    // `persist()` flushes to the wrapped storage and `persistState` ends up calling it. That part
+    // was wrong: `persistState` goes through `InMemorySimpleMapProxy.persist` and the trie's
+    // `updateNodesInStorage`, which only fills the buffer. `MptStorage.persist()` is called by
+    // genesis loading, `PathToHashExporter` and SNAP healing's flush, never by block execution, so
+    // a read-only buffer stays in memory (`executeForPending` and the PoW generator rely on that).
+    // On the hash store this path still uses the writable backing in both modes; we get
+    // idempotence because the MPT hash is deterministic given the same inputs.
     //
     // On the unified layout a proposer has a storage of its own: the parent's state under a layer that is dropped
     // with it (spec 018 C3c). It is the storage import executes the same block on, less the record of what changed,
@@ -425,7 +459,8 @@ class BlockExecution(
       AncestorBlockHashes.forBlock(block.header, blockchainReader),
       accountStartNonce = blockchainConfig.accountStartNonce,
       stateRootHash = parentHeader.stateRoot.value,
-      noEmptyAccounts = EvmConfig.forBlock(block.header.number.value, blockchainConfig).noEmptyAccounts,
+      noEmptyAccounts =
+        EvmConfig.forBlock(block.header.number.value, block.header.unixTimestamp, blockchainConfig).noEmptyAccounts,
       ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
     )
 
@@ -437,18 +472,27 @@ class BlockExecution(
   protected[ledger] def executeBlockTransactions(
       block: Block,
       initialWorld: InMemoryWorldStateProxy,
-      accessList: Option[BlockAccessListBuilder] = None
+      accessList: Option[BlockAccessListBuilder] = None,
+      // the node's pending block alone ([[executeForPending]], B-628): no EIP-4788 call
+      withoutBeaconRoot: Boolean = false
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockResult] =
     val blockHeaderNumber = block.header.number.value
-    executeBlockTransactions(block, blockHeaderNumber, initialWorld, accessList)
+    executeBlockTransactions(block, blockHeaderNumber, initialWorld, accessList, withoutBeaconRoot)
 
   protected def executeBlockTransactions(
       block: Block,
       blockHeaderNumber: BigInt,
       initialWorld: InMemoryWorldStateProxy,
-      accessList: Option[BlockAccessListBuilder]
+      accessList: Option[BlockAccessListBuilder],
+      withoutBeaconRoot: Boolean
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError.TxsExecutionError, BlockResult] =
-    val inputWorld = BlockExecution.applyBlockPreamble(block, blockHeaderNumber, initialWorld, accessList)
+    val inputWorld = BlockExecution.applyBlockPreamble(
+      block,
+      blockHeaderNumber,
+      initialWorld,
+      accessList,
+      withoutBeaconRoot = withoutBeaconRoot
+    )
 
     val hashAsHexString = block.header.hashAsHexString
     val transactionList = block.body.transactionList
@@ -759,9 +803,15 @@ class BlockExecution(
       block: Block,
       world: InMemoryWorldStateProxy,
       accessRecorder: Option[BlockAccessRecorder]
-  ): InMemoryWorldStateProxy =
+  )(implicit blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
     block.body.withdrawals match
-      case Some(withdrawals) if withdrawals.nonEmpty =>
+      // ETC has no withdrawals (core-geth's ethash rejects a header with a withdrawals root), and this used to credit
+      // whatever a body carried once a header validator let a 17-field header through (spec 032 slice 4 review C1). So
+      // ETC credits only from an ETH Shanghai timestamp, which no ETC conf declares. ETH is untouched: refusing
+      // pre-Shanghai withdrawals there (geth's "withdrawals before shanghai") is a separate change.
+      case Some(withdrawals)
+          if withdrawals.nonEmpty && (blockchainConfig.networkType == NetworkType.ETH ||
+            blockchainConfig.isShanghaiTimestamp(block.header.unixTimestamp)) =>
         val GweiToWei = BigInt("1000000000")
         withdrawals.foldLeft(world) { (w, withdrawal) =>
           // EIP-7928: every recipient is read, a zero amount included (execution-specs `create_ether` in
@@ -1084,7 +1134,7 @@ object BlockExecution:
   /** The top-level context of a SYSTEM_ADDRESS call to `target`: value 0 and no transfer, `target` warm, gas price 0
     * (go-ethereum's system `Message`).
     *
-    * Gas: 30,000,000 of execution gas, on every fork. From Amsterdam (`evmConfig.amsterdamEnabled`) EIP-8037 adds a
+    * Gas: 30,000,000 of execution gas, on every fork. From Amsterdam (`evmConfig.eip8037Enabled`) EIP-8037 adds a
     * state-gas reservoir of 16 x GAS_STORAGE_SET = 1,566,720 BESIDE that grant, not inside it: execution-specs
     * `process_unchecked_system_transaction` sets `execution_gas_grant = SYSTEM_TRANSACTION_GAS` and
     * `state_gas_reservoir = STORAGE_SET * SYSTEM_MAX_SSTORES_PER_CALL`, and go-ethereum `systemCallGasBudget` does the
@@ -1094,8 +1144,8 @@ object BlockExecution:
     * the 31,566,720 total as execution gas, with no reservoir.
     *
     * Pre-Amsterdam (ETH Cancun to Osaka) the reservoir is 0 and the context is the one the EIP-7002/7251 calls always
-    * had, and the EIP-4788 / EIP-2935 calls to non-canonical code (B-517) share it. On ETC the only system contract is
-    * EIP-2935's from Olympia (B-528): the canonical code gets the direct storage write, other code this context.
+    * had, and the EIP-4788 / EIP-2935 calls to non-canonical code (B-517) share it. ETC has no system contract since
+    * spec 032 T042 removed EIP-2935 from the retired Olympia bundle.
     *
     * `precompileRelocations` is eth_simulateV1's (see [[requestSystemCalls]]); empty, as every real block has it, the
     * context is what it was.
@@ -1109,7 +1159,7 @@ object BlockExecution:
       accessRecorder: Option[BlockAccessRecorder] = None,
       precompileRelocations: Map[Address, Address] = Map.empty
   ): ProgramContext[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage] =
-    val stateGasReservoir = if evmConfig.amsterdamEnabled then AmsterdamGas.SystemCallStateGasReservoir else BigInt(0)
+    val stateGasReservoir = if evmConfig.eip8037Enabled then AmsterdamGas.SystemCallStateGasReservoir else BigInt(0)
     ProgramContext[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage](
       callerAddr = SystemAddress,
       originAddr = SystemAddress,
@@ -1149,8 +1199,8 @@ object BlockExecution:
 
   /** A block's state changes before its first transaction, in block import's order: the DAO fork block's drain; then,
     * from Amsterdam, the EIP-4788 / EIP-2935 system calls (EIP-7928 block access index 0), and before it the direct
-    * storage writes of EIP-4788 (ETH from Cancun) and EIP-2935 (ETH from Prague, ETC from Olympia) where the canonical
-    * contract is the code at the address, and on ETH a system call running any other code there (B-517).
+    * storage writes of EIP-4788 (ETH from Cancun) and EIP-2935 (ETH from Prague; no ETC fork since spec 032 T042) where
+    * the canonical contract is the code at the address, and on ETH a system call running any other code there (B-517).
     *
     * One function for block import (`executeBlockTransactions`), block building (`BlockPreparator.prepareBlock`),
     * eth_simulateV1 (`SimulatedBlockSystemCalls.preamble`) and the trace replays (`StxLedger.advanceWorldToTx`), so the
@@ -1160,13 +1210,19 @@ object BlockExecution:
     * `precompileRelocations` is eth_simulateV1's (see [[requestSystemCalls]]); it reaches only the parts of the
     * preamble that run the EVM: the Amsterdam system calls, and before Amsterdam the EIP-4788 / EIP-2935 call to a
     * contract whose code is not the canonical one. Every other caller leaves it empty.
+    *
+    * `withoutBeaconRoot` leaves the EIP-4788 call out, on every fork, as go-ethereum's `core.PreExecution` does for a
+    * header with no `ParentBeaconRoot`: set by the node's pending block alone ([[BlockExecution.executeForPending]],
+    * B-628), whose go-ethereum header has none. Block import, the builders, eth_simulateV1 and the trace replays leave
+    * it false: their blocks carry the root, and the call is made.
     */
   private[ethereum] def applyBlockPreamble(
       block: Block,
       blockHeaderNumber: BigInt,
       initialWorld: InMemoryWorldStateProxy,
       accessList: Option[BlockAccessListBuilder],
-      precompileRelocations: Map[Address, Address] = Map.empty
+      precompileRelocations: Map[Address, Address] = Map.empty,
+      withoutBeaconRoot: Boolean = false
   )(implicit blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
     val worldAfterDao = blockchainConfig.daoForkConfig match
       case Some(daoForkConfig) if daoForkConfig.isDaoForkBlock(blockHeaderNumber) =>
@@ -1178,7 +1234,13 @@ object BlockExecution:
       // share EIP-7928 block access index 0.
       val preambleReads = accessList.map(_ => new BlockAccessRecorder)
       val afterPreamble =
-        applyAmsterdamPreambleSystemCalls(block.header, worldAfterDao, preambleReads, precompileRelocations)
+        applyAmsterdamPreambleSystemCalls(
+          block.header,
+          worldAfterDao,
+          preambleReads,
+          precompileRelocations,
+          withoutBeaconRoot = withoutBeaconRoot
+        )
       for
         builder <- accessList
         reads <- preambleReads
@@ -1186,7 +1248,8 @@ object BlockExecution:
       afterPreamble
     else
       // EIP-4788: Store parent beacon block root in system contract (post-Cancun)
-      val worldAfterBeaconRoot = applyEip4788(block, worldAfterDao, precompileRelocations)
+      val worldAfterBeaconRoot =
+        if withoutBeaconRoot then worldAfterDao else applyEip4788(block, worldAfterDao, precompileRelocations)
 
       // EIP-2935: Store parent block hash in history storage contract
       applyEip2935(block, worldAfterBeaconRoot, precompileRelocations)
@@ -1256,7 +1319,10 @@ object BlockExecution:
 
       case _ => world
 
-  /** EIP-2935: store the parent block hash in the history contract, from Prague (ETH) or Olympia (ETC).
+  /** EIP-2935: store the parent block hash in the history contract, from Prague (ETH only).
+    *
+    * Off on ETC: spec 032 leaves EIP-2935 unassigned to any ETC fork (T042), and the Olympia bundle that gated it on is
+    * retired. Prague is a timestamp fork no ETC conf schedules, so an ETC block never reaches this write.
     *
     * The client never deploys the contract: EIP-2935's own deploy transaction does (B-528, and
     * docs/runbooks/olympia-eip2935-deployment.md). With no code at the address nothing happens; with the canonical code
@@ -1268,22 +1334,19 @@ object BlockExecution:
       precompileRelocations: Map[Address, Address]
   )(implicit blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
     val blockNumber = block.header.number.value
-    // EIP-2935 activates at Prague on ETH chains (timestamp fork), or at Olympia on ETC chains (block number fork).
-    val pragueActive = blockchainConfig.isPragueTimestamp(block.header.unixTimestamp)
-    val etcOlympiaActive = blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETC &&
-      blockNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
-    if !pragueActive && !etcOlympiaActive then world
-    // EIP-2935 "if no code exists at HISTORY_STORAGE_ADDRESS, the call must fail silently", on ETH (Prague) and on
-    // ETC (Olympia) alike. Exactly as for EIP-4788 (see applyEip4788), the client MUST NOT deploy the contract itself:
+    // EIP-2935 activates at Prague (ETH, timestamp fork). Spec 032 T042 removed the ETC arm (`blockNumber >=
+    // olympiaBlockNumber`): no ETC fork carries EIP-2935.
+    if !blockchainConfig.isPragueTimestamp(block.header.unixTimestamp) then world
+    // EIP-2935 "if no code exists at HISTORY_STORAGE_ADDRESS, the call must fail silently", on ETH (Prague), as it
+    // was on ETC under the retired Olympia bundle. Exactly as for EIP-4788 (see applyEip4788), the client MUST NOT deploy the contract itself:
     // it is deployed by EIP-2935's own deploy transaction (Nick's method, the same on every chain), and go-ethereum's
     // ProcessParentBlockHash is a SYSTEM_ADDRESS call with value 0, which under EIP-158 returns without creating
     // anything when the account does not exist. Self-deploying here wrote an account (nonce 1, code) plus a slot the
     // reference does not have, and forked the state root of the first Prague block on any chain that deploys the
     // contract in-chain rather than in genesis (EEST test_system_contract_deployment[CancunToPragueAtTime15k-
     // deploy_after_fork / deploy_on_fork_block]).
-    // ETC (B-528): ECIP-1121 adopts EIP-2935 unmodified, so Olympia takes this same path. The client deploy at the
-    // Olympia block, which the first Olympia scaffold (a7d2a2e771) copied from the Cancun self-deploy before #1407
-    // removed it from ETH, is gone: the contract must be deployed on each ETC network before Olympia activates.
+    // ETC (B-528): the client deploy at the Olympia block, which the first Olympia scaffold (a7d2a2e771) copied from
+    // the Cancun self-deploy before #1407 removed it from ETH, is gone; since spec 032 T042 ETC has no EIP-2935 at all.
     else if world.getCode(HistoryStorageAddress).isEmpty then world
     // Code other than the canonical contract is run, as go-ethereum's ProcessParentBlockHash runs it (B-517; see
     // applyEip4788). The direct write below is the canonical contract's effect, so public networks keep it.
@@ -1343,21 +1406,26 @@ object BlockExecution:
     * timestamp and the root at slots `timestamp % 8191` and `timestamp % 8191 + 8191`, and the history contract stores
     * the parent hash at slot `(number - 1) % 8191` (asserted in AmsterdamSystemCallSpec). Every earlier fork and every
     * ETC fork keep the direct writes for the canonical contracts; before Amsterdam, other code at either ETH address,
-    * and at the history address on ETC from Olympia (B-528), is run by the same [[uncheckedSystemCall]] (B-517).
+    * (and, until spec 032 T042, at the history address on ETC; B-528), is run by the same [[uncheckedSystemCall]]
+    * (B-517).
     *
     * Here in the companion rather than on the class so that block execution and the trace replays of an Amsterdam block
     * (`StxLedger.advanceWorldToTx`) run one and the same preamble.
     *
     * `precompileRelocations` is eth_simulateV1's (see [[requestSystemCalls]]); block execution and the trace replays
-    * leave it empty.
+    * leave it empty. `withoutBeaconRoot` is the node's pending block's alone (see [[applyBlockPreamble]], B-628): the
+    * beacon roots call is not made, as go-ethereum makes none for a header without `ParentBeaconRoot`; the history call
+    * is.
     */
   private[ledger] def applyAmsterdamPreambleSystemCalls(
       header: BlockHeader,
       world: InMemoryWorldStateProxy,
       accessRecorder: Option[BlockAccessRecorder],
-      precompileRelocations: Map[Address, Address] = Map.empty
+      precompileRelocations: Map[Address, Address] = Map.empty,
+      withoutBeaconRoot: Boolean = false
   )(implicit blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
-    val afterBeaconRoot = header.parentBeaconBlockRoot.fold(world) { root =>
+    val beaconRoot = if withoutBeaconRoot then None else header.parentBeaconBlockRoot
+    val afterBeaconRoot = beaconRoot.fold(world) { root =>
       uncheckedSystemCall(header, world, BeaconRootContractAddress, root.value, accessRecorder, precompileRelocations)
     }
     uncheckedSystemCall(

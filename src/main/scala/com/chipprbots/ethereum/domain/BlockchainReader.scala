@@ -305,7 +305,11 @@ class BlockchainReader(
     * which holds nothing of the chain's state.
     */
   def holdsStateOf(header: BlockHeader): Boolean =
-    pathState.fold(getMptNodeByHash(header.stateRoot.value).isDefined)(_.isApplied(header.hash.value))
+    pathState.fold(
+      // the empty trie has no node to store: its state is held by everyone (core-geth reads it as `types.EmptyRootHash`
+      // without a lookup). Without this a chain whose genesis allocates nothing never mined (B-677).
+      header.stateRoot.value == BlockchainReader.EmptyStateRoot || getMptNodeByHash(header.stateRoot.value).isDefined
+    )(_.isApplied(header.hash.value))
 
   /** Returns the receipts based on a block hash
     * @param blockhash
@@ -592,6 +596,9 @@ class BlockchainReader(
 final case class BackfillCursors(header: BigInt, body: BigInt, receipt: BigInt)
 
 object BlockchainReader:
+
+  /** The root of the empty state trie, which no store holds a node for (B-677). */
+  val EmptyStateRoot: ByteString = ByteString(MerklePatriciaTrie.EmptyRootHash)
 
   /** How far behind the best block a state root may be and still be served to a peer: go-ethereum's 128 blocks. */
   val ServedRootWindow: Int = 128

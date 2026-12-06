@@ -110,7 +110,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     createdAddresses: Set[Address] = Set.empty,
     // ── EIP-8037 state-gas accounting (Amsterdam) ────────────────────────────
     // All five stay 0 on every pre-Amsterdam and every ETC path: nothing charges state gas unless
-    // `config.amsterdamEnabled`, and the reservoir is only ever seeded from ProgramContext.
+    // `config.eip8037Enabled`, and the reservoir is only ever seeded from ProgramContext.
     /** Remaining separate state-gas allowance. Gas above EIP-7825's TX_MAX_GAS_LIMIT lands here. */
     stateGasReservoir: BigInt = 0,
     /** Transaction-level total of state gas charged so far, net of refills. Threaded through every frame. */

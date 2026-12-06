@@ -165,6 +165,16 @@ a golden file in a slice PR fails review by definition (S2, DC-8).
 
 ## 4. GT-3: the consensus oracles (before each slice merges)
 
+> **Gate decision (user, 2026-12-06).** The per-slice live gates no longer block merges. Each slice (S1–S4) merges
+> to `staging` on green PR CI plus its own `testEssential`, as other PRs do: GT-3's live rows, GT-4 and S8 are not
+> merge gates at S2, S3 or S4, and the A-versus-B comparisons against the pre-S1 jar stop (no second row-7 runs, no
+> row 6 run). Evidence already taken stays recorded in research.md §B. **Release condition** for any release carrying
+> spec 021: the release candidate follows the ETC, Mordor and Hoodi heads for a day on dev-node with no state-root
+> divergence, and replays row 10b (the ETC head window). Rows 9 and 10 at S4's tip, already queued on dev-node,
+> finish as non-blocking evidence that the rewrite executes ETC 0–5.1M and Mordor 0–10M byte-for-byte. Posture:
+> the old `BigInt` code is not coming back, so a fault found after merge is fixed forward.
+
+
 The pass rule is spec 020 R-4: the canonical header is the oracle. Every block of a range imports (state root,
 receipts root and gas used validated against its header), with 0 failed.
 
@@ -178,8 +188,10 @@ gh workflow run eest-amsterdam.yml   --repo chippr-robotics/fukuii --ref <branch
 gh workflow run hive-consensus.yml   --repo chippr-robotics/fukuii --ref <branch>     # 40–80 min per suite
 
 # import differentials (measurement host, nodes stopped)
-scripts/spec020/differential.sh ephemery <jarB> s<k>        # 135,638–147,609 (N = 11,972)
-# the P-1 range: a new case in the same script (or a spec021 copy), added when P-1 is frozen
+# P-1, the post-Amsterdam range (row 8 since 2026-12-02): Ephemery-166 blocks H+1..H+2,000 into a copy of the datadir
+# frozen at H, jar A and jar B on the same base and file (the P-6 recipe). It replaces the Ephemery-164 range
+# 135,638–147,609, retired by the user on 2026-12-02: its file was deleted and cannot be rebuilt past #137593 (B-654).
+FUKUII_CONF_DIR=<conf-pointing-at-a-copy-of-P-1's-datadir> java -Xss8M -jar <jar> ephemery import ephemery-166-<H+1>-<H+2000>.rlp.gz
 ```
 
 **Pass.**
@@ -278,8 +290,15 @@ The differential runs in §4 already log `[IMPORT-TIMING]`. Follow spec 020 R-4:
 **S8 (forge).**
 - S1's figure is recorded.
 - **The budget is judged at S2's tip**: A = the pre-S1 tree, B = the S2 tip, on **both** the Mordor fixed range and
-  the ETC head window (row 10b, P-6). The condition, on each range, is `p50_B ≤ 1.10 × p50_A` and
-  `p99_B ≤ 1.10 × p99_A`.
+  the ETC head window (row 10b, P-6). The condition, on each range:
+  - `p50_B ≤ 1.10 × p50_A` and `wall_B ≤ 1.10 × wall_A`, on the total `[IMPORT-TIMING]`;
+  - `p99_B ≤ 1.10 × p99_A` on the **EVM-side remainder**: each block's total minus its `getStorage` and `finalPersist`
+    fields. *(User decision 2026-12-05: on dev-node's disk the total p99 is about 94% cold trie reads and RocksDB
+    writes, which swing from run to run on page-cache state and background compaction (row 7 at S1: A and B slow on
+    different blocks, while the EVM-side p99 was 1.50 ms for A and 1.20 ms for B). The remainder is the part spec 021 changes.)*
+  - The total p99 is recorded, not judged.
+- **Row 6 (§4.2 (a), the ETC-typed legacy suite) and rows 9 and 10 (§4.2 (c) from genesis, (d)) run once, at S4's tip,** for S1–S4's combined code; S2 and S3 run rows
+  1–8 and 10b. No release carrying spec 021 is cut before they pass there *(user decision 2026-12-05)*.
 - **Re-judged at S3's tip and S4's tip**: the same A, with B = that tip, on the same two ranges. A breach blocks that
   slice's merge.
 - **The release rule**:

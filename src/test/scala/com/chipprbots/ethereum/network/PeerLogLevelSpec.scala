@@ -23,7 +23,7 @@ class PeerLogLevelSpec extends AnyFlatSpec with Matchers:
   ) in {
     val before = PeerChurnStats.global.current.blacklisted
     val blacklist = CacheBasedBlacklist.empty(10)
-    val (_, events) = LogCapture.capture("com.chipprbots.ethereum.blockchain.sync") {
+    val (_, events) = LogCapture.captureFrom(LogCapture.callingThread, "com.chipprbots.ethereum.blockchain.sync") {
       blacklist.add(PeerId("peer-b415"), 1.minute, BlacklistReason.ErrorInBlockHeaders)
     }
     LogCapture.atInfoOrAbove(events) shouldBe empty

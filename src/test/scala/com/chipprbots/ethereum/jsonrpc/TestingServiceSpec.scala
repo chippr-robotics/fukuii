@@ -26,6 +26,7 @@ import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransaction
 import com.chipprbots.ethereum.rlp.encode as rlpEncode
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** execution-apis `testing_*` namespace.
   *
@@ -348,7 +349,8 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         // field. Everything they DO differ on (extraData default, gas-limit policy) is a caller
         // argument, visible at the call site, not a hidden fork in the builder.
         val parent: Block = Block(genesisHeader, BlockBody(Nil, Nil))
-        val gasLimit: GasAmount = engineApi.proposerGasLimit(genesisHeader, 1, Some(GasLimitTarget))
+        val gasLimit: GasAmount =
+          engineApi.proposerGasLimit(genesisHeader, 1, Timestamp(attrs().timestamp), Some(GasLimitTarget))
 
         val viaBuilder: BuiltBlock = engineApi
           .buildBlockOnParent(parent, attrs(), Nil, ByteString.empty, gasLimit, strict = true)
@@ -363,8 +365,8 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
 
     "keep the parent gas limit when proposerGasLimit gets no target, converge when it gets one" taggedAs
       UnitTest in (new Setup:
-        engineApi.proposerGasLimit(genesisHeader, 1, None).value shouldBe GenesisGasLimit
-        engineApi.proposerGasLimit(genesisHeader, 1, Some(GasLimitTarget)).value shouldBe
+        engineApi.proposerGasLimit(genesisHeader, 1, Timestamp(attrs().timestamp), None).value shouldBe GenesisGasLimit
+        engineApi.proposerGasLimit(genesisHeader, 1, Timestamp(attrs().timestamp), Some(GasLimitTarget)).value shouldBe
           GasLimitCalculator.calcGasLimit(GenesisGasLimit, GasLimitTarget)
         // The engine path no longer keeps the parent's limit: like go-ethereum's prepareWork it moves toward the
         // node's gas ceiling on every fork, which by default is this namespace's 60,000,000 target.
@@ -508,7 +510,9 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
   private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
-      initBlockchainConfig.withUpdatedForkBlocks(_.copy(olympiaBlockNumber = BigInt(0)))
+      initBlockchainConfig
+        .copy(networkType = NetworkType.ETH)
+        .withUpdatedForkBlocks(_.copy(londonBlockNumber = BigInt(0)))
 
     // REAL validators, not ScenarioSetup's MockValidatorsAlwaysSucceed. The whole point of the
     // invalid-transaction cases is that signed-transaction validation (nonce, funds, signature)

@@ -114,8 +114,8 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
     }
   }
 
-  test("W05 site 1 on ETC Olympia: TSTORE in a static frame returns the pre stack (forge-3)", UnitTest, VMTest) {
-    val c = etc(EtcForkMatrix.Olympia)
+  test("W05 site 1 on ETC Bastion: TSTORE in a static frame returns the pre stack (forge-3)", UnitTest, VMTest) {
+    val c = etc(EtcForkMatrix.BastionZero)
     defined(c, TSTORE) shouldBe true
     val pre = Seq(Max, u(pow2(255)), S)
     check(TSTORE, stateOn(c, operands(pre*), static = true), OpCodeNotAvailableInStaticContext(TSTORE.code), pre)
@@ -303,12 +303,12 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
     }
   }
 
-  // ── VM.exec's undefined opcode: the pre stack, no hook fires (forge-4) ───────────────────────────────────────────
+  // ── VM.exec's undefined opcode: the pre stack, no step hook fires (forge-4) ───────────────────────────────────────────
 
   test("W05 VM.exec's undefined opcode halts with the pre stack, on ETH and ETC bytes (forge-4)", UnitTest, VMTest) {
     val rows: Seq[(Chain, Int)] =
       Seq(ethCancun -> 0x0c, ethOsaka -> 0xe6, ethOsaka -> 0x0c) ++
-        Seq(0x49, 0x4a, 0xe6, 0x0c).map(etc(EtcForkMatrix.Olympia) -> _) ++
+        Seq(0x49, 0x4a, 0xe6, 0x0c).map(etc(EtcForkMatrix.BastionZero) -> _) ++
         Seq(0x5c, 0x1e).map(etc(EtcForkMatrix.Spiral) -> _) ++
         Seq(etc(EtcForkMatrix.Mystique) -> 0x5f, etc(EtcForkMatrix.Frontier) -> 0xf4)
     for (c, byte) <- rows do
@@ -325,14 +325,12 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
       }
   }
 
-  // forge-4's last clause (forge N2): StructLogTracer's entry for an undefined-opcode step on ETC, per era. The interpreter
-  // announces no step for an undefined byte; StructLogTracer builds one from FrameSnap, the copy of the frame's stack it
-  // took after the last completed step, but only when the frame's error text is go-ethereum's "opcode 0x.. not defined".
-  // That text is `OpCode.String()` (ProgramErrorText.opCodeName), which names every opcode go-ethereum knows whatever
-  // the fork: so ETC's bytes that are undefined in an era but named (BLOBHASH, BLOBBASEFEE and DUPN at Olympia, TLOAD
-  // and CLZ at Spiral, PUSH0 at Mystique) halt with "invalid opcode: <NAME>", and StructLogTracer logs no step for them.
-  // Both behaviours are pinned as they are today (S3 changes no trace output, DC-8); whether the named case should log
-  // a step, as go-ethereum's interpreter may, is a trace question outside spec 021, reported with this row.
+  // forge-4's last clause (forge N2): StructLogTracer's entry for an undefined-opcode step on ETC, per era. Since B-690
+  // (#2233) the interpreter announces the step it halts (`onUndefinedOpcode`, go-ethereum's `opUndefined` slot), with
+  // the frame's pre stack, which S3's mutable stack still holds untouched there: nothing consumes an operand before the
+  // byte is found undefined. The op is go-ethereum's `OpCode.String()` (ProgramErrorText.opCodeName): the name the byte
+  // has in any fork (BLOBHASH, BLOBBASEFEE and DUPN at Bastion, TLOAD and CLZ at Spiral, PUSH0 at Mystique), else
+  // "opcode 0x.. not defined". Before B-690 only the unnamed byte logged a step, built from the frame's last snapshot.
 
   /** Runs PUSH1 0x2a, PUSH32 MaxValue, `byte` on `era` under a StructLogTracer: the result, and the tracer. */
   private def traceUndefined(era: EtcForkMatrix.Era, byte: Int): (MockWorldState.PR, StructLogTracer) =
@@ -363,46 +361,31 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
     tracer.onTxEnd(100_000 - result.gasRemaining, result.returnData, result.error.map(ProgramErrorText.vmErrorMessage))
     (result, tracer)
 
-  test(
-    "W05 forge-4: on ETC, an unnamed undefined byte's structLog step comes from FrameSnap, every era",
-    UnitTest,
-    VMTest
-  ) {
-    for era <- Seq(EtcForkMatrix.Olympia, EtcForkMatrix.Spiral, EtcForkMatrix.Mystique, EtcForkMatrix.Frontier) do
-      withClue(s"$era, byte 0x0c: ") {
-        val (result, tracer) = traceUndefined(era, 0x0c)
-        result.error shouldBe Some(InvalidOpCode(0x0c.toByte))
-        tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", "PUSH32", "opcode 0xc not defined")
-        val halted = tracer.getSteps.last
-        halted.pc shouldBe 35 // PUSH1 (2 bytes) and PUSH32 (33)
-        halted.stack shouldBe Seq(u(0x2a), Max) // bottom first: the frame's stack after PUSH32, from FrameSnap
-        halted.gasCost shouldBe 0
-        halted.depth shouldBe 1
-        halted.error shouldBe Some("invalid opcode: opcode 0xc not defined")
-        halted.gas shouldBe tracer.getSteps(1).gas - 3
-      }
-  }
-
-  test(
-    "W05 forge-4: on ETC, a named but undefined byte halts with its name and logs no step (pinned)",
-    UnitTest,
-    VMTest
-  ) {
-    val rows: Seq[(EtcForkMatrix.Era, Int, String)] = Seq(
-      (EtcForkMatrix.Olympia, 0x49, "BLOBHASH"),
-      (EtcForkMatrix.Olympia, 0x4a, "BLOBBASEFEE"),
-      (EtcForkMatrix.Olympia, 0xe6, "DUPN"),
-      (EtcForkMatrix.Spiral, 0x5c, "TLOAD"),
-      (EtcForkMatrix.Spiral, 0x1e, "CLZ"),
-      (EtcForkMatrix.Mystique, 0x5f, "PUSH0")
-    )
+  test("W05 forge-4: on ETC, an undefined byte logs its step with the pre stack, named or not, every era", UnitTest, VMTest) {
+    val rows: Seq[(EtcForkMatrix.Era, Int, String)] =
+      Seq(EtcForkMatrix.BastionZero, EtcForkMatrix.Spiral, EtcForkMatrix.Mystique, EtcForkMatrix.Frontier)
+        .map(era => (era, 0x0c, "opcode 0xc not defined")) ++ Seq(
+        (EtcForkMatrix.BastionZero, 0x49, "BLOBHASH"),
+        (EtcForkMatrix.BastionZero, 0x4a, "BLOBBASEFEE"),
+        (EtcForkMatrix.BastionZero, 0xe6, "DUPN"),
+        (EtcForkMatrix.Spiral, 0x5c, "TLOAD"),
+        (EtcForkMatrix.Spiral, 0x1e, "CLZ"),
+        (EtcForkMatrix.Mystique, 0x5f, "PUSH0")
+      )
     for (era, byte, name) <- rows do
       withClue(f"$era, byte 0x$byte%02x: ") {
         era.evmConfig.opCodeFor(byte.toByte) shouldBe None
         val (result, tracer) = traceUndefined(era, byte)
         result.error shouldBe Some(InvalidOpCode(byte.toByte))
         ProgramErrorText.vmErrorMessage(result.error.get) shouldBe s"invalid opcode: $name"
-        tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", "PUSH32")
+        tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", "PUSH32", name)
+        val halted = tracer.getSteps.last
+        halted.pc shouldBe 35 // PUSH1 (2 bytes) and PUSH32 (33)
+        halted.stack shouldBe Seq(u(0x2a), Max) // bottom first: the pre stack, as the halted byte found it
+        halted.gasCost shouldBe 0
+        halted.depth shouldBe 1
+        halted.error shouldBe Some(s"invalid opcode: $name")
+        halted.gas shouldBe tracer.getSteps(1).gas - 3
       }
   }
 
@@ -432,7 +415,7 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
         defined(c, REVERT) shouldBe (era.block >= EtcForkMatrix.Atlantis.block)
         defined(c, STATICCALL) shouldBe (era.block >= EtcForkMatrix.Atlantis.block)
         c.config.eip3860Enabled shouldBe (era.block >= EtcForkMatrix.Spiral.block)
-        defined(c, TSTORE) shouldBe (era == EtcForkMatrix.Olympia)
+        defined(c, TSTORE) shouldBe (era == EtcForkMatrix.BastionZero)
       }
     // Not an error before Spiral: the same CREATE of 49,153 bytes at Mystique gets past exec's limit check.
     val mystique = etc(EtcForkMatrix.Mystique)
