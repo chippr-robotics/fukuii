@@ -83,9 +83,10 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     if isSubCall then
       // go-ethereum's captureBegin (core/vm/evm.go): a DELEGATECALL is entered from the calling frame's address
       // (`caller`, not the `originCaller` it forwards as msg.sender) with the calling frame's value, which it inherits.
-      val isDelegate = callOp == DELEGATECALL
-      tracer.foreach(
-        _.onCallEnter(
+      // Inside the hook: an untraced call does no work for it (forge, #2233 N1).
+      tracer.foreach { t =>
+        val isDelegate = callOp == DELEGATECALL
+        t.onCallEnter(
           callOp.toString,
           if isDelegate then ownerAddr else context.callerAddr,
           context.recipientAddr.getOrElse(Address(0)),
@@ -93,7 +94,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           if isDelegate then context.value else context.endowment,
           context.inputData
         )
-      )
+      }
     var exitResult: PR = invalidCallResult(context, Set.empty, Set.empty)
     val result =
       try
