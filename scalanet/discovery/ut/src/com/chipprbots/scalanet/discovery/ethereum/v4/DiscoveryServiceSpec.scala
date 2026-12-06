@@ -1069,6 +1069,44 @@ class DiscoveryServiceSpec extends AsyncFlatSpec with Matchers with TableDrivenP
         state.enr.content.attrs.get(ethKey) shouldBe Some(ethV1)
   }
 
+  behavior of "initialEnrSeq"
+
+  it should "seed from the wall clock, not the monotonic clock (B-708)" in {
+    val run = for
+      before <- IO(System.currentTimeMillis())
+      seed <- DiscoveryService.initialEnrSeq
+      after <- IO(System.currentTimeMillis())
+    yield
+      seed should be >= before
+      seed should be <= after
+    run.unsafeToFuture()
+  }
+
+  it should "start a restarted node above the sequence the previous run reached" in {
+    // Run one starts, rotates its ENR three times; run two starts later. Peers ignore a record at or below the seq
+    // they hold, so run two must begin above run one's last.
+    val run = for
+      first <- DiscoveryService.initialEnrSeq
+      lastOfFirstRun = first + 3
+      _ <- IO.sleep(50.millis)
+      second <- DiscoveryService.initialEnrSeq
+    yield second should be > lastOfFirstRun
+    run.unsafeToFuture()
+  }
+
+  it should "leave every ENR change strictly above the one before within a run" in test {
+    new Fixture:
+      override val test = for
+        s0 <- stateRef.get.map(_.enr.content.seq)
+        _ <- service.updateLocalAttrs(ethKey -> ethV1)
+        s1 <- stateRef.get.map(_.enr.content.seq)
+        _ <- service.updateLocalAttrs(ethKey -> ethV2)
+        s2 <- stateRef.get.map(_.enr.content.seq)
+        _ <- service.updateExternalAddress(InetAddress.getByName("192.0.2.1"))
+        s3 <- stateRef.get.map(_.enr.content.seq)
+      yield List(s0, s1, s2, s3).sliding(2).forall { case List(a, b) => b > a } shouldBe true
+  }
+
   behavior of "getLocalNode"
 
   it should "return the latest local node record" in test {

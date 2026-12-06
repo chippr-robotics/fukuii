@@ -134,6 +134,8 @@ trait DiscoveryServiceBuilder extends Logger:
       v5SessionCache = new v5.Session.SessionCache()
       v5ChallengeCache = new v5.Discv5SyncResponder.ChallengeCache()
       v5BystanderTable = new v5.Discv5SyncResponder.BystanderEnrTable()
+      // B-708: wall-clock seed, as the v4 ENR, so a restart is not ignored by peers holding the old seq.
+      v5Seq <- Resource.eval(v4.DiscoveryService.initialEnrSeq)
       v5InitialEnr = EthereumNodeRecord
         .fromNode(
           ScNode(
@@ -145,7 +147,7 @@ trait DiscoveryServiceBuilder extends Logger:
             )
           ),
           privateKey,
-          seq = 1,
+          seq = v5Seq,
           // The `eth` fork id entry, as on the v4 ENR (B-701); kept current by `refreshForkIdEntry`.
           forkIdTag.flatMap(_.toAttr).toSeq*
         )

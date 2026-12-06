@@ -102,6 +102,26 @@ class ForkIdEnrRefreshSpec extends AnyWordSpec with Matchers:
       v5.get shouldBe enr0
     }
 
+    "bump the seq on each fork-id change, from a wall-clock seed (B-708)" taggedAs (UnitTest, NetworkTest) in {
+      head.set(BigInt(1000))
+      val node = ENode(pub, ENode.Address(InetAddress.getLoopbackAddress, 30303, 30303))
+      val seed = System.currentTimeMillis()
+      val v5 = new AtomicReference(
+        EthereumNodeRecord.fromNode(node, privateKey, seq = seed, tag.toAttr.toSeq*).require
+      )
+      val v4s = new StubV4
+      v4s.current = tag.toAttr.map(_._2)
+
+      head.set(BigInt(15000000)) // past some ETC block forks
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      val seq1 = v5.get.content.seq
+      head.set(BigInt(20000000)) // past more
+      DiscoveryServiceBuilder.refreshForkIdEntry(tag, v4s, v5, privateKey).unsafeRunSync() shouldBe true
+      val seq2 = v5.get.content.seq
+      seq1 shouldBe seed + 1
+      seq2 shouldBe seed + 2
+    }
+
     "keep the v5 ENR's other attributes" taggedAs (UnitTest, NetworkTest) in {
       head.set(BigInt(1000))
       val v5 = initialV5()
