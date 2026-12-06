@@ -3,14 +3,13 @@ package com.chipprbots.ethereum.testmode
 import org.apache.pekko.util.ByteString
 
 import com.chipprbots.ethereum.consensus.mining.Mining
-import com.chipprbots.ethereum.domain.Block
-import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.jsonrpc.BaseBlockResponse
 import com.chipprbots.ethereum.jsonrpc.BaseTransactionResponse
+import com.chipprbots.ethereum.jsonrpc.BlockResponse
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.BlockByBlockHashResponse
 import com.chipprbots.ethereum.jsonrpc.EthBlocksService.BlockByNumberResponse
@@ -22,6 +21,15 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.*
 import com.chipprbots.ethereum.utils.Logger
 
+/** The eth_getBlockBy* answers of test mode (retesteth). retesteth's `EthGetBlockBy` (ethereum/retesteth develop,
+  * `testStructures/types/RPC/EthGetBlockBy.cpp`) requires `totalDifficulty`, which the ETH-family read path omits
+  * (execution-apis dropped it), and test mode runs an ETH-family chain (B-707). So these answers are the standard
+  * [[com.chipprbots.ethereum.jsonrpc.BlockResponse]], encoded by the standard encoder, with `totalDifficulty` always
+  * emitted: every header field of the block's fork, and full transactions in go-ethereum's shape (B-719).
+  *
+  * Until B-719 they were a test-mode `EthBlockResponse` with legacy transaction fields only, which the Scala 3 block
+  * encoder could not encode at all (`Unknown BaseBlockResponse type`), so every test-mode block read failed.
+  */
 class TestEthBlockServiceWrapper(
     blockchain: Blockchain,
     blockchainReader: BlockchainReader,
@@ -31,12 +39,13 @@ class TestEthBlockServiceWrapper(
 ) extends EthBlocksService(blockchain, blockchainReader, mining, blockQueue, blockchainConfig = chainConfig)
     with Logger:
 
-  /** Implements the eth_getBlockByHash method that fetches a requested block.
+  /** Implements the eth_getBlockByHash method that fetches a requested block. An unknown hash is an error here, not
+    * null: retesteth reads blocks it has just imported.
     *
     * @param request
     *   with the hash of the block requested
     * @return
-    *   the block requested or None if the client doesn't have the block
+    *   the block requested, with its total difficulty
     */
   override def getByBlockHash(
       request: EthBlocksService.BlockByBlockHashRequest
@@ -44,7 +53,6 @@ class TestEthBlockServiceWrapper(
     .getByBlockHash(request)
     .map(
       _.flatMap {
-
         case BlockByBlockHashResponse(None) =>
           Left(JsonRpcError.LogicError(s"EthBlockService: unable to find block for hash ${request.blockHash.toHex}"))
 
@@ -52,21 +60,7 @@ class TestEthBlockServiceWrapper(
           Left(JsonRpcError.LogicError(s"missing hash for block $baseBlockResponse"))
 
         case BlockByBlockHashResponse(Some(baseBlockResponse)) =>
-          val ethResponseOpt = for
-            hash <- baseBlockResponse.hash
-            fullBlock <- blockchainReader
-              .getBlockByHash(BlockHash(hash))
-              .orElse(blockQueue.getBlockByHash(BlockHash(hash)))
-          yield toEthResponse(fullBlock, baseBlockResponse)
-
-          ethResponseOpt match
-            case None =>
-              val hashHex = baseBlockResponse.hash.map(_.toHex).getOrElse("unknown")
-              Left(
-                JsonRpcError.LogicError(s"Ledger: unable to find block for hash=$hashHex")
-              )
-            case Some(_) =>
-              Right(BlockByBlockHashResponse(ethResponseOpt))
+          Right(BlockByBlockHashResponse(Some(withTotalDifficulty(baseBlockResponse))))
       }
     )
 
@@ -75,77 +69,18 @@ class TestEthBlockServiceWrapper(
     * @param request
     *   with the block requested (by it's number or by tag)
     * @return
-    *   the block requested or None if the client doesn't have the block
+    *   the block requested, with its total difficulty, or None if the client doesn't have the block
     */
   override def getBlockByNumber(
       request: EthBlocksService.BlockByNumberRequest
   ): ServiceResponse[EthBlocksService.BlockByNumberResponse] = super
     .getBlockByNumber(request)
-    .map(
-      _.map { blockByBlockResponse =>
-        val bestBranch = blockchainReader.getBestBranch
-        val response = for
-          blockResp <- blockByBlockResponse.blockResponse
-          fullBlock <- blockchainReader.getBlockByNumber(bestBranch, blockResp.number)
-        yield toEthResponse(fullBlock, blockResp)
-        BlockByNumberResponse(response)
-      }
-    )
+    .map(_.map(response => BlockByNumberResponse(response.blockResponse.map(withTotalDifficulty))))
 
-  private def toEthResponse(block: Block, response: BaseBlockResponse) = EthBlockResponse(
-    response.number,
-    response.hash,
-    response.parentHash,
-    if block.header.nonce.isEmpty then None else Some(block.header.nonce),
-    response.sha3Uncles,
-    response.logsBloom,
-    response.transactionsRoot,
-    response.stateRoot,
-    response.receiptsRoot,
-    response.miner,
-    response.difficulty,
-    response.totalDifficulty,
-    response.extraData,
-    response.size,
-    response.gasLimit,
-    response.gasUsed,
-    response.timestamp,
-    response.mixHash,
-    toEthTransaction(block, response.transactions),
-    response.uncles
-  )
-
-  private def toEthTransaction(
-      block: Block,
-      responseTransactions: Either[Seq[ByteString], Seq[BaseTransactionResponse]]
-  ): Either[Seq[ByteString], Seq[BaseTransactionResponse]] = responseTransactions.map { _ =>
-    block.body.transactionList.zipWithIndex.map { case (stx, transactionIndex) =>
-      EthTransactionResponse(tx = TransactionData(stx, Some(block.header), Some(transactionIndex)))
-    }
-  }
-
-case class EthBlockResponse(
-    number: BigInt,
-    hash: Option[ByteString],
-    parentHash: ByteString,
-    nonce: Option[ByteString],
-    sha3Uncles: ByteString,
-    logsBloom: ByteString,
-    transactionsRoot: ByteString,
-    stateRoot: ByteString,
-    receiptsRoot: ByteString,
-    miner: Option[ByteString],
-    difficulty: BigInt,
-    totalDifficulty: Option[BigInt],
-    extraData: ByteString,
-    size: BigInt,
-    gasLimit: BigInt,
-    gasUsed: BigInt,
-    timestamp: BigInt,
-    mixHash: ByteString,
-    transactions: Either[Seq[ByteString], Seq[BaseTransactionResponse]],
-    uncles: Seq[ByteString]
-) extends BaseBlockResponse
+  /** The block with `totalDifficulty` emitted, whatever the network type. */
+  private def withTotalDifficulty(response: BaseBlockResponse): BaseBlockResponse = response match
+    case block: BlockResponse => block.copy(emitTotalDifficulty = true)
+    case other                => other
 
 final case class EthTransactionResponse(
     hash: ByteString,
