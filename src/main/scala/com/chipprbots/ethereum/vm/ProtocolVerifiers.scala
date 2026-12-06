@@ -11,12 +11,11 @@ import com.chipprbots.ethereum.domain.FrameTransaction
 
 /** EIP-8141's three claim-only protocol verifiers (EIPs PR-12714 @ 75fa26cc, "Protocol Verifiers"), evaluated natively.
   *
-  * A protocol verifier is not a precompile: only a PROOF frame targeting its address evaluates it, on the input `key
-  * (32)
-  * \|| msg (32) || proof`. The claim holds iff the proof is a valid signature of `msg` under `key` AND the frame's
-  * remaining execution gas covers the verifier's cost. Every other call to the address halts in the called context;
-  * that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8, T084a) and read
-  * [[isProtocolVerifier]].
+  * A protocol verifier is not a precompile: only a PROOF frame targeting its address evaluates it. Its input is the
+  * 32-byte `key`, then the 32-byte `msg`, then the `proof`. The claim holds iff the proof is a valid signature of `msg`
+  * under `key` AND the frame's remaining execution gas covers the verifier's cost. Every other call to the address
+  * halts in the called context; that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8,
+  * T084a) and read [[isProtocolVerifier]].
   *
   * Verification only: fukuii never signs with these schemes (watchword rule 6). The curves are the vetted ones the
   * client already uses — BouncyCastle secp256k1 recovery ([[ECDSASignature]]) and EIP-7951's P256VERIFY — and
