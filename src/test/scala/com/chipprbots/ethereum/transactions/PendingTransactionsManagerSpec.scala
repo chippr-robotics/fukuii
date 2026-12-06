@@ -1012,6 +1012,50 @@ class PendingTransactionsManagerSpec
       pendingTxsAfter.pendingTransactions.map(_.stx).toSet shouldBe Set.empty
     }
 
+  // B-712: a tx submitted over RPC got its hash, then left the pool unmined `transaction-timeout` after it was taken,
+  // at debug level. On a PoW devnet the first Ethash DAG took longer than that, so the tx was gone before the first
+  // block. Here the timeout is far shorter than any wait for the reply: before the fix the local tx was always gone.
+  it should "keep a locally submitted tx past transaction-timeout (B-712)" taggedAs (UnitTest) in new TestSetup:
+    val frozen: Long = 1_000_000L
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(timeout = 1.nanosecond), clock = () => frozen)
+    val local: SignedTransactionWithSender = newStx()
+    ptm ! AddOrOverrideTransaction(local.tx)
+    ptm
+      .ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref))
+      .futureValue
+      .pendingTransactions
+      .map(_.stx) shouldBe Seq(local)
+
+  it should "age out a peer's tx after transaction-timeout on its own clock, never a local one (B-712)" taggedAs (
+    UnitTest
+  ) in new TestSetup:
+    val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+    val aged = new TxPoolMetrics
+    val ptm: ActorRef[Command] =
+      spawnPtm(config = poolConfig(timeout = 2.minutes), metrics = aged, clock = () => now.get())
+    val local: SignedTransactionWithSender = newStx()
+    val remote: SignedTransactionWithSender = newStx()
+    ptm ! AddOrOverrideTransaction(local.tx)
+    ptm ! AddTransactions(remote)
+    def pooled: Set[SignedTransactionWithSender] =
+      ptm
+        .ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref))
+        .futureValue
+        .pendingTransactions
+        .map(_.stx)
+        .toSet
+    pooled shouldBe Set(local, remote)
+    // Just short of the timeout: both stay.
+    now.addAndGet(2.minutes.toMillis - 1)
+    pooled shouldBe Set(local, remote)
+    aged.snapshot.expired shouldBe 0L
+    // At it: the peer's tx ages out and is counted; the local one stays, however long the first block takes.
+    now.addAndGet(1)
+    pooled shouldBe Set(local)
+    aged.snapshot.expired shouldBe 1L
+    now.addAndGet(3.hours.toMillis)
+    pooled shouldBe Set(local)
+
   // ── ECIP-1122 pool admission integration tests ──────────────────────────────
   //
   // These tests exercise the validateAgainstState rejection path for zero/low
@@ -1403,16 +1447,24 @@ class PendingTransactionsManagerSpec
     response.pendingTransactions.map(_.stx.tx.hash) shouldBe Seq(other.hash)
     response.blobTxNetworkBytes shouldBe empty
 
+  // A peer's blob tx: since B-712 a locally submitted tx does not age out.
   it should "drop a blob tx's sidecar when the tx times out" taggedAs (UnitTest) in new TestSetup:
-    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(timeout = 1.second))
-    ptm ! AddOrOverrideTransaction(blobStx(keyPair1), Some(networkForm(131330)))
+    val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(timeout = 1.second), clock = () => now.get())
+    val blob: SignedTransaction = blobStx(keyPair1)
+    ptm ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(
+        ETHPackets
+          .PooledTransactions(BigInt(0), Seq(blob), blobTxRawBytes = Map(blob.hash.value -> networkForm(131330))),
+        peer1.id
+      )
+    )
     pool(this, ptm).blobTxNetworkBytes should have size 1
 
-    eventually {
-      val response = pool(this, ptm)
-      response.pendingTransactions shouldBe empty
-      response.blobTxNetworkBytes shouldBe empty
-    }
+    now.addAndGet(1.second.toMillis)
+    val response: PendingTransactionsResponse = pool(this, ptm)
+    response.pendingTransactions shouldBe empty
+    response.blobTxNetworkBytes shouldBe empty
 
   it should "evict the oldest blob txs, sidecar and tx together, past the sidecar byte budget" taggedAs (
     UnitTest
