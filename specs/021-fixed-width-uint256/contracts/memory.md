@@ -115,8 +115,9 @@ The reasons are in [research.md R-11](../research.md#r-11-mutable-memory-slice-s
      it. `onCallExit`'s `output` is always owned.
 - Rule 2 is enforced by a check in `scripts/spec021/` that fails on `prevState.memory` or `before.memory` in
   `vm/*Tracer.scala`.
-- CallTracer's CREATE2 read in `onStepStart` (before gas) is a non-expanding `view`, guarded by
-  `calcMemCost(size, offset, size) <= state.gas` (B2).
+- CallTracer reads no memory for CREATE2: since B-615 (#2233) the VM hands it the address, worked out from the
+  paid-for initcode. (S4 had made its `onStepStart` read a non-expanding `view`, guarded by
+  `calcMemCost(size, offset, size) <= state.gas`, B2.)
 
 ## 5. Not in this contract
 

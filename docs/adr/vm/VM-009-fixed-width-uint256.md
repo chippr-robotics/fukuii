@@ -141,8 +141,8 @@ the ETC eras), the tracer capability and the `toArrayUnsafe` audit.
   hashes the stored prefix and streams the zero tail (`hashRegion`). The CALL output write-back writes `min(outSize,
   len)` bytes with no padding.
 - **Tracers:** no memory snapshot. StructLogTracer reads the live pre-step buffer in `onStepStart`; VmTracer reads
-  `nextState.memory` with `copyOut` in `onStep`; CallTracer's CREATE2 address read is a guarded, non-expanding view and
-  it copies the `input` it keeps. `prevState.memory` is the same live buffer as `nextState.memory`, so no tracer reads
+  `nextState.memory` with `copyOut` in `onStep`; CallTracer reads no memory for CREATE2 (the VM hands it the address, B-615)
+  and copies the `input` it keeps. `prevState.memory` is the same live buffer as `nextState.memory`, so no tracer reads
   it (`check_tracer_no_prestate_memory.sh`).
 
 ### 8. What comes next
