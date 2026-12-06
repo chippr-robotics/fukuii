@@ -263,10 +263,12 @@ object GetBlockTool:
     val blockArg = args.flatMap(a => (a \ "block").extractOpt[String]).getOrElse("latest")
     val headerOpt = blockArg.toLowerCase match
       case "latest" =>
-        deps.blockchainReader.getBestBlock.map(_.header)
+        // the best header, which SNAP publishes before its body (the pivot): as by hash and by number (B-739)
+        deps.blockchainReader.getBestBlockHeader
       case s if s.startsWith("0x") && s.length > 10 =>
         val hash = org.apache.pekko.util.ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2)))
-        deps.blockchainReader.getBlockByHash(BlockHash(hash)).map(_.header)
+        // by its header, as by number: headers are answered at every height (spec 018 C9 d7)
+        deps.blockchainReader.getBlockHeaderByHash(BlockHash(hash))
       case s =>
         Try(BigInt(s)).toOption.flatMap(n => deps.blockchainReader.getBlockHeaderByNumber(n))
     headerOpt match

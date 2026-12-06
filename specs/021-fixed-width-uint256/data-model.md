@@ -4,7 +4,8 @@
 [contracts/uint256-api.md](./contracts/uint256-api.md) and [contracts/word-stack.md](./contracts/word-stack.md).
 Row IDs are listed in §9: E, C and O from GT-1 part A; P from GT-1 part B (forge), added before GT-2; L, W and M new
 here; F from forge's plan review (2026-11-07). The memory contract is
-[contracts/memory.md](./contracts/memory.md).*
+[contracts/memory.md](./contracts/memory.md). RP-2 (T022, 2026-12-01: beacon, forge and mithril SIGN WITH CHANGES)
+changed §1.1, §1.4, §1.5, §2.1, §2.2, §3, §4, §6 and §9; re-sign pending (plan, Gates).*
 
 Notation:
 - `wₖ` is limb k, a signed JVM `Long` read as an unsigned 64-bit digit.
@@ -24,7 +25,7 @@ final class UInt256 private[domain] (
   private[ethereum] val w1: Long,   // bits  64..127
   private[ethereum] val w2: Long,   // bits 128..191
   private[ethereum] val w3: Long    // bits 192..255  (bit 255 = the EVM sign bit)
-) extends Ordered[UInt256] derives CanEqual
+) extends Ordered[UInt256]
 ```
 
 - value = u(w0) + u(w1)·2⁶⁴ + u(w2)·2¹²⁸ + u(w3)·2¹⁹².
@@ -32,6 +33,10 @@ final class UInt256 private[domain] (
   because the representation cannot hold anything else.
 - The object is immutable. It has no `lazy val` (R-16), no cached `bytes` and no cached `BigInt` (R-6, R-14).
 - Size: 48 bytes, one object (R-1).
+- **No `given Ordering`, and `derives CanEqual` only if it is free** (mithril C1, RP-2). `Ordered[UInt256]` supplies
+  the unsigned ordering through `Ordering.ordered`. An alias `given` in the companion compiles to a lazy val, which
+  R-16 forbids. `derives CanEqual` is inert (no `strictEquality`) and is kept only if `javap` on `UInt256$.class`
+  shows no `$lzy` member and no LambdaMetafactory site (R-7, T036).
 
 ### 1.2 Constants (shared instances)
 
@@ -66,25 +71,26 @@ final class UInt256 private[domain] (
 ### 1.4 Limb rules, member by member
 
 "Rows" are the named GT-2 cases that pin each rule (§9). Shift and index operands are full words; "≥ 256" means any
-of w1..w3 non-zero, or `cmpU(w0, 256) >= 0`.
+of w1..w3 non-zero, or `cmpU(w0, 256) >= 0`. The member and the opcode (SHL, SHR, SAR) use **one shared inline
+predicate** for this check, so the two cannot drift apart (beacon, RP-2).
 
 | Member | Limb rule | Rows |
 |---|---|---|
 | `+` | add with carry, low to high; the carry out of w3 is dropped | E01, L03 |
 | `-` | subtract with borrow; the borrow out is dropped | E02, L04 |
-| `*` | truncated 4 × 4 schoolbook: for i + j ≤ 3, accumulate `lo = a_i·b_j` into r_{i+j} and `mulHi(a_i, b_j)` into r_{i+j+1}, with carries; terms at i + j ≥ 4 are never formed | E03, L03 |
+| `*` | truncated 4 × 4 schoolbook: for i + j ≤ 3 accumulate lo(a_i·b_j) into r_{i+j}; for i + j ≤ 2 also mulHi(a_i, b_j) into r_{i+j+1}; carries out of r₃ are dropped. That is 10 low products and 6 `mulHi` *(wording corrected at RP-2, forge change 5)* | E03, L03 |
 | `unary_-` | `~x + 1` | E34, O14 |
 | `unary_~` | `~` per limb | E34 |
 | `&`, `\|`, `^` | per limb | — |
-| `div`, `mod` | divisor zero → `Zero`; else Algorithm D (§2.2), keeping q or r | E04, E05, E11, L07–L09 |
-| `sdiv` | divisor zero → `Zero`; unsigned divide of the absolute values; negate q iff the signs differ (truncation toward zero) | E07–E10 |
+| `div`, `mod` | divisor zero → `Zero`; else Algorithm D (§2.2): `div` stores q, `mod` is remainder-only | E04, E05, E11, L07–L09, L12 |
+| `sdiv` | divisor zero → `Zero`; unsigned divide of the absolute values; negate q iff the signs differ (truncation toward zero) | E07–E09, E10a, E10b |
 | `smod` | divisor zero → `Zero`; unsigned remainder of the absolute values; negate r iff the dividend is negative | E12, E13 |
-| `addmod(b, N)` | §3.2 | E14–E16 |
+| `addmod(b, N)` | §3.2 | E14–E16, L11 |
 | `mulmod(b, N)` | §3.1 | E17, E18 |
 | `**` | R-2: right-to-left square-and-multiply with truncated `*`, over the bits of e up to its bit length; e = 0 → `One` | E19–E21 |
-| `<<` (s) | s ≥ 256 → `Zero`; else q = s/64, r = s%64, `out_k = (in_{k−q} << r) \| (if r == 0 then 0 else in_{k−q−1} >>> (64−r))` with in_{<0} = 0. **The `r == 0` branch is required: the JVM masks `>>> 64` to `>>> 0`** | E26, L01 |
-| `>>` (s) | mirror of `<<` | E27, L01 |
-| `sshift` (s) | s ≥ 256 → `MaxValue` if negative else `Zero`; else negative x → `~((~x) >> s)`, non-negative x → `x >> s` | E28, L01 |
+| `<<` (s) | s ≥ 256 → `Zero`; else q = s/64, r = s%64, `out_k = (in_{k−q} << r) \| (if r == 0 then 0 else in_{k−q−1} >>> (64−r))` with in_{<0} = 0. **The `r == 0` branch is required: the JVM masks `>>> 64` to `>>> 0`** | E26, L01, L10 |
+| `>>` (s) | mirror of `<<` | E27, L01, L10 |
+| `sshift` (s) | s ≥ 256 → `MaxValue` if negative else `Zero`; else negative x → `~((~x) >> s)`, non-negative x → `x >> s` | E28, L01, L10 |
 | `signExtend(b)` | b ≥ 31 → `this` (index 31 is the identity by construction); else p = 8b+7, k = p/64; if bit p is set, set every bit above p, else clear them | E23, E24 |
 | `getByte(i)` | i ≥ 32 → `Zero`; else `(w_{3 − i/8} >>> (56 − 8·(i%8))) & 0xff` (index 0 = the MSB) | E25 |
 | `numberOfLeadingZeros` (new, S2) | first non-zero limb from w3 down: 64·(3−k) + `Long.numberOfLeadingZeros(w_k)`; zero → 256 | E31, L02 |
@@ -103,12 +109,16 @@ of w1..w3 non-zero, or `cmpU(w0, 256) >= 0`.
 | `apply(Long)` and the `Int`/`Byte`/`Long` implicits | `(n, s, s, s)` with `s = n >> 63`: sign extension | C06, P01, P02 |
 | `apply(Boolean)`, `bool2UInt256` | `One` or `Zero` | — |
 | `apply(BigInt)`, `toUInt256` | limb k = `n.bigInteger.shiftRight(64k).longValue()`, i.e. n mod 2²⁵⁶ | C05, P03 |
-| `apply(ByteString)`, `apply(Array[Byte])` | length > 32 → `IllegalArgumentException` (D3); else a big-endian fold, right-aligned; empty → `Zero` | C04, P04 |
+| `apply(ByteString)`, `apply(Array[Byte])` | length > 32 → `IllegalArgumentException` (D3), thrown by an explicit, non-inline `tooLong(n)` in the companion with today's exact message, `"requirement failed: Input byte array cannot be longer than " + Size + ": " + n` (RP-2, B-541 a); else a big-endian fold, right-aligned; empty → `Zero` | C04, P04 |
 | `toBigInt`, `uint256ToBigInt` | 32-byte big-endian magnitude → `new BigInteger(1, mag)` → `BigInt`; never negative | P05 |
-| `bytes` | 32 bytes, big-endian, from w3 down to w0 | C07, P06 |
+| `bytes` | 32 bytes, big-endian, from w3 down to w0, built per call into an `Array[Byte](32)` wrapped with `ByteString.fromArrayUnsafe` (the array is never retained; mithril C8) | C07, P06, P17 |
 | `toHexString` | `"0x"` + lowercase hex padded to an even length (0 → `"0x00"`) | C08, P08 |
 | `toHexQuantity` (new, S2) | `"0x"` + minimal lowercase hex (0 → `"0x0"`) | S0 trace goldens |
 | `toString` = `toSignedDecString`, `toDecString` | signed or unsigned decimal through `toBigInt` | C09, P09 |
+
+*(Added at RP-2, forge change 6f.)* `apply(BigInt)`, `toUInt256` and `apply(ByteString)` mask or accept leading zeros.
+They are not validators. No slice may move a wire, RLP or JSON value onto them, or replace a width or canonicality
+check with them. RP-3 and RP-4 list every new or moved such call site with its upstream bound.
 
 ---
 
@@ -124,23 +134,44 @@ Unary and ternary shapes follow the same pattern, and predicates return `Boolean
 | `UInt256` members | `(r0, r1, r2, r3) => new UInt256(r0, r1, r2, r3)` |
 | The word stack (S3) | `(r0, r1, r2, r3) => { words(d) = r0; words(d+1) = r1; words(d+2) = r2; words(d+3) = r3 }` |
 
-Covered: add, sub, mul (truncated), neg, not, and, or, xor, shl/shr/sar (s < 256, after the opcode's ≥ 256 guard),
-signExtend (b < 31), byte (i < 32), lt, gt, slt, sgt, eq, isZero, numberOfLeadingZeros, fillingAdd.
+Covered: add, sub, mul (truncated), neg, not, and, or, xor, shl/shr/sar (s < 256, after the shared ≥ 256 predicate,
+§1.4), signExtend (b < 31), byte (i < 32), lt, gt, slt, sgt, eq, isZero, numberOfLeadingZeros, fillingAdd.
+
+**Kernel-shape rules** *(mithril C5, RP-2)*. Kernels do not pass lambdas to other kernels. A continuation may not
+assign to a captured `var`, and kernels use no `boundary`, by-name argument or `for`. T033 records each member's
+`javap -c` bytecode length in §B (a note about the 325-bytecode inline threshold, not a gate).
 
 ### 2.2 Array kernels (the heavy operations)
 
 Shape: `def udivrem(src: Array[Long], uOff: Int, uLen: Int, vOff: Int, q: Array[Long], qOff: Int, r: Array[Long], rOff: Int, scratch: Array[Long]): Unit`
 and the members built on it: `div`, `mod`, `sdiv`, `smod`, `addmod`, `mulmod`, `exp`.
 
-Algorithm D state (R-3), all in `scratch`, which has a fixed size:
+Algorithm D state (R-3), all in `scratch`, an `Array[Long](UInt256Kernels.ScratchLimbs)` with `ScratchLimbs = 26`, at
+fixed offsets: `un` [0, 9), `vn` [9, 13), `qt` [13, 18), `prod` [18, 26). *(Rewritten at RP-2, 2026-12-01: forge
+change 1 and mithril C13. The table before it gave `qt` 5 limbs and said nothing of MULMOD's quotient width.)*
 
-| Region | Limbs | Content |
-|---|---|---|
-| `un` | 9 | dividend shifted left by s, plus one top limb (8 for MULMOD's product, + 1) |
-| `vn` | 4 | divisor shifted left by s |
-| `qt` | 5 | quotient limbs |
-| `prod` | 8 | MULMOD's 512-bit product (§3.1) |
-| `ckpt` | — | not here: the stack's checkpoint is separate (§5.4) |
+| Region | Offset | Limbs | Content |
+|---|---|---|---|
+| `un` | 0 | 9 | dividend shifted left by s, plus one top limb (8 for MULMOD's product, + 1) |
+| `vn` | 9 | 4 | divisor shifted left by s |
+| `qt` | 13 | 5 | quotient limbs, written only by `div` and `sdiv` (a 4-limb dividend gives at most 4). `mod`, `smod` and the reductions inside `addmod` and `mulmod` run remainder-only: each q̂ is used in D4–D6 and never stored, because an 8-limb dividend over a 1- to 3-limb modulus has 6 to 8 quotient digits |
+| `prod` | 18 | 8 | MULMOD's 512-bit product (§3.1); also ADDMOD's a′ [18, 22) and b′ [22, 26) (§3.2) |
+| `ckpt` | — | — | not here: the stack's checkpoint is separate (§5.4) |
+
+- The regions are the union of what the operations need; the per-operation maxima are lower (mulmod 8 + 9 + 4, div
+  5 + 4 + 4, mod 5 + 4).
+- **Remainder-only.** Quotient digits are stored only by `div` and `sdiv`. E17 (MaxValue · MaxValue mod 12) is the
+  8-by-1 case that would overrun a stored quotient.
+- Short division by a 1-limb divisor uses the 2-by-1 chain with no scratch. The divisor is normalised by s, and the
+  dividend limbs are shifted as they are read, with the s = 0 guard (L09).
+- `**` keeps its base and accumulator in `un` [0, 8) or in locals. ADDMOD's reductions are remainder-only like MULMOD's.
+- **The size is fixed.** If T034 needs more scratch, it stops: a larger layout is a data-model change that needs
+  beacon, forge and mithril to re-sign, and T029's budget is recomputed as 48 + 16 + 8 × limbs, never loosened by hand.
+  Today's budget: 48 + 224 (16 + 8 × 26) = 272 ≤ 288.
+- T029 references `ScratchLimbs`, never the literal 26, and asserts (i) exact-size runs over the worst-case shapes,
+  (ii) a garbage-prefilled scratch gives the same results as a fresh one, and (iii) the 272 ≤ 288 arithmetic.
+- *beacon proposed `qt` = 8 limbs (a 26-limb layout with no `prod` and a 5-limb `aux`). The main session took forge's
+  and mithril's remainder-only layout instead (RP-2 conflict 1); beacon accepted it at RP-2's re-sign, 2026-12-01.*
 
 The steps are D1 normalise, D2–D7 per quotient limb (estimate by 2-by-1 `divlu`, correct at most twice, multiply and
 subtract, add back on borrow), and D8 unnormalise the remainder. The fast paths are listed in R-3.
@@ -159,9 +190,11 @@ subtract, add back on borrow), and D8 unnormalise the remainder. The fast paths 
 ```text
 if N.isZero                 → Zero                                   (E18)
 prod[0..7] = a × b          (schoolbook 4×4: r_{i+j} += lo(a_i·b_j); r_{i+j+1} += mulHi(a_i, b_j); carries)
-if prod[4..7] == 0          → prod[0..3] mod N                        (Algorithm D, 4 by n)
-else                        → prod[0..7] mod N                        (Algorithm D, 8 by n)
+if prod[4..7] == 0          → prod[0..3] mod N                        (Algorithm D, 4 by n, remainder-only)
+else                        → prod[0..7] mod N                        (Algorithm D, 8 by n, remainder-only)
 ```
+
+Both reductions are remainder-only (§2.2): an 8-by-n reduction has up to 9 − n quotient digits, and none is stored.
 
 No limb of the product is dropped before the reduction. That is the property E17 discriminates
 (MaxValue·MaxValue mod 12 = 9; wrap-first gives 1).
@@ -177,15 +210,21 @@ if carry or s >= N          → s − N  (mod 2^256)                      exact:
 else                        → s
 ```
 
-E14 gives 1 and E15 gives 2, so a wrap-first implementation, which gives 0 and 1, fails both.
+E14 gives 1 and E15 gives 2, so a wrap-first implementation, which gives 0 and 1, fails both. L11 forces the carry
+branch: addmod(2²⁵⁶−2, 2²⁵⁶−2, 2²⁵⁶−1) = 2²⁵⁶−3 and addmod(2²⁵⁵, 2²⁵⁵, 2²⁵⁵+1) = 2²⁵⁵−1. The reductions of a and b
+are remainder-only (§2.2). a′ is written to `prod` [18, 22) and b′ to `prod` [22, 26), which ADDMOD otherwise
+leaves unused; an operand already below N is copied there unchanged. The sum, its carry and the final subtraction
+are in locals. The word stack uses the same offsets in its own scratch. *(RP-2 re-sign, forge and beacon, 2026-12-01.)*
 
 ## 4. The oracle (test tree only)
 
 `src/test/scala/com/chipprbots/ethereum/domain/oracle/BigIntUInt256.scala` is today's class verbatim, renamed. It is
-never on a main classpath. Its partial members are named exclusions in GT-2 (R-12):
-- `/` by zero throws;
-- `<<`, `>>` and `sshift` above 255;
-- `apply` of more than 32 bytes.
+never on a main classpath. Its partial members are handled by name in GT-2 (R-12):
+- `/` by zero throws (no case: D1);
+- `<<`, `>>` and `sshift` above 255: compared against the oracle wrapped with the EIP-145 guard ("s ≥ 256 → `Zero`,
+  or the sign fill for `sshift`; else oracle(s)"), on full-word shift generators. E29 and E30 are no longer exclusions
+  *(RP-2, beacon and forge)*;
+- `apply` of more than 32 bytes: "both throw".
 
 S4 adds a second oracle, `src/test/scala/com/chipprbots/ethereum/vm/oracle/ImmutableMemory.scala`: today's
 `vm/Memory.scala` verbatim, renamed. It is total on the operations the generator uses, so it has no exclusions.
@@ -235,8 +274,8 @@ It is never taken before Amsterdam or on ETC, as row F07 proves.
 
 ### 5.5 Per-frame cost
 
-One `Stack` object and a 64-long array (512 bytes) per frame. The heavy-kernel scratch (26 longs) and the checkpoint
-buffer (28 longs) are allocated lazily, on the first use in that frame.
+One `Stack` object and a 64-long array (512 bytes) per frame. The heavy-kernel scratch (`ScratchLimbs` = 26 longs,
+§2.2) and the checkpoint buffer (28 longs) are allocated lazily, on the first use in that frame.
 
 ## 6. Views: what opcodes, gas functions and tracers get
 
@@ -254,6 +293,11 @@ buffer (28 longs) are allocated lazily, on the first use in that frame.
 | CALL-family input (S4) | a read-only `view` of the caller's buffer; an owned copy only where retained (`InternalTransaction.data` under `traceInternalTransactions`, `onCallEnter` when tracing) | the duration of `vm.call` | no | M15, GT-3 |
 | `ProgramResult` | no stack | — | — | — |
 | Tests | `Stack.of(words*)` (bottom first, like today's `push(Seq)`), `snapshot()`, `toSeq` | — | — | the 15 migrated vm test files |
+
+*(RP-2 note, 2026-12-01, for RP-4 and RP-5.)* B-609 (b864d46f1c) added tracer reads that this table does not list yet:
+StructLogTracer reads `nextState.stack` on every step into a per-frame `FrameSnap` (a copy), and the callTracer reads
+CREATE2 initcode from memory in `onStepStart`, before the opcode is charged. RP-4 re-audits the stack reads (R-10 (d)'s
+line references are stale) and RP-5 the memory read; each adds its row here.
 
 ## 7. `ProgramState` (`vm/ProgramState.scala`)
 
@@ -331,11 +375,14 @@ final class Memory private (
 
 | IDs | Source | Level | Lands in |
 |---|---|---|---|
-| E01–E35, C01–C12 | GT-1 part A §5 | type (GT-2) | S1 |
+| E01–E35 (E10 split into E10a and E10b at RP-2), C01–C12 | GT-1 part A §5 | type (GT-2) | S1 |
 | O01–O15 | GT-1 part A §5, with FR-010's invariants | opcode | S0 |
 | F01–F07 | forge's plan review (C10, C12, C13, C15, C16, C17) | opcode, opcode table, ETC configs | S0 |
+| F08, F09 | forge's RP-2 review (change 2) | opcode, ETH Osaka and the ETC matrix | S0 level: green on today's tree; they land in S1's tests-first commit, because S0 has merged. F08 re-runs at S3 |
 | P01–P16 | GT-1 part B (forge), added before GT-2; numbered here | type, codec, domain | S0 (codec rows), S1 (type rows) |
+| P17–P23, P25 | GT-1 part B §11 (P17–P23), beacon's RP-2 review (P25); entered at RP-2 | codec, domain, opcode | P17, P23 and P25 at S0 level (in S1's tests-first commit, as F08); P18–P22 at S1 |
 | L01–L09 | this plan (limb boundaries) | type (GT-2) | S1 |
+| L10–L12 | the RP-2 reviews: L10 beacon, L11 and L12 forge | type (GT-2); L10 also opcode | S1 |
 | W01–W10 | this plan (word stack) | stack, opcode, tracer | S3 |
 | M01–M15 | this plan (mutable memory, FR-012); M15 and the ETC eras of M10/M13 from forge's re-check | memory, opcode, tracer, ETC configs | S4 (tests first) |
 
@@ -357,8 +404,26 @@ final class Memory private (
 | P12 | unsigned `compare` | 2²⁵⁵ > 2²⁵⁵ − 1 |
 | P13 | `Timestamp(−1L).toUInt256` | 2⁶⁴ − 1 |
 | P14 | `Address(UInt256)` | the last 20 bytes |
-| P15 | the memory-cost out-of-gas sentinel (formerly `MaxValue / 2`) | exactly the `BigInt` 2²⁵⁵ − 1: a value, printed as structLog `gasCost` (C9) |
+| P15 | the memory-cost out-of-gas sentinel (formerly `MaxValue / 2`) | exactly the `BigInt` 2²⁵⁵ − 1 (pinned at `calcMemCost`); since B-609 a halting step's structLog `gasCost` is 0, so the value is visible only as the out-of-gas decision (C9, F01, O07) *(RP-2, beacon and forge)* |
 | P16 | `WorldStateProxy.getBalance` round trip | identity |
+| P17 | SNAP slim-account integers: `bigIntToUnsignedByteArray(u)` through the implicit, for u ∈ {0, 1, 0x7f, 0x80, 0xff, 0x100, 2⁶⁴−1, 2⁶⁴, 2²⁵⁵, 2²⁵⁶−1} (SnapServer.scala:171–173). S0 level | equal to `u.bytes.dropWhile(_ == 0)`, the RLP string payload before its length prefix; zero → empty |
+| P18 | storage-trie key bytes, as a property over GT-2 words: `byteArrayBigIntSerializer.toBytes(u.toBigInt)` (dom/package.scala:19–21) | `== u.bytes` |
+| P19 | storage value bytes for u ≠ 0: `rlp.encode[BigInt](u.toBigInt)` (dom/package.scala:23–26) | `== rlp.encode(u.toRLPEncodable)` |
+| P20 | subtraction by masking: `Account(balance = b).increaseBalance(UInt256(−x)).balance` for b = 2²⁵⁶−1 and x ∈ {0, 1, 2²⁵⁵, b}; also balance = x for each x, and balance 2⁶⁴ with x = 1 (the borrow crosses limbs through the masked add) | b − x; 0; 2⁶⁴ − 1 |
+| P21 | `Account` decode of nonce and balance strings of length 0, 1 (0x00), 31, 32 and 33 (0x01 lead) (Account.scala:49–50) | the value mod 2²⁵⁶; **never throws**. *This pins today's lenient decode. geth's RLP decoder rejects a uint256 with a leading zero or more than 32 bytes; whether SNAP and state decoding should too is a herald/vault item outside 021 (spec, Routed outside 021)* |
+| P22 | `Address(BigInt)` of 2¹⁶⁰ + a and −1; `Address(−1L)` | a; 0xff×20; 0xff×20 |
+| P23 | header words on ETC configs, in `EtcOpCodeEdgeRowsSpec`: NUMBER, GASLIMIT, DIFFICULTY and CHAINID (61, 63) at Mordor and mainnet magnitudes; BASEFEE at the Olympia test block. S0 level | exact |
+| P24 | reserved for the H1 fix (part B §11) | not a 021 row |
+| P25 | the ETH sibling of P23, in `OpCodeEdgeRowsSpec` (beacon, RP-2): CHAINID at 1, 11155111, 560048 and 7091047534; SLOTNUM with the field absent and at 2⁶³ and 2⁶⁴−1; BASEFEE and BLOBBASEFEE at large values. S0 level | exact; SLOTNUM does not sign-extend |
+
+**E rows amended at RP-2** (part A's E10 had its fourth pair transposed; erratum in part A §5):
+
+| ID | Case | Expected |
+|---|---|---|
+| E10a | (−2²⁵⁵) sdiv (2²⁵⁵−1) | −1 (truncation toward zero) |
+| E10b | (2²⁵⁵−1) sdiv (−2²⁵⁵) | 0 |
+
+E10's other three pairs keep the ID E10: (−2²⁵⁵) sdiv 1 = −2²⁵⁵, (−2²⁵⁵) sdiv (−2²⁵⁵) = 1, 1 sdiv (−2²⁵⁵) = 0.
 
 **S0 codec goldens** (forge S2; the bytes are written as literals in the test, captured from the pre-swap tree and
 cross-checked against an independent source where one exists):
@@ -382,6 +447,8 @@ cross-checked against an independent source where one exists):
 | F05 | the Olympia opcodes on the ETC table, at the Olympia (test) block: MCOPY (O06's vectors), CLZ at 0, 1, 2⁶⁴ and MaxValue, BASEFEE, TLOAD and TSTORE with keys 2²⁵⁵ and MaxValue | results and gas as today (C15) |
 | F06 | **opcode-table golden**: for each ETC fork (`forBlock` at each boundary block, Olympia at a test block) and each ETH fork, the list of (byte, name, delta, alpha, constant gas) | byte-identical from S0 through S4: forge S5 has a test (C17) |
 | F07 | "before Amsterdam every instruction's state-gas delta is zero" (`OpCodeContractSpec`), extended to the ETC (config, block) matrix of C14 | zero everywhere on ETC, so the EIP-8037 checkpoint is provably never taken on ETC (C16) |
+| F08 | *(forge, RP-2.)* The SHL, SHR and SAR **opcodes** on ETH Osaka and on every `EtcForkMatrix` era from Agharta on: the shift set {256, 257, 2³¹, 2³²−1, 2³², 2⁶³, 2⁶⁴, 2⁶⁴+1, 2¹²⁸+1, 2¹⁹²+1, 2²⁵⁵, 2²⁵⁵+1, MaxValue} × values {0, 1, 2²⁵⁵−1, 2²⁵⁵, x0, MaxValue}; plus a generated property over `wordGen` × `wordGen` (≥ 10⁴ fast, ≥ 10⁷ full) | the model "s ≥ 256 → 0, or the sign fill for SAR; else the oracle member". It implements D2's "opcode wrappers on every shift"; green on today's tree, re-run at S3 |
+| F09 | *(forge, RP-2.)* EXP's charged gas over `EtcForkMatrix.eras`, for exponents {0, 1, 255, 256, 2⁶⁴−1, 2⁶⁴, 2¹²⁸, 2¹⁹², MaxValue} | G_exp + G_expbyte·byteSize, at 10 per byte in the Frontier and Homestead eras and 50 from PostEip150 on |
 
 **L rows** (limb boundaries, new):
 
@@ -396,6 +463,9 @@ cross-checked against an independent source where one exists):
 | L07 | Algorithm D add-back (D6): dividend [0, 0, 2⁶³, 2⁶³−1], divisor [1, 0, 2⁶³] (little-endian), and neighbours | D6 reached (scoverage) |
 | L08 | Algorithm D double correction (D3 test true twice) | D3 |
 | L09 | divisors with a top bit already set (normalisation shift 0), with one to four limbs | the `>>> 64` trap in D1 |
+| L10 | *(beacon, RP-2.)* SHL, SHR and SAR at **member and opcode level**, over the shift set {256, 257, 2³¹, 2³²−1, 2³², 2⁶³, 2⁶⁴, 2⁶⁴+1, 2¹²⁸+1, 2¹⁹²+1, 2²⁵⁵, 2²⁵⁵+1, MaxValue}, on non-negative and negative values | `Zero`, or `MaxValue` for SAR of a negative value (EIP-145); a guard that tests only w0 fails at 2⁶⁴+1 |
+| L11 | *(forge, RP-2.)* ADDMOD's carry branch (§3.2): addmod(2²⁵⁶−2, 2²⁵⁶−2, 2²⁵⁶−1); addmod(2²⁵⁵, 2²⁵⁵, 2²⁵⁵+1) | 2²⁵⁶−3; 2²⁵⁵−1 |
+| L12 | *(forge, RP-2.)* a D3 case whose r̂ overflows 2⁶⁴ after the first correction, constructed and checked with the same base-2⁶⁴ `divmnu` model as L07 and L08 | D3's stop at r̂ ≥ 2⁶⁴ (scoverage proof at T039) |
 
 **W rows** (word stack, S3):
 

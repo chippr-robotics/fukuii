@@ -15,10 +15,11 @@ case class StructLog(
     gas: BigInt,
     gasCost: BigInt,
     depth: Int,
-    stack: Seq[BigInt],
+    stack: Seq[UInt256],
     memory: Option[Seq[String]],
     storage: Option[Map[String, String]],
-    error: Option[String]
+    error: Option[String],
+    returnData: Option[ByteString] = None
 )
 
 /** Collects opcode-by-opcode execution trace in go-ethereum structLog format.
@@ -34,11 +35,14 @@ case class StructLog(
   *   include storage diff per step (expensive)
   * @param limit
   *   maximum number of steps to capture (0 = unlimited)
+  * @param enableReturnData
+  *   include the frame's return data buffer (the output of its latest subcall) at each step where it is not empty
   */
 class StructLogTracer(
     enableMemory: Boolean = false,
     enableStorage: Boolean = false,
-    limit: Int = 0
+    limit: Int = 0,
+    enableReturnData: Boolean = false
 ) extends ExecutionTracer:
   private val steps = scala.collection.mutable.ArrayBuffer[StructLog]()
   private var _gas: BigInt = 0
@@ -56,23 +60,61 @@ class StructLogTracer(
       opCode: OpCode,
       state: ProgramState[W, S]
   ): Unit =
-    if limit > 0 && steps.size >= limit then open.push((-1, Array(BigInt(0))))
+    // A frame with no code runs nothing: go-ethereum's interpreter returns before its loop, so it logs no step. (The
+    // implicit STOP at the end of code a frame does run is a step.)
+    if state.program.length == 0 || full then open.push((-1, Array(BigInt(0))))
     else
       open.push((steps.size, Array(BigInt(0))))
-      steps += StructLog(
-        pc = state.pc,
-        op = opCode.toString,
-        gas = state.gas,
-        gasCost = 0,
-        depth = state.env.callDepth + 1, // go-ethereum uses 1-based depth
-        // go-ethereum's structLog stack is bottom-first (oldest push first). Stack.toSeq is
-        // top-first (see Stack.scala: toSeq = underlying.reverse), so it must be reversed here
-        // to avoid a schema-valid-but-wrong-order response.
-        stack = state.stack.toSeq.reverse.map(_.toBigInt),
-        memory = memorySnapshot(state),
-        storage = None,
-        error = None
+      steps += stepAt(state, opName(opCode), error = None)
+
+  /** The step an undefined opcode halts: go-ethereum's `OnOpcode` for its `opUndefined` slot (pc, the gas before it,
+    * cost 0, the stack, memory and return data), then `OnFault`, which sets the error (`ErrInvalidOpCode`, "invalid
+    * opcode: " + `OpCode.String()`) and leaves the costs 0 (eth/tracers/logger/logger.go `updateCachedFault`). `op` is
+    * `OpCode.String()` too: the name the byte has in any fork ("BLOBHASH" for 0x49 on ETC), else "opcode 0x.. not
+    * defined". Not an SLOAD or SSTORE, so no storage. Which bytes reach here is the fork's table's choice (`exec`'s
+    * undefined arm), not the error text's (B-690).
+    */
+  override def onUndefinedOpcode[W <: WorldStateProxy[W, S], S <: Storage[S]](
+      code: Byte,
+      state: ProgramState[W, S]
+  ): Unit =
+    if !full then
+      steps += stepAt(
+        state,
+        ProgramErrorText.opCodeName(code),
+        Some(ProgramErrorText.vmErrorMessage(InvalidOpCode(code)))
       )
+
+  private def full: Boolean = limit > 0 && steps.size >= limit
+
+  /** A step as its opcode starts: what it costs and what storage it shows are known when it completes (`onStep`). */
+  private def stepAt[W <: WorldStateProxy[W, S], S <: Storage[S]](
+      state: ProgramState[W, S],
+      op: String,
+      error: Option[String]
+  ): StructLog =
+    StructLog(
+      pc = state.pc,
+      op = op,
+      gas = state.gas,
+      gasCost = 0,
+      depth = state.env.callDepth + 1, // go-ethereum uses 1-based depth
+      // go-ethereum's structLog stack is bottom-first (oldest push first). Stack.toSeq is
+      // top-first (see Stack.scala: toSeq = underlying.reverse), so it must be reversed here
+      // to avoid a schema-valid-but-wrong-order response.
+      stack = state.stack.toSeq.reverse,
+      memory = memorySnapshot(state),
+      storage = None,
+      error = error,
+      returnData = Option.when(enableReturnData && state.returnData.nonEmpty)(state.returnData)
+    )
+
+  /** The name the step carries: the mnemonic of the EIP that defines the opcode (execution-apis StructLog `op`), where
+    * fukuii's differs.
+    */
+  private def opName(opCode: OpCode): String = opCode match
+    case SHA3 => "KECCAK256"
+    case _    => opCode.toString
 
   override def onCallEnter(
       opCode: String,
@@ -96,10 +138,13 @@ class StructLogTracer(
     if open.nonEmpty then
       val (index, handedBack) = open.pop()
       if index >= 0 then
+        // The step whose opcode halts its frame exceptionally carries the error, costs nothing and records no storage
+        // (execution-apis opcode-tracer.yaml StructLog). A REVERT completes: it has its cost and no error.
+        val halted = nextState.error.filterNot(_ == RevertOccurs)
         steps(index) = steps(index).copy(
-          gasCost = gasCost(opCode, prevState, nextState, handedBack(0)),
-          storage = storageSnapshot(opCode, prevState, nextState),
-          error = nextState.error.map(ProgramErrorText.vmErrorMessage)
+          gasCost = if halted.isDefined then BigInt(0) else gasCost(opCode, prevState, nextState, handedBack(0)),
+          storage = if halted.isDefined then None else storageSnapshot(opCode, prevState, nextState),
+          error = halted.map(ProgramErrorText.vmErrorMessage)
         )
 
   /** The op's cost as go-ethereum's interpreter passes it to the tracer: its constant and dynamic gas, charged before
@@ -132,6 +177,7 @@ class StructLogTracer(
   ): Option[Seq[String]] =
     if enableMemory then
       val mem = state.memory
+      // geth's `memory` is omitted while the memory is empty
       if mem.size > 0 then
         val words = (0 until mem.size by 32).map { offset =>
           val word = mem.load(UInt256(offset), UInt256(32))._1
@@ -141,8 +187,12 @@ class StructLogTracer(
           "0x" + word.toArray.map("%02x".format(_)).mkString
         }
         Some(words.toSeq)
-      else Some(Seq.empty)
+      else None
     else None
+
+  // What each contract's SLOAD and SSTORE steps have touched so far in the transaction (slot to value, as written or
+  // read), which every such step shows whole: go-ethereum's `l.storage[contractAddr]`, copied into the step.
+  private val touched = scala.collection.mutable.Map[com.chipprbots.ethereum.domain.Address, Map[String, String]]()
 
   private def storageSnapshot[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
@@ -150,20 +200,22 @@ class StructLogTracer(
       nextState: ProgramState[W, S]
   ): Option[Map[String, String]] =
     if enableStorage then
-      opCode match
+      // go-ethereum's JSON writes each slot and value as `common.Hash.Hex()`, 0x and 64 hex digits
+      // (eth/tracers/logger/logger.go toLegacyJSON: `storage[i.Hex()] = storageValue.Hex()`). The bare `%x` is the
+      // streaming text writer's (`writeSnapshot`), which no debug_trace* method returns (B-617).
+      def word(v: BigInt): String = "0x" + v.toString(16).reverse.padTo(64, '0').reverse
+      val entry: Option[(String, String)] = opCode match
         case SLOAD if prevState.stack.size >= 1 =>
-          val slot = prevState.stack.toSeq.head.toBigInt
-          val value = nextState.stack.toSeq.head.toBigInt
-          val k = "0x" + slot.toString(16).reverse.padTo(64, '0').reverse
-          val v = "0x" + value.toString(16).reverse.padTo(64, '0').reverse
-          Some(Map(k -> v))
+          Some(word(prevState.stack.toSeq.head.toBigInt) -> word(nextState.stack.toSeq.head.toBigInt))
         case SSTORE if prevState.stack.size >= 2 =>
-          val slot = prevState.stack.toSeq(0).toBigInt
-          val value = prevState.stack.toSeq(1).toBigInt
-          val k = "0x" + slot.toString(16).reverse.padTo(64, '0').reverse
-          val v = "0x" + value.toString(16).reverse.padTo(64, '0').reverse
-          Some(Map(k -> v))
+          Some(word(prevState.stack.toSeq(0).toBigInt) -> word(prevState.stack.toSeq(1).toBigInt))
         case _ => None
+      entry.map { kv =>
+        val contract = prevState.env.ownerAddr
+        val snapshot = touched.getOrElse(contract, Map.empty[String, String]) + kv
+        touched(contract) = snapshot
+        snapshot
+      }
     else None
 
   /** Populates the tx-level result fields. Fired once after the top-level transaction returns — see
@@ -173,7 +225,8 @@ class StructLogTracer(
     */
   override def onTxEnd(gasUsed: BigInt, output: ByteString, error: Option[String]): Unit =
     _gas = gasUsed
-    _returnValue = output
+    // go-ethereum's `Return()` is nothing after any failure but a revert, whose data it reports as the return value
+    _returnValue = if error.forall(_.contains("execution reverted")) then output else ByteString.empty
     _failed = error.isDefined
 
   def getSteps: Seq[StructLog] = steps.toSeq
@@ -204,11 +257,13 @@ class StructLogTracer(
       obj = obj ~ ("storage" -> JObject(st.toList.map { case (k, v) => JField(k, JString(v)) }))
     )
     log.error.foreach(e => obj = obj ~ ("error" -> JString(e)))
+    log.returnData.foreach(rd => obj = obj ~ ("returnData" -> encodeHexBytes(rd)))
 
     obj
 
-  private def encodeHex(value: BigInt): JString =
-    JString("0x" + value.toString(16))
+  // go-ethereum's `hexutil.U256` (`Hex()`): 0x and the shortest hex, "0x0" for zero
+  private def encodeHex(value: UInt256): JString =
+    JString("0x" + value.toBigInt.toString(16))
 
   private def encodeHexBytes(bs: ByteString): JString =
     if bs.isEmpty then JString("0x")

@@ -321,6 +321,8 @@ class DiscoveryCpuBudgetSpec extends AnyFlatSpec with Matchers:
     override def addNode(node: ENode): IO[Unit] = IO.unit
     override def removeNode(nodeId: ENode.Id): IO[Unit] = IO.unit
     override def updateExternalAddress(ip: InetAddress): IO[Unit] = IO.unit
+    override def updateLocalAttrs(attrs: (scodec.bits.ByteVector, scodec.bits.ByteVector)*): IO[Boolean] =
+      IO.pure(false)
     override def getLocalNode: IO[ENode] = IO.raiseError(new UnsupportedOperationException)
     override def getClosestNodes(target: ENode.Id): IO[Seq[ENode]] = IO.pure(Nil)
     override def getRandomNodes: IO[Set[ENode]] = lookup

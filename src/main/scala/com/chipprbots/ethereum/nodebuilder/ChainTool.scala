@@ -2,10 +2,20 @@ package com.chipprbots.ethereum.nodebuilder
 
 import java.nio.file.Paths
 
+import org.apache.pekko.actor.typed.ActorRef
+import org.apache.pekko.actor.typed.scaladsl.Behaviors
+import org.apache.pekko.actor.typed.scaladsl.adapter.*
+
+import scala.concurrent.Await
+import scala.concurrent.duration.*
+import scala.util.Failure
+import scala.util.Success
 import scala.util.Try
 import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.blockchain.data.ChainExporter
+import com.chipprbots.ethereum.network.PeerManagerActor
+import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.utils.InstanceConfig
 import com.chipprbots.ethereum.utils.Logger
 
@@ -19,9 +29,10 @@ import com.chipprbots.ethereum.utils.Logger
   *
   * The files are [[com.chipprbots.ethereum.blockchain.data.ChainFile]]s: interchangeable with geth's. What runs: the
   * database, genesis loading, validation and execution, and the actor system a [[StdNode]] builds on construction (with
-  * the idle blockchain-host, peer-manager-facade and pending-transaction actors it spawns). What does not: no port is
-  * bound and no connection made — no P2P server, discovery, peer dialling, JSON-RPC, Engine API, sync or mining. If a
-  * node is running on the same datadir, RocksDB's lock makes the command fail at once, saying so.
+  * the idle blockchain-host, network-peer-manager and pending-transaction actors it spawns; the peer manager and the
+  * discovery manager are inert stand-ins, B-620). What does not: no port is bound and no connection made — no P2P
+  * server, discovery, peer dialling, JSON-RPC, Engine API, sync or mining. If a node is running on the same datadir,
+  * RocksDB's lock makes the command fail at once, saying so.
   */
 object ChainTool extends Logger:
 
@@ -107,15 +118,59 @@ object ChainTool extends Logger:
   private[nodebuilder] def isLockError(t: Throwable): Boolean =
     t.isInstanceOf[org.rocksdb.RocksDBException] && Option(t.getMessage).exists(_.contains("lock file"))
 
+  /** How long the tool waits for its idle actors to stop before it closes the database anyway. */
+  private[nodebuilder] val ActorSystemWait: FiniteDuration = 30.seconds
+
   /** A [[StdNode]] whose services are never started: only storage, genesis loading, validation and execution are
-    * touched. Shutdown closes the database and nothing else, so the JVM hook cannot start (and then stop) the
-    * networking components a full node's shutdown reaches for.
+    * touched. Every way out of it, [[shutdown]], the JVM hook's [[shutdownOnExit]] and the store-failure exit's
+    * [[stopForExit]], runs [[close]] and nothing else: the actor system the node built on construction is stopped, and
+    * then the database is closed.
+    *
+    * None of them may reach [[StdNode]]'s own stop (B-620): its steps are a running node's (discovery, the Engine API,
+    * the IPC server, the actor system, a database close with no budget). After an export on v0.13.30 that stop ran from
+    * the JVM hook, because B-426 moved the hook from `shutdown` to `shutdownOnExit` and this class did not override it,
+    * and it ran once the tool had closed the database: discovery logged errors on the closed RocksDB, the actor system,
+    * the IPC server and the second database close overran or failed, and the exit took 123 s.
     */
-  final private class ChainToolNode(config: InstanceConfig) extends StdNode(config):
+  private[nodebuilder] class ChainToolNode(config: InstanceConfig) extends StdNode(config):
+    // StdNode's strict `blockchainHost` reaches the peer manager, and the peer manager the discovery manager, so a
+    // StdNode spawns both as it is constructed, the tool included (B-620): discovery then reads the known-nodes store
+    // and holds the means to start UDP discovery and the DNS walk, and the peer manager those to dial. Only
+    // `StdNode.start()` sets them going, and the tool never calls it; it gets actors that ignore every message instead,
+    // so nothing network-facing exists in it at all.
+    override lazy val peerDiscoveryManagerTyped: ActorRef[PeerDiscoveryManager.Command] =
+      classicSystem.spawn(Behaviors.ignore[PeerDiscoveryManager.Command], ChainToolNode.NoDiscovery)
+    override lazy val peerManager: ActorRef[PeerManagerActor.Command] =
+      classicSystem.spawn(Behaviors.ignore[PeerManagerActor.Command], ChainToolNode.NoPeerManager)
+
     @volatile private var closed = false
-    override def shutdown: () => Unit = () =>
+    @volatile private var closedCleanly = false
+
+    override def shutdown: () => Unit = () => close()
+    override def shutdownOnExit(): Unit = close()
+    override def stopForExit(): Boolean =
+      close()
+      closedCleanly
+
+    /** Stops the actor system, then closes the database; once, whichever caller comes first. */
+    private[nodebuilder] def close(): Unit =
       synchronized {
         if !closed then
           closed = true
-          Try(storagesInstance.dataSource.close()).failed.foreach(e => log.warn("Error closing the database", e))
+          val actorsStopped = Try(Await.ready(classicSystem.terminate(), ActorSystemWait)) match
+            case Success(_) => true
+            case Failure(e) =>
+              log.warn(s"The actor system did not stop within $ActorSystemWait; closing the database anyway", e)
+              false
+          val dbClosed = Try(storagesInstance.dataSource.close()) match
+            case Success(_) => true
+            case Failure(e) =>
+              log.warn("Error closing the database", e)
+              false
+          closedCleanly = actorsStopped && dbClosed
       }
+
+  private[nodebuilder] object ChainToolNode:
+    /** The names of the inert stand-ins for the discovery manager and the peer manager. */
+    val NoDiscovery = "chain-tool-no-discovery"
+    val NoPeerManager = "chain-tool-no-peer-manager"

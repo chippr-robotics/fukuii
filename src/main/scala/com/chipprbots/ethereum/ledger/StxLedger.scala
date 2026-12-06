@@ -26,6 +26,7 @@ import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.CodeStoreOutOfGas
@@ -113,7 +114,8 @@ class StxLedger(
       tracer: Option[ExecutionTracer]
   ): TxResult =
     val result = runSimulated(stx, blockHeader, world, tracer)
-    val totalGasToRefund = blockPreparator.calcTotalGasToRefund(stx.tx, result, blockHeader.number.value)
+    val totalGasToRefund =
+      blockPreparator.calcTotalGasToRefund(stx.tx, result, blockHeader.number.value, blockHeader.unixTimestamp)
 
     TxResult(
       result.world,
@@ -173,7 +175,8 @@ class StxLedger(
     val worldForTx = blockPreparator.updateSenderAccountBeforeExecution(tx, senderAddress, world2)
     tracer.onTxStart(senderAddress, tx.tx.receivingAddress, tx.tx.gasLimit.value, tx.tx.value, tx.tx.payload)
     val result = blockPreparator.runVMWithTracer(tx, senderAddress, blockHeader, worldForTx, tracer)
-    val totalGasToRefund = blockPreparator.calcTotalGasToRefund(tx, result, blockHeader.number.value)
+    val totalGasToRefund =
+      blockPreparator.calcTotalGasToRefund(tx, result, blockHeader.number.value, blockHeader.unixTimestamp)
     val gasUsed = tx.tx.gasLimit.value - totalGasToRefund
     tracer.onTxEnd(
       gasUsed,
@@ -195,11 +198,11 @@ class StxLedger(
     *   all transactions in the block with recovered sender addresses Every block, on every fork and both chains, starts
     *   from the parent's state with the block's preamble applied, by the code block import runs
     *   ([[BlockExecution.applyBlockPreamble]]): the DAO fork block's drain, then EIP-4788 and EIP-2935 (direct storage
-    *   writes before Amsterdam for the canonical contracts, system calls otherwise and from Amsterdam; ETC runs
-    *   EIP-2935 the same way from Olympia, and nothing where the contract has no code, B-528). Before B-180 only an
-    *   Amsterdam replay ran it, so a traced transaction of a Cancun, Prague or Osaka block, of ETH's DAO fork block or
-    *   of an ETC Olympia block saw the parent's beacon-root and history slots (and balances), not the block's. ETC
-    *   declares no DAO refund contract, so on ETC the drain moves nothing.
+    *   writes before Amsterdam for the canonical contracts, system calls otherwise and from Amsterdam; ETC ran EIP-2935
+    *   the same way under the retired Olympia bundle until T042, and nothing where the contract has no code, B-528).
+    *   Before B-180 only an Amsterdam replay ran it, so a traced transaction of a Cancun, Prague or Osaka block, of
+    *   ETH's DAO fork block or of an ETC Olympia-bundle block saw the parent's beacon-root and history slots (and
+    *   balances), not the block's. ETC declares no DAO refund contract, so on ETC the drain moves nothing.
     *
     * @param txIndex
     *   index of the target transaction (0-based); 0 gives the parent's state with the block's preamble applied
@@ -225,7 +228,8 @@ class StxLedger(
         getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
         accountStartNonce = blockchainConfig.accountStartNonce,
         stateRootHash = parentHeader.stateRoot.value,
-        noEmptyAccounts = EvmConfig.forBlock(blockHeader.number.value, blockchainConfig).noEmptyAccounts,
+        noEmptyAccounts =
+          EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).noEmptyAccounts,
         ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
       )
       val afterPreamble =
@@ -244,7 +248,8 @@ class StxLedger(
         getBlockHashByNumber = AncestorBlockHashes.forBlock(blockHeader, blockchainReader),
         accountStartNonce = blockchainConfig.accountStartNonce,
         stateRootHash = parentHeader.stateRoot.value,
-        noEmptyAccounts = EvmConfig.forBlock(blockHeader.number.value, blockchainConfig).noEmptyAccounts,
+        noEmptyAccounts =
+          EvmConfig.forBlock(blockHeader.number.value, blockHeader.unixTimestamp, blockchainConfig).noEmptyAccounts,
         ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
       )
       val afterPreamble =
@@ -274,7 +279,8 @@ class StxLedger(
       getBlockHashByNumber = (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       accountStartNonce = blockchainConfig.accountStartNonce,
       stateRootHash = stateOf.stateRoot.value,
-      noEmptyAccounts = EvmConfig.forBlock(executing.number.value, blockchainConfig).noEmptyAccounts,
+      noEmptyAccounts =
+        EvmConfig.forBlock(executing.number.value, executing.unixTimestamp, blockchainConfig).noEmptyAccounts,
       ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
     )
 
@@ -457,7 +463,13 @@ class StxLedger(
   ): BigInt =
     val withRefund = BlockPreparator.addAuthorizationRefund(result, authRefund)
     stx.tx.tx.gasLimit.value -
-      blockPreparator.totalGasToRefundWithAuthorizations(stx.tx, withRefund, authRefund, blockHeader.number.value)
+      blockPreparator.totalGasToRefundWithAuthorizations(
+        stx.tx,
+        withRefund,
+        authRefund,
+        blockHeader.number.value,
+        blockHeader.unixTimestamp
+      )
 
   /** go-ethereum `StateTransition.preCheck` (London fee checks, blob checks, set-code checks), `buyGas`'s balance check
     * and `execute`'s intrinsic-gas, EIP-7623 floor and top-frame transfer checks, with nonce and EOA checks skipped as
@@ -508,7 +520,7 @@ class StxLedger(
       // the blob and set-code checks, as geth orders them. The message is the access list / blob / set-code message
       // carried by the synthetic transaction, whose type CallTxBuilder chose from the fields the caller gave.
       _ <-
-        val active = TxTypeGate.activeTypes(blockHeader)
+        val active = TxTypeGate.activeTypes(ForkPoint.of(blockHeader))
         val unsupported: Option[String] = tx match
           case _: TransactionWithAccessList if !active.contains(Transaction.Type01) => Some("access list tx")
           case _: BlobTransaction if !active.contains(Transaction.Type03)           => Some("blob tx")
@@ -579,9 +591,8 @@ class StxLedger(
           else Right(())
     yield ()
 
-  /** The calldata floor of `stx` where it is a validity rule (EIP-7623 from Prague / ETC Olympia, EIP-7976 at
-    * Amsterdam), else `None`. go-ethereum's `ExecutionResult.UsedGas` is never below it, which eth_createAccessList
-    * reports.
+  /** The calldata floor of `stx` where it is a validity rule (EIP-7623 from Prague, EIP-7976 at Amsterdam; no ETC
+    * fork), else `None`. go-ethereum's `ExecutionResult.UsedGas` is never below it, which eth_createAccessList reports.
     */
   def callFloorGas(stx: SignedTransactionWithSender, blockHeader: BlockHeader): Option[BigInt] =
     intrinsicAndFloor(stx, blockHeader)._2
@@ -627,7 +638,7 @@ class StxLedger(
     * config, the same functions and the same activation predicate, so the estimate and the rule cannot disagree.
     *   - Amsterdam: EIP-7976's floor, 64 gas per calldata byte plus EIP-7981's access-list data cost, on EIP-2780's
     *     base.
-    *   - Otherwise wherever [[BlockPreparator.eip7623Active]] holds (ETH Prague and Osaka, ETC Olympia): EIP-7623's
+    *   - Otherwise wherever [[BlockPreparator.eip7623Active]] holds (ETH Prague and Osaka; no ETC fork): EIP-7623's
     *     `21,000 + 10 * tokens`.
     *
     * The floor is charged after execution, not by the VM. The VM succeeds as soon as the intrinsic cost is covered, so
@@ -635,8 +646,8 @@ class StxLedger(
     * a zero-value call carrying 1,000 non-zero bytes on Prague (floor 61,000), 31,000 at Amsterdam (floor 79,000). At
     * Amsterdam 21,000 was also too high a start: EIP-2780 makes a self-transfer valid at 12,000.
     *
-    * Everywhere else (ETH before Prague, ETC before Olympia) the start is `G_transaction`, 21,000, exactly as before:
-    * gas below the rest of the intrinsic cost fails in the VM, so the search climbs past it.
+    * Everywhere else (ETH before Prague, every ETC block) the start is `G_transaction`, 21,000, exactly as before: gas
+    * below the rest of the intrinsic cost fails in the VM, so the search climbs past it.
     *
     * A transaction whose bound exceeds the gas cap is answered with the cap, as one that fails at every limit always
     * was. At Amsterdam a bound above TX_MAX_GAS_LIMIT (2^24) cannot be valid at any gas limit; the search answers the
@@ -647,7 +658,7 @@ class StxLedger(
     val timestamp = blockHeader.unixTimestamp
     val floorIsValidityRule =
       blockchainConfig.isAmsterdamTimestamp(timestamp) || BlockPreparator.eip7623Active(number, timestamp)
-    if !floorIsValidityRule then EvmConfig.forBlock(number, blockchainConfig).feeSchedule.G_transaction
+    if !floorIsValidityRule then EvmConfig.forBlock(number, timestamp, blockchainConfig).feeSchedule.G_transaction
     else
       val tx = stx.tx.tx
       val sender = stx.senderAddress
@@ -666,7 +677,7 @@ class StxLedger(
         sender
       )
       val floor =
-        if config.amsterdamEnabled then
+        if config.eip7976Enabled then
           config.calcAmsterdamCalldataFloorGas(tx.payload, accessList, tx.receivingAddress, UInt256(tx.value), sender)
         else
           BlockPreparator.calcFloorDataGas(
@@ -678,7 +689,7 @@ class StxLedger(
 object StxLedger:
 
   /** The intrinsic gas of `tx` sent by `sender` in `blockHeader`'s block and, where a calldata floor is a validity rule
-    * (EIP-7623 from Prague / ETC Olympia, EIP-7976 at Amsterdam), the floor; the same functions `estimationLowerBound`
+    * (EIP-7623 from Prague, EIP-7976 at Amsterdam; no ETC fork), the floor; the same functions `estimationLowerBound`
     * and the validator use. eth_simulateV1's pre-check reads it too, so that it refuses what the message-call pre-check
     * refuses (B-161).
     */
@@ -702,7 +713,7 @@ object StxLedger:
       sender
     )
     val floor =
-      if config.amsterdamEnabled then
+      if config.eip7976Enabled then
         Some(
           config.calcAmsterdamCalldataFloorGas(tx.payload, accessList, tx.receivingAddress, UInt256(tx.value), sender)
         )

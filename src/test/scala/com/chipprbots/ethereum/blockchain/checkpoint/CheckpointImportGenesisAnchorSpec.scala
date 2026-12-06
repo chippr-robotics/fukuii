@@ -183,6 +183,27 @@ class CheckpointImportGenesisAnchorSpec extends AnyWordSpec with Matchers with E
       }
     }
 
+    // spec 018 T334 (C9a PR4, d1a): with pivot, (C + 1, anchored on C's hash) is in the import's one synced write
+    // with the anchor; a refused import writes none of it
+    "record pivot's history cutoff in the synced write that anchors the state, and nothing of it on a refusal" taggedAs UnitTest in {
+      val d = fresh()
+      d.appState.setHistoryPolicy(com.chipprbots.ethereum.db.storage.history.HistoryPolicy.Pivot)
+      d.importBytes(bytesA, trustA).value
+      val cutoff =
+        com.chipprbots.ethereum.db.storage.history
+          .HistoryCutoff(tipA.number.value + 1, tipA.hash.value, anchored = true)
+      d.appState.getHistoryCutoff() shouldBe Some(cutoff)
+      val recordedIn = indexOfWrite(d)(writing(put(Keys.HistoryCutoff)))
+      recordedIn should be >= 0
+      d.source.writes(recordedIn)._1 shouldBe "sync"
+      d.source.writes(recordedIn)._2 should contain(put(Keys.SnapSyncDone))
+
+      val refused = fresh()
+      refused.appState.setHistoryPolicy(com.chipprbots.ethereum.db.storage.history.HistoryPolicy.Pivot)
+      refused.importBytes(bytesA, trustA.copy(chainId = 62)).isLeft shouldBe true
+      refused.appState.getHistoryCutoff() shouldBe None
+    }
+
     "import golden B, chain id wider than 32 bits, onto the layout the same way" taggedAs UnitTest in {
       val (chainB, tipB) = streamBChain()
       val d = new Datadir(new Faulty, chainB.reader.genesisHeader)

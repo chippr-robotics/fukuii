@@ -27,6 +27,104 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     if dir.isDirectory then dir.listFiles().foreach(deleteDirectory)
     dir.delete()
 
+  /** A loadable custom chain file (the customnet conf below); `+ london-block-number` makes it refuse to load (an ETC
+    * chain may not set ETH's London key, spec 032).
+    */
+  private val loadableChain: String = """
+      {
+        network-id = 9999
+        chain-id = "0x270f"
+        frontier-block-number = "0"
+        homestead-block-number = "0"
+        eip106-block-number = "1000000000000000000"
+        eip150-block-number = "0"
+        eip155-block-number = "0"
+        eip160-block-number = "0"
+        eip161-block-number = "0"
+        byzantium-block-number = "0"
+        constantinople-block-number = "0"
+        petersburg-block-number = "0"
+        istanbul-block-number = "0"
+        atlantis-block-number = "1000000000000000000"
+        agharta-block-number = "1000000000000000000"
+        phoenix-block-number = "1000000000000000000"
+        ecip1099-block-number = "1000000000000000000"
+        muir-glacier-block-number = "1000000000000000000"
+        magneto-block-number = "1000000000000000000"
+        berlin-block-number = "1000000000000000000"
+        mystique-block-number = "1000000000000000000"
+        spiral-block-number = "1000000000000000000"
+        difficulty-bomb-pause-block-number = "0"
+        difficulty-bomb-continue-block-number = "0"
+        difficulty-bomb-removal-block-number = "0"
+        max-code-size = "24576"
+        account-start-nonce = "0"
+        # removed (B-284): a chain file that still sets it loads, and the key is ignored
+        gas-tie-breaker = true
+        eth-compatible-storage = true
+        bootstrap-nodes = []
+        monetary-policy {
+          first-era-block-reward = "5000000000000000000"
+          first-era-reduced-block-reward = "5000000000000000000"
+          first-era-constantinople-reduced-block-reward = "5000000000000000000"
+          era-duration = 500000000
+          reward-reduction-rate = 0
+        }
+      }
+    """
+
+  private val brokenChain: String = loadableChain.stripSuffix("}").trim.stripSuffix("}") +
+    "\n  london-block-number = \"0\"\n}\n"
+
+  private def write(name: String, content: String): File =
+    val f = new File(tempDir, name)
+    Files.write(f.toPath, content.getBytes)
+    f
+
+  // The tolerance (ca4385bb: one broken file must not stop the others) is for files nobody reads. A broken file that is
+  // the selected network, or that shadows a built-in, refuses to start with the file and the reason.
+  "BlockchainsConfig custom-chains-dir" should "refuse to start when the selected network's file fails to load" taggedAs (
+    UnitTest
+  ) in {
+    val f = write("brokennet-chain.conf", brokenChain)
+    val config = ConfigFactory.parseString(s"""
+      network = "brokennet"
+      custom-chains-dir = "${tempDir.getAbsolutePath}"
+    """)
+    val e = intercept[IllegalArgumentException](BlockchainsConfig(config))
+    e.getMessage should include(f.getAbsolutePath)
+    e.getMessage should include("the selected network")
+    e.getMessage should include("london-block-number")
+  }
+
+  it should "refuse to start when a file shadowing a built-in fails to load, even if another network is selected" taggedAs (
+    UnitTest
+  ) in {
+    val f = write("etc-chain.conf", brokenChain)
+    write("customnet-chain.conf", loadableChain)
+    val config = ConfigFactory.parseString(s"""
+      network = "customnet"
+      custom-chains-dir = "${tempDir.getAbsolutePath}"
+      etc = ${loadableChain.trim}
+    """)
+    val e = intercept[IllegalArgumentException](BlockchainsConfig(config))
+    e.getMessage should include(f.getAbsolutePath)
+    e.getMessage should include("an override of built-in 'etc'")
+    e.getMessage should include("london-block-number")
+  }
+
+  it should "still skip a broken file that is neither selected nor a built-in" taggedAs (UnitTest) in {
+    write("unrelated-chain.conf", brokenChain)
+    write("customnet-chain.conf", loadableChain)
+    val config = ConfigFactory.parseString(s"""
+      network = "customnet"
+      custom-chains-dir = "${tempDir.getAbsolutePath}"
+    """)
+    val bc = BlockchainsConfig(config)
+    bc.blockchains.keySet shouldBe Set("customnet")
+    bc.blockchainConfig.networkId shouldBe 9999
+  }
+
   "BlockchainsConfig" should "load built-in blockchain configurations" taggedAs (UnitTest) in {
     val config = ConfigFactory.parseString("""
       network = "etc"

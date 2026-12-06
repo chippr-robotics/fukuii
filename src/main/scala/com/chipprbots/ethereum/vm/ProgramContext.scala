@@ -52,7 +52,7 @@ object ProgramContext:
       senderAddress
     )
     val evmGas = tx.gasLimit.value - intrinsicGas
-    if !evmConfig.amsterdamEnabled || skipExecutionGasCap then (evmGas, BigInt(0))
+    if !evmConfig.eip8037Enabled || skipExecutionGasCap then (evmGas, BigInt(0))
     else
       // `.max(0)` is defensive only: EIP-8037 makes a transaction whose intrinsic gas exceeds
       // TX_MAX_GAS_LIMIT invalid, so a negative budget should never reach here.
@@ -84,7 +84,7 @@ object ProgramContext:
     // deemed valid but before the first EVM frame is entered. Running out of gas here does NOT invalidate
     // the transaction — it is included, charged for everything consumed, and its state changes reverted.
     val preExecutionStateCharge: BigInt =
-      if !evmConfig.amsterdamEnabled then BigInt(0)
+      if !evmConfig.eip2780Enabled then BigInt(0)
       else
         tx.receivingAddress match
           // Contract creation: charge only if the deployment address does not already exist. The address
@@ -108,7 +108,7 @@ object ProgramContext:
     // coinbase, the precompiles, the sender, the access-list addresses and the recipient itself. Before Amsterdam the
     // top frame only warms the target (VM.call) and charges nothing for it.
     val delegationAccessCharge: BigInt =
-      if !evmConfig.amsterdamEnabled then BigInt(0)
+      if !evmConfig.eip2780Enabled then BigInt(0)
       else
         tx.receivingAddress.flatMap(r => SetCodeTransaction.parseDelegation(world.getCode(r)).map(r -> _)) match
           case None => BigInt(0)
@@ -174,7 +174,7 @@ object ProgramContext:
       initialStateGasReservoir = stateGasReservoir,
       // If the pre-execution charge cannot be met, the transaction is still valid and still included; it
       // simply consumes everything and reverts. Signalled rather than silently under-charged.
-      preExecutionOutOfGas = evmConfig.amsterdamEnabled &&
+      preExecutionOutOfGas = evmConfig.eip2780Enabled &&
         (gasLeftAfterAuth < 0 || chargeFromGasLeft + delegationAccessCharge > gasLeftAfterAuth),
       inputData = tx.payload,
       value = UInt256(tx.value),

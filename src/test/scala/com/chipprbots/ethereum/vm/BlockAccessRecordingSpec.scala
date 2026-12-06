@@ -30,9 +30,9 @@ class BlockAccessRecordingSpec extends AnyFunSuite with Matchers:
     .BerlinConfigBuilder(blockchainConfig)
     .copy(
       opCodeList = EvmConfig.AmsterdamOpCodes,
-      feeSchedule = new FeeSchedule.AmsterdamFeeSchedule,
-      amsterdamEnabled = true
+      feeSchedule = new FeeSchedule.AmsterdamFeeSchedule
     )
+    .withAmsterdamEips
 
   private val target = Address(0xdead)
 

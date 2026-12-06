@@ -274,8 +274,7 @@ class RequestSystemCallsBlockImportPinSpec extends AnyFlatSpec with Matchers wit
           magnetoBlockNumber = 0,
           berlinBlockNumber = 0,
           mystiqueBlockNumber = 0,
-          spiralBlockNumber = 900,
-          olympiaBlockNumber = 1000
+          spiralBlockNumber = 900
         )
       )
 

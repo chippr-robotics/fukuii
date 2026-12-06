@@ -176,9 +176,49 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     peersInfoHolder ! PeerEventCmd(MessageFromPeer(blockRangeUpdate, peer1.id))
 
     peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
+    // the range the peer advertises is replaced as well (B-552)
     requestSender.expectMsg(
-      PeerInfoResponse(Some(peer1Info.withBestBlockData(newLatestBlock, newLatestBlockHash)))
+      PeerInfoResponse(
+        Some(
+          peer1Info
+            .withBestBlockData(newLatestBlock, newLatestBlockHash)
+            .copy(remoteStatus =
+              peer1Info.remoteStatus.copy(earliestBlock = Some(BigInt(0)), latestBlock = Some(newLatestBlock))
+            )
+        )
+      )
     )
+
+  // B-552 (spec 018 C9a): the range a peer advertises is kept, so that a backfill asks it only for blocks it holds. It
+  // moves either way (go-ethereum accepts a lower earliest as well as a higher one; EIP-7642 has no monotonicity rule).
+  it should "store the range an ETH69 peer advertises in each BlockRangeUpdate, earliest block included" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new TestSetup:
+    expectInitialSubscriptions()
+    setupNewPeer(peer1, peer1Probe, peer1Info)
+
+    def rangeOfPeer(): Option[(BigInt, BigInt)] =
+      peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
+      requestSender.expectMsgType[PeerInfoResponse].peerInfo.get.remoteStatus.advertisedRange
+
+    val head: BigInt = peer1Info.maxBlockNumber + 100
+    peersInfoHolder ! PeerEventCmd(
+      MessageFromPeer(BlockRangeUpdate(BigInt(40), head, ByteString(Array.fill(32)(0x01.toByte))), peer1.id)
+    )
+    rangeOfPeer() shouldBe Some((BigInt(40), head))
+
+    // the peer pruned further
+    peersInfoHolder ! PeerEventCmd(
+      MessageFromPeer(BlockRangeUpdate(BigInt(90), head + 1, ByteString(Array.fill(32)(0x02.toByte))), peer1.id)
+    )
+    rangeOfPeer() shouldBe Some((BigInt(90), head + 1))
+
+    // and back: a backfill lowered its earliest block
+    peersInfoHolder ! PeerEventCmd(
+      MessageFromPeer(BlockRangeUpdate(BigInt(10), head + 2, ByteString(Array.fill(32)(0x03.toByte))), peer1.id)
+    )
+    rangeOfPeer() shouldBe Some((BigInt(10), head + 2))
 
   it should "ignore ETH69 BlockRangeUpdate when latestBlock is not higher than current" taggedAs (
     UnitTest,
@@ -199,8 +239,16 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     peersInfoHolder ! PeerEventCmd(MessageFromPeer(blockRangeUpdate, peer1.id))
 
     peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
-    // maxBlockNumber should remain unchanged
-    requestSender.expectMsg(PeerInfoResponse(Some(peer1Info)))
+    // maxBlockNumber should remain unchanged; the range the peer advertises is what it said last (B-552)
+    requestSender.expectMsg(
+      PeerInfoResponse(
+        Some(
+          peer1Info.copy(remoteStatus =
+            peer1Info.remoteStatus.copy(earliestBlock = Some(BigInt(0)), latestBlock = Some(staleLatestBlock))
+          )
+        )
+      )
+    )
 
   it should "update the peer total difficulty when receiving a NewBlock" taggedAs (
     UnitTest,
@@ -664,12 +712,13 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     NetworkTest
   ) in new TestSetup:
     expectInitialSubscriptions()
-    val (_, events) = LogCapture.capture("com.chipprbots.ethereum.network") {
-      setupNewPeer(peer1, peer1Probe, peer1Info)
-      // Handled in mailbox order, so once this is answered the handshake has been logged.
-      peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
-      requestSender.expectMsgType[PeerInfoResponse]
-    }
+    val (_, events) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(classicSystem.name), "com.chipprbots.ethereum.network") {
+        setupNewPeer(peer1, peer1Probe, peer1Info)
+        // Handled in mailbox order, so once this is answered the handshake has been logged.
+        peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
+        requestSender.expectMsgType[PeerInfoResponse]
+      }
     events.exists(e =>
       e.getLevel == ch.qos.logback.classic.Level.DEBUG && e.getFormattedMessage.startsWith("PEER_HANDSHAKE_SUCCESS")
     ) shouldBe true
@@ -682,11 +731,12 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     (1 to 3).foreach(_ => churnStats.recordForkIdRejected())
     churnStats.recordBlacklisted()
 
-    val (_, tickEvents) = LogCapture.capture("com.chipprbots.ethereum.network") {
-      peersInfoHolder ! LogNetworkSummaryTick
-      peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
-      requestSender.expectMsgType[PeerInfoResponse]
-    }
+    val (_, tickEvents) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(classicSystem.name), "com.chipprbots.ethereum.network") {
+        peersInfoHolder ! LogNetworkSummaryTick
+        peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
+        requestSender.expectMsgType[PeerInfoResponse]
+      }
     val summaries: List[ILoggingEvent] = tickEvents.filter(_.getFormattedMessage.startsWith("Network [60s]"))
     summaries should have size 1
     summaries.head.getLevel shouldBe ch.qos.logback.classic.Level.INFO
@@ -705,11 +755,12 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     NetworkSummaryInterval should be <= 60.seconds
     expectInitialSubscriptions()
     (1 to PeerChurnStats.AllRejectingThreshold).foreach(_ => churnStats.recordForkIdRejected())
-    val (_, events) = LogCapture.capture("com.chipprbots.ethereum.network") {
-      peersInfoHolder ! LogNetworkSummaryTick
-      peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
-      requestSender.expectMsgType[PeerInfoResponse]
-    }
+    val (_, events) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(classicSystem.name), "com.chipprbots.ethereum.network") {
+        peersInfoHolder ! LogNetworkSummaryTick
+        peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
+        requestSender.expectMsgType[PeerInfoResponse]
+      }
     events
       .filter(_.getLevel == ch.qos.logback.classic.Level.INFO)
       .count(_.getFormattedMessage.startsWith("Network [60s]")) shouldBe 1
@@ -719,7 +770,10 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     warnings.head should include("every handshake was rejected")
 
   trait TestSetup extends EphemBlockchainTestSetup:
-    implicit override lazy val classicSystem: ActorSystem = ActorSystem("PeersInfoHolderSpec_System")
+    // A name of its own per test: a log capture keeps to this system's threads, and an earlier test's system, still
+    // running with its own one-a-minute summary timer, must not share it (B-618).
+    implicit override lazy val classicSystem: ActorSystem =
+      ActorSystem(s"PeersInfoHolderSpec_System_${java.util.UUID.randomUUID().toString.replace("-", "")}")
 
     blockchainWriter.storeBlockHeader(Fixtures.Blocks.Genesis.header).commit()
 

@@ -11,8 +11,8 @@
                   │   Hashrate 48.2 MH/s · blocks mined 3 (last 2h 14m ago) · stale 0 · getWork 1,204 (20/min)                                                  
  etc              │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  PoW · id 61      │ Forks (block)                                                                                                                               
- main network     │   DiffBomb-Removal ✓ ─ Atlantis ✓ ─ Agharta ✓ ─ Phoenix ✓ ─ ECIP-1099 ✓ ─ Magneto ✓ ─ Mystique ✓ ─ Spiral ✓ ════════▶ Olympia not scheduled 
-                  │   block 21,884,102 · Spiral since 19,250,000 · Olympia not scheduled on this network                                                        
+ main network     │   DiffBomb-Removal ✓ ─ Atlantis ✓ ─ Agharta ✓ ─ Phoenix ✓ ─ ECIP-1099 ✓ ─ Magneto ✓ ─ Mystique ✓ ─ Spiral ✓ ════════▶ Bastion not scheduled 
+                  │   block 21,884,102 · Spiral since 19,250,000 · Bastion not scheduled on this network                                                        
  [1] Overview     │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  [2] Chain        │ Peers (top 8 of 41 by score)                                                                                                                
  [3] Peers        │   id          dir  client                best        score  trend  age                                                                      

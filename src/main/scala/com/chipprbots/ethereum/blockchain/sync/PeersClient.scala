@@ -334,6 +334,17 @@ object PeersClient:
           )
           bestPeer(filteredPeers, ctx.log)
 
+        case BestPeerHoldingBlock(block, exclude) =>
+          val holding = peersHoldingBlock(peerHelper.peersToDownloadFrom, block, exclude)
+          ctx.log.debug(
+            "Selecting best peer holding block {} excluding {} peers from {} available ({} remaining)",
+            block,
+            exclude.size,
+            peerHelper.peersToDownloadFrom.size,
+            holding.size
+          )
+          bestPeer(holding, ctx.log)
+
         case BestPeerWithMinBlock(minBlock) =>
           // Two-tier selection: peers with known maxBlockNumber >= minBlock are
           // strictly better than peers with maxBlockNumber == 0 (unknown chain
@@ -502,6 +513,12 @@ object PeersClient:
   case object BestSnapPeer extends PeerSelector
   case class ExcludingPeers(exclude: Set[PeerId]) extends PeerSelector
 
+  /** Like [[ExcludingPeers]], and only a peer that may hold block `block`: an eth/69+ peer whose advertised earliest
+    * block is above it is passed over (it has pruned the block, spec 018 C9a), an eth/68 peer, which advertises no
+    * range, is not. For a request for old bodies or receipts.
+    */
+  case class BestPeerHoldingBlock(block: BigInt, exclude: Set[PeerId]) extends PeerSelector
+
   /** A peer that negotiated eth/71 or later (EIP-8159 `GetBlockAccessLists`), skipping `exclude`. */
   case class BestEth71PeerExcluding(exclude: Set[PeerId]) extends PeerSelector
   case class BestSnapPeerExcluding(exclude: Set[PeerId]) extends PeerSelector
@@ -593,6 +610,18 @@ object PeersClient:
       val (peer, _) = peersToUse.maxBy(_._2)
       Some(peer)
     else None
+
+  /** The peers [[BestPeerHoldingBlock]] chooses among: not in `exclude`, and not an eth/69+ peer whose advertised
+    * earliest block is above `block`.
+    */
+  def peersHoldingBlock(
+      peers: Map[PeerId, PeerWithInfo],
+      block: BigInt,
+      exclude: Set[PeerId]
+  ): Map[PeerId, PeerWithInfo] =
+    peers.filter { case (peerId, peerWithInfo) =>
+      !exclude.contains(peerId) && peerWithInfo.peerInfo.remoteStatus.mayHoldBlock(block)
+    }
 
   /** Static helper mirroring the BestPeerWithMinBlock selector for unit testing. */
   def bestPeerWithMinBlock(

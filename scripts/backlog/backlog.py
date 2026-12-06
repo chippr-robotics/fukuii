@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
-"""fukuii's shared backlog: list, claim and update the items in `backlog.yaml` on the `tracker` branch, and render
-the Tracker page of the documentation site (Development -> Tracker).
+"""Shared backlog CLI for the chippr-robotics projects (fukuii, fairwins): list, claim and update the items in
+`backlog.yaml` on a project's tracker branch, and render a Markdown view of it (`render [--out DIR]`).
 
-The backlog has its own branch, `tracker`, so a claim needs no PR and no CI. A write is compare-and-swap through
-`git push`: fetch the branch, check the item, commit, push. A rejected push means someone else moved first, so the
-tool fetches again and re-checks, at most five times. It never force-pushes.
+One copy, many projects. The trackers are PRIVATE: each project has its own branch (`tracker-fukuii`,
+`tracker-fairwins`) in chippr-robotics/chippr-tf-modules, and the PROJECTS registry below says which. A clone of a
+product repository reaches the branch through a git remote named `tracker`
+(`git remote add tracker https://github.com/chippr-robotics/chippr-tf-modules.git`). So a claim needs no PR and no CI.
+A write is compare-and-swap through `git push`: fetch the branch, check the item, commit, push. A rejected push means
+someone else moved first, so the tool fetches again and re-checks, at most five times. It never force-pushes.
 
 It never touches your checkout. It reads the branch with `git cat-file` and builds each commit with plumbing
 (`hash-object`, `mktree`, `commit-tree`), so your working tree, index, HEAD and branches stay as they are. Only the
-remote-tracking ref `<remote>/tracker` moves.
+remote-tracking ref `<remote>/<tracker-branch>` moves.
 
-Protocol: .claude/agent-protocols/backlog-tracker.md. Constitution: Principle VIII.
+Choose the project with `--project NAME`, or $BACKLOG_PROJECT, or let the tool infer it from the git remotes of the
+clone (`--repo`) when exactly one project's repository is among them. A write refuses when $BACKLOG_PROJECT names a
+different project than the clone's remotes do, unless `--project` was given. Per-project environment variables
+($FUKUII_NODE, $FAIRWINS_TRACKER_BRANCH, ...) win over the generic $BACKLOG_NODE, $BACKLOG_AGENT and $BACKLOG_NOW;
+the tracker remote and branch have no generic form.
 
-Usage, from anywhere inside a fukuii clone (set FUKUII_NODE once per host, e.g. fukuii-fc or dev-node):
+Usage (set <PROJECT>_NODE once per host, e.g. FUKUII_NODE=fukuii-fc or FAIRWINS_NODE=fairwins-dev):
 
-    backlog.py list [--status S] [--priority P] [--mine] [--all]
+    backlog.py list [--status S] [--priority P] [--mine] [--all] [--sprint 2026-W49|current]
     backlog.py show B-012
-    backlog.py add --title T --priority P2 --area sync [--size M] [--ref H4] [--issue 1683] [--note ...]
+    backlog.py add --title T --priority P2 --area sync [--size M] [--sprint 2026-W49] [--ref H4] [--issue 1683] [--note ...]
     backlog.py claim B-012 --agent forge [--branch fix/x] [--force]
     backlog.py heartbeat [B-012 ...]               (no id: every item you hold)
     backlog.py status B-012 in-progress
@@ -27,12 +34,17 @@ Usage, from anywhere inside a fukuii clone (set FUKUII_NODE once per host, e.g. 
     backlog.py drop B-012 --reason "..."
     backlog.py prune [--before 2026-11-17] [--dry-run]  (closed items move to archive.yaml; ids stay taken)
     backlog.py priority B-012 P1 --reason "..."   (anyone: triage, not ownership)
+    backlog.py sprint B-012 2026-W49|current --reason "..."  (anyone: commit to a sprint week; --clear removes it)
     backlog.py note B-012 --text "..."            (anyone: a dated note; status and claim unchanged)
-    backlog.py render --out DIR
+    backlog.py render [--out DIR]                 (no --out: the page goes to stdout)
     backlog.py check [--file backlog.yaml [--archive-file archive.yaml]]
 
-Exit codes: 0 done; 1 error (git, network, an invalid backlog); 2 usage; 3 refused (another holder, not the holder,
-or a transition the rules forbid). A refused claim prints who holds the item and since when.
+Other projects' items are referenced as `<project>:B-nnn` (e.g. `fukuii:B-596`). `refs` are checked: a known
+project with a malformed id is an error, an unknown project prefix is only a warning from `check` (an older copy of
+the tool must not block writes once a project is added). Notes are free text and are not checked.
+
+Exit codes: 0 done; 1 error (git, network, an invalid backlog, no project chosen); 2 usage; 3 refused (another
+holder, not the holder, or a transition the rules forbid). A refused claim prints who holds the item and since when.
 
 Standard library plus PyYAML. Safe under `python3 -I`. Deterministic render (pass --now to pin the clock).
 """
@@ -60,8 +72,110 @@ except ImportError:  # pragma: no cover - depends on the host
 SCHEMA_VERSION = 1
 FILE = "backlog.yaml"
 ARCHIVE = "archive.yaml"  # closed items `prune` moved out of FILE; their ids stay taken
-REPO_URL = "https://github.com/chippr-robotics/fukuii"
-PROTOCOL = ".claude/agent-protocols/backlog-tracker.md"
+TRACKER_REPO = "chippr-robotics/chippr-tf-modules"  # private; every project's tracker branch lives here
+TRACKER_URL = f"https://github.com/{TRACKER_REPO}.git"
+DEFAULT_REMOTE = "tracker"  # the git remote name a product clone gives TRACKER_URL
+
+# One entry per project. Add a project here (and a `tracker-<name>` branch in TRACKER_REPO) and nothing else changes.
+#   tracker_branch  the branch of TRACKER_REPO that holds backlog.yaml and archive.yaml
+#   repo            the product repository that issue and PR numbers (links.issues, links.prs) refer to
+#   protocol        where the project documents its backlog protocol
+#   header          comment block written at the top of backlog.yaml (keeps no other comments)
+#   archive_header  the same for archive.yaml
+#   page_dir        where `render` writes its page when --out is not given; None: the page goes to stdout.
+#                   Nothing is published today (fukuii's public tracker page is retired; FairWins never had one).
+PROJECTS = {
+    "fukuii": {
+        "tracker_branch": "tracker-fukuii",
+        "repo": "chippr-robotics/fukuii",
+        "protocol": ".claude/agent-protocols/backlog-tracker.md",
+        "node_example": "fukuii-fc",
+        "agent_example": "forge",
+        "page_dir": None,
+        "header": (
+            "# fukuii shared backlog (schema version 1). Private: chippr-tf-modules@tracker-fukuii, no published page.\n"
+            "# Change it with the shared backlog.py (chippr-tf-modules ways-of-working/tools/backlog): claim, status,\n"
+            "# done, ... or the GitHub web UI on chippr-tf-modules@tracker-fukuii; the protocol is in the README.\n"
+            "# Hand edits in the GitHub web UI are fine: keep the schema (backlog.py check), never delete or reuse an id\n"
+            "# (drop the item instead; `backlog.py prune` moves closed items to archive.yaml). Comments other than this\n"
+            "# header are not kept when the tool rewrites the file.\n"
+        ),
+        "archive_header": (
+            "# fukuii shared backlog: closed items (done, dropped) that `backlog.py prune` moved out of backlog.yaml.\n"
+            "# Their ids stay taken. The rendered view still counts them (scope, done, recently done). Do not hand-edit.\n"
+        ),
+    },
+    "fairwins": {
+        "tracker_branch": "tracker-fairwins",
+        "repo": "chippr-robotics/fairwins-platform",
+        "protocol": ".claude/skills/fairwins-backlog/SKILL.md",
+        "node_example": "fairwins-dev",
+        "agent_example": "keel",
+        "page_dir": None,
+        "header": (
+            "# FairWins shared backlog (schema version 1). Private: chippr-tf-modules@tracker-fairwins, no published page.\n"
+            "# Change it with the shared backlog.py (chippr-tf-modules ways-of-working/tools/backlog): claim, status,\n"
+            "# done, ... or the GitHub web UI on chippr-tf-modules@tracker-fairwins; the protocol is in the README.\n"
+            "# Hand edits in the GitHub web UI are fine: keep the schema (backlog.py check), never delete or reuse an id\n"
+            "# (drop the item instead; `backlog.py prune` moves closed items to archive.yaml). Comments other than this\n"
+            "# header are not kept when the tool rewrites the file.\n"
+        ),
+        "archive_header": (
+            "# FairWins shared backlog: closed items (done, dropped) that `backlog.py prune` moved out of backlog.yaml.\n"
+            "# Their ids stay taken. The rendered view still counts them (scope, done, recently done). Do not hand-edit.\n"
+        ),
+    },
+}
+# What a library caller gets from dump() before any project is chosen.
+GENERIC = {
+    "tracker_branch": "tracker", "repo": TRACKER_REPO, "protocol": "README.md", "node_example": "my-host",
+    "agent_example": "main", "page_dir": None,
+    "header": "# Shared backlog (schema version 1).\n# Hand edits are fine: keep the schema (backlog.py check), never delete or reuse an id.\n",
+    "archive_header": "# Shared backlog: closed items that `backlog.py prune` moved out of backlog.yaml. Do not hand-edit.\n",
+}
+ACTIVE: str | None = None  # the project this run works on; set by select_project()
+
+
+def project() -> dict:
+    return PROJECTS[ACTIVE] if ACTIVE else GENERIC
+
+
+def select_project(name: str | None) -> None:
+    global ACTIVE
+    if name is not None and name not in PROJECTS:
+        raise BacklogError(f"unknown project {name!r}; known: {', '.join(PROJECTS)}")
+    ACTIVE = name
+
+
+def env_prefix(name: str | None = None) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "_", name or ACTIVE or "BACKLOG").upper()
+
+
+def env_var(suffix: str) -> str:
+    """The per-project variable for SUFFIX (FUKUII_NODE for NODE), or its generic name when no project is chosen."""
+    return f"{env_prefix()}_{suffix}" if ACTIVE else f"BACKLOG_{suffix}"
+
+
+def env_get(suffix: str, generic: str | bool | None = None) -> str | None:
+    """<PROJECT>_SUFFIX if set and non-empty, else the generic fallback (BACKLOG_SUFFIX unless GENERIC names one;
+    generic=False: none, the setting is per project only)."""
+    if ACTIVE:
+        v = os.environ.get(f"{env_prefix()}_{suffix}")
+        if v:
+            return v
+    if generic is False:
+        return None
+    return os.environ.get(generic or f"BACKLOG_{suffix}") or None
+
+
+def repo_url() -> str:
+    return f"https://github.com/{project()['repo']}"  # issue/PR numbers in links refer here
+
+
+def remote_setup(remote: str = DEFAULT_REMOTE) -> str:
+    return f"git remote add {remote} {TRACKER_URL}"
+
+
 MAX_TRIES = 5
 
 STATUSES = ("open", "claimed", "in-progress", "review", "blocked", "done", "dropped")
@@ -70,7 +184,7 @@ TERMINAL = ("done", "dropped")  # these carry `closed` and no claim
 SET_STATUSES = ("claimed", "in-progress", "review", "blocked")  # what `status` may set
 PRIORITIES = ("P0", "P1", "P2", "P3")
 SIZES = ("S", "M", "L")
-ITEM_KEYS = ("id", "title", "priority", "status", "area", "size", "opened", "closed", "refs", "links", "depends_on",
+ITEM_KEYS = ("id", "title", "priority", "status", "area", "size", "sprint", "opened", "closed", "refs", "links", "depends_on",
              "claim", "notes")
 REQUIRED = ("id", "title", "priority", "status", "area", "opened", "refs", "links")
 LINK_KEYS = ("issues", "prs", "spec", "branch")
@@ -79,6 +193,9 @@ RECENT_DAYS = 14
 CHART_DAYS = 366
 
 ID_RE = re.compile(r"^B-(\d{3,})$")
+LOCK_RE = re.compile(r"(?<![A-Za-z])lock(?![A-Za-z])")  # "cannot lock ref", "index.lock"; not "block", "locked"
+XREF_RE = re.compile(r"^([a-z][a-z0-9-]*):(B-.*)$")  # <project>:B-nnn, an item of another project
+WEEK_RE = re.compile(r"^(\d{4})-W(\d{2})$")  # an ISO week: the sprint an item is committed to
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -86,18 +203,6 @@ ADVISORY_RE = re.compile(r"GHSA-[0-9a-z]{4}-", re.I)
 # Push failures that mean "the branch moved under you": fetch, re-check and try again.
 RETRYABLE = ("[rejected]", "fetch first", "non-fast-forward", "stale info", "cannot lock ref", "failed to lock",
              "failed to update ref", "incorrect old value")
-
-HEADER = (
-    "# fukuii shared backlog (schema version 1). Rendered at https://docs.fukuii.com/development/tracker/\n"
-    "# Change it with scripts/backlog/backlog.py on staging (claim, status, done, ...); README.md has the protocol.\n"
-    "# Hand edits in the GitHub web UI are fine: keep the schema (backlog.py check), never delete or reuse an id\n"
-    "# (drop the item instead; `backlog.py prune` moves closed items to archive.yaml). Comments other than this\n"
-    "# header are not kept when the tool rewrites the file.\n"
-)
-ARCHIVE_HEADER = (
-    "# fukuii shared backlog: closed items (done, dropped) that `backlog.py prune` moved out of backlog.yaml.\n"
-    "# Their ids stay taken. The Tracker page still counts them (scope, done, recently done). Do not hand-edit.\n"
-)
 
 
 class BacklogError(Exception):
@@ -118,8 +223,8 @@ def parse_stamp(s: str) -> dt.datetime:
 
 
 def now_utc() -> dt.datetime:
-    """The clock. FUKUII_BACKLOG_NOW pins it (tests, reproducible renders)."""
-    fixed = os.environ.get("FUKUII_BACKLOG_NOW")
+    """The clock. <PROJECT>_BACKLOG_NOW (or BACKLOG_NOW) pins it (tests, reproducible renders)."""
+    fixed = env_get("BACKLOG_NOW", "BACKLOG_NOW")
     if fixed:
         return parse_stamp(fixed)
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -257,7 +362,7 @@ def _item_lines(it: dict) -> list[str]:
 
 def dump(doc: dict) -> str:
     """The canonical text of a backlog. Fails loudly if it would not read back as the same document."""
-    out = [HEADER.rstrip("\n"), f"version: {_scalar(doc.get('version'))}",
+    out = [project()["header"].rstrip("\n"), f"version: {_scalar(doc.get('version'))}",
            f"expiry_hours: {_scalar(doc.get('expiry_hours'))}"]
     items = doc.get("items") or []
     out.append("items:" if items else "items: []")
@@ -270,7 +375,7 @@ def dump(doc: dict) -> str:
 
 
 def dump_archive(items: list[dict]) -> str:
-    out = [ARCHIVE_HEADER.rstrip("\n"), f"version: {SCHEMA_VERSION}", "items:" if items else "items: []"]
+    out = [project()["archive_header"].rstrip("\n"), f"version: {SCHEMA_VERSION}", "items:" if items else "items: []"]
     for it in items:
         out += _item_lines(it)
     text = "\n".join(out) + "\n"
@@ -301,6 +406,63 @@ def _date_ok(v) -> bool:
         return True
     except ValueError:
         return False
+
+
+def week_ok(v) -> bool:
+    """An ISO week that exists: 2026-W49 yes, 2026-W54 no (2026 has 53 weeks at most), 2026-W00 no."""
+    if not isinstance(v, str):
+        return False
+    m = WEEK_RE.match(v)
+    if not m:
+        return False
+    try:
+        dt.date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+        return True
+    except ValueError:
+        return False
+
+
+def iso_week(d: dt.datetime | dt.date) -> str:
+    y, w, _ = d.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def resolve_week(v: str) -> str:
+    """`current` is the ISO week of now_utc() (the pinned clock applies); anything else must be a valid week."""
+    if v == "current":
+        return iso_week(now_utc())
+    if not week_ok(v):
+        raise BacklogError(f"not an ISO week YYYY-Www (or `current`): {v!r}")
+    return v
+
+
+def xref_problem(r: str) -> str | None:
+    """A cross-project reference reads `<project>:B-nnn` (fukuii:B-596). Anything else in refs is free text; a ref
+    that starts like a cross-project one must be well formed, so a typo (`fukuil:B-596`) is caught."""
+    m = XREF_RE.match(r.strip())
+    if not m:
+        return None
+    if m.group(1) not in PROJECTS:
+        return None  # xref_warning: another copy of the tool may know a project this one does not
+    if not ID_RE.match(m.group(2)):
+        return f"ref {r!r}: an item id looks like B-001 (at least three digits)"
+    return None
+
+
+def xref_warning(r: str) -> str | None:
+    m = XREF_RE.match(r.strip()) if isinstance(r, str) else None
+    if m and m.group(1) not in PROJECTS:
+        return f"ref {r!r}: unknown project {m.group(1)!r} (known: {', '.join(PROJECTS)})"
+    return None
+
+
+def warnings(doc: dict) -> list[str]:
+    """What `check` reports without failing: refs that look cross-project but name a project this copy does not know."""
+    out = []
+    for it in (doc.get("items") or []) + (doc.get("archived") or []):
+        if isinstance(it, dict) and isinstance(it.get("refs"), list):
+            out += [f"{it.get('id', '?')}: {w}" for w in map(xref_warning, it["refs"]) if w]
+    return out
 
 
 def _strings(v):
@@ -339,11 +501,17 @@ def check_item(it: dict) -> list[str]:
         m.append("area must be a non-empty string")
     if "size" in it and it["size"] not in SIZES:
         m.append(f"size must be one of {', '.join(SIZES)}, got {it['size']!r}")
+    if "sprint" in it and not week_ok(it["sprint"]):
+        m.append(f"sprint must be an ISO week YYYY-Www (e.g. 2026-W49), got {it['sprint']!r}")
     for k in ("opened", "closed"):
         if k in it and not _date_ok(it[k]):
             m.append(f"{k} must be a date YYYY-MM-DD, got {it[k]!r}")
-    if "refs" in it and not (isinstance(it["refs"], list) and all(_text(r) for r in it["refs"])):
-        m.append("refs must be a list of strings (old ids: H4, 10e, #1654-B, CHASE rows)")
+    if "refs" in it:
+        if not (isinstance(it["refs"], list) and all(_text(r) for r in it["refs"])):
+            m.append("refs must be a list of strings (old ids, other repos' refs such as tf-modules#21, "
+                     "other projects' items as <project>:B-nnn)")
+        else:
+            m += [p for p in map(xref_problem, it["refs"]) if p]
     links = it.get("links")
     if "links" in it:
         if not isinstance(links, dict):
@@ -359,6 +527,8 @@ def check_item(it: dict) -> list[str]:
             for k in ("spec", "branch"):
                 if k in links and not _text(links[k]):
                     m.append(f"links.{k} must be a non-empty string")
+            if _text(links.get("spec")) and "`" in links["spec"]:
+                m.append("links.spec must not contain backticks (the rendered page wraps it in a code span)")
     if "depends_on" in it:
         d = it["depends_on"]
         if not (isinstance(d, list) and all(isinstance(x, str) and ID_RE.match(x) for x in d)):
@@ -400,7 +570,7 @@ def check_item(it: dict) -> list[str]:
     if st in STATUSES and st not in TERMINAL and "closed" in it:
         m.append("only a done or dropped item has `closed`")
     if any(ADVISORY_RE.search(s) for s in _strings(it)):
-        m.append("names a security advisory id: keep undisclosed security issues off the tracker (Principle VIII)")
+        m.append("names a security advisory id: keep undisclosed security issues off the tracker")
     return m
 
 
@@ -475,13 +645,27 @@ class Git:
         return r.stdout
 
 
+REMOTE_URL_RE = re.compile(r"github\.com[:/]" + re.escape(TRACKER_REPO) + r"(\.git)?/?$", re.I)
+
+
 class Tracker:
-    def __init__(self, repo: str, remote: str, branch: str):
+    def __init__(self, repo: str, remote: str, branch: str, check_url: bool = False):
         self.g = Git(repo)
         if self.g.proc("rev-parse", "--git-dir").returncode != 0:
             raise BacklogError(f"{repo} is not inside a git repository (use --repo)")
         self.remote, self.branch = remote, branch
         self.ref = f"refs/remotes/{remote}/{branch}"
+        if self.g.proc("remote", "get-url", remote).returncode != 0:
+            raise BacklogError(f"this clone has no `{remote}` remote. The tracker lives in the private repo "
+                               f"{TRACKER_REPO}; add it once per clone:\n    {remote_setup(remote)}\n"
+                               f"(or pass --remote / set {env_var('TRACKER_REMOTE')} to a remote that points at it)")
+        # A remote the caller did not name (--remote, $<PROJECT>_TRACKER_REMOTE) must point at the tracker repo.
+        self.url_problem = None
+        url = (self.g.proc("config", "--get", f"remote.{remote}.url").stdout.strip()
+               or self.g.proc("remote", "get-url", remote).stdout.strip())  # as configured, before any insteadOf
+        if check_url and not REMOTE_URL_RE.search(url):
+            self.url_problem = (f"remote `{remote}` is {url!r}, not {TRACKER_REPO}; the tracker lives there "
+                                f"({remote_setup()}), or name the remote you mean with --remote")
 
     def fetch(self) -> None:
         err = ""
@@ -491,8 +675,8 @@ class Tracker:
                 return
             err = (r.stderr or r.stdout).strip()
             if "couldn't find remote ref" in err:
-                raise BacklogError(f"remote {self.remote} has no `{self.branch}` branch (see {PROTOCOL})")
-            if "lock" not in err:
+                raise BacklogError(f"remote {self.remote} has no `{self.branch}` branch (see {project()['protocol']})")
+            if not LOCK_RE.search(err):
                 break
             time.sleep(0.2 * (attempt + 1))  # another process in this clone is fetching
         raise BacklogError(f"git fetch {self.remote} {self.branch} failed: {err}")
@@ -564,8 +748,20 @@ class Tracker:
             return False
         raise BacklogError(f"git push {self.remote} {self.branch} failed:\n{out}")
 
+    def landed(self, commit: str) -> bool:
+        """After a push that failed without a clear rejection: is COMMIT now the tip of the branch or an ancestor of
+        it? The push may have reached the remote and only the answer been lost (a timeout)."""
+        try:
+            self.fetch()
+            tip = self.tip()
+        except BacklogError:
+            return False
+        return self.g.proc("merge-base", "--is-ancestor", commit, tip).returncode == 0
+
     def mutate(self, fn, by: str):
         """Compare-and-swap: fetch, check and change a fresh copy, commit, push; on a lost race start over."""
+        if self.url_problem:
+            raise BacklogError(f"refusing to write: {self.url_problem}")
         for attempt in range(1, MAX_TRIES + 1):
             self.fetch()
             base = self.tip()
@@ -583,7 +779,13 @@ class Tracker:
                 raise BacklogError("refusing to write an invalid backlog:\n  " + "\n  ".join(errs))
             archive = dump_archive(doc["archived"]) if "archived" in doc else None
             commit = self.commit(base, dump(doc), message, by, archive)
-            if self.push(commit, base):
+            try:
+                pushed = self.push(commit, base)
+            except BacklogError:
+                if self.landed(commit):  # the push got through; running fn again would write the change twice
+                    return summary
+                raise
+            if pushed:
                 return summary
             if attempt < MAX_TRIES:
                 time.sleep(min(2.0, 0.25 * 2 ** (attempt - 1)) * random.uniform(0.5, 1.5))
@@ -624,7 +826,8 @@ def add_pr(it: dict, pr: int | None) -> None:
 
 def need_by(a) -> str:
     if not a.by:
-        raise BacklogError("who are you? pass --by NODE or set FUKUII_NODE (e.g. fukuii-fc, dev-node, cloud-<name>)")
+        raise BacklogError(f"who are you? pass --by NODE or set {env_var('NODE')} "
+                           f"(e.g. {project()['node_example']}, dev-node, cloud-<name>)")
     if not NAME_RE.match(a.by):
         raise BacklogError(f"--by must be a name of letters, digits, '.', '_' or '-', got {a.by!r}")
     return a.by
@@ -646,9 +849,10 @@ def _guard_other(it: dict, by: str, expiry: int, now: dt.datetime, force: bool |
 
 def cmd_claim(tr: Tracker, a) -> None:
     by, iid = need_by(a), norm_id(a.id)
-    agent = a.agent or os.environ.get("FUKUII_AGENT")
+    agent = a.agent or env_get("AGENT")
     if not agent or not NAME_RE.match(agent):
-        raise BacklogError("claim needs --agent WHO (forge, beacon, main, a person's handle; or set FUKUII_AGENT)")
+        raise BacklogError(f"claim needs --agent WHO ({project()['agent_example']}, main, a person's handle; "
+                           f"or set {env_var('AGENT')})")
 
     def fn(doc):
         it, now, exp = find(doc, iid), now_utc(), doc["expiry_hours"]
@@ -862,6 +1066,34 @@ def cmd_priority(tr: Tracker, a) -> None:
     print(tr.mutate(fn, by) or f"{iid} is already {new}")
 
 
+def cmd_sprint(tr: Tracker, a) -> None:
+    """Commit an item to a sprint (an ISO week), move it, or take it out. Like priority this is planning, not
+    ownership: anyone may run it, the claim stays as it is, and the reason lands in the notes and the commit."""
+    by, iid = need_by(a), norm_id(a.id)
+    if not a.reason or not a.reason.strip():
+        raise Refused("a sprint change needs the reason: --reason TEXT")
+    if a.clear == bool(a.week):
+        raise BacklogError("give a WEEK (2026-W49 or current) or --clear, not both or neither")
+    new = None if a.clear else resolve_week(a.week)
+
+    def fn(doc):
+        it, now = find(doc, iid), now_utc()
+        if it["status"] in TERMINAL:
+            raise Refused(f"{iid} is {it['status']}")
+        old = it.get("sprint")
+        if old == new:
+            return None
+        if new is None:
+            del it["sprint"]
+        else:
+            it["sprint"] = new
+        add_note(it, f"{stamp(now)[:10]} sprint {old or 'unset'} -> {new or 'unset'} by {by}: {a.reason}")
+        return (f"tracker: {iid} sprint {old or 'unset'} -> {new or 'unset'} by {by}\n\n{a.reason}",
+                f"{iid} sprint is now {new or 'unset'} (was {old or 'unset'})")
+
+    print(tr.mutate(fn, by) or f"{iid} sprint is already {new or 'unset'}")
+
+
 def cmd_note(tr: Tracker, a) -> None:
     """Append a dated note to an item, claimed or not, without touching its status, priority or claim (B-123).
     `status --note` needs a held item, so a finding about an open one had nowhere to go but a new item. Like a
@@ -892,6 +1124,8 @@ def cmd_add(tr: Tracker, a) -> None:
         it = {"id": iid, "title": a.title, "priority": a.priority, "status": "open", "area": a.area}
         if a.size:
             it["size"] = a.size
+        if a.sprint:
+            it["sprint"] = resolve_week(a.sprint)
         it["opened"] = a.opened or stamp(now_utc())[:10]
         it["refs"] = a.ref or []
         links = {}
@@ -934,12 +1168,15 @@ def cmd_list(tr: Tracker, a) -> None:
     if a.mine:
         by = need_by(a)
         rows = [i for i in rows if (i.get("claim") or {}).get("by") == by]
+    if a.sprint:
+        week = resolve_week(a.sprint)
+        rows = [i for i in rows if i.get("sprint") == week]
     rows = sorted(rows, key=lambda i: (str(i.get("priority")), str(i.get("id"))))
     for it in rows:
         title = it.get("title", "")
         title = title if len(title) <= 72 else title[:71] + "…"
         print(f"{it.get('id', '?'):6} {it.get('priority', '?'):3} {it.get('status', '?'):12} "
-              f"{str(it.get('area', ''))[:12]:12} {_holder(it, exp, now)[:24]:24} {title}")
+              f"{str(it.get('sprint', '-')):8} {str(it.get('area', ''))[:12]:12} {_holder(it, exp, now)[:24]:24} {title}")
     print(f"({len(rows)} items)", file=sys.stderr)
 
 
@@ -967,6 +1204,8 @@ def cmd_check(tr: Tracker | None, a) -> None:
     errs = validate(doc)
     for e in errs:
         print(f"ERROR {e}", file=sys.stderr)
+    for w in warnings(doc):
+        print(f"WARN {w}", file=sys.stderr)
     if errs:
         raise BacklogError(f"{where}: {len(errs)} problem(s)")
     c = counts(doc)
@@ -1160,7 +1399,9 @@ def _short(ts: str) -> str:
     return ts[:10] + " " + ts[11:16] + "Z"
 
 
-def render_page(doc: dict, rows, svg: str, now: dt.datetime, source: str, repo: str) -> str:
+def render_page(doc: dict, rows, svg: str, now: dt.datetime, source: str, repo: str,
+                tracker_branch: str | None = None) -> str:
+    tracker_branch = tracker_branch or project()["tracker_branch"]
     items, exp = doc["items"], doc["expiry_hours"]
     today = now.date()
     by_pid = lambda i: (i["priority"], i["id"])  # noqa: E731
@@ -1174,13 +1415,13 @@ def render_page(doc: dict, rows, svg: str, now: dt.datetime, source: str, repo: 
     dropped_recent = sum(1 for i in closed if i["status"] == "dropped"
                          and (today - dt.date.fromisoformat(i["closed"])).days <= RECENT_DAYS)
     L = [
-        "<!-- Generated by scripts/backlog/backlog.py render from backlog.yaml on the tracker branch. Do not edit:",
-        "     change the backlog with the CLI or in the GitHub web UI, and the docs site rebuilds. -->",
+        "<!-- Generated by backlog.py render from backlog.yaml on "
+        f"{TRACKER_REPO}@{tracker_branch}. A private view: do not publish or commit it. -->",
         "",
         "# Tracker",
         "",
         "The shared backlog: every piece of engineering work that is open, who holds it, and its state "
-        "(constitution Principle VIII). " + source + f" Rendered {_short(stamp(now))}.",
+        f"({project()['protocol']}). " + source + f" Rendered {_short(stamp(now))}.",
         "",
         f"**{len(live)} not done**: {sum(i['status'] in HELD for i in live)} held "
         f"({len(stale)} stale), {sum(i['status'] == 'blocked' for i in live)} blocked, "
@@ -1196,9 +1437,20 @@ def render_page(doc: dict, rows, svg: str, now: dt.datetime, source: str, repo: 
         L.append(f"| {s} | " + " | ".join(str(v) for v in row) + f" | {sum(row)} |")
     row = [sum(1 for i in live if i["priority"] == p) for p in PRIORITIES]
     L.append("| **not done** | " + " | ".join(f"**{v}**" for v in row) + f" | **{sum(row)}** |")
+    week = iso_week(now)
+    committed = sorted((i for i in closed if i.get("sprint") == week), key=by_pid)
+    done_n = sum(1 for i in committed if i["status"] == "done")
+    L += ["", f"## This sprint ({week})", ""]
+    if committed:
+        L += [f"**{done_n} of {len(committed)} committed items done.**", "",
+              "| Item | Pri | Status | Title | Holder | PRs |", "| --- | --- | --- | --- | --- | --- |"]
+        L += [f"| {i['id']} | {i['priority']} | {i['status']} | {md(i['title'])} | "
+              f"{md(i['claim']['by']) if i.get('claim') else '–'} | {_prs(i, repo)} |" for i in committed]
+    else:
+        L.append("Nothing is committed to this sprint.")
     L += ["", "## Burn-down", "", '<div class="tracker-chart">', svg.rstrip("\n"), "</div>", ""]
     if rows:
-        L += [f"Counted at each day's last commit of the `tracker` branch (UTC). [Chart as SVG](burndown.svg).", "",
+        L += [f"Counted at each day's last commit of the `{tracker_branch}` branch (UTC). [Chart as SVG](burndown.svg).", "",
               '??? note "Daily counts"', "",
               "    | Day | Not done | P0–P1 | P2–P3 | Scope | Done |",
               "    | --- | ---: | ---: | ---: | ---: | ---: |"]
@@ -1243,8 +1495,10 @@ def render_page(doc: dict, rows, svg: str, now: dt.datetime, source: str, repo: 
         ps = sorted((i for i in items if i["status"] == "open" and i["priority"] == p), key=by_pid)
         L += [f"### {p} ({len(ps)})", ""]
         if ps:
-            L += ["| Item | Title | Area | Size | Links | Refs |", "| --- | --- | --- | --- | --- | --- |"]
-            L += [f"| {i['id']} | {md(i['title'])} | {md(i['area'])} | {i.get('size', '–')} | {_links(i, repo)} | "
+            L += ["| Item | Title | Area | Size | Sprint | Links | Refs |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
+            L += [f"| {i['id']} | {md(i['title'])} | {md(i['area'])} | {i.get('size', '–')} | "
+                  f"{i.get('sprint', '–')} | {_links(i, repo)} | "
                   f"{md(', '.join(i['refs'])) if i['refs'] else '–'} |" for i in ps]
         else:
             L.append("None.")
@@ -1264,20 +1518,21 @@ def render_page(doc: dict, rows, svg: str, now: dt.datetime, source: str, repo: 
         "",
         '!!! tip "Claim before you start"',
         "",
-        f"    The protocol is `{PROTOCOL}` in the repository. Set your node name once per host, then claim, keep",
+        f"    The protocol is `{project()['protocol']}` in the repository. Set your node name once per host, then claim, keep",
         "    the status current, and close the item when its PR merges:",
         "",
         "    ```bash",
-        "    export FUKUII_NODE=fukuii-fc          # or dev-node, cloud-<name>",
-        "    python3 -I scripts/backlog/backlog.py list",
-        "    python3 -I scripts/backlog/backlog.py claim B-012 --agent forge --branch fix/my-branch",
-        "    python3 -I scripts/backlog/backlog.py status B-012 review --pr 1750",
-        "    python3 -I scripts/backlog/backlog.py done B-012 --pr 1750",
+        f"    export {env_var('NODE')}={project()['node_example']}     # or dev-node, cloud-<name>",
+        f"    python3 -I backlog.py --project {ACTIVE or 'NAME'} list",
+        f"    python3 -I backlog.py claim B-012 --agent {project()['agent_example']} --branch fix/my-branch",
+        "    python3 -I backlog.py status B-012 review --pr 1750",
+        "    python3 -I backlog.py done B-012 --pr 1750",
         "    ```",
         "",
         "    A rejected push means someone moved first: the CLI fetches, re-checks and retries. A PR body names",
         "    its item with a `Backlog: B-012` line. People may also edit "
-        f"[`backlog.yaml`]({repo}/edit/tracker/backlog.yaml) in the GitHub web UI.",
+        f"[`backlog.yaml`](https://github.com/{TRACKER_REPO}/edit/{tracker_branch}/backlog.yaml) "
+        "in the GitHub web UI.",
         "",
     ]
     return "\n".join(L)
@@ -1296,15 +1551,20 @@ def cmd_render(tr: Tracker | None, a) -> None:
         snaps = history(tr, tip)
         when = tr.g.run("log", "-1", "--format=%ct", tip).strip()
         when = stamp(dt.datetime.fromtimestamp(int(when), dt.timezone.utc))
-        source = (f"Source: `backlog.yaml` on the [`{tr.branch}` branch]({repo}/tree/{tr.branch}) at "
-                  f"[`{tip[:9]}`]({repo}/commit/{tip}) ({_short(when)}).")
+        home = f"https://github.com/{TRACKER_REPO}"  # the branch lives in the tracker repo, not in the product repo
+        source = (f"Source: `backlog.yaml` on the [`{tr.branch}` branch]({home}/tree/{tr.branch}) at "
+                  f"[`{tip[:9]}`]({home}/commit/{tip}) ({_short(when)}).")
     errs = validate(doc)
     if errs:
         raise BacklogError("the backlog is invalid, nothing rendered:\n  " + "\n  ".join(errs))
     rows = daily(snaps, stamp(now)[:10])
     svg = burndown_svg(rows)
-    page = render_page(doc, rows, svg, now, source, repo)
-    out = Path(a.out)
+    page = render_page(doc, rows, svg, now, source, repo, tr.branch if tr else None)
+    target = a.out or project()["page_dir"]
+    if not target:  # nothing is published: the caller reads the page, or redirects it
+        sys.stdout.write(page)
+        return
+    out = Path(target)
     out.mkdir(parents=True, exist_ok=True)
     for name, text in (("burndown.svg", svg), ("index.md", page)):  # both built in memory first: no half render
         with open(out / name, "w", encoding="utf-8", newline="\n") as f:
@@ -1317,23 +1577,30 @@ def cmd_render(tr: Tracker | None, a) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--repo", default=".", help="a directory inside the fukuii clone (default: .)")
-    common.add_argument("--remote", default=os.environ.get("FUKUII_TRACKER_REMOTE", "origin"))
-    common.add_argument("--tracker-branch", default=os.environ.get("FUKUII_TRACKER_BRANCH", "tracker"))
-    common.add_argument("--by", default=os.environ.get("FUKUII_NODE"),
-                        help="your node: fukuii-fc, dev-node, cloud-<name> (default: $FUKUII_NODE)")
+    common.add_argument("--project", dest="project", default=argparse.SUPPRESS,
+                        help=f"which backlog: {', '.join(PROJECTS)} (default: $BACKLOG_PROJECT, or the project whose "
+                             "repository is a git remote of --repo)")
+    common.add_argument("--repo", default=".", help="a directory inside the product clone (default: .)")
+    common.add_argument("--remote", help=f"the git remote for {TRACKER_REPO} (default: $<PROJECT>_TRACKER_REMOTE "
+                                         f"or {DEFAULT_REMOTE}, which must then point at {TRACKER_REPO} to write)")
+    common.add_argument("--tracker-branch", help="the tracker branch (default: $<PROJECT>_TRACKER_BRANCH "
+                                                 "or tracker-<project>)")
+    common.add_argument("--by", help="your host: fukuii-fc, fairwins-dev, dev-node, cloud-<name> "
+                                     "(default: $<PROJECT>_NODE or $BACKLOG_NODE)")
     reader = argparse.ArgumentParser(add_help=False)
     reader.add_argument("--no-fetch", action="store_true", help="use the local copy of the tracker branch")
 
     p = argparse.ArgumentParser(prog="backlog.py", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--project", dest="project_top", metavar="NAME", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     s = sub.add_parser("list", parents=[common, reader], help="list items (not done or dropped unless --all/--status)")
     s.add_argument("--status", action="append", choices=STATUSES)
     s.add_argument("--priority", action="append", choices=PRIORITIES)
-    s.add_argument("--mine", action="store_true", help="only items held by --by / $FUKUII_NODE")
+    s.add_argument("--mine", action="store_true", help="only items held by --by / $<PROJECT>_NODE")
     s.add_argument("--all", action="store_true", help="include done and dropped items")
+    s.add_argument("--sprint", help="only items committed to this ISO week (2026-W49) or `current`")
     s.set_defaults(fn=cmd_list)
 
     s = sub.add_parser("show", parents=[common, reader], help="show one item")
@@ -1343,12 +1610,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("add", parents=[common], help="add an item (assigns the next id)")
     s.add_argument("--title", required=True)
     s.add_argument("--priority", required=True, choices=PRIORITIES)
-    s.add_argument("--area", required=True, help="e.g. sync, snap, storage, rpc, p2p, evm, tui, ci, docs, ops")
+    s.add_argument("--area", required=True, help="e.g. contracts, frontend, gateway, infra, release, docs, ops")
     s.add_argument("--size", choices=SIZES)
-    s.add_argument("--ref", action="append", help="an old id (H4, 10e, #1654-B, a CHASE row); repeatable")
+    s.add_argument("--sprint", help="commit it to an ISO week (2026-W49) or `current`")
+    s.add_argument("--ref", action="append", help="an old id or another repo's ref (tf-modules#21); repeatable")
     s.add_argument("--issue", action="append", type=int)
     s.add_argument("--pr", action="append", type=int)
-    s.add_argument("--spec", help="e.g. specs/027-tui-dashboard")
+    s.add_argument("--spec", help="e.g. specs/109-token-news")
     s.add_argument("--branch")
     s.add_argument("--depends-on", action="append")
     s.add_argument("--note", help="at most 3 lines; no secrets")
@@ -1357,7 +1625,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("claim", parents=[common], help="claim an item before you start it")
     s.add_argument("id")
-    s.add_argument("--agent", help="who works it: forge, beacon, main, a person (default: $FUKUII_AGENT)")
+    s.add_argument("--agent", help="who works it: forge, keel, main, a person (default: $<PROJECT>_AGENT or $BACKLOG_AGENT)")
     s.add_argument("--branch", help="the work branch")
     s.add_argument("--force", action="store_true", help="take over an EXPIRED claim (never a live one)")
     s.set_defaults(fn=cmd_claim)
@@ -1403,16 +1671,23 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", required=True, help="why; recorded in the item's notes and the commit")
     s.set_defaults(fn=cmd_priority)
 
+    s = sub.add_parser("sprint", parents=[common], help="commit an item to a sprint week (anyone; --reason required)")
+    s.add_argument("id")
+    s.add_argument("week", nargs="?", help="an ISO week (2026-W49) or `current`")
+    s.add_argument("--clear", action="store_true", help="take the item out of its sprint")
+    s.add_argument("--reason", required=True, help="why; recorded in the item's notes and the commit")
+    s.set_defaults(fn=cmd_sprint)
+
     s = sub.add_parser("note", parents=[common], help="append a dated note (anyone; status and claim unchanged)")
     s.add_argument("id")
     s.add_argument("--text", required=True, help="one line; the notes keep their last 3 lines; no secrets")
     s.set_defaults(fn=cmd_note)
 
-    s = sub.add_parser("render", parents=[common, reader], help="write the Tracker page (index.md, burndown.svg)")
-    s.add_argument("--out", required=True)
+    s = sub.add_parser("render", parents=[common, reader], help="write the Tracker page (--out DIR: index.md, burndown.svg; default: stdout)")
+    s.add_argument("--out", help="write index.md and burndown.svg here (default: the page on stdout)")
     s.add_argument("--file", help="render a local backlog.yaml instead of the branch (no history)")
     s.add_argument("--now", help="pin the clock, YYYY-MM-DDTHH:MM:SSZ (default: now)")
-    s.add_argument("--repo-url", default=REPO_URL)
+    s.add_argument("--repo-url", help="what issue and PR links point at (default: the project's product repository)")
     s.set_defaults(fn=cmd_render)
 
     s = sub.add_parser("check", parents=[common, reader], help="validate the schema (the branch, or --file)")
@@ -1422,11 +1697,67 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+class NoProject(BacklogError):
+    """No project was chosen and none can be inferred (or the remotes match several)."""
+
+
+WRITES = ("add", "claim", "heartbeat", "status", "release", "done", "drop", "prune", "priority", "sprint", "note")
+
+
+def infer_project(a) -> list[str]:
+    urls = Git(a.repo).proc("remote", "-v").stdout.lower()
+    return [n for n, c in PROJECTS.items()
+            if re.search(r"github\.com[:/]" + re.escape(c["repo"].lower()) + r"(\.git)?(\s|/|$)", urls)]
+
+
+def choose_project(a) -> str:
+    """--project, else $BACKLOG_PROJECT, else the one project whose repository is a git remote of --repo.
+    A write also refuses when $BACKLOG_PROJECT disagrees with a single project the remotes name (no --project)."""
+    how = ("pass --project NAME or set BACKLOG_PROJECT "
+           f"(one of: {', '.join(PROJECTS)}), or run inside a clone of a product repository")
+    flag = getattr(a, "project", None) or getattr(a, "project_top", None)
+    env = os.environ.get("BACKLOG_PROJECT")
+    name = flag or env
+    if name:
+        if name not in PROJECTS:
+            raise BacklogError(f"unknown project {name!r}; {how}")
+        if not flag and a.cmd in WRITES:
+            hits = infer_project(a)
+            if len(hits) == 1 and hits[0] != name:
+                raise BacklogError(f"refusing to write: $BACKLOG_PROJECT says {name!r} but the git remotes of "
+                                   f"{a.repo} are the {hits[0]!r} repository; pass --project {name} or "
+                                   f"--project {hits[0]} to say which backlog you mean")
+        return name
+    hits = infer_project(a)
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        raise NoProject(f"the git remotes of {a.repo} match several projects ({', '.join(hits)}); {how}")
+    raise NoProject(f"no project chosen and none can be inferred from the git remotes of {a.repo}; {how}")
+
+
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
     try:
-        local = a.cmd in ("check", "render") and a.file
-        tr = None if local else Tracker(a.repo, a.remote, a.tracker_branch)
+        select_project(None)
+        local = a.cmd in ("check", "render") and a.file  # no git, so no project is needed
+        try:
+            select_project(choose_project(a))
+        except NoProject:
+            if not local:
+                raise
+        named = a.remote or env_get("TRACKER_REMOTE", False)  # the caller named the remote: trust it
+        a.remote = named or DEFAULT_REMOTE
+        a.tracker_branch = a.tracker_branch or env_get("TRACKER_BRANCH", False) or project()["tracker_branch"]
+        for what, v in (("remote", a.remote), ("tracker branch", a.tracker_branch)):
+            if v.startswith("-"):
+                raise BacklogError(f"the {what} must not start with '-': {v!r}")
+        a.by = a.by or env_get("NODE")
+        if hasattr(a, "repo_url"):
+            a.repo_url = a.repo_url or repo_url()
+        tr = None if local else Tracker(a.repo, a.remote, a.tracker_branch, check_url=not named)
+        if tr and tr.url_problem and a.cmd not in WRITES:
+            print(f"warning: {tr.url_problem}", file=sys.stderr)
         a.fn(tr, a)
         return 0
     except Refused as e:

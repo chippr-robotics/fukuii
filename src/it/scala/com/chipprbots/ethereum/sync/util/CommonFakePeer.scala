@@ -307,7 +307,7 @@ abstract class CommonFakePeer(
     blacklistDuration = 100.seconds
   )
 
-  lazy val broadcaster = new BlockBroadcast(etcPeerManager)
+  lazy val broadcaster = new BlockBroadcast(etcPeerManager, () => blockchainReader.historyRange.current)
 
   // Not "block-broadcaster": RegularSyncItSpecUtils.FakePeer spawns its own top-level actor under that name in the same
   // system, and this one is spawned lazily by the first broadcastBlock (InvalidActorNameException: not unique).

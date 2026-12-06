@@ -292,38 +292,26 @@ class JsonRpcControllerEthSpec
       )
     )
 
-  it should "eth_getWork when fail to get ommers and transactions" taggedAs (
+  // eth_getWork waits for the block of the head for PendingSource.ReaderWait (5 s) at most (B-652, forge's review: the
+  // work is the block built on the head now, never a last block). Pools that do not answer (their asks time out in 60 s
+  // here) leave it no block in time: the miner is told there is no work yet, as it is by core-geth until its worker has
+  // built, and not kept waiting for the pools. The build goes on, with the empty lists the timeouts give it, and the
+  // next call finds it.
+  it should "eth_getWork gives no work yet when the ommers and transactions pools do not answer in time" taggedAs (
     UnitTest,
     RPCTest
   ) in new JsonRpcControllerFixture:
-    // Test that when actors timeout, the service handles it gracefully and returns empty lists
-    val seed: String = s"""0x${"00" * 32}"""
-    val target = "0x1999999999999999999999999999999999999999999999999999999999999999"
-    val headerPowHash: String = s"0x${Hex.toHexString(kec256(BlockHeader.getEncodedWithoutNonce(blockHeader)))}"
-
     blockchainWriter.save(parentBlock, Nil, ChainWeight.zero.increase(parentBlock.header), true)
     blockGenerator.setGenerateBlockResult(
       PendingBlockAndState(PendingBlock(Block(blockHeader, BlockBody(Nil, Nil)), Nil), fakeWorld)
     )
 
-    // Don't set up AutoPilot - let the actors timeout and verify error handling returns empty lists
+    // Don't set up AutoPilot - the pools do not answer
     val request: JsonRpcRequest = newJsonRpcRequest("eth_getWork")
 
     val response: JsonRpcResponse = jsonRpcController.handleRequest(request).unsafeRunSync()
 
-    // eth_getWork returns [powhash, seed, target, blockNumber] — the trailing
-    // block-number element matches geth's implementation (added recently so
-    // mining pools can detect pivots).
-    response should haveResult(
-      JArray(
-        List(
-          JString(headerPowHash),
-          JString(seed),
-          JString(target),
-          JString("0x2")
-        )
-      )
-    )
+    response should haveError(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
 
   it should "eth_submitWork" taggedAs (UnitTest, RPCTest) in new JsonRpcControllerFixture:
     // Just record the fact that this is going to be called, we do not care about the returned value
@@ -331,6 +319,7 @@ class JsonRpcControllerEthSpec
     val mixHash: String = s"""0x${"01" * 32}"""
     val headerPowHash: String = "02" * 32
 
+    // eth_submitWork checks the seal first (B-621): the fixture's validators pass every seal
     blockGenerator.getPreparedFn = hash =>
       if hash == ByteString(Hex.decode(headerPowHash)) then
         Some(PendingBlock(Block(blockHeader, BlockBody(Nil, Nil)), Nil))

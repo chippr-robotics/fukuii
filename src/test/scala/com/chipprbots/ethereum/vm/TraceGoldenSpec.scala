@@ -25,7 +25,11 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
   *   - the EIP-8037 shortfall on a CALL, and on an SSTORE after `exec` (the path S3's checkpoint restores);
   *   - a CALL whose child halts without REVERT, and one whose child reverts;
   *   - a mixed program: full-range arithmetic, memory, SHA3, storage, LOG, a nested CALL with input and output,
-  *     BALANCE.
+  *     BALANCE;
+  *   - bytes undefined in the fork's table, one named in a later fork (0x4b SLOTNUM) in a subcall and one named in none
+  *     (0x0c) in the root frame: each halts on a step go-ethereum logs (B-690, added after S0);
+  *   - a CALLCODE of no value, a DELEGATECALL, a CREATE and a CREATE2: the frames the tracer hook names and addresses
+  *     (B-615, added after S0).
   *
   * Each fixture runs on ETH mainnet at Osaka and on ETC at Spiral (the Amsterdam ones on Sepolia at Amsterdam), once
   * per format: structLog with memory capture off and on, callTracer, prestateTracer (default and diff mode), and the
@@ -48,6 +52,7 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
   private val Returner = Address(0xc003)
   private val Reverter = Address(0xc001)
   private val Thrower = Address(0xc002)
+  private val Undefined = Address(0xc004)
 
   /** Returns one word. */
   private val returner = Assembly(PUSH32, word(pow2(255) + 0xbeef), PUSH1, 0, MSTORE, PUSH1, 32, PUSH1, 0, RETURN)
@@ -57,6 +62,9 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
 
   /** Writes memory, then halts exceptionally (no REVERT). */
   private val thrower = Assembly(PUSH1, 0xaa, PUSH1, 0, MSTORE, INVALID)
+
+  /** Halts on 0x4b: SLOTNUM in go-ethereum's names (Amsterdam), undefined at Osaka and on every ETC fork. */
+  private val undefinedNamed = Assembly(PUSH1, 7, PUSH1, 0xbb, PUSH1, 0, MSTORE8, 0x4b)
 
   /** CALL(gas 0xffff, target, value, inOffset, inSize, outOffset, outSize), operands pushed last-popped first. */
   private def call(
@@ -69,6 +77,16 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
   ): Seq[ByteCode] =
     Seq[ByteCode](PUSH1, outSize, PUSH1, outOffset, PUSH1, inSize, PUSH1, inOffset, PUSH1, value) ++
       Seq[ByteCode](PUSH20, target.bytes, PUSH2, ByteString(0xff, 0xff), CALL)
+
+  /** CALLCODE(gas 0xffff, target, value 0, no input, no output) or DELEGATECALL(gas 0xffff, target, no input, no
+    * output), its result popped.
+    */
+  private def callcode(target: Address): Seq[ByteCode] =
+    Seq[ByteCode](PUSH1, 0, PUSH1, 0, PUSH1, 0, PUSH1, 0, PUSH1, 0, PUSH20, target.bytes, PUSH2, ByteString(0xff, 0xff))
+      ++ Seq[ByteCode](CALLCODE, POP)
+  private def delegatecall(target: Address): Seq[ByteCode] =
+    Seq[ByteCode](PUSH1, 0, PUSH1, 0, PUSH1, 0, PUSH1, 0, PUSH20, target.bytes, PUSH2, ByteString(0xff, 0xff))
+      ++ Seq[ByteCode](DELEGATECALL, POP)
 
   private def program(parts: Seq[ByteCode]*): ByteString = Assembly(parts.flatten*).code
 
@@ -126,6 +144,22 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
     Seq(PUSH1, 192, PUSH1, 0, RETURN)
   )
 
+  /** Memory, a subcall halted by a byte with a name, then a root halted by a byte with none. */
+  private val undefinedOpcode = program(
+    Seq(PUSH1, 0xaa, PUSH1, 0, MSTORE),
+    call(Undefined, 0, 0, 0, 0, 0),
+    Seq(PUSH1, 0x0c, 0x0c)
+  )
+
+  /** CALLCODE of no value, DELEGATECALL, CREATE and CREATE2 of empty initcode (salt 1). */
+  private val callKindsAndCreates = program(
+    callcode(Returner),
+    delegatecall(Returner),
+    Seq(PUSH1, 0, PUSH1, 0, PUSH1, 0, CREATE, POP),
+    Seq(PUSH1, 1, PUSH1, 0, PUSH1, 0, PUSH1, 0, CREATE2, POP),
+    Seq(STOP)
+  )
+
   private val createPreflightOog = program(Seq(PUSH1, 0, PUSH1, 0, PUSH1, 0, CREATE, STOP))
 
   /** A value-bearing CALL to a dead account: EIP-8037's account-creation charge cannot be met. */
@@ -148,6 +182,8 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
       .saveCode(Reverter, reverter.code)
       .saveAccount(Thrower, Account.empty())
       .saveCode(Thrower, thrower.code)
+      .saveAccount(Undefined, Account.empty())
+      .saveCode(Undefined, undefinedNamed.code)
 
   final private case class Fixture(
       name: String,
@@ -180,7 +216,9 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
         Fixture("create-initcode-limit", chain, config, hdr, createInitCodeLimit, gas = 1_000_000),
         Fixture("call-child-halts", chain, config, hdr, callChildHalts, gas = 200_000),
         Fixture("call-child-reverts", chain, config, hdr, callChildReverts, gas = 200_000),
-        Fixture("mixed", chain, config, hdr, mixed(hasMcopy), gas = 1_000_000, input = input64)
+        Fixture("mixed", chain, config, hdr, mixed(hasMcopy), gas = 1_000_000, input = input64),
+        Fixture("undefined-opcode", chain, config, hdr, undefinedOpcode, gas = 200_000),
+        Fixture("call-kinds-and-creates", chain, config, hdr, callKindsAndCreates, gas = 1_000_000)
       )
     } ++ Seq(
       Fixture("create-preflight-oog", "eth-amsterdam", amsterdam, amsterdamHeader, createPreflightOog, gas = 100_000),
@@ -269,6 +307,8 @@ class TraceGoldenSpec extends AnyFunSuite with Matchers:
         errorOf("call-child-halts", chain) shouldBe None
         errorOf("call-child-reverts", chain) shouldBe None
         errorOf("mixed", chain) shouldBe None
+        errorOf("undefined-opcode", chain) shouldBe Some("InvalidOpCode(0x0c)")
+        errorOf("call-kinds-and-creates", chain) shouldBe None
       }
     errorOf("create-preflight-oog", "eth-amsterdam") shouldBe Some("OutOfGas")
     errorOf("call-state-gas-shortfall", "eth-amsterdam") shouldBe Some("OutOfGas")

@@ -7,7 +7,7 @@
                   │ Sync    ✓ at head                                                               
        ETC        │   Blocks   🪱[COMPLETE ✓]🧠                21,884,102                           
                   │─────────────────────────────────────────────────────────────────────────────────
-                  │ Forks   Spiral ✓ ═══════════════════════════════════════▶ Olympia not scheduled 
+                  │ Forks   Spiral ✓ ═══════════════════════════════════════▶ Bastion not scheduled 
                   │─────────────────────────────────────────────────────────────────────────────────
  etc              │ Node    …/fukuii/etc · SNAP sync · archive pruning · 50 peers max · mining on   
  PoW · id 61      │ Health  P2P ████░ · Chain █████ · Disk █░░░░                                    

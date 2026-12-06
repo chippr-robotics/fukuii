@@ -37,7 +37,9 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
   private val Max: UInt256 = UInt256.MaxValue
   private val Zero: UInt256 = UInt256.Zero
 
-  /** `calcMemCost`'s out-of-gas sentinel: a value (structLog prints it as `gasCost`), the exact `BigInt` 2^255 - 1. */
+  /** `calcMemCost`'s out-of-gas sentinel, the exact `BigInt` 2^255 - 1 (P15). Since B-609 a halting step's structLog
+    * `gasCost` is 0, so outside `calcMemCost` the value is visible only as the out-of-gas decision (C9, F01, O07).
+    */
   private val Sentinel: BigInt = pow2(255) - 1
 
   private val StartGas: BigInt = 1_000_000
@@ -493,4 +495,100 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
       (pow2(256) - 1) -> pow2(251)
     )
     for (n, words) <- cases do withClue(s"n $n: ")(wordsForBytes(u(n)) shouldBe words)
+  }
+
+  // ── F08 and L10 (RP-2): SHL, SHR and SAR on every shift, on ETH Osaka ─────────────────────────────────────────────
+
+  test(
+    "F08 SHL, SHR and SAR on ETH Osaka: the shift set x F08's values against EIP-145's guarded model",
+    UnitTest,
+    VMTest
+  ) {
+    val fails = ShiftOpcodeRows.f08Rows(Seq(ShiftOpcodeRows.ethOsaka))
+    assert(fails.isEmpty, fails.mkString("\n  ", "\n  ", ""))
+  }
+
+  test(
+    "F08 SHL, SHR and SAR on ETH Osaka: >= 10^4 generated (shift, value) words against the model",
+    UnitTest,
+    VMTest
+  ) {
+    val result = com.chipprbots.ethereum.domain.UInt256DifferentialRows.runOp(ShiftOpcodeRows.f08PropertyEth, 10_000L)
+    assert(result.failures.isEmpty, result.failures.mkString("\n  ", "\n  ", ""))
+    assert(result.cases >= 10_000L, s"${result.cases} cases ran")
+  }
+
+  test(
+    "L10 SHL, SHR and SAR on ETH Osaka: a shift of 256 or more gives 0, or -1 for SAR of a negative",
+    UnitTest,
+    VMTest
+  ) {
+    val fails = ShiftOpcodeRows.l10OpcodeRows(Seq(ShiftOpcodeRows.ethOsaka))
+    assert(fails.isEmpty, fails.mkString("\n  ", "\n  ", ""))
+  }
+
+  // ── P25 (beacon, RP-2): the ETH header words ──────────────────────────────────────────────────────────────────
+
+  test("P25 CHAINID, SLOTNUM, BASEFEE and BLOBBASEFEE push the exact header and config words", UnitTest, VMTest) {
+    import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
+    import com.chipprbots.ethereum.utils.BlockchainConfig
+    def push(op: OpCode, config: EvmConfig, hdr: BlockHeader): PS =
+      val out = op.execute(state(config, hdr))
+      out.error shouldBe None
+      gasUsed(out) shouldBe 2
+      out
+    val hoodi: BlockchainConfig =
+      BlockchainConfig.fromRawConfig(com.typesafe.config.ConfigFactory.load().getConfig("fukuii.blockchains.hoodi"))
+
+    // CHAINID: each chain's config on a header of that chain.
+    val chains: Seq[(String, EvmConfig, BlockHeader, BigInt)] = Seq(
+      ("ETH mainnet", osaka, osakaHeader, BigInt(1)),
+      ("Sepolia", sepoliaAmsterdam._1, sepoliaAmsterdam._2, BigInt(11155111)),
+      ("Hoodi", EvmConfig.forBlock(1, Timestamp(0L), hoodi), header(1), BigInt(560048)),
+      ("Platåberget", EvmConfig.forBlock(1, Timestamp(0L), plataberget), header(1), BigInt(7091047534L))
+    )
+    for (chain, config, hdr, chainId) <- chains do
+      withClue(s"CHAINID on $chain: ")(words(push(CHAINID, config, hdr).stack) shouldBe Seq(u(chainId)))
+
+    // SLOTNUM (EIP-7843, Amsterdam): 0 when the header has no slot; the uint64 slot, never sign-extended.
+    val (amsterdam, amsterdamHeader) = sepoliaAmsterdam
+    def amsterdamWith(slot: BigInt, baseFee: BigInt = 7, excessBlobGas: BigInt = 0): BlockHeader =
+      amsterdamHeader.copy(extraFields =
+        HefPostAmsterdam(baseFee, zeros32, 0, excessBlobGas, zeros32, zeros32, zeros32, slot)
+      )
+    amsterdamHeader.slotNumber shouldBe None
+    words(push(SLOTNUM, amsterdam, amsterdamHeader).stack) shouldBe Seq(Zero)
+    for slot <- Seq(BigInt(0), BigInt(1), pow2(63) - 1, pow2(63), pow2(64) - 1) do
+      withClue(s"SLOTNUM at slot $slot: ") {
+        words(push(SLOTNUM, amsterdam, amsterdamWith(slot)).stack) shouldBe Seq(u(slot))
+      }
+
+    // BASEFEE (EIP-3198) at large header values, on Osaka (a Prague-shaped header) and Amsterdam.
+    for fee <- Seq(BigInt(7), pow2(63), pow2(64) - 1, pow2(64), pow2(255), pow2(256) - 1) do
+      withClue(s"BASEFEE at $fee: ") {
+        val prague = osakaHeader.copy(extraFields = HefPostPrague(fee, zeros32, 0, 0, zeros32, zeros32))
+        words(push(BASEFEE, osaka, prague).stack) shouldBe Seq(u(fee))
+        words(push(BASEFEE, amsterdam, amsterdamWith(1, baseFee = fee)).stack) shouldBe Seq(u(fee))
+      }
+
+    // BLOBBASEFEE (EIP-7516): fake_exponential(1, excessBlobGas, fraction) (EIP-4844), computed here independently,
+    // at excess blob gas that takes the fee past 2^64 and 2^128.
+    def fakeExponential(factor: BigInt, numerator: BigInt, denominator: BigInt): BigInt =
+      var i = 1
+      var output = BigInt(0)
+      var accum = factor * denominator
+      while accum > 0 do
+        output += accum
+        accum = accum * numerator / (denominator * i)
+        i += 1
+      output / denominator
+    val fraction = osaka.blockchainConfig.blobParamsAt(osakaHeader.unixTimestamp).baseFeeUpdateFraction
+    for excess <- Seq(BigInt(0), fraction * 45, fraction * 90, fraction * 120) do
+      withClue(s"BLOBBASEFEE at excess blob gas $excess: ") {
+        val fee = fakeExponential(1, excess, fraction)
+        val hdr = osakaHeader.copy(extraFields = HefPostPrague(7, zeros32, 0, excess, zeros32, zeros32))
+        words(push(BLOBBASEFEE, osaka, hdr).stack) shouldBe Seq(u(fee))
+        if excess >= fraction * 45 then fee should be > pow2(64)
+        if excess >= fraction * 90 then fee should be > pow2(128)
+      }
   }

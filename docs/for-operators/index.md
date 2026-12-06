@@ -10,6 +10,7 @@ This section contains guides for deploying, monitoring, and managing Fukuii in p
 4. **[Sync Lifecycle](../operations/sync-lifecycle.md)** — What a syncing node does, phase by phase, and what "normal" looks like
 5. **[State Healing — Operator's Guide](../operations/state-healing-operations.md)** — The long post-SNAP phase: logs, knobs, dashboards, healthy-vs-stuck
 6. **[Metrics Reference](../operations/metrics-reference.md)** — Every exported Prometheus metric and what it means
+7. **[History Expiry](../operations/history-expiry.md)** — Keeping less history on a small device: the cutoff, the prune, the transaction-index window
 
 ## Deployment Options
 

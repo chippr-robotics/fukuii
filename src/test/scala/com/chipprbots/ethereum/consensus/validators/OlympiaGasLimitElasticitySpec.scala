@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ForkBlockNumbers
 import com.chipprbots.ethereum.utils.MonetaryPolicyConfig
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** EIP-1559 one-shot gas-limit elasticity scaling at the fork-activation block.
   *
@@ -35,12 +36,13 @@ import com.chipprbots.ethereum.utils.MonetaryPolicyConfig
   *
   * Whether the scaling applies is a per-chain fork-schedule property — `ForkBlockNumbers.olympiaGasLimitElasticity`:
   *   - `Some(2)` on ETH / Sepolia / hive (London semantics)
-  *   - `None` on ETC / Mordor / Gorgoroth — the plain ±1/1024 window applies at every block including the Olympia
-  *     activation block, because ETC converges 8M → 60M gradually. What is established for ETC is the 60M target
-  *     (ECIP-1121 / EIP-7935); whether ETC suppresses the London one-shot scaling is NOT documented in ECIP-1111 or
-  *     ECIP-1121 and is pending ECIP-1122. `None` preserves current ETC behaviour byte-for-byte.
+  *   - `None` on ETC / Mordor / Gorgoroth — the plain ±1/1024 window applies at every block. ETC's fee market is
+  *     Olympia Zero, whose multiplier is 1 whatever the key says (spec 032 Q4,
+  *     `BlockchainConfig.feeMarketGasLimitElasticity`; BastionOlympiaZeroMatrixSpec case 12).
   *
-  * The two windows are DISJOINT, so the config value is not a nuance — it decides chain membership.
+  * The two windows are DISJOINT, so the config value is not a nuance — it decides chain membership. Both regimes run
+  * here on an ETH-family config with London at `OlympiaBlock` (the fork the key is named after was retired in spec 032
+  * T060; the key is London's on every chain that sets it).
   */
 // scalastyle:off magic.number
 class OlympiaGasLimitElasticitySpec extends AnyFlatSpec with Matchers:
@@ -74,8 +76,9 @@ class OlympiaGasLimitElasticitySpec extends AnyFlatSpec with Matchers:
       homesteadBlockNumber = 0,
       eip106BlockNumber = 0,
       difficultyBombRemovalBlockNumber = 0,
-      olympiaBlockNumber = OlympiaBlock
+      londonBlockNumber = OlympiaBlock
     ),
+    networkType = NetworkType.ETH,
     daoForkConfig = None,
     maxCodeSize = None,
     chainId = ChainId(0x3d),
@@ -88,7 +91,7 @@ class OlympiaGasLimitElasticitySpec extends AnyFlatSpec with Matchers:
     ethCompatibleStorage = true
   )
 
-  /** ETC regime: no one-shot scaling at the fork block. */
+  /** The `None` regime (ETC's setting): no one-shot scaling at the fork block. */
   private val etcConfig: BlockchainConfig =
     baseConfig.withUpdatedForkBlocks(_.copy(olympiaGasLimitElasticity = None))
 

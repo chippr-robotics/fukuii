@@ -423,16 +423,27 @@ object BlockchainsConfig extends Logger:
           f.isFile && f.getName.endsWith("-chain.conf")
         }
 
+        // A file that fails to load is skipped, so that one broken file does not stop the others (ca4385bb). That
+        // tolerance is only for files nobody is reading: a file for the selected network, or one that shadows a built-in
+        // name, refuses to start. Skipping those would run a different chain than the operator configured (the built-in
+        // conf in place of the override) or fail later with "not configured" and without the reason.
         chainFiles.flatMap { chainFile =>
+          val chainName = chainFile.getName.stripSuffix("-chain.conf")
           val result = Try {
-            val chainName = chainFile.getName.stripSuffix("-chain.conf")
             log.info(s"Loading custom chain config: $chainName from ${chainFile.getName}")
             val chainConfig = ConfigFactory.parseFile(chainFile)
             chainName -> BlockchainConfig.fromRawConfig(chainConfig)
           }
 
           result.failed.foreach { e =>
-            log.error(s"Failed to load chain config from ${chainFile.getName}: ${e.getMessage}", e)
+            if chainName == network || builtInBlockchains.contains(chainName) then
+              val role =
+                if chainName == network then "the selected network" else s"an override of built-in '$chainName'"
+              throw new IllegalArgumentException(
+                s"Custom chain config ${chainFile.getAbsolutePath} ($role) failed to load: ${e.getMessage}",
+                e
+              )
+            log.error(s"Failed to load chain config from ${chainFile.getName}, skipping it: ${e.getMessage}", e)
           }
 
           result.toOption

@@ -147,6 +147,7 @@ trait RegularSyncFixtures:
           this,
           supervisor.ref.toTyped[SyncController.Command],
           importLock = importLock,
+          historyRange = () => com.chipprbots.ethereum.db.storage.history.HistoryRange.Full,
           exhausts = exhausts
         ),
         org.apache.pekko.actor.typed.Props.empty
@@ -270,8 +271,13 @@ trait RegularSyncFixtures:
       .asInstanceOf[PeersClient.Request[ETHGetBlockHeaders]]
 
     // Builds an EXPECTED bodies request for comparison via `expectMsgEq` (replyTo is a placeholder; ignored by Eq).
-    def blockBodiesRequest(hashes: Seq[ByteString]): PeersClient.Request[ETHGetBlockBodies] = PeersClient.Request
-      .create(ETHGetBlockBodies(BigInt(0), hashes), PeersClient.BestPeer)
+    // Since #2182 (B-552) the fetcher asks a peer that may hold the first block of the bodies wanted, the block of the
+    // first waiting header: an eth/69+ peer that has pruned it is not asked.
+    def blockBodiesRequest(blocks: List[Block]): PeersClient.Request[ETHGetBlockBodies] = PeersClient.Request
+      .create(
+        ETHGetBlockBodies(BigInt(0), blocks.hashes),
+        PeersClient.BestPeerHoldingBlock(blocks.headNumberUnsafe, Set.empty)
+      )
       .apply(peersClient.ref.toTyped[PeersClient.ResponseMessage])
       .asInstanceOf[PeersClient.Request[ETHGetBlockBodies]]
 
@@ -513,6 +519,9 @@ trait RegularSyncFixtures:
     /** Why `newBlock`'s header is invalid by itself, the seal with it (B-140): valid unless a test says otherwise. */
     def newBlockHeaderError: Option[String] = None
 
+    /** What the import of an announced `block` waits for before it answers: nothing, unless a test holds it (B-682). */
+    def announcedImportWaitsFor(@scala.annotation.unused block: Block): IO[Unit] = IO.unit
+
     (consensusAdapter
       .announcedHeaderError(_: BlockHeader)(using _: BlockchainConfig))
       .when(*, *)
@@ -524,10 +533,10 @@ trait RegularSyncFixtures:
       .onCall { (block, _, _) =>
         if block == newBlock then
           importedNewBlock = true
-          IO.pure(newBlockResult)
+          announcedImportWaitsFor(block) *> IO.pure(newBlockResult)
         else
           if block == testBlocks.last then importedLastTestBlock = true
-          IO.pure(BlockImportedToTop(Nil))
+          announcedImportWaitsFor(block) *> IO.pure(BlockImportedToTop(Nil))
       }
 
     (consensusAdapter

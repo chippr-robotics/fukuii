@@ -95,7 +95,7 @@ Each network is one argument to the launcher, for example `fukuii etc` or `fukui
 | Mordor | 63 | PoW (Ethash) | Built in (`fukuii mordor`); SNAP sync with checkpoint bootstrap |
 | Ethereum Mainnet | 1 | PoS (Engine API) | Built in (`fukuii eth`); schedule through Osaka and BPO2, Amsterdam not yet scheduled on mainnet |
 | Sepolia | 11155111 | PoS (Engine API) | Built in (`fukuii sepolia`); Amsterdam active since 2026-10-06 ([details](specifications/GLAMSTERDAM.md)) |
-| Hoodi | 560048 | PoS (Engine API) | Built in (`fukuii hoodi`); no Amsterdam scheduled ([runbook](runbooks/hoodi.md)) |
+| Hoodi | 560048 | PoS (Engine API) | Built in (`fukuii hoodi`); Amsterdam at 2026-12-15 19:12:24 UTC ([runbook](runbooks/hoodi.md)) |
 | Ephemery | 39438000 + iteration | PoS (Engine API) | Built in (`fukuii ephemery`); resets every 28 days, the node exits 75 and a restart fetches the next iteration ([runbook](runbooks/ephemery.md)) |
 | Platåberget | 7091047534 | PoS (Engine API) | Built in (`fukuii plataberget`); the public Glamsterdam testnet, Amsterdam active since 2026-08-20 ([details](specifications/GLAMSTERDAM.md)) |
 | Gorgoroth and custom chains | your genesis | PoW or PoS | Private test network, or a custom genesis with no source changes ([runbook](runbooks/custom-networks.md)) |
@@ -109,6 +109,7 @@ This documentation is organized by audience:
 - **[For Operators/SRE](for-operators/index.md)** — Production deployment and monitoring
 - **[Sync Lifecycle](operations/sync-lifecycle.md)** — Phase-by-phase guide from empty datadir to chain tip
 - **[State Healing Guide](operations/state-healing-operations.md)** — Operating the post-SNAP healing phase
+- **[History Expiry](operations/history-expiry.md)** — Keeping less history: the cutoff, the prune and the transaction-index window
 - **[Metrics Reference](operations/metrics-reference.md)** — Prometheus metric catalog
 - **[For Developers](for-developers/index.md)** — Architecture, contributing, and API docs
 - **[Blog](blog/index.md)** — Release notes and spec write-ups

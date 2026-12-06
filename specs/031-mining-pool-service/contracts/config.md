@@ -1,0 +1,86 @@
+# Contract: configuration
+
+## Node (R1): `fukuii.mining.stratum`
+
+The block goes in `conf/base/mining.conf`. It is parsed by a new `StratumConfig` that follows the `MiningConfig`
+pattern. `ConfigValidator` checks port clashes (`checkPortClash`) and the bounds below.
+
+```hocon
+fukuii.mining.stratum {
+  enabled = false                    # FR-013: off by default; true on a non-PoW chain fails startup
+  listeners = [
+    { interface = "127.0.0.1", port = 8008, dialects = ["ethproxy", "es1"],
+      tls { enabled = false, profile = "default", client-auth = "none" } }
+  ]
+  allow-plaintext-public = false     # R-14: required for a non-loopback bind without TLS
+  max-connections = 10000
+  max-connections-per-ip = 64
+  idle-timeout = 120s
+  max-line-bytes = 4096
+
+  extranonce-bytes = 2               # es1: 2 or 3
+
+  difficulty {                       # expected hashes per share (R-08/R-10)
+    initial-ethproxy = 4000000000
+    initial-es1      = 8589934592    # 2 NiceHash units
+    min = 100000000
+    max = 1000000000000000
+    target-share-interval = 5s
+    retarget-shares = 16
+    retarget-time = 60s
+  }
+
+  verification {
+    mode = "light"                   # "light" | "full-dag" (R-04)
+    threads = 2                      # dedicated budget; never the import/sync pools
+    queue = 4096                     # overflow → error 26 busy
+  }
+
+  solo {
+    max-coinbases = 64               # per head (R-03)
+  }
+  pool-coinbase = null               # set only when an R2 rewards service runs; enables mode=pool sessions
+
+  abuse {
+    invalid-ratio = 0.3
+    check-after-shares = 30
+    malformed-limit = 5
+    ban-duration = 30m
+    whitelist = []                   # CIDRs, e.g. a farm LAN
+  }
+
+  stats-retention = 1h
+
+  events {
+    enabled = true                   # the outbox (FR-022); no consumer is required
+    retention-count = 50000000
+    retention-age = 7d               # FR-026: ≥ 2× the largest PPLNS window + maturity at expected share rates
+    include-remote-addr = false      # FR-027 (R-22)
+    status-final-depth = 128
+  }
+}
+```
+
+The `pool` namespace is enabled through the existing `fukuii.network.rpc.{http,ws,ipc}.apis` lists.
+
+## Rewards service (R2): `conf/rewards.conf`, run as `fukuii rewards`
+
+```hocon
+rewards {
+  datadir = ${user.home}"/.fukuii/rewards"
+  nodes = [ { name = "stratum-1", rpc = "https://node-1:8546", ws = "wss://node-1:8546", tls-profile = "rewards-client" } ]
+  chain = "etc"                      # "etc" | "mordor"
+  scheme = "pplns"                   # "pplns" | "pps" | "fpps" | "prop"
+  pplns-window-n = 2
+  fee = 0.01
+  fee-address = "0x…"
+  maturity-depth = 120               # Mordor default 32 (R-22)
+  reserve-floor-wei = "0"            # PPS/FPPS refuse to accrue below this (FR-036)
+  payout {
+    threshold-wei = "500000000000000000"
+    interval = 1h
+    max-in-flight = 16
+    signer { type = "local-keystore", address = "0x…", keystore-dir = "…" }   # | { type = "remote", url = …, tls-profile = … }
+  }
+}
+```

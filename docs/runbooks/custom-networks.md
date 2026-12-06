@@ -69,7 +69,6 @@ Create a file named `<network-name>-chain.conf` in your chains directory. For ex
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
 
   # Treasury (ETC-specific, usually disabled for custom networks)
   treasury-address = "0011223344556677889900112233445566778899"
@@ -293,7 +292,6 @@ For a simple private network, this minimal configuration is sufficient:
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
   ecip1099-block-number = "1000000000000000000"
   muir-glacier-block-number = "1000000000000000000"
   berlin-block-number = "1000000000000000000"
@@ -466,13 +464,32 @@ All fork parameters are strings (decimal numbers):
 | `constantinople-block-number` | varies | Constantinople fork |
 | `petersburg-block-number` | varies | Petersburg fork |
 | `istanbul-block-number` | varies | Istanbul fork |
+| `berlin-block-number` | varies | Berlin fork (EIP-2929, EIP-2930) |
+| `london-block-number` | unscheduled | **ETH-family only** (`network-type = "eth"`): London (EIP-1559 base fee, EIP-3198, EIP-3529, EIP-3541); go-ethereum's `londonBlock` |
+| `bastion-block-number` / `bastion-timestamp` | unscheduled | **ETC-family only** (spec 032): Bastion, the EVM set after Spiral (ECIP-1130). One of the two, not both |
+| `olympia-zero-block-number` / `olympia-zero-timestamp` | unscheduled | **ETC-family only** (spec 032): Olympia Zero, ETC's fee market, base fee pinned to 0. Same kind (block or timestamp) as Bastion |
+| `frames-block-number` / `frames-timestamp` | unscheduled | **ETC-family only** (spec 032): Frames; requires Bastion and Olympia Zero |
+
+A key that is absent reads as unscheduled. A value that is not a non-negative integer stops the node at start.
+
+Before spec 032 FR-008 (#2215) an ETH-family chain configured London as `olympia-block-number`. On a
+`network-type = "eth"` chain that key is still read as London for one release, with a deprecation warning at start:
+rename it to `london-block-number`. The node refuses to start when both are set to different blocks, or when
+`london-block-number` is set on an ETC-family chain (ETC's fee market is Olympia Zero's).
+
+On an ETC-family chain `olympia-block-number` was the retired Olympia bundle's key (ECIP-1111/1112/1121). Since spec
+032 slice 6 the node refuses to start when it is set to anything but `"1000000000000000000"` (accepted, with a warning,
+so an old conf that parked it there still loads), and the message names the keys that replace it: `bastion-*` for the
+EVM set and `olympia-zero-*` for the fee market. `olympia-gas-target` is no longer read.
 
 ### Timestamp Forks and Blob Schedule (ETH-family, post-merge)
 
 ETH-family chains (`network-type = "eth"`) activate post-merge forks by timestamp (Unix seconds, integers):
 `shanghai-timestamp`, `cancun-timestamp`, `prague-timestamp`, `osaka-timestamp`, `bpo1-timestamp` ..
-`bpo5-timestamp`, `amsterdam-timestamp`. Each is go-ethereum's genesis `config.<fork>Time`. ETC-family chains
-declare none of them.
+`bpo5-timestamp`, `amsterdam-timestamp`, `bogota-timestamp`. Each is go-ethereum's genesis `config.<fork>Time`.
+ETC-family chains declare none of them. `bogota-timestamp` (Hegotá's execution-layer fork) is dormant: no shipped
+chain sets it, it runs Amsterdam's rules until EIP-8141 is implemented, and it needs `amsterdam-timestamp` at or
+before it.
 
 Blob parameters (EIP-7840 `blobSchedule`, EIP-7892 BPO forks) are per chain, in `blob-schedule`, one entry per
 blob fork, mapped from genesis.json `config.blobSchedule` (`baseFeeUpdateFraction` becomes
@@ -490,7 +507,7 @@ blob fork, mapped from genesis.json `config.blobSchedule` (`baseFeeUpdateFractio
   }
 ```
 
-An entry applies from its fork's timestamp; Osaka and Amsterdam carry no entry and keep the latest one, as in
+An entry applies from its fork's timestamp; Osaka, Amsterdam and Bogotá carry no entry and keep the latest one, as in
 go-ethereum. Every consumer reads it: excess blob gas and blob base fee, the per-block blob limit (header
 validation, block building), `BLOBBASEFEE`, `eth_blobBaseFee`, `eth_feeHistory`, `eth_config`. The per-transaction
 blob limit (6, EIP-7594) is a protocol constant, not part of the schedule.
@@ -498,14 +515,17 @@ blob limit (6, EIP-7594) is a protocol constant, not part of the schedule.
 The node refuses to load a chain config that:
 - declares `cancun-`, `prague-` or a `bpo1-` .. `bpo5-timestamp` without a `blob-schedule` entry for that fork;
 - has an entry with `target` <= 0, `max` < `target`, or `base-fee-update-fraction` <= 0, or an unknown key;
-- orders the declared fork timestamps other than cancun <= prague <= osaka <= bpo1 <= bpo2 <= amsterdam <= bpo3
-  <= bpo4 <= bpo5 (go-ethereum's fork order, which puts BPO3..BPO5 after Amsterdam);
-- declares `bpo6-timestamp` or later (go-ethereum schedules at most five BPO forks), or an `osaka` / `amsterdam`
-  entry that differs from the entry it inherits (go-ethereum ignores such an entry, so honouring it would split
+- orders the declared fork timestamps other than cancun <= prague <= osaka <= bpo1 <= bpo2 <= amsterdam <= bogota
+  <= bpo3 <= bpo4 <= bpo5 (go-ethereum's fork order, which puts BPO3..BPO5 after Amsterdam and Bogotá);
+- declares `bogota-timestamp` without `amsterdam-timestamp`;
+- declares `bpo6-timestamp` or later (go-ethereum schedules at most five BPO forks), or an `osaka` / `amsterdam` /
+  `bogota` entry that differs from the entry it inherits (go-ethereum ignores such an entry, so honouring it would split
   from it).
 
-A custom chain config that fails to load is logged at ERROR and the node then reports the network as not
-configured.
+A custom chain file in `custom-chains-dir` that fails to load stops the node at start, with the file's path and the
+reason, when it is the selected network's file or has a built-in network's name (`sepolia-chain.conf`, for example);
+the node does not fall back to the built-in config. Any other file that fails to load is logged at ERROR and
+skipped, so one broken file does not stop the chains the node does not run.
 
 ### Monetary Policy Parameters
 
@@ -556,7 +576,6 @@ Perfect for local testing with all modern features enabled:
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
   ecip1099-block-number = "1000000000000000000"
   muir-glacier-block-number = "1000000000000000000"
   berlin-block-number = "1000000000000000000"
@@ -625,7 +644,6 @@ Configuration for a permissioned consortium network:
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
   ecip1099-block-number = "1000000000000000000"
   muir-glacier-block-number = "1000000000000000000"
   berlin-block-number = "1000000000000000000"
@@ -712,7 +730,6 @@ Configuration for a test network with planned fork activations:
   magneto-block-number = "1000000000000000000"
   mystique-block-number = "1000000000000000000"
   spiral-block-number = "1000000000000000000"
-  olympia-block-number = "1000000000000000000"
   ecip1099-block-number = "1000000000000000000"
   muir-glacier-block-number = "1000000000000000000"
 

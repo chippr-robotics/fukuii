@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.utils.Logger
 
 /** A read of a block's state from behind an RPC (spec 018 Track C, C2b).
@@ -45,11 +46,57 @@ object StateRead extends Logger:
   /** `read` on the state of the block `resolved` names. The pending block's state is in its build's own buffer and
     * nowhere else, so it is read from the pending block's world (B-210, as B-230 does for its code): read over the
     * stores by the pending header, the nodes its build wrote are not there. Any other block's through [[at]].
+    *
+    * The pending block's world is read through the view its build was made on, which the disk moves away from: a view
+    * that has gone stale is not asked again (it would be stale again, [[Attempts]] times, and answer "state moved"):
+    * the answer is geth's, "pending state is not available", and the source lets the block go ([[guardingPending]],
+    * B-659).
     */
-  def of[A](reader: BlockchainReader, resolved: ResolvedHeader)(read: MptStorage => A): Either[JsonRpcError, A] =
+  def of[A](reader: BlockchainReader, resolved: ResolvedHeader, pendingSource: PendingSource)(
+      read: MptStorage => A
+  ): Either[JsonRpcError, A] =
     resolved.pendingState match
-      case Some(world) => Right(read(world.stateStorage))
+      case Some(world) => guardingPending(pendingSource, resolved)(Right(read(world.stateStorage)))
       case None        => at(reader, resolved.header)(read)
+
+  /** `body`, which reads the state of the pending block `resolved` names, or executes on it, with the staleness of that
+    * state answered as geth answers a node that has no pending state: [[ResolveBlock.PendingNotAvailable]] (B-659).
+    *
+    * The pending block's world keeps the view of the state its build was made on. When the disk has moved more than a
+    * view reaches back, it says so ([[StaleStateViewException]]) and says it on every read after: the retry of
+    * [[request]] and [[attempting]] makes a fresh view of a stored block and reads the same stale world of the pending
+    * block again. Here the exception ends the read, and `pendingSource` is told to let go of the block
+    * ([[PendingSource.discard]]), so that the next reader builds another or is given none. A block that is not the
+    * pending one is `body` as it is, retried by whoever retries it.
+    */
+  def guardingPending[A](pendingSource: PendingSource, resolved: ResolvedHeader)(
+      body: => Either[JsonRpcError, A]
+  ): Either[JsonRpcError, A] =
+    guardingWorld(pendingSource, resolved.pendingState)(body)
+
+  /** [[guardingPending]] for a method that resolves a whole block ([[ResolveBlock.resolveBlock]]) and executes on its
+    * world: the traces and the simulation.
+    */
+  def guardingPending[A](pendingSource: PendingSource, resolved: ResolvedBlock)(
+      body: => Either[JsonRpcError, A]
+  ): Either[JsonRpcError, A] =
+    guardingWorld(pendingSource, resolved.pendingState)(body)
+
+  /** [[guardingPending]] for the world of the pending block itself, where there is one: for a reader that holds the
+    * world and not the block that was resolved.
+    */
+  def guardingWorld[A](pendingSource: PendingSource, pending: Option[InMemoryWorldStateProxy])(
+      body: => Either[JsonRpcError, A]
+  ): Either[JsonRpcError, A] =
+    pending match
+      case None => body
+      case Some(world) =>
+        try body
+        catch
+          case stale: StaleStateViewException =>
+            log.info(s"The state of the pending block is stale, and is answered as not available: ${stale.getMessage}")
+            pendingSource.discard(world)
+            Left(ResolveBlock.PendingNotAvailable)
 
   /** `read` on the state of `header`'s block, for an execution that commits nothing: each attempt gets a scratch state
     * of its own, so what a stale attempt persisted is dropped with it.
@@ -138,12 +185,44 @@ object StateRead extends Logger:
     error == JsonRpcError.StateNotHeld || error == JsonRpcError.StateBusy || error == JsonRpcError.StateMoved ||
       error == JsonRpcError.HeadBusy
 
+  /** The refusals said at INFO: one a second for each kind, so that the many that ask again do not hide the few that
+    * say a state is not held, nor a prune hide an anchor that moved (B-597).
+    */
+  private val said = new SayOften(everyMillis = 1000L, maxKinds = 64)
+
+  /** Whether this refusal is the one of its kind to be said at INFO now. */
+  private[jsonrpc] def saidNow(fault: StateFault, now: Long = System.currentTimeMillis()): Boolean =
+    said.now(SayOften.kindOf(fault), now)
+
   def unavailable(fault: StateFault, attempts: Int = 1): JsonRpcError =
-    // the client is told which; why is said here
-    log.debug(s"A read of the state is answered as unavailable after $attempts attempt(s): ${fault.getMessage}")
+    // the client is told which; why is said here (B-597: at INFO, a few a second at most, so that a run's refusals can
+    // be told apart; the rest are said at DEBUG)
+    val message = s"A read of the state is answered as unavailable after $attempts attempt(s): ${fault.getMessage}"
+    if saidNow(fault) then log.info(message) else log.debug(message)
     fault match
       case _: StaleStateViewException => JsonRpcError.StateMoved
       // another thread's adoption is moving the head (B-462): nothing was written, ask again
       case _: StateBusy                                  => JsonRpcError.HeadBusy
       case refused: StateUnavailable if refused.askAgain => JsonRpcError.StateBusy
       case _                                             => JsonRpcError.StateNotHeld
+
+/** At most one line a period for each kind of line: the kinds are told by a key, and a key that comes when `maxKinds`
+  * are known shares the key `other`, so that what keys are made of cannot grow the table without bound.
+  */
+final private[jsonrpc] class SayOften(everyMillis: Long, maxKinds: Int):
+  private val last = new java.util.concurrent.ConcurrentHashMap[String, java.util.concurrent.atomic.AtomicLong]
+
+  def now(kind: String, at: Long): Boolean =
+    val key = if last.containsKey(kind) || last.size < maxKinds then kind else "other"
+    val slot = last.computeIfAbsent(key, _ => new java.util.concurrent.atomic.AtomicLong(Long.MinValue))
+    val before = slot.get
+    (before == Long.MinValue || at - before >= everyMillis) && slot.compareAndSet(before, at)
+
+private[jsonrpc] object SayOften:
+  /** A fault's kind: its class, whether to ask again, and its reason with the numbers and hashes taken out. */
+  def kindOf(fault: StateFault): String =
+    val again = fault match
+      case refused: StateUnavailable => refused.askAgain
+      case _                         => false
+    val reason = Option(fault.getMessage).getOrElse("").replaceAll("[0-9a-fA-F]{6,}|\\d+", "#")
+    s"${fault.getClass.getSimpleName}/$again/$reason"

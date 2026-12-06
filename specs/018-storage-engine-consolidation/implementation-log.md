@@ -101,6 +101,7 @@ and notes marked *Editor's note (2026-11-21)*. Code comments and other documents
   - [C5a, a gate on part 10: a refresh after an escalation stays on the branch (B-310) (2026-11-16)](#c5a-a-gate-on-part-10-a-refresh-after-an-escalation-stays-on-the-branch-b-310-2026-11-16)
   - [C5a part 10: the refusals lifted, and a hand-off run live (B-325, B-308) (built, #1880, 2026-11-17)](#c5a-part-10-the-refusals-lifted-and-a-hand-off-run-live-b-325-b-308-built-1880-2026-11-17)
 - [Plan text replaced on 2026-11-21](#plan-text-replaced-on-2026-11-21)
+- [C9a before-code review (T293), 2026-11-30](#c9a-before-code-review-t293-2026-11-30)
 
 ---
 
@@ -4358,3 +4359,166 @@ to I). Evidence base: `wt/plan-018-021` at staging `49dd46d1b` (v0.10.47). Nothi
 *(Revised 2026-11-06.)* Slices F2 (changesets), F3 (path-aware resolution) and F4 (single-write SNAP ingest, the exporter
 and Hash-scheme retirement, ETC on the unified layout) are delivered by **Track C** (Phase 1b, slices C1–C8b). Their rows
 below are kept for history. Track F keeps F1, F5, F6, F6b, F7 and F8, re-based on Track C's layout.
+
+## C9a before-code review (T293), 2026-11-30
+
+Two read-only reviews of plan.md "C9: history expiry" (decisions 1 to 11 and 1a, the writer table, Interactions, C9b),
+tasks.md Phases 19 and 20 and spec.md FR-034 to FR-043 and SC-017 to SC-021, both on `origin/staging` at `a6ddd96009`
+(0.13.9), both against staging code. Review A: **forge** (ETC) and **vault** (storage), also against core-geth
+`params/config_classic.go` and `config_mordor.go`. Review B: **beacon** (ETH), **conduit** (JSON-RPC) and **herald**
+(devp2p), also against go-ethereum `master` (byte-identical to `6fe8b63d41` for the cited files), `v1.17.10`'s
+`eth/ethconfig/config.go`, EIP-7642 and consensus-specs `phase0/p2p-interface.md`. **No REFUSE.** Every Blocking,
+Warning and Note finding was applied to plan.md, tasks.md and spec.md in the same docs PR (branch
+`docs/018-c9a-t293-review`). T293 is ticked.
+
+### Verdicts per decision
+
+| Decision | forge | vault | beacon | conduit | herald |
+| --- | --- | --- | --- | --- | --- |
+| d1 config, named points | SIGN WITH CHANGES (W1; `spiral` only) | n/a | SIGN WITH CHANGES (notes) | | |
+| d1a `pivot` | SIGN WITH CHANGES (B1–B4) | SIGN WITH CHANGES (B3, B5) | SIGN WITH CHANGES (PoS window WARN, genesis fallback) | | |
+| d2 default `none` | SIGN | SIGN | **SIGN** | | |
+| d3 start-up checks | SIGN WITH CHANGES (B2, W2) | SIGN | **SIGN WITH CHANGES (B1)** | | |
+| d4 floor | SIGN WITH CHANGES (B3, B4) | SIGN WITH CHANGES (B5, B6, W5) | SIGN WITH CHANGES (genesis, `none` floor) | | |
+| d5 prune | SIGN WITH CHANGES (W2, W3, N1) | SIGN WITH CHANGES (B7, W2, W4, W5) | SIGN WITH CHANGES (genesis) | | |
+| d6 earliest block | SIGN | SIGN (N3) | **SIGN WITH CHANGES (B2)** | | SIGN WITH CHANGES (B2) |
+| d7 RPC | SIGN | SIGN WITH CHANGES (N2) | Engine API: SIGN; gate placement (W) | **SIGN WITH CHANGES (B3)** | |
+| d8 devp2p | SIGN WITH CHANGES (W6, W7) | n/a | SIGN WITH CHANGES | | SIGN WITH CHANGES (H1–H5) |
+| d9 SNAP serving | SIGN | SIGN | | | |
+| d10 `l` window | SIGN | SIGN WITH CHANGES (B7, W8) | | | |
+| d11 `none` inert | SIGN WITH CHANGES (W9) | SIGN WITH CHANGES (W9) | needs amending (B3) | needs amending (B3) | |
+| Interactions, ETC consensus | SIGN WITH CHANGES (N1) | n/a | | | |
+| C9b freezer | SIGN (PoW threshold `head - 90,000`) | SIGN (all four changes in; N4) | | | |
+
+### Decisions taken by the reviewers
+
+- **ETC named points (forge): `spiral` only**, on ETC mainnet (19,250,000; `etc-chain.conf:129`; core-geth
+  `config_classic.go:102`, `EIP3855FBlock`) and Mordor (9,957,000; `mordor-chain.conf:135`; `config_mordor.go:86`).
+  `mystique` matches too and is not named (every name is a permanent promise; adding one later breaks nothing,
+  removing one breaks operators). No `olympia` until a release after activation with the block 90,000 deep. Within the
+  user's "spiral or other named forks" (2026-11-27).
+- **T329 procedure (forge)**: two independent sources (a fukuii datadir with the full header chain, with the raw header
+  re-hashed outside fukuii; a core-geth on dev-node synced from public peers, never only from source A), an explorer for
+  at most one source, the parent-hash, depth and fork-key cross-checks, and forge's signature in
+  `baselines/c9-etc-history-points.md`. Written into T329 as specified; no hash value in the documents.
+- **ETH named points (beacon)**: the full table, copied from go-ethereum `historymode.go:163-202` fetched on 2026-11-30;
+  the two merge hashes already in T294 matched. Written into plan.md and T294.
+- **`debug_getRawHeader` (conduit, the open question)**: geth's by-number quirk is not copied; the header is answered by
+  number and by hash at every height, a listed departure.
+- **C9b's shape (vault)**: all four changes of open item 9 confirmed in the documents.
+- **The PR slicing (beacon)**: five PRs, PR1 and PR2 in parallel, then PR3, then PR4 and PR5. Adopted.
+- **Size (forge)**: about 15% more than round 2's C9a guess.
+
+### Findings and dispositions
+
+Review A, forge and vault:
+
+| Finding | Summary | Disposition |
+| --- | --- | --- |
+| F-B1 | Under `pivot` the header download from genesis must still run (exact PoW weight at the hand-off) | Applied: d1a, d4, FR-035, FR-042; T296, T305, T334 (headers and exact TD asserted), T342 |
+| F-B2 | `pivot`'s identity cannot be the hash of P + 1 (not stored; a PoW reorg replaces it and bricks the start) | Applied: recorded as (P + 1, anchor = P's hash); d3 checks the anchor; re-SNAP rewrites the anchor, judges "held" by parent-hash walk; T334 reorg and branch cases; FR-042 |
+| F-B3 / V | Window bodies on a re-SNAP are dropped by the floor at the store, an endless loop | Applied: the store's drop exempts the `askedAhead` set and the pivot body; d1a, d4, writer table; T330, T334 |
+| F-B4 | `StoredBodyRepair` must keep `Write` and `Remove` for window blocks and not re-arm | Applied: d1a, d4; T330, T337; FR-042 |
+| V-B5 | The floor clamped only on write misses stored values; the resumer never ends | Applied: the floor on read too, and every cutoff-recording write raises the cursors in the same batch; d4, FR-035; T330 (pre-C9a datadir, `pivot` hand-off then restart), T337 |
+| V-B6 | Delivering the intent to `ChainDownloader` races; no owner, no acknowledgement | Applied: `SyncController` owns the pruner, routes the intent, acknowledgement with timeout and death-watch, stops the pruner on escalation or SNAP restart; d5, FR-036; T297, T306, T342 |
+| V-B7 | `ImportLock` is the wrong lock for the `l` compare-hash | Applied: `CanonicalHeadLock` (hash layout) or the state's head-move lock (unified), in lock order, never inside `ChainInsertLock`; why uncontended stated; d5, d10, FR-036, FR-043; T331 races FCU and a unified-layout import |
+| F-W1 | A named point's number comes from the existing fork key; the cutoffs block holds only the hash | Applied: d1, FR-034; T294, T302 pin the equality |
+| F-W2 / V-W2 | Prune start condition is "not while SNAP runs" (full-synced nodes prune too); the intent checks the header at the cutoff under the lock; ERROR and stop on mismatch | Applied: d5, FR-036; T297, T306 |
+| F-W3 | Full sync and chain import with a cutoff fetch and execute every body; FR-035 binds the backfill only | Applied: d4, FR-035, writer table (ChainImporter); T305 |
+| V-W4 | The writer table is incomplete | Applied: `FetchBodies` window stores, cursor advances, backfill completion, `canonicalHeadUpdate` callers, `ChainImporter`, `StateReconciliation` rows added |
+| V-W5 | `history.*` keys stay out of `stateClearRemovals`; `head - 90,000` stops the prune after a clear | Applied: d4; T303, T330 |
+| F-W6 | T339 must also run a core-geth snap sync | Applied: T339; Interactions |
+| F-W7 | Extend T310's skip rule to regular sync (`BodiesFetcher`, `AncestorBodiesFetcher`) | Applied: d8, FR-038; T310 |
+| V-W8 | Backfilled bodies below `head - W` are stored without `l` rows; growing W or setting it to 0 re-indexes | Applied: d4, d10, FR-043; T335, T336 |
+| F-W9 / V-W9 | `none` is not RPC-inert mid-backfill; list the differences and the new AppState keys | Applied with Cd-B3: d11 lists two differences; FR-040, SC-021; T341 |
+| F-N1 | Ommer validation reads 6 headers and at most 5 bodies (not 7, not 6 bodies); `AncestorBodiesFetcher` covers later needs; `BranchResolution.logGap` to WARN below `head - 90,000` | Applied: d1a, d5, Interactions, FR-040; T297, T306 |
+| V-N2 | Predicate order: cutoff first | Applied with Cd-C1: d7, FR-037; T298 |
+| V-N3 | `armBackfill` makes L jump; allowed by EIP-7642 | Recorded in d6 |
+| V-N4 | C9b's four changes are in; add data-file fsync before the offset index and the tail-truncation marker order | Applied: C9b section, FR-041; T315, T316 |
+| forge, EG-12 | EG-12 runs with `none`; its harness asserts it | Applied: Interactions, FR-040; new task T343; T340 on another datadir |
+| forge, ETC invariants | ECIP-1017 (Mordor eras 2,000,000), MESS, checkpoint window bodies (5), PoW freezer threshold | Recorded in Interactions; T313 (f) |
+
+Review B, beacon, conduit and herald:
+
+| Finding | Summary | Disposition |
+| --- | --- | --- |
+| Bc-B1 | The refusal point is Phase -1 of `StdNode.start()`, before `startMetricsClient`, not "in NodeBuilder before P2P" | Applied: d3, FR-036; T304's file is `StdNode.scala`; T295 asserts nothing in `StdNode.scala:111-143` ran |
+| Bc-B2 | L keyed on `BackfillTarget` advertises 0 for nodes that hold nothing below the pivot | Applied: L anchored on the recorded pivot or checkpoint with `history.earliest` as the positive marker; d6, FR-038; T332 (chain download disabled, no target) |
+| Cd-B3 | The gap column contradicted d11, FR-040, SC-021 and SC-019's oracle | Applied: single-block methods keep null, `eth_feeHistory` its prefix, -32000 only for range methods; d7, d11, FR-037, FR-040, SC-019 ("decision 7's table with its listed departures"), SC-021; T298, T299, T341 |
+| Bc W, d1a | PoS consensus client's 146-day `BlocksByRange` window | Applied: one WARN at start for `pivot` or a recent custom point on PoS; d1a, FR-042; T295, T311, T313 |
+| Bc W, d7 | The gate belongs in the RPC layer (`HistoryGate`), not `BlockchainReader` | Applied: d7, FR-037; T298, T307 |
+| Bc W, d4/d5 | Genesis body: `StoredBodyRepair` rewrites it; the prune starts at block 1 and exempts it | Applied: d4, d5, FR-035, FR-036; T297, T306, T330 |
+| Bc W, d4 | The floor under `none` on a pruned datadir | Applied: the recorded cutoff if any, else 0; d4, FR-035; T295, T330 |
+| Bc notes | Genesis-hash check; geth spellings as aliases; no `amsterdam` point; mainnet merge point from difficulty; TTD chains cannot fall back to genesis; absent header at the cutoff passes; `engine_newPayload` below the cutoff; deposit-contract logs | Applied: d1, d1a, d3, d7 table, Interactions, FR-034, FR-037; T294, T295, T313, T338 |
+| Cd-C1 | Predicate order cutoff first | Applied (with V-N2) |
+| Cd-C2 | Raw-by-index and `debug_getRawBlock` by hash depart from geth | Applied: 4444 for both, listed departures in d7 |
+| Cd-C3 | `eth_newFilter` is not refused at creation | Applied: d7, FR-037; T299, T308 |
+| Cd-C4 | The `blockHash` filter resolves through the body; use the header | Applied: d7; T299, T308 |
+| Cd-C5 | Two more silent short paths (`FilterManager.scala:203-204`, GraphQL `logs` `:1076-1077`, `:811`) | Applied: d7; T299, T308 |
+| Cd-C6 | `getLogs` has no error channel; the typed reply ADT changes, a loom-rules change; O(1) gap check | Applied: d7; T299, T308 |
+| Cd-C7 | `trace_filter` resolves by body and skips silently | Applied: d7; T299, T308 |
+| Cd-C8 | `eth_capabilities` reports `max(cutoff, L)`, with geth's window rows | Applied: d7, FR-037; T298, T307 |
+| Cd-C9 | Every `earliest` site (`ResolveBlock.scala:66`, `:157`; `FilterManager.scala:182`; `EthFilterService.scala:113`) | Applied: d7; T298, T307 |
+| Cd-C10 | GraphQL fields named; `extensions.errorCode = 4444` | Applied: d7; T298, T307 |
+| Cd notes | `CanonicalTxLookup` is the by-hash chokepoint; `GasPriceOracle` unchanged; line drift corrected | Applied: d7 table; T307 |
+| H1 | No new `BlockRangeUpdate` triggers; sends read a cached range | Applied: d8 (the round-2 "send at the intent write" withdrawn), FR-038; T300, T309 |
+| H2 | Validate `Status` `earliest <= latest` | Applied: d8, FR-038; T300, T309 |
+| H3 | Store each peer's range in `RemoteStatus`, update on `BlockRangeUpdate`, record the range per request | Applied: d8; T310 |
+| H4 | T310's blacklist sites were wrong; skip with expiry, rate-limited WARN, clip batches, keep the blacklist for a peer that advertised and answered empty | Applied: d8, FR-038; T310 |
+| H5 | T310 is a live fix; land it early | Applied: PR2, in parallel with PR1 (in progress 2026-11-30) |
+| H notes | Cutoff-first in the host; the edge at the pivot (advertises P); "every eth/69+ Status" | Applied: d6, d8; T300, T309, T332 |
+
+### Changes to the task list
+
+- T293 ticked. **New: T343** (EG-12's harness asserts `none`). T338's test file renamed to `BelowCutoffArrivalSpec.scala`
+  (it now also covers `engine_newPayload`). Every C9a task names its PR (PR1 to PR5).
+- C9a's size set again: about 1,850 main / 2,200 test lines (round 2 plus about 15%).
+
+## C9a PR4, `pivot` (T334, T342, T329, T343; the ETC half of T302 and T294), 2026-11-30
+
+Branch `chore/b552-c9a-pivot-cutoff`, on PR3 (#2192, `c4c9bf6066`). Bucket C, alone.
+
+**What it does.**
+- **The record.** `PivotCutoff.atHandOff` decides what a hand-off at P writes; `PivotCutoff.handOffRecords` writes it in
+  the hand-off's own synced batch, last, so its cursors stand: on the hash layout the batch that sets `SnapSyncDone`, on
+  the unified layout `SyncHandoff.commit`'s, and for a checkpoint import the importer's final batch
+  (`SyncHandoff.commitCheckpoint` on the unified layout). The policy in force is held per datadir in memory
+  (`AppStateStorage.historyPolicy`, set by `HistoryStartup.run`): a mode is the operator's for each run, so it is never
+  stored.
+- **The re-SNAP rule.** Held from the cutoff to P2 is judged by a walk of parent hashes down from P2, stopping at the
+  first block not held. Held: the number stays, the anchor moves to P2's chain. Not held, with `pivot`: the cutoff rises
+  to P2 + 1 through the intent, before the hand-off; the hand-off holds on the header hold's tick until it is on disk.
+  The decision is taken once per pivot (a held range is walked once, not on every hold tick). With `none` a hand-off
+  writes nothing of history (d11): nothing reads an anchor then, and the walk to it could be the whole chain since.
+- **The intent primitive** (`HistoryIntent.write`, V-B6). `SyncProtocol.RecordHistoryCutoff` goes to `SyncController`,
+  which routes it, from any state (an interceptor around every behaviour), to the live SNAP sync (which hands it to its
+  chain downloader, or writes it with none), else to its backfill resumer, else writes it itself. The downloader writes it
+  in its own message. Every writer answers `HistoryIntent.Recorded`; a lower cutoff is refused and said so. The
+  hand-off's wait is bounded: the answer re-enters at once, each tick resends, and after `IntentTicks` (3) unanswered
+  ticks SNAP writes it itself at ERROR.
+- **Start.** `pivot` on a datadir with no hand-off starts and records nothing; so does one killed inside the hash
+  layout's hand-off (it writes the best block, the pivot, before its synced write of the flags and the cutoff), whose
+  SNAP resumes and records it. Full sync certain now means SNAP off *and*
+  no checkpoint import. A proof-of-work fallback to genesis (no snap peer within `pow-snap-peer-wait`; or SNAP off and no
+  checkpoint import happened) turns this run to `none` with one WARN (`HistoryStartup.pivotFallsBackToGenesis`).
+- **`spiral`** on ETC and Mordor: the hash only in `history-cutoffs`, the number from `spiral-block-number` (F-W1), the
+  values of `baselines/c9-etc-history-points.md`.
+- **T343.** `run-eg12.sh` starts every node with `-Dfukuii.history.chain=none`, refuses another value or another config
+  file in `--extra-java-opts` before anything starts, and stops the run when a node's start line is not
+  `[HISTORY] policy none: every body and receipt is kept`. Self-test: `scripts/etc-mainnet-sync/test_run_eg12.sh`.
+
+**Where the tasks' text met the code (forge, for the user's confirmation).**
+1. **PR3 refused an anchored cutoff in the header download** (`HeaderChainCheck.offTheCutoff`, and PR3's
+   `ChainDownloaderCutoffSpec` case "refuse, with pivot, a header chain whose block at the anchor has another hash").
+   T334 and d1a require a re-SNAP onto a branch that forks below P + 1 to complete its hand-off and re-anchor; its header
+   download passes the anchor's height first, so the refusal blacklists every peer serving the heavier chain and the
+   hand-off waits for ever. An anchored cutoff is the node's own record, not a configured point: the header download no
+   longer checks it (a configured point still refuses), and PR3's case now pins that the branch is followed.
+2. **The same at start:** a restart in the middle of such a re-SNAP (SNAP not done, a pivot chosen, the index at the
+   anchor naming the new branch) is no longer refused; it starts with one WARN, and the hand-off re-anchors. A datadir
+   whose SNAP is done, or with no SNAP under way, is still refused on a contradicting anchor.
+3. **A re-SNAP pivot below the anchor** (proof of work: "a heavier chain may be the shorter one", SyncController's
+   escalation). The number is never lowered, and the anchor P's block on the new chain is not known yet. The cutoff keeps
+   its number and is anchored on P2 itself (`HistoryCutoff.anchorAt`, encoded `:anchor@<height>`); the next hand-off at
+   or above the cutoff moves it back under the cutoff. Lowering the cutoff to P2 + 1 would also be truthful there (the
+   node imports P2 + 1 onwards with bodies); d1a says never, and that is kept.

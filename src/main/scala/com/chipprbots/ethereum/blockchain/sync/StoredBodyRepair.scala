@@ -18,6 +18,12 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
   *
   * Idempotent: a second run finds both bodies valid (or the pivot absent with the backfill already armed). Inert on a
   * node whose bodies validate — which is every ETC node whose pivot block had no transactions and no ommers.
+  *
+  * Below the history floor (spec 018 C9 d4, F-B4) the pivot is one of the ancestor window's blocks, whose bodies the
+  * check of ommers reads: a body its header commits to is still written, and a wrong one still removed (keeping it
+  * would let a block reuse an ommer through, CQ-020-07), but the backfill is never re-armed for it (the floor holds its
+  * body cursor at the floor, so a re-arm cannot work) and an absent body is left absent: the import's ancestor fetch
+  * gets it when an import needs it. The genesis body is always rewritten when absent.
   */
 object StoredBodyRepair:
 
@@ -42,7 +48,11 @@ object StoredBodyRepair:
           .getSnapSyncPivotBlock()
           .filter(_ > 0)
           .flatMap(reader.getBlockHeaderByNumber)
-          .flatMap(h => repairOne("SNAP pivot", h, reader, writer, appState, mayRefetch = true))
+          .flatMap { h =>
+            if h.number.value >= appState.historyFloor then
+              repairOne("SNAP pivot", h, reader, writer, appState, mayRefetch = true)
+            else repairOne("SNAP pivot", h, reader, writer, appState, mayRefetch = false, mayRemove = true)
+          }
     genesis.toSeq ++ pivot.toSeq
 
   private def repairOne(
@@ -51,7 +61,8 @@ object StoredBodyRepair:
       reader: BlockchainReader,
       writer: BlockchainWriter,
       appState: AppStateStorage,
-      mayRefetch: Boolean
+      mayRefetch: Boolean,
+      mayRemove: Boolean = false
   ): Option[Outcome] =
     val number = header.number.value
     def outcome(action: StoredBodyCheck.Action, armed: Boolean) = Some(
@@ -62,10 +73,10 @@ object StoredBodyRepair:
       case action @ StoredBodyCheck.Action.Write(body, _) =>
         writer.storeCheckedBlockBody(header, body).commit()
         outcome(action, armed = false)
-      case action @ StoredBodyCheck.Action.Remove(_) if mayRefetch =>
+      case action @ StoredBodyCheck.Action.Remove(_) if mayRefetch || mayRemove =>
         // A missing body is served as missing; a wrong one is served as if it were right (RPC, GetBlockBodies).
         writer.removeBlockBody(header.hash).commit()
-        outcome(action, armed = armBackfill(number, appState))
+        outcome(action, armed = mayRefetch && armBackfill(number, appState))
       case StoredBodyCheck.Action.LeaveAbsent
           if mayRefetch && appState.getBackfillTarget() < number && appState.getBackfillBestBody() >= number =>
         // Absent although the completed backfill's cursor claims it stored: queue it again. While a backfill is still

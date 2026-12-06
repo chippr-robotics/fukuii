@@ -54,8 +54,10 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
    staging's last commit before the promotion: the release-prep merge deletes `changelog.d/*.md` files, which
    `auto-version`'s `paths-ignore` does not cover, so a bump made before it would be followed by a patch bump to
    X.Y.1 (0.13.0 release, 2026-11-28).
-3. Open the promotion PR `staging` → `main` (label `hive-full` for the full hive pass) and merge it
-   with **"Create a merge commit"** once the required checks pass.
+3. Open the promotion PR `staging` → `main` and merge it with **"Create a merge commit"** once the required checks
+   pass. Do not label it `hive-full`: the full hive pass no longer runs on pull requests (2026-12-06). It runs weekly
+   on staging (`hive-full.yml`, Saturday 08:00 UTC); read its latest verdict before the bump in step 2, and if
+   staging has changed since in a way it covers, dispatch it first (`gh workflow run hive-full.yml --ref staging`).
 4. The release is already out: the minor bump in step 2 tagged `vX.Y.0` on staging and dispatched the full-tier
    `release.yml` (Docker, signing, SBOM). `tag-release` on main finds the tag and does nothing. Verify the release
    assets and images after step 2, not after the merge. The promotion merge must therefore add nothing that is not

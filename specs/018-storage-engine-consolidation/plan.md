@@ -37,14 +37,14 @@ read/write lock, so T-010 (the close-fence, OQ-7) has not shipped.
 | C4c | — | withdrawn (`inmemory` retired, 2026-11-06) | none |
 | C4d | B-062 (done) | done; T156's crash test open (B-255) | #1830–#1832 (11-13); #1833, #1838, #1840, #1841, #1843 (11-14) |
 | C4e | B-063 (done) | done, with its carried gates B-293, B-295, B-296, B-297, B-300 | #1846 (11-14); #1849–#1853 (11-15); gates #1872, #1874, #1876 (11-16), #1882, #1908, #1909 (11-17) |
-| C5a | B-064 (blocked) | code done; T209 and EG-4 (fresh Sepolia sync plus 24 h) open | parts 1 to 7b #1855–#1864 (11-15); #1865–#1876, #1878, and #1880 (part 10, refusals lifted) (11-16); follow-ups #1887, #1896–#1898, #1900, #1910 (11-17), #1922 (11-18). v0.12.0 was cut after part 10 (B-312) |
+| C5a | B-064 (done) | done; T209 done 2026-11-30 (`dc14-C5a.md` from EG-4's 24 h follow, #2178); EG-4's other rows open (T256) | parts 1 to 7b #1855–#1864 (11-15); #1865–#1876, #1878, and #1880 (part 10, refusals lifted) (11-16); follow-ups #1887, #1896–#1898, #1900, #1910 (11-17), #1922 (11-18). v0.12.0 was cut after part 10 (B-312) |
 | C5b | B-065 (done) | done; B-373, B-375 open | #1921, #1929, #1930 (11-18); follow-ups #1945, #1947, #1950 (11-18), #1948 (11-19), #1962, #1963 (11-20) |
 | C5c | B-066 (done) | done; B-377, B-379, T233 (M9), T234 (user) open | #1931, #1932, #1935 (11-18); follow-ups #1939, #1944 (11-18), #1976 (11-20) |
 | C6 | B-067 (done) | code done; live gates in B-393 | #1936, #1937, #1938, #1940, #1942 (11-18); follow-ups #1943, #1946, #1949 (11-18), #1965, #1966, #1971 (11-20), #1977 (11-21) |
 | C7 | B-068 (open); B-393 (in progress) | in progress: live gates | #1969, #1972, #1974, #1975 (11-20: T248's results and `baselines/c7-gate-report.md`). No soak build cut (T250) |
 | C8a | B-069 (open) | not started; waits for C7 and EG-12 | none |
 | C8b | B-070 (open) | not started; waits for C8a | none |
-| C9a | B-552 (open, P1) | not started; designed 2026-11-27 ("C9: history expiry" below); independent of C7, C8a and C8b, can start now | none |
+| C9a | B-552 (in progress, P1) | designed 2026-11-27; before-code review T293 signed with changes 2026-11-30 and applied; five PRs ("C9a in five PRs" below): all five merged (PR4 as #2195 and #2196, PR5 as #2198, 2026-12-01): code complete, live runs T313, T339, T340 left; independent of C7, C8a and C8b | #2185, #2182, #2192 (11-30); #2195, #2196, #2198 (12-01) |
 | C9b | B-552 (open, P1) | not started; after C9a; operator opt-in | none |
 
 **What remains**, by what it waits for:
@@ -54,8 +54,8 @@ read/write lock, so T-010 (the close-fence, OQ-7) has not shipped.
 - **Jar comparisons of done slices**: B-203 (T025, T033, T034 and the other DC-14 figures), B-207 (T026), B-212 (T052),
   B-375 (T214), B-381 (T238). Each needs the pinned jar; B-203 and B-381 also need a live host.
 - **C7 live gates** (B-068, B-393): T248 passed on dev-node on 2026-11-20 (the Mordor rehearsal passed every node-side
-  criterion); the Mordor half of EG-6 has run on dev-node since 2026-11-21; EG-12 (T264) waits for the NVMe drive
-  (user, 2026-11-20); EG-6's private Olympia net was skipped (user, 2026-11-20); EG-4 (B-064), EG-9, EG-14 and the other
+  criterion); the Mordor half of EG-6 has run on dev-node since 2026-11-21; EG-12 (T264) ran on dev-node on 2026-11-25 to 26 and
+  passed every node-side criterion (`baselines/c7-gate-report.md`; one row awaits the user's verdict, #2146); EG-6's private Olympia net was skipped (user, 2026-11-20); EG-4 (B-064), EG-9, EG-14 and the other
   EG rows have not run. Also live: B-073 (Mordor gate runs and the archive to the NAS), B-255 (T156), B-314 (hive engine
   re-org suites with the guard on), B-379 (pinned checkpoint hashes, from EG-9 and EG-12 archives).
 - **C8a** (B-069), after C7 and EG-12; **C8b** (B-070), after C8a. B-292 (fault injection for reverse-then-commit at the
@@ -352,7 +352,7 @@ measurements: M1 to M15 (data-model 13) replace the guesses, and the sizes have 
 | **C7** | **Soak and exit gate** (below), run with the guard on. **C7 runs EG-12.** No code | eye; user |
 | **C8a** | Retirement 1. Delete `PathToHashExporter` and the publish plumbing (destructive block below), `StorageScheme` and every Hash branch in `snap/`, the `PathPublish*` messages and their specs. **Merges only after EG-12 passes** | vault; beacon; forge (ETC SNAP); prism; the 016 ratchet |
 | **C8b** | Retirement 2, **the last slice.** Delete the Hash-scheme storages in `db/`, `getBackingStorage` and `getReadOnlyStorage` as state accessors, the pruning caches and config blocks; migrate or delete the remaining tests that use them; **remove the guard flag**; rewrite the operator docs, skills and `storage-rocksdb.md`; re-run the EG-1 subset on the final tree | vault; beacon; forge; prism; eye |
-| **C9a** | **History expiry** (B-552, P1; added 2026-11-27; design in "C9: history expiry" below). **One design for every chain** (the user, 2026-11-27: ETC follows ETH). The cutoff `fukuii.history.chain`: `none`, a named fork point (ETH: `merge`, `prague`, `osaka`, from geth's table; ETC and Mordor: activated forks, at least `spiral`, the set and its hashes forge's), `"<number>:<hash>"`, or **`pivot`** (a fukuii extension: history from the sync's pivot on); **default `none` on every chain** (geth's `all`); refusals at start before any side effect; one floor under every backfill cursor write; headers all kept; a bounded, kill-safe background prune (intent first under `commitSync`, `l` rows deleted only when they name the pruned block, compaction in slices with a pending marker); the earliest block recorded and advertised as `max(cutoff, L)`; one RPC predicate (4444 below the cutoff, geth's -32000 "block body not found" in a not-yet-backfilled gap) over every block-reading method; `BlockRangeUpdate` at the intent write; the transaction-index window `history.transactions` (default 0); `GetBlockBodies` and `GetReceipts` stop at the first block not held (already so). SNAP serving is unaffected; `none` is inert on every chain. Independent of C7, C8a and C8b; touches no state code | vault (owner; prune write and delete order, the floor); **beacon** (ETH points, `pivot` on PoS) and **forge** (ETC points and hashes, `pivot` and the ommer window on PoW) **before code**; **conduit** (RPC); **herald** (devp2p, advertising, peer choice); prism; eye |
+| **C9a** | **History expiry** (B-552, P1; added 2026-11-27; design in "C9: history expiry" below, as revised by the T293 review of 2026-11-30; built in five PRs). **One design for every chain** (the user, 2026-11-27: ETC follows ETH). The cutoff `fukuii.history.chain`: `none`, a named fork point (ETH: `merge`, `prague`, `osaka`, the verified geth table, with geth's spellings as aliases; ETC and Mordor: `spiral` only, its hashes from T329), `"<number>:<hash>"`, or **`pivot`** (a fukuii extension: no body or receipt backfill below the sync's pivot; the header download still runs; recorded as the number P + 1 with P's hash as the anchor); **default `none` on every chain** (geth's `all`); refusals in Phase -1 of `StdNode.start()`; one floor on every backfill cursor write and read, with the ancestor window and the pivot body exempt; headers all kept; a bounded, kill-safe background prune owned by `SyncController` (intent routed to the live downloader and acknowledged, `l` rows deleted only when they name the pruned block under `CanonicalHeadLock` or the state's head-move lock, genesis exempt, compaction in slices with a pending marker); L anchored on the recorded pivot or checkpoint, advertised as `min(latest, max(cutoff, L))` with no new send triggers; an RPC gate in the RPC layer, cutoff first (4444 below; the gap keeps null for single blocks and -32000 for range methods only); peer ranges stored and skipped, not blacklisted; the transaction-index window `history.transactions` (default 0). SNAP serving is unaffected; `none` is inert on every chain except two listed differences. Independent of C7, C8a and C8b; touches no state code | vault (owner; the floor, prune write and delete order, locks); **beacon** (ETH points, `pivot` on PoS, the Phase -1 check) and **forge** (`spiral` and T329, `pivot` and the ommer window on PoW) **before code**: signed with changes, T293; **conduit** (RPC); **herald** (devp2p, advertising, peer choice); prism; eye |
 | **C9b** | **Tiered freezer** (operator opt-in; after C9a; every chain). A second path for frozen canonical bodies and receipts (geth's ancient store and `--datadir.ancient`); data at or below `max(finalized, head - 90,000)` migrated from the hot RocksDB (append, fsync of the files and the directory, synced high-water mark, then the hot delete); each record carries its block hash and a CRC32C; a repair that would truncate below the high-water mark refuses the start; reads fall through in `BlockchainReader` with a hash check; orphans stay hot; `l` stays hot and windowed. Built as a simple append-only freezer in the format FR-022's segment store will use, **not** on the `ColdStore` seam (FR-024, lossy by design). Expiry then truncates the freezer's tail. Track E's E1b and Track H's H2 build on it | vault (owner; crash order); beacon (PoS threshold); forge (PoW threshold, reorg depth); conduit and herald (fall-through answers); prism; eye |
 
 #### Files, size and tests per slice
@@ -376,7 +376,7 @@ measurements: M1 to M15 (data-model 13) replace the guesses, and the sizes have 
 | C6 | `blockchain/sync/SyncController.scala` (guard); the peer-count logging; `consensus/pow/*` (if the PoW paths need changes beyond C3c); test harnesses and `scripts` | 440 / 550 | ETC PoW reorg matrix on Mordor and the **private ETC-config PoW net** (two or three fukuii miners plus a core-geth, Olympia at a low block); mined root equals import root; rewards and era-boundary differential; ETC ethereum/tests; the EG-12 harness; M10, M13 |
 | C8a | delete `snap/PathToHashExporter.scala` and 3 specs; `StorageScheme`, `SnapHashTrie` and every `StorageScheme.Hash` arm (64 references, 18 files); `PathPublish*` in `SNAPSyncController` and two dispatch specs | about -2,000 / -1,000 | `sbt pp`; 016 ratchet; the EG-1 subset |
 | C8b | delete `ReferenceCountNodeStorage` (520), `CachedReferenceCountedStorage` (292), `FastSyncNodeStorage`, the Hash classes of `StateStorage.scala`, pruning caches and config; remove the guard; migrate the remaining tests | about -1,300 / -2,500, plus 700 migrated | `sbt pp`; `grep` for every removed symbol is empty; EG-1 subset on the final tree |
-| C9a | `storage/history/HistoryPolicy.scala`, `HistoryRange.scala`, `HistoryPruner.scala`, `TxIndexWindow.scala` (new); `storage/AppStateStorage.scala` (the floor in the cursor writers); `conf/base/history.conf` (new) and the named points in `conf/base/chains/{eth,sepolia,hoodi,etc,mordor}-chain.conf`; `nodebuilder/NodeBuilder.scala` (start-up checks); `blockchain/sync/snap/ChainDownloader.scala`, `HeaderChainCheck.scala`, `snap/controller/SnapFinalization.scala` (the `pivot` record), `blockchain/sync/StoredBodyRepair.scala`, `blockchain/checkpoint/CheckpointImporter.scala` (outside `db/`); `jsonrpc/ResolveBlock.scala`, `EthBlocksService.scala`, `EthTxService.scala`, `DebugTracingService.scala`, `TraceService.scala`, `FilterManager.scala`, `EthFilterService.scala`, `McpService.scala`, `JsonRpcError.scala`, `jsonrpc/graphql/GraphQLSchema.scala`; `consensus/engine/EngineApiController.scala` (payload bodies); `network/handshaker/EthNodeStatus69ExchangeState.scala`, `EthNodeStatus70ExchangeState.scala`, `blockchain/sync/regular/BlockBroadcast.scala`, `network/NetworkPeerManagerActor.scala` (peer ranges) | about 1,600 / 1,900 (a guess; set again after T293) | the policy table against geth's points and the ETC points; `pivot` cases; start-up refusals before any side effect; the floor under every cursor writer, with reset and re-peg; the prune killed at each step; `l` compare-hash; compaction resume; the RPC predicate over every method; `eth_getLogs` up front; `Status` and `BlockRangeUpdate`; body and receipt serving; the transaction-index window; `none` inert on ETH and ETC; SNAP serving unchanged; live Sepolia and Mordor runs (SC-017, SC-020) |
+| C9a | `storage/history/HistoryPolicy.scala`, `HistoryRange.scala`, `HistoryPruner.scala`, `TxIndexWindow.scala` (new); `storage/AppStateStorage.scala` (the floor in the cursor writers); `conf/base/history.conf` (new) and the named points in `conf/base/chains/{eth,sepolia,hoodi,etc,mordor}-chain.conf`; `nodebuilder/StdNode.scala` (Phase -1 checks, with the storages from `NodeBuilder`); `blockchain/sync/SyncController.scala` (the pruner's owner), `blockchain/sync/snap/ChainDownloader.scala`, `HeaderChainCheck.scala`, `snap/controller/SnapFinalization.scala` (the `pivot` record), `blockchain/sync/StoredBodyRepair.scala`, `blockchain/checkpoint/CheckpointImporter.scala`, `blockchain/sync/regular/BodiesFetcher.scala`, `AncestorBodiesFetcher.scala` (outside `db/`); `jsonrpc/HistoryGate.scala` (new), `CanonicalTxLookup.scala`, `ResolveBlock.scala`, `EthBlocksService.scala`, `EthTxService.scala`, `DebugTracingService.scala`, `TraceService.scala`, `FilterManager.scala`, `EthFilterService.scala`, `McpService.scala`, `JsonRpcError.scala`, `jsonrpc/graphql/GraphQLSchema.scala`; `consensus/engine/EngineApiController.scala` (payload bodies); `network/handshaker/EthNodeStatus69ExchangeState.scala`, `EthNodeStatus70ExchangeState.scala`, `blockchain/sync/regular/BlockBroadcast.scala`, `network/NetworkPeerManagerActor.scala`, `network/PeerActor.scala` (peer ranges, `Status` validation), `blockchain/sync/BlockchainHostActor.scala` (cutoff-first serving) | about 1,850 / 2,200 (the round-2 guess plus about 15%, forge, T293; set again when PR3 opens) | the policy table against geth's points and the ETC points; `pivot` cases; start-up refusals before any side effect; the floor under every cursor writer, with reset and re-peg; the prune killed at each step; `l` compare-hash; compaction resume; the RPC predicate over every method; `eth_getLogs` up front; `Status` and `BlockRangeUpdate`; body and receipt serving; the transaction-index window; `none` inert on ETH and ETC; SNAP serving unchanged; live Sepolia and Mordor runs (SC-017, SC-020) |
 | C9b | `db/freezer/HistoryFreezer.scala`, `FreezerTable.scala`, `FreezeMigrator.scala` (new); `domain/BlockchainReader.scala` (fall-through with the hash check in `getBlockBodyByHash`, `getReceiptsByHash`, `hasReceipts`); `conf/base/db.conf`; data-model.md (the freezer format) | about 1,200 / 1,200 (a guess) | append, fsync (files and directory) and repair, refusing below the high-water mark; per-record hash and CRC32C; the migration killed at each step; fall-through answers equal to hot-only, and a side-chain hash at a frozen height reads nothing; the threshold per chain; expiry through the freezer; the path refusals; a live SSD and HDD Sepolia run (SC-018) |
 
 #### S0 prerequisites per slice (round 2)
@@ -747,21 +747,21 @@ repository.
 | --- | --- | --- |
 | Option and values | `--history.chain`: `all`, `postmerge`, `postprague`, `postosaka`, or `<block number>:<block hash>` (the hash is required: a number alone is not trusted, since a reorged block has one too) | `cmd/utils/flags.go:322-327`; `core/history/historymode.go:32-47`, `:119-146` |
 | Default | **`all`** (keep everything) for every node, new or old: `HistoryMode: history.HistoryPolicy{Mode: history.KeepAll}` on `master` and on `v1.17.10` | `eth/ethconfig/config.go:53` (`v1.17.10`: `:54`); `historymode.go:33` "KeepAll (default)" |
-| Named points | first block kept (pruning is up to and excluding it): mainnet postmerge 15,537,393 `0x55b11b91…bb286`, postprague 22,431,084, postosaka 23,935,694; Sepolia postmerge **1,450,409** `0x229f6b18…d02db`, postprague 7,836,331, postosaka 9,408,577; Hoodi postprague 60,412, postosaka 1,507,304, and **no postmerge point** (merged at genesis). A named mode with no point for the genesis is an error | `historymode.go:159-202`, `:257-279` |
+| Named points | first block kept (pruning is up to and excluding it), keyed by genesis hash; the full verified table (numbers and hashes) is below, under "The ETH named points, verified". Hoodi has **no postmerge point** (merged at genesis). A named mode with no point for the genesis is an error | `historymode.go:159-202`, `:257-279` |
 | Start-up with a configured cutoff | fresh database: the target is recorded and sync starts there. Unpruned database: **refuses to start** ("history pruning required") and tells the operator to run `geth prune-history`. Pruned beyond the target: refuses ("database pruned beyond requested history"). The tail's canonical hash must equal the target's | `core/blockchain.go:742-823`, `:826-831` |
 | `all` on a pruned database | runs, records the real tail as the cutoff, and logs a WARN | `core/blockchain.go:747-757` |
 | Pruning | offline `geth prune-history --history.chain <mode>`: refuses `all`, refuses when the database is pruned beyond the target ("Cannot unprune"), needs the head at least 90,000 blocks (`FullImmutabilityThreshold`) past the target, checks the target's canonical hash, deletes the transaction-index entries, then truncates the freezer's body and receipt tail. Headers are kept. It notes an unhandled crash window between the two deletes | `cmd/geth/chaincmd.go:193-215`, `:709-783` (`TODO` at `:782`); `params/network_params.go:27`; `core/rawdb/chain_iterator.go:381` |
 | What is kept | headers and hashes (no tail truncation); block-access lists are a separate tail group, pruned independently | `core/rawdb/ancient_scheme.go:44-66` |
 | Sync | the downloader takes the cutoff, verifies the header at the cutoff against the configured hash, and fetches no bodies or receipts below it | `eth/downloader/downloader.go:243-257`, `:593-595`; `eth/downloader/beaconsync.go:277-295` |
 | RPC error | `PrunedHistoryError`: code **4444**, message **"pruned history unavailable"** | `core/history/historymode.go:297-301` |
-| Blocks below the cutoff | `eth_getBlockByNumber` / `ByHash`, and everything built on `BlockByNumberOrHash` (`eth_getBlockReceipts`, transaction counts, uncles, `debug_traceBlock*`): error 4444 when the block is below the cutoff and absent. Headers are answered (`eth_getHeaderByNumber`). `earliest` resolves to the cutoff block, not 0 | `eth/api_backend.go:90-123`, `:147-238` |
+| Blocks below the cutoff | `eth_getBlockByNumber` / `ByHash`, and everything built on `BlockByNumberOrHash` (`eth_getBlockReceipts`, transaction counts, uncles, `debug_traceBlock*`): error 4444 when the block is below the cutoff and absent (held-first order, safe because it prunes offline). Above the cutoff with the body absent: **null** (`nil, nil`); by hash through `BlockByNumberOrHash`, "header found, but block body is missing". Headers are answered (`eth_getHeaderByNumber`). `earliest` resolves to the cutoff block, not 0 | `eth/api_backend.go:90-123`, `:147-238` (`:179-181`); `GetBody` -32000 "block body not found" at `:199-210`, called only by the filter system (`filters/filter.go:487`) |
 | Transactions and receipts by hash | the index entries below the cutoff are deleted, so `eth_getTransactionByHash` and `eth_getTransactionReceipt` return **null** (no error) | `internal/ethapi/api.go:1548-1605`; `core/rawdb/chain_iterator.go:381` |
 | `eth_getLogs` | a range whose resolved `fromBlock` is below the cutoff is refused whole with 4444 (not clipped); `earliest` resolves to the cutoff; a `blockHash` filter below the cutoff is 4444; the log index starts at the cutoff | `eth/filters/api.go:484-486`, `:539-541`; `eth/filters/filter.go:92-94`, `:124-129`; `eth/filters/filter_system.go:329-341`; `eth/backend.go:307-313` |
 | `eth_capabilities` | `oldestBlock` of blocks, receipts, logs and transactions is the cutoff | `internal/ethapi/capabilities.go:122` |
-| eth/69 and eth/70 | `Status.EarliestBlock` and `BlockRangeUpdate.EarliestBlock` are `min(latest, cutoff)`; a peer with `earliest > latest` is refused | `eth/handler.go:720-727`; `eth/protocols/eth/handshake.go:53`, `:156-157` |
+| eth/69 and eth/70 | `Status.EarliestBlock` and `BlockRangeUpdate.EarliestBlock` are `min(latest, cutoff)`; a `Status` or `BlockRangeUpdate` with `earliest > latest` is refused (`errInvalidBlockRange`); `shouldSend` looks only at `LatestBlock`, so a change of `earliest` alone sends nothing; `master` now speaks only eth/69 to eth/72 | `eth/handler.go:720-737`; `eth/protocols/eth/handshake.go:53`, `:85-95`, `:156-163`; `protocol.go:45` |
 | `GetBlockBodies`, `GetReceipts` | stop at the first block not held and return the prefix (no error, no gap) | `eth/protocols/eth/handlers.go:231-250`, `:274-302`, `:308-338` |
 | Freezer | `--datadir.ancient` (and `--datadir.era`); a background freezer moves blocks below `max(finalized, head - 90,000)` into append-only tables, syncs them, then deletes the key-value copies in a batch | `cmd/utils/flags.go:109-117`; `core/rawdb/chain_freezer.go:134-150`, `:157-300` |
-| `debug_getRaw*`, `eth_feeHistory`, transaction by block and index | through the block lookup, so 4444 below the cutoff; `debug_getRawHeader` **by number** also goes through the block lookup (4444), by hash it answers the header; `eth_feeHistory` reads blocks and receipts only when reward percentiles are asked, otherwise headers | `internal/ethapi/api.go:1493-1499`, `:2050-2095`; `eth/gasprice/feehistory.go:306-312` |
+| `debug_getRaw*`, `eth_feeHistory`, transaction by block and index | through the block lookup, so 4444 below the cutoff, except: the raw-by-index variants discard the error and answer null (`api.go:1511-1524`); `debug_getRawBlock` by hash answers "-32000 block #… not found" (`:2080-2083`); `debug_getRawHeader` **by number** answers 4444 below and null in the gap, by hash the header (`:2048-2066`). `eth_feeHistory` reads blocks and receipts only when reward percentiles are asked, otherwise headers, and truncates to a prefix with no error | `internal/ethapi/api.go:1493-1524`, `:2048-2095`; `eth/gasprice/feehistory.go:306-312`, `:337-360` |
 | `debug_traceTransaction` | the transaction's index row is gone, so "transaction not found" | `eth/tracers/api.go:835-848` |
 | `engine_getPayloadBodiesBy*` | a `null` entry for every block whose body is not held | `eth/catalyst/api.go:1356-1364`, `:1387-1390` |
 | `BlockRangeUpdate` received | checked only for `earliest <= latest` and a non-zero hash, then stored; **a decreasing earliest is accepted**. EIP-7642 (Final) sets no monotonicity rule: the message "should be sent whenever the block range available from this client is updated", at most once per epoch (32 blocks) | `eth/protocols/eth/handshake.go:155-163`, `handlers.go:718-729`; EIP-7642 "BlockRangeUpdate message" |
@@ -771,263 +771,469 @@ repository.
 same cutoff kinds, the same default, the same RPC and devp2p answers and the same optional freezer as ETH. Nothing below
 is ETC-only; where a chain differs it is only in which named points exist.
 
+**The before-code review (T293, 2026-11-30).** forge and vault (one review), beacon, conduit and herald (another) signed
+every decision below WITH CHANGES; there was no REFUSE. The decisions are written here as revised by those reviews;
+each finding and its disposition is in [implementation-log.md](./implementation-log.md#c9a-before-code-review-t293-2026-11-30).
+Finding tags below: **F** forge, **V** vault, **Bc** beacon, **Cd** conduit, **H** herald (for example F-B1 is forge's
+Blocking 1, Cd-C8 conduit's C8).
+
+**The ETH named points, verified** (beacon, 2026-11-30: copied from go-ethereum `core/history/historymode.go:163-202`,
+fetched from `master`, byte-identical at `6fe8b63d41`; each is the first block kept, and pruning is up to and excluding it):
+
+| Mode | Network | Number | Hash |
+| --- | --- | --- | --- |
+| merge | mainnet | 15,537,393 | `0x55b11b918355b1ef9c5db810302ebad0bf2544255b530cdce90674d5887bb286` |
+| merge | Sepolia | 1,450,409 | `0x229f6b18ca1552f1d5146deceb5387333f40dc6275aebee3f2c5c4ece07d02db` |
+| prague | mainnet | 22,431,084 | `0x50c8cab760b2948349c590461b166773c45d8f4858cccf5a43025ab2960152e8` |
+| prague | Sepolia | 7,836,331 | `0xe6571beb68bf24dbd8a6ba354518996920c55a3f8d8fdca423e391b8ad071f22` |
+| prague | Hoodi | 60,412 | `0x1562792812ef418eaafc8f1f093d84d9634971e9dd6b0771302eb5b9fd4d2c46` |
+| osaka | mainnet | 23,935,694 | `0x8281db4990564caca17e620a70847c7b001ad70cd7bb5e64aa78adea16747677` |
+| osaka | Sepolia | 9,408,577 | `0xae5366ffdd520588a2a1c01e179c127903eac47e781602368ff88308a5583208` |
+| osaka | Hoodi | 1,507,304 | `0xff88199acc4b4e29b6129b2fe691e4c84c1bfde3b75727eba2ec2dde89847d24` |
+
+Hoodi has no `merge` point (it merged at genesis). The mainnet `merge` point is documented as **"go-ethereum's merge
+point"**, not "the first PoS block": beacon believes 15,537,393 is the terminal PoW block (Paris at 15,537,394), so the
+mode keeps one PoW block; T294 confirms it from the header's difficulty (Bc note).
+
+**The ETC named points** (forge, 2026-11-30): **`spiral` only**, on ETC mainnet (first block kept 19,250,000,
+`etc-chain.conf:129`; core-geth `config_classic.go:102`, `EIP3855FBlock`) and Mordor (9,957,000, `mordor-chain.conf:135`;
+core-geth `config_mordor.go:86`). Nothing else: every name is a permanent promise (a hash pinned, signed and tested on
+two chains, and a datadir pruned to it can never go back lower), adding a name later breaks nothing while removing one
+breaks operators, `spiral` is the newest activated fork on both chains, and any other height is available as a custom
+point. `mystique` matches too and is not named. No `olympia` (its block is the `1e18` sentinel): it is named only in a
+release after activation, once the block is at least 90,000 deep on both chains. **No ETC hash is written in these
+documents**: T329's procedure produces them, forge signs them, and a test pins them.
+
 **C9a decisions** (each one for the reviewers named; none is a consensus rule: no state root, hash, RLP or gas changes):
 
 1. **Config.** `fukuii.history.chain` in a new `conf/base/history.conf`, one of:
    - `none` (geth's `all`): keep everything;
-   - a **named fork point**, from the chain file's `history-cutoffs` block: on ETH, `merge`, `prague` and `osaka`
-     (copied from geth's table, mainnet, Sepolia, Hoodi; Hoodi has no `merge`); on ETC and Mordor, **activated ETC
-     forks only**, at least `spiral` (ETC mainnet 19,250,000, `etc-chain.conf:129`; Mordor 9,957,000,
-     `mordor-chain.conf:135`) and possibly `mystique` (14,525,000, `etc-chain.conf:120`; 5,520,000,
-     `mordor-chain.conf:126`) and others: **forge picks the set** at T293. No unscheduled fork is named (no `olympia`):
-     every named mode is a permanent promise. **No hash is written into these documents:** each ETC point's hash comes
-     from a verified archive checked against two clients, forge signs it, and a test pins it (T329);
+   - a **named fork point** from the chain file: on ETH `merge`, `prague`, `osaka`, from the verified table above
+     (mainnet, Sepolia, Hoodi); on ETC and Mordor `spiral`. **go-ethereum's spellings are aliases** (`all`,
+     `postmerge`, `postprague`, `postosaka`). **No `amsterdam` point** until go-ethereum's table has one, although
+     Amsterdam is live on Sepolia (the permanent-promise rule) (Bc note);
    - `"<number>:<hash>"`: a custom point on any chain (the hash is required, block 0 and the zero hash are refused);
-   - **`pivot`**: a fukuii extension geth lacks (the user, 2026-11-27): history from the sync's starting block on, and
-     nothing below it is backfilled or kept. Defined in decision 1a.
+   - **`pivot`**: a fukuii extension geth lacks (decision 1a).
 
-   A named mode with no point on the chain (`merge` on Hoodi, `spiral` on Sepolia, any named mode on Gorgoroth or a
-   private chain) and a malformed custom point are **refused at start**. That is one rule for every chain.
-   *(beacon: the ETH points; forge: the ETC point set and its hashes.)*
+   **How a point is stored (F-W1).** For a fork point, the chain file's `history-cutoffs` block holds **only the hash**;
+   the number is read from the chain's existing fork key (`spiral-block-number` on ETC and Mordor; on ETH, where fork
+   activation is by timestamp, the number is written beside the hash and pinned to geth's table by T294), so the two
+   numbers cannot drift. T294 and T302 pin that they are equal. **Points are keyed by chain file, not computed**: T294
+   also asserts that each ETH chain file's genesis hash equals go-ethereum's `params.{Mainnet,Sepolia,Hoodi}GenesisHash`,
+   so a point cannot attach to the wrong network, and no point is ever derived at run time from a TTD or a fork
+   timestamp (Bc note).
+
+   A named mode with no point on the chain (`merge` on Hoodi or ETC, `spiral` on Sepolia, any named mode on Gorgoroth
+   or a private chain) and a malformed custom point are **refused at start**. One rule for every chain.
 1a. **`pivot`, precisely.**
-   - **Which block.** The SNAP pivot P recorded at the hand-off (C5a's synced finalization commit), or, for a checkpoint
-     v2 import, the checkpoint block C. The cutoff is **P + 1** (C + 1): the first block the node holds with both its
-     body and its receipts. It is recorded (`history.cutoff`, number and hash) in the hand-off's or the import's own
-     final synced batch.
-   - **A full sync has no pivot.** `pivot` is **refused at start** when the configuration makes a sync from genesis
-     certain on a datadir with no recorded pivot (`do-snap-sync = false` and no checkpoint import). A SNAP-configured
-     node that falls back to a sync from genesis (PoW with no snap peer within `pow-snap-peer-wait`, open item 3)
-     records a pivot of 0 and runs as `none`, with one WARN naming the fallback.
-   - **An already synced datadir** switched to `pivot` takes its recorded hand-off pivot; with none recorded (a datadir
-     older than C9a, or one synced from genesis) it is refused at start with a message to use a named or custom point.
-   - **The ommer window (PoW).** The ancestor window that C5a's hand-off and C5c's import store for ommer validation
-     (`AncestorWindow`: the pivot's header window and, on PoW, the bodies of C..C-4 whose headers name ommers, B-302;
-     the S0 text said 6 bodies) is kept: it is exempt from the floor, and the prune's 90,000-block guard (decision 5)
-     keeps it until no import can read it. It is a consensus input, not served history: it does not lower the
-     advertised earliest block, since the window carries no receipts.
-   - **A re-peg or a re-SNAP.** Before the hand-off the pivot is not final and nothing is recorded; a re-peg only moves
-     it. After a hand-off, an escalation's re-SNAP (C5a) to a new pivot P2: if every block from P + 1 to P2 is held,
-     the cutoff stays at P + 1; otherwise it rises to P2 + 1 (with decision 5's intent write) and the range left
-     between is pruned. **The cutoff never decreases**: a later pivot below it fetches no history below it, and blocks a
-     sync imports below it are pruned by the normal rule.
-   - **What peers see.** `max(cutoff, L)` (decision 6), which is the cutoff from the hand-off on: with no backfill there
-     is no gap.
+   - **What is skipped (F-B1).** Only the **body and receipt** backfill below the pivot. **The header download from
+     genesis still runs and is checked as today**: on PoW the hand-off refuses a weight that is not exact
+     (`SnapFinalization.scala:604-614`, `HealingImpossible`), and only that download gives the exact weight; it also
+     keeps decision 4's "every header stays", SC-020's header share, and the headers below C-255 after a checkpoint
+     import.
+   - **Its identity (F-B2).** `pivot` is recorded as **(cutoff number P + 1, anchor = P's hash)**, or (C + 1, C's hash)
+     for a checkpoint v2 import, in that hand-off's (`SnapFinalization.scala:644`) or import's final synced batch. It is
+     never the hash of P + 1: that block is not stored at the hand-off (the header download ends at P), and on PoW an
+     ordinary short reorg can replace it while P stays. Decision 3's start-up check for a `pivot` (or checkpoint)
+     cutoff compares the canonical hash at the anchor, P (or C).
+   - **A full sync has no pivot.** `pivot` is **refused at start** when a sync from genesis is certain on a datadir with
+     no recorded pivot (`do-snap-sync = false` and no checkpoint import). A SNAP-configured PoW node that falls back to
+     a sync from genesis (no snap peer within `pow-snap-peer-wait`, open item 3) records no anchor, runs as `none` and
+     WARNs once. **On a TTD chain this fallback cannot happen**: regular sync from genesis with no state is refused there
+     (`PathLiveSync.regularSyncWithNoStateRefusal`), so T334 builds no PoS case for it (Bc note).
+   - **An already synced datadir** switched to `pivot` takes its recorded hand-off pivot as the anchor; with none
+     recorded (a datadir older than C9a, or one synced from genesis) it is refused at start with a message to use a
+     named or custom point.
+   - **The ommer window (PoW; F-N1, F-B3, F-B4).** `StdOmmersValidator` reads **6 ancestor headers** (N-1 to N-6, plus the
+     parent hash of N-6) and **at most 5 bodies** (N-1 to N-5, only where the header names ommers;
+     `StdOmmersValidator.scala:21-27`, `AncestorWindow.scala:32-38`, `OmmerBodies = 5`). So the window under `pivot` is
+     the bodies of **P down to P-4: 5, not 6** (the S0 text and the round-2 text said 6 or 7; both are corrected). Headers
+     are never pruned, so the header half needs nothing. The window bodies arrive through the backfill's own store
+     (`FetchBodies`, `ChainDownloader.scala:212-214`, `:222-235`, stored at `:1154`) or `CheckpointImporter.scala:403`,
+     and are exempt from the floor **by mechanism**: the store's below-floor drop exempts hashes in the `askedAhead` set
+     (asked for by `FetchBodies`) and the pivot body (decision 4). `StoredBodyRepair` keeps `Write` (derive) and `Remove`
+     for window blocks and **does not re-arm** them (a re-arm cannot work under the floor: `armBackfill` sets the body
+     cursor to `number - 1`, `StoredBodyRepair.scala:87`, the floor raises it back to P and `needsBackfillResume` reports
+     false); a removed window body is fetched by the import's `AncestorBodiesFetcher` path (B-301) when an import needs
+     it. A wrong window body is an ommer-validation input, so keeping it would let a block that reuses an ommer through
+     (CQ-020-07): that is why `Write` and `Remove` stay. The window carries no receipts, so it does not lower L.
+   - **A re-peg or a re-SNAP (F-B2, F-B3).** Before the hand-off the pivot is not final and nothing is recorded. After a
+     hand-off, an escalation's re-SNAP to P2 rewrites the anchor in its hand-off batch to the new canonical hash, keeping
+     the number and never lowering it. Whether "every block from the cutoff to P2 is held" is judged **by walking parent
+     hashes down from P2**, never by number (`ancestry-not-index.md`): P2 may be on another branch. If held, the cutoff
+     stays; otherwise it rises to P2 + 1 through the intent write (decision 5 (a)) and the range left between is pruned
+     by decision 5. A re-SNAP with P2 - 4 at or below the cutoff completes its hand-off, because its window bodies are
+     exempt from the floor. **The cutoff never decreases.**
+   - **PoS: the consensus client's block-serving window (Bc warning).** Consensus-specs `phase0/p2p-interface.md`
+     (`compute_min_epochs_for_block_requests` = 256 + 65536/2 = 33,024 epochs, about 146 days) requires the beacon node
+     to serve `BlocksByRange` over that window. A consensus client that keeps blinded blocks and rebuilds payloads from
+     the execution layer gets `null` from `engine_getPayloadBodiesBy*` for every slot below a `pivot` cutoff (beacon
+     believes Lighthouse does so by default, `--prune-payloads`; T313 confirms rather than assumes). geth's named points
+     are all outside that window; `pivot` and a recent custom point are not. So on a PoS chain, `pivot` or a custom
+     point younger than about 146 days logs **one WARN at start** naming the consensus-client setting, and the operator
+     doc (T311) says so.
+   - **What peers see.** `min(latest, max(cutoff, L))` (decision 6), which is the cutoff once the hand-off's anchor is
+     recorded.
 2. **Defaults: `none` on every chain**, ETC and Mordor included: geth's default is `all` on `master` and on `v1.17.10`,
    for new and existing datadirs alike. No existing datadir changes. The user added `pivot` as a mode, not as a default
    (2026-11-27); the default can be revisited after T313 has measured `pivot`.
-3. **Start-up checks, before anything with side effects starts.** The policy is resolved and checked against the
-   datadir in `NodeBuilder` before the P2P server, the JSON-RPC listeners, the sync controller, the backfill and the
-   pruner start, and before any store writer runs; only the RocksDB open and the AppState read have happened when
-   it refuses. Refusals: the named-mode, malformed and `pivot` cases of 1 and 1a; a datadir **pruned beyond** the
-   configured cutoff (geth's "Cannot unprune"); a canonical header at the cutoff whose hash differs from the
-   configured one. Not a refusal (a divergence from geth, decision 5): a datadir that holds history below the cutoff.
-4. **Backfill and its floor (B1).** **Headers stay, all of them**, as in geth: the header download from genesis, the
-   exact total difficulty at the pivot and `HeaderChainCheck` are unchanged, and the header at the cutoff is checked
-   against the configured hash when it arrives (geth `beaconsync.go:277-295`). Block-access lists are kept.
-   - **One floor accessor.** `HistoryRange.floor` is `history.cutoff` (0 with `none`). Every write of the body and
-     receipt cursors goes through `AppStateStorage.putBackfillBestBody` and `putBackfillBestReceipt`, which store
-     `max(floor - 1, n)`. That covers every writer that resets or lowers them: the reset to 0
-     (`ChainDownloader.scala:972-976`), the lowering on a fork (`:1023-1024`), `StoredBodyRepair.armBackfill`
-     (`StoredBodyRepair.scala:82-87`), `headerCursorsBackTo` and `backfillCursorsAtMost`
-     (`AppStateStorage.scala:166-167`, `:199-200`). A reset to 0 therefore becomes a reset to the floor and refetches
-     nothing below it.
+3. **Start-up checks (Bc-B1): in Phase -1 of `StdNode.start()`.** The policy is resolved and checked beside
+   `failIfRefused(engineApiJwtAuthenticator)` (`StdNode.scala:95`), **before `startMetricsClient()`** (`:111`, which
+   binds the Prometheus listener, `Metrics.scala:33-35`), before `repairsAtStart` (`:114-126`, a store writer),
+   `loadGenesisData()` (`:127`), `repairStoredBodies()` (`:128`, which lowers the body cursor through
+   `StoredBodyRepair.armBackfill`, a writer decision 4 floors) and `importChainData()` (`:129`, the checkpoint import that
+   records a `pivot` cutoff). Only the RocksDB open and the AppState read (in `NodeBuilder`, which hands `StdNode` its
+   storages) have happened when it refuses; the resolved `HistoryRange` exists before `repairStoredBodies` and
+   `importChainData`, which both read the floor. Refusals: the named-mode, malformed and `pivot` cases of 1 and 1a; a
+   datadir **pruned beyond** the configured cutoff (geth's "Cannot unprune"); a canonical header at the cutoff (at the
+   anchor, for `pivot` and checkpoint cutoffs) whose hash differs from the configured one. **An absent header at the
+   cutoff passes** (a sync has yet to write it; geth `blockchain.go:760-763`) (Bc note). Not a refusal (a divergence
+   from geth, decision 5): a datadir that holds history below the cutoff; it starts with one WARN, and the rows are
+   answered 4444 until the prune reaches them.
+4. **Backfill and its floor.** **Headers stay, all of them**, as in geth: the header download from genesis, the exact
+   total difficulty at the pivot and `HeaderChainCheck` are unchanged, and the header at the cutoff is checked against
+   the configured hash when it arrives (geth `beaconsync.go:277-295`). Block-access lists are kept.
+   - **The floor.** `HistoryRange.floor` is `history.cutoff`. **With `none`, the floor is the recorded `history.cutoff`
+     if a datadir has one, else 0** (Bc warning): `none` on a pruned datadir must not silently re-download the history,
+     an "unprune" geth refuses and the ETC note below rules out.
+   - **Applied on write and on read (V-B5).** Every write of the body and receipt cursors goes through
+     `AppStateStorage.putBackfillBestBody` and `putBackfillBestReceipt`, which store `max(floor - 1, n)`; that covers the
+     reset to 0 (`ChainDownloader.scala:972-976`), the lowering on a fork (`:1023-1024`), `StoredBodyRepair.armBackfill`
+     (`StoredBodyRepair.scala:82-87`), `headerCursorsBackTo` and `backfillCursorsAtMost` (`AppStateStorage.scala:166-167`,
+     `:199-200`). **And every read sees `max(stored, floor - 1)`**: `getBackfillBestBody`, `getBackfillBestReceipt`,
+     `needsBackfillResume` (`:1220-1228`) and `findBestStoredHeader`. Without the read side, values written before a
+     cutoff was recorded (a pre-C9a datadir, `pivot`'s hand-off batch, a point set on a datadir mid-backfill, keys
+     removed by `clearBackfillCursors`, `:1188-1199`, which then read as 0) keep `needsBackfillResume` true, the resumer
+     queues bodies below the floor that the store drops, `advanceBodyCursor` (`ChainDownloader.scala:1116-1124`) stops at
+     the first absent one, and the resumer runs forever.
+   - **Every write that records a cutoff raises the cursors in the same batch** (V-B5): the prune intent, the `pivot`
+     hand-off batch, the checkpoint import's batch, and the start-up resolution of a new point.
    - **What cursor N means now.** It was "every block from 1 to N is held" (`AppStateStorage.scala:1157`, `:1171`); it
-     becomes "every block from the floor to N is held". `needsBackfillResume` (`:1220`) and the resume in
-     `SyncController.scala:3232-3236` read it with that meaning; with `none` the floor is 0 and nothing changes.
-   - **Writes below the floor are refused at the store.** The backfill's body and receipt stores
-     (`ChainDownloader.scala:1154`, `:1213`, `:1237`) drop any block below the floor they read in the same actor
-     message; `StoredBodyRepair` treats an absent body below the floor as expected (no remove, no re-arm).
-   - **The intent write is serialized with the backfill.** While the `ChainDownloader` actor runs, the pruner's intent
-     write (decision 5 (a)) is a message to it, committed between two of its stores and in the same batch that raises
-     the cursors to the new floor, so no response in flight can land below the new cutoff after it. When the actor is
-     not running, the pruner writes directly.
-   - **Exempt from the floor:** the ancestor window and the pivot body (decision 1a), which are consensus inputs.
+     becomes "every block from the floor to N is held". `needsBackfillResume` and the resume in
+     `SyncController.scala:3232-3236` read it with that meaning; with `none` and no recorded cutoff nothing changes.
+   - **The store's drop, and its exemptions (F-B3).** The backfill's body and receipt stores (`ChainDownloader.scala:1154`,
+     `:1213`, `:1237`) read `history.cutoff` **in the same actor message as the store** (V-B6) and drop a block below the
+     floor, **except** a hash in the `askedAhead` set (the ancestor window, `FetchBodies`) and the pivot body.
+   - **`StoredBodyRepair` below the floor (F-B4; Bc warning).** For ancestor-window blocks it keeps `Write` and `Remove`
+     and never re-arms (decision 1a). For other blocks below the floor, an absent body is expected: no remove, no
+     re-arm. **The genesis body is exempt**: `StoredBodyRepair.run` rewrites it whenever it is absent
+     (`StoredBodyRepair.scala:35-37`, `:62-64`), so the prune never deletes it (decision 5); RPC still answers 4444 for
+     block 0 under the cutoff-first rule (decision 7).
+   - **Full sync and chain import (F-W3).** A node that full-syncs from genesis must fetch and execute every body below
+     a named or custom cutoff; "MUST NOT request below the cutoff" (FR-035) applies to the **backfill** only. The prune
+     then removes those bodies under decision 5's rule. The operator's `import` of a chain file (`ChainImporter`) is in
+     the same position.
+   - **AppState clears (V-W5).** The `history.*` keys stay **out of `stateClearRemovals`** (`AppStateStorage.scala:308-347`):
+     the cutoff survives an escalation. After such a clear the best block is the genesis, so `head - 90,000` stops the
+     prune; that is safe by construction.
+   - **Transaction-index rows of backfilled bodies (V-W8).** A body the backfill stores below `head - W` (decision 10's
+     window) is stored **without its `l` rows**; otherwise the backfill writes, and the un-indexer then deletes, about one
+     billion rows on Sepolia, beyond SC-018's budget in the meantime.
 5. **Prune of stored history: online, bounded and kill-safe (a divergence from geth).** geth refuses to start and
-   prunes offline; fukuii prunes in the background, because the read side is told first. Order (vault owns it):
-   - (a) **Intent.** One `commitSync` (`DataSourceBatchUpdate.scala:20`) of `history.cutoff` (the new target, number and
-     hash), `history.prune.cursor` (the old earliest block), the cursor floor of decision 4, and
-     `history.compaction.pending`. From this write on, every RPC and devp2p answer treats the target as the cutoff and
-     a `BlockRangeUpdate` is due (decision 8), so a half-pruned range is never served as held.
-   - (b) **Batches**, in ascending block order, each one atomic RocksDB batch, bounded in blocks and bytes, that per
-     block deletes the receipts (`r`), the body (`b`) and the transaction-index rows of that block (`l`, read from the
-     body first), and advances the cursor in the same batch. **An `l` row is deleted only if its stored block hash is
-     the block being pruned (B2)**: `storeBlockBody` writes `l` rows for side blocks too
-     (`BlockchainWriter.scala:193` via `saveTxsLocations`, `:696-699`), and a later canonical block takes the row over,
-     so a transaction in a pruned uncle and in a kept canonical block keeps its row. Each batch reads the canonical
-     hash by number and compares under the **import lock** (`ImportLock`, `SyncController.scala:576`), which every
-     import and head move holds (`promoteToCanonicalHead` and `rewriteCanonicalIndex` rewrite `l` at
-     `BlockchainWriter.scala:342`, `:355`, `:623`); a bounded batch keeps the hold short. The lock is the guarantee;
-     the guard below is why it is never contended in practice.
+   prunes offline; fukuii prunes in the background, because the read side is told first.
+   - **One owner (V-B6).** `SyncController` starts and stops the pruner, and **routes its intent** to whichever
+     `ChainDownloader` is alive: directly to its resumer (`SyncController.scala:3231-3270`), or through `SNAPSyncController`
+     to SNAP's (`SnapFinalization.scala:1199-1208`, kept alive after `Done` and after the hand-off). It writes the intent
+     itself only when it knows no downloader is alive; being an actor, it cannot spawn one at the same moment, so there
+     is no check-then-act race. **The pruner deletes nothing until the intent is acknowledged**; the wait has a timeout
+     that reroutes, and the downloader's death-watch ends it. `SyncController` **stops the pruner on an escalation and on
+     a SNAP restart** ("never while SNAP runs").
+   - **Start condition (F-W2, V-W2).** **Not while SNAP runs** (not "only after a hand-off": a node that full-synced from
+     genesis, ETC's usual mode and `pivot`'s fallback, must prune too). The intent write first checks, under the lock
+     below, that a canonical header at the cutoff exists and has the configured hash (the anchor's, for `pivot`): a
+     custom point above the SNAP pivot, or any point on a full sync, is otherwise never checked before the prune. On a
+     mismatch: ERROR, and the pruner stops.
+   - (a) **Intent.** One `commitSync` (`DataSourceBatchUpdate.scala:20`) of `history.cutoff` (number and hash or anchor),
+     `history.prune.cursor` (the old earliest block, **at least 1**), the raised cursors (decision 4), and
+     `history.compaction.pending`. From this write on, every RPC and devp2p answer treats the target as the cutoff, so a
+     half-pruned range is never served as held.
+   - (b) **Batches**, ascending from the cursor, each one atomic RocksDB batch (AppState `s` and `b`, `r`, `l` are column
+     families of one RocksDB, so a WriteBatch is atomic and WAL-ordered), bounded in blocks and bytes, that per block
+     deletes the receipts (`r`), the body (`b`) and the transaction-index rows of that block (`l`, read from the body
+     first), and advances the cursor in the same batch. **The genesis body is never deleted** (the prune starts at block 1;
+     decision 4). **An `l` row is deleted only if its stored block hash is the block being pruned (B2 of round 2)**:
+     `storeBlockBody` writes `l` rows for side blocks too (`BlockchainWriter.scala:193` via `saveTxsLocations`,
+     `:696-699`), and a later canonical block takes the row over.
+   - **The lock (V-B7).** Each batch reads the canonical hash by number and compares under the lock that rewrites of the
+     canonical index take: **`CanonicalHeadLock` on the hash layout** (the Engine API, fork choice, removals, checkpoint
+     import and chain import serialise on it; `rewriteCanonicalIndex` takes it at `BlockchainWriter.scala:290`,
+     `promoteToCanonicalHead` at `:399` and `:418`), and **the state's head-move lock (`StateLock`) on the unified
+     layout** (`CanonicalHeadLock.scala:51-53`: there the import and the fork choice take neither lock and the head moves
+     under the state's lock; the `canonicalHeadUpdate` batches that write `l` are called from `moveHeadInPlace`,
+     `BlockchainWriter.scala:527-560`, `BlockExecution.scala:727`, `ForkChoiceManager.scala:224` and
+     `StateRecovery.scala:527`). It is taken **in the documented lock order**, never inside `ChainInsertLock` or the
+     per-block gate, and each hold is bounded per batch. It is **not** `ImportLock`, which the round-2 text named:
+     `ImportLock` is not shared with the Engine API (`ImportLock.scala:12-25`). **Why it is uncontended in practice**: a
+     transaction in a pruned canonical block can be in a block near the head only if that block's chain forks below the
+     pruned block, which is at least 90,000 blocks deep.
    - (c) **End.** When the cursor reaches the target, a `commitSync` records `history.earliest` (number and hash) and
      removes `history.prune.cursor`.
-   - (d) **Compaction (W1).** The keys are hashes, so `deleteRange` cannot be used and the space comes back only at
-     compaction, which rewrites what remains (about 1 TB on Sepolia). It runs **in slices of the key space** with
-     `compactRange(namespace, from, to)` (`RocksDbDataSource.scala:353`): 256 slices per namespace (by the first key
-     byte) over `b`, `r` and `l`, one slice at a time, with a configured pause between slices
-     (`history.prune.compaction-pause`) as its I/O budget, and the slice reached recorded in
-     `history.compaction.pending`. The marker is cleared after the last slice; a start that finds it resumes from the
-     recorded slice.
-   - A kill at any point resumes from the cursor or the slice; no row at or above the cutoff is deleted.
-   - **The 90,000-block guard (W8).** The prune deletes only below `min(cutoff, head - 90,000)` (geth's
-     `FullImmutabilityThreshold`). A cutoff nearer the head than that (a custom point, or `pivot` just after a hand-off)
-     is accepted: RPC answers 4444 below it at once (a block reported absent while its rows still exist is benign), and
-     the rows are deleted as the head moves on. Blocks between a pivot and a cutoff above it are imported with their
-     bodies and pruned by this rule. It also keeps the 7 ancestors that ommer validation reads
-     (`OmmersValidator.scala:36-52`) out of reach.
-   - It runs only after the SNAP hand-off (like the deferred backfill; the hand-off is persisted, so a restart need not
-     re-derive it) and never during SNAP. Headers, the number index, chain weights and block-access lists are never
-     deleted. Side-chain bodies and receipts below the cutoff are not visited (the prune walks canonical numbers); they
-     stay until a sweep (a follow-up).
-6. **The earliest available block (B3).** Two numbers:
-   - the **cutoff**, `history.cutoff` (0 with `none`), below which RPC answers 4444;
-   - **L**, the lowest block from which every block to the head is held, body and receipts:
-     - L = the cutoff, **unless a backfill target T is recorded and unfinished** (`BackfillTarget` set and
-       `min(BackfillBestBody, BackfillBestReceipt) < T`), in which case L = T + 1. Receipts lag bodies, hence the
-       minimum. A node that never ran a backfill (a full sync from genesis on ETC or Mordor, an old datadir with unset
-       cursors) has L = the cutoff, which is 0 with `none`: today's answer, not a regression.
-     - After a checkpoint v2 import, T is the checkpoint block C, so L = C + 1 until the backfill reaches C. The PoS
-       archive carries 256 headers and no bodies; the PoW archive also carries the window bodies of C..C-4 (B-302),
-       but no receipts, so they do not lower L.
-     - When a backfill finishes, the batch that writes its last cursor also writes `history.earliest` = the cutoff
-       (number and hash), with or without a prune.
+   - (d) **Compaction.** The keys are hashes, so `deleteRange` cannot be used and the space comes back only at
+     compaction, which rewrites what remains (about 1 TB on Sepolia). It runs **in 256 slices per namespace** (by the
+     first key byte; `compactRange` is per CF, `RocksDbDataSource.scala:353`, so first-byte slices of hash keys are valid)
+     over `b`, `r` and `l`, one slice at a time, with `history.prune.compaction-pause` between slices as its I/O budget,
+     and the slice reached recorded in `history.compaction.pending`. The marker is cleared after the last slice; a start
+     that finds it resumes from the recorded slice; compaction is idempotent.
+   - **Kill safety, step by step** (vault): before the intent, nothing; after the intent, the cutoff is in force and
+     nothing is deleted; inside a batch, all or nothing with its cursor; between batches, resume from the cursor; after
+     the end write, compaction resumes from the recorded slice; the `pivot` record lives in the hand-off's synced batch;
+     `history.earliest` at a backfill's end lives in its last-cursor batch (`ChainDownloader.scala:1475-1480`).
+   - **The 90,000-block guard.** The prune deletes only below `min(cutoff, head - 90,000)` (geth's
+     `FullImmutabilityThreshold`). A cutoff nearer the head (a custom point, or `pivot` just after a hand-off) is accepted:
+     RPC answers 4444 below it at once (cutoff-first, decision 7), and the rows are deleted as the head moves on. Blocks
+     between a pivot and a cutoff above it are imported with their bodies and pruned by this rule. The guard is far
+     deeper than the ommer window (6 headers, 5 bodies), and a deeper reorg is refused anyway by state retention
+     (`ReorgTooDeep` on the unified layout). When the prune takes a `pivot` node's window bodies after
+     `head > P + 90,000`, a later need for them is met by `AncestorBodiesFetcher` (F-N1).
+   - Headers, the number index, chain weights and block-access lists are never deleted. Side-chain bodies and receipts
+     below the cutoff are not visited (the prune walks canonical numbers); they stay until a sweep (a follow-up).
+     `BranchResolution.logGap` reports a gap above the SNAP pivot at ERROR; below `head - 90,000` after a prune that gap
+     is expected, so it logs WARN there (F-N1).
+6. **The earliest available block (Bc-B2).** Two numbers:
+   - the **cutoff**, `history.cutoff` (0 with `none` and none recorded), below which RPC answers 4444;
+   - **L**, the lowest block from which every block to the head is held, body and receipts. **L is anchored on what the
+     node recorded, and absence of evidence means "not held"**:
+     - a recorded SNAP hand-off (`isSnapSyncDone` with `getSnapSyncPivotBlock`) or checkpoint import gives L = P + 1
+       (C + 1) **until a positive marker** says the history below is held;
+     - that marker is `history.earliest`, written by the batch of a backfill's last cursor
+       (`ChainDownloader.scala:1475-1480`) with or without a prune, or derived once at start when
+       `min(BackfillBestBody, BackfillBestReceipt)` is at least P (receipts lag bodies, hence the minimum);
+     - only a datadir with no pivot and no checkpoint recorded, a genuine full sync (ETC and Mordor from genesis, an old
+       full-synced datadir), gets L = the cutoff: today's answer, not a regression.
 
-   Peers are told `min(latest, max(cutoff, L))`. geth has no backfill gap, so it advertises the cutoff; fukuii must not
-   advertise the gap (herald).
-7. **JSON-RPC (conduit), one predicate for every block read (W3).** For a block n: if its body (and, where the method
-   needs them, its receipts) is held, answer; if not and n < cutoff, **4444, "pruned history unavailable"** (a new
-   `JsonRpcError.PrunedHistory`); if not and n >= cutoff (above the cutoff but not yet backfilled), geth's own
-   missing-body error, **-32000 "block body not found"** (geth `eth/api_backend.go:199-210`), distinct from 4444. The
-   predicate reads `history.cutoff` before the store, so a row deleted by a running prune is never answered as held.
-   `earliest` resolves to the cutoff everywhere `ResolveBlock` is used (`ResolveBlock.scala:60`, `:140` resolve it to 0
-   today).
+     `BackfillTarget` is **not** the key (the round-2 rule): it is persisted only when `ChainDownloader` receives `Start`
+     (`ChainDownloader.scala:324`, from `SnapFinalization.scala:1244`), so a node with
+     `sync.snap-sync.chain-download-enabled = false` (`sync.conf:279`), or any SNAP datadir that never persisted it, would
+     advertise 0 while holding nothing below P: the bug decision 8 fixes.
+   - After a checkpoint import, the PoS archive carries 256 headers and no bodies; the PoW archive also carries the 5
+     window bodies of C down to C-4 (B-302), but no receipts, so neither lowers L.
+   - Peers are told `min(latest, max(cutoff, L))`. Right after a hand-off, latest = P and L = P + 1, so the node
+     advertises P, whose receipts are not held: accepted (H note), and T332 records it. `StoredBodyRepair.armBackfill`
+     raising the target can make L jump up and back; EIP-7642 allows that, at the cost of extra updates (V-N3). geth has
+     no backfill gap, so it advertises the cutoff; fukuii must not advertise the gap.
+7. **JSON-RPC (conduit).**
+   - **Where the gate lives (Bc warning).** In the **RPC layer**: a `HistoryGate` used by `jsonrpc/`, `jsonrpc/graphql/`,
+     `jsonrpc/mcp/` and the Engine API's payload-bodies handler. **`BlockchainReader` stays unaware of it**: under the
+     90,000-block guard, rows below a fresh cutoff still exist, and consensus readers need them (ommer validation,
+     `ConsensusImpl`, `StateRecovery`, the Engine API's "receipts present means executed" check at
+     `EngineApiService.scala:641-649`, `StoredBodyRepair`); C9b's fall-through needs the same.
+   - **The order is cutoff first (Cd-C1, V-N2).** For a block n: **n < cutoff → 4444 "pruned history unavailable"
+     (a new `JsonRpcError.PrunedHistory`), whether its rows still exist or not**; held → the answer; otherwise (above the
+     cutoff, not yet backfilled: the gap) the gap answer below. geth's order is held-first (`api_backend.go:179-181`),
+     safe there only because it prunes offline; here, cutoff-first stops the `pivot` window bodies and rows the prune has
+     not reached from flipping between answered and 4444. The gap check is O(1) against `HistoryRange` (cutoff, L).
+   - **The gap answer (Cd-B3).** **Single-block methods keep today's (and geth's) `null`** in the gap: geth's
+     `BlockByNumber` and `BlockByHash` (`api_backend.go:147-196`) return `nil, nil`; its -32000 "block body not found" is
+     `GetBody` (`:199-210`), called only by the filter system (`filters/filter.go:487`); fukuii answers null too today
+     (`EthBlocksService.scala:226`, `:368`, `:566`, `:581`). **`eth_feeHistory` keeps its prefix** (geth
+     `gasprice/feehistory.go:337-360`; fukuii `EthBlocksService.scala:437-463`). **-32000 "block body not found" is used only
+     by the range methods** (`eth_getLogs`, `eth_getFilterLogs`, `trace_filter`, GraphQL `logs`), where the alternative is
+     today's silent short answer. A hole above L is a per-block error, never a skip.
 
-   | Method (file) | Below the cutoff | Above it, not yet backfilled |
+   | Method (file) | Below the cutoff | In the gap |
    | --- | --- | --- |
-   | `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getBlockTransactionCountBy*`, `eth_getUncleByBlock*AndIndex`, `eth_getUncleCountBy*` (`EthBlocksService.scala`) | 4444 | -32000 |
+   | `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getBlockTransactionCountBy*`, `eth_getUncleByBlock*AndIndex`, `eth_getUncleCountBy*` (`EthBlocksService.scala`) | 4444 | null |
    | `eth_getHeaderByNumber`, `eth_getHeaderByHash` | the header | the header |
-   | `eth_getTransactionByBlockHashAndIndex`, `eth_getTransactionByBlockNumberAndIndex` and the raw variants (`EthTxService.scala:115`, `:203`, `:393`, `:409`) | 4444 (geth `api.go:1493-1499`) | -32000 |
-   | `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getRawTransactionByHash` (`EthTxService.scala:106`) | null (the index row is gone) | null, as for any transaction not indexed |
-   | `debug_getRawBlock`, `debug_getRawReceipts` (`EthBlocksService.scala:565`, `:579`) | 4444 | -32000 |
-   | `debug_getRawHeader` (`:572`) | by hash: the header; by number: 4444, as geth (`api.go:2050-2066`; conduit decides whether to copy that quirk) | the header |
-   | `debug_traceBlockByNumber`, `debug_traceBlockByHash` (`DebugTracingService.scala:227`, `:247`) | 4444 | -32000 |
-   | `debug_traceTransaction` (`DebugTracingService.scala:148`) | "transaction not found" (geth `tracers/api.go:835-848`) | the same |
-   | `trace_block`, `trace_transaction`, `trace_filter` (`TraceService.scala:127`, `:166`, `:430`; no geth counterpart) | `trace_block` 4444; `trace_transaction` not found; `trace_filter` with `fromBlock` below the cutoff refused whole with 4444, like `eth_getLogs` | -32000; `trace_filter` checks its range up front |
-   | `eth_feeHistory` (`EthBlocksService.scala:385`) | with reward percentiles 4444 (it needs bodies and receipts); without them, answered from headers, as geth (`feehistory.go:306-312`) | -32000 with percentiles |
-   | `eth_getLogs`, `eth_newFilter`, `eth_getFilterLogs` (`FilterManager.scala:188-218`, `EthFilterService.scala`) | **the range is checked up front**: `fromBlock` (or a `blockHash`) below the cutoff, 4444 for the whole range, not clipped (geth `filters/api.go:484-486`) | any block of the range in the gap: -32000 for the whole range, up front, whatever the filter. Today the scan stops at the first matching bloom with missing receipts and returns what it has (`FilterManager.scala:208`, `case None => logsSoFar`), so the same range succeeds or fails by filter |
-   | `eth_capabilities` (`EthBlocksService.scala:516-563`) | reports the cutoff as `oldestBlock` of blocks, receipts, logs and transactions (geth `capabilities.go:122`) | |
-   | `engine_getPayloadBodiesByHash*`, `engine_getPayloadBodiesByRange*` (`EngineApiController.scala:69-75`, `:566`) | a `null` entry per block (the Engine API rule; geth `catalyst/api.go:1387-1390`) | `null` |
-   | `eth_call`, `eth_simulateV1`, `eth_estimateGas`, `eth_getBalance`, `eth_getProof` and the other state methods | unchanged: they need the header (kept) and the state; where the state is not held, its own error comes first (`JsonRpcError.NodeNotFound`, -32000 "missing trie node"), as today | unchanged |
-   | GraphQL block and transaction queries (`jsonrpc/graphql/GraphQLSchema.scala`) | the same predicate, as a GraphQL error carrying 4444 | the -32000 message |
-   | `McpService.scala`, `TestService.scala`, `TestingService.scala` | every block read goes through the same `BlockchainReader` members and the same predicate; test mode starts with `none` | the same |
+   | `eth_getTransactionByBlockHashAndIndex`, `eth_getTransactionByBlockNumberAndIndex` (`EthTxService.scala:208`, `:398`) | 4444 (geth `api.go:1493-1499`) | null |
+   | `eth_getRawTransactionByBlock*AndIndex` (`EthTxService.scala:120`, `:414`) | 4444. **Departure**: geth discards the error (`api.go:1511-1524`, `block, _ :=`) and answers null; one rule here (Cd-C2) | null |
+   | `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getRawTransactionByHash` (`EthTxService.scala:111`) | null: the gate sits in `CanonicalTxLookup.apply` (`CanonicalTxLookup.scala:23-35`), the one chokepoint for EthTx, DebugTracing, Trace, MCP and Test, so the answer is null while rows survive the guard | null, as for any transaction not indexed |
+   | `debug_getRawBlock`, `debug_getRawReceipts` (`EthBlocksService.scala:565`, `:579`) | 4444. **Departure**: geth's `debug_getRawBlock` by hash answers "-32000 block #… not found" (`api.go:2080-2083`); one rule here (Cd-C2) | null |
+   | `debug_getRawHeader` (`:572`) | **the header, by number and by hash, at every height** (fukuii answers by header already, `resolveHeader`, `:572-577`). **Departure**: geth answers 4444 by number below the cutoff and null in the gap (`api.go:2048-2066`), an artefact of going through the block lookup; not copied (Cd, settled) | the header |
+   | `debug_traceBlockByNumber`, `debug_traceBlockByHash` (`DebugTracingService.scala:227`, `:247`) | 4444 | null |
+   | `debug_traceTransaction` (`DebugTracingService.scala:148`) | "transaction not found" (geth `tracers/api.go:835-848`), through `CanonicalTxLookup` | the same |
+   | `trace_block`, `trace_transaction`, `trace_filter` (`TraceService.scala:132`, `:171`, `:435`; no geth counterpart) | `trace_block` 4444; `trace_transaction` not found; `trace_filter`: resolves `fromBlock` and `toBlock` **by header** (today `resolveBlock`, which needs bodies, `:438-439`, and a body-less end is -32602), checked up front, 4444 whole when `fromBlock` is below the cutoff (Cd-C7) | `trace_block` null; `trace_filter` -32000 whole, up front; the silent skip at `:478` (`.getOrElse(Right(Nil))`) is removed |
+   | `eth_feeHistory` (`EthBlocksService.scala:385`) | with reward percentiles 4444 (it needs bodies and receipts); without them, from headers, as geth (`feehistory.go:306-312`) | the prefix, as today and as geth |
+   | `eth_gasPrice` (`GasPriceOracle.scala:34-36`, `:84-86`) | unchanged: it already skips absent blocks | unchanged |
+   | `eth_getLogs`, `eth_getFilterLogs` (`FilterManager.scala:188-218`, `EthFilterService.scala`) | the range checked up front: `fromBlock` below the cutoff, 4444 whole, not clipped (geth `filters/api.go:484`, `:539`). A **`blockHash` filter** resolves by **header** (today `getBlockByHash`, which needs the body, `EthFilterService.scala:125-126`, so below the cutoff it silently returns `[]`), then 4444 (Cd-C4). **`eth_newFilter` is not refused at creation**, as in geth (Cd-C3) | -32000 whole, up front, whatever the filter. Three silent short paths go (Cd-C5): `FilterManager.scala:203-204` (receipts held, body not: block skipped), `:208` (`case None => logsSoFar`), and GraphQL `logs` (`GraphQLSchema.scala:1076-1077`, also `:811`, `getReceiptsByHash(...).getOrElse(Seq.empty)`) |
+   | `eth_capabilities` (`EthBlocksService.scala:516-563`) | `oldestBlock` of blocks, receipts and logs is **`max(cutoff, L)`**, not the cutoff, so routers send no queries into the gap; with decision 10's window, as geth (`capabilities.go:131-185`): `tx.oldestBlock = max(that, head + 1 - window)` with a `window` `deleteStrategy`, and `receipts` bounded by the transaction-index tail (Cd-C8) | |
+   | `engine_getPayloadBodiesByHash*`, `engine_getPayloadBodiesByRange*` (`EngineApiController.scala:576-579`, `:632-636`) | a `null` entry (already so for a missing body, geth `catalyst/api.go:1366-1385`); the only change is cutoff-first. V2 is `null` for the whole entry although the block-access list is kept, as geth's `getBodyV2(nil)` (beacon: SIGN) | `null` |
+   | `engine_newPayload` for a block below the cutoff (header held, receipts pruned) | SYNCING or ACCEPTED, never INVALID; whether `storeBlockByHashOnly` (`EngineApiService.scala:901-912`) recreates a body below the floor is recorded by T338 (Bc note) | |
+   | `eth_call`, `eth_simulateV1`, `eth_estimateGas`, `eth_getBalance`, `eth_getProof` and the other state methods | unchanged: they need the header (kept) and the state; where the state is not held, its own error comes first (`JsonRpcError.NodeNotFound`, -32000 "missing trie node") | unchanged |
+   | GraphQL `block`, `blocks(from, to)`, `transaction`, `logs` (`jsonrpc/graphql/GraphQLSchema.scala`) | `block`, `blocks`, `transaction`: the same rows as above; `logs` range-checked like `eth_getLogs`. The error carries `extensions.errorCode = 4444` and the message "pruned history unavailable", through `GraphQLDataFetchingError`'s `errorCode` (`:1259-1295`) (Cd-C10) | as above |
+   | `McpService.scala`, `TestService.scala`, `TestingService.scala` | the same `HistoryGate`; test mode starts with `none` | the same |
 
+   - **`earliest` resolves to the cutoff at every site (Cd-C9):** `ResolveBlock.scala:66` (`resolveHeader`) and `:157`
+     (`resolveBlock`), `FilterManager.resolveBlockNumber` (`:182`), and `EthFilterService`'s range-validation default
+     (`:113`). (The round-2 citations `:60` and `:140` were the wrong lines.)
+   - **Implementability of the range methods (Cd-C6).** `getLogs` returns `Seq[TxLog]` with no error channel
+     (`FilterManager.scala:188`; replies at `:261`, `:289`, `:333`). T308 changes the typed reply ADT (`LogFilterLogs`,
+     `FilterChanges`) and `EthFilterService`: a Pekko Typed protocol change, scoped under the loom rules
+     (`.claude/agent-protocols/pekko-typed-api.md`).
+   - **The departures from geth are listed in the table** (the raw-by-index and raw-block-by-hash rows, `debug_getRawHeader`,
+     and the gap rows of the range methods); SC-019's oracle is this table.
 8. **devp2p (herald).**
-   - `Status` (eth/69 and eth/70) and every `BlockRangeUpdate` carry decision 6's number. Today all four places send 0
-     (`EthNodeStatus69ExchangeState.scala:187`, `EthNodeStatus70ExchangeState.scala:188`, `BlockBroadcast.scala:55`,
-     `:137`), which already claims history a node in backfill does not hold; C9a fixes that for every node, cutoff or
-     not.
-   - **When.** A new handshake's `Status` uses the current number at once. A `BlockRangeUpdate` is sent **at the
-     prune's intent write (W2)**, when a backfill finishes, and when a re-SNAP moves the cutoff, within EIP-7642's
-     at-most-once-per-32-blocks rule (a change inside that window rides on the next update). The number may decrease (a
-     backfill reaching below the pivot lowers L): EIP-7642 and geth accept a decrease, and so does fukuii
-     (`PeerActor.scala:656-672`).
-   - `GetBlockBodies` and `GetReceipts` already stop at the first block not held (`BlockchainHostActor.scala:115-160`,
-     geth's rule), so an ascending request that starts below the cutoff gets an **empty** reply although later blocks
-     are held (geth's behaviour too), and a descending one gets a prefix. `GetBlockHeaders` is unchanged.
-   - **The backfill's peer choice (W5).** The backfill blacklists a peer that answers bodies or receipts with nothing
-     (`ChainDownloader.scala:148-152`, `:537-552`), so asking a pruned peer for history it does not hold would cost us
-     the peer. fukuii does not store a peer's advertised range today (`NetworkPeerManagerActor.scala:656-664` only logs
-     it): T310 stores it per peer, asks eth/69+ peers only within it, and treats an empty reply from a peer whose
-     advertised range was stale (it moved since we asked) or from an eth/68 peer (which cannot advertise a range) as a
-     skip of that peer for that range, not a blacklist.
-9. **SNAP serving is unaffected**: it serves state and reads no history. A test pins it.
-10. **The transaction index `l` (W6).** One row per transaction, hash-keyed, never windowed today: about 1.16 billion
-    rows on Sepolia (#1483), on the order of 100 GB, so it cannot stay whole on a small disk. C9a adds
-    `fukuii.history.transactions` with geth's meaning (`--history.transactions`: the number of recent blocks whose
-    transactions are indexed; 0 = every held block), **default 0** (today's behaviour; geth's default is 2,350,000, and
-    the choice of default is the user's, after T313). A background un-indexer keeps a tail cursor
-    (`history.txindex.tail`) and deletes the rows of blocks below `head - window` with B2's compare-hash rule; a lookup
-    by hash below the window answers null, as geth's. `l` stays in the hot store (it is read by hash, and the freezer is
-    read by number). Budget at 2,350,000 blocks: about 226 million rows on Sepolia (about 96 transactions per block on
-    average), about 20 GB; that is the `l` share of SC-018 and SC-020.
-11. **`none` is inert on every chain.** With `none`, no freezer and `history.transactions = 0`, `b`, `r` and `l` are
-    byte-identical to staging's and every RPC answer is unchanged (rpc-compat 40, graphql 2) on Sepolia, ETC and Mordor
-    alike; the only change is decision 8's advertised number on a node mid-backfill, which today is wrong.
+   - **The number.** `Status` (**every eth/69+ `Status`**, so later versions inherit it) and every `BlockRangeUpdate` carry
+     decision 6's number. Today all four places send 0 (`EthNodeStatus69ExchangeState.scala:187`,
+     `EthNodeStatus70ExchangeState.scala:188`, `BlockBroadcast.scala:55`, `:137`), which already claims history a node in
+     backfill does not hold; C9a fixes that for every node.
+   - **No new triggers (H1).** Every send reads the current number from a **cached `HistoryRange` reference** that the
+     pruner and the backfill update; "due" means "the next scheduled send carries it". geth's `shouldSend` looks only at
+     `LatestBlock` (`handler.go:733-737`: a change of `earliest` alone never sends), and fukuii's PoS gate
+     (`BlockBroadcast.scala:89-93`, `:135-136`) exists because unsolicited 0x11 messages crash hive's devp2p eth suite
+     (`:77-81`). PoW already sends every block (`:53`). (The round-2 "send at the intent write" is withdrawn.)
+   - **Decreases** are sent and accepted, in both directions: EIP-7642 ("at most once per epoch", no monotonicity rule)
+     and geth (`handshake.go:155-163`) agree; fukuii's `BlockRangeUpdate` check is `PeerActor.scala:626-645`.
+   - **`Status` validation (H2).** geth refuses a `Status` with `earliest > latest` (`handshake.go:85-95`,
+     `errInvalidBlockRange`); fukuii checks it only on `BlockRangeUpdate` (`PeerActor.scala:628`) and its eth/69 and eth/70
+     handshakes accept it (`EthNodeStatus69ExchangeState.scala:72-160`). The check is added (T309).
+   - **Serving.** `GetBlockBodies` and `GetReceipts` already stop at the first block not held
+     (`BlockchainHostActor.scala:120-126`, `:144-165`; geth `handlers.go:231-250`, `:274-338`): an ascending run that starts
+     below the cutoff gets an **empty** reply although later blocks are held, a descending one a prefix. Inside the
+     90,000-block window the host would still serve rows below the cutoff while RPC answers 4444; for one view, **the host
+     applies the cutoff-first check too**, and the prefix rule then gives what is advertised (H note).
+     `GetBlockHeaders` is unchanged.
+   - **Storing a peer's range (H3).** `RemoteStatus` has no earliest field (`NetworkPeerManagerActor.scala:1372-1382`) and
+     the handshake drops it (`EthNodeStatus69ExchangeState.scala:146`). T310 adds `earliestBlock: Option[BigInt]`, updates
+     it on `BlockRangeUpdate` in `updatePeersWithInfo` (the case at `:656-664` only logs), and records the range each
+     request was sent under, so "stale" is decidable when the reply arrives.
+   - **Skip, not blacklist (H4, F-W7).** The empty-reply blacklists are at `ChainDownloader.scala:1034-1041` (bodies),
+     `:1285-1287` (eth/66 receipts), `:1333-1335` (eth/69) and `:1372-1374` (eth/70). (The round-2 citations `:148-152`, a
+     comment, and `:537-552`, timeouts, were wrong.) The rules:
+     - an eth/68 peer, or a peer whose range moved since the request, is **skipped for that hash range with an expiry**
+       (like geth's `MarkLacking`): without the expiry an honest peer that was merely behind is skipped forever;
+     - a rate-limited WARN when no connected peer covers the range (the `warnIfAllBlacklisted` pattern, `:813-826`);
+     - each batch is **clipped at the peer's earliest**; the queues are keyed by hash (`:654-657`), so the numbers travel
+       with them, because an ascending batch that starts one block below the peer's earliest gets an empty reply;
+     - the blacklist stays for an eth/69+ peer that advertised the range and still answered empty.
 
-**The writers of `b`, `r` and `l` (rule 8), and why the prune is disjoint from them.**
+     The same skip rule applies to **regular sync**: a fukuii node full-syncing ETC from genesis asks pruned eth/69 fukuii
+     peers for old bodies through `BodiesFetcher` and `AncestorBodiesFetcher`, and blacklisting them would also cost it
+     the peers it needs to follow the head (F-W7).
+   - **A live fix (H5).** geth nodes on mainnet and Sepolia that run `postmerge` already answer empty for pre-merge
+     bodies; a fukuii node with `none`, backfilling from genesis, blacklists them today. T310 is PR2 and lands first.
+9. **SNAP serving is unaffected**: it serves state and reads no history. A test pins it.
+10. **The transaction index `l` (V-W8).** One row per transaction, hash-keyed, never windowed today: about 1.16 billion
+    rows on Sepolia (#1483), on the order of 100 GB. C9a adds `fukuii.history.transactions` with geth's meaning
+    (`--history.transactions`: the number of recent blocks whose transactions are indexed; 0 = every held block),
+    **default 0** (today's behaviour; geth's default is 2,350,000; the default is the user's, after T313). A background
+    un-indexer keeps a tail cursor (`history.txindex.tail`) and deletes the rows of blocks below `head - window` with the
+    compare-hash rule, **under the same lock as the prune** (decision 5, V-B7); a lookup by hash below the window answers
+    null, as geth's. **The backfill stores bodies below `head - W` without `l` rows** (decision 4). **When W grows, or is
+    set back to 0, the un-indexer re-indexes below its tail**, down to the new window or to the earliest held block, as
+    geth does; otherwise "0 = every held block" would be false. `l` stays in the hot store. Budget at 2,350,000 blocks:
+    about 226 million rows on Sepolia, about 20 GB, the `l` share of SC-018 and SC-020.
+11. **`none` is inert on every chain**, with two listed differences (Cd-B3, F-W9, V-W9). With `none`, no recorded cutoff,
+    no freezer and `history.transactions = 0`, `b`, `r` and `l` are byte-identical to staging's on Sepolia, ETC and Mordor
+    alike, and every RPC answer is unchanged (rpc-compat 40, graphql 2), **except** on a node mid-backfill: (1) the
+    advertised earliest block (decision 8), which today is 0 and wrong; and (2) the range methods' gap answer (-32000
+    whole, up front, where today they return a short or filter-dependent result). AppState also gains `history.*` keys
+    under `none` (for example `history.earliest` at the end of a backfill).
+
+**The writers of `b`, `r` and `l` (rule 8), and why the prune is disjoint from them** (V-W4 added the rows marked +).
 
 | Writer | File:line | Disjoint from the prune because |
 | --- | --- | --- |
-| backfill bodies and receipts | `ChainDownloader.scala:1154`, `:1213`, `:1237` | the floor (decision 4) and the intent write serialized with the actor |
+| backfill bodies and receipts | `ChainDownloader.scala:1154`, `:1213`, `:1237` | the floor at the store, read in the same message (decision 4), and the intent routed through the downloader (decision 5) |
+| + ancestor-window bodies through `FetchBodies` | `ChainDownloader.scala:212-214`, `:222-235`, stored at `:1154` | exempt from the floor by the `askedAhead` set; P down to P-4, within 90,000 of the head when written |
+| + cursor advances | `ChainDownloader.scala:1124`, `:1254` | through the floored setters (decision 4) |
+| + backfill completion | `ChainDownloader.scala:1475-1480` | writes `history.earliest` (decision 6); no `b`, `r` or `l` row below the floor |
 | ancestor bodies on import | `BlockImporter.scala:1198` | heights near the head, within 90,000 |
-| pivot body at the hand-off | `SnapFinalization.scala:1054` (and its remove, `:1066`) | the pivot, above the cutoff or within 90,000 of the head |
-| checkpoint window bodies | `CheckpointImporter.scala:403` | C..C-4, at the head of a fresh datadir |
-| stored-body repair | `StoredBodyRepair.scala:63`, `:67` | below the floor it does nothing (decision 4) |
+| pivot body at the hand-off | `SnapFinalization.scala:1054` (and its remove, `:1066`) | exempt from the floor; the pivot, within 90,000 of the head |
+| checkpoint window bodies | `CheckpointImporter.scala:403` | C..C-4, at the head of a fresh datadir; written directly, not through the backfill store |
+| stored-body repair | `StoredBodyRepair.scala:63`, `:67` | below the floor only window blocks and genesis (decisions 1a, 4) |
 | receipts of an executed block | `BlockExecution.scala:642`; `EngineApiService.scala:384` | executed blocks are near the head |
 | whole blocks | `EngineApiService.scala:911`; `TestingService.scala:179`; `BlockchainWriter.scala:81-82`, `:110-111`, `:119`, `:127` | near the head; test mode runs with `none` |
-| bodies with their `l` rows | `BlockchainWriter.scala:193`, `:200-207`, `:213`, `saveTxsLocations` `:696-699` | the floor for history; near the head otherwise |
-| canonical-index rewrites of `l` | `BlockchainWriter.scala:342`, `:355`, `:623` | under the import lock, which each prune batch also takes (decision 5 (b)) |
+| + chain import | `ChainImporter.scala:281`, `:553` | a full import, pruned afterwards by the 90,000 rule (decision 4, F-W3) |
+| bodies with their `l` rows | `BlockchainWriter.scala:193`, `:200-207`, `:213`, `saveTxsLocations` `:696-699` | the floor for history; near the head otherwise; no `l` rows below `head - W` (decision 10) |
+| canonical-index rewrites of `l` | `BlockchainWriter.scala:342`, `:355`, `:623` | under `CanonicalHeadLock` (hash layout), which each prune and un-indexer batch also takes (decision 5) |
+| + `canonicalHeadUpdate` on the unified layout | `moveHeadInPlace` (`BlockchainWriter.scala:527-560`, from `ConsensusImpl`); `BlockExecution.scala:727`; `ForkChoiceManager.scala:224`; `StateRecovery.scala:527` | under the state's head-move lock, which each prune and un-indexer batch also takes (decision 5) |
+| + held-block index rebuild | `StateReconciliation.scala:103` → `heldBlockIndex` (`l` at `BlockchainWriter.scala:623`) | the same lock; near the head |
 | block removal | `Blockchain.scala:199-265` (`b` `:249`, `r` `:251`, `l` `:265`) | side and abandoned blocks near the head |
 
 **Interactions recorded.**
 - **EG-4 (decided 2026-11-27, open item 7 option (b)).** EG-4 runs without C9 and is accepted on its current run, with
   its disk figure marked **without expiry**. The ~150 GB expectation moves to T313, where it is SC-020's target for
   Sepolia `pivot`.
+- **EG-12 runs with `none` (forge, 2026-11-30).** Its harness **asserts** `history.chain = none` and fails if a cutoff is
+  configured (T343): its datadir is an archive source for T329, for B-379's checkpoint hashes and for T340's comparison,
+  and a pruned EG-12 datadir would be one-way on ETC.
 - **Checkpoint v2 (C5c).** Decision 6 gives L after an import; the format is unchanged. With `pivot`, the cutoff is
-  C + 1 (decision 1a).
-- **SNAP's chain backfill** (`sync.snap-sync.defer-chain-backfill-until-state-complete`, on). The deferral is
-  unchanged; after it the backfill starts at the floor instead of genesis, or, with `pivot`, does not run.
-- **The audit (C5b)** reads state rows only; the prune deletes history rows only. Both are background disk work and
-  are measured together in T313.
-- **Receipts, `eth_getLogs` and the log index.** fukuii has no separate log index: `getLogs` scans header blooms and
-  reads receipts (`FilterManager.scala:188-218`). Blooms are in the headers, which stay; ranges below the cutoff are
-  refused (decision 7). geth's `--history.logs` window has no fukuii counterpart because there is no log index to
-  window.
-- **Spec 013 §5.6.** A snapshot-imported node's earliest block is N-255 and must be advertised; decision 6 is that
-  rule.
-- **Executed-block checks (N2).** `EngineApiService.scala:649`, `:824` and `:1128` treat "receipts present" as "the
-  block was executed". Those blocks are near the head and never below a cutoff; with C9b, `hasReceipts` falls through to
-  the freezer, so the answer stays right.
-- **Known-block check (N3).** `ConsensusAdapter.scala:724` treats `getBlockByHash.isDefined` as "known". A block gossiped
-  from below the cutoff would look unknown; it is far below the head and refused by the import's depth checks. T338
-  pins that.
-- **ETC: expiry is one-way.** There is no era1 archive for ETC history. Once pruned, ETC history comes back only from a
-  peer that holds it (a resync, or a backfill after switching back to `none` on a fresh datadir) or from a file
-  someone exports. A pruned node is also a poor server for the many ETC nodes that full-sync from genesis; the operator
-  doc says so, and T339 records what core-geth does when such a node is in its peer set.
-- **ETC consensus under a cutoff (forge).** ECIP-1017 rewards read the block number and the block's own ommer
-  headers; MESS (ECBP-1100) and total difficulty read headers and chain weights, which are never deleted; ommer
-  validation reads at most 7 ancestor headers and the bodies of those that name ommers, which decisions 1a and 5 keep.
+  C + 1 with C's hash as the anchor (decision 1a).
+- **SNAP's chain backfill** (`sync.snap-sync.defer-chain-backfill-until-state-complete`, on). The deferral is unchanged;
+  after it the body and receipt backfill starts at the floor instead of genesis, or, with `pivot`, does not run. The
+  header download runs in every case (decision 1a).
+- **The audit (C5b)** reads state rows only; the prune deletes history rows only. Both are background disk work and are
+  measured together in T313.
+- **Receipts, `eth_getLogs` and the log index.** fukuii has no separate log index: `getLogs` scans header blooms and reads
+  receipts (`FilterManager.scala:188-218`). Blooms are in the headers, which stay; ranges below the cutoff are refused
+  (decision 7). geth's `--history.logs` window has no fukuii counterpart because there is no log index to window.
+- **Spec 013 §5.6.** A snapshot-imported node's earliest block is N-255 and must be advertised; decision 6 is that rule.
+- **Executed-block checks (N2 of round 2).** `EngineApiService.scala:641-649`, `:824` and `:1128` treat "receipts present"
+  as "the block was executed". Those blocks are near the head; the gate is in the RPC layer, so they are untouched; with
+  C9b, `hasReceipts` falls through to the freezer.
+- **Known-block check (N3 of round 2).** `ConsensusAdapter.scala:724` treats `getBlockByHash.isDefined` as "known". A block
+  gossiped from below the cutoff would look unknown; it is far below the head and refused by the import's depth checks.
+  T338 pins that, with beacon's `engine_newPayload` case.
+- **The consensus client (Bc notes).** Its `BlocksByRange` serving below a `pivot` cutoff (decision 1a) and any deposit-
+  contract log polling (mainnet deploy block 11,052,984; moot after the EIP-6110 transition) are checked in T313 by
+  reading its logs for 4444, not assumed.
+- **ETC: expiry is one-way** (forge signs it). There is no era1 archive for ETC history. Once pruned, ETC history comes
+  back only from a peer that holds it or from a file someone exports. A pruned node is also a poor server for the many
+  ETC nodes that full-sync from genesis; the operator doc says so, and T339 records what core-geth does when such a node
+  is in its peer set, for a full sync and a snap sync (core-geth's default snap sync also downloads bodies and receipts
+  from genesis to its pivot) (F-W6). core-geth peers speak eth/68 only: they see an ordinary peer (same fork ID, TD and
+  head, no earliest block), cannot tell it is pruned, may pick it as best peer by TD, get `GetBlockHeaders` answered
+  (headers are all kept), and get empty or prefix body and receipt replies; what their downloader then does is not
+  assumed.
+- **ETC consensus under a cutoff and under `pivot`** (forge, 2026-11-30). **ECIP-1017 rewards**: unaffected; they read the
+  block's own number and its own ommers, present in the body being executed. Eras are 5,000,000 on ETC and **2,000,000 on
+  Mordor** (`mordor-chain.conf:171`, core-geth `ECIP1017EraRounds`, `config_mordor.go:93`); T313 (f) checks rewards across a
+  Mordor era boundary only if one falls in the run. **Ommer validation**: 6 ancestor headers and at most 5 bodies
+  (decision 1a), kept by the window rules and the 90,000 guard; core-geth's `VerifyUncles` reads up to 7 ancestors'
+  blocks, and B-302's height argument shows 5 is enough; C9 does not change that. **MESS (ECBP-1100)**: headers and chain
+  weights only (`consensus/mess/` has no body or receipt read), never deleted; mainnet's MESS window [11,380,000,
+  19,250,000) ends at spiral, and Mordor's [2,380,000, 10,400,000) contains Mordor's spiral, which does not matter because
+  MESS reads no history; the Olympia reactivation (ECIP-1122) still reads headers only. **Checkpoint window bodies**: 5,
+  no receipts (decision 6). **The PoW freezer threshold** `head - 90,000` is deeper than ECBP-1100's and C4e's reorg depth.
 
-**C9b: the tiered freezer** (operator opt-in, after C9a; vault confirmed the shape with four changes, open item 9).
-- **Shape: a simple append-only freezer, not the `ColdStore` seam.** FR-024's `ColdStore` is asynchronous, bounded
-  and drops with a metric when full (spec Edge Cases): right for derived, query-oriented data, wrong for the only copy
-  of a block's body. The freezer is the source of truth for the frozen range, so its writes are synchronous and never
-  dropped. It is written in the format FR-022's segment store will use (per table a data file and an offset index by
-  block number; **each record carries its block hash and a CRC32C**, which geth's freezer lacks), so Track E's E1b
-  extends it rather than replacing it, and Track H's H2 (era and era1 export, for ETH) reads it.
-- **Path.** `db.history.freezer.path` (geth's `--datadir.ancient`), empty by default (no freezer). An unwritable path,
-  or a path that differs from the one recorded in AppState while frozen data exists, refuses the start before any
-  side effect (decision 3's rule).
+**C9b: the tiered freezer** (operator opt-in, after C9a; vault confirmed the shape with four changes, open item 9, and
+re-confirmed all four on 2026-11-30, V-N4).
+- **Shape: a simple append-only freezer, not the `ColdStore` seam.** FR-024's `ColdStore` is asynchronous, bounded and
+  drops with a metric when full: right for derived, query-oriented data, wrong for the only copy of a block's body. The
+  freezer is the source of truth for the frozen range, so its writes are synchronous and never dropped. It is written in
+  the format FR-022's segment store will use (per table a data file and an offset index by block number; **each record
+  carries its block hash and a CRC32C**, which geth's freezer lacks), so Track E's E1b extends it rather than replacing
+  it, and Track H's H2 (era and era1 export, for ETH) reads it.
+- **Path.** `db.history.freezer.path` (geth's `--datadir.ancient`), empty by default (no freezer). An unwritable path, or
+  a path that differs from the one recorded in AppState while frozen data exists, refuses the start in Phase -1
+  (decision 3's rule).
 - **Migration.** A background mover freezes canonical blocks at or below `max(finalized, head - 90,000)` (geth's
-  `freezeThreshold`): on PoS that is the finalized block, on PoW (no finality) `head - 90,000`, deeper than any reorg
-  C4e or ECBP-1100 accepts. Order: append to the freezer, fsync the files **and their directory** (after a file is
-  created or renamed), write the high-water mark with `commitSync`, then delete the hot rows in one batch. A kill
-  between leaves both copies, and the next run deletes the hot duplicate. On open, the freezer truncates every table
-  to the shortest consistent length (geth's repair), and **refuses to start if that falls below the recorded
-  high-water mark** (frozen data lost: the hot copies are gone), never re-freezing silently.
-- **Canonical only; orphans.** The freezer holds canonical blocks. Side-chain bodies and receipts at frozen heights are
-  not moved; they stay in the hot store until a sweep (a follow-up; on PoW they are mostly ommer blocks, a small
-  share).
-- **Reads fall through in `BlockchainReader`, with a hash check (W7, iron rule 7).** Every read of `b` and `r` goes
-  through three members: `getBlockBodyByHash` (`BlockchainReader.scala:241`), `getReceiptsByHash` (`:284`) and
-  `hasReceipts` (`:292`); nothing else reads those stores. Each tries the hot store, then: hash, hot header, number;
-  below the high-water mark, the freezer record at that number; **the record's stored hash must equal the requested
-  hash**, so a side-chain hash at a frozen height reads nothing rather than the canonical body. `StoredBodyRepair`,
-  `advanceBodyCursor` and the backfill's `hasReceipts` check (`ChainDownloader.scala:295`) therefore see frozen blocks
-  as held and refetch nothing, and the reorg readers (`ConsensusImpl`, `StateRecovery`) reach frozen bodies.
+  `freezeThreshold`): on PoS the finalized block, on PoW `head - 90,000`. Order: append to the freezer, **fsync the data
+  file before the offset index** (or the repair checks index length against data length), fsync the directory after a
+  file is created or renamed, write the high-water mark with `commitSync`, then delete the hot rows in one batch. A kill
+  between leaves both copies, and the next run deletes the hot duplicate. On open, the freezer truncates every table to
+  the shortest consistent length (geth's repair), and **refuses to start if that falls below the recorded high-water
+  mark**, never re-freezing silently.
+- **Canonical only; orphans.** Side-chain bodies and receipts at frozen heights stay in the hot store until a sweep (a
+  follow-up).
+- **Reads fall through in `BlockchainReader`, with a hash check (iron rule 7).** Every read of `b` and `r` goes through
+  `getBlockBodyByHash` (`BlockchainReader.scala:241`), `getReceiptsByHash` (`:284`) and `hasReceipts` (`:292`); vault's grep
+  of `src/main` found no other reader. Each tries the hot store, then hash, hot header, number; below the high-water mark,
+  the freezer record at that number, **whose stored hash must equal the requested hash**. `StoredBodyRepair`,
+  `advanceBodyCursor`, the backfill's `hasReceipts` check (`ChainDownloader.scala:295`) and the reorg readers
+  (`ConsensusImpl.scala:557`, `:572`, `StateRecovery.scala:383`) therefore see frozen blocks as held. The RPC gate
+  (decision 7) sits above, in the RPC layer.
 - **`l` stays hot**, windowed by decision 10.
-- **Expiry with a freezer** truncates the freezer's tail instead of deleting rows (geth's `TruncateTail`), after the
-  same intent write of decision 5; it frees the space at once, with no compaction.
+- **Expiry with a freezer** truncates the freezer's tail instead of deleting rows (geth's `TruncateTail`): the new-tail
+  marker is written **after** the C9a intent and **before** `history.earliest`; it frees the space at once, with no
+  compaction.
+
+**C9a in five PRs** (beacon's slicing, 2026-11-30; each PR green on its own; the order is PR1 and PR2 in parallel, then
+PR3, then PR4 and PR5, which are independent of each other once PR3 has landed):
+
+| PR | Name | Content | Tasks | Reviewers |
+| --- | --- | --- | --- | --- |
+| PR1 | **"the range is true"** (`none` only, no new configuration; fixes two live bugs) | first commit: these documents; `HistoryRange` with the cutoff fixed at 0 (or the recorded one) and L as decision 6 (the `history.earliest` key only); the advertisement at all four sites, read at send time from the cached reference (no new triggers); `Status` `earliest <= latest`; the gap answers of `eth_getLogs`, `eth_getFilterLogs`, `trace_filter` and GraphQL `logs`, with the three silent short paths removed and the typed reply ADT changed. It touches no consensus path and does not depend on the policy | T303 (subset), T309, T308; tests T300, T332 (`none` cases), T299 (gap cases), T341 | herald, conduit |
+| PR2 | **"peer range"** (in parallel with PR1; a live fix against geth peers already pruned) | `RemoteStatus.earliestBlock`, the range per request, the skip rules with expiry in the backfill and in regular sync | T310 with `BackfillPeerRangeSpec` written first | herald |
+| PR3 | **"a cutoff on a fresh datadir"** | the policy and `history.conf` with the verified ETH points (ETC and Mordor named modes refused as "no point on this chain" until T329: the decision-1 rule, not a stub); the Phase -1 refusals; the floor on write and read under every cursor writer; the backfill from the floor and the header check at the cutoff; the RPC gate (4444, `earliest`, capabilities, `CanonicalTxLookup`, the Engine API's cutoff-first rule). A datadir that already holds history below the cutoff starts with one WARN; the rows stay, answered 4444, until PR5 | T302, T304, T337, T305, T307; tests T294, T295, T296, T330, T298, T338 | beacon, conduit, vault |
+| PR4 | **`pivot`** (bucket C, never batched) | the cutoff and anchor recorded in the hand-off's and the checkpoint import's synced batches; the re-SNAP rule; the ancestor window's exemptions; **the intent-write primitive** (`commitSync` of the cutoff and the raised cursors, routed through `SyncController` to the live downloader), used here by a re-SNAP raise (deleting the range between waits for PR5); the PoS consensus-client WARN; the ETC and Mordor `spiral` points once T329 is signed (here or a small follow-up) | T342, T329, T343; tests T334 | beacon, forge, vault |
+| PR5 | **prune, compaction and the `l` window** | the pruner and its owner, the locks, the genesis exemption, compaction, the un-indexer and re-indexer; T311's operator docs completed (each earlier PR carries its own changelog fragment and doc lines) | T306, T336, T311; tests T297, T331, T333, T335, T301 | vault |
+
+After PR5: T313 (Sepolia and Mordor live runs), T339, then T314. T340 follows when the NVMe host is free. Compared with
+the round-2 order, the policy moves out of PR1 (a cutoff accepted without the floor and the gate would let the backfill
+write below it), the peer range moves from last to first (a live bug today), and the intent write lands with `pivot`,
+which needs it first. **Size**: forge estimates the review adds about 15% to C9a (about 1,850 main / 2,200 test lines);
+set again when PR3 opens.
 
 ### Destructive change (C8a and C8b): the vault protocol blocks
 
@@ -1137,17 +1343,20 @@ the PR on staging.
 - `prism`: non-consensus review of C2a, C3a, C4a, C5a, C5b, C8a, C8b.
 - `wraith`: compile fallout from the `MptStorage` additions, the `commitWith` mode and the deletions.
 - `flow`, `loom`, `mithril`: not needed.
-- **C9a and C9b (B-552, 2026-11-27).** One design for every chain (the user: ETC follows ETH). `vault` owns both: the
-  floor under the backfill cursors, the prune's write and delete order (intent first under `commitSync`, the cursor in
-  each batch, `l` compare-hash under the import lock, compaction in slices with its marker), the freezer's append, fsync
-  and delete order, its repair and the path rules. `conduit`: the RPC predicate and its table (4444, -32000 in the gap,
-  `earliest`, `eth_getLogs` and `trace_filter` up front, `eth_capabilities`, Engine payload bodies, GraphQL, MCP).
-  `herald`: `Status` and `BlockRangeUpdate` (when, and decreases), body and receipt serving, the backfill's peer
-  choice by advertised range, SNAP serving unchanged. `beacon`: the ETH semantics, **before code**: the named points for
-  mainnet, Sepolia and Hoodi, `pivot` on PoS, `none` as the default, the PoS freezer threshold. `forge`: **before
-  code**: the ETC named point set (activated forks only, at least `spiral`), each hash from a verified archive checked
-  against two clients (T329), `pivot` and the ommer window on PoW, the ETC consensus invariants under a cutoff, and the
-  PoW freezer threshold against the reorg depth. `eye` validates; `prism` reviews the docs and the non-consensus code.
+- **C9a and C9b (B-552, 2026-11-27; T293 signed with changes 2026-11-30).** One design for every chain (the user: ETC
+  follows ETH). `vault` owns both: the floor on write and read under the backfill cursors and its exemptions, the
+  pruner's ownership by `SyncController` and the acknowledged intent, the prune's write and delete order (intent first
+  under `commitSync`, the cursor in each batch, the `l` compare-hash under `CanonicalHeadLock` or the state's head-move
+  lock, genesis exempt, compaction in slices with its marker), the `l` window and re-index, the freezer's append, fsync
+  and delete order, its repair and the path rules. `conduit`: the `HistoryGate` in the RPC layer and its table (cutoff
+  first; 4444; null in the gap for single blocks, -32000 for range methods; the listed departures from geth; `earliest`
+  at every site; `eth_capabilities` as `max(cutoff, L)`; the typed reply ADT change of the filter path). `herald`: the
+  advertised number read from a cached reference with no new triggers, `Status` validation, cutoff-first serving, peer
+  ranges and the skip rules in the backfill and regular sync, SNAP serving unchanged. `beacon`: the ETH points (the
+  verified table), `pivot` on PoS and its consensus-client WARN, the Phase -1 check, L's anchoring, the PoS freezer
+  threshold. `forge`: `spiral` on ETC and Mordor and T329's hashes (forge signs), `pivot` and the ommer window on PoW
+  (6 headers, 5 bodies), the ETC consensus invariants under a cutoff, EG-12 with `none`, and the PoW freezer threshold.
+  `eye` validates; `prism` reviews the docs and the non-consensus code.
 
 
 ### Project-structure additions and deletions (for plan.md "Source Code")
@@ -1180,8 +1389,9 @@ DELETED in C8a/C8b: snap/PathToHashExporter.scala, StorageScheme, SnapHashTrie a
 
 ### What the rest of spec 018 must change when this plan is accepted
 
-Tracked by T017 (C0, open). As of 2026-11-21 spec.md has Scope item 10 and FR-033 (the `inmemory` retirement) applied;
-the rest of the list is not yet applied (verify against spec.md when T017 is closed).
+Tracked by T017, closed 2026-11-30: the user accepts this plan. spec.md's part was applied by the 2026-11-21 tidy, and
+Phase 3 states the move of F2, F3 and F4's hand-off to Track C. The research.md 17 cost row waits for T016's re-sized
+slices, and the `storage-rocksdb.md` rules come with C8b.
 
 - `spec.md` Scope items 6, 8 and 10 and `plan.md` Phase 3: item 10 is **one gate** (no 10a/10b); F2 (changesets), F3
   (path-aware resolution) and the hand-off part of F4 move to Track C; F4 keeps only what Track E needs.
@@ -1202,8 +1412,8 @@ the rest of the list is not yet applied (verify against spec.md when T017 is clo
 
 ### Remaining open items
 
-The numbers are kept because tasks.md, scripts and code comments cite them ("plan open item 3"). Items 1 and 3 are
-decided; 2, 4 and 5 are partly decided; 6 is open; 7 to 9 were added and decided on 2026-11-27 with C9. Each decision is also in
+The numbers are kept because tasks.md, scripts and code comments cite them ("plan open item 3"). Items 1, 3 and 4 are
+decided; 2 and 5 are partly decided; 6 is open; 7 to 9 were added and decided on 2026-11-27 with C9. Each decision is also in
 the "Decision log".
 
 1. **The source of ETC blocks 0 to 5,100,000 for EG-1's ETC half. Decided 2026-11-07 (T010).** This project's own ETC
@@ -1230,11 +1440,13 @@ the "Decision log".
    `sync.snap-sync.pow-snap-peer-wait` (10 min) of SNAP's start (one WARN with the count). Chains with a terminal total
    difficulty never fall back from a SNAP start (C6 PR-C, B-067); since 2026-11-24 they take regular sync from the
    genesis with `do-snap-sync = false`, as PoW does (B-314).
-4. **Hosts for the live gates, and the Ethash DAG on the miners.** Partly decided: EG-6's Mordor half runs on dev-node
+4. **Hosts for the live gates, and the Ethash DAG on the miners. Decided 2026-11-30.** EG-6's Mordor half runs on dev-node
    (since 2026-11-21); EG-6's private ETC-config PoW net is skipped (the user, 2026-11-20: no Olympia core-geth on the host);
-   EG-12 waits for the NVMe drive (the user, 2026-11-20). EG-12 runs on dev-node (started 2026-11-24). The Sepolia gates (EG-4, EG-5, EG-9's Sepolia half, EG-16, and C5a's
+   EG-12 ran on dev-node (2026-11-24 to 26; it had waited for the NVMe drive, the user, 2026-11-20). The Sepolia gates (EG-4, EG-5, EG-9's Sepolia half, EG-16, and C5a's
    fresh Sepolia sync) run on a GCP VM that is shut down after each test (the user, 2026-11-25). EG-15 is dropped:
-   Platåberget was retired on 2026-10-28 (the user, 2026-11-25). **Open: the host for EG-14 (the consensus-client devnet).**
+   Platåberget was retired on 2026-10-28 (the user, 2026-11-25). EG-14, the Kurtosis consensus-client devnet, runs on
+   dev-node, and the miners' Ethash DAG is not needed, because the private Olympia net and EG-15 were dropped (the user,
+   2026-11-30).
 5. **The EIP-8246 text.** Read on 2026-11-07 against the EIP (`baselines/eip-8246-check.md`): it confirms the design, which
    never depended on it (rule 6 triggers on the parent's storage root, and the one shape it needs, storage cleared and the
    account kept, is what the code and `AmsterdamSelfDestructSpec` produce). **Open: beacon's sign-off of that read (T008)**,
@@ -1252,7 +1464,7 @@ the "Decision log".
    extension geth lacks, on every chain, ETC included, defined in "C9", decision 1a. The default stays `none` on every
    chain (geth's `all`): the user added a mode, not a default. The default can be revisited after T313 has measured
    `pivot`. The same day the user agreed that ETC offers named points for its activated forks ("spiral or other named
-   forks"); forge picks the set.
+   forks"); forge picks the set (forge picked `spiral` only, on ETC and Mordor, at T293, 2026-11-30).
 9. **C9b's shape. Decided 2026-11-27 (vault's review): confirmed with four changes.** A simple append-only freezer in
    FR-022's segment format, not the `ColdStore` seam (which drops data when full, by design), with E1b and H2 building on
    it; and: fall-through in `BlockchainReader` with a hash check; `l` decided (it stays hot, windowed, "C9" decision
@@ -1471,3 +1683,9 @@ slice sections and data-model.md, not here.
 - ETC follows ETH: ETC and Mordor get the same C9 design (the same cutoff kinds, `none` by default on every chain, the same RPC and devp2p answers, the same optional freezer); every ETC-only rule and refusal is removed. ETC offers named points for its activated forks ("spiral or other named forks"; forge picks the set, each hash from a verified archive checked against two clients); no unscheduled fork is named. Expiry on ETC is one-way (no era1 archive).
 - Open item 7: option (b). EG-4 is accepted on its current run with its disk figure marked without expiry; the ~150 GB expectation moves to T313 (SC-020).
 - Open item 8: a `pivot` cutoff is added (history from the sync's pivot on; every chain); the default stays `none` and may be revisited after T313 measures `pivot`.
+
+**2026-11-30**
+- C9a's before-code review (T293) is accepted: forge and vault, beacon, conduit and herald signed every decision with changes and no REFUSE, and every finding is applied ("C9: history expiry"; implementation-log.md, "C9a before-code review (T293), 2026-11-30"). The ETC named points are `spiral` only, on ETC and Mordor (forge's pick within the user's "spiral or other named forks"), with hashes from T329's procedure. C9a is built in beacon's five PRs.
+- The plan is accepted (T017). The research.md 17 Option Y cost row is set from T016's re-sized slices.
+- Open item 4 is closed: EG-14 runs on dev-node; the miners' Ethash DAG is not needed (T011).
+- T003: Mordor genesis to 2,600,000; no ETH mainnet range; Sepolia is a live Amsterdam-era window S..S+5,000 from the EG-9 checkpoint (the pinned 0.12.1 jar cannot import a v2 archive, so it SNAP-syncs on its own datadir with no backfill and both jars follow the head through the window). Beacon's Prague and Amsterdam historical windows are a possible later addition (they need an archive source).

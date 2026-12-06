@@ -51,6 +51,22 @@ import com.chipprbots.ethereum.vm.OpCodes
   */
 class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
 
+  /** The ETH-shaped Olympia opcode list as `OpCodes.OlympiaOpCodes` once defined it (Spiral + CLZ, BASEFEE, BLOBHASH,
+    * BLOBBASEFEE, TLOAD, TSTORE, MCOPY): the overlay whose CLZ leaked into Cancun. Main code dropped it with Olympia
+    * (spec 032 slice 6); kept here, verbatim, so the regression it reproduces stays reproduced.
+    */
+  private val OldOlympiaOpCodes: EvmConfig.OpCodeList =
+    EvmConfig.OpCodeList(
+      com.chipprbots.ethereum.vm.CLZ :: (List(
+        com.chipprbots.ethereum.vm.BASEFEE,
+        com.chipprbots.ethereum.vm.BLOBHASH,
+        com.chipprbots.ethereum.vm.BLOBBASEFEE,
+        com.chipprbots.ethereum.vm.TLOAD,
+        com.chipprbots.ethereum.vm.TSTORE,
+        com.chipprbots.ethereum.vm.MCOPY
+      ) ++ OpCodes.SpiralOpCodes)
+    )
+
   private val setup: TestSetup = new TestSetup {}
 
   private def addr(hex: String): Address = Address(ByteString(Hex.decode(hex)))
@@ -120,7 +136,7 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
 
   // ── Chain config: hive's runtime shape for these fixtures ───────────────────
 
-  /** Every block fork at 0 (`HIVE_FORK_LONDON=0` → `olympiaBlockNumber`), ETC-only forks disabled, as
+  /** Every block fork at 0 (`HIVE_FORK_LONDON=0` → `londonBlockNumber`), ETC-only forks disabled, as
     * `hive/fukuii/fukuii.sh` builds it — which is what routes block 1 through `LondonConfigBuilder`.
     */
   private val parisConfig: BlockchainConfig =
@@ -141,7 +157,7 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
           istanbulBlockNumber = 0,
           berlinBlockNumber = 0,
           muirGlacierBlockNumber = 0,
-          olympiaBlockNumber = 0,
+          londonBlockNumber = 0,
           atlantisBlockNumber = BigInt(Long.MaxValue),
           aghartaBlockNumber = BigInt(Long.MaxValue),
           phoenixBlockNumber = BigInt(Long.MaxValue),
@@ -281,7 +297,7 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
       VMTest,
       ConsensusTest
     ) in {
-      val delta = vmGasUsed(cancunHeader, cancunConfig, EvmConfig.OlympiaOpCodes) -
+      val delta = vmGasUsed(cancunHeader, cancunConfig, OldOlympiaOpCodes) -
         vmGasUsed(cancunHeader, cancunConfig, EvmConfig.CancunOpCodes)
       delta shouldBe BigInt(-49898)
     }
@@ -302,7 +318,7 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
   "the ETH-only opcode tables" must {
 
     "leave Osaka's table exactly as it was (the old OlympiaOpCodes set)" taggedAs (UnitTest, VMTest, ConsensusTest) in {
-      EvmConfig.OsakaOpCodes.byteToOpCode shouldBe EvmConfig.OlympiaOpCodes.byteToOpCode
+      EvmConfig.OsakaOpCodes.byteToOpCode shouldBe OldOlympiaOpCodes.byteToOpCode
     }
 
     "differ from their predecessor by exactly the fork's EIPs" taggedAs (UnitTest, VMTest, ConsensusTest) in {
@@ -329,8 +345,9 @@ class EthAllOpcodesFixtureSpec extends AnyWordSpec with Matchers:
       etc.foreach { case (name, cfg) =>
         val f = cfg.forkBlockNumbers
         withClue(s"$name: ") {
-          f.spiralBlockNumber should be <= f.olympiaBlockNumber
-          Seq(BigInt(0), f.magnetoBlockNumber, f.spiralBlockNumber, f.olympiaBlockNumber, BigInt(Long.MaxValue))
+          // The 10^18 "unscheduled" value ETC confs park ETH-only forks at stands where olympia-block-number did
+          // before spec 032 slice 6.
+          Seq(BigInt(0), f.magnetoBlockNumber, f.spiralBlockNumber, BigInt(10).pow(18), BigInt(Long.MaxValue))
             .foreach { n =>
               ethTables should not contain EvmConfig.forBlock(n, cfg).opCodeList
               ethTables should not contain EvmConfig.forBlock(n, Timestamp(4_102_444_800L), cfg).opCodeList

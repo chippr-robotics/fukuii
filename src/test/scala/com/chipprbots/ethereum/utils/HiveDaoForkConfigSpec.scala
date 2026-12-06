@@ -53,6 +53,8 @@ class HiveDaoForkConfigSpec extends AnyFlatSpec with Matchers:
   /** The properties fukuii.sh emits when HIVE_FORK_DAO_BLOCK=forkBlock and HIVE_FORK_DAO_VOTE=1. */
   private def hiveDaoProps(forkBlock: Int): Properties =
     val p = new Properties()
+    // hive runs the DAO fork after Homestead (HomesteadToDaoAt5): go-ethereum's fork order refuses it without (B-720).
+    p.setProperty("fukuii.blockchains.hive.homestead-block-number", "0")
     val prefix = "fukuii.blockchains.hive.dao"
     p.setProperty(s"$prefix.fork-block-number", forkBlock.toString)
     p.setProperty(s"$prefix.fork-block-hash", "00" * 32)

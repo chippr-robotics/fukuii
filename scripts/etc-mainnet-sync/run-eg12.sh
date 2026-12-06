@@ -71,7 +71,8 @@ Options:
   --metrics-port P         Prometheus port (default 13798, fukuii's).
   --p2p-port P             P2P and discovery port (default 30303).
   --java PATH              java binary (default: java on PATH).
-  --extra-java-opts "..."  Extra JVM options, split on spaces.
+  --extra-java-opts "..."  Extra JVM options, split on spaces. Never fukuii.history.chain other than none, nor another
+                           config file (T343): every node runs with -Dfukuii.history.chain=none.
   --dry-run                Check the arguments and print the commands; start nothing.
   -h, --help               This text.
 
@@ -181,6 +182,20 @@ if [ "$FROM" != reimport ] || [ ! -f "$OUT/state.env" ] || ! grep -q '^REIMPORT_
 fi
 
 read -ra EXTRA_JAVA_ARR <<<"$EXTRA_JAVA"
+# T343 (spec 018 C9a): EG-12 runs with fukuii.history.chain = none. Its datadir is the archive source for T329 (the ETC
+# spiral hashes), B-379's checkpoint hashes and T340's comparison, and on ETC a pruned datadir is one-way (no era1
+# archive). Every node is started with -Dfukuii.history.chain=none (node_props); an extra option that sets another value,
+# or another config file that could, is refused here, before anything starts; and each node's own start line must say
+# none (history_is_none), or the run stops.
+for opt in "${EXTRA_JAVA_ARR[@]}"; do
+  case "$opt" in
+    -Dfukuii.history.chain=none) ;;
+    -Dfukuii.history.chain=*)
+      usage_error "--extra-java-opts sets ${opt#-D}: EG-12 runs with fukuii.history.chain = none (T343), its datadir is an archive source and a pruned one is one-way on ETC" ;;
+    -Dconfig.file=* | -Dconfig.resource=* | -Dconfig.url=*)
+      usage_error "--extra-java-opts sets ${opt%%=*}: another config file could set fukuii.history.chain, and EG-12 runs with none (T343)" ;;
+  esac
+done
 # JDK-8385993 (C2 ReduceAllocationMerges miscompile on JDK 23+): the flags .jvmopts and hive/fukuii/fukuii.sh carry.
 JVM=("$JAVA_BIN" "-Xmx$HEAP" -XX:+IgnoreUnrecognizedVMOptions -XX:+UnlockDiagnosticVMOptions
   -XX:-ReduceAllocationMerges -XX:+ExitOnOutOfMemoryError "${EXTRA_JAVA_ARR[@]}")
@@ -191,7 +206,7 @@ LOCAL_RPC="http://127.0.0.1:$RPC_PORT"
 # re-import for the wrong reason. With SNAP off a refused archive leaves it importing from genesis, and the wait fails.
 node_props() { # node_props DATADIR LOGFILE SNAP(true|false)
   NODE_PROPS=("-Dlogback.configurationFile=$OUT/logback.xml" "-Dfukuii.harness.logfile=$2"
-    "-Dfukuii.datadir=$1" -Dfukuii.state.path-live=true "-Dfukuii.sync.do-snap-sync=$3"
+    "-Dfukuii.datadir=$1" -Dfukuii.state.path-live=true "-Dfukuii.sync.do-snap-sync=$3" -Dfukuii.history.chain=none
     -Dfukuii.network.rpc.http.enabled=true -Dfukuii.network.rpc.http.interface=127.0.0.1
     "-Dfukuii.network.rpc.http.port=$RPC_PORT" "-Dfukuii.network.rpc.http.apis=eth,net,web3,debug,admin"
     -Dfukuii.metrics.enabled=true "-Dfukuii.metrics.port=$METRICS_PORT"
@@ -379,6 +394,21 @@ launch_node() {
   done
 }
 
+# history_is_none LOGFILE NAME: T343. The node's history check (HistoryStartup, Phase -1 of its start) logs
+#   log.info("[HISTORY] policy {}: {}", describe(policy), effective.fold("every body and receipt is kept")(...))
+# so a node with none and no recorded cutoff logs "[HISTORY] policy none: every body and receipt is kept". Anything else
+# (another policy, or none over a datadir that recorded a cutoff) stops the run: the datadir must stay whole.
+history_is_none() {
+  local lf=$1 name=$2 line
+  line=$(grep -F '[HISTORY] policy ' "$lf" 2>/dev/null | tail -1 || true)
+  if [[ $line == *'[HISTORY] policy none: every body and receipt is kept'* ]]; then
+    result "$name: history.chain = none" PASS "${line##*\[HISTORY\] }"
+    return 0
+  fi
+  result "$name: history.chain = none" FAIL "${line:-no [HISTORY] policy line in $lf}"
+  return 1
+}
+
 # --- Log checks ----------------------------------------------------------------------------------------------------
 # rejected_canonical LOGFILE: blocks the node refused ("batch import failed" at ERROR; an orphan batch logs the same text
 # at WARN) whose hash is the reference's canonical block at that height. Prints "refused rejected_canonical".
@@ -557,6 +587,10 @@ if [ "$FROM" = start ]; then
   log "launching node A on $DATADIR ($NETWORK, path-live, SNAP)"
   launch_node "$DATADIR" "$OUT/node-a.log" true 600
   setstate PID_A "$LAUNCHED_PID"
+  if ! history_is_none "$OUT/node-a.log" "node A"; then
+    stop_node "$PID_A" "node A" || true
+    die "node A does not run with fukuii.history.chain = none (T343): see $OUT/node-a.log"
+  fi
   setstate START_EPOCH "$(date +%s)"
   cid=$(dec "$(rpc "$LOCAL_RPC" eth_chainId | jq -r .)")
   [ "$cid" = "$EXPECTED_CHAIN_ID" ] || die "node A reports chain id $cid"
@@ -782,6 +816,10 @@ if [ "$FROM" = reimport ]; then
       "-Dfukuii.sync.checkpoint-sync-file=$ARCHIVE" \
       "-Dfukuii.sync.checkpoint-sync-expected-hash=$EXPORT_HASH"
     setstate PID_B "$LAUNCHED_PID"
+    if ! history_is_none "$OUT/node-b.log" "node B"; then
+      stop_node "$PID_B" "node B" || true
+      die "node B does not run with fukuii.history.chain = none (T343): see $OUT/node-b.log"
+    fi
   fi
   start_sampler "$PID_B" "$DATADIR2" reimport
   deadline=$((SECONDS + IMPORT_TIMEOUT_H * 3600))

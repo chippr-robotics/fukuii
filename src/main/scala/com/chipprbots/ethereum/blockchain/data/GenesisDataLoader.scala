@@ -36,6 +36,7 @@ import com.chipprbots.ethereum.rlp.RLPImplicits.given
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.Logger
 
 class GenesisDataLoader(
@@ -319,9 +320,27 @@ object GenesisDataLoader:
   ): BlockHeader =
     // Determine the fork era for the genesis block based on the genesis timestamp (0)
     val genesisTimestamp = Timestamp(BigInt(genesisData.timestamp.replace("0x", ""), 16).toLong)
-    val baseFee = genesisData.baseFeePerGas
-      .map(s => BigInt(s.replace("0x", ""), 16))
-      .getOrElse(BigInt("1000000000")) // EIP-1559 default: 1 Gwei
+    val declaredBaseFee = genesisData.baseFeePerGas.map(s => BigInt(s.replace("0x", ""), 16))
+    // Olympia Zero active at genesis (ECIPs PR #592 rule 1: every block from the fork block on, which is block 0 here):
+    // the genesis base fee is the pinned 0, and a genesis file that declares another value describes a chain this
+    // config cannot follow, so the node refuses it rather than hash a genesis no other Zero client has.
+    val zeroAtGenesis = blockchainConfig.isPinnedZeroBaseFee &&
+      blockchainConfig.etcForkSchedule.isOlympiaZeroActive(0, genesisTimestamp)
+    if zeroAtGenesis then
+      declaredBaseFee.filter(_ != 0).foreach { fee =>
+        throw new IllegalArgumentException(
+          s"genesis baseFeePerGas = $fee, but Olympia Zero is active at genesis and pins the base fee to 0"
+        )
+      }
+    // The Frames ordering rule needs the genesis timestamp, which the chain conf alone does not carry.
+    EtcForkSchedule.validate(
+      blockchainConfig.etcForkSchedule,
+      blockchainConfig.networkType,
+      Some(genesisTimestamp.toLong)
+    )
+    val baseFee =
+      if zeroAtGenesis then BigInt(0)
+      else declaredBaseFee.getOrElse(BigInt("1000000000")) // EIP-1559 default: 1 Gwei
     // Empty trie root = keccak256(RLP("")) = keccak256(0x80) — NOT keccak of empty list
     val emptyWithdrawalsRoot = ByteString(crypto.kec256(rlp.encode(RLPValue(Array.empty[Byte]))))
 
@@ -366,7 +385,7 @@ object GenesisDataLoader:
         )
       else if blockchainConfig.isShanghaiTimestamp(genesisTimestamp) then
         BlockHeader.HeaderExtraFields.HefPostShanghai(baseFee, emptyWithdrawalsRoot)
-      else if blockchainConfig.forkBlockNumbers.olympiaBlockNumber == 0 then
+      else if blockchainConfig.isFeeMarketActive(0, genesisTimestamp) then
         BlockHeader.HeaderExtraFields.HefPostOlympia(baseFee)
       else BlockHeader.HeaderExtraFields.HefEmpty
 
