@@ -527,6 +527,12 @@ object ETHPackets:
     private[messages] def validateBlobCommitments(stx: SignedTransaction, commitmentsField: RLPEncodeable): Unit =
       val versionedHashes = stx.tx match
         case blobTx: BlobTransaction => blobTx.blobVersionedHashes.map(_.toArray)
+        // EIP-8141 "Networking": only a frame tx with blob versioned hashes travels wrapped; one without uses the plain
+        // payload, so a sidecar on it is not its sidecar (zero commitments would otherwise match zero hashes).
+        case frameTx: FrameTransaction if frameTx.blobVersionedHashes.nonEmpty =>
+          frameTx.blobVersionedHashes.map(_.toArray)
+        case _: FrameTransaction =>
+          throw new RuntimeException("Blob tx sidecar on a frame tx with no blob versioned hashes")
         case other => throw new RuntimeException(s"Blob tx sidecar on a ${other.getClass.getSimpleName}")
       val commitments = commitmentsField match
         case RLPList(items*) =>
@@ -545,6 +551,27 @@ object ETHPackets:
         if !java.util.Arrays.equals(hash, versionedHash) then
           throw new RuntimeException(s"Blob tx sidecar commitment $i does not match versioned hash $i")
       }
+
+    /** EIP-8141 "Networking": a frame tx with non-empty `blob_versioned_hashes` travels in PooledTransactions wrapped
+      * per EIP-7594, `[tx_payload_body, wrapper_version, blobs, commitments, cell_proofs]`; the EIP names no EIP-4844
+      * (4-item) form for it. Returns the wrapper when `outer` is one (the version validated), `None` when `outer` is a
+      * plain payload. A frame payload's first item is `chain_id`, a scalar, so a list there is a wrapper; one of any
+      * other size is malformed.
+      */
+    private[messages] def frameTxNetworkWrapper(outer: RLPList): Option[RLPList] =
+      outer.items.headOption match
+        case Some(_: RLPList) =>
+          if outer.items.size != BlobTxWrapperSizeEip7594 then
+            throw new RuntimeException(
+              s"Frame tx network wrapper has ${outer.items.size} items; EIP-8141 wraps per EIP-7594 " +
+                s"($BlobTxWrapperSizeEip7594: [tx, version, blobs, commitments, cell_proofs])"
+            )
+          validateBlobTxWrapperVersion(outer.items(1))
+          Some(outer)
+        case _ => None
+
+    /** The commitments item of an EIP-7594 wrapper `[tx, version, blobs, commitments, cell_proofs]`. */
+    private[messages] val Eip7594CommitmentsIndex: Int = 3
 
     /** A transaction as one item of a transaction list (`Transactions`, `PooledTransactions`). EIP-2718: a typed tx is
       * a single RLP byte string holding `type || rlp(payload)`. A bare `PrefixedRLPEncodable` serializes as that
@@ -927,6 +954,20 @@ object ETHPackets:
                     (PrefixedRLPEncodable(Transaction.Type03, decoded).toSignedTransaction, None)
               case _ =>
                 (PrefixedRLPEncodable(Transaction.Type03, decoded).toSignedTransaction, None)
+          // EIP-8141 "Networking": a blob-carrying frame tx in its EIP-7594 network form. Only here, not in
+          // toSignedTransaction: that one also decodes engine_newPayload's transactions and stored bodies, which carry
+          // the plain payload, so a wrapped frame tx there stays undecodable. The commitments are checked here because
+          // the check is also what refuses a wrapper on a frame tx with no blob versioned hashes.
+          case FrameTransaction.Type =>
+            rawDecodeExact(bytes.tail) match
+              case outer: RLPList =>
+                frameTxNetworkWrapper(outer) match
+                  case Some(wrapper) =>
+                    val stx = PrefixedRLPEncodable(FrameTransaction.Type, wrapper.items.head).toSignedTransaction
+                    validateBlobCommitments(stx, wrapper.items(Eip7594CommitmentsIndex))
+                    (stx, Some(bytes))
+                  case None => (PrefixedRLPEncodable(FrameTransaction.Type, outer).toSignedTransaction, None)
+              case other => (PrefixedRLPEncodable(FrameTransaction.Type, other).toSignedTransaction, None)
           case _ => (bytes.toSignedTransaction, None)
 
     implicit class SignedTransactionsEnc(val underlyingMsg: SignedTransactions)
@@ -1267,6 +1308,23 @@ object ETHPackets:
               validateBlobCommitments(stx, inner.items(inner.items.size - 2))
               blobTxRawBytesBuilder += (stx.hash.value -> ByteString(rawBytes))
               unwrapped
+            // EIP-8141 "Networking": a frame tx with blob versioned hashes is wrapped per EIP-7594 and validated as a
+            // type-3 sidecar is (count, commitments against the hashes; the version in frameTxNetworkWrapper). One
+            // without them is the plain payload; a wrapper on it fails in validateBlobCommitments.
+            case prefixed @ PrefixedRLPEncodable(FrameTransaction.Type, outer: RLPList) =>
+              frameTxNetworkWrapper(outer) match
+                case Some(wrapper) =>
+                  val unwrapped = PrefixedRLPEncodable(FrameTransaction.Type, wrapper.items.head)
+                  val stx = unwrapped.toSignedTransaction
+                  validateBlobCommitments(stx, wrapper.items(Eip7594CommitmentsIndex))
+                  blobTxRawBytesBuilder += (stx.hash.value -> ByteString(com.chipprbots.ethereum.rlp.encode(prefixed)))
+                  unwrapped
+                case None =>
+                  if Transaction.blobVersionedHashes(prefixed.toSignedTransaction.tx).nonEmpty then
+                    throw new RuntimeException(
+                      "Blob-carrying frame tx in PooledTransactions missing sidecar (network wrapping required)"
+                    )
+                  prefixed
             case other => other
           }
           val originalSizes = rlpList.items.map {
