@@ -4,6 +4,7 @@ import org.apache.pekko.util.ByteString
 
 import scala.io.Source
 
+import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.util.encoders.Hex
 import org.json4s.*
 import org.json4s.native.JsonMethods.parse
@@ -13,7 +14,9 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.crypto.keyPairFromPrvKey
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.BlockAccessRecorder
@@ -63,8 +66,23 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private def withCode(w: InMemoryWorldStateProxy, a: Address, c: ByteString) =
     w.saveAccount(a, Account(nonce = UInt256(0), balance = UInt256(0), codeHash = CodeHash(kec256(c)))).saveCode(a, c)
 
-  private def world: InMemoryWorldStateProxy =
-    val w = setup.emptyWorld.saveAccount(senderAddress, Account(nonce = UInt256(0), balance = UInt256(Initial)))
+  private def world: InMemoryWorldStateProxy = worldOn(setup.emptyWorld)
+
+  /** The fixture's empty world does not apply EIP-161 (`noEmptyAccounts = false`); block import at Bogotá does. */
+  private def eip161World: InMemoryWorldStateProxy = worldOn(
+    InMemoryWorldStateProxy(
+      setup.storagesInstance.storages.evmCodeStorage,
+      setup.blockchain.getBackingMptStorage(-1),
+      (number: BigInt) => setup.blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
+      UInt256.Zero,
+      ByteString(MerklePatriciaTrie.EmptyRootHash),
+      noEmptyAccounts = true,
+      ethCompatibleStorage = true
+    )
+  )
+
+  private def worldOn(base: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
+    val w = base.saveAccount(senderAddress, Account(nonce = UInt256(0), balance = UInt256(Initial)))
     val smart = withCode(w, Smart, code("60035f5faa")) // APPROVE(0, 0, EXECUTION_AND_PAYMENT)
       .saveAccount(
         Smart,
@@ -358,17 +376,98 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     (addresses should contain).allOf(Delegating, Accepting)
   }
 
-  it should "consume the gas charged so far, the delegation access included, when the caller cannot cover the value" taggedAs (
+  it should "consume the entry access only, and not resolve the delegation, when the caller cannot cover the value" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val w =
       withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
     val tooMuch = frame(Frame.ModeSender, 0, Some(Delegating), 10000, 200000, value = Initial * 10)
-    val (out, _) = recorded(signed(Vector(proofPlaceholder, selfApprove, tooMuch)), w)
-    // EIP-8141 "Behavior": "the frame reverts, consuming the gas charged so far" (entry 3,000 + delegation 3,000)
+    val (out, addresses) = recorded(signed(Vector(proofPlaceholder, selfApprove, tooMuch)), w)
+    // EIP-8141 "Behavior": "the frame reverts, consuming the gas charged so far". execution-specs `execute_frame` checks
+    // the caller's balance before `create_evm_from_frame` resolves the delegation: the cold entry 3,000 alone.
     out.map(o => (o.frames(2).status, o.frames(2).executionGasUsed, o.frames(2).stateGasUsed)) shouldBe
-      Right((0, BigInt(6000), BigInt(0)))
+      Right((0, BigInt(3000), BigInt(0)))
+    addresses should contain(Delegating)
+    addresses should not contain Accepting
+  }
+
+  it should "revert at the entry access, not halt, when entry and delegation exceed the limit and the value is short" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val w =
+      withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
+    // 5,000 covers the cold entry (3,000) but not entry + cold delegation (6,000); the balance check comes first.
+    val tooMuch = frame(Frame.ModeSender, 0, Some(Delegating), 5000, 200000, value = Initial * 10)
+    val (out, addresses) = recorded(signed(Vector(proofPlaceholder, selfApprove, tooMuch)), w)
+    out.map(o => (o.frames(2).status, o.frames(2).executionGasUsed, o.frames(2).stateGasUsed)) shouldBe
+      Right((0, BigInt(3000), BigInt(0)))
+    addresses should not contain Accepting
+  }
+
+  it should "halt, consuming the whole limit, when the limit covers the entry access but not the delegation access" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val w =
+      withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
+    val call = frame(Frame.ModeSender, 0, Some(Delegating), 5000, 0)
+    val (out, addresses) = recorded(signed(Vector(proofPlaceholder, selfApprove, call)), w)
+    out.map(o => (o.frames(2).status, o.frames(2).executionGasUsed)) shouldBe Right((0, BigInt(5000)))
+    addresses should not contain Accepting
+  }
+
+  "A zero-value frame" should "not touch its target, so a payer drained to an empty account stays (execution-specs)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val payerKey = keyPairFromPrvKey(Hex.decode("0b5e1e0c7d63ae46bd0a5a72e0aa2bd40a3a8b51c4e65b2fc8a3e2b6a0c1d2e3"))
+    val payer = Address(payerKey)
+    def proofFor(a: Address) = Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.Secp256k1Verifier),
+      10000,
+      0,
+      0,
+      ByteString(new Array[Byte](12)) ++ a.bytes ++ ByteString(new Array[Byte](32 + 65))
+    )
+    val frames = Vector(
+      proofFor(senderAddress),
+      proofFor(payer),
+      selfApprove.copy(flags = Frame.ApproveExecution, stateLimit = 0),
+      frame(Frame.ModeVerify, Frame.ApprovePayment, Some(payer), 5000, 0),
+      frame(Frame.ModeDefault, 0, Some(payer), 10000, 0) // zero value, to the drained payer
+    )
+    // A fee budget one wei above the base-fee reservation and a tip that always reaches it: the payer's `max_cost` is
+    // spent whole, so the refund is 0.
+    val unsigned = tx(frames)
+    val required = FrameTransaction.requiredMaxFee(unsigned, baseFee, 0)
+    val budgeted = unsigned.copy(maxFee = required + 1, maxPriorityFeePerGas = BigInt(10).pow(12))
+    val digest = FrameTransaction.signatureHash(budgeted)
+    def proof(k: AsymmetricCipherKeyPair, f: Frame) =
+      val sig = ECDSASignature.sign(digest.toArray, k)
+      f.copy(data =
+        f.data.take(64) ++ ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
+          ByteString(UInt256(sig.s).bytes.toArray)
+      )
+    val t = budgeted.copy(frames = proof(senderKeyPair, frames(0)) +: proof(payerKey, frames(1)) +: frames.drop(2))
+    val maxCost = FrameTransaction.maxCost(t, baseFee, 0)
+    maxCost shouldBe required + 1
+
+    val w = eip161World.saveAccount(payer, Account(nonce = UInt256(0), balance = UInt256(maxCost)))
+    w.noEmptyAccounts shouldBe true
+    val result =
+      preparator
+        .executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
+        .fold(e => fail(e.reason), r => r)
+    val receipt = only(result)
+    receipt.payer shouldBe payer
+    receipt.frames(4).status shouldBe 1
+    // Drained to 0 with no refund: an empty account (nonce 0, balance 0, no code) that execution-specs keeps, since it
+    // never removes a touched empty account, and that the zero-value frame to it does not touch.
+    result.worldState.getAccount(payer) shouldBe Some(Account(nonce = UInt256(0), balance = UInt256(0)))
   }
 
   "A blob-carrying frame transaction" should "read its hashes with BLOBHASH and burn blob_gas x blob_base_fee" taggedAs (

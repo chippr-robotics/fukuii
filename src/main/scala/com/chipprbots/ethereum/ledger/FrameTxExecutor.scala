@@ -127,12 +127,15 @@ private[ledger] object FrameTxExecutor:
         inputData = input,
         value = UInt256(value),
         endowment = UInt256(value),
-        // Value only ever leaves `sender` (SENDER frames). A zero-value frame does not transfer from its caller, which
-        // for ENTRY_POINT need not exist; it touches the target as a zero-value CALL would (EIP-161).
+        // Value only ever leaves `sender` (SENDER frames). Ether moves only when the value is not zero (execution-specs
+        // `process_message`, `should_transfer_value and value != 0`; go-ethereum bogota-devnet-2 skips the zero-value
+        // transfer of a top-level frame), so a zero-value DEFAULT or SENDER frame neither debits its caller (ENTRY_POINT
+        // need not exist) nor touches its target: an existing empty target is not removed under EIP-161. A VERIFY frame
+        // keeps the touch of a STATICCALL (FRAME-TRANSACTIONS.md, "Readings").
         doTransfer = value > 0,
         blockHeader = header,
         callDepth = 0,
-        world = if value > 0 || pure then s.world else s.world.touchAccounts(target),
+        world = if static && !pure then s.world.touchAccounts(target) else s.world,
         initialAddressesToDelete = s.toDelete,
         evmConfig = config,
         staticCtx = static,
@@ -189,51 +192,59 @@ private[ledger] object FrameTxExecutor:
       val halted: (Journaled, FrameReceipt, Boolean) = (s, FrameReceipt(FrameReceipt.Failure, exec, 0, Nil), true)
       def reverted(used: BigInt): (Journaled, FrameReceipt, Boolean) =
         (s, FrameReceipt(FrameReceipt.Failure, used, 0, Nil), true)
+      val isVerifier = FrameTransaction.ProtocolVerifiers.contains(target)
       lazy val code = s.world.getCode(target)
-      lazy val delegation = if config.eip7702Enabled then SetCodeTransaction.parseDelegation(code) else None
+      // EELS `resolve_delegated_code_address`: a delegation designation at a protocol verifier's address is not
+      // followed (the frame halts at the verifier whatever it holds).
+      lazy val delegation =
+        if config.eip7702Enabled && !isVerifier then SetCodeTransaction.parseDelegation(code) else None
       val entry = accessCost(s.warm, target)
       lazy val delegationCharge = delegation.fold(BigInt(0))(d => accessCost(s.warm + target, d))
       lazy val creation =
         if f.value > 0 && s.world.isAccountDead(target) then FrameTransaction.NewAccountStateGas else BigInt(0)
+      lazy val isDefaultVerify =
+        mode == Frame.ModeVerify && !isVerifier && !precompiles.contains(target) && code.isEmpty
 
+      // Frame entry in the order of execution-specs `forks/bogota` `execute_frame` and `create_evm_from_frame` (and
+      // go-ethereum bogota-devnet-2 `executeFrame`): the entry access, the VERIFY default code, the caller's balance,
+      // the new-account state charge, then the EIP-7702 delegation access, then dispatch.
       if mode == Frame.ModeSender && !s.journal.senderApproved then
         Left(s"frame $i: SENDER frame before execution approval")
       else if entry > exec then Right(halted)
       else
         BlockAccessRecorder.account(accessRecorder, target)
-        if entry + delegationCharge > exec then Right(halted)
+        if isDefaultVerify then
+          Right(defaultVerify(s, i, f, target, entry, f.stateLimit, s.warm + target, halted, reverted))
+        else if f.value != 0 && s.world.getBalance(caller).toBigInt < f.value then
+          // "the frame reverts, consuming the gas charged so far": the entry access only. The delegation is not
+          // resolved yet, so its target is neither charged nor recorded.
+          Right(reverted(entry))
+        else if creation > f.stateLimit then Right(halted)
+        else if entry + delegationCharge > exec then Right(halted)
         else
           // EIP-7928: the delegated code load is an access, recorded once its charge is paid (as for a top-level call,
           // BlockPreparator.recordPreExecutionReads).
           delegation.foreach(BlockAccessRecorder.account(accessRecorder, _))
-          if f.value > 0 && s.world.getBalance(caller).toBigInt < f.value then
-            // "the frame reverts, consuming the gas charged so far": the entry and the delegation access.
-            Right(reverted(entry + delegationCharge))
-          else if creation > f.stateLimit then Right(halted)
-          else if FrameTransaction.ProtocolVerifiers.contains(target) then Right(halted)
+          if isVerifier then Right(halted)
           else
             val warm = s.warm + target ++ delegation
             val stateLeft = f.stateLimit - creation
-            val isDefaultVerify =
-              mode == Frame.ModeVerify && !precompiles.contains(target) && delegation.isEmpty && code.isEmpty
-            if isDefaultVerify then Right(defaultVerify(s, i, f, target, entry, stateLeft, warm, halted, reverted))
-            else
-              val gasLeft = exec - entry - delegationCharge
-              val ctx =
-                context(
-                  s,
-                  i,
-                  caller,
-                  target,
-                  gasLeft,
-                  stateLeft,
-                  f.data,
-                  f.value,
-                  mode == Frame.ModeVerify,
-                  false,
-                  warm
-                )
-              Right(completed(s, f, vm.run(ctx), halted, reverted))
+            val gasLeft = exec - entry - delegationCharge
+            val ctx =
+              context(
+                s,
+                i,
+                caller,
+                target,
+                gasLeft,
+                stateLeft,
+                f.data,
+                f.value,
+                mode == Frame.ModeVerify,
+                false,
+                warm
+              )
+            Right(completed(s, f, vm.run(ctx), halted, reverted))
 
     // "Default code", VERIFY: no execution gas of its own; the frame's only charge was the entry access.
     def defaultVerify(
