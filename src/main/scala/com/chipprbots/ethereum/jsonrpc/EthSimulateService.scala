@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.rlp
+import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteUtils
@@ -162,33 +163,6 @@ object EthSimulateService:
         removals: MptStorageDecorator.Removals
     ): Option[com.chipprbots.ethereum.mpt.MptNode] = super.update(newRoot, removals.none)
 
-  /** The simulation's trie-node store on the PENDING block (B-458): reads fall through to the pending world's own
-    * store, and every node the simulation writes stays here.
-    *
-    * A pending block's state is in its build's buffer and nowhere else (B-210, B-230), so a store taken by the pending
-    * header does not have it ("State node doesn't exist"). The build's buffer is shared and not thread-safe, so the
-    * simulation must never write into it: it reads it, and keeps its own nodes in this request's map. As
-    * [[RetainingMptStorage]], a removal is ignored (nodes are content-addressed, and the access list reads a world
-    * after the next one persisted) and nothing is ever persisted anywhere.
-    */
-  final private[jsonrpc] class PendingOverlayMptStorage(pending: MptStorage) extends MptStorage:
-    private val written = mutable.HashMap.empty[ByteString, Array[Byte]]
-
-    override def get(nodeId: Array[Byte]): com.chipprbots.ethereum.mpt.MptNode =
-      written.get(ByteString(nodeId)) match
-        case Some(encoded) => MptStorage.decodeNode(encoded, nodeId)
-        case None          => pending.get(nodeId)
-
-    override def updateNodesInStorage(
-        newRoot: Option[com.chipprbots.ethereum.mpt.MptNode],
-        toRemove: Seq[com.chipprbots.ethereum.mpt.MptNode]
-    ): Option[com.chipprbots.ethereum.mpt.MptNode] =
-      val (collapsed, toUpsert) = MptStorage.collapseNode(newRoot)
-      toUpsert.foreach((hash, encoded) => written.update(hash, encoded))
-      collapsed
-
-    override def persist(): Unit = ()
-
   /** The address a contract creation by `sender` at account nonce `nonce` deploys to (yellow paper equation 82), as
     * [[com.chipprbots.ethereum.vm.WorldStateProxy.createAddress]] derives it after the nonce increment.
     */
@@ -228,8 +202,8 @@ object EthSimulateService:
   /** The addresses of the precompiles `header`'s block has: go-ethereum's `vm.ActivePrecompiledContracts(rules)`
     * (api.go:769 for eth_call, :940 for eth_estimateGas, simulate.go:558-563 for each simulated block). It is read from
     * the `PrecompiledContracts.getContracts` the EVM dispatches on, so a state override can name exactly the
-    * precompiles the block runs: 0x0a (KZG) from Cancun, BLS12-381 from Prague, P256VERIFY from Osaka (ETC: from
-    * Olympia), and none of a later fork.
+    * precompiles the block runs: 0x0a (KZG) from Cancun, BLS12-381 from Prague, P256VERIFY from Osaka (ETC: both from
+    * Bastion), and none of a later fork.
     *
     * `header` is the block the call runs in with its block overrides applied: geth builds the rules from the overridden
     * block context (`blockCtx.BlockNumber`, `blockCtx.Time`).
@@ -366,7 +340,9 @@ class EthSimulateService(
     blockPreparator: BlockPreparator,
     val mining: Mining,
     blockchainConfig: BlockchainConfig,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
 ) extends ResolveBlock
     with Logger:
 
@@ -416,6 +392,15 @@ class EthSimulateService(
       case Left(_)         =>
         // Return -32000 for block not found (not -32602)
         break(Left(JsonRpcError.LogicError(s"header not found")))
+    // the pending block's world reads through the view its build was made on, which may have gone stale (B-659)
+    StateRead.guardingPending(pendingSource, resolved)(simulateOn(req, resolved))
+  }
+
+  /** [[doSimulate]] from the base block `resolved`, which its request limits and its resolution have passed. */
+  private def simulateOn(
+      req: EthSimulateRequest,
+      resolved: ResolvedHeader
+  ): Either[JsonRpcError, EthSimulateResponse] = boundary {
     val baseHeader = resolved.header
 
     // Pre-validate block number/timestamp ordering
@@ -435,9 +420,10 @@ class EthSimulateService(
     //   - The pending block (B-458): its state is in its build's buffer, not in the stores, so it is read from the
     //     pending world, as eth_call, eth_estimateGas and the traces read it (`ResolvedHeader.pendingState`), under an
     //     overlay that keeps the simulation's writes out of that shared buffer; and the code the build deployed is in
-    //     that world alone (B-230). Reading it by the pending header gave "State node doesn't exist".
+    //     that world alone (B-230). Reading it by the pending header gave "State node doesn't exist". The overlay
+    //     reads as the pending world does, by position where the store is position-keyed (B-675).
     val (baseStorage, baseRoot) = resolved.pendingState match
-      case Some(pending) => (new PendingOverlayMptStorage(pending.stateStorage), pending.stateRootHash)
+      case Some(pending) => (PendingScratch.storageOver(pending.stateStorage), pending.stateRootHash)
       case None => (new RetainingMptStorage(blockchainReader.scratchStateAt(baseHeader)), baseHeader.stateRoot.value)
     var world = InMemoryWorldStateProxy(
       evmCodeStorage = evmCodeStorage,
@@ -558,7 +544,7 @@ class EthSimulateService(
     // execution-apis BlockOverrides: a client that supports `difficulty` MUST reject it with -32602 for a block after
     // the merge (post-merge difficulty is 0). go-ethereum makeHeaders (simulate.go:667-669) refuses it where the
     // difficulty the block would get without it is zero (see inheritedDifficulty). An ETC block, which never merges,
-    // takes it at every fork, Olympia's included.
+    // takes it at every fork, Olympia Zero's included.
     if blockOverrides.exists(_.difficulty.isDefined) &&
       inheritedDifficulty(parentHeader, simHeader.number, simHeader.unixTimestamp).value == 0
     then
@@ -592,7 +578,7 @@ class EthSimulateService(
     // override that puts other code at either contract gets a system call that runs it (B-517), as import runs
     // non-canonical code and go-ethereum's ProcessBeaconBlockRoot / ProcessParentBlockHash do. Like import, it does
     // nothing at a system contract with no code: it neither creates the account nor deploys the contract, on ETH and on
-    // ETC from Olympia alike (B-528: the client no longer deploys the EIP-2935 contract at Olympia).
+    // ETC alike (B-528: the client no longer deploys the EIP-2935 contract; no ETC fork carries EIP-2935, T042).
     //
     // It runs AFTER the state overrides, on the world they left: go-ethereum's processBlock applies
     // `StateOverrides.Apply` and then runs ProcessBeaconBlockRoot / ProcessParentBlockHash on the EVM it built
@@ -824,9 +810,9 @@ class EthSimulateService(
     * proof-of-work reward (buildAndFinalizeBlock) and reads it with DIFFICULTY.
     *
     * The chain decides, through its configuration: an ETC chain never merges, so every ETC block keeps a proof-of-work
-    * difficulty, its Olympia blocks included; on ETH a block before the merge keeps the parent's (a London-era block
-    * included), and one after it, or on a post-merge parent, has zero. This used to be read from the header's shape,
-    * which gave every block with a base fee zero, an ETC Olympia block among them.
+    * difficulty, its Olympia Zero blocks included; on ETH a block before the merge keeps the parent's (a London-era
+    * block included), and one after it, or on a post-merge parent, has zero. This used to be read from the header's
+    * shape, which gave every block with a base fee zero, an ETC Olympia Zero block among them.
     */
   private def inheritedDifficulty(parentHeader: BlockHeader, number: BlockNumber, timestamp: Timestamp): Difficulty =
     if blockchainConfig.isPostMerge(number.value, timestamp) then Difficulty.Zero else parentHeader.difficulty
@@ -845,9 +831,9 @@ class EthSimulateService(
     // for the first simulated block, then each simulated block's own, so an override carries forward. (Not zero.)
     val beneficiary = ov.feeRecipient.map(_.bytes).getOrElse(parentHeader.beneficiary)
     val prevRandao = ov.prevRandao.getOrElse(ByteString(new Array[Byte](32)))
-    // The header has a base fee from the fork that brings EIP-1559 on: London on ETH, Olympia (ECIP-1111) on ETC. Both
-    // are block-number forks, and fukuii's configuration names both `olympiaBlockNumber` (eth-chain.conf: 12965000;
-    // Sepolia, Hoodi: 0). So the header has one from that block on, whatever the parent has, gated as import's header
+    // The header has a base fee from the fork that brings EIP-1559 on: London on ETH (`london-block-number`;
+    // eth-chain.conf: 12965000; Sepolia, Hoodi: 0), Olympia Zero on ETC, both asked through
+    // BlockchainConfig.isFeeMarketActive. So the header has one from that block on, whatever the parent has, gated as import's header
     // validator (validateHeaderExtraFields, validateBaseFee) gates it and as go-ethereum's makeHeaders gates it
     // (`IsLondon(header.Number)`). With validation the value is import's: BaseFeeCalculator.calcBaseFee, the function
     // the validator and the miner (BlockGeneratorSkeleton.baseFeeFields) use, which gives the activation block
@@ -855,7 +841,13 @@ class EthSimulateService(
     // baseFeeFloor. Read from the parent's header instead, the activation block had no base fee on either chain, and an
     // inline copy of the update gave it zero on ETH (B-180 on ETC, B-519 on ETH). Without validation it is zero, as
     // go-ethereum's simulator sets it.
-    val feeMarket = number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+    // `Timestamp` is a uint64 held in a Long, so this narrowing is the representation, not a loss: an override is a
+    // hexutil.Uint64 (decoded to at most 2^64 - 1), and the default is the parent's time + 12, which wraps at 2^64 as
+    // go-ethereum's `prevTimestamp + timestampIncrement` does. Narrowed once, here, before any fork gate reads it: the
+    // fee market's gate (by block number or, on an ETC fork from Bastion on, by timestamp), the header's shape and the
+    // difficulty all read this one value, the block's own (spec 032 FR-005).
+    val ts = Timestamp(timestamp.toLong)
+    val feeMarket = blockchainConfig.isFeeMarketActive(number.value, ts)
     val baseFee = ov.baseFeePerGas.getOrElse(
       if !validation then BigInt(0)
       else BaseFeeCalculator.calcBaseFee(parentHeader, blockchainConfig)
@@ -865,12 +857,8 @@ class EthSimulateService(
     // read.
     val parentBeaconBlockRoot = ov.beaconRoot.getOrElse(ByteString(new Array[Byte](32)))
 
-    // Determine the fork era for the header based on the block's timestamp
+    // Determine the fork era for the header based on the block's timestamp (`ts`, above)
     // This handles both pre-merge blocks and fork boundary crossings
-    // `Timestamp` is a uint64 held in a Long, so this narrowing is the representation, not a loss: an override is a
-    // hexutil.Uint64 (decoded to at most 2^64 - 1), and the default is the parent's time + 12, which wraps at 2^64 as
-    // go-ethereum's `prevTimestamp + timestampIncrement` does.
-    val ts = Timestamp(timestamp.toLong)
     // EIP-4844: simulated block's excessBlobGas derives from parent per spec.
     val simulatedExcessBlobGas =
       val parentExcess = parentHeader.excessBlobGas.getOrElse(BigInt(0))
@@ -921,8 +909,8 @@ class EthSimulateService(
           parentBeaconBlockRoot
         )
       else if blockchainConfig.isShanghaiTimestamp(ts) then HefPostShanghai(baseFee, EmptyWithdrawalsRoot)
-      else if feeMarket then HefPostOlympia(baseFee) // ETH from London, ETC from Olympia: by block number, as import
-      else HefEmpty // ETH before London, ETC before Olympia
+      else if feeMarket then HefPostOlympia(baseFee) // ETH from London, ETC from Olympia Zero, as import
+      else HefEmpty // ETH before London, ETC before Olympia Zero
 
     // The difficulty: the `difficulty` override, or the one the block inherits (see inheritedDifficulty).
     // buildAndFinalizeBlock refuses an override where the inherited difficulty is zero.
@@ -956,8 +944,8 @@ class EthSimulateService(
     *     accessList alone rides in a 0x2 transaction, as in geth;
     *   - gasPrice -> legacy, except that gasPrice with an accessList is 0x1 (transaction_args.go:555-560), and gasPrice
     *     with blob fields or an authorizationList is refused rather than dropping them (fukuii fail-loudly rule);
-    *   - at a block without a base fee (ETH before London, ETC before Olympia) geth's CallDefaults sets gasPrice to 0,
-    *     so the default is legacy, and an accessList gives 0x1, as gasPrice with an accessList does in geth;
+    *   - at a block without a base fee (ETH before London, ETC before Olympia Zero) geth's CallDefaults sets gasPrice
+    *     to 0, so the default is legacy, and an accessList gives 0x1, as gasPrice with an accessList does in geth;
     *   - a `type` in the call is NOT read: geth's TransactionArgs has no such field and ignores the key
     *     (transaction_args.go:42-71), so TxArgsJson drops it and the type is always inferred as above (user decision
     *     2026-10-21, #1660 item 10; it replaces the #1629 S1 "explicit type wins" rule).
@@ -1065,8 +1053,8 @@ class EthSimulateService(
     val stateNonce = account.map(_.nonce.toBigInt).getOrElse(BigInt(0))
     val balance = account.map(_.balance.toBigInt).getOrElse(BigInt(0))
     val evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
-    // which types the block admits, per chain (TxTypeGate: ETH Berlin / Cancun / Prague, ETC Magneto / Olympia)
-    val activeTypes = TxTypeGate.activeTypes(header)
+    // which types the block admits, per chain (TxTypeGate: ETH Berlin / Cancun / Prague, ETC Magneto / Olympia Zero)
+    val activeTypes = TxTypeGate.activeTypes(ForkPoint.of(header))
     for
       // nonce (state_transition.go:547-559), only with validation; -38011 / -38010 / -32603 (errors.go:125-128)
       _ <-
@@ -1169,7 +1157,7 @@ class EthSimulateService(
           )
         else Right(())
       // execute: intrinsic gas (state_transition.go:677-682), -38013 (errors.go:141-142); then, where a calldata floor
-      // is a validity rule (EIP-7623 from Prague, ETC Olympia; EIP-7976 at Amsterdam), the floor: geth's `execute`
+      // is a validity rule (EIP-7623 from Prague, on no ETC fork; EIP-7976 at Amsterdam), the floor: geth's `execute`
       // refuses a gas limit below it right after the intrinsic check, `ErrFloorDataGas`. txValidationError has no code
       // of its own for it, so it is -32603 (errors.go default), wrapped as every other pre-check error. Without this a
       // gas limit between the two reached execution and BlockPreparator's #1438 guard threw IllegalStateException

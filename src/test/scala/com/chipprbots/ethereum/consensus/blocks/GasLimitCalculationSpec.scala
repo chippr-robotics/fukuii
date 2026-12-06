@@ -74,7 +74,14 @@ class GasLimitCalculationSpec
 
     // Expose the protected method for testing; blockNumber=0 keeps all existing tests pre-Olympia.
     def calcGasLimit(parentGas: BigInt)(implicit bc: BlockchainConfig): BigInt =
-      calculateGasLimit(parentGas, BigInt(0))
+      calculateGasLimit(
+        com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
+          number = com.chipprbots.ethereum.domain.BlockNumber((BigInt(0) - 1).max(0)),
+          gasLimit = com.chipprbots.ethereum.domain.GasAmount(parentGas)
+        ),
+        BigInt(0),
+        com.chipprbots.ethereum.domain.Timestamp(0L)
+      )
 
   private def makeGenerator(target: BigInt): TestableBlockGenerator =
     new TestableBlockGenerator(

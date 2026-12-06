@@ -74,6 +74,8 @@ storage-mpt 2 src/main/scala/com/chipprbots/ethereum/blockchain/data/GenesisData
 store-handed 1 src/main/scala/com/chipprbots/ethereum/ledger/InMemoryWorldStateProxy.scala a decorator's rewrap of an owner's view: the world's storage nodes (C2a, kept)
 store-handed 1 src/main/scala/com/chipprbots/ethereum/ledger/StxLedger.scala a decorator's rewrap of an owner's view: the replay store (C2a, kept)
 store-handed 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/EthSimulateService.scala a decorator's rewrap of an owner's view: the retaining store (C2a, kept)
+store-handed 2 src/main/scala/com/chipprbots/ethereum/jsonrpc/PendingScratch.scala a decorator's rewrap of an owner's view: one call's scratch over the pending world's storage, read through by hash or position, its writes kept apart (B-662, kept)
+store-handed 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/graphql/GraphQLSchema.scala a decorator's rewrap of an owner's view: the pending world's storage behind the guard that answers a moved view "pending state is not available" (B-659, kept)
 store-handed 1 src/main/scala/com/chipprbots/ethereum/blockchain/data/GenesisDataLoader.scala a decorator's rewrap of an owner's view: the append-only store (C2a, kept)
 trie-of 1 src/main/scala/com/chipprbots/ethereum/testmode/TestModeWorldStateProxy.scala test mode's world builds its account trie over the store it is handed, as execution's world does (kept)
 
@@ -113,6 +115,7 @@ stage-block 3 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala
 stage-block 3 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definitions of stageBlockState and stageBlockStateApart (C4d part 2a: a payload's state kept apart, as a forward layer on the unified layout), which stage on the unified layout or call the hash store's; that call goes with the Hash scheme (C8b)
 prefetch-reader 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala the prefetch reader of the staged block; the position store's, by parent, in C3b (T093)
 readonly-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockPreparator.scala the guard-off arm of block production, a buffer over the hash store; the unified layout takes proposerStateOn before it (C3c, T111); deleted with the Hash scheme (C8b)
+readonly-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala executeForPending on the hash store: the ETH pending block (geth getPending) executes over a read-only buffer that is never written (B-624, B-641); the unified layout takes proposerStateOn; deleted with the Hash scheme (C8b)
 backing-mpt 1 src/main/scala/com/chipprbots/ethereum/testmode/TestModeBlockExecution.scala WRITER: test-mode execution writes with nothing staged; the staged commit, C3c (T116)
 backing 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/TestService.scala WRITER: the test_ RPC writes genesis storage tries over block 0's store; through the genesis commit in C3c (T108, T115)
 storage-mpt 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/TestService.scala that write's storage trie, from the empty root with no owner; C3c (T108, T115)

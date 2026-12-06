@@ -315,7 +315,7 @@ object RpcCompatNode:
       "istanbul-block-number" -> e("HIVE_FORK_ISTANBUL"),
       "muir-glacier-block-number" -> e("HIVE_FORK_MUIR_GLACIER"),
       "berlin-block-number" -> e("HIVE_FORK_BERLIN"),
-      "olympia-block-number" -> e("HIVE_FORK_LONDON"),
+      "london-block-number" -> e("HIVE_FORK_LONDON"),
       "terminal-total-difficulty" -> e("HIVE_TERMINAL_TOTAL_DIFFICULTY"),
       "shanghai-timestamp" -> e("HIVE_SHANGHAI_TIMESTAMP"),
       "cancun-timestamp" -> e("HIVE_CANCUN_TIMESTAMP"),
@@ -328,15 +328,18 @@ object RpcCompatNode:
       "arrow-glacier-block-number" -> e("HIVE_FORK_ARROW_GLACIER"),
       "gray-glacier-block-number" -> e("HIVE_FORK_GRAY_GLACIER"),
       "merge-netsplit-block-number" -> e("HIVE_MERGE_BLOCK_ID")
-    ) ++ (for
-      (fork, prefix) <- Seq("cancun" -> "CANCUN", "prague" -> "PRAGUE", "bpo1" -> "BPO1", "bpo2" -> "BPO2")
-      (key, suffix) <- Seq(
-        "target" -> "TARGET",
-        "max" -> "MAX",
-        "base-fee-update-fraction" -> "BASE_FEE_UPDATE_FRACTION"
-      )
-      value <- env.get(s"HIVE_${prefix}_BLOB_$suffix")
-    yield s"blob-schedule.$fork.$key" -> value) // fukuii.sh's blob_param overrides (HIVE_OSAKA_BLOB_* unmapped)
+    ) ++
+      // Bogota (spec 032 FR-012), optional as in fukuii.sh: mapped only when the simulator's forkenv.json declares it
+      // (this fixture does not), so hive-chain.conf's `bogota-timestamp = null` stands otherwise.
+      env.get("HIVE_BOGOTA_TIMESTAMP").map("bogota-timestamp" -> _) ++ (for
+        (fork, prefix) <- Seq("cancun" -> "CANCUN", "prague" -> "PRAGUE", "bpo1" -> "BPO1", "bpo2" -> "BPO2")
+        (key, suffix) <- Seq(
+          "target" -> "TARGET",
+          "max" -> "MAX",
+          "base-fee-update-fraction" -> "BASE_FEE_UPDATE_FRACTION"
+        )
+        value <- env.get(s"HIVE_${prefix}_BLOB_$suffix")
+      yield s"blob-schedule.$fork.$key" -> value) // fukuii.sh's blob_param overrides (HIVE_OSAKA_BLOB_* unmapped)
     val raw = overrides
       .foldLeft(ConfigFactory.parseResources("conf/base/chains/hive-chain.conf")) { case (c, (k, v)) =>
         c.withValue(k, ConfigValueFactory.fromAnyRef(v))

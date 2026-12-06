@@ -382,11 +382,10 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
     // the same move at the unchanged block is accepted
     call(tx, Map(Bls12G1Add -> moveTo(Moved))).isRight shouldBe true
 
-  it should "be refused on ETC before Olympia for 0x0a, BLS12-381 and P256VERIFY" taggedAs (UnitTest, RPCTest) in {
+  it should "be refused on ETC before Bastion for 0x0a, BLS12-381 and P256VERIFY" taggedAs (UnitTest, RPCTest) in {
     val etcConfig: BlockchainConfig =
       preAmsterdamConfig
         .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
-        .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = BigInt(Long.MaxValue)))
     val etcHeader: BlockHeader =
       Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(100), extraFields = HefEmpty)
     val node = new CallNode(etcConfig, etcHeader)
@@ -604,11 +603,10 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
     EthSimulateService.activePrecompiles(amsterdamHeader(46, 460))(using amsterdamConfig) shouldBe osaka
   }
 
-  it should "not include 0x0a, BLS12-381 or P256VERIFY on ETC before Olympia" taggedAs (UnitTest, RPCTest) in {
+  it should "not include 0x0a, BLS12-381 or P256VERIFY on ETC before Bastion" taggedAs (UnitTest, RPCTest) in {
     given BlockchainConfig =
       preAmsterdamConfig
         .copy(networkType = NetworkType.ETC, forkTimestamps = ForkTimestamps())
-        .withUpdatedForkBlocks(_.copy(olympiaBlockNumber = BigInt(Long.MaxValue)))
     val active = EthSimulateService.activePrecompiles(
       Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(100), extraFields = HefEmpty)
     )

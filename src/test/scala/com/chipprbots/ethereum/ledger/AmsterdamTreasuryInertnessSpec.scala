@@ -15,6 +15,8 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.EtcForkSchedule
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.EvmConfig
 
@@ -37,15 +39,15 @@ class AmsterdamTreasuryInertnessSpec extends AnyFlatSpec with Matchers:
   trait TestSetup extends EphemBlockchainTestSetup:
     val treasuryAddr: Address = Address(0xcdcdcd)
     val minerAddr: Address = Address(0xababab)
-    val olympiaBlock: BigInt = 10
+    val zeroBlock: BigInt = 10
 
     private val baseConfig: BlockchainConfig = Config.blockchains.blockchainConfig
 
-    /** A live ETC-family config: PoW forks by block number, no timestamp forks at all. */
+    /** A live ETC-family config: PoW forks by block number, no timestamp forks, Olympia Zero's fee market by block. */
     implicit override lazy val blockchainConfig: BlockchainConfig = baseConfig.copy(
       networkType = NetworkType.ETC,
       treasuryAddress = treasuryAddr,
-      forkBlockNumbers = baseConfig.forkBlockNumbers.copy(olympiaBlockNumber = olympiaBlock)
+      etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(zeroBlock)))
     )
 
     val senderKeyPair: AsymmetricCipherKeyPair = generateKeyPair(secureRandom)
@@ -66,11 +68,13 @@ class AmsterdamTreasuryInertnessSpec extends AnyFlatSpec with Matchers:
       .saveAccount(recipient, Account(balance = UInt256(1000)))
       .saveAccount(senderAddress, Account(nonce = UInt256(0), balance = UInt256(BigInt("1000000000000000000"))))
 
+    // Not Olympia Zero's pinned 0, which would credit 0 and make the equivalence below vacuous: a non-zero base fee in
+    // an ETC fee-market header, as the fee-policy fork that lifts the pin will produce. payBlockReward reads the header.
     val baseFee: BigInt = BigInt(1000000000)
 
     val etcHeader: BlockHeader = Fixtures.Blocks.Genesis.header.copy(
       beneficiary = minerAddr.bytes,
-      number = BlockNumber(olympiaBlock + 5),
+      number = BlockNumber(zeroBlock + 5),
       gasLimit = GasAmount(8_000_000),
       gasUsed = GasAmount.Zero,
       difficulty = Difficulty(1000),

@@ -75,6 +75,9 @@ jobs:
       - name: Self-test the sbt download retry
         run: scripts/ci/test_sbt_retry.sh
 
+      - name: Self-test the sbt heap headroom check (B-635)
+        run: python3 -I scripts/ci/test_sbt_heap_headroom.py
+
       # Spec 018 Track C (T062): the state's entry points (the accessors by root, the reads by hash alone, the tries
       # and stores built by hand) are used only where scripts/state-accessor-allowlist.txt says, and as often.
       # StateAccessorRatchetSpec runs the same script in the test step; here it fails before the compile.
@@ -105,8 +108,14 @@ jobs:
 
       # sbt-retry.sh runs sbt again only when it failed to download something (sbt's launcher or a dependency
       # answered 429, 5xx or a reset); a compile, format or test failure fails at once (B-417).
+      # B-635: the sbt JVM logs its GC to /tmp/sbt-gc-<pid>.log (one file per JVM, so a retried run writes another;
+      # uploaded with the test results). Logging flags only: the sbt launcher applies SBT_OPTS after .jvmopts, so a
+      # -Xmx here would override the build's heap (B-632). The heap headroom step below reads the log.
       - name: Compile all modules
-        run: scripts/ci/sbt-retry.sh compile-all
+        run: |
+          rm -f /tmp/sbt-gc-*.log
+          SBT_OPTS="${SBT_OPTS:-} -Xlog:gc,gc+init:file=/tmp/sbt-gc-%p.log:time,uptime,tags:filecount=0" \
+            scripts/ci/sbt-retry.sh compile-all
         env:
           FUKUII_DEV: true
 
@@ -125,6 +134,14 @@ jobs:
         run: |
           scripts/spec021/test_check_opcode_no_bigint.sh
           scripts/spec021/check_opcode_no_bigint.sh
+
+      # B-635: compiling the root's test sources is the sbt JVM's peak, and it grows with every test file (B-632). This
+      # warns when the heap left after a GC passed 85% of -Xmx, and writes the number to the job summary. Fail-soft: it
+      # exits 0 whatever it finds, and runs after a failed compile too (an OOM is when the number matters most).
+      - name: Report the sbt JVM's heap headroom (B-635)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: python3 -I scripts/ci/sbt_heap_headroom.py --threshold 0.85 --label compile-all '/tmp/sbt-gc-*.log'
 
       # The `formatCheck` alias in build.sbt (spec 020 PR 6b, #1656): scalafmtCheckAll on every module
       # (root, bytes, crypto, rlp, scalanet, scalanetDiscovery) and scalafixAll --check on root, bytes,
@@ -244,6 +261,9 @@ jobs:
           echo "See test artifacts for detailed results"
         env:
           FUKUII_DEV: true
+          # Each suite runs in its own fork with Test / javaOptions (B-634), so its heap is FUKUII_TEST_HEAP (3g by
+          # default). 4g is what these suites had before, the JVM's default on this runner; not measured at 3g.
+          FUKUII_TEST_HEAP: 4g
         timeout-minutes: 15
       
       - name: Build assembly

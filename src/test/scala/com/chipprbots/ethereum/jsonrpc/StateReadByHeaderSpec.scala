@@ -62,12 +62,18 @@ class StateReadByHeaderSpec
     balanceAt(BlockParam.WithHash(header.hash.value)) shouldEqual Right(GetBalanceResponse(123))
     balanceAt(BlockParam.Safe) shouldEqual Left(JsonRpcError.InvalidParams("safe block not available"))
 
-  it should "answer eth_getBalance for pending as for the head when the generator has no pending block" taggedAs (
+  // B-624, geth `StateAndHeaderByNumber`: a node with no pending block answers "pending state is not available" for
+  // the state at "pending", and no longer the head's state (spec 031 Phase 0, D-4)
+  it should "answer eth_getBalance for pending with -32000 'pending state is not available' when there is no pending block" taggedAs (
     UnitTest,
     RPCTest
   ) in new TestSetup:
-    (() => blockGenerator.getPendingBlockAndState).expects().returns(None).anyNumberOfTimes()
     ethUserService.getBalance(GetBalanceRequest(address, BlockParam.Pending)).unsafeRunSync() shouldEqual
+      Left(ResolveBlock.PendingNotAvailable)
+    ResolveBlock.PendingNotAvailable.code shouldEqual (-32000)
+    ResolveBlock.PendingNotAvailable.message shouldEqual "pending state is not available"
+    // the head is still there, and still answers
+    ethUserService.getBalance(GetBalanceRequest(address, BlockParam.Latest)).unsafeRunSync() shouldEqual
       Right(GetBalanceResponse(123))
 
   // B-230: a build writes no code; the code a pending block deploys is in its world, and only there.
@@ -94,17 +100,12 @@ class StateReadByHeaderSpec
         parentHash = header.hash,
         stateRoot = TrieRoot(pendingWorld.stateRootHash)
       )
-    (() => blockGenerator.getPendingBlockAndState)
-      .expects()
-      .returns(
-        Some(
-          com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState(
-            com.chipprbots.ethereum.consensus.blocks.PendingBlock(Block(pendingHeader, body), Nil),
-            pendingWorld
-          )
-        )
+    pendingBlock = Some(
+      com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState(
+        com.chipprbots.ethereum.consensus.blocks.PendingBlock(Block(pendingHeader, body), Nil),
+        pendingWorld
       )
-      .anyNumberOfTimes()
+    )
     storagesInstance.storages.evmCodeStorage.get(crypto.kec256(createdCode)) shouldBe None
     ethUserService.getCode(GetCodeRequest(created, BlockParam.Pending)).unsafeRunSync() shouldEqual
       Right(GetCodeResponse(createdCode))
@@ -221,13 +222,11 @@ class StateReadByHeaderSpec
     response.gasUsedRatio shouldEqual Seq(header.gasUsed.value.toDouble / header.gasLimit.value.toDouble)
     response.reward shouldEqual None
 
-    // geth: the only block cannot be fetched, so nothing is answered, and it is not an error
+    // geth `FeeHistory`, `firstMissing == 0`: the only block cannot be fetched, so nothing is answered, and it is not
+    // an error. The answer is oldest block 0 and nothing else, as for a block count of 0 (B-683): not the block's
+    // number with empty lists, and no `reward`
     val withRewards: FeeHistoryRequest = FeeHistoryRequest(1, BlockParam.Latest, Some(Seq(50.0)))
-    val truncated: FeeHistoryResponse = ethBlocksService.feeHistory(withRewards).unsafeRunSync().toOption.value
-    truncated.oldestBlock shouldEqual header.number.value
-    truncated.gasUsedRatio shouldBe empty
-    truncated.baseFeePerGas shouldBe empty
-    truncated.reward shouldEqual Some(Seq.empty)
+    ethBlocksService.feeHistory(withRewards).unsafeRunSync() shouldEqual Right(FeeHistoryResponse.Empty)
     // with the body stored the same request answers
     blockchainWriter.storeBlockBody(header.hash, body).commit()
     ethBlocksService.feeHistory(withRewards).unsafeRunSync().map(_.reward.map(_.size)) shouldEqual Right(Some(1))
@@ -252,6 +251,10 @@ class StateReadByHeaderSpec
     response.gasUsedRatio.size shouldEqual 1
     response.baseFeePerGas.size shouldEqual 2
 
+    // the header-only block first: the child after it is not answered either, so nothing is, as for no block (B-683)
+    val fromTheHeaderOnly: FeeHistoryRequest = FeeHistoryRequest(2, BlockParam.Latest, Some(Seq(50.0)))
+    ethBlocksService.feeHistory(fromTheHeaderOnly).unsafeRunSync() shouldEqual Right(FeeHistoryResponse.Empty)
+
   it should "resolve by header what resolveBlock cannot, and agree with it when the body is there" taggedAs (
     UnitTest,
     RPCTest
@@ -261,6 +264,7 @@ class StateReadByHeaderSpec
       def blockchain: Blockchain = bc
       def blockchainReader: BlockchainReader = br
       def mining: com.chipprbots.ethereum.consensus.mining.Mining = mn
+      def pendingSource: PendingSource = PendingSource.Unavailable
     resolver.resolveBlock(BlockParam.WithNumber(header.number.value)).isLeft shouldBe true
     resolver.resolveHeader(BlockParam.WithNumber(header.number.value)).map(_.header) shouldEqual Right(header)
     resolver.resolveHeader(BlockParam.Earliest).isLeft shouldBe header.number.value != 0
@@ -307,15 +311,20 @@ class StateReadByHeaderSpec
     blockchainWriter.saveBestKnownBlocks(header.hash, header.number.value)
     blockchainReader.getBlockBodyByHash(header.hash) shouldBe None
 
+    // the pending block of the node, where a test sets one (B-624); none otherwise
+    var pendingBlock: Option[com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState] = None
+    lazy val pendingSource: PendingSource = new FixedPendingSource(pendingBlock)
+
     lazy val ethUserService = new EthUserService(
       blockchain,
       blockchainReader,
       mining,
       storagesInstance.storages.evmCodeStorage,
-      this
+      this,
+      pendingSource = pendingSource
     )
     lazy val ethProofService =
-      new EthProofService(blockchain, blockchainReader, blockGenerator, blockchainConfig.ethCompatibleStorage)
+      new EthProofService(blockchain, blockchainReader, pendingSource, blockchainConfig.ethCompatibleStorage)
     lazy val ethInfoService = new EthInfoService(
       blockchain,
       blockchainReader,

@@ -1,6 +1,20 @@
 <!--
 SYNC IMPACT REPORT
 ==================
+Version change: 1.3.0 → 1.3.1 (PATCH)
+Rationale: user decision 2026-12-05 (backlog item B-717): spec 032 slice 6 (#2225) deleted `OlympiaOpCodes` and retired
+Olympia on ETC; Bastion and Olympia Zero replace it, Frames follows. Principle I named the deleted symbol and the
+retired fork. Wording only: the rule (ETC and ETH dispatch do not mix) is unchanged.
+
+Changes:
+  - Preamble and Principle I: ETC fork schedule now ends Spiral → Bastion / Olympia Zero → Frames.
+  - Principle I, code-path rule: ETC dispatch named as it is in code (`forBlock()`, the ETC ladder, `EtcForkSchedule`).
+  - Version bumped to 1.3.1; Last Amended updated.
+
+Templates & artifacts reviewed for alignment:
+  ✅ CLAUDE.md, .claude/agents/{forge,beacon,eye}.md, docs/governance/constitution-enforcement.md (updated)
+  ✅ .specify/templates/*.md (no change required)
+
 Version change: 1.2.1 → 1.3.0 (MINOR)
 Rationale: user decision 2026-11-29 (backlog item B-599): the shared backlog and the agent eval suites are internal
 admin and move to the private chippr-robotics/chippr-tf-modules, where one CLI serves every project. The rule's
@@ -190,7 +204,9 @@ Mantis. It supports two independent chain families:
 - **ETC/Mordor** — Ethereum Classic mainnet (chain-ID 61) and Mordor testnet
   (chain-ID 63). Proof-of-Work (Ethash), block-number fork dispatch, ECIP-1017
   fixed-supply emission. Fork schedule: Atlantis → Agharta → Phoenix → Thanos
-  (ECIP-1099) → Magneto → Mystique → Spiral → **Olympia** (ECIP-1111/1112/1121/1122).
+  (ECIP-1099) → Magneto → Mystique → Spiral; planned: **Bastion** (ECIP-1130) and **Olympia Zero**
+  (base fee pinned at 0), independent and activated by block number or timestamp, then **Frames** (EIP-8141).
+  Olympia (ECIP-1111/1121) is retired on ETC (spec 032).
 - **ETH/Sepolia** — Ethereum mainnet (chain-ID 1) and Sepolia testnet
   (chain-ID 11155111). Proof-of-Stake (post-Merge), timestamp fork dispatch, Engine
   API-driven block production. Active fork: Osaka.
@@ -211,7 +227,7 @@ compliant with the governing specification for that chain.
 Trie roots, block and transaction hashing, RLP serialization, signature verification,
 Ethash PoW and DAG generation, block reward schedules (ECIP-1017), chain-ID handling
 (EIP-155), and ETC hard-fork activation (Atlantis → Agharta → Phoenix → Thanos →
-Magneto → Mystique → Spiral → Olympia).
+Magneto → Mystique → Spiral → Bastion / Olympia Zero → Frames).
 
 **ETH/Sepolia consensus domain**: PoS validator correctness via Engine API
 (`engine_forkchoiceUpdated`, `engine_newPayload`), EIP-4844 blob transaction
@@ -226,8 +242,9 @@ Rules:
   specialist agent: `forge` (`.claude/agents/forge.md`) for ETC/Mordor consensus;
   `beacon` (`.claude/agents/beacon.md`) for ETH/Sepolia consensus.
 - Do NOT mix ETC and ETH code paths. ETC fork dispatch uses
-  `OlympiaOpCodes` / `forBlock()`; ETH fork dispatch uses
-  `OsakaOpCodes` / `forTimestamp()`. A change to one MUST NOT silently affect the other.
+  `forBlock()` over the ETC ladder (`SpiralOpCodes`, then the `BastionOverlay` / `OlympiaZeroOverlay` tables, keyed by `EtcForkSchedule`);
+  an ETC fork may activate by timestamp, but only through `EtcForkSchedule`, never the ETH table. ETH fork
+  dispatch uses `OsakaOpCodes` / `forTimestamp()`. A change to one MUST NOT silently affect the other.
 - ETC is and remains Proof-of-Work. PoS validator logic MUST NOT enter the ETC code path.
 - ETH/Sepolia is post-Merge PoS. ETC-specific PoW assumptions (Ethash DAG, mining
   rewards, ECIP-1017) MUST NOT enter the ETH/Sepolia code path.
@@ -442,4 +459,4 @@ provide operational detail.
   (`.claude/agent-protocols/backlog-tracker.md`) for claims and status; this file
   defines the standards those plans must satisfy.
 
-**Version**: 1.3.0 | **Ratified**: 2026-06-05 | **Last Amended**: 2026-11-29
+**Version**: 1.3.1 | **Ratified**: 2026-06-05 | **Last Amended**: 2026-12-05

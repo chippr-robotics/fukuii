@@ -50,6 +50,7 @@ done
 is_uint "$RPC_WAIT" || die "--rpc-timeout must be a number of seconds"
 need_cmd jq curl python3
 load_net "$(realpath -m "$NET_DIR_ARG")"
+require_fork_schedule
 
 if [ ${#SELECTED[@]} -eq 0 ]; then mapfile -t SELECTED < <(node_names); fi
 for n in "${SELECTED[@]}"; do node_kind "$n" >/dev/null; done

@@ -246,6 +246,7 @@ class TestingService(
       val gasLimit = engineApiService.proposerGasLimit(
         parent.header,
         parent.header.number.value + 1,
+        Timestamp(attrs.timestamp),
         Some(target)
       )
       engineApiService

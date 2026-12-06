@@ -19,8 +19,9 @@ import com.chipprbots.ethereum.console.panels.Rows.*
   * hashrate and the counts.
   *
   * It exists only where the probe read the mining metrics (`LocalSample.mining`), which `StdNode` does on an ETC node:
-  * an ETH node has no mining panel. It reads the snapshot alone, as every panel does, and it has nothing of Olympia, a
-  * treasury or a base fee: Olympia is deferred on every chain.
+  * an ETH node has no mining panel. It reads the snapshot alone, as every panel does, and it has nothing of a fee
+  * market, a treasury or a base fee: Olympia Zero (spec 032) is scheduled on no shipped chain, and pins the base fee to
+  * 0.
   *
   * The DAG's epoch is the ECIP-1099 epoch (a block's number over 60,000 after Thanos), not the 30,000-block number
   * older tools name. A DAG that is being built shows its percent and a spinner, which is the one thing here that moves

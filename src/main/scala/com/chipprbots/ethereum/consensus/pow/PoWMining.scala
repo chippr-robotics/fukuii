@@ -124,7 +124,14 @@ class PoWMining private (
                   node.ethMiningService,
                   blockCreator,
                   blockchainReader,
-                  node
+                  node,
+                  // B-626: the built-in miner seals the node's one template, the pending source's, which
+                  // `eth_getWork` serves and `pending` shows (core-geth's worker hands its block to the sealer).
+                  // The pending source is built here at the latest: the node's start, after every builder is wired.
+                  work = () => node.pendingSource.work,
+                  // B-648: the etherbase an operator chose, as `eth_getWork` reads it; none (or the zero address,
+                  // which core-geth treats as unset): no mining
+                  etherbase = () => node.coinbaseProvider.workEtherbase
                 ),
                 "PoWMinerCoordinator",
                 DispatcherSelector.fromConfig(BlockForgerDispatcherId)

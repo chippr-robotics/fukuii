@@ -7,7 +7,7 @@ proposer-builder separation ([EIP-7732](https://eips.ethereum.org/EIPS/eip-7732)
 access lists ([EIP-7928](https://eips.ethereum.org/EIPS/eip-7928), EL).
 
 !!! warning "ETH-family only"
-    Glamsterdam applies to Ethereum networks (mainnet, Sepolia, Platåberget, hive). It does **not** apply to
+    Glamsterdam applies to Ethereum networks (mainnet, Sepolia, Hoodi, Platåberget, hive). It does **not** apply to
     Ethereum Classic, Mordor or Gorgoroth. Amsterdam rules are reachable only through the timestamp fork
     `amsterdam-timestamp`, which no ETC-family chain config declares — `ChainConfigMatrixSpec` fails the build
     if one ever does. ETC's own upgrade path is Olympia (ECIP-1111/1112/1121).
@@ -23,26 +23,32 @@ access lists ([EIP-7928](https://eips.ethereum.org/EIPS/eip-7928), EL).
 |---|---|---|---|---|---|
 | Platåberget | 7091047534 | 2026-08-20 07:50:24 | `1787212224` | 1536 | `conf/base/chains/plataberget-chain.conf` |
 | Sepolia | 11155111 | **2026-10-06 13:53:36** | `1791294816` | 353024 | `conf/base/chains/sepolia-chain.conf` |
-| Hoodi | 560048 | not scheduled | — | — | not a fukuii network |
+| Hoodi | 560048 | **2026-12-15 19:12:24** | `1797361944` | 143616 | `conf/base/chains/hoodi-chain.conf` |
 | Mainnet | 1 | not scheduled | — | — | `conf/base/chains/eth-chain.conf` (deliberately unset) |
 
 Sources: the EIP-7773 activation table; [eth-clients/sepolia](https://github.com/eth-clients/sepolia)
 `metadata/genesis.json` (`amsterdamTime`) and `metadata/config.yaml` (`GLOAS_FORK_EPOCH: 353024`); go-ethereum
 `params.SepoliaChainConfig.AmsterdamTime`; ethpandaops
 [glamsterdam-devnets](https://github.com/ethpandaops/glamsterdam-devnets) `network-configs/devnet-8` for Platåberget.
+Hoodi (B-691, checked 2026-12-03): [eth-clients/hoodi](https://github.com/eth-clients/hoodi) `metadata/genesis.json`
+(`amsterdamTime`, 2026-11-28), go-ethereum v1.17.11 `params/chainspecs/hoodi.json` and Besu 26.11.3 `hoodi.json`; Gloas
+epoch 143616 = beacon genesis 1742213400 + 143616 × 384 s.
 
-Neither network adds a blob-parameter fork at Amsterdam: blob target/max/update-fraction stay at BPO2's
-14 / 21 / 11684671 (Platåberget's `eth_config` reports exactly this).
+No network adds a blob-parameter fork at Amsterdam: blob target/max/update-fraction stay at BPO2's
+14 / 21 / 11684671 (Platåberget's `eth_config` reports exactly this; Hoodi's upstream `blobSchedule` has no
+`amsterdam` entry).
 
 ### Fork identifiers (EIP-2124 / EIP-6122)
 
 A node that disagrees on these is refused at the `Status` handshake, so they are pinned in tests
-(`ForkIdSepoliaSpec`, `ForkIdPlatabergetSpec`).
+(`ForkIdSepoliaSpec`, `ForkIdHoodiSpec`, `ForkIdPlatabergetSpec`).
 
 | Network | Head | Fork hash | Next | Ground truth |
 |---|---|---|---|---|
 | Sepolia | BPO2 … Amsterdam − 1 | `0x268956b6` | `1791294816` | go-ethereum `core/forkid/forkid_test.go` |
 | Sepolia | Amsterdam onward | `0x6c1d9423` | `0` | go-ethereum `core/forkid/forkid_test.go` |
+| Hoodi | BPO2 … Amsterdam − 1 | `0x23aa1351` | `1797361944` | go-ethereum v1.17.11 `core/forkid/forkid_test.go` |
+| Hoodi | Amsterdam onward | `0x3ae0b2e6` | `0` | go-ethereum v1.17.11 `core/forkid/forkid_test.go`, CRC32 recomputed |
 | Platåberget | genesis … Amsterdam − 1 | `0x94ebe4ed` | `1787212224` | CRC32(genesis hash), computed independently |
 | Platåberget | Amsterdam onward | `0x05842a50` | `0` | live `eth_config` → `current.forkId` |
 

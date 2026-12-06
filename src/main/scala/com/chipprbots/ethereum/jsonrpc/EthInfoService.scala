@@ -28,8 +28,10 @@ import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.AccessListTracer
+import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 
 object EthInfoService:
@@ -148,8 +150,11 @@ class EthInfoService(
     // On the unified state layout, the adoption of a long branch under way (spec 018 C4d part 4b): the head walks down
     // to the fork and up the branch meanwhile, and this node is syncing to it. None elsewhere.
     adoption: () => Option[com.chipprbots.ethereum.ledger.StateRecovery.Progress] = () => None,
-    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None
-) extends ResolveBlock:
+    private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
+    // where "pending" comes from (B-624): NodeBuilder passes the node's one source
+    val pendingSource: PendingSource = PendingSource.Unavailable
+) extends ResolveBlock
+    with com.chipprbots.ethereum.utils.Logger:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
@@ -222,28 +227,44 @@ class EthInfoService(
     * ETH-family chains are timestamp-gated after the Merge, so `current`/`next`/`last` are selected from the
     * `forkTimestamps` schedule and report `activationTime`. ETC/Mordor is block-gated and keeps the block-numbered
     * schedule below unchanged.
+    *
+    * An ETH-family head before the first timestamp fork (Shanghai) gets `current: null`, as go-ethereum answers
+    * (internal/ethapi/api.go `Config`: `LatestFork` is Paris there, and `Timestamp(Paris)` is nil); `next` and `last`
+    * are still the scheduled timestamp forks. It used to fall back to the block-numbered schedule, which answered
+    * London with the retired Olympia bundle's precompiles and EIP-2935 contract (B-703). EIP-7910 requires full
+    * compliance only from Cancun.
     */
   def config(@unused req: ConfigRequest): ServiceResponse[ConfigResponse] = IO {
     val response = blockchainConfig.networkType match
-      case NetworkType.ETH => ethFamilyConfig.getOrElse(blockNumberedConfig)
+      case NetworkType.ETH => ethFamilyConfig
       case NetworkType.ETC => blockNumberedConfig
     Right(response)
   }
 
-  /** Head timestamp used to select the active fork. Mirrors the handshake's derivation (EthNodeStatus68ExchangeState)
-    * so `eth_config` and the advertised fork id cannot disagree about which fork we believe we are on.
+  /** Head timestamp used to select the active fork: the head header's own, as go-ethereum's `Config` reads
+    * `CurrentHeader().Time`. Mirrors the handshake's derivation (EthNodeStatus68ExchangeState) so `eth_config` and the
+    * advertised fork id cannot disagree about which fork we believe we are on. A zero timestamp is data (hive's
+    * genesis-at-0 chains, ETH mainnet's genesis), not a missing value: substituting wall-clock time for it reported a
+    * scheduled Shanghai as current on a pre-Shanghai head. Only a missing head header falls back, to the genesis
+    * timestamp, as the handshake does.
     */
   private def headTimestamp: Long =
-    val stored = blockchainReader
+    blockchainReader
       .getBlockHeaderByNumber(blockchainReader.getBestBlockNumber)
       .map(_.unixTimestamp)
-      .getOrElse(Timestamp.Zero)
-    if stored == Timestamp.Zero then System.currentTimeMillis() / 1000 else stored.toLong
+      .getOrElse {
+        log.warn(
+          "eth_config: no stored header for the best block, using the genesis timestamp. This indicates inconsistent " +
+            "block storage, not a zero-timestamp chain."
+        )
+        blockchainReader.genesisHeader.unixTimestamp
+      }
+      .toLong
 
-  /** EIP-7910 response for timestamp-gated (ETH-family) chains. `None` when no timestamp fork has activated yet — the
-    * caller then falls back to the block-numbered schedule rather than inventing an activation time.
+  /** EIP-7910 response for timestamp-gated (ETH-family) chains. `current` is `None` while no timestamp fork has
+    * activated (go-ethereum's null), rather than an invented activation time.
     */
-  private def ethFamilyConfig: Option[ConfigResponse] =
+  private def ethFamilyConfig: ConfigResponse =
     val ft = blockchainConfig.forkTimestamps
     // Sorted by activation time, not declaration order: EIP-7892 BPO forks interleave with
     // the named forks, and on some schedules two forks share a timestamp.
@@ -255,6 +276,7 @@ class EthInfoService(
       ft.bpo1Timestamp,
       ft.bpo2Timestamp,
       ft.amsterdamTimestamp,
+      ft.bogotaTimestamp,
       ft.bpo3Timestamp,
       ft.bpo4Timestamp,
       ft.bpo5Timestamp
@@ -263,17 +285,15 @@ class EthInfoService(
     val head = headTimestamp
     val headNumber = blockchainReader.getBestBlockNumber
 
-    schedule.filter(_ <= head).lastOption.map { currentTs =>
-      val next = schedule.find(_ > head)
-      ConfigResponse(
-        current = Some(ethForkConfig(currentTs, headNumber)),
-        next = next.map(ethForkConfig(_, headNumber)),
-        // `last` describes the final scheduled fork. With nothing further scheduled there is no
-        // "last" distinct from "current", and EIP-7910 wants null — emitting a fabricated entry
-        // (the old 1e18 "never" sentinel) advertises a fork that does not exist.
-        last = next.map(_ => ethForkConfig(schedule.last, headNumber))
-      )
-    }
+    val next = schedule.find(_ > head)
+    ConfigResponse(
+      current = schedule.filter(_ <= head).lastOption.map(ethForkConfig(_, headNumber)),
+      next = next.map(ethForkConfig(_, headNumber)),
+      // `last` describes the final scheduled fork. With nothing further scheduled there is no
+      // "last" distinct from "current", and EIP-7910 wants null — emitting a fabricated entry
+      // (the old 1e18 "never" sentinel) advertises a fork that does not exist.
+      last = next.map(_ => ethForkConfig(schedule.last, headNumber))
+    )
 
   private def ethForkConfig(forkTimestamp: Long, headNumber: BigInt): ForkConfig =
     val ts = Timestamp(forkTimestamp)
@@ -307,7 +327,7 @@ class EthInfoService(
       .map(p => BlobScheduleConfig(target = p.target, max = p.max, baseFeeUpdateFraction = p.baseFeeUpdateFraction))
 
   /** Derived from the very sets `PrecompiledContracts` hands the EVM, so the advertised list is the implemented list.
-    * BPO and Amsterdam forks add no precompiles, so they inherit the Osaka set.
+    * BPO, Amsterdam and Bogotá forks add no precompiles, so they inherit the Osaka set.
     */
   private def ethPrecompilesAt(ts: Timestamp): Map[String, Address] =
     val active =
@@ -351,76 +371,82 @@ class EthInfoService(
       else Map.empty[String, Address]
     cancun ++ prague ++ amsterdam
 
-  /** Block-numbered fork schedule. This is the ETC/Mordor path and its output is deliberately unchanged. */
+  /** EIP-7910 response for ETC/Mordor: the block-numbered ladder (Frontier to Spiral), then the forks after Spiral that
+    * the chain schedules (spec 032: Bastion and Olympia Zero), each row keyed on its own activation, `activationBlock`
+    * or `activationTime`. Frames has no row: it has no rules yet (spec 032 Q2).
+    *
+    * Each row's precompiles are the set the EVM runs at that activation, [[PrecompiledContracts.getContracts]] on
+    * `EvmConfig.forBlock` there, under their EIP-7910 names, so the advertised set cannot drift from the executed one.
+    * No ETC fork has a system contract (spec 032 T042 took EIP-2935 off ETC). Rows that share an activation are one
+    * row. `forkId` is not computed on ETC (null), as before.
+    *
+    * Spec 032 slice 6 retired the Olympia row, which every shipped ETC chain advertised as `next`/`last` at its 10^18
+    * placeholder, and moved the rows from the pre-EIP-7910 names (`ecrecover`, `bn256Add`, ...) to the spec's.
+    */
   private def blockNumberedConfig: ConfigResponse =
     val fbn = blockchainConfig.forkBlockNumbers
+    val schedule = blockchainConfig.etcForkSchedule
     val chainId = blockchainConfig.chainId.value
+    // Genesis, or a block the fork id counts: not the 10^18 placeholder nor the Long.MaxValue "absent" default. Until
+    // slice 6 the 10^18 rows were kept, which is how the Olympia placeholder reached `next`.
+    def scheduled(block: BigInt): Boolean = block == 0 || ForkId.isBlockForkEntry(block)
 
-    val basePrecompiles: Map[String, Address] = Map(
-      "ecrecover" -> PrecompiledContracts.EcDsaRecAddr,
-      "sha256" -> PrecompiledContracts.Sha256Addr,
-      "ripemd160" -> PrecompiledContracts.Rip160Addr,
-      "identity" -> PrecompiledContracts.IdAddr
+    val ladder: List[BigInt] = List(
+      fbn.frontierBlockNumber,
+      fbn.homesteadBlockNumber,
+      fbn.atlantisBlockNumber,
+      fbn.aghartaBlockNumber,
+      fbn.phoenixBlockNumber,
+      fbn.magnetoBlockNumber,
+      fbn.mystiqueBlockNumber,
+      fbn.spiralBlockNumber
+    ).filter(scheduled)
+
+    // The last configured block fork, the ladder's or a fork after Spiral's, where a fork after Spiral that activates by
+    // timestamp is evaluated: every block fork is in force there (EIP-6122 folds block forks before timestamp forks).
+    val ladderTop: BigInt = (ladder ++ schedule.blockActivations.filter(scheduled)).maxOption.getOrElse(BigInt(0))
+
+    def at(activation: ForkActivation): (BigInt, Timestamp) = activation match
+      case ForkActivation.AtBlock(n)     => (n, Timestamp(0L))
+      case ForkActivation.AtTimestamp(t) => (ladderTop, Timestamp(t))
+
+    def precompilesAt(activation: ForkActivation): Map[String, Address] =
+      val (number, timestamp) = at(activation)
+      val evm = EvmConfig.forBlock(number, timestamp, blockchainConfig)
+      PrecompiledContracts
+        .getContracts(evm, number)
+        .keys
+        .flatMap(addr => Eip7910PrecompileNames.get(addr).map(_ -> addr))
+        .toMap
+
+    val blockRows: List[ForkActivation] =
+      (ladder ++ schedule.blockActivations.filter(scheduled)).distinct.sorted.map(ForkActivation.AtBlock(_))
+    val timeRows: List[ForkActivation] =
+      List(schedule.bastion, schedule.olympiaZero).flatten
+        .collect { case ForkActivation.AtTimestamp(t) => t }
+        .distinct
+        .sortWith((a, b) => java.lang.Long.compareUnsigned(a, b) < 0)
+        .map(ForkActivation.AtTimestamp(_))
+    // Frames is the only fork whose activation can be absent from Bastion's and Zero's; it has no row.
+    val framesOnly = schedule.frames.filterNot(f => schedule.bastion.contains(f) || schedule.olympiaZero.contains(f))
+    val rows: List[ForkActivation] = (blockRows ++ timeRows).filterNot(r => framesOnly.contains(r))
+
+    def toForkConfig(activation: ForkActivation): ForkConfig = activation match
+      case ForkActivation.AtBlock(n) =>
+        ForkConfig(Some(n), None, chainId, None, None, precompilesAt(activation), Map.empty)
+      case ForkActivation.AtTimestamp(t) =>
+        ForkConfig(None, Some(t), chainId, None, None, precompilesAt(activation), Map.empty)
+
+    val headNumber = blockchainReader.getBestBlockNumber
+    // The head's timestamp is read only where a row activates by time: a block-only chain answers as it always has.
+    val headTime = if timeRows.isEmpty then Timestamp(0L) else Timestamp(headTimestamp)
+    val (active, future) = rows.partition(_.isActive(headNumber, headTime))
+
+    ConfigResponse(
+      current = active.lastOption.map(toForkConfig),
+      next = future.headOption.map(toForkConfig),
+      last = if future.nonEmpty then rows.lastOption.map(toForkConfig) else None
     )
-    val byzantiumPrecompiles: Map[String, Address] = basePrecompiles ++ Map(
-      "modexp" -> PrecompiledContracts.ModExpAddr,
-      "bn256Add" -> PrecompiledContracts.Bn128AddAddr,
-      "bn256ScalarMul" -> PrecompiledContracts.Bn128MulAddr,
-      "bn256Pairing" -> PrecompiledContracts.Bn128PairingAddr
-    )
-    val istanbulPrecompiles: Map[String, Address] = byzantiumPrecompiles ++ Map(
-      "blake2f" -> PrecompiledContracts.Blake2bCompressionAddr
-    )
-    val olympiaPrecompiles: Map[String, Address] = istanbulPrecompiles ++ Map(
-      "bls12381G1Add" -> PrecompiledContracts.BlsG1AddAddr,
-      "bls12381G1MultiExp" -> PrecompiledContracts.BlsG1MultiExpAddr,
-      "bls12381G2Add" -> PrecompiledContracts.BlsG2AddAddr,
-      "bls12381G2MultiExp" -> PrecompiledContracts.BlsG2MultiExpAddr,
-      "bls12381Pairing" -> PrecompiledContracts.BlsPairingAddr,
-      "bls12381MapG1" -> PrecompiledContracts.BlsMapG1Addr,
-      "bls12381MapG2" -> PrecompiledContracts.BlsMapG2Addr,
-      "p256Verify" -> PrecompiledContracts.P256VerifyAddr
-    )
-
-    val noSystemContracts: Map[String, Address] = Map.empty
-    val olympiaSystemContracts: Map[String, Address] = Map(
-      "historyStorage" -> HistoryStorageAddress
-    )
-
-    // Build fork schedule: (name, blockNumber, precompiles, systemContracts)
-    val forks: List[(String, BigInt, Map[String, Address], Map[String, Address])] = List(
-      ("Frontier", fbn.frontierBlockNumber, basePrecompiles, noSystemContracts),
-      ("Homestead", fbn.homesteadBlockNumber, basePrecompiles, noSystemContracts),
-      ("Atlantis", fbn.atlantisBlockNumber, byzantiumPrecompiles, noSystemContracts),
-      ("Agharta", fbn.aghartaBlockNumber, byzantiumPrecompiles, noSystemContracts),
-      ("Phoenix", fbn.phoenixBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Magneto", fbn.magnetoBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Mystique", fbn.mystiqueBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Spiral", fbn.spiralBlockNumber, istanbulPrecompiles, noSystemContracts),
-      ("Olympia", fbn.olympiaBlockNumber, olympiaPrecompiles, olympiaSystemContracts)
-    ).filter(_._2 < Long.MaxValue) // exclude forks not configured
-      .sortBy(_._2)
-      .distinctBy(_._2) // deduplicate by block number
-
-    val currentBlock = blockchainReader.getBestBlockNumber
-
-    def toForkConfig(
-        @unused name: String,
-        block: BigInt,
-        precompiles: Map[String, Address],
-        sysContracts: Map[String, Address]
-    ): ForkConfig =
-      ForkConfig(Some(block), None, chainId, None, None, precompiles, sysContracts)
-
-    // Find current fork (last fork at or before currentBlock)
-    val activeForks = forks.filter(_._2 <= currentBlock)
-    val futureForks = forks.filter(_._2 > currentBlock)
-
-    val current = activeForks.lastOption.map(f => toForkConfig(f._1, f._2, f._3, f._4))
-    val next = futureForks.headOption.map(f => toForkConfig(f._1, f._2, f._3, f._4))
-    val last = forks.lastOption.map(f => toForkConfig(f._1, f._2, f._3, f._4))
-
-    ConfigResponse(current, next, if futureForks.nonEmpty then last else None)
 
   /** eth_call (go-ethereum `internal/ethapi` `BlockChainAPI.Call` -> `DoCall` -> `doCall`). The message is built by
     * [[CallTxBuilder]] (CallDefaults / ToMessage) and run by `StxLedger.simulateCall` (ApplyMessage). State overrides
@@ -453,14 +479,25 @@ class EthInfoService(
     StateRead
       .reading {
         for
-          // eth_call: geth applyMessage sets SkipExecutionGasCapCheck
-          prepared <- prepareCall(req, CallTxBuilder.callGas(req.tx, gasCap), skipExecutionGasCap = true)
-          (msg, world) = prepared
-          r <- stxLedger
-            .simulateCall(msg.stx, msg.header, world, msg.options, tracer = None)
-            .left
-            .map(callPreCheckError(msg.stx.tx.tx.gasLimit.value))
-        yield r
+          resolved <- resolveHeader(req.block)
+          // a pending block whose state went stale is "pending state is not available", not a state that moved (B-659)
+          outcome <- StateRead.guardingPending(pendingSource, resolved) {
+            for
+              // eth_call: geth applyMessage sets SkipExecutionGasCapCheck
+              prepared <- prepareCall(
+                req,
+                resolved,
+                CallTxBuilder.callGas(req.tx, gasCap),
+                skipExecutionGasCap = true
+              )
+              (msg, world) = prepared
+              r <- stxLedger
+                .simulateCall(msg.stx, msg.header, world, msg.options, tracer = None)
+                .left
+                .map(callPreCheckError(msg.stx.tx.tx.gasLimit.value))
+            yield r
+          }
+        yield outcome
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
@@ -472,15 +509,20 @@ class EthInfoService(
       .reading {
         for
           resolved <- resolveHeader(req.block)
-          hi = CallTxBuilder.estimateGasCeiling(req.tx, resolved.header, gasCap)(using blockchainConfig)
-          // the estimator does not skip the execution gas cap (gasestimator)
-          prepared <- prepareCall(req, resolved, hi, skipExecutionGasCap = false)
-          (msg, world) = prepared
-          gas <- stxLedger.estimateCallGas(msg.stx, msg.header, world, msg.options).left.map {
-            case StxLedger.CallEstimateFailure.Reverted(data) => revertError(data)
-            case StxLedger.CallEstimateFailure.PreCheck(msg)  => JsonRpcError.LogicError(msg)
-            case StxLedger.CallEstimateFailure.Failed(error) =>
-              JsonRpcError.LogicError(CallErrors.vmErrorMessage(error))
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          gas <- StateRead.guardingPending(pendingSource, resolved) {
+            val hi = CallTxBuilder.estimateGasCeiling(req.tx, resolved.header, gasCap)(using blockchainConfig)
+            for
+              // the estimator does not skip the execution gas cap (gasestimator)
+              prepared <- prepareCall(req, resolved, hi, skipExecutionGasCap = false)
+              (msg, world) = prepared
+              gas <- stxLedger.estimateCallGas(msg.stx, msg.header, world, msg.options).left.map {
+                case StxLedger.CallEstimateFailure.Reverted(data) => revertError(data)
+                case StxLedger.CallEstimateFailure.PreCheck(msg)  => JsonRpcError.LogicError(msg)
+                case StxLedger.CallEstimateFailure.Failed(error) =>
+                  JsonRpcError.LogicError(CallErrors.vmErrorMessage(error))
+              }
+            yield gas
           }
         yield EstimateGasResponse(gas)
       }
@@ -514,33 +556,45 @@ class EthInfoService(
         for
           _ <- req.tx.validateForCall.left.map(_.toJsonRpcError)
           resolved <- resolveHeader(req.block)
-          header = resolved.header
-          base = resolved.pendingState.getOrElse(stxLedger.worldAt(header))
-          // geth applies the overrides straight after loading the state, before reading the sender's nonce, and with no
-          // precompiles (`Apply(db, nil)`, api.go:1366): no move is possible and no precompile is deleted, so the
-          // relocations that come back are always empty
-          overridden <- req.stateOverrides.fold[Either[JsonRpcError, (InMemoryWorldStateProxy, Map[Address, Address])]](
-            Right((base, Map.empty[Address, Address]))
-          )(
-            EthSimulateService.applyStateOverrides(base, _, Set.empty, blockchainConfig.accountStartNonce)
-          )
-          (world, relocations) = overridden
-          gas = CallTxBuilder.callGas(req.tx, gasCap)
-          first <- CallTxBuilder.build(req.tx, header, None, defaultFrom, gas, relocations, false)(using
-            blockchainConfig
-          )
-          sender = first.stx.senderAddress
-          // geth `AccessList` reads the sender's nonce from the state when the call gives none; only the hash that a
-          // refused run reports sees it
-          args = req.tx
-            .copy(nonce = req.tx.nonce.orElse(Some(world.getAccount(sender).fold(BigInt(0))(_.nonce.toBigInt))))
-          excluded = accessListExclusions(args, sender, first.header, world)
-          result <- accessListFixedPoint(args, header, gas, world, relocations, excluded)
+          // a pending block whose state went stale is "pending state is not available" (B-659)
+          result <- StateRead.guardingPending(pendingSource, resolved)(accessListOn(req, resolved))
         yield result
       }
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
       }
+
+  /** [[createAccessList]] on the block `resolved` names. */
+  private def accessListOn(
+      req: CreateAccessListRequest,
+      resolved: ResolvedHeader
+  ): Either[JsonRpcError, CreateAccessListResponse] =
+    val header = resolved.header
+    // the pending block's world is the node's and is shared: the call runs on a world of its own over its state, so that
+    // the worlds it persists are not written into the pending block's storage (B-662)
+    val base = resolved.pendingState.map(PendingScratch.over).getOrElse(stxLedger.worldAt(header))
+    for
+      // geth applies the overrides straight after loading the state, before reading the sender's nonce, and with no
+      // precompiles (`Apply(db, nil)`, api.go:1366): no move is possible and no precompile is deleted, so the
+      // relocations that come back are always empty
+      overridden <- req.stateOverrides.fold[Either[JsonRpcError, (InMemoryWorldStateProxy, Map[Address, Address])]](
+        Right((base, Map.empty[Address, Address]))
+      )(
+        EthSimulateService.applyStateOverrides(base, _, Set.empty, blockchainConfig.accountStartNonce)
+      )
+      (world, relocations) = overridden
+      gas = CallTxBuilder.callGas(req.tx, gasCap)
+      first <- CallTxBuilder.build(req.tx, header, None, defaultFrom, gas, relocations, false)(using
+        blockchainConfig
+      )
+      sender = first.stx.senderAddress
+      // geth `AccessList` reads the sender's nonce from the state when the call gives none; only the hash that a
+      // refused run reports sees it
+      args = req.tx
+        .copy(nonce = req.tx.nonce.orElse(Some(world.getAccount(sender).fold(BigInt(0))(_.nonce.toBigInt))))
+      excluded = accessListExclusions(args, sender, first.header, world)
+      result <- accessListFixedPoint(args, header, gas, world, relocations, excluded)
+    yield result
 
   private def accessListFixedPoint(
       args: TxArgs,
@@ -609,17 +663,11 @@ class EthInfoService(
     val authorities = args.authorizationList.getOrElse(Nil).flatMap(stxLedger.recoverAuthority)
     Set(sender, recipient) ++ EthSimulateService.activePrecompiles(header)(using blockchainConfig) ++ authorities
 
-  /** Resolve the block, apply the overrides and build the message, with the world the call runs on: the pending
-    * block's, or the resolved block's state with the state overrides applied. The world is taken from the resolved
-    * block's own header; the message's header, which the call runs under, is not the header of any block.
+  /** Apply the overrides and build the message for the block `resolved`, with the world the call runs on: one of its
+    * own over the pending block's state ([[PendingScratch]]), or the resolved block's state with the state overrides
+    * applied. The world is taken from the resolved block's own header; the message's header, which the call runs under,
+    * is not the header of any block.
     */
-  private def prepareCall(
-      req: CallRequest,
-      gas: BigInt,
-      skipExecutionGasCap: Boolean
-  ): Either[JsonRpcError, (CallTxBuilder.CallMessage, InMemoryWorldStateProxy)] =
-    resolveHeader(req.block).flatMap(prepareCall(req, _, gas, skipExecutionGasCap))
-
   private def prepareCall(
       req: CallRequest,
       resolved: ResolvedHeader,

@@ -712,12 +712,13 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     NetworkTest
   ) in new TestSetup:
     expectInitialSubscriptions()
-    val (_, events) = LogCapture.capture("com.chipprbots.ethereum.network") {
-      setupNewPeer(peer1, peer1Probe, peer1Info)
-      // Handled in mailbox order, so once this is answered the handshake has been logged.
-      peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
-      requestSender.expectMsgType[PeerInfoResponse]
-    }
+    val (_, events) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(classicSystem.name), "com.chipprbots.ethereum.network") {
+        setupNewPeer(peer1, peer1Probe, peer1Info)
+        // Handled in mailbox order, so once this is answered the handshake has been logged.
+        peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
+        requestSender.expectMsgType[PeerInfoResponse]
+      }
     events.exists(e =>
       e.getLevel == ch.qos.logback.classic.Level.DEBUG && e.getFormattedMessage.startsWith("PEER_HANDSHAKE_SUCCESS")
     ) shouldBe true
@@ -730,11 +731,12 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     (1 to 3).foreach(_ => churnStats.recordForkIdRejected())
     churnStats.recordBlacklisted()
 
-    val (_, tickEvents) = LogCapture.capture("com.chipprbots.ethereum.network") {
-      peersInfoHolder ! LogNetworkSummaryTick
-      peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
-      requestSender.expectMsgType[PeerInfoResponse]
-    }
+    val (_, tickEvents) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(classicSystem.name), "com.chipprbots.ethereum.network") {
+        peersInfoHolder ! LogNetworkSummaryTick
+        peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
+        requestSender.expectMsgType[PeerInfoResponse]
+      }
     val summaries: List[ILoggingEvent] = tickEvents.filter(_.getFormattedMessage.startsWith("Network [60s]"))
     summaries should have size 1
     summaries.head.getLevel shouldBe ch.qos.logback.classic.Level.INFO
@@ -753,11 +755,12 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     NetworkSummaryInterval should be <= 60.seconds
     expectInitialSubscriptions()
     (1 to PeerChurnStats.AllRejectingThreshold).foreach(_ => churnStats.recordForkIdRejected())
-    val (_, events) = LogCapture.capture("com.chipprbots.ethereum.network") {
-      peersInfoHolder ! LogNetworkSummaryTick
-      peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
-      requestSender.expectMsgType[PeerInfoResponse]
-    }
+    val (_, events) =
+      LogCapture.captureFrom(LogCapture.callingThreadOr(classicSystem.name), "com.chipprbots.ethereum.network") {
+        peersInfoHolder ! LogNetworkSummaryTick
+        peersInfoHolder ! PeerInfoRequestCmd(peer1.id, requestSender.ref)
+        requestSender.expectMsgType[PeerInfoResponse]
+      }
     events
       .filter(_.getLevel == ch.qos.logback.classic.Level.INFO)
       .count(_.getFormattedMessage.startsWith("Network [60s]")) shouldBe 1
@@ -767,7 +770,10 @@ class NetworkPeerManagerSpec extends AnyFlatSpec with Matchers:
     warnings.head should include("every handshake was rejected")
 
   trait TestSetup extends EphemBlockchainTestSetup:
-    implicit override lazy val classicSystem: ActorSystem = ActorSystem("PeersInfoHolderSpec_System")
+    // A name of its own per test: a log capture keeps to this system's threads, and an earlier test's system, still
+    // running with its own one-a-minute summary timer, must not share it (B-618).
+    implicit override lazy val classicSystem: ActorSystem =
+      ActorSystem(s"PeersInfoHolderSpec_System_${java.util.UUID.randomUUID().toString.replace("-", "")}")
 
     blockchainWriter.storeBlockHeader(Fixtures.Blocks.Genesis.header).commit()
 

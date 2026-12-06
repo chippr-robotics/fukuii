@@ -59,7 +59,7 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       accumStateGas: BigInt
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
     for
-      _ <- validateOlympiaTxTypes(stx, blockHeader)
+      _ <- validateTxTypeActivation(stx, blockHeader)
       _ <- validateBlobTransactionSupport(stx, blockHeader)
       _ <- checkSyntacticValidity(stx)
       _ <- validateInitCodeSize(stx, blockHeader.number.value, blockHeader.unixTimestamp)
@@ -78,30 +78,76 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
   /** EIP-4844 Type-3 (blob) transactions require Cancun activation. ETC never activates Cancun, so blob transactions
     * are always rejected on ETC networks.
     */
-  /** EIP-1559 Type-2 and EIP-7702 Type-4 transactions are only valid on ETC from Olympia onwards. Pre-Olympia, the fee
-    * market is not active on ETC and these transaction formats must be rejected. ETH is exempted — it gates these types
-    * via London (Type-2) and Prague (Type-4) activation.
+  /** Typed transactions are valid only from their fork; before it the format must be rejected.
+    *   - ETH: type 1 from Berlin (block), type 2 from London (block, BlockchainConfig.isFeeMarketActive), type 4 from
+    *     Prague (timestamp). Type 3 waits for Cancun on both chains, in [[validateBlobTransactionSupport]].
+    *   - ETC: type 1 from Magneto (ETC's Berlin, EIP-2930), type 2 from the fee market's fork (Olympia Zero). Type 4
+    *     never: EIP-7702 belongs to the Frames fork (spec 032 Q2, T086), which carries no rules yet.
     */
-  private def validateOlympiaTxTypes(
+  private def validateTxTypeActivation(
       stx: SignedTransaction,
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
-    // ETH gates these tx types via London/Prague, not Olympia; from Olympia onwards ETC accepts them.
-    if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then Right(SignedTransactionValid)
-    else if blockHeader.number.value >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber then
-      Right(SignedTransactionValid)
-    else
+    // Type 2 waits for the fee market (BlockchainConfig.isFeeMarketActive: London on ETH, Olympia Zero on ETC). On ETC
+    // type 4 is refused at every block: Olympia, which carried EIP-7702, is retired (spec 032 slice 6), and Frames, the
+    // fork that will carry it (Q2), gates nothing until slice 8 (T086).
+    //
+    // ETH: go-ethereum signs a block's transactions with `types.MakeSigner(config, number, time)`. The signer for the
+    // block's (number, time) accepts only the types active there (`Sender` → ErrTxTypeNotSupported otherwise), so a block
+    // that carries a type-1 transaction before Berlin, a type-2 before London or a type-4 before Prague is invalid. The
+    // pool's gate is TxTypeGate, on the same predicates.
+    val number = blockHeader.number.value
+    if blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH then
       stx.tx match
-        case _: TransactionWithDynamicFee =>
+        case _: TransactionWithAccessList if number < blockchainConfig.forkBlockNumbers.berlinBlockNumber =>
           Left(
             SignedTransactionError.TransactionSyntaxError(
-              "TYPE_2_TX_NOT_SUPPORTED: EIP-1559 dynamic-fee transactions require Olympia activation"
+              "TYPE_1_TX_NOT_SUPPORTED: EIP-2930 access-list transactions require Berlin activation"
+            )
+          )
+        case _: TransactionWithDynamicFee if !blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp) =>
+          Left(
+            SignedTransactionError.TransactionSyntaxError(
+              "TYPE_2_TX_NOT_SUPPORTED: EIP-1559 dynamic-fee transactions require London activation"
+            )
+          )
+        case _: SetCodeTransaction if !blockchainConfig.isPragueTimestamp(blockHeader.unixTimestamp) =>
+          Left(
+            SignedTransactionError.TransactionSyntaxError(
+              "TYPE_4_TX_NOT_SUPPORTED: EIP-7702 set-code transactions require Prague activation"
+            )
+          )
+        case _ => Right(SignedTransactionValid)
+    else
+      // core-geth (v1.12.23) signs a block's transactions with `types.MakeSigner(config, header.Number, header.Time)`
+      // (core/state_processor.go:80, then TransactionToMessage → types.Sender, core/state_transition.go:151-171). Before
+      // EIP2930FBlock (Magneto: 13,189,133 on ETC, 3,985,893 on Mordor; params/config_classic.go:93,
+      // params/config_mordor.go:75) that is the EIP155Signer, whose Sender returns ErrTxTypeNotSupported for any
+      // non-legacy type (core/types/transaction_signing.go:422-425), so the block is invalid. The bound is the pool's
+      // (TxTypeGate): Magneto, or Berlin where an ETC test conf schedules Berlin instead (EvmConfig gives either the
+      // EIP-2929/2930 gas rules). It reads the block's own number, never the head's.
+      val magneto = blockchainConfig.forkBlockNumbers.magnetoBlockNumber
+      val berlin = blockchainConfig.forkBlockNumbers.berlinBlockNumber
+      val type1From = magneto.min(berlin)
+      stx.tx match
+        case _: TransactionWithAccessList if number < type1From =>
+          // Name the fork whose block set the bound (Berlin only where a test conf schedules it before Magneto).
+          val fork = if berlin < magneto then "Berlin" else "Magneto"
+          Left(
+            SignedTransactionError.TransactionSyntaxError(
+              s"TYPE_1_TX_NOT_SUPPORTED: EIP-2930 access-list transactions require $fork activation"
+            )
+          )
+        case _: TransactionWithDynamicFee if !blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp) =>
+          Left(
+            SignedTransactionError.TransactionSyntaxError(
+              "TYPE_2_TX_NOT_SUPPORTED: EIP-1559 dynamic-fee transactions require Olympia Zero activation"
             )
           )
         case _: SetCodeTransaction =>
           Left(
             SignedTransactionError.TransactionSyntaxError(
-              "TYPE_4_TX_NOT_SUPPORTED: EIP-7702 set-code transactions require Olympia activation"
+              "TYPE_4_TX_NOT_SUPPORTED: EIP-7702 set-code transactions are not active on ETC"
             )
           )
         case _ => Right(SignedTransactionValid)
@@ -126,7 +172,7 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     *
     * go-ethereum's and core-geth's `preCheck` return ErrFeeCapTooLow for both, `GasFeeCap` being the gas price for
     * types 0 and 1; the execution-spec tests name it INSUFFICIENT_MAX_FEE_PER_GAS. A header carries a base fee from
-    * London on ETH and from Olympia on ETC, so the header itself gates the rule.
+    * London on ETH and from Olympia Zero on ETC, so the header itself gates the rule.
     */
   private def validateMaxFeeAgainstBaseFee(
       stx: SignedTransaction,
@@ -208,8 +254,8 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
 
   /** EIP-7702: a set-code transaction with an empty authorization list is invalid. go-ethereum rejects it in `preCheck`
     * (core/state_transition.go `CheckSetCodeTx`, ErrEmptyAuthList), after the fee and blob checks and before `buyGas`;
-    * the execution-spec tests name it TYPE_4_EMPTY_AUTHORIZATION_LIST. Gated on ETH's Prague timestamp; the ETC path,
-    * where set-code transactions are scheduled by Olympia's block number, is not changed here.
+    * the execution-spec tests name it TYPE_4_EMPTY_AUTHORIZATION_LIST. Gated on ETH's Prague timestamp; ETC admits no
+    * set-code transaction (validateTxTypeActivation).
     */
   private def validateSetCodeAuthorizationListNonEmpty(
       stx: SignedTransaction,
@@ -374,10 +420,10 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     * makes the transaction invalid (go-ethereum `ErrFloorDataGas`, checked in the state transition and the txpool from
     * `IsPrague`). The intrinsic error is reported first when both fail. Two floors:
     *   - Amsterdam: EIP-7976 / EIP-7981's, on EIP-2780's base.
-    *   - Before Amsterdam, wherever EIP-7623 is active (ETH Prague and Osaka, ETC Olympia): `21,000 + 10 * tokens`, the
-    *     very floor BlockPreparator charges, under the very activation predicate it charges it under
-    *     ([[BlockPreparator.eip7623Active]]). Without this rule a transaction below its floor executed, was charged the
-    *     floor above its own gas limit, and the negative refund wrapped in UInt256 (#1438).
+    *   - Before Amsterdam, wherever EIP-7623 is active (ETH Prague and Osaka; no ETC fork until Frames, T086): `21,000
+    *     + 10 * tokens`, the very floor BlockPreparator charges, under the very activation predicate it charges it
+    *     under ([[BlockPreparator.eip7623Active]]). Without this rule a transaction below its floor executed, was
+    *     charged the floor above its own gas limit, and the negative refund wrapped in UInt256 (#1438).
     *
     * @param stx
     *   Transaction to validate
@@ -414,7 +460,7 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       )
     if stx.tx.gasLimit < GasAmount(txIntrinsicGas) then
       Left(TransactionNotEnoughGasForIntrinsicError(stx.tx.gasLimit.value, txIntrinsicGas))
-    else if config.amsterdamEnabled then
+    else if config.eip7976Enabled then
       val floor = config.calcAmsterdamCalldataFloorGas(
         tx.payload,
         Transaction.accessList(tx),
@@ -455,19 +501,17 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     if senderBalance.toBigInt >= upfrontCost then Right(SignedTransactionValid)
     else Left(TransactionSenderCantPayUpfrontCostError(upfrontCost, senderBalance))
 
-  /** EIP-7825: Validates that the transaction gas limit does not exceed the per-tx cap (2^24 = 16.77M). Active on ETC
-    * post-Olympia block OR on ETH post-Osaka timestamp.
+  /** EIP-7825: Validates that the transaction gas limit does not exceed the per-tx cap (2^24 = 16.77M). Active on ETH
+    * from the Osaka timestamp. Off on ETC: Olympia, which carried it, is retired (spec 032 slice 6); it moves to the
+    * Frames fork (Q2, T086) together with its pool copy, `TxAdmission.txGasLimitCapped`.
     */
   private def validateTxGasLimitCap(
       stx: SignedTransaction,
       blockHeaderNumber: BigInt,
       blockHeaderTimestamp: Timestamp
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
-    val isEth = blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH
-    // EIP-7825 gas cap: ETC enables at Olympia (ECIP-1121 block-based). ETH enables at Osaka
-    // timestamp (per execution-specs — Prague does NOT include EIP-7825). On ETH chains hive
-    // maps London→olympiaBlockNumber, so we must NOT trip the Olympia gate there.
-    val isOlympiaActivated = !isEth && blockHeaderNumber >= blockchainConfig.forkBlockNumbers.olympiaBlockNumber
+    // EIP-7825 gas cap: ETH enables at the Osaka timestamp (per execution-specs: Prague does NOT include EIP-7825). No
+    // ETC conf declares an Osaka timestamp, so it is off on ETC.
     val isOsakaActivated = blockchainConfig.isOsakaTimestamp(blockHeaderTimestamp)
 
     if blockchainConfig.isAmsterdamTimestamp(blockHeaderTimestamp) then
@@ -508,7 +552,7 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       else if intrinsic.max(floor) > AmsterdamGas.TxMaxGasLimit then
         Left(TransactionIntrinsicCostExceedsCap(intrinsic, floor, AmsterdamGas.TxMaxGasLimit))
       else Right(SignedTransactionValid)
-    else if (isOlympiaActivated || isOsakaActivated) && stx.tx.gasLimit > GasAmount(TxGasLimitCap) then
+    else if isOsakaActivated && stx.tx.gasLimit > GasAmount(TxGasLimitCap) then
       Left(TransactionGasLimitExceedsCap(stx.tx.gasLimit.value, TxGasLimitCap))
     else Right(SignedTransactionValid)
 

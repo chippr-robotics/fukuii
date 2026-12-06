@@ -25,15 +25,15 @@ import com.chipprbots.ethereum.utils.Config.*
   * eth/protocols/eth/discovery.go's enrEntry{ForkID; Rest "tail"} as go-rlp encodes it. A fork ID that drifts from
   * these makes core-geth peers refuse fukuii, or fukuii's discovery refuse them, which on ETC is most of the network.
   *
-  * One known difference: past ETC's last scheduled fork, fukuii's `next` is its far-future Olympia placeholder where
-  * core-geth's is 0. EIP-2124 still reads that as compatible (a fork the other side has not scheduled yet), and the
-  * Connect checks below hold it to that.
+  * fukuii matches every vector exactly, `next` included: past ETC's last scheduled fork both advertise no next fork
+  * (core-geth's 0). Until spec 032 (Q1, 2026-12-05) fukuii advertised a 10^18 Olympia placeholder there; older fukuii
+  * nodes still do, and the last check below holds that EIP-2124 accepts them.
   */
 class ForkIdCoreGethVectorsSpec extends AnyWordSpec with Matchers:
 
   private val ethKey = EthereumNodeRecord.Keys.key("eth")
   private val dummySig = Signature(BitVector.empty)
-  private val Olympia = BigInt("1000000000000000000")
+  private val OlympiaPlaceholder = BigInt("1000000000000000000")
 
   private val etcConf: BlockchainConfig = blockchains.blockchains("etc")
   private val mordorConf: BlockchainConfig = blockchains.blockchains("mordor")
@@ -122,16 +122,23 @@ class ForkIdCoreGethVectorsSpec extends AnyWordSpec with Matchers:
     ForkIdValidator.validatePeer[SyncIO](genesis, 0L, conf)(head, 0L, id).unsafeRunSync()
 
   "fukuii's ETC and Mordor fork IDs" should {
-    "equal core-geth's vectors (hash always; next except fukuii's Olympia placeholder past the last fork)" in {
+    "equal core-geth's vectors, hash and next" in {
       for (head, hash, next) <- etcVectors do
         withClue(s"etc head=$head: ") {
-          ForkId.create(etcGenesis, 0L, etcConf)(head) shouldBe ForkId(hash, Some(if next == 0 then Olympia else next))
+          ForkId.create(etcGenesis, 0L, etcConf)(head) shouldBe ForkId(hash, if next == 0 then None else Some(next))
         }
       for (head, hash, next) <- mordorVectors do
         withClue(s"mordor head=$head: ") {
           ForkId.create(mordorGenesis, 0L, mordorConf)(head) shouldBe
-            ForkId(hash, Some(if next == 0 then Olympia else next))
+            ForkId(hash, if next == 0 then None else Some(next))
         }
+    }
+
+    "accept an older fukuii peer that still advertises the 10^18 Olympia placeholder as next" in {
+      val (lastHead, lastHash, _) = etcVectors.last
+      validate(etcGenesis, etcConf, lastHead, ForkId(lastHash, Some(OlympiaPlaceholder))) shouldBe Connect
+      val (mordorHead, mordorHash, _) = mordorVectors.last
+      validate(mordorGenesis, mordorConf, mordorHead, ForkId(mordorHash, Some(OlympiaPlaceholder))) shouldBe Connect
     }
   }
 

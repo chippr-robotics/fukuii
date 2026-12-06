@@ -9,7 +9,7 @@
 ────────────────────────────────────────────────────────────────────────────────
  Mining  on · none reported · DAG epoch 364 ✓ loaded                            
 ────────────────────────────────────────────────────────────────────────────────
- Forks   Spiral ✓ ══════════════════════════════════════▶ Olympia not scheduled 
+ Forks   Spiral ✓ ══════════════════════════════════════▶ Bastion not scheduled 
 ────────────────────────────────────────────────────────────────────────────────
  Node    …/fukuii/etc · SNAP sync · archive pruning · 50 peers max · mining on  
  Health  P2P ████░ · Chain █████ · Mining ░░░░░ · Disk █░░░░                    

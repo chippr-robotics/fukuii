@@ -67,7 +67,8 @@ object EthJsonMethodsImplicits extends JsonMethodsImplicits:
       private def encodeForkConfig(fc: ForkConfig): JObject =
         // Field order follows EIP-7910's reference output. Optional fields are OMITTED rather
         // than emitted as null: `activationBlock` is the ETC (block-gated) spelling and
-        // `activationTime` the ETH one, and a chain has exactly one of them.
+        // `activationTime` the ETH one (and an ETC fork after Spiral's that activates by timestamp). Each row carries
+        // exactly one of them; an ETC chain whose later forks activate by time mixes both kinds across its rows.
         val activation: JObject = fc.activationTime match
           case Some(t) => "activationTime" -> JInt(BigInt(t))
           case None    => "activationBlock" -> encodeAsHex(fc.activationBlock.getOrElse(BigInt(0)))

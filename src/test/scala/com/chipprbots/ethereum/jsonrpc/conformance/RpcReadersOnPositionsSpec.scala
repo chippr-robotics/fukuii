@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.jsonrpc.EthSimulateJsonMethodsImplicits
 import com.chipprbots.ethereum.jsonrpc.EthSimulateService
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.jsonrpc.PendingSource
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofRequest
 import com.chipprbots.ethereum.jsonrpc.ProofService.StorageProofKey
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
@@ -134,7 +135,7 @@ class RpcReadersOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSp
     new EthProofService(
       node.blockchain,
       node.blockchainReader,
-      node.mining.blockGenerator,
+      PendingSource.Unavailable,
       node.blockchainConfig.ethCompatibleStorage
     )
 

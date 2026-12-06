@@ -132,7 +132,12 @@ case class BuiltBlock(
     blockAccessList: Option[com.chipprbots.ethereum.domain.BlockAccessList] = None,
     // The code the build deployed, by its hash. A build writes no code (B-230): the import of the block writes it, and
     // `testing_commitBlockV1` on the hash store, which keeps the build's writes as the block's state, writes this.
-    deployedCode: Map[ByteString, ByteString] = Map.empty
+    deployedCode: Map[ByteString, ByteString] = Map.empty,
+    // The world the block's execution left, for the node's pending block only (B-624, `EngineApiService
+    // .buildPendingBlock`): the `pending` tag's state readers read it as geth reads `Miner.Pending()`'s statedb. None
+    // for every Engine API and `testing_*` build, whose payload never carries it, and for a block sealed without
+    // execution. Not part of any payload: no hash, root or envelope field depends on it.
+    world: Option[com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy] = None
 )
 
 /** One engine_getPayload answer, whole: the block and everything its envelope carries that the block cannot give back —

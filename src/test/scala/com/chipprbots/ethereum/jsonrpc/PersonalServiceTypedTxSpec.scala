@@ -39,7 +39,7 @@ import com.chipprbots.ethereum.utils.TxPoolConfig
 
 /** eth_sendTransaction / personal_sendTransaction, eth_signTransaction / personal_signTransaction and
   * eth_fillTransaction for every transaction type, on the shipped ETH mainnet config (London, Cancun, Prague and Osaka
-  * active at the head) and on Mordor (Olympia unscheduled: 0x0 and 0x1 only) (#1629 S2).
+  * active at the head) and on Mordor (Olympia Zero unscheduled: 0x0 and 0x1 only) (#1629 S2).
   */
 class PersonalServiceTypedTxSpec
     extends ScalaTestWithActorTestKit
@@ -182,9 +182,9 @@ class PersonalServiceTypedTxSpec
     txPool.expectMsgType[SubmitLocalTransaction].signedTransaction shouldBe expected
 
     for (args, t, fork) <- List(
-        (TxArgs(maxFeePerGas = Some(10), maxPriorityFeePerGas = Some(1)), 2, "Olympia"),
-        (TxArgs(authorizationList = Some(List(SetCodeAuthorization(63, to, 0, 0, 1, 1)))), 4, "Olympia"),
-        (TxArgs(txType = Some(TxArgs.DynamicFeeType)), 2, "Olympia")
+        (TxArgs(maxFeePerGas = Some(10), maxPriorityFeePerGas = Some(1)), 2, "Olympia Zero"),
+        (TxArgs(authorizationList = Some(List(SetCodeAuthorization(63, to, 0, 0, 1, 1)))), 4, "Frames"),
+        (TxArgs(txType = Some(TxArgs.DynamicFeeType)), 2, "Olympia Zero")
       )
     do
       personal
@@ -375,7 +375,7 @@ class PersonalServiceTypedTxSpec
         FillTransactionRequest(TxArgs(from = Some(address), to = Some(to), maxFeePerGas = Some(5), nonce = Some(0)))
       )
       .unsafeRunSync() shouldBe Left(
-      LogicError("transaction type not supported: type 2 rejected, pool not yet in Olympia")
+      LogicError("transaction type not supported: type 2 rejected, pool not yet in Olympia Zero")
     )
 
   it should "build a version 0 blob sidecar before Osaka" taggedAs (UnitTest, RPCTest) in new TestSetup(

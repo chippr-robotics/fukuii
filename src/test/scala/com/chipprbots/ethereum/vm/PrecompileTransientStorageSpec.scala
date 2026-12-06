@@ -130,7 +130,7 @@ class PrecompileTransientStorageSpec extends AnyFlatSpec with Matchers with Amst
     result.error shouldBe Some(InvalidOpCode(TSTORE.code))
   }
 
-  // ── ETC: block forks (EtcOlympiaOpCodes carries TLOAD/TSTORE; Spiral does not) ─────────────────────────────────
+  // ── ETC: block forks (EtcBastionZeroOpCodes carries TLOAD/TSTORE; Spiral does not) ─────────────────────────────────
 
   private def runEtc(
       config: EvmConfig,
@@ -161,14 +161,14 @@ class PrecompileTransientStorageSpec extends AnyFlatSpec with Matchers with Amst
     )
     new VM[MockWorldState, MockStorage].run(context)
 
-  "ETC Olympia: TLOAD after a successful precompile CALL" should "read the value TSTORE wrote before the call" taggedAs (
+  "ETC Bastion: TLOAD after a successful precompile CALL" should "read the value TSTORE wrote before the call" taggedAs (
     VMTest,
     ConsensusTest,
     OlympiaTest
   ) in {
     val result = runEtc(
-      EvmConfig.OlympiaConfigBuilder(Fixtures.blockchainConfig),
-      Fixtures.OlympiaBlockNumber,
+      Fixtures.bastionConfig,
+      Fixtures.PostSpiralBlockNumber,
       probe(PrecompiledContracts.IdAddr)
     )
 
@@ -176,7 +176,7 @@ class PrecompileTransientStorageSpec extends AnyFlatSpec with Matchers with Amst
     result.returnData shouldBe TransientStorageKept
   }
 
-  "ETC Spiral (before Olympia)" should "still reject TSTORE, so the probe cannot observe transient storage" taggedAs (
+  "ETC Spiral (before Bastion)" should "still reject TSTORE, so the probe cannot observe transient storage" taggedAs (
     VMTest,
     ConsensusTest,
     OlympiaTest
@@ -206,11 +206,11 @@ class PrecompileTransientStorageSpec extends AnyFlatSpec with Matchers with Amst
       value = UInt256.Zero,
       endowment = UInt256.Zero,
       doTransfer = false,
-      blockHeader = BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.OlympiaBlockNumber)),
+      blockHeader = BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber)),
       callDepth = 1,
       world = world,
       initialAddressesToDelete = Set(),
-      evmConfig = EvmConfig.OlympiaConfigBuilder(Fixtures.blockchainConfig),
+      evmConfig = Fixtures.bastionConfig,
       originalWorld = world,
       warmAddresses = Set.empty,
       warmStorage = Set.empty,

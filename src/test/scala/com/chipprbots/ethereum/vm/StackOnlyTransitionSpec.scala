@@ -36,7 +36,9 @@ class StackOnlyTransitionSpec extends AnyFunSuite with Matchers with ScalaCheckP
   // The widest opcode set of each chain: every instruction the one-copy path can be reached with.
   private val configs = Seq(
     "Osaka" -> EvmConfig.PhoenixConfigBuilder(blockchainConfig).copy(opCodeList = EvmConfig.OsakaOpCodes),
-    "ETC Olympia" -> EvmConfig.PhoenixConfigBuilder(blockchainConfig).copy(opCodeList = EvmConfig.EtcOlympiaOpCodes)
+    "ETC Bastion + Olympia Zero" -> EvmConfig
+      .PhoenixConfigBuilder(blockchainConfig)
+      .copy(opCodeList = EvmConfig.EtcBastionZeroOpCodes)
   )
 
   for (fork, config) <- configs do

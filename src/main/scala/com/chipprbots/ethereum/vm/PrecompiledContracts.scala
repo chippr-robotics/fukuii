@@ -73,7 +73,7 @@ object PrecompiledContracts:
     KzgPointEvalAddr -> KzgPointEvaluation
   )
 
-  /** BLS12-381 precompiles (EIP-2537), 0x0b-0x11: ETH from Prague, ETC from Olympia. */
+  /** BLS12-381 precompiles (EIP-2537), 0x0b-0x11: ETH from Prague, ETC from Bastion. */
   private val blsContracts: Map[Address, PrecompiledContract] = Map(
     BlsG1AddAddr -> BlsG1Add,
     BlsG1MultiExpAddr -> BlsG1MultiExp,
@@ -92,13 +92,13 @@ object PrecompiledContracts:
     P256VerifyAddr -> P256Verify
   )
 
-  /** ETC Olympia (block number, ECIP-1121): the Phoenix set plus BLS12-381 (EIP-2537) and P256VERIFY (EIP-7951), and no
-    * KZG point evaluation. ECIP-1121 defers EIP-4844 ("ETC does not implement blobs"), so 0x0a stays an ordinary empty
-    * account on ETC: a CALL to it runs no code and it is not pre-warmed (EIP-2929). Besu's ETC Olympia registry
-    * (`MainnetPrecompiledContracts.populateForOlympia`: Istanbul, BLS12-381, MODEXP bounds, P256VERIFY) and core-geth
-    * (0x0a only on an EIP-4844 transition, which no ETC config sets) agree (#1444, B-548).
+  /** ETC Bastion (ECIP-1130, spec 032 Q9): the Phoenix set plus BLS12-381 (EIP-2537, at its final addresses) and
+    * P256VERIFY (EIP-7951), and no KZG point evaluation. It was the retired Olympia bundle's set (ECIP-1121), the same
+    * map, until spec 032 slice 6. ETC defers EIP-4844, so 0x0a stays an ordinary empty account on ETC: a CALL to it
+    * runs no code and it is not pre-warmed (EIP-2929). Besu's ETC registry (Istanbul, BLS12-381, MODEXP bounds,
+    * P256VERIFY) and core-geth (0x0a only on an EIP-4844 transition, which no ETC config sets) agree (#1444, B-548).
     */
-  val olympiaContracts: Map[Address, PrecompiledContract] = istanbulPhoenixContracts ++ blsContracts ++ Map(
+  val bastionContracts: Map[Address, PrecompiledContract] = istanbulPhoenixContracts ++ blsContracts ++ Map(
     P256VerifyAddr -> P256Verify
   )
 
@@ -192,33 +192,48 @@ object PrecompiledContracts:
     * frame yet (the EIP-2780 dispatch charge in `ProgramContext.apply`) can ask for it.
     */
   def getContracts(evmConfig: EvmConfig, blockHeader: BlockHeader): Map[Address, PrecompiledContract] =
-    val ethFork = evmConfig.blockchainConfig.ethForkForBlockNumber(blockHeader.number.value)
-    val etcFork = evmConfig.blockchainConfig.etcForkForBlockNumber(blockHeader.number.value)
-    // EIP-4844 KZG point evaluation (0x0a) activates at the Cancun timestamp on ETH chains. Read from the fork config,
-    // as go-ethereum's `ActivePrecompiledContracts(rules)` does, never from the header's shape: a header built for an
-    // eth_call time override into Cancun has no blob fields, and geth still has 0x0a there (B-155, B-159).
-    val isCancun = evmConfig.blockchainConfig.isCancunTimestamp(blockHeader.unixTimestamp)
-    // EIP-2537 BLS12-381 precompiles activate at Prague timestamp on ETH chains
-    val isPrague = evmConfig.blockchainConfig.isPragueTimestamp(blockHeader.unixTimestamp)
-    // EIP-7951 P256VERIFY activates at Osaka timestamp on ETH chains
-    val isOsaka = evmConfig.blockchainConfig.isOsakaTimestamp(blockHeader.unixTimestamp)
-    val isEthereum = evmConfig.blockchainConfig.isEthereum
+    getContracts(evmConfig, blockHeader.number.value)
 
-    if isOsaka then osakaContracts
-    else if etcFork >= EtcForks.Olympia && !isEthereum then
-      // ETC Olympia activates BLS12-381 + P256VERIFY (ECIP-1121), without KZG (EIP-4844 is deferred there). Never on an
-      // ETH chain, whose olympia-block-number is London (fukuii.sh, the shipped ETH configs): there these arrive at
-      // Prague and Osaka by timestamp, as ModExp's EIP-7823/7883 routing does (B-177).
-      olympiaContracts
-    else if isPrague then
-      // ETH Prague activates BLS12-381 (EIP-2537) but NOT P256VERIFY (that is Osaka-only).
-      pragueContracts
-    else if isCancun then cancunContracts
-    else if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then istanbulPhoenixContracts
-    else if ethFork >= EthForks.Byzantium || etcFork >= EtcForks.Atlantis then
-      // byzantium and atlantis hard fork introduce the same set of precompiled contracts
-      byzantiumAtlantisContracts
-    else contracts
+  /** [[getContracts]] by the block's number alone, which is all it reads of the header: eth_config's ETC rows
+    * (EIP-7910) ask it for a fork's set at that fork's activation, where there is no header.
+    */
+  def getContracts(evmConfig: EvmConfig, blockNumber: BigInt): Map[Address, PrecompiledContract] =
+    // The EIPs that differ between ETC and ETH are read off the block's config (spec 032 FR-009): KZG point evaluation
+    // (EIP-4844, ETH Cancun on, never ETC), BLS12-381 (EIP-2537, ETH Prague, ETC Bastion) and P256VERIFY (EIP-7951, ETH
+    // Osaka, ETC Bastion). The config is built from the block's own number and timestamp, never from the header's
+    // shape: a header built for an eth_call time override into Cancun has no blob fields, and go-ethereum
+    // (`ActivePrecompiledContracts(rules)`) still has 0x0a there (B-155, B-159). Each of those sets contains the
+    // Istanbul / Phoenix set. Below them, the historical forks both families share by block number.
+    val bits =
+      (if evmConfig.eip4844PrecompileEnabled then 1 else 0) |
+        (if evmConfig.eip2537Enabled then 2 else 0) |
+        (if evmConfig.eip7951Enabled then 4 else 0)
+    if bits != 0 then forkContracts(bits)
+    else
+      val ethFork = evmConfig.blockchainConfig.ethForkForBlockNumber(blockNumber)
+      val etcFork = evmConfig.blockchainConfig.etcForkForBlockNumber(blockNumber)
+      if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then istanbulPhoenixContracts
+      else if ethFork >= EthForks.Byzantium || etcFork >= EtcForks.Atlantis then
+        // byzantium and atlantis hard fork introduce the same set of precompiled contracts
+        byzantiumAtlantisContracts
+      else contracts
+
+  /** The precompile set for each combination of the three flags [[getContracts]] reads, built once: a CALL asks for the
+    * set, so it must not be assembled per call. Bit 0 is the EIP-4844 precompile, bit 1 EIP-2537, bit 2 EIP-7951. The
+    * combinations every chain conf reaches are the named sets: Cancun (1), Prague (3), ETC Bastion (6), Osaka (7).
+    */
+  private val forkContracts: Vector[Map[Address, PrecompiledContract]] =
+    Vector.tabulate(8) {
+      case 1 => cancunContracts
+      case 3 => pragueContracts
+      case 6 => bastionContracts
+      case 7 => osakaContracts
+      case bits =>
+        istanbulPhoenixContracts ++
+          (if (bits & 1) != 0 then Map(KzgPointEvalAddr -> KzgPointEvaluation) else Map.empty) ++
+          (if (bits & 2) != 0 then blsContracts else Map.empty) ++
+          (if (bits & 4) != 0 then Map(P256VerifyAddr -> P256Verify) else Map.empty)
+    }
 
   /** What [[PrecompiledContract.failureReason]] answers for an input that none of go-ethereum's checks rejects.
     * go-ethereum runs such an input, so it has no text for it, and `exec` failing one would mean fukuii and go-ethereum
@@ -347,20 +362,11 @@ object PrecompiledContracts:
     ): ProgramResult[W, S] =
       val etcFork = context.evmConfig.blockchainConfig.etcForkForBlockNumber(context.blockHeader.number.value)
       val ethFork = context.evmConfig.blockchainConfig.ethForkForBlockNumber(context.blockHeader.number.value)
-      val isOsaka = context.evmConfig.blockchainConfig.isOsakaTimestamp(context.blockHeader.unixTimestamp)
-      val isEthereum = context.evmConfig.blockchainConfig.isEthereum
-      // EIP-7823 (MODEXP input bounds, 1024-byte max) activates at:
-      //   - ETH Osaka timestamp (per execution-specs prague → EIP-2565, osaka → EIP-7823/7883)
-      //   - ETC Olympia (ECIP-1121) on actual ETC chains
-      // On ETH chains we MUST NOT use etcFork as a proxy — hive maps London→olympiaBlockNumber,
-      // so etcFork >= Olympia is true but EIP-7823 is not yet active pre-Osaka.
-      val useEip7823 = isOsaka || (etcFork >= EtcForks.Olympia && !isEthereum)
-
-      // EIP-7883: gas cost routing. On ETH chains, EIP-7883 activates at Osaka timestamp
-      // (Prague keeps EIP-2565 per execution-specs); on ETC, it activates at Olympia.
-      // Hive maps London→olympiaBlockNumber, which we must ignore on ETH to avoid firing
-      // EIP-7883 pre-Osaka.
-      val g = gasWithOsaka(context.inputData, etcFork, ethFork, isOsaka, isEthereum)
+      // EIP-7823 (MODEXP input bounds, 1024-byte max) and EIP-7883 (repricing): ETH Osaka (execution-specs: prague →
+      // EIP-2565, osaka → EIP-7823/7883), ETC Bastion (ECIP-1130). Read off the block's config (spec 032 FR-009); the
+      // forks below decide only the historical EIP-198 / EIP-2565 pricing.
+      val useEip7823 = context.evmConfig.eip7823Enabled
+      val g = gasFor(context.inputData, etcFork, ethFork, context.evmConfig.eip7883Enabled)
 
       // go-ethereum `RunPrecompiledContract` (core/vm/contracts.go) charges the price first; only a call that paid it
       // reaches `bigModExp.Run`, which rejects an operand longer than 1024 bytes (EIP-7823). So an over-long input its
@@ -407,21 +413,16 @@ object PrecompiledContracts:
             base.modPow(exp, mod)
       Some(ByteString(ByteUtils.bigIntegerToBytes(result.bigInteger, modLength)))
 
-    def gas(inputData: ByteString, etcFork: EtcFork, ethFork: EthFork): BigInt =
-      gasWithOsaka(inputData, etcFork, ethFork, eip7883Active = false, isEthereum = false)
-
-    /** Variant that takes an explicit EIP-7883 activation flag AND distinguishes ETC Olympia from ETH London (both
-      * mapped to `olympiaBlockNumber` by hive). EIP-7883 activates on ETC Olympia (ECIP-1121) OR ETH Osaka+ (per
-      * execution-specs). Prague keeps EIP-2565. Never fires on plain ETH London just because hive sets
-      * olympiaBlockNumber there.
+    /** MODEXP's price without EIP-7883 (the EIP-198 / EIP-2565 pricing of the forks). Not what a block pays: [[run]]
+      * prices with the block config's EIP-7883 flag through [[gasFor]].
       */
-    def gasWithOsaka(
-        inputData: ByteString,
-        etcFork: EtcFork,
-        ethFork: EthFork,
-        eip7883Active: Boolean,
-        isEthereum: Boolean
-    ): BigInt =
+    def gas(inputData: ByteString, etcFork: EtcFork, ethFork: EthFork): BigInt =
+      gasFor(inputData, etcFork, ethFork, eip7883 = false)
+
+    /** MODEXP's price with EIP-7883 on or off as `eip7883`, and the historical EIP-198 / EIP-2565 pricing from the
+      * forks. [[run]] passes the block config's flag (spec 032 FR-009).
+      */
+    def gasFor(inputData: ByteString, etcFork: EtcFork, ethFork: EthFork, eip7883: Boolean): BigInt =
       val baseLength = getLength(inputData, 0)
       val expLength = getLength(inputData, 1)
       val modLength = getLength(inputData, 2)
@@ -432,9 +433,7 @@ object PrecompiledContracts:
           safeAdd(safeAdd(totalLengthBytes, baseLength), expLength)
         )
 
-      val useEip7883 = eip7883Active || (etcFork >= EtcForks.Olympia && !isEthereum)
-
-      if useEip7883 then PostEIP7883Cost.calculate(baseLength, modLength, expLength, expBytes)
+      if eip7883 then PostEIP7883Cost.calculate(baseLength, modLength, expLength, expBytes)
       else if ethFork >= EthForks.Berlin || etcFork >= EtcForks.Magneto then
         PostEIP2565Cost.calculate(baseLength, modLength, expLength, expBytes)
       else PostEIP198Cost.calculate(baseLength, modLength, expLength, expBytes)
@@ -724,7 +723,7 @@ object PrecompiledContracts:
     * The bound and curve checks are the reference's own, made here rather than left to the JDK's ECDSA provider so that
     * the result cannot depend on which provider answers.
     *
-    * Active on ETH from Osaka (timestamp) and on ETC from Olympia (block, ECIP-1121); see [[getContracts]].
+    * Active on ETH from Osaka (timestamp) and on ETC from Bastion (ECIP-1130); see [[getContracts]].
     */
   object P256Verify extends PrecompiledContract:
     private val InputLength = 160 // hash(32) + r(32) + s(32) + qx(32) + qy(32)

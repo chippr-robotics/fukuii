@@ -45,7 +45,7 @@ class ForkIdHiveRpcCompatSpec extends AnyWordSpec with Matchers:
     * `hive-chain.conf` ships it. The shipped file leaves every fork at the 10^18 "not scheduled" sentinel; the adapter
     * overrides them from HIVE_FORK_* and, now, from the genesis `config` block.
     *
-    * `olympiaBlockNumber` carries London (27): the adapter maps `olympia-block-number=$HIVE_FORK_LONDON`. Leaving it at
+    * `londonBlockNumber` carries London (27): the adapter maps `london-block-number=$HIVE_FORK_LONDON`. Leaving it at
     * the sentinel would make `gatherBlockForks` re-append 10^18 as the next fork and halt the accumulation there, so
     * every checksum below would collapse to bare CRC32(genesis).
     */
@@ -64,7 +64,7 @@ class ForkIdHiveRpcCompatSpec extends AnyWordSpec with Matchers:
         istanbulBlockNumber = 18,
         muirGlacierBlockNumber = 21,
         berlinBlockNumber = 24,
-        olympiaBlockNumber = 27,
+        londonBlockNumber = 27,
         arrowGlacierBlockNumber = 30,
         grayGlacierBlockNumber = 33,
         mergeNetsplitBlockNumber = 36
