@@ -143,7 +143,10 @@ private[ledger] object FrameTxExecutor:
         createdAddresses = s.created,
         blobVersionedHashes = tx.blobVersionedHashes.map(_.value),
         stateGasReservoir = stateGasLeft,
-        accessRecorder = if pure then None else accessRecorder,
+        // EIP-8141 "Protocol Verifiers": "For a contract verifier, record its address and the addresses of any
+        // precompiles it actually calls." The pure context halts every other access before it is recorded (the pure
+        // gate runs ahead of EIP-7928 recording in OpCode.execute and CallOp.execute), so the one recorder serves both.
+        accessRecorder = accessRecorder,
         frameTx = Some(env(i, s.receipts, pure)),
         frameJournal = s.journal
       )
@@ -199,20 +202,26 @@ private[ledger] object FrameTxExecutor:
       else
         BlockAccessRecorder.account(accessRecorder, target)
         if entry + delegationCharge > exec then Right(halted)
-        else if f.value > 0 && s.world.getBalance(caller).toBigInt < f.value then Right(reverted(entry))
-        else if creation > f.stateLimit then Right(halted)
-        else if FrameTransaction.ProtocolVerifiers.contains(target) then Right(halted)
         else
-          val warm = s.warm + target ++ delegation
-          val stateLeft = f.stateLimit - creation
-          val isDefaultVerify =
-            mode == Frame.ModeVerify && !precompiles.contains(target) && delegation.isEmpty && code.isEmpty
-          if isDefaultVerify then Right(defaultVerify(s, i, f, target, entry, stateLeft, warm, halted, reverted))
+          // EIP-7928: the delegated code load is an access, recorded once its charge is paid (as for a top-level call,
+          // BlockPreparator.recordPreExecutionReads).
+          delegation.foreach(BlockAccessRecorder.account(accessRecorder, _))
+          if f.value > 0 && s.world.getBalance(caller).toBigInt < f.value then
+            // "the frame reverts, consuming the gas charged so far": the entry and the delegation access.
+            Right(reverted(entry + delegationCharge))
+          else if creation > f.stateLimit then Right(halted)
+          else if FrameTransaction.ProtocolVerifiers.contains(target) then Right(halted)
           else
-            val gasLeft = exec - entry - delegationCharge
-            val ctx =
-              context(s, i, caller, target, gasLeft, stateLeft, f.data, f.value, mode == Frame.ModeVerify, false, warm)
-            Right(completed(s, f, vm.run(ctx), halted, reverted))
+            val warm = s.warm + target ++ delegation
+            val stateLeft = f.stateLimit - creation
+            val isDefaultVerify =
+              mode == Frame.ModeVerify && !precompiles.contains(target) && delegation.isEmpty && code.isEmpty
+            if isDefaultVerify then Right(defaultVerify(s, i, f, target, entry, stateLeft, warm, halted, reverted))
+            else
+              val gasLeft = exec - entry - delegationCharge
+              val ctx =
+                context(s, i, caller, target, gasLeft, stateLeft, f.data, f.value, mode == Frame.ModeVerify, false, warm)
+              Right(completed(s, f, vm.run(ctx), halted, reverted))
 
     // "Default code", VERIFY: no execution gas of its own; the frame's only charge was the entry access.
     def defaultVerify(

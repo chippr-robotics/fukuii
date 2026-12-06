@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.vm.BlockAccessRecorder
 import com.chipprbots.ethereum.vm.FrameHalt
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 
@@ -304,4 +305,62 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     rejected(signed(Vector(proofPlaceholder, p, selfApprove))) should include("proof frame 1")
     val empty = proofPlaceholder.copy(target = Some(recipient))
     rejected(signed(Vector(proofPlaceholder, empty, selfApprove))) should include("proof frame 1")
+  }
+
+  // ── EIP-7928 recording and delegated targets ──
+
+  private val Delegating = Address(Hex.decode("000000000000000000000000000000000000de1e"))
+
+  /** Runs the frame loop alone, with a block-access recorder, on `w`. */
+  private def recorded(t: FrameTransaction, w: InMemoryWorldStateProxy) =
+    val recorder = new BlockAccessRecorder
+    val out = FrameTxExecutor.execute(preparator, setup.vm, t, header, w, Some(recorder))(using bogota)
+    (out, recorder.addresses.toSet)
+
+  "A contract verifier" should "put its address and the precompiles it calls in the block access list" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val p = Frame(
+      Frame.ModeProof,
+      0,
+      Some(Accepting),
+      50000,
+      0,
+      0,
+      ByteString(UInt256(1).bytes.toArray) ++ ByteString(UInt256(0x22).bytes.toArray) ++ code("beef")
+    )
+    // STATICCALL(gas, identity 0x04, 0, 0, 0, 0), then STOP
+    val w = withCode(world, Accepting, code("5f5f5f5f60045afa5000"))
+    val (out, addresses) = recorded(signed(Vector(proofPlaceholder, p, selfApprove)), w)
+    out.isRight shouldBe true
+    // EIP-8141 "Protocol Verifiers": the contract verifier and the precompile it actually calls; never the native
+    // verifier, and no precompile it did not call.
+    addresses should contain allOf (Accepting, Address(4), senderAddress, coinbase)
+    addresses should not contain FrameTransaction.Secp256k1Verifier
+    addresses should not contain Address(2)
+  }
+
+  "A frame to an EIP-7702 delegated account" should "charge and record the delegation target" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val w = withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
+    val call = frame(Frame.ModeSender, 0, Some(Delegating), 10000, 0)
+    val (out, addresses) = recorded(signed(Vector(proofPlaceholder, selfApprove, call)), w)
+    // cold entry 3,000 + cold delegation access 3,000 + STOP
+    out.map(_.frames(2).executionGasUsed) shouldBe Right(BigInt(6000))
+    addresses should contain allOf (Delegating, Accepting)
+  }
+
+  it should "consume the gas charged so far, the delegation access included, when the caller cannot cover the value" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val w = withCode(withCode(world, Accepting, code("00")), Delegating, ByteString(0xef, 0x01, 0x00) ++ Accepting.bytes)
+    val tooMuch = frame(Frame.ModeSender, 0, Some(Delegating), 10000, 200000, value = Initial * 10)
+    val (out, _) = recorded(signed(Vector(proofPlaceholder, selfApprove, tooMuch)), w)
+    // EIP-8141 "Behavior": "the frame reverts, consuming the gas charged so far" (entry 3,000 + delegation 3,000)
+    out.map(o => (o.frames(2).status, o.frames(2).executionGasUsed, o.frames(2).stateGasUsed)) shouldBe
+      Right((0, BigInt(6000), BigInt(0)))
   }

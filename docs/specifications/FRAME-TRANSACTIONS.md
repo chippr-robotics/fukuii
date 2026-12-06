@@ -67,7 +67,10 @@ already reads byte-exactly, is invalid while off).
   CALL would, so an empty target is removed under EIP-161 when the frame succeeds.
 - "Does not exist under the existence rule of EIP-8037", for APPROVE's sender-account charge and the value frame's
   account charge, is read as EIP-161 dead (absent or empty), as fukuii's CALL account-creation charge reads it.
-- EIP-7928 recording in a frame transaction: the sender, each frame's resolved target once its entry charge is paid, a
-  contract verifier, the coinbase, and every access the EVM records itself; a native verifier is not recorded.
+- EIP-7928 recording in a frame transaction: the sender, each frame's resolved target once its entry charge is paid,
+  its EIP-7702 delegation target once the delegation charge is paid, a contract verifier and the precompiles it calls
+  (the pure context halts every other access before it is recorded), the coinbase, and every access the EVM records
+  itself; a native verifier is not recorded. Tested in `FrameTxExecutionSpec` (2026-12-06: before, a contract
+  verifier ran with no recorder and a delegation target was not recorded).
 - Mode 4 (EIP-7906) never reaches the loop while `eip7906Enabled` is off (the validator refuses it); the loop throws if
   it does.
