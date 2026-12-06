@@ -2,7 +2,11 @@ package com.chipprbots.ethereum.ledger
 
 import org.apache.pekko.util.ByteString
 
+import scala.io.Source
+
 import org.bouncycastle.util.encoders.Hex
+import org.json4s.*
+import org.json4s.native.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -391,4 +395,137 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     result.worldState.getBalance(senderAddress).toBigInt shouldBe
       Initial - gasUsed * (baseFee + 1) - FrameTransaction.GasPerBlob * blobBaseFee
     result.worldState.getBalance(coinbase).toBigInt shouldBe gasUsed
+  }
+
+  // ── B-738: FRAMEDATALOAD / FRAMEDATACOPY, post-quantum and P-256 proof frames, CREATE from the state pool ──
+
+  private val Reader = Address(Hex.decode("0000000000000000000000000000000000000d47"))
+
+  /** Runs `readerCode` as a SENDER frame (index 2) carrying 40 bytes 0x01..0x28. */
+  private def readFrames(readerCode: String) =
+    val w = withCode(world, Reader, code(readerCode))
+    val data = ByteString(Array.tabulate[Byte](40)(i => (i + 1).toByte))
+    val read = frame(Frame.ModeSender, 0, Some(Reader), 100000, 2 * 97920).copy(data = data)
+    val result = preparator
+      .executeTransactions(Seq(SignedTransaction(signed(Vector(proofPlaceholder, selfApprove, read)))), w, header)(using
+        bogota
+      )
+      .fold(e => fail(e.reason), identity)
+    (only(result).frames(2), result.worldState.getStorage(Reader))
+
+  "FRAMEDATALOAD and FRAMEDATACOPY" should "read a frame's data like CALLDATALOAD and CALLDATACOPY" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // SSTORE(1, FRAMEDATALOAD(2, 0)); FRAMEDATACOPY(mem 0, data 1, length 4, frame 2); SSTORE(2, MLOAD(0))
+    val (f, storage) = readFrames("60025fb1600155" + "600260046001" + "5fb2" + "5f51600255" + "00")
+    f.status shouldBe 1
+    storage.load(UInt256(1)) shouldBe BigInt(1, Array.tabulate[Byte](32)(i => (i + 1).toByte))
+    storage.load(UInt256(2)) shouldBe BigInt(1, Array[Byte](2, 3, 4, 5) ++ new Array[Byte](28))
+  }
+
+  they should "halt on a proof frame's data, even for a zero-length copy, and past the last frame" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def halted(c: String) =
+      val (f, storage) = readFrames(c)
+      (f.status, f.executionGasUsed, storage.load(UInt256(1)))
+    halted("5f5fb1600155" + "00") shouldBe (0, BigInt(100000), BigInt(0)) // FRAMEDATALOAD(0, 0): frame 0 is PROOF
+    halted("5f5f5f5fb2" + "6001600155" + "00") shouldBe (0, BigInt(100000), BigInt(0)) // zero-length copy of frame 0
+    halted("60095fb1600155" + "00") shouldBe (0, BigInt(100000), BigInt(0)) // frame 9 does not exist
+  }
+
+  /** A proof frame at index 1 proving `key || msg || proof` with `verifier`, then a probe storing
+    * HASCLAIM(verifier, key, msg) at slot 1.
+    */
+  private def protocolProof(verifier: Address, key: ByteString, msg: ByteString, proof: ByteString, exec: BigInt) =
+    val p = Frame(Frame.ModeProof, 0, Some(verifier), exec, 0, 0, key ++ msg ++ proof)
+    val probeCode = "7f" + Hex.toHexString(msg.toArray) + "7f" + Hex.toHexString(key.toArray) + "61" +
+      Hex.toHexString(verifier.bytes.takeRight(2).toArray) + "b4600155" + "00"
+    val w = withCode(world, Reader, code(probeCode))
+    val probe = frame(Frame.ModeSender, 0, Some(Reader), 100000, 97920)
+    preparator.executeTransactions(Seq(SignedTransaction(signed(Vector(proofPlaceholder, p, selfApprove, probe)))), w, header)(
+      using bogota
+    )
+
+  private def flipLast(b: ByteString): ByteString = b.take(b.length - 1) ++ ByteString((b.last ^ 1).toByte)
+
+  "A P-256 proof frame" should "prove its claim through the frame loop, charged its whole limit" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val src = Source.fromResource("eip8141/geth-91bc0a9/p256Verify.json")
+    val in =
+      try
+        parse(src.mkString).children
+          .collectFirst { v =>
+            (v \ "Input", v \ "Expected") match
+              case (JString(i), JString(e)) if e.endsWith("1") && i.length == 320 => ByteString(Hex.decode(i))
+          }
+          .getOrElse(fail("no valid P256VERIFY vector"))
+      finally src.close()
+    val n = BigInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16)
+    val (msg, r, s0, q) = (in.take(32), in.slice(32, 64), BigInt(1, in.slice(64, 96).toArray), in.slice(96, 160))
+    val s = ByteString(UInt256(if s0 > n / 2 then n - s0 else s0).bytes.toArray)
+    val key = ByteString(new Array[Byte](12)) ++ ByteString(kec256(q.toArray).drop(12))
+    val ok = protocolProof(FrameTransaction.P256Verifier, key, msg, r ++ s ++ q, 7000)
+    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(7000)) // warm 100 + 6,900
+    ok.map(_.worldState.getStorage(Reader).load(UInt256(1))) shouldBe Right(BigInt(1)) // HASCLAIM sees it
+    // one gas short of warm access + 6,900, and a tampered key
+    protocolProof(FrameTransaction.P256Verifier, key, msg, r ++ s ++ q, 6999).isLeft shouldBe true
+    protocolProof(FrameTransaction.P256Verifier, flipLast(key), msg, r ++ s ++ q, 7000).isLeft shouldBe true
+  }
+
+  "A leanSPHINCS proof frame" should "prove EthLib's known answer through the frame loop" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val src = Source.fromResource("eip8141/ethlib-f0e41b61/verify_valid_known_answer.yaml")
+    val kv =
+      try
+        src
+          .getLines()
+          .map(_.trim)
+          .filter(_.contains(": "))
+          .map { l =>
+            val (k, v) = l.splitAt(l.indexOf(": "))
+            k -> v.drop(2).stripPrefix("'").stripSuffix("'")
+          }
+          .toMap
+      finally src.close()
+    def bytes(k: String) = ByteString(Hex.decode(kv(k).stripPrefix("0x")))
+    val (pk, msg, sig) = (bytes("public_key"), bytes("message"), bytes("signature"))
+    val ok = protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 13300)
+    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(13300)) // warm 100 + 13,200
+    ok.map(_.worldState.getStorage(Reader).load(UInt256(1))) shouldBe Right(BigInt(1))
+    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 13299).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, flipLast(sig), 13300).isLeft shouldBe true
+  }
+
+  "A CREATE inside a frame" should "draw the new account and the code deposit from the frame's state pool" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val Factory = Address(Hex.decode("0000000000000000000000000000000000fac700"))
+    // MSTORE(0, initcode 0x60015ff3 = RETURN(0, 1)); CREATE(0, 28, 4); STOP
+    val w = withCode(world, Factory, code("6360015ff35f526004601c5ff000"))
+    val created = com.chipprbots.ethereum.jsonrpc.CallErrors.createAddress(Factory, 0) // the factory's nonce is 0
+    val needed = BigInt(120 * 1530) + 1530 // EIP-8037: new account, then one deposited byte at CPSB
+    def create(state: BigInt) =
+      val f = frame(Frame.ModeSender, 0, Some(Factory), 200000, state)
+      preparator
+        .executeTransactions(Seq(SignedTransaction(signed(Vector(proofPlaceholder, selfApprove, f)))), w, header)(using
+          bogota
+        )
+        .fold(e => fail(e.reason), identity)
+    val enough = create(needed)
+    only(enough).frames(2).stateGasUsed shouldBe needed
+    enough.worldState.getCode(created) shouldBe ByteString(0)
+    // One short: the deposit cannot be paid, so the CREATE fails in the child and its state charges are rolled back;
+    // the frame itself carries on (CREATE pushes 0) and attributes no state gas.
+    val short = create(needed - 1)
+    only(short).frames(2).status shouldBe 1
+    only(short).frames(2).stateGasUsed shouldBe BigInt(0)
+    short.worldState.getAccount(created) shouldBe None
   }
