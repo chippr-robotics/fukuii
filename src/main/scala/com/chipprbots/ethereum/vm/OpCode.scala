@@ -347,7 +347,7 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     if state.staticCtx && !availableInContext(state) then state.withError(OpCodeNotAvailableInStaticContext(code))
     // EIP-8141 "Pure Context": a contract verifier in a proof frame runs static, so this is asked inside a static frame
     // only, and only while a proof frame runs.
-    else if state.staticCtx && state.env.frameTx.exists(_.pure) && FrameOpCodes.pureForbids(this, state) then
+    else if state.staticCtx && FrameOpCodes.inPureContext(state) && FrameOpCodes.pureForbids(this, state) then
       state.withError(FrameHalt(s"instruction 0x${(code & 0xff).toHexString} in the pure context"))
     else if state.stack.size < delta then state.withError(stackUnderflow(state.stack))
     else if state.stack.size - delta + alpha > state.stack.maxSize then state.withError(stackOverflow(state.stack))
@@ -1694,7 +1694,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
   override def execute[S <: Storage[S], W <: WorldStateProxy[W, S]](state0: ProgramState[W, S]): ProgramState[W, S] =
     if !availableInContext(state0) then state0.withError(OpCodeNotAvailableInStaticContext(code.toByte))
     // EIP-8141 "Pure Context": CALL, CALLCODE and DELEGATECALL halt; STATICCALL only reaches an active precompile.
-    else if state0.staticCtx && state0.env.frameTx.exists(_.pure) && FrameOpCodes.pureForbids(this, state0) then
+    else if state0.staticCtx && FrameOpCodes.inPureContext(state0) && FrameOpCodes.pureForbids(this, state0) then
       state0.withError(FrameHalt(s"instruction 0x${(code & 0xff).toHexString} in the pure context"))
     else if state0.stack.size < delta then state0.withError(stackUnderflow(state0.stack))
     else if state0.stack.size - delta + alpha > state0.stack.maxSize then state0.withError(stackOverflow(state0.stack))

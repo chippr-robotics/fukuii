@@ -28,6 +28,14 @@ object FrameOpCodes:
     if env.frame.isProof then None
     else index(frameIndex, env.tx.frames.size).map(env.tx.frames(_)).filterNot(_.isProof).map(_.data)
 
+  /** Whether a frame transaction's pure context is on: `frameTx.exists(_.pure)` without the closure, which every
+    * instruction step would allocate (spec 021 DC-5 checks `OpCode` for invokedynamic).
+    */
+  private[vm] def inPureContext[W <: WorldStateProxy[W, S], S <: Storage[S]](state: ProgramState[W, S]): Boolean =
+    state.env.frameTx match
+      case Some(env) => env.pure
+      case None      => false
+
   /** EIP-8141 "Pure Context": whether `op` halts exceptionally in a contract verifier's pure context. Asked only inside
     * a static frame of a proof frame, after the EIP-214 static check.
     */
