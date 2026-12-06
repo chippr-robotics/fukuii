@@ -11,6 +11,15 @@ description: "Task list for spec 021: the fixed-width UInt256, the in-place word
 **Prerequisite**: spec 020 has landed in code. Code slices (S1 onward) start after 0.11.0, beside spec 018 Track C
 (plan, Sequencing). Phase 1 and S0 may start earlier.
 
+> **Gate decision (user, 2026-12-06).** The per-slice live gates no longer block merges. Each slice (S1–S4) merges
+> to `staging` on green PR CI plus its own `testEssential`, as other PRs do: GT-3's live rows, GT-4 and S8 are not
+> merge gates at S2, S3 or S4, and the A-versus-B comparisons against the pre-S1 jar stop (no second row-7 runs, no
+> row 6 run). Evidence already taken stays recorded in research.md §B. **Release condition** for any release carrying
+> spec 021: the release candidate follows the ETC, Mordor and Hoodi heads for a day on dev-node with no state-root
+> divergence, and replays row 10b (the ETC head window). Rows 9 and 10 at S4's tip, already queued on dev-node,
+> finish as non-blocking evidence that the rewrite executes ETC 0–5.1M and Mordor 0–10M byte-for-byte. Posture:
+> the old `BigInt` code is not coming back, so a fault found after merge is fixed forward.
+
 ## How this list is organised
 
 **Phases.** The phases follow plan.md's slices in order. Each slice is one PR to `staging`.
