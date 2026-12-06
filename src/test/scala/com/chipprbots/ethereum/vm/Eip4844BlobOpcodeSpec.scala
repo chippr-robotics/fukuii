@@ -415,7 +415,7 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
         val initState = ProgramState(new MockWorldState.TestVM, context, env)
         val result = BLOBBASEFEE.execute(initState)
         result.error shouldBe None
-        val (top, _) = result.stack.pop()
+        val top = result.stack.peek(0)
         top shouldBe UInt256(1)
       }
     }

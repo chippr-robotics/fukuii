@@ -13,13 +13,16 @@
 # stay, DC-2), the string renderers and equals' cooperative branch. Each fence names its member. (toSign was on it
 # from S1 to T054, which retired it with SAR's move to isNegative; see the sunset below.)
 #
-# Comments are not usage: whole-line comments (`//`, `/*`, `*`) and a trailing ` // ...` are ignored. A fence that is
-# unnamed, nested, unterminated or closed without an opening is itself a failure.
+# Comments are not usage: a `// ...` to the end of the line and a `/* ... */` block, across lines, are dropped before
+# matching, and only those (S3 review, mithril M1: a code line that starts with `/* x */`, or a continuation line that
+# starts with `*`, is code and is checked). `BigDecimal` counts as `BigInt`, and an import that renames a `BigInt`,
+# `BigInteger` or `BigDecimal`, or a type alias of one, fails anywhere in a checked file. A fence that is unnamed,
+# nested, unterminated or closed without an opening is itself a failure.
 #
 # The opcode half (S2, T046; R-15): it fails on `BigInt`, `BigInteger`, `toBigInt` or `toSign` INSIDE fenced
 # arithmetic regions of
 #   src/main/scala/com/chipprbots/ethereum/vm/OpCode.scala   (required)
-#   src/main/scala/com/chipprbots/ethereum/vm/Stack.scala    (optional; its in-place kernels are fenced at S3)
+#   src/main/scala/com/chipprbots/ethereum/vm/Stack.scala    (its in-place kernels, fenced since S3, T075)
 # opened by `// DC-3 arithmetic` and closed by `// DC-3 end`. In OpCode.scala the declarations of UnaryOp, BinaryOp,
 # TernaryOp and ShiftingOp, and the case objects ADD to CLZ, must each be inside such a region; one that is missing or
 # outside is a failure; OpCode.scala has exactly one such fence, and an indented line after `// DC-3 end` that
@@ -28,6 +31,11 @@
 # (check_opcode_no_bigint.sh) checks the compiled classes. Gas is out of DC-3's scope (FeeSchedule's types are
 # `BigInt`), so two gas forms are not usage: the type `FeeSchedule => BigInt`, and the `: BigInt` result of a
 # `baseGas` or `varGas` signature line. A body is never exempt.
+#
+# The word stack (S3, T075; S3 review M1): Stack.scala (required) has no BigInt anywhere, fenced or not, because it has
+# no conversion to allow. Its in-place kernels, the 26 `def <name>InPlace` and `def pushImmediate`, must each exist and
+# be inside a `// DC-3 arithmetic` fence, so a renamed or moved kernel fails; and the first code line after a
+# `// DC-3 end` must not be indented deeper than a member (two spaces), so a kernel's body cannot run past its fence.
 #
 # The `toSign` sunset (RP-2): after T054 there is no `toSign`, so a `// DC-3 allow: toSign` fence in UInt256.scala,
 # or R-15's `toSign` allow-list entry in specs/021-fixed-width-uint256/research.md, is a failure.
@@ -56,27 +64,50 @@ for f in "${required[@]}"; do
   files+=("$f")
 done
 
+# Shared awk functions. `code` returns a line's code with `//` and `/* */` comments dropped, carrying an open block
+# comment to the next line in `inBlock`. `bigRef` is a BigInt reference; `aliasRef` an import renaming a Big* type, or a
+# type alias of one.
+lib='
+    function code(raw,   out, i, j, l) {
+      l = raw; out = ""
+      while (l != "") {
+        if (inBlock) { i = index(l, "*/"); if (i == 0) return out; l = substr(l, i + 2); inBlock = 0; continue }
+        i = index(l, "/*"); j = index(l, "//")
+        if (j > 0 && (i == 0 || j < i)) return out substr(l, 1, j - 1)
+        if (i == 0) return out l
+        out = out substr(l, 1, i - 1) " "; l = substr(l, i + 2); inBlock = 1
+      }
+      return out
+    }
+    function bigRef(l) {
+      return l ~ /(^|[^A-Za-z0-9_])Big(Int|Decimal)([^A-Za-z0-9_]|$)/ || l ~ /BigInteger/ || l ~ /[tT]oBigInt/
+    }
+    function aliasRef(l) {
+      return (l ~ /^[[:space:]]*import[[:space:]]/ && l ~ /Big(Int|Integer|Decimal)/ && (l ~ /=>/ || l ~ /[[:space:]]as[[:space:]]/)) ||
+        l ~ /(^|[^A-Za-z0-9_])type[[:space:]]+[A-Za-z0-9_]+[^=]*=[[:space:]]*[A-Za-z0-9_.]*Big(Int|Integer|Decimal)/
+    }
+'
+
 found=0
 for f in "${files[@]}"; do
-  if ! awk -v file="$f" '
+  if ! awk -v file="$f" "$lib"'
     function fail(msg) { printf "%s:%d: %s\n", file, NR, msg; bad = 1 }
     {
       line = $0
       # Fences first: they are comments, so they must be read before comments are dropped.
-      if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 allow:/) {
+      if (!inBlock && line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 allow:/) {
         if (open) fail("DC-3 fence opened inside the fence opened at line " openAt)
         member = line; sub(/^[[:space:]]*\/\/[[:space:]]*DC-3 allow:[[:space:]]*/, "", member)
         if (member ~ /^[[:space:]]*$/) fail("DC-3 allow fence without a member name")
         open = 1; openAt = NR; next
       }
-      if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 end[[:space:]]*$/) {
+      if (!inBlock && line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 end[[:space:]]*$/) {
         if (!open) fail("DC-3 end without an opening fence")
         open = 0; next
       }
-      if (line ~ /^[[:space:]]*(\/\/|\/\*|\*)/) next          # a whole-line comment
-      sub(/[[:space:]]\/\/.*$/, "", line)                     # a trailing comment
-      if (!open && (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /[tT]oBigInt/))
-        fail("BigInt outside a DC-3 allow fence: " $0)
+      line = code(line)                                       # comments dropped, block comments across lines
+      if (aliasRef(line)) fail("an import renaming, or a type alias of, BigInt/BigInteger/BigDecimal: " $0)
+      if (!open && bigRef(line)) fail("BigInt outside a DC-3 allow fence: " $0)
     }
     END {
       if (open) { printf "%s:%d: DC-3 fence opened here is never closed\n", file, openAt; bad = 1 }
@@ -103,12 +134,24 @@ for o in ADD MUL SUB DIV SDIV MOD SMOD ADDMOD MULMOD EXP SIGNEXTEND LT GT SLT SG
   required_decls="$required_decls,case object $o"
 done
 
-arith_files=("$opcode")
-[ -f "$vm/Stack.scala" ] && arith_files+=("$vm/Stack.scala")
+# The word stack's kernels (T075, M1): each must be declared, inside a fence.
+stack_decls="def pushImmediate"
+for k in isZero not clz add mul sub and or xor lt gt slt sgt eq signExtend byte shl shr sar div mod sdiv smod exp \
+  addMod mulMod; do
+  stack_decls="$stack_decls,def ${k}InPlace"
+done
+stack="$vm/Stack.scala"
+if [ ! -f "$stack" ]; then
+  echo "ERROR: $stack is missing" >&2
+  exit 2
+fi
+
+arith_files=("$opcode" "$stack")
 for f in "${arith_files[@]}"; do
-  req=""
-  [ "$f" = "$opcode" ] && req="$required_decls"
-  if ! awk -v file="$f" -v required="$req" '
+  req="$required_decls"
+  inp=0
+  if [ "$f" = "$stack" ]; then req="$stack_decls"; inp=1; fi
+  if ! awk -v file="$f" -v required="$req" -v inplace="$inp" "$lib"'
     function fail(msg) { printf "%s:%d: %s\n", file, NR, msg; bad = 1 }
     BEGIN {
       n = split(required, names, ",")
@@ -116,18 +159,27 @@ for f in "${arith_files[@]}"; do
     }
     {
       line = $0
-      if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 arithmetic[[:space:]]*$/) {
+      if (!inBlock && line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 arithmetic[[:space:]]*$/) {
         if (open) fail("DC-3 arithmetic fence opened inside the fence opened at line " openAt)
         fences++
-        if (n > 0 && fences > 1) fail("a second DC-3 arithmetic fence: OpCode.scala has exactly one, UnaryOp to CLZ")
+        if (fences > 1) fail("a second DC-3 arithmetic fence: OpCode.scala and Stack.scala each have exactly one")
         open = 1; openAt = NR; next
       }
-      if (line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 end[[:space:]]*$/) {
+      if (!inBlock && line ~ /^[[:space:]]*\/\/[[:space:]]*DC-3 end[[:space:]]*$/) {
         if (!open) fail("DC-3 end without an opening arithmetic fence")
-        open = 0; next
+        open = 0; justClosed = 1; next
       }
-      if (line ~ /^[[:space:]]*(\/\/|\/\*|\*)/) next          # a whole-line comment
-      sub(/[[:space:]]\/\/.*$/, "", line)                     # a trailing comment
+      line = code(line)                                       # comments dropped, block comments across lines
+      if (aliasRef(line)) fail("an import renaming, or a type alias of, BigInt/BigInteger/BigDecimal: " $0)
+      if (inplace && bigRef(line)) fail("BigInt in Stack.scala, which has none anywhere: " $0)
+      # The word stack (T075): every in-place kernel inside a fence, and no kernel body past one.
+      if (inplace && line !~ /^[[:space:]]*$/) {
+        if (justClosed && match(line, /^ */) && RLENGTH > 2)
+          fail("the body of a fenced in-place kernel continues after DC-3 end: " $0)
+        justClosed = 0
+        if (!open && line ~ /def[[:space:]]+([A-Za-z0-9_]+InPlace|pushImmediate)[[:space:]]*\(/)
+          fail("an in-place kernel outside the DC-3 arithmetic fence: " $0)
+      }
       # The body of a declaration must not run past the fence that holds it: a column-0 line starts a
       # declaration, and an indented line after `// DC-3 end` that belongs to a fenced declaration is a failure.
       if (line ~ /^[^[:space:]]/) declFenced = open
@@ -144,8 +196,7 @@ for f in "${arith_files[@]}"; do
       # Gas is out of scope (DC-3): the base-gas function type, and a gas signature line, are not usage.
       gsub(/FeeSchedule[[:space:]]*=>[[:space:]]*BigInt/, "", line)
       if (line ~ /def[[:space:]]+(baseGas|varGas)[^A-Za-z0-9_]/) sub(/:[[:space:]]*BigInt[[:space:]]*=[[:space:]]*$/, ":=", line)
-      if (line ~ /(^|[^A-Za-z0-9_])BigInt([^A-Za-z0-9_]|$)/ || line ~ /BigInteger/ || line ~ /[tT]oBigInt/ ||
-          line ~ /(^|[^A-Za-z0-9_])toSign([^A-Za-z0-9_]|$)/)
+      if (bigRef(line) || line ~ /(^|[^A-Za-z0-9_])toSign([^A-Za-z0-9_]|$)/)
         fail("BigInt inside a DC-3 arithmetic fence: " $0)
     }
     END {

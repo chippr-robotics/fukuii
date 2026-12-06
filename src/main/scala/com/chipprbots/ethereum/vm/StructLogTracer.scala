@@ -99,10 +99,10 @@ class StructLogTracer(
       gas = state.gas,
       gasCost = 0,
       depth = state.env.callDepth + 1, // go-ethereum uses 1-based depth
-      // go-ethereum's structLog stack is bottom-first (oldest push first). Stack.toSeq is
-      // top-first (see Stack.scala), so it must be reversed here to avoid a schema-valid-but-wrong-order
-      // response. The words are rendered at getResult with toHexQuantity, without a BigInt (spec 021 S2).
-      stack = state.stack.toSeq.reverse,
+      // go-ethereum's structLog stack is bottom-first (oldest push first); Stack.toSeq is top-first, so the
+      // bottom-first copy is taken. It is an owned copy of the live stack (spec 021 S3: the stack is mutable and
+      // shared). The words are rendered at getResult with toHexQuantity, without a BigInt (spec 021 S2).
+      stack = state.stack.toSeqBottomFirst,
       memory = memorySnapshot(state),
       storage = None,
       error = error,
@@ -206,9 +206,9 @@ class StructLogTracer(
       def word(v: BigInt): String = "0x" + v.toString(16).reverse.padTo(64, '0').reverse
       val entry: Option[(String, String)] = opCode match
         case SLOAD if prevState.stack.size >= 1 =>
-          Some(word(prevState.stack.toSeq.head.toBigInt) -> word(nextState.stack.toSeq.head.toBigInt))
+          Some(word(prevState.stack.peek(0).toBigInt) -> word(nextState.stack.peek(0).toBigInt))
         case SSTORE if prevState.stack.size >= 2 =>
-          Some(word(prevState.stack.toSeq(0).toBigInt) -> word(prevState.stack.toSeq(1).toBigInt))
+          Some(word(prevState.stack.peek(0).toBigInt) -> word(prevState.stack.peek(1).toBigInt))
         case _ => None
       entry.map { kv =>
         val contract = prevState.env.ownerAddr

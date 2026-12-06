@@ -110,8 +110,10 @@ class HotPathAllocationSpec extends AnyFunSuite:
   private val nearDest: UInt256 = UInt256(4)
   private val jumpState = state(osaka, osakaHeader, code = jumpCode)
   private val program: Program = jumpState.program
-  private val farJump = jumpState.withStack(operands(farDest))
-  private val nearJump = jumpState.withStack(operands(nearDest))
+  // A taken JUMP drops its operand from the frame's live stack (spec 021 S3), so each call runs on a fresh one-word
+  // stack; both sides build the same stack, so it cancels in the excess.
+  private def farJump = jumpState.withStack(operands(farDest))
+  private def nearJump = jumpState.withStack(operands(nearDest))
 
   test("JUMP: isJumpDestination of a valid destination above 1024 allocates nothing", VMTest, AllocationTest) {
     assert(OpCode.isJumpDestination(program, farDest))
@@ -173,11 +175,17 @@ class HotPathAllocationSpec extends AnyFunSuite:
   /** Per word, the snapshot's cell (24) and the rendered list's cell (24), the hex string (a 66-character Latin-1
     * `String`, 24 + 16 + 66 bytes, rounded to 112) and its `JString` (16), plus the builder's 66-character buffer (16 +
     * 132, rounded to 152): 328 bytes. Plus 32 bytes of slack per word, about 10%, for what a non-empty stack adds once
-    * per render (the JSON array's own nodes), so the budget is 360 (T053: 338.7 and 343.4 in single passes, 328.0 as
+    * per render (the JSON array's own nodes), so the budget was 360 (T053: 338.7 and 343.4 in single passes, 328.0 as
     * the minimum of rounds). A full-range `toBigInt` alone is about 150 bytes more per word (its 32-byte array, a
     * `BigInteger` and its `int[8]`, the `BigInt`), before `BigInteger.toString(16)`; S1's renderer measured 2,985.
+    *
+    * Spec 021 S3 adds the word itself, 48 bytes (a `UInt256`: 12 of header and four limbs, rounded to 48). The List
+    * stack held its words as `UInt256` objects, allocated when an opcode pushed them, and the snapshot shared them. The
+    * word stack holds limbs, so the opcode allocates nothing and the owned copy the tracer keeps (contract §1: `toSeq`
+    * and `peek` return independent words) is made here instead. The snapshot is taken bottom first in one pass
+    * (`toSeqBottomFirst`), so the cell count is unchanged. Budget 360 + 48 = 408.
     */
-  private val RenderPerWord: Double = 328 + 32
+  private val RenderPerWord: Double = 328 + 48 + 32
 
   test("one structLog stack render: no BigInt per stack word", VMTest, AllocationTest) {
     assumeMeasurable()

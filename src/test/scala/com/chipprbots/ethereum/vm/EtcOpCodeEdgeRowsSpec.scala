@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.vm
 
+import org.apache.pekko.util.ByteString
+
 import org.bouncycastle.util.encoders.Hex
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
@@ -9,6 +11,7 @@ import com.chipprbots.ethereum.db.storage.ArchiveNodeStorage
 import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.domain.Account
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.EthereumUInt256Mpt
 import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.domain.UInt256
@@ -150,37 +153,61 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
 
   // ── F04 ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  test("F04 pre-EIP-150 CALL gas on ETC Homestead: the raw request is charged in full", UnitTest, VMTest) {
+  // forge-1 (spec 021 RP-4): F04 also runs on Frontier (CALL and CALLCODE; DELEGATECALL is Homestead's), and gains a
+  // consume-side row. The stack is compared by its words, captured before the step, so the row keeps its meaning when
+  // a step mutates its stack in place (S3).
+  for (era, ops) <- Seq(
+      EtcForkMatrix.Frontier -> Seq(CALL, CALLCODE),
+      EtcForkMatrix.Homestead -> Seq(CALL, CALLCODE, DELEGATECALL)
+    )
+  do
+    test(s"F04 pre-EIP-150 CALL gas on $era: the raw request is charged in full", UnitTest, VMTest) {
+      era.evmConfig.subGasCapDivisor shouldBe None
+      val eoa = UInt256(Eoa.bytes)
+      val GCall = BigInt(40) // Frontier/Homestead G_call; the target exists and no value moves, so nothing else
+      for
+        op <- ops
+        request <- Seq(u(pow2(64) + 5), Max)
+      do
+        def stack: Stack =
+          if op == DELEGATECALL then operands(request, eoa, Zero, Zero, Zero, Zero)
+          else operands(request, eoa, Zero, Zero, Zero, Zero, Zero)
+        val pre = words(stack)
+        val charged = request.toBigInt + GCall
+        withClue(s"$op, request ${request.toHexString}, 10^5 gas: ") {
+          val out = op.execute(state(era.evmConfig, era.header, stack, gas = 100_000))
+          out.error shouldBe Some(OutOfGas)
+          out.gas shouldBe 0
+          words(out.stack) shouldBe pre
+          out.memory.size shouldBe 0
+        }
+        withClue(s"$op, request ${request.toHexString}, one gas short of the full request: ") {
+          val out = op.execute(state(era.evmConfig, era.header, stack, gas = charged - 1))
+          out.error shouldBe Some(OutOfGas)
+          words(out.stack) shouldBe pre
+        }
+        withClue(s"$op, request ${request.toHexString}, exactly the full request: ") {
+          val out = op.execute(state(era.evmConfig, era.header, stack, gas = charged))
+          out.error shouldBe None
+          words(out.stack) shouldBe Seq(UInt256.One)
+          out.gas shouldBe charged - GCall // the child is handed the whole request and returns it
+        }
+    }
+
+  test("F04 consume side: on ETC Homestead a CALL requesting 2^31 + 5 forwards exactly 2^31 + 5", UnitTest, VMTest) {
+    // The callee writes the gas it sees (GAS: what it was handed, less GAS's own 2) to memory and returns it. A
+    // truncating read of the gas word in `exec` (`int31At`, a low-31-bit `toInt`) would hand it 5, and it would run
+    // out of gas before returning anything.
     val era = EtcForkMatrix.Homestead
-    era.evmConfig.subGasCapDivisor shouldBe None
-    val eoa = UInt256(Eoa.bytes)
-    val GCall = BigInt(40) // Frontier/Homestead G_call; the target exists and no value moves, so nothing else
-    for
-      op <- Seq(CALL, CALLCODE, DELEGATECALL)
-      request <- Seq(u(pow2(64) + 5), Max)
-    do
-      val stack =
-        if op == DELEGATECALL then operands(request, eoa, Zero, Zero, Zero, Zero)
-        else operands(request, eoa, Zero, Zero, Zero, Zero, Zero)
-      val charged = request.toBigInt + GCall
-      withClue(s"$op, request ${request.toHexString}, 10^5 gas: ") {
-        val out = op.execute(state(era.evmConfig, era.header, stack, gas = 100_000))
-        out.error shouldBe Some(OutOfGas)
-        out.gas shouldBe 0
-        out.stack shouldBe stack
-        out.memory.size shouldBe 0
-      }
-      withClue(s"$op, request ${request.toHexString}, one gas short of the full request: ") {
-        val out = op.execute(state(era.evmConfig, era.header, stack, gas = charged - 1))
-        out.error shouldBe Some(OutOfGas)
-        out.stack shouldBe stack
-      }
-      withClue(s"$op, request ${request.toHexString}, exactly the full request: ") {
-        val out = op.execute(state(era.evmConfig, era.header, stack, gas = charged))
-        out.error shouldBe None
-        words(out.stack) shouldBe Seq(UInt256.One)
-        out.gas shouldBe charged - GCall // the child is handed the whole request and returns it
-      }
+    val Reporter = Address(0x9a5)
+    val reporter = ByteString(Hex.decode("5a60005260206000f3")) // GAS PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN
+    val world = PinHarness.world().saveAccount(Reporter, Account.empty()).saveCode(Reporter, reporter)
+    val request = u(pow2(31) + 5)
+    val stack = operands(request, UInt256(Reporter.bytes), Zero, Zero, Zero, Zero, u(32))
+    val out = CALL.execute(state(era.evmConfig, era.header, stack, gas = pow2(32), world = world))
+    out.error shouldBe None
+    words(out.stack) shouldBe Seq(UInt256.One)
+    UInt256(out.memory.load(Zero, u(32))._1) shouldBe u(pow2(31) + 5 - 2)
   }
 
   // ── F05 ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -201,9 +228,11 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
     for (dst, src) <- Seq((Zero, Max), (Max, Zero)) do
       withClue(s"MCOPY dst ${dst.toHexString}, src ${src.toHexString}, size 1: ") {
         val stack = operands(dst, src, u(1))
+        // the words before the step: `out.stack` IS `stack` since S3 (shared, in place), so compare the words (forge N1)
+        val pre = words(stack)
         val out = run(MCOPY, stack, gas = 10_000_000)
         out.error shouldBe Some(OutOfGas)
-        out.stack shouldBe stack
+        words(out.stack) shouldBe pre
         out.memory.size shouldBe 0
       }
     val none = run(MCOPY, operands(Max, Max, Zero))

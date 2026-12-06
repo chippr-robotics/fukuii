@@ -36,7 +36,7 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
     )
     .withAmsterdamEips
 
-  private def stackOf(depth: Int): Stack = (1 to depth).foldLeft(Stack.empty())((s, i) => s.push(UInt256(i)))
+  private def stackOf(depth: Int): Stack = Stack.of((1 to depth).map(i => UInt256(i))*)
 
   private def stateFor(config: EvmConfig, code: ByteString, depth: Int): PS =
     Generators
@@ -48,7 +48,9 @@ class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
 
   private def run(op: OpCode, depth: Int, config: EvmConfig = etcBastionZero, immediate: Option[Int] = None): (PS, PS) =
     val in = stateFor(config, ByteString(op.code) ++ ByteString(immediate.map(_.toByte).toArray), depth)
-    (in, op.execute(in))
+    // `in` is returned with a snapshot of its stack: `execute` works on the live one, which `out` shares, so comparing
+    // `out` with `in` would otherwise compare a stack with itself (forge N1).
+    (in.withStack(in.stack.snapshot()), op.execute(in))
 
   "Every instruction that pops" should "report (depth <=> pops) one item short, before its gas" taggedAs (
     UnitTest,

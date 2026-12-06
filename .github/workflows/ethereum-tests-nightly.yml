@@ -305,7 +305,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       - name: Run UInt256DifferentialFullSpec
-        run: sbt "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec" 2>&1 | tee gt2-full-output.log
+        run: sbt "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee gt2-full-output.log
         shell: bash -o pipefail {0}
         env:
           FUKUII_DEV: true

@@ -318,12 +318,17 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       case Some(opCode) =>
         tracer.foreach(_.onStepStart(opCode, state))
         state.env.tracer.foreach(_.onStepStart(opCode, state))
+        // Spec 021 S3 (contracts/word-stack.md §5): every copy of a frame's state shares its live stack, which
+        // `execute` changes in place, so a tracer's `prevState` carries a snapshot of the pre-step stack. Taken once,
+        // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
+        val traced = tracer.isDefined || state.env.tracer.isDefined
+        val before = if traced then state.withStack(state.stack.snapshot()) else state
         val newState = opCode.execute(state)
         // Per-opcode hook. VM-level `tracer` and the tracer carried in state.env.tracer
         // may both be set (VM ctor vs. per-context wiring); fire both so consumers wired
         // either way observe the step.
-        tracer.foreach(_.onStep(opCode, state, newState))
-        state.env.tracer.foreach(_.onStep(opCode, state, newState))
+        tracer.foreach(_.onStep(opCode, before, newState))
+        state.env.tracer.foreach(_.onStep(opCode, before, newState))
         import newState.*
         log.trace(
           "op={} pc={} depth={} gasUsed={} gas={} stack={}",

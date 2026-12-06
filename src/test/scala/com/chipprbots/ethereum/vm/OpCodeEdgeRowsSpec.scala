@@ -244,10 +244,12 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
     for (dst, src) <- Seq((Zero, Max), (Max, Zero)) do
       withClue(s"dst ${dst.toHexString}, src ${src.toHexString}, size 1: ") {
         val stack = operands(dst, src, u(1))
+        // the words before the step: `out.stack` IS `stack` since S3 (shared, in place), so compare the words (forge N1)
+        val pre = words(stack)
         val out = MCOPY.execute(state(osaka, osakaHeader, stack, gas = 10_000_000))
         out.error shouldBe Some(OutOfGas)
         out.gas shouldBe 0
-        out.stack shouldBe stack
+        words(out.stack) shouldBe pre
         out.memory.size shouldBe 0
       }
     val out = MCOPY.execute(state(osaka, osakaHeader, operands(Max, Max, Zero)))
@@ -270,9 +272,10 @@ class OpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
         ok.memory.size shouldBe 32
         gasUsed(ok) shouldBe 6
         val stack = operands(u(pow2(31) - 32), Max)
+        val pre = words(stack) // compared by words: `oog.stack` IS `stack` since S3 (forge N1)
         val oog = MSTORE.execute(state(config, hdr, stack))
         oog.error shouldBe Some(OutOfGas)
-        oog.stack shouldBe stack
+        words(oog.stack) shouldBe pre
         oog.memory.size shouldBe 0
       }
   }

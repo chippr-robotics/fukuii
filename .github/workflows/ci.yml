@@ -106,6 +106,14 @@ jobs:
       - name: Check UInt256 arithmetic is BigInt-free (spec 021 DC-3)
         run: scripts/spec021/check_uint256_bigint.sh
 
+      # Spec 021 S3 (beacon 7, contracts/word-stack.md §5): the frame's stack is mutable and shared, and the tracers
+      # live in package `vm`, where its `private[vm]` mutators are visible: no vm/*Tracer.scala may call one.
+      # Source-only, so it runs before the compile.
+      - name: Check no tracer mutates the EVM stack (spec 021 S3)
+        run: |
+          scripts/spec021/test_check_tracer_no_mutator.sh
+          scripts/spec021/check_tracer_no_mutator.sh
+
       # sbt-retry.sh runs sbt again only when it failed to download something (sbt's launcher or a dependency
       # answered 429, 5xx or a reset); a compile, format or test failure fails at once (B-417).
       # B-635: the sbt JVM logs its GC to /tmp/sbt-gc-<pid>.log (one file per JVM, so a retried run writes another;
@@ -179,7 +187,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if git diff --name-only "origin/$BASE_REF...HEAD" \
-               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^scripts/spec021/'; then
+               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^src/test/scala/com/chipprbots/ethereum/vm/WordStack|^scripts/spec021/'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -189,7 +197,7 @@ jobs:
         if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
         run: |
           set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
+          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
         env:
           FUKUII_DEV: true
         timeout-minutes: 30  # about 8 min on 4 cores before the swap (2026-11-25)

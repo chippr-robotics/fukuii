@@ -58,7 +58,10 @@ object ProgramState:
   * @param addressesToDelete
   *   list of addresses of accounts scheduled to be deleted
   * @param stack
-  *   current stack
+  *   the frame's LIVE stack (spec 021 S3). Every `copy` of this state shares it, and `exec` changes it in place, so a
+  *   state value does not freeze its stack: code that needs the pre-instruction stack after `exec` takes `snapshot()`
+  *   first (the VM does, for tracers), and the EIP-8037 shortfall restores it from `Stack.checkpoint`. Equality of two
+  *   states compares the stack's words at the time of the call.
   * @param memory
   *   current memory
   * @param pc
@@ -254,16 +257,17 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def goto(i: Int): ProgramState[W, S] =
     copy(pc = i)
 
-  /** `withStack(stack).step(pcIncrement).spendGas(gasSpent)`, built as one copy instead of three: the whole transition
-    * of an instruction that only moves the stack and the program counter (see `StackOnlyOp` in OpCode.scala).
+  /** `step(pcIncrement).spendGas(gasSpent)`, built as one copy instead of two: the whole transition of an instruction
+    * that only changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala).
     */
-  def stepWithStack(stack: Stack, pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(stack = stack, pc = pc + pcIncrement, gas = gas - gasSpent)
+  def stepAndSpendGas(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
+    copy(pc = pc + pcIncrement, gas = gas - gasSpent)
 
-  /** `withStack(stack).goto(dest).spendGas(gasSpent)`, built as one copy: a JUMP or JUMPI that is taken. */
-  def jumpWithStack(stack: Stack, dest: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(stack = stack, pc = dest, gas = gas - gasSpent)
+  /** `goto(dest).spendGas(gasSpent)`, built as one copy: a JUMP or JUMPI that is taken. */
+  def jumpAndSpendGas(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
+    copy(pc = dest, gas = gas - gasSpent)
 
+  /** This state with `stack` installed in place of the frame's live stack: the VM's tracer snapshot, and tests. */
   def withStack(stack: Stack): ProgramState[W, S] =
     copy(stack = stack)
 

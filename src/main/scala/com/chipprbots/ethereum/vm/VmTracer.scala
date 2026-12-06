@@ -80,16 +80,17 @@ class VmTracer extends ExecutionTracer:
       val exUsed = nextState.gas
 
       val exPush: Seq[UInt256] =
-        if opCode.alpha > 0 then nextState.stack.toSeq.take(opCode.alpha)
+        // the top alpha words, or as many as there are (an error step's stack can be shorter), each an owned word
+        if opCode.alpha > 0 then List.tabulate(math.min(opCode.alpha, nextState.stack.size))(nextState.stack.peek)
         else Seq.empty
 
       val exMem: Option[(BigInt, ByteString)] = opCode match
         case MSTORE if prevState.stack.size >= 2 =>
-          val offset = prevState.stack.toSeq.head
+          val offset = prevState.stack.peek(0)
           val data = nextState.memory.load(offset, UInt256(32))._1
           Some((offset.toBigInt, data))
         case MSTORE8 if prevState.stack.size >= 2 =>
-          val offset = prevState.stack.toSeq.head
+          val offset = prevState.stack.peek(0)
           val data = nextState.memory.load(offset, UInt256(1))._1
           Some((offset.toBigInt, data))
         case _ =>
@@ -97,8 +98,8 @@ class VmTracer extends ExecutionTracer:
 
       val exStore: Option[(BigInt, BigInt)] = opCode match
         case SSTORE if prevState.stack.size >= 2 =>
-          val key = prevState.stack.toSeq(0).toBigInt
-          val v = prevState.stack.toSeq(1).toBigInt
+          val key = prevState.stack.peek(0).toBigInt
+          val v = prevState.stack.peek(1).toBigInt
           Some((key, v))
         case _ =>
           None

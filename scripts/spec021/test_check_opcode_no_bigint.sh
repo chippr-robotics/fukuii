@@ -35,9 +35,9 @@ public final class BigInt$ { public static final BigInt$ MODULE$ = new BigInt$()
     > "$src/scala/math/BigInt\$.java"
 }
 
-# case <name> <expected exit> <class body of CLZ$> [omit-class]
+# case <name> <expected exit> <class body of CLZ$> [omit-class] [class body of Stack]
 case_() {
-  local name="$1" expected="$2" clz="$3" omit="${4:-}"
+  local name="$1" expected="$2" clz="$3" omit="${4:-}" stack="${5:-  int size() { return 0; \}}"
   local src="$tmp/$name/src" out="$tmp/$name/classes" d
   support "$src"
   d="$src/com/chipprbots/ethereum/vm"
@@ -51,6 +51,10 @@ case_() {
     printf '%s\nfinal class %s$ { int f(int a) { return a + 1; } }\n' "$pkg" "$c" > "$d/$c\$.java"
   done
   printf '%s\nfinal class CLZ$ {\n%s\n}\n' "$pkg" "$clz" > "$d/CLZ\$.java"
+  if [ "$omit" != "Stack" ]; then
+    printf '%s\nfinal class Stack {\n%s\n}\n' "$pkg" "$stack" > "$d/Stack.java"
+    printf '%s\nfinal class Stack$ { static final Stack$ MODULE$ = new Stack$(); }\n' "$pkg" > "$d/Stack\$.java"
+  fi
   mkdir -p "$out"
   if ! javac -d "$out" $(find "$src" -name '*.java') >/dev/null 2>&1; then echo "FAIL: $name does not compile"; fail=1; return; fi
   "$check" "$out" >/dev/null 2>&1; local rc=$?
@@ -71,6 +75,15 @@ case_ planted-after-varGas 1 '  scala.math.BigInt varGas(UInt256 v) { return v.t
 case_ planted-in-static-init 1 '  static final Object ZERO = java.math.BigInteger.ZERO;'
 case_ missing-op-class 2 '  int f(UInt256 v) { return v.nlz(); }' SAR
 case_ missing-base-class 2 '  int f(UInt256 v) { return v.nlz(); }' ShiftingOp
+# The word stack (S3 review, mithril M1): BigInt anywhere in Stack, with no gas exemption; Stack is required.
+clean='  int f(UInt256 v) { return 256 - v.nlz(); }'
+case_ stack-clean 0 "$clean" "" '  int size() { return 0; }'
+case_ stack-planted-toBigInt 1 "$clean" "" '  int f(UInt256 v) { return v.toBigInt().bitLength(); }'
+case_ stack-planted-implicit-conversion 1 "$clean" "" '  int f(UInt256 v) { return UInt256$.MODULE$.uint256ToBigInt(v).bitLength(); }'
+case_ stack-varGas-not-exempt 1 "$clean" "" '  scala.math.BigInt varGas(UInt256 v) { return v.toBigInt(); }'
+case_ stack-planted-BigDecimal 1 "$clean" "" '  Object f() { return java.math.BigDecimal.ONE; }'
+case_ opcode-planted-BigDecimal 1 '  Object f() { return java.math.BigDecimal.TEN; }'
+case_ missing-stack 2 "$clean" Stack
 
 if [ "$fail" -ne 0 ]; then echo "check_opcode_no_bigint self-test: FAILED"; exit 1; fi
 echo "check_opcode_no_bigint self-test: all cases behave as expected"

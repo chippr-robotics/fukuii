@@ -67,6 +67,113 @@ case_ planted-lzy-field 1 'UInt256:public final class UInt256 { private volatile
 case_ planted-lzyINIT-method 1 'UInt256:public final class UInt256 { private Object signedN$lzyINIT1() { return null; } }'
 case_ planted-lzycompute 1 'UInt256:public final class UInt256 { private Object bytes$lzycompute() { return null; } }'
 
+# ── T068: the word stack and the arithmetic opcode classes, under com/chipprbots/ethereum/vm ──────────────────────
+vmpkg='package com.chipprbots.ethereum.vm;'
+ops="ADD MUL SUB DIV SDIV MOD SMOD ADDMOD MULMOD EXP SIGNEXTEND LT GT SLT SGT EQ ISZERO AND OR XOR NOT BYTE SHL SHR SAR CLZ"
+
+# vm_case <name> <expected exit> <omit> <file:java-source>...: the clean domain classes, a clean Stack and a clean
+# module class per arithmetic opcode, except <omit> (a class name, or -), then the given vm sources over them.
+vm_case() {
+  local name="$1" expected="$2" omit="$3"; shift 3
+  local src="$tmp/$name/src" out="$tmp/$name/classes"
+  mkdir -p "$src/domain" "$src/vm" "$out"
+  printf '%s\n%s\n' "$pkg" "${clean#*:}" > "$src/domain/UInt256.java"
+  if [ "$omit" != "Stack" ]; then
+    printf '%s\n%s\n' "$vmpkg" 'final class Stack { long[] words = new long[64]; int top; void drop(int n) { top -= n; } }' > "$src/vm/Stack.java"
+  fi
+  local o
+  for o in UnaryOp BinaryOp TernaryOp ShiftingOp OpCode PushOp DupOp SwapOp; do
+    if [ "$o" != "$omit" ]; then
+      printf '%s\nabstract class %s { }\n' "$vmpkg" "$o" > "$src/vm/$o.java"
+    fi
+  done
+  if [ "StackOnlyOp" != "$omit" ]; then
+    printf '%s\ninterface StackOnlyOp { }\n' "$vmpkg" > "$src/vm/StackOnlyOp.java"
+  fi
+  for o in JUMP JUMPI POP PUSH0; do
+    if [ "$o\$" != "$omit" ]; then
+      printf '%s\nfinal class %s$ { static final %s$ MODULE$ = new %s$(); }\n' "$vmpkg" "$o" "$o" "$o" > "$src/vm/$o\$.java"
+    fi
+  done
+  mkdir -p "$src/runtime"
+  printf '%s\n' 'package scala.runtime;
+public final class IntRef { public int elem; public IntRef(int e) { elem = e; } }' > "$src/runtime/IntRef.java"
+  printf '%s\n' 'package scala.runtime;
+public final class LongRef { public long elem; public LongRef(long e) { elem = e; } }' > "$src/runtime/LongRef.java"
+  for o in $ops; do
+    if [ "$o" != "$omit" ]; then
+      printf '%s\nfinal class %s$ { static final %s$ MODULE$ = new %s$(); }\n' "$vmpkg" "$o" "$o" "$o" > "$src/vm/$o\$.java"
+    fi
+  done
+  local spec
+  for spec in "$@"; do
+    printf '%s\n%s\n' "$vmpkg" "${spec#*:}" > "$src/vm/${spec%%:*}.java"
+  done
+  if ! javac -d "$out" "$src"/domain/*.java "$src"/vm/*.java "$src"/runtime/*.java >/dev/null 2>&1; then echo "FAIL: $name does not compile"; fail=1; return; fi
+  "$check" "$out" >/dev/null 2>&1; local rc=$?
+  if [ "$rc" -ne "$expected" ]; then echo "FAIL: $name exit $rc, expected $expected"; fail=1
+  else echo "ok:   $name exit $rc"; fi
+}
+
+vm_case vm-clean 0 -
+# A closure in the word stack fails, wherever it is: Stack has no exemption.
+vm_case vm-stack-lambda 1 - 'Stack:final class Stack { Runnable r() { return () -> {}; } }'
+vm_case vm-stack-nested-lambda 1 - 'Stack$Inner:final class Stack$Inner { Runnable r() { return () -> {}; } }'
+vm_case vm-stack-lazy 1 - 'Stack:final class Stack { private volatile Object words$lzy1; }'
+# An opcode object's construction-time closures (its constructor, its static initialiser, Scala 3's
+# <NAME>$$superArg$<N> methods) pass; a closure in any other method fails.
+vm_case vm-opcode-construction-lambdas 0 - 'ADD$:final class ADD$ {
+  static final ADD$ MODULE$ = new ADD$();
+  static final Runnable INIT = () -> {};
+  final Runnable gas;
+  private ADD$() { this.gas = ADD$$superArg$1(); Runnable local = () -> {}; local.run(); }
+  private static Runnable ADD$$superArg$1() { return () -> {}; }
+}'
+vm_case vm-opcode-exec-lambda 1 - 'ADD$:final class ADD$ {
+  static final ADD$ MODULE$ = new ADD$();
+  Runnable exec() { return () -> {}; }
+}'
+vm_case vm-opcode-companion-lambda 1 - 'CLZ:final class CLZ { static Runnable exec() { return () -> {}; } }'
+# A missing class is an error of its own: the set cannot shrink by a rename.
+vm_case vm-missing-opcode 2 CLZ
+vm_case vm-missing-stack 2 Stack
+vm_case vm-missing-base-class 2 BinaryOp
+# An abstract base class's super-argument method has one `$`: ShiftingOp$superArg$1, the base-gas function.
+vm_case vm-base-class-superarg 0 - 'ShiftingOp:abstract class ShiftingOp {
+  final Runnable gas;
+  ShiftingOp() { this.gas = ShiftingOp$superArg$1(); }
+  private static Runnable ShiftingOp$superArg$1() { return () -> {}; }
+}'
+# S3 review (mithril M3): the classes every step goes through, with the same exemption; a captured-variable box in the
+# stack or an opcode class; an anonymous class of the stack's.
+vm_case vm-missing-OpCode 2 OpCode
+vm_case vm-missing-StackOnlyOp 2 StackOnlyOp
+vm_case vm-missing-JUMP 2 'JUMP$'
+vm_case vm-OpCode-method-lambda 1 - 'OpCode:abstract class OpCode {
+  java.util.function.Predicate<Object> availableInContext() { return s -> true; }
+}'
+vm_case vm-OpCode-superarg 0 - 'OpCode:abstract class OpCode {
+  final Runnable gas;
+  OpCode() { this.gas = OpCode$superArg$1(); }
+  private static Runnable OpCode$superArg$1() { return () -> {}; }
+}'
+vm_case vm-PushOp-method-lambda 1 - 'PushOp:abstract class PushOp { Runnable stackEffect() { return () -> {}; } }'
+vm_case vm-POP-method-lambda 1 - 'POP$:final class POP$ {
+  static final POP$ MODULE$ = new POP$();
+  Runnable stackEffect() { return () -> {}; }
+}'
+vm_case vm-stack-IntRef 1 - 'Stack:final class Stack {
+  int top;
+  int count() { scala.runtime.IntRef n = new scala.runtime.IntRef(0); n.elem += top; return n.elem; }
+}'
+vm_case vm-opcode-LongRef 1 - 'MUL$:final class MUL$ {
+  static final MUL$ MODULE$ = new MUL$();
+  long f() { scala.runtime.LongRef acc = new scala.runtime.LongRef(1L); return acc.elem; }
+}'
+vm_case vm-domain-IntRef-not-strict 0 - 'Helper:final class Helper { }'
+vm_case vm-stack-anon-class 1 - 'Stack$$anon$1:final class Stack$$anon$1 { int x() { return 1; } }'
+vm_case vm-base-class-lambda 1 - 'TernaryOp:abstract class TernaryOp { Runnable nextStack() { return () -> {}; } }'
+
 # No matching class is an error of its own.
 mkdir -p "$tmp/none"
 "$check" "$tmp/none" >/dev/null 2>&1; rc=$?

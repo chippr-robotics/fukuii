@@ -169,7 +169,7 @@ class CallTracer(
         case SELFDESTRUCT if prevState.stack.size >= 1 && !onlyTopCall =>
           val frame = callStack.top
           val ownAddress = prevState.env.ownerAddr
-          val beneficiary = Address(prevState.stack.toSeq.head)
+          val beneficiary = prevState.stack.addressAt(0)
           val selfdestruct = CallFrame(
             opCode = "SELFDESTRUCT",
             parent = Some(frame),

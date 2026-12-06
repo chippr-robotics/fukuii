@@ -296,8 +296,11 @@ the P rows and the limb rows suffice, so the licence question only decides an op
 - Capacity starts at 16 words and doubles up to `maxSize` (1024), so a full stack is 4 × 1024 longs = 32 KiB.
 - **Interpretation of DC-7.** "An `Array[Long]` of 4×1024 limbs" is read as the layout and the capacity bound, not
   as a preallocation. Preallocating 32 KiB per CALL/CREATE frame costs 32 MiB per transaction at depth 1024.
-  go-ethereum's stack also grows from a small initial capacity: **VERIFY** `newstack` in `core/vm/stack.go`.
-  Flagged for review in plan.md.
+  The reference clients differ (checked at RP-4, 2026-12-02). Current go-ethereum (`core/vm/stack.go`, read at
+  `6fe8b63`) has no small-capacity stack. It uses a pooled `stackArena`, preallocated at 1025 words, gives each frame
+  a 1024-slot window, and grows by 1024 for a deeper frame. The capacity-16 `sync.Pool` of stacks belongs to core-geth
+  (older go-ethereum): `core/vm/stack.go:25-29`. Both reuse storage across frames and transactions through a pool.
+  fukuii's growth from 16 words stands on its own measurement (S8, GT-4), not on either client.
 
 **(a) Peek before pop.**
 - Read-only accessors (contract [word-stack.md](./contracts/word-stack.md) §1) serve every pre-instruction read:
@@ -307,8 +310,9 @@ the P rows and the limb rows suffice, so the licence question only decides an op
   - `availableInContext`;
   - CALL's `getParams`, `calcGas`, `callTarget`, `ownExecutionCost` and `recordCallTargets`;
   - CREATE2's salt.
-- All 64 `stack.pop(...)` sites in `OpCode.scala` are classified at review point RP-4 as **peek** (a pre-instruction
-  read) or **consume** (in `exec`).
+- All 64 `.pop(` sites in `OpCode.scala` (60 `stack.pop`, and 4 chained on an intermediate stack) are classified at
+  review point RP-4 as **peek** (a pre-instruction read) or **consume** (in `exec`): rp4-stack-tables.md §1. Three
+  of them are in CALL's `getParams`, which serves both the helpers (peek) and `exec` (consume), so it splits in two.
 - A contract test extends `OpCodeContractSpec`'s pattern. For every opcode of every table it runs `calcGas`,
   `stateGasDelta`, `recordReadsBeforeOutOfGas` and `availableInContext` on generated states and asserts that the
   stack is bit-identical afterwards (row W04).
@@ -325,12 +329,17 @@ the P rows and the limb rows suffice, so the licence question only decides an op
   stack before its first drop or push. Those checks are JUMP and JUMPI `InvalidJump`, the EIP-8024 immediate checks,
   and the CALL and CREATE preflights.
 - Error paths that today return a post-pop stack keep doing so, by the same order of operations:
-  - RETURNDATACOPY's overflow returns the popped stack (`OpCode.scala:748`);
-  - CREATE's initcode limit returns the popped stack plus `Zero` (`:1292`).
-- RP-4's table lists all 22 `withError` sites with the stack each returns today. Row W05 asserts them.
+  - RETURNDATACOPY's overflow returns the popped stack (RETURNDATACOPY's `exec`);
+  - the EIP-3860 initcode limit in `CreateOp.exec` returns post-pop(3) plus `Zero` and steps pc. For CREATE2 the salt
+    stays under the `Zero`, so the stack is 2 words shorter, not 3 (contract §2).
+- RP-4's table lists 24 error states with the stack each returns today: the 22 `withError` sites in `OpCode.scala`,
+  `VM.scala`'s undefined-opcode halt and REVERT's state. Row W05 asserts them.
+- `CreateOp.execute` and `CallOp.execute` override `execute` and have their own EIP-8037 shortfall exits. They need no
+  checkpoint, because their exec and helpers peek until those exits have passed (contract §6).
 
 **(c) The one failure after mutation.**
-- `OpCode.execute`'s EIP-8037 path (`:337-341`) runs `exec`, then may find the state charge unaffordable and returns
+- `OpCode.execute`'s EIP-8037 path (the shortfall arm after `execAndSpendGas`) runs `exec`, then may find the state
+  charge unaffordable and returns
   `state.copy(gas = 0).withError(OutOfGas)`, the pre-instruction stack.
 - In place, `exec` has already mutated the stack. So when `stateGas > 0`, `execute` checkpoints the `delta` operand
   words before `exec` and restores them on that path (row W07).
@@ -340,10 +349,18 @@ the P rows and the limb rows suffice, so the licence question only decides an op
   user-visible trace output to stay identical.
 
 **(d) Tracers.**
-- When a VM-level or `env` tracer is set, `VM.exec` passes `state.withStack(state.stack.snapshot())` as `prevState`.
-- `nextState.stack` is the live stack. It is read synchronously inside `onStep` and never retained. This was checked
-  for StructLogTracer (`:73-99`), VmTracer (`:83-101`), PrestateTracer (`:68-83`) and AccessListTracer (`:58`): all
-  compute values inside `onStep`.
+- When a VM-level or `env` tracer is set, `VM.exec` takes `state.withStack(state.stack.snapshot())` once, before
+  `execute`, and passes it as `prevState` to both hooks' `onStep`.
+- Five tracers read the stack (rp4-stack-tables.md §3.1, checked at RP-4): StructLogTracer, VmTracer, CallTracer,
+  PrestateTracer and AccessListTracer.
+  - StructLogTracer's structLog `stack` column and CallTracer's CREATE and CREATE2 operands come from `onStepStart`,
+    which gets the live pre-step stack before `execute`.
+  - `nextState.stack` is the live stack, valid only during `onStep`. VmTracer's `exPush` and StructLogTracer's
+    `FrameSnap` keep `toSeq` copies of it, and PrestateTracer keeps `prevState`'s words in a set. That is safe only
+    because `toSeq` and `peek` return owned `UInt256`s.
+  - AccessListTracer reads the CALL family's callee at `prevState` depth 1, so a missing snapshot would corrupt
+    `eth_createAccessList` silently. It has no golden, so W06 runs it.
+- Tracers are in package `vm` and can see the `private[vm]` mutators. A no-mutator check lands with the swap.
 - With no tracer, no snapshot is taken and nothing is spent on it.
 - `log.trace(... stack)` in `VM.exec` formats the live stack synchronously, and only when TRACE is on.
 

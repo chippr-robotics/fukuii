@@ -27,7 +27,7 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
   private def stateWith(stack: Seq[UInt256]): MockWorldState.PS =
     Generators
       .getProgramStateGen(
-        stackGen = Gen.const(Stack.empty().push(stack)),
+        stackGen = Gen.const(Stack.of(stack*)),
         memGen = Gen.const(Memory.empty),
         evmConfig = EvmConfig.FrontierConfigBuilder(Fixtures.blockchainConfig)
       )
@@ -41,7 +41,7 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
     val out = SHA3.execute(stateWith(Seq(size, offset))) // pop(2) yields (offset, size): offset on top
 
     out.error shouldBe None
-    out.stack.pop()._1 shouldBe UInt256(
+    out.stack.peek(0) shouldBe UInt256(
       ByteString(Hex.decode("53fc3f66dc406bad05fbcb05d111b27a10730520cd6d80920c77101f2c883f6d"))
     )
     out.memory.size shouldBe (offset + size).toInt
@@ -54,7 +54,7 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
     val out = SHA3.execute(in)
 
     val expected = kec256((written ++ ByteString(new Array[Byte](210))).drop(10).take(300).toArray)
-    out.stack.pop()._1 shouldBe UInt256(expected)
+    out.stack.peek(0) shouldBe UInt256(expected)
     out.memory.size shouldBe 310
     out.memory.load(UInt256(0), UInt256(310))._1 shouldBe written ++ ByteString(new Array[Byte](210))
   }
