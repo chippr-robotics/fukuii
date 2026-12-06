@@ -77,7 +77,10 @@ without them, as it does in the job above. A second job of the same workflow che
 (`Constantinople/BlockchainTests` and `Cancun/BlockchainTests`, 14,193 files), pinned by commit (`LEGACY_TESTS_SHA`),
 and runs the spec with `FUKUII_LEGACY_TESTS_REQUIRED=1`, under which a missing or partial corpus fails instead of
 cancelling. Two slices: Frontier/Homestead/EIP150/EIP158 (6,817 vectors) and Byzantium..Berlin (54,497). Their
-known-failure lists are empty, so any failing vector fails the job. To run it locally:
+known-failure lists are empty, so any failing vector fails the job. Use a legacytests checkout, not the
+`ets/tests/LegacyTests` tree: the submodule (ethereum/tests `5490db3`, May 2021) predates legacytests PR #5
+(`7cee603`/`1938508`, April 2024), which refilled 10 CREATE/CREATE2 collision fixtures for EIP-7610, so 21 of its
+vectors fail on gas used (B-619); the spec refuses that path. To run it locally:
 
 ```bash
 FUKUII_LEGACY_TESTS_REQUIRED=1 \
