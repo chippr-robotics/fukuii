@@ -126,13 +126,16 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       // non-legacy type (core/types/transaction_signing.go:422-425), so the block is invalid. The bound is the pool's
       // (TxTypeGate): Magneto, or Berlin where an ETC test conf schedules Berlin instead (EvmConfig gives either the
       // EIP-2929/2930 gas rules). It reads the block's own number, never the head's.
-      val type1From = blockchainConfig.forkBlockNumbers.magnetoBlockNumber
-        .min(blockchainConfig.forkBlockNumbers.berlinBlockNumber)
+      val magneto = blockchainConfig.forkBlockNumbers.magnetoBlockNumber
+      val berlin = blockchainConfig.forkBlockNumbers.berlinBlockNumber
+      val type1From = magneto.min(berlin)
       stx.tx match
         case _: TransactionWithAccessList if number < type1From =>
+          // Name the fork whose block set the bound (Berlin only where a test conf schedules it before Magneto).
+          val fork = if berlin < magneto then "Berlin" else "Magneto"
           Left(
             SignedTransactionError.TransactionSyntaxError(
-              "TYPE_1_TX_NOT_SUPPORTED: EIP-2930 access-list transactions require Magneto activation"
+              s"TYPE_1_TX_NOT_SUPPORTED: EIP-2930 access-list transactions require $fork activation"
             )
           )
         case _: TransactionWithDynamicFee if !blockchainConfig.isFeeMarketActive(number, blockHeader.unixTimestamp) =>

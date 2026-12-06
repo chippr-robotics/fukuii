@@ -1766,14 +1766,8 @@ class EngineApiService(
       childTimestamp: Timestamp,
       target: Option[BigInt]
   ): GasAmount =
-    val feeMarketActivates =
-      blockchainConfig.feeMarketActivatesAt(parent.number.value, parent.unixTimestamp, childNumber, childTimestamp)
-    val effectiveParent =
-      blockchainConfig.feeMarketGasLimitElasticity match
-        case Some(multiplier) if feeMarketActivates =>
-          // GasAmount has *(Long) and *(BigInt) but no *(Int).
-          parent.gasLimit * BigInt(multiplier)
-        case _ => parent.gasLimit
+    // Import's own expression (BlockchainConfig.gasLimitParentFor), so proposer and validator cannot drift.
+    val effectiveParent = blockchainConfig.gasLimitParentFor(parent, childNumber, childTimestamp)
     target match
       case None => effectiveParent
       case Some(t) =>
