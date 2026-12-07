@@ -557,6 +557,17 @@ object ETHPackets:
       * (4-item) form for it. Returns the wrapper when `outer` is one (the version validated), `None` when `outer` is a
       * plain payload. A frame payload's first item is `chain_id`, a scalar, so a list there is a wrapper; one of any
       * other size is malformed.
+      *
+      * The version must be the single byte `0x01`: go-ethereum decodes `wrapper_version` as a canonical uint8, so a
+      * leading zero (`0x0001`) or `0x00` for zero is refused, and fukuii serves the network form it took byte for byte.
+      * (Type 3's [[validateBlobTxWrapperVersion]] reads it as an integer and accepts `0x0001`; not changed here.)
+      *
+      * NOT VALIDATED YET (spec 033 T088 must add it, with type-6 pool admission): beyond the version, the wrapper's
+      * shape is checked only by [[validateBlobCommitments]] (one commitment per versioned hash, each hashing to it).
+      * The number of blobs (one per commitment, or none in eth/72's blob-less form), the number of cell proofs
+      * (CELLS_PER_EXT_BLOB = 128 per blob), the per-tx blob cap, and the KZG cell-proof check are not. For type 3 the
+      * pool does them (`TxAdmission.peerSidecarRejection`, `PendingTransactionsManager.withValidSidecars`); both match
+      * `BlobTransaction` only, and the pool refuses type 6 until T088. `FrameTxBlobSidecarSpec` pins the gap.
       */
     private[messages] def frameTxNetworkWrapper(outer: RLPList): Option[RLPList] =
       outer.items.headOption match
@@ -566,8 +577,16 @@ object ETHPackets:
               s"Frame tx network wrapper has ${outer.items.size} items; EIP-8141 wraps per EIP-7594 " +
                 s"($BlobTxWrapperSizeEip7594: [tx, version, blobs, commitments, cell_proofs])"
             )
-          validateBlobTxWrapperVersion(outer.items(1))
-          Some(outer)
+          outer.items(1) match
+            case RLPValue(v) if v.length == 1 && v(0) == BlobTxWrapperVersionEip7594.toByte => Some(outer)
+            case RLPValue(v) =>
+              throw new RuntimeException(
+                s"Frame tx network wrapper version must be the byte 0x01, got 0x${Hex.toHexString(v)}"
+              )
+            case other =>
+              throw new RuntimeException(
+                s"Frame tx network wrapper version must be a scalar, got ${other.getClass.getSimpleName}"
+              )
         case _ => None
 
     /** The commitments item of an EIP-7594 wrapper `[tx, version, blobs, commitments, cell_proofs]`. */
@@ -954,7 +973,8 @@ object ETHPackets:
                     (PrefixedRLPEncodable(Transaction.Type03, decoded).toSignedTransaction, None)
               case _ =>
                 (PrefixedRLPEncodable(Transaction.Type03, decoded).toSignedTransaction, None)
-          // EIP-8141 "Networking": a blob-carrying frame tx in its EIP-7594 network form. Only here, not in
+          // EIP-8141 "Networking": a blob-carrying frame tx in its EIP-7594 network form (what is not validated yet,
+          // for T088: frameTxNetworkWrapper). Only here, not in
           // toSignedTransaction: that one also decodes engine_newPayload's transactions and stored bodies, which carry
           // the plain payload, so a wrapped frame tx there stays undecodable. The commitments are checked here because
           // the check is also what refuses a wrapper on a frame tx with no blob versioned hashes.
@@ -1308,9 +1328,10 @@ object ETHPackets:
               validateBlobCommitments(stx, inner.items(inner.items.size - 2))
               blobTxRawBytesBuilder += (stx.hash.value -> ByteString(rawBytes))
               unwrapped
-            // EIP-8141 "Networking": a frame tx with blob versioned hashes is wrapped per EIP-7594 and validated as a
-            // type-3 sidecar is (count, commitments against the hashes; the version in frameTxNetworkWrapper). One
-            // without them is the plain payload; a wrapper on it fails in validateBlobCommitments.
+            // EIP-8141 "Networking": a frame tx with blob versioned hashes is wrapped per EIP-7594 and its commitments
+            // are checked against its hashes, as a type-3 sidecar's are here. One without them is the plain payload; a
+            // wrapper on it fails in validateBlobCommitments. Blob and cell-proof counts and the KZG proofs are NOT
+            // checked yet: T088 (see frameTxNetworkWrapper).
             case prefixed @ PrefixedRLPEncodable(FrameTransaction.Type, outer: RLPList) =>
               frameTxNetworkWrapper(outer) match
                 case Some(wrapper) =>

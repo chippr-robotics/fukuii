@@ -794,6 +794,31 @@ class EthTxServiceAdmissionSpec
     )
   }
 
+  "a blob-carrying frame tx (type 6) in its EIP-7594 network form (B-741)" should "decode, and be refused by the pool's type gate" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val f = new Fixture(sepolia, 9_000_000, sepoliaOsaka, headGasLimit = 60_000_000)
+    val id = sepolia.chainId.value
+    val k = newKey()
+    f.fund(k)
+    val stx = SignedTransaction(
+      FrameTransaction(
+        chainId = id,
+        frameNonce = FrameNonce.Account(0),
+        sender = Address(k),
+        frames = Vector(Frame(Frame.ModeSender, 0, To, 50_000, 0, 0, ByteString.empty)),
+        maxFee = BigInt(10).pow(17),
+        maxPriorityFeePerGas = OneGwei,
+        blobVersionedHashes = List(vhash(commitmentA))
+      )
+    )
+    val raw = v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(stx).toArray
+    raw.head shouldBe FrameTransaction.Type
+    // decoded from its wrapper (a decode failure answers -32600, not this); the pool takes no type 6 until T088
+    f.refusedRaw(raw, "transaction type not supported: type 6 rejected, pool not yet in Bogota")
+  }
+
   it should "refuse versioned hashes that do not match the commitments" taggedAs (UnitTest, RPCTest) in {
     val f = new Fixture(sepolia, 9_000_000, sepoliaOsaka, headGasLimit = 60_000_000)
     val id = sepolia.chainId.value

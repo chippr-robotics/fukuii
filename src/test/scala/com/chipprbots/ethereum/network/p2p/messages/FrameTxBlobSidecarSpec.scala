@@ -12,6 +12,9 @@ import com.chipprbots.ethereum.domain.Frame
 import com.chipprbots.ethereum.domain.FrameNonce
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
+import com.chipprbots.ethereum.network.p2p.ETH68MessageDecoder
+import com.chipprbots.ethereum.network.p2p.ETH72MessageDecoder
+import com.chipprbots.ethereum.network.p2p.MessageDecoder.MalformedMessageError
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions.*
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.*
@@ -202,4 +205,114 @@ class FrameTxBlobSidecarSpec extends AnyFlatSpec with Matchers:
     val msg = PooledTransactions(1, Seq(plainFrame))
     val encoded = PooledTransactionsEnc(msg).toBytes
     encoded.toSeq shouldBe poolWrap(plain(plainFrame)).toSeq
+  }
+
+  // ── Not validated yet (T088) ─────────────────────────────────────────────────────────────────────────────────────────
+  // Only the version and the commitments are checked at decode. T088 (spec 033 type-6 pool admission) adds the blob
+  // count, the cell-proof count (128 per blob), the per-tx blob cap and the KZG cell-proof check; this test then flips.
+
+  "a blob-carrying frame tx's wrapper" should "not yet be checked for its blob and cell-proof counts (T088 flips this)" in {
+    val blob = blobs.asInstanceOf[RLPList].items.head
+    val twoBlobs = RLPList(blob, blob) // one commitment, two blobs
+    val threeProofs = RLPList(cellProofs.asInstanceOf[RLPList].items.take(3)*) // not 128 per blob
+    val form = typed(payload(blobFrame), version, twoBlobs, commitments, threeProofs)
+    poolWrap(form).toPooledTransactions.txs.map(_.hash) shouldBe Seq(blobFrame.hash)
+  }
+
+  // ── Malformed shapes: a list in the first position means a wrapper, and only the EIP-7594 one is taken ───────────────
+
+  private def refused(form: Array[Byte]): String =
+    intercept[Exception](poolWrap(form).toPooledTransactions).getMessage
+
+  it should "be refused at any size but five when its first item is a list" in {
+    val p = payload(blobFrame)
+    refused(typed(p, version, blobs)) should include("3 items")
+    refused(typed(p, blobs, commitments, cellProofs)) should include("4 items")
+    refused(typed(p, version, blobs, commitments, cellProofs, RLPList())) should include("6 items")
+    refused(typed(p, version, blobs, commitments, cellProofs, RLPList(), RLPList())) should include("7 items")
+  }
+
+  it should "be refused when the payload inside it is malformed" in {
+    an[Exception] should be thrownBy poolWrap(
+      typed(RLPList(RLPValue(Array(1.toByte))), version, blobs, commitments, cellProofs)
+    ).toPooledTransactions
+  }
+
+  it should "be refused unless its version is the single byte 0x01" in {
+    def withVersion(v: RLPEncodeable) = typed(payload(blobFrame), v, blobs, commitments, cellProofs)
+    refused(withVersion(RLPList())) should include("scalar")
+    refused(withVersion(RLPList(RLPValue(Array(1.toByte))))) should include("scalar")
+    refused(withVersion(RLPValue(Array.fill[Byte](33)(1)))) should include("wrapper version")
+    refused(withVersion(RLPValue(Array(0.toByte)))) should include("wrapper version")
+    refused(withVersion(RLPValue(Array.emptyByteArray))) should include("wrapper version")
+    // a leading zero: go-ethereum's canonical uint8 refuses it, and fukuii would serve these bytes as they came
+    refused(withVersion(RLPValue(Array(0.toByte, 1.toByte)))) should include("wrapper version")
+  }
+
+  it should "be refused when its commitments are not a list of byte strings" in {
+    refused(wrapped(blobFrame, cs = RLPValue(commitment))) should include("not a list")
+    refused(wrapped(blobFrame, cs = RLPList(RLPList(RLPValue(commitment))))) should include("not a byte string")
+  }
+
+  it should "be refused with blobs but no commitments" in {
+    refused(wrapped(blobFrame, cs = RLPList())) should include("0 commitments for 1 versioned hashes")
+  }
+
+  "a type-6 item that is an empty list" should "be refused, as neither a payload nor a wrapper" in {
+    an[Exception] should be thrownBy poolWrap(typed()).toPooledTransactions
+  }
+
+  "a keyed-nonce frame tx (seven-item payload)" should "travel plain without blobs and wrapped with them" in {
+    def keyed(hashes: List[BlobVersionedHash]) = SignedTransaction(
+      blobFrame.tx
+        .asInstanceOf[FrameTransaction]
+        .copy(
+          frameNonce = FrameNonce.Keyed(Vector(BigInt(5)), BigInt(3)),
+          blobVersionedHashes = hashes
+        )
+    )
+    val plainKeyed = keyed(Nil)
+    payload(plainKeyed).asInstanceOf[RLPList].items.size shouldBe 7
+    val fromPlain = poolWrap(plain(plainKeyed)).toPooledTransactions
+    fromPlain.txs.map(_.tx) shouldBe Seq(plainKeyed.tx)
+    fromPlain.blobTxRawBytes shouldBe empty
+
+    val blobKeyed = keyed(List(versionedHash))
+    val form = wrapped(blobKeyed)
+    val fromWrapped = poolWrap(form).toPooledTransactions
+    fromWrapped.txs.map(_.tx) shouldBe Seq(blobKeyed.tx)
+    fromWrapped.blobTxRawBytes.get(blobKeyed.hash.value).map(_.toSeq) shouldBe Some(form.toSeq)
+  }
+
+  // ── Through the protocol decoders: a refused shape is a DecodingError, which drops the peer (DECODE_ERROR) ─────────
+
+  "the eth/68 and eth/72 message decoders" should "turn a refused frame-tx shape into a DecodingError" in {
+    val missingSidecar = poolWrap(plain(blobFrame))
+    val badCommitment = poolWrap(wrapped(blobFrame, cs = RLPList(RLPValue(new Array[Byte](48)))))
+    for
+      decoder <- Seq(ETH68MessageDecoder, ETH72MessageDecoder)
+      payloadBytes <- Seq(missingSidecar, badCommitment)
+    do
+      decoder.fromBytes(Codes.PooledTransactionsCode, payloadBytes.clone()) match
+        case Left(_: MalformedMessageError) => succeed
+        case other                          => fail(s"$decoder: expected a MalformedMessageError, got $other")
+  }
+
+  it should "take a well-formed wrapped frame tx" in {
+    for decoder <- Seq(ETH68MessageDecoder, ETH72MessageDecoder) do
+      decoder.fromBytes(Codes.PooledTransactionsCode, poolWrap(wrapped(blobFrame))) match
+        case Right(p: PooledTransactions) => p.txs.map(_.hash) shouldBe Seq(blobFrame.hash)
+        case other                        => fail(s"$decoder: expected PooledTransactions, got $other")
+  }
+
+  "a Transactions message" should "not decode with a wrapped frame tx in it (current behaviour, pinned)" in {
+    val message = rlp.encode(RLPList(RLPValue(wrapped(blobFrame))))
+    an[Exception] should be thrownBy message.toSignedTransactions
+    for decoder <- Seq(ETH68MessageDecoder, ETH72MessageDecoder) do
+      decoder.fromBytes(Codes.SignedTransactionsCode, message.clone()) shouldBe a[Left[?, ?]]
+  }
+
+  it should "decode a plain blob-carrying frame tx (SignedTransactionsFilterActor drops it and the peer)" in {
+    val message = rlp.encode(RLPList(RLPValue(plain(blobFrame))))
+    message.toSignedTransactions.txs.map(_.hash) shouldBe Seq(blobFrame.hash)
   }
