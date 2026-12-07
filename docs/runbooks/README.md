@@ -12,7 +12,7 @@ This directory contains operational runbooks for running and maintaining Fukuii 
 - **[Hoodi](hoodi.md)** - Run Fukuii on the Hoodi testnet (ETH, built in)
 - **[Ephemery](ephemery.md)** - Run Fukuii on the Ephemery testnet (ETH, resets every 28 days)
 - **[Enterprise Deployment](enterprise-deployment.md)** - Deploy private/permissioned EVM networks for enterprise use cases
-- **[Configuration Tool](../tools/fukuii-configurator.html)** - Interactive web-based configuration generator (open in browser)
+- **[Node Configurator](../tools/configurator.md)** - Interactive configuration manager: every setting with its default, examples, checks, `.conf` export
 - **[Security](security.md)** - Node security, firewall configuration, and security best practices
 - **[TLS Operations](tls-operations.md)** - TLS/HTTPS configuration for secure JSON-RPC connections
 - **[Checkpoint Service for Rapid Sync](checkpoint-service.md)** - Enable rapid blockchain synchronization with bootstrap checkpoints and SNAP sync
@@ -66,25 +66,12 @@ tail -f ~/.fukuii/etc/logs/fukuii.log
 - **8545** - JSON-RPC HTTP API
 - **8546** - Alternative JSON-RPC port (WebSocket, configurable)
 
-## Configuration Tool
+## Node Configurator
 
-An interactive web-based configuration generator is available to help create custom node configurations:
-
-**[Open Fukuii Configurator](../tools/fukuii-configurator.html)**
-
-Features:
-- 🎯 **Visual Configuration** - Configure all node settings through an intuitive web interface
-- ✅ **Automatic Validation** - Ensures all required settings are included
-- 📝 **Proper Imports** - Automatically includes `include "app.conf"` in generated configs
-- 💾 **Export Ready** - Download configuration files ready to use with `--config` flag
-- 🚀 **Quick Setup** - Perfect for mining nodes, archive nodes, or custom configurations
-
-Usage:
-1. Open `docs/tools/fukuii-configurator.html` in your web browser
-2. Configure your node settings using the tabs
-3. Click "Generate Configuration"
-4. Download or copy the generated config
-5. Use with: `./bin/fukuii --config your-config.conf`
+**[Open the Node Configurator](../tools/configurator.md)**: every setting in `conf/base` with its default and
+documentation, nine example configurations to start from, checks that mirror the node's start-up refusals (a
+non-loopback listener without TLS, an ETH chain without the Engine API, port clashes), and a `.conf` export with the
+command that starts it (`./bin/fukuii -Dconfig.file=/path/to/file.conf`, no network argument).
 
 ## Support
 

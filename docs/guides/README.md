@@ -17,4 +17,4 @@ This directory contains user guides and configuration documentation for Fukuii.
 
 - [First Start Guide](../runbooks/first-start.md) - Initial node setup
 - [Node Configuration](../runbooks/node-configuration.md) - Detailed configuration options
-- [Configuration Tool](../tools/fukuii-configurator.html) - Interactive web-based configurator
+- [Node Configurator](../tools/configurator.md) - Interactive configuration manager with examples and export

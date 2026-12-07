@@ -4,6 +4,12 @@
 **Estimated Time**: 20-30 minutes  
 **Prerequisites**: Basic understanding of HOCON configuration format
 
+!!! tip "Node Configurator"
+    The **[Node Configurator](../tools/configurator.md)** lists every setting in `conf/base` with its default and
+    documentation, starts from examples (Mordor quick start, ETC full, archive, miner, Sepolia with a consensus
+    client, ETH mainnet, RPC behind a proxy, low-resource host, consortium), checks the result against the node's own
+    start-up rules, and exports a ready-to-run `.conf` with its start command.
+
 ## Overview
 
 This runbook provides comprehensive documentation of Fukuii's configuration system, covering chain configuration files, node configuration files, and command line options for launching nodes. Understanding these configuration options is essential for customizing node behavior for different networks, performance tuning, and operational requirements.
@@ -581,56 +587,31 @@ Fukuii provides several command line options for launching the node with differe
 
 ### Custom Configuration Files
 
-You can specify a custom configuration file using either the `--config` flag or the `-Dconfig.file` JVM system property:
+Point the launcher at your file with the `-Dconfig.file` JVM system property, and give **no network argument**:
 
-**Using --config flag** (recommended):
-```bash
-# Absolute path
-./bin/fukuii --config /path/to/custom.conf
-
-# Relative path
-./bin/fukuii --config ./conf/mining-node.conf
-
-# With equals sign
-./bin/fukuii --config=./conf/archive-node.conf
-```
-
-**Using -D flag** (JVM system property):
 ```bash
 ./bin/fukuii -Dconfig.file=/path/to/custom.conf
 ```
 
-**Examples with network names**:
-```bash
-# Custom config for mining on ETC
-./bin/fukuii etc --config ./conf/mining.conf
+With a network argument (`./bin/fukuii etc -Dconfig.file=…`) the launcher selects that network's own
+`conf/<network>.conf` (beside your file, under `conf/` in the working directory, or from the classpath) and your
+file is not loaded. Choose the network inside the file instead, by including its preset.
 
-# Custom config for archive node
-./bin/fukuii --config /path/to/archive-node.conf
-```
+**⚠️ Important: a custom file must include a network preset**
 
-**⚠️ Important: Custom Configuration File Requirements**
-
-Custom configuration files **must** include the base configuration at the top of the file:
+`-Dconfig.file` replaces the launcher's `conf/app.conf`, so the file has to pull the defaults in itself. Include the
+preset of the network you run, from the classpath, so the include works wherever the file lives:
 
 ```hocon
-# At the top of your custom config file
-include "app.conf"
+# The network preset: conf/base defaults plus that network's settings
+include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget
 
-# Then add your custom settings
+# Then only the settings you change
 fukuii {
-  blockchains {
-    network = "etc"  # or "mordor", "eth", etc.
-  }
-  
-  # Your custom overrides here
-  network {
-    rpc {
-      http {
-        interface = "0.0.0.0"
-        port = 8545
-      }
-    }
+  network.rpc.http {
+    interface = "0.0.0.0"
+    allow-insecure-bind = true   # plaintext off loopback: only behind a TLS-terminating proxy (spec 030)
+    port = 8545
   }
 }
 ```
@@ -639,33 +620,25 @@ fukuii {
 
 Create a file `mining-node.conf`:
 ```hocon
-# Include base configuration (required)
-include "app.conf"
+include classpath("conf/etc.conf")
 
-# Override settings for mining
 fukuii {
-  blockchains {
-    network = "etc"
-  }
-  
-  # Enable mining
   mining {
-    enabled = true
+    mining-enabled = true
     coinbase = "0x1234567890123456789012345678901234567890"
-    mining-threads = 4
   }
-  
-  # Increase memory for mining
-  blockchain {
-    cache-size = 4096
-  }
+
+  # Mining control over HTTP (miner_start, miner_stop, miner_setEtherbase)
+  network.rpc.http.apis = "eth,net,web3,fukuii,miner"
 }
 ```
 
 Then start with:
 ```bash
-./bin/fukuii --config mining-node.conf
+./bin/fukuii -J-Xmx4g -Dconfig.file=/path/to/mining-node.conf
 ```
+
+The [Node Configurator](../tools/configurator.md) writes files in this form.
 
 ### Java System Properties
 
@@ -864,7 +837,7 @@ export FUKUII_TESTMODE=true
 Create a custom configuration file `custom-datadir.conf`:
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   datadir = "/data/fukuii-etc"
@@ -873,7 +846,7 @@ fukuii {
 
 Launch:
 ```bash
-./bin/fukuii -Dconfig.file=/path/to/custom-datadir.conf etc
+./bin/fukuii -Dconfig.file=/path/to/custom-datadir.conf
 ```
 
 ### Example 2: Expose RPC to Network
@@ -881,7 +854,7 @@ Launch:
 ⚠️ **Security Warning**: Only expose RPC on trusted networks with proper firewall rules.
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   network {
@@ -907,7 +880,7 @@ fukuii {
 ### Example 3: Custom Ports
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   network {
@@ -931,7 +904,7 @@ fukuii {
 ### Example 4: Mining Configuration
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   mining {
@@ -953,7 +926,7 @@ fukuii {
 ### Example 5: Performance Tuning
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   # Increase peer limits for better connectivity
@@ -987,14 +960,13 @@ Launch with JVM tuning:
   -J-Xms4g \
   -J-Xmx16g \
   -J-XX:+UseG1GC \
-  -Dconfig.file=/path/to/performance.conf \
-  etc
+  -Dconfig.file=/path/to/performance.conf
 ```
 
 ### Example 6: Development/Testing Node
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   # Enable test mode
@@ -1044,7 +1016,7 @@ HOCON (Human-Optimized Config Object Notation) syntax basics:
 
 **Include Files**:
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 ```
 
 **Nested Objects**:
@@ -1094,8 +1066,9 @@ bootstrap-nodes = [
 **Solutions**:
 1. Ensure you're using the correct config file:
    ```bash
-   ./bin/fukuii -Dconfig.file=/path/to/your.conf etc
+   ./bin/fukuii -Dconfig.file=/path/to/your.conf
    ```
+   Without a network argument: with one, the launcher loads that network's `conf/<network>.conf` instead.
 
 2. Check configuration precedence - JVM properties override config files:
    ```bash
