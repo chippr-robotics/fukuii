@@ -235,11 +235,10 @@
       tag: "ETH testnet",
       blurb:
         "An execution client for Sepolia paired with a consensus client (Lighthouse, Teku, Prysm, Nimbus, Lodestar) " +
-        "over the Engine API on localhost:8551, with a pinned JWT secret.",
+        "over the Engine API on localhost:8551, sharing the JWT secret fukuii creates at <datadir>/jwt.hex.",
       network: "sepolia",
       launcher: { heap: "6g" },
       values: {
-        "fukuii.network.engine-api.jwt-secret-path": '"/var/lib/fukuii/jwt.hex"',
         "fukuii.metrics.enabled": "true",
         "logging.logs-level": '"INFO"',
       },
@@ -255,7 +254,6 @@
       launcher: { heap: "8g" },
       values: {
         "fukuii.db.rocksdb.memory-budget": String(2 * GiB),
-        "fukuii.network.engine-api.jwt-secret-path": '"/var/lib/fukuii/jwt.hex"',
         "fukuii.metrics.enabled": "true",
       },
     },
@@ -323,6 +321,7 @@
   let SETTINGS = []; // [{key, file, type, default, doc, env?, extra?}]
   let BY_KEY = {};
   let PRESETS = {};
+  let HISTORY_POINTS = {}; // network -> named history-cutoffs of its chain file
 
   const isQuoted = (s) => s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"';
 
@@ -572,45 +571,41 @@
         )
       );
     }
-    function effective() {
-      const own = getText(key);
-      if (own) return own;
-      const shared = getText("fukuii.network.rpc.apis");
-      return shared || DEFAULT_APIS[transport];
-    }
     function commit() {
       const picked = ALL_APIS.map(([n]) => n).filter((n) => boxes[n].checked);
       const joined = picked.join(",");
-      const inherited = (() => {
-        const shared = getText("fukuii.network.rpc.apis");
-        return shared || DEFAULT_APIS[transport];
-      })();
-      if (sameSet(joined, inherited)) reset(key);
+      if (sameSet(joined, inheritedApis(transport))) reset(key);
       else set(key, JSON.stringify(joined));
     }
     wrap._set = () => {
-      const on = new Set(splitApis(effective()));
+      const on = new Set(apisFor(transport));
       for (const [n, cb] of Object.entries(boxes)) cb.checked = on.has(n);
     };
     return bind(key, wrap, "apis");
   }
 
+  // A namespace value as the node reads it: a comma-separated string or a HOCON list, names not case sensitive.
   const splitApis = (s) =>
     String(s || "")
       .toLowerCase()
+      .replace(/[\[\]"]/g, " ")
       .split(/[\s,]+/)
       .filter(Boolean);
   const sameSet = (a, b) => {
-    const x = new Set(splitApis(a)),
-      y = new Set(splitApis(b));
+    const x = new Set(Array.isArray(a) ? a : splitApis(a)),
+      y = new Set(Array.isArray(b) ? b : splitApis(b));
     return x.size === y.size && [...x].every((v) => y.has(v));
   };
 
+  // What a transport inherits when its own key is unset: rpc.apis if that is set (even to ""), else its default.
+  function inheritedApis(transport) {
+    const shared = get("fukuii.network.rpc.apis");
+    return shared === "null" ? splitApis(DEFAULT_APIS[transport]) : splitApis(text(shared));
+  }
+
   function apisFor(transport) {
-    const own = getText(`fukuii.network.rpc.${transport}.apis`);
-    if (own) return splitApis(own);
-    const shared = getText("fukuii.network.rpc.apis");
-    return splitApis(shared || DEFAULT_APIS[transport]);
+    const own = get(`fukuii.network.rpc.${transport}.apis`);
+    return own === "null" ? inheritedApis(transport) : splitApis(text(own));
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -705,10 +700,15 @@
       h("div", { class: "fkc-field-control" }, budget, h("button", { class: "fkc-reset", type: "button", title: "Back to the default", onclick: () => reset("fukuii.db.rocksdb.memory-budget") }, "↺"))
     );
 
-    const historyOptions = () =>
-      isEth()
-        ? [["none", "Keep everything"], ["merge", "From the merge (ETH mainnet, Sepolia)"], ["prague", "From Prague"], ["osaka", "From Osaka"], ["pivot", "From the SNAP pivot"]]
-        : [["none", "Keep everything (recommended on ETC)"], ["spiral", "From Spiral"], ["pivot", "From the SNAP pivot"]];
+    const POINT_LABELS = { merge: "From the merge", prague: "From Prague", osaka: "From Osaka", spiral: "From Spiral" };
+    const historyOptions = () => {
+      const opts = [["none", isEtc() ? "Keep everything (recommended on ETC)" : "Keep everything"]];
+      for (const p of HISTORY_POINTS[state.network] || []) opts.push([p, POINT_LABELS[p] || "From " + p]);
+      opts.push(["pivot", "From the SNAP pivot"]);
+      const cur = getText("fukuii.history.chain");
+      if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur + " (as imported)"]);
+      return opts;
+    };
 
     container.append(
       group(
@@ -992,6 +992,13 @@
     if ("fukuii.sync.snap-sync.storage-scheme" in state.values) info("Changing the storage scheme on an existing datadir needs a fresh sync.");
 
     const hist = getText("fukuii.history.chain");
+    const GETH_ALIASES = { all: "none", postmerge: "merge", postprague: "prague", postosaka: "osaka" };
+    const point = GETH_ALIASES[hist] || hist;
+    if (point && !["none", "pivot"].includes(point) && !/^\d+:0x[0-9a-fA-F]{64}$/.test(point) && !(HISTORY_POINTS[state.network] || []).includes(point))
+      err(`history.chain = "${hist}": ${NETWORKS[state.network].label} names no such point (it has ${(HISTORY_POINTS[state.network] || []).join(", ") || "none"}), so the node refuses to start. Use none, pivot or "<number>:<hash>".`, {
+        label: "Keep everything",
+        apply: () => reset("fukuii.history.chain"),
+      });
     if (hist && hist !== "none") {
       if (isEtc()) warn("History expiry on ETC: there is no era1 archive to restore pruned history from, and a pruned node serves nodes syncing from genesis poorly. A prune is one-way.");
       else info("History expiry is one-way: pruned bodies and receipts come back only by syncing again.");
@@ -1008,10 +1015,23 @@
     if (!getBool("fukuii.network.discovery.discovery-enabled") && !getBool("fukuii.network.peer.node-allowlist.enabled"))
       info("Discovery is off: peers come only from bootstrap nodes, static-nodes.json and peers remembered from earlier runs.");
 
+    const jwtPath = getText("fukuii.network.engine-api.jwt-secret-path");
+    if (getBool("fukuii.network.engine-api.enabled") && jwtPath)
+      warn(`The JWT secret ${jwtPath} must exist before the node starts: a configured path is never created (only the default <datadir>/jwt.hex is). Create it with \`openssl rand -hex 32 | tr -d '\\n' > ${jwtPath} && chmod 600 ${jwtPath}\`, or clear the setting.`, {
+        label: "Use <datadir>/jwt.hex",
+        apply: () => reset("fukuii.network.engine-api.jwt-secret-path"),
+      });
+
     if (state.launcher.target === "docker") {
-      for (const [name, p, on] of listeners.slice(0, 2)) {
+      const dd = getText("fukuii.datadir");
+      if ("fukuii.datadir" in state.values && !dd.startsWith("/"))
+        err(`In Docker the datadir must be an absolute path inside the container (the data volume is mounted there); "${dd}" is not.`, {
+          label: "Use /app/data",
+          apply: () => reset("fukuii.datadir"),
+        });
+      for (const [name, p, on] of listeners.slice(0, 3)) {
         if (on && isLoopback(getText(p + ".interface")))
-          info(`In Docker, ${name} on localhost is reachable only inside the container. To use it from the host, bind 0.0.0.0 and publish the port as 127.0.0.1:<port>.`, {
+          info(`In Docker, ${name} on localhost is reachable only inside the container. To use it from the host, bind 0.0.0.0 and publish the port as 127.0.0.1:<port>${p.endsWith("engine-api") ? " (or run the consensus client in the container's network)" : ""}.`, {
             label: "Bind 0.0.0.0",
             apply: () => {
               state.values[p + ".interface"] = '"0.0.0.0"';
@@ -1134,7 +1154,12 @@
       pub("fukuii.network.rpc.ws.port", getBool("fukuii.network.rpc.ws.enabled") && !isLoopback(getText("fukuii.network.rpc.ws.interface")));
       pub("fukuii.network.engine-api.port", getBool("fukuii.network.engine-api.enabled") && !isLoopback(getText("fukuii.network.engine-api.interface")));
       pub("fukuii.metrics.port", getBool("fukuii.metrics.enabled") && !isLoopback(getText("fukuii.metrics.interface")));
-      const parts = ["docker run -d --name fukuii", ...publish, "-v fukuii-data:/app/data", `-v "$PWD/${f}":/app/conf/node.conf:ro`, "ghcr.io/chippr-robotics/fukuii:latest"];
+      // The data volume goes where the node writes: the configured datadir, else the image's /app/data.
+      const dd = "fukuii.datadir" in state.values ? getText("fukuii.datadir") : "/app/data";
+      const mounts = [`-v fukuii-data:${dd}`, `-v "$PWD/${f}":/app/conf/node.conf:ro`];
+      const jwt = getText("fukuii.network.engine-api.jwt-secret-path");
+      if (getBool("fukuii.network.engine-api.enabled") && jwt) mounts.push(`-v "$PWD/jwt.hex":${jwt}:ro`);
+      const parts = ["docker run -d --name fukuii", ...publish, ...mounts, "ghcr.io/chippr-robotics/fukuii:latest"];
       if (L.heap) parts.push(`-J-Xmx${L.heap}`);
       parts.push("-Dconfig.file=/app/conf/node.conf", "-Dlogback.configurationFile=/app/conf/logback.xml");
       if (L.tui) parts.push("--tui");
@@ -1151,7 +1176,7 @@
     const L = state.launcher;
     const parts = [];
     if (L.target === "docker") {
-      parts.push("# Docker: the image's datadir is /app/data (FUKUII_DATADIR); keep it on a named volume.");
+      parts.push("# Docker: the data volume is mounted at the datadir (the image's is /app/data), so the chain and node key survive the container.");
       parts.push(startCommand("docker"));
       if (L.tui) parts.push("\n# --tui needs a terminal: use `docker run -it` instead of -d.");
     } else {
@@ -1162,10 +1187,27 @@
     }
     if (isEth() && getBool("fukuii.network.engine-api.enabled")) {
       const port = getText("fukuii.network.engine-api.port");
-      const jwt = getText("fukuii.network.engine-api.jwt-secret-path") || "<datadir>/jwt.hex";
+      const own = getText("fukuii.network.engine-api.jwt-secret-path");
+      const net = state.network === "eth" ? "mainnet" : state.network;
+      const cl = (endpoint, jwt) => `lighthouse bn --network ${net} --execution-endpoint ${endpoint} --execution-jwt ${jwt} --checkpoint-sync-url <a checkpoint sync provider>`;
       parts.push("");
+      if (own) {
+        parts.push("# Create the JWT secret first: a configured jwt-secret-path is never created by the node.");
+        parts.push(L.target === "docker" ? "openssl rand -hex 32 | tr -d '\\n' > jwt.hex && chmod 600 jwt.hex" : `openssl rand -hex 32 | tr -d '\\n' > ${own} && chmod 600 ${own}`);
+        parts.push("");
+      }
       parts.push("# Then point the consensus client at the Engine API, e.g. Lighthouse:");
-      parts.push(`lighthouse bn --network ${state.network === "eth" ? "mainnet" : state.network} --execution-endpoint http://127.0.0.1:${port} --execution-jwt ${jwt} --checkpoint-sync-url <a checkpoint sync provider>`);
+      if (L.target === "docker") {
+        const dd = "fukuii.datadir" in state.values ? getText("fukuii.datadir") : "/app/data";
+        if (!own) {
+          parts.push(`# The node creates ${dd}/jwt.hex on its first start; copy it out for a consensus client on the host:`);
+          parts.push(`docker cp fukuii:${dd}/jwt.hex ./jwt.hex`);
+        }
+        if (isLoopback(getText("fukuii.network.engine-api.interface"))) {
+          parts.push("# The Engine API is on the container's loopback: run the consensus client in the container's network namespace");
+          parts.push(`docker run -d --network container:fukuii -v "$PWD/jwt.hex":/jwt.hex:ro sigp/lighthouse ${cl(`http://127.0.0.1:${port}`, "/jwt.hex")}`);
+        } else parts.push(cl(`http://127.0.0.1:${port}`, "./jwt.hex"));
+      } else parts.push(cl(`http://127.0.0.1:${port}`, own || "<datadir>/jwt.hex"));
     }
     return parts.join("\n");
   }
@@ -1200,7 +1242,8 @@
       }
       return d;
     };
-    const path = (k) => stack.concat(k.split(".").map((p) => p.replace(/^"|"$/g, ""))).join(".");
+    // One frame per opened object, whatever its dotted name (`network.rpc {` opens one frame of two segments).
+    const path = (k) => stack.flat().concat(k.split(".").map((p) => p.replace(/^"|"$/g, ""))).join(".");
     for (const raw of src.split(/\r?\n/)) {
       let line = stripComment(raw).trim();
       if (pending) {
@@ -1225,7 +1268,7 @@
       if (!line) continue;
       const open = line.match(/^("?[\w.\-"]+"?)\s*[=:]?\s*\{\s*(.*)$/);
       if (open && !/^[\w.\-"]+\s*[=:]\s*[^{]/.test(line)) {
-        stack.push(...open[1].replace(/"/g, "").split("."));
+        stack.push(open[1].replace(/"/g, "").split("."));
         let rest = open[2].trim();
         // one-line object: a { b = 1 }
         while (rest && rest !== "}") {
@@ -1607,6 +1650,7 @@
     SETTINGS = settings;
     BY_KEY = Object.fromEntries(settings.map((s) => [s.key, s]));
     PRESETS = schema.presets || {};
+    HISTORY_POINTS = schema.historyPoints || {};
     const restored = restore();
     if (restored) state = restored;
     shell();

@@ -8,6 +8,15 @@
   "hoodi": {"fukuii.blockchains.network": "hoodi", "fukuii.mining.protocol": "engine-api", "fukuii.network.engine-api.enabled": "true", "fukuii.network.protocols.eth70": "true", "fukuii.network.protocols.eth71": "true", "fukuii.sync.do-snap-sync": "false", "fukuii.sync.snap-sync.storage-scheme": "path"},
   "plataberget": {"fukuii.blockchains.network": "plataberget", "fukuii.mining.protocol": "engine-api", "fukuii.network.engine-api.enabled": "true", "fukuii.network.protocols.eth70": "true", "fukuii.network.protocols.eth71": "true", "fukuii.sync.do-snap-sync": "false", "fukuii.sync.snap-sync.storage-scheme": "path"}
 },
+"historyPoints": {
+  "etc": ["spiral"],
+  "mordor": ["spiral"],
+  "gorgoroth": [],
+  "eth": ["merge", "osaka", "prague"],
+  "sepolia": ["merge", "osaka", "prague"],
+  "hoodi": ["osaka", "prague"],
+  "plataberget": []
+},
 "settings": [
   {"key":"fukuii.async.ask-timeout","file":"async.conf","line":2,"type":"duration","default":"\"60.seconds\"","doc":""},
   {"key":"fukuii.async.dispatchers.block-forger.executor","file":"async.conf","line":7,"type":"string","default":"fork-join-executor","doc":""},

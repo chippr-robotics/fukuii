@@ -50,6 +50,17 @@ public class ConfigSchema {
       for (var kv : flat.entrySet()) sb.append(i++ == 0 ? "" : ", ").append(q(kv.getKey())).append(": ").append(q(kv.getValue()));
       sb.append(n + 1 < networks.length ? "},\n" : "}\n");
     }
+    // The history-expiry points each chain names (history-cutoffs in conf/base/chains/<network>-chain.conf): the
+    // named values fukuii.history.chain accepts on that chain, besides none, pivot and a custom <number>:<hash>.
+    sb.append("},\n\"historyPoints\": {\n");
+    for (int n = 0; n < networks.length; n++) {
+      Config chain = ConfigFactory.parseFile(new File(base, "chains/" + networks[n] + "-chain.conf"), noIncludes);
+      List<String> points = chain.hasPath("history-cutoffs") ? new ArrayList<>(chain.getObject("history-cutoffs").keySet()) : new ArrayList<>();
+      Collections.sort(points);
+      sb.append("  ").append(q(networks[n])).append(": [");
+      for (int i = 0; i < points.size(); i++) sb.append(i == 0 ? "" : ", ").append(q(points.get(i)));
+      sb.append(n + 1 < networks.length ? "],\n" : "]\n");
+    }
     sb.append("},\n\"settings\": [\n");
     for (int i = 0; i < out.size(); i++) {
       Entry e = out.get(i);
