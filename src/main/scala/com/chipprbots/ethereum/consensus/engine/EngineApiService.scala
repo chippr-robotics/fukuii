@@ -1603,6 +1603,9 @@ class EngineApiService(
       ptx.stx.tx.tx match
         case _: com.chipprbots.ethereum.domain.BlobTransaction =>
           response.blobTxNetworkBytes.contains(ptx.stx.tx.hash.value)
+        // EIP-8141: a frame tx with blob versioned hashes, likewise (buildBlobsBundle covers it); one without is plain.
+        case ft: com.chipprbots.ethereum.domain.FrameTransaction if ft.blobVersionedHashes.nonEmpty =>
+          response.blobTxNetworkBytes.contains(ptx.stx.tx.hash.value)
         case _ => true
     }
     // executableAtParent needs each sender's transactions together and in nonce order (the pool
@@ -2726,16 +2729,22 @@ class EngineApiService(
     import com.chipprbots.ethereum.crypto.KzgCellProofs
     import com.chipprbots.ethereum.transactions.BlobSidecar
     def hex(h: ByteString): String = h.toArray.map("%02x".format(_)).mkString
-    val blobTxHashes = txs.collect {
-      case stx @ SignedTransaction(_: com.chipprbots.ethereum.domain.BlobTransaction, _) => stx.hash
+    // In block order, every tx whose blobs the payload's versioned hashes name: type 3, and a type-6 frame tx with blob
+    // versioned hashes (EIP-8141 "Blob handling"). Each sidecar must be in the network form of its own type.
+    val blobTxHashes: Seq[(com.chipprbots.ethereum.domain.TxHash, Byte)] = txs.collect {
+      case stx @ SignedTransaction(_: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
+        (stx.hash, com.chipprbots.ethereum.domain.Transaction.Type03)
+      case stx @ SignedTransaction(ft: com.chipprbots.ethereum.domain.FrameTransaction, _)
+          if ft.blobVersionedHashes.nonEmpty =>
+        (stx.hash, com.chipprbots.ethereum.domain.FrameTransaction.Type)
     }
     val allBlobs = Seq.newBuilder[ByteString]
     val allCommitments = Seq.newBuilder[ByteString]
     val allProofs = Seq.newBuilder[ByteString]
     val allCellProofsPerBlob = Seq.newBuilder[Seq[ByteString]]
-    blobTxHashes.foreach { h =>
+    blobTxHashes.foreach { (h, txType) =>
       blobTxRawBytes.get(h.value) match
-        case Some(raw) if raw.length > 1 && raw(0) == 0x03 =>
+        case Some(raw) if raw.length > 1 && raw(0) == txType =>
           val parsed =
             try BlobSidecar.fromNetworkForm(raw.toArray)
             catch case e: Exception => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))

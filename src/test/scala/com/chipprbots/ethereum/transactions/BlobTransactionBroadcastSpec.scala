@@ -60,6 +60,22 @@ class BlobTransactionBroadcastSpec
       Some(0x3d)
     )
 
+  /** An EIP-8141 frame transaction (type 6), carrying blobs when `hashes` is non-empty. */
+  private def frame(hashes: List[BlobVersionedHash]): SignedTransaction =
+    SignedTransaction(
+      FrameTransaction(
+        chainId = 0x3d,
+        frameNonce = FrameNonce.Account(0),
+        sender = Address(43),
+        frames = Vector(Frame(Frame.ModeSender, 0, None, 50000, 0, 0, ByteString.empty)),
+        maxFee = BigInt(10).pow(15),
+        maxPriorityFeePerGas = 1,
+        blobVersionedHashes = hashes
+      )
+    )
+
+  private val oneHash = List(BlobVersionedHash(ByteString(0x01.toByte +: Array.fill[Byte](31)(0))))
+
   private def spawnFilter(accept: Boolean) =
     val ptm = createTestProbe[PendingTransactionsManager.Command]()
     val bus = createTestProbe[PeerEventBusActor.Command]()
@@ -135,6 +151,39 @@ class BlobTransactionBroadcastSpec
     ptm.expectNoMessage(500.millis)
   }
 
+  // EIP-8141 "Networking": a frame tx with blob versioned hashes is not broadcast in Transactions either (B-752).
+
+  it should "drop a Transactions message carrying a blob-carrying frame tx, and the peer" taggedAs UnitTest in {
+    val (ptm, dropped, filter) = spawnFilter(accept = true)
+    filter ! SignedTransactionsFilterActor.PeerSignedTransactions(
+      SignedTransactions(Seq(legacy(), frame(oneHash))),
+      PeerId("p4")
+    )
+    dropped.expectMessage(5.seconds, PeerId("p4"))
+    ptm.expectNoMessage(500.millis)
+  }
+
+  it should "keep the peer that sends a frame tx with no blob versioned hashes" taggedAs UnitTest in {
+    val (_, dropped, filter) = spawnFilter(accept = true)
+    filter ! SignedTransactionsFilterActor.PeerSignedTransactions(
+      SignedTransactions(Seq(frame(Nil))),
+      PeerId("p5")
+    )
+    // whether the pool takes it is T088's; the peer is not at fault
+    dropped.expectNoMessage(500.millis)
+  }
+
+  it should "treat every type-3 tx, and only a blob-carrying type 6, as blob-carrying" taggedAs UnitTest in {
+    SignedTransactionsFilterActor.carriesBlobs(blob().tx) shouldBe true
+    SignedTransactionsFilterActor.carriesBlobs(
+      blob().tx.asInstanceOf[BlobTransaction].copy(blobVersionedHashes = Nil)
+    ) shouldBe
+      true
+    SignedTransactionsFilterActor.carriesBlobs(frame(oneHash).tx) shouldBe true
+    SignedTransactionsFilterActor.carriesBlobs(frame(Nil).tx) shouldBe false
+    SignedTransactionsFilterActor.carriesBlobs(legacy().tx) shouldBe false
+  }
+
   "A Transactions message" should "decode a bare blob tx as a blob tx" taggedAs UnitTest in {
     val stx = blob()
     val bytes = SignedTransactionsEnc(SignedTransactions(Seq(stx))).toBytes
@@ -148,6 +197,18 @@ class BlobTransactionBroadcastSpec
       case other                       => fail(s"not a typed encoding: $other")
     val empty = rlp.RLPList()
     val wrapped = rlp.RLPValue(0x03.toByte +: rlp.encode(rlp.RLPList(body, empty, empty, empty)))
+    val message = rlp.encode(rlp.RLPList(wrapped))
+    an[Exception] should be thrownBy message.toSignedTransactions
+  }
+
+  it should "not decode with a network-wrapped blob-carrying frame tx in it" taggedAs UnitTest in {
+    val stx = frame(oneHash)
+    val body = FrameTransaction.payload(stx.tx.asInstanceOf[FrameTransaction])
+    val empty = rlp.RLPList()
+    val wrapped =
+      rlp.RLPValue(
+        FrameTransaction.Type +: rlp.encode(rlp.RLPList(body, rlp.RLPValue(Array[Byte](1)), empty, empty, empty))
+      )
     val message = rlp.encode(rlp.RLPList(wrapped))
     an[Exception] should be thrownBy message.toSignedTransactions
   }
