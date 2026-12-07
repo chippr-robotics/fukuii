@@ -6147,9 +6147,9 @@ already reads byte-exactly, is invalid while off).</p>
 </tr>
 <tr>
 <td>JSON-RPC</td>
-<td>type 6 transaction objects carry <code>sender</code>, <code>maxFee</code>, <code>nonceKeys</code>, <code>frames</code> (no v/r/s); receipts carry <code>payer</code>, <code>frameReceipts</code> and, with blob hashes, <code>blobGasUsed</code>/<code>blobGasPrice</code>; single status as decided below; GraphQL r/s/v read 0</td>
+<td>type 6 transaction objects carry <code>from</code> (the sender), <code>maxFee</code>, <code>nonceKeys</code>, <code>frames</code> (<code>mode</code>, <code>flags</code>, <code>target</code>, <code>executionGas</code>, <code>stateGas</code>, <code>value</code>, <code>data</code>; no v/r/s); receipts carry <code>payer</code>, <code>frameReceipts</code> (<code>status</code>, <code>gasUsed</code>, <code>executionGasUsed</code>, <code>stateGasUsed</code>, <code>logs</code>) and, with blob hashes, <code>blobGasUsed</code>/<code>blobGasPrice</code>; single status as decided below; GraphQL r/s/v read 0</td>
 <td><code>FrameTxRpcJsonSpec</code></td>
-<td>EIP text (field names not yet compared with geth bogota / execution-apis PR-907)</td>
+<td>execution-apis PR-907 at 8e187368 (<code>Transaction8141</code>, <code>Frame</code>, <code>FrameReceipt</code>); <code>maxFeePerGas</code> also carries <code>maxFee</code>, as go-ethereum PR #35810's RPC input names it</td>
 <td>Partial: tracers do not see inside frames (B-733)</td>
 </tr>
 </tbody>
