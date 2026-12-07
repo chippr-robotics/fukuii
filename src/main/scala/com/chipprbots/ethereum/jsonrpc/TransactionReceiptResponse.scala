@@ -58,7 +58,18 @@ case class TransactionReceiptResponse(
     effectiveGasPrice: Option[BigInt] = None,
     blobGasUsed: Option[BigInt] = None,
     blobGasPrice: Option[BigInt] = None,
-    blockTimestamp: Option[BigInt] = None
+    blockTimestamp: Option[BigInt] = None,
+    // EIP-8141 frame transaction (type 0x06) only: who paid, and each frame's result.
+    payer: Option[Address] = None,
+    frameReceipts: Option[Seq[FrameReceiptResponse]] = None
+)
+
+/** One frame's result in a type-0x06 receipt, as `FrameReceipt` carries it. */
+final case class FrameReceiptResponse(
+    status: BigInt,
+    executionGasUsed: BigInt,
+    stateGasUsed: BigInt,
+    logs: Seq[TxLog]
 )
 
 object TransactionReceiptResponse:
@@ -116,7 +127,27 @@ object TransactionReceiptResponse:
 
     val blobGasUsed: Option[BigInt] = stx.tx match
       case blob: BlobTransaction => Some(BigInt(blob.blobVersionedHashes.size) * BigInt(131072))
-      case _                     => None
+      // EIP-8141: a frame transaction carrying blob versioned hashes reports blob gas, as type 3 does.
+      case ft: FrameTransaction if ft.blobVersionedHashes.nonEmpty => Some(FrameTransaction.blobGas(ft))
+      case _                                                       => None
+
+    // Frame logs get the same block-wide log indexes as the flat `logs` (frames' logs concatenated in frame order).
+    val frameReceipts: Option[Seq[FrameReceiptResponse]] = receipt match
+      case fr: FrameTxReceipt =>
+        val offsets = fr.frames.scanLeft(0)(_ + _.logs.size)
+        Some(fr.frames.zipWithIndex.map { case (f, i) =>
+          FrameReceiptResponse(
+            status = BigInt(f.status),
+            executionGasUsed = f.executionGasUsed,
+            stateGasUsed = f.stateGasUsed,
+            logs = txLogs.slice(offsets(i), offsets(i + 1))
+          )
+        })
+      case _ => None
+
+    val payer: Option[Address] = receipt match
+      case fr: FrameTxReceipt => Some(fr.payer)
+      case _                  => None
 
     new TransactionReceiptResponse(
       transactionHash = stx.hash.value,
@@ -143,5 +174,7 @@ object TransactionReceiptResponse:
         )
       ),
       // uint64 bit pattern -> unsigned BigInt; see BlockResponse.scala for the sign-extension bug this avoids.
-      blockTimestamp = Some(blockHeader.unixTimestamp.toUnsignedBigInt)
+      blockTimestamp = Some(blockHeader.unixTimestamp.toUnsignedBigInt),
+      payer = payer,
+      frameReceipts = frameReceipts
     )
