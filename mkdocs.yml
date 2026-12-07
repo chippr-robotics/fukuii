@@ -122,10 +122,6 @@ extra:
 
 extra_css:
   - stylesheets/extra.css
-  - stylesheets/wizard-theme.css
-
-extra_javascript:
-  - tools/wizard-app.js
 
 # Navigation structure
 nav:
@@ -145,6 +141,7 @@ nav:
     - for-node-operators/index.md
     - First Start: runbooks/first-start.md
     - Configuration: runbooks/node-configuration.md
+    - Node Configurator: tools/configurator.md
     - Operating Modes: runbooks/operating-modes.md
     - Security: runbooks/security.md
     - Peering: runbooks/peering.md
@@ -285,4 +282,4 @@ nav:
       - reports/README.md
     - Tools:
       - tools/README.md
-      - Configuration Wizard: tools/configuration-wizard.md
+      - Node Configurator: tools/configurator.md

@@ -34,6 +34,9 @@ on:
       - 'mkdocs.yml'
       - 'requirements-docs.txt'
       - '.github/workflows/gh-pages.yml'
+      # The Node Configurator's schema (docs/tools/configurator-app/schema.json) is generated from these
+      - 'src/main/resources/conf/**'
+      - 'scripts/docs/**'
   workflow_dispatch:
 
 # Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
@@ -73,6 +76,11 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements-docs.txt
+
+      # The Node Configurator offers exactly the settings conf/base defines: a conf change without a regenerated
+      # schema would offer stale defaults or miss a key. Fix: scripts/docs/config-schema.sh, commit schema.json.
+      - name: Check the configurator schema is current
+        run: scripts/docs/config-schema.sh --check
 
       - name: Build documentation
         run: mkdocs build --strict

@@ -4,9 +4,20 @@
 **Estimated Time**: 20-30 minutes  
 **Prerequisites**: Basic understanding of HOCON configuration format
 
+!!! tip "Node Configurator"
+    The **[Node Configurator](../tools/configurator.md)** lists every setting in `conf/base` with its default and
+    documentation, starts from examples (Mordor quick start, ETC full, archive, miner, Sepolia with a consensus
+    client, ETH mainnet, RPC behind a proxy, low-resource host, consortium), checks the result against the node's own
+    start-up rules, and exports a ready-to-run `.conf` with its start command.
+
 ## Overview
 
-This runbook provides comprehensive documentation of Fukuii's configuration system, covering chain configuration files, node configuration files, and command line options for launching nodes. Understanding these configuration options is essential for customizing node behavior for different networks, performance tuning, and operational requirements.
+This runbook documents Fukuii's configuration system: where the defaults live, how a node's configuration is
+assembled, the chain files, the settings operators change most, the launcher's command line, and environment variables.
+
+Every key and default below is the shipped value from `src/main/resources/conf/base/*.conf`. For the complete list,
+with the comment that documents each setting, use the [Node Configurator](../tools/configurator.md) (its "All settings"
+view is generated from those files) or read the files themselves.
 
 ## Table of Contents
 
@@ -22,136 +33,156 @@ This runbook provides comprehensive documentation of Fukuii's configuration syst
 
 ## Configuration System Overview
 
-Fukuii uses the Typesafe Config (HOCON) format for configuration management. The configuration system provides:
+Fukuii uses the Typesafe Config (HOCON) format. The configuration system provides:
 
-- **Layered Configuration**: Base settings, network-specific overrides, and custom configurations
-- **Environment Variable Support**: Override configuration values using environment variables
-- **JVM System Properties**: Set configuration via `-D` flags
-- **Type Safety**: Strongly-typed configuration with validation
-- **Sensible Defaults**: Production-ready defaults that can be customized as needed
+- **Layered configuration**: shipped defaults, a network preset, and your own file on top
+- **Environment variables**: a few defaults read an environment variable when it is set (see
+  [Environment Variables](#environment-variables))
+- **JVM system properties**: any key can be set with `-Dfukuii.<key>=<value>`, which wins over every file
+- **Validation at start-up**: a malformed value, an unknown RPC namespace or an unsafe listener stops the node with
+  an error that names the key
 
 ### Configuration File Locations
 
-**Embedded Configurations** (in JAR/distribution):
+**In the source tree and the JAR** (`src/main/resources/`, on the classpath at runtime):
 ```
-src/main/resources/conf/
-├── base.conf              # Base configuration with all defaults
-├── app.conf               # Application entry point (includes base.conf)
-├── etc.conf               # Ethereum Classic mainnet
-├── eth.conf               # Ethereum mainnet
-├── mordor.conf            # Mordor testnet
-├── testmode.conf          # Test mode configuration
-├── metrics.conf           # Metrics configuration
-└── chains/
-    ├── etc-chain.conf     # ETC chain parameters
-    ├── mordor-chain.conf  # Mordor chain parameters
-    ├── gorgoroth-chain.conf # Gorgoroth (private ETC test net) parameters
-    └── test-chain.conf    # Test/dev chain parameters
+application.conf           # Default entry point: includes conf/base/fukuii.conf, pekko.conf, logging.conf
+logback.xml                # Logging configuration
+conf/
+├── app.conf               # The launcher's entry point (same includes as application.conf)
+├── etc.conf               # Network presets: include application.conf, then set the network
+├── mordor.conf            #   and that network's own overrides
+├── gorgoroth.conf
+├── eth.conf
+├── sepolia.conf
+├── hoodi.conf
+├── plataberget.conf
+├── ephemery.conf
+├── bootnode.conf, hive.conf, testmode.conf, faucet.conf, ...   # special-purpose presets
+├── enterprise-template.conf   # A commented starting point for private networks
+└── base/
+    ├── fukuii.conf        # Node defaults; includes the files below inside fukuii { }
+    ├── network.conf       # P2P, discovery, peers, JSON-RPC, Engine API
+    ├── sync.conf          # SNAP and regular sync
+    ├── db.conf            # RocksDB
+    ├── mining.conf, pow.conf, txpool.conf, pruning.conf, history.conf, state.conf, vm.conf,
+    ├── metrics.conf, tls.conf, tui.conf, keystore.conf, filter.conf, async.conf, ...
+    ├── blockchains.conf   # Selects the chain; includes chains/<chain>-chain.conf
+    ├── logging.conf       # Log level, directory, JSON output
+    ├── pekko.conf         # Actor system
+    └── chains/
+        ├── etc-chain.conf, mordor-chain.conf, gorgoroth-chain.conf, test-chain.conf
+        ├── eth-chain.conf, sepolia-chain.conf, hoodi-chain.conf, plataberget-chain.conf, hive-chain.conf
+        └── *-genesis.json # Genesis files of the chains that are not built in
 ```
 
-**Runtime Configurations**:
+**In a release distribution**:
 ```
-<distribution>/conf/
-├── app.conf               # Copied from embedded configs
-├── logback.xml            # Logging configuration
-└── <custom>.conf          # Your custom configuration files
+<distribution>/
+├── bin/fukuii             # Launcher; passes -Dconfig.file=conf/app.conf and -Dlogback.configurationFile
+└── conf/                  # A copy of src/main/resources/conf (app.conf, presets, base/, base/chains/)
+    ├── application.ini    # Default JVM options of the launcher (heap, GC)
+    └── logback.xml
 ```
+
+Do not edit `conf/base/*`; override in your own file or with `-D`.
 
 ## Configuration File Hierarchy
 
-Fukuii loads configuration in the following order (later sources override earlier ones):
+Later sources override earlier ones:
 
-1. **base.conf** - Core defaults for all configurations
-2. **Network-specific config** (e.g., etc.conf, mordor.conf) - Includes app.conf and sets network
-3. **app.conf** - Application configuration (includes base.conf)
-4. **Custom config** - Specified via `-Dconfig.file=<path>`
-5. **Environment variables** - Override specific settings
-6. **JVM system properties** - Highest priority overrides
+1. **`conf/base/*.conf`** — every default, pulled in by `application.conf` / `conf/app.conf`
+2. **Network preset** (`conf/<network>.conf`) — includes `application.conf`, sets `fukuii.blockchains.network` and
+   the network's own overrides (the ETH-family presets turn the Engine API on and SNAP off, for example)
+3. **Your file** — the file named by `-Dconfig.file`, when it includes a preset and sets keys after it
+4. **JVM system properties** — `-Dfukuii.<key>=<value>`, highest priority
+
+Environment variables are not a separate layer: a default reads one only where the shipped file says so
+(`datadir = ${?FUKUII_DATADIR}`, for example), and a value your file sets wins over it.
 
 ### Example Configuration Chain
 
 When starting with `./bin/fukuii etc`:
 
 ```
-base.conf (defaults)
+conf/etc.conf                       the launcher selects it for the `etc` argument
+  └─ include application.conf
+       └─ conf/base/fukuii.conf     defaults
+            └─ blockchains.conf     includes chains/etc-chain.conf (fork blocks, bootnodes, ...)
+  └─ fukuii.blockchains.network = "etc"
   ↓
-app.conf (includes base.conf)
+-D system properties                override anything above
+```
+
+When starting with `./bin/fukuii -Dconfig.file=/path/my.conf` (no network argument):
+
+```
+/path/my.conf
+  └─ include classpath("conf/etc.conf")   the preset, as above
+  └─ fukuii { ... }                        your settings
   ↓
-etc.conf (includes app.conf, sets network="etc")
-  ↓
-etc-chain.conf (loaded automatically for "etc" network)
-  ↓
-Custom config (if specified with -Dconfig.file)
-  ↓
-Environment variables
-  ↓
-JVM system properties
+-D system properties
 ```
 
 ## Chain Configuration Files
 
-Chain configuration files define blockchain-specific parameters such as fork block numbers, network IDs, consensus rules, and bootstrap nodes. These files are located in `src/main/resources/conf/chains/`.
+Chain configuration files define the consensus parameters of a chain: network and chain id, fork activation blocks
+(or timestamps on ETH-family chains), monetary policy, genesis and bootstrap nodes. They are in
+`conf/base/chains/` and are loaded under `fukuii.blockchains.<chain>`. They are consensus data: a wrong value forks
+your node off the network. For a private chain, write your own file and point `fukuii.blockchains.custom-chains-dir`
+at its directory (see [Custom Networks](custom-networks.md)) instead of editing a shipped one.
 
 ### Available Chain Configurations
 
 | Chain File | Network | Network ID | Chain ID |
 |------------|---------|------------|----------|
 | `etc-chain.conf` | Ethereum Classic | 1 | 0x3d (61) |
-| `mordor-chain.conf` | Mordor Testnet | 7 | 0x3f (63) |
-| `gorgoroth-chain.conf` | Gorgoroth (private ETC test net) | 7 | 0x3f (63) |
-| `test-chain.conf` | Test/Dev | Varies | Varies |
+| `mordor-chain.conf` | Mordor (ETC testnet) | 7 | 0x3f (63) |
+| `gorgoroth-chain.conf` | Gorgoroth (private ETC test network) | 7 | 0x3f (63) |
+| `eth-chain.conf` | Ethereum | 1 | 0x01 (1) |
+| `sepolia-chain.conf` | Sepolia (ETH testnet) | 11155111 | 0xaa36a7 (11155111) |
+| `hoodi-chain.conf` | Hoodi (ETH testnet) | 560048 | 0x88bb0 (560048) |
+| `plataberget-chain.conf` | Platåberget (Glamsterdam testnet) | 7091047534 | 0x1a6a8cc6e (7091047534) |
+| `test-chain.conf` | Test mode | 1 | 0x3d (61) |
+
+Ephemery's chain is resolved at start-up from its current iteration ([Ephemery](ephemery.md)).
 
 ### Chain Configuration Parameters
+
+The examples are from `etc-chain.conf`.
 
 #### Network Identity
 ```hocon
 {
   # Network identifier for peer discovery and handshaking
   network-id = 1
-  
+
   # Chain ID used for transaction signing (EIP-155)
   chain-id = "0x3d"
-  
-  # Supported Ethereum protocol capabilities
-  capabilities = ["eth/63", "eth/64", "eth/65", "eth/66", "eth/67", "eth/68"]
 }
 ```
 
+ETH-family chain files also set `network-type = "eth"`. The wire protocols a node offers are not chain parameters:
+they are `fukuii.network.protocols` in `network.conf` (`eth68`, `eth69` and `snap1` on by default; `eth70`, `eth71`,
+`eth72` and `snap2` opt-in; the ETH-family presets turn on `eth70` and `eth71`).
+
 #### Hard Fork Block Numbers
 
-Chain configs define when specific protocol upgrades activate:
+ETC chain files activate forks by block number:
 
 ```hocon
 {
-  # Frontier (genesis)
   frontier-block-number = "0"
-  
-  # Homestead fork
   homestead-block-number = "1150000"
-  
-  # EIP-150 (Gas cost changes)
-  eip150-block-number = "2500000"
-  
-  # EIP-155 (Replay protection)
-  eip155-block-number = "3000000"
-  
-  # Atlantis (ETC-specific, includes Byzantium changes)
-  atlantis-block-number = "8772000"
-  
-  # Agharta (ETC-specific, includes Constantinople + Petersburg)
-  agharta-block-number = "9573000"
-  
-  # Phoenix (ETC-specific, includes Istanbul changes)
-  phoenix-block-number = "10500839"
-  
-  # Magneto (ETC-specific)
-  magneto-block-number = "13189133"
-  
-  # Mystique (ETC-specific, EIP-3529)
-  mystique-block-number = "14525000"
-  
-  # Spiral (ETC-specific, EIP-3855, EIP-3651, EIP-3860)
-  spiral-block-number = "19250000"
+  eip150-block-number = "2500000"   # gas cost changes
+  eip155-block-number = "3000000"   # replay protection
+  atlantis-block-number = "8772000" # ETC's Byzantium
+  agharta-block-number = "9573000"  # Constantinople + Petersburg
+  phoenix-block-number = "10500839" # Istanbul
+  ecip1099-block-number = "11700000" # Thanos: Ethash epoch length doubled
+  magneto-block-number = "13189133" # Berlin
+  mystique-block-number = "14525000" # London without EIP-1559 (EIP-3529)
+  spiral-block-number = "19250000"  # Shanghai subset (EIP-3855, EIP-3651, EIP-3860)
 
   # The forks after Spiral (spec 032: bastion, olympia-zero, frames; each <name>-block-number or <name>-timestamp)
   # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
@@ -159,23 +190,21 @@ Chain configs define when specific protocol upgrades activate:
 }
 ```
 
+Ethereum's forks (`byzantium-block-number`, …) are set to `"1000000000000000000"` (never) in the ETC files. The
+ETH-family files activate post-merge forks by timestamp (`shanghai-timestamp`, `cancun-timestamp`, …).
+
 #### Consensus and Mining Parameters
 
 ```hocon
 {
-  # Monetary policy (ECIP-1017 for ETC)
+  # Monetary policy (ECIP-1017)
   monetary-policy {
-    # Initial block reward (5 ETC)
-    first-era-block-reward = "5000000000000000000"
-    
-    # Era duration in blocks
-    era-duration = 5000000
-    
-    # Reward reduction rate per era (20%)
-    reward-reduction-rate = 0.2
+    first-era-block-reward = "5000000000000000000"   # 5 ETC
+    era-duration = 5000000                           # blocks per era
+    reward-reduction-rate = 0.2                      # 20% less each era
   }
-  
-  # Difficulty bomb configuration
+
+  # Difficulty bomb (ECIP-1010, then removed by ECIP-1041)
   difficulty-bomb-pause-block-number = "3000000"
   difficulty-bomb-continue-block-number = "5000000"
   difficulty-bomb-removal-block-number = "5900000"
@@ -184,21 +213,24 @@ Chain configs define when specific protocol upgrades activate:
 
 #### Bootstrap Nodes
 
-Chain configs include a list of bootstrap nodes for peer discovery:
+Chain files list the bootstrap nodes discovery starts from:
 
 ```hocon
 {
   bootstrap-nodes = [
-    "enode://158ac5a4817265d0d8b977660b3dbe9abee5694ed212f7091cbf784ddf47623ed015e1cb54594d10c1c46118747ddabe86ebf569cf24ae91f2daa0f1adaae390@159.203.56.33:30303",
-    "enode://942bf2f0754972391467765be1d98206926fc8ad0be8a49cd65e1730420c37fa63355bddb0ae5faa1d3505a2edcf8fad1cf00f3c179e244f047ec3a3ba5dacd7@176.9.51.216:30355",
-    # ... more bootstrap nodes
+    "enode://<128 hex characters of node id>@<ip>:<port>",
+    # ...
   ]
 }
 ```
 
+`fukuii.network.discovery.use-bootstrap-nodes = false` turns them off (the `enterprise` launcher modifier does so
+unless your file sets the key).
+
 ## Node Configuration Files
 
-Node configuration files control the operational behavior of the Fukuii client, including networking, storage, RPC endpoints, mining, and synchronization settings.
+Node configuration controls how the client runs: storage, networking, RPC, mining and sync. The blocks below show
+the shipped defaults; set only what you change.
 
 ### Key Configuration Sections
 
@@ -206,13 +238,16 @@ Node configuration files control the operational behavior of the Fukuii client, 
 
 ```hocon
 fukuii {
-  # Base directory for all node data
+  # Base directory for all node data; FUKUII_DATADIR overrides it when set (the Docker images set /app/data)
   datadir = ${user.home}"/.fukuii/"${fukuii.blockchains.network}
-  
-  # Node private key location
+
+  # Temporary files (SNAP sync, RocksDB JNI extraction); the JVM's java.io.tmpdir is pointed here too
+  tmpdir = ${fukuii.datadir}"/tmp"
+
+  # Node private key
   node-key-file = ${fukuii.datadir}"/node.key"
-  
-  # Keystore directory for account keys
+
+  # Keystore for account keys
   keyStore {
     keystore-dir = ${fukuii.datadir}"/keystore"
     minimal-passphrase-length = 7
@@ -230,31 +265,30 @@ For ETC mainnet, the default data directory is `~/.fukuii/etc/`.
 fukuii {
   network {
     server-address {
-      # Listening interface for P2P connections
-      interface = "0.0.0.0"
-      
-      # P2P port
+      # Listening interface; "::" is dual-stack (IPv4 + IPv6)
+      interface = "::"
+
+      # P2P port (TCP)
       port = 30303
+
+      # Address advertised in the enode; null = detected at start-up
+      advertised-address = null
     }
-    
-    # Enable UPnP port forwarding
+
+    # Ask the router to forward the port over UPnP
     automatic-port-forwarding = true
-    
+
     discovery {
-      # Enable peer discovery
       discovery-enabled = true
-      
-      # Discovery protocol interface
-      interface = "0.0.0.0"
-      
+      interface = "::"
+
       # Discovery port (UDP)
       port = 30303
-      
-      # Reuse previously known nodes on restart
+
+      # Use the bootstrap nodes and the nodes remembered from earlier runs as peer candidates
       reuse-known-nodes = true
-      
-      # Discovery scan interval
-      scan-interval = 1.minutes
+
+      scan-interval = 2.minutes
     }
   }
 }
@@ -305,22 +339,22 @@ fukuii enterprise gorgoroth
 fukuii {
   network {
     peer {
-      # Minimum outgoing peer connections
       min-outgoing-peers = 20
-      
-      # Maximum outgoing peer connections
       max-outgoing-peers = 50
-      
-      # Maximum incoming peer connections
+      # Keep at least min-outgoing-peers, so total(max-in) >= total(min-out) across the network
       max-incoming-peers = 30
-      
-      # Connection retry configuration
-      connect-retry-delay = 5.seconds
-      connect-max-retries = 1
-      
-      # Timeouts
-      wait-for-hello-timeout = 3.seconds
-      wait-for-status-timeout = 30.seconds
+
+      connect-retry-delay = 15 seconds
+      connect-max-retries = 2
+
+      wait-for-hello-timeout = 5 seconds
+      wait-for-status-timeout = 30 seconds
+
+      # IP literals refused from the start (admin_blockIP adds to the list at runtime)
+      blocked-ips = []
+
+      # Consortium membership: only listed node ids may connect (see the Peering runbook)
+      node-allowlist.enabled = false
     }
   }
 }
@@ -334,31 +368,41 @@ fukuii {
   network {
     rpc {
       http {
-        # Enable HTTP RPC endpoint
         enabled = true
-        
-        # RPC mode: "http" or "https"
-        mode = "http"
-        
-        # Listening interface (use "localhost" for security)
+
+        # Loopback by default. A non-loopback interface needs tls.enabled = true or allow-insecure-bind = true,
+        # or the node refuses to start (spec 030). FUKUII_RPC_INTERFACE overrides the default when set.
         interface = "localhost"
-        
-        # RPC port
+        allow-insecure-bind = false
+
         port = 8546
-        
-        # CORS configuration
+
+        # TLS on this port: a profile under fukuii.tls.profiles (see TLS Operations)
+        tls {
+          enabled = false
+          profile = null
+          client-auth = "none"
+        }
+
         cors-allowed-origins = []
-        
-        # Rate limiting
+
         rate-limit {
           enabled = false
           min-request-interval = 10.seconds
         }
       }
-      
-      # Enabled RPC namespaces for every transport that has no `apis` key of its own (see "RPC namespaces" below).
-      # Not set in the shipped config: HTTP and WebSocket then serve "eth,net,web3,fukuii".
-      apis = "eth,web3,net,fukuii,txpool"
+
+      ws {
+        enabled = false
+        interface = "localhost"
+        port = 8552
+      }
+
+      # GraphQL at POST /graphql on the HTTP port
+      graphql.enabled = true
+
+      # Namespaces: not set in the shipped config; see "RPC namespaces" below
+      # apis = "eth,net,web3,fukuii"
     }
   }
 }
@@ -421,10 +465,9 @@ fukuii {
   network {
     rpc {
       ipc {
-        # Enable IPC endpoint
         enabled = false
-        
-        # IPC socket file location
+
+        # IPC socket file location (owner read/write only)
         socket-file = ${fukuii.datadir}"/fukuii.ipc"
       }
     }
@@ -461,78 +504,96 @@ configured path. Use an absolute path when the secret must be shared or must not
 ```hocon
 fukuii {
   db {
-    # Data source: "rocksdb"
     data-source = "rocksdb"
-    
+
     rocksdb {
-      # Database path
-      path = ${fukuii.datadir}"/rocksdb"
-      
-      # Create if missing
+      path = ${fukuii.datadir}"/rocksdb/"
       create-if-missing = true
-      
-      # Paranoid checks
       paranoid-checks = true
-      
-      # Block cache size (in bytes)
-      block-cache-size = 33554432
+
+      # Off-heap block cache, in bytes (512 MiB). Ignored when memory-budget is set.
+      block-cache-size = 536870912
+
+      # One number for blocks + memtables, in bytes. Unset by default; set it instead of the two above.
+      # memory-budget = 2147483648
+
+      # Compaction threads
+      max-threads = 4
     }
   }
 }
 ```
 
+Process memory is roughly `-Xmx` + `MaxDirectMemorySize` (512 MiB in the launcher) + ~0.3 GiB + the RocksDB caches.
+`conf/base/db.conf` sizes a 16 GiB ETH-mainnet host at `-Xmx8g` and `memory-budget = 2147483648`.
+
 #### Mining Configuration
+
+ETC (proof of work) only; ETH-family chains produce blocks through the consensus client.
 
 ```hocon
 fukuii {
   mining {
-    # Miner coinbase address
+    # Enable the Ethash miner and eth_getWork for external miners
+    mining-enabled = false
+
+    # Reward address (20 bytes hex, with or without 0x). The default is a placeholder: set it.
     coinbase = "0011223344556677889900112233445566778899"
-    
+
     # Extra data in mined blocks
     header-extra-data = "fukuii"
-    
-    # Mining protocol: "pow", "mocked", "restricted-pow"
-    protocol = pow
-    
-    # Enable mining on this node
-    mining-enabled = false
-    
-    # Number of parallel mining threads
-    num-threads = 1
+
+    # "pow" (Ethash), "mocked", "restricted-pow"; the ETH-family presets set "engine-api"
+    protocol = "pow"
+
+    # Gas limit the miner moves toward
+    gas-limit-target = 60000000
+
+    # HTTP endpoints posted every new work package (core-geth --miner.notify)
+    notify-urls = []
+  }
+
+  pow {
+    # Ethash DAG location
+    ethash-dir = ${user.home}"/.ethash"
   }
 }
 ```
+
+The [Mining Operations](mining-operations.md) runbook covers external miners and the `miner` RPC namespace.
 
 #### Sync and Blockchain
 
 ```hocon
 fukuii {
   sync {
-    # Initial sync: SNAP when true, otherwise import every block from genesis
-    # (fast sync was removed; do-fast-sync is ignored with a warning)
+    # SNAP sync when true; otherwise import every block from genesis
+    # (fast sync was removed; do-fast-sync is ignored with a warning). The ETH-family presets set false:
+    # those chains follow the consensus client.
     do-snap-sync = true
-    
+
     # How often to refresh the list of peers to sync from
-    peers-scan-interval = 3.seconds
-    
-    # Block resolving properties
-    block-headers-per-request = 128
+    peers-scan-interval = 5.seconds
+
+    # Per-request batch sizes
+    block-headers-per-request = 1024
     block-bodies-per-request = 128
-    
+
     # SNAP pivot: this many blocks behind the network head
     snap-sync.pivot-block-offset = 64
   }
-  
-  blockchain {
-    # Custom genesis file (null = use default)
-    custom-genesis-file = null
-    
-    # Checkpoint configuration
-    checkpoint-interval = 1000
-  }
+
+  # State pruning: basic (default), archive, inmemory. Changing it needs a fresh database.
+  pruning.mode = "basic"
+
+  # History expiry: which bodies and receipts to keep ("none" keeps everything). A prune is one-way.
+  history.chain = "none"
 }
 ```
+
+A custom genesis is a chain parameter, not a node one: `custom-genesis-file` in the chain file
+([Custom Networks](custom-networks.md)). Checkpoint-based rapid sync is configured with `fukuii.sync.checkpoint-sync-*`
+([Checkpoint Service](checkpoint-service.md)).
 
 #### Test Mode
 
@@ -551,29 +612,39 @@ Fukuii provides several command line options for launching the node with differe
 
 **Syntax**:
 ```bash
-./bin/fukuii [network] [options]
+./bin/fukuii [public|enterprise] [network] [options]
 ```
 
-**Network Options** (positional argument):
+**Networks** (positional argument; each selects `conf/<network>.conf`):
 
 | Network | Description |
 |---------|-------------|
-| `etc` | Ethereum Classic mainnet (default if no argument) |
-| `eth` | Ethereum mainnet |
-| `mordor` | Mordor testnet (ETC testnet) |
-| `testnet-internal` | Internal test network |
-| (none) | Defaults to ETC mainnet |
+| `etc` | Ethereum Classic mainnet (the default with no argument) |
+| `mordor` | Mordor, the ETC testnet |
+| `gorgoroth` | Gorgoroth, the private ETC test network |
+| `eth` | Ethereum mainnet (needs a consensus client) |
+| `sepolia` | Sepolia, ETH testnet (needs a consensus client) |
+| `hoodi` | Hoodi, ETH testnet (needs a consensus client) |
+| `plataberget` | Platåberget, the public Glamsterdam testnet (needs a consensus client) |
+| `ephemery` | Ephemery, ETH testnet that resets every 28 days ([Ephemery](ephemery.md)) |
+| `bootnode` | A discovery-only bootnode |
+
+**Modifiers**: `public` turns discovery and the bootstrap nodes on; `enterprise` turns public discovery and UPnP off
+and uses only `static-nodes.json` unless your config sets `use-bootstrap-nodes` (see
+[Enterprise Deployment](enterprise-deployment.md)).
+
+**Options**: `--tui` starts the terminal dashboard; `--help` lists commands.
 
 **Examples**:
 ```bash
 # Start ETC mainnet node
 ./bin/fukuii etc
 
-# Start Ethereum mainnet node
-./bin/fukuii eth
+# Start Mordor testnet node with the terminal UI
+./bin/fukuii mordor --tui
 
-# Start Mordor testnet node
-./bin/fukuii mordor
+# Start Sepolia (then point a consensus client at localhost:8551)
+./bin/fukuii sepolia
 
 # Default (ETC mainnet)
 ./bin/fukuii
@@ -581,56 +652,31 @@ Fukuii provides several command line options for launching the node with differe
 
 ### Custom Configuration Files
 
-You can specify a custom configuration file using either the `--config` flag or the `-Dconfig.file` JVM system property:
+Point the launcher at your file with the `-Dconfig.file` JVM system property, and give **no network argument**:
 
-**Using --config flag** (recommended):
-```bash
-# Absolute path
-./bin/fukuii --config /path/to/custom.conf
-
-# Relative path
-./bin/fukuii --config ./conf/mining-node.conf
-
-# With equals sign
-./bin/fukuii --config=./conf/archive-node.conf
-```
-
-**Using -D flag** (JVM system property):
 ```bash
 ./bin/fukuii -Dconfig.file=/path/to/custom.conf
 ```
 
-**Examples with network names**:
-```bash
-# Custom config for mining on ETC
-./bin/fukuii etc --config ./conf/mining.conf
+With a network argument (`./bin/fukuii etc -Dconfig.file=…`) the launcher selects that network's own
+`conf/<network>.conf` (beside your file, under `conf/` in the working directory, or from the classpath) and your
+file is not loaded. Choose the network inside the file instead, by including its preset.
 
-# Custom config for archive node
-./bin/fukuii --config /path/to/archive-node.conf
-```
+**⚠️ Important: a custom file must include a network preset**
 
-**⚠️ Important: Custom Configuration File Requirements**
-
-Custom configuration files **must** include the base configuration at the top of the file:
+`-Dconfig.file` replaces the launcher's `conf/app.conf`, so the file has to pull the defaults in itself. Include the
+preset of the network you run, from the classpath, so the include works wherever the file lives:
 
 ```hocon
-# At the top of your custom config file
-include "app.conf"
+# The network preset: conf/base defaults plus that network's settings
+include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget
 
-# Then add your custom settings
+# Then only the settings you change
 fukuii {
-  blockchains {
-    network = "etc"  # or "mordor", "eth", etc.
-  }
-  
-  # Your custom overrides here
-  network {
-    rpc {
-      http {
-        interface = "0.0.0.0"
-        port = 8545
-      }
-    }
+  network.rpc.http {
+    interface = "0.0.0.0"
+    allow-insecure-bind = true   # plaintext off loopback: only behind a TLS-terminating proxy (spec 030)
+    port = 8545
   }
 }
 ```
@@ -639,37 +685,29 @@ fukuii {
 
 Create a file `mining-node.conf`:
 ```hocon
-# Include base configuration (required)
-include "app.conf"
+include classpath("conf/etc.conf")
 
-# Override settings for mining
 fukuii {
-  blockchains {
-    network = "etc"
-  }
-  
-  # Enable mining
   mining {
-    enabled = true
+    mining-enabled = true
     coinbase = "0x1234567890123456789012345678901234567890"
-    mining-threads = 4
   }
-  
-  # Increase memory for mining
-  blockchain {
-    cache-size = 4096
-  }
+
+  # Mining control over HTTP (miner_start, miner_stop, miner_setEtherbase)
+  network.rpc.http.apis = "eth,net,web3,fukuii,miner"
 }
 ```
 
 Then start with:
 ```bash
-./bin/fukuii --config mining-node.conf
+./bin/fukuii -J-Xmx4g -Dconfig.file=/path/to/mining-node.conf
 ```
+
+The [Node Configurator](../tools/configurator.md) writes files in this form.
 
 ### Java System Properties
 
-You can override any configuration value using JVM system properties with the `-D` flag:
+You can override any configuration value with a JVM system property:
 
 **Override Specific Values**:
 ```bash
@@ -679,17 +717,20 @@ You can override any configuration value using JVM system properties with the `-
 # Change data directory
 ./bin/fukuii -Dfukuii.datadir=/data/fukuii-etc etc
 
-# Enable test mode
-./bin/fukuii -Dfukuii.testmode=true testnet-internal
+# Change P2P and discovery ports
+./bin/fukuii -Dfukuii.network.server-address.port=30304 -Dfukuii.network.discovery.port=30304 etc
 
-# Change P2P port
-./bin/fukuii -Dfukuii.network.server-address.port=30303 etc
+# Raise the log level
+./bin/fukuii -Dlogging.logs-level=INFO etc
 ```
+
+A property overrides the network preset too, so it works with or without a network argument.
 
 **Multiple Overrides**:
 ```bash
 ./bin/fukuii \
   -Dfukuii.network.rpc.http.interface=0.0.0.0 \
+  -Dfukuii.network.rpc.http.allow-insecure-bind=true \
   -Dfukuii.network.rpc.http.port=8545 \
   -Dfukuii.datadir=/custom/data \
   etc
@@ -697,7 +738,8 @@ You can override any configuration value using JVM system properties with the `-
 
 ### JVM Options
 
-Control JVM behavior using options in `.jvmopts` file or via command line:
+The launcher's defaults are in `conf/application.ini` (3 GiB heap, G1, a 512 MiB direct-memory cap, heap dump and
+exit on out-of-memory). Pass more with `-J` (or `JAVA_OPTS`); a later option wins:
 
 ```bash
 # Set heap size
@@ -705,10 +747,10 @@ Control JVM behavior using options in `.jvmopts` file or via command line:
 
 # Enable GC logging
 ./bin/fukuii -J-Xlog:gc:file=gc.log etc
-
-# Set custom tmp directory
-./bin/fukuii -J-Djava.io.tmpdir=/data/tmp etc
 ```
+
+Temporary files go to `fukuii.tmpdir` (`<datadir>/tmp`): the node points `java.io.tmpdir` there at start-up, so set
+`-Dfukuii.tmpdir=/data/tmp` rather than `-Djava.io.tmpdir`.
 
 ### CLI Subcommands
 
@@ -776,15 +818,14 @@ Example:
 ./bin/fukuii cli generate-allocs --key 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0 --balance 1000000000000000000000
 ```
 
-### Other Launch Modes
-
-The `App.scala` entry point supports additional modes. For a complete list of available commands, use:
-
+**State Fault Injection** (test nodes only, node stopped):
 ```bash
-./bin/fukuii --help
+./bin/fukuii cli state-fault-inject --help
 ```
 
-Available launch modes include:
+### Other Launch Modes
+
+For the complete list, use `./bin/fukuii --help`.
 
 **Start Node (Default)**:
 ```bash
@@ -792,19 +833,11 @@ Available launch modes include:
 # Or explicitly:
 ./bin/fukuii fukuii [network]
 ```
-Networks: `etc`, `eth`, `mordor`, `testnet-internal`
-
-**CLI Utilities**:
-```bash
-./bin/fukuii cli [subcommand]
-```
-See the [CLI Subcommands](#cli-subcommands) section above for details.
 
 **Key Management Tool**:
 ```bash
 ./bin/fukuii keytool
 ```
-Interactive tool for managing keystores and keys.
 
 **Bootstrap Database Download**:
 ```bash
@@ -812,90 +845,91 @@ Interactive tool for managing keystores and keys.
 ```
 Downloads and extracts blockchain bootstrap data to speed up initial sync.
 
-**Faucet Server**:
+**Faucet Server** (testnets):
 ```bash
 ./bin/fukuii faucet
 ```
-Runs a faucet service for testnet token distribution.
+Serves `faucet_sendFunds` and `faucet_status` over JSON-RPC (`conf/faucet.conf`).
 
-**CLI Utilities**:
+**Chain Export and Import** (node stopped):
 ```bash
-./bin/fukuii cli --help
-./bin/fukuii cli generate-key-pairs
-./bin/fukuii cli generate-key-pairs 5
+./bin/fukuii mordor export mordor.rlp.gz 0 100000   # go-ethereum chain format; .gz is gzipped
+./bin/fukuii mordor import mordor.rlp.gz            # validates and executes every block
 ```
-Command-line utilities for key generation, address derivation, and more.
-Use `--help` to see all available subcommands.
-
-For RPC-based key generation, see `personal_newAccount` endpoint.
 
 **Signature Validator**:
 ```bash
-./bin/fukuii signature-validator
+./bin/fukuii signature-validator <public-key> <signature> <message-hash>
 ```
-Tool for validating cryptographic signatures.
+Checks an ECDSA signature against a public key and message hash.
+
+For RPC-based key generation, see the `personal_newAccount` method.
 
 ## Environment Variables
 
-While Fukuii primarily uses configuration files and JVM properties, you can set environment variables that are referenced in configuration files:
+A few shipped defaults read an environment variable when it is set. A value in your file or a `-D` property wins.
 
-**Data Directory**:
+| Variable | Sets | Notes |
+|----------|------|-------|
+| `FUKUII_DATADIR` | `fukuii.datadir` | The Docker images set `/app/data` |
+| `FUKUII_RPC_INTERFACE` | `fukuii.network.rpc.http.interface`, `ws.interface` | e.g. `0.0.0.0` in a container; still needs TLS or `allow-insecure-bind` |
+| `FUKUII_BLS12381_BACKEND` | `fukuii.vm.bls12-381-backend` | `auto`, `eth-pairings` or `blst` |
+| `FUKUII_CONF_DIR` | where the launcher looks for `<network>.conf` | Used with a network argument |
+| `PEKKO_LOGLEVEL` | `pekko.loglevel` | Actor-system log level |
+| `FUKUII_TUI_GLYPHS`, `FUKUII_TUI_READ_ONLY`, `FUKUII_TUI_NO_SPLASH`, `NO_COLOR` | terminal UI | See `conf/base/tui.conf` |
+| `JAVA_OPTS` | JVM options | Added to the launcher's `conf/application.ini` |
+
 ```bash
 export FUKUII_DATADIR=/data/fukuii-etc
-./bin/fukuii -Dfukuii.datadir=$FUKUII_DATADIR etc
+./bin/fukuii etc
 ```
 
-**Test Mode**:
-```bash
-export FUKUII_TESTMODE=true
-./bin/fukuii -Dfukuii.testmode=$FUKUII_TESTMODE testnet-internal
-```
-
-**User Home** (automatically used):
-```bash
-# Fukuii respects ${user.home} in config paths
-# Default datadir: ${user.home}/.fukuii/<network>
-```
+Any other key is set with `-Dfukuii.<key>=<value>`, or with an environment variable through a file of your own
+(`datadir = ${?MY_DATADIR}`).
 
 ## Common Configuration Examples
 
+The [Node Configurator](../tools/configurator.md) has nine tunable examples (Mordor quick start, ETC full node, ETC
+archive, ETC solo miner, Sepolia with a consensus client, Ethereum mainnet, RPC behind a reverse proxy, low-resource
+host, private network) and checks the result before you export it. The examples below are minimal files of the same
+form: a preset, then the changes. Start each with `./bin/fukuii -Dconfig.file=/path/to/file.conf`.
+
 ### Example 1: Custom Data Directory
 
-Create a custom configuration file `custom-datadir.conf`:
-
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   datadir = "/data/fukuii-etc"
 }
 ```
 
-Launch:
-```bash
-./bin/fukuii -Dconfig.file=/path/to/custom-datadir.conf etc
-```
-
 ### Example 2: Expose RPC to Network
 
-⚠️ **Security Warning**: Only expose RPC on trusted networks with proper firewall rules.
+⚠️ **Security Warning**: plaintext JSON-RPC off loopback is for a TLS-terminating proxy on a private network. To
+serve clients directly, turn TLS on instead (`network.rpc.http.tls`, see [TLS Operations](tls-operations.md)).
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   network {
     rpc {
       http {
         interface = "0.0.0.0"
+        # Required off loopback without TLS: the node refuses to start otherwise (spec 030)
+        allow-insecure-bind = true
         port = 8545
-        
-        # Enable rate limiting for external access
+
+        # Read-only namespaces for an endpoint others reach
+        apis = "eth,net,web3"
+
+        # Per-IP rate limit
         rate-limit {
           enabled = true
           min-request-interval = 1.second
         }
-        
+
         # Restrict CORS origins
         cors-allowed-origins = ["https://mydapp.example.com"]
       }
@@ -906,120 +940,104 @@ fukuii {
 
 ### Example 3: Custom Ports
 
+For a second node on the same host: P2P and discovery move together, and each listener gets its own port.
+
 ```hocon
-include "base.conf"
+include classpath("conf/mordor.conf")
 
 fukuii {
+  datadir = "/data/fukuii-mordor-2"
+
   network {
-    server-address {
-      port = 30304  # P2P port
-    }
-    
-    discovery {
-      port = 30305  # Discovery port
-    }
-    
-    rpc {
-      http {
-        port = 8547  # RPC port
-      }
-    }
+    server-address.port = 30304  # P2P (TCP)
+    discovery.port = 30304       # discovery (UDP)
+    rpc.http.port = 8547         # JSON-RPC
   }
+
+  metrics.port = 13799
 }
 ```
 
 ### Example 4: Mining Configuration
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
   mining {
-    # Set your mining address
-    coinbase = "0xYOUR_ADDRESS_HERE"
-    
-    # Enable mining
     mining-enabled = true
-    
-    # Number of mining threads
-    num-threads = 4
-    
-    # Custom extra data
-    header-extra-data = "My Mining Pool"
+
+    # Your reward address
+    coinbase = "0x1234567890123456789012345678901234567890"
+
+    header-extra-data = "my-pool"
+
+    # Push new work to a stratum proxy
+    notify-urls = ["http://127.0.0.1:8888/work"]
   }
+
+  # miner_start / miner_stop / miner_setEtherbase over HTTP (loopback)
+  network.rpc.http.apis = "eth,net,web3,fukuii,miner"
 }
 ```
 
 ### Example 5: Performance Tuning
 
+For a host with RAM and a fast NVMe SSD:
+
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 
 fukuii {
-  # Increase peer limits for better connectivity
-  network {
-    peer {
-      min-outgoing-peers = 30
-      max-outgoing-peers = 100
-      max-incoming-peers = 50
-    }
+  # More peers: more sources during sync, more inbound slots for the network
+  network.peer {
+    min-outgoing-peers = 30
+    max-outgoing-peers = 80
+    max-incoming-peers = 50
   }
-  
-  # Optimize sync settings
-  sync {
-    max-concurrent-requests = 20
-    block-headers-per-request = 256
-    block-bodies-per-request = 256
-  }
-  
-  # Larger database cache
-  db {
-    rocksdb {
-      block-cache-size = 134217728  # 128 MB
-    }
-  }
+
+  # One budget for RocksDB's off-heap caches (blocks + memtables): 4 GiB
+  db.rocksdb.memory-budget = 4294967296
+
+  # Prometheus metrics, to see whether the cache helps (rocksdb.enable-statistics adds hit rates)
+  metrics.enabled = true
 }
 ```
 
-Launch with JVM tuning:
+Launch with a larger heap:
 ```bash
-./bin/fukuii \
-  -J-Xms4g \
-  -J-Xmx16g \
-  -J-XX:+UseG1GC \
-  -Dconfig.file=/path/to/performance.conf \
-  etc
+./bin/fukuii -J-Xms4g -J-Xmx12g -Dconfig.file=/path/to/performance.conf
 ```
+
+The sync batch sizes (`fukuii.sync.block-headers-per-request` and friends) are tuned to what peers serve; raising
+them does not make sync faster. [SNAP Sync Performance Tuning](snap-sync-performance-tuning.md) covers the SNAP settings.
 
 ### Example 6: Development/Testing Node
 
 ```hocon
-include "base.conf"
+include classpath("conf/mordor.conf")
 
 fukuii {
-  # Enable test mode
-  testmode = true
-  
-  # Local-only RPC
+  # Every namespace, on loopback only
   network {
     rpc {
-      http {
-        interface = "localhost"
-        port = 8545
-      }
-      
-      # Enable all APIs for testing
-      apis = "eth,web3,net,personal,fukuii,debug,qa,test"
+      http.interface = "localhost"
+      http.port = 8545
+      apis = "eth,web3,net,personal,fukuii,debug,admin,txpool,trace"
     }
-    
-    # Minimal peers for faster startup
+
     peer {
-      min-outgoing-peers = 1
-      max-outgoing-peers = 5
+      min-outgoing-peers = 3
+      max-outgoing-peers = 10
     }
   }
 }
+
+logging.logs-level = "DEBUG"
 ```
+
+`testmode = true` is for the Ethereum test suites (retesteth), not for a development node: it swaps in test
+validators and consensus (`conf/testmode.conf`).
 
 ## Configuration Reference
 
@@ -1028,15 +1046,20 @@ fukuii {
 | Setting | Config Path | Default | Description |
 |---------|-------------|---------|-------------|
 | Data Directory | `fukuii.datadir` | `~/.fukuii/<network>` | Base data directory |
-| P2P Port | `fukuii.network.server-address.port` | `30303` | Ethereum P2P port |
-| Discovery Port | `fukuii.network.discovery.port` | `30303` | Peer discovery port |
+| P2P Port | `fukuii.network.server-address.port` | `30303` | Ethereum P2P port (TCP) |
+| Discovery Port | `fukuii.network.discovery.port` | `30303` | Peer discovery port (UDP) |
 | RPC Port | `fukuii.network.rpc.http.port` | `8546` | JSON-RPC HTTP port |
 | RPC Interface | `fukuii.network.rpc.http.interface` | `localhost` | RPC bind address |
-| Min Peers | `fukuii.network.peer.min-outgoing-peers` | `20` | Minimum peer connections |
-| Max Peers | `fukuii.network.peer.max-outgoing-peers` | `50` | Maximum peer connections |
-| Test Mode | `fukuii.testmode` | `false` | Enable test mode |
-| Mining Enabled | `fukuii.mining.mining-enabled` | `false` | Enable mining |
-| Coinbase | `fukuii.mining.coinbase` | - | Mining reward address |
+| WebSocket | `fukuii.network.rpc.ws.enabled` / `.port` | `false` / `8552` | JSON-RPC over WebSocket |
+| Engine API | `fukuii.network.engine-api.enabled` / `.port` | ETH presets: `true` / `8551` | Consensus client endpoint |
+| Min Peers | `fukuii.network.peer.min-outgoing-peers` | `20` | Minimum outgoing peers |
+| Max Peers | `fukuii.network.peer.max-outgoing-peers` | `50` | Maximum outgoing peers |
+| SNAP Sync | `fukuii.sync.do-snap-sync` | `true` (ETH presets: `false`) | Initial sync strategy |
+| Pruning | `fukuii.pruning.mode` | `basic` | `basic`, `archive`, `inmemory` |
+| Metrics | `fukuii.metrics.enabled` / `.port` | `false` / `13798` | Prometheus endpoint |
+| Log Level | `logging.logs-level` | `ERROR` | `ERROR`, `WARN`, `INFO`, `DEBUG` |
+| Mining Enabled | `fukuii.mining.mining-enabled` | `false` | Enable mining (ETC) |
+| Coinbase | `fukuii.mining.coinbase` | placeholder | Mining reward address |
 
 ### Configuration File Syntax
 
@@ -1044,7 +1067,7 @@ HOCON (Human-Optimized Config Object Notation) syntax basics:
 
 **Include Files**:
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")
 ```
 
 **Nested Objects**:
@@ -1092,30 +1115,35 @@ bootstrap-nodes = [
 **Problem**: Changed configuration doesn't apply.
 
 **Solutions**:
-1. Ensure you're using the correct config file:
+1. Start with your file and no network argument:
    ```bash
-   ./bin/fukuii -Dconfig.file=/path/to/your.conf etc
+   ./bin/fukuii -Dconfig.file=/path/to/your.conf
    ```
+   With a network argument, the launcher loads that network's `conf/<network>.conf` instead of your file.
 
-2. Check configuration precedence - JVM properties override config files:
+2. Make sure the file includes a preset (`include classpath("conf/<network>.conf")`) before your settings: a key
+   set before the include is overwritten by it.
+
+3. Check precedence: `-D` properties override every file:
    ```bash
-   # This override takes precedence over config file
    ./bin/fukuii -Dfukuii.network.rpc.http.port=8545 etc
    ```
 
-3. Verify HOCON syntax is correct (quotes, braces, commas)
+4. Check the key: a key the node does not read is ignored without an error. Search for it in the
+   [Node Configurator](../tools/configurator.md) or in `conf/base/`.
 
-4. Check logs for configuration parsing errors on startup
+5. Verify the HOCON syntax (quotes, braces), and read the log at start-up: errors name the key.
 
 ### Port Already in Use
 
-**Problem**: Node fails to start with "port already in use" error.
+**Problem**: Node fails to start with "port already in use" or "Address already in use".
 
-**Solution**: Change ports in configuration:
+**Solution**: Find what holds the port (`ss -ltnup | grep <port>`), or move the node's ports:
 ```bash
 ./bin/fukuii \
-  -Dfukuii.network.server-address.port=9077 \
+  -Dfukuii.network.server-address.port=30304 \
   -Dfukuii.network.discovery.port=30304 \
+  -Dfukuii.network.rpc.http.port=8547 \
   etc
 ```
 
@@ -1129,11 +1157,12 @@ bootstrap-nodes = [
    fukuii.network.rpc.http.enabled = true
    ```
 
-2. Verify interface binding:
+2. Check the interface. It is `localhost` by default; for another host, bind an address and either turn TLS on or
+   allow plaintext explicitly (without one of them the node does not start):
    ```bash
-   # For remote access (INSECURE without firewall)
-   -Dfukuii.network.rpc.http.interface=0.0.0.0
+   -Dfukuii.network.rpc.http.interface=0.0.0.0 -Dfukuii.network.rpc.http.allow-insecure-bind=true
    ```
+   In Docker, set `FUKUII_RPC_INTERFACE=0.0.0.0` and publish the port as `127.0.0.1:8546:8546`.
 
 3. Check firewall allows RPC port (default 8546)
 
@@ -1147,9 +1176,12 @@ bootstrap-nodes = [
 
 ## Related Documentation
 
+- [Node Configurator](../tools/configurator.md) - Every setting, examples, and export
 - [First Start Runbook](first-start.md) - Initial node setup and startup
+- [Operating Modes](operating-modes.md) - Choosing a node profile
 - [Peering Runbook](peering.md) - Network connectivity and peer management
 - [Security Runbook](security.md) - Security configuration and best practices
+- [TLS Operations](tls-operations.md) - TLS and mutual TLS on RPC, Engine API and metrics
 - [Disk Management](disk-management.md) - Storage configuration and optimization
 - [Docker Documentation](../deployment/docker.md) - Docker-based deployment
 
@@ -1162,8 +1194,7 @@ bootstrap-nodes = [
 
 ---
 
-**Document Version**: 1.0  
-**Last Updated**: 2025-11-04  
+**Last Updated**: 2026-12-07 (keys and defaults checked against `conf/base`)  
 **Maintainer**: Chippr Robotics LLC
 
 ## Developer Tools
