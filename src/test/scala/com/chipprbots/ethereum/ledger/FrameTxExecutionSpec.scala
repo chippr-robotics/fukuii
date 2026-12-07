@@ -20,6 +20,7 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.BlockAccessRecorder
+import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.FrameHalt
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 
@@ -66,20 +67,26 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private def withCode(w: InMemoryWorldStateProxy, a: Address, c: ByteString) =
     w.saveAccount(a, Account(nonce = UInt256(0), balance = UInt256(0), codeHash = CodeHash(kec256(c)))).saveCode(a, c)
 
-  private def world: InMemoryWorldStateProxy = worldOn(setup.emptyWorld)
-
-  /** The fixture's empty world does not apply EIP-161 (`noEmptyAccounts = false`); block import at Bogotá does. */
-  private def eip161World: InMemoryWorldStateProxy = worldOn(
+  /** The world block import executes a Bogotá block on (BlockExecution's initial world, B-748): EIP-161 empty-account
+    * deletion, the account start nonce and the storage layout all come from the fork config at this header, not from
+    * the shared fixture's `setup.emptyWorld`, which has `noEmptyAccounts = false`.
+    */
+  private def world: InMemoryWorldStateProxy = worldOn(
     InMemoryWorldStateProxy(
       setup.storagesInstance.storages.evmCodeStorage,
       setup.blockchain.getBackingMptStorage(-1),
       (number: BigInt) => setup.blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
-      UInt256.Zero,
+      bogota.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
-      noEmptyAccounts = true,
-      ethCompatibleStorage = true
+      noEmptyAccounts = EvmConfig.forBlock(header.number.value, header.unixTimestamp, bogota).noEmptyAccounts,
+      ethCompatibleStorage = bogota.ethCompatibleStorage
     )
   )
+
+  "The fixture world" should "be the EIP-161 world block import uses at Bogotá" taggedAs (UnitTest, ConsensusTest) in {
+    EvmConfig.forBlock(header.number.value, header.unixTimestamp, bogota).noEmptyAccounts shouldBe true
+    world.noEmptyAccounts shouldBe true
+  }
 
   private def worldOn(base: InMemoryWorldStateProxy): InMemoryWorldStateProxy =
     val w = base.saveAccount(senderAddress, Account(nonce = UInt256(0), balance = UInt256(Initial)))
@@ -249,7 +256,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     r.vmError.collect { case h: FrameHalt => h } shouldBe defined
     PrecompiledContracts
       .getContracts(
-        com.chipprbots.ethereum.vm.EvmConfig.forBlock(header.number.value, header.unixTimestamp, bogota),
+        EvmConfig.forBlock(header.number.value, header.unixTimestamp, bogota),
         header
       )
       .keySet should not contain FrameTransaction.Secp256k1Verifier
@@ -500,7 +507,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     val maxCost = FrameTransaction.maxCost(t, baseFee, 0)
     maxCost shouldBe required + 1
 
-    val w = eip161World.saveAccount(drainedPayer, Account(nonce = UInt256(0), balance = UInt256(maxCost)))
+    val w = world.saveAccount(drainedPayer, Account(nonce = UInt256(0), balance = UInt256(maxCost)))
     w.noEmptyAccounts shouldBe true
     val result =
       preparator
