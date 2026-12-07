@@ -86,6 +86,7 @@ object EthTxJsonMethodsImplicits extends JsonMethodsImplicits:
       "frameReceipts" -> JArray(frs.toList.map { fr =>
         JObject(
           "status" -> encodeAsHex(fr.status),
+          "gasUsed" -> encodeAsHex(fr.executionGasUsed + fr.stateGasUsed),
           "executionGasUsed" -> encodeAsHex(fr.executionGasUsed),
           "stateGasUsed" -> encodeAsHex(fr.stateGasUsed),
           "logs" -> JArray(fr.logs.toList.map(encodeTxLog))
@@ -107,8 +108,8 @@ object EthTxJsonMethodsImplicits extends JsonMethodsImplicits:
       "mode" -> encodeAsHex(com.chipprbots.ethereum.domain.Frame.unsigned(f.mode)),
       "flags" -> encodeAsHex(com.chipprbots.ethereum.domain.Frame.unsigned(f.flags)),
       "target" -> f.target.map(a => encodeAsHex(a.bytes)).getOrElse(JNull),
-      "executionGasLimit" -> encodeAsHex(f.executionLimit),
-      "stateGasLimit" -> encodeAsHex(f.stateLimit),
+      "executionGas" -> encodeAsHex(f.executionLimit),
+      "stateGas" -> encodeAsHex(f.stateLimit),
       "value" -> encodeAsHex(f.value),
       "data" -> encodeAsHex(f.data)
     )
@@ -178,9 +179,10 @@ object EthTxJsonMethodsImplicits extends JsonMethodsImplicits:
 
     val blockTimestampField = tx.blockTimestamp.map(v => "blockTimestamp" -> encodeAsHex(v)).toList
 
-    // EIP-8141 frame transaction: no ECDSA signature (sigFields is empty), a sender, a fee budget and the frames.
+    // EIP-8141 frame transaction (execution-apis PR-907 `Transaction8141`): no ECDSA signature (sigFields is empty);
+    // the sender is `from` (no separate `sender` key); `maxFee` is the total fee budget (`maxFeePerGas` above carries the
+    // same value, as go-ethereum's RPC input names it); frames carry `executionGas` / `stateGas`.
     val frameFields = List(
-      tx.sender.map(v => "sender" -> encodeAsHex(v)),
       tx.maxFee.map(v => "maxFee" -> encodeAsHex(v)),
       tx.nonceKeys.map(ks => "nonceKeys" -> JArray(ks.toList.map(encodeAsHex))),
       tx.frames.map(fs => "frames" -> JArray(fs.toList.map(encodeFrame)))

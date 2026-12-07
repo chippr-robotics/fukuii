@@ -53,7 +53,8 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
       TransactionResponse(SignedTransaction(frameTx(List(blobHash))), Some(header(true)), Some(2))
     )
     field(json, "type") shouldBe Some(JString("0x6"))
-    field(json, "sender") shouldBe Some(JString("0x" + "00" * 19 + "aa"))
+    field(json, "sender") shouldBe None // PR-907: the sender is `from`
+    field(json, "from") shouldBe Some(JString("0x" + "00" * 19 + "aa"))
     field(json, "from") shouldBe Some(JString("0x" + "00" * 19 + "aa"))
     field(json, "nonce") shouldBe Some(JString("0x9"))
     field(json, "chainId") shouldBe Some(JString("0x1"))
@@ -68,13 +69,13 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(fs.head, "mode") shouldBe Some(JString("0x1"))
     field(fs.head, "flags") shouldBe Some(JString("0x3"))
     field(fs.head, "target") shouldBe Some(JString("0x" + "00" * 19 + "bb"))
-    field(fs.head, "executionGasLimit") shouldBe Some(JString("0x2710"))
-    field(fs.head, "stateGasLimit") shouldBe Some(JString("0x0"))
+    field(fs.head, "executionGas") shouldBe Some(JString("0x2710"))
+    field(fs.head, "stateGas") shouldBe Some(JString("0x0"))
     field(fs.head, "data") shouldBe Some(JString("0x0102"))
     // a null target runs at the sender
     field(fs(1), "mode") shouldBe Some(JString("0x2"))
     field(fs(1), "target") shouldBe Some(JNull)
-    field(fs(1), "stateGasLimit") shouldBe Some(JString("0x7"))
+    field(fs(1), "stateGas") shouldBe Some(JString("0x7"))
     field(fs(1), "value") shouldBe Some(JString("0x5"))
     field(fs(1), "data") shouldBe Some(JString("0x"))
   }
@@ -141,6 +142,7 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(frs.head, "executionGasUsed") shouldBe Some(JString("0x5208"))
     field(frs(1), "executionGasUsed") shouldBe Some(JString("0x1388"))
     field(frs(1), "stateGasUsed") shouldBe Some(JString("0x3"))
+    field(frs(1), "gasUsed") shouldBe Some(JString("0x138b")) // executionGasUsed + stateGasUsed (PR-907)
     val JArray(l0) = field(frs.head, "logs").get: @unchecked
     val JArray(l2) = field(frs(2), "logs").get: @unchecked
     field(l0.head, "logIndex") shouldBe Some(JString("0x4"))

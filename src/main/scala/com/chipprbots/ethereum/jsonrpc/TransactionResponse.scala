@@ -45,7 +45,6 @@ final case class TransactionResponse(
     s: Option[BigInt],
     blockTimestamp: Option[BigInt],
     // EIP-8141 frame transaction (type 0x06) only; all None for the other types.
-    sender: Option[ByteString],
     maxFee: Option[BigInt],
     nonceKeys: Option[Seq[BigInt]],
     frames: Option[Seq[Frame]]
@@ -116,8 +115,8 @@ object TransactionResponse:
             Some(encodeAuthorizationList(tx.authorizationList))
           )
         case tx: FrameTransaction =>
-          // EIP-8141: `maxFeePerGas` carries `max_fee` (the budget, kept as before); the frames, sender and `maxFee`
-          // are added below.
+          // EIP-8141: `maxFeePerGas` carries `max_fee` (the budget, kept as before); the frames and `maxFee` are added
+          // below; the sender is `from` (execution-apis PR-907).
           (
             BigInt(6),
             Some(tx.chainId),
@@ -170,7 +169,6 @@ object TransactionResponse:
       s = stx.ecdsaSignature.map(_.s),
       // uint64 bit pattern -> unsigned BigInt; see BlockResponse.scala for the sign-extension bug this avoids.
       blockTimestamp = blockHeader.map(h => h.unixTimestamp.toUnsignedBigInt),
-      sender = frameTx.map(_.sender.bytes),
       maxFee = frameTx.map(_.maxFee),
       nonceKeys = frameTx.flatMap(_.frameNonce match
         case FrameNonce.Keyed(keys, _) => Some(keys)
