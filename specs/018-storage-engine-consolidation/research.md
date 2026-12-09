@@ -416,3 +416,12 @@ existing, reversible flags with no format effect:
 
 A per-chunk `multiGet` would load each filter once per batch. A copy that skips the read and assumes refs=1 is
 **unsafe**: it undercounts shared nodes.
+
+## 18. Track C inputs from spec 021 (T101, 2026-12-09)
+
+Spec 021 kept the storage boundary on `BigInt` (its research R-8): `SLOAD` and `SSTORE` convert the key and the value
+once per method since S2 (T049), and the storage layer below them still takes `BigInt`. Spec 021 was to measure the
+boundary's share of interpreter allocation (its research §B rows 9–10) and recommend a retype here above 10%. It closed
+without that measurement, so the input to Track C is the measurement itself: take conversions per `SLOAD`/`SSTORE` and
+the boundary's share of interpreter allocation on the new interpreter, and retype in Track C's packages if the share
+is above 10%, with the sign-sensitive key encoding (spec 021 GT-1) under Track C's own review.
