@@ -33,9 +33,9 @@ import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
 
-/** EIP-7910 `eth_config` on ETC (spec 032 T060): the block ladder to Spiral, then a row for Bastion and one for Olympia
-  * Zero where the chain schedules them, each keyed on its own activation (`activationBlock` or `activationTime`), with
-  * the precompiles the EVM runs there under their EIP-7910 names and no system contract.
+/** EIP-7910 `eth_config` on ETC (spec 032 T060): the block ladder to Spiral, then a row for ETC Fork 1 and one for ETC
+  * Fork 2 where the chain schedules them, each keyed on its own activation (`activationBlock` or `activationTime`),
+  * with the precompiles the EVM runs there under their EIP-7910 names and no system contract.
   *
   * Before slice 6 every shipped ETC chain answered the retired Olympia bundle as `next` and `last`, at its 10^18
   * placeholder, and named precompiles `ecrecover`, `bn256Add`, .... ETH's path is pinned by EthConfigForkSelectionSpec.
@@ -54,8 +54,8 @@ class EthConfigEtcSpec
   private val SpiralNames: Set[String] =
     Set("ECREC", "SHA256", "RIPEMD160", "ID", "MODEXP", "BN254_ADD", "BN254_MUL", "BN254_PAIRING", "BLAKE2F")
 
-  /** Bastion's: Spiral's, EIP-2537's seven and EIP-7951's P256VERIFY. No KZG on ETC. */
-  private val BastionNames: Set[String] = SpiralNames ++ Set(
+  /** ETC Fork 1's: Spiral's, EIP-2537's seven and EIP-7951's P256VERIFY. No KZG on ETC. */
+  private val Fork1Names: Set[String] = SpiralNames ++ Set(
     "BLS12_G1ADD",
     "BLS12_G1MSM",
     "BLS12_G2ADD",
@@ -112,22 +112,22 @@ class EthConfigEtcSpec
     response.last shouldBe None
   )
 
-  "eth_config on ETC with Bastion and Olympia Zero by block" should "list one row at a shared block, Bastion's set" taggedAs (
+  "eth_config on ETC with ETC Fork 1 by block" should "list one row at its block, Fork 1's set" taggedAs (
     UnitTest,
     RPCTest
-  ) in (new TestSetup(Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), atBlock(25_000_000), None))):
+  ) in (new TestSetup(Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000)))):
     val response: ConfigResponse = config()
     response.current.value.activationBlock shouldBe Some(BigInt(19_250_000))
     val next = response.next.value
     next.activationBlock shouldBe Some(BigInt(25_000_000))
     next.activationTime shouldBe None
-    next.precompiles.keySet shouldBe BastionNames
+    next.precompiles.keySet shouldBe Fork1Names
     next.systemContracts shouldBe empty
     response.last.value shouldBe next
   )
 
   it should "report the row as current once the head reaches it" taggedAs (UnitTest, RPCTest) in (new TestSetup(
-    Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), atBlock(25_000_000), None)),
+    Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000))),
     head = 25_000_000
   ):
     val response: ConfigResponse = config()
@@ -136,45 +136,32 @@ class EthConfigEtcSpec
     response.last shouldBe None
   )
 
-  it should "list a row each at distinct blocks: Zero inherits Bastion's set where Bastion comes first" taggedAs (
+  it should "list a row each for Fork 1 and Fork 2 at distinct blocks: Fork 2 keeps Fork 1's set" taggedAs (
     UnitTest,
     RPCTest
-  ) in (new TestSetup(Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), atBlock(26_000_000), None))):
+  ) in (new TestSetup(Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), atBlock(26_000_000)))):
     val response: ConfigResponse = config()
-    val bastion = response.next.value
-    val zero = response.last.value
-    bastion.activationBlock shouldBe Some(BigInt(25_000_000))
-    zero.activationBlock shouldBe Some(BigInt(26_000_000))
-    bastion.precompiles.keySet shouldBe BastionNames
-    zero.precompiles.keySet shouldBe BastionNames
+    val fork1 = response.next.value
+    val fork2 = response.last.value
+    fork1.activationBlock shouldBe Some(BigInt(25_000_000))
+    fork2.activationBlock shouldBe Some(BigInt(26_000_000))
+    fork1.precompiles.keySet shouldBe Fork1Names
+    fork2.precompiles.keySet shouldBe Fork1Names
   )
 
-  it should "give Olympia Zero alone Spiral's set: Zero adds no precompile" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in (new TestSetup(
-    Etc.copy(etcForkSchedule = EtcForkSchedule(None, atBlock(25_000_000), None))
+  it should "list one row where Fork 1 and Fork 2 share a block" taggedAs (UnitTest, RPCTest) in (new TestSetup(
+    Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), atBlock(25_000_000)))
   ):
     val response: ConfigResponse = config()
     response.next.value.activationBlock shouldBe Some(BigInt(25_000_000))
-    response.next.value.precompiles.keySet shouldBe SpiralNames
+    response.last.value shouldBe response.next.value
   )
 
-  it should "list no row for Frames, which has no rules yet" taggedAs (UnitTest, RPCTest) in (new TestSetup(
-    Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), atBlock(25_000_000), atBlock(27_000_000)))
-  ):
-    val response: ConfigResponse = config()
-    response.next.value.activationBlock shouldBe Some(BigInt(25_000_000))
-    response.last.value.activationBlock shouldBe Some(BigInt(25_000_000))
-  )
-
-  "eth_config on ETC with Bastion and Olympia Zero by timestamp" should "key the row on activationTime" taggedAs (
+  "eth_config on ETC with ETC Fork 1 by timestamp" should "key the row on activationTime" taggedAs (
     UnitTest,
     RPCTest
   ) in (new TestSetup(
-    Etc.copy(etcForkSchedule =
-      EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)), Some(ForkActivation.AtTimestamp(T)), None)
-    ),
+    Etc.copy(etcForkSchedule = EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)))),
     headTime = T - 1
   ):
     val response: ConfigResponse = config()
@@ -182,14 +169,12 @@ class EthConfigEtcSpec
     val next = response.next.value
     next.activationBlock shouldBe None
     next.activationTime shouldBe Some(T)
-    next.precompiles.keySet shouldBe BastionNames
+    next.precompiles.keySet shouldBe Fork1Names
     response.last.value shouldBe next
   )
 
   it should "report it as current once the head's timestamp reaches it" taggedAs (UnitTest, RPCTest) in (new TestSetup(
-    Etc.copy(etcForkSchedule =
-      EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)), Some(ForkActivation.AtTimestamp(T)), None)
-    ),
+    Etc.copy(etcForkSchedule = EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)))),
     headTime = T
   ):
     val response: ConfigResponse = config()
@@ -219,40 +204,38 @@ class EthConfigEtcSpec
       )
     )
 
-  "eth_config on a private ETC net with Bastion and Olympia Zero at block 0" should "answer one genesis row with Bastion's set, and null next and last" taggedAs (
+  "eth_config on a private ETC net with ETC Fork 1 at block 0" should "answer one genesis row with Fork 1's set, and null next and last" taggedAs (
     UnitTest,
     RPCTest
-  ) in (new TestSetup(AllAtGenesis.copy(etcForkSchedule = EtcForkSchedule(atBlock(0), atBlock(0), None)), head = 5):
+  ) in (new TestSetup(AllAtGenesis.copy(etcForkSchedule = EtcForkSchedule(atBlock(0))), head = 5):
     val response: ConfigResponse = config()
     val current = response.current.value
     current.activationBlock shouldBe Some(BigInt(0))
     current.activationTime shouldBe None
-    current.precompiles.keySet shouldBe BastionNames
+    current.precompiles.keySet shouldBe Fork1Names
     current.systemContracts shouldBe empty
     response.next shouldBe None
     response.last shouldBe None
   )
 
-  "eth_config on ETC with Bastion by block and Olympia Zero by timestamp" should "key each row on its own activation, Zero's with Bastion's set" taggedAs (
+  "eth_config on ETC with ETC Fork 1 by block and Fork 2 by timestamp" should "key each row on its own activation, Fork 2's with Fork 1's set" taggedAs (
     UnitTest,
     RPCTest
   ) in (new TestSetup(
-    // Built directly: EtcForkSchedule.validate refuses this mix at load (no required order between the two), so only
-    // eth_config's row logic is under test here.
-    Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), Some(ForkActivation.AtTimestamp(T)), None)),
+    Etc.copy(etcForkSchedule = EtcForkSchedule(atBlock(25_000_000), Some(ForkActivation.AtTimestamp(T)))),
     headTime = T - 1
   ):
     val response: ConfigResponse = config()
     response.current.value.activationBlock shouldBe Some(BigInt(19_250_000))
-    val bastion = response.next.value
-    bastion.activationBlock shouldBe Some(BigInt(25_000_000))
-    bastion.activationTime shouldBe None
-    bastion.precompiles.keySet shouldBe BastionNames
-    val zero = response.last.value
-    zero.activationBlock shouldBe None
-    zero.activationTime shouldBe Some(T)
-    // Evaluated after every block fork, Bastion's included (EIP-6122 folds block forks first).
-    zero.precompiles.keySet shouldBe BastionNames
+    val fork1 = response.next.value
+    fork1.activationBlock shouldBe Some(BigInt(25_000_000))
+    fork1.activationTime shouldBe None
+    fork1.precompiles.keySet shouldBe Fork1Names
+    val fork2 = response.last.value
+    fork2.activationBlock shouldBe None
+    fork2.activationTime shouldBe Some(T)
+    // Evaluated after every block fork, Fork 1's included (EIP-6122 folds block forks first).
+    fork2.precompiles.keySet shouldBe Fork1Names
     val rendered: String = compact(render(EthJsonMethodsImplicits.eth_config.encodeJson(response)))
     rendered should include("\"activationBlock\":\"0x17d7840\"")
     rendered should include(s"\"activationTime\":$T")

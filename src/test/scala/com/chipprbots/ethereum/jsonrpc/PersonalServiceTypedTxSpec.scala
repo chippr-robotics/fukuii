@@ -182,9 +182,9 @@ class PersonalServiceTypedTxSpec
     txPool.expectMsgType[SubmitLocalTransaction].signedTransaction shouldBe expected
 
     for (args, t, fork) <- List(
-        (TxArgs(maxFeePerGas = Some(10), maxPriorityFeePerGas = Some(1)), 2, "Olympia Zero"),
-        (TxArgs(authorizationList = Some(List(SetCodeAuthorization(63, to, 0, 0, 1, 1)))), 4, "Frames"),
-        (TxArgs(txType = Some(TxArgs.DynamicFeeType)), 2, "Olympia Zero")
+        (TxArgs(maxFeePerGas = Some(10), maxPriorityFeePerGas = Some(1)), 2, "ETC Fork 1"),
+        (TxArgs(authorizationList = Some(List(SetCodeAuthorization(63, to, 0, 0, 1, 1)))), 4, "ETC Fork 1"),
+        (TxArgs(txType = Some(TxArgs.DynamicFeeType)), 2, "ETC Fork 1")
       )
     do
       personal
@@ -375,7 +375,7 @@ class PersonalServiceTypedTxSpec
         FillTransactionRequest(TxArgs(from = Some(address), to = Some(to), maxFeePerGas = Some(5), nonce = Some(0)))
       )
       .unsafeRunSync() shouldBe Left(
-      LogicError("transaction type not supported: type 2 rejected, pool not yet in Olympia Zero")
+      LogicError("transaction type not supported: type 2 rejected, pool not yet in ETC Fork 1")
     )
 
   it should "build a version 0 blob sidecar before Osaka" taggedAs (UnitTest, RPCTest) in new TestSetup(

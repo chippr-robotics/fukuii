@@ -147,7 +147,7 @@ object ForkId:
       config.forkTimestamps.bpo4Timestamp.map(BigInt(_)),
       config.forkTimestamps.bpo5Timestamp.map(BigInt(_))
     ).flatten ++
-      // Spec 032: ETC forks activated by timestamp (Bastion, Olympia Zero, Frames), read as uint64.
+      // Spec 032: ETC forks activated by timestamp (ETC Fork 1, ETC Fork 2), read as uint64.
       config.etcForkSchedule.timestampActivations.map(ts => Timestamp(ts).toUnsignedBigInt))
       .filterNot(_ <= Timestamp(genesisTimestamp).toUnsignedBigInt)
       .distinct

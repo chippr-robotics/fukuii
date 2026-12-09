@@ -27,7 +27,7 @@ import Fixtures.blockchainConfig
 class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
   val configPreZero: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configZero: EvmConfig = Fixtures.olympiaZeroConfig
+  val configZero: EvmConfig = Fixtures.etcFork1Config
 
   object fxt:
     val ownerAddr: Address = Address(0xcafe)

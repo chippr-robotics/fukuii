@@ -284,9 +284,10 @@ class BlockPreparator(
         val blockchainConfigForEvm = BlockchainConfigForEvm(blockchainConfig)
         val etcFork = blockchainConfigForEvm.etcForkForBlockNumber(blockNumber)
         // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2). London on ETH (the fee market); on ETC,
-        // Mystique only (above). Olympia Zero does not carry EIP-3529 (ECIPs PR #592: 1559 and 3198), and Olympia,
-        // whose fee market this arm also read on ETC, is retired (spec 032 slice 6). Every ETC chain that schedules
-        // Zero has Mystique before it, so this moves nothing there; it keeps a devnet that puts Zero first honest.
+        // Mystique only (above). ETC Fork 1 does not carry EIP-3529 (its fee market is EIP-1559 and 3198), and
+        // Olympia, whose fee market this arm also read on ETC, is retired (spec 032 slice 6). Every ETC chain that
+        // schedules Fork 1 has Mystique before it, so this moves nothing there; it keeps a devnet that puts Fork 1
+        // first honest.
         val isPostLondon =
           blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH &&
             blockchainConfig.isFeeMarketActive(blockNumber, timestamp)
@@ -571,7 +572,7 @@ class BlockPreparator(
           s"gasToRefundBase=$totalGasToRefundBase executionGas=$executionGasBase"
       )
 
-    // EIP-7623 activation — ETH Prague timestamp; no ETC fork until Frames (T086). The validator's `tx.gas >= floor`
+    // EIP-7623 activation — ETH Prague timestamp, ETC Fork 2 (B-760). The validator's `tx.gas >= floor`
     // rule reads the same predicate; see BlockPreparator.eip7623Active.
     val eip7623Active = BlockPreparator.eip7623Active(blockHeader.number.value, blockHeader.unixTimestamp)
     // EIP-7623's floor sits on the transaction's base cost. Pre-Amsterdam that base is the flat 21,000;
@@ -1416,17 +1417,15 @@ object BlockPreparator:
     val tokens = nonZeroBytes * 4 + zeroBytes
     baseCost + tokens * 10
 
-  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp. No ETC fork carries it until
-    * Frames (spec 032 Q2, T086); Olympia, which did (ECIP-1121), is retired (slice 6). No ETC conf declares a Prague
-    * timestamp.
+  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp, ETC from ETC Fork 2 (B-760),
+    * by block or timestamp ([[BlockchainConfig.isEip7623Active]]). Olympia, which carried it on ETC (ECIP-1121), is
+    * retired (spec 032 slice 6).
     *
     * One definition for the two places that must agree: the floor [[BlockPreparator.executeTransaction]] charges, and
     * the validity rule `tx.gas >= floor` that `StdSignedTransactionValidator` enforces. A transaction the charge could
     * take above its gas limit is therefore always one the validator has already rejected.
-    *
-    * `blockNumber` is unread until Frames, which may activate by block number (T086).
     */
-  def eip7623Active(@scala.annotation.unused blockNumber: BigInt, timestamp: Timestamp)(implicit
+  def eip7623Active(blockNumber: BigInt, timestamp: Timestamp)(implicit
       blockchainConfig: BlockchainConfig
   ): Boolean =
-    blockchainConfig.isPragueTimestamp(timestamp)
+    blockchainConfig.isEip7623Active(blockNumber, timestamp)

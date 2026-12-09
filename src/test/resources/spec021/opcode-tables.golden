@@ -1399,7 +1399,7 @@
 0xff SELFDESTRUCT   delta=1 alpha=0 gas=5000
 
 == ETC Bastion + Olympia Zero (test block) block=20000000: fee=MystiqueFeeSchedule opcodes=148
-   subGasCapDivisor=64 exceptionalFailedCodeDeposit=true chargeSelfDestructForNewAccount=true noEmptyAccounts=true eip3541=true eip3651=true eip3860=true eip6049=true eip6780=true eip7702=false amsterdam=false
+   subGasCapDivisor=64 exceptionalFailedCodeDeposit=true chargeSelfDestructForNewAccount=true noEmptyAccounts=true eip3541=true eip3651=true eip3860=true eip6049=true eip6780=true eip7702=true amsterdam=false
 0x00 STOP           delta=0 alpha=0 gas=0
 0x01 ADD            delta=2 alpha=1 gas=3
 0x02 MUL            delta=2 alpha=1 gas=5

@@ -79,7 +79,7 @@ abstract class BlockGeneratorSkeleton(
 
   /** The header field EIP-1559 adds: the base fee, from the parent, by the function block import's header validation
     * recomputes it with (`BlockHeaderValidatorSkeleton.validateBaseFee`). The gate is that validator's own,
-    * `BlockchainConfig.isFeeMarketActive` (London on ETH, Olympia Zero on ETC), so the header has exactly the shape
+    * `BlockchainConfig.isFeeMarketActive` (London on ETH, ETC Fork 1 on ETC), so the header has exactly the shape
     * import requires; before it the header is `HefEmpty`, byte for byte the header mined before. Transactions run
     * against this header, so BASEFEE and the miner's tip see the base fee import sees.
     *
@@ -120,7 +120,7 @@ abstract class BlockGeneratorSkeleton(
 
     // The timestamp is chosen first, and every fork gate below reads it with the block number (spec 032 FR-005): the
     // header's shape and base fee (baseFeeFields), the transactions' tip filter, and the execution's EVM config, which
-    // `blockPreparator` reads off this header. A fork from Bastion on may activate by timestamp, so re-stamping the
+    // `blockPreparator` reads off this header. A fork from ETC Fork 1 on may activate by timestamp, so re-stamping the
     // block after a gate ran would build a header and an execution of two different forks.
     val blockTimestamp = timestamp.getOrElse(Timestamp(blockTimestampProvider.getEpochSecond))
     val header = prepareHeader(blockNumber, parent, beneficiary, blockTimestamp, x)
@@ -223,9 +223,9 @@ abstract class BlockGeneratorSkeleton(
     * target at ±1/1024 per block.
     *
     * Both inputs are judged at the template's own (number, timestamp) (spec 032 FR-005, B-706), as block import judges
-    * the header: a fork from Bastion on may activate by timestamp.
+    * the header: a fork from ETC Fork 1 on may activate by timestamp.
     *   - The parent limit it moves from is import's, `BlockchainConfig.gasLimitParentFor`: scaled by the fee market's
-    *     elasticity at its activation (London's 2 on ETH; 1 on Olympia Zero), the value
+    *     elasticity at its activation (London's 2 on ETH; 1 on ETC Fork 1), the value
     *     `BlockHeaderValidatorSkeleton.validateGasLimit` bounds the child by (proposer-import parity, Rule 1).
     *     go-ethereum's miner does the same (`prepareWork`: `parentGasLimit * ElasticityMultiplier` before London).
     *   - The target is the fork schedule's, `BlockchainConfig.gasLimitTargetAt`. When it returns Some(target), it is
@@ -286,7 +286,7 @@ abstract class BlockGeneratorSkeleton(
 object BlockGeneratorSkeleton:
 
   /** Whether the miner drops transactions whose tip is below `minTip`. ETH: from London (the fee market). ETC: never.
-    * ECIP-1122's floor was the Olympia block's, and Olympia is retired (spec 032 slice 6); Olympia Zero's fee market
+    * ECIP-1122's floor was the Olympia block's, and Olympia is retired (spec 032 slice 6); ETC Fork 1's fee market
     * (ECIPs PR #592) leaves zero-price inclusion to miner policy (slice 4 review W1), and the fee-policy fork that will
     * carry ECIP-1122 is out of spec 032's scope. The pool's ETC floor is 1 wei to match (`TxAdmission.tipRejection`).
     */

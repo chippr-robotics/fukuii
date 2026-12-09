@@ -55,7 +55,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
 
   private val etcBastion = Chain(
     "ETC Bastion",
-    Fixtures.bastionConfig,
+    Fixtures.etcFork1Config,
     BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber))
   )
 

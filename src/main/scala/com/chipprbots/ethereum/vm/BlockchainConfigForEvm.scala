@@ -52,7 +52,7 @@ case class BlockchainConfigForEvm(
     bpo1Timestamp: Option[Long] = None,
     bpo2Timestamp: Option[Long] = None,
     // Network type — true for Ethereum chains, false for Ethereum Classic. EvmConfig.forBlock reads it to keep ETH's
-    // timestamp forks and slot 17 (London) off ETC, and the ETC overlays (Bastion, Olympia Zero, Frames) off ETH.
+    // timestamp forks and slot 17 (London) off ETC, and the ETC overlays (ETC Fork 1, ETC Fork 2) off ETH.
     isEthereum: Boolean = false,
     // EIP-7840 blob schedule and the Cancun activation it starts at (#1637), for BLOBBASEFEE's update fraction.
     // The default is BlockchainConfig's in-code default (go-ethereum's Default*BlobConfig).
@@ -128,7 +128,7 @@ object BlockchainConfigForEvm:
 
   object EtcForks extends Enumeration:
     type EtcFork = Value
-    // The ETC block-ladder forks. Spiral is the last: ETC's later forks (Bastion, Olympia Zero, Frames) activate by
+    // The ETC block-ladder forks. Spiral is the last: ETC's later forks (ETC Fork 1, ETC Fork 2) activate by
     // block or timestamp through `EtcForkSchedule`, and Olympia, which followed Spiral here, is retired (spec 032
     // slice 6).
     val BeforeAtlantis, Atlantis, Agharta, Phoenix, Magneto, Mystique, Spiral = Value

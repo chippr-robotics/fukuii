@@ -62,7 +62,7 @@ class MinerForkPointSpec extends AnyFlatSpec with Matchers:
   /** Mordor with Olympia Zero at timestamp T. */
   private lazy val mordorZeroAtT: BlockchainConfig =
     val mordor = shipped("mordor")
-    val schedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtTimestamp(T)))
+    val schedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtTimestamp(T)))
     EtcForkSchedule.validate(schedule, mordor.networkType)
     mordor.copy(etcForkSchedule = schedule)
 

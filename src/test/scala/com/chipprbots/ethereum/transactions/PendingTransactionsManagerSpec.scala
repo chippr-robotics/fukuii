@@ -2564,7 +2564,7 @@ class PendingTransactionsManagerSpec
     def chainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
       .copy(etcForkSchedule =
         com.chipprbots.ethereum.utils
-          .EtcForkSchedule(olympiaZero = Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(0)))
+          .EtcForkSchedule(fork1 = Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(0)))
       )
 
     /** The head's base fee: Olympia Zero's pinned 0 on the default ETC chain; an ETH-family case overrides it. */

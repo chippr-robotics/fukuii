@@ -220,7 +220,7 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
   ) {
     val era = EtcForkMatrix.BastionZero
     val config = era.evmConfig
-    config.opCodeList shouldBe EvmConfig.EtcBastionZeroOpCodes
+    config.opCodeList shouldBe EvmConfig.EtcFork1OpCodes
     for op <- Seq(MCOPY, CLZ, BASEFEE, TLOAD, TSTORE) do config.opCodeFor(op.code) shouldBe Some(op)
     def run(op: OpCode, stack: Stack, gas: BigInt = StartGas, memory: Memory = Memory.empty): PS =
       op.execute(state(config, era.header, stack, gas = gas, memory = memory))

@@ -61,7 +61,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     */
   final private case class Fork(name: String, numbers: ForkBlockNumbers, schedule: EtcForkSchedule = EtcForkSchedule()):
     def eip155: Boolean = numbers.eip155BlockNumber == 0
-    def bastion: Boolean = schedule.bastion.isDefined
+    def bastion: Boolean = schedule.fork1.isDefined
     def create2: Boolean = numbers.aghartaBlockNumber == 0
 
   private val base: ForkBlockNumbers = ForkBlockNumbers.Empty.copy(
@@ -85,13 +85,12 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       "Mystique" -> (_.copy(mystiqueBlockNumber = 0)),
       "Spiral" -> (_.copy(spiralBlockNumber = 0))
     ).scanLeft(Fork("", base)) { case (before, (name, next)) => Fork(name, next(before.numbers)) }.tail
-    // The last rung: every fork through Spiral, and Bastion and Olympia Zero (spec 032; formerly Olympia).
+    // The last rung: every fork through Spiral, and ETC Fork 1 (B-760; spec 032 Bastion and Olympia Zero, formerly Olympia).
     ladder :+ Fork(
-      "Bastion + Olympia Zero",
+      "ETC Fork 1",
       ladder.last.numbers,
       EtcForkSchedule(
-        bastion = Some(ForkActivation.AtBlock(1)),
-        olympiaZero = Some(ForkActivation.AtBlock(1))
+        fork1 = Some(ForkActivation.AtBlock(1))
       )
     )
 
@@ -280,7 +279,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
         "Magneto",
         "Mystique",
         "Spiral",
-        "Bastion + Olympia Zero"
+        "ETC Fork 1"
       )
       forks.foreach { fork =>
         val pair = new Pair(fork)
@@ -328,7 +327,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
         "Magneto",
         "Mystique",
         "Spiral",
-        "Bastion + Olympia Zero"
+        "ETC Fork 1"
       )
       withCreate2.foreach { fork =>
         val pair = new Pair(fork)

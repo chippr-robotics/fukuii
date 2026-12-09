@@ -45,7 +45,7 @@ class StackOnlyTransitionSpec extends AnyFunSuite with Matchers with ScalaCheckP
     "Osaka" -> EvmConfig.PhoenixConfigBuilder(blockchainConfig).copy(opCodeList = EvmConfig.OsakaOpCodes),
     "ETC Bastion + Olympia Zero" -> EvmConfig
       .PhoenixConfigBuilder(blockchainConfig)
-      .copy(opCodeList = EvmConfig.EtcBastionZeroOpCodes)
+      .copy(opCodeList = EvmConfig.EtcFork1OpCodes)
   )
 
   for (fork, config) <- configs do

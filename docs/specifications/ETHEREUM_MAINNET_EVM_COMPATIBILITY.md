@@ -151,13 +151,13 @@ This document provides a comprehensive analysis of the Ethereum Improvement Prop
 |-----|-------|--------|-------|
 | **Execution Layer EIPs** | | | |
 | EIP-2537 | BLS12-381 precompiles | ⚠️ Stubs | Via ETC Olympia (ECIP-1121) — gas-consuming stubs, full crypto TBD |
-| EIP-2935 | Serve historical block hashes from state | ✅ Implemented (ETH) | ETH Prague. Not on ETC: ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2); the Olympia-era [runbook](../runbooks/olympia-eip2935-deployment.md) is superseded |
+| EIP-2935 | Serve historical block hashes from state | ✅ Implemented (ETH) | ETH Prague. Not on ETC: neither ETC Fork 1 nor Fork 2 includes it (spec 032 Q2, B-760); the Olympia-era [runbook](../runbooks/olympia-eip2935-deployment.md) is superseded |
 | EIP-6110 | Supply validator deposits on chain | ❌ N/A | Validator deposits not applicable to ETC (PoW) |
 | EIP-7002 | Execution layer triggerable exits | ❌ N/A | Validator exits not applicable to ETC (PoW) |
 | EIP-7251 | Increase MAX_EFFECTIVE_BALANCE | ❌ N/A | Validator economics not applicable to ETC (PoW) |
 | EIP-7549 | Move committee index outside Attestation | ❌ N/A | Consensus layer not applicable to ETC (PoW) |
 | EIP-7685 | General purpose execution layer requests | ❌ N/A | EL request framework not applicable to ETC (PoW) |
-| EIP-7702 | Set EOA account code for one transaction | ✅ Implemented | Via ETC Olympia (ECIP-1121) — Type-4 transactions |
+| EIP-7702 | Set EOA account code for one transaction | ✅ Implemented | ETH Prague; ETC Fork 1 (B-760) — Type-4 transactions |
 | **Consensus Layer EIPs (Fusaka)** | | | |
 | EIP-7251 | Max effective balance (Consensus) | ❌ Missing | Validator consolidation support |
 | EIP-7549 | Committee index optimization | ❌ Missing | Attestation efficiency |
@@ -323,7 +323,7 @@ Registered as gas-consuming stubs via ETC Olympia (ECIP-1121). Full crypto imple
 ### Prague/Pectra (Fusaka) EIPs - Activated May 7, 2025
 
 #### ~~13. EIP-2935: Serve Historical Block Hashes from State~~ ✅ IMPLEMENTED
-On ETH from Prague: each block stores its parent hash in the system contract at `0x0000F90827F1C53a10cb7A02335B175320002935` (ring buffer, 8191 history window). Not on ETC: Olympia (ECIP-1121) adopted it, but ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2), so fukuii runs the system call on ETH only. The [Olympia deployment runbook](../runbooks/olympia-eip2935-deployment.md) is superseded and kept for the day an ECIP claims EIP-2935 again.
+On ETH from Prague: each block stores its parent hash in the system contract at `0x0000F90827F1C53a10cb7A02335B175320002935` (ring buffer, 8191 history window). Not on ETC: Olympia (ECIP-1121) adopted it, but neither ETC Fork 1 nor Fork 2 includes it (spec 032 Q2, B-760), so fukuii runs the system call on ETH only. The [Olympia deployment runbook](../runbooks/olympia-eip2935-deployment.md) is superseded and kept for the day an ECIP claims EIP-2935 again.
 
 #### 14. EIP-6110: Supply Validator Deposits on Chain
 **Priority**: 🔴 Critical (Execution-Consensus Integration)  
@@ -607,7 +607,7 @@ Via ETC Olympia (ECIP-1121). Registered as gas-consuming stubs that return failu
 
 ## Transaction Types
 
-Ethereum has evolved from a single transaction format to multiple typed transactions using the envelope format (EIP-2718). Fukuii supports Type 0 (legacy), Type 1 (access list), Type 2 (EIP-1559 dynamic fee), and Type 4 (EIP-7702 Set Code) transactions via the Olympia hard fork.
+Ethereum has evolved from a single transaction format to multiple typed transactions using the envelope format (EIP-2718). Fukuii supports Type 0 (legacy), Type 1 (access list), Type 2 (EIP-1559 dynamic fee), and Type 4 (EIP-7702 Set Code) transactions (on ETC: types 2 and 4 from ETC Fork 1).
 
 ### Type 0: Legacy Transactions (Pre-EIP-2718)
 **Status**: ✅ Implemented  
@@ -785,7 +785,7 @@ case class Authorization(
 ### Key Protocol Differences
 
 1. **Transaction Types**:
-   - ETC: Type 0 (legacy) only
+   - ETC: Types 0 and 1 (from Magneto); 2 and 4 from ETC Fork 1 (B-760, unscheduled); never 3
    - ETH: Types 0, 1, 2, 3, 4 (legacy, access list, EIP-1559, blob, EIP-7702)
 
 2. **Block Headers**:

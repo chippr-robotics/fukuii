@@ -7,6 +7,10 @@
 > [spec 034](../034-etc-frames-activation/spec.md)'s; the mempool (D8 (g), T088) and the rest of D9 (T085, T090–T096)
 > are [spec 033](../033-bogota-devnet-3/spec.md)'s. This plan keeps slices 1–8; it closes in 0.14.0.
 
+> 2026-12-08 (B-760): the fork split is superseded by ETC Fork 1 (Bastion's EVM set, Olympia Zero's fee market and
+> EIP-7702; keys `etc-fork-1-*`) and ETC Fork 2 (EIP-7623, EIP-7825, later EIP-8141's ETC profile; keys `etc-fork-2-*`).
+> The `bastion-*`, `olympia-zero-*` and `frames-*` keys are refused at load. See spec.md's B-760 note.
+
 ## Summary
 
 Replace ETC's single `Olympia` gate with a schedule of independent forks (Bastion, Olympia Zero, Frames), each activated

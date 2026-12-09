@@ -27,7 +27,7 @@ import Fixtures.blockchainConfig
 // scalastyle:off magic.number
 class StackErrorCountsSpec extends AnyFlatSpec with Matchers:
 
-  private val etcBastionZero: EvmConfig = Fixtures.bastionZeroConfig
+  private val etcBastionZero: EvmConfig = Fixtures.etcFork1Config
   private val ethAmsterdam: EvmConfig = EvmConfig
     .BerlinConfigBuilder(blockchainConfig)
     .copy(

@@ -466,21 +466,20 @@ All fork parameters are strings (decimal numbers):
 | `istanbul-block-number` | varies | Istanbul fork |
 | `berlin-block-number` | varies | Berlin fork (EIP-2929, EIP-2930) |
 | `london-block-number` | unscheduled | **ETH-family only** (`network-type = "eth"`): London (EIP-1559 base fee, EIP-3198, EIP-3529, EIP-3541); go-ethereum's `londonBlock` |
-| `bastion-block-number` / `bastion-timestamp` | unscheduled | **ETC-family only** (spec 032): Bastion, the EVM set after Spiral (ECIP-1130). One of the two, not both |
-| `olympia-zero-block-number` / `olympia-zero-timestamp` | unscheduled | **ETC-family only** (spec 032): Olympia Zero, ETC's fee market, base fee pinned to 0. Same kind (block or timestamp) as Bastion |
-| `frames-block-number` / `frames-timestamp` | unscheduled | **ETC-family only** (spec 032): Frames; requires Bastion and Olympia Zero |
+| `etc-fork-1-block-number` / `etc-fork-1-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): ETC Fork 1, the EVM set after Spiral (EIP-1153, 5656, 6780, 2537, 7823, 7883, 7939, 7951), the fee market with the base fee pinned to 0 (EIP-1559, 3198) and EIP-7702. One of the two, not both |
+| `etc-fork-2-block-number` / `etc-fork-2-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): ETC Fork 2, EIP-7623 and EIP-7825; requires ETC Fork 1, at or after it. A timestamp Fork 2 may follow a block-number Fork 1; the reverse is refused |
+| `bastion-*`, `olympia-zero-*`, `frames-*` | refused | Retired by B-760: any of them stops the node at load, naming the `etc-fork-1-*` or `etc-fork-2-*` key that replaces it |
 
 A key that is absent reads as unscheduled. A value that is not a non-negative integer stops the node at start.
 
 Before spec 032 FR-008 (#2215) an ETH-family chain configured London as `olympia-block-number`. On a
 `network-type = "eth"` chain that key is still read as London for one release, with a deprecation warning at start:
 rename it to `london-block-number`. The node refuses to start when both are set to different blocks, or when
-`london-block-number` is set on an ETC-family chain (ETC's fee market is Olympia Zero's).
+`london-block-number` is set on an ETC-family chain (ETC's fee market is ETC Fork 1's).
 
 On an ETC-family chain `olympia-block-number` was the retired Olympia bundle's key (ECIP-1111/1112/1121). Since spec
 032 slice 6 the node refuses to start when it is set to anything but `"1000000000000000000"` (accepted, with a warning,
-so an old conf that parked it there still loads), and the message names the keys that replace it: `bastion-*` for the
-EVM set and `olympia-zero-*` for the fee market. `olympia-gas-target` is no longer read.
+so an old conf that parked it there still loads), and the message names the keys that replace it: `etc-fork-1-*`. `olympia-gas-target` is no longer read.
 
 ### Timestamp Forks and Blob Schedule (ETH-family, post-merge)
 

@@ -54,11 +54,9 @@ object EvmConfig:
       etcForkOverlays(config, blockNumber, timestamp, blockchainConfig.etcForkSchedule)
     else config
 
-  /** ETC after Spiral (spec 032 FR-006, forge § 5): the ladder's config (Spiral, the last ETC block fork), then
-    * Bastion's overlay if Bastion is active, then Olympia Zero's, then Frames'. Each is applied when the block's own
-    * (number, timestamp) reaches its activation. The order is fixed and does not encode an activation order: Bastion
-    * and Zero are independent and may activate in either order or together, so neither overlay may undo what the other
-    * sets.
+  /** ETC after Spiral (spec 032 FR-006, B-760): the ladder's config (Spiral, the last ETC block fork), then ETC Fork
+    * 1's overlay if Fork 1 is active, then ETC Fork 2's. Each is applied when the block's own (number, timestamp)
+    * reaches its activation; Fork 2 is never active without Fork 1 ([[EtcForkSchedule.isFork2Active]]).
     */
   private[vm] def etcForkOverlays(
       config: EvmConfig,
@@ -66,63 +64,55 @@ object EvmConfig:
       timestamp: Timestamp,
       schedule: EtcForkSchedule
   ): EvmConfig =
-    val afterBastion = if schedule.isBastionActive(blockNumber, timestamp) then BastionOverlay(config) else config
-    val afterZero =
-      if schedule.isOlympiaZeroActive(blockNumber, timestamp) then OlympiaZeroOverlay(afterBastion) else afterBastion
-    if schedule.isFramesActive(blockNumber, timestamp) then FramesOverlay(afterZero) else afterZero
+    val afterFork1 = if schedule.isFork1Active(blockNumber, timestamp) then Fork1Overlay(config) else config
+    if schedule.isFork2Active(blockNumber, timestamp) then Fork2Overlay(afterFork1) else afterFork1
 
-  /** Bastion (ECIP-1130), exactly its eight EIPs (spec 032 T040): TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656) and CLZ
-    * (EIP-7939) in the opcode table; SELFDESTRUCT only in the creating transaction (EIP-6780); BLS12-381 at EIP-2537's
-    * final addresses 0x0b-0x11, the `blsContracts` set ETH Prague runs (spec Q9, not ECIP-1130's 0x0B-0x12); the MODEXP
-    * bound and repricing (EIP-7823, EIP-7883); P256VERIFY at 0x100 (EIP-7951).
+  /** ETC Fork 1 (B-760, user decision 2026-12-08 on ECIPs discussion #593), its EVM part:
+    *   - the EVM set: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656) and CLZ (EIP-7939) in the opcode table; SELFDESTRUCT
+    *     only in the creating transaction (EIP-6780); BLS12-381 at EIP-2537's final addresses 0x0b-0x11, the
+    *     `blsContracts` set ETH Prague runs (spec 032 Q9); the MODEXP bound and repricing (EIP-7823, EIP-7883);
+    *     P256VERIFY at 0x100 (EIP-7951);
+    *   - BASEFEE (EIP-3198), which returns the header's base fee, pinned to 0 from the fork block on
+    *     (`BaseFeeCalculator`, header validation). The rest of the fee market is not the EVM's: the header field,
+    *     type-2 admission and the fee payment follow `BlockchainConfig.isFeeMarketActive`;
+    *   - EIP-7702's delegation rules (`eip7702Enabled`: calls, EXTCODE* and the authorization's code read follow a
+    *     delegation designator), the same flag the Prague overlay sets on ETH. Type-4 admission follows
+    *     `BlockchainConfig.isEip7702Active`; authorization processing is driven by the transaction type.
     *
-    * Nothing else: no BASEFEE (Bastion has no fee market, ECIP-1130 "No fee-market change"), no fee schedule change
-    * (none of the eight reprices an existing operation), and none of the EIPs ECIP-1130 defers. EIP-7702, 7623 and 7825
-    * belong to Frames (spec Q2, T086); EIP-2935, 7910, 7934 and 7935 to no ETC fork. The overlay only switches things
-    * on, so it cannot undo what Olympia Zero's sets, in whichever order the two activate.
+    * No fee schedule change: none of these reprices an existing operation.
     */
-  val BastionOverlay: EvmConfig => EvmConfig = config =>
+  val Fork1Overlay: EvmConfig => EvmConfig = config =>
     config.copy(
-      opCodeList = withEtcOpCodes(config.opCodeList, BastionOpCodes),
+      opCodeList = withEtcOpCodes(config.opCodeList, Fork1OpCodes),
       eip6780Enabled = true,
       eip2537Enabled = true,
       eip7951Enabled = true,
       eip7823Enabled = true,
-      eip7883Enabled = true
+      eip7883Enabled = true,
+      eip7702Enabled = true
     )
 
-  /** Olympia Zero (ECIPs PR #592 draft 1 at 60de16d, rule 2): BASEFEE (EIP-3198), which returns the header's base fee,
-    * pinned to 0 from the fork block on (`BaseFeeCalculator`, header validation). The rest of the fork is not the
-    * EVM's: the header field, type-2 admission and the fee payment follow `BlockchainConfig.isFeeMarketActive`. Nothing
-    * of Bastion's: Zero alone leaves TLOAD, MCOPY, CLZ and the Bastion precompiles off (spec US2 scenario 2).
-    */
-  val OlympiaZeroOverlay: EvmConfig => EvmConfig = config =>
-    config.copy(opCodeList = withEtcOpCodes(config.opCodeList, OlympiaZeroOpCodes))
+  /** ETC Fork 1's opcodes: EIP-1153, EIP-5656, EIP-7939, EIP-3198. */
+  private val Fork1OpCodes: List[OpCode] = List(CLZ, BASEFEE, TLOAD, TSTORE, MCOPY)
 
-  /** Bastion's opcodes: EIP-1153, EIP-5656, EIP-7939. */
-  private val BastionOpCodes: List[OpCode] = List(CLZ, TLOAD, TSTORE, MCOPY)
-
-  /** Olympia Zero's opcode: EIP-3198. */
-  private val OlympiaZeroOpCodes: List[OpCode] = List(BASEFEE)
-
-  /** `base` with `ops` added, as a table built once where the base is Spiral's or the other overlay's: the config is
-    * built for every transaction, and an opcode table is not cheap to build. Any other base (a devnet that activates
-    * Bastion or Zero before Spiral) gets a table built on the spot.
+  /** `base` with `ops` added, as a table built once where the base is Spiral's: the config is built for every
+    * transaction, and an opcode table is not cheap to build. Any other base (a devnet that activates Fork 1 before
+    * Spiral) gets a table built on the spot.
     */
   private def withEtcOpCodes(base: OpCodeList, ops: List[OpCode]): OpCodeList =
     if ops.forall(op => base.opCodeFor(op.code).contains(op)) then base
-    else if (base eq SpiralOpCodes) && (ops eq BastionOpCodes) then EtcBastionOpCodes
-    else if (base eq SpiralOpCodes) && (ops eq OlympiaZeroOpCodes) then EtcOlympiaZeroOpCodes
-    else if (base eq EtcBastionOpCodes) && (ops eq OlympiaZeroOpCodes) then EtcBastionZeroOpCodes
+    else if (base eq SpiralOpCodes) && (ops eq Fork1OpCodes) then EtcFork1OpCodes
     // General case: `OpCodeList` builds its byte table with `toMap`, so on a byte both lists define the later entry,
     // the BASE table's, wins: an overlay opcode cannot replace one the base already maps at that byte. Reached only
-    // when Bastion or Olympia Zero is active on a pre-Spiral table (a schedule placing either before Spiral). No
-    // pre-Spiral table maps
+    // when Fork 1 is active on a pre-Spiral table (a schedule placing it before Spiral). No pre-Spiral table maps
     // 0x1e, 0x48 or 0x5c-0x5e (CLZ, BASEFEE, TLOAD, TSTORE, MCOPY), so nothing is shadowed. Review N5.
     else OpCodeList(ops.filterNot(op => base.opCodeFor(op.code).contains(op)) ++ base.opCodes)
 
-  /** Frames (EIP-8141 on ETC, with EIP-7623, 7825 and 7702, spec Q2). Empty until spec 032 slice 8. */
-  val FramesOverlay: EvmConfig => EvmConfig = identity
+  /** ETC Fork 2 (B-760), its EVM part: empty. EIP-7623's floor and EIP-7825's cap are transaction rules, gated by
+    * `BlockchainConfig.isEip7623Active` and `isEip7825Active`. The ETC profile of EIP-8141 adds its rules here (T086,
+    * B-761).
+    */
+  val Fork2Overlay: EvmConfig => EvmConfig = identity
 
   /** The ETH forks activated by timestamp (post-merge), applied in fork order over the block-number ladder's config. */
   private def ethTimestampOverlays(
@@ -194,7 +184,7 @@ object EvmConfig:
     */
   def forBlock(blockNumber: BigInt, blockchainConfig: BlockchainConfigForEvm): EvmConfig =
     // Slot 17 is ETH London (EIP-1559/3198/3529/3541 only) at `london-block-number`, on an ETH-family chain only (spec
-    // 032 FR-008, T023). ETC's ladder ends at Spiral: its later forks (Bastion, Olympia Zero, Frames) are overlays on
+    // 032 FR-008, T023). ETC's ladder ends at Spiral: its later forks (ETC Fork 1, ETC Fork 2) are overlays on
     // the (number, timestamp) `forBlock`, and Olympia, which held this slot on ETC at `olympia-block-number`, is retired
     // (slice 6). No shipped ETC conf scheduled Olympia, so every ETC block gets the config it got before. Before
     // FR-008 the slot was inferred from `spiralBlockNumber > olympiaBlockNumber`; an ETH-family chain with London
@@ -243,11 +233,8 @@ object EvmConfig:
   val PhoenixOpCodes: OpCodeList = OpCodeList(OpCodes.PhoenixOpCodes)
   val MagnetoOpCodes: OpCodeList = PhoenixOpCodes
   val SpiralOpCodes: OpCodeList = OpCodeList(OpCodes.SpiralOpCodes)
-  // The ETC fork overlays' tables on Spiral (spec 032 slice 4). Bastion and Zero together are the retired Olympia's
-  // table: the union of their opcodes is exactly CLZ, BASEFEE, TLOAD, TSTORE and MCOPY over Spiral.
-  val EtcBastionOpCodes: OpCodeList = OpCodeList(OpCodes.EtcBastionOpCodes)
-  val EtcOlympiaZeroOpCodes: OpCodeList = OpCodeList(OpCodes.EtcOlympiaZeroOpCodes)
-  val EtcBastionZeroOpCodes: OpCodeList = OpCodeList(OpCodes.EtcBastionZeroOpCodes)
+  // ETC Fork 1's table on Spiral (B-760): CLZ, BASEFEE, TLOAD, TSTORE and MCOPY over Spiral, the retired Olympia's.
+  val EtcFork1OpCodes: OpCodeList = OpCodeList(OpCodes.EtcFork1OpCodes)
   // ETH-only tables — see OpCodes.LondonOpCodes for why none of these is reachable on ETC.
   val LondonOpCodes: OpCodeList = OpCodeList(OpCodes.LondonOpCodes)
   val ShanghaiOpCodes: OpCodeList = OpCodeList(OpCodes.ShanghaiOpCodes)
@@ -396,16 +383,16 @@ case class EvmConfig(
     eip6780Enabled: Boolean = false,
     /** EIP-7702: code of the form 0xef0100 ++ address is a delegation designator — CALL-family and tx-level calls run
       * the target's code, warm the target and (CALL family) pay its access cost. Enabled at Prague on ETH (timestamp),
-      * the fork that admits Type-4 transactions; on ETC by no fork until Frames (spec 032 Q2, T086). Before that, such
+      * the fork that admits Type-4 transactions; on ETC at ETC Fork 1, by block or timestamp (B-760). Before that, such
       * code is ordinary bytecode: 0xEF is an undefined opcode, so executing it is an exceptional halt. That matters on
       * ETC, where a 23-byte 0xef0100 contract could be deployed before Mystique (EIP-3541); core-geth, which has no
-      * EIP-7702, executes it as INVALID.
+      * EIP-7702, executes it as INVALID, and from Fork 1 on such a contract would read as a delegation.
       */
     eip7702Enabled: Boolean = false,
     // ── Per-EIP flags (spec 032 FR-009, slice 3) ──────────────────────────────────────────────────────────────
     // Each is set by the builder or overlay of the fork that carries the EIP, so EVM code asks the config which EIPs
     // are on instead of re-deriving a fork from the block number. ETH sets them from its block ladder and timestamp
-    // overlays; ETC from its block ladder (to Spiral) and, from slice 4, the Bastion / Olympia Zero / Frames
+    // overlays; ETC from its block ladder (to Spiral) and the ETC Fork 1 / ETC Fork 2
     // overlays. The opcode EIPs (1153, 5656, 3198, 7939, 7843, 8024) are not fields: they are read off the opcode
     // table below, which is what decides them.
     /** EIP-1283 SSTORE net gas metering: ETH Constantinople only (Petersburg removed it). Never on ETC. */
@@ -417,16 +404,16 @@ case class EvmConfig(
     /** EIP-4844's KZG point evaluation precompile (0x0a): ETH Cancun on. Never on ETC (ECIP-1121 defers 4844, B-548).
       */
     eip4844PrecompileEnabled: Boolean = false,
-    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague, ETC Bastion. */
+    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague, ETC Fork 1. */
     eip2537Enabled: Boolean = false,
-    /** EIP-7951 P256VERIFY (0x100): ETH Osaka, ETC Bastion. */
+    /** EIP-7951 P256VERIFY (0x100): ETH Osaka, ETC Fork 1. */
     eip7951Enabled: Boolean = false,
-    /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka, ETC Bastion. */
+    /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka, ETC Fork 1. */
     eip7823Enabled: Boolean = false,
-    /** EIP-7883 MODEXP repricing: ETH Osaka, ETC Bastion. */
+    /** EIP-7883 MODEXP repricing: ETH Osaka, ETC Fork 1. */
     eip7883Enabled: Boolean = false,
-    // ── Amsterdam's execution EIPs (ETH Amsterdam; on ETC, the subset the Frames ECIP carries, from slice 8) ────────
-    // One flag each, not one `amsterdamEnabled`: ETC Frames reuses some (EIP-8037, 7976, 2780) and not others (EIP-7954,
+    // ── Amsterdam's execution EIPs (ETH Amsterdam; on ETC, the subset ETC Fork 2's EIP-8141 profile carries) ────────
+    // One flag each, not one `amsterdamEnabled`: ETC Fork 2 may reuse some (EIP-8037, 7976, 2780) and not others (EIP-7954,
     // 7981, SLOTNUM, EIP-8024), beacon § 3. The ETH Amsterdam and Bogotá overlays set all of them ([[withAmsterdamEips]]).
     /** EIP-2780: the flat 21,000 decomposed into named primitives, and the pre-execution state charges. */
     eip2780Enabled: Boolean = false,
@@ -484,16 +471,16 @@ case class EvmConfig(
 
   private def hasOpCode(op: OpCode): Boolean = opCodeList.opCodeFor(op.code).contains(op)
 
-  /** EIP-1153 TLOAD/TSTORE: in the opcode table (ETH Cancun, ETC Bastion). */
+  /** EIP-1153 TLOAD/TSTORE: in the opcode table (ETH Cancun, ETC Fork 1). */
   def eip1153Enabled: Boolean = hasOpCode(TLOAD) && hasOpCode(TSTORE)
 
-  /** EIP-5656 MCOPY: in the opcode table (ETH Cancun, ETC Bastion). */
+  /** EIP-5656 MCOPY: in the opcode table (ETH Cancun, ETC Fork 1). */
   def eip5656Enabled: Boolean = hasOpCode(MCOPY)
 
-  /** EIP-3198 BASEFEE: in the opcode table (ETH London, ETC Olympia Zero). */
+  /** EIP-3198 BASEFEE: in the opcode table (ETH London, ETC Fork 1). */
   def eip3198Enabled: Boolean = hasOpCode(BASEFEE)
 
-  /** EIP-7939 CLZ: in the opcode table (ETH Osaka, ETC Bastion). */
+  /** EIP-7939 CLZ: in the opcode table (ETH Osaka, ETC Fork 1). */
   def eip7939Enabled: Boolean = hasOpCode(CLZ)
 
   /** EIP-7843 SLOTNUM: in the opcode table (ETH Amsterdam). */

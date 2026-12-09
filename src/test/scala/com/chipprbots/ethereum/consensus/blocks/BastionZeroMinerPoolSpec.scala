@@ -34,7 +34,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   */
 class BastionZeroMinerPoolSpec extends AnyFlatSpec with Matchers:
 
-  private val zeroByBlock: BlockchainConfig = ByBlock.configure(Scenario("Zero only", None, Some(0)))
+  private val zeroByBlock: BlockchainConfig = ByBlock.configure(Fork1Only)
   private val forkBlock: BigInt = ByBlock.point(0)._1
 
   /** An ETH-family config with London at the fork block and the shipped ETC `min-tip` (1 gwei): the contrast. */

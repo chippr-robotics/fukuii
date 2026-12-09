@@ -19,13 +19,15 @@ import com.chipprbots.ethereum.utils.ForkTimestamps
 import Fixtures.blockchainConfig
 
 /** EIP-7702 delegation designators (0xef0100 ++ address) are followed only once EIP-7702 is active: Prague on ETH
-  * (timestamp), the fork that admits Type-4 transactions. On ETC no fork carries it until Frames (spec 032 Q2, T086):
-  * Bastion and Olympia Zero leave it off (the retired Olympia carried it until T060).
+  * (timestamp), the fork that admits Type-4 transactions; on ETC, ETC Fork 1 (B-760), by block number or timestamp. The
+  * retired Olympia carried it until spec 032 T060.
   *
   * Before that, 0xef0100-prefixed code is ordinary bytecode and 0xEF is an undefined opcode. This matters on ETC
   * mainnet: before Mystique (EIP-3541) anyone could deploy a 23-byte contract starting 0xef0100, and core-geth — which
   * has no EIP-7702 — executes it as INVALID (exceptional halt, all gas consumed). Following it as a delegation instead
-  * runs someone else's code and forks the chain.
+  * runs someone else's code and forks the chain. From ETC Fork 1 on such a pre-Mystique contract does read as a
+  * delegation, as EIP-7702 specifies; that is a property of the fork, to be checked against ETC mainnet's state before
+  * it is scheduled.
   *
   * The oracle for "behaves as ordinary bytecode" is a control contract whose code also starts with 0xEF but is NOT a
   * designator (0xef0200 ++ address): pre-activation the two must be indistinguishable, gas included.
@@ -168,20 +170,20 @@ class Eip7702DelegationGateSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "Spiral (last fork before Bastion and Olympia Zero)" should {
+    "Spiral (last fork before ETC Fork 1)" should {
       "execute 0xef0100 code as INVALID, not as a delegation" taggedAs (UnitTest, VMTest, ConsensusTest) in {
         assertInert(EvmConfig.forBlock(Fixtures.SpiralBlockNumber, blockchainConfig), Fixtures.SpiralBlockNumber)
       }
     }
 
-    "Bastion + Olympia Zero (EIP-7702 waits for Frames)" should {
-      "execute 0xef0100 code as INVALID, not as a delegation" taggedAs (
+    "ETC Fork 1 (EIP-7702, B-760)" should {
+      "follow the delegation, as ETH Prague does" taggedAs (
         UnitTest,
         VMTest,
         ConsensusTest,
         OlympiaTest
       ) in {
-        assertInert(Fixtures.bastionZeroConfig, Fixtures.PostSpiralBlockNumber)
+        assertFollowed(Fixtures.etcFork1Config, Fixtures.PostSpiralBlockNumber, 0L)
       }
     }
   }

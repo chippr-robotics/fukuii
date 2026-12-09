@@ -6,12 +6,17 @@ transactions; ETH → `beacon`; fork id → `herald`; hive and gates → `marsha
 
 ## Phase 1: ETC Frames (US1; blocked on the Frames ECIP, ECIPs PR #592, and Hegotá's scope)
 
-- [ ] T001 EIP-7623, 7825 and 7702 on the Frames activation (FR-001; from 032 T086, Q2). From 032 slice 5, carried
-  with it:
+- [x] T001 EIP-7623, 7825 and 7702 on the Frames activation (FR-001; from 032 T086, Q2). Done by B-760 (2026-12-08) in
+  the new framing: EIP-7702 on ETC Fork 1 (`etc-fork-1-*`), EIP-7623 and EIP-7825 on ETC Fork 2 (`etc-fork-2-*`), both
+  copies of the EIP-7825 cap on `BlockchainConfig.isEip7825Active`. From 032 slice 5, carried with it:
   - EIP-7825's cap has two copies, `StdSignedTransactionValidator.validateTxGasLimitCap` for blocks and
-    `TxAdmission.txGasLimitCapped` for the pool and `eth_estimateGas`; they move to Frames together;
-  - the ETC stateless filter keeps EIP-7623's floor off on purpose (032 T052): check that Frames' `eip7976Enabled`
-    does not switch a scheduled-but-inactive floor on through the filter's config
+    `TxAdmission.txGasLimitCapped` for the pool and `eth_estimateGas`; they move to Frames together (done: both read
+    `isEip7825Active`).
+- [ ] T001a The ETC pool under ETC Fork 2 (split from T001 by B-760): the ETC stateless filter keeps EIP-7623's floor
+  off on purpose (032 T052), so the pool admits a transaction below the floor that blocks refuse; add a floor check at
+  the pending block's point, and check that EIP-8141's `eip7976Enabled` does not switch a scheduled-but-inactive floor
+  on through the filter's config. The EIP-7825 cap applies to local submissions only (`validateLocal`), not to the
+  peer filter. B-764 holds the EIP-7702 pool rules.
 - [ ] T002 The ETC profile of EIP-8141 on the Frames activation: empty `blob_versioned_hashes`, base fee 0, EIP-3607
   waived for type 0x06 only (FR-002; from 032 T086)
 - [ ] T003 The Frames overlay: the Frames Amsterdam subset's per-EIP flags, and the split of the three readers that

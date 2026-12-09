@@ -363,9 +363,13 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
     UnitTest,
     StateTest
   ) in new ScenarioSetup:
-    // a blob message needs Cancun: without it preCheck refuses the type first
+    // a blob message needs Cancun on an ETH-family chain: without it preCheck refuses the type first (type 3 is
+    // never valid on ETC, B-760)
     implicit override lazy val blockchainConfig: BlockchainConfig =
-      scenarioConfig.copy(forkTimestamps = ForkTimestamps(cancunTimestamp = Some(0L)))
+      scenarioConfig.copy(
+        networkType = com.chipprbots.ethereum.utils.NetworkType.ETH,
+        forkTimestamps = ForkTimestamps(cancunTimestamp = Some(0L))
+      )
     val blobHash: BlobVersionedHash = BlobVersionedHash(ByteString(Hex.decode("01" + "00" * 31)))
     val blobCall: BlobTransaction = BlobTransaction(
       chainId = 3,

@@ -48,13 +48,13 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
   it should "call a fork at Long.MaxValue after the last scheduled one 'not scheduled', and drop the ETH-only ones" taggedAs (
     UnitTest
   ) in {
-    // The forks after Spiral (spec 032), none scheduled; the retired Olympia bundle is no longer listed (slice 6).
-    TuiFixtures.chainEtc.notScheduled shouldBe Seq("Bastion", "Olympia Zero", "Frames")
+    // The forks after Spiral (spec 032, B-760), none scheduled; the retired Olympia bundle is no longer listed (slice 6).
+    TuiFixtures.chainEtc.notScheduled shouldBe Seq("ETC Fork 1", "ETC Fork 2")
     // The shipped configs' far-future placeholder (10^18, as etc-chain.conf's berlin-block-number) is not scheduled
     // either.
-    val placeholder = EtcForkSchedule(Some(ForkActivation.AtBlock(BigInt("1000000000000000000"))), None, None)
+    val placeholder = EtcForkSchedule(Some(ForkActivation.AtBlock(BigInt("1000000000000000000"))))
     ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", placeholder).notScheduled shouldBe
-      Seq("Bastion", "Olympia Zero", "Frames")
+      Seq("ETC Fork 1", "ETC Fork 2")
     (TuiFixtures.chainEtc.forks.map(_.name) should contain).noneOf("Byzantium", "Berlin", "Muir Glacier", "Olympia")
   }
 
@@ -62,27 +62,25 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     UnitTest
   ) in {
     val schedule =
-      EtcForkSchedule(Some(ForkActivation.AtBlock(25_000_000)), Some(ForkActivation.AtTimestamp(1_900_000_000L)), None)
+      EtcForkSchedule(Some(ForkActivation.AtBlock(25_000_000)), Some(ForkActivation.AtTimestamp(1_900_000_000L)))
     val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", schedule)
-    facts.forks.lastOption shouldBe Some(ForkPoint("Bastion", 25_000_000L))
-    facts.forks.map(_.name) should not contain "Olympia Zero"
-    facts.byTimestamp shouldBe Seq(ForkPoint("Olympia Zero", 1_900_000_000L))
-    facts.notScheduled shouldBe Seq("Frames")
+    facts.forks.lastOption shouldBe Some(ForkPoint("ETC Fork 1", 25_000_000L))
+    facts.forks.map(_.name) should not contain "ETC Fork 2"
+    facts.byTimestamp shouldBe Seq(ForkPoint("ETC Fork 2", 1_900_000_000L))
+    facts.notScheduled shouldBe empty
   }
 
-  it should "report an unscheduled fork after Spiral that comes before a scheduled one (Bastion none, Zero at 100)" taggedAs (
+  it should "report an unscheduled fork after Spiral that comes after a scheduled one (Fork 1 at 100, Fork 2 none)" taggedAs (
     UnitTest
   ) in {
-    // Until the review of slice 6 Bastion fell before Zero, the last scheduled fork, and was reported nowhere.
-    val schedule = EtcForkSchedule(None, Some(ForkActivation.AtBlock(100)), None)
+    val schedule = EtcForkSchedule(Some(ForkActivation.AtBlock(100)))
     val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", schedule)
-    facts.forks.map(_.name) should contain("Olympia Zero")
-    facts.notScheduled shouldBe Seq("Bastion", "Frames")
+    facts.forks.map(_.name) should contain("ETC Fork 1")
+    facts.notScheduled shouldBe Seq("ETC Fork 2")
     facts.byTimestamp shouldBe empty
     // Every fork after Spiral is in exactly one place.
     val reported = facts.forks.map(_.name) ++ facts.notScheduled ++ facts.byTimestamp.map(_.name)
-    reported.filter(Set("Bastion", "Olympia Zero", "Frames")) should contain theSameElementsAs
-      Seq("Bastion", "Olympia Zero", "Frames")
+    reported.filter(Set("ETC Fork 1", "ETC Fork 2")) should contain theSameElementsAs Seq("ETC Fork 1", "ETC Fork 2")
   }
 
   it should "report every fork after Spiral, whatever the mix of block, timestamp and none" taggedAs (UnitTest) in {
@@ -95,15 +93,16 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
         Some(ForkActivation.AtTimestamp(1_900_000_000L))
       )
     for
-      b <- choices
-      z <- choices
-      f <- choices
+      f1 <- choices
+      f2 <- choices
     do
-      val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", EtcForkSchedule(b, z, f))
+      val facts = ChainFacts.byBlock(BigInt(61), TuiFixtures.etcForks, "", EtcForkSchedule(f1, f2))
       val reported = facts.forks.map(_.name) ++ facts.notScheduled ++ facts.byTimestamp.map(_.name)
-      withClue(s"bastion $b, olympia-zero $z, frames $f: ") {
-        reported.filter(Set("Bastion", "Olympia Zero", "Frames")) should contain theSameElementsAs
-          Seq("Bastion", "Olympia Zero", "Frames")
+      withClue(s"etc-fork-1 $f1, etc-fork-2 $f2: ") {
+        reported.filter(Set("ETC Fork 1", "ETC Fork 2")) should contain theSameElementsAs Seq(
+          "ETC Fork 1",
+          "ETC Fork 2"
+        )
       }
   }
 
@@ -114,7 +113,7 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     val unscheduledSpiral =
       TuiFixtures.etcForks.copy(spiralBlockNumber = Long.MaxValue, mystiqueBlockNumber = Long.MaxValue)
     val facts = ChainFacts.byBlock(BigInt(61), unscheduledSpiral)
-    (facts.notScheduled should contain).allOf("Mystique", "Spiral", "Bastion")
+    (facts.notScheduled should contain).allOf("Mystique", "Spiral", "ETC Fork 1")
     facts.notScheduled should not contain "London"
     facts.forks.map(_.name) should not contain "London"
     ChainFacts
@@ -141,7 +140,7 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     val etc = ChainFacts.from(chain("etc"), "v")
     (etc.chainId, etc.family, etc.version) shouldBe ((BigInt(61), ChainFamily.PoW, "v"))
     (etc.forks.map(_.name) should contain).allOf("Atlantis", "Mystique", "Spiral")
-    etc.notScheduled shouldBe Seq("Bastion", "Olympia Zero", "Frames")
+    etc.notScheduled shouldBe Seq("ETC Fork 1", "ETC Fork 2")
     ChainFacts.from(chain("mordor")).chainId shouldBe BigInt(63)
     ChainFacts.from(chain("mordor")).family shouldBe ChainFamily.PoW
   }

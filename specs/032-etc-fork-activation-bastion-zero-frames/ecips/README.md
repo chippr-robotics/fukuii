@@ -3,27 +3,35 @@
 Two drafts for the `ethereumclassic/ECIPs` repository, written from what fukuii built and tested in spec 032. They live
 here because they are prepared in this repository; submitting them upstream is the maintainer's step.
 
+**B-760 (2026-12-08).** Reframed to the user's decisions on ECIPs discussion #593 (2026-12-07): ETC Fork 1 (the EVM
+set, the zero base fee with EIP-3198, and EIP-7702; types 0, 1, 2 and 4) and ETC Fork 2 (EIP-7623, EIP-7825 and
+EIP-8141's ETC profile, adding type 6; type 3 invalid throughout). Bastion is withdrawn for a co-authored bundle, the
+zero base fee is a standalone ECIP with no reference to Olympia, ECIP-1111 or a vault, EIP-6122 (timestamp activation)
+is parked, and the Fork 2 header is option C (no change). The drafts no longer use the names Olympia Zero, Bastion or
+Frames for the forks. fukuii's test class names still carry the old names and are cited as they are.
+
 | File | What it is | Where it goes upstream |
 | --- | --- | --- |
-| [`olympia-zero.md`](./olympia-zero.md) | Olympia Zero (pinned zero base fee), draft 2. A revision of draft 1 (`_specs/ecip-xxxx(1).md` at PR head `60de16d`). Test cases carry the fukuii test that pins each, and generated vectors. | A revision of [ECIPs PR #592](https://github.com/ethereumclassic/ECIPs/pull/592), replacing draft 1 |
-| [`frames.md`](./frames.md) | Frames (frame transactions, EIP-8141, on ETC), a new design draft. No client implements it; its test cases are planned, not results. The header layout is left open with three options. | A new pull request to `ethereumclassic/ECIPs` |
-| [`olympia-zero-pr-notes.md`](./olympia-zero-pr-notes.md) | Not ECIP text: the PR #592 description (changes from draft 1, C-1 to C-11, with reason and evidence; changes after review) and a comment for ECIP-1130 (Bastion). | The PR #592 description, and a comment on ECIP-1130 |
+| [`zero-base-fee.md`](./zero-base-fee.md) | Zero Base Fee (EIP-1559 with a pinned base fee), draft 3: a standalone Core ECIP, listed by ETC Fork 1. Formerly `olympia-zero.md` (draft 2), a revision of draft 1 (`_specs/ecip-xxxx(1).md` at PR head `60de16d`). Test cases carry the fukuii test that pins each, and generated vectors. | A revision of [ECIPs PR #592](https://github.com/ethereumclassic/ECIPs/pull/592), replacing draft 1 |
+| [`frames.md`](./frames.md) | ETC Fork 2 (frame transactions, EIP-8141, on ETC, with EIP-7623 and EIP-7825), a design draft. fukuii implements EIP-7623 and EIP-7825 at Fork 2; EIP-8141's ETC profile is planned. Header: option C. | A new pull request to `ethereumclassic/ECIPs` |
+| [`zero-base-fee-pr-notes.md`](./zero-base-fee-pr-notes.md) | Not ECIP text: the PR #592 description (changes from draft 1 and draft 2, with reason and evidence) and a comment for the Fork 1 bundle on the BLS12-381 addresses. | The PR #592 description, and a comment on the Fork 1 Meta ECIP |
 | [`frames-pr-notes.md`](./frames-pr-notes.md) | Not ECIP text: the pull request description for `frames.md`. | The new pull request's description |
 
 Both use the ECIP front matter of draft 1. `author: TBD` stays until the authors are agreed with draft 1's authors (an HTML
 comment under the front matter says so). The ECIP texts carry no private identifiers (backlog ids, spec task or question
 ids, unmerged commits); keep it that way.
 
-Both were revised after two reviews: forge on `olympia-zero.md`, beacon on `frames.md` (2026-12-05).
+Both were revised after two reviews: forge on the zero-base-fee draft, beacon on `frames.md` (2026-12-05), then
+reframed for B-760 (2026-12-08).
 
 ## How the evidence was produced
 
 - Code and tests cited are on `origin/staging` at `221791a1` (2026-12-05): spec 032 slices 1–5 and 7, PRs #2216,
   #2217, #2218, #2220, #2221 and #2222.
-- The suites cited in `olympia-zero.md` were run for these drafts: `BastionOlympiaZeroMatrixSpec`,
+- The suites cited in `zero-base-fee.md` were run for these drafts: `BastionOlympiaZeroMatrixSpec`,
   `BastionOlympiaZeroBlockSpec`, `BastionZeroDevnetConfSpec`, `BastionZeroMinerPoolSpec` and `EtcForkScheduleSpec`
   pass.
-- The vectors in `olympia-zero.md` § Vectors came from a scratch ScalaTest suite, not committed, that called fukuii's
+- The vectors in `zero-base-fee.md` § Vectors came from a scratch ScalaTest suite, not committed, that called fukuii's
   `GenesisDataLoader.genesisHeader` and `ForkId.create` on the devnet conf in `src/test/resources/spec032/devnet/` and on
   ETC mainnet's shipped config. They were checked outside fukuii: fork hashes by CRC32 over the genesis hash and each
   fork as 8 big-endian bytes; genesis hashes by keccak-256 over the header RLP; the devnet state root as its single-leaf
@@ -33,12 +41,9 @@ Both were revised after two reviews: forge on `olympia-zero.md`, beacon on `fram
 
 Update both drafts when:
 
-- **slice 6** (retire Olympia: `olympiaBlockNumber`, `EtcForks.Olympia`, and `eth_config`'s Olympia row replaced by
-  Bastion and Olympia Zero rows, T060) lands: the Implementation section and the `eth_config` guidance in
-  `olympia-zero.md`, and the "refused beside a reachable Olympia block" note, describe the code before it;
-- **slice 8** (EIP-8141, T080–T084a) lands: `frames.md` gets the pinned EIP-8141 revision;
-- spec 034 (ETC Frames, moved from this spec's T086 on 2026-12-06) takes the header decision once the ECIP takes one,
-  and replaces planned tests with results;
+- EIP-8141's ETC profile lands in fukuii (B-761): `frames.md` gets the pinned EIP-8141 revision, its EIP-7976 and
+  EIP-8037 interaction with EIP-7623 and EIP-7825, and results in place of planned tests;
+- the Fork 1 Meta ECIP (the co-authored bundle that replaces ECIP-1130) is published: both drafts cite its number;
 - the upstream discussion (#593) or PR #592 changes either draft.
 
 ## Test gaps closed before submission
@@ -59,11 +64,11 @@ The drafts cite these fukuii tests. Three did not assert everything the text rel
 
 Related gaps outside the tests:
 
-- **Frames ordering in code.** Closed (B-714): `EtcForkSchedule.isFramesActive` requires Frames' activation and
-  Bastion and Olympia Zero active in the same block; `EtcForkSchedule.validate`, given the genesis timestamp by the
-  genesis loader, refuses a Frames timestamp at or below the genesis timestamp plus a required fork's block number.
-  `EtcForkScheduleSpec` "keep Frames by timestamp inactive until both block-activated requirements are active in the
-  same block" (head at Zero − 1, time ≥ Frames: inactive), "refuse, given the genesis timestamp, …" and "refuse such a
-  schedule when the genesis is loaded". The fork id is unchanged (EIP-6122). `frames.md` rule 2 states the same rule.
+- **Fork 2 ordering in code.** Closed (B-714, reworked by B-760): `EtcForkSchedule.isFork2Active` requires Fork 2's
+  activation and Fork 1 active in the same block; `EtcForkSchedule.validate`, given the genesis timestamp by the
+  genesis loader, refuses a Fork 2 timestamp at or below the genesis timestamp plus Fork 1's block number.
+  `EtcForkScheduleSpec` "keep Fork 2 by timestamp inactive until Fork 1 by block is active in the same block" (head
+  at Fork 1 − 1, time ≥ Fork 2: inactive), "refuse, given the genesis timestamp, …" and "refuse such a schedule when
+  the genesis is loaded". The fork id is unchanged (EIP-6122). `frames.md` Activation rule 2 states the same rule.
 - **`research.md` § 2b and § 3** describe EIP-8141's pre-#12714 signature-list format (beacon). They are stale against
   EIPs master `7188434f` (PROOF frames, `HASCLAIM`, protocol verifiers).

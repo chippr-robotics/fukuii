@@ -242,18 +242,19 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
   // forks included.
   "MilestoneLog.namedMilestones" should "name ETC's forks after Spiral, by block, by timestamp or unscheduled" taggedAs UnitTest in {
     val schedule = EtcForkSchedule(
-      bastion = Some(ForkActivation.AtBlock(10)),
-      olympiaZero = Some(ForkActivation.AtTimestamp(1_900_000_000L)),
-      frames = None
+      fork1 = Some(ForkActivation.AtBlock(10)),
+      fork2 = None
     )
     val forks = ForkBlockNumbers.Empty.copy(spiralBlockNumber = BigInt(5))
     val named = MilestoneLog.namedMilestones(forks, schedule, ForkTimestamps(), NetworkType.ETC)
-    named.takeRight(3) shouldBe Seq(
-      NamedMilestone("Bastion", Some(ForkActivation.AtBlock(10)), MilestoneGroup.EtcAfterSpiral),
-      NamedMilestone("Olympia Zero", Some(ForkActivation.AtTimestamp(1_900_000_000L)), MilestoneGroup.EtcAfterSpiral),
-      NamedMilestone("Frames", None, MilestoneGroup.EtcAfterSpiral)
+    named.takeRight(2) shouldBe Seq(
+      NamedMilestone("ETC Fork 1", Some(ForkActivation.AtBlock(10)), MilestoneGroup.EtcAfterSpiral),
+      NamedMilestone("ETC Fork 2", None, MilestoneGroup.EtcAfterSpiral)
     )
-    named.dropRight(3).map(_.name) shouldBe MilestoneLog.blockLadder(forks).map(_._1)
+    val byTime = EtcForkSchedule(fork1 = Some(ForkActivation.AtTimestamp(1_900_000_000L)))
+    MilestoneLog.namedMilestones(forks, byTime, ForkTimestamps(), NetworkType.ETC).takeRight(2).head shouldBe
+      NamedMilestone("ETC Fork 1", Some(ForkActivation.AtTimestamp(1_900_000_000L)), MilestoneGroup.EtcAfterSpiral)
+    named.dropRight(2).map(_.name) shouldBe MilestoneLog.blockLadder(forks).map(_._1)
     // ETH's timestamp forks are not ETC's: an ETC chain lists none of them.
     MilestoneLog
       .namedMilestones(forks, schedule, ForkTimestamps(shanghaiTimestamp = Some(1L)), NetworkType.ETC)
@@ -265,14 +266,22 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
       .fromRawConfig(shipped.getConfig("fukuii.blockchains.etc"))
       .copy(etcForkSchedule =
         EtcForkSchedule(
-          bastion = Some(ForkActivation.AtBlock(25_000_000)),
-          olympiaZero = Some(ForkActivation.AtTimestamp(-1L)), // uint64 max: printed unsigned
-          frames = None
+          fork1 = Some(ForkActivation.AtBlock(25_000_000)),
+          fork2 = None
         )
       )
     val line = MilestoneLog.formatMilestones(config)
-    line should endWith("Spiral:19250000, Bastion:25000000, Olympia Zero:time=18446744073709551615]")
-    (line should not).include("Frames")
+    line should endWith("Spiral:19250000, ETC Fork 1:25000000]")
+    (line should not).include("ETC Fork 2")
+    val byTime = config.copy(etcForkSchedule =
+      EtcForkSchedule(
+        fork1 = Some(ForkActivation.AtTimestamp(-1L)), // uint64 max: printed unsigned
+        fork2 = Some(ForkActivation.AtTimestamp(-1L))
+      )
+    )
+    MilestoneLog.formatMilestones(byTime) should endWith(
+      "Spiral:19250000, ETC Fork 1:time=18446744073709551615, ETC Fork 2:time=18446744073709551615]"
+    )
   }
 
   it should "name ETH's timestamp forks, Bogota and BPO3..BPO5 as optional, and log the scheduled ones" taggedAs UnitTest in {
@@ -281,7 +290,7 @@ class MilestoneLogSpec extends AnyFlatSpec with Matchers:
     named.filter(_.group == MilestoneGroup.EthTimestamp).map(_.name) shouldBe
       Seq("Shanghai", "Cancun", "Prague", "Osaka", "Amsterdam", "BPO1", "BPO2")
     named.filter(_.group == MilestoneGroup.EthOptional).map(_.name) shouldBe Seq("Bogota", "BPO3", "BPO4", "BPO5")
-    named.map(_.name) should not contain "Bastion"
+    named.map(_.name) should not contain "ETC Fork 1"
     val line = MilestoneLog.formatMilestones(sepolia)
     line should include(s"Shanghai:time=${sepolia.forkTimestamps.shanghaiTimestamp.get}")
     line should include(s"London:${sepolia.forkBlockNumbers.londonBlockNumber}")

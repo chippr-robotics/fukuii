@@ -31,7 +31,7 @@ import Fixtures.blockchainConfig
   */
 class Eip6780CreateFrameSelfDestructSpec extends AnyWordSpec with Matchers:
 
-  private val configEip6780: EvmConfig = Fixtures.bastionConfig
+  private val configEip6780: EvmConfig = Fixtures.etcFork1Config
   private val configPre6780: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
 
   private val header: BlockHeader =

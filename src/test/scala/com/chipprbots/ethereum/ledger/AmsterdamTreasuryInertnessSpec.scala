@@ -47,7 +47,7 @@ class AmsterdamTreasuryInertnessSpec extends AnyFlatSpec with Matchers:
     implicit override lazy val blockchainConfig: BlockchainConfig = baseConfig.copy(
       networkType = NetworkType.ETC,
       treasuryAddress = treasuryAddr,
-      etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(zeroBlock)))
+      etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(zeroBlock)))
     )
 
     val senderKeyPair: AsymmetricCipherKeyPair = generateKeyPair(secureRandom)

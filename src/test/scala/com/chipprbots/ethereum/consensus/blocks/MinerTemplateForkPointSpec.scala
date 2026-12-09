@@ -41,7 +41,7 @@ class MinerTemplateForkPointSpec extends AnyFlatSpec with Matchers:
 
   /** Mordor with Olympia Zero at `OlympiaAt`. */
   given cfg: BlockchainConfig =
-    mordor.copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(OlympiaAt))))
+    mordor.copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(OlympiaAt))))
 
   /** The contrast: an ETH-family config with London at `OlympiaAt` and Mordor's 1 gwei `min-tip`. */
   private lazy val london: BlockchainConfig =
