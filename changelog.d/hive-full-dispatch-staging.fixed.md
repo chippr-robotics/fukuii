@@ -1,1 +1,0 @@
-- Hive full pass: the weekly schedule now only dispatches the pass on `staging`, so it runs in staging's own context (its workflow files, scripts and cache scope) instead of checking staging out from a run on `main`. That pattern was flagged by CodeQL as `actions/cache-poisoning` on #2236. The `ref` input added to `_hive-sim.yml` is removed again.
