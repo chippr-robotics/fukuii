@@ -200,7 +200,7 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
           intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(etcFamilyWithOlympia(name, value)))
         val message = error.getMessage
         message should include(BlockchainConfig.OlympiaKey)
-        Seq("etc-fork-1-block-number", "etc-fork-1-timestamp", "etc-fork-1-block-number", "etc-fork-1-timestamp")
+        Seq("etc-fork-1-block-number", "etc-fork-1-timestamp")
           .foreach(key => message should include(key))
       }
   }

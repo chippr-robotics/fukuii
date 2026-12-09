@@ -165,6 +165,19 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
     BlockPreparator.eip7623Active(Fork2Block, Timestamp(0L))(using etcFork2Config) shouldBe true
   }
 
+  it should "be charged at execution from Fork 2: 61,000 gas at Fork 2, 37,000 one block before" taggedAs (
+    UnitTest,
+    ConsensusTest,
+    OlympiaTest
+  ) in {
+    // The charge is what moves receipts and the state root: the same 1,000-byte call to a plain account, executed as
+    // a block, pays the floor (21,000 + 4,000 x 10) from Fork 2 and its intrinsic cost (21,000 + 1,000 x 16) before.
+    val world = setup.emptyWorld.saveAccount(senderAddress, senderAccount)
+    val tx = etcHeavyCall(100_000)
+    executeBlock(Seq(tx), etcHeader(Fork2Block), world, etcFork2Config).gasUsed shouldBe BigInt(61_000)
+    executeBlock(Seq(tx), etcHeader(Fork2Block - 1), world, etcFork2Config).gasUsed shouldBe BigInt(37_000)
+  }
+
   it should "be valid one block before Fork 2, under Fork 1 alone" taggedAs (UnitTest, ConsensusTest, OlympiaTest) in {
     validate(etcHeavyCall(37000), etcHeader(Fork2Block - 1), etcFork2Config) shouldBe Right(SignedTransactionValid)
     BlockPreparator.eip7623Active(Fork2Block - 1, Timestamp(Long.MaxValue))(using etcFork2Config) shouldBe false
