@@ -124,6 +124,10 @@ extra_css:
   - stylesheets/extra.css
 
 # Navigation structure
+# Kept in the repository but not published: superseded by spec 032, and ETC's Olympia Zero has no deployment.
+exclude_docs: |
+  runbooks/olympia-eip2935-deployment.md
+
 nav:
   - Home: index.md
   - Verification Status: STATUS.md
@@ -148,7 +152,6 @@ nav:
     - Disk Management: runbooks/disk-management.md
     - Backup & Restore: runbooks/backup-restore.md
     - TLS Operations: runbooks/tls-operations.md
-    - Olympia EIP-2935 Deployment: runbooks/olympia-eip2935-deployment.md
     - Troubleshooting: runbooks/known-issues.md
   
   - For Operators/SRE:

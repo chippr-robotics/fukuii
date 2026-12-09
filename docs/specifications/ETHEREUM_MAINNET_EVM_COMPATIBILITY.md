@@ -151,7 +151,7 @@ This document provides a comprehensive analysis of the Ethereum Improvement Prop
 |-----|-------|--------|-------|
 | **Execution Layer EIPs** | | | |
 | EIP-2537 | BLS12-381 precompiles | ⚠️ Stubs | Via ETC Olympia (ECIP-1121) — gas-consuming stubs, full crypto TBD |
-| EIP-2935 | Serve historical block hashes from state | ✅ Implemented (ETH) | ETH Prague. Not on ETC: ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2); the Olympia-era [runbook](../runbooks/olympia-eip2935-deployment.md) is superseded |
+| EIP-2935 | Serve historical block hashes from state | ✅ Implemented (ETH) | ETH Prague. Not on ETC: ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2) |
 | EIP-6110 | Supply validator deposits on chain | ❌ N/A | Validator deposits not applicable to ETC (PoW) |
 | EIP-7002 | Execution layer triggerable exits | ❌ N/A | Validator exits not applicable to ETC (PoW) |
 | EIP-7251 | Increase MAX_EFFECTIVE_BALANCE | ❌ N/A | Validator economics not applicable to ETC (PoW) |
@@ -323,7 +323,7 @@ Registered as gas-consuming stubs via ETC Olympia (ECIP-1121). Full crypto imple
 ### Prague/Pectra (Fusaka) EIPs - Activated May 7, 2025
 
 #### ~~13. EIP-2935: Serve Historical Block Hashes from State~~ ✅ IMPLEMENTED
-On ETH from Prague: each block stores its parent hash in the system contract at `0x0000F90827F1C53a10cb7A02335B175320002935` (ring buffer, 8191 history window). Not on ETC: Olympia (ECIP-1121) adopted it, but ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2), so fukuii runs the system call on ETH only. The [Olympia deployment runbook](../runbooks/olympia-eip2935-deployment.md) is superseded and kept for the day an ECIP claims EIP-2935 again.
+On ETH from Prague: each block stores its parent hash in the system contract at `0x0000F90827F1C53a10cb7A02335B175320002935` (ring buffer, 8191 history window). Not on ETC: Olympia (ECIP-1121) adopted it, but ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2), so fukuii runs the system call on ETH only.
 
 #### 14. EIP-6110: Supply Validator Deposits on Chain
 **Priority**: 🔴 Critical (Execution-Consensus Integration)  
