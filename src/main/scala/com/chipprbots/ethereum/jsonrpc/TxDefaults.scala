@@ -73,8 +73,8 @@ object TxDefaults:
     TxArgsError(s"too many blobs in transaction (have=$have, max=${BlobTxSidecar.MaxBlobsPerTx})")
 
   /** London is active for a transaction built at `head`: geth `ChainConfig.IsLondon(head.Number)`. fukuii asks the fee
-    * market's seam, `BlockchainConfig.isFeeMarketActive` (London on an ETH-family chain; Olympia Zero on ETC), at
-    * `ForkPoint.admission(head)` (the head on ETH, the pending block on ETC), so ETC and Mordor, where Olympia Zero is
+    * market's seam, `BlockchainConfig.isFeeMarketActive` (London on an ETH-family chain; ETC Fork 1 on ETC), at
+    * `ForkPoint.admission(head)` (the head on ETH, the pending block on ETC), so ETC and Mordor, where ETC Fork 1 is
     * unscheduled, take geth's pre-London path: legacy gas price.
     */
   def isLondon(head: BlockHeader)(using config: BlockchainConfig): Boolean =
@@ -96,7 +96,7 @@ object TxDefaults:
     }
 
   /** Reject a request whose own fields select a transaction type the chain does not run at `head` (ETC/Mordor: 0x3
-    * always, 0x4 until Frames, 0x2 before Olympia Zero).
+    * always, 0x2 and 0x4 before ETC Fork 1).
     *
     * The type predicates are #1629 S0's [[TxTypeGate]], the pool's own. DEVIATION from geth for sign/fill: geth applies
     * the type gate only in the pool, so it would sign a 0x2 transaction before London (given both fee fields), and

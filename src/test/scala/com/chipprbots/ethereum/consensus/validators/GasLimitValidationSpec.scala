@@ -224,7 +224,7 @@ class GasLimitValidationSpec extends AnyFlatSpec with Matchers:
   )
   private val etcBlockchainConfig: BlockchainConfig = blockchainConfig.copy(
     forkBlockNumbers = etcForkBlockNumbers,
-    etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(500)))
+    etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(500)))
   )
 
   // Parent at 8M for Spiral-epoch tests — bound = 8M/1024 = 7812.

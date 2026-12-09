@@ -25,7 +25,6 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
-import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** EIP-7702: a set-code transaction whose authorization list is empty is invalid ("The transaction is also considered
@@ -137,41 +136,99 @@ class SetCodeEmptyAuthorizationListSpec extends AnyFlatSpec with Matchers with A
     }
   }
 
-  // ETC: the rule above is gated to ETH's Prague timestamp. ETC has no set-code transactions until Frames (spec 032 Q2,
-  // T086), so a type-4 transaction, empty authorization list or not, is refused there as an unsupported type, never as
-  // TYPE_4_EMPTY_AUTHORIZATION_LIST; this row pins that the ETC path does not reach the Prague rule.
-  private val etcZeroConfig: BlockchainConfig =
-    amsterdamConfig.copy(
-      networkType = NetworkType.ETC,
-      forkTimestamps = ForkTimestamps(),
-      etcForkSchedule = EtcForkSchedule(
-        bastion = Some(ForkActivation.AtBlock(0)),
-        olympiaZero = Some(ForkActivation.AtBlock(0))
-      )
-    )
+  // ETC (B-760): EIP-7702 is in ETC Fork 1, activated by block number here (`forBlock`), never by ETH's Prague
+  // timestamp. From Fork 1 a type-4 transaction executes as on ETH (the designator is written, intrinsic gas 21,000 +
+  // 25,000 per authorization) and an empty authorization list is TYPE_4_EMPTY_AUTHORIZATION_LIST; one block before, the
+  // type itself is invalid.
+  private val EtcFork1At: BigInt = 40
 
-  private val etcZeroHeader: BlockHeader =
+  private val etcFork1Config: BlockchainConfig =
+    com.chipprbots.ethereum.utils.Config.blockchains
+      .blockchains("etc")
+      .withUpdatedForkBlocks(
+        _.copy(
+          homesteadBlockNumber = 0,
+          eip150BlockNumber = 0,
+          eip155BlockNumber = 0,
+          eip160BlockNumber = 0,
+          difficultyBombPauseBlockNumber = 0,
+          difficultyBombContinueBlockNumber = 0,
+          difficultyBombRemovalBlockNumber = 0,
+          atlantisBlockNumber = 0,
+          aghartaBlockNumber = 0,
+          phoenixBlockNumber = 0,
+          magnetoBlockNumber = 0,
+          mystiqueBlockNumber = 0,
+          spiralBlockNumber = 0
+        )
+      )
+      .copy(
+        daoForkConfig = None,
+        etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(EtcFork1At)))
+      )
+
+  private def etcHeader(number: BigInt): BlockHeader =
     Fixtures.Blocks.ValidBlock.header.copy(
-      number = BlockNumber(46),
+      number = BlockNumber(number),
       gasLimit = GasAmount(30_000_000),
       gasUsed = GasAmount.Zero,
-      extraFields = HefPostOlympia(BigInt(0))
+      beneficiary = Coinbase.bytes,
+      extraFields =
+        if number >= EtcFork1At then HefPostOlympia(BigInt(0))
+        else com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
     )
 
-  "ETC Bastion and Olympia Zero (forBlock)" should "refuse the type before the Prague-gated rule can see an empty authorization list" taggedAs (
+  "ETC Fork 1 (forBlock)" should "execute a set-code transaction from its block: designator written, 46,000 gas" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
-    val stx = setCodeTx(etcZeroConfig, Nil)
-    val result = StdSignedTransactionValidator.validate(
-      stx,
-      Account(nonce = UInt256(0), balance = UInt256(BigInt(10).pow(18))),
-      etcZeroHeader,
-      upfrontGasCost = BigInt(0),
-      accumGasUsed = BigInt(0)
-    )(using etcZeroConfig)
-    val reason = result.left.toOption.map(_.toString).getOrElse("")
-    reason should include("TYPE_4_TX_NOT_SUPPORTED")
-    (reason should not).include("TYPE_4_EMPTY_AUTHORIZATION_LIST")
+    etcFork1Config.networkType shouldBe NetworkType.ETC
+    etcFork1Config.forkTimestamps.pragueTimestamp shouldBe None
+    val stx = setCodeTx(etcFork1Config, List(validAuthorization(etcFork1Config.chainId.value)))
+    for n <- Seq(EtcFork1At, EtcFork1At + 1) do
+      val br = preparator
+        .executeTransactions(Seq(stx), world, etcHeader(n))(using etcFork1Config)
+        .fold(err => fail(s"[ETC block $n] rejected: ${err.reason}"), identity)
+      withClue(s"block $n: ") {
+        br.receipts.size shouldBe 1
+        br.worldState.getCode(authority) shouldBe addressToDelegation(DelegationTarget)
+        br.worldState.getAccount(authority).map(_.nonce) shouldBe Some(UInt256(1))
+        // 21,000 + PER_EMPTY_ACCOUNT_COST 25,000 for one authorization; a new authority earns no refund
+        br.gasUsed shouldBe BigInt(46_000)
+      }
+  }
+
+  it should "refuse the type one block before Fork 1, whatever the authorization list" taggedAs (
+    UnitTest,
+    ConsensusTest,
+    OlympiaTest
+  ) in {
+    for auths <- Seq(List(validAuthorization(etcFork1Config.chainId.value)), Nil) do
+      val pre = world
+      preparator.executeTransactions(Seq(setCodeTx(etcFork1Config, auths)), pre, etcHeader(EtcFork1At - 1))(using
+        etcFork1Config
+      ) match
+        case Left(err) =>
+          err.reason should include("TYPE_4_TX_NOT_SUPPORTED")
+          (err.reason should not).include("TYPE_4_EMPTY_AUTHORIZATION_LIST")
+          err.stateBeforeError.worldState.getCode(authority) shouldBe ByteString.empty
+        case Right(br) =>
+          fail(s"expected TYPE_4_TX_NOT_SUPPORTED before ETC Fork 1, but executed (gasUsed ${br.gasUsed})")
+  }
+
+  it should "reject an empty authorization list from its block (TYPE_4_EMPTY_AUTHORIZATION_LIST)" taggedAs (
+    UnitTest,
+    ConsensusTest,
+    OlympiaTest
+  ) in {
+    val pre = world
+    preparator.executeTransactions(Seq(setCodeTx(etcFork1Config, Nil)), pre, etcHeader(EtcFork1At))(using
+      etcFork1Config
+    ) match
+      case Left(err) =>
+        err.reason should include("TYPE_4_EMPTY_AUTHORIZATION_LIST")
+        err.stateBeforeError.acumReceipts shouldBe empty
+      case Right(br) =>
+        fail(s"expected TYPE_4_EMPTY_AUTHORIZATION_LIST, but the block executed (gasUsed ${br.gasUsed})")
   }

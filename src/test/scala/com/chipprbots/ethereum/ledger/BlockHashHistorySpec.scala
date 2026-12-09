@@ -42,11 +42,8 @@ class BlockHashHistorySpec extends AnyFlatSpec with Matchers:
     val forkBlock: BigInt = 10
 
     implicit override lazy val blockchainConfig: BlockchainConfig = blockchainConfig0.copy(
-      etcForkSchedule = com.chipprbots.ethereum.utils.EtcForkSchedule(
-        Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(forkBlock)),
-        Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(forkBlock)),
-        None
-      )
+      etcForkSchedule = com.chipprbots.ethereum.utils
+        .EtcForkSchedule(Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(forkBlock)))
     )
 
     private lazy val blockchainConfig0: BlockchainConfig = Config.blockchains.blockchainConfig

@@ -28,7 +28,7 @@
                   |   + Magneto            block 13,189,133                                                                                                     
                   |   + Mystique           block 14,525,000                                                                                                     
                   |   > Spiral             block 19,250,000  847.9K away                                                                                        
-                  |   . Bastion, Olympia Zero, Frames  not scheduled on this network                                                                            
+                  |   . ETC Fork 1, ETC Fork 2  not scheduled on this network                                                                                   
                   |                                                                                                                                             
                   |                                                                                                                                             
                   |                                                                                                                                             

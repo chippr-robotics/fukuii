@@ -107,9 +107,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
       etcForks: Boolean = false
   ) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
-      etcForkSchedule = zeroAt.fold(EtcForkSchedule())(at =>
-        EtcForkSchedule(bastion = Some(ForkActivation.AtBlock(at)), olympiaZero = Some(ForkActivation.AtBlock(at)))
-      ),
+      etcForkSchedule = zeroAt.fold(EtcForkSchedule())(at => EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(at)))),
       forkBlockNumbers =
         if etcForks then
           ForkBlockNumbers.Empty.copy(
@@ -433,7 +431,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
         // block 3: slot 0 cleared
         step(Seq(tx(2, Some(deployed), 100000, ByteString.empty)), included = 1)
         // block 4: the contract calls SELFDESTRUCT, and its address is paid again. Bastion carries EIP-6780 here
-        // (EvmConfig.BastionOverlay): a contract not created in the transaction keeps its code and storage, and
+        // (EvmConfig.Fork1Overlay): a contract not created in the transaction keeps its code and storage, and
         // its balance goes to the caller
         val rowsBefore = storageRowsOf(owner)
         step(Seq(tx(3, Some(deployed), 100000, ByteString(1)), tx(4, Some(deployed), 21000, ByteString.empty, 1)), 2)

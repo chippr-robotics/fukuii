@@ -68,7 +68,7 @@ private[console] object ForkRows:
   private def title(c: Ctx, chain: ChainFacts, w: Int): AttributedString =
     fit(text(s" Forks (${chain.scheduleLabel})", c.t.healthy.bold()), w, c.g)
 
-  /** ` block 21,884,102 · Spiral since 19,250,000 · Bastion not scheduled on this network`
+  /** ` block 21,884,102 · Spiral since 19,250,000 · ETC Fork 1 not scheduled on this network`
     *
     * A part that does not fit in `w` columns is left out whole, never cut: half a timestamp reads as another time
     * (B-201). What comes next goes last, after where the chain stands; the fork it is on goes first.
@@ -89,8 +89,8 @@ private[console] object ForkRows:
     choices.map(row).find(_.columnLength() <= w - 1).getOrElse(row(Seq(where)))
 
   /** The Chain view's timeline, one row per scheduled fork: active (✓), next (▶, with its distance), later (·); then a
-    * row for each ETC fork scheduled by timestamp, and one row naming every fork not scheduled (`· Bastion, Olympia
-    * Zero, Frames not scheduled on this network`), so a chain with several of them keeps the whole ladder in view.
+    * row for each ETC fork scheduled by timestamp, and one row naming every fork not scheduled (`· ETC Fork 1, ETC Fork
+    * 2 not scheduled on this network`), so a chain with several of them keeps the whole ladder in view.
     */
   def timeline(c: Ctx, chain: ChainFacts, w: Int): Seq[AttributedString] =
     val at = position(c, chain)

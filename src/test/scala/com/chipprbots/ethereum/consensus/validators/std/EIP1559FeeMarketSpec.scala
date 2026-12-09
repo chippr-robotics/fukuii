@@ -39,7 +39,7 @@ class EIP1559FeeMarketSpec
         eip155BlockNumber = 0
       )
     )
-    .copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(0))))
+    .copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(0))))
 
   private val secureRandom = new SecureRandom()
   private val senderKeys = crypto.generateKeyPair(secureRandom)

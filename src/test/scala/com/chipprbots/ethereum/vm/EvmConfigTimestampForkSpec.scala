@@ -13,8 +13,8 @@ import com.chipprbots.ethereum.utils.ForkTimestamps
   * The 3-arg forBlock overload applies Shanghai/Cancun/Prague/Osaka overrides on top of the block-based config. This
   * spec guards against regressions in that dispatch, including CLZ (0x1e, EIP-7939) which has no other unit test.
   *
-  * ETC chain sanity: Bastion + Olympia Zero (EtcBastionZeroOpCodes, the retired Olympia table) — no
-  * BLOBHASH/BLOBBASEFEE (ETH-only EIPs), CLZ present per ECIP-1121.
+  * ETC chain sanity: Bastion + Olympia Zero (EtcFork1OpCodes, the retired Olympia table) — no BLOBHASH/BLOBBASEFEE
+  * (ETH-only EIPs), CLZ present per ECIP-1121.
   */
 class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
 
@@ -37,7 +37,7 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
 
   private def evmAt(ts: Long): EvmConfig = EvmConfig.forBlock(0, Timestamp(ts), baseEthConfig)
 
-  private val configEtcBastionZero: EvmConfig = Fixtures.bastionZeroConfig
+  private val configEtcBastionZero: EvmConfig = Fixtures.etcFork1Config
 
   "EvmConfig.forBlock timestamp dispatch" when {
 

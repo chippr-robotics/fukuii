@@ -235,7 +235,7 @@ class EthTxService(
     gasPriceOracleOpt.getOrElse(new GasPriceOracle(blockchainReader, GasPriceOracle.defaultConfig))
 
   /** go-ethereum `EthereumAPI.GasPrice`: the oracle's tip plus the head's base fee, or the tip alone when the head has
-    * no base fee (ETC/Mordor before Olympia Zero, ETH before London), where it is the legacy gas price suggestion.
+    * no base fee (ETC/Mordor before ETC Fork 1, ETH before London), where it is the legacy gas price suggestion.
     */
   private[jsonrpc] def suggestGasPrice(): BigInt = gasPriceOracle.suggestGasPrice()
 

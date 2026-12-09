@@ -179,7 +179,7 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     val conf = rawChain("etc").withValue(BlockchainConfig.LondonKey, ConfigValueFactory.fromAnyRef("0"))
     val error = intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(conf))
     error.getMessage should include(BlockchainConfig.LondonKey)
-    error.getMessage should include("olympia-zero-block-number")
+    error.getMessage should include("etc-fork-1-block-number")
   }
 
   // ── olympia-block-number on ETC: the retired Olympia bundle (spec 032 slice 6) ─────────────────
@@ -200,7 +200,7 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
           intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(etcFamilyWithOlympia(name, value)))
         val message = error.getMessage
         message should include(BlockchainConfig.OlympiaKey)
-        Seq("bastion-block-number", "bastion-timestamp", "olympia-zero-block-number", "olympia-zero-timestamp")
+        Seq("etc-fork-1-block-number", "etc-fork-1-timestamp", "etc-fork-1-block-number", "etc-fork-1-timestamp")
           .foreach(key => message should include(key))
       }
   }
@@ -227,27 +227,27 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   private def etcWithUnquoted(line: String): TypesafeConfig =
     ConfigFactory.parseString(line).withFallback(rawChain("etc")).resolve()
 
-  it should "load the sentinel written as an unquoted integer, with Olympia Zero unscheduled: no fee market, ever" taggedAs (
+  it should "load the sentinel written as an unquoted integer, with ETC Fork 1 unscheduled: no fee market, ever" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val raw = etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = 1000000000000000000")
     raw.getValue(BlockchainConfig.OlympiaKey).valueType shouldBe com.typesafe.config.ConfigValueType.NUMBER
     val config = BlockchainConfig.fromRawConfig(raw)
-    config.etcForkSchedule.olympiaZero shouldBe None
+    config.etcForkSchedule.fork1 shouldBe None
     config.forkBlockNumbers.londonBlockNumber shouldBe Unscheduled
     Seq(Sentinel - 1, Sentinel, BigInt(Long.MaxValue)).foreach(n => config.isFeeMarketActive(n, T0) shouldBe false)
     config.copy(daoForkConfig = None) shouldBe shippedChain("etc").copy(daoForkConfig = None)
   }
 
-  it should "load the sentinel beside a scheduled Olympia Zero, which alone decides the fee market" taggedAs (
+  it should "load the sentinel beside a scheduled ETC Fork 1, which alone decides the fee market" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val config = BlockchainConfig.fromRawConfig(
-      etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = 1000000000000000000\nolympia-zero-block-number = 25000000")
+      etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = 1000000000000000000\netc-fork-1-block-number = 25000000")
     )
-    config.etcForkSchedule.olympiaZero shouldBe Some(ForkActivation.AtBlock(25_000_000))
+    config.etcForkSchedule.fork1 shouldBe Some(ForkActivation.AtBlock(25_000_000))
     config.isFeeMarketActive(24_999_999, T0) shouldBe false
     config.isFeeMarketActive(25_000_000, T0) shouldBe true
     config.isFeeMarketActive(Sentinel, T0) shouldBe true
@@ -261,7 +261,7 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
       withClue(s"olympia-block-number = $value: ") {
         intercept[IllegalArgumentException](
           BlockchainConfig.fromRawConfig(etcWithUnquoted(s"${BlockchainConfig.OlympiaKey} = $value"))
-        ).getMessage should include("olympia-zero-block-number")
+        ).getMessage should include("etc-fork-1-block-number")
       }
     }
     BlockchainConfig
@@ -285,7 +285,7 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   private val ethInCode: BlockchainConfig = shippedChain("eth").withUpdatedForkBlocks(_.copy(londonBlockNumber = 10))
   private val etcInCode: BlockchainConfig = shippedChain("etc")
     .withUpdatedForkBlocks(_.copy(londonBlockNumber = 0))
-    .copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(10))))
+    .copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(10))))
 
   "isFeeMarketActive" should "read London on ETH" taggedAs (UnitTest) in {
     ethInCode.isFeeMarketActive(9, T0) shouldBe false
@@ -302,7 +302,7 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
   ) in {
     ethInCode.isFeeMarketActive(9, Timestamp(-1L)) shouldBe false
     val byTime =
-      etcInCode.copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtTimestamp(1000L))))
+      etcInCode.copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtTimestamp(1000L))))
     byTime.isFeeMarketActive(10, Timestamp(999L)) shouldBe false
     byTime.isFeeMarketActive(10, Timestamp(1000L)) shouldBe true
   }

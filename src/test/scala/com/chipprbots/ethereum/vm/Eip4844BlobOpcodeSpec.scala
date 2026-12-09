@@ -31,9 +31,9 @@ import com.chipprbots.ethereum.vm.Fixtures.blockchainConfig
   */
 class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
 
-  // ETC Bastion + Olympia Zero config (EtcBastionZeroOpCodes: BLOBHASH/BLOBBASEFEE excluded). It was the Olympia
+  // ETC Bastion + Olympia Zero config (EtcFork1OpCodes: BLOBHASH/BLOBBASEFEE excluded). It was the Olympia
   // config, the same table, until spec 032 slice 6 retired Olympia.
-  val etcOlympiaConfig: EvmConfig = Fixtures.bastionZeroConfig
+  val etcOlympiaConfig: EvmConfig = Fixtures.etcFork1Config
 
   // ETH Cancun config — CancunOpCodes (BLOBHASH/BLOBBASEFEE included). It used the Olympia ETH-shaped list, CLZ and
   // all, which no fork ran; that list went with Olympia (spec 032 slice 6).
@@ -181,34 +181,34 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       blobVersionedHashes = blobVersionedHashes
     )
 
-  "EtcBastionZeroOpCodes list" should {
+  "EtcFork1OpCodes list" should {
 
     "exclude BLOBHASH (0x49)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcBastionZeroOpCodes.contains(BLOBHASH) shouldBe false
+      OpCodes.EtcFork1OpCodes.contains(BLOBHASH) shouldBe false
     }
 
     "exclude BLOBBASEFEE (0x4a)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcBastionZeroOpCodes.contains(BLOBBASEFEE) shouldBe false
+      OpCodes.EtcFork1OpCodes.contains(BLOBBASEFEE) shouldBe false
     }
 
     "include CLZ (EIP-7939 / ECIP-1121)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcBastionZeroOpCodes.contains(CLZ) shouldBe true
+      OpCodes.EtcFork1OpCodes.contains(CLZ) shouldBe true
     }
 
     "include TLOAD (EIP-1153)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcBastionZeroOpCodes.contains(TLOAD) shouldBe true
+      OpCodes.EtcFork1OpCodes.contains(TLOAD) shouldBe true
     }
 
     "include TSTORE (EIP-1153)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcBastionZeroOpCodes.contains(TSTORE) shouldBe true
+      OpCodes.EtcFork1OpCodes.contains(TSTORE) shouldBe true
     }
 
     "include MCOPY (EIP-5656)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcBastionZeroOpCodes.contains(MCOPY) shouldBe true
+      OpCodes.EtcFork1OpCodes.contains(MCOPY) shouldBe true
     }
 
     "include BASEFEE (EIP-3198)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcBastionZeroOpCodes.contains(BASEFEE) shouldBe true
+      OpCodes.EtcFork1OpCodes.contains(BASEFEE) shouldBe true
     }
   }
 

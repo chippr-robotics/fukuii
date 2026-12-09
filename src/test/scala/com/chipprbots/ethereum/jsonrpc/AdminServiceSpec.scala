@@ -99,7 +99,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     info.activeFork should not be empty
 
   /** admin_nodeInfo's activeFork on an ETC chain that schedules the forks after Spiral (spec 032 slice 6 review W2):
-    * until then a private net past Olympia Zero reported "Spiral".
+    * until then a private net past ETC Fork 1 reported "Spiral".
     */
   private def activeForkAt(schedule: EtcForkSchedule, number: BigInt, time: Long = 0L): String =
     val setup = new TestSetup {}
@@ -122,30 +122,30 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
       () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
     ).nodeInfo(AdminService.AdminNodeInfoRequest()).unsafeRunSync().toOption.get.activeFork
 
-  it should "name Bastion and Olympia Zero by block once the head reaches them (Bastion at 5, Zero at 10)" taggedAs UnitTest in {
-    val schedule = EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(10)), None)
-    activeForkAt(schedule, 4) should not be "Bastion"
-    activeForkAt(schedule, 5) shouldBe "Bastion"
-    activeForkAt(schedule, 9) shouldBe "Bastion"
-    activeForkAt(schedule, 10) shouldBe "Olympia Zero"
-    activeForkAt(schedule, 1_000_000) shouldBe "Olympia Zero"
-    // A shared block names Zero, the later of the two.
-    activeForkAt(EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(5)), None), 5) shouldBe
-      "Olympia Zero"
+  it should "name ETC Fork 1 and Fork 2 by block once the head reaches them (Fork 1 at 5, Fork 2 at 10)" taggedAs UnitTest in {
+    val schedule = EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(10)))
+    activeForkAt(schedule, 4) should not be "ETC Fork 1"
+    activeForkAt(schedule, 5) shouldBe "ETC Fork 1"
+    activeForkAt(schedule, 9) shouldBe "ETC Fork 1"
+    activeForkAt(schedule, 10) shouldBe "ETC Fork 2"
+    activeForkAt(schedule, 1_000_000) shouldBe "ETC Fork 2"
+    // A shared block names Fork 2, the later of the two.
+    activeForkAt(EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(5))), 5) shouldBe
+      "ETC Fork 2"
   }
 
-  it should "name Bastion and Olympia Zero by the head header's timestamp" taggedAs UnitTest in {
+  it should "name ETC Fork 1 and Fork 2 by the head header's timestamp" taggedAs UnitTest in {
     val t = 1_900_000_000L
     val schedule =
-      EtcForkSchedule(Some(ForkActivation.AtTimestamp(t)), Some(ForkActivation.AtTimestamp(t + 10)), None)
-    activeForkAt(schedule, 100, t - 1) should not be "Bastion"
-    activeForkAt(schedule, 100, t) shouldBe "Bastion"
-    activeForkAt(schedule, 101, t + 10) shouldBe "Olympia Zero"
+      EtcForkSchedule(Some(ForkActivation.AtTimestamp(t)), Some(ForkActivation.AtTimestamp(t + 10)))
+    activeForkAt(schedule, 100, t - 1) should not be "ETC Fork 1"
+    activeForkAt(schedule, 100, t) shouldBe "ETC Fork 1"
+    activeForkAt(schedule, 101, t + 10) shouldBe "ETC Fork 2"
   }
 
   it should "name only the ladder's fork where nothing after Spiral is scheduled" taggedAs UnitTest in {
-    activeForkAt(EtcForkSchedule.Empty, 10) should not be "Bastion"
-    activeForkAt(EtcForkSchedule.Empty, 10) should not be "Olympia Zero"
+    activeForkAt(EtcForkSchedule.Empty, 10) should not be "ETC Fork 1"
+    activeForkAt(EtcForkSchedule.Empty, 10) should not be "ETC Fork 2"
   }
 
   it should "return minimal info when server is not listening" taggedAs UnitTest in new TestSetup:

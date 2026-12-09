@@ -10,8 +10,8 @@
                   │ Mining  off (internal) · external: 48.2 MH/s · getWork 1,204 (20/min)                               
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────
  etc              │ Forks (block)                                                                                       
- PoW · id 61      │   Phoenix ✓ ─ ECIP-1099 ✓ ─ Magneto ✓ ─ Mystique ✓ ─ Spiral ✓ ════════▶ Bastion not scheduled       
- main network     │   block 21,884,102 · Spiral since 19,250,000 · Bastion not scheduled on this network                
+ PoW · id 61      │   Phoenix ✓ ─ ECIP-1099 ✓ ─ Magneto ✓ ─ Mystique ✓ ─ Spiral ✓ ════════▶ ETC Fork 1 not scheduled    
+ main network     │   block 21,884,102 · Spiral since 19,250,000 · ETC Fork 1 not scheduled on this network             
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────
  [1] Overview     │ Node    /var/lib/fukuii/etc · SNAP sync · archive pruning · 50 peers max · mining off               
  [2] Chain        │ Health  P2P ████░ · Chain █████ · Disk █░░░░                                                        

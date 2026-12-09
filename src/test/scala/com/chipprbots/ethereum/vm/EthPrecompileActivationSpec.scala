@@ -190,7 +190,7 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
   private lazy val mordorWithBastion: BlockchainConfig =
     BlockchainConfig
       .fromRawConfig(shippedRoot.getConfig("fukuii.blockchains.mordor"))
-      .copy(etcForkSchedule = EtcForkSchedule(bastion = Some(ForkActivation.AtBlock(20_000_000))))
+      .copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(20_000_000))))
 
   "Precompile activation on Mordor" should "add BLS12-381 and P256VERIFY at Bastion, by block number, and no KZG" taggedAs (
     UnitTest,
@@ -208,7 +208,7 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
     // transition, which no ETC config sets (B-548, #1444).
     after should not contain Kzg
     after shouldBe (1 to 9).map(Address(_)).toSet ++ Bls + P256
-    after shouldBe PrecompiledContracts.bastionContracts.keySet
+    after shouldBe PrecompiledContracts.etcFork1Contracts.keySet
   }
 
   it should "have no KZG at Bastion even on a header with blob fields: the set follows the fork config" taggedAs (

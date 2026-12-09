@@ -292,7 +292,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
       .copy(
         networkType = NetworkType.ETC,
         forkTimestamps = ForkTimestamps(),
-        etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(zero)))
+        etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(zero)))
       )
       .withUpdatedForkBlocks(
         _.copy(

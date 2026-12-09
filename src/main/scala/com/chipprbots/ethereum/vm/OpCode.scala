@@ -159,32 +159,20 @@ object OpCodes:
   val SpiralOpCodes: List[OpCode] =
     PUSH0 +: PhoenixOpCodes
 
-  /** ETC Bastion and Olympia Zero together over Spiral: Bastion's CLZ, TLOAD, TSTORE and MCOPY and Zero's BASEFEE. It
-    * was the Olympia table (ECIP-1121), the same list, until spec 032 slice 6 retired Olympia. Excludes EIP-4844
-    * (BLOBHASH) and EIP-7516 (BLOBBASEFEE), which are ETH-only: core-geth's ETC configs have no EIP4844FBlock or
-    * EIP7516FBlock, and Besu's ClassicEVMs agree.
+  /** ETC Fork 1 over Spiral (B-760): CLZ (EIP-7939), TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656) and BASEFEE (EIP-3198).
+    * The same list as the two tables spec 032 split it into, and before that the Olympia table (ECIP-1121). Excludes
+    * EIP-4844 (BLOBHASH) and EIP-7516 (BLOBBASEFEE), which are ETH-only: core-geth's ETC configs have no EIP4844FBlock
+    * or EIP7516FBlock, and Besu's ClassicEVMs agree. Selected by `EvmConfig.Fork1Overlay`.
     */
-  val EtcBastionZeroOpCodes: List[OpCode] =
+  val EtcFork1OpCodes: List[OpCode] =
     CLZ :: (List(BASEFEE, TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
-
-  /** ETC Bastion (ECIP-1130) over Spiral: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656), CLZ (EIP-7939). No BASEFEE:
-    * Bastion has no fee market. Selected by `EvmConfig.BastionOverlay` (spec 032 slice 4).
-    */
-  val EtcBastionOpCodes: List[OpCode] =
-    CLZ :: (List(TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
-
-  /** ETC Olympia Zero (ECIPs PR #592) over Spiral: BASEFEE (EIP-3198) only. Selected by `EvmConfig.OlympiaZeroOverlay`.
-    * With Bastion as well the table is [[EtcBastionZeroOpCodes]].
-    */
-  val EtcOlympiaZeroOpCodes: List[OpCode] =
-    BASEFEE :: SpiralOpCodes
 
   // ── ETH-only opcode tables (never selected on an ETC chain) ─────────────────────────────────
   //
   // ETH London/Paris are block-gated through `LondonConfigBuilder`, the builder `forBlock()` takes at
   // `londonBlockNumber` on an ETH-family chain only (spec 032 FR-008). Shanghai onward
   // are applied by the timestamp overlay, which is inert on ETC because ETC configs declare no fork timestamps. None of
-  // the ETC tables above (Magneto/Spiral/EtcBastion/EtcOlympiaZero/EtcBastionZero) is modified or referenced by these.
+  // the ETC tables above (Magneto/Spiral/EtcFork1) is modified or referenced by these.
   //
   // Each list is exactly the previous ETH fork plus that fork's EIPs, cross-checked against go-ethereum
   // core/vm/jump_table.go (newLondonInstructionSet … newOsakaInstructionSet) and EEST v5.4.0 test_all_opcodes.
@@ -1989,7 +1977,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       state: ProgramState[W, S],
       addr: Address
   ): BigInt =
-    // Before EIP-7702 (ETH pre-Prague; on ETC at every block until Frames, spec 032 T086) 0xef0100-prefixed code is not
+    // Before EIP-7702 (ETH pre-Prague; on ETC before ETC Fork 1) 0xef0100-prefixed code is not
     // a designator and costs nothing.
     if !state.config.eip7702Enabled then BigInt(0)
     else
@@ -2102,7 +2090,7 @@ case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
     val gasRefund: BigInt =
       if state.addressesToDelete contains state.ownAddress then 0 else state.config.feeSchedule.R_selfdestruct
 
-    // EIP-6780: Post-Cancun (ETH) / post-Bastion (ETC), SELFDESTRUCT only destroys contracts created in the same
+    // EIP-6780: Post-Cancun (ETH) / post-Fork 1 (ETC), SELFDESTRUCT only destroys contracts created in the same
     // transaction. Pre-existing contracts only have their balance transferred.
     //
     // `createdAddresses` is authoritative: it is populated by VM.create for the address it is creating and propagated

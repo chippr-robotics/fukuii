@@ -34,9 +34,7 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
     EvmConfig.ConstantinopleOpCodes,
     EvmConfig.PhoenixOpCodes,
     EvmConfig.SpiralOpCodes,
-    EvmConfig.EtcBastionOpCodes,
-    EvmConfig.EtcOlympiaZeroOpCodes,
-    EvmConfig.EtcBastionZeroOpCodes,
+    EvmConfig.EtcFork1OpCodes,
     EvmConfig.LondonOpCodes,
     EvmConfig.ShanghaiOpCodes,
     EvmConfig.CancunOpCodes,
@@ -64,7 +62,7 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
     EvmConfig.MystiqueConfigBuilder,
     EvmConfig.SpiralConfigBuilder,
     EvmConfig.LondonConfigBuilder
-  ).map(_(blockchainConfig)) ++ Seq(Fixtures.bastionConfig, Fixtures.olympiaZeroConfig, Fixtures.bastionZeroConfig)
+  ).map(_(blockchainConfig)) ++ Seq(Fixtures.etcFork1Config, Fixtures.etcFork1Config, Fixtures.etcFork1Config)
 
   // Deep enough for every instruction's operands (CALL reads 7), with small words so memory and storage stay cheap.
   private val stackGen = getStackGen(minElems = 7, maxElems = 10, valueGen = getUInt256Gen(max = UInt256(64)))
@@ -232,7 +230,7 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
   }
 
   test(
-    "W04 the CALL family to an EIP-7702-delegated account: ETH Osaka, and ETC Bastion where it is plain code (forge-3)",
+    "W04 the CALL family to an EIP-7702-delegated account: ETH Osaka and ETC Fork 1, both following it (forge-3, B-760)",
     UnitTest,
     VMTest
   ) {
@@ -244,9 +242,9 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
       .saveCode(Delegated, SetCodeTransaction.addressToDelegation(Target))
       .saveAccount(Target, Account.empty())
     val delegated = UInt256(Delegated.bytes)
-    val bastion = EtcForkMatrix.BastionZero
+    val fork1 = EtcForkMatrix.BastionZero
     val chains = Seq(
-      ("ETC Bastion", bastion.evmConfig, bastion.header),
+      ("ETC Fork 1", fork1.evmConfig, fork1.header),
       ("ETH Osaka", ethOsakaConfig, PinHarness.ethOsaka._2)
     )
     for
@@ -257,8 +255,8 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
       static <- Seq(false, true)
       recorder <- Seq(false, true)
     do
-      // spec 032 retired Olympia: ETC runs the designator as code, ETH follows it
-      config.eip7702Enabled shouldBe name.startsWith("ETH")
+      // B-760: EIP-7702 is in ETC Fork 1, so both follow the designator
+      config.eip7702Enabled shouldBe true
       val params =
         if op == DELEGATECALL || op == STATICCALL then
           Seq(request, delegated, UInt256(1), UInt256(2), UInt256(3), UInt256(4))

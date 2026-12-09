@@ -27,7 +27,7 @@ import Fixtures.blockchainConfig
 class BastionTransientStorageSpec extends AnyWordSpec with Matchers:
 
   val configPreBastion: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configBastion: EvmConfig = Fixtures.bastionConfig
+  val configBastion: EvmConfig = Fixtures.etcFork1Config
 
   object fxt:
     val ownerAddr: Address = Address(0xcafe)

@@ -82,12 +82,12 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
         number should be < BigInt(10).pow(18)
         number shouldBe com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks(cfg).maxOption.getOrElse(BigInt(0))
         timestamp shouldBe Timestamp.Zero
-        // No ETC fork carries EIP-7702 until Frames.
+        // EIP-7702 is ETC Fork 1's, scheduled on no shipped chain.
         filterConfig(cfg).eip7702Enabled shouldBe false
       }
   }
 
-  it should "include every Bastion / Zero / Frames activation" taggedAs (
+  it should "include every ETC Fork 1 / Fork 2 activation" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
@@ -95,21 +95,21 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
     val mordor = shipped("mordor")
     val byBlock = mordor.copy(etcForkSchedule =
       EtcForkSchedule(
-        bastion = Some(ForkActivation.AtBlock(40_000_000)),
-        olympiaZero = Some(ForkActivation.AtBlock(41_000_000))
+        fork1 = Some(ForkActivation.AtBlock(40_000_000)),
+        fork2 = Some(ForkActivation.AtBlock(41_000_000))
       )
     )
     SignedTransactionWithSender.etcConfiguredForksPoint(using byBlock) shouldBe (BigInt(41_000_000), Timestamp.Zero)
-    // Bastion's EIP-6780 is in the filter's config; EIP-7702 waits for Frames (spec 032 Q2).
+    // Fork 1's EIP-6780 and EIP-7702 are in the filter's config (B-760).
     filterConfig(byBlock).eip6780Enabled shouldBe true
-    filterConfig(byBlock).eip7702Enabled shouldBe false
+    filterConfig(byBlock).eip7702Enabled shouldBe true
 
     // Timestamps compare unsigned: 2^63 (a negative Long) is the latest.
     val high = Long.MinValue
     val byTime = mordor.copy(etcForkSchedule =
       EtcForkSchedule(
-        bastion = Some(ForkActivation.AtTimestamp(1_900_000_000L)),
-        olympiaZero = Some(ForkActivation.AtTimestamp(high))
+        fork1 = Some(ForkActivation.AtTimestamp(1_900_000_000L)),
+        fork2 = Some(ForkActivation.AtTimestamp(high))
       )
     )
     val (number, timestamp) = SignedTransactionWithSender.etcConfiguredForksPoint(using byTime)

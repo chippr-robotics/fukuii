@@ -22,7 +22,7 @@ Required:
   --duration S        Seconds to send for; the script ends then.
 Options:
   --interval S        Seconds between transactions (default 2).
-  --gas-price WEI     Legacy gas price (default 10000000000 = 10 gwei; Olympia Zero's base fee is 0, so any
+  --gas-price WEI     Legacy gas price (default 10000000000 = 10 gwei; ETC Fork 1's base fee is 0, so any
                       non-zero price is a positive tip).
   --fund-timeout S    Seconds to wait for the sender's first coinbase reward (default 1800).
   --max-errors N      Consecutive send failures that end the script with an error (default 20).
