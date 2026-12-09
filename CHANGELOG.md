@@ -7,6 +7,911 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-09
+
+### Security
+- **Keys never committed (GHSA-2hxp-g38m-9mc2).** CI now refuses any tracked keystore or private key
+  (`scripts/check-no-committed-keys.sh`). The sample TLS keystore once shipped under `tls/` (removed in 0.11.22) must
+  be treated as **compromised**: anyone who used it should generate a new certificate with `tls/gen-cert.sh`, point
+  the listener's TLS profile at the new keystore, and remove the old certificate from every client trust store that
+  trusts it explicitly.
+- **Beacon API on loopback in the ops templates.** The `ops/barad-dur` compose files publish the Lighthouse Beacon
+  API on `127.0.0.1` only; the consensus client reaches fukuii over the compose network as before.
+- **Consensus validation matches go-ethereum and core-geth on malformed transactions and payloads.** fukuii accepted
+  encodings and transactions that geth and core-geth reject, so a crafted block could split a fukuii node from the
+  network, and a crafted blob transaction could make a fukuii-backed validator miss proposals. Fixed: canonical RLP
+  only (size and integer encodings, no trailing bytes); exact field widths for access lists, `to`, EIP-7702
+  authorizations and blob hashes; an empty authorization list, an empty blob-hash list, a bad blob hash version and more
+  than 6 blobs per transaction (from Osaka) are invalid; `engine_newPayload` answers INVALID for an undecodable
+  transaction; blob transactions need their sidecar to enter the pool or a built payload. Advisories GHSA-mc9c-xh2h-84w3,
+  GHSA-934q-p7v4-7crp, GHSA-xgrh-7vgh-5465 and GHSA-c5w7-4v2m-4v73. Upgrade every node.
+
+### Changed
+- **ETC and Mordor no longer advertise a placeholder next fork (#2215, spec 032, B-693).** Past Spiral, the fork id's
+  `next` was the far-future Olympia placeholder 10^18; it is now none, as core-geth advertises. Fork hashes are
+  unchanged, and peers still sending 10^18 (older fukuii) are accepted under EIP-2124.
+- **ETH London has its own key, `london-block-number` (#2215, spec 032, B-694).** On network-type = eth chains
+  (mainnet, Sepolia, Hoodi, Platåberget, Ephemery, hive) London used to be configured as `olympia-block-number`;
+  the shipped confs and hive's `fukuii.sh` (`HIVE_FORK_LONDON`) now use `london-block-number`. A custom ETH chain conf
+  that still sets `olympia-block-number` keeps working for one release, read as London with a deprecation warning;
+  setting both keys to different blocks, or `london-block-number` on an ETC chain, refuses to start. A file in
+  `custom-chains-dir` that fails to load now stops the node, with its path and the reason, when it is the selected
+  network's file or shadows a built-in name (it used to be skipped: the built-in conf ran in its place, or the node
+  later failed with "not configured"); other broken files are still skipped with an error. EIP-1559 (base
+  fee, the header's `baseFeePerGas`, type-2 admission, the miner template and EIP-3529's refund cap) is now decided
+  in one place for both chain families. On ETH a block that carries a transaction type before that type's fork is
+  now invalid, as in go-ethereum (it was accepted): type 1 before Berlin, type 2 before London, type 4 before Prague
+  (type 3 before Cancun was already refused). ETC consensus is unchanged. `eth_config` on an ETH chain whose head
+  is before Shanghai answers `current: null`, as go-ethereum does, instead of a block-numbered entry with Olympia's
+  precompiles; a head timestamp of 0 is read as it is (it was replaced by the wall clock, which answered the last
+  scheduled fork as current on a genesis-at-0 chain). `admin_nodeInfo` and the start-up milestone line name the fork "London" on ETH chains instead of
+  "Olympia".
+- **The EVM asks its config which EIPs are on, one flag per EIP (#2215, spec 032, B-695).** Internal, no behaviour
+  change on any chain. Opcodes and precompiles read per-EIP flags (EIP-2929, 2200, 1283, the KZG, BLS12-381 and
+  P256VERIFY precompiles, EIP-7823 and 7883) set by the fork that carries each EIP, instead of re-deriving the ETC or
+  ETH fork from the block number; Amsterdam's single switch is split into one flag per execution EIP (2780, 7708,
+  7778, 7928, 7954, 7976, 7981, 8037, 8038, 8246; 7843 and 8024 are read off the opcode table). On ETC the config is
+  composed Spiral (or Olympia) → Bastion → Olympia Zero → Frames from the block's own number and timestamp; the three
+  overlays are empty until the slices that schedule them. A test compares every flag and the precompile set with
+  what the previous code derived, on every shipped chain conf at every fork boundary.
+- **`UInt256` is four `Long` limbs, not a `BigInt` (B-049, spec 021 S1).** Every EVM word was a `BigInt` wrapper,
+  so each `ADD` or `MUL` allocated a `UInt256`, a `BigInt`, a `BigInteger` and its `int[]`. A word is now one
+  48-byte object of four little-endian limbs, and the arithmetic runs on limb kernels written once in
+  `UInt256Kernels`: `+`, `-`, `*`, `&` and `<<` allocate 48 bytes per result, and `div`, `mulmod` and `**` 272 (one
+  fixed 26-limb scratch for Knuth's Algorithm D and the 512-bit `MULMOD`), where they took 178 to 590 bytes, and
+  `**` 41,218. Results are byte-identical to the old type: a differential suite compares every member with the old
+  `BigInt` implementation on 10^7 generated cases per operation, with 0 differences. Behaviour changes only off the
+  EVM's paths: the `<<`, `>>` and `sshift` members now give EIP-145's result for a shift of 256 or more, as the
+  `SHL`, `SHR` and `SAR` opcodes always did (they now share one guard), and the unused `/` is gone (`div` replaces
+  it). No release is cut from a `staging` commit that has this change without spec 021 S2 (forge's S8 rule).
+- **The EVM's hot paths stop converting words to `BigInt` (B-049, spec 021 S2).** S1 made `UInt256` four `Long`
+  limbs; S2 removes the `BigInt` round trips that were left on the paths every block runs. Memory-expansion gas
+  (`calcMemCost`) works on the words, in the same order, with the same out-of-gas sentinel; `wordsForBytes`,
+  `JUMP`/`JUMPI`'s destination check, `CLZ`, `SAR`'s sign, `BLOBHASH`'s bound and `BALANCE` read the limbs;
+  `SLOAD` and `SSTORE` convert their key and value once per call instead of up to eleven times; and `debug_trace*`
+  structLog stacks and `trace_*` vmTrace pushes render each word's hex from its limbs. On small operands these paths
+  now allocate nothing (a structLog stack word 328 bytes, from 2,985). Gas, state and trace output are unchanged:
+  the opcode pins, the ETC `SSTORE` golden and every trace golden are byte-identical, and the new members match the
+  expressions they replace on 10^7 generated cases each. `UInt256.toSign` is gone; `isNegative` replaces it.
+- **The EVM stack becomes a word stack (B-049, spec 021 S3).** The interpreter's stack was an immutable list of
+  `UInt256` objects, so every push, pop, DUP and SWAP built new cells and every arithmetic result was a new object.
+  It is now one mutable array of 64-bit limbs per call frame, starting at 16 words and growing to the 1,024-word
+  limit, and the arithmetic opcodes, PUSH, DUP, SWAP and EIP-8024's EXCHANGE work on its slots in place: on the
+  stack they allocate nothing (ADD, MUL, DIV, MULMOD, EXP, SHL, DUP, SWAP and PUSH32 measured at 0 bytes per step,
+  from 96 to 656). Gas functions only read the stack; every instruction checks before it changes it, so each error
+  leaves the stack it always left; and the EIP-8037 state-gas shortfall restores the operands it consumed. Tracers
+  see a snapshot of the stack from before each step. Gas, state and trace output are unchanged on ETC and ETH: the
+  opcode pins, the ETC (config, block) matrix rows and every `debug_trace*` and `trace_*` golden are byte-identical,
+  a new golden pins CREATE2's initcode-limit step, and each in-place kernel matches the `UInt256` operation it
+  replaces on 10^7 generated cases.
+- **EVM memory becomes a mutable per-frame buffer (B-049, spec 021 S4).** The interpreter's memory was immutable, so
+  every MSTORE, MSTORE8, copy opcode and MCOPY copied the whole memory written so far: with 1 MiB written, one MSTORE
+  allocated about 1 MiB. Memory is now one growable byte buffer per call frame, written in place: with 1 MiB written,
+  MSTORE, MSTORE8 and MLOAD allocate about 160 bytes per step. MLOAD and MSTORE move the word straight between memory
+  and the stack, MCOPY is an in-place memmove, and SHA3 still streams never-written memory instead of materialising
+  it. Bytes leave the buffer as owned copies only where they are paid for or kept (LOG data, RETURN and REVERT data,
+  CREATE initcode, a precompile's output); a CALL's input is passed as a read-only view, so a loop of CALLs does not
+  copy its input on every call. The gas a CALL forwards is still fixed from the memory size before the step, and every
+  failing path leaves memory as it was. Gas, state, receipts and trace output are unchanged on ETC and ETH: the memory
+  differential against the old implementation, the path rows on every ETH fork and ETC era, and every `debug_trace*`
+  and `trace_*` golden are byte-identical. A new CI check keeps tracers from reading the pre-step state's memory.
+- **Readers of the same block behind the head share one permit (B-598).** Each request used to take a permit of its own, so eight concurrent traces of one block took eight permits against a cap of four, and the rest were refused with `-32005`. The permit is now taken once for each distinct block: the first reader of a block takes it, later readers of that block share it, and the last to finish gives it back. The cap counts distinct blocks and is `state.overlay.max-reads-behind-head` (default 4, at least 1). Nothing waits: a fifth distinct block is still refused at once, and the `-32005` text now says the client should retry shortly. At most `state.overlay.max-sharers-per-block-behind-head` (default 16, 1 to 64) requests share one block's permit, because each may hold an unkept index of its own while the disk moves; the memory worst case is the product of the two keys and 64 MiB.
+- **The public Tracker page is retired and the backlog moves to a private repository (B-599).** The shared backlog is
+  now `backlog.yaml` on the `tracker-fukuii` branch of the private `chippr-robotics/chippr-tf-modules`, shared with the
+  organization's other projects, and `docs.fukuii.com/development/tracker/` is a short pointer page instead of a
+  rendered burn-down. Contributors with access keep using `scripts/backlog/backlog.py`, now a copy vendored from
+  tf-modules (`scripts/backlog/vendor.sh` refreshes or checks it). External contributors use GitHub issues. The
+  agent eval suites left the repository the same way: `.claude/evals/` is removed, and the sprint-retro skill reads
+  them from `FUKUII_EVALS_DIR`.
+- **The built-in PoW miner seals the node's one template (B-626).** It built a block of its own on each round, beside
+  the template `eth_getWork` serves and `pending` shows, with another coinbase and another timestamp. core-geth's worker
+  hands the block it committed to its sealer, the same block its remote sealer gives as work. Now the built-in miner
+  seals the pending source's template: built on a settled head, for the etherbase, again on each new head and at the
+  recommit interval while a miner works on it, so internal and remote mining work on one template per head. A round that
+  finds no template (the head is moving, the node is syncing) waits for a turn rather than asking again at once. As
+  `eth_getWork` (B-648), the built-in miner no longer mines without an etherbase an operator chose (`mining.coinbase`
+  or `miner_setEtherbase`; the shipped default counts as none): it logs why it waits, as core-geth's "Refusing to mine
+  without etherbase". The sync gate (B-424) is unchanged.
+- **The pending block is built again for new transactions at core-geth's recommit interval, while work is served
+  (B-627).** `mining.recommit-interval` defaulted to `0s` (never) and, set, only aged a block out for the next reader,
+  which rebuilt it with the clock's timestamp. Now the default is core-geth's 2 s, and an interval below 1 s is raised
+  to 1 s as core-geth sanitizes it (0 no longer means off). As in core-geth's `newWorkLoop`, the block is built again on
+  that interval only while work is served (`eth_getWork` was read within `miner-active-timeout`, the built-in miner is
+  mining, or the node pushes its work to `mining.notify-urls`, B-672) and only if the pool took in transactions since
+  the block was built, and it keeps the timestamp, and so the difficulty, of the first block built on that head. The
+  work notifiers are told of each such block, once for a sealhash.
+- **An Engine API node's pending block takes `mining.header-extra-data`, and its builds log apart (B-631).** The
+  pending block's extra data is the node's `mining.header-extra-data`, geth's `miner.ExtraData`; it used to be a fixed
+  `fukuii`, which is also the shipped default. Pending builds log as `Pending build on block …` and payload builds as
+  `Proposer build on block …`. A pending build's per-build lines are logged at DEBUG, because a client that polls
+  `pending` makes a build every 2 s. These are the pool selection, the transactions it leaves out, and a rebuild on a
+  fresh state view. Its warnings stay at WARN. A pending build that cannot run even the empty block now logs a WARN
+  saying there is no pending block, not the payload builder's ERROR. Payload extra data is unchanged, and payload
+  builds keep their log tag and levels.
+- **The build's memory is sized from measurements and given back when idle (B-632).** Compiling the root module's
+  1,188 test sources is the build's one peak: about 5.3 GB of live heap, 5.8 GB in a `compile-all` JVM. sbt's 6 GB heap
+  ran it at 90-95% occupancy, close to the OOM of B-297.
+  - `.jvmopts`: `-Xmx8g`, with G1 named. A full, compacting GC after 60 s with no GC lets an idle sbt shell give the
+    compile peak back: 7.6 GB of RSS fell to 2.4 GB, in a 0.3-0.5 s pause. The code cache and metaspace caps are 512m,
+    two to four times the measured use (137 MB and 235 MB).
+  - The forked test JVM gets `-Xmx3g` and G1. Before, the JVM took a quarter of the host's RAM, so the heap depended on
+    the machine. Measured over most of Tier 1 and the SlowTest suites, it peaks at 1.46 GB. A job that needs more sets
+    `FUKUII_TEST_HEAP`; the EEST corpus job sets 4g, the heap it had before.
+  - `eest-amsterdam.yml` and `ethereum-tests-nightly.yml` no longer set `SBT_OPTS=-Xmx6g`. The sbt launcher applies
+    `SBT_OPTS` after `.jvmopts`, so it overrode the build's heap, and it never reached the forked tests.
+  - The peak grows by about 4.5 MB per root test source (991 files on 2026-11-16, 1,188 on 2026-12-02). A heap size
+    does not bound it; splitting the root's test compilation does.
+- **The root module's test sources compile in nine runs, not one (B-633).** Scala 3 keeps every file of a compiler run
+  live until the backend, so compiling all 1,198 root test sources at once peaked at about 5.8 GB of sbt heap and grew
+  about 4.5 MB per file (B-632). The root's `Test` now compiles the shared fixtures and helpers, and eight sbt projects
+  (`rootTestsSnap`, `rootTestsBlockchain`, `rootTestsConsensus`, `rootTestsVm`, `rootTestsJsonrpc`,
+  `rootTestsNetwork`, `rootTestsDb`, `rootTestsConsole`) compile the suites by package; the largest holds about 18% of
+  the test code. No file moved: `project/TestUnits.scala` selects the files.
+  - Commands keep their meaning. The root aggregates the units for `test`, `testOnly`, `testQuick`, `Test / compile`,
+    scalafmt, scalafix and `clean`, so `compile-all`, `testOnly *Foo*`, the test tiers, `formatAll`, `formatCheck`,
+    `pp` and the CI jobs cover every unit. Packaging, `run`, `Test / runMain`, `coverageReport` and IntegrationTest stay
+    the root's alone.
+  - Each unit's tests fork with the root's options, in the repository root, and write JUnit XML to
+    `target/test-reports`.
+    sbt runs at most two compilations and one test JVM at a time.
+  - A suite that uses a definition in another unit's suite file fails to compile with "Not found": move the definition
+    to a fixture file, or list the suite file in `TestUnits.sharedSuites`.
+  - The sbt heap is back to `-Xmx6g` (`.jvmopts`): a clean `compile-all` with the split peaks at 3.7 GB after GC, where
+    the single run needed 5.8 GB and 8g (B-632).
+- **An ETH chain conf with forks out of order no longer loads (B-705).** On a `network-type = eth` chain, fukuii
+  applies go-ethereum's `CheckConfigForkOrder` (params/config.go, v1.17.11) to the forks from London on: a conf that
+  schedules `shanghai-timestamp` without `london-block-number`, or a later timestamp fork without
+  `shanghai-timestamp`, or two timestamp forks out of fork order (shanghai, cancun, prague, osaka, bpo1, bpo2,
+  amsterdam, bogota, bpo3..bpo5) is refused at start. Cancun onwards stay optional, as in go-ethereum, so
+  `osaka-timestamp` without `prague-timestamp` still loads. Every shipped ETH conf and hive's fork shapes load as
+  before.
+- **The startup milestone line names the timestamp forks and ETC's forks after Spiral (B-716).** `Protocol schedule
+  milestones` listed the block-number forks only. It now adds, after them, the ETH timestamp forks a chain schedules
+  (Shanghai to BPO2, Amsterdam, Bogotá and BPO3..BPO5, as `Shanghai:time=1677557088`) and, on ETC, Bastion, Olympia
+  Zero and Frames when scheduled, by block (`Bastion:25000000`) or by timestamp. The TUI's Chain view reads the same
+  list of names (`MilestoneLog.namedMilestones`); what it shows for the shipped chains is unchanged.
+- **An ETH chain conf with its block forks out of order no longer loads (B-720).** go-ethereum's
+  `CheckConfigForkOrder` (params/config.go, v1.16.4), applied from London on since B-705, now covers the block forks
+  before it, on `network-type = eth` chains only: Homestead, the DAO fork (optional), EIP-150, EIP-155, EIP-158
+  (`eip161-block-number`), Byzantium, Constantinople, Petersburg, Istanbul, Muir Glacier (optional), Berlin, London,
+  then Arrow Glacier, Gray Glacier and the merge netsplit (optional). A fork scheduled while an earlier non-optional one
+  is not, or at a lower block than the fork before it, is refused at start; a block at or above 10^18 counts as not
+  scheduled. Every shipped ETH conf, the Ephemery confs and hive's fork shapes (every fork up to the tested one set)
+  load as before; ETC confs are not checked.
+  - **Operators:** your own ETH-type conf (one in `custom-chains-dir`) that go-ethereum would refuse now refuses to
+    start, and the error names the two forks. Fix it by scheduling the earlier forks (at 0 for a chain that starts at a
+    later fork), or by setting the ones it does not use to `"1000000000000000000"` (10^18, "never"), or `dao = null`
+    for the DAO fork.
+  - `testmode.conf` no longer inherits mainnet's DAO fork (block 1,920,000, after its EIP-150 at 0): it sets
+    `dao = null`.
+- **ETC's forks after Spiral are now ETC Fork 1 and ETC Fork 2 (B-760; user decision 2026-12-08 on ECIPs discussion
+  #593).** Scheduled on no shipped chain (ETC, Mordor and Gorgoroth set no key), so every shipped chain's blocks, state
+  roots and fork id are unchanged.
+  - **ETC Fork 1** (`etc-fork-1-block-number` or `etc-fork-1-timestamp`): the EVM set spec 032 called Bastion
+    (EIP-1153, 5656, 6780, 2537 at 0x0b-0x11, 7823, 7883, 7939, 7951), the zero-base-fee fee market it called Olympia
+    Zero (EIP-1559 with the base fee pinned to 0, EIP-3198) and EIP-7702. Transaction types 0, 1, 2 and 4 are valid
+    from Fork 1. Type 3 is invalid at every ETC block, now also where an ETC chain conf declares a Cancun timestamp
+    (block validation and the pool's type gate both refuse it on `network-type = etc`). EIP-7702 reuses the ETH implementation, gated on Fork 1's block or timestamp
+    rather than ETH's Prague timestamp.
+  - **ETC Fork 2** (`etc-fork-2-block-number` or `etc-fork-2-timestamp`): EIP-7623 (the calldata floor) and EIP-7825
+    (the 2^24 per-transaction gas cap). It requires Fork 1, at or after it, and is active in a block only where Fork 1
+    is. EIP-8141's ETC profile (type 6) is not implemented yet, so type 6 stays invalid on ETC.
+  - **Config.** The keys `bastion-*`, `olympia-zero-*` and `frames-*` are retired: a chain conf that sets any of them
+    (any value, `null` included, on either network type) refuses to start, and the error names the key that replaces
+    it. The refusal of `olympia-block-number` and `london-block-number` on ETC now names `etc-fork-1-*`.
+  - **`eth_config`, logs, TUI and `admin_nodeInfo`** name the forks "ETC Fork 1" and "ETC Fork 2". `eth_config` lists
+    a row for Fork 2 too (Frames had none).
+  - **`scripts/etc-private-net`.** `--bastion-block` and `--olympia-zero-block` are refused; use `--etc-fork-1-block`
+    (and optionally `--etc-fork-2-block`). An existing net directory must be re-initialised with `init.sh --force`.
+- **The full Hive pass runs weekly on staging, not on promotion PRs.** `hive-full.yml` (~58 jobs, ~150
+  runner-hours) no longer runs on a `hive-full`-labelled pull request to main, where it starved the required
+  engine and smoke jobs of runners for ~7.5 h on #2236. It runs on Saturdays at 08:00 UTC against `staging`, one
+  pass at a time, and a red scheduled verdict opens an issue labelled `automated`; `workflow_dispatch` stays for a
+  check before a release. `_hive-sim.yml` gains an optional `ref` input for the fukuii ref it builds.
+
+### Added
+- **Bastion and Olympia Zero gate their EIPs on ETC (#2215, spec 032 slice 4, B-696).** Scheduled on no shipped
+  chain; every shipped chain conf runs as before. A chain conf that sets `bastion-{block-number,timestamp}` gets
+  ECIP-1130's EVM set from that block: TLOAD/TSTORE (EIP-1153), MCOPY (5656), CLZ (7939), SELFDESTRUCT only in the
+  creating transaction (6780), the BLS12-381 precompiles at 0x0b-0x11 (2537), P256VERIFY at 0x100 (7951) and the
+  MODEXP changes (7823, 7883). One that sets `olympia-zero-{block-number,timestamp}` gets the EIP-1559 header and
+  type-2 transactions with the base fee pinned to 0 (ECIPs PR #592): the header field is required and must be 0,
+  BASEFEE returns 0, the gas limit has no elasticity at activation, and no base fee is burned or credited. Either may
+  come first, or both at once. Olympia Zero is refused beside a reachable `olympia-block-number`.
+  - EIP-2935 (the parent hash written to the history contract) and EIP-7935 (the 60 M gas target) are no longer
+    switched on by Olympia: no ETC fork carries them. `eth_config`'s ETC Olympia entry no longer lists
+    `historyStorage`.
+  - ECIP-1100 MESS's second window no longer falls back to `olympia-block-number`; it opens only at
+    `mess.ecbp1100-reactivate-block-number` (gorgoroth now declares it at 10^18, as etc and mordor do).
+  - A Bastion + Olympia Zero devnet conf for testing: `src/test/resources/spec032/devnet`.
+- **Dormant `bogota-timestamp` for Hegotá's execution-layer fork (B-697, spec 032 slice 7).** A chain config may set
+  `bogota-timestamp` (genesis `bogotaTime`, go-ethereum `BogotaTime`); no shipped chain does. Bogotá enters the fork id
+  after Amsterdam and before BPO3, in go-ethereum's order; inherits its blob parameters like Amsterdam (it has no
+  `blob-schedule` entry of its own); runs Amsterdam's EVM rules until EIP-8141 lands; and is listed by `eth_config`,
+  the console's fork timeline, the Ephemery genesis mapper and hive's `HIVE_BOGOTA_TIMESTAMP`. A config that sets it
+  without `amsterdam-timestamp`, before Amsterdam or after BPO3 is refused at start. Engine API methods are unchanged.
+- **ETC fork schedule by block number or timestamp (#2215, spec 032 slice 1, B-693).** A chain config may schedule the
+  ETC forks Bastion, Olympia Zero and Frames with `<fork>-block-number` or `<fork>-timestamp` (`bastion`,
+  `olympia-zero`, `frames`). The node refuses a schedule the fork id cannot express: both keys for one fork, Bastion
+  and Olympia Zero of different kinds, Frames before or without both, or any of the keys on an ETH chain. A scheduled
+  fork enters the EIP-2124/6122 fork id, and the Bastion and Olympia Zero rules activate on it when it is set. Frames is
+  scheduled but not yet active. No shipped chain (ETC mainnet, Mordor) sets a key.
+- **Mordor checkpoint pinned.** Mordor now pins the hash of block 17,488,374 (`checkpoint-expected-block-hash`), the first
+  published Mordor format version 2 archive, checked against a core-geth node. A fresh Mordor node can import it with
+  `fukuii.sync.checkpoint-sync-url = "https://storage.googleapis.com/fukuii-checkpoints/mordor/mordor-17488374.checkpoint"`
+  (861 MB, SHA-256 `99b164c9b17a589fdfd764bd9179fc462d75f8756446e683ef6fdad303d0840f`) and no expected hash of its own.
+- **History cutoff on a fresh datadir: `fukuii.history.chain` (B-552, spec 018 C9a PR3).** A new `history.conf` key
+  says which block bodies and receipts a node keeps: `none` (the default on every chain, as go-ethereum's `all`), a
+  named point of the chain file (`merge`, `prague` or `osaka` on ETH mainnet and Sepolia, `prague` or `osaka` on Hoodi,
+  each go-ethereum's block and hash; go-ethereum's `postmerge`, `postprague`, `postosaka` and `all` are accepted), a
+  custom `"<number>:<hash>"`, or `pivot` on a datadir with a recorded SNAP hand-off. The policy is checked before
+  anything starts: a mode the chain has no point for, a malformed point, a datadir that keeps less than asked, a
+  canonical block at the cutoff with another hash, and `pivot` with no pivot to take refuse the start with one line.
+  With a cutoff the backfill still downloads and checks every header from genesis (the header at the cutoff against the
+  configured hash), but asks for and stores no body or receipt below it; its cursors never go below it. JSON-RPC answers
+  `4444 pruned history unavailable` for block contents below the cutoff, whether still stored or not (block, receipt,
+  transaction-by-block, uncle and raw methods, `debug_traceBlock*`, `trace_block`, `eth_getLogs` and the other range
+  methods from below it, `eth_feeHistory` with reward percentiles), answers headers at every height, `null` for a
+  transaction or receipt by hash, resolves `earliest` to the cutoff, and reports `max(cutoff, earliest held)` in
+  `eth_capabilities`; GraphQL does the same with `extensions.errorCode`, and `engine_getPayloadBodiesBy*` answer
+  `null` there. Peers asking for bodies or receipts below the cutoff are answered as go-ethereum answers for pruned
+  history. `engine_newPayload` for a block this node already has below the cutoff answers SYNCING or ACCEPTED without
+  executing or storing it again. Nothing is deleted yet: a datadir that holds history below a new cutoff keeps the rows
+  (answered 4444) until the prune lands. ETC and Mordor `spiral` points follow in the next C9a PR.
+  - GraphQL errors now carry their `extensions` (`classification`, `errorCode`, `errorMessage`): sangria hands its
+    user-facing errors to a handler GraphQLService did not set, so every error lost them.
+  - GraphQL root `logs` refuses a range longer than 1,024 blocks with `-32602 exceed maximum block range 1024`
+    (go-ethereum's wording for its range limit) instead of answering the first 1,024 blocks without a word.
+- **History cutoff `pivot`, and `spiral` on ETC and Mordor (B-552, spec 018 C9a PR4).** `fukuii.history.chain =
+  "pivot"` now works on a fresh datadir: the SNAP hand-off at pivot P records the cutoff P + 1, anchored on P's hash
+  (P + 1 is not stored at the hand-off, and a proof-of-work reorg may replace it), in the same synced write that marks
+  SNAP done, with the backfill cursors at P; a checkpoint import at C records C + 1 anchored on C the same way. The
+  header download from genesis still runs, so the pivot's total difficulty stays exact; no body or receipt below the
+  cutoff is fetched, except the five ommer-window bodies below the pivot, which are kept. After an escalation, a
+  re-SNAP to P2 keeps the cutoff when every block from it to P2 is held on P2's chain (judged by parent hashes), with
+  its anchor moved onto that chain; otherwise the cutoff rises to P2 + 1, written before the hand-off and acknowledged
+  by the chain downloader that is alive (never written over a live one; a long walk runs off the SNAP actor's thread).
+  The cutoff is never lowered. A heavier branch that forks below the anchor is followed: the anchor is this node's own
+  record, not a configured point, so the header download no longer refuses it. `pivot` is refused only where a sync
+  from genesis is certain (SNAP off and no checkpoint import) or on a datadir synced without a recorded pivot, or
+  whose anchor block the chain it follows has left (refused as that); a node that falls back to a sync from genesis
+  records nothing and runs as `none`, with one WARN. On a proof-of-stake chain `pivot` logs one WARN about the
+  consensus client's block-serving window while its cutoff is inside it, naming Lighthouse's `--prune-payloads=false`,
+  Prysm's `--save-full-execution-payloads` and the chain's named points. `spiral` resolves on ETC mainnet (19,250,000)
+  and Mordor (9,957,000) to the hashes forge signed (T329); the number is read from `spiral-block-number`. `none`
+  stays the default and writes nothing. The EG-12 run harness now runs every node with `fukuii.history.chain = none`
+  and refuses any other value.
+- **History prune, compaction and the transaction-index window (B-552, spec 018 C9a PR5).** With a history cutoff set
+  (`fukuii.history.chain`, off by default), a background prune now deletes the block bodies, receipts and
+  transaction-index rows below it, so a node can keep less. It is owned by the sync controller, runs beside regular sync
+  on a node that full-synced as well as one that SNAP-synced, never while SNAP runs, and stops on an escalation and a
+  re-SNAP. It deletes only below `min(cutoff, head - 90,000)`, in bounded batches that are atomic with their cursor and
+  built under the lock the Engine API and the importer take for the canonical index; an index row is deleted only if it
+  names the block being pruned. A kill at any point resumes from the cursor and ends where an uninterrupted run ends.
+  The genesis body, headers, the number index, chain weights and block-access lists are never deleted. The space comes
+  back through a compaction in 256 slices per namespace (`fukuii.history.prune.compaction-pause` apart), resumed from the
+  slice recorded in AppState. `history.earliest` now carries the cutoff's hash once a prune has ended. A new setting,
+  `fukuii.history.transactions` (default 0, which deletes nothing), keeps only the last W blocks in the transaction
+  index: a lookup by hash below the window answers null, the backfill stores older bodies without index rows, and raising
+  W or setting it back to 0 indexes the blocks again. `eth_capabilities` reports the window as go-ethereum does. A gap
+  below the cutoff and 90,000 below the head is logged at WARN, not ERROR. Metrics `app_history_*`; operator guide in
+  `docs/operations/history-expiry.md`.
+- **`fukuii cli state-fault-inject`, the EG-5 fault-injection tool (B-600, spec 018 T257).** On a stopped node's
+  unified state layout it deletes rows, corrupts bytes and moves nodes to a wrong position (counts and seed given,
+  never the anchor, the AppState markers or block data), writes a JSON manifest of every change, and with `--verify`
+  checks after the audit that each injected position holds a correct node and the whole state walks clean from the
+  anchor. It refuses without `--i-understand-this-destroys-data`, on a mainnet datadir without `--allow-mainnet`, on a
+  datadir with no path-live layout, and while another process holds the database. `--owe-audit` owes the audit one more
+  pass (`AppStateStorage.oweAuditPass`), so a datadir whose audit has run clean is looked at again. The procedure is
+  `specs/018-storage-engine-consolidation/baselines/eg5-procedure.md`.
+- **CI warns before sbt's heap runs out (B-635).** The CI compile step logs the sbt JVM's GC, and
+  `scripts/ci/sbt_heap_headroom.py` reads the log: when the heap left after a GC passes 85% of `-Xmx`, the job shows a
+  warning, and the job summary always shows the number. It never fails the build. Compiling the root's test sources is
+  the peak and grows with every test file (B-632); on B-632's logs the check reads 69% at the current 8g and 88% at 7g.
+- **Hoodi schedules Amsterdam (Glamsterdam) (B-691).** `hoodi-chain.conf` sets `amsterdam-timestamp = 1797361944`
+  (2026-12-15 19:12:24 UTC, Gloas epoch 143616), the value in eth-clients/hoodi `metadata/genesis.json`, go-ethereum
+  v1.17.11 and Besu 26.11.3. From that time a Hoodi node runs the Amsterdam rules and advertises fork id
+  `0x3ae0b2e6` (next 0); before it, BPO2 heads advertise `0x23aa1351` with next `1797361944`, as go-ethereum's
+  `core/forkid` tests pin. Blob parameters stay at BPO2's 14 / 21 / 11684671. A Hoodi node must run this release
+  before the activation time, or it stops following the chain at the first Amsterdam block.
+- EIP-8141 frame transactions, first part (ETH Bogotá, pinned at EIPs PR-12714 @ 75fa26cc; dormant, no shipped chain
+  declares `bogota-timestamp`): the type-0x06 transaction (codec, signature hash, identifying hash, static constraints,
+  validity before execution), its receipt (consensus, eth/68 and eth/69 forms, storage), the claim-only protocol
+  verifiers (secp256k1, P-256, leanSPHINCS) and leanSPHINCS verification at EthLib f0e41b61, the frame execution loop
+  (proof frames and the pure context, per-frame execution and state gas pools, state-gas attribution, atomic batches,
+  settlement, two-dimensional block accounting), APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4), and the default
+  account code. A message call to a verifier address halts from Bogotá. The pool still refuses type 0x06 on every
+  chain; blob accounting in the header, RPC frame data and fixtures are still to come. Conformance matrix:
+  `docs/specifications/FRAME-TRANSACTIONS.md`.
+- **EIP-8141 frame transactions in JSON-RPC (B-733).** A type-0x06 transaction object (`eth_getTransactionByHash`, by
+  block and index, full blocks, pending) now carries `from` (the sender), `maxFee`, `nonceKeys` (EIP-8250),
+  `blobVersionedHashes` and the `frames` (`mode`, `flags`, `target`, `executionGas`, `stateGas`, `value`, `data`), and
+  no `v`/`r`/`s`. Its receipt (`eth_getTransactionReceipt`, `eth_getBlockReceipts`) carries `payer` and
+  `frameReceipts` (`status`, `gasUsed`, `executionGasUsed`, `stateGasUsed`, `logs`), and shows `blobGasUsed` and
+  `blobGasPrice` when the transaction has blob versioned hashes. Field names follow execution-apis PR-907 (at
+  8e187368); `maxFeePerGas` also carries the fee budget, the name go-ethereum's RPC input uses.
+- **EIP-8141 frame transactions carry their blob sidecars on the wire and in `engine_getPayload` (B-741, B-752).** A
+  frame transaction (type 0x06) with blob versioned hashes now travels in `PooledTransactions` in the EIP-7594
+  network form, `0x06 || rlp([tx, 1, blobs, commitments, cell_proofs])`, as EIP-8141's Networking section requires.
+  Its wrapper version must be the single byte 0x01, and each commitment must hash to the tx's versioned hash. That
+  includes eth/72's blob-less form. A frame tx with no blob versioned hashes stays plain. Refused: one sent wrapped, one
+  carrying blobs sent unwrapped, and the EIP-4844 four-item wrapper. As for a type-3 tx, a `Transactions` message that
+  carries a blob-carrying frame tx is dropped, along with the peer that sent it. `eth_sendRawTransaction` and
+  `testing_*` decode the same network form. The getPayload blobs bundle now includes a frame tx's blobs in block order,
+  so the bundle lines up with the payload's versioned hashes. The proposer includes a blob-carrying frame tx only when
+  it holds the tx's sidecar. Payloads and block bodies still decode only the plain form. Pool admission of type 6, and
+  the blob-count, cell-proof and KZG checks of its sidecar, are spec 033 T088 (B-754).
+
+### Removed
+- **The Olympia bundle is retired on ETC (spec 032 slice 6, B-696).** Bastion (the EVM set) and Olympia Zero (the fee
+  market, with the base fee pinned to 0) replace it; Frames is reserved and has no rules yet. No shipped chain had
+  scheduled it, so every shipped chain's blocks, state roots and fork id are unchanged.
+  - **Datadirs.** A datadir holding blocks from a chain where Olympia was active (a private net or devnet that
+    scheduled `olympia-block-number`) must be reset: those blocks follow rules no fork now has, and the node does not
+    re-validate them.
+  - **Config.** An ETC chain conf that sets `olympia-block-number` refuses to start, and the error names `bastion-*`
+    and `olympia-zero-*`. The exceptions are `"1000000000000000000"`, which loads with a warning, and a missing key.
+    - On ETH-family chains the key is still read as London, for one more release, with a deprecation warning.
+    - `olympia-gas-target` is no longer read.
+    - The key is gone from the etc, mordor and gorgoroth confs and from `enterprise-template.conf`.
+  - **Execution.** Olympia's EVM tables and gates are gone. EIP-7702, EIP-7623 and EIP-7825 are off on ETC until
+    Frames, and type-4 transactions are refused naming Frames. The EIP-3529 refund arm is ETH London or ETC Mystique.
+    ETC's fee market is Olympia Zero only. `min-tip` and `base-fee-floor` are not read on ETC (the ETC tip floor is
+    1 wei and Zero pins the base fee to 0), though the etc and mordor confs keep them; `olympia-gas-limit-elasticity`
+    is still read.
+  - **`eth_config` on ETC.** It lists Bastion and Olympia Zero rows keyed on their activation, and no longer the
+    Olympia row at 10^18. On ETC mainnet and Mordor, `next` and `last` are now null. Precompiles carry their EIP-7910
+    names (`ECREC`, `BN254_ADD`, ...).
+  - **Logs and TUI.** The startup milestones no longer list "Olympia:1000000000000000000". The TUI names Bastion,
+    Olympia Zero and Frames as not scheduled where it named Olympia.
+  - **`scripts/etc-private-net`.** `--olympia-block` is refused. Use `--bastion-block` and `--olympia-zero-block`
+    instead.
+    - An existing net directory must be re-initialised with `init.sh --force` (and its nodes started from fresh
+      datadirs): `check.sh` and `load.sh` refuse a `net.env` without `ZERO_BLOCK`.
+    - `init.sh` refuses a core-geth genesis declaring a non-zero `baseFeePerGas` with Olympia Zero at 0, and warns
+      when it declares none.
+    - `check.sh` now asserts a base fee of exactly 0 from Olympia Zero and a treasury balance that does not move, so a
+      net that passed before can fail now.
+
+### Fixed
+- **ETC no longer accepts post-merge block headers or credits withdrawals (#2215, spec 032 slice 4, B-696).** From
+  the Olympia block, an ETC chain accepted the 17-, 20- and 21-field ETH header shapes as well as Olympia's
+  16-field one, and executed any withdrawals in the body, minting their amounts. core-geth rejects such blocks, so a
+  miner could split the chain. No shipped chain was exposed (Olympia is unscheduled), but private nets with
+  `olympia-block-number` set were. ETC now accepts only the 16-field fee-market header once the fee market is
+  active (Olympia or Olympia Zero) and only the pre-London header before it; withdrawals are processed only from an
+  ETH Shanghai timestamp.
+- **A real Olympia block next to a timestamp-activated ETC fork is refused (B-700).** With `olympia-block-number` set
+  to a real block, Bastion, Olympia Zero or Frames activated by timestamp would put a block fork after a timestamp
+  fork, which breaks the fork id; the node now refuses to start on such a config (no shipped config is affected). The
+  EIP-2124 peer checks are now tested against the ETC fork schedule: a peer still advertising Spiral with next 10^18,
+  Bastion by block and by timestamp on both sides of it, and a block Bastion and Zero followed by a timestamp Frames.
+- **The ETC pool, miner and transaction RPCs judge the next block by its own number and timestamp (#2215, spec 032,
+  B-696).** An ETC fork from Bastion on may activate by block number or by timestamp, so every decision taken before
+  a block exists now reads both coordinates of that block. The pool's admission rules (transaction type, ECIP-1122
+  tip floor, init-code size, EIP-7825 cap) and `eth_sendTransaction` / `eth_signTransaction` /
+  `eth_fillTransaction` read the pending block (head number + 1, head timestamp) on ETC: a fork's transactions are
+  accepted from the head one block before a block-number fork, and the fee fields are filled with the fork block's
+  base fee there instead of failing. ETH keeps go-ethereum's rule, the head's own fork. The miner picks the block
+  timestamp before any fork gate and filters transactions against its template header's base fee;
+  `prepareTransactions` no longer defaults to block 0 / timestamp 0. The ETC stateless pre-filter uses the config of
+  every configured ETC fork, no longer Olympia's while Olympia is unscheduled (identical intrinsic gas on ETC, Mordor
+  and Gorgoroth). `eth_simulateV1` narrows a simulated block's timestamp once, before its fork gates. No change on
+  any shipped chain: nothing is scheduled at the next ETC or Mordor block.
+- **A backfill no longer blacklists peers that have pruned old history (B-552, spec 018 C9a).** go-ethereum nodes run
+  with `--history.chain=postmerge` answer empty for pre-merge bodies and receipts, honestly, and a node backfilling
+  from genesis blacklisted each of them for the empty reply. The node now keeps each peer's advertised block range (from
+  the eth/69+ Status and every BlockRangeUpdate) and asks an eth/69+ peer only for blocks inside it, each batch clipped
+  at the peer's earliest block. An empty reply from an eth/68 peer (which advertises no range), or from a peer whose
+  range moved since the request, puts the peer aside for those blocks for ten minutes instead of blacklisting it; only
+  a peer that advertised the blocks, still does, and answered empty is blacklisted. A rate-limited WARN says so when no
+  connected peer has some of the queued blocks. Regular sync's body fetchers do the same (`BodiesFetcher` passes over a
+  peer that answered empty for those hashes; both it and `AncestorBodiesFetcher` ask only a peer that may hold the
+  lowest block wanted). A Status with an earliest block above its latest block is refused as a breach of protocol, as
+  go-ethereum does.
+- **The node tells peers and RPC clients the history it holds, and no range answer comes back short (B-552, spec 018
+  C9a PR1).** Every eth/69+ `Status` and every `BlockRangeUpdate` carried 0 as the earliest block, so a SNAP-synced
+  node still backfilling claimed history it did not have. They now carry `min(latest, earliest held block)`: 0 on a
+  node that holds every block (a full sync, ETC and Mordor from genesis), the SNAP pivot + 1 until the backfill below
+  it ends (also with the chain download disabled), and the checkpoint block + 1 after a checkpoint import. The value is
+  read at send time from a range the node keeps current; nothing new is sent when only it changes. A peer's eth/69+
+  `Status` whose earliest block is above its latest is refused, as go-ethereum refuses it. `eth_getLogs`,
+  `eth_getFilterLogs`, `eth_getFilterChanges`, `trace_filter` and GraphQL `logs` check their range up front and answer
+  `-32000 block body not found` for one that reaches blocks not backfilled yet, whatever the filter; a block of the
+  range whose header, body or receipts are missing is that error too, where these methods used to stop at the first
+  block without receipts, skip a block without a body, or read missing receipts as no logs. A `blockHash` log filter and
+  `trace_filter`'s ends are resolved by header. Single-block methods still answer null for a block not held, and
+  `eth_feeHistory` its prefix. No new configuration: history expiry itself comes later.
+- **The Docker images write the chain to the `/app/data` volume (#2144, B-586).** 0.13.0's images were built before
+  this fix reached staging, so 0.13.1 is the first release with it. The images set `FUKUII_DATA_DIR`, which nothing
+  read, so the chain landed in the container layer. The node now reads `FUKUII_DATADIR` (`datadir =
+  ${?FUKUII_DATADIR}`), and every image sets it to `/app/data`. Distroless creates `/app/data` and `/app/conf` owned by
+  `nonroot`. EXPOSE names 8546 (HTTP JSON-RPC), 8552 (WebSocket) and 30303 tcp/udp, and the healthcheck probes 8546.
+  JSON-RPC stays on the container's loopback: `FUKUII_RPC_INTERFACE` (read by `rpc.http`/`ws.interface`) is unset in
+  the images, and publishing RPC takes `FUKUII_RPC_INTERFACE=0.0.0.0` plus TLS or `allow-insecure-bind = true`
+  (spec 030; `docs/deployment/docker.md#exposing-json-rpc`).
+- **`checkpoint export` works on a path-layout proof-of-stake node (B-596).** With no `--block` the export takes the
+  finalized block, which the head has left behind; it failed with `StateNotHeld` (and with `AboveFinalized` for
+  `--block <head>`), because the exporter read that state outside a `ReadScope`. It now reads the state and walks it in
+  one scope, so a block behind the state the disk holds exports, on a proof-of-work chain too, while its state can be
+  rebuilt from the changeset records (within the configured hop ceiling and the reverse index's byte bound). Otherwise
+  the export is refused before any file is opened, and says which limit it ran into and how far behind the block is.
+  The export command, which runs with the node stopped, raises the reverse index's byte bound to a quarter of the heap
+  (at most 2 GiB) and logs the bound and the size of the index it built; a node's own bound is unchanged. The state is checked before the total difficulty is summed from genesis, so a doomed export fails in
+  seconds. The finality rule is unchanged: the command never defaults to the head on a proof-of-stake chain.
+- **A state read at a block whose layer went away mid-request is found through the records, not refused (B-597).** During a catch-up the node's forward layers are evicted or passed by the disk. A reader that had seen a block held as a layer then asked for its view, was told "not held: the disk holds X" although the changeset records still led to it, and answered `-32000 missing trie node` for the head block of eight concurrent `debug_traceBlockByNumber` calls. `stateAt` and `scratchStateAt`, which `eth_call`, `eth_getBalance`, `eth_getProof`, the trace and debug methods, GraphQL and `eth_simulateV1` read through, now look again, up to three times, and take the records when the layer is gone. A refusal to ask again is never repeated, and a state that no layer and no record hold is refused as before. The reason of every refusal is now said at INFO, once a second for each kind of answer, so that the failures of a run can be told apart.
+- **`NewBlock` announcements carry typed transactions the way geth and core-geth decode them (B-605).** The encoder put
+  each type-1 and later transaction in the block's transaction list as the bare `type || list` bytes. geth and core-geth
+  read a typed transaction inside an RLP list only as one RLP string holding `type || payload`, and refuse the bare
+  form, so they could not decode a fukuii `NewBlock` for any block with such a transaction (ETC since Magneto, and ETH).
+  The list now uses the same item framing as `BlockBodies`, `Transactions` and `PooledTransactions`; legacy transactions
+  stay a plain list. The decoder still accepts the bare form for one release, so earlier fukuii peers keep
+  interoperating.
+- **A block a head move has just passed is read from the records, not refused as an executed block kept beside the disk (B-608).** A move of the head over executed blocks writes them in one batch. Readers wait out the batch and wake the moment it settles, while the move still has to drop the forward layers of the blocks it passed. A reader that asked for such a block in that stretch (the first `debug_traceBlockByNumber` of a new head, `eth_call`, `eth_getProof`, snap serving) took the stale layer for a block on a fork and was answered `-32000 missing trie node: the state of that block is not held`, and the same request succeeded seconds later. The reader's view now treats a block of the anchor's own chain as canonical whatever layer is still kept for it. A block on a fork is refused as before, and nothing written, and no order of writes, changes.
+- **debug tracers match the new execution-apis conformance tests (B-609).** `debug_traceCall` applies the trace config's
+  `stateOverrides` and `blockOverrides` before it traces (the same code as `eth_call`; a `withdrawals` or `beaconRoot`
+  block override is now `-32602`, as go-ethereum answers, and a block number that names no block is `-32000 block #N not
+  found`). The `callTracer` follows the CallFrame schema: `output` is omitted when empty, `to` is the created address
+  of a CREATE (omitted when it failed), a CALLCODE and a DELEGATECALL are told apart and given their `from` and
+  `value`, a SELFDESTRUCT is a frame, `tracerConfig.onlyTopCall` and `withLog` are honoured (a log has its `position`
+  and receipt `index`; a failed frame's logs are dropped). The struct logger puts the `error` only on the step that
+  halts its frame (not on a completed REVERT) with a `gasCost` of 0, logs no step for a frame with no code, logs the
+  step an undefined opcode halts, omits empty `memory`, answers `returnData` when asked, and reports an empty
+  `returnValue` after a failure other than a revert.
+- **Tracers are told which opcode opened a frame and the address a CREATE makes (B-615).** The VM named a
+  CALLCODE of no value DELEGATECALL, entered a DELEGATECALL from the forwarded `msg.sender` with value 0, and
+  entered every CREATE and CREATE2 at address zero. It now passes go-ethereum's `captureBegin` arguments. The
+  callTracer already corrected for these and reports the same frames. The prestateTracer showed the zero address's
+  account after a CREATE inside a call (present on ETH mainnet), and in diff mode left out the contracts created
+  inside a call; both now follow go-ethereum. In prestate output a CREATE inside a call now touches the address it
+  makes (a refused CREATE included) instead of the zero address, and a DELEGATECALL's frame is entered from the
+  calling contract's address. Trace output only; no execution result changes.
+- **Reads of the state a few blocks behind the head are no longer refused with `-32005` while the head moves (B-616).** The cap of `state.overlay.max-reads-behind-head` (default 4 distinct blocks) was meant for deep reads, whose reverse index holds many blocks' changes. A trace of the head's block is executed on its parent's state, one block behind, and during a catch-up each of eight concurrent traces is of another head: five distinct blocks in flight against a cap of four, so one of 8,727 traces on v0.13.30 was refused (`behind_refused=1`). Reads of a block no more than `state.overlay.near-head-blocks` (default 8) behind the head are now counted apart, against `state.overlay.max-reads-near-head` (default 16 distinct blocks, the same sharers per block), so they neither take a deep read's permit nor are held up by deep reads. A flood of deep reads is capped as before. B-608 (#2189) did not change which permit these reads take, only that they now succeed and hold it for the whole trace. Reads only: nothing written, and no order of writes, changes. Both keys are optional (their defaults are in code); `near-head-blocks = 0` restores the single cap.
+- **The legacy BlockchainTests spec refuses the stale `ets/tests/LegacyTests` copy (B-619).**
+  `LegacyPreByzantiumBlockchainTestsSpec` fails fast when `FUKUII_LEGACY_TESTS_DIRS` points into the `ets/tests`
+  submodule, whose 2021 copy predates the EIP-7610 refill of 10 CREATE/CREATE2 collision fixtures in
+  ethereum/legacytests (PR #5) and so fails 21 vectors that fukuii executes correctly. Use an ethereum/legacytests
+  checkout, as the nightly job does.
+- **`fukuii <network> export|import` exits at once, with nothing network-facing (B-620).** Since 0.13.x the JVM exit
+  hook ran the full node's stop after an offline export or import, once the tool had already closed the database: the
+  exit took up to two minutes, and discovery logged a stream of errors on the closed RocksDB. The tool now has one exit
+  of its own, from every path: it stops its actors, then closes the database. It no longer builds the discovery manager
+  or the peer manager either (they were constructed, though never started), and a successful export logs its range and
+  summary again (they were filtered out by the ERROR root level).
+- **`eth_submitWork` checks the seal before it takes a block, and answers `false` for one that fails (B-621).** It
+  answered `true` for any nonce and mix digest on work it had issued, and handed the block to import, which rejected it
+  later without a word. A pool recorded a found block that was not, and every bogus submit took the import lock, during
+  which a block really mined was dropped. The seal is now verified first, as core-geth's `remoteSealer.submitWork`
+  does, and a failure is logged at WARN ("Invalid proof-of-work submitted"). Found by spec 031 Phase 0.
+- **The block importer's warnings are logged again (B-622).** Since the Pekko Typed migration (0.8.0) its logger was
+  named after an internal class that `logback.xml` files under `sync.regular` at ERROR, so every warning and info line
+  of the importer was lost: "Failed to execute mined block", the dropped-mined-block warning of B-293, the
+  orphan-blacklist warnings. The logger has its old name,
+  `com.chipprbots.ethereum.blockchain.sync.regular.BlockImporter`, which `logback.xml` sets to INFO.
+- **`eth_getWork`'s target is 32 bytes (B-623).** The boundary, 2^256 / difficulty, was sent as the shortest byte
+  string, shorter than 32 bytes and 33 with a sign byte at a difficulty of 2 or less; the work posted to
+  `mining.notify-urls` carried the same value. It is now left-padded to 32 bytes, as core-geth's `BytesToHash` gives it.
+- **`pending` is the one block built on the head, the block `eth_getWork` serves, and never the head (B-624).**
+  `eth_getWork` built a block on every call (a new timestamp and header hash each time), and
+  `eth_getBlockByNumber("pending")` and the state methods at `pending` read whatever the block generator had built last:
+  on the unified state layout always the head, on the hash layout the head until a build had happened. A pool that
+  reads `pending` for its height and difficulty and mines on `eth_getWork` saw a block one behind its work. Now one
+  block is built for each head and shared by `eth_getWork` and every reader of `pending`; it is built again when the
+  head moves and, for new transactions, at `mining.recommit-interval` (core-geth's `--miner.recommit`, B-627); an ETC
+  node builds it on each new head and keeps the last one until the next is made (B-652). A node with no pending block
+  (the head is not settled, a build failed, or an ETC node has not built its first) answers `null` to the methods that
+  return a block and `-32000 pending state is not available` to the ones that read state, as geth does, and no longer
+  the head; a pending block is shown with a `null` hash, nonce and miner, by `eth_getHeaderByNumber` as by
+  `eth_getBlockByNumber` (B-651). An Engine API (ETH) node builds its pending block as geth >= 1.14's `Miner.getPending`
+  does: on demand on the head, by the Engine API's own payload builder, on scratch state, kept for 2 s or until the head
+  moves; timestamp max(now, parent + 1), the configured etherbase or else the zero address as fee recipient, zero
+  prevRandao, empty withdrawals from Shanghai, the parent's slot + 1 from Amsterdam. It serves no pending logs, as geth
+  >= 1.14 serves none, and its `eth_getWork` answers that there is no work before building anything. On an ETC node
+  `eth_getWork` gives the same work for the same head. `eth_feeHistory`, `trace_filter` and the health check name the
+  head where they named `pending`.
+- **A submit that fails no longer takes the work from the miner (B-625).** `eth_submitWork` removed the block it had
+  prepared for a header hash on any submit, so after one bad share the miner's later valid solution for the same work
+  answered `false`. The prepared block stays, as core-geth keeps `works[sealhash]` until the work goes stale.
+- **An Engine API node's pending block makes no EIP-4788 beacon-root call, as geth's does not (B-628).** geth builds its
+  pending block with no beacon root (`getPending` passes `beaconRoot: nil`), so it skips `ProcessBeaconBlockRoot`. From
+  Cancun on, fukuii ran the call with the zero hash, so the pending state's beacon-roots contract held one more
+  (timestamp, zero) pair than geth's, and the pending state root differed. From Amsterdam on, the pending block access
+  list differed too. Now the pending block's execution leaves the call out, and still makes the EIP-2935 history call.
+  Its header still carries the zero hash in `parentBeaconBlockRoot`, because fukuii's Cancun header cannot leave the
+  field out. That block is never imported, and its hash is never served. Payloads, block import and every other
+  builder are unchanged.
+- **Before the merge, an Engine API node's pending block is an ethash block, as geth's is (B-629).** geth's beacon
+  engine hands a block that is not after the merge (`IsPostMerge(number, time)`: terminal total difficulty 0, the merge
+  netsplit block, or Shanghai) to ethash, which sets an ethash difficulty and pays the block reward. fukuii built a
+  proof-of-stake-shaped pending block there. It now builds the pending block with the ethash difficulty, the base fee
+  only from London on, no ommers, and the block reward paid to its fee recipient. On mainnet, Sepolia and Hoodi every
+  pending block is after the merge by its timestamp, so nothing changes there. Payloads are unchanged.
+- **IntegrationTest suites run with the test JVM options (B-634).** Each IntegrationTest suite runs in its own fork,
+  and that fork was built from a bare `ForkOptions()`. It got none of `Test / javaOptions`: no JDK-8385993 C2
+  workaround (`-XX:-ReduceAllocationMerges`), no Pekko shutdown flags, no `-Dfukuii.head-lock.order-check=fail`, and
+  the JVM's default heap, a quarter of the host's RAM. The IntegrationTest configuration now takes `Test / javaOptions`
+  and passes them to every suite's fork, so the fork's heap is `FUKUII_TEST_HEAP` (default 3g), as for the Test fork.
+  The CI jobs that run IntegrationTest suites (`ci.yml`'s gating subset and the ethereum/tests nightly) set
+  `FUKUII_TEST_HEAP=4g`, the heap they had before.
+- **Stale work is refused at core-geth's boundary (B-636).** `eth_submitWork` took a solution while the head was no
+  more than `mining.stale-threshold` blocks past it, two blocks more than core-geth, which takes one while its number +
+  the threshold is above the latest work's (the head + 1). The age is now checked that way, after the seal, in
+  core-geth's order.
+- **Prepared work is kept for as long as a solution for it can be taken (B-637).** The block generator kept the last
+  `mining.block-cache-size` (30) blocks it prepared, so with recommits of each head the work of a block still inside
+  the stale window could be evicted before its solution came, and `eth_submitWork` answered `false`. core-geth prunes
+  its `works` map by block number and not by count: now the work for a block is kept until the work being made is
+  `mining.stale-threshold` blocks above it, and `block-cache-size` bounds only the generator's cache of the last blocks
+  (B-661).
+- **A solution sent again is imported and counted once (B-639).** A valid `eth_submitWork` sent twice for the same work
+  answered `true` both times, sent the block to the importer twice and counted `pow_blocks_mined_total` twice. It still
+  answers `true`, as core-geth's sealer does, and the block is imported once and counted once for a sealhash
+  (core-geth's worker skips a result for a block it holds).
+- **Readers of `pending` on a syncing node begin no build and wait for none (B-640).** A reader that found the pending
+  block stale began a build, or joined one, and waited for it (up to 5 s) though the node was not going to build while
+  it syncs. core-geth's `commitWork` returns before it builds while its downloader runs. Now the sync status is read
+  first, and a reader on a node that is syncing is answered at once: `null`, or `-32000 pending state is not available`
+  for the methods that read state.
+- **A pending block build that failed is not begun again for each reader (B-644).** When the build of the pending
+  block failed (the head was not settled, a pool did not answer in time, the execution raised), every reader that came
+  next began the same build and failed the same way, each after its wait for the head to settle. A failure is now
+  remembered for a second, for the head it was made on, and answered as it was to the readers that come meanwhile; a
+  move of the head ends it. Building the block again for new transactions waits the same time after a failure.
+- **`eth_feeHistory` ends at the pending block when asked for `pending` (B-645).** `pending` was read as the head. The
+  history now ends at the pending block with its receipts, as core-geth's `resolveBlockRange` does: its gas used ratio,
+  the reward percentiles of its transactions, its base fee, and the base fee of the block after it, worked out from its
+  header. With no pending block built on the head the history ends at the head with one block fewer (core-geth's
+  `blocks--`), so `eth_feeHistory(1, "pending")` answers oldest block 0 and no data then, as go-ethereum answers a block
+  count of 0.
+- **GraphQL `pending { account }` reads the pending block's state, and `pending { call, estimateGas }` answer as
+  go-ethereum's do (B-646).** `balance`, `code` and `storage` of `pending { account(address) }` were read from the
+  head's state, one block behind; they are now read from the pending block's, and are an error (`pending state is not
+  available`) when the node has no pending block, as go-ethereum's resolvers answer. `pending { call }` with no pending
+  block is the same error, and not a silent `null`. `pending { estimateGas }` estimates on the latest block, as
+  go-ethereum's and core-geth's `Pending.EstimateGas` do, so it answers without a pending block and no longer answers a
+  silent `0` for one. `transactionCount` (the pool's nonce) and `transactions` need no pending block and are unchanged.
+- **`eth_getWork` gives no work to a node with no etherbase (B-648).** It served work, and a pending block that carried
+  the shipped default coinbase `0x0011…99` no one owns, whether or not an operator had set an etherbase: a miner that
+  found a block on it was paid to that address. core-geth refuses to mine without one ("Refusing to mine without
+  etherbase"). Now `eth_getWork` answers `-32000 no mining work available yet` until an etherbase is chosen, by
+  `mining.coinbase` or `miner_setEtherbase`, and logs "Refusing to give mining work without an etherbase" at WARN once a
+  minute; the call asks no pool and builds nothing, and `eth_mining` stays false. The pending block's coinbase is
+  the zero address until then (core-geth's snapshot has a coinbase only when it mines), and a block built for another
+  etherbase is built again once `miner_setEtherbase` changes it. The rule holds whether or not the built-in miner runs:
+  only an etherbase the operator set counts. `eth_coinbase` is unchanged.
+- **`eth_getWork` gives no work while the node is syncing (B-649).** It built work on whatever head the node had,
+  during a sync or before it began. core-geth's `commitWork` returns early while its downloader runs, and OpenEthereum
+  answers `no_work`. Now `eth_getWork` answers `-32000 no mining work available yet` while the sync controller says the
+  node is syncing (the status `eth_syncing` is made of, kept for a second), and the pending block of an ETC node is
+  not built meanwhile (the last one built is let go, B-657, and `pending` answers `null`). A regular
+  sync one block behind the best block known is following the head, not syncing, and a status that cannot be read, or a
+  sync that stopped, counts as syncing, as for the built-in miner.
+- **`pending` shows the transactions the pool takes in while no one mines (B-650).** With no miner at work the pending
+  block was built once for a head and kept as it was, so `eth_getBlockByNumber("pending")` and the other readers of
+  `pending` did not see a transaction until the next head. core-geth's worker applies each batch of new transactions
+  to its pending block when it is not sealing. Now the pending block is built again for the new transactions, on the
+  same head with the same timestamp, at most once in 500 ms, while no work is served (no miner reads `eth_getWork`, and
+  the node has no notify URLs, B-672).
+- **An ETC node builds its pending block on every new head, as core-geth's miner worker does (B-652, B-638).** The
+  block was built when a reader asked and let go when the head moved, so a reader that came as the head moved was
+  answered `null`, and a pool that polls `eth_getBlockByNumber("pending")` (open-etc-pool does, with no check for
+  `null`) failed on it. Now a template is built when the node starts and on each head the importer announces, with no
+  reader asking, and the last one is kept until the next is built: `pending`, `eth_getWork` and the pending logs answer
+  none only before the first build. A reader that comes while the next is built waits up to a second for it and is
+  otherwise given the last one. `mining.notify-urls` are told when a template is made, once for each, and no longer
+  when `eth_getWork` is read (core-geth's `notifyWork`). A template is built again for new transactions as core-geth's
+  worker does (B-627, B-650).
+  An Engine API (ETH) node's pending block stays geth 1.14's, built on demand.
+- **A log range that names `pending` is answered as the reference client of the node's family answers it (B-653).**
+  `eth_getLogs`, `eth_newFilter`, `eth_getFilterLogs` and `eth_getFilterChanges` read `pending` as the head's block, so
+  a range that started at `pending` returned the head's logs. A node whose pending source serves work (an ETC
+  proof-of-work node) now answers as core-geth does: `pending`..`pending` is the logs of the pending block alone,
+  `from`..`pending` is the blocks up to the head and then the pending block's logs, and `pending` as the start of any
+  other range is `-32000 invalid block range params`, core-geth's plain error. `eth_newFilter` refuses such a range
+  when the filter is created, and `eth_getFilterChanges` hands out each pending log once and no longer on every poll.
+  A node whose source serves none (an Engine API node, go-ethereum >= 1.14) answers `-32602 pending logs are not
+  supported` for `pending` at either end of the range, in all four methods (go-ethereum before 1.17 answered
+  `-32000`). The choice is the pending source's and not the chain id's.
+- **A block claimed by peers no heavier than the head no longer holds a proof-of-work node at "syncing" (B-655).**
+  Regular sync's status took the highest block any peer named (NewBlockHashes, a BlockRangeUpdate, a header) as the
+  network's head and never lowered it, so one peer that claimed a block it did not give held `eth_syncing`,
+  `eth_getWork` (`no mining work available yet`) and the built-in miner at "syncing" for good. core-geth starts its
+  downloader only toward the peer with the highest total difficulty, and only when that is above its own; with none
+  above, it downloads nothing and mines. Now, on ETC and Mordor, a node below the block it was told of is syncing only
+  while a peer it would sync from (fork accepted, not blacklisted) has more total difficulty than its head; with none,
+  it says it is not syncing (not "caught up"), and a peer that comes with a heavier chain makes it syncing again. A peer
+  whose weight is not known is judged by the block it claims, and a head whose stored weight is only an estimate is not
+  compared, so such a node says it is syncing, as before. Known limit: an eth/69 peer's weight is estimated from the
+  block it claims (eth/69 carries no total difficulty), so a false claim from an eth/69 peer still counts. Post-merge
+  chains are unchanged.
+- **A fresh proof-of-work node with nothing to sync from mines instead of waiting in SNAP for good (B-656).** A node
+  started with SNAP on a private chain, or as one of the fresh nodes of a private net, found no peer to choose a pivot
+  from, went dormant and kept saying it was syncing: the built-in miner never mined, `eth_getWork` gave no work, and a
+  block mined meanwhile had no importer. core-geth starts no download when no peer has more total difficulty, and mines
+  on its genesis. Now, when SNAP's wait for a peer ends (its tenth pivot attempt, about six minutes) on a proof-of-work
+  chain, a node with no peer ahead of its head (by block or by total difficulty, snap-capable or not), whose head and
+  its state it holds, and where SNAP holds nothing and nothing says the chain is further on (no pivot floor, branch
+  requirement or bootstrap checkpoint) is handed over to regular sync on the chain it holds: it says it is not syncing,
+  mines, gives work, and imports the blocks mined. A node with any peer ahead waits, dormant, as before. A node handed
+  over follows a heavier chain that comes later by importing blocks, not by SNAP; to keep SNAP on a network whose peers
+  are slow to come, set a bootstrap checkpoint.
+- **A node that syncs lets go of its pending block (B-657).** The last pending block built stayed until the node was
+  done syncing, and on the unified state layout it holds the view and layer of the state it was built on for that whole
+  time. core-geth's snapshot is stale then anyway. Now the block is let go at the first build refused because the node
+  is syncing, and `pending` answers `null` (`-32000 pending state is not available` for state) until the node is at
+  the head and builds the next. This replaces B-649's "the last block stays".
+- **hive mode imports the valid blocks after one that does not decode (B-658).** The lenient chain import (hive's
+  consensus simulator, `import-chain-file`) stopped at a block whose RLP was complete but did not decode, such as a
+  withdrawal amount wider than 64 bits, which the stricter decoding of 0.13.25 refuses. The valid blocks after it were
+  never imported, and the chain ended on the wrong head (ethereum/tests `bc4895-withdrawals/withdrawalsAmountBounds`).
+  Such a block now counts as failed, like one that does not validate, and the import goes on. A framing error (a
+  truncated or corrupt file) still ends it, and `fukuii <network> import` still stops at the first bad block.
+- **A pending read on a stale pending block answers "pending state is not available" (B-659).** The pending block
+  keeps the view of the state its build was made on, and the disk moves away from a view: past
+  `state.overlay.max-view-age-moves` the view says it is stale. A reader of `pending` (`eth_getBalance`,
+  `eth_getStorageAt`, `eth_getCode`, `eth_call`, `eth_estimateGas`, `eth_createAccessList`) was then answered `-32005`
+  ("state moved, ask again") after three tries on the same stale world. It now answers `-32000` "pending state is not
+  available", as geth does, and the pending source lets that block go, so the next reader is given a block built on a
+  fresh view, or none.
+  The traces on `pending` (`debug_traceCall`, `debug_traceCallMany`, `trace_call`, `trace_callMany`), `eth_simulateV1`,
+  `eth_getProof` and the GraphQL `pending { account }` and `pending { call }` fields answer it the same way.
+- **The pending block of an ETC node is built on a blocking thread (B-660).** The build executes the block and reads the
+  node's stores, and may wait on the state layers or the disk, but it ran on a thread of the compute pool that block
+  import and every other effect of the node share. It runs on the blocking pool now, as the Engine API's pending build
+  does.
+- **The block generator no longer keeps the world of each block it built (B-661).** It kept the last
+  `mining.block-cache-size` (30) blocks it prepared with their worlds, each over a layer of its own build, though only
+  the blocks were ever read; the layers stayed reachable for as long as the blocks were kept. It keeps the blocks, and
+  the world of the last one only weakly: the node's pending source holds the world of the block it serves, and nothing
+  else does.
+- **A call on `pending` writes nothing into the pending block's state (B-662).** `eth_call`, `eth_estimateGas`,
+  `eth_createAccessList` and the trace calls ran on the pending block's own world, and each persisted the worlds it
+  made into that world's storage: on the unified layout the layer of the kept pending block, which grew with every call
+  until the block was replaced; on the hash layout the build's buffer, which is shared and not thread-safe, so two calls
+  at once wrote into one map. Each call now runs on a world of its own over the pending block's state, and reads and
+  answers the same.
+- **A false BlockRangeUpdate from an eth/69 peer no longer holds a proof-of-work node at "syncing" (B-663).** eth/69
+  carries no total difficulty, and the weight kept for an eth/69 peer is an estimate from the block it claims, so after
+  B-655 one such peer that claimed a block it did not give still held `eth_syncing`, `eth_getWork` and the built-in
+  miner at "syncing". Now, on ETC and Mordor, an eth/69 peer counts as ahead of the head by the weight this node stores
+  for the block it claims (a block the node has), or else by the block it claims only while a download is under way:
+  a full batch of headers that follow the fetcher's queue came in the last minute. core-geth's downloader ends a sync
+  whose peer fails to deliver, and resumes mining. A download that delivers keeps the node syncing, as before; the
+  peer manager's estimate still chooses whom to download from.
+- **Fresh nodes of a private proof-of-work net on the unified state layout no longer start SNAP with nothing to sync
+  from (B-664).** The snap-peer precondition (`pow-snap-peer-wait`, `min-snap-peers`) counted snap-capable peers only:
+  fresh nodes of a private net, all at their genesis and all snap-capable, began SNAP, cleared their genesis state and
+  waited, dormant, for good; none mined. Now a node that holds only its genesis state begins SNAP only when some peer
+  on its chain, snap-capable or not, is ahead of its head by block or by total difficulty. With none, it waits out
+  `pow-snap-peer-wait` and regular-syncs from its genesis, keeping the genesis state, and mines. The peers ahead are
+  counted in the `[SNAP-PEERS]` lines.
+- **An Engine API node's pending block reports geth's `size` (B-665).** geth builds its pending block with no beacon
+  root, and its header encoder writes a nil `parentBeaconBlockRoot` as `0x80` when a later field follows (Prague
+  `requestsHash`, the Amsterdam fields), or leaves it out when it is the last field (Cancun). fukuii's pending header
+  carries the zero hash there, so its `size` in `eth_getBlockByNumber("pending")` was 32 bytes too large from Prague
+  and 33 bytes at Cancun. The pending block's `size` is now computed as geth computes it, including the list prefixes
+  of the shorter encoding. Blocks other than the pending block, and pending blocks without a beacon root, keep the size
+  of their own encoding.
+- **Engine API payloads carry `mining.header-extra-data`, as geth's carry `miner.ExtraData` (B-666).** Payloads built
+  for `engine_forkchoiceUpdated` always had the extra data `fukuii`, whatever the node was configured with. They now
+  take `mining.header-extra-data`, whose shipped default is `fukuii`, so a node on the default configuration builds
+  byte-identical payloads. An empty setting gives empty extra data, as in geth. The value is cut to 32 bytes, the most
+  a header may carry.
+- **`eth_feeHistory` gives the base fee of the block after the newest one (B-667).** `baseFeePerGas` and
+  `baseFeePerBlobGas` have one entry more than the blocks answered, the fees of the block after the newest; at `latest`
+  there is no stored header for that block and the entry was 0. It is now worked out from the newest header as
+  go-ethereum and core-geth do: the base fee from the EIP-1559 rule once that block is past the activation (Olympia on
+  an ETC chain, so an ETC chain before it still answers 0), and the blob base fee from the excess blob gas that block
+  would carry (the EIP-7918 rule from Osaka, read at the header's own time). A stored header of that block, where
+  there is one, is used as before.
+- **GraphQL `estimateGas` and `pending { transactionCount transactions }` answer an error where go-ethereum does, not a
+  value (B-668).** `estimateGas` of a message that is refused (`pending { estimateGas }` and `block { estimateGas }`)
+  answered a gas of 0, and `pending { transactionCount }` a count of 0 (`transactions` null) when the pool's answer was
+  an error. Each is now an error of the field with go-ethereum's words (`intrinsic gas too low`, `missing trie node
+  ...`), as `DoEstimateGas` and `GetPoolTransactions` return theirs.
+- **GraphQL answers the error of a failed service where go-ethereum's resolver does, and no longer a value that hides
+  it (B-670).** `call` with a message refused before its frame ran (a pre-check failure) answered `null` with no error;
+  it is now an error of the field with the refusal's words, as `DoCall` returns it, and a call whose frame ran but whose
+  gas estimate could not be made answers the frame's own gas, where it answered a `gasUsed` of 0. `gasPrice`,
+  `maxPriorityFeePerGas` and `chainID` answered 0, and `syncing` answered `null` (not syncing), when their service
+  failed; `transaction` answered `null` (not found). A `syncing` that failed because the sync has stopped is now an
+  error, as for `eth_syncing`, and a transaction the node does not have is still `null`. A `sendRawTransaction` the pool
+  refuses answers the pool's own error, its words and its code (-32000 for most refusals, -32602 for an initcode over
+  EIP-3860's limit), where it answered "Invalid params" whatever had been refused.
+- **A PoW block is built with a timestamp past its parent's (B-671).** The template `eth_getWork` serves, the pending
+  block and the built-in miner's block took the clock's second, or the timestamp kept for a recommit, even where it was
+  not past the parent's: a block mined in the second its parent was imported, or by a node whose clock is behind the
+  network's, carried a timestamp block import refuses (`HeaderTimestampError`), here and at every peer, and the work on
+  it was lost. Now every PoW build (plain and restricted generator) takes `max(timestamp, parent + 1)`, as core-geth's
+  `prepareWork` does (`if parent.Time() >= timestamp { timestamp = parent.Time() + 1 }`), and the difficulty is
+  computed from that timestamp. A clock past the parent's is used as it is. The test-mode generator is unchanged.
+- **A node that pushes its work to `mining.notify-urls` serves it as one that is polled (B-672).** A miner that only
+  listens to the notify URLs and never reads `eth_getWork` was taken as no miner at all, so its template was refreshed
+  at the 500 ms rate of the readers of `pending`, and the refreshed blocks were not pushed to it. core-geth's
+  `notifyWork` posts every new work to its `--miner.notify` endpoints, recommits included. Now a node with notify URLs
+  and an etherbase counts as serving work: the template is built again for new transactions at
+  `mining.recommit-interval`, and each such template is pushed, once for a sealhash. A node with URLs and no etherbase
+  gives no work and pushes none.
+- **GraphQL `blocks(from, to)` ends at the first height that has no block, as go-ethereum's does (B-673).** The range
+  was walked to `to` and a height with no block was left out of the answer, so a hole in the chain showed as a list
+  with a block missing and nothing said. go-ethereum's `Resolver.Blocks` takes the first height without a header to be
+  the end of the chain and stops there; so does this now, and a block whose header is held and whose body is not is an
+  error (`block body not found`), never a block left out. `from` is required, as in go-ethereum (`from block number
+  must be specified`), where it used to be taken as 0. A range of more than 1024 blocks that exist is refused (`exceed
+  maximum block range 1024`, as the root `logs` range is), where it used to be cut short at 1024 without a word.
+- **GraphQL receipt fields of a mined transaction answer an error when its block's receipts are not held (B-674).**
+  `status`, `gasUsed`, `cumulativeGasUsed`, `logs`, `rawReceipt`, `createdContract`, `blobGasUsed` and `blobGasPrice`
+  of a transaction in a block answered `null` (or empty bytes for `rawReceipt`) when the block's receipts could not be
+  read, which says the transaction has no receipt. go-ethereum's `Transaction.getReceipt` answers nil only for a
+  transaction that is not mined and fails for one that is mined and has no receipts to read; so do these now
+  (`failed to get receipts for block #N (0x...)`). A transaction that is not mined still answers `null`
+  (`rawReceipt`: empty bytes), and `createdContract` now reads the receipts first as go-ethereum does, though it still
+  works the address out from the sender and nonce.
+- **`eth_simulateV1` on `pending` works on the unified state layout (B-675).** It ran on the pending block's world
+  under an overlay that found nodes by hash alone, which is how the hash layout holds them. On the unified layout the
+  nodes of the head's state that the pending build did not write are found by their position, and the simulation
+  answered "State node doesn't exist" for any account the build had not touched. The overlay is now the one the other
+  calls on `pending` run on (B-662), which reads by position as the pending world does, and writes only into the
+  request's own map.
+- **The built-in PoW miner mines on a chain whose genesis allocates nothing (B-677).** `holdsStateOf` looked for a
+  stored node under the state root, and the empty trie has none, so the miner waited forever with "the state of the
+  best block is not held". An empty state root is now held by every store, as core-geth reads it without a lookup.
+- **No work is kept for a block that pays the zero address (B-678).** A node with no etherbase builds its pending block
+  for the zero address, and the generator kept each refresh of it, as work (`eth_submitWork` finds a block by its
+  header hash) and in its cache of recent blocks, though no work for it is ever given out (`eth_getWork` refuses without
+  an etherbase) or taken (a solution for it is refused). At a refresh every 500 ms they filled the works and the cache
+  with blocks no miner can use, and pushed out those one can. Now the generator keeps neither for such a block, and a
+  solution for it finds no work and is answered `false`, as for any hash the node never prepared.
+- **The works kept for `eth_submitWork` are no longer cut by count inside the stale window (B-679).** The prepared
+  works, core-geth's `works` map, were pruned by block number as core-geth does, and also cut to the newest 512, which
+  on a slow chain with 1 s recommits (74 builds a block over the 7-block window) dropped the work of the oldest blocks
+  of the window while a solution for them could still be taken. The count bound is now on the works of one block
+  number, 1201 (ten minutes of builds at the shortest 500 ms gap), and keeps the newest of them, so it takes the work
+  of no other number, and only a head that has stood for more than ten minutes reaches it. A backstop bounds the whole,
+  at 1201 plus 121 (a minute of builds) for each other block of the window, 2048 at the default `stale-threshold` of 7:
+  where a chain's blocks have been far slower than a minute for the whole window it takes the oldest blocks' excess
+  first, down to 121 works each, never the head's own, and logs a warning once when it begins to. core-geth makes one
+  work for each recommit of a block (not under 1 s, none while no miner is served), so on a chain that keeps its pace
+  the works held are a few dozen to a couple of hundred.
+- **A pending block whose build ended on a head already left is not told to the work notifiers (B-680).** On the hash
+  layout the head's generation never moves, so a build that ended after the head had moved was kept as a good one and
+  announced to `mining.notify-urls` as new work, on a parent that was no longer the head. Now the head is looked at as
+  the block is kept: a block not on it stays for the readers of `pending` until the build on the new head is made, and
+  is told to no one.
+- **The pending block keeps its head's timestamp through every rebuild (B-681).** A block built again after the pending
+  block was let go (B-659) or the etherbase was changed took the clock's second, and so a difficulty other than the one
+  the pools had been given for that head; only a recommit or a refresh kept the first block's timestamp. core-geth's
+  `newWorkLoop` reads the clock when a head comes and every commit on it takes that timestamp. Now the first block
+  built on a head fixes the timestamp of every later one on it, whatever the reason (the block let go, an etherbase
+  change, new transactions, a recommit), a head that comes takes the clock's second again (a head returned to too), and
+  a timestamp is still raised to one past its parent's (B-671).
+- **A proof-of-work node at the head no longer says "syncing" for the import of each new network block (B-682).**
+  A block a peer sent whole (NewBlock) on top of the head was told to regular sync before it was imported, and the
+  announcing peer, heavier by that block, counted as a peer ahead: for that moment, at every block, the status was
+  "syncing". The built-in miner paused its round at each network block and `eth_syncing` flickered to a syncing object
+  (`eth_getWork` and the pending block already treated one block behind as following the head). core-geth imports such
+  a block through its fetcher with no download, and weighs the announcing peer at the block's parent. Now a node one
+  block below the best block it was told of, where every block sent whole at that height is built on its head, is
+  following the head and says it is not syncing (not "caught up" until the block is imported), whatever the peers
+  weigh. A block one above the head on another parent (a sibling branch), or known by its hash alone, is decided by
+  the peers as before (B-655): a heavier peer makes the node syncing, as core-geth starts its downloader for it. The
+  same holds on post-merge chains, where no NewBlock is sent and nothing changes in practice.
+  The health check's `syncStatus` says STARTING only for a node with no block past genesis; a node following the
+  head one block behind the announced block is SYNCED, as before (beacon review).
+- **`eth_feeHistory` with no block to answer for is oldest block 0 and a null `gasUsedRatio`, as go-ethereum (B-683).**
+  A block count of 0, a `pending` range that gives up its one block for want of a pending block
+  (`eth_feeHistory(1, "pending")`), and a range whose first block cannot be fetched (a header-only block, with reward
+  percentiles asked for) were answered with empty `baseFeePerGas`, `gasUsedRatio`, `baseFeePerBlobGas` and
+  `blobGasUsedRatio` lists, and for the unfetchable block also an empty `reward` and that block's number as the oldest
+  block. go-ethereum and core-geth answer `{"oldestBlock":"0x0","gasUsedRatio":null}`: the other fields are `omitempty`
+  and left out, and `gasUsedRatio` is a nil slice, so `null`. All three cases are now that answer. An empty list of
+  reward percentiles is no request for rewards (go-ethereum asks for them when `len(rewardPercentiles) != 0`): it was
+  answered with a `reward` of one empty row per block, and now has no `reward`.
+- **`eth_feeHistory` checks its reward percentiles, as go-ethereum and core-geth (B-684).** A percentile outside 0 to
+  100, one not above the one before it, or more than 100 of them was answered as if it were valid. They are now
+  `-32000 invalid reward percentile: 101.000000`, `-32000 invalid reward percentile: #0:50.000000 >= #1:50.000000` and,
+  on an ETH chain only, `-32000 invalid reward percentile: over the query limit 100` (go-ethereum's limit; core-geth
+  has none, so an ETC chain has none), the values printed as Go's `%f` does. The check comes after the block count (a
+  count of 0 is still the empty answer) and before the range, as in `Oracle.FeeHistory`. An empty list of percentiles
+  is no request for rewards.
+- **`eth_feeHistory` refuses a reward percentile that is not a number, and a call without the third argument, with
+  `-32602` (B-685).** `[25, "x", 75]` was read as `[25, 75]`: the entry that was not a number was dropped without a
+  word. It is now `-32602 invalid argument 2: json: cannot unmarshal string into Go value of type float64` (`bool`,
+  `object` and `array` likewise), as the RPC layer of go-ethereum and core-geth decodes a Go `[]float64`, and a third
+  argument that is not a list is the same error for `[]float64`. All three arguments are required there, as they are
+  Go function arguments that are not pointers (`rpc/json.go` `parseArgumentArray`): a call with two was answered, and
+  is now `-32602 missing value for required argument 2` (and `... argument 1` or `0` for fewer, `too many arguments,
+  want at most 3` for a fourth). A `null` third argument is no list of percentiles, as there.
+- **`eth_feeHistory` ending above the head is an error, as go-ethereum and core-geth (B-686).** `eth_feeHistory(1,
+  "0x<head+1>")` answered the head's history. It is now `-32000 request beyond head block: requested N, head M`
+  (`errRequestBeyondHead`), and a block number above `MaxInt64` is `-32602 invalid argument 1: block number larger
+  than int64`. A `safe` or `finalized` block that is not there (`safe block not found`, `finalized block not found`) or
+  a hash that names none (`header for hash not found`) is an error too, no longer the head's history. `pending` is as
+  before.
+- **`eth_feeHistory` on an ETC chain has no blob fields, as core-geth (B-687).** core-geth's `feeHistoryResult` is
+  `oldestBlock`, `reward`, `baseFeePerGas` and `gasUsedRatio`; fukuii also answered `baseFeePerBlobGas` and
+  `blobGasUsedRatio`, zeros on ETC. They are now left out there. An ETH chain answers go-ethereum's `feeHistoryResult`,
+  with them.
+- **The pending block takes the clock's timestamp again when work serving begins (B-688).** A block built on a head
+  keeps the timestamp of the head's first block (B-681), so after a long idle head the template a miner was first given
+  carried a timestamp from long before, and a difficulty computed from it. core-geth's worker reads the clock when it
+  starts (`startCh`, as for a new head) and commits a block at once. Now the same happens here when `miner_start` starts
+  the built-in miner, when `miner_setEtherbase` gives a node with `mining.notify-urls` an etherbase and so makes it push
+  its work, and when a miner reads `eth_getWork` where none was served for `miner-active-timeout` and the head's
+  timestamp is a second old or more. The block kept is built again, with the clock's second raised to one past its
+  parent's (B-671), and the notify URLs are told of it. Setting an etherbase on a node that served work already, or a
+  miner that polls within its window, change nothing of the timestamp.
+- **GraphQL `pending { transactionCount transactions }` list the lowest-nonce pool transaction of each sender, as
+  hive's `35_graphql_pending` expects (B-689).** B-669 had cut the list to go-ethereum's executable run (per sender, the
+  consecutive nonces from the account's nonce at the head), which leaves out a nonce-gapped transaction: for hive's
+  `ethereum/graphql` test 35, a sender at nonce 34 with one pooled transaction at nonce 50, it answered a count of 0 and
+  no transactions, and the gate failed. go-ethereum answers that 0 too and fails the test; this node answers the
+  fixture's 1 by the user's decision. The pool's error is still an error of the field (B-668), and neither field reads
+  the head's state.
+- **The struct logger logs the step an undefined opcode halts, whatever its name in other forks (B-690, B-617).**
+  A byte the fork's opcode table does not define but go-ethereum names, such as 0x49 (BLOBHASH) on ETC or 0x5c
+  (TLOAD) at Spiral, halted its frame with no step in `debug_trace*`'s `structLogs`: the step was rebuilt only for an
+  error reading "not defined". The VM now announces an undefined opcode to the tracer before it halts, as
+  go-ethereum's interpreter does for its `opUndefined` table slot, so the step is logged at its pc and depth with
+  go-ethereum's `op` name, a `gasCost` of 0, the stack and (when enabled) memory, on ETH and ETC. Storage slots
+  and values stay `0x` and 64 hex digits, which is go-ethereum's JSON (`common.Hash.Hex()`). Trace output only; no
+  execution result changes.
+- **The local ENR `eth` fork id follows the chain head (B-701).** The entry was built once at start-up, so after a
+  fork activated (a block fork, or an ETH timestamp fork) discovery kept advertising the old fork hash and `next`
+  until restart, and peers that filter on it could drop the node. The head is now checked every 15 s and, when the
+  fork id changed, the discv4 and discv5 ENRs are re-signed with sequence + 1, as go-ethereum does; an unchanged fork
+  id leaves the sequence alone. Peers learn the new sequence from the enr-seq in our Pongs; fukuii also pings its
+  bonded peers (at most 8 at once) so they pull the record sooner. `updateExternalAddress` no longer drops the `eth`
+  entry, the discv5 ENR now carries one, and the discv4 sync Pong reports the live ENR sequence.
+- **The proof-of-work miner picks ommers and its gas limit at the block's own (number, timestamp) (B-706).** Both go
+  through block import's code: the ommers check, which judges each ommer at its own (number, timestamp), and the
+  gas-limit rule's parent limit, now one function (`BlockchainConfig.gasLimitParentFor`), so a block built across a
+  timestamp-activated ETC fork is one import accepts. No change on ETC and Mordor as shipped. On an ETH-family config
+  mined by proof of work, the block at London now moves from the parent gas limit doubled, as go-ethereum's miner does;
+  before, the miner built a London block that import refused.
+- **The discovery ENR sequence starts from the wall clock (B-708).** The v4 ENR began at the monotonic clock (time
+  since boot) and the v5 ENR at 1, so after a restart or reboot a node could publish a record at or below the sequence
+  peers already held, and they ignored its new fork id. Both now start at the time in milliseconds since the epoch, as
+  go-ethereum does for a node with no stored sequence; each ENR change still adds one.
+- **A malformed fork timestamp key stops the node at start (B-709).** An ETH fork key such as `prague-timestamp`,
+  `bogota-timestamp` or `bpo1-timestamp` set to something that is not a non-negative integer (`"abc"`, `-5`, `1.5`, a
+  value above 2^63 − 1) was read as unscheduled, which dropped the fork from the node's rules and fork id while its
+  peers kept it. The load now fails with a message naming the key. Absent or `null` still means unscheduled. The ETC
+  fork keys (`bastion-*`, `olympia-zero-*`, `frames-*`) already failed this way and now share the parser.
+- **An ETH header carrying a later fork's fields before that fork is refused (B-711).** Block import accepted a 17-,
+  20- or 21-field header wherever London was active, so a pre-Shanghai ETH block could carry a withdrawals root, a
+  pre-Cancun one blob gas fields and a parent beacon root, and a pre-Prague one any requests hash. Each is now refused
+  with go-ethereum's error (v1.17.11): `invalid withdrawalsHash: have <root>, expected nil` and `invalid excessBlobGas:
+  have <n>, expected nil` (consensus/beacon `verifyHeader`), and `invalid requests hash (remote: <hash> local: <hash>)`
+  before Prague unless it is the hash of no requests (core/block_validator.go `ValidateState`). This applies on the
+  proof-of-work and post-merge header validators alike. Withdrawals in the body without a header root were already
+  refused (`ValidateBody` parity).
+- **A transaction submitted to the node no longer leaves the pool unmined after two minutes (B-712).** The pool aged
+  out every transaction `txPool.transaction-timeout` (2 minutes) after it was taken, at debug level, including one
+  submitted with `eth_sendRawTransaction` and given a hash. A PoW node generating its first Ethash DAG mined no block
+  in that time, so a transaction sent then was silently gone. Locally submitted transactions are now exempt, as
+  go-ethereum exempts locals from its pool lifetime; peers' transactions still age out after the timeout, on the
+  pool's own clock. A local transaction pushed out of a full pool is logged at WARN.
+- **ETC block validation refuses a type-1 transaction before Magneto (B-718).** A block on ETC or Mordor that carried an
+  EIP-2930 access-list transaction before Magneto (13,189,133 on ETC, 3,985,893 on Mordor) passed block validation; only
+  the pool refused one. It is now invalid, as in core-geth, whose signer for the block's own number refuses the type
+  (`ErrTxTypeNotSupported`). The gate reads the block's number, never the head's. ETH is unchanged (Berlin).
+- **Test mode's eth_getBlockByNumber and eth_getBlockByHash answer again (B-719).** They returned a test-mode block
+  object that the Scala 3 JSON encoder could not encode, so every block read in test mode (retesteth) failed. They now
+  answer the standard block object, every header field of the block's fork and full transactions included, with
+  `totalDifficulty` always present, which retesteth requires.
+- **Blob transactions gossip between fukuii nodes on eth/72 (B-749, EIP-8070).** Two nodes that negotiated eth/72
+  could not exchange blob transactions: the receiver refused a blob tx delivered with its blobs, as go-ethereum's
+  does on eth/72, and refused one delivered without, because the node fetched no cells, while the sender always served
+  the blobs. The node now implements the provider side of the sparse blobpool. To an eth/72 peer it announces a blob
+  tx with an all-ones cell mask and at its blob-less size, serves it with the blobs field as the RLP empty list, and
+  answers `GetCells` from the pool's sidecar. From an eth/72 peer it requests the data cells of a blob tx delivered
+  without its blobs, verifies every cell against its KZG commitment and cell proof (a version-0 sidecar is checked
+  against its blob proof once the blobs are rebuilt), and pools the whole tx, so payload building and
+  `engine_getBlobs` are unchanged. A peer that sends invalid cells, or a malformed cell mask, is disconnected. The node
+  keeps no partial sidecar: it takes blob txs only from announcers that hold every cell.
+- Hive full pass: the weekly schedule now only dispatches the pass on `staging`, so it runs in staging's own context (its workflow files, scripts and cache scope) instead of checking staging out from a run on `main`. That pattern was flagged by CodeQL as `actions/cache-poisoning` on #2236. The `ref` input added to `_hive-sim.yml` is removed again.
+
 ## [0.13.0] - 2026-11-28
 
 ### Security
