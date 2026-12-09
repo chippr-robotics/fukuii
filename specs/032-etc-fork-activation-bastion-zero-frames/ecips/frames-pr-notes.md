@@ -1,17 +1,27 @@
-# Frames draft: review notes for the ECIPs pull request
+# ETC Fork 2 draft: review notes for the ECIPs pull request
 
 Not part of the ECIP. This file holds the material for the description of the new pull request to
 ethereumclassic/ECIPs that carries `frames.md`.
 
+## Changes for the 2026-12-08 framing (discussion #593)
+
+- The fork is ETC Fork 2. It requires ETC Fork 1 (the EVM set, the zero base fee and EIP-7702), not Bastion and
+  Olympia Zero.
+- EIP-7702 moved to ETC Fork 1. EIP-7623 and EIP-7825 are decided for Fork 2 on their own.
+- Closed transaction-type lists: Fork 1 types 0, 1, 2 and 4; Fork 2 adds type 6 (ETC profile: empty
+  `blob_versioned_hashes`); type 3 is invalid at every ETC block.
+- Header: option C (no header change) is chosen; EIP-7928's header commitment is not adopted.
+- Activation by block number; the timestamp mode (EIP-6122) is parked.
+
 ## Pull request description
 
-A new design draft, to go beside the Olympia Zero revision of PR #592. It builds on the "Frame Transactions and a
-Post-Quantum Account Path" draft in PR #592 (head `60de16d`). It was prepared from fukuii's work on fork activation,
-Bastion and Olympia Zero (fukuii PRs #2216, #2217, #2218, #2220, #2221 and #2222). No client implements Frames yet.
+A new design draft, to go beside the Zero Base Fee revision of PR #592. It builds on the "Frame Transactions and a
+Post-Quantum Account Path" draft in PR #592 (head `60de16d`). It was prepared from fukuii's work on fork activation
+and ETC Fork 1 (fukuii PRs #2216, #2217, #2218, #2220, #2221 and #2222). No client implements EIP-8141's ETC profile yet.
 
 Front matter: `author` stays TBD until the authors are agreed with draft 1's authors.
 
-### Changes from the PR #592 Frames draft
+### Changes from the PR #592 frame-transaction draft (history)
 
 - The fork is narrowed to EIP-8141 and its requirement closure. EIP-7623, EIP-7825 and EIP-7702, which ECIP-1130
   deferred, return because EIP-8141 requires them. EIP-2935, EIP-7910, EIP-7934 and EIP-7935 stay off.

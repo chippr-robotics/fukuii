@@ -153,7 +153,7 @@ Chain configs define when specific protocol upgrades activate:
   # Spiral (ETC-specific, EIP-3855, EIP-3651, EIP-3860)
   spiral-block-number = "19250000"
 
-  # The forks after Spiral (spec 032: bastion, olympia-zero, frames; each <name>-block-number or <name>-timestamp)
+  # The forks after Spiral (B-760: etc-fork-1, etc-fork-2; each <name>-block-number or <name>-timestamp)
   # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
   # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 }

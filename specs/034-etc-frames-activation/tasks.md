@@ -6,8 +6,9 @@ transactions; ETH → `beacon`; fork id → `herald`; hive and gates → `marsha
 
 ## Phase 1: ETC Frames (US1; blocked on the Frames ECIP, ECIPs PR #592, and Hegotá's scope)
 
-- [ ] T001 EIP-7623, 7825 and 7702 on the Frames activation (FR-001; from 032 T086, Q2). From 032 slice 5, carried
-  with it:
+- [x] T001 EIP-7623, 7825 and 7702 on the Frames activation (FR-001; from 032 T086, Q2). Done by B-760 (2026-12-08) in
+  the new framing: EIP-7702 on ETC Fork 1 (`etc-fork-1-*`), EIP-7623 and EIP-7825 on ETC Fork 2 (`etc-fork-2-*`), both
+  copies of the EIP-7825 cap on `BlockchainConfig.isEip7825Active`. From 032 slice 5, carried with it:
   - EIP-7825's cap has two copies, `StdSignedTransactionValidator.validateTxGasLimitCap` for blocks and
     `TxAdmission.txGasLimitCapped` for the pool and `eth_estimateGas`; they move to Frames together;
   - the ETC stateless filter keeps EIP-7623's floor off on purpose (032 T052): check that Frames' `eip7976Enabled`

@@ -6,6 +6,12 @@
 
 **Status**: Draft (2026-12-06). Holds the spec 032 work that waits on other teams (the Frames ECIP, core-geth, execution-apis and hive), moved here on 2026-12-06 so that spec 032 can close in 0.14.0; no part starts before its named blocker clears.
 
+> **B-760 (2026-12-08, the user's decision on ECIPs discussion #593).** T086 is split: EIP-7702 moved into ETC Fork 1
+> (`etc-fork-1-*`, implemented) and EIP-7623 and EIP-7825 into ETC Fork 2 (`etc-fork-2-*`, implemented). What stays
+> here is EIP-8141's ETC profile (type 6 with an empty `blob_versioned_hashes`, B-761) and the header decision, now
+> option C for EIP-7928 (no header change). Read "Frames" below as ETC Fork 2 and "Bastion / Olympia Zero" as ETC
+> Fork 1; the `frames-*` keys are retired and refused at load.
+
 **Input**: The user's decision of 2026-12-06: spec 032 closes when the work in its own hands lands, and the items
 blocked on other teams move to a new follow-up spec. T086 (ETC Frames) is deferred here; until it lands, the Frames
 fork keys are read and validated with no rules behind them.

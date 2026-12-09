@@ -11,6 +11,19 @@
 
 **Release**: 0.13.65 (slices 1–7, #2236); closure targeted for 0.14.0
 
+> **B-760 (2026-12-08, the user's decision on ECIPs discussion #593): the fork split below is superseded.** Bastion
+> is withdrawn for a co-authored bundle, and the three keys of this spec are retired (refused at load, naming their
+> replacement). ETC now has two forks after Spiral:
+>
+> - **ETC Fork 1** (`etc-fork-1-block-number` / `-timestamp`): this spec's Bastion EVM set, its Olympia Zero fee market
+>   (EIP-1559 with the base fee pinned to 0, EIP-3198) and EIP-7702. Transaction types 0, 1, 2 and 4.
+> - **ETC Fork 2** (`etc-fork-2-block-number` / `-timestamp`): EIP-7623 and EIP-7825, and later EIP-8141's ETC profile
+>   (adds type 6). Requires Fork 1. Type 3 is invalid at every ETC block.
+>
+> The zero base fee becomes a standalone ECIP; EIP-6122 is parked. Where the text below says Bastion or Olympia Zero,
+> read ETC Fork 1; where it says Frames, read ETC Fork 2. The ECIP drafts under `ecips/` are updated to this framing.
+> Nothing is scheduled on ETC or Mordor.
+
 **Moved out (2026-12-06, the user's decision)**: work that waits on other teams left this spec so that it can close when
 the work in its own hands lands.
 

@@ -3,6 +3,10 @@
 Routing: ETC consensus slices → `forge` before and after; ETH slices → `beacon`; fork-id changes → `herald` review;
 every slice → `eye` (compile-all, the named suites, the vectors that must not move).
 
+> 2026-12-08 (B-760): the fork split is superseded by ETC Fork 1 (Bastion's EVM set, Olympia Zero's fee market and
+> EIP-7702; keys `etc-fork-1-*`) and ETC Fork 2 (EIP-7623, EIP-7825, later EIP-8141's ETC profile; keys `etc-fork-2-*`).
+> The `bastion-*`, `olympia-zero-*` and `frames-*` keys are refused at load. See spec.md's B-760 note.
+
 ## Phase 0: Tracking
 
 - [x] T000 Backlog: B-693 (slice 1, claimed), B-694 (2), B-695 (3), B-696 (4–6), B-697 (7), B-698 (8)
