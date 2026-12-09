@@ -64,11 +64,8 @@ class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
     Config.blockchains
       .blockchains("etc")
       .copy(etcForkSchedule =
-        com.chipprbots.ethereum.utils.EtcForkSchedule(
-          Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(ForksAt)),
-          Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(ForksAt)),
-          None
-        )
+        com.chipprbots.ethereum.utils
+          .EtcForkSchedule(Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(ForksAt)))
       )
 
   private def header(number: BigInt, parentHash: ByteString): BlockHeader =

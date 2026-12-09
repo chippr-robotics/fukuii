@@ -21,9 +21,9 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
 
-/** Verifies that Type-2 (EIP-1559 dynamic-fee) transactions are rejected on ETC before Olympia Zero, and Type-4
-  * (EIP-7702 set-code) transactions at every ETC block until Frames (spec 032 Q2, T086), mirroring the blob tx gate for
-  * Type-3. Formerly OlympiaTxTypeAdmissionSpec, keyed on the retired `olympia-block-number` (spec 032 T060).
+/** Verifies that Type-2 (EIP-1559 dynamic-fee) transactions are rejected on ETC before ETC Fork 1, and Type-4 (EIP-7702
+  * set-code) transactions before ETC Fork 1 too (B-760), mirroring the blob tx gate for Type-3. Formerly
+  * OlympiaTxTypeAdmissionSpec, keyed on the retired `olympia-block-number` (spec 032 T060).
   */
 class EtcTxTypeAdmissionSpec
     extends AnyFlatSpec
@@ -38,14 +38,13 @@ class EtcTxTypeAdmissionSpec
       _.copy(
         homesteadBlockNumber = 0,
         eip155BlockNumber = 0,
-        // Type 1 is valid from Magneto (B-718); the Olympia Zero tests below need it active before the fork block.
+        // Type 1 is valid from Magneto (B-718); the ETC Fork 1 tests below need it active before the fork block.
         magnetoBlockNumber = 0
       )
     )
     .copy(etcForkSchedule =
       EtcForkSchedule(
-        bastion = Some(ForkActivation.AtBlock(forkBlock)),
-        olympiaZero = Some(ForkActivation.AtBlock(forkBlock))
+        fork1 = Some(ForkActivation.AtBlock(forkBlock))
       )
     )
 
@@ -126,7 +125,7 @@ class EtcTxTypeAdmissionSpec
       accumGasUsed = BigInt(0)
     )
 
-  "OlympiaTxTypeAdmission" should "reject Type-2 (TransactionWithDynamicFee) before Olympia Zero on ETC" taggedAs (
+  "OlympiaTxTypeAdmission" should "reject Type-2 (TransactionWithDynamicFee) before ETC Fork 1 on ETC" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
@@ -136,29 +135,26 @@ class EtcTxTypeAdmissionSpec
     result.left.toOption.get.asInstanceOf[TransactionSyntaxError].reason should include("TYPE_2_TX_NOT_SUPPORTED")
   }
 
-  it should "reject Type-4 (SetCodeTransaction) before Olympia Zero on ETC" taggedAs (OlympiaTest, ConsensusTest) in {
+  it should "reject Type-4 (SetCodeTransaction) before ETC Fork 1 on ETC" taggedAs (OlympiaTest, ConsensusTest) in {
     val result = validate(signType4(), preForkHeader)
     result shouldBe a[Left[?, ?]]
     result.left.toOption.get shouldBe a[TransactionSyntaxError]
     result.left.toOption.get.asInstanceOf[TransactionSyntaxError].reason should include("TYPE_4_TX_NOT_SUPPORTED")
   }
 
-  it should "accept Type-2 at Olympia Zero on ETC" taggedAs (OlympiaTest, ConsensusTest) in {
+  it should "accept Type-2 at ETC Fork 1 on ETC" taggedAs (OlympiaTest, ConsensusTest) in {
     val result = validate(signType2(), forkHeader)
     result shouldBe a[Right[?, ?]]
   }
 
-  it should "reject Type-4 under Bastion and Olympia Zero on ETC: EIP-7702 waits for Frames" taggedAs (
+  it should "accept Type-4 at ETC Fork 1 on ETC: EIP-7702 is Fork 1's (B-760)" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
-    val result = validate(signType4(), forkHeader)
-    result.left.toOption.collect { case e: TransactionSyntaxError => e.reason }.getOrElse("") should include(
-      "TYPE_4_TX_NOT_SUPPORTED"
-    )
+    validate(signType4(), forkHeader) shouldBe a[Right[?, ?]]
   }
 
-  it should "not reject legacy tx before Olympia Zero" taggedAs (OlympiaTest, ConsensusTest) in {
+  it should "not reject legacy tx before ETC Fork 1" taggedAs (OlympiaTest, ConsensusTest) in {
     val result = validate(signLegacy(), preForkHeader)
     result shouldBe a[Right[?, ?]]
   }
@@ -187,18 +183,18 @@ class EtcTxTypeAdmissionSpec
     )
     SignedTransaction.sign(tx, senderKeys, Some(config.chainId.value))
 
-  "OlympiaAllTxTypes" should "accept Type 0 (legacy) before Olympia Zero" taggedAs (OlympiaTest, ConsensusTest) in {
+  "OlympiaAllTxTypes" should "accept Type 0 (legacy) before ETC Fork 1" taggedAs (OlympiaTest, ConsensusTest) in {
     validate(signLegacy(), preForkHeader) shouldBe a[Right[?, ?]]
   }
 
-  it should "accept Type 0 (legacy) under Olympia Zero (backward compat after EIP-1559)" taggedAs (
+  it should "accept Type 0 (legacy) under ETC Fork 1 (backward compat after EIP-1559)" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
     validate(signLegacy(), forkHeader) shouldBe a[Right[?, ?]]
   }
 
-  it should "accept Type 0 contract deployment (to=None) before Olympia Zero" taggedAs (OlympiaTest, ConsensusTest) in {
+  it should "accept Type 0 contract deployment (to=None) before ETC Fork 1" taggedAs (OlympiaTest, ConsensusTest) in {
     validate(signLegacyContractCreate(), preForkHeader) shouldBe a[Right[?, ?]]
   }
 
@@ -206,11 +202,11 @@ class EtcTxTypeAdmissionSpec
     validate(signLegacyContractCreate(), forkHeader) shouldBe a[Right[?, ?]]
   }
 
-  it should "accept Type 1 (EIP-2930 access list) before Olympia Zero" taggedAs (OlympiaTest, ConsensusTest) in {
+  it should "accept Type 1 (EIP-2930 access list) before ETC Fork 1" taggedAs (OlympiaTest, ConsensusTest) in {
     validate(signType1(), preForkHeader) shouldBe a[Right[?, ?]]
   }
 
-  it should "accept Type 1 (EIP-2930 access list) under Olympia Zero (backward compat after EIP-1559)" taggedAs (
+  it should "accept Type 1 (EIP-2930 access list) under ETC Fork 1 (backward compat after EIP-1559)" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
@@ -227,7 +223,7 @@ class EtcTxTypeAdmissionSpec
   private val ethConfig: BlockchainConfig = config
     .copy(
       networkType = com.chipprbots.ethereum.utils.NetworkType.ETH,
-      etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(0)))
+      etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(0)))
     )
     .withUpdatedForkBlocks(_.copy(londonBlockNumber = forkBlock, berlinBlockNumber = 0))
 
@@ -337,16 +333,17 @@ class EtcTxTypeAdmissionSpec
     OlympiaTest,
     ConsensusTest
   ) in {
-    // ETC keeps its own arm: Type-1 waits for Magneto (B-718, here block 0), Type-4 waits for Frames, whatever Prague's
-    // timestamp. An ETC config with Berlin unscheduled and a Prague timestamp set answers exactly as without them.
+    // ETC keeps its own arm: Type-1 waits for Magneto (B-718, here block 0), Type-4 for ETC Fork 1 (B-760), whatever
+    // Prague's timestamp. An ETC config with Berlin unscheduled and a Prague timestamp set answers exactly as without
+    // them.
     val etc = config
       .copy(forkTimestamps = config.forkTimestamps.copy(pragueTimestamp = Some(pragueTs)))
       .withUpdatedForkBlocks(_.copy(berlinBlockNumber = Long.MaxValue))
     def onEtc(stx: SignedTransaction, header: BlockHeader) =
       StdSignedTransactionValidator.validate(stx, senderAccount, header, BigInt(0), BigInt(0))(using etc)
     onEtc(signType1(), ethHeader(berlinBlock - 1, pragueTs - 1)) shouldBe a[Right[?, ?]]
-    reason(onEtc(signType4(), ethHeader(forkBlock, pragueTs - 1))) should include("TYPE_4_TX_NOT_SUPPORTED")
-    reason(onEtc(signType4(), ethHeader(forkBlock, pragueTs))) should include("TYPE_4_TX_NOT_SUPPORTED")
+    onEtc(signType4(), ethHeader(forkBlock, pragueTs - 1)) shouldBe a[Right[?, ?]]
+    onEtc(signType4(), ethHeader(forkBlock, pragueTs)) shouldBe a[Right[?, ?]]
     reason(onEtc(signType4(), ethHeader(forkBlock - 1, pragueTs))) should include("TYPE_4_TX_NOT_SUPPORTED")
   }
 

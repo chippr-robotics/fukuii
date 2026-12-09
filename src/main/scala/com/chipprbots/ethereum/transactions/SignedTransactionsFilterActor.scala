@@ -11,6 +11,7 @@ import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.network.PeerEventBusActor.Command as PeerEventBusCommand
 import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent
 import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent.MessageFromPeer
@@ -26,6 +27,12 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 
 object SignedTransactionsFilterActor:
+
+  /** A tx that may travel only in PooledTransactions, with its sidecar: every type-3 blob tx (as before EIP-8141), and
+    * a type-6 frame tx with blob versioned hashes (EIP-8141 "Networking").
+    */
+  private[transactions] def carriesBlobs(tx: Transaction): Boolean =
+    tx.isInstanceOf[BlobTransaction] || Transaction.blobVersionedHashes(tx).nonEmpty
 
   sealed trait Command
 
@@ -173,9 +180,11 @@ object SignedTransactionsFilterActor:
 
       // A blob transaction travels only in PooledTransactions, with its sidecar. In a Transactions message it is a
       // protocol violation: the whole message is dropped and so is the peer (go-ethereum eth/handler_eth.go
-      // handleTransactions, "disallowed broadcast blob transaction"). Checked before any sender recovery.
+      // handleTransactions, "disallowed broadcast blob transaction"). EIP-8141 "Networking" applies the same rule to a
+      // frame transaction with blob versioned hashes; one without them is a plain transaction. Checked before any
+      // sender recovery.
       case PeerSignedTransactions(SignedTransactions(newTransactions), peerId)
-          if newTransactions.exists(_.tx.isInstanceOf[BlobTransaction]) =>
+          if newTransactions.exists(stx => SignedTransactionsFilterActor.carriesBlobs(stx.tx)) =>
         context.log.info(
           "Peer {} sent a blob transaction in a Transactions message; dropping the message ({} txs) and the peer",
           peerId,

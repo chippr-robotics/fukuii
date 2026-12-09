@@ -44,7 +44,7 @@ import com.chipprbots.ethereum.utils.Hex
   * announced to peers.
   *
   * ETH runs on the shipped Sepolia and mainnet configs, with the head placed before or after each fork; ETC on the
-  * shipped Mordor config, where Olympia Zero is unscheduled, so only types 0x0 and 0x1 are admissible.
+  * shipped Mordor config, where ETC Fork 1 is unscheduled, so only types 0x0 and 0x1 are admissible.
   */
 class EthTxServiceAdmissionSpec
     extends ScalaTestWithActorTestKit
@@ -543,12 +543,12 @@ class EthTxServiceAdmissionSpec
   }
 
   // ---------------------------------------------------------------------------------------------------------------
-  // ETC (Mordor): block-number forks, Olympia Zero unscheduled
+  // ETC (Mordor): block-number forks, ETC Fork 1 unscheduled
   // ---------------------------------------------------------------------------------------------------------------
 
-  private val mordorHead: BigInt = 10_000_000 // post-Spiral, before Olympia Zero (unscheduled)
+  private val mordorHead: BigInt = 10_000_000 // post-Spiral, before ETC Fork 1 (unscheduled)
 
-  "eth_sendRawTransaction on Mordor" should "admit 0x0 and 0x1 and refuse 0x2, 0x3 and 0x4 before Olympia Zero" taggedAs (
+  "eth_sendRawTransaction on Mordor" should "admit 0x0 and 0x1 and refuse 0x2, 0x3 and 0x4 before ETC Fork 1" taggedAs (
     UnitTest,
     RPCTest
   ) in {
@@ -560,12 +560,12 @@ class EthTxServiceAdmissionSpec
     f.admitted(sign(accessListTx(id), k1, Some(id)))
     f.refused(
       sign(dynamicFeeTx(id), k, Some(id)),
-      "transaction type not supported: type 2 rejected, pool not yet in Olympia Zero"
+      "transaction type not supported: type 2 rejected, pool not yet in ETC Fork 1"
     )
     f.refused(sign(blobTx(id), k, Some(id)), "transaction type not supported: type 3 rejected, pool not yet in Cancun")
     f.refused(
       sign(setCodeTx(id), k, Some(id)),
-      "transaction type not supported: type 4 rejected, pool not yet in Frames"
+      "transaction type not supported: type 4 rejected, pool not yet in ETC Fork 1"
     )
   }
 
@@ -590,11 +590,11 @@ class EthTxServiceAdmissionSpec
     f.refused(sign(legacy(), k, Some(61)), "invalid sender: invalid chain id for signer: have 61 want 63")
   }
 
-  it should "admit a legacy tx priced at 1 gwei before Olympia Zero, and refuse a zero price (1 wei pricelimit)" taggedAs (
+  it should "admit a legacy tx priced at 1 gwei before ETC Fork 1, and refuse a zero price (1 wei pricelimit)" taggedAs (
     UnitTest,
     RPCTest
   ) in {
-    // Mordor's base-fee-floor is 1 gwei, but before Olympia Zero there is no base fee: the tip is the whole gas price, and
+    // Mordor's base-fee-floor is 1 gwei, but before ETC Fork 1 there is no base fee: the tip is the whole gas price, and
     // the floor is core-geth's 1 wei pricelimit (ECIP-1122). Charging the floor as a base fee refused this tx.
     val f = new Fixture(mordor, mordorHead, 1_700_000_000L, baseFee = None)
     val id = mordor.chainId.value
@@ -622,9 +622,9 @@ class EthTxServiceAdmissionSpec
   }
 
   // ECIP-1122's minimum tip is not in force on ETC (spec 032 T060): its 1 gwei floor belonged to the retired Olympia,
-  // and Olympia Zero pins the base fee at 0. The ETC pool keeps core-geth's 1 wei pricelimit, before Olympia Zero and
+  // and ETC Fork 1 pins the base fee at 0. The ETC pool keeps core-geth's 1 wei pricelimit, before ETC Fork 1 and
   // under it, and does not read `min-tip` until a fee-policy fork schedules it.
-  "TxAdmission.tipRejection" should "hold ETC to the 1 wei floor before Olympia Zero and under it, whatever min-tip says" taggedAs (
+  "TxAdmission.tipRejection" should "hold ETC to the 1 wei floor before ETC Fork 1 and under it, whatever min-tip says" taggedAs (
     UnitTest
   ) in {
     val preZero = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(mordorHead))
@@ -632,9 +632,9 @@ class EthTxServiceAdmissionSpec
     TxAdmission.tipRejection(legacy(gasPrice = 0), Some(preZero))(using mordor) shouldBe
       Some(TxAdmission.Rejection.TipBelowMinimum(0, 1))
 
-    // Olympia Zero at the head, and a 1 gwei min-tip that ETC does not read.
+    // ETC Fork 1 at the head, and a 1 gwei min-tip that ETC does not read.
     val zero = mordor.copy(
-      etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(mordorHead))),
+      etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(mordorHead))),
       minTip = OneGwei
     )
     val underZero = preZero.copy(extraFields = HefPostOlympia(BigInt(0)))
@@ -792,6 +792,31 @@ class EthTxServiceAdmissionSpec
       wrapped(blobTxHashes(id, List(vhash(commitmentB))), k, v0(List(blobA), List(commitmentB), List(blobProofA))),
       "KZG verification error: invalid proof"
     )
+  }
+
+  "a blob-carrying frame tx (type 6) in its EIP-7594 network form (B-741)" should "decode, and be refused by the pool's type gate" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val f = new Fixture(sepolia, 9_000_000, sepoliaOsaka, headGasLimit = 60_000_000)
+    val id = sepolia.chainId.value
+    val k = newKey()
+    f.fund(k)
+    val stx = SignedTransaction(
+      FrameTransaction(
+        chainId = id,
+        frameNonce = FrameNonce.Account(0),
+        sender = Address(k),
+        frames = Vector(Frame(Frame.ModeSender, 0, To, 50_000, 0, 0, ByteString.empty)),
+        maxFee = BigInt(10).pow(17),
+        maxPriorityFeePerGas = OneGwei,
+        blobVersionedHashes = List(vhash(commitmentA))
+      )
+    )
+    val raw = v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(stx).toArray
+    raw.head shouldBe FrameTransaction.Type
+    // decoded from its wrapper (a decode failure answers -32600, not this); the pool takes no type 6 until T088
+    f.refusedRaw(raw, "transaction type not supported: type 6 rejected, pool not yet in Bogota")
   }
 
   it should "refuse versioned hashes that do not match the commitments" taggedAs (UnitTest, RPCTest) in {

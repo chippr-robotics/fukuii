@@ -35,7 +35,7 @@ class TreasuryBaseFeeSpec extends AnyFlatSpec with Matchers with MockFactory:
     val olympiaBlock: BigInt = 100
 
     val baseConfig: BlockchainConfig = Config.blockchains.blockchainConfig
-      .copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(olympiaBlock))))
+      .copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(olympiaBlock))))
     implicit override lazy val blockchainConfig: BlockchainConfig = baseConfig.copy(treasuryAddress = treasuryAddr)
 
     val worldState: InMemoryWorldStateProxy = InMemoryWorldStateProxy(

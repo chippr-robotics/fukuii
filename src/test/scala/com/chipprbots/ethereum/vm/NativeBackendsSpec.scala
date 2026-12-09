@@ -162,21 +162,19 @@ class NativeBackendsSpec extends AnyFlatSpec with Matchers:
     NativeBackends.required(shipped("sepolia")) shouldBe Set(Backend.Bls12381, Backend.Kzg)
   }
 
-  it should "be none on ETC and Mordor while Bastion is not scheduled, Olympia Zero alone included" taggedAs (
+  it should "be none on ETC and Mordor while ETC Fork 1 is not scheduled" taggedAs (
     UnitTest,
     VMTest
   ) in {
     NativeBackends.required(shipped("etc")) shouldBe empty
     NativeBackends.required(shipped("mordor")) shouldBe empty
-    val zeroOnly = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(25_000_000)))
-    NativeBackends.required(withSchedule(shipped("etc"), zeroOnly)) shouldBe empty
   }
 
-  it should "be BLS12-381 only on ETC and Mordor once Bastion is scheduled: ECIP-1121 defers EIP-4844, so no KZG" taggedAs (
+  it should "be BLS12-381 only on ETC and Mordor once ETC Fork 1 is scheduled: ETC defers EIP-4844, so no KZG" taggedAs (
     UnitTest,
     VMTest
   ) in {
-    def bastionAt(at: ForkActivation) = EtcForkSchedule(bastion = Some(at))
+    def bastionAt(at: ForkActivation) = EtcForkSchedule(fork1 = Some(at))
     NativeBackends.required(withSchedule(shipped("etc"), bastionAt(ForkActivation.AtBlock(25_000_000)))) shouldBe
       Set(Backend.Bls12381)
     NativeBackends.required(withSchedule(shipped("mordor"), bastionAt(ForkActivation.AtBlock(15_000_000)))) shouldBe

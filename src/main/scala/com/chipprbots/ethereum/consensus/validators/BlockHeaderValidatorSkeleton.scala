@@ -258,8 +258,8 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
       // validateGasLimit runs BEFORE validateNumber in `validate`, so at this point the
       // parent/child height relationship is still unverified and must not be assumed.
       //
-      // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia Zero on ETC.
-      // On an Olympia Zero chain the multiplier is 1 (spec Q4; ECIPs PR #592 rule 6): nothing scales at the fork block
+      // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, ETC Fork 1 on ETC.
+      // On an ETC Fork 1 chain the multiplier is 1 (spec Q4; ECIPs PR #592 rule 6): nothing scales at the fork block
       // whatever `olympia-gas-limit-elasticity` says (BlockchainConfig.feeMarketGasLimitElasticity). The miner reaches
       // the same value through the same function (B-706).
       val effectiveParentGasLimit: GasAmount =
@@ -290,19 +290,19 @@ trait BlockHeaderValidatorSkeleton extends BlockHeaderValidator:
     else Left(HeaderNumberError)
 
   /** Validates [[com.chipprbots.ethereum.domain.BlockHeader.extraFields]] match the fee market's activation (London on
-    * ETH, Olympia Zero on ETC).
+    * ETH, ETC Fork 1 on ETC).
     */
   private def validateExtraFields(
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
-    // The fee market's fork (London on ETH, Olympia Zero on ETC) brings the baseFeePerGas field every later shape carries.
+    // The fee market's fork (London on ETH, ETC Fork 1 on ETC) brings the baseFeePerGas field every later shape carries.
     val feeMarketActive = blockchainConfig.isFeeMarketActive(blockHeader.number.value, blockHeader.unixTimestamp)
     // Timestamp-gated: no ETC-family config declares an Amsterdam timestamp, so this is false on every ETC chain.
     val isAmsterdam = blockchainConfig.isAmsterdamTimestamp(blockHeader.unixTimestamp)
 
     if blockchainConfig.networkType == NetworkType.ETC then
       // ETC has no post-merge header shape. Its only fee-market header is the 16-field London shape (HefPostOlympia),
-      // whichever fork brings the fee market (Olympia, or Olympia Zero by block or timestamp); before it, HefEmpty.
+      // whichever fork brings the fee market (Olympia, or ETC Fork 1 by block or timestamp); before it, HefEmpty.
       // core-geth's ethash VerifyHeader rejects any non-nil WithdrawalsHash, BlobGasUsed, ExcessBlobGas,
       // ParentBeaconRoot or RequestsHash, so accepting a 17/20/21-field header here would split the chain (and a
       // 17-field one carries a withdrawals root whose withdrawals BlockExecution would credit). The ETH arm below

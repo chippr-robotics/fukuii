@@ -40,7 +40,7 @@ class PendingBlockForkPointSpec extends AnyFlatSpec with Matchers:
 
   /** Mordor with Olympia Zero, ETC's fee market, at block `ZeroAt`. */
   private lazy val mordorZero: BlockchainConfig =
-    withSchedule(shipped("mordor"), EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(ZeroAt))))
+    withSchedule(shipped("mordor"), EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(ZeroAt))))
 
   private def header(number: BigInt, time: Long, baseFee: Option[BigInt] = None): BlockHeader =
     Fixtures.Blocks.ValidBlock.header.copy(
@@ -71,10 +71,10 @@ class PendingBlockForkPointSpec extends AnyFlatSpec with Matchers:
     OlympiaTest
   ) in {
     given cfg: BlockchainConfig =
-      withSchedule(shipped("mordor"), EtcForkSchedule(bastion = Some(ForkActivation.AtTimestamp(BastionTime))))
+      withSchedule(shipped("mordor"), EtcForkSchedule(fork1 = Some(ForkActivation.AtTimestamp(BastionTime))))
     def bastionAt(head: BlockHeader): Boolean =
       val at = ForkPoint.admission(head)
-      cfg.etcForkSchedule.isBastionActive(at.number, at.timestamp)
+      cfg.etcForkSchedule.isFork1Active(at.number, at.timestamp)
     // The pending block's timestamp is not known; the head's is a lower bound for it.
     bastionAt(header(500, BastionTime - 1)) shouldBe false
     bastionAt(header(500, BastionTime)) shouldBe true
@@ -83,10 +83,10 @@ class PendingBlockForkPointSpec extends AnyFlatSpec with Matchers:
 
   it should "see a block-activated ETC fork from the head one block before it" taggedAs (UnitTest, OlympiaTest) in {
     given cfg: BlockchainConfig =
-      withSchedule(shipped("mordor"), EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(500))))
+      withSchedule(shipped("mordor"), EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(500))))
     def zeroAt(head: BlockHeader): Boolean =
       val at = ForkPoint.admission(head)
-      cfg.etcForkSchedule.isOlympiaZeroActive(at.number, at.timestamp)
+      cfg.etcForkSchedule.isFork1Active(at.number, at.timestamp)
     zeroAt(header(498, 0)) shouldBe false
     zeroAt(header(499, 0)) shouldBe true
   }
@@ -97,7 +97,7 @@ class PendingBlockForkPointSpec extends AnyFlatSpec with Matchers:
   ) in {
     given BlockchainConfig = mordorZero
     TxAdmission.typeRejection(dynamicFeeTx, header(ZeroAt - 2, 0)) shouldBe
-      Some(TxAdmission.Rejection.TypeNotSupported(2, "Olympia Zero"))
+      Some(TxAdmission.Rejection.TypeNotSupported(2, "ETC Fork 1"))
     TxAdmission.typeRejection(dynamicFeeTx, header(ZeroAt - 1, 0)) shouldBe None
   }
 

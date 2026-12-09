@@ -26,10 +26,12 @@ object ProgramState:
       staticCtx = context.staticCtx,
       addressesToDelete = context.initialAddressesToDelete,
       originalWorld = context.originalWorld,
-      accessedAddresses = PrecompiledContracts.getContracts(context).keySet ++ Set(
-        context.originAddr,
-        context.recipientAddr.getOrElse(context.callerAddr)
-      ) ++ context.warmAddresses ++ coinbaseAddress,
+      // EIP-8141: in a frame transaction ORIGIN is the frame's caller and is not pre-warmed ("Cross-frame
+      // interactions": ENTRY_POINT is cold in DEFAULT and VERIFY frames); the frame loop passes the warm set.
+      accessedAddresses = PrecompiledContracts.getContracts(context).keySet ++
+        (if context.frameTx.isDefined then Set(context.recipientAddr.getOrElse(context.callerAddr))
+         else Set(context.originAddr, context.recipientAddr.getOrElse(context.callerAddr))) ++
+        context.warmAddresses ++ coinbaseAddress,
       accessedStorageKeys = context.warmStorage,
       transientStorage = context.transientStorage,
       createdAddresses = context.createdAddresses,
@@ -42,7 +44,8 @@ object ProgramState:
       stateGasCommitted = context.stateGasCommitted,
       // The snapshot a rollback restores to. For every sub-frame that is the reservoir at entry; only the
       // top-level frame overrides it, so EIP-2780's pre-execution account-creation charge stays refillable.
-      stateGasBaseline = context.stateGasBaselineOverride.getOrElse(context.stateGasReservoir)
+      stateGasBaseline = context.stateGasBaselineOverride.getOrElse(context.stateGasReservoir),
+      frameJournal = context.frameJournal
     )
 
 /** Intermediate state updated with execution of each opcode in the program
@@ -58,9 +61,16 @@ object ProgramState:
   * @param addressesToDelete
   *   list of addresses of accounts scheduled to be deleted
   * @param stack
-  *   current stack
+  *   the frame's LIVE stack (spec 021 S3). Every `copy` of this state shares it, and `exec` changes it in place, so a
+  *   state value does not freeze its stack: code that needs the pre-instruction stack after `exec` takes `snapshot()`
+  *   first (the VM does, for tracers), and the EIP-8037 shortfall restores it from `Stack.checkpoint`. Equality of two
+  *   states compares the stack's words at the time of the call.
   * @param memory
-  *   current memory
+  *   the frame's LIVE memory buffer (spec 021 S4, contracts/memory.md Rule M6). Like the stack, every `copy` of this
+  *   state shares it and `exec` changes it in place, so a state value does not freeze its memory: code that needs an
+  *   earlier memory takes `memory.snapshot()` first (tests do; the VM takes none, contract §4). One buffer per frame:
+  *   `ProgramState.apply` gives each frame a new `Memory.empty`, and nothing pools or reuses it. Equality of two states
+  *   compares the memory's content at the time of the call.
   * @param pc
   *   program counter - an index of the opcode in the program to be executed
   * @param returnData
@@ -122,7 +132,9 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       * not rolled back (EIP-7702 authorizations applied in the pre-execution phase). Only the top-level frame ever has
       * a non-zero value.
       */
-    stateGasCommitted: BigInt = 0
+    stateGasCommitted: BigInt = 0,
+    /** EIP-8141: the approval context and state-gas attribution, journaled with `world`. */
+    frameJournal: FrameJournal = FrameJournal.Empty
 ):
 
   def config: EvmConfig = env.evmConfig
@@ -157,6 +169,14 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     */
   def stateGasShortfall(amount: BigInt): BigInt = (amount - stateGasReservoir).max(0)
 
+  /** Whether a state-gas charge of `amount` cannot be funded when `gasAvailable` execution gas may cover a shortfall.
+    *
+    * EIP-8141 "Frame gas pools": in a frame transaction the reservoir is the frame's `state_gas_left`, and execution
+    * gas can never be spent on state charges, so any shortfall is an exceptional halt.
+    */
+  def cannotFundStateGas(amount: BigInt, gasAvailable: BigInt): Boolean =
+    if env.frameTx.isDefined then amount > stateGasReservoir else stateGasShortfall(amount) > gasAvailable
+
   /** Charge `amount` of state gas: reservoir first, then `gas`.
     *
     * The caller must already have established that `stateGasShortfall(amount) <= gas`; this method does not check,
@@ -190,6 +210,32 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
         stateGasReservoir = stateGasReservoir + (amount - toGasLeft),
         evmStateGasUsed = evmStateGasUsed - amount
       )
+
+  /** EIP-8141: a state-gas charge inside a frame transaction. The reservoir is the frame's `state_gas_left` and the
+    * caller has checked it covers `amount` ([[cannotFundStateGas]]). An SSTORE charge records the running frame as the
+    * slot's outstanding charge owner.
+    */
+  def chargeFrameStateGas(amount: BigInt, slot: Option[(Address, BigInt)]): ProgramState[W, S] =
+    val charged = chargeStateGas(amount)
+    (slot, env.frameTx) match
+      case (Some(s), Some(ftx)) =>
+        charged.copy(frameJournal =
+          frameJournal.copy(sstoreOwners = frameJournal.sstoreOwners.updated(s, ftx.frameIndex))
+        )
+      case _ => charged
+
+  /** EIP-8141: a state-gas refill inside a frame transaction. A refill of a charge the running frame paid credits its
+    * `state_gas_left`; one an earlier frame paid lowers that frame's `gas_used.state` instead, and nothing becomes
+    * spendable here. Either way the slot's ownership entry is cleared.
+    */
+  def refillFrameStateGas(amount: BigInt, slot: Option[(Address, BigInt)]): ProgramState[W, S] =
+    val current = env.frameTx.map(_.frameIndex)
+    val owner = slot.flatMap(frameJournal.sstoreOwners.get)
+    val cleared = slot.fold(frameJournal)(s => frameJournal.copy(sstoreOwners = frameJournal.sstoreOwners - s))
+    owner match
+      case Some(o) if !current.contains(o) =>
+        copy(frameJournal = cleared.refillAgainst(o, amount), evmStateGasUsed = evmStateGasUsed - amount)
+      case _ => refillStateGas(amount).copy(frameJournal = cleared)
 
   /** Restore this frame's state gas to its baseline, per EIP-8037 "Gas accounting for halts and reverts".
     *
@@ -254,19 +300,21 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def goto(i: Int): ProgramState[W, S] =
     copy(pc = i)
 
-  /** `withStack(stack).step(pcIncrement).spendGas(gasSpent)`, built as one copy instead of three: the whole transition
-    * of an instruction that only moves the stack and the program counter (see `StackOnlyOp` in OpCode.scala).
+  /** `step(pcIncrement).spendGas(gasSpent)`, built as one copy instead of two: the whole transition of an instruction
+    * that only changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala).
     */
-  def stepWithStack(stack: Stack, pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(stack = stack, pc = pc + pcIncrement, gas = gas - gasSpent)
+  def stepAndSpendGas(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
+    copy(pc = pc + pcIncrement, gas = gas - gasSpent)
 
-  /** `withStack(stack).goto(dest).spendGas(gasSpent)`, built as one copy: a JUMP or JUMPI that is taken. */
-  def jumpWithStack(stack: Stack, dest: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(stack = stack, pc = dest, gas = gas - gasSpent)
+  /** `goto(dest).spendGas(gasSpent)`, built as one copy: a JUMP or JUMPI that is taken. */
+  def jumpAndSpendGas(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
+    copy(pc = dest, gas = gas - gasSpent)
 
+  /** This state with `stack` installed in place of the frame's live stack: the VM's tracer snapshot, and tests. */
   def withStack(stack: Stack): ProgramState[W, S] =
     copy(stack = stack)
 
+  /** This state with `memory` installed in place of the frame's live buffer: for tests. `exec` writes in place. */
   def withMemory(memory: Memory): ProgramState[W, S] =
     copy(memory = memory)
 
@@ -336,5 +384,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       // A frame that reverted or halted returns NO state gas to its parent: the restore above already
       // zeroed this, which is precisely what stops the parent merging gas for a slot the rollback restored.
       settled.stateGasFromGasLeft,
-      settled.stateGasBaseline
+      settled.stateGasBaseline,
+      // EIP-8141: the parent adopts the journal only from a call that succeeded; a failed one leaves it untouched.
+      frameJournal = if settled.error.isEmpty && env.frameTx.isDefined then Some(settled.frameJournal) else None
     )

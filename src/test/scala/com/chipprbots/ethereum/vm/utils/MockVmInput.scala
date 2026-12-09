@@ -10,6 +10,7 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
+import com.chipprbots.ethereum.domain.TxSignature
 
 object MockVmInput:
 
@@ -21,7 +22,7 @@ object MockVmInput:
       signature: BigInt = 0
   ) extends SignedTransaction(
         tx,
-        ECDSASignature(r = signatureRandom, s = signature, v = BigInt(pointSign))
+        TxSignature.Ecdsa(ECDSASignature(r = signatureRandom, s = signature, v = BigInt(pointSign)))
       )
 
   val defaultGasPrice: BigInt = 1000

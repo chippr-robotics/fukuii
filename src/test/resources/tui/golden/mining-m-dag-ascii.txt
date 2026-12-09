@@ -11,8 +11,8 @@
                   |   Hashrate none reported . blocks mined 0 . stale 0 . getWork 0                                     
  etc              |-----------------------------------------------------------------------------------------------------
  PoW . id 61      | Forks (block)                                                                                       
- main network     |   Phoenix + - ECIP-1099 + - Magneto + - Mystique + - Spiral + ========> Bastion not scheduled       
-                  |   block 21,884,102 . Spiral since 19,250,000 . Bastion not scheduled on this network                
+ main network     |   Phoenix + - ECIP-1099 + - Magneto + - Mystique + - Spiral + ========> ETC Fork 1 not scheduled    
+                  |   block 21,884,102 . Spiral since 19,250,000 . ETC Fork 1 not scheduled on this network             
  [1] Overview     |-----------------------------------------------------------------------------------------------------
  [2] Chain        | Node    /var/lib/fukuii/etc . SNAP sync . archive pruning . 50 peers max . mining on                
  [3] Peers        | Health  P2P ####- . Chain ##### . Mining ##### . Disk #----                                         

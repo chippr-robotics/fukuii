@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Checks the running private net against EG-6 (spec 018 C6, T244; gate T258) over a window of recent blocks:
-#   - every node on the same chain id and genesis; with Olympia Zero at 0, the genesis carries a base fee of 0;
+#   - every node on the same chain id and genesis; with ETC Fork 1 at 0, the genesis carries a base fee of 0;
 #   - every node, core-geth included, names the same block at every height of the window: each mined block was
 #     imported by every other node with the root its miner sealed (the hash covers stateRoot, receiptsRoot and the
 #     ommers), so "mined root equals import root" holds for every block in the window, ommers included;
-#   - from Olympia Zero: a base fee of exactly 0 in every header, none before; the treasury's balance does not move
+#   - from ETC Fork 1: a base fee of exactly 0 in every header, none before; the treasury's balance does not move
 #     (nothing to credit), read on a fukuii node and on core-geth;
 #   - ECIP-1017: miner and ommer balances equal on a fukuii node and on core-geth (etc-differential/compare-balances.sh);
 #   - the fukuii logs: no REORG-EXEC-FAIL, no rejected block ("batch import failed" at ERROR); the reorg depths seen
@@ -71,11 +71,11 @@ for n in "${NODES[@]}"; do
   [ "$cid" = "$CHAIN_ID" ] || fail "$n: chain id $cid, expected $CHAIN_ID"
   g=$(block_field "$url" 0 hash)
   if [ -z "$genesis" ]; then genesis=$g; elif [ "$g" != "$genesis" ]; then fail "$n: genesis $g differs from $genesis"; fi
-  if [ "$ZERO_BLOCK" = 0 ]; then
+  if [ "$FORK1_BLOCK" = 0 ]; then
     bf=$(block_field "$url" 0 baseFeePerGas || true)
-    if [ -z "$bf" ]; then fail "$n: Olympia Zero at 0 but the genesis has no baseFeePerGas"
-    elif [ "$(hex2dec "$bf")" = 0 ]; then pass "$n: genesis carries baseFeePerGas 0 (Olympia Zero)"
-    else fail "$n: Olympia Zero at 0 but the genesis base fee is $(hex2dec "$bf")"; fi
+    if [ -z "$bf" ]; then fail "$n: ETC Fork 1 at 0 but the genesis has no baseFeePerGas"
+    elif [ "$(hex2dec "$bf")" = 0 ]; then pass "$n: genesis carries baseFeePerGas 0 (ETC Fork 1)"
+    else fail "$n: ETC Fork 1 at 0 but the genesis base fee is $(hex2dec "$bf")"; fi
   fi
   h=$(head_number "$url")
   note "$n: head $h"
@@ -123,35 +123,35 @@ else
   note "no block in the window carries an ommer: the ommer path is not exercised by this window (widen it or run make-fork.sh)"
 fi
 
-# --- Olympia Zero: base fee pinned to 0, the treasury untouched ----------------------------------------------------
-if [ "$ZERO_BLOCK" = never ]; then ZERO_AT=$((TOP + 1)); else ZERO_AT=$ZERO_BLOCK; fi
+# --- ETC Fork 1: base fee pinned to 0, the treasury untouched ----------------------------------------------------
+if [ "$FORK1_BLOCK" = never ]; then FORK1_AT=$((TOP + 1)); else FORK1_AT=$FORK1_BLOCK; fi
 t_moved=0 zeroed=0
 for ((b = BOTTOM; b <= TOP; b++)); do
   for n in "$FUKUII_REF" ${GETH_REF:+"$GETH_REF"}; do
     url=$(node_rpc "$n")
     bf=$(block_field "$url" "$b" baseFeePerGas || true)
-    if [ "$b" -lt "$ZERO_AT" ]; then
-      [ -z "$bf" ] || fail "$n block $b: a base fee ($bf) before Olympia Zero ($ZERO_BLOCK)"
+    if [ "$b" -lt "$FORK1_AT" ]; then
+      [ -z "$bf" ] || fail "$n block $b: a base fee ($bf) before ETC Fork 1 ($FORK1_BLOCK)"
       continue
     fi
-    [ -n "$bf" ] || { fail "$n block $b: no base fee from Olympia Zero on"; continue; }
-    [ "$(hex2dec "$bf")" = 0 ] || { fail "$n block $b: base fee $(hex2dec "$bf"), Olympia Zero pins it to 0"; continue; }
+    [ -n "$bf" ] || { fail "$n block $b: no base fee from ETC Fork 1 on"; continue; }
+    [ "$(hex2dec "$bf")" = 0 ] || { fail "$n block $b: base fee $(hex2dec "$bf"), ETC Fork 1 pins it to 0"; continue; }
     t0=$(hex2dec "$(rpc_str "$url" eth_getBalance "[\"$TREASURY\",\"$(printf '0x%x' $((b - 1)))\"]")") ||
       { fail "$n: treasury balance at $((b - 1)) not readable (state not retained?)"; continue; }
     t1=$(hex2dec "$(rpc_str "$url" eth_getBalance "[\"$TREASURY\",\"$(printf '0x%x' "$b")\"]")") ||
       { fail "$n: treasury balance at $b not readable"; continue; }
     if [ "$t0" != "$t1" ]; then
-      fail "$n block $b: the treasury moved from $t0 to $t1 under Olympia Zero"
+      fail "$n block $b: the treasury moved from $t0 to $t1 under ETC Fork 1"
       t_moved=$((t_moved + 1))
     elif [ "$n" = "$FUKUII_REF" ]; then
       zeroed=$((zeroed + 1))
     fi
   done
 done
-if [ "$TOP" -ge "$ZERO_AT" ] && [ "$t_moved" = 0 ]; then
-  pass "base fee 0 and the treasury unmoved at every Olympia Zero block in the window ($zeroed block(s))"
-elif [ "$TOP" -lt "$ZERO_AT" ]; then
-  note "the window ends before Olympia Zero ($ZERO_BLOCK): no Olympia Zero check ran"
+if [ "$TOP" -ge "$FORK1_AT" ] && [ "$t_moved" = 0 ]; then
+  pass "base fee 0 and the treasury unmoved at every ETC Fork 1 block in the window ($zeroed block(s))"
+elif [ "$TOP" -lt "$FORK1_AT" ]; then
+  note "the window ends before ETC Fork 1 ($FORK1_BLOCK): no ETC Fork 1 check ran"
 fi
 
 # --- ECIP-1017: miner and ommer balances, fukuii against core-geth -------------------------------------------------

@@ -34,7 +34,7 @@ class ETCForkEVMSpec extends AnyWordSpec with Matchers:
   val configPhoenix: EvmConfig = EvmConfig.PhoenixConfigBuilder(blockchainConfig)
   val configMystique: EvmConfig = EvmConfig.MystiqueConfigBuilder(blockchainConfig)
   val configSpiral: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configZero: EvmConfig = Fixtures.olympiaZeroConfig
+  val configZero: EvmConfig = Fixtures.etcFork1Config
 
   // ── Block headers at representative heights ───────────────────────────────
 

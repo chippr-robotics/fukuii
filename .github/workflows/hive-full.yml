@@ -20,19 +20,19 @@ name: Hive · full pass
 # therefore a WEEKLY check plus a manual release check, never per push or per PR. On the staging ->
 # main promotion PR of 2026-12 (#2236) it starved the required engine and smoke jobs of runners
 # for ~7.5 h, so it no longer runs on pull requests (user decision, 2026-12-06):
-#   * schedule: Saturdays 08:00 UTC, against `staging` (the code the next promotion carries).
-#     The workflow file itself is read from the default branch, so a change here takes effect
-#     on schedule only once it reaches main. A failed scheduled verdict opens an issue
-#     (labelled `automated`), as docs-link-check.yml does for its weekly run.
+#   * schedule: Saturdays 08:00 UTC. The scheduled run does ONE thing: it dispatches this
+#     workflow on `staging` (`kick` job). The pass itself is therefore a workflow_dispatch run on
+#     staging: staging's workflow files, scripts and shard plan, in staging's own cache scope.
+#     (An earlier version checked out `staging` from a run on main, which CodeQL flagged as
+#     actions/cache-poisoning on #2236: code from another ref running in the default branch's
+#     cache scope.) The schedule itself fires only from the default branch. A red weekly verdict
+#     opens an issue (labelled `automated`), as docs-link-check.yml does.
 #   * workflow_dispatch: optional before cutting a version; run it on the branch to test
-#     (`gh workflow run hive-full.yml --ref staging`).
+#     (`gh workflow run hive-full.yml --ref staging`). `weekly=true` is set only by `kick`.
 # One pass at a time, because two at once would starve every other job. A running pass is never
-# cancelled, but GitHub keeps only ONE pending run per concurrency group: a run queued while a
-# pass is running replaces any run already pending, so a dispatch made during a pass can drop a
-# pending scheduled run (no verdict, no issue that week).
-# Version skew on schedule: the workflow files come from main while scripts/ci, scripts/hive
-# and .github/hive-shards.json come from staging. If staging changes the interface of one of
-# those, the scheduled run can break until the change reaches main; dispatch on staging instead.
+# cancelled, but GitHub keeps only ONE pending run per concurrency group: a pass queued while
+# another is running replaces any pass already pending (a dispatch made during a pass can drop a
+# pending weekly one: no verdict, no issue that week).
 # Day-to-day targeted runs belong on a local hive checkout (docs/testing/hive-local.md).
 
 on:
@@ -51,31 +51,43 @@ on:
         description: 'ethereum/hive git ref'
         required: false
         default: 'master'
+      weekly:
+        description: 'Set by the weekly schedule (kick): a red verdict opens an issue'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  # One group for every ref and event: never two passes at once, never cancel a running one
-  # (a newer pending run still replaces an older pending one; see the header).
-  group: hive-full
+  # Passes share one group: never two at once, never cancel a running one (a newer pending run
+  # still replaces an older pending one; see the header). The scheduled `kick` run takes seconds
+  # and has its own group, so it never waits behind a pass.
+  group: ${{ github.event_name == 'schedule' && 'hive-full-kick' || 'hive-full' }}
   cancel-in-progress: false
 
-env:
-  # The fukuii ref under test: `staging` on schedule, the dispatched ref otherwise.
-  FUKUII_REF: ${{ github.event_name == 'schedule' && 'staging' || github.ref }}
-
 jobs:
+  # Scheduled: start the pass on staging, in staging's context, and do nothing else here.
+  kick:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the weekly pass on staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run hive-full.yml --repo "${{ github.repository }}" --ref staging -f weekly=true
+
   plan:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
       suites: ${{ steps.m.outputs.suites }}
-      ref: ${{ steps.m.outputs.ref }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: ${{ env.FUKUII_REF }}
       - id: m
         env:
           SUITES: ${{ github.event.inputs.suites || 'consume-engine,consume-rlp,consensus' }}
@@ -102,9 +114,6 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"matrix={json.dumps({'include': include})}\n")
               f.write(f"suites={','.join(wanted)}\n")
-              # Pin every shard to the commit this plan was read from, so a push to the branch
-              # mid-pass cannot mix two builds into one verdict.
-              f.write(f"ref={os.popen('git rev-parse HEAD').read().strip()}\n")
           print(f"{len(include)} shards: " + ", ".join(i["name"] for i in include))
           EOF
 
@@ -134,7 +143,6 @@ jobs:
       # A shard that produced almost nothing is a broken shard, not a pass.
       min_tests: 20
       hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
-      ref: ${{ needs.plan.outputs.ref }}
 
   aggregate:
     needs: [plan, shard]
@@ -145,8 +153,6 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.plan.outputs.ref }}
       - uses: actions/download-artifact@v5
         with:
           pattern: hive-logs-*
@@ -163,13 +169,13 @@ jobs:
           name: hive-full-verdict
           path: artifacts/failing-*.txt
           retention-days: 30
-      # A scheduled run has no PR to show its result on, so a red verdict opens an issue
-      # (the docs-link-check.yml pattern). A manual dispatch is watched by whoever started it.
+      # The weekly pass has no PR to show its result on, so a red verdict opens an issue (the
+      # docs-link-check.yml pattern). A manual dispatch is watched by whoever started it.
       - name: Issue body
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && inputs.weekly
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          REF: ${{ needs.plan.outputs.ref }}
+          REF: ${{ github.sha }}
         run: |
           {
             echo "Weekly Hive full pass FAILED on \`staging\` at \`${REF}\`: ${RUN_URL}"
@@ -180,7 +186,7 @@ jobs:
             head -c 60000 artifacts/verdict.md 2>/dev/null || echo "(the aggregate step wrote no verdict; read the run log)"
           } > issue.md
       - name: Create issue on failure
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && inputs.weekly
         uses: peter-evans/create-issue-from-file@v6
         with:
           title: Weekly Hive full pass failed

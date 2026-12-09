@@ -457,6 +457,13 @@ class EthereumTestHelper(using bc: BlockchainConfig) extends ScenarioSetup:
 
 object EthereumTestHelper:
 
+  /** The ethereum/tests checkout: `FUKUII_ETS_DIR`, or `ets/tests` under the working directory (the repository root
+    * under sbt, locally and on a GitHub runner alike). It was a literal `/home/runner/work/fukuii/fukuii/ets/tests`, so
+    * off the runner the BlockchainTests specs found no fixtures: some went pending, some failed on zero tests.
+    */
+  val EtsRoot: String =
+    sys.env.getOrElse("FUKUII_ETS_DIR", new java.io.File(System.getProperty("user.dir"), "ets/tests").getPath)
+
   /** `FUKUII_ETHTEST_LAYOUT=unified` runs every fixture of the sequential runner on the unified state layout, the guard
     * on (spec 018 T117, EG-2); anything else, or nothing, on the hash store.
     */

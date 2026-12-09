@@ -240,7 +240,7 @@ class BlockPreparatorSpec extends AnyWordSpec with Matchers with ScalaCheckPrope
         spiralBlockNumber = 200
       ),
       etcForkSchedule = com.chipprbots.ethereum.utils.EtcForkSchedule(
-        olympiaZero = Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(10))
+        fork1 = Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(10))
       )
     )
     val tx: LegacyTransaction = defaultTx.copy(gasPrice = defaultGasPrice, gasLimit = GasAmount(100000))

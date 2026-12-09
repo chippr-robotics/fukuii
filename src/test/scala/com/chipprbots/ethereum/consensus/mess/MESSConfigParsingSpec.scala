@@ -66,7 +66,7 @@ class MESSConfigParsingSpec extends AnyFlatSpec with Matchers with ParallelTestE
     OlympiaTest
   ) in {
     val rawOlympiaOnly = etcRaw
-      .withValue("olympia-zero-block-number", ConfigValueFactory.fromAnyRef("20000000"))
+      .withValue("etc-fork-1-block-number", ConfigValueFactory.fromAnyRef("20000000"))
       .withoutPath("mess.ecbp1100-reactivate-block-number")
     val config = BlockchainConfig.fromRawConfig(rawOlympiaOnly)
     config.messConfig.reactivationBlock shouldBe None

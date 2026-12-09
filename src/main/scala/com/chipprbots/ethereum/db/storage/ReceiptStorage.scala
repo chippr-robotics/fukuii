@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import boopickle.DefaultBasic.*
 import boopickle.Pickler
 
+import com.chipprbots.ethereum.blockchain.sync.codec.ReceiptCodecs
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.storage.ReceiptStorage.BlockHash
 import com.chipprbots.ethereum.domain.*
@@ -92,9 +93,16 @@ object ReceiptStorage:
       (receipt.postTransactionStateHash, receipt.cumulativeGasUsed, receipt.logsBloomFilter.value, receipt.logs)
     }
 
+  /** EIP-8141: stored as its canonical `ReceiptPayload` RLP, the one encoding the receipts root hashes. */
+  given frameTxReceiptPickler: Pickler[FrameTxReceipt] =
+    transformPickler[FrameTxReceipt, Array[Byte]](b =>
+      ReceiptCodecs.decodeFrameTxReceiptPayload(com.chipprbots.ethereum.rlp.rawDecodeExact(b))
+    )(r => com.chipprbots.ethereum.rlp.encode(ReceiptCodecs.frameTxReceiptPayload(r)))
+
   given receiptPickler: Pickler[Receipt] = compositePickler[Receipt]
     .addConcreteType[LegacyReceipt]
     .addConcreteType[Type01Receipt]
     .addConcreteType[Type02Receipt]
     .addConcreteType[Type03Receipt]
     .addConcreteType[Type04Receipt]
+    .addConcreteType[FrameTxReceipt] // appended: earlier types keep their composite indices on disk

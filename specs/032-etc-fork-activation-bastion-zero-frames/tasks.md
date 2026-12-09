@@ -3,6 +3,10 @@
 Routing: ETC consensus slices → `forge` before and after; ETH slices → `beacon`; fork-id changes → `herald` review;
 every slice → `eye` (compile-all, the named suites, the vectors that must not move).
 
+> 2026-12-08 (B-760): the fork split is superseded by ETC Fork 1 (Bastion's EVM set, Olympia Zero's fee market and
+> EIP-7702; keys `etc-fork-1-*`) and ETC Fork 2 (EIP-7623, EIP-7825, later EIP-8141's ETC profile; keys `etc-fork-2-*`).
+> The `bastion-*`, `olympia-zero-*` and `frames-*` keys are refused at load. See spec.md's B-760 note.
+
 ## Phase 0: Tracking
 
 - [x] T000 Backlog: B-693 (slice 1, claimed), B-694 (2), B-695 (3), B-696 (4–6), B-697 (7), B-698 (8)
@@ -167,6 +171,10 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 
 ## Phase 8: Slice 8 — EIP-8141 (started 2026-12-06 against the bogota-devnet-3 pin; the rest of the Bogotá set is spec 033)
 
+> 2026-12-06 (the user's decision): T080–T084a stay here; they are #2235, open, which waits on spec 021 S4 (#2243) and
+> is then ported onto the new stack. T086 and T087 moved to `specs/034-etc-frames-activation/` and T088 to
+> `specs/033-bogota-devnet-3/`: each waits on another team. They stay listed here for reference, with their new IDs.
+
 - [ ] T080 Pin EIP-8141 at PR-12714 `75fa26cc` (bogota-devnet-3; spec 033 FR-016 holds the target triple); re-read 8250 for the nonce field (spec 033 FR-004 supplies the vectors)
 - [ ] T081 Signature ADT sweep (`SignedTransaction` with no outer ECDSA signature) + Type06 RLP + sighash, round-trip vectors
 - [ ] T082 Frame receipt type; receipts root, bloom, RPC, eth/69 encoding, storage
@@ -175,16 +183,20 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T084a `PROOF` frames (mode 3) and the claim-only protocol verifiers `0x81a1`–`0x81a3`: secp256k1, P-256 and leanSPHINCS at the pinned parameters (they freeze 2026-12-08, so re-pin then); the pure context, which halts `ECRECOVER` under EIP-8151 (spec 033 FR-002); EIP vectors for each
 - [ ] T085 Block-only validation against EEST frame-tx fixtures (moved to spec 033: the v3 fixtures run the whole Bogotá set)
 - [ ] T086 ETC Frames: EIP-7623, 7825 and 7702 (Q2; the EIP-8141 prerequisites); profile empty blobs, base fee 0, 3607 waiver for type 6 only; header layout as the Frames ECIP specifies (Q7, raised on ECIPs #592)
+  (moved to spec 034 as T001, T002 and T004, 2026-12-06: it waits on the Frames ECIP; the Frames keys stay read with no
+  rules behind them)
   (from slice 5: the EIP-7825 cap has two copies, `StdSignedTransactionValidator.validateTxGasLimitCap` for blocks and
   `TxAdmission.txGasLimitCapped` for the pool and eth_estimateGas, which must move to Frames together; and the ETC
   stateless filter keeps EIP-7623's floor off on purpose, so check that Frames' `eip7976Enabled` does not switch a
   scheduled-but-inactive floor on through the filter config)
-- [ ] T087 Engine API windows once execution-apis defines Hegotá's methods
+- [ ] T087 Engine API windows once execution-apis defines Hegotá's methods (moved to spec 034 as T009, 2026-12-06: it
+  waits on execution-apis)
 - [ ] T088 Mempool: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules, EIP-8151 recovered-signer rules and EIP-8298 mutable-code rules (specified in spec 033)
+  (moved to spec 033 as T007, with B-746 as T008, 2026-12-06: spec 033 specifies its rules)
 
 ## Phase 9: Cross-client verification of Hegotá / EIP-8141 (FR-013, SC-005)
 
-> T090–T096 moved to `specs/033-bogota-devnet-3/` (2026-12-06): passing the devnet-3 fixtures and following the devnet need the whole Bogotá EIP set, not EIP-8141 alone. They stay listed here for reference; T097 (ETC Frames) stays in this spec.
+> T090–T096 moved to `specs/033-bogota-devnet-3/` (2026-12-06): passing the devnet-3 fixtures and following the devnet need the whole Bogotá EIP set, not EIP-8141 alone. They stay listed here for reference; T097 (ETC Frames) stays in this spec. (2026-12-06: T097 moved to spec 034 too.)
 
 - [ ] T090 Pin the first target triple in research.md (Q11): `bogota-devnet-3`, `tests-bogota-devnet@v3.0.0` (execution-specs #4069) and the EIP-8141 revision both are built from (PROOF frames, EIPs#12714; SETCODEFROM, EIPs#12716); re-pin per devnet
 - [ ] T091 Fixtures gate: fetch `tests-bogota-devnet@vX` blockchain + engine fixtures in CI, as the EEST Amsterdam gate; declare it in `.github/gates.yml` (marshal)
@@ -194,3 +206,19 @@ every slice → `eye` (compile-all, the named suites, the vectors that must not 
 - [ ] T095 Devnet build: fukuii proposes Bogotá blocks with frame transactions that the other five clients import
 - [ ] T096 Differential RPC: a corpus of frame transactions (each mode, scheme, atomic batch, paymaster, failing VERIFY) sent to fukuii and a reference client; compare receipts, `debug_traceTransaction` and gas
 - [ ] T097 ETC Frames: the same comparison against core-geth on a shared Gorgoroth devnet once core-geth implements the profile
+  (moved to spec 034 as T006, 2026-12-06: it waits on core-geth)
+
+## Phase 10: Before closure (0.14.0)
+
+The follow-ups from slice 8's reviews that belong to this spec (backlog). The spec closes when slice 8 and these land.
+
+- [ ] T100 B-733: EIP-8141 JSON-RPC: payer and frame receipts in `eth_getTransactionReceipt`, frames in transaction
+  objects; compare with geth's bogota branch
+- [ ] T101 B-741: type-0x06 blob sidecars on the wire (`PooledTransactions`, `validateBlobCommitments`) and in
+  `engine_getPayload`'s blobs bundle
+- [ ] T102 B-740: leanSPHINCS differential test against the EthLib reference (`f0e41b61`) on random inputs
+- [ ] T103 B-748: `FrameTxExecutionSpec`'s fixture world moves to the EIP-161 world that import uses at Bogotá
+- [x] T104 B-721: spec.md and plan.md cite EIP-8141 at `7188434f` (`PROOF` frames, 0xaa and 0xb0–0xb4, `HASCLAIM` 0xb4,
+  the protocol verifiers) and record the PROOF mode byte (EIP 3, EELS `forks/bogota` 4); the moves of 2026-12-06 are
+  recorded in spec.md, plan.md, this file, spec 033 and spec 034
+- [ ] T105 Close: `**Status**: Done` with the merged PRs and the release, the Closed block, and the index (spec-lifecycle.md)

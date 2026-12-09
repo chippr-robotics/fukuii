@@ -321,18 +321,18 @@ object GenesisDataLoader:
     // Determine the fork era for the genesis block based on the genesis timestamp (0)
     val genesisTimestamp = Timestamp(BigInt(genesisData.timestamp.replace("0x", ""), 16).toLong)
     val declaredBaseFee = genesisData.baseFeePerGas.map(s => BigInt(s.replace("0x", ""), 16))
-    // Olympia Zero active at genesis (ECIPs PR #592 rule 1: every block from the fork block on, which is block 0 here):
-    // the genesis base fee is the pinned 0, and a genesis file that declares another value describes a chain this
-    // config cannot follow, so the node refuses it rather than hash a genesis no other Zero client has.
+    // ETC Fork 1 active at genesis (the zero base fee holds at every block from the fork block on, which is block 0
+    // here): the genesis base fee is the pinned 0, and a genesis file that declares another value describes a chain
+    // this config cannot follow, so the node refuses it rather than hash a genesis no other client has.
     val zeroAtGenesis = blockchainConfig.isPinnedZeroBaseFee &&
-      blockchainConfig.etcForkSchedule.isOlympiaZeroActive(0, genesisTimestamp)
+      blockchainConfig.etcForkSchedule.isFork1Active(0, genesisTimestamp)
     if zeroAtGenesis then
       declaredBaseFee.filter(_ != 0).foreach { fee =>
         throw new IllegalArgumentException(
-          s"genesis baseFeePerGas = $fee, but Olympia Zero is active at genesis and pins the base fee to 0"
+          s"genesis baseFeePerGas = $fee, but ETC Fork 1 is active at genesis and pins the base fee to 0"
         )
       }
-    // The Frames ordering rule needs the genesis timestamp, which the chain conf alone does not carry.
+    // The Fork 2 ordering rule needs the genesis timestamp, which the chain conf alone does not carry.
     EtcForkSchedule.validate(
       blockchainConfig.etcForkSchedule,
       blockchainConfig.networkType,

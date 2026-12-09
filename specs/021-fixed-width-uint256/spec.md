@@ -4,15 +4,20 @@
 
 **Created**: 2026-10-17
 
-**Status**: Active (2026-11-07). S0, the golden pins (tests only), merged as #1737 on 2026-11-08; S1, the limb type with GT-2, is next: its pre-swap tests (T023–T031) can start now, while T008 (GT-1 part B), T022 (RP-2) and the B-046/B-047 datasets gate the swap and the merge. The plan has 104 tasks in seven phases (prerequisites, then the slices S0 golden pins, S1 the limb type with GT-2, S2 the T-005 conversions, S3 the word stack and S4 mutable Memory, then closure). Split out of spec 018 (its former Track R item 17, FR-030, T-011, OQ-13) at the user's
+**Status**: Done (2026-12-09). S0 (#1737), the S1 tests (#2129, #2204), S1 (#2205), S2 (#2241), S3 (#2242) and S4 (#2243) merged to staging, and the release condition passed on pre-release v0.13.71 (research §B row 13). SC-003 was not measured (T100); T103 waits on spec 019's subset checker.
+
+**Origin**: Split out of spec 018 (its former Track R item 17, FR-030, T-011, OQ-13) at the user's
 request on 2026-10-17, because it is pure consensus code under the consensus-change protocol and should not be
 scheduled behind a storage gate. GT-1 reported 2026-11-06, and the Clarifications of 2026-11-07 scoped one end-state
 interpreter design (fixed-width type plus an in-place word stack). The Gates and Design constraints sections are
 binding on the implementation.
 
-**In flight**: cloud-dc960fdc (B-049): RP-2 signed 2026-12-01; S1 next (tests first), its swap gated on P-6 (B-046) and P-2 (B-047)
+**Release**: 0.14.0. The first pre-release carrying S1–S4 is v0.13.71 (c103b02c8).
 
-**Release**: 0.14.0 (moved out of 0.13.0 on 2026-11-26 at the user's decision: 86 of 104 tasks are open, and the S1 swap waits on T008, T022 and the B-046/B-047 datasets, whose planned stops follow the spec 018 live gates). The S1 pre-swap tests (T023–T031) merged in #2129.
+**Closed** (2026-12-09):
+- Reason: shipped. `UInt256` is four `Long` limbs (`domain/UInt256*.scala`), the interpreter stack is an in-place `Array[Long]` word stack, and `Memory` is one mutable buffer per call frame (`vm/`). ADR VM-009 records the design.
+- Not measured: SC-003 and the GT-4 shares (research §B rows 5, 6 and 9–12). Trace re-execution is re-measured under spec 018 SC-016 (Track R), and the storage boundary is a spec 018 Track C input (its research §18).
+- Open: T103 (spec 019 FR-003b), once spec 019's subset checker exists.
 
 **Sequence**: after spec 020 (Scala 3.9 LTS toolchain), in parallel with spec 017 (they touch different packages:
 this spec `domain/UInt256` and `vm/`, 017 `ledger/` and `db/`), before spec 018's Track R re-measures trace
@@ -254,8 +259,8 @@ design. It changes `Stack`, `Memory` and every opcode's data flow, so it lands i
 Each slice passes GT-2 and GT-3 on its own. GT-4 measures every slice but gates none.
 
 **DC-8 — What the word stack must preserve** *(added 2026-11-07, from GT-1 part A §6)*.
-- **Peek before pop.** `OpCode.scala` has 64 `stack.pop(...)` sites, and many of them read the *pre-instruction* stack
-  without consuming it:
+- **Peek before pop.** `OpCode.scala` has 64 `.pop(` sites (60 `stack.pop`, 4 chained), and many of them read the
+  *pre-instruction* stack without consuming it:
   - the `varGas` of the memory and copy ops;
   - the `address()` reads of BALANCE, EXTCODE*, SLOAD's `addressAndKey` and `stateGasDelta`;
   - `recordReadsBeforeOutOfGas`;
@@ -264,8 +269,9 @@ Each slice passes GT-2 and GT-3 on its own. GT-4 measures every slice but gates 
 
   `OpCode.execute` runs `calcGas`, then `stateGasDelta`, then `execAndSpendGas` on the same pre-instruction state. The
   word stack must give these sites a read-only peek that leaves the state intact.
-- **Tracers.** `StructLogTracer`, `VmTracer`, `PrestateTracer` and `AccessListTracer` read `prevState.stack` after the
-  step. A ring shared by the old and new state would show them the post-op stack, so tracing must snapshot or copy
+- **Tracers.** `StructLogTracer`, `VmTracer`, `CallTracer`, `PrestateTracer` and `AccessListTracer` read
+  `prevState.stack` after the step, and StructLogTracer and CallTracer also read the live stack in `onStepStart`
+  (RP-4). A ring shared by the old and new state would show them the post-op stack, so tracing must snapshot or copy
   first. `debug_trace*` output stays byte-identical.
 - **Observable behaviour.** `equals`, `hashCode` and `toString` of `Stack` keep their observable behaviour wherever tests
   or tracers rely on it.
@@ -351,7 +357,9 @@ Spec 019's SP-1b translates `UInt256` without a `BigInt` shim.
   operation sequences) and GT-3 pass, and it MUST preserve:
   - memory-expansion gas and its overflow and out-of-gas behaviour;
   - byte-identical reads, writes and zero fill;
-  - the pre-step view the tracers read (copy or snapshot, as DC-8 requires for the stack);
+  - the pre-step view the tracers read (copy or snapshot, as DC-8 requires for the stack). *(RP-5, 2026-12-03: the
+    tracers read memory in `onStepStart`, where the live buffer is the pre-step memory, so no snapshot is taken; a
+    tracer must not read `prevState.memory`, research R-11.3 (h).)*
   - memory left unchanged when an operation fails a check before it writes.
 
 ### Key Entities

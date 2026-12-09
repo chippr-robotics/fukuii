@@ -21,8 +21,8 @@ import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** #1438: EIP-7623's validity rule, `tx.gas >= 21,000 + 10 * tokens`, wherever EIP-7623 is active before Amsterdam —
-  * ETH Prague and Osaka. On ETC it is off under Bastion and Olympia Zero (spec 032 Q2: EIP-7623 moves to Frames, T086);
-  * the retired Olympia applied it.
+  * ETH Prague and Osaka, and on ETC from ETC Fork 2 (B-760). On ETC it is off under ETC Fork 1 alone; the retired
+  * Olympia applied it.
   *
   * execution-specs prague/osaka `validate_transaction`: `max(intrinsic.regular, intrinsic.calldata_floor) > tx.gas`
   * raises; go-ethereum `ErrFloorDataGas` from `IsPrague`, in the state transition and the txpool. fukuii charged the
@@ -100,9 +100,10 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
     validate(heavyCall(37000, preAmsterdamConfig), atCancun, preAmsterdamConfig) shouldBe Right(SignedTransactionValid)
   }
 
-  // ── ETC: Bastion and Olympia Zero ─────────────────────────────────────────────────────────────────────────────────────
+  // ── ETC: Fork 1, then Fork 2 ─────────────────────────────────────────────────────────────────────────────────────────
 
   private val OlympiaBlock = BigInt(1000)
+  private val Fork2Block = BigInt(1100)
 
   private val etcConfig: BlockchainConfig =
     setup.blockchainConfig
@@ -110,8 +111,7 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
         networkType = NetworkType.ETC,
         forkTimestamps = ForkTimestamps(),
         etcForkSchedule = EtcForkSchedule(
-          bastion = Some(ForkActivation.AtBlock(OlympiaBlock)),
-          olympiaZero = Some(ForkActivation.AtBlock(OlympiaBlock))
+          fork1 = Some(ForkActivation.AtBlock(OlympiaBlock))
         )
       )
       .withUpdatedForkBlocks(
@@ -147,7 +147,43 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
   private def etcHeavyCall(gasLimit: BigInt): SignedTransaction =
     legacyTx(Some(recipient), value = 0, gasLimit = gasLimit, payload = nonZeros(1000), config = etcConfig)
 
-  "ETC under Bastion and Olympia Zero: a legacy transaction below its EIP-7623 floor" should "be valid: the floor waits for Frames" taggedAs (
+  /** ETC Fork 1 at `OlympiaBlock` and ETC Fork 2, which carries EIP-7623, at `Fork2Block`. */
+  private val etcFork2Config: BlockchainConfig = etcConfig.copy(etcForkSchedule =
+    EtcForkSchedule(Some(ForkActivation.AtBlock(OlympiaBlock)), Some(ForkActivation.AtBlock(Fork2Block)))
+  )
+
+  "ETC from ETC Fork 2: a legacy transaction below its EIP-7623 floor" should "be invalid, reported as the floor error" taggedAs (
+    UnitTest,
+    ConsensusTest,
+    OlympiaTest
+  ) in {
+    // 1,000 non-zero bytes: intrinsic 21,000 + 16,000 = 37,000; floor 21,000 + 4,000 x 10 = 61,000
+    for n <- Seq(Fork2Block, Fork2Block + 1) do
+      validate(etcHeavyCall(60999), etcHeader(n), etcFork2Config) shouldBe
+        Left(TransactionNotEnoughGasForFloorError(60999, 61000))
+      validate(etcHeavyCall(61000), etcHeader(n), etcFork2Config) shouldBe Right(SignedTransactionValid)
+    BlockPreparator.eip7623Active(Fork2Block, Timestamp(0L))(using etcFork2Config) shouldBe true
+  }
+
+  it should "be charged at execution from Fork 2: 61,000 gas at Fork 2, 37,000 one block before" taggedAs (
+    UnitTest,
+    ConsensusTest,
+    OlympiaTest
+  ) in {
+    // The charge is what moves receipts and the state root: the same 1,000-byte call to a plain account, executed as
+    // a block, pays the floor (21,000 + 4,000 x 10) from Fork 2 and its intrinsic cost (21,000 + 1,000 x 16) before.
+    val world = setup.emptyWorld.saveAccount(senderAddress, senderAccount)
+    val tx = etcHeavyCall(100_000)
+    executeBlock(Seq(tx), etcHeader(Fork2Block), world, etcFork2Config).gasUsed shouldBe BigInt(61_000)
+    executeBlock(Seq(tx), etcHeader(Fork2Block - 1), world, etcFork2Config).gasUsed shouldBe BigInt(37_000)
+  }
+
+  it should "be valid one block before Fork 2, under Fork 1 alone" taggedAs (UnitTest, ConsensusTest, OlympiaTest) in {
+    validate(etcHeavyCall(37000), etcHeader(Fork2Block - 1), etcFork2Config) shouldBe Right(SignedTransactionValid)
+    BlockPreparator.eip7623Active(Fork2Block - 1, Timestamp(Long.MaxValue))(using etcFork2Config) shouldBe false
+  }
+
+  "ETC under ETC Fork 1 alone: a legacy transaction below its EIP-7623 floor" should "be valid: the floor is Fork 2's" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
@@ -156,7 +192,7 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
     validate(etcHeavyCall(60999), etcHeader(OlympiaBlock), etcConfig) shouldBe Right(SignedTransactionValid)
   }
 
-  "ETC before Bastion and Olympia Zero (Spiral)" should "accept the transaction at its intrinsic cost, below the floor, as before" taggedAs (
+  "ETC before ETC Fork 1 (Spiral)" should "accept the transaction at its intrinsic cost, below the floor, as before" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest

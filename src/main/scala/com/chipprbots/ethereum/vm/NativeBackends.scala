@@ -91,9 +91,9 @@ object NativeBackends:
   /** The backends some configured fork's precompile set needs, decided the way [[PrecompiledContracts.getContracts]]
     * decides that set:
     *   - ETH Prague and Osaka (timestamps): BLS12-381 and KZG;
-    *   - ETC (block numbers, and from spec 032 slice 4 the Bastion / Olympia Zero / Frames activations): BLS12-381 when
-    *     the EVM config of the last configured ETC fork carries EIP-2537 (Bastion, ECIP-1130). Never KZG: ETC defers
-    *     EIP-4844 (B-548). An ETH chain is never asked this;
+    *   - ETC (block numbers, and the ETC Fork 1 / Fork 2 activations): BLS12-381 when the EVM config of the last
+    *     configured ETC fork carries EIP-2537 (ETC Fork 1). Never KZG: ETC defers EIP-4844 (B-548). An ETH chain is
+    *     never asked this;
     *   - ETH Cancun (timestamp): KZG.
     *
     * On each chain family a fork's set contains the previous fork's, so a backend that some fork needs is needed from

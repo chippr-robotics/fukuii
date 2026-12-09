@@ -8,8 +8,8 @@
    ▄▀▀▀▀▀▀▀▀▀▀▄   │   Blocks   🪱[COMPLETE ✓]🧠                                                        21,884,102                                               
     ▀▀▀▀▀▀▀▀▀▀    │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
       ▀▀▀▀▀▀      │ Forks (block)                                                                                                                               
-       ▀▀▀▀       │   DiffBomb-Removal ✓ ─ Atlantis ✓ ─ Agharta ✓ ─ Phoenix ✓ ─ ECIP-1099 ✓ ─ Magneto ✓ ─ Mystique ✓ ─ Spiral ✓ ════════▶ Bastion not scheduled 
- etc              │   block 21,884,102 · Spiral since 19,250,000 · Bastion not scheduled on this network                                                        
+       ▀▀▀▀       │   Atlantis ✓ ─ Agharta ✓ ─ Phoenix ✓ ─ ECIP-1099 ✓ ─ Magneto ✓ ─ Mystique ✓ ─ Spiral ✓ ════════▶ ETC Fork 1 not scheduled                   
+ etc              │   block 21,884,102 · Spiral since 19,250,000 · ETC Fork 1 not scheduled on this network                                                     
  PoW · id 61      │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  main network     │ Peers (top 8 of 41 by score)                                                                                                                
                   │   id          dir  client                best        score  trend  age                                                                      

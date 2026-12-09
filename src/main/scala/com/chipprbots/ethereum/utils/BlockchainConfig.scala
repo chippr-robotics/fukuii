@@ -115,8 +115,8 @@ case class BlockchainConfig(
     // first block kept and its hash. Empty on a chain that names none, where every named `fukuii.history.chain` mode is
     // refused at start. Not consensus: what the node keeps of history, never what it validates.
     historyPoints: Map[String, HistoryPoint] = Map.empty,
-    // The ETC forks after Spiral (Bastion, Olympia Zero, Frames), each by block number or timestamp (spec 032). Empty on
-    // every shipped chain. Advertised in the fork id (slice 1); Bastion and Olympia Zero gate their EIPs (slice 4).
+    // The ETC forks after Spiral (ETC Fork 1, ETC Fork 2), each by block number or timestamp (spec 032, B-760). Empty
+    // on every shipped chain. Advertised in the fork id; each gates its EIPs.
     etcForkSchedule: EtcForkSchedule = EtcForkSchedule.Empty
 ):
   def isPoS(totalDifficulty: BigInt): Boolean =
@@ -139,24 +139,51 @@ case class BlockchainConfig(
     *
     *   - ETH: London, by block number (`london-block-number` → [[ForkBlockNumbers.londonBlockNumber]]; go-ethereum
     *     `ChainConfig.IsLondon(num)`). The timestamp is not read.
-    *   - ETC: Olympia Zero's activation at the block's own (number, timestamp) (ECIPs PR #592, spec 032 slice 4), the
-    *     only ETC fee market since slice 6 retired the Olympia bundle. Unscheduled on every shipped ETC chain, so false
-    *     at every block there, as `number >= 10^18` was before.
+    *   - ETC: ETC Fork 1's activation at the block's own (number, timestamp) (spec 032 slice 4, B-760), the only ETC
+    *     fee market since slice 6 retired the Olympia bundle. Unscheduled on every shipped ETC chain, so false at every
+    *     block there, as `number >= 10^18` was before.
     */
   def isFeeMarketActive(number: BigInt, timestamp: Timestamp): Boolean = networkType match
     case NetworkType.ETH => number >= forkBlockNumbers.londonBlockNumber
-    case NetworkType.ETC => etcForkSchedule.isOlympiaZeroActive(number, timestamp)
+    case NetworkType.ETC => etcForkSchedule.isFork1Active(number, timestamp)
 
-  /** True on an ETC chain whose fee market is Olympia Zero's (ECIPs PR #592): its base fee is pinned to 0 at every
-    * block the fee market is active in, never computed from the parent, and its elasticity multiplier is 1 (spec Q4),
-    * so no fork-block gas-limit scaling. A fact of the configuration, not of a block: before Zero no header carries a
-    * base fee (every caller asks `isFeeMarketActive` first), and Zero is the only ETC fee market (spec 032 slice 6).
+  /** True on an ETC chain whose fee market is ETC Fork 1's (the zero-base-fee EIP-1559): its base fee is pinned to 0 at
+    * every block the fee market is active in, never computed from the parent, and its elasticity multiplier is 1 (spec
+    * Q4), so no fork-block gas-limit scaling. A fact of the configuration, not of a block: before Fork 1 no header
+    * carries a base fee (every caller asks `isFeeMarketActive` first), and Fork 1's is the only ETC fee market.
     */
   def isPinnedZeroBaseFee: Boolean =
-    networkType == NetworkType.ETC && etcForkSchedule.olympiaZero.isDefined
+    networkType == NetworkType.ETC && etcForkSchedule.fork1.isDefined
+
+  /** Whether EIP-7702 (set-code transactions, type 4, and delegation) is active in the block at (`number`,
+    * `timestamp`): the type-4 admission of the block validator and the pool, and the empty-authorization-list rule.
+    *
+    *   - ETH: Prague, by timestamp (go-ethereum `IsPrague(num, time)`). The number is not read.
+    *   - ETC: ETC Fork 1, by block number or timestamp as the chain conf chose (B-760). Never Prague: an ETC chain
+    *     declares no ETH fork timestamp (ChainConfigMatrixSpec).
+    *
+    * The EVM's delegation rules follow `EvmConfig.eip7702Enabled`, which the same two forks set (the Prague overlay on
+    * ETH, `EvmConfig.Fork1Overlay` on ETC).
+    */
+  def isEip7702Active(number: BigInt, timestamp: Timestamp): Boolean = networkType match
+    case NetworkType.ETH => isPragueTimestamp(timestamp)
+    case NetworkType.ETC => etcForkSchedule.isFork1Active(number, timestamp)
+
+  /** Whether EIP-7623's calldata floor applies to the block at (`number`, `timestamp`): from the Prague timestamp, and
+    * on ETC from ETC Fork 2 (B-760). On ETH the schedule is always empty (refused at load), so this is Prague there.
+    */
+  def isEip7623Active(number: BigInt, timestamp: Timestamp): Boolean =
+    isPragueTimestamp(timestamp) || etcForkSchedule.isFork2Active(number, timestamp)
+
+  /** Whether EIP-7825's per-transaction gas cap (2^24) applies to the block at (`number`, `timestamp`): from the Osaka
+    * timestamp, and on ETC from ETC Fork 2 (B-760). On ETH the schedule is always empty, so this is Osaka there.
+    * Amsterdam redefines the cap (EIP-8037); the callers handle that first.
+    */
+  def isEip7825Active(number: BigInt, timestamp: Timestamp): Boolean =
+    isOsakaTimestamp(timestamp) || etcForkSchedule.isFork2Active(number, timestamp)
 
   /** The one-shot gas-limit elasticity at the fee market's activation block: `olympia-gas-limit-elasticity` (London's 2
-    * on the ETH-family chains), except on an Olympia Zero chain, whose multiplier is 1 (spec Q4): no scaling.
+    * on the ETH-family chains), except on an ETC Fork 1 chain, whose multiplier is 1 (spec Q4): no scaling.
     */
   def feeMarketGasLimitElasticity: Option[Int] =
     if isPinnedZeroBaseFee then None else forkBlockNumbers.olympiaGasLimitElasticity
@@ -179,7 +206,7 @@ case class BlockchainConfig(
     * `parent.GasLimit * ElasticityMultiplier` at London. Block import's gas-limit rule
     * (`BlockHeaderValidatorSkeleton.validateGasLimit`) and the miner (`BlockGeneratorSkeleton.calculateGasLimit`) both
     * call this, at the child's own (number, timestamp), so a block built at an activation is one import accepts
-    * (proposer-import parity, Rule 1). On an Olympia Zero chain the multiplier is 1: the parent's limit.
+    * (proposer-import parity, Rule 1). On an ETC Fork 1 chain the multiplier is 1: the parent's limit.
     */
   def gasLimitParentFor(parent: BlockHeader, number: BigInt, timestamp: Timestamp): GasAmount =
     feeMarketGasLimitElasticity match
@@ -309,7 +336,7 @@ case class ForkBlockNumbers(
     // regardless of operator config. None → fall back to miningConfig.gasLimitTarget.
     spiralGasTarget: Option[BigInt] = None,
     // EIP-1559 §"gas limit" one-shot elasticity scaling at ETH London's activation block (the name predates spec 032
-    // FR-008, which made London its own key). Olympia Zero never reads it (isPinnedZeroBaseFee).
+    // FR-008, which made London its own key). ETC Fork 1 never reads it (isPinnedZeroBaseFee).
     // On ETH/London (go-ethereum core/block_validator.go + consensus/misc/eip1559.go
     // `VerifyEip1559Header`), the FIRST post-fork block validates its ±1/1024 window
     // against parent.gasLimit * ElasticityMultiplier, not against the raw parent —
@@ -319,7 +346,7 @@ case class ForkBlockNumbers(
     // bound check. None → no scaling at activation; the ordinary ±1/1024 window applies
     // at every block including the fork block.
     //
-    // ETC leaves this None: Olympia Zero's multiplier is 1 (spec 032 Q4), so its activation block is not scaled.
+    // ETC leaves this None: ETC Fork 1's multiplier is 1 (spec 032 Q4), so its activation block is not scaled.
     olympiaGasLimitElasticity: Option[Int] = None
 ):
   def all: List[BigInt] = this.productIterator.toList.collect { case i: BigInt =>
@@ -477,9 +504,9 @@ object BlockchainConfig extends Logger:
     *     about.
     *   - ETC: always unscheduled. London is not an ETC fork, and the Olympia bundle is retired (spec 032 slice 6): a
     *     conf that sets `london-block-number`, or `olympia-block-number` to anything but the unscheduled sentinel, is
-    *     refused, naming the keys that replace it (`bastion-*`, `olympia-zero-*`). An ETC conf that named a real
-    *     Olympia block meant a fee market and EVM set fukuii no longer implements; reading it as unscheduled would run
-    *     a different chain than the operator configured.
+    *     refused, naming the keys that replace it (`etc-fork-1-*`). An ETC conf that named a real Olympia block meant a
+    *     fee market and EVM set fukuii no longer implements; reading it as unscheduled would run a different chain than
+    *     the operator configured.
     *
     * A missing (or null) value reads as Long.MaxValue (not scheduled). `london-block-number`, and on an ETH-family
     * chain its alias, must otherwise be a non-negative integer: anything else is refused, not read as unscheduled.
@@ -499,7 +526,7 @@ object BlockchainConfig extends Logger:
         london.foreach { l =>
           throw new IllegalArgumentException(
             s"$LondonKey = $l on a network-type = etc chain: London is an ETH fork; ETC's fee market activates with " +
-              "olympia-zero-block-number or olympia-zero-timestamp"
+              "etc-fork-1-block-number or etc-fork-1-timestamp"
           )
         }
         if chainConfig.hasPath(OlympiaKey) then
@@ -512,8 +539,8 @@ object BlockchainConfig extends Logger:
           else
             throw new IllegalArgumentException(
               s"$OlympiaKey = $raw on a network-type = etc chain: the Olympia bundle is retired (spec 032) and its " +
-                "rules no longer exist. Schedule its successors instead: bastion-block-number or bastion-timestamp " +
-                "(the EVM set), olympia-zero-block-number or olympia-zero-timestamp (the fee market); or remove the " +
+                "rules no longer exist. Schedule its successor instead: etc-fork-1-block-number or etc-fork-1-timestamp " +
+                "(the EVM set, the zero-base-fee fee market and EIP-7702); or remove the " +
                 s"key (only $OlympiaUnscheduled, unscheduled, is accepted)"
             )
         unscheduled

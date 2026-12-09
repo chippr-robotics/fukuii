@@ -115,6 +115,14 @@ object Tags:
     */
   object DifferentialTest extends Tag("DifferentialTest")
 
+  /** Allocation budgets measured with `ThreadMXBean` (spec 021 T029, research R-12): bytes allocated per result.
+    *
+    * Excluded only from ci.yml's Coverage root run (`-l AllocationTest`), where scoverage's per-statement probe would
+    * be counted as allocation. They stay in `testEssential` and `testStandard`, which are not instrumented. No run-time
+    * `assume` or guard stands in for the exclusion: it would hide the test silently.
+    */
+  object AllocationTest extends Tag("AllocationTest")
+
   /** Long-running stress tests. Reserved for future use — no tests currently use this tag. */
   object StressTest extends Tag("StressTest")
 

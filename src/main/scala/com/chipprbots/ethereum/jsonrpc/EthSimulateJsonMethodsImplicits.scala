@@ -203,6 +203,7 @@ object EthSimulateJsonMethodsImplicits extends JsonMethodsImplicits:
           case _: com.chipprbots.ethereum.domain.TransactionWithDynamicFee => BigInt(2)
           case _: com.chipprbots.ethereum.domain.BlobTransaction           => BigInt(3)
           case _: com.chipprbots.ethereum.domain.SetCodeTransaction        => BigInt(4)
+          case _: com.chipprbots.ethereum.domain.FrameTransaction          => BigInt(6)
         val chainId: Option[BigInt] = tx match
           case t: com.chipprbots.ethereum.domain.BlobTransaction           => Some(t.chainId)
           case t: com.chipprbots.ethereum.domain.SetCodeTransaction        => Some(t.chainId)

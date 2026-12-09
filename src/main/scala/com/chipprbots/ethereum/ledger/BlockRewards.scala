@@ -95,8 +95,8 @@ object BlockRewards extends Logger:
   /** ECIP-1111: Credit baseFee * gasUsed to treasury. Applied BEFORE miner and ommer rewards per ECIP-1111 spec.
     *
     * Gated on the ETC fee market (`BlockchainConfig.isFeeMarketActive`), so a base fee is credited wherever an ETC
-    * header can carry one and is never burned (spec 032 slice 4). Under Olympia Zero, today the only ETC fee market,
-    * the base fee is pinned to 0, so the credit is a no-op and the vault need not be configured (ECIPs PR #592 rule 5:
+    * header can carry one and is never burned (spec 032 slice 4). Under ETC Fork 1, today the only ETC fee market, the
+    * base fee is pinned to 0, so the credit is a no-op and the vault need not be configured (ECIPs PR #592 rule 5:
     * "MUST NOT fail block production or validation because it is absent"). The TREASURY SAFETY throw fires only where a
     * base fee would otherwise be burned: a non-zero base fee and gas used on ETC with no treasury. Kept, though no
     * loadable ETC config reaches a non-zero base fee since slice 6 retired Olympia: it is ECIP-1111's never-burn rule,

@@ -5,9 +5,36 @@
 
 **Created**: 2026-12-05
 
-**Status**: Active (2026-12-05). Slice 1 (the block-or-timestamp activation type, schedule validation and fork id) is in review as #2216 (B-693); the user answered Q1–Q8 on 2026-12-05, so slices 2 and 3 (B-694, B-695) can start.
+**Status**: Active (2026-12-05). Slices 1–7 are merged and were promoted to `main` in 0.13.65 (#2236); slice 8 (EIP-8141) is #2235, open, waiting on spec 021 S4 (#2243) and then ported onto the new stack; the work blocked on other teams moved to spec 034 and spec 033 on 2026-12-06, so this spec closes in 0.14.0.
 
-**In flight**: `ccr-c5c8333d-ojfgx6` (spec, slice 1)
+**In flight**: #2235 (slice 8, `claude/slice8-eip8141-1796518060`)
+
+**Release**: 0.13.65 (slices 1–7, #2236); closure targeted for 0.14.0
+
+> **B-760 (2026-12-08, the user's decision on ECIPs discussion #593): the fork split below is superseded.** Bastion
+> is withdrawn for a co-authored bundle, and the three keys of this spec are retired (refused at load, naming their
+> replacement). ETC now has two forks after Spiral:
+>
+> - **ETC Fork 1** (`etc-fork-1-block-number` / `-timestamp`): this spec's Bastion EVM set, its Olympia Zero fee market
+>   (EIP-1559 with the base fee pinned to 0, EIP-3198) and EIP-7702. Transaction types 0, 1, 2 and 4.
+> - **ETC Fork 2** (`etc-fork-2-block-number` / `-timestamp`): EIP-7623 and EIP-7825, and later EIP-8141's ETC profile
+>   (adds type 6). Requires Fork 1. Type 3 is invalid at every ETC block.
+>
+> The zero base fee becomes a standalone ECIP; EIP-6122 is parked. Where the text below says Bastion or Olympia Zero,
+> read ETC Fork 1; where it says Frames, read ETC Fork 2. The ECIP drafts under `ecips/` are updated to this framing.
+> Nothing is scheduled on ETC or Mordor.
+
+**Moved out (2026-12-06, the user's decision)**: work that waits on other teams left this spec so that it can close when
+the work in its own hands lands.
+
+- To [spec 034](../034-etc-frames-activation/spec.md) (ETC Frames activation and other externally blocked items): T086
+  (ETC Frames: EIP-7623, 7825 and 7702, the ETC profile of EIP-8141, the header layout of Q7), T087 (Engine API windows),
+  T097 (core-geth differential), the ETC half of US3 and US4, SC-004's core-geth half, the FR-008 alias removal (B-702),
+  and B-722, B-726 and the ETC half of B-745. The Frames fork keys stay as they are: read and validated, with no rules
+  behind them.
+- To [spec 033](../033-bogota-devnet-3/spec.md) (bogota-devnet-3): T088 (mempool), with B-746; B-735 and B-744; earlier,
+  T085 and T090–T096 (Phase 9).
+- Stays here: slice 8 (T080–T084a, #2235) and the follow-ups B-733, B-741, B-740, B-748 and B-721 (tasks.md Phase 10).
 
 **Input**: Issue #2215, "ETC dev fork branches: Bastion + Olympia Zero, frames fork (Hegotá), Elysium", and the user's
 instruction of 2026-12-05: "prepare for the potential Bastion and Olympia Zero fork. We do not have dates yet; we need
@@ -65,6 +92,7 @@ made late without a code change.
   `tests-bogota-devnet@v3.0.0`, not devnet-2: slice 8 is written against the format devnet-3 introduces, not the
   signature-list format it retires. Slice 8 starts when v3.0.0 is released and devnet-3 is live.
 - Q7 → **defer to the Frames ECIP**: raise the header layout on ECIPs PR #592; slice 8's ETC header waits on it.
+  Moved to spec 034 (FR-004) on 2026-12-06 with the rest of ETC Frames.
 
 ### Questions as asked (2026-12-05)
 
@@ -148,13 +176,26 @@ ETH test vector.
 **Independent Test**: the existing Amsterdam suites stay green unchanged; a Frames-at-block devnet test runs the same
 gas vectors.
 
+The per-EIP flags this needs landed in slice 3 (T030–T034); the Frames overlay that sets them on ETC, and the
+Frames-at-block devnet test, moved to spec 034 (FR-003) on 2026-12-06.
+
 ### User Story 4 — Frame transactions (EIP-8141) on ETH Hegotá and the ETC Frames profile (Priority: P3)
 
-Type-0x06 transactions decode, validate, execute frame by frame (DEFAULT / VERIFY / SENDER, APPROVE and the
-0xb0–0xb5 opcodes, SECP256K1/P256/ARBITRARY signatures, default account code), produce the per-frame receipt, and are
-admitted to the mempool under the EIP's validation-prefix rules. On ETC the profile adds: empty
-`blob_versioned_hashes`, base fee 0. Work starts only after Hegotá's scope decision (ACDE, ~2026-12-17) and is pinned
-to an EIP-8141 commit.
+Type-0x06 transactions decode, validate, execute frame by frame, and produce the per-frame receipt. The frame modes
+are DEFAULT, VERIFY, SENDER and PROOF. The opcodes are `APPROVE` (0xaa) and `TXPARAM` … `HASCLAIM` (0xb0–0xb4,
+`HASCLAIM` at 0xb4), with `TXPARAM` 0x0B for state gas left. Signatures are proofs in leading PROOF frames, checked by
+the claim-only protocol verifiers `0x81a1`–`0x81a3` (secp256k1, P-256, leanSPHINCS) or by a contract verifier in the
+pure context; the earlier signature list (schemes ARBITRARY, SECP256K1, P256) and the opcodes `SIGPARAM` and
+`SIGDATACOPY` are gone. Default account code approves through `HASCLAIM`. This is EIP-8141 at EIPs `7188434f`
+(research.md § 3), pinned for slice 8 at PR-12714 `75fa26cc` (T080), the bogota-devnet-3 revision; slice 8 started on
+2026-12-06 against that pin (tasks.md Phase 8).
+
+The PROOF mode byte differs between sources: the EIP has PROOF = 3, while EELS `forks/bogota` at `95094cf` has
+`FrameMode.PROOF = Uint(4)` (research.md § 3). The EELS commit that `tests-bogota-devnet@v3.0.0` is filled from decides
+(spec 033, Assumptions; B-744).
+
+Mempool admission under the EIP's validation-prefix rules moved to spec 033 (T088) on 2026-12-06. The ETC profile
+(empty `blob_versioned_hashes`, base fee 0) moved to spec 034 (FR-002).
 
 ### Edge Cases
 
@@ -194,7 +235,8 @@ to an EIP-8141 commit.
   parent, BASEFEE returns 0, the treasury credit and its "OLYMPIA SAFETY" throw are removed from the Zero path.
 - **FR-008**: ETH London gets its own `london-block-number`; `olympia-block-number` stays readable on ETH-family chains
   as a deprecated alias for one release; hive's `fukuii.sh` switches key in the same change. A single
-  `isFeeMarketActive(number, timestamp)` seam answers "is 1559 on" for both families.
+  `isFeeMarketActive(number, timestamp)` seam answers "is 1559 on" for both families. Removing the alias (B-702) is
+  release-gated on hive and moved to spec 034 FR-007.
 - **FR-009**: The Amsterdam execution EIPs are reached through **per-EIP flags** on `EvmConfig` and per-EIP predicates
   on `BlockchainConfig` (ETH: the Amsterdam timestamp; ETC: the Frames activation), so ETC reuses the ETH
   implementation. A single chain-neutral `amsterdamEnabled` is not enough: it also switches on EIP-7954, EIP-7981 and
@@ -206,7 +248,8 @@ to an EIP-8141 commit.
 - **FR-012**: ETH gets `bogota-timestamp` (genesis `bogotaTime`: Hegotá is Bogotá on the execution layer plus Heze on the
   consensus layer) (ForkTimestamps, fork id at its activation-order slot, the EVM overlay,
   BlobSchedule inheritance, the stateless pool's latest-fork rules, eth_config) as one dormant change before any 8141
-  code (beacon § 1). Engine API version windows change only once execution-apis defines Hegotá's methods.
+  code (beacon § 1). Engine API version windows change only once execution-apis defines Hegotá's methods (moved to
+  spec 034 FR-006).
 - **FR-013**: Hegotá and EIP-8141 are cross-checked against the Ethereum clients that implement them before any of it
   is called compatible (user, 2026-12-05). Four layers, each a gate in `.github/gates.yml` once it runs in CI:
   (1) **fixtures** — `ethereum/execution-specs` `tests-bogota-devnet@<pinned>` blockchain and engine fixtures, as the
@@ -216,9 +259,10 @@ to an EIP-8141 commit.
   with every block's hash, state root and receipts root matching; (4) **differential RPC** — the same frame
   transactions sent to fukuii and to a reference client, comparing receipts (payer, per-frame status and gas), traces
   and gas used. The ETC Frames profile is cross-checked against core-geth on a shared Gorgoroth devnet once core-geth
-  implements it.
+  implements it. Layers 1–4 moved to spec 033 (FR-010 to FR-016); the core-geth comparison moved to spec 034 FR-005.
 - **FR-011**: EIP-8141 is implemented once, shared by ETH (`bogota-timestamp`) and ETC (Frames), against a pinned
-  EIP-8141 revision recorded in `research.md`.
+  EIP-8141 revision recorded in `research.md`. This spec builds it for ETH; switching it on at the ETC Frames
+  activation is spec 034 FR-002.
 
 ### Key Entities
 
@@ -231,11 +275,11 @@ to an EIP-8141 commit.
   intended change is ETC's and Mordor's `next` past Spiral (10^18 → none, Q1), which now equals core-geth's vectors.
 - **SC-002**: All five orderings × two activation kinds pass the Bastion/Zero matrix (slice 4).
 - **SC-003**: hive rpc-compat, graphql and the EEST suites do not move in either direction across slice 2.
-- **SC-005**: fukuii follows a `bogota-devnet` for 24 h with no block rejected and no state-root mismatch against the
-  other clients, and passes the pinned `tests-bogota-devnet` fixtures with no failures it cannot attribute to a
+- **SC-005** (moved to spec 033 SC-001 and SC-002): fukuii follows a `bogota-devnet` for 24 h with no block rejected
+  and no state-root mismatch against the other clients, and passes the pinned `tests-bogota-devnet` fixtures with no failures it cannot attribute to a
   fixture/client revision mismatch.
 - **SC-004**: A Gorgoroth devnet with Bastion and Zero at chosen activations mines and syncs between two fukuii nodes
-  (and core-geth once it has the forks).
+  (and core-geth once it has the forks). The fukuii half ran in T045; the core-geth half moved to spec 034 (SC-002).
 
 ## Assumptions
 

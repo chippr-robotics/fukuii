@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.jsonrpc
 
 import scala.collection.mutable
 
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -16,8 +17,8 @@ import com.chipprbots.ethereum.utils.NetworkType
   * eth_sendTransaction / eth_signTransaction / eth_fillTransaction fill in.
   *
   * core-geth runs the same package on ETC (its `eth/gasprice/gasprice.go` differs from geth master only in plumbing),
-  * so one oracle serves both chain families. Before a base fee exists (ETC/Mordor before Olympia Zero, ETH before
-  * London) a transaction's effective tip is its whole gas price, and the suggestion is the legacy gas price suggestion.
+  * so one oracle serves both chain families. Before a base fee exists (ETC/Mordor before ETC Fork 1, ETH before London)
+  * a transaction's effective tip is its whole gas price, and the suggestion is the legacy gas price suggestion.
   *
   * Algorithm, from the head down (never the genesis block):
   *   - each block gives the `SampleNumber` (3) lowest effective tips at its own base fee, skipping tips below
@@ -204,10 +205,11 @@ object GasPriceOracle:
 
   /** A transaction's effective tip at `baseFee` (go-ethereum `Transaction.EffectiveGasTip`): `min(tipCap, feeCap -
     * baseFee)` for fee-market transactions, `gasPrice - baseFee` for the others; with no base fee, the tip cap (the gas
-    * price of a legacy or access-list transaction).
+    * price of a legacy or access-list transaction). `blobBaseFee` is the block's, which a blob-carrying EIP-8141 frame
+    * transaction's price reads (as in `TransactionReceiptResponse`); 0 where no block is known.
     */
-  def effectiveTip(tx: Transaction, baseFee: Option[BigInt]): BigInt =
-    Transaction.effectiveGasPrice(tx, baseFee) - baseFee.getOrElse(BigInt(0))
+  def effectiveTip(tx: Transaction, baseFee: Option[BigInt], blobBaseFee: BigInt = BigInt(0)): BigInt =
+    Transaction.effectiveGasPrice(tx, baseFee, blobBaseFee) - baseFee.getOrElse(BigInt(0))
 
   /** go-ethereum `getBlockValues`: the `limit` lowest effective tips of `block` at its base fee, without tips below
     * `ignoreUnder` and transactions whose sender is the block's coinbase (or cannot be recovered).
@@ -216,9 +218,10 @@ object GasPriceOracle:
       blockchainConfig: BlockchainConfig
   ): Seq[BigInt] =
     val baseFee = block.header.baseFee
+    val blobBaseFee = BlobGasUtils.blobBaseFeeOf(block.header, blockchainConfig)
     val coinbase = block.header.beneficiary
     block.body.transactionList.iterator
-      .map(stx => (stx, effectiveTip(stx.tx, baseFee)))
+      .map(stx => (stx, effectiveTip(stx.tx, baseFee, blobBaseFee)))
       .toSeq
       .sortBy(_._2)
       .iterator

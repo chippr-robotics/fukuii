@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.ByteStringUtils.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 class CallOpFixture(val config: EvmConfig, val startState: MockWorldState):
@@ -192,7 +193,7 @@ class CallOpFixture(val config: EvmConfig, val startState: MockWorldState):
       inputData: ByteString = inputData,
       gas: BigInt = requiredGas + gasMargin,
       to: Address = extAddr,
-      value: UInt256 = initialBalance / 2,
+      value: UInt256 = initialBalance.div(2),
       inOffset: UInt256 = UInt256.Zero,
       inSize: UInt256 = inputData.size,
       outOffset: UInt256 = inputData.size,
@@ -208,12 +209,14 @@ class CallOpFixture(val config: EvmConfig, val startState: MockWorldState):
 
     private val paramsForDelegate = params.take(4) ++ params.drop(5)
 
-    private val stack = Stack.empty().push(if op == DELEGATECALL then paramsForDelegate else params)
-    private val mem = Memory.empty.store(UInt256.Zero, inputData)
+    private val stack = Stack.of((if op == DELEGATECALL then paramsForDelegate else params)*)
+    private val mem = Memory.empty.stored(UInt256.Zero, inputData)
 
     val baseStateIn: PS = ProgramState(vm, context, env).withStack(stack).withMemory(mem)
     val stateIn: PS = if toAlreadyAccessed then baseStateIn.addAccessedAddress(to) else baseStateIn
-    val stateOut: PS = op.execute(stateIn)
+    // Executed on a snapshot of the memory (spec 021 S4, T095): the buffer is changed in place, and `stateIn` must stay
+    // the pre-call state that the specs compute their expectations from.
+    val stateOut: PS = op.execute(stateIn.withMemory(stateIn.memory.snapshot()))
     val world: MockWorldState = stateOut.world
 
     val ownBalance: UInt256 = world.getBalance(env.ownerAddr)

@@ -11,6 +11,7 @@ import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.FailureOutcome
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.HashOutcome
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.Receipt
@@ -120,6 +121,7 @@ final class ChainLookups(
     case _: TransactionWithDynamicFee => "dynamic fee (type 2)"
     case _: BlobTransaction           => "blob (type 3)"
     case _: SetCodeTransaction        => "set code (type 4)"
+    case _: FrameTransaction          => "frame (type 6)"
 
   private def line(header: BlockHeader, stx: SignedTransaction, index: Int): TxLine =
     TxLine(

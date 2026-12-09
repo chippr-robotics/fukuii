@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.UInt256
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 import MockWorldState.*
 import Fixtures.blockchainConfig
@@ -194,15 +195,16 @@ class CreateOpcodeSpec extends AnyWordSpec with Matchers with ScalaCheckProperty
     val vm = new TestVM
     val env: ExecEnv = ExecEnv(context, ByteString.empty, ownerAddress)
 
-    val mem: Memory = Memory.empty.store(0, createCode)
+    val mem: Memory = Memory.empty.stored(0, createCode)
     val stack: Stack = opcode match
-      case CREATE  => Stack.empty().push(Seq[UInt256](createCode.size, 0, value))
-      case CREATE2 => Stack.empty().push(Seq[UInt256](salt, createCode.size, 0, value))
+      case CREATE  => Stack.of(Seq[UInt256](createCode.size, 0, value)*)
+      case CREATE2 => Stack.of(Seq[UInt256](salt, createCode.size, 0, value)*)
     val stateIn: PS = ProgramState(vm, context, env).withStack(stack).withMemory(mem)
-    val stateOut: PS = opcode.execute(stateIn)
+    // on a snapshot of the memory, so `stateIn` stays the pre-step state (spec 021 S4, T095)
+    val stateOut: PS = opcode.execute(stateIn.withMemory(stateIn.memory.snapshot()))
 
     val world = stateOut.world
-    val returnValue: UInt256 = stateOut.stack.pop()._1
+    val returnValue: UInt256 = stateOut.stack.peek(0)
 
   def commonBehaviour(opcode: CreateOp): Unit =
     def newAccountAddress(code: ByteString = fxt.createCode.code) = opcode match

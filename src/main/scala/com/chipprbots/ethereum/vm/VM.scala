@@ -100,6 +100,14 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       try
         val r =
           if !isValidCall(context) then invalidCallResult(context, Set.empty, Set.empty)
+          // EIP-8141 "Protocol Verifiers": a message call to a claim-only address halts exceptionally in the callee,
+          // whatever its code or balance; the callee consumes the forwarded gas and the value transfer is rolled back.
+          // Only a proof frame invokes a verifier, natively and never through here.
+          else if context.evmConfig.eip8141Enabled &&
+            context.recipientAddr.exists(com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers.contains)
+          then
+            invalidCallResult(context, Set.empty, Set.empty)
+              .copy(error = Some(FrameHalt("message call to a claim-only protocol verifier")), gasRemaining = 0)
           else
             val recipientAddr = context.recipientAddr.getOrElse(
               throw new IllegalArgumentException("Recipient address must be defined for message call")
@@ -124,7 +132,19 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
               else Nil
 
             if PrecompiledContracts.isDefinedAt(context1) then
-              val precompileResult = PrecompiledContracts.run(context1)
+              // Spec 021 S4, Rule M7: the precompile's output is always owned. Its input is a view of the caller's
+              // memory, and the identity precompile returns that input: left as is, RETURNDATA would alias the caller's
+              // buffer, and the caller's next write would change what RETURNDATACOPY reads; before Byzantium and
+              // Atlantis the CALL output write-back would copy the buffer into itself (M15 (a), forge-3). Copied here,
+              // for every precompile on every fork, so no precompile changes (NG-6); paid by each precompile's gas.
+              // A failure's `PreCompiledContractFail(input)` keeps the input VIEW on purpose (S4 review, N2): it is
+              // read only inside this call (`onCallExit`'s error text in the `finally` below), and the callers of
+              // `call` compare the error and drop it. Copying it would cost O(input) per failing call while a failure
+              // costs the precompile's constant gas: the per-call copy Rule M7 exists to prevent.
+              val ran = PrecompiledContracts.run(context1)
+              val precompileResult =
+                if ran.returnData.isEmpty then ran
+                else ran.copy(returnData = ByteString.fromArrayUnsafe(ran.returnData.toArray))
               if transferLogs.isEmpty then precompileResult
               else precompileResult.copy(logs = transferLogs ++ precompileResult.logs)
             else
@@ -167,6 +187,11 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       // The account's own code is read once: its delegation designator, if any, is both what redirects execution to
       // the target's code and the address the frame must warm (it used to be parsed from a second getCode).
       SetCodeTransaction.parseDelegation(code) match
+        // EIP-8141: a delegation to a protocol verifier resolves to empty code, as one to a precompile does.
+        case Some(target)
+            if config.eip8141Enabled && com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers
+              .contains(target) =>
+          (ByteString.empty, None, Some(target))
         case Some(target) =>
           val (targetCode, targetHash) = world.getCodeAndHash(target)
           (targetCode, targetHash, Some(target))
@@ -318,12 +343,17 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       case Some(opCode) =>
         tracer.foreach(_.onStepStart(opCode, state))
         state.env.tracer.foreach(_.onStepStart(opCode, state))
+        // Spec 021 S3 (contracts/word-stack.md §5): every copy of a frame's state shares its live stack, which
+        // `execute` changes in place, so a tracer's `prevState` carries a snapshot of the pre-step stack. Taken once,
+        // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
+        val traced = tracer.isDefined || state.env.tracer.isDefined
+        val before = if traced then state.withStack(state.stack.snapshot()) else state
         val newState = opCode.execute(state)
         // Per-opcode hook. VM-level `tracer` and the tracer carried in state.env.tracer
         // may both be set (VM ctor vs. per-context wiring); fire both so consumers wired
         // either way observe the step.
-        tracer.foreach(_.onStep(opCode, state, newState))
-        state.env.tracer.foreach(_.onStep(opCode, state, newState))
+        tracer.foreach(_.onStep(opCode, before, newState))
+        state.env.tracer.foreach(_.onStep(opCode, before, newState))
         import newState.*
         log.trace(
           "op={} pc={} depth={} gasUsed={} gas={} stack={}",
@@ -453,7 +483,10 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
         val stateCostFromGasLeft: BigInt = (codeDepositStateCost - result.stateGasReservoir).max(0)
 
         val maxCodeSizeExceeded = exceedsMaxContractSize(context, config, contractCode)
-        val codeStoreOutOfGas = result.gasRemaining < codeDepositExecutionCost + stateCostFromGasLeft
+        // EIP-8141: inside a frame transaction state gas comes from the frame's state pool only; a shortfall there is
+        // the same exceptional halt, and execution gas is never spent on it ("Frame gas pools").
+        val codeStoreOutOfGas = result.gasRemaining < codeDepositExecutionCost + stateCostFromGasLeft ||
+          (context.frameTx.isDefined && stateCostFromGasLeft > 0)
         // EIP-3541: Reject new contracts starting with 0xEF byte
         val startsWithEF = config.eip3541Enabled && contractCode.nonEmpty && contractCode.head == 0xef.toByte
 

@@ -52,7 +52,7 @@ class VmTracer extends ExecutionTracer:
       pc: Int,
       cost: BigInt,
       exUsed: BigInt,
-      exPush: Seq[BigInt],
+      exPush: Seq[UInt256], // immutable words, owned by the op
       exMem: Option[(BigInt, ByteString)], // (offset, data written)
       exStore: Option[(BigInt, BigInt)], // (key, value written)
       var sub: Option[JValue] = None
@@ -79,26 +79,31 @@ class VmTracer extends ExecutionTracer:
       val cost = prevState.gas - nextState.gas
       val exUsed = nextState.gas
 
-      val exPush: Seq[BigInt] =
-        if opCode.alpha > 0 then nextState.stack.toSeq.take(opCode.alpha).map(_.toBigInt)
+      val exPush: Seq[UInt256] =
+        // the top alpha words, or as many as there are (an error step's stack can be shorter), each an owned word
+        if opCode.alpha > 0 then List.tabulate(math.min(opCode.alpha, nextState.stack.size))(nextState.stack.peek)
         else Seq.empty
 
+      // The bytes the instruction wrote, from the live post-step buffer (ExecutionTracer memory rule 2) as an owned
+      // `copyOut`, since the frame is kept to getResult (spec 021 S4, RP-5 B3). The offset is the word's `toInt` and the
+      // end an Int sum, as before: after a halted MSTORE at 2^31 - 32 .. 2^31 - 1 or 2^256 - 1 the end overflows and
+      // nothing is read, and at 2^31 the bytes at 0 are (TracerMemoryGoldenSpec pins every one).
       val exMem: Option[(BigInt, ByteString)] = opCode match
         case MSTORE if prevState.stack.size >= 2 =>
-          val offset = prevState.stack.toSeq.head
-          val data = nextState.memory.load(offset, UInt256(32))._1
+          val offset = prevState.stack.peek(0)
+          val data = nextState.memory.copyOut(offset.toInt, UInt256.Size)
           Some((offset.toBigInt, data))
         case MSTORE8 if prevState.stack.size >= 2 =>
-          val offset = prevState.stack.toSeq.head
-          val data = nextState.memory.load(offset, UInt256(1))._1
+          val offset = prevState.stack.peek(0)
+          val data = nextState.memory.copyOut(offset.toInt, 1)
           Some((offset.toBigInt, data))
         case _ =>
           None
 
       val exStore: Option[(BigInt, BigInt)] = opCode match
         case SSTORE if prevState.stack.size >= 2 =>
-          val key = prevState.stack.toSeq(0).toBigInt
-          val v = prevState.stack.toSeq(1).toBigInt
+          val key = prevState.stack.peek(0).toBigInt
+          val v = prevState.stack.peek(1).toBigInt
           Some((key, v))
         case _ =>
           None
@@ -144,7 +149,8 @@ class VmTracer extends ExecutionTracer:
           ("data" -> encodeHexBytes(data)) ~ ("off" -> JInt(off.bigInteger))
         }
         .getOrElse(JNull: JValue)) ~
-        ("push" -> JArray(op.exPush.map(v => JString("0x" + v.toString(16))).toList)) ~
+        // A hex quantity per pushed word, as `"0x" + toBigInt.toString(16)` was (spec 021 S2, the trace goldens).
+        ("push" -> JArray(op.exPush.map(v => JString(v.toHexQuantity)).toList)) ~
         ("store" -> op.exStore
           .map { case (k, v) =>
             ("key" -> JString("0x" + k.toString(16))) ~ ("val" -> JString("0x" + v.toString(16)))

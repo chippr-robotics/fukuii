@@ -35,7 +35,8 @@ import com.chipprbots.ethereum.vm.PinHarness
   * side must be in range: `signum >= 0`, `bitLength <= 256`, and 32 bytes (forge S1).
   *
   * '''Named exclusions''' (R-12, nothing else is excluded):
-  *   - `<<`, `>>` and `sshift` are compared on shifts 0 to 255 only (E29, E30; D2);
+  *   - `<<`, `>>` and `sshift` above 255 are compared against the oracle wrapped with EIP-145's guard (E29, E30; D2,
+  *     RP-2), not against the raw oracle, which reads the shift through `toInt`;
   *   - `apply` of 33 or more bytes compares "both throw `IllegalArgumentException`" (C04, P04; D3);
   *   - `/` has no case (E06; D1). It is retired at T032.
   *
@@ -233,7 +234,7 @@ object UInt256DifferentialRows:
 
   val ShiftBoundaries: Seq[Int] = Seq(0, 1, 63, 64, 65, 127, 128, 129, 191, 192, 193, 254, 255)
 
-  /** Shift amounts 0..255 only: the named exclusion D2 (E29, E30). */
+  /** Shift amounts 0..255, where the members equal the raw oracle; above 255 see [[wideShiftGen]] (E29, E30). */
   val shiftGen: Gen[BigInt] =
     Gen.frequency(3 -> Gen.choose(0, 255), 1 -> Gen.oneOf(ShiftBoundaries)).map(BigInt(_))
 
@@ -357,8 +358,36 @@ object UInt256DifferentialRows:
   val ToSignedDecString: Op[BigInt] =
     unaryValue("toSignedDecString", wordGen)(x => str(x.toSignedDecString), x => str(x.toSignedDecString))
 
-  /** `toSign` is retired at S2 (T054); this operation goes with it. */
-  val ToSign: Op[BigInt] = unaryValue("toSign", wordGen)(x => big(x.toSign), x => big(x.toSign))
+  // ── S2's members (T044): each against the expression it replaces at its call site ─────────────────────────────
+
+  /** Words around the `Int` boundary and the limb boundaries, where a guard on 31 bits or on w0 alone goes wrong. */
+  private val intBoundaryGen: Gen[BigInt] =
+    for
+      k <- Gen.oneOf(pow2(31), pow2(32), pow2(63), pow2(64), pow2(128), pow2(192))
+      d <- Gen.choose(-64, 64)
+      low <- Gen.oneOf(BigInt(0), BigInt(4), pow2(31) - 1)
+    yield ((k + d) + (if k >= pow2(64) then low else BigInt(0))).mod(TwoPow256)
+
+  private val validIntGen: Gen[BigInt] = Gen.frequency(2 -> wordGen, 1 -> intBoundaryGen)
+
+  /** JUMP, JUMPI and BLOBHASH tested `toBigInt.isValidInt` (O04, O05). */
+  val IsValidInt: Op[BigInt] =
+    unaryValue("isValidInt", validIntGen)(x => bool(x.isValidInt), x => bool(x.toBigInt.isValidInt))
+
+  /** The sign bit: SAR's `toSign < 0` before S1, `w3 < 0` from S1 (E28). */
+  val IsNegative: Op[BigInt] =
+    unaryValue("isNegative", wordGen)(x => bool(x.isNegative), x => bool(x.toBigInt.testBit(255)))
+
+  /** CLZ's `256 - toBigInt.bitLength` (E31, L02). */
+  val NumberOfLeadingZeros: Op[BigInt] = unaryValue("numberOfLeadingZeros", wordGen)(
+    x => int(x.numberOfLeadingZeros),
+    x => int(256 - x.toBigInt.bitLength)
+  )
+
+  /** The structLog stack's and vmTrace push's `"0x" + toBigInt.toString(16)` (beacon, RP-3). */
+  val ToHexQuantity: Op[BigInt] =
+    unaryValue("toHexQuantity", wordGen)(x => str(x.toHexQuantity), x => str("0x" + x.toBigInt.toString(16)))
+
   val HashCode: Op[BigInt] = unaryValue("hashCode", wordGen)(x => int(x.hashCode), x => int(x.hashCode))
 
   val ApplyBigInt: Op[BigInt] =
@@ -473,7 +502,10 @@ object UInt256DifferentialRows:
     ToStringOp,
     ToDecString,
     ToSignedDecString,
-    ToSign,
+    IsValidInt,
+    IsNegative,
+    NumberOfLeadingZeros,
+    ToHexQuantity,
     HashCode,
     RoundTrip,
     ApplyBigInt,
@@ -520,8 +552,8 @@ object UInt256DifferentialRows:
     else if sar && a.testBit(255) then w(MaxWord)
     else w(0)
 
-  /** `<<`, `>>` and `sshift` on [[wideShiftGen]] against the EIP-145-guarded oracle. E29 and E30 leave `Exclusions`
-    * when these go green.
+  /** `<<`, `>>` and `sshift` on [[wideShiftGen]] against the EIP-145-guarded oracle: E29 and E30, no longer exclusions
+    * (R-12, RP-2).
     */
   val ShlWide: Op[(BigInt, BigInt)] =
     Op("<< (EIP-145 guarded, full-word shifts)", Gen.zip(wordGen, wideShiftGen), hex2)(
@@ -539,21 +571,24 @@ object UInt256DifferentialRows:
       { case (a, s) => guarded(a, s, sar = true)(o(a).sshift(o(s))) }
     )
 
-  /** The member wide-shift comparisons. RED on the `BigInt` type by construction: today's members read the shift
-    * through `toInt` (the low 31 bits) with no ≥ 256 guard, so above 255 they return the value unchanged, shift by the
-    * low bits, or throw. Only the opcodes (`ShiftingOp`, `SAR`) guard today, and F08 pins them green. The suites run
-    * these inside `pendingUntilFixed`, in tests whose names say "pending until T035"; T035 removes the wrappers and E29
-    * and E30 from `Exclusions` in the same commit (tasks.md, RP-2 additions).
+  /** The member wide-shift comparisons. They were red on the `BigInt` type by construction: its members read the shift
+    * through `toInt` (the low 31 bits) with no ≥ 256 guard, so above 255 they returned the value unchanged, shifted by
+    * the low bits, or threw. The limb type's members guard with the opcodes' predicate (D2,
+    * `UInt256Kernels.isWideShift`), and T035 lifted the `pendingUntilFixed` wrappers and E29 and E30 from `Exclusions`
+    * together (tasks.md, RP-2 additions).
     */
   val memberWideShiftOps: Seq[Op[(BigInt, BigInt)]] = Seq(ShlWide, ShrWide, SarWide)
 
   /** L10's member half (beacon, RP-2), per member: the shift set on non-negative and negative values, against EIP-145's
-    * literal results (`Zero`, or `MaxValue` for `sshift` of a negative value). Pending until T035, as above.
+    * literal results (`Zero`, or `MaxValue` for `sshift` of a negative value). The differential side is the
+    * EIP-145-guarded oracle ([[ShlWide]], [[ShrWide]], [[SarWide]]; data-model §4): every shift here is at least 256,
+    * where the raw oracle reads the shift through `toInt` and can never give EIP-145's result (E29, E30). Keyed by the
+    * member's name.
     */
   lazy val l10MemberRows: Seq[(String, Seq[Row])] =
     val values = Seq(BigInt(0), BigInt(1), x0, pow2(255) - 1, pow2(255), neg(x0), MaxWord)
-    Seq(Shl -> false, Shr -> false, Sar -> true).map { (op, sar) =>
-      op.name -> (for
+    Seq((Shl.name, ShlWide, false), (Shr.name, ShrWide, false), (Sar.name, SarWide, true)).map { (name, op, sar) =>
+      name -> (for
         s <- WideShifts
         v <- values
       yield row("L10", op, (v, s), if sar && v.testBit(255) then w(MaxWord) else w(0)))
@@ -578,10 +613,10 @@ object UInt256DifferentialRows:
     *
     * @param stopAtFirstFailure
     *   when true, every chunk stops once any chunk has failed, and `cases` counts what ran. A run with no failure runs
-    *   every case, so a green result means the same either way. Only the member wide-shift comparisons use it (pending
-    *   until T035): on the `BigInt` type an unguarded `<<` or `sshift` by a full-word shift turns into a `BigInteger`
-    *   shift of up to 2^31 bits (about 256 MB per case), so running all their cases to report pending is not
-    *   affordable.
+    *   every case, so a green result means the same either way. It was used by the member wide-shift comparisons while
+    *   they were pending (until T035): on the `BigInt` type an unguarded `<<` or `sshift` by a full-word shift turns
+    *   into a `BigInteger` shift of up to 2^31 bits (about 256 MB per case). No suite uses it now; it stays for a
+    *   comparison that can be that expensive when it fails.
     */
   def runOp[A](op: Op[A], cases: Long, stopAtFirstFailure: Boolean = false): RunResult =
     op.domain match
@@ -641,7 +676,7 @@ object UInt256DifferentialRows:
   private def smodModel(a: BigInt, b: BigInt): BigInt =
     if b == 0 then 0 else signed(toSigned(a) % toSigned(b).abs) // `%`: the sign follows the dividend
 
-  // E01–E35 (GT-1 part A §5; E06, E29 and E30 are the named exclusions)
+  // E01–E35 (GT-1 part A §5; E06 is the named exclusion; E29 and E30 use the EIP-145-guarded oracle)
   private val eRows: Seq[Row] = Seq(
     row("E01", Add, (MaxWord, BigInt(1)), w(0)),
     row("E02", Sub, (BigInt(0), BigInt(1)), w(MaxWord)),
@@ -732,8 +767,18 @@ object UInt256DifferentialRows:
     row("E28", Sar, (MinSigned, BigInt(255)), w(MaxWord)),
     row("E28", Sar, (MinSigned, BigInt(254)), w(signed(-2))),
     row("E28", Sar, (MaxSigned, BigInt(254)), w(1)),
-    // E31 has no UInt256 member until S2 (`numberOfLeadingZeros`, T044, adds its member rows), so it is pinned here
-    // at the opcode, on ETH Osaka and ETC Bastion: 256 - bitLength, across the limb boundaries.
+    // E29, E30 (D2): the shift members above 255 take EIP-145's results, against the guarded oracle (R-12, RP-2). GT-1
+    // part A's cases, where the BigInt type returned x, 2x, x >> 1, or threw, and x · 2 for sshift(2^32 - 1).
+    row("E29", ShlWide, (x0, pow2(31)), w(0)),
+    row("E29", ShlWide, (x0, pow2(31) + 1), w(0)),
+    row("E29", ShrWide, (x0, pow2(31) + 1), w(0)),
+    row("E29", ShlWide, (x0, pow2(31) - 1), w(0)),
+    row("E30", SarWide, (x0, pow2(32) - 1), w(0)),
+    row("E30", SarWide, (x0, pow2(31)), w(0)),
+    row("E30", SarWide, (neg(x0), pow2(32) - 1), w(MaxWord)),
+    row("E30", SarWide, (neg(x0), pow2(31)), w(MaxWord)),
+    // E31 at the opcode, on ETH Osaka and ETC Bastion: 256 - bitLength, across the limb boundaries. The member,
+    // `numberOfLeadingZeros` (S2), has its own E31 rows in `s2MemberRows`.
     custom("E31", "CLZ (EIP-7939) across the limb boundaries") {
       val vectors = Seq(
         BigInt(0) -> 256,
@@ -741,7 +786,10 @@ object UInt256DifferentialRows:
         pow2(63) -> 192,
         (pow2(64) - 1) -> 192,
         pow2(64) -> 191,
+        (pow2(64) + 1) -> 191, // RP-3 (beacon)
+        (pow2(128) - 1) -> 128, // RP-3
         pow2(128) -> 127,
+        (pow2(192) - 1) -> 64, // RP-3
         pow2(192) -> 63,
         pow2(255) -> 0,
         MaxWord -> 0
@@ -774,7 +822,44 @@ object UInt256DifferentialRows:
     row("E34", Neg, pow2(255), w(pow2(255))),
     row("E35", Le, (pow2(255), MaxSigned), bool(false)),
     row("E35", Gt, (pow2(255), BigInt(0)), bool(true))
-  )
+  ) ++ s2MemberRows
+
+  /** S2's member rows (T044; RP-3). E31: `numberOfLeadingZeros` across the limb boundaries (beacon). E28: `isNegative`
+    * is bit 255 (beacon). O04 and O05: `isValidInt` is below 2^31, with every limb above w0 tested (beacon). C08:
+    * `toHexQuantity` is `"0x" + toString(16)`, inner limbs padded to 16 digits (beacon).
+    */
+  private def s2MemberRows: Seq[Row] =
+    Seq(
+      BigInt(0) -> 256,
+      BigInt(1) -> 255,
+      pow2(63) -> 192,
+      (pow2(64) - 1) -> 192,
+      pow2(64) -> 191,
+      (pow2(64) + 1) -> 191,
+      (pow2(128) - 1) -> 128,
+      pow2(128) -> 127,
+      (pow2(192) - 1) -> 64,
+      pow2(192) -> 63,
+      pow2(255) -> 0,
+      MaxWord -> 0
+    ).map((x, n) => row("E31", NumberOfLeadingZeros, x, int(n))) ++
+      Seq(BigInt(0), pow2(63), pow2(191), pow2(255) - 1).map(x => row("E28", IsNegative, x, bool(false))) ++
+      Seq(pow2(255), MaxWord).map(x => row("E28", IsNegative, x, bool(true))) ++
+      Seq(BigInt(0), BigInt(4), pow2(31) - 1).map(x => row("O04", IsValidInt, x, bool(true))) ++
+      Seq(pow2(31), pow2(31) + 4, pow2(32) + 4, pow2(63) + 4, pow2(64) + 4, pow2(128) + 4, pow2(192) + 4, MaxWord)
+        .map(x => row("O04", IsValidInt, x, bool(false))) ++
+      Seq(pow2(63), pow2(128), pow2(192), pow2(255)).map(x => row("O05", IsValidInt, x, bool(false))) ++
+      Seq(
+        BigInt(0) -> "0x0",
+        BigInt(0xa) -> "0xa",
+        pow2(64) -> ("0x1" + "0" * 16),
+        (pow2(64) + 0xff) -> ("0x1" + "0" * 14 + "ff"),
+        (pow2(128) + 1) -> ("0x1" + "0" * 31 + "1"),
+        pow2(192) -> ("0x1" + "0" * 48),
+        pow2(255) -> ("0x8" + "0" * 63),
+        (pow2(192) + (BigInt("00ff00ff00ff00ff", 16) << 128) + 0xf) -> ("0x100ff00ff00ff00ff" + "0" * 31 + "f"),
+        MaxWord -> ("0x" + "f" * 64)
+      ).map((x, h) => row("C08", ToHexQuantity, x, str(h)))
 
   // C01–C12 (GT-1 part A §5; C10 is E22)
   private val cRows: Seq[Row] = Seq(
@@ -893,7 +978,7 @@ object UInt256DifferentialRows:
       val configs = Seq("ETH Osaka" -> PinHarness.ethOsaka._1, "ETC Spiral" -> EtcForkMatrix.Spiral.evmConfig)
       val fails = for
         (chain, config) <- configs
-        got = config.calcMemCost(0, MaxWord, 1)
+        got = config.calcMemCost(0, UInt256.MaxValue, UInt256.One) // S2: calcMemCost takes words (T048)
         if got != pow2(255) - 1
       yield s"$chain: calcMemCost(0, 2^256 - 1, 1) = $got"
       Option.when(fails.nonEmpty)(fails.mkString("; "))
@@ -1056,7 +1141,11 @@ object UInt256DifferentialRows:
   yield r) ++ (for
     k <- 1 to 3
     n <- Seq(pow2(64 * k) - 1, pow2(64 * k), pow2(64 * k) + 1)
-  yield row("L02", ByteSize, n, int((n.bitLength + 7) / 8))) ++ Seq(
+    r <- Seq(
+      row("L02", ByteSize, n, int((n.bitLength + 7) / 8)),
+      row("L02", NumberOfLeadingZeros, n, int(256 - n.bitLength)) // T044
+    )
+  yield r) ++ Seq(
     row("L03", Add, (pow2(64) - 1, BigInt(1)), w(pow2(64))),
     row("L03", Add, (pow2(128) - 1, BigInt(1)), w(pow2(128))),
     row("L03", Add, (pow2(192) - 1, BigInt(1)), w(pow2(192))),
@@ -1183,7 +1272,5 @@ object UInt256DifferentialRows:
 
   /** The named exclusions, documented (R-12). They have no case. */
   val Exclusions: Seq[(String, String)] = Seq(
-    "E06" -> "`/` (D1): retired at T032; no case",
-    "E29" -> "`<<` and `>>` with a shift above 255 (D2): compared on 0..255 only",
-    "E30" -> "`sshift` with a shift above 255 (D2): compared on 0..255 only"
+    "E06" -> "`/` (D1): retired at T032; no case"
   )

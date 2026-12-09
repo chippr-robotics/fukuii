@@ -20,7 +20,7 @@ import com.chipprbots.ethereum.console.panels.Rows.*
   *
   * It exists only where the probe read the mining metrics (`LocalSample.mining`), which `StdNode` does on an ETC node:
   * an ETH node has no mining panel. It reads the snapshot alone, as every panel does, and it has nothing of a fee
-  * market, a treasury or a base fee: Olympia Zero (spec 032) is scheduled on no shipped chain, and pins the base fee to
+  * market, a treasury or a base fee: ETC Fork 1 (spec 032) is scheduled on no shipped chain, and pins the base fee to
   * 0.
   *
   * The DAG's epoch is the ECIP-1099 epoch (a block's number over 60,000 after Thanos), not the 30,000-block number

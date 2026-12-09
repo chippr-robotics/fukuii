@@ -13,8 +13,8 @@ import com.chipprbots.ethereum.utils.ForkTimestamps
   * The 3-arg forBlock overload applies Shanghai/Cancun/Prague/Osaka overrides on top of the block-based config. This
   * spec guards against regressions in that dispatch, including CLZ (0x1e, EIP-7939) which has no other unit test.
   *
-  * ETC chain sanity: Bastion + Olympia Zero (EtcBastionZeroOpCodes, the retired Olympia table) — no
-  * BLOBHASH/BLOBBASEFEE (ETH-only EIPs), CLZ present per ECIP-1121.
+  * ETC chain sanity: Bastion + Olympia Zero (EtcFork1OpCodes, the retired Olympia table) — no BLOBHASH/BLOBBASEFEE
+  * (ETH-only EIPs), CLZ present per ECIP-1121.
   */
 class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
 
@@ -37,7 +37,7 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
 
   private def evmAt(ts: Long): EvmConfig = EvmConfig.forBlock(0, Timestamp(ts), baseEthConfig)
 
-  private val configEtcBastionZero: EvmConfig = Fixtures.bastionZeroConfig
+  private val configEtcBastionZero: EvmConfig = Fixtures.etcFork1Config
 
   "EvmConfig.forBlock timestamp dispatch" when {
 
@@ -96,13 +96,28 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
       )
       def at(ts: Long): EvmConfig = EvmConfig.forBlock(0, Timestamp(ts), withBogota)
 
-      "apply Amsterdam's opcodes, fee schedule and gas model, unchanged" taggedAs (UnitTest, ConsensusTest) in {
+      "apply Amsterdam's opcodes, fee schedule and gas model, plus EIP-8141 alone" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in {
         val bogota = at(BogotaTs)
         val amsterdam = at(BogotaTs - 1)
         bogota.amsterdamEnabled shouldBe true
         bogota.feeSchedule shouldBe a[FeeSchedule.AmsterdamFeeSchedule]
-        bogota.opCodeList shouldBe EvmConfig.AmsterdamOpCodes
-        bogota.copy(feeSchedule = amsterdam.feeSchedule) shouldBe amsterdam
+        // Amsterdam's table plus exactly EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4).
+        bogota.opCodeList shouldBe EvmConfig.BogotaOpCodes
+        bogota.opCodeList.opCodes.diff(EvmConfig.AmsterdamOpCodes.opCodes).map(_.code & 0xff).sorted shouldBe
+          List(0xaa, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4)
+        EvmConfig.AmsterdamOpCodes.opCodes.diff(bogota.opCodeList.opCodes) shouldBe empty
+        bogota.eip8141Enabled shouldBe true
+        amsterdam.eip8141Enabled shouldBe false
+        // Spec 033's seams stay off at Bogotá.
+        (bogota.eip7906Enabled, bogota.eip8151Enabled, bogota.eip8250Enabled) shouldBe (false, false, false)
+        bogota.copy(
+          feeSchedule = amsterdam.feeSchedule,
+          eip8141Enabled = false,
+          opCodeList = EvmConfig.AmsterdamOpCodes
+        ) shouldBe amsterdam
       }
 
       "leave every earlier timestamp on its own rules" taggedAs (UnitTest, ConsensusTest) in {

@@ -130,7 +130,7 @@ class PrecompileTransientStorageSpec extends AnyFlatSpec with Matchers with Amst
     result.error shouldBe Some(InvalidOpCode(TSTORE.code))
   }
 
-  // ── ETC: block forks (EtcBastionZeroOpCodes carries TLOAD/TSTORE; Spiral does not) ─────────────────────────────────
+  // ── ETC: block forks (EtcFork1OpCodes carries TLOAD/TSTORE; Spiral does not) ─────────────────────────────────
 
   private def runEtc(
       config: EvmConfig,
@@ -167,7 +167,7 @@ class PrecompileTransientStorageSpec extends AnyFlatSpec with Matchers with Amst
     OlympiaTest
   ) in {
     val result = runEtc(
-      Fixtures.bastionConfig,
+      Fixtures.etcFork1Config,
       Fixtures.PostSpiralBlockNumber,
       probe(PrecompiledContracts.IdAddr)
     )
@@ -210,7 +210,7 @@ class PrecompileTransientStorageSpec extends AnyFlatSpec with Matchers with Amst
       callDepth = 1,
       world = world,
       initialAddressesToDelete = Set(),
-      evmConfig = Fixtures.bastionConfig,
+      evmConfig = Fixtures.etcFork1Config,
       originalWorld = world,
       warmAddresses = Set.empty,
       warmStorage = Set.empty,

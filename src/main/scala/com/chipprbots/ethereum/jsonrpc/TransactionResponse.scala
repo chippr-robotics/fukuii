@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.jsonrpc
 
 import org.apache.pekko.util.ByteString
 
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -42,7 +43,11 @@ final case class TransactionResponse(
     v: Option[BigInt],
     r: Option[BigInt],
     s: Option[BigInt],
-    blockTimestamp: Option[BigInt]
+    blockTimestamp: Option[BigInt],
+    // EIP-8141 frame transaction (type 0x06) only; all None for the other types.
+    maxFee: Option[BigInt],
+    nonceKeys: Option[Seq[BigInt]],
+    frames: Option[Seq[Frame]]
 ) extends BaseTransactionResponse
 
 final case class TransactionData(
@@ -72,7 +77,7 @@ object TransactionResponse:
       stx.tx match
         case _: LegacyTransaction =>
           // EIP-155: extract chainId from v value for replay-protected legacy txs
-          val legacyChainId = if stx.signature.v > 35 then Some((stx.signature.v - 35) / 2) else None
+          val legacyChainId = stx.ecdsaSignature.map(_.v).filter(_ > 35).map(v => (v - 35) / 2)
           (BigInt(0), legacyChainId, None, None, None, None, None, None)
         case tx: TransactionWithAccessList =>
           (BigInt(1), Some(tx.chainId), None, None, Some(encodeAccessList(tx.accessList)), None, None, None)
@@ -109,14 +114,33 @@ object TransactionResponse:
             None,
             Some(encodeAuthorizationList(tx.authorizationList))
           )
+        case tx: FrameTransaction =>
+          // EIP-8141: `maxFeePerGas` carries `max_fee` (the budget, kept as before); the frames and `maxFee` are added
+          // below; the sender is `from` (execution-apis PR-907).
+          (
+            BigInt(6),
+            Some(tx.chainId),
+            Some(tx.maxFee),
+            Some(tx.maxPriorityFeePerGas),
+            None,
+            None,
+            Option.when(tx.blobVersionedHashes.nonEmpty)(tx.blobVersionedHashes.map(_.value)),
+            None
+          )
+
+    val frameTx = stx.tx match
+      case ft: FrameTransaction => Some(ft)
+      case _                    => None
 
     // A mined tx reports the price it paid: min(maxFeePerGas, baseFee + tip) for the fee-market types. A pending tx has
     // paid nothing yet, so it reports its fee cap (maxFeePerGas; gasPrice for legacy and access-list txs), as
     // go-ethereum's newRPCTransaction does. Before this, a pending typed tx reported min(maxFee, 0 + tip) = its tip.
-    // A block without a base fee (pre-London/pre-Olympia Zero) cannot carry a fee-market tx; it falls back to the fee cap.
-    val effectiveGasPrice = blockHeader.flatMap(_.baseFee) match
-      case Some(baseFee) => Transaction.effectiveGasPrice(stx.tx, Some(baseFee))
-      case None          => stx.tx.gasPrice.value
+    // A block without a base fee (pre-London/pre-ETC Fork 1) cannot carry a fee-market tx; it falls back to the fee cap.
+    // A blob-carrying frame transaction's GASPRICE (EIP-8141) reads the block's blob base fee, as in the receipt.
+    val effectiveGasPrice = blockHeader.flatMap(h => h.baseFee.map(h -> _)) match
+      case Some((header, baseFee)) =>
+        Transaction.effectiveGasPrice(stx.tx, Some(baseFee), BlobGasUtils.blobBaseFeeOf(header, blockchainConfig))
+      case None => stx.tx.gasPrice.value
 
     TransactionResponse(
       hash = stx.hash.value,
@@ -139,12 +163,18 @@ object TransactionResponse:
       blobVersionedHashes = txBlobHashes,
       authorizationList = txAuthList,
       // yParity only for typed transactions (type >= 1), not legacy
-      yParity = if txType > 0 then Some(stx.signature.v) else None,
-      v = Some(stx.signature.v),
-      r = Some(stx.signature.r),
-      s = Some(stx.signature.s),
+      yParity = stx.ecdsaSignature.filter(_ => txType > 0).map(_.v),
+      v = stx.ecdsaSignature.map(_.v),
+      r = stx.ecdsaSignature.map(_.r),
+      s = stx.ecdsaSignature.map(_.s),
       // uint64 bit pattern -> unsigned BigInt; see BlockResponse.scala for the sign-extension bug this avoids.
-      blockTimestamp = blockHeader.map(h => h.unixTimestamp.toUnsignedBigInt)
+      blockTimestamp = blockHeader.map(h => h.unixTimestamp.toUnsignedBigInt),
+      maxFee = frameTx.map(_.maxFee),
+      nonceKeys = frameTx.flatMap(_.frameNonce match
+        case FrameNonce.Keyed(keys, _) => Some(keys)
+        case _                         => None
+      ),
+      frames = frameTx.map(_.frames)
     )
 
   private def encodeAccessList(accessList: List[AccessListItem]): Seq[Map[String, Any]] =

@@ -28,7 +28,6 @@ import com.chipprbots.ethereum.network.NodeAllowlist
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.EtcForkSchedule
-import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.ForkBlockNumbers
 import com.chipprbots.ethereum.utils.Hex
 import com.chipprbots.ethereum.utils.Logger
@@ -285,9 +284,8 @@ class AdminService(
     * conditional logic. Forks set to Long.MaxValue (not scheduled) are excluded by the <= blockNumber filter. Mirrors
     * Besu's protocolSchedule.getByBlockHeader().getHardforkId() intent.
     *
-    * The ETC forks after Spiral (spec 032: Bastion, Olympia Zero) activate by block or by timestamp, so they are tested
-    * against the head header's number and timestamp; the later of the two active wins, Olympia Zero where they share an
-    * activation. Frames has no rules yet and is not named.
+    * The ETC forks after Spiral (ETC Fork 1, ETC Fork 2; spec 032, B-760) activate by block or by timestamp, so they
+    * are tested against the head header's number and timestamp ([[EtcForkSchedule.isFork2Active]] requires Fork 1).
     */
   private def activeForkName(
       blockNumber: BigInt,
@@ -295,15 +293,9 @@ class AdminService(
       forks: ForkBlockNumbers,
       schedule: EtcForkSchedule
   ): String =
-    val afterSpiral = List("Olympia Zero" -> schedule.olympiaZero, "Bastion" -> schedule.bastion).collect {
-      case (name, Some(activation)) if activation.isActive(blockNumber, timestamp) => name -> activation
-    }
-    // Both active: the one that activated later, by block or by time; Zero on a tie (listed first, `maxBy` keeps the
-    // first maximum). A block activation precedes a timestamp one (EIP-6122 folds block forks first).
-    def rank(a: ForkActivation): (Int, BigInt) = a match
-      case ForkActivation.AtBlock(n)     => (0, n)
-      case ForkActivation.AtTimestamp(t) => (1, BigInt(java.lang.Long.toUnsignedString(t)))
-    afterSpiral.maxByOption((_, a) => rank(a)).map(_._1).getOrElse(ladderForkName(blockNumber, forks))
+    if schedule.isFork2Active(blockNumber, timestamp) then "ETC Fork 2"
+    else if schedule.isFork1Active(blockNumber, timestamp) then "ETC Fork 1"
+    else ladderForkName(blockNumber, forks)
 
   private def ladderForkName(blockNumber: BigInt, forks: ForkBlockNumbers): String =
     List(

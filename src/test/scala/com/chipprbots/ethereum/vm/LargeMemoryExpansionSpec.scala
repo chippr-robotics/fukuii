@@ -10,6 +10,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 
 /** A paid-for gigabyte-scale memory expansion must execute, not exhaust the heap.
   *
@@ -27,7 +28,7 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
   private def stateWith(stack: Seq[UInt256]): MockWorldState.PS =
     Generators
       .getProgramStateGen(
-        stackGen = Gen.const(Stack.empty().push(stack)),
+        stackGen = Gen.const(Stack.of(stack*)),
         memGen = Gen.const(Memory.empty),
         evmConfig = EvmConfig.FrontierConfigBuilder(Fixtures.blockchainConfig)
       )
@@ -41,7 +42,7 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
     val out = SHA3.execute(stateWith(Seq(size, offset))) // pop(2) yields (offset, size): offset on top
 
     out.error shouldBe None
-    out.stack.pop()._1 shouldBe UInt256(
+    out.stack.peek(0) shouldBe UInt256(
       ByteString(Hex.decode("53fc3f66dc406bad05fbcb05d111b27a10730520cd6d80920c77101f2c883f6d"))
     )
     out.memory.size shouldBe (offset + size).toInt
@@ -50,21 +51,26 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
   test("SHA3 over a partly written region hashes the written bytes followed by the zero tail", UnitTest, VMTest) {
     val written = ByteString((1 to 100).map(_.toByte).toArray)
     val base = stateWith(Seq(UInt256(300), UInt256(10)))
-    val in = base.withMemory(Memory.empty.store(UInt256(0), written))
+    val in = base.withMemory(Memory.empty.stored(UInt256(0), written))
     val out = SHA3.execute(in)
 
     val expected = kec256((written ++ ByteString(new Array[Byte](210))).drop(10).take(300).toArray)
-    out.stack.pop()._1 shouldBe UInt256(expected)
+    out.stack.peek(0) shouldBe UInt256(expected)
     out.memory.size shouldBe 310
-    out.memory.load(UInt256(0), UInt256(310))._1 shouldBe written ++ ByteString(new Array[Byte](210))
+    out.memory.copyOut(0, 310) shouldBe written ++ ByteString(new Array[Byte](210))
   }
 
   test("expansion without a write (CALL output region) does not allocate the region", UnitTest, VMTest) {
-    val big = UInt256(BigInt(1500000000))
-    val expanded = Memory.empty.expand(UInt256(0), big)
-    expanded.size shouldBe big.toInt
-    expanded.load(big - UInt256(32))._1 shouldBe UInt256.Zero
-    expanded shouldBe Memory.empty.store(UInt256(0), ByteString.empty).expand(UInt256(0), big)
+    val big = 1500000000
+    val expanded = Memory.empty
+    expanded.expand(big)
+    expanded.size shouldBe big
+    expanded.copyOut(big - 32, 32) shouldBe ByteString(new Array[Byte](32))
+    expanded.capacity shouldBe 0 // no buffer: nothing was written
+    val other = Memory.empty
+    other.write(0, ByteString.empty)
+    other.expand(big)
+    expanded shouldBe other
   }
 
   // Bytes allocated by this thread (HotSpot); deterministic, unlike heap occupancy.
@@ -80,19 +86,27 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
   test("loading an unwritten region (a CALL's input) does not allocate the region", UnitTest, VMTest) {
     // ethereum/tests static_Call1MB1024Calldepth: every level of a ~550-deep STATICCALL recursion loads 1,000,000
     // never-written bytes as its callee's input, and each input stays live while the callee runs.
-    val size = UInt256(64 * 1024 * 1024)
-    val memory = Memory.empty.store(UInt256(0), UInt256(1)).expand(UInt256(0), size)
-    memory.load(UInt256(0), size) // warm-up: class loading and the shared zero page are not the region
+    // Since S4 the input is a view of the caller's buffer (Rule M7); an owned copyOut of the same region (an escape)
+    // also leaves the unwritten tail as zero-page views.
+    val size = 64 * 1024 * 1024
+    val memory = MemoryTestOps.memoryOf(UInt256(1).bytes)
+    memory.expand(size)
+    memory.view(0, size) // warm-up: class loading and the shared zero page are not the region
+    memory.copyOut(0, size)
     var loaded = ByteString.empty
-    val allocated = allocatedBy { loaded = memory.load(UInt256(0), size)._1 }
-    loaded.length shouldBe size.toInt
-    allocated should be < 1024L * 1024
+    val viewed = allocatedBy { loaded = memory.view(0, size) }
+    loaded.length shouldBe size
+    viewed should be < 1024L * 1024
+    val copied = allocatedBy { loaded = memory.copyOut(0, size) }
+    loaded.length shouldBe size
+    copied should be < 1024L * 1024
   }
 
   test("a load returns the stored bytes followed by zeros, across zero-page boundaries", UnitTest, VMTest) {
     val page = 1 << 20
     val written = ByteString((1 to 100).map(_.toByte).toArray)
-    val memory = Memory.empty.store(UInt256(50), written) // stored: [0, 150)
+    val memory = Memory.empty
+    memory.write(50, written) // stored: [0, 150)
     val eager = ByteString(new Array[Byte](50)) ++ written
     def expected(offset: Int, size: Int): ByteString =
       val stored = eager.slice(offset, offset + size)
@@ -102,11 +116,12 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
       offset <- Seq(0, 49, 50, 149, 150, 151, page - 1, page, page + 1)
       size <- Seq(0, 1, 31, 32, 100, 101, page - 150, page - 1, page, page + 1, 2 * page + 7)
     do
-      val (bytes, after) = memory.load(UInt256(offset), UInt256(size))
+      val bytes = memory.copyOut(offset, size)
       withClue(s"offset=$offset size=$size: ") {
         bytes shouldBe expected(offset, size)
         bytes.toArray.toSeq shouldBe expected(offset, size).toArray.toSeq
-        after.size shouldBe (if size == 0 then memory.size else math.max(memory.size, offset + size))
+        memory.view(offset, size) shouldBe bytes
+        memory.size shouldBe 150 // a region read never expands (Rule M5)
       }
   }
 
@@ -115,12 +130,33 @@ class LargeMemoryExpansionSpec extends AnyFunSuite with Matchers:
     // A load of exactly one page of unwritten memory must therefore not be a full-length view of the shared page, or
     // a caller writing into that array would corrupt every later zero run in the process.
     val page = 1 << 20
-    val memory = Memory.empty.expand(UInt256(0), UInt256(2 * page))
+    val memory = Memory.empty
+    memory.expand(2 * page)
     for (offset, size) <- Seq((0, page), (page, page), (0, page - 1), (0, 2 * page)) do
-      val first = memory.load(UInt256(offset), UInt256(size))._1
-      val second = memory.load(UInt256(offset), UInt256(size))._1
+      val first = memory.copyOut(offset, size)
+      val second = memory.view(offset, size)
       withClue(s"offset=$offset size=$size: ") {
         (first.toArrayUnsafe() eq second.toArrayUnsafe()) shouldBe false
         (first.compact.toArrayUnsafe() eq second.compact.toArrayUnsafe()) shouldBe false
       }
+  }
+
+  test("no view hands out the frame's buffer: it is always longer than the written part (B7)", UnitTest, VMTest) {
+    // The same Pekko rule for the mutable buffer (spec 021 S4, RP-5 B7): a full-length view of `buf` would give
+    // `toArrayUnsafe`, `compact` and `++` the live array itself. With buf.length > written no view of the stored part
+    // is full-length, so each toArrayUnsafe is a fresh copy, never one array twice.
+    for written <- Seq(1, 31, 32, 1023, 1024, 1025, 1536, 4096) do
+      val memory = MemoryTestOps.memoryOf(ByteString(Array.fill[Byte](written)(7)))
+      memory.capacity should be > written
+      for (offset, size) <- Seq((0, written), (0, written + 32), (written - 1, 1)) do
+        val first = memory.view(offset, size)
+        val second = memory.view(offset, size)
+        withClue(s"written=$written offset=$offset size=$size: ") {
+          (first.toArrayUnsafe() eq second.toArrayUnsafe()) shouldBe false
+          (first.compact.toArrayUnsafe() eq second.compact.toArrayUnsafe()) shouldBe false
+        }
+      // Pekko merges two contiguous views of one array into one view: still not the whole buffer
+      val half = written / 2
+      val joined = memory.view(0, half) ++ memory.view(half, written - half)
+      withClue(s"written=$written joined: ")((joined.toArrayUnsafe() eq joined.toArrayUnsafe()) shouldBe false)
   }

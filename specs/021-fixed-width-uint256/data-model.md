@@ -98,6 +98,7 @@ predicate** for this check, so the two cannot drift apart (beacon, RP-2).
 | `fillingAdd` | add with carry; a carry out → `MaxValue` | C11 |
 | `slt`, `sgt`, `isZero`, `compare` | §1.3 | E32, E33, P12 |
 | `isValidInt` (new, S2) | `w1 == 0 && w2 == 0 && w3 == 0 && (w0 >>> 31) == 0` | O04, O05 |
+| `isNegative` (new, S2) | `w3 < 0L` (bit 255; RP-3, beacon). SAR's sign read; `toSign` is retired with it (T054) | E28 |
 | `toInt` | `w0.toInt & Int.MaxValue` (low 31 bits) | C01, P10 |
 | `toLong` | `w0 & Long.MaxValue` (low 63 bits) | C02, P10 |
 | `toByte` (new, S1) | `w0.toByte` | C03 |
@@ -113,7 +114,7 @@ predicate** for this check, so the two cannot drift apart (beacon, RP-2).
 | `toBigInt`, `uint256ToBigInt` | 32-byte big-endian magnitude → `new BigInteger(1, mag)` → `BigInt`; never negative | P05 |
 | `bytes` | 32 bytes, big-endian, from w3 down to w0, built per call into an `Array[Byte](32)` wrapped with `ByteString.fromArrayUnsafe` (the array is never retained; mithril C8) | C07, P06, P17 |
 | `toHexString` | `"0x"` + lowercase hex padded to an even length (0 → `"0x00"`) | C08, P08 |
-| `toHexQuantity` (new, S2) | `"0x"` + minimal lowercase hex (0 → `"0x0"`) | S0 trace goldens |
+| `toHexQuantity` (new, S2) | `"0x"` + minimal lowercase hex (0 → `"0x0"`); every limb below the most significant non-zero one is exactly 16 digits (RP-3, beacon) | C08 (T044's member rows), S0 trace goldens, `wide-limbs` (RP-3) |
 | `toString` = `toSignedDecString`, `toDecString` | signed or unsigned decimal through `toBigInt` | C09, P09 |
 
 *(Added at RP-2, forge change 6f.)* `apply(BigInt)`, `toUInt256` and `apply(ByteString)` mask or accept leading zeros.
@@ -284,20 +285,26 @@ One `Stack` object and a 64-long array (512 bytes) per frame. The heavy-kernel s
 | `calcGas`, `baseGas`, `varGas`, `stateGasDelta`, `recordReadsBeforeOutOfGas`, `availableInContext`, `address()`, `addressAndKey`, CALL's helpers, CREATE2's salt read | `state.stack`'s read-only accessors (`peek`, `isZeroAt`, `int31At`, `isValidIntAt`, `byteSizeAt`, `addressAt`) | the call | **no** | W04 (contract test over every opcode of every table) |
 | `exec` / `execAndSpendGas` | the live stack: readers, then mutators, after every check that returns the pre-instruction stack | the step | yes | W05, the S0 trace goldens |
 | `OpCode.execute` (EIP-8037) | `checkpoint` / `rollback` | the step | yes | W07 |
-| Tracers' `prevState.stack` | a **snapshot**, a separate `Stack` with the pre-step words, taken by `VM.exec` only when a tracer is set | as long as the tracer wants | no (it is a copy) | W06, the S0 trace goldens |
-| Tracers' `nextState.stack` | the live stack | **only during `onStep`**; never retained | no | contract doc; the four tracers checked (R-10 (d)) |
+| Tracers' `prevState.stack` | a **snapshot**, a separate `Stack` with the pre-step words, taken by `VM.exec` once, before `execute`, only when a tracer is set, and shared by both hooks | as long as the tracer wants | no (it is a copy) | W06, the S0 trace goldens |
+| Tracers' `state.stack` in `onStepStart` (StructLogTracer's `stack` column; CallTracer's CREATE and CREATE2 operands) | the live pre-step stack | **only during `onStepStart`** | no | contract §5; the no-mutator check landing with T070 |
+| Tracers' `nextState.stack` | the live stack. What a tracer keeps from it is a `toSeq` copy (VmTracer's `exPush`, StructLogTracer's `FrameSnap`) | **only during `onStep`**; kept only as an owned copy | no | contract §5; the five tracers (rp4-stack-tables.md §3.1); the no-mutator check landing with T070 |
 | `VM.exec`'s `log.trace` | the live stack, formatted synchronously | the call | no | — |
-| Tracers' `prevState.memory` (S4) | a **snapshot** (`Memory.snapshot()`), taken by `VM.exec` only when an active tracer has `readsPreStepMemory` (StructLogTracer with `enableMemory`); otherwise the live buffer | as long as the tracer wants | no | M11, the S0 trace goldens with memory capture on |
+| Tracers' `state.memory` in `onStepStart` (S4; StructLogTracer's memory capture, CallTracer's CREATE2 read) | the live buffer, which is the pre-step memory. No snapshot is taken (RP-5 B9). CallTracer's read is a non-expanding, guarded `view` (B2) | **only during `onStepStart`**; rendered or `copyOut` before returning | no | M11, the S0 trace goldens with memory capture on |
+| Tracers' `prevState.memory` (S4) | the **same live buffer** as `nextState.memory` (`before` replaces only the stack): post-step. **Not to be read** | — | no | the `scripts/spec021/` check that forbids `prevState.memory` and `before.memory` in `vm/*Tracer.scala` (T093) |
 | Tracers' `nextState.memory` (S4) | the live buffer, read through `copyOut` during `onStep` (VmTracer, after MSTORE and MSTORE8) | only during `onStep` | no | the S0 vmTrace goldens |
-| Memory escapes (S4): initcode, RETURN, REVERT, LOG data, precompile output | owned copies (`copyOut`; the VM wrapper for precompile output) | unbounded (receipts, code, RETURNDATA) | — | M06, M15, GT-3 |
-| CALL-family input (S4) | a read-only `view` of the caller's buffer; an owned copy only where retained (`InternalTransaction.data` under `traceInternalTransactions`, `onCallEnter` when tracing) | the duration of `vm.call` | no | M15, GT-3 |
+| Memory escapes (S4): initcode, RETURN, REVERT, LOG data, precompile output | owned copies (`copyOut`; the VM wrapper for precompile output). Reason (A) aliasing, except RETURN and REVERT: (R) retention (B12) | unbounded (receipts, code, RETURNDATA) | — | M06, M15, GT-3 |
+| CALL-family input (S4) | a read-only `view` of the caller's buffer; an owned copy only where retained: `InternalTransaction.data` under `traceInternalTransactions`, taken before the output write-back (B4); CallTracer's kept `input`, copied by CallTracer (B5) | the duration of `vm.call` | no | M15, GT-3 |
 | `ProgramResult` | no stack | — | — | — |
 | Tests | `Stack.of(words*)` (bottom first, like today's `push(Seq)`), `snapshot()`, `toSeq` | — | — | the 15 migrated vm test files |
 
 *(RP-2 note, 2026-12-01, for RP-4 and RP-5.)* B-609 (b864d46f1c) added tracer reads that this table does not list yet:
 StructLogTracer reads `nextState.stack` on every step into a per-frame `FrameSnap` (a copy), and the callTracer reads
 CREATE2 initcode from memory in `onStepStart`, before the opcode is charged. RP-4 re-audits the stack reads (R-10 (d)'s
-line references are stale) and RP-5 the memory read; each adds its row here.
+line references are stale) and RP-5 the memory read; each adds its row here. *(RP-4, 2026-12-02: the stack rows are
+added above. Five tracers read the stack. The `toSeq` and `peek` results are owned `UInt256`s, which is what makes
+StructLogTracer's and VmTracer's retained copies, and PrestateTracer's set of words, safe. rp4-stack-tables.md §3.)* *(RP-5,
+2026-12-03: the memory rows are above. Three tracers read memory, none of them `prevState.memory`:
+rp5-memory-tables.md §3.)*
 
 ## 7. `ProgramState` (`vm/ProgramState.scala`)
 
@@ -308,7 +315,7 @@ line references are stale) and RP-5 the memory read; each adds its row here.
   old forms are removed with their last caller; there is no back-compat overload.
 - `ProgramState.equals` (case-class equality) compares the stack's content at call time. Only tests use it.
 - **S4** applies the same rule to `memory: Memory = Memory.empty`: it is the frame's live buffer, shared by every
-  `copy`. `withMemory` stays, for snapshots and tests; its about 20 uses in `OpCode.scala` go.
+  `copy`. `withMemory` stays, for tests; its 16 uses in `OpCode.scala` go.
 
 ## 8. `Memory`: the per-frame mutable buffer (`vm/Memory.scala`, slice S4; research R-11)
 
@@ -332,15 +339,18 @@ final class Memory private (
 |---|---|---|
 | `size` | 0 ≤ size ≤ 2³¹ − 1 | `calcMemCost` makes anything larger out of gas before `exec` (T01–T05). MSIZE = 32 · ⌈size/32⌉, as today |
 | `written` | 0 ≤ written ≤ size | grows only on a write, never on a read, `expand` or SHA3 |
-| `buf.length` | written ≤ buf.length ≤ `Int.MaxValue − 8` | growth: `max(end, len + len/2, 1024)` on a write past the end (R-11.3 (b)) |
+| `buf.length` | written < buf.length ≤ `Int.MaxValue − 8` | growth: `max(end + 1, len + len/2, 1024)` on a write whose end reaches `buf.length` (R-11.3 (b); RP-5 B7) |
 
 ### 8.2 Invariants
 
 - Every byte of `buf` at or past `written` is zero.
+- **`buf.length > written`** whenever `buf` exists (RP-5 B7). No view of `buf` is then full-length, so Pekko's
+  `toArrayUnsafe`, `compact`, `asInputStream` and `++` of adjacent views never hand out `buf` itself.
 - `size`, `written` and the buffer belong to one frame. They are shared only by that frame's `ProgramState` copies,
   and never pooled or reused.
-- Exactly one kind of `ByteString` shares `buf`: CALL-family input, as a read-only `view` valid for the duration of
-  `vm.call`, while this frame is suspended and nothing writes its buffer.
+- Two kinds of `ByteString` share `buf`: CALL-family input, as a read-only `view` valid for the duration of `vm.call`,
+  while this frame is suspended and nothing writes its buffer; and in-step views that keep nothing (CallTracer's
+  CREATE2 address).
   - Every other `ByteString` that leaves an operation is a `copyOut` copy.
   - So is any CALL input that is retained past the call.
   - The process-wide zero page is only ever read.
@@ -362,7 +372,9 @@ final class Memory private (
 | precompile output | the precompile's `ByteString` (identity: the input itself) | copied in the VM's precompile-call wrapper before it leaves `vm.call` (R-11.3 (c)) |
 | SHA3 | `loadZeroPadded` | `hashRegion(offset, size)`: the overlap copied into the digest, the tail streamed as zeros; then `expand` |
 | CALL out region | `expand(offset, size)` | `expand(end: Int)`: `size = max(size, end)`; a caller with a size-zero region does not call it (T05) |
-| tracer pre-step view | `prevState.memory` (immutable) | `snapshot(): Memory`, a copy of `[0, written)` with the same `size` (R-11.3 (h)) |
+| CALL output write-back | `store(outOffset, returnData.take(k))` | `write(outOffset, returnData.take(k))` with k = min(outSize, len): **no padding**, the rest of the out region untouched (RP-5 B8; go-ethereum `Memory.Set`) |
+| CALL's forwarded gas | `calcStartGas` on the immutable pre-step `state.memory.size` | the **pre-expansion** `size`: `calcStartGas` runs before any `expand` or write in the step, or reads a `size` captured at the start of `exec` (RP-5 B1) |
+| tracer pre-step view | StructLogTracer in `onStepStart` (live, pre-step) | unchanged: the live buffer in `onStepStart`, no snapshot (R-11.3 (h), RP-5 B9). `snapshot(): Memory` (a copy of `[0, written)` with the same `size`) exists for tests |
 | `size`, `equals`, `hashCode`, `toString` | — | unchanged semantics |
 
 ### 8.4 Per-frame cost
@@ -384,7 +396,7 @@ final class Memory private (
 | L01–L09 | this plan (limb boundaries) | type (GT-2) | S1 |
 | L10–L12 | the RP-2 reviews: L10 beacon, L11 and L12 forge | type (GT-2); L10 also opcode | S1 |
 | W01–W10 | this plan (word stack) | stack, opcode, tracer | S3 |
-| M01–M15 | this plan (mutable memory, FR-012); M15 and the ETC eras of M10/M13 from forge's re-check | memory, opcode, tracer, ETC configs | S4 (tests first) |
+| M01–M15 | this plan (mutable memory, FR-012); M15 and the ETC eras of M10/M13 from forge's re-check; amended at RP-5 (B1, B4–B8, B11; forge-1 to forge-5) | memory, opcode, tracer, ETC configs | S4 (tests first) |
 
 **P rows** (from GT-1 part B, numbered here):
 
@@ -471,13 +483,13 @@ cross-checked against an independent source where one exists):
 
 | ID | Case |
 |---|---|
-| W01 | PUSH1..PUSH32 truncated by the end of the code: the missing low-order bytes read as zero, as today (`vm/Program.scala:22-23`) |
+| W01 | PUSH1..PUSH32 truncated by the end of the code: the missing low-order bytes read as zero, as today (`Program.immediate`). go-ethereum right-pads the push data |
 | W02 | DUP then mutate the copy: the source is unchanged |
 | W03 | DUP16, SWAP16, DUPN, SWAPN and EXCHANGE at the depths EIP-8024 allows |
 | W04 | `calcGas`, `stateGasDelta`, `recordReadsBeforeOutOfGas` and `availableInContext` leave the stack bit-identical, for every opcode of every table, on full-range words (GT-2's anchors), over the ETH builders **and the ETC (config, block) matrix** (C14) |
-| W05 | each of the 22 `withError` sites returns the stack it returns today (RP-4 table), over the same matrix |
-| W06 | tracers' `prevState.stack` is the pre-step stack for SLOAD, SSTORE, BALANCE, EXTCODE*, SELFDESTRUCT, MSTORE, MSTORE8, TLOAD, TSTORE and MCOPY (C15), over the same matrix |
-| W07 | EIP-8037 shortfall after `exec`: `nextState.stack` is the pre-instruction stack |
+| W05 | each of the 24 error states returns the stack it returns today (rp4-stack-tables.md §2): the 22 `withError` sites, `VM.scala:329`'s undefined opcode and REVERT's state, over the same matrix. CREATE2's initcode limit leaves the salt under the `Zero` (ETH Shanghai+, ETC Spiral+). VmTracer's `exPush` is asserted on every alpha > 0 row |
+| W06 | tracers' `prevState.stack` is the pre-step stack for SLOAD, SSTORE, BALANCE, EXTCODE*, SELFDESTRUCT, MSTORE, MSTORE8, CALL, CALLCODE, DELEGATECALL and STATICCALL, with AccessListTracer run beside the four golden tracers, over the same matrix (RP-4 §4 row 2) |
+| W07 | EIP-8037 shortfall after `exec`: `nextState.stack` is the pre-instruction stack, for SSTORE and SELFDESTRUCT (the only two that reach it) |
 | W08 | `equals`, `hashCode` and `toString` against StackSpec's `Vector` model over random operation sequences |
 | W09 | growth across 16, 32, …, 1024 words; overflow at `maxSize` |
 | W10 | lenient behaviour as today: pop of an empty stack yields `Zero`; push onto a full stack is ignored |
@@ -491,16 +503,16 @@ cross-checked against an independent source where one exists):
 | M03 | a read past `written`: zero-filled; `size` grows to the end when the opcode commits; `written` and capacity unchanged | lazy zero tail |
 | M04 | `expand(end)` with end ≤ size, and CALL's size-zero out region: no-op | T05 |
 | M05 | MCOPY forward overlap (dst > src), backward overlap (dst < src), dst = src, a source past `written`, a source straddling `written`, a source past capacity, size 0 with offsets 2²⁵⁶−1 | EIP-5656, O02, O06 |
-| M06 | escape isolation: LOG data, RETURN and REVERT data and CREATE initcode are unchanged after the same region is written again. This includes LOG data on a pre-Atlantis ETC config, whose receipts carry intermediate state roots | receipts, code |
+| M06 | escape isolation: LOG data, RETURN and REVERT data and CREATE initcode are unchanged after the same region is written again. This includes LOG data on the ETC Frontier and PostEip150 eras, comparing the receipt's RLP bytes and the receipts root (forge-2; the bloom does not take the data) | receipts, code |
 | M07 | a 1,000,000-byte never-written CALL input through a deep recursion: no materialisation per level (`static_Call1MB1024Calldepth` under the bench's 512 MB heap) | `Memory.scala:24-30` |
 | M08 | SHA3 over about 1.5 GB of never-written memory: the hash is correct and nothing is materialised (`randomStatetest94`) | `Memory.scala:48-52` |
 | M09 | growth across 1 KiB × 1.5ᵏ; writes that straddle `written`; writes at the capacity end | growth policy |
-| M10 | every memory-touching failure and early-out path leaves the `size` and bytes it leaves today. The cases are CREATE's initcode limit and preflight OOG; RETURNDATACOPY's overflow; a CALL that fails with no revert (in and out expanded, output not written), a CALL that reverts (output written), and a CALL that succeeds; and an opcode out of gas before `exec` (RP-5's table). **Also over the pre-Atlantis ETC eras** (below 1,150,000; 1,150,000–2,500,000; 2,500,000–8,772,000; forge R1-b), with these cases:<ul><li>CALL `InvalidCall` from depth 1024 and from insufficient balance;</li><li>a child's exceptional halt with no REVERT;</li><li>a Frontier CREATE whose code deposit cannot be paid (success, empty code, memory expanded), and the same case from Homestead (failure, memory expanded);</li><li>F04's pre-EIP-150 CALL requests out of gas in `calcGas` (memory unchanged).</li></ul> | FR-012 |
+| M10 | every memory-touching failure and early-out path leaves the `size` and bytes it leaves today (RP-5 §2). The halting rows (CREATE's initcode limit, preflight OOG and EIP-8037 shortfall; RETURNDATACOPY's overflow; an opcode out of gas before `exec`) are asserted at the opcode level; the caller-visible rows (a CALL that fails with no revert: in and out expanded, output not written; a CALL that reverts: output written; a CALL that succeeds; CREATE's `InvalidCall`, revert, halt and success on ETH Frontier, Homestead, Shanghai and Amsterdam, B6) through the caller's MSIZE and its next expansion. B1's row: a CALL whose in region expands memory forwards today's gas, seen by the child's GAS, with in and out disjoint, nested and equal (ETH Frontier, Tangerine Whistle, Berlin, Osaka; ETC per forge-1). **Also over the pre-Atlantis ETC eras** (below 1,150,000; 1,150,000–2,500,000; 2,500,000–8,772,000; forge R1-b), with these cases:<ul><li>CALL `InvalidCall` from depth 1024 and from insufficient balance;</li><li>a child's exceptional halt with no REVERT;</li><li>a Frontier CREATE whose code deposit cannot be paid (success, empty code, memory expanded), and the same case from Homestead (failure, memory expanded);</li><li>F04's pre-EIP-150 CALL requests out of gas in `calcGas` (memory unchanged);</li><li>B1's forwarded-gas pin on the PostEip150, Atlantis, Magneto and Olympia eras, requesting at least the 63/64 cap over an in region whose expansion costs at least 64 gas; Frontier and Homestead as non-regression rows, where the child receives exactly the request (forge-1).</li></ul>Every ETC row is an `EtcForkMatrix` era's (config, header) pair (forge-5) | FR-012 |
 | M11 | the tracers' pre-step view: structLog with memory capture shows the pre-step memory for MSTORE, MSTORE8, MCOPY, CALLDATACOPY, RETURNDATACOPY and CALL | DC-8, FR-012 |
 | M12 | `equals`, `hashCode` and `toString` equal the oracle's for the same content, whatever `written` and capacity are | `Memory.scala:135-147` |
 | M13 | MSIZE after an expansion by MLOAD (it expands within its own step), by `expand`, by a store, and after a failed CALL; also over M10's pre-Atlantis ETC eras | G27 |
-| M14 | CALLDATACOPY, CODECOPY, EXTCODECOPY and RETURNDATACOPY whose source runs past its end, over previously written memory: the padding writes zeros | T06, T08 |
-| M15 | CALL input as a view (forge R1-a):<ul><li>(a) CALL the identity precompile with input region R, MSTORE over R, then RETURNDATACOPY returns the **original** bytes (the precompile output is owned);</li><li>(b) with `traceInternalTransactions` on, and with a tracer active, the recorded input is unchanged after the caller rewrites R;</li><li>(c) a bench case: a loop of warm value-free CALLs to an EOA, with written inputs of 1 KiB and of 1 MiB. Allocated bytes per CALL must not depend on the input size, within noise (§B row 16). A dependence fails S4.</li></ul> | the CALL-input DoS; RETURNDATA aliasing |
+| M14 | CALLDATACOPY, CODECOPY, EXTCODECOPY and RETURNDATACOPY whose source runs past its end, over previously written memory: the padding writes zeros. Its sibling (RP-5 B8, ETH Frontier on and ETC Frontier on): a CALL returning 10 bytes into a 32-byte out region over written memory leaves bytes 10–31 unchanged, and `size` covers the whole out region | T06, T08 |
+| M15 | CALL input as a view (forge R1-a):<ul><li>(a) CALL the identity precompile with input region R, MSTORE over R, then RETURNDATACOPY returns the **original** bytes (the precompile output is owned); StructLogTracer's `returnData` likewise. Before Atlantis (ETC Homestead and PostEip150, forge-3): an identity CALL with `outOffset = inOffset + 1`, and one whose out region ends past the buffer's capacity; the caller's MLOAD of the out region equals today's;</li><li>(b) with `traceInternalTransactions` on, and under callTracer, the recorded input is unchanged after the caller rewrites R, including an in/out overlap written back by the call (B4, B5);</li><li>(c) a bench case: a loop of warm value-free CALLs to an EOA, with written inputs of 1 KiB and of 1 MiB. Allocated bytes per CALL must not depend on the input size, within noise (§B row 16). A dependence fails S4. Recorded beside it, not gated: a CREATE loop on an ETH Frontier-rules config (B11) and on the ETC Mystique and Spiral eras (forge-4).</li></ul> | the CALL-input DoS; RETURNDATA aliasing |
 
 ## 10. Measurements
 

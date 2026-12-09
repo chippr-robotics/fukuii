@@ -104,6 +104,7 @@ class BlobTransactionRejectionSpec extends AnyFlatSpec with Matchers:
     ConsensusTest
   ) in {
     implicit val cancunCfg: BlockchainConfig = blockchainConfig.copy(
+      networkType = com.chipprbots.ethereum.utils.NetworkType.ETH,
       forkTimestamps = blockchainConfig.forkTimestamps.copy(cancunTimestamp = Some(0L))
     )
     val cancunHeader = etcBlockHeader.copy(unixTimestamp = Timestamp(1_000_000_000L))
@@ -111,6 +112,20 @@ class BlobTransactionRejectionSpec extends AnyFlatSpec with Matchers:
       case Left(TransactionSyntaxError(msg)) if msg.contains("TYPE_3_TX_NOT_SUPPORTED") =>
         fail("Blob tx should not be rejected for type when Cancun is active")
       case _ => succeed // Any other result (including other errors) is acceptable
+  }
+
+  it should "reject blob tx on ETC even where an ETC conf declares a Cancun timestamp (B-760)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val etcWithCancun: BlockchainConfig = blockchainConfig.copy(
+      forkTimestamps = blockchainConfig.forkTimestamps.copy(cancunTimestamp = Some(0L))
+    )
+    etcWithCancun.networkType shouldBe com.chipprbots.ethereum.utils.NetworkType.ETC
+    val cancunHeader = etcBlockHeader.copy(unixTimestamp = Timestamp(1_000_000_000L))
+    validate(signedBlobTx, cancunHeader)(using etcWithCancun) match
+      case Left(TransactionSyntaxError(msg)) => msg should include("TYPE_3_TX_NOT_SUPPORTED")
+      case other                             => fail(s"Expected TransactionSyntaxError, got: $other")
   }
 
   // ── Legacy and Type-2 txs are unaffected ───────────────────────────────────

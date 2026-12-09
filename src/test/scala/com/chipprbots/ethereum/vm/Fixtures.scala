@@ -41,15 +41,8 @@ object Fixtures:
     chainId = ChainId(0x3d)
   )
 
-  /** Bastion (ECIP-1130) on Spiral: TLOAD/TSTORE, MCOPY, CLZ, EIP-6780, BLS12-381, P256VERIFY, the MODEXP bound and
-    * repricing.
+  /** ETC Fork 1 (B-760) on Spiral: TLOAD/TSTORE, MCOPY, CLZ, BASEFEE, EIP-6780, BLS12-381, P256VERIFY, the MODEXP bound
+    * and repricing, and EIP-7702's delegation rules. The retired Olympia bundle's opcode table and precompile set, with
+    * EIP-7702 and without EIP-7623 / EIP-7825 (ETC Fork 2's, which are not EVM rules).
     */
-  lazy val bastionConfig: EvmConfig = EvmConfig.BastionOverlay(EvmConfig.SpiralConfigBuilder(blockchainConfig))
-
-  /** Olympia Zero (ECIPs PR #592) on Spiral: BASEFEE. */
-  lazy val olympiaZeroConfig: EvmConfig = EvmConfig.OlympiaZeroOverlay(EvmConfig.SpiralConfigBuilder(blockchainConfig))
-
-  /** Bastion and Olympia Zero on Spiral: the retired Olympia bundle's opcode table and precompile set, without EIP-7702
-    * (Frames', spec 032 Q2) and without EIP-7623 / EIP-7825.
-    */
-  lazy val bastionZeroConfig: EvmConfig = EvmConfig.OlympiaZeroOverlay(bastionConfig)
+  lazy val etcFork1Config: EvmConfig = EvmConfig.Fork1Overlay(EvmConfig.SpiralConfigBuilder(blockchainConfig))

@@ -220,9 +220,7 @@ class PragueSystemContractDeploymentSpec extends AnyFlatSpec with Matchers:
   private lazy val etcForks: BlockchainConfig =
     Config.blockchains
       .blockchains("etc")
-      .copy(etcForkSchedule =
-        EtcForkSchedule(Some(ForkActivation.AtBlock(EtcForksAt)), Some(ForkActivation.AtBlock(EtcForksAt)), None)
-      )
+      .copy(etcForkSchedule = EtcForkSchedule(Some(ForkActivation.AtBlock(EtcForksAt))))
 
   private def rootOf(world: InMemoryWorldStateProxy): ByteString =
     InMemoryWorldStateProxy.persistState(world).stateRootHash

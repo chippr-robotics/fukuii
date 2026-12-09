@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.BlockHeaderEnc
 import com.chipprbots.ethereum.domain.FailureOutcome
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.HashOutcome
@@ -119,6 +120,7 @@ object GraphQLSchema:
     case _: TransactionWithDynamicFee => 2L
     case _: BlobTransaction           => 3L
     case _: SetCodeTransaction        => 4L
+    case _: FrameTransaction          => 6L
 
   private def txAccessList(tx: Transaction): Option[List[AccessListItem]] = tx match
     case t: TransactionWithAccessList => Some(t.accessList)
@@ -126,6 +128,7 @@ object GraphQLSchema:
     case t: BlobTransaction           => Some(t.accessList)
     case t: SetCodeTransaction        => Some(t.accessList)
     case _: LegacyTransaction         => None
+    case _: FrameTransaction          => None // EIP-8141: no access list
 
   private def txBlobVersionedHashes(tx: Transaction): Option[List[ByteString]] = tx match
     case t: BlobTransaction => Some(t.blobVersionedHashes.map(_.value))
@@ -161,18 +164,23 @@ object GraphQLSchema:
 
   /** The price a mined transaction paid per gas, as geth's `Transaction.EffectiveGasPrice` and `GasPrice` resolvers
     * compute it for a block that has a base fee: min(feeCap, baseFee + tip) for the fee-market types, the gas price for
-    * the others. Without a base fee (pre-London/pre-Olympia Zero block, or a pending transaction) it is the fee cap,
-    * which `tx.gasPrice` is for every type.
+    * the others. Without a base fee (pre-London/pre-ETC Fork 1 block, or a pending transaction) it is the fee cap,
+    * which `tx.gasPrice` is for every type. A blob-carrying frame transaction's price (EIP-8141 GASPRICE) reads the
+    * block's blob base fee, as `TransactionReceiptResponse` does.
     */
-  private def paidGasPrice(tx: Transaction, baseFee: Option[BigInt]): BigInt =
-    baseFee match
-      case Some(bf) => Transaction.effectiveGasPrice(tx, Some(bf))
-      case None     => tx.gasPrice.value
+  private def paidGasPrice(
+      tx: Transaction,
+      header: Option[BlockHeader],
+      config: com.chipprbots.ethereum.utils.BlockchainConfig
+  ): BigInt =
+    header.flatMap(h => h.baseFee.map(h -> _)) match
+      case Some((h, bf)) => Transaction.effectiveGasPrice(tx, Some(bf), BlobGasUtils.blobBaseFeeOf(h, config))
+      case None          => tx.gasPrice.value
 
   /** The yParity of a typed transaction's signature; geth's `Transaction.YParity` is null for a legacy one. */
   private def txYParity(stx: SignedTransaction): Option[BigInt] = stx.tx match
     case _: LegacyTransaction => None
-    case _                    => Some(stx.signature.v)
+    case _                    => stx.ecdsaSignature.map(_.v)
 
   /** `null` for pre-Byzantium receipts (which store a state root instead of a status byte — see EIP-658). Hive test 30
     * expects `status: null` for a Frontier-era transaction.
@@ -723,7 +731,7 @@ object GraphQLSchema:
         Field(
           "gasPrice",
           BigIntType,
-          resolve = c => paidGasPrice(c.value.stx.tx, c.value.blockInfo.flatMap(_.block.header.baseFee))
+          resolve = c => paidGasPrice(c.value.stx.tx, c.value.blockInfo.map(_.block.header), c.ctx.blockchainConfig)
         ),
         Field("maxFeePerGas", OptionType(BigIntType), resolve = c => txMaxFeePerGas(c.value.stx.tx)),
         Field("maxPriorityFeePerGas", OptionType(BigIntType), resolve = c => txMaxPriorityFeePerGas(c.value.stx.tx)),
@@ -754,7 +762,8 @@ object GraphQLSchema:
         Field(
           "effectiveGasPrice",
           OptionType(BigIntType),
-          resolve = c => c.value.blockInfo.map(bi => paidGasPrice(c.value.stx.tx, bi.block.header.baseFee))
+          resolve = c =>
+            c.value.blockInfo.map(bi => paidGasPrice(c.value.stx.tx, Some(bi.block.header), c.ctx.blockchainConfig))
         ),
         Field(
           "blobGasUsed",
@@ -805,9 +814,10 @@ object GraphQLSchema:
               }
             }
         ),
-        Field("r", BigIntType, resolve = _.value.stx.signature.r),
-        Field("s", BigIntType, resolve = _.value.stx.signature.s),
-        Field("v", BigIntType, resolve = _.value.stx.signature.v),
+        // A frame transaction (EIP-8141) has no ECDSA signature: r, s and v read 0, keeping the non-null schema.
+        Field("r", BigIntType, resolve = _.value.stx.ecdsaSignature.fold(BigInt(0))(_.r)),
+        Field("s", BigIntType, resolve = _.value.stx.ecdsaSignature.fold(BigInt(0))(_.s)),
+        Field("v", BigIntType, resolve = _.value.stx.ecdsaSignature.fold(BigInt(0))(_.v)),
         Field("yParity", OptionType(BigIntType), resolve = c => txYParity(c.value.stx)),
         Field("type", OptionType(LongType), resolve = c => Some(txType(c.value.stx.tx))),
         // geth builds the list from tx.AccessList(), which is empty (not null) for a legacy transaction.

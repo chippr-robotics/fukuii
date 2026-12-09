@@ -7,7 +7,7 @@
  Chain   etc · chain id 61 · PoW · forks by block number                        
 ────────────────────────────────────────────────────────────────────────────────
  Last    Spiral ✓ since 19,250,000                                              
- Next    Bastion not scheduled                                                  
+ Next    ETC Fork 1 not scheduled                                               
                                                                                 
                                                                                 
                                                                                 

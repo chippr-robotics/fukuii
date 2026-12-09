@@ -45,17 +45,17 @@ class EIP155BigIntChainIdSpec extends AnyFlatSpec with Matchers:
     val expectedV1 = 61 * 2 + 35 // 157
     val expectedV2 = 61 * 2 + 36 // 158
     assert(
-      signedTx.signature.v == expectedV1 || signedTx.signature.v == expectedV2,
-      s"v should be $expectedV1 or $expectedV2 for chain ID 61, got ${signedTx.signature.v}"
+      signedTx.ecdsaSignature.get.v == expectedV1 || signedTx.ecdsaSignature.get.v == expectedV2,
+      s"v should be $expectedV1 or $expectedV2 for chain ID 61, got ${signedTx.ecdsaSignature.get.v}"
     )
 
     // Verify round-trip through RLP encoding/decoding
     val encoded = signedTx.toBytes
     val decoded = encoded.toSignedTransaction
 
-    decoded.signature.v shouldEqual signedTx.signature.v
-    decoded.signature.r shouldEqual signedTx.signature.r
-    decoded.signature.s shouldEqual signedTx.signature.s
+    decoded.ecdsaSignature.get.v shouldEqual signedTx.ecdsaSignature.get.v
+    decoded.ecdsaSignature.get.r shouldEqual signedTx.ecdsaSignature.get.r
+    decoded.ecdsaSignature.get.s shouldEqual signedTx.ecdsaSignature.get.s
 
     // Verify sender recovery still works
     val sender = SignedTransaction.getSender(decoded)
@@ -82,13 +82,13 @@ class EIP155BigIntChainIdSpec extends AnyFlatSpec with Matchers:
     val expectedV1 = 1337 * 2 + 35 // 2709
     val expectedV2 = 1337 * 2 + 36 // 2710
     assert(
-      signedTx.signature.v == expectedV1 || signedTx.signature.v == expectedV2,
-      s"v should be $expectedV1 or $expectedV2 for chain ID 1337, got ${signedTx.signature.v}"
+      signedTx.ecdsaSignature.get.v == expectedV1 || signedTx.ecdsaSignature.get.v == expectedV2,
+      s"v should be $expectedV1 or $expectedV2 for chain ID 1337, got ${signedTx.ecdsaSignature.get.v}"
     )
 
     // Verify v is a BigInt and doesn't overflow
-    signedTx.signature.v should be > BigInt(127) // Would overflow Byte
-    signedTx.signature.v should be > BigInt(255) // Would overflow unsigned Byte
+    signedTx.ecdsaSignature.get.v should be > BigInt(127) // Would overflow Byte
+    signedTx.ecdsaSignature.get.v should be > BigInt(255) // Would overflow unsigned Byte
 
     // Verify round-trip through RLP encoding/decoding (CRITICAL TEST)
     val encoded = signedTx.toBytes
@@ -96,9 +96,9 @@ class EIP155BigIntChainIdSpec extends AnyFlatSpec with Matchers:
 
     // This should NOT truncate! Before fix, this would fail because
     // 2710.toInt.toByte = -106 (overflow)
-    decoded.signature.v shouldEqual signedTx.signature.v
-    decoded.signature.r shouldEqual signedTx.signature.r
-    decoded.signature.s shouldEqual signedTx.signature.s
+    decoded.ecdsaSignature.get.v shouldEqual signedTx.ecdsaSignature.get.v
+    decoded.ecdsaSignature.get.r shouldEqual signedTx.ecdsaSignature.get.r
+    decoded.ecdsaSignature.get.s shouldEqual signedTx.ecdsaSignature.get.s
 
     // Verify sender recovery still works
     val sender = SignedTransaction.getSender(decoded)
@@ -125,20 +125,20 @@ class EIP155BigIntChainIdSpec extends AnyFlatSpec with Matchers:
     val expectedV1 = 42161 * 2 + 35 // 84357
     val expectedV2 = 42161 * 2 + 36 // 84358
     assert(
-      signedTx.signature.v == expectedV1 || signedTx.signature.v == expectedV2,
-      s"v should be $expectedV1 or $expectedV2 for chain ID 42161, got ${signedTx.signature.v}"
+      signedTx.ecdsaSignature.get.v == expectedV1 || signedTx.ecdsaSignature.get.v == expectedV2,
+      s"v should be $expectedV1 or $expectedV2 for chain ID 42161, got ${signedTx.ecdsaSignature.get.v}"
     )
 
     // Verify v is way larger than Byte can hold
-    signedTx.signature.v should be > BigInt(65535) // Beyond unsigned short
+    signedTx.ecdsaSignature.get.v should be > BigInt(65535) // Beyond unsigned short
 
     // Verify round-trip through RLP encoding/decoding
     val encoded = signedTx.toBytes
     val decoded = encoded.toSignedTransaction
 
-    decoded.signature.v shouldEqual signedTx.signature.v
-    decoded.signature.r shouldEqual signedTx.signature.r
-    decoded.signature.s shouldEqual signedTx.signature.s
+    decoded.ecdsaSignature.get.v shouldEqual signedTx.ecdsaSignature.get.v
+    decoded.ecdsaSignature.get.r shouldEqual signedTx.ecdsaSignature.get.r
+    decoded.ecdsaSignature.get.s shouldEqual signedTx.ecdsaSignature.get.s
 
     // Verify sender recovery still works
     val sender = SignedTransaction.getSender(decoded)
@@ -164,16 +164,16 @@ class EIP155BigIntChainIdSpec extends AnyFlatSpec with Matchers:
     val signedTx = SignedTransaction.sign(tx, keyPair, None)
 
     // Verify v value is 27 or 28 (pre-EIP-155)
-    val v = signedTx.signature.v
+    val v = signedTx.ecdsaSignature.get.v
     assert(v == 27 || v == 28, s"Pre-EIP-155 v should be 27 or 28, got $v")
 
     // Verify round-trip through RLP encoding/decoding
     val encoded = signedTx.toBytes
     val decoded = encoded.toSignedTransaction
 
-    decoded.signature.v shouldEqual signedTx.signature.v
-    decoded.signature.r shouldEqual signedTx.signature.r
-    decoded.signature.s shouldEqual signedTx.signature.s
+    decoded.ecdsaSignature.get.v shouldEqual signedTx.ecdsaSignature.get.v
+    decoded.ecdsaSignature.get.r shouldEqual signedTx.ecdsaSignature.get.r
+    decoded.ecdsaSignature.get.s shouldEqual signedTx.ecdsaSignature.get.s
 
     // Verify sender recovery still works
     val sender = SignedTransaction.getSender(decoded)
