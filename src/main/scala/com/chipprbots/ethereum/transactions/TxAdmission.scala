@@ -62,7 +62,8 @@ object TxTypeGate:
         else Option.unless(number >= forks.magnetoBlockNumber.min(forks.berlinBlockNumber))("Magneto")
       case _: TransactionWithDynamicFee =>
         Option.unless(cfg.isFeeMarketActive(number, timestamp))(if isEth then "London" else "ETC Fork 1")
-      case _: BlobTransaction => Option.unless(cfg.isCancunTimestamp(timestamp))("Cancun")
+      // Type 3 is ETH's only: invalid at every ETC block (B-760), whatever an ETC conf's Cancun timestamp says.
+      case _: BlobTransaction => Option.unless(isEth && cfg.isCancunTimestamp(timestamp))("Cancun")
       case _: SetCodeTransaction =>
         Option.unless(cfg.isEip7702Active(number, timestamp))(if isEth then "Prague" else "ETC Fork 1")
       case _: FrameTransaction =>
@@ -78,7 +79,7 @@ object TxTypeGate:
       if isEth then number >= forks.berlinBlockNumber
       else number >= forks.magnetoBlockNumber.min(forks.berlinBlockNumber)
     val type2 = cfg.isFeeMarketActive(number, timestamp)
-    val type3 = cfg.isCancunTimestamp(timestamp)
+    val type3 = isEth && cfg.isCancunTimestamp(timestamp)
     val type4 = cfg.isEip7702Active(number, timestamp)
     Set(
       Some(0.toByte),

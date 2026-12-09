@@ -4,7 +4,8 @@
   - **ETC Fork 1** (`etc-fork-1-block-number` or `etc-fork-1-timestamp`): the EVM set spec 032 called Bastion
     (EIP-1153, 5656, 6780, 2537 at 0x0b-0x11, 7823, 7883, 7939, 7951), the zero-base-fee fee market it called Olympia
     Zero (EIP-1559 with the base fee pinned to 0, EIP-3198) and EIP-7702. Transaction types 0, 1, 2 and 4 are valid
-    from Fork 1; type 3 stays invalid. EIP-7702 reuses the ETH implementation, gated on Fork 1's block or timestamp
+    from Fork 1. Type 3 is invalid at every ETC block, now also where an ETC chain conf declares a Cancun timestamp
+    (block validation and the pool's type gate both refuse it on `network-type = etc`). EIP-7702 reuses the ETH implementation, gated on Fork 1's block or timestamp
     rather than ETH's Prague timestamp.
   - **ETC Fork 2** (`etc-fork-2-block-number` or `etc-fork-2-timestamp`): EIP-7623 (the calldata floor) and EIP-7825
     (the 2^24 per-transaction gas cap). It requires Fork 1, at or after it, and is active in a block only where Fork 1

@@ -236,7 +236,11 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
     stx.tx match
-      case _: BlobTransaction if !blockchainConfig.isCancunTimestamp(blockHeader.unixTimestamp) =>
+      // ETC: invalid at every block (B-760; the closed type lists of ETC Fork 1 and 2 exclude type 3), not only where
+      // no Cancun timestamp is declared.
+      case _: BlobTransaction
+          if blockchainConfig.networkType != com.chipprbots.ethereum.utils.NetworkType.ETH ||
+            !blockchainConfig.isCancunTimestamp(blockHeader.unixTimestamp) =>
         Left(
           SignedTransactionError.TransactionSyntaxError(
             "TYPE_3_TX_NOT_SUPPORTED: blob transactions require Cancun activation (not enabled on this network)"
