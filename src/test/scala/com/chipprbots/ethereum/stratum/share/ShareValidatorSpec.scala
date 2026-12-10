@@ -581,7 +581,8 @@ class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures wit
       SubmitOutcome.Duplicate -> 22,
       SubmitOutcome.LowDifficulty -> 23,
       SubmitOutcome.Invalid -> 23,
-      SubmitOutcome.Busy -> 26
+      SubmitOutcome.Busy -> 26,
+      SubmitOutcome.Malformed -> -1
     )
   }
 
