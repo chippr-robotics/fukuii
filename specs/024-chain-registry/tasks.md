@@ -32,25 +32,30 @@ resources `src/main/resources/conf/...`, test resources `src/test/resources/chai
 
 ## Phase 1: Setup (Shared Infrastructure) — slice 1
 
+> Done 2026-12-10 (#2257) as re-based by plan.md "Amendment 2026-12-10": nine built-ins; `ConsensusType` carries
+> family, finality rule and default miner protocol (no fork dispatch, no storage scheme: D-3); the schema sync spec
+> reads the schema path directly (T005's pointer file was not needed); `ChainSpecSchemaSpec` also holds the tables to
+> every key the shipped entries use. T011's one finding is B-789.
+
 **Purpose**: package skeleton, fixture directories, schema committed, tables that both the schema test and the loader
 read. No behaviour change.
 
-- [ ] T001 Create package dir `src/main/scala/com/chipprbots/ethereum/chainspec/` and test dirs
+- [x] T001 Create package dir `src/main/scala/com/chipprbots/ethereum/chainspec/` and test dirs
       `src/test/scala/com/chipprbots/ethereum/chainspec/`, `src/test/resources/chainspec/golden/`,
       `src/test/resources/chainspec/fixtures/`
-- [ ] T002 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ConsensusType.scala`: `enum ConsensusType(key)`
+- [x] T002 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ConsensusType.scala`: `enum ConsensusType(key)`
       with `ethash-pow`, `engine-api`; `family`, `finalityRule`, `forkDispatch`, `storageScheme`, `fromKey`; enums
       `Family`, `FinalityRule`, `ForkDispatch` per data-model.md §1
-- [ ] T003 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpecSchema.scala`: `knownKeys`,
+- [x] T003 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpecSchema.scala`: `knownKeys`,
       `requiredKeys(consensus)`, `deploymentKeyPrefixes`, `messKeys`, `resourceKeys(role)` per data-model.md §5 (pure
       tables, no I/O)
-- [ ] T004 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/BlockchainConfigRender.scala`: canonical
+- [x] T004 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/BlockchainConfigRender.scala`: canonical
       renderer of `BlockchainConfig` (sorted sets, `0x` hex `ByteString`/`Address`, decimal `BigInt`, explicit
       `Option`, one `path = value` line per field; research R-7)
-- [ ] T005 [P] `contracts/chainspec.schema.json` is committed (done in this plan); add
+- [x] T005 [P] `contracts/chainspec.schema.json` is committed (done in this plan); add
       `src/test/resources/chainspec/schema-path.txt` pointing at it so the sync test resolves the file from the repo
       root
-- [ ] T006 `sbt compile-all` → 0 errors; `sbt scalafmtAll`
+- [x] T006 `sbt compile-all` → 0 errors; `sbt scalafmtAll`
 
 ---
 
@@ -61,28 +66,28 @@ review phase A). Blocks every user story.
 
 **⚠️ CRITICAL**: T007–T010 are committed on today's conf files, untouched.
 
-- [ ] T007 Write `src/test/scala/com/chipprbots/ethereum/chainspec/GoldenBlockchainConfigSpec.scala` (tags
+- [x] T007 Write `src/test/scala/com/chipprbots/ethereum/chainspec/GoldenBlockchainConfigSpec.scala` (tags
       `UnitTest, ConsensusTest`): assemble shipped resources exactly as `ChainConfigMatrixSpec.scala:32-36`
       (`parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()`); for each of `etc`, `mordor`,
       `gorgoroth`, `test`, `eth`, `sepolia`, `plataberget`, `hive` assert
       `BlockchainConfigRender.canonical(BlockchainConfig.fromRawConfig(...))` equals
       `src/test/resources/chainspec/golden/<key>.golden.txt`; `-Dfukuii.chainspec.golden.regen=true` rewrites the
       fixtures; a missing fixture fails the test
-- [ ] T008 Run `./scripts/fukuii-test only "*GoldenBlockchainConfigSpec*"` with regen once; commit the eight fixtures
+- [x] T008 Run `./scripts/fukuii-test only "*GoldenBlockchainConfigSpec*"` with regen once; commit the eight fixtures
       under `src/test/resources/chainspec/golden/`; run again without regen → PASS
-- [ ] T009 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainSpecSchemaSyncSpec.scala` (tag
+- [x] T009 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainSpecSchemaSyncSpec.scala` (tag
       `UnitTest`): parse `contracts/chainspec.schema.json` with circe; assert flattened `properties` paths ==
       `ChainSpecSchema.knownKeys`, top-level `required` == `requiredKeys` common part, `consensus.enum` ==
       `ConsensusType.values.map(_.key)`, `network-type.enum` == `Family` keys, `additionalProperties == false` on every
       object, the two `allOf` `if/then` blocks name exactly `requiredKeys(ethash-pow)` / `requiredKeys(engine-api)`
       extras (research R-2)
-- [ ] T010 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/BlockchainConfigRenderSpec.scala`: renderer is
+- [x] T010 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/BlockchainConfigRenderSpec.scala`: renderer is
       deterministic (same input twice), sorts `bootstrapNodes`, renders every `BlockchainConfig` field (reflective
       field count == rendered line count prefix set)
-- [ ] T011 Ask `forge` (ETC fixtures) and `beacon` (ETH fixtures) to read the eight golden files for a value that is
+- [x] T011 Ask `forge` (ETC fixtures) and `beacon` (ETH fixtures) to read the eight golden files for a value that is
       wrong today; log any finding in `.claude/agent-protocols/working-docs/CHASE-QUEUE.md` — fixtures are not
       edited in this spec
-- [ ] T012 `sbt compile-all`; `./scripts/fukuii-test only "*chainspec*"` → PASS; `sbt scalafmtAll`; open slice 1 PR
+- [x] T012 `sbt compile-all`; `./scripts/fukuii-test only "*chainspec*"` → PASS; `sbt scalafmtAll`; open slice 1 PR
       (test-only; alignment review phase A)
 
 **Checkpoint**: GT-1 fixtures committed; schema ≡ tables test green; no `src/main` behaviour changed.
