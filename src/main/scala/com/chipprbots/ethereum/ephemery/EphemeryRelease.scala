@@ -16,6 +16,9 @@ import com.typesafe.config.ConfigSyntax
 import org.bouncycastle.util.encoders.Hex
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.chainspec.ChainSpecError
+import com.chipprbots.ethereum.chainspec.ChainSpecSource
+import com.chipprbots.ethereum.chainspec.ChainSpecValidator
 import com.chipprbots.ethereum.ephemery.ChainConfRenderer.Params
 import com.chipprbots.ethereum.ephemery.ReleaseRefusal.CannotRepresent
 import com.chipprbots.ethereum.ephemery.ReleaseRefusal.HashMismatch
@@ -525,6 +528,16 @@ object EphemeryRelease:
         .setIncluder(new InMemoryIncluder(Map(GenesisFileName -> genesisJson)))
         .setOriginDescription(ChainConfFileName)
       val raw = ConfigFactory.parseString(conf, options)
+      // The registry reads this file as a managed entry (spec 024 D-4): a release it would refuse is not a release.
+      // A cache written before the registry (it declared `mess {}`) then fails here, is not used, and is fetched and
+      // rendered again. A declared genesis-hash that does not match is left to the caller, which compares the hash
+      // itself and refuses it as a HashMismatch.
+      ChainSpecValidator
+        .validate("ephemery", ChainSpecSource.Managed(java.nio.file.Paths.get(ChainConfFileName)), raw)
+        .left
+        .map(_.filterNot(_.isInstanceOf[ChainSpecError.GenesisMismatch]))
+        .left
+        .foreach(errors => if errors.nonEmpty then throw new RegistryRefusal(errors.map(_.render).mkString("; ")))
       val blockchainConfig = BlockchainConfig.fromRawConfig(raw)
       val json = blockchainConfig.customGenesisJsonOpt.getOrElse(
         throw new IllegalStateException("the rendered configuration carries no genesis")
@@ -541,10 +554,14 @@ object EphemeryRelease:
       )
     }
     parsed.toEither.left.map {
+      case e: RegistryRefusal                  => CannotRepresent("the chain configuration", e.getMessage)
       case e: BlobSchedule.InvalidBlobSchedule => CannotRepresent("a blob schedule", e.getMessage)
       case e: ConfigException                  => CannotRepresent("the chain configuration", e.getMessage)
       case e => CannotRepresent("the genesis", Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
     }
+
+  /** The chain registry refused the rendered configuration; the message holds every error. */
+  final private class RegistryRefusal(message: String) extends RuntimeException(message)
 
   /** Answers `include "ephemery-genesis.json"` from memory, and nothing else. */
   final private class InMemoryIncluder(files: Map[String, String]) extends ConfigIncluder:

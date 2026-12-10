@@ -205,7 +205,7 @@ export FUKUII_TESTMODE=true
 Create a custom configuration file (e.g., `custom.conf`):
 
 ```hocon
-include "base.conf"
+include classpath("conf/etc.conf")   # the network preset: defaults plus that network's settings
 
 fukuii {
   datadir = "/custom/path/to/data"
@@ -222,11 +222,15 @@ fukuii {
 }
 ```
 
-Start with the custom config:
+Start with the custom config, and no network argument (the include selects the network; with a network argument the
+launcher loads that network's own `conf/<network>.conf` instead of your file):
 
 ```bash
-./bin/fukuii -Dconfig.file=/path/to/custom.conf etc
+./bin/fukuii -Dconfig.file=/path/to/custom.conf
 ```
+
+The [Node Configurator](../tools/configurator.md) builds this file interactively, from examples, with every setting
+and its default.
 
 ### Generate Node Key (Optional)
 

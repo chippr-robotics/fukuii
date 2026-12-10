@@ -28,11 +28,6 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
     method.setAccessible(true)
     method
 
-  private lazy val isNetworkMethod =
-    val method = App.getClass.getDeclaredMethod("isNetwork", classOf[String])
-    method.setAccessible(true)
-    method
-
   private lazy val isOptionFlagMethod =
     val method = App.getClass.getDeclaredMethod("isOptionFlag", classOf[String])
     method.setAccessible(true)
@@ -51,8 +46,8 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
   private def isModifier(arg: String): Boolean =
     isModifierMethod.invoke(App, arg).asInstanceOf[Boolean]
 
-  private def isNetwork(arg: String): Boolean =
-    isNetworkMethod.invoke(App, arg).asInstanceOf[Boolean]
+  // Any well-formed chain key that is not a command, modifier or flag: the registry decides whether it exists.
+  private def isNetwork(arg: String): Boolean = App.isChainKeyCandidate(arg)
 
   private def isOptionFlag(arg: String): Boolean =
     isOptionFlagMethod.invoke(App, arg).asInstanceOf[Boolean]
@@ -67,6 +62,7 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
     System.clearProperty("config.file")
     System.clearProperty("config.resource")
     System.clearProperty("fukuii.conf.dir")
+    System.clearProperty("fukuii.blockchains.network")
 
   private def withTempDirectory(testCode: File => Any): Unit =
     val dir = Files.createTempDirectory("launcher-config-test").toFile
@@ -134,6 +130,37 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
         isNetwork(network) shouldBe true
       }
     }
+  }
+
+  it should "read any other chain key as a registry entry, and no command, modifier or flag" taggedAs (UnitTest) in {
+    Seq("mynet", "my-net2", "ephemery").foreach { key =>
+      withClue(s"'$key': ")(isNetwork(key) shouldBe true)
+    }
+    (Seq("chains", "keytool", "cli", "checkpoint", "export", "import", "public", "enterprise", "--tui") ++
+      Seq("Bad_Key", "-Dx=y", "")).foreach(arg => withClue(s"'$arg': ")(isNetwork(arg) shouldBe false))
+  }
+
+  it should "leave the arguments of 'chains' alone, a directory called 'public' included" taggedAs (UnitTest) in {
+    val (mods, rest) = App.splitLauncherArgs(Array("enterprise", "chains", "validate", "public", "--json"))
+    mods shouldBe Set("enterprise")
+    rest.toSeq shouldBe Seq("chains", "validate", "public", "--json")
+    val (mods2, rest2) = App.splitLauncherArgs(Array("public", "mordor", App.AllowShadowFlag, "--tui"))
+    mods2 shouldBe Set("public")
+    rest2.toSeq shouldBe Seq("mordor", "--tui")
+  }
+
+  it should "reserve every launcher command and modifier as a chain key" taggedAs (UnitTest) in {
+    com.chipprbots.ethereum.chainspec.ChainSpec.ReservedKeys shouldBe App.commands ++ App.knownModifiers
+  }
+
+  it should "select a chain with no profile of its own on the default configuration" taggedAs (UnitTest) in {
+    clearConfigOverrides()
+    try
+      setNetworkConfig("mynet")
+      System.getProperty("fukuii.blockchains.network") shouldBe "mynet"
+      Option(System.getProperty("config.resource")) shouldBe None
+      Option(System.getProperty("config.file")) shouldBe None
+    finally clearConfigOverrides()
   }
 
   behavior.of("Public discovery configurations")
@@ -351,9 +378,9 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "resolve every launcher network to its bundled conf/<network>.conf resource" taggedAs (UnitTest) in {
-    // A name in App.knownNetworks without a bundled conf file does not fail: setNetworkConfig
-    // logs a warning and the node starts on the default (ETC) config. Assert the pairing directly
-    // so adding a network (e.g. plataberget) without shipping its launcher config fails here.
+    // A key with no bundled conf file does not fail: setNetworkConfig selects it on the default configuration (an
+    // operator's registry entry). Assert the pairing for the shipped networks directly, so adding one (e.g.
+    // plataberget) without shipping its launcher config fails here.
     clearConfigOverrides()
     Seq("etc", "eth", "mordor", "sepolia", "hoodi", "plataberget", "ephemery", "hive", "bootnode", "gorgoroth")
       .foreach { network =>

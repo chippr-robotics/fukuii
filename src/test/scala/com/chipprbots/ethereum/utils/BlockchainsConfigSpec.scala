@@ -9,6 +9,8 @@ import org.scalatest.BeforeAndAfterEach
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+import com.chipprbots.ethereum.chainspec.ChainSpecLoadException
 import com.chipprbots.ethereum.domain.ChainId
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -83,12 +85,13 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
 
   // The tolerance (ca4385bb: one broken file must not stop the others) is for files nobody reads. A broken file that is
   // the selected network, or that shadows a built-in, refuses to start with the file and the reason.
-  "BlockchainsConfig custom-chains-dir" should "refuse to start when the selected network's file fails to load" taggedAs (
+  "The legacy loader (registry.enabled = false)" should "refuse to start when the selected network's file fails to load" taggedAs (
     UnitTest
   ) in {
     val f = write("brokennet-chain.conf", brokenChain)
     val config = ConfigFactory.parseString(s"""
       network = "brokennet"
+      registry.enabled = false
       custom-chains-dir = "${tempDir.getAbsolutePath}"
     """)
     val e = intercept[IllegalArgumentException](BlockchainsConfig(config))
@@ -104,6 +107,7 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     write("customnet-chain.conf", loadableChain)
     val config = ConfigFactory.parseString(s"""
       network = "customnet"
+      registry.enabled = false
       custom-chains-dir = "${tempDir.getAbsolutePath}"
       etc = ${loadableChain.trim}
     """)
@@ -118,6 +122,7 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     write("customnet-chain.conf", loadableChain)
     val config = ConfigFactory.parseString(s"""
       network = "customnet"
+      registry.enabled = false
       custom-chains-dir = "${tempDir.getAbsolutePath}"
     """)
     val bc = BlockchainsConfig(config)
@@ -125,9 +130,10 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     bc.blockchainConfig.networkId shouldBe 9999
   }
 
-  "BlockchainsConfig" should "load built-in blockchain configurations" taggedAs (UnitTest) in {
+  it should "load built-in blockchain configurations" taggedAs (UnitTest) in {
     val config = ConfigFactory.parseString("""
       network = "etc"
+      registry.enabled = false
       etc {
         network-id = 1
         chain-id = "0x3d"
@@ -231,6 +237,7 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
 
     val config = ConfigFactory.parseString(s"""
       network = "customnet"
+      registry.enabled = false
       custom-chains-dir = "${tempDir.getAbsolutePath}"
     """)
 
@@ -291,6 +298,7 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
 
     val config = ConfigFactory.parseString(s"""
       network = "etc"
+      registry.enabled = false
       custom-chains-dir = "${tempDir.getAbsolutePath}"
       etc {
         network-id = 1
@@ -341,6 +349,7 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
   it should "handle missing custom-chains-dir gracefully" taggedAs (UnitTest) in {
     val config = ConfigFactory.parseString("""
       network = "etc"
+      registry.enabled = false
       etc {
         network-id = 1
         chain-id = "0x3d"
@@ -388,6 +397,7 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
   it should "handle non-existent custom-chains-dir gracefully" taggedAs (UnitTest) in {
     val config = ConfigFactory.parseString("""
       network = "etc"
+      registry.enabled = false
       custom-chains-dir = "/nonexistent/directory"
       etc {
         network-id = 1
@@ -431,4 +441,68 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
 
     // Should not throw exception when directory doesn't exist
     noException should be thrownBy BlockchainsConfig(config)
+  }
+
+  // The registry is the default (spec 024 slice 3). The legacy cases above set registry.enabled = false, the opt-out
+  // kept for one release; they go with the legacy loader.
+
+  private def chainsDir: String = tempDir.getAbsolutePath
+
+  /** Sepolia's entry, as an operator would copy it under another key. */
+  private val copied =
+    entry("sepolia").set("genesis-hash", "0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9")
+
+  private def refusal(c: com.typesafe.config.Config): String =
+    intercept[ChainSpecLoadException](BlockchainsConfig(c)).getMessage
+
+  "The chain registry" should "load a built-in by default" taggedAs (UnitTest) in {
+    val bc = BlockchainsConfig(shippedBlockchains.set("network", "etc"))
+    bc.network shouldBe "etc"
+    bc.blockchainConfig.chainId shouldBe ChainId(61)
+  }
+
+  it should "load and select an operator entry from custom-chains-dir" taggedAs (UnitTest) in {
+    writeEntry(tempDir.toPath, "mynet", copied)
+    val bc = BlockchainsConfig(shippedBlockchains.set("custom-chains-dir", chainsDir).set("network", "mynet"))
+    bc.network shouldBe "mynet"
+    bc.blockchainConfig.chainId shouldBe ChainId(11155111)
+  }
+
+  it should "refuse an operator entry that reuses a built-in key, unless allow-shadow is set" taggedAs (UnitTest) in {
+    writeEntry(tempDir.toPath, "etc", entry("etc").set("network-id", 99999))
+    val c = shippedBlockchains.set("custom-chains-dir", chainsDir).set("network", "etc")
+    refusal(c) should include("[ChainKeyCollision] chain 'etc' is defined twice")
+    BlockchainsConfig(c.set("registry.allow-shadow", true)).blockchainConfig.networkId shouldBe 99999
+  }
+
+  it should "refuse a broken entry even when another network is selected, naming the file" taggedAs (UnitTest) in {
+    val f = writeText(tempDir.toPath, "broken-chain.conf", "chain-id = {{{")
+    refusal(shippedBlockchains.set("custom-chains-dir", chainsDir).set("network", "etc")) should
+      include(f.toAbsolutePath.toString)
+  }
+
+  it should "need no custom-chains-dir, and refuse one that does not exist" taggedAs (UnitTest) in {
+    noException should be thrownBy BlockchainsConfig(shippedBlockchains.set("network", "mordor"))
+    refusal(shippedBlockchains.set("custom-chains-dir", "/nonexistent/directory").set("network", "etc")) should
+      include("RegistryDirectoryMissing")
+  }
+
+  it should "refuse an unknown network, pointing at 'fukuii chains list'" taggedAs (UnitTest) in {
+    val e = intercept[NoSuchElementException](BlockchainsConfig(shippedBlockchains.set("network", "nosuchnet")))
+    e.getMessage should include("'nosuchnet' is not configured")
+    e.getMessage should include("fukuii chains list")
+  }
+
+  "The legacy loader" should "load the managed directory too, so Ephemery runs with the registry switched off" taggedAs (
+    UnitTest
+  ) in {
+    val managed = new File(getClass.getResource("/ephemery/ephemery-164").toURI).getAbsolutePath
+    val bc = BlockchainsConfig(
+      shippedBlockchains
+        .set("registry.enabled", false)
+        .set("managed-chains-dir", managed)
+        .set("network", "ephemery")
+    )
+    bc.network shouldBe "ephemery"
+    bc.blockchainConfig.chainId shouldBe ChainId(39438164)
   }

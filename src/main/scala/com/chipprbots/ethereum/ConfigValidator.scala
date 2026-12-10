@@ -2,6 +2,7 @@ package com.chipprbots.ethereum
 
 import com.typesafe.config.Config as TypesafeConfig
 
+import com.chipprbots.ethereum.chainspec.ChainRegistry
 import com.chipprbots.ethereum.utils.Logger
 
 /** Validates critical configuration at startup, logging warnings for misconfigurations.
@@ -54,10 +55,29 @@ object ConfigValidator extends Logger:
     removedKeyWarnings(config).foreach(warning => log.warn(warning))
 
     val errors = List.newBuilder[String]
+    errors ++= registryErrors(config)
     checkPortClash(config, errors)
     errors ++= stateGuardErrors(config)
     errors ++= ephemeryErrors(config)
     errors.result()
+
+  /** The chain registry (spec 024): every entry valid, no key defined twice, and the selected network one of its keys.
+    * Each problem is one `[<Name>] <message>` line; shadowing notices are logged as warnings. Runs on the raw
+    * configuration, before `utils.Config` is read, so a refused chain stops the process before a datadir or port exists
+    * (SC-003). Nothing to check when the operator opted out with `registry.enabled = false`.
+    */
+  def registryErrors(config: TypesafeConfig): List[String] =
+    if !config.hasPath("blockchains") then Nil
+    else
+      val blockchains = config.getConfig("blockchains")
+      if !ChainRegistry.enabled(blockchains) then Nil
+      else
+        ChainRegistry.load(blockchains) match
+          case Left(errors) => errors.toList.map(_.render)
+          case Right(registry) =>
+            registry.warnings.foreach(w => log.warn(w))
+            val network = if blockchains.hasPath("network") then blockchains.getString("network") else "etc"
+            registry.spec(network).left.toOption.map(_.render).toList
 
   /** The bounds of `ephemery.refresh-timeout` (spec 028 SC-002): 10 s to 300 s. Fatal, like any configuration error. */
   def ephemeryErrors(config: TypesafeConfig): List[String] =

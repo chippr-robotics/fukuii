@@ -19,23 +19,9 @@ import com.chipprbots.ethereum.utils.Logger
 
 object App extends Logger:
 
-  // Known network names that correspond to config files in conf/ directory
-  private val knownNetworks = Set(
-    "etc",
-    "eth",
-    "mordor",
-    "sepolia",
-    "hoodi",
-    "plataberget",
-    "ephemery",
-    "hive",
-    "bootnode",
-    "gorgoroth"
-  )
-
   // Known modifiers that affect launcher behavior
   // public is for nodes with discovery on and connecting to any peer
-  private val knownModifiers = Set("public", "enterprise")
+  private[ethereum] val knownModifiers = Set("public", "enterprise")
 
   // Launcher commands
   private val launchFukuii = "fukuii"
@@ -44,12 +30,28 @@ object App extends Logger:
   private val faucet = "faucet"
   private val cli = "cli"
   private val sigValidator = "signature-validator"
+  private val chains = "chains"
+
+  /** Every word the launcher reads as a command, not a chain key. The registry refuses an entry under one of them
+    * (`ChainSpec.ReservedKeys`); `LauncherIntegrationSpec` checks that the list holds every command here.
+    */
+  private[ethereum] val commands: Set[String] =
+    Set(launchFukuii, launchKeytool, downloadBootstrap, faucet, cli, sigValidator, chains, "runtime", "checkpoint") ++
+      com.chipprbots.ethereum.nodebuilder.ChainTool.Commands
+
+  /** Development only: let an operator chain entry replace the built-in of the same key (spec 024). */
+  private[ethereum] val AllowShadowFlag = "--chain-registry-allow-shadow"
 
   /** Check if argument is an option flag (starts with -) */
   private def isOptionFlag(arg: String): Boolean = arg.startsWith("-")
 
-  /** Check if argument is a known network name */
-  private def isNetwork(arg: String): Boolean = knownNetworks.contains(arg)
+  /** Whether the launcher reads `arg` as a chain key (spec 024 FR-002, research R-4): a word that is not a command, a
+    * modifier or an option, and has the shape of a key. Whether the registry holds it is decided when the configuration
+    * is validated, which names the known keys when it does not.
+    */
+  private[ethereum] def isChainKeyCandidate(arg: String): Boolean =
+    !commands.contains(arg) && !isModifier(arg) && !isOptionFlag(arg) &&
+      com.chipprbots.ethereum.chainspec.ChainSpec.isValidKey(arg)
 
   /** Check if argument is a known modifier */
   private def isModifier(arg: String): Boolean = knownModifiers.contains(arg)
@@ -90,7 +92,12 @@ object App extends Logger:
           System.clearProperty("config.file")
           System.setProperty("config.resource", resourcePath)
           log.info(s"Loading network configuration from classpath resource: $resourcePath")
-        else log.warn(s"Config file '$resourcePath' not found in filesystem or classpath, using default config")
+        else
+          // A chain with no profile of its own (an operator's registry entry): the default configuration, on that chain.
+          System.setProperty("fukuii.blockchains.network", network)
+          log.info(
+            s"No profile conf/$network.conf; using the default configuration with fukuii.blockchains.network = $network"
+          )
     // Invalidate cached config so ConfigFactory.load() picks up the new system properties.
     // Without this, logback's ConfigPropertyDefiner may have already triggered a
     // ConfigFactory.load() call during logger initialization, caching the default
@@ -99,15 +106,15 @@ object App extends Logger:
 
   private def determineNetworkArg(args: Array[String]): Option[String] =
     args.headOption match
-      case Some(`launchFukuii`) => args.tail.find(isNetwork)
+      case Some(`launchFukuii`) => args.tail.headOption.filter(isChainKeyCandidate)
       // `cli ephemery-fetch` reads the Ephemery configuration (spec 028): a plain `cli` command loads no network's conf,
       // so it selects the Ephemery one itself, before anything reads the configuration.
       case Some(`cli`) if args.tail.headOption.contains(EphemeryFetchCli.CommandName) =>
         Some("ephemery")
       case Some(`launchKeytool`) | Some(`downloadBootstrap`) | Some(`faucet`) | Some(`sigValidator`) | Some(`cli`) =>
         None
-      case Some(network) if isNetwork(network) => Some(network)
-      case _                                   => None
+      case Some(network) if isChainKeyCandidate(network) => Some(network)
+      case _                                             => None
 
   /** Whether the operator's config (the config file chosen, or a -D property) sets `path`: built-in defaults do not
     * define the keys asked about here, so a value present at all is the operator's.
@@ -158,9 +165,33 @@ object App extends Logger:
       log.info("- Automatic port forwarding disabled")
       log.info("- RPC interface as configured (localhost unless fukuii.network.rpc.http.interface says otherwise)")
 
+  /** The `Networks:` block of the help: the chains the registry holds, as `fukuii chains list` reads them, and the
+    * profiles that name no chain. A registry that does not load says so instead.
+    */
+  private def networksHelp(): String =
+    val loaded = scala.util.Try(
+      com.chipprbots.ethereum.chainspec.ChainRegistry.report(ConfigFactory.load().getConfig("fukuii.blockchains"))
+    )
+    val rows = loaded.toOption.toSeq.flatMap(_.entries).collect {
+      case e if e.result.isRight =>
+        val spec = e.result.toOption.get
+        f"  ${spec.chainKey}%-22s ${spec.family.key}, ${spec.consensus.key}"
+    }
+    val unreadable = loaded.failed.toOption.map(e => s"  (the configuration could not be read: ${e.getMessage})")
+    val extra = Seq(
+      f"  ${"ephemery"}%-22s eth, engine-api (resets every 28 days; fetched and refreshed at start)",
+      f"  ${"bootnode"}%-22s bootnode profile (advanced; not a chain)"
+    )
+    val broken = unreadable.toSeq ++ loaded.toOption.filter(_.errors.nonEmpty).map { report =>
+      s"  (${report.errors.size} registry error(s): run 'fukuii chains validate')"
+    }
+    ((rows ++ extra).sorted ++ broken :+ "  <key>                  any chain in the registry; 'fukuii chains list' shows them")
+      .mkString("\n")
+
   private def showHelp(): Unit =
+    val networks = networksHelp()
     log.info(
-      """
+      s"""
         |Fukuii Ethereum Client
         |
         |Usage: fukuii [public|enterprise] [network] [options]
@@ -178,15 +209,7 @@ object App extends Logger:
         |                         Use with custom network configuration
         |
         |Networks:
-        |  etc                    Ethereum Classic mainnet (default)
-        |  eth                    Ethereum mainnet
-        |  sepolia                Sepolia testnet (ETH)
-        |  hoodi                  Hoodi testnet (ETH)
-        |  plataberget            Platåberget testnet (ETH, public Glamsterdam testnet)
-        |  ephemery               Ephemery testnet (ETH, resets every 28 days; built in, refreshes itself after a reset)
-        |  mordor                 Mordor testnet
-        |  gorgoroth              Fukuii battlenet
-        |  bootnode               Bootnode configuration (advanced)
+        |$networks
         |
         |Commands:
         |  cli [subcommand]       Command-line utilities
@@ -199,6 +222,9 @@ object App extends Logger:
         |
         |  faucet                 Start faucet JSON-RPC server for testnet token distribution
         |                         Endpoints: faucet_sendFunds, faucet_status
+        |
+        |  chains list|validate   The chain registry: list its chains, or validate entries
+        |                         (fukuii chains --help)
         |
         |  signature-validator <pubkey> <sig> <hash>
         |                         Validate ECDSA signature against public key and message hash
@@ -221,6 +247,9 @@ object App extends Logger:
         |
         |Options:
         |  --help, -h             Show this help message
+        |  --chain-registry-allow-shadow
+        |                         Let a custom-chains-dir entry replace the built-in chain of the
+        |                         same key (development only; logged as a warning)
         |  --tui                  Enable the Terminal UI (disabled by default)
         |                         Shows real-time node status, peer count, sync progress
         |                         Console logs are suppressed while TUI is active
@@ -262,8 +291,11 @@ object App extends Logger:
   private[ethereum] def run(args: Array[String], deps: StartupDeps): Unit =
 
     // Parse and extract modifiers from arguments
-    val modifiers = args.filter(isModifier).toSet
-    val argsWithoutModifiers = args.filterNot(isModifier)
+    val (modifiers, argsWithoutModifiers) = splitLauncherArgs(args)
+    if args.takeWhile(_ != chains).contains(AllowShadowFlag) then
+      System.setProperty("fukuii.blockchains.registry.allow-shadow", "true")
+      // The launcher's logger may already have loaded (and cached) the configuration; see setNetworkConfig.
+      ConfigFactory.invalidateCaches()
 
     // A `cli` command is a one-shot tool, not a node: its log belongs on the console, not in a node's datadir
     // (`cli ephemery-fetch` writes into the directory it is given, spec 028 S3; every other subcommand, B-241). So the
@@ -281,7 +313,7 @@ object App extends Logger:
     // anything reads `utils.Config`, which reads its properties once. A refusal ends the process with its code.
     val refused =
       if network.contains("ephemery") && !argsWithoutModifiers.headOption.contains(cli) then
-        EphemeryResolver.startup(deps)
+        registryRefusedBeforeEphemery().orElse(EphemeryResolver.startup(deps))
       else None
 
     refused match
@@ -293,7 +325,32 @@ object App extends Logger:
         try dispatch(argsWithoutModifiers, modifiers, deps)
         finally EphemeryResolver.flushReport()
 
-  private def isCli(args: Array[String]): Boolean = args.headOption.contains(cli)
+  // `chains list|validate` is a one-shot tool too: it opens no datadir (contracts/cli.md).
+  /** The modifiers, and the arguments without them and without the allow-shadow flag. `chains` takes its own arguments
+    * (a directory may be called `public`), so the launcher's words are read only before it.
+    */
+  private[ethereum] def splitLauncherArgs(args: Array[String]): (Set[String], Array[String]) =
+    val (launcherWords, chainsArgs) = args.span(_ != chains)
+    (
+      launcherWords.filter(isModifier).toSet,
+      launcherWords.filterNot(a => isModifier(a) || a == AllowShadowFlag) ++ chainsArgs
+    )
+
+  /** The resolver writes (a release into the cache, an iteration into the datadir) before `Fukuii.start` validates the
+    * registry. So the entries that exist already, built-in and operator, are checked first: a broken one stops the
+    * process before anything is written (SC-003). The selected network is not checked here: the resolver adds it.
+    */
+  private def registryRefusedBeforeEphemery(): Option[Int] =
+    val blockchains = ConfigFactory.load().getConfig("fukuii.blockchains")
+    if !com.chipprbots.ethereum.chainspec.ChainRegistry.enabled(blockchains) then None
+    else
+      com.chipprbots.ethereum.chainspec.ChainRegistry.load(blockchains).left.toOption.map { errors =>
+        errors.toList.foreach(e => log.error(e.render))
+        log.error("Configuration validation failed; the chain registry refused the entries above. Exiting.")
+        1
+      }
+
+  private def isCli(args: Array[String]): Boolean = args.headOption.exists(a => a == cli || a == chains)
 
   private def dispatch(argsWithoutModifiers: Array[String], modifiers: Set[String], deps: StartupDeps): Unit =
 
@@ -305,7 +362,7 @@ object App extends Logger:
       case Some("--help" | "-h") => showHelp()
       case Some(`launchFukuii`)  =>
         // Filter out network name from remaining args to avoid passing it to Fukuii.main
-        val remainingArgs = argsWithoutModifiers.tail.headOption.filter(isNetwork) match
+        val remainingArgs = argsWithoutModifiers.tail.headOption.filter(isChainKeyCandidate) match
           case Some(_) => argsWithoutModifiers.tail.tail
           case None    => argsWithoutModifiers.tail
         Fukuii.run(remainingArgs, deps)
@@ -334,6 +391,7 @@ object App extends Logger:
       case Some(`faucet`)       => Faucet.main(argsWithoutModifiers.tail)
       case Some(`sigValidator`) => SignatureValidator.main(argsWithoutModifiers.tail)
       case Some(`cli`)          => CliLauncher.main(argsWithoutModifiers.tail)
+      case Some(`chains`)       => com.chipprbots.ethereum.chainspec.ChainsCli.main(argsWithoutModifiers.tail)
       case Some("checkpoint")   =>
         // `fukuii [network] checkpoint <subcommand>`. The network arg (if present) was already
         // applied by setNetworkConfig; strip it from the args we forward so decline only sees
@@ -342,7 +400,7 @@ object App extends Logger:
       // `fukuii import|export ...` without a network: the default (or -Dconfig.file) chain.
       case Some(cmd) if com.chipprbots.ethereum.nodebuilder.ChainTool.isCommand(cmd) =>
         Fukuii.run(argsWithoutModifiers, deps)
-      case Some(network) if isNetwork(network) =>
+      case Some(network) if isChainKeyCandidate(network) =>
         val tail = argsWithoutModifiers.tail
         tail.headOption match
           case Some("checkpoint") =>

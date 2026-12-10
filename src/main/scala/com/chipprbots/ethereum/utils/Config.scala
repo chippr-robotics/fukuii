@@ -12,6 +12,8 @@ import scala.util.Try
 import com.typesafe.config.Config as TypesafeConfig
 import com.typesafe.config.ConfigFactory
 
+import com.chipprbots.ethereum.chainspec.ChainRegistry
+import com.chipprbots.ethereum.chainspec.ChainSpecLoadException
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
@@ -385,7 +387,8 @@ case class BlockchainsConfig(
     network,
     throw new NoSuchElementException(
       s"blockchain network '$network' is not configured (known: ${blockchains.keys.toSeq.sorted.mkString(", ")}). " +
-        s"A custom network is loaded from <custom-chains-dir>/$network-chain.conf; " + customChainsDirNote
+        s"A custom network is loaded from <custom-chains-dir>/$network-chain.conf; " + customChainsDirNote +
+        " Run 'fukuii chains list' for the chains this node knows."
     )
   )
 
@@ -403,18 +406,34 @@ object BlockchainsConfig extends Logger:
   private val customChainsDirKey = "custom-chains-dir"
 
   def apply(rawConfig: TypesafeConfig): BlockchainsConfig =
+    if ChainRegistry.enabled(rawConfig) then fromRegistry(rawConfig)
+    else legacy(rawConfig)
+
+  /** Every chain through the registry (spec 024), which validates each entry and refuses with every problem at once.
+    * The default since slice 3; `fukuii.blockchains.registry.enabled = false` keeps [[legacy]] for one release.
+    */
+  private def fromRegistry(rawConfig: TypesafeConfig): BlockchainsConfig =
+    ChainRegistry.load(rawConfig) match
+      case Left(errors) => throw new ChainSpecLoadException(errors)
+      case Right(registry) =>
+        registry.warnings.foreach(w => log.warn(w))
+        // An unknown network fails on `blockchainConfig`, with the custom-chains-dir note of FR-023 (spec 028).
+        registry.toBlockchainsConfig(rawConfig.getString(networkKey))
+
+  private def legacy(rawConfig: TypesafeConfig): BlockchainsConfig =
     // Get the network name first
     val network = rawConfig.getString(networkKey)
 
     // Load built-in blockchain configs
     val builtInBlockchains = keys(rawConfig)
-      .filterNot(k => k == networkKey || k == customChainsDirKey)
+      .filterNot(ChainRegistry.SettingKeys.contains)
       .map(name => name -> BlockchainConfig.fromRawConfig(rawConfig.getConfig(name)))
       .toMap
 
-    // Check for custom chains directory
-    val customBlockchains = if rawConfig.hasPath(customChainsDirKey) then
-      val customChainsDir = rawConfig.getString(customChainsDirKey)
+    // The operator's directory, then the one fukuii manages (Ephemery's iteration, spec 024 D-4): with the registry
+    // switched off, a managed entry must still load, or `fukuii ephemery` is "not configured".
+    def dirChains(dirKey: String): Map[String, BlockchainConfig] = if rawConfig.hasPath(dirKey) then
+      val customChainsDir = rawConfig.getString(dirKey)
       val chainsDir = new File(customChainsDir)
 
       if chainsDir.exists() && chainsDir.isDirectory then
@@ -453,6 +472,8 @@ object BlockchainsConfig extends Logger:
         else log.warn(s"Custom chains directory does not exist: $customChainsDir")
         Map.empty[String, BlockchainConfig]
     else Map.empty[String, BlockchainConfig]
+
+    val customBlockchains = dirChains(customChainsDirKey) ++ dirChains(ChainRegistry.ManagedChainsDirKey)
 
     // Merge blockchains, with custom configs taking precedence
     val allBlockchains = builtInBlockchains ++ customBlockchains

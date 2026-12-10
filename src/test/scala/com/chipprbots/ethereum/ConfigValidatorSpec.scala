@@ -12,7 +12,7 @@ import org.slf4j.LoggerFactory
 import com.chipprbots.ethereum.testing.Tags.*
 
 // scalastyle:off magic.number
-class ConfigValidatorSpec extends AnyFlatSpec with Matchers:
+class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.LoneElement:
 
   /** Minimal valid config with no port conflicts. */
   private val baseConfig: String =
@@ -293,4 +293,39 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers:
       errors should have size 1
       errors.head should include("fukuii.ephemery.refresh-timeout")
     }
+  }
+
+  // Spec 024 T027 (SC-003): a refused registry is a fatal startup error, found on the raw configuration before any
+  // datadir is created. Fukuii.start runs validate first, so the datadir below never exists.
+  "ConfigValidator.registryErrors" should "refuse an invalid operator entry, naming the file, before the datadir exists" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+      val chains = java.nio.file.Files.createTempDirectory("chains-failfast")
+      val datadir = chains.resolve("datadir-never-created")
+      try
+        val file = writeEntry(chains, "mynet", entry("sepolia").unset("chain-id"))
+        val fukuii = cfg(s"db.rocksdb.path = \"$datadir\"")
+          .withFallback(shippedBlockchains.set("custom-chains-dir", chains.toString).atPath("blockchains"))
+        val errors = ConfigValidator.validate(fukuii)
+        errors.loneElement should startWith("[MissingRequiredField]")
+        errors.head should include(file.toAbsolutePath.toString)
+        java.nio.file.Files.exists(datadir) shouldBe false
+      finally
+        java.nio.file.Files
+          .walk(chains)
+          .sorted(java.util.Comparator.reverseOrder[java.nio.file.Path]())
+          .forEach(p => java.nio.file.Files.deleteIfExists(p))
+    }
+
+  it should "refuse a selected network the registry does not hold" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+    val errors = ConfigValidator.registryErrors(shippedBlockchains.set("network", "nosuchnet").atPath("blockchains"))
+    errors.loneElement should startWith("[UnknownChainKey]")
+  }
+
+  it should "check nothing when the registry is switched off" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+    ConfigValidator.registryErrors(
+      shippedBlockchains.set("network", "nosuchnet").set("registry.enabled", false).atPath("blockchains")
+    ) shouldBe empty
   }

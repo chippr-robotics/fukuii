@@ -37,10 +37,23 @@ mkdir -p /etc/fukuii/chains
 
 ### Step 2: Create Chain Configuration File
 
-Create a file named `<network-name>-chain.conf` in your chains directory. For example, `/etc/fukuii/chains/mynetwork-chain.conf`:
+Create a file named `<network-name>-chain.conf` in your chains directory. For example, `/etc/fukuii/chains/mynetwork-chain.conf`.
+The name is the chain's key: lowercase letters, digits and `-`, and not a key the node already has (`fukuii chains list`
+shows them). The quickest start is a copy of the shipped entry closest to your chain (`fukuii chains list --verbose`
+names each file), edited:
 
 ```hocon
 {
+  # The consensus engine: ethash-pow (an ETC-family PoW chain) or engine-api (an ETH-family chain driven by a
+  # consensus client). Every entry declares it.
+  consensus = "ethash-pow"
+
+  # Whether the node SNAP-syncs this chain by default. Every entry declares it.
+  sync { do-snap-sync = false }
+
+  # MESS (ECBP-1100). Every ethash-pow entry declares it; leave it off for a private chain.
+  mess { enabled = false }
+
   # Network identifier for peer discovery
   network-id = 12345
   
@@ -53,6 +66,7 @@ Create a file named `<network-name>-chain.conf` in your chains directory. For ex
   # Fork block numbers - set to 0 or appropriate values for your network
   frontier-block-number = "0"
   homestead-block-number = "0"
+  eip106-block-number = "1000000000000000000"
   eip150-block-number = "0"
   eip155-block-number = "0"
   eip160-block-number = "0"
@@ -115,9 +129,14 @@ Create a file named `<network-name>-chain.conf` in your chains directory. For ex
 }
 ```
 
+Check the directory before you start a node: `fukuii chains validate /etc/fukuii/chains` reports every error of every
+entry (an unknown or retired key, a missing required key, an ETH key on an `ethash-pow` chain, a `genesis-hash` that
+does not match the genesis) and exits 1 if any entry is refused. The node runs the same check at start, before it
+creates a datadir.
+
 `gas-tie-breaker` is no longer a chain key. No fork choice has read it since 2020: branches of equal total difficulty
 are decided by core-geth's rule (the lower block first; at the same height this node's miner's block, else a coin).
-A chain file that still sets it loads as before, and the key is ignored.
+The chain registry refuses a chain file that still sets it, as an unknown field.
 
 ### Step 3: Create Genesis File (Optional)
 
@@ -161,11 +180,9 @@ fukuii {
 # Launch with custom configuration
 ./bin/fukuii -Dconfig.file=/path/to/custom-network.conf
 
-# Or use system property directly
-./bin/fukuii \
-  -Dfukuii.blockchains.network=mynetwork \
-  -Dfukuii.blockchains.custom-chains-dir=/etc/fukuii/chains \
-  etc
+# Or name the chain on the command line: any key in the registry is a launcher word. A key with no
+# conf/<key>.conf profile runs on the default configuration.
+./bin/fukuii -Dfukuii.blockchains.custom-chains-dir=/etc/fukuii/chains mynetwork
 ```
 
 ## Understanding Chain Configuration
@@ -521,10 +538,11 @@ The node refuses to load a chain config that:
   `bogota` entry that differs from the entry it inherits (go-ethereum ignores such an entry, so honouring it would split
   from it).
 
-A custom chain file in `custom-chains-dir` that fails to load stops the node at start, with the file's path and the
-reason, when it is the selected network's file or has a built-in network's name (`sepolia-chain.conf`, for example);
-the node does not fall back to the built-in config. Any other file that fails to load is logged at ERROR and
-skipped, so one broken file does not stop the chains the node does not run.
+Any chain file in `custom-chains-dir` that fails to load stops the node at start, with the file's path and every
+reason, whichever network is selected; so does a `custom-chains-dir` that does not exist. A file with a built-in
+network's name (`sepolia-chain.conf`, for example) does not override the built-in: the node refuses to start with
+`[ChainKeyCollision]`. Give your chain its own key, or, for development only, start with
+`--chain-registry-allow-shadow`.
 
 ### Monetary Policy Parameters
 
@@ -773,20 +791,25 @@ Configuration for a test network with planned fork activations:
    # Should show: mynetwork-chain.conf
    ```
 
-2. Check that `custom-chains-dir` property is set correctly:
+2. Validate the directory, which lists every entry and every error:
+   ```bash
+   ./bin/fukuii chains validate /opt/fukuii/chains
+   ```
+
+3. Check that `custom-chains-dir` property is set correctly:
    ```bash
    ./bin/fukuii \
      -Dfukuii.blockchains.custom-chains-dir=/opt/fukuii/chains \
      -Dfukuii.blockchains.network=mynetwork
    ```
 
-3. Verify directory permissions:
+4. Verify directory permissions:
    ```bash
    ls -ld /opt/fukuii/chains
    # Should be readable by the user running Fukuii
    ```
 
-4. Check logs for configuration loading errors:
+5. Check logs for configuration loading errors:
    ```bash
    tail -f ~/.fukuii/mynetwork/logs/fukuii.log
    ```

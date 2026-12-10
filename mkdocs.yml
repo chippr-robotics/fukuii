@@ -122,12 +122,12 @@ extra:
 
 extra_css:
   - stylesheets/extra.css
-  - stylesheets/wizard-theme.css
-
-extra_javascript:
-  - tools/wizard-app.js
 
 # Navigation structure
+# Kept in the repository but not published: superseded by spec 032, and ETC's Olympia Zero has no deployment.
+exclude_docs: |
+  runbooks/olympia-eip2935-deployment.md
+
 nav:
   - Home: index.md
   - Verification Status: STATUS.md
@@ -145,13 +145,13 @@ nav:
     - for-node-operators/index.md
     - First Start: runbooks/first-start.md
     - Configuration: runbooks/node-configuration.md
+    - Node Configurator: tools/configurator.md
     - Operating Modes: runbooks/operating-modes.md
     - Security: runbooks/security.md
     - Peering: runbooks/peering.md
     - Disk Management: runbooks/disk-management.md
     - Backup & Restore: runbooks/backup-restore.md
     - TLS Operations: runbooks/tls-operations.md
-    - Olympia EIP-2935 Deployment: runbooks/olympia-eip2935-deployment.md
     - Troubleshooting: runbooks/known-issues.md
   
   - For Operators/SRE:
@@ -285,4 +285,4 @@ nav:
       - reports/README.md
     - Tools:
       - tools/README.md
-      - Configuration Wizard: tools/configuration-wizard.md
+      - Node Configurator: tools/configurator.md

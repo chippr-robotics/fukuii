@@ -1,0 +1,15 @@
+{
+  "kicker": "CHIPPR ROBOTICS · RELEASE",
+  "title": "fukuii",
+  "highlight": "v0.14.0",
+  "subtitle": "Multi-network EVM client · ETC · Mordor · Sepolia · Hoodi · Ephemery",
+  "tiles": [
+    {"heading": "HOODI AMSTERDAM (ETH)", "lines": ["2026-12-15 19:12:24 UTC: Hoodi", "nodes must run 0.14.0 by then"], "color": "blue"},
+    {"heading": "SECURITY: UPGRADE", "lines": ["Includes the 0.13.25 consensus", "fixes (4 published advisories)"], "color": "orange"},
+    {"heading": "HISTORY EXPIRY", "lines": ["fukuii.history.chain, off by", "default; ETH points, ETC spiral"], "color": "green"},
+    {"heading": "ETC MINING PARITY", "lines": ["getWork, submitWork, pending", "as core-geth; Mordor checkpoint"], "color": "purple"}
+  ],
+  "groundwork": {"heading": "GROUNDWORK", "lines": ["ETC Fork 1/2 keys:", "none scheduled;", "EIP-8141 dormant (ETH)"]},
+  "footer_left": "github.com/chippr-robotics/fukuii/releases/tag/v0.14.0",
+  "footer_right": "Scala 3.9 · JDK 25"
+}

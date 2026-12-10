@@ -163,9 +163,5 @@ ${blobSchedule(p)}  }
 
   bootstrap-nodes = [
 ${bootnodes(p)}  ]
-
-  mess {
-    enabled = false
-  }
 }
 """
