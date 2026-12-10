@@ -12,8 +12,8 @@ import com.typesafe.config.ConfigFactory
 import com.typesafe.config.ConfigValueFactory
 import io.circe.Json
 
-/** `fukuii chains list|validate` (spec 024 FR-006, contracts/cli.md): the registry as the node would load it, without
-  * a node. Neither opens a datadir, binds a port or starts an actor system. Results go to stdout, so they can be piped;
+/** `fukuii chains list|validate` (spec 024 FR-006, contracts/cli.md): the registry as the node would load it, without a
+  * node. Neither opens a datadir, binds a port or starts an actor system. Results go to stdout, so they can be piped;
   * diagnostics to stderr.
   *
   * Exit codes: 0 the registry loads; 1 at least one entry or setting is refused; 2 a usage error, or a `validate`
@@ -65,7 +65,7 @@ object ChainsCli:
         if report.errors.isEmpty then Ok else Refused
       case Right(Action.Validate(dir, json)) =>
         dir match
-          case Some(d) if !new File(d).isDirectory =>
+          case Some(d) if !isDirectory(d) =>
             err.println(s"'$d' is not a directory")
             Usage
           case _ =>
@@ -76,6 +76,8 @@ object ChainsCli:
             if json then out.println(validateJson(report).spaces2) else out.print(validateText(report))
             report.warnings.foreach(w => err.println(s"WARN  $w"))
             if report.errors.isEmpty then Ok else Refused
+
+  private def isDirectory(path: String): Boolean = new File(path).isDirectory
 
   // ---- list ----------------------------------------------------------------------------------------------------------
 
@@ -105,14 +107,17 @@ object ChainsCli:
     val profileLines = (e: ChainRegistry.EntryReport) =>
       if !verbose then ""
       else
-        spec(e).resourceProfiles.toSeq.sortBy(_._1).map { (role, p) =>
-          val fields = Seq(
-            p.heapHint.map(b => s"heap-hint=$b"),
-            p.engineMemoryBudget.map(b => s"engine-memory-budget=$b"),
-            p.retentionWindowBlocks.map(n => s"retention-window-blocks=$n")
-          ).flatten
-          s"    resources.$role: ${fields.mkString(", ")}\n"
-        }.mkString
+        spec(e).resourceProfiles.toSeq
+          .sortBy(_._1)
+          .map { (role, p) =>
+            val fields = Seq(
+              p.heapHint.map(b => s"heap-hint=$b"),
+              p.engineMemoryBudget.map(b => s"engine-memory-budget=$b"),
+              p.retentionWindowBlocks.map(n => s"retention-window-blocks=$n")
+            ).flatten
+            s"    resources.$role: ${fields.mkString(", ")}\n"
+          }
+          .mkString
     line(header) + entries.zip(rows).map((e, r) => line(r) + profileLines(e)).mkString
 
   private def sourceText(e: ChainRegistry.EntryReport): String = e.source match
@@ -152,14 +157,17 @@ object ChainsCli:
     val width = (report.entries.map(_.chainKey.length) :+ 1).max
     val entries = report.entries.map { e =>
       val status = if e.errors.isEmpty then "OK   " else "ERROR"
-      s"$status ${e.chainKey.padTo(width, ' ')}  ${sourceText(e)}\n" + e.errors.map(x => s"      ${x.render}\n").mkString
+      s"$status ${e.chainKey.padTo(width, ' ')}  ${sourceText(e)}\n" + e.errors
+        .map(x => s"      ${x.render}\n")
+        .mkString
     }
     val registry = report.registryErrors.map(x => s"ERROR ${x.render}\n")
     val invalid = report.entries.count(_.errors.nonEmpty)
     val summary =
       if report.errors.isEmpty then s"all ${report.entries.size} entries valid\n"
-      else s"$invalid of ${report.entries.size} entries invalid" +
-        (if report.registryErrors.nonEmpty then s", ${report.registryErrors.size} registry error(s)" else "") + "\n"
+      else
+        s"$invalid of ${report.entries.size} entries invalid" +
+          (if report.registryErrors.nonEmpty then s", ${report.registryErrors.size} registry error(s)" else "") + "\n"
     registry.mkString + entries.mkString + summary
 
   private def errorJson(e: ChainSpecError) =

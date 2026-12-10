@@ -537,9 +537,7 @@ object EphemeryRelease:
         .left
         .map(_.filterNot(_.isInstanceOf[ChainSpecError.GenesisMismatch]))
         .left
-        .foreach(errors =>
-          if errors.nonEmpty then throw new RegistryRefusal(errors.map(_.render).mkString("; "))
-        )
+        .foreach(errors => if errors.nonEmpty then throw new RegistryRefusal(errors.map(_.render).mkString("; ")))
       val blockchainConfig = BlockchainConfig.fromRawConfig(raw)
       val json = blockchainConfig.customGenesisJsonOpt.getOrElse(
         throw new IllegalStateException("the rendered configuration carries no genesis")

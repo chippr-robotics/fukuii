@@ -32,8 +32,10 @@ object App extends Logger:
   private val sigValidator = "signature-validator"
   private val chains = "chains"
 
-  /** Every word the launcher reads as a command, not a chain key. */
-  private val commands: Set[String] =
+  /** Every word the launcher reads as a command, not a chain key. The registry refuses an entry under one of them
+    * (`ChainSpec.ReservedKeys`); `LauncherIntegrationSpec` checks that the list holds every command here.
+    */
+  private[ethereum] val commands: Set[String] =
     Set(launchFukuii, launchKeytool, downloadBootstrap, faucet, cli, sigValidator, chains, "runtime", "checkpoint") ++
       com.chipprbots.ethereum.nodebuilder.ChainTool.Commands
 
@@ -93,7 +95,9 @@ object App extends Logger:
         else
           // A chain with no profile of its own (an operator's registry entry): the default configuration, on that chain.
           System.setProperty("fukuii.blockchains.network", network)
-          log.info(s"No profile conf/$network.conf; using the default configuration with fukuii.blockchains.network = $network")
+          log.info(
+            s"No profile conf/$network.conf; using the default configuration with fukuii.blockchains.network = $network"
+          )
     // Invalidate cached config so ConfigFactory.load() picks up the new system properties.
     // Without this, logback's ConfigPropertyDefiner may have already triggered a
     // ConfigFactory.load() call during logger initialization, caching the default
@@ -165,19 +169,22 @@ object App extends Logger:
     * profiles that name no chain. A registry that does not load says so instead.
     */
   private def networksHelp(): String =
-    val blockchains = ConfigFactory.load().getConfig("fukuii.blockchains")
-    val report = com.chipprbots.ethereum.chainspec.ChainRegistry.report(blockchains)
-    val rows = report.entries.collect { case e if e.result.isRight =>
-      val spec = e.result.toOption.get
-      f"  ${spec.chainKey}%-22s ${spec.family.key}, ${spec.consensus.key}"
+    val loaded = scala.util.Try(
+      com.chipprbots.ethereum.chainspec.ChainRegistry.report(ConfigFactory.load().getConfig("fukuii.blockchains"))
+    )
+    val rows = loaded.toOption.toSeq.flatMap(_.entries).collect {
+      case e if e.result.isRight =>
+        val spec = e.result.toOption.get
+        f"  ${spec.chainKey}%-22s ${spec.family.key}, ${spec.consensus.key}"
     }
+    val unreadable = loaded.failed.toOption.map(e => s"  (the configuration could not be read: ${e.getMessage})")
     val extra = Seq(
       f"  ${"ephemery"}%-22s eth, engine-api (resets every 28 days; fetched and refreshed at start)",
       f"  ${"bootnode"}%-22s bootnode profile (advanced; not a chain)"
     )
-    val broken =
-      if report.errors.isEmpty then Nil
-      else Seq(s"  (${report.errors.size} registry error(s): run 'fukuii chains validate')")
+    val broken = unreadable.toSeq ++ loaded.toOption.filter(_.errors.nonEmpty).map { report =>
+      s"  (${report.errors.size} registry error(s): run 'fukuii chains validate')"
+    }
     ((rows ++ extra).sorted ++ broken :+ "  <key>                  any chain in the registry; 'fukuii chains list' shows them")
       .mkString("\n")
 
@@ -285,7 +292,10 @@ object App extends Logger:
 
     // Parse and extract modifiers from arguments
     val modifiers = args.filter(isModifier).toSet
-    if args.contains(AllowShadowFlag) then System.setProperty("fukuii.blockchains.registry.allow-shadow", "true")
+    if args.contains(AllowShadowFlag) then
+      System.setProperty("fukuii.blockchains.registry.allow-shadow", "true")
+      // The launcher's logger may already have loaded (and cached) the configuration; see setNetworkConfig.
+      ConfigFactory.invalidateCaches()
     val argsWithoutModifiers = args.filterNot(a => isModifier(a) || a == AllowShadowFlag)
 
     // A `cli` command is a one-shot tool, not a node: its log belongs on the console, not in a node's datadir
@@ -316,7 +326,8 @@ object App extends Logger:
         try dispatch(argsWithoutModifiers, modifiers, deps)
         finally EphemeryResolver.flushReport()
 
-  private def isCli(args: Array[String]): Boolean = args.headOption.contains(cli)
+  // `chains list|validate` is a one-shot tool too: it opens no datadir (contracts/cli.md).
+  private def isCli(args: Array[String]): Boolean = args.headOption.exists(a => a == cli || a == chains)
 
   private def dispatch(argsWithoutModifiers: Array[String], modifiers: Set[String], deps: StartupDeps): Unit =
 

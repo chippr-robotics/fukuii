@@ -140,6 +140,10 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
       Seq("Bad_Key", "-Dx=y", "")).foreach(arg => withClue(s"'$arg': ")(isNetwork(arg) shouldBe false))
   }
 
+  it should "reserve every launcher command as a chain key" taggedAs (UnitTest) in {
+    com.chipprbots.ethereum.chainspec.ChainSpec.ReservedKeys shouldBe App.commands
+  }
+
   it should "select a chain with no profile of its own on the default configuration" taggedAs (UnitTest) in {
     clearConfigOverrides()
     try

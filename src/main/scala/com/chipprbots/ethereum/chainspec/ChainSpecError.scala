@@ -33,6 +33,11 @@ object ChainSpecError:
     def message: String = s"${source.render}: cannot parse HOCON: $hoconMessage"
 
   /** A file's name, before `-chain.conf`, is not a usable chain key. */
+  final case class ReservedChainKey(source: ChainSpecSource, key: String) extends ChainSpecError:
+    def message: String =
+      s"${source.render}: '$key' is a launcher command, so a chain under that key could not be started by name; " +
+        "rename the file <key>-chain.conf"
+
   final case class InvalidChainKey(source: ChainSpecSource, key: String) extends ChainSpecError:
     def message: String =
       s"${source.render}: '$key' is not a chain key (lower case letters, digits and '-', starting with a letter, " +
@@ -132,10 +137,12 @@ object ChainSpecError:
   final case class InvalidChainParameter(source: ChainSpecSource, detail: String) extends ChainSpecError:
     def message: String = s"${source.render}: $detail"
 
-/** Thrown where a caller cannot return the errors: the `BlockchainsConfig` adapter, behind
-  * `fukuii.blockchains.registry.enabled`. The message holds every rendered error, one per line.
+/** Thrown where a caller cannot return the errors: the `BlockchainsConfig` adapter. The message holds every rendered
+  * error, one per line. `errors` is transient: a source holds a `java.nio.file.Path`, which is not serializable, and an
+  * exception that cannot be serialized breaks sbt's channel to a forked test JVM. A deserialized copy keeps the
+  * message.
   */
-final class ChainSpecLoadException(val errors: NonEmptyList[ChainSpecError])
+final class ChainSpecLoadException(@transient val errors: NonEmptyList[ChainSpecError])
     extends IllegalArgumentException(
       s"the chain registry refused ${errors.size} problem(s):\n" + errors.toList.map(_.render).mkString("\n")
     )

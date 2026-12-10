@@ -89,6 +89,16 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
       refused(withOperator()).map(_.name) should contain theSameElementsAs Seq("EntryParseError", "InvalidChainKey")
     }
 
+  it should "refuse an entry keyed by a launcher command, which could never be started by name" taggedAs UnitTest in {
+    writeEntry(operatorDir, "chains", copied)
+    refused(withOperator()).loneElement shouldBe a[ReservedChainKey]
+  }
+
+  it should "refuse a registry.enabled that is not a boolean" taggedAs UnitTest in {
+    refused(shippedBlockchains.set("registry.enabled", "maybe")).loneElement.render should
+      startWith("[RegistrySettingInvalid] fukuii.blockchains.registry.enabled")
+  }
+
   it should "report the problems of every entry together" taggedAs UnitTest in {
     writeEntry(operatorDir, "one", copied.set("foo", 1))
     writeEntry(operatorDir, "two", copied.unset("chain-id"))

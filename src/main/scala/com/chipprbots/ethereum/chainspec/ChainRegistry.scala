@@ -98,10 +98,16 @@ object ChainRegistry:
     !blockchains.hasPath("registry.enabled") || Try(blockchains.getBoolean("registry.enabled")).getOrElse(true)
 
   def report(blockchains: TypesafeConfig): Report =
-    val (allowShadow, settingErrors) =
+    val (allowShadow, shadowErrors) =
       Try(blockchains.hasPath("registry.allow-shadow") && blockchains.getBoolean("registry.allow-shadow")) match
         case Success(b) => (b, Nil)
         case Failure(e) => (false, List(RegistrySettingInvalid("registry.allow-shadow", e.getMessage)))
+    // A malformed `registry.enabled` selects the registry (`enabled`), which then refuses to start on it.
+    val enabledErrors =
+      Try(!blockchains.hasPath("registry.enabled") || { blockchains.getBoolean("registry.enabled"); true }) match
+        case Success(_) => Nil
+        case Failure(e) => List(RegistrySettingInvalid("registry.enabled", e.getMessage))
+    val settingErrors = shadowErrors ++ enabledErrors
 
     val builtIn: Seq[Candidate] =
       blockchains
@@ -137,8 +143,8 @@ object ChainRegistry:
       Option.when(blockchains.hasPath(CustomChainsDirKey))(blockchains.getString(CustomChainsDirKey))
     )
 
-  /** Where a built-in's value comes from, for messages: its chain file when the entry includes one (the shipped
-    * `etc { include required("chains/etc-chain.conf") }`), else HOCON's own description of the origin.
+  /** Where a built-in's value comes from, for messages: its chain file when the entry includes one (the shipped `etc {
+    * include required("chains/etc-chain.conf") }`), else HOCON's own description of the origin.
     */
   private def builtInOrigin(key: String, value: com.typesafe.config.ConfigValue): String =
     val resource = s"conf/base/chains/$key$FileSuffix"
@@ -183,7 +189,11 @@ object ChainRegistry:
                 "(fukuii.blockchains.registry.allow-shadow)"
               chosen(c.key) = (c, true)
             case _ =>
-              refused += EntryReport(c.key, c.source, Left(NonEmptyList.one(ChainKeyCollision(c.key, first.source, c.source))))
+              refused += EntryReport(
+                c.key,
+                c.source,
+                Left(NonEmptyList.one(ChainKeyCollision(c.key, first.source, c.source)))
+              )
     }
     (chosen.values.toSeq, refused.result(), warnings.result())
 
@@ -213,6 +223,7 @@ object ChainRegistry:
     val key = file.getName.stripSuffix(FileSuffix)
     val entry =
       if !ChainSpec.isValidKey(key) then Left(NonEmptyList.one(InvalidChainKey(source, key)))
+      else if ChainSpec.ReservedKeys.contains(key) then Left(NonEmptyList.one(ReservedChainKey(source, key)))
       else
         Try(ConfigFactory.parseFile(file, ConfigParseOptions.defaults.setAllowMissing(false))).toEither.left
           .map(e => NonEmptyList.one(EntryParseError(source, e.getMessage)))
