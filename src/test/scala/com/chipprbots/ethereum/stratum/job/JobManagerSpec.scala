@@ -276,6 +276,25 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     second.id.generation shouldBe first.id.generation + 1
   }
 
+  it should "keep no watcher that unwatched or stopped: no job built for it, nothing sent to it, on the next head" taggedAs UnitTest in {
+    val setup = new Setup(pool = None)
+    val left = setup.watcher(SoloA)
+    val stopped = setup.watcher(SoloB)
+    setup.manager ! HeadImported(head(100), head = true)
+    issued(left).coinbase shouldBe SoloA
+    issued(stopped).coinbase shouldBe SoloB
+    setup.source.builds.get shouldBe 2
+    // one session unwatches as it closes, the other's stage stops without a word
+    setup.manager ! Unwatch(SoloA, left.ref)
+    stopped.stop()
+    // the stop reaches the JobManager as a termination, in its own time
+    left.expectNoMessage(Quiet)
+    setup.manager ! HeadImported(head(101), head = true)
+    left.expectNoMessage(Quiet)
+    // neither coinbase is built for again: no watcher is left of either, and the node has no etherbase
+    setup.source.builds.get shouldBe 2
+  }
+
   it should "build a watched coinbase once and give the job to every watcher of it" taggedAs UnitTest in {
     val setup = new Setup()
     val first = setup.watcher(SoloA)
@@ -502,20 +521,24 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     coinbases.foreach(coinbase => BigInt(1, coinbase.bytes.toArray) should be > BigInt(0xffff))
   }
 
-  "The JobManager's config" should "be off without its keys, and on with job-manager or measure-coinbases" taggedAs UnitTest in {
+  "The JobManager's config" should "be off without its keys, and on with enabled or measure-coinbases" taggedAs UnitTest in {
     def fukuii(overrides: String) =
       ConfigFactory.parseString(overrides).withFallback(ConfigFactory.load()).getConfig("fukuii")
     JobManagerConfig.from(fukuii("")) shouldBe Right(None)
     JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.measure-coinbases = 0")) shouldBe Right(None)
-    JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.job-manager = true")) shouldBe
+    JobManagerConfig.from(fukuii("fukuii.mining.stratum.enabled = true")) shouldBe
       Right(Some(JobManagerConfig.Defaults))
+    // S2's hidden flag is retired: it turns nothing on
+    JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.job-manager = true")) shouldBe Right(None)
     JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.measure-coinbases = 8")) shouldBe
       Right(Some(JobManagerConfig.Defaults.copy(measureCoinbases = 8)))
     JobManagerConfig.from(
       fukuii(
-        "fukuii.mining.stratum.internal { measure-coinbases = 64, build-parallelism = 4, max-coinbases = 64 }"
+        "fukuii.mining.stratum { internal { measure-coinbases = 64, build-parallelism = 4 }, solo.max-coinbases = 8 }"
       )
-    ) shouldBe Right(Some(JobManagerConfig.Defaults.copy(measureCoinbases = 64, buildParallelism = 4)))
+    ) shouldBe Right(
+      Some(JobManagerConfig.Defaults.copy(measureCoinbases = 64, buildParallelism = 4, maxCoinbases = 8))
+    )
     JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.build-parallelism = 0")).isLeft shouldBe true
     JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.measure-coinbases = -1")).isLeft shouldBe true
   }

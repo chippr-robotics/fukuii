@@ -1,0 +1,233 @@
+package com.chipprbots.ethereum.stratum
+
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLException
+
+import org.apache.pekko.Done
+import org.apache.pekko.NotUsed
+import org.apache.pekko.actor.ActorSystem
+import org.apache.pekko.stream.IgnoreComplete
+import org.apache.pekko.stream.KillSwitches
+import org.apache.pekko.stream.scaladsl.Flow
+import org.apache.pekko.stream.scaladsl.Sink
+import org.apache.pekko.stream.scaladsl.Source
+import org.apache.pekko.stream.scaladsl.Tcp
+import org.apache.pekko.util.ByteString
+
+import scala.concurrent.ExecutionContext
+import scala.concurrent.Future
+import scala.util.Failure
+import scala.util.Success
+import scala.util.Try
+
+import org.slf4j.LoggerFactory
+
+import com.chipprbots.ethereum.stratum.StratumMetrics.ConnectionOutcome
+import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.tls.ListenerId
+import com.chipprbots.ethereum.tls.TlsServerContext
+import com.chipprbots.ethereum.tls.TlsServerEngine
+
+/** The connections a node holds, over all its stratum listeners and from each remote IP address (`max-connections`,
+  * `max-connections-per-ip`). A connection is admitted with [[tryAcquire]] and let go with [[release]] once it ends.
+  */
+final class ConnectionLimits(maxConnections: Int, maxPerIp: Int):
+  private val total = new AtomicInteger(0)
+  private val perIp = new ConcurrentHashMap[InetAddress, AtomicInteger]()
+
+  /** Admits a connection from `ip`, or refuses it where either limit is reached. */
+  def tryAcquire(ip: InetAddress): Boolean =
+    if total.incrementAndGet() > maxConnections then
+      total.decrementAndGet()
+      false
+    else
+      var admitted = false
+      perIp.compute(
+        ip,
+        (_, held) =>
+          val count = Option(held).getOrElse(new AtomicInteger(0))
+          if count.get() < maxPerIp then
+            count.incrementAndGet()
+            admitted = true
+          // an address holding nothing keeps no entry
+          if count.get() == 0 then null else count
+      )
+      if !admitted then total.decrementAndGet()
+      admitted
+
+  def release(ip: InetAddress): Unit =
+    perIp.computeIfPresent(ip, (_, count) => if count.decrementAndGet() <= 0 then null else count)
+    total.decrementAndGet()
+    ()
+
+  def open: Int = total.get()
+
+/** The stratum server (spec 031 S3, research R-06, R-14): each listener of `fukuii.mining.stratum.listeners` bound with
+  * `Tcp().bind`, or with `Tcp().bindWithTls` and the listener's TLS context (whose material the node's reload loop
+  * swaps), and each connection handled by [[StratumConnection.flow]].
+  *
+  * A connection over `max-connections` or `max-connections-per-ip` is closed as it opens, and counted `refused_limit`.
+  * A TLS connection is counted `accepted` once its first bytes are decrypted, and `refused_tls` when it ends before
+  * that (its handshake failed, or the client left during it). A TLS failure is also reported as the node's other TLS
+  * listeners report one (FR-017).
+  *
+  * Every socket has TCP keepalive on, so a miner that vanished without closing (half-open) is found even while jobs are
+  * pushed to it, which reset its idle timeout. [[stop]] unbinds the listeners and then ends every connection open.
+  *
+  * @param tls
+  *   the TLS context of each listener whose TLS is on, by its index
+  */
+final class StratumServer(
+    config: StratumConfig,
+    tls: Map[Int, TlsServerContext],
+    connection: StratumConnection.Deps
+)(using system: ActorSystem):
+
+  private val log = LoggerFactory.getLogger(classOf[StratumServer])
+  private given ExecutionContext = system.dispatcher
+
+  val limits = new ConnectionLimits(config.maxConnections, config.maxConnectionsPerIp)
+
+  @volatile private var bindings: Seq[Tcp.ServerBinding] = Nil
+  private val started = new java.util.concurrent.atomic.AtomicBoolean(false)
+  // ends every connection's flow at stop
+  private val connections = KillSwitches.shared("stratum-connections")
+
+  /** Binds every listener; the future fails with the first that cannot bind, after the others are unbound. A server
+    * starts once: a second start fails.
+    */
+  def start(): Future[Seq[Tcp.ServerBinding]] =
+    if !started.compareAndSet(false, true) then
+      Future.failed(new IllegalStateException("The stratum server is already started"))
+    else
+      config.listeners.filter(_.dialects(Dialect.Es1)).foreach { l =>
+        log.warn(
+          s"${l.path}.dialects lists es1: EthereumStratum/1.0.0 is not available in this release, and a miner that " +
+            "speaks it is answered with error 20 and closed"
+        )
+      }
+      val attempts = config.listeners.map(bind)
+      Future.sequence(attempts.map(_.transform(Success(_)))).flatMap { results =>
+        val bound = results.collect { case Success(binding) => binding }
+        results.collectFirst { case Failure(e) => e } match
+          case Some(failure) =>
+            Future.traverse(bound)(_.unbind()).transformWith(_ => Future.failed(failure))
+          case None =>
+            bindings = bound
+            Future.successful(bound)
+      }
+
+  /** Unbinds every listener, then ends every connection open (each session unwatches its coinbase as it stops). */
+  def stop(): Future[Done] =
+    val bound = bindings
+    bindings = Nil
+    // the connections end even where an unbind fails; the failure is then the stop's
+    Future.traverse(bound)(binding => binding.unbind()).transformWith { unbound =>
+      config.listeners.foreach(l => StratumMetrics.listenerUp(label(l), up = false))
+      connections.shutdown()
+      Future.fromTry(unbound.map(_ => Done))
+    }
+
+  private def label(l: StratumListener): String = s"${l.interface}:${l.port}"
+
+  private def bind(l: StratumListener): Future[Tcp.ServerBinding] =
+    val context = tls.get(l.index)
+    val incoming = context match
+      case Some(ctx) =>
+        Tcp(system).bindWithTls(
+          l.interface,
+          l.port,
+          () => TlsServerEngine.newEngine(ctx),
+          backlog = StratumServer.Backlog,
+          options = StratumServer.SocketOptions,
+          idleTimeout = scala.concurrent.duration.Duration.Inf,
+          verifySession = _ => Success(()),
+          closing = IgnoreComplete
+        )
+      case None =>
+        Tcp(system).bind(l.interface, l.port, StratumServer.Backlog, StratumServer.SocketOptions)
+    val binding = incoming
+      .to(Sink.foreach(accept(_, l, context.isDefined)))
+      .run()
+    binding.onComplete {
+      case Success(b) =>
+        StratumMetrics.listenerUp(label(l), up = true)
+        log.info(
+          s"Stratum listener ${l.index} bound to ${b.localAddress} (${if context.isDefined then "TLS" else "plaintext"}, " +
+            s"${l.dialects.map(_.label).toSeq.sorted.mkString(", ")})"
+        )
+      case Failure(e) =>
+        StratumMetrics.listenerUp(label(l), up = false)
+        log.error(s"Stratum listener ${l.index} cannot bind ${l.interface}:${l.port}: ${e.getMessage}")
+    }
+    binding
+
+  // never throws: an exception here would end the listener's accept stream while its gauge still says up
+  private def accept(incoming: Tcp.IncomingConnection, l: StratumListener, tlsOn: Boolean): Unit =
+    val remote = incoming.remoteAddress
+    val ip = remote.getAddress
+    if !limits.tryAcquire(ip) then
+      StratumMetrics.connection(ConnectionOutcome.RefusedLimit)
+      log.debug(s"Stratum connection from $remote refused: a connection limit is reached")
+      Try(incoming.handleWith(StratumServer.Refuse)).failed.foreach(e =>
+        log.warn(s"Stratum connection from $remote could not be refused: ${e.getClass.getSimpleName}: ${e.getMessage}")
+      )
+    else
+      if !tlsOn then StratumMetrics.connection(ConnectionOutcome.Accepted)
+      // a TLS connection's first decrypted bytes: its handshake succeeded
+      val decrypted = new java.util.concurrent.atomic.AtomicBoolean(!tlsOn)
+      Try(incoming.handleWith(handler(remote, l, decrypted))) match
+        case Success(done) =>
+          done.onComplete { result =>
+            limits.release(ip)
+            ended(remote, decrypted.get, result.failed.toOption)
+          }
+        case Failure(e) =>
+          limits.release(ip)
+          log.warn(s"Stratum connection from $remote could not be served: ${e.getClass.getSimpleName}: ${e.getMessage}")
+
+  // the connection's flow, with its end as the materialized value; a TLS one counted accepted at its first bytes
+  private def handler(
+      remote: InetSocketAddress,
+      l: StratumListener,
+      decrypted: java.util.concurrent.atomic.AtomicBoolean
+  ): Flow[ByteString, ByteString, Future[Done]] =
+    // the dialects are the listener's own
+    val deps = connection.copy(settings = connection.settings.copy(dialects = l.dialects))
+    val counted = Flow[ByteString].map { bytes =>
+      if !decrypted.getAndSet(true) then StratumMetrics.connection(ConnectionOutcome.Accepted)
+      bytes
+    }
+    // the kill switch after the session: its shutdown cancels the session stage too, so a session blocked on a miner
+    // that does not read ends at stop, not at its idle timeout
+    counted
+      .via(StratumConnection.flow(deps, remote.toString))
+      .via(connections.flow[ByteString])
+      .watchTermination()((_, done) => done)
+
+  // a TLS connection that ended before any byte was decrypted never completed its handshake: refused_tls, and a TLS
+  // failure is reported as the node's other TLS listeners report one (FR-017)
+  private def ended(remote: InetSocketAddress, decrypted: Boolean, failure: Option[Throwable]): Unit =
+    if !decrypted then StratumMetrics.connection(ConnectionOutcome.RefusedTls)
+    failure match
+      case Some(e) if StratumServer.isTls(e) =>
+        val _ = TlsServerEngine.reportFailure(ListenerId.Stratum, Some(remote), e)
+      case Some(e) => log.debug(s"Stratum connection from $remote ended: ${e.getClass.getSimpleName}: ${e.getMessage}")
+      case None    => ()
+
+object StratumServer:
+
+  /** The accept backlog: Pekko's own default (`Tcp.defaultBacklog`, private to Pekko). */
+  val Backlog: Int = 100
+
+  /** TCP keepalive on every stratum socket: a half-open miner is found even while pushes reset its idle timeout. */
+  val SocketOptions: List[org.apache.pekko.io.Inet.SocketOption] = List(org.apache.pekko.io.Tcp.SO.KeepAlive(true))
+
+  /** The flow of a refused connection: it reads nothing and closes at once. */
+  val Refuse: Flow[ByteString, ByteString, NotUsed] = Flow.fromSinkAndSourceCoupled(Sink.cancelled, Source.empty)
+
+  private def isTls(failure: Throwable): Boolean =
+    Iterator.iterate(failure)(_.getCause).takeWhile(_ != null).take(16).exists(_.isInstanceOf[SSLException])

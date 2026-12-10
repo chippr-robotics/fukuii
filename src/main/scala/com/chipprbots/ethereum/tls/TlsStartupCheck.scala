@@ -82,7 +82,8 @@ object TlsStartupCheck:
       wsLine <- line(config, "network.rpc.ws", ws, rules)
       engineLine <- line(config, "network.engine-api", engine, rules)
       metricsLine <- line(config, "metrics", metrics, rules)
-    yield httpLine.toList ++ wsLine.toList ++ engineLine.toList ++ metricsLine.toList
+      stratumLines <- stratumLines(config)
+    yield httpLine.toList ++ wsLine.toList ++ engineLine.toList ++ metricsLine.toList ++ stratumLines
     result.left.map(e => RefusalPrefix + e.message)
 
   private def enabled(config: Config, key: String): Boolean = config.hasPath(key) && config.getBoolean(key)
@@ -130,6 +131,35 @@ object TlsStartupCheck:
             )
           )
         }
+
+  /** The TLS stratum listeners (spec 031 R-14), their material loaded now as every TLS listener's is; none where
+    * stratum is off. A stratum block that does not parse is refused by the node's stratum check, not here.
+    */
+  private def stratumLines(config: Config): Either[TlsConfigError, Seq[Line]] =
+    import com.chipprbots.ethereum.stratum.StratumConfig
+    val listeners = StratumConfig.from(config).toOption.filter(_.enabled).toSeq.flatMap(_.listeners)
+    listeners.foldLeft[Either[TlsConfigError, Seq[Line]]](Right(Vector.empty)) { (acc, l) =>
+      acc.flatMap { done =>
+        TlsConfig.stratum(config, l.index).flatMap {
+          case None => Right(done)
+          case Some(resolved) =>
+            TlsMaterialLoader.load(resolved.profile, resolved.listener.clientAuth, resolved.configPath).map {
+              material =>
+                done :+ Line(
+                  ListenerId.Stratum,
+                  "stratum+ssl",
+                  l.interface,
+                  l.port,
+                  resolved.listener.clientAuth,
+                  resolved.profile.name,
+                  material.leaf.map(_.getSubjectX500Principal.getName).getOrElse(""),
+                  material.leaf.map(_.getNotAfter.toInstant.atZone(ZoneOffset.UTC).toLocalDate.toString).getOrElse(""),
+                  resolved.legacy
+                )
+            }
+        }
+      }
+    }
 
   /** HTTP and WS on one port take one TLS setting (spec 030 Edge Cases): differing settings there are refused. */
   private def samePort(

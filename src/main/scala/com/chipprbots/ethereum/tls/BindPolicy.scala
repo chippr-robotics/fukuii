@@ -25,9 +25,15 @@ object BindPolicy:
       interface: String,
       port: Int,
       tls: Boolean,
-      allowInsecure: Boolean
+      allowInsecure: Boolean,
+      optOutKey: Option[String] = None
   ):
     def path: String = s"${TlsConfig.Prefix}.$key"
+
+    /** The key that accepts plaintext on a public interface: the listener's own `allow-insecure-bind`, or the one its
+      * block names (stratum's `allow-plaintext-public`).
+      */
+    def optOut: String = optOutKey.getOrElse(s"$path.allow-insecure-bind")
 
   /** Whether `interface` is loopback: every address it resolves to is; `Left` with the reason when it does not resolve.
     */
@@ -69,7 +75,28 @@ object BindPolicy:
       listener(ListenerId.RpcWs, "network.rpc.ws", "ws", false, 8552, false),
       listener(ListenerId.EngineApi, "network.engine-api", "http", false, 8551, false),
       listener(ListenerId.Metrics, "metrics", "http", false, 13798, false)
-    )
+    ) ++ stratumListeners(config)
+
+  /** The stratum listeners (spec 031 research R-14): `fukuii.mining.stratum.listeners`, enabled with the block. Most
+    * ASIC firmware cannot speak TLS, so the opt-out is the block's `allow-plaintext-public`, and a warning names it.
+    */
+  def stratumListeners(config: Config): Seq[Listener] =
+    import com.chipprbots.ethereum.stratum.StratumConfig
+    StratumConfig.from(config).toOption.toSeq.flatMap { stratum =>
+      stratum.listeners.map(l =>
+        Listener(
+          ListenerId.Stratum,
+          s"${StratumConfig.Path}.listeners.${l.index}",
+          if l.tls then "stratum+ssl" else "stratum+tcp",
+          stratum.enabled,
+          l.interface,
+          l.port,
+          l.tls,
+          stratum.allowPlaintextPublic,
+          Some(s"${StratumConfig.Prefix}.allow-plaintext-public")
+        )
+      )
+    }
 
   /** The refusal of the first enabled plaintext listener on a non-loopback interface without the opt-out, with the text
     * of contracts/observability.md.
@@ -88,7 +115,7 @@ object BindPolicy:
 
   def refusal(l: Listener): String =
     s"${TlsStartupCheck.RefusalPrefix}${l.path} binds ${l.interface} (not loopback) without TLS. Set " +
-      s"${l.path}.tls.enabled = true with a profile, or ${l.path}.allow-insecure-bind = true to accept plaintext on " +
+      s"${l.path}.tls.enabled = true with a profile, or ${l.optOut} = true to accept plaintext on " +
       "that interface (docs/runbooks/tls-operations.md#migration)"
 
   /** One WARN line per enabled plaintext listener a non-loopback interface serves under the opt-out, for every start
@@ -98,6 +125,6 @@ object BindPolicy:
     listeners(config)
       .filter(l => l.enabled && !l.tls && l.allowInsecure && isLoopback(l.interface).contains(false))
       .map(l =>
-        s"Plaintext listener ${l.id.label} ${l.scheme}://${l.interface}:${l.port} allow-insecure-bind=true " +
+        s"Plaintext listener ${l.id.label} ${l.scheme}://${l.interface}:${l.port} ${l.optOut.split('.').last}=true " +
           s"(${l.path}.tls.enabled = false: anyone who can reach it reads and writes in the clear)"
       )

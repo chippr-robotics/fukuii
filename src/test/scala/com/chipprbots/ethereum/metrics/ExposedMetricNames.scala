@@ -155,6 +155,7 @@ object ExposedMetricNames:
     val _ = TlsReloadMetrics.reloads(Probe)
     val _ = TlsReloadMetrics.failures(Probe)
     TlsReloadMetrics.certificate(Probe, "server", java.time.Instant.EPOCH)
+    StratumMetrics.listenerUp(Probe, up = false)
     withPeer(PeerTelemetry.registerPeer)
     withRocksDb(RocksDbCacheMetrics.register)
 

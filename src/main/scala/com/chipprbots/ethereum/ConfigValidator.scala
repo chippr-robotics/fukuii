@@ -3,7 +3,11 @@ package com.chipprbots.ethereum
 import com.typesafe.config.Config as TypesafeConfig
 
 import com.chipprbots.ethereum.chainspec.ChainRegistry
+import com.chipprbots.ethereum.consensus.mining.Protocol
+import com.chipprbots.ethereum.stratum.StratumConfig
+import com.chipprbots.ethereum.stratum.job.JobManagerConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** Validates critical configuration at startup, logging warnings for misconfigurations.
   *
@@ -51,7 +55,7 @@ object ConfigValidator extends Logger:
   /** Returns the fatal errors in `config`. Warnings, including [[removedKeyWarnings]], are logged and do not stop
     * startup.
     */
-  def validate(config: TypesafeConfig): List[String] =
+  def validate(config: TypesafeConfig, networkType: Option[NetworkType] = None): List[String] =
     removedKeyWarnings(config).foreach(warning => log.warn(warning))
 
     val errors = List.newBuilder[String]
@@ -59,6 +63,7 @@ object ConfigValidator extends Logger:
     checkPortClash(config, errors)
     errors ++= stateGuardErrors(config)
     errors ++= ephemeryErrors(config)
+    errors ++= stratumErrors(config, networkType)
     errors.result()
 
   /** The chain registry (spec 024): every entry valid, no key defined twice, and the selected network one of its keys.
@@ -78,6 +83,39 @@ object ConfigValidator extends Logger:
             registry.warnings.foreach(w => log.warn(w))
             val network = if blockchains.hasPath("network") then blockchains.getString("network") else "etc"
             registry.spec(network).left.toOption.map(_.render).toList
+
+  /** The family of the selected chain, from the chain registry, where the registry is on and its entry is valid. */
+  def registryNetworkType(config: TypesafeConfig): Option[NetworkType] =
+    if !config.hasPath("blockchains") then None
+    else
+      val blockchains = config.getConfig("blockchains")
+      if !ChainRegistry.enabled(blockchains) then None
+      else
+        val network = if blockchains.hasPath("network") then blockchains.getString("network") else "etc"
+        // the selected entry's own result: another entry's error is registryErrors' to report
+        ChainRegistry
+          .report(blockchains)
+          .entries
+          .filter(_.chainKey == network)
+          .flatMap(_.result.toOption)
+          .headOption
+          .map(_.family.networkType)
+
+  /** `fukuii.mining.stratum` (spec 031 S3): its bounds, and, where it is enabled and the chain is known, the refusal of
+    * every chain but Ethereum Classic proof of work (FR-013). The node's own start checks the chain again before any
+    * listener binds, for the launchers that do not call [[validate]].
+    */
+  def stratumErrors(config: TypesafeConfig, networkType: Option[NetworkType]): List[String] =
+    StratumConfig.from(config) match
+      case Left(error) => List(error)
+      case Right(stratum) if stratum.enabled =>
+        val protocol =
+          Protocol.find(if config.hasPath("mining.protocol") then config.getString("mining.protocol") else "pow")
+        networkType
+          .orElse(registryNetworkType(config))
+          .flatMap(network => protocol.flatMap(StratumConfig.chainRefusal(network, _)))
+          .toList
+      case Right(_) => Nil
 
   /** The bounds of `ephemery.refresh-timeout` (spec 028 SC-002): 10 s to 300 s. Fatal, like any configuration error. */
   def ephemeryErrors(config: TypesafeConfig): List[String] =
@@ -143,7 +181,10 @@ object ConfigValidator extends Logger:
     RemovedFastSyncKeys.filter(key => config.hasPath(s"sync.$key")).map {
       case "do-fast-sync" => doFastSyncWarning(config)
       case key            => s"fukuii.sync.$key is ignored: fast sync, the only reader of this key, was removed."
-    } ++ legacyRecoveryScanWarning(config)
+    } ++ legacyRecoveryScanWarning(config) ++ JobManagerConfig.RetiredKeys.collect {
+      case (key, replacement) if config.hasPath(key) =>
+        s"fukuii.$key is ignored: it was the stratum JobManager's hidden key in spec 031 S2. Use $replacement."
+    }
 
   /** `false` asked for the two legacy per-phase recovery scans. They were retired (B-217): they stopped at the first
     * absent node and settled the recovery flags on that partial walk, where the combined scan counts the hole and walks
@@ -205,3 +246,7 @@ object ConfigValidator extends Logger:
     addIfEnabled(httpPort, httpEnabled, "JSON-RPC HTTP")
     addIfEnabled(wsPort, wsEnabled, "JSON-RPC WS")
     addIfEnabled(enginePort, engineEnabled, "Engine API")
+    // every stratum listener (spec 031 S3); a config whose stratum block does not parse is refused by stratumErrors
+    StratumConfig.from(config).foreach { stratum =>
+      stratum.listeners.foreach(l => addIfEnabled(l.port, stratum.enabled, s"stratum listener ${l.index}"))
+    }

@@ -1,0 +1,161 @@
+package com.chipprbots.ethereum.stratum
+
+import java.security.SecureRandom
+
+import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import org.apache.pekko.actor.typed.scaladsl.adapter.*
+import org.apache.pekko.stream.Materializer
+import org.apache.pekko.stream.scaladsl.Flow
+import org.apache.pekko.stream.scaladsl.Framing
+import org.apache.pekko.stream.scaladsl.Keep
+import org.apache.pekko.stream.scaladsl.Sink
+import org.apache.pekko.stream.scaladsl.Source
+import org.apache.pekko.stream.scaladsl.Tcp
+import org.apache.pekko.util.ByteString
+
+import scala.concurrent.Future
+import scala.concurrent.duration.*
+
+import com.typesafe.config.ConfigFactory
+import org.json4s.JsonAST.*
+import org.json4s.jvalue2monadic
+import org.json4s.native.JsonMethods.parse
+import org.scalatest.BeforeAndAfterAll
+import org.scalatest.flatspec.AnyFlatSpecLike
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.stratum.StratumMetrics.ConnectionOutcome
+import com.chipprbots.ethereum.stratum.job.JobManager
+import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.tls.TestPki
+import com.chipprbots.ethereum.tls.TlsServerEngine
+import com.chipprbots.ethereum.tls.TlsTestSupport
+
+/** Spec 031 S3 (T030, Q8): the stratum server on real loopback sockets. A connection past `max-connections-per-ip` is
+  * closed as it opens and counted `refused_limit`; a TLS listener completes a handshake and serves EthProxy over it,
+  * and a client that does not trust its certificate is counted `refused_tls`; the listener gauge follows the binding.
+  */
+class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers with BeforeAndAfterAll:
+
+  private given org.apache.pekko.actor.ActorSystem = system.toClassic
+  private given Materializer = Materializer(system)
+
+  private val dir = TlsTestSupport.tempDir("stratum-tls")
+  private val pki = new TestPki(dir)
+  private val store = pki.keystore("server", Seq("stratum" -> pki.leaf()), "pw")
+  override protected def afterAll(): Unit =
+    TlsTestSupport.deleteTree(dir)
+    super.afterAll()
+
+  private def deps = StratumConnection.Deps(
+    Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), maxLineBytes = 4096, malformedLimit = 5),
+    30.seconds,
+    createTestProbe[JobManager.Command]().ref,
+    (_, _, _, _) => Future.successful(SubmitOutcome.Block)
+  )
+
+  private def server(config: StratumConfig, tls: Map[Int, com.chipprbots.ethereum.tls.TlsServerContext] = Map.empty) =
+    val s = new StratumServer(config, tls, deps)
+    val bound = s.start().futureValue
+    (s, bound.head.localAddress)
+
+  private def config(tls: Boolean = false, perIp: Int = 64) =
+    StratumConfig.Defaults.copy(
+      enabled = true,
+      listeners = Seq(StratumListener(0, "127.0.0.1", 0, Set(Dialect.EthProxy), tls)),
+      maxConnectionsPerIp = perIp
+    )
+
+  /** A client that sends `lines` and collects the lines answered until the server closes or `take` lines came. */
+  private def exchange(
+      connection: Flow[ByteString, ByteString, ?],
+      lines: Seq[String],
+      take: Int
+  ): Future[Seq[String]] =
+    Source(lines.map(l => ByteString(l + "\n")))
+      .concat(Source.maybe[ByteString])
+      .via(connection)
+      .via(Framing.delimiter(ByteString("\n"), 8192, allowTruncation = true))
+      .map(_.utf8String)
+      .take(take.toLong)
+      .runWith(Sink.seq)
+
+  private val getWork = """{"id":1,"jsonrpc":"2.0","method":"eth_getWork","params":[]}"""
+
+  "A connection past max-connections-per-ip" should "be closed as it opens, and counted refused_limit" taggedAs UnitTest in {
+    val (s, address) = server(config(perIp = 1))
+    val refusedBefore = StratumMetrics.connectionCount(ConnectionOutcome.RefusedLimit)
+    // the first holds the address's one slot, and stays open
+    val (first, firstDone) = Source
+      .maybe[ByteString]
+      .via(Tcp(system.toClassic).outgoingConnection(address))
+      .toMat(Sink.ignore)(Keep.both)
+      .run()
+    eventually(s.limits.open shouldBe 1)
+    // the second is closed with no answer
+    exchange(Tcp(system.toClassic).outgoingConnection(address), Seq(getWork), take = 1).futureValue shouldBe empty
+    StratumMetrics.connectionCount(ConnectionOutcome.RefusedLimit) shouldBe refusedBefore + 1
+    firstDone.isCompleted shouldBe false
+    first.success(None)
+    firstDone.futureValue
+    eventually(s.limits.open shouldBe 0)
+    s.stop().futureValue
+  }
+
+  "A plaintext listener on loopback" should "answer a connection, and unbind on stop" taggedAs UnitTest in {
+    val (s, address) = server(config())
+    val reply = exchange(Tcp(system.toClassic).outgoingConnection(address), Seq(getWork), take = 1).futureValue
+    (parse(reply.head) \ "error" \ "code") shouldBe JInt(24)
+    s.stop().futureValue
+  }
+
+  "Stopping the server" should "end the connections open, and a second start fail" taggedAs UnitTest in {
+    val (s, address) = server(config())
+    s.start().failed.futureValue shouldBe an[IllegalStateException]
+    // a miner that stays connected and sends nothing
+    val (open, done) = Source
+      .maybe[ByteString]
+      .via(Tcp(system.toClassic).outgoingConnection(address))
+      .toMat(Sink.ignore)(Keep.both)
+      .run()
+    eventually(s.limits.open shouldBe 1)
+    s.stop().futureValue
+    // the server ends it: the client sees its input end with no help from its own side
+    done.futureValue
+    eventually(s.limits.open shouldBe 0)
+    open.success(None)
+  }
+
+  "A TLS listener" should "serve EthProxy over a handshake the client trusts (Q8)" taggedAs UnitTest in {
+    val fukuii = ConfigFactory.parseString(
+      s"""mining.stratum.listeners = [ { interface = "127.0.0.1", port = 0, tls { enabled = true, profile = "p" } } ]
+         |tls.profiles { ${TlsTestSupport.profile("p", store)} }""".stripMargin
+    )
+    val ctx = TlsServerEngine.stratum(fukuii, 0, new SecureRandom()).fold(e => fail(e.message), _.get)
+    val (s, address) = server(config(tls = true), Map(0 -> ctx))
+    val accepted = StratumMetrics.connectionCount(ConnectionOutcome.Accepted)
+    val client = pki.clientContext()
+    def clientEngine(context: javax.net.ssl.SSLContext) = () =>
+      val engine = context.createSSLEngine("localhost", address.getPort)
+      engine.setUseClientMode(true)
+      engine
+    val reply = exchange(
+      Tcp(system.toClassic).outgoingConnectionWithTls(address, clientEngine(client)),
+      Seq(s"""{"id":4,"jsonrpc":"2.0","method":"eth_submitHashrate","params":["0x1","0x2"]}"""),
+      take = 1
+    ).futureValue
+    (parse(reply.head) \ "error" \ "code") shouldBe JInt(20)
+    StratumMetrics.connectionCount(ConnectionOutcome.Accepted) shouldBe accepted + 1
+
+    // a client that trusts another CA fails the handshake: counted refused_tls
+    val refused = StratumMetrics.connectionCount(ConnectionOutcome.RefusedTls)
+    val stranger = pki.clientContext(trusted = Seq(pki.otherCa().cert))
+    exchange(
+      Tcp(system.toClassic).outgoingConnectionWithTls(address, clientEngine(stranger)),
+      Seq(getWork),
+      take = 1
+    ).failed.futureValue
+    eventually(StratumMetrics.connectionCount(ConnectionOutcome.RefusedTls) shouldBe refused + 1)
+    s.stop().futureValue
+  }
