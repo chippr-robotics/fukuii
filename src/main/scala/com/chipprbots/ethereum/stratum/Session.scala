@@ -62,7 +62,10 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
   // a login whose answer waits for its first job
   private var pendingLogin: Option[JValue] = None
   // a submit whose answer waits for its judgement, with the difficulty its job was sent with
-  private var pendingSubmit: Option[BigInt] = None
+  private var pendingSubmit: Option[(ByteString, BigInt)] = None
+  // per kept job (by seal hash): this session's submits that hold a mark in the validator's shared set, accepted or
+  // waiting (forge's S4 review: a session cannot fill a job's set alone)
+  private val marked = mutable.Map.empty[ByteString, Int]
   private val vardiffSettings = settings.vardiff.copy(floor = settings.minShareDifficulty)
   private var vardiff: Vardiff = new Vardiff(vardiffSettings, settings.shareDifficulty, nanoTime())
   private val recent = mutable.LinkedHashMap.empty[ByteString, Sent]
@@ -131,7 +134,10 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
         val judged = recent.get(job.sealHash).fold(difficulty)(_.shareDifficulty.min(difficulty))
         val sent = Sent(job, judged, Difficulty.targetBytes(difficulty))
         recent.update(job.sealHash, sent)
-        while recent.size > settings.recentJobs do recent.remove(recent.head._1)
+        while recent.size > settings.recentJobs do
+          val (evicted, _) = recent.head
+          recent.remove(evicted)
+          marked.remove(evicted)
         latest = Some(sent)
         // the latency of a head's first job, for a session that was authorized before the head came (SC-003)
         val measured = job.clean && job.headSeenNanos > authorizedAt
@@ -150,6 +156,7 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
         state = State.Connected
         authorizedAt = Long.MaxValue
         recent.clear()
+        marked.clear()
         latest = None
         pendingLogin match
           case Some(id) =>
@@ -177,8 +184,12 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
 
   /** The judgement of the submit `id`. */
   def onSubmitted(id: JValue, outcome: Either[Throwable, SubmitOutcome]): Vector[Effect] =
-    val credited = pendingSubmit
+    val pending = pendingSubmit
+    val credited = pending.map(_._2)
     pendingSubmit = None
+    // only an accepted share keeps its mark in the validator
+    if !outcome.exists(_.accepted) then
+      pending.foreach((sealHash, _) => marked.get(sealHash).foreach(n => marked.update(sealHash, (n - 1).max(0))))
     if isClosed then Vector.empty
     else
       outcome match
@@ -232,8 +243,12 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
               case EthProxyCodec.SubmitWork(id, nonce, sealHash, mixDigest) =>
                 recent.get(sealHash) match
                   case None => Vector(Judged(SubmitOutcome.Stale), Reply(EthProxyCodec.error(id, StratumError.Stale)))
+                  case Some(_) if marked.getOrElse(sealHash, 0) >= settings.maxSharesPerJob =>
+                    // the session's share of the job's bounded nonce set is used up: busy, not counted as abuse
+                    Vector(Judged(SubmitOutcome.Busy), Reply(EthProxyCodec.error(id, StratumError.Busy)))
                   case Some(sent) =>
-                    pendingSubmit = Some(sent.shareDifficulty)
+                    pendingSubmit = Some(sealHash -> sent.shareDifficulty)
+                    marked.update(sealHash, marked.getOrElse(sealHash, 0) + 1)
                     Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareDifficulty))
               case EthProxyCodec.SubmitHashrate(id, rate) =>
                 rate.foreach(r => reportedHashrate = Some(r))
@@ -254,6 +269,7 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
         if previous.isDefined then loginChanges += 1
         val leave = previous.toVector.flatMap(p => Vector(Unwatch(p.address), Deauthorized(p)))
         recent.clear()
+        marked.clear()
         latest = None
         state = State.Authorized(next)
         authorizedAt = nanoTime()
@@ -311,6 +327,8 @@ object Session:
     *   the floor of the vardiff
     * @param vardiff
     *   the vardiff's interval, retarget triggers and bounds (`difficulty.*`); its floor is `minShareDifficulty`
+    * @param maxSharesPerJob
+    *   the accepted or waiting shares the session may hold on one job; a submit past it is busy (26)
     * @param maxLoginChanges
     *   the login changes (a new address or a new worker) a session may make after its first login
     */
@@ -324,8 +342,14 @@ object Session:
       invalidShareLimit: Int = 10,
       maxLoginChanges: Int = 3,
       minShareDifficulty: BigInt = BigInt(0),
-      vardiff: Vardiff.Settings = Vardiff.Settings()
+      vardiff: Vardiff.Settings = Vardiff.Settings(),
+      maxSharesPerJob: Int = Session.MaxSharesPerJob
   )
+
+  /** The accepted or waiting shares one session may hold on one job: a sixteenth of the validator's per-job bound
+    * ([[share.ShareValidator.MaxSharesPerJob]]), far above the 18 or so a job's life gives at the 5 s interval.
+    */
+  val MaxSharesPerJob: Int = 4096
 
   /** The answer to an EthereumStratum/1.0.0 first message until S5 serves the dialect. */
   val Es1Unavailable: String = "EthereumStratum/1.0.0 is not available in this release"

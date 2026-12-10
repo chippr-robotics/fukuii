@@ -10,6 +10,7 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.jdk.CollectionConverters.*
 
+import org.scalatest.BeforeAndAfterAll
 import org.scalatest.concurrent.Eventually
 import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.flatspec.AnyFlatSpec
@@ -29,10 +30,14 @@ import com.chipprbots.ethereum.testing.Tags.*
   * nothing waits without bound. The hashimotos run only on the verification threads (`stratum-verify-<n>`), never on
   * the caller's, a Pekko dispatcher (import and sync) or the DAG generation thread.
   */
-class VerificationBudgetSpec extends AnyFlatSpec with Matchers with ScalaFutures with Eventually:
+class VerificationBudgetSpec extends AnyFlatSpec with Matchers with ScalaFutures with Eventually with BeforeAndAfterAll:
 
   implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(30, Seconds))
   private given ExecutionContext = ExecutionContext.global
+
+  // every pool a test makes, shut down at the end whatever the test did
+  private val pools = new java.util.concurrent.ConcurrentLinkedQueue[java.util.concurrent.ExecutorService]()
+  override def afterAll(): Unit = pools.forEach(_.shutdownNow(): Unit)
 
   private def nonce(n: Long): ByteString = ByteString(ByteBuffer.allocate(8).putLong(n).array())
 
@@ -40,8 +45,15 @@ class VerificationBudgetSpec extends AnyFlatSpec with Matchers with ScalaFutures
     val threads = 2
     val queue = 4
     val gate = new CountDownLatch(1)
+    // the gate is opened whatever happens, so no verification thread is left blocked
+    try flood(threads, queue, gate)
+    finally gate.countDown()
+  }
+
+  private def flood(threads: Int, queue: Int, gate: CountDownLatch): Unit =
     val hashedOn = ConcurrentHashMap.newKeySet[String]()
     val pool = ShareValidator.verificationPool(threads, queue)
+    pools.add(pool)
     StratumMetrics.verifyQueue(() => pool.getQueue.size)
     val validator = new ShareValidator(
       _ => Future.successful(JobManager.Found(sealedJob)),
@@ -80,10 +92,10 @@ class VerificationBudgetSpec extends AnyFlatSpec with Matchers with ScalaFutures
     hashedOn.asScala.foreach(_ should fullyMatch regex "stratum-verify-[0-9]+")
     hashedOn.asScala.size should be <= threads
     pool.shutdown()
-  }
 
   "The verification pool" should "be bounded, of daemon threads, apart from the DAG generation thread" taggedAs UnitTest in {
     val pool = ShareValidator.verificationPool(3, 7)
+    pools.add(pool)
     pool.getMaximumPoolSize shouldBe 3
     pool.getQueue.remainingCapacity shouldBe 7
     val names = (1 to 3).map(_ => Future(Thread.currentThread)(using ExecutionContext.fromExecutor(pool)).futureValue)
@@ -94,6 +106,7 @@ class VerificationBudgetSpec extends AnyFlatSpec with Matchers with ScalaFutures
     }
     pool.shutdown()
     val dag = ShareValidator.dagGenerationPool()
+    pools.add(dag)
     val dagThread = Future(Thread.currentThread)(using ExecutionContext.fromExecutor(dag)).futureValue
     dagThread.getName shouldBe "stratum-dag-gen"
     dagThread.isDaemon shouldBe true

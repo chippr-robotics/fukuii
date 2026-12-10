@@ -399,6 +399,67 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     f.provider.lookup(100L, noFork).map(_.epoch) shouldBe Some(0L)
   }
 
+  it should "drop the backoff of an epoch it releases, so the epoch taken on again later is generated at once" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lightCache = failingFirst(1, () => new IllegalStateException("cache build fails")))
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll() // epoch 0 fails: a minute of backoff
+    f.provider.onHead(30_100L, noFork) // epoch 1; epoch 0 is released, and its backoff with it
+    f.executor.runAll()
+    f.provider.onHead(100L, noFork) // a reorg back into epoch 0, with no time passed
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(100L, noFork).map(_.epoch) shouldBe Some(0L)
+  }
+
+  it should "leave no file behind when its generation is interrupted (a shutdownNow mid-generation), and generate the DAG next time" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // B-784 #5: shutdownNow interrupts the generating thread; the file channel closes on the interrupt
+    val interrupting = new java.util.concurrent.atomic.AtomicBoolean(true)
+    val f = new Fixture(executorFor =
+      inner =>
+        (r: Runnable) =>
+          inner.execute { () =>
+            if interrupting.get then Thread.currentThread.interrupt()
+            try r.run()
+            finally Thread.interrupted(): Unit
+          }
+    )
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll()
+    f.provider.lookup(100L, noFork) shouldBe None
+    f.files shouldBe empty // no half-written tmp file, and nothing at the DAG's path
+    interrupting.set(false)
+    f.clock.addAndGet(Backoff.toNanos)
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll()
+    val ds = f.provider.lookup(100L, noFork).get
+    val cache = syntheticCache(0L, ds.seed)
+    (0 until numItems).foreach(i => ds.dag.item(i) shouldEqual EthashUtils.calcDatasetItem(cache, i))
+  }
+
+  it should "remove a dead process's half-written tmp file on the next start, and generate the DAG" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // B-784 #5: a crash (or a kill) mid-generation leaves `<file>.<pid>.<n>.tmp`; the DAG's own path is never written
+    // until the atomic rename, so only the tmp file can be half-written
+    val f = new Fixture()
+    Files.createDirectories(f.dagDir)
+    val name = f.fileOf(100L, noFork)
+    val halfWritten = f.dagDir.resolve(s"$name.${Long.MaxValue}.3.tmp")
+    Files.write(halfWritten, EthashDagFile.Magic.toArray ++ Array.fill[Byte](100)(7))
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll()
+    Files.exists(halfWritten) shouldBe false
+    f.files shouldBe Set(name)
+    Files.size(f.dagDir.resolve(name)) shouldBe EthashDagFile.expectedFileSize(numItems)
+  }
+
   "EthashDagFile.generate" should "write through a temporary file of its own, leaving another live writer's alone" taggedAs (
     UnitTest,
     ConsensusTest

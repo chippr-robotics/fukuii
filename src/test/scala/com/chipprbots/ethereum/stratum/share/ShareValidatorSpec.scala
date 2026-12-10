@@ -22,6 +22,7 @@ import scala.concurrent.duration.*
 import org.json4s.*
 import org.json4s.JsonAST.JInt
 import org.json4s.native.JsonMethods.parse
+import org.scalatest.BeforeAndAfterAll
 import org.scalatest.concurrent.Eventually
 import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.flatspec.AnyFlatSpec
@@ -61,10 +62,14 @@ import com.chipprbots.ethereum.testing.Tags.*
   *   - A job issued before an epoch boundary and submitted after it is verified with its own epoch (Mordor's ECIP-1099
   *     activation, T006's golden headers), in light and in full-DAG mode, which agree.
   */
-class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures with Eventually:
+class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures with Eventually with BeforeAndAfterAll:
 
   implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = Span(120, Seconds))
   private given ExecutionContext = ExecutionContext.global
+
+  // every pool a test makes, shut down at the end whatever the test did
+  private val pools = java.util.concurrent.ConcurrentLinkedQueue[java.util.concurrent.ExecutorService]()
+  override def afterAll(): Unit = pools.forEach(_.shutdownNow(): Unit)
 
   private val Two256 = BigInt(2).pow(256)
   private val Max256 = Two256 - 1
@@ -92,6 +97,7 @@ class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures wit
     val workNumber = new AtomicLong(SealedHeader.number.value.toLong)
     val recorded = new Recorded
     val pool: ThreadPoolExecutor = ShareValidator.verificationPool(threads, queue)
+    pools.add(pool)
     val validator = new ShareValidator(
       id => Future.successful(lookup(id)),
       pow,
@@ -276,22 +282,137 @@ class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures wit
 
   it should "hold across job ids that share a seal hash (a rebuild that changed nothing)" taggedAs UnitTest in {
     val calls = new AtomicInteger(0)
-    val s = new Setup(pow = fixed(BigInt(1) << 255, calls = calls))
+    val s = new Setup(pow = fixed(networkTarget(sealedJob) + 1, calls = calls))
     val rebuilt = sealedJob.copy(id = JobId(1L, 2L))
     rebuilt.sealHash shouldBe sealedJob.sealHash
-    s.submit(sealedJob, nonce(5)) shouldBe SubmitOutcome.LowDifficulty
+    s.submit(sealedJob, nonce(5)) shouldBe SubmitOutcome.Share
     s.submit(rebuilt, nonce(5)) shouldBe SubmitOutcome.Duplicate
     calls.get shouldBe 1
     s.pool.shutdown()
   }
 
   it should "be scoped per job at most maxSharesPerJob nonces: one more is busy" taggedAs UnitTest in {
-    val s = new Setup(pow = fixed(BigInt(1) << 255), maxSharesPerJob = 2)
-    s.submit(sealedJob, nonce(1)) shouldBe SubmitOutcome.LowDifficulty
-    s.submit(sealedJob, nonce(2)) shouldBe SubmitOutcome.LowDifficulty
+    val s = new Setup(pow = fixed(networkTarget(sealedJob) + 1), maxSharesPerJob = 2)
+    s.submit(sealedJob, nonce(1)) shouldBe SubmitOutcome.Share
+    s.submit(sealedJob, nonce(2)) shouldBe SubmitOutcome.Share
     s.submit(sealedJob, nonce(3)) shouldBe SubmitOutcome.Busy
     s.submit(sealedJob, nonce(1)) shouldBe SubmitOutcome.Duplicate
     s.pool.shutdown()
+  }
+
+  "Junk under someone else's login" should "not fill the job's nonce set: invalid and low work is unmarked" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // forge's S4 review: a login with the victim's address sends junk until the shared per-job set is full
+    val junk = new java.util.concurrent.atomic.AtomicBoolean(true)
+    val share = fixed(networkTarget(sealedJob) + 1)
+    val low = fixed(BigInt(1) << 255)
+    val s = new Setup(pow = (j, n) => if junk.get then low(j, n) else share(j, n), maxSharesPerJob = 2)
+    (1 to 10).foreach(i => s.submit(sealedJob, nonce(i.toLong)) shouldBe SubmitOutcome.LowDifficulty)
+    (11 to 15).foreach(i =>
+      s.submit(sealedJob, nonce(i.toLong), ByteString(Array.fill[Byte](32)(9))) shouldBe SubmitOutcome.Invalid
+    )
+    // a junk nonce sent again is judged again (and counts toward the session's invalid-share-limit), not a duplicate
+    s.submit(sealedJob, nonce(1)) shouldBe SubmitOutcome.LowDifficulty
+    // the real miner's shares still fit
+    junk.set(false)
+    s.submit(sealedJob, nonce(100)) shouldBe SubmitOutcome.Share
+    s.submit(sealedJob, nonce(101)) shouldBe SubmitOutcome.Share
+    s.pool.shutdown()
+  }
+
+  "A session" should "hold at most maxSharesPerJob accepted or waiting shares on one job; a further submit is busy" taggedAs UnitTest in {
+    val miner = Address("0x00000000000000000000000000000000000c0ffe")
+    val session = new Session(
+      Session.Settings(Set(Dialect.EthProxy), BigInt(1000), 4096, 5, invalidShareLimit = 100, maxSharesPerJob = 2),
+      () => 0L
+    )
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["${miner.toString}"]}""")
+    val j = job(miner)
+    session.onJob(j)
+    def submit(outcome: SubmitOutcome): Vector[Session.Effect] =
+      val hex = (b: ByteString) => "0x" + org.bouncycastle.util.encoders.Hex.toHexString(b.toArray)
+      val effects =
+        session.onLine(s"""{"id":2,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(j.sealHash)}","${hex(
+            MixDigest
+          )}"]}""")
+      if effects.exists(_.isInstanceOf[Session.Submit]) then session.onSubmitted(JInt(2), Right(outcome))
+      effects
+    def sent(effects: Vector[Session.Effect]) = effects.exists(_.isInstanceOf[Session.Submit])
+    sent(submit(SubmitOutcome.Share)) shouldBe true
+    // judged low: its mark is gone, so it does not count
+    sent(submit(SubmitOutcome.LowDifficulty)) shouldBe true
+    sent(submit(SubmitOutcome.Share)) shouldBe true
+    val refused = submit(SubmitOutcome.Share)
+    sent(refused) shouldBe false
+    refused should contain(Session.Judged(SubmitOutcome.Busy))
+    refused.collect { case Session.Reply(line) => (parse(line) \ "error" \ "code") } shouldBe Seq(JInt(26))
+  }
+
+  "A submit to import that throws" should "free the parent, so the next winning nonce is a block, not a sibling" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val throwing = new java.util.concurrent.atomic.AtomicBoolean(true)
+    val handed = mutable.Buffer.empty[Block]
+    val pool = ShareValidator.verificationPool(1, 16)
+    pools.add(pool)
+    val validator = new ShareValidator(
+      _ => Future.successful(JobManager.Found(sealedJob)),
+      fixed(BigInt(1)),
+      _ => Right(()),
+      block =>
+        if throwing.get then throw new IllegalStateException("sync controller gone")
+        handed.synchronized(handed += block)
+      ,
+      _ => false,
+      () => SealedHeader.number.value,
+      staleThreshold = 7,
+      pool,
+      nanoTime = () => 0L,
+      recorder = new Recorded
+    )
+    validator.submit(sealedJob, nonce(1), MixDigest, 1000).failed.futureValue shouldBe an[IllegalStateException]
+    throwing.set(false)
+    validator.submit(sealedJob, nonce(2), MixDigest, 1000).futureValue shouldBe SubmitOutcome.Block
+    // the nonce whose hand-over failed was unmarked: it may be sent again
+    validator.submit(sealedJob, nonce(1), MixDigest, 1000).futureValue shouldBe SubmitOutcome.Sibling
+    handed.map(_.header.nonce) shouldBe Seq(nonce(2))
+  }
+
+  "A VirtualMachineError in a check" should "still answer the submit, unmark the nonce, and go on up its thread" taggedAs UnitTest in {
+    val calls = new AtomicInteger(0)
+    val s = new Setup(pow = (_, _) =>
+      if calls.incrementAndGet() == 1 then throw new StackOverflowError("deep")
+      Verified(EthProxyLow, VerificationMode.Light)
+    )
+    // a Promise boxes a fatal error: the submit fails with an ExecutionException whose cause is the error
+    val failure = s.validator.submit(sealedJob, nonce(1), MixDigest, 1000).failed.futureValue
+    failure shouldBe a[java.util.concurrent.ExecutionException]
+    failure.getCause shouldBe a[StackOverflowError]
+    // the pool replaced the dead worker; the nonce is judged when sent again
+    s.submit(sealedJob, nonce(1)) shouldBe SubmitOutcome.LowDifficulty
+    s.pool.shutdown()
+  }
+
+  "The full-DAG head follower" should "rotate the DAGs on its own executor, never on the verifying thread" taggedAs UnitTest in {
+    val dir = Files.createTempDirectory("share-validator-rotate")
+    try
+      val rotation = mutable.Queue.empty[Runnable]
+      val generation = mutable.Queue.empty[Runnable]
+      val datasets =
+        new com.chipprbots.ethereum.consensus.pow.EthashDatasetProvider(dir, 0L, (r: Runnable) => generation.enqueue(r))
+      val follow = ShareValidator.headFollower(datasets, Long.MaxValue, (r: Runnable) => rotation.enqueue(r))
+      follow(sealedJob)
+      datasets.heldEpochs shouldBe empty // nothing rotated on the caller's thread
+      rotation should have size 1
+      // an older job hands nothing over
+      follow(sealedJob.copy(height = sealedJob.height - 10))
+      rotation should have size 1
+      rotation.dequeue().run()
+      datasets.heldEpochs.map(_._1) shouldBe Vector(EthashUtils.epoch(sealedJob.height.toLong - 1, Long.MaxValue))
+    finally Files.deleteIfExists(dir): Unit
   }
 
   it should "be let go once the job is stale by height" taggedAs UnitTest in {
@@ -310,6 +431,11 @@ class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures wit
   "A nonce refused busy" should "not be burnt: it is judged when sent again" taggedAs UnitTest in {
     val gate = new CountDownLatch(1)
     val calls = new AtomicInteger(0)
+    try runBusyTest(gate, calls)
+    finally gate.countDown()
+  }
+
+  private def runBusyTest(gate: CountDownLatch, calls: AtomicInteger): Unit =
     val s = new Setup(
       pow = (_, _) =>
         calls.incrementAndGet()
@@ -330,7 +456,6 @@ class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures wit
     // nonce 3 again: judged, not a duplicate
     s.submit(sealedJob, nonce(3)) shouldBe SubmitOutcome.LowDifficulty
     s.pool.shutdown()
-  }
 
   "A check that throws" should "fail the submit and leave the nonce unmarked" taggedAs UnitTest in {
     val fail = new java.util.concurrent.atomic.AtomicBoolean(true)

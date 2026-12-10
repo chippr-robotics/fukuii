@@ -1,6 +1,7 @@
 package com.chipprbots.ethereum.stratum.share
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -17,7 +18,6 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
-import scala.util.Try
 
 import org.slf4j.LoggerFactory
 
@@ -77,7 +77,9 @@ object ShareRecorder:
   *      sessions (two sessions of one coinbase share its jobs); else duplicate (22). A job is keyed by its seal hash,
   *      not its id: a rebuild that changes nothing (a transaction announced and not included) issues a new id for the
   *      same header, and the same nonce on it is the same work. The marks are dropped once the job is stale by height
-  *      (the JobManager's stale rule), and a job holds at most `maxSharesPerJob`;
+  *      (the JobManager's stale rule), and a job holds at most `maxSharesPerJob`. Only accepted work keeps its mark: an
+  *      invalid or low-difficulty nonce is unmarked once judged, so junk sent under another's login cannot fill the set
+  *      and have the real miner answered busy;
   *   1. a verification thread must be free or the queue below its bound; else busy (26), and the nonce is unmarked so
   *      the miner may send it again;
   *   1. on the verification threads (apart from import, sync and DAG generation, FR-017), the hashimoto of the job's
@@ -174,10 +176,23 @@ final class ShareValidator(
     val promise = Promise[SubmitOutcome]()
     try
       verification.execute { () =>
-        val judged = Try(judge(job, nonce, mixDigest, shareDifficulty))
-        // a check that failed (a cache that could not be built) did not judge the nonce: the miner may send it again
-        if judged.isFailure then unmark(job, nonce)
-        promise.complete(judged)
+        try
+          val outcome = judge(job, nonce, mixDigest, shareDifficulty)
+          // only work that was accepted keeps its mark: junk sent under another's login cannot fill the job's
+          // bounded set and have the real miner answered busy (a repeat of junk is judged again, and counts toward
+          // the session's invalid-share-limit)
+          if outcome == SubmitOutcome.Invalid || outcome == SubmitOutcome.LowDifficulty then unmark(job, nonce)
+          promise.success(outcome)
+        catch
+          case fault: Throwable =>
+            // a check that failed (a cache that could not be built) did not judge the nonce: the miner may send it
+            // again. The submit is always answered; only a VirtualMachineError goes on up the verification thread
+            unmark(job, nonce)
+            promise.tryFailure(fault)
+            fault match
+              case fatal: VirtualMachineError => throw fatal
+              case _: InterruptedException    => Thread.currentThread.interrupt()
+              case _                          => ()
         ()
       }
     catch
@@ -209,7 +224,8 @@ final class ShareValidator(
           )
           SubmitOutcome.Invalid
         case Right(()) =>
-          if isKnown(header.hash) || !claim(job) then
+          val claimed = if isKnown(header.hash) then None else claim(job)
+          if claimed.isEmpty then
             log.info(
               "Stratum block {} found for {} (sealhash {}): a sibling of the block already handed to import",
               header.number,
@@ -224,17 +240,22 @@ final class ShareValidator(
               job.coinbase,
               ByteStringUtils.hash2string(job.sealHash)
             )
-            submitBlock(job.template.block.copy(header = header))
+            try submitBlock(job.template.block.copy(header = header))
+            catch
+              case fault: Throwable =>
+                // not handed over: the parent is free again, so the next winning nonce is not taken for a sibling
+                claimed.foreach(claim => taken.remove(job.parentHash, claim))
+                throw fault
             SubmitOutcome.Block
 
   // the first verified block on a parent takes it; a later one only once the safety valve re-arms the parent: the
   // first was handed over `siblingRearm` ago, and the chain has not moved past the parent since
-  private def claim(job: Job): Boolean =
+  private def claim(job: Job): Option[Claim] =
     prune()
     val now = nanoTime()
     val fresh = Claim(job.height, now)
     taken.putIfAbsent(job.parentHash, fresh) match
-      case None => true
+      case None => Some(fresh)
       case Some(first) =>
         val rearmed = now - first.atNanos >= siblingRearm.toNanos && currentWorkNumber() <= job.height
         if rearmed && taken.replace(job.parentHash, first, fresh) then
@@ -244,8 +265,8 @@ final class ShareValidator(
             ByteStringUtils.hash2string(job.parentHash.value),
             siblingRearm
           )
-          true
-        else false
+          Some(fresh)
+        else None
 
   private def mark(job: Job, nonce: ByteString): Option[SubmitOutcome] =
     prune()
@@ -322,13 +343,17 @@ object ShareValidator:
         case None => light(job, nonce)
 
   /** Moves `datasets` along as jobs of higher blocks come: the head is a job's height − 1. Only a higher job moves it,
-    * so a share for an older job never rotates the DAGs back.
+    * so a share for an older job never rotates the DAGs back. The rotation (its locks and file deletes) runs on
+    * `rotation`, never on the caller's thread (a verification thread): the caller only hands it over.
     */
-  def headFollower(datasets: EthashDatasetProvider, ecip1099BlockNumber: Long): Job => Unit =
+  def headFollower(datasets: EthashDatasetProvider, ecip1099BlockNumber: Long, rotation: Executor): Job => Unit =
     val highest = new AtomicLong(-1L)
     job =>
       val head = (job.height - 1).toLong
-      if highest.getAndAccumulate(head, math.max) < head then datasets.onHead(head, ecip1099BlockNumber)
+      if highest.getAndAccumulate(head, math.max) < head then
+        // the latest head when the task runs: a burst of heads is one rotation to the highest
+        try rotation.execute(() => datasets.onHead(highest.get, ecip1099BlockNumber))
+        catch case _: RejectedExecutionException => () // shut down: the server is stopping
 
   /** The verification threads: `threads` daemon threads named `stratum-verify-<n>`, and at most `queue` checks waiting;
     * one more is refused, and answered busy. The owner shuts it down.
@@ -346,6 +371,16 @@ object ShareValidator:
         thread.setDaemon(true)
         thread
     )
+
+  /** The one daemon thread the full-DAG rotation (`EthashDatasetProvider.onHead`) runs on, `stratum-dag-rotate`: apart
+    * from verification, so a share never waits on the provider's lock or a file delete. The owner shuts it down.
+    */
+  def dagRotationPool(): ExecutorService =
+    Executors.newSingleThreadExecutor { (task: Runnable) =>
+      val thread = new Thread(task, "stratum-dag-rotate")
+      thread.setDaemon(true)
+      thread
+    }
 
   /** The one daemon thread the pool's full DAGs are generated on (`stratum-dag-gen`), apart from verification, import
     * and sync. The owner shuts it down.

@@ -94,6 +94,8 @@ final class EthashDatasetProvider(
   private var generating: Set[Key] = Set.empty
   // epochs whose generation failed: the failures in a row, and when the next attempt may start
   private var failed: Map[Key, (Int, Long)] = Map.empty
+  // DAG files being deleted, outside the lock: no generation of one is launched until its delete is done
+  private var deleting: Set[Path] = Set.empty
 
   /** Moves the held epochs to `headNumber`: takes the current epoch (and, near the boundary, the next) on, generating
     * what is missing in the background, and releases the rest.
@@ -115,18 +117,23 @@ final class EthashDatasetProvider(
       else Vector.empty
     val wanted = takeOn ++ previousIfHeld ++ nextIfHeld
     val now = nanoTime()
-    val toGenerate = synchronized {
+    val (toGenerate, toDelete) = synchronized {
       val (keep, release) = held.partition { case (k, _) => wanted.contains(k) }
       held = keep
-      release.foreach { case (k, ready) => ready.foreach(ds => deleteUnlessHeld(k, ds.dag.path)) }
+      // a backoff matters only for an epoch generated now: one released, or kept only while held, loses it
+      failed = failed.filter((k, _) => takeOn.contains(k))
+      val deletes = release.flatMap { case (k, ready) => ready.flatMap(ds => claimDelete(k, ds.dag.path)) }
       val missing = takeOn.filterNot(k => held.exists(_._1 == k))
       held = held ++ missing.map(_ -> None)
-      // every wanted epoch not ready and not generating, unless its last generation failed within its backoff
+      // every wanted epoch not ready and not generating, unless its last generation failed within its backoff or its
+      // file is being deleted
       val notReady = takeOn.filter(k => held.exists((key, ready) => key == k && ready.isEmpty))
-      val launch = notReady.filterNot(k => generating.contains(k) || backingOff(k, now))
+      val launch =
+        notReady.filterNot(k => generating.contains(k) || backingOff(k, now) || deleting.contains(pathOf(k)))
       generating = generating ++ launch
-      launch
+      (launch, deletes)
     }
+    toDelete.foreach(delete)
     toGenerate.foreach { k =>
       try executor.execute(() => generate(k))
       catch
@@ -165,7 +172,7 @@ final class EthashDatasetProvider(
     val result =
       try Success(openOrGenerate(key, path, numItemsOf(key.epoch)))
       catch case ex: Throwable => Failure(ex)
-    synchronized {
+    val toDelete = synchronized {
       generating -= key
       val index = held.indexWhere(_._1 == key)
       result match
@@ -175,14 +182,17 @@ final class EthashDatasetProvider(
         case Success(dag) if index >= 0 =>
           held = held.updated(index, key -> Some(EthashDataset(key.epoch, key.seed, dag, dag.sizeBytes)))
           log.info("DAG of epoch {} ready: {} ({} bytes)", key.epoch, path, dag.sizeBytes)
+          None
         case Success(_) =>
           // released while it was generated
-          deleteUnlessHeld(key, path)
+          claimDelete(key, path)
         case Failure(ex) =>
           // an onHead after the backoff takes the epoch on again
           if index >= 0 then held = held.patch(index, Nil, 1)
           log.error(s"DAG of epoch ${key.epoch} could not be made in $path; retrying after a backoff", ex)
+          None
     }
+    toDelete.foreach(delete)
     result match
       case Failure(fatal: VirtualMachineError) => throw fatal
       case _                                   => ()
@@ -220,15 +230,27 @@ final class EthashDatasetProvider(
       EthashDagFile.open(path, numItems, segmentShift).get
     }
 
-  /** Deletes `path` unless a held epoch other than `key` uses it. Called holding `this`, so that no generation of the
-    * same path can be taken on between the check and the delete. A failed delete (Windows refuses to delete a mapped
-    * file) is logged and left: it must not escape `onHead` or a generation task.
+  private def pathOf(key: Key): Path = dagDir.resolve(EthashDagFile.fileName(key.seed))
+
+  /** Claims `path` for deletion unless a held epoch other than `key` uses it. Called holding `this`; the delete itself
+    * ([[delete]]) runs after the lock is let go, and until it is done no generation of the path is launched, so a
+    * delete never removes a file a new generation made.
     */
-  private def deleteUnlessHeld(key: Key, path: Path): Unit =
-    val sharedPath = held.exists { case (k, _) => k != key && dagDir.resolve(EthashDagFile.fileName(k.seed)) == path }
-    if !sharedPath then
-      try if Files.deleteIfExists(path) then log.info("Deleted the DAG file of epoch {}: {}", key.epoch, path)
-      catch case NonFatal(ex) => log.warn(s"Could not delete the DAG file of epoch ${key.epoch}: $path", ex)
+  private def claimDelete(key: Key, path: Path): Option[(Key, Path)] =
+    val sharedPath = held.exists { case (k, _) => k != key && pathOf(k) == path }
+    Option.when(!sharedPath && !deleting.contains(path)) {
+      deleting += path
+      key -> path
+    }
+
+  /** Deletes a claimed file, outside the lock. A failed delete (Windows refuses to delete a mapped file) is logged and
+    * left: it must not escape `onHead` or a generation task.
+    */
+  private def delete(claimed: (Key, Path)): Unit =
+    val (key, path) = claimed
+    try if Files.deleteIfExists(path) then log.info("Deleted the DAG file of epoch {}: {}", key.epoch, path)
+    catch case NonFatal(ex) => log.warn(s"Could not delete the DAG file of epoch ${key.epoch}: $path", ex)
+    finally synchronized(deleting -= path)
 
 object EthashDatasetProvider:
 

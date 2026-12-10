@@ -931,8 +931,8 @@ trait StratumJobsBuilder:
     val verification = ShareValidator.verificationPool(config.verificationThreads, config.verificationQueue)
     StratumMetrics.verifyQueue(() => verification.getQueue.size)
     val light = ShareValidator.lightPow(ecip1099)
-    val (pow, dagGeneration) = config.verification.mode match
-      case VerificationMode.Light => (light, None)
+    val (pow, dagPools) = config.verification.mode match
+      case VerificationMode.Light => (light, Seq.empty)
       case VerificationMode.FullDag =>
         val dagDir = config.verification
           .dagDirectory(instanceConfig.config.getString("datadir"), ethash.config.specific.ethashDir)
@@ -946,12 +946,13 @@ trait StratumJobsBuilder:
           retryBackoff = config.verification.dagRetryBackoff
         )
         datasets.onHead(blockchainReader.getBestBlockNumber.toLong, ecip1099)
-        val follow = ShareValidator.headFollower(datasets, ecip1099)
+        val rotation = ShareValidator.dagRotationPool()
+        val follow = ShareValidator.headFollower(datasets, ecip1099, rotation)
         val full = ShareValidator.fullPow(ecip1099, datasets.lookup, light)
         val pow: ShareValidator.Pow = (job, nonce) =>
           follow(job)
           full(job, nonce)
-        (pow, Some(generation))
+        (pow, Seq(rotation, generation))
     given org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
     given org.apache.pekko.util.Timeout =
       org.apache.pekko.util.Timeout(scala.concurrent.duration.Duration(10, "seconds"))
@@ -992,7 +993,7 @@ trait StratumJobsBuilder:
       firstRequestTimeout = config.firstRequestTimeout
     )
     val server = new StratumServer(config, tls, deps)(using classicSystem)
-    stratumRunning = Some(server -> (verification +: dagGeneration.toSeq))
+    stratumRunning = Some(server -> (verification +: dagPools))
     server.start()
 
   /** Unbinds the stratum listeners and stops the verification threads; nothing where the server never started. */
@@ -1000,7 +1001,9 @@ trait StratumJobsBuilder:
     // Option(...).flatten: a start refused while a parent trait initialises runs the stop before this field is set (B-399)
     Option(stratumRunning).flatten.foreach { case (server, pools) =>
       try scala.concurrent.Await.ready(server.stop(), wait): Unit
-      finally pools.foreach(_.shutdownNow(): Unit)
+      finally
+        pools.foreach(_.shutdownNow(): Unit)
+        com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueue(() => 0)
     }
     stratumRunning = None
 
