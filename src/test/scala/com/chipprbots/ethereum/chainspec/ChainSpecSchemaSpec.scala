@@ -55,20 +55,10 @@ class ChainSpecSchemaSpec extends AnyFlatSpec with Matchers:
   "the known-key table" should "cover every key of every built-in entry" taggedAs UnitTest in {
     builtIns.foreach { chain =>
       val unknown =
-        setKeys(chain)
-          .filterNot(ChainSpecSchema.isKnown)
-          .filterNot(ChainSpecSchema.DeadKeysInShippedEntries.contains) ++
-          nullKeys(chain).filterNot(ChainSpecSchema.isKnownNull)
+        setKeys(chain).filterNot(ChainSpecSchema.isKnown) ++ nullKeys(chain).filterNot(ChainSpecSchema.isKnownNull)
       withClue(s"$chain: ")(unknown shouldBe empty)
     }
   }
-
-  it should "list as dead only keys some built-in still holds (slice 4 deletes them, then this set empties)" taggedAs
-    UnitTest in {
-      val used = builtIns.flatMap(leafKeys).toSet
-      ChainSpecSchema.DeadKeysInShippedEntries.foreach(k => withClue(s"$k: ")(used should contain(k)))
-      ChainSpecSchema.DeadKeysInShippedEntries.foreach(k => ChainSpecSchema.isKnown(k) shouldBe false)
-    }
 
   it should "match a history point of any name, and no deeper or shallower path" taggedAs UnitTest in {
     ChainSpecSchema.isKnown("history-cutoffs.merge.number") shouldBe true
@@ -107,6 +97,16 @@ class ChainSpecSchemaSpec extends AnyFlatSpec with Matchers:
     ChainSpecSchema.forbiddenKeys(ConsensusType.EthashPow) should contain("shanghai-timestamp")
   }
 
+  it should "hold every built-in to its consensus type: required keys present, forbidden keys absent" taggedAs
+    UnitTest in {
+      builtIns.foreach { chain =>
+        val consensus = ConsensusType.fromKey(blockchains.getString(s"$chain.consensus")).get
+        val keys = leafKeys(chain)
+        withClue(s"$chain missing: ")(ChainSpecSchema.requiredKeys(consensus).diff(keys) shouldBe empty)
+        withClue(s"$chain forbidden: ")(ChainSpecSchema.forbiddenKeys(consensus).intersect(keys) shouldBe empty)
+      }
+    }
+
   it should "require of every entry the block forks every built-in declares" taggedAs UnitTest in {
     val commonToAll = builtIns.map(leafKeys).reduce(_ intersect _)
     ChainSpecSchema.RequiredBlockForks.foreach { f =>
@@ -133,8 +133,8 @@ class ChainSpecSchemaSpec extends AnyFlatSpec with Matchers:
     Family.fromKey("etc") shouldBe Some(Family.Etc)
   }
 
-  it should "agree with the entries that already declare it (Hoodi, spec 028)" taggedAs UnitTest in {
-    builtIns.filter(c => blockchains.hasPath(s"$c.consensus")).foreach { chain =>
+  it should "be declared by every built-in, and agree with its family" taggedAs UnitTest in {
+    builtIns.foreach { chain =>
       val consensus = ConsensusType.fromKey(blockchains.getString(s"$chain.consensus"))
       withClue(s"$chain: ")(consensus should not be empty)
       val family =

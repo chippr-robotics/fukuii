@@ -14,6 +14,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.BlockchainsConfig
 
 /** GT-1 (spec 024): today's `BlockchainConfig` for every built-in chain, frozen as committed text before any registry
   * code exists, so the registry loader can be held to reproducing it exactly (SC-002, DC-4).
@@ -75,6 +76,42 @@ class GoldenBlockchainConfigSpec extends AnyFlatSpec with Matchers:
         withClue(s"$key differs from $file: ") {
           actual shouldBe Files.readString(file, StandardCharsets.UTF_8)
         }
+    }
+  }
+
+  private def fixture(key: String): String =
+    Files.readString(goldenDir.resolve(s"$key.golden.txt"), StandardCharsets.UTF_8)
+
+  private def blockchains(registry: Boolean): TypesafeConfig =
+    shippedRoot
+      .getConfig("fukuii.blockchains")
+      .withValue("registry.enabled", com.typesafe.config.ConfigValueFactory.fromAnyRef(registry))
+
+  // SC-002: the registry reproduces every fixture. Compared by rendering, as `DaoForkConfig` has no equality.
+  "the chain registry" should "load every built-in and reproduce its golden fixture" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val registry = ChainRegistry.load(shippedRoot.getConfig("fukuii.blockchains")) match
+      case Right(r)   => r
+      case Left(errs) => fail(errs.toList.map(_.render).mkString("\n"))
+    registry.keys shouldBe builtInKeys
+    registry.warnings shouldBe empty
+    builtInKeys.foreach { key =>
+      withClue(s"$key: ")(BlockchainConfigRender.canonical(registry.specs(key).blockchainConfig) shouldBe fixture(key))
+      registry.specs(key).source shouldBe a[ChainSpecSource.BuiltIn]
+    }
+  }
+
+  it should "give the node the same chains with registry.enabled on and off" taggedAs (UnitTest, ConsensusTest) in {
+    Seq(true, false).foreach { registry =>
+      val loaded = BlockchainsConfig(blockchains(registry))
+      loaded.blockchains.keySet shouldBe builtInKeys.toSet
+      builtInKeys.foreach { key =>
+        withClue(s"registry.enabled = $registry, $key: ") {
+          BlockchainConfigRender.canonical(loaded.blockchains(key)) shouldBe fixture(key)
+        }
+      }
     }
   }
 

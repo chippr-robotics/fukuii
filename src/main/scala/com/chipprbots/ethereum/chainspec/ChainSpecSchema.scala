@@ -10,7 +10,7 @@ import com.chipprbots.ethereum.utils.EtcForkSchedule
   * (`specs/024-chain-registry/contracts/chainspec.schema.json`) describes the same set; `ChainSpecSchemaSyncSpec` holds
   * the two together, and `ChainSpecSchemaSpec` holds this table to the keys the shipped entries use.
   *
-  * Pure tables: no I/O and no validation. The validator (slice 2) reads them.
+  * Pure tables: no I/O and no validation. [[ChainSpecValidator]] reads them.
   */
 object ChainSpecSchema:
 
@@ -187,12 +187,6 @@ object ChainSpecSchema:
       "olympia-block-number" -> "london-block-number (ETH family); no ETC fork reads it",
       "olympia-gas-target" -> "nothing (removed by spec 032)"
     )
-
-  /** Keys some shipped entries still hold that nothing reads. Slice 4 deletes them (fixture-neutral); until then the
-    * shipped-key check tolerates exactly these.
-    */
-  val DeadKeysInShippedEntries: Set[String] =
-    Set("capabilities", "mess.decay-constant", "mess.max-time-delta", "mess.min-weight-multiplier")
 
   /** Whether a key set to `null` is allowed: a known leaf, or a [[NullableObjects]] key. */
   def isKnownNull(path: String): Boolean = NullableObjects.contains(path) || isKnown(path)

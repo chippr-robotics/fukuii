@@ -12,6 +12,8 @@ import scala.util.Try
 import com.typesafe.config.Config as TypesafeConfig
 import com.typesafe.config.ConfigFactory
 
+import com.chipprbots.ethereum.chainspec.ChainRegistry
+import com.chipprbots.ethereum.chainspec.ChainSpecLoadException
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
@@ -403,12 +405,26 @@ object BlockchainsConfig extends Logger:
   private val customChainsDirKey = "custom-chains-dir"
 
   def apply(rawConfig: TypesafeConfig): BlockchainsConfig =
+    if rawConfig.hasPath("registry.enabled") && rawConfig.getBoolean("registry.enabled") then fromRegistry(rawConfig)
+    else legacy(rawConfig)
+
+  /** Spec 024 slice 2: every chain through the registry, which validates each entry and refuses with every problem at
+    * once. Behind `fukuii.blockchains.registry.enabled` (default false) until the registry becomes the only path.
+    */
+  private def fromRegistry(rawConfig: TypesafeConfig): BlockchainsConfig =
+    ChainRegistry.load(rawConfig) match
+      case Left(errors) => throw new ChainSpecLoadException(errors)
+      case Right(registry) =>
+        registry.warnings.foreach(w => log.warn(w))
+        registry.toBlockchainsConfig(rawConfig.getString(networkKey))
+
+  private def legacy(rawConfig: TypesafeConfig): BlockchainsConfig =
     // Get the network name first
     val network = rawConfig.getString(networkKey)
 
     // Load built-in blockchain configs
     val builtInBlockchains = keys(rawConfig)
-      .filterNot(k => k == networkKey || k == customChainsDirKey)
+      .filterNot(ChainRegistry.SettingKeys.contains)
       .map(name => name -> BlockchainConfig.fromRawConfig(rawConfig.getConfig(name)))
       .toMap
 

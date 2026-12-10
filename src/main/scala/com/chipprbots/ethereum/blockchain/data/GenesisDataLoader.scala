@@ -63,29 +63,19 @@ class GenesisDataLoader(
   def loadGenesisData()(implicit blockchainConfig: BlockchainConfig): Unit =
     log.debug("Loading genesis data")
 
-    val genesisJson = blockchainConfig.customGenesisJsonOpt.getOrElse {
-      blockchainConfig.customGenesisFileOpt match
-        case Some(customGenesisFile) =>
-          log.debug(s"Trying to load custom genesis data from file: $customGenesisFile")
-
-          Try(Source.fromFile(customGenesisFile)).recoverWith { case _: FileNotFoundException =>
-            log.debug(s"Cannot load custom genesis data from file: $customGenesisFile")
-            log.debug(s"Trying to load from resources: $customGenesisFile")
-            Try(Source.fromResource(customGenesisFile))
-          } match
-            case Success(customGenesis) =>
-              log.info(s"Using custom genesis data from: $customGenesisFile")
-              try customGenesis.getLines().mkString
-              finally customGenesis.close()
-            case Failure(ex) =>
-              log.error(s"Cannot load custom genesis data from: $customGenesisFile", ex)
-              throw ex
-        case None =>
-          log.info("Using default genesis data")
-          val src = Source.fromResource("blockchain/default-genesis.json")
-          try src.getLines().mkString
-          finally src.close()
-    }
+    val genesisJson = GenesisDataLoader.genesisJson(blockchainConfig) match
+      case Success(json) =>
+        (blockchainConfig.customGenesisJsonOpt, blockchainConfig.customGenesisFileOpt) match
+          case (Some(_), _)    => ()
+          case (None, Some(f)) => log.info(s"Using custom genesis data from: $f")
+          case (None, None)    => log.info("Using default genesis data")
+        json
+      case Failure(ex) =>
+        log.error(
+          s"Cannot load genesis data from: ${blockchainConfig.customGenesisFileOpt.getOrElse(GenesisDataLoader.DefaultGenesis)}",
+          ex
+        )
+        throw ex
 
     loadGenesisData(genesisJson) match
       case Success(_) =>
@@ -250,6 +240,36 @@ object GenesisDataLoader:
   private val bloomLength = 512
   private val hashLength = 64
   private val emptyTrieRootHash = ByteString(crypto.kec256(rlp.encode(Array.empty[Byte])))
+
+  /** The genesis the bundled mainnet configs (`custom-genesis-file = null`) use: ETC's, which is also ETH's. */
+  val DefaultGenesis = "blockchain/default-genesis.json"
+
+  /** The genesis JSON text `blockchainConfig` names, read as the node reads it: the embedded `custom-genesis-file`
+    * object; else the file at its path, or, when there is no such file, the classpath resource of that name (a relative
+    * path is relative to the working directory); else [[DefaultGenesis]]. The registry's genesis-hash check (spec 024)
+    * reads it through here too, so the two cannot read different files.
+    */
+  def genesisJson(blockchainConfig: BlockchainConfig): Try[String] =
+    blockchainConfig.customGenesisJsonOpt match
+      case Some(json) => Success(json)
+      case None =>
+        blockchainConfig.customGenesisFileOpt match
+          case Some(name) =>
+            Try(Source.fromFile(name))
+              .recoverWith { case _: FileNotFoundException => resource(name) }
+              .flatMap(readAll)
+          case None => resource(DefaultGenesis).flatMap(readAll)
+
+  private def resource(name: String): Try[Source] =
+    Option(Thread.currentThread.getContextClassLoader.getResourceAsStream(name)) match
+      case Some(in) => Success(Source.fromInputStream(in))
+      case None     => Failure(new FileNotFoundException(s"no file or classpath resource '$name'"))
+
+  private def readAll(source: Source): Try[String] =
+    Try {
+      try source.getLines().mkString
+      finally source.close()
+    }
 
   /** A genesis file (its JSON text) read the way the loader reads it. */
   def parseGenesisData(genesisJson: String): Try[GenesisData] =
