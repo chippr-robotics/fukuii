@@ -22,10 +22,15 @@
 | Method | Params | Result |
 |---|---|---|
 | `admin_stratumBan` | `[key, durationSeconds, reason?]` | `true` |
-| `admin_stratumUnban` | `[key]` | `true` |
+| `admin_stratumUnban` | `[key]` | `true`; `false` where the key was not banned |
+
+`key` is `ip:<IP literal>` (never resolved) or `login:<0x address>`; `durationSeconds` is 1 to 2,592,000 (30 days).
+Either is otherwise `-32602`. A ban closes the connections open that it covers; an IP ban refuses new connections and a
+login ban refuses the login (error 24). Bans are held in memory: they end at `until` or at a restart. An operator's
+ban applies to a whitelisted address too; the abuse policy bans only IP addresses, never a login (S6).
 
 Errors:
 
 - `-32050 gap` and `-32051 lagging` (events).
 - `-32052 stratum disabled`: any `pool_*` call while stratum is off returns this, except `pool_status`, which reports
-  `enabled: false`.
+  `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`.

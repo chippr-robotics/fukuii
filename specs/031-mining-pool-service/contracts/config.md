@@ -41,15 +41,24 @@ fukuii.mining.stratum {
   }
   pool-coinbase = null               # set only when an R2 rewards service runs; enables mode=pool sessions
 
-  abuse {
+  abuse {                            # R-15; on whenever stratum is (S6)
     invalid-ratio = 0.3
     check-after-shares = 30
     malformed-limit = 5
+    invalid-share-limit = 10         # S3: invalid submits in a row that close a session
+    busy-limit = 200                 # S6: busy answers that throttle (never strike)
+    authorize-failure-limit = 10     # S6: bad logins (24) that strike an address
+    connection-refusal-limit = 100   # S6: refusals at max-connections-per-ip that strike an address
+    max-coinbases-per-ip = 8         # S6: distinct logins at once from one address; one more is error 27
+    window = 10m                     # S6: the counting window; how long a strike or a throttle lasts
     ban-duration = 30m
-    whitelist = []                   # CIDRs, e.g. a farm LAN
+    throttle { difficulty-factor = 4, submits-per-minute = 60 }   # S6
+    whitelist = []                   # CIDRs, e.g. a farm LAN: never banned automatically, still verified
+    max-tracked = 100000             # S6: addresses scored and bans held at once
   }
 
   stats-retention = 1h
+  metrics { per-login = false, max-logins = 200 }   # observability.md: opt-in per-login series
 
   events {
     enabled = true                   # the outbox (FR-022); no consumer is required
