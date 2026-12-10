@@ -1,10 +1,6 @@
 package com.chipprbots.ethereum.consensus.pow
 package validators
 
-import java.util.concurrent.atomic.AtomicReference
-
-import org.apache.pekko.util.ByteString
-
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderDifficultyError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderPoWError
@@ -16,13 +12,11 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 /** A block header validator for Ethash.
   */
 object EthashBlockHeaderValidator:
-  final val MaxPowCaches: Int = 2 // maximum number of epochs for which PoW cache is stored in memory
 
-  case class PowCacheData(epoch: Long, cache: Array[Int], dagSize: Long)
-
-  // NOTE the below comment is from before PoW decoupling
-  // we need atomic since validators can be used from multiple places
-  protected val powCaches: AtomicReference[List[PowCacheData]] = new AtomicReference(List.empty[PowCacheData])
+  /** The light caches of the seal check: the process's one provider, shared with the pool (spec 031 S1). It holds two
+    * epochs, as the validator's own cache did (see [[EthashCacheProvider]]).
+    */
+  private[pow] val cacheProvider: EthashCacheProvider = EthashCacheProvider.shared
 
   /** Validates [[com.chipprbots.ethereum.domain.BlockHeader.nonce]] and
     * [[com.chipprbots.ethereum.domain.BlockHeader.mixHash]] are correct based on validations stated in section 4.4.4 of
@@ -45,25 +39,8 @@ object EthashBlockHeaderValidator:
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
     import EthashUtils.*
 
-    def getPowCacheData(epoch: Long, seed: ByteString): PowCacheData =
-      var result: PowCacheData = null
-      powCaches.updateAndGet { cache =>
-        cache.find(_.epoch == epoch) match
-          case Some(pcd) =>
-            result = pcd
-            cache
-          case None =>
-            val data =
-              PowCacheData(epoch, cache = EthashUtils.makeCache(epoch, seed), dagSize = EthashUtils.dagSize(epoch))
-            result = data
-            (data :: cache).take(MaxPowCaches)
-      }
-      result
-
-    val epoch =
-      EthashUtils.epoch(blockHeader.number.toLong, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong)
-    val seed = EthashUtils.seed(blockHeader.number.toLong, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong)
-    val powCacheData = getPowCacheData(epoch, seed)
+    val powCacheData =
+      cacheProvider.forBlock(blockHeader.number.toLong, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong)
 
     val proofOfWork = hashimotoLight(
       crypto.kec256(BlockHeader.getEncodedWithoutNonce(blockHeader)),
