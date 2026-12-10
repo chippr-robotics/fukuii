@@ -42,7 +42,8 @@ enum ForkActivation:
     case AtBlock(n)      => s"block $n"
     case AtTimestamp(ts) => s"timestamp ${java.lang.Long.toUnsignedString(ts)}"
 
-/** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 032 FR-002, B-760).
+/** The ETC forks after Spiral: Fork 1 and Fork 2 by block or timestamp (spec 032 FR-002, B-760), and the draft Elysium
+  * ML-DSA-65 precompile by block only. Every activation is optional.
   *
   * ETC Fork 1 is the EVM set (EIP-1153, 5656, 6780, 2537 at 0x0b-0x11, 7823, 7883, 7939, 7951), the zero-base-fee fee
   * market (EIP-1559 with the base fee pinned to 0, and EIP-3198) and EIP-7702. ETC Fork 2 is EIP-7623 and EIP-7825, and
@@ -53,18 +54,22 @@ enum ForkActivation:
   * The gates: Fork 1 through `EvmConfig.Fork1Overlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
   * `isPinnedZeroBaseFee`) and the type-4 admission (`BlockchainConfig.isEip7702Active`); Fork 2 through
   * `BlockchainConfig.isEip7623Active` and `isEip7825Active`, and `EvmConfig.Fork2Overlay` (identity until EIP-8141).
+  * Elysium enables only the ML-DSA-65 precompile and does not require either other fork or frame transactions.
   */
 final case class EtcForkSchedule(
     fork1: Option[ForkActivation] = None,
-    fork2: Option[ForkActivation] = None
+    fork2: Option[ForkActivation] = None,
+    elysium: Option[ForkActivation] = None
 ):
   def isEmpty: Boolean = all.isEmpty
 
   /** Every scheduled activation, named by its config prefix. */
   def all: List[(String, ForkActivation)] =
-    List(EtcForkSchedule.Fork1Key -> fork1, EtcForkSchedule.Fork2Key -> fork2).collect { case (name, Some(a)) =>
-      name -> a
-    }
+    List(
+      EtcForkSchedule.Fork1Key -> fork1,
+      EtcForkSchedule.Fork2Key -> fork2,
+      EtcForkSchedule.ElysiumKey -> elysium
+    ).collect { case (name, Some(a)) => name -> a }
 
   def blockActivations: List[BigInt] = all.collect { case (_, ForkActivation.AtBlock(n)) => n }
 
@@ -83,14 +88,19 @@ final case class EtcForkSchedule(
   def isFork2Active(number: BigInt, timestamp: Timestamp): Boolean =
     fork2.exists(_.isActive(number, timestamp)) && isFork1Active(number, timestamp)
 
+  /** The draft ML-DSA-65 precompile is independent of Fork 1, Fork 2 and frame transactions. */
+  def isElysiumActive(number: BigInt, timestamp: Timestamp): Boolean =
+    elysium.exists(_.isActive(number, timestamp))
+
 object EtcForkSchedule:
   val Empty: EtcForkSchedule = EtcForkSchedule()
 
   val Fork1Key: String = "etc-fork-1"
   val Fork2Key: String = "etc-fork-2"
+  val ElysiumKey: String = "elysium"
 
-  /** The config prefixes, in the order they are read. Each takes `<prefix>-block-number` or `<prefix>-timestamp`. */
-  val ForkKeys: List[String] = List(Fork1Key, Fork2Key)
+  /** Config prefixes, in read order. Fork 1 and Fork 2 allow block or timestamp; Elysium allows block only. */
+  val ForkKeys: List[String] = List(Fork1Key, Fork2Key, ElysiumKey)
 
   /** The keys of spec 032's first fork split, retired by B-760 (user decision 2026-12-08): each prefix and the key that
     * replaces it. A conf that still sets one is refused at load, whatever its value, so a schedule written for the old
@@ -109,6 +119,10 @@ object EtcForkSchedule:
     */
   def fromConfig(chainConfig: TypesafeConfig, networkType: NetworkType): EtcForkSchedule =
     refuseRetiredKeys(chainConfig)
+    require(
+      !chainConfig.hasPathOrNull(s"$ElysiumKey-timestamp"),
+      s"$ElysiumKey-timestamp is unsupported by this draft; use $ElysiumKey-block-number or remove the key"
+    )
 
     def read(prefix: String): Option[ForkActivation] =
       val blockKey = s"$prefix-block-number"
@@ -124,7 +138,8 @@ object EtcForkSchedule:
           Some(ForkActivation.AtTimestamp(t.toLong)) // values above Long.MaxValue wrap; compared unsigned
         case (None, None) => None
 
-    val schedule = EtcForkSchedule(read(Fork1Key), read(Fork2Key))
+    val elysium = readNumber(chainConfig, s"$ElysiumKey-block-number").map(ForkActivation.AtBlock(_))
+    val schedule = EtcForkSchedule(read(Fork1Key), read(Fork2Key), elysium)
     validate(schedule, networkType)
     schedule
 
@@ -163,7 +178,8 @@ object EtcForkSchedule:
       require(parsed >= 0, s"$key must not be negative, found $parsed")
       Some(parsed)
 
-  /** The rules of spec 032 FR-003, for the two forks: Fork 2 requires Fork 1.
+  /** The rules of spec 032 FR-003 for Fork 1 and Fork 2, plus this draft's independent block-only Elysium profile. Fork
+    * 2 requires Fork 1.
     *
     * `genesisTimestamp` is the chain's genesis timestamp where the caller knows it (the genesis loader; the chain conf
     * alone does not carry it). With it, a Fork 2 timestamp that cannot come after the block that activates Fork 1 by
@@ -203,6 +219,25 @@ object EtcForkSchedule:
       networkType == NetworkType.ETC,
       s"${schedule.all.map(_._1).mkString(", ")}: ETC forks cannot be scheduled on a network-type = eth chain"
     )
+
+    // The initial Elysium profile follows Core-Geth's block activation. Fork ids fold every block fork before
+    // timestamp forks. An independent, non-genesis Elysium block combined with timestamp forks could therefore hide
+    // an already active timestamp fork behind a future block. Refuse that mix until its ordering is specified.
+    schedule.elysium.foreach {
+      case ForkActivation.AtBlock(n) =>
+        require(n >= 0, s"$ElysiumKey-block-number must not be negative, found $n")
+        require(n <= MaxUint64, s"$ElysiumKey-block-number must fit in a uint64, found $n")
+        require(
+          n != BigInt("1000000000000000000") && n != BigInt(Long.MaxValue),
+          s"$ElysiumKey-block-number must not use a fork-id placeholder, found $n"
+        )
+        require(
+          n == 0 || List(schedule.fork1, schedule.fork2).flatten.forall(_.isBlock),
+          s"$ElysiumKey-block-number above zero cannot be combined with ETC timestamp forks in this draft"
+        )
+      case ForkActivation.AtTimestamp(_) =>
+        throw new IllegalArgumentException(s"$ElysiumKey activates by block number only in this draft")
+    }
 
     // EIP-6122 folds block forks before timestamp forks. A block fork that activates after a timestamp fork would keep
     // the timestamp fork out of the advertised hash until the block passes, so Fork 2 by block after Fork 1 by
