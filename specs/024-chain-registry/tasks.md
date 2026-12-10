@@ -390,49 +390,70 @@ quickstart US3.
 
 #### Tests (write first, must fail)
 
-- [ ] T054 [P] [US3] Write `src/test/scala/com/chipprbots/ethereum/chainspec/DatadirChainRecordSpec.scala` (tags
+- [x] T054 [P] [US3] Write `src/test/scala/com/chipprbots/ethereum/chainspec/DatadirChainRecordSpec.scala` (tags
       `UnitTest`, ScalaCheck): `render`/`parse` round-trip over arbitrary `ForkBlockNumbers`/`ForkTimestamps`/TTD;
       sorted keys; sentinels and `None` render as `-`; `v1;` prefix; unknown version → `Left`
-- [ ] T055 [P] [US3] Write `src/test/scala/com/chipprbots/ethereum/chainspec/DatadirCompatibilitySpec.scala` (tags
+- [x] T055 [P] [US3] Write `src/test/scala/com/chipprbots/ethereum/chainspec/DatadirCompatibilitySpec.scala` (tags
       `UnitTest, ConsensusTest`): table of (recorded, requested, head) → outcome per geth `CheckCompatible`:
       unchanged → `Right(None)`; future fork added/moved → `Right(Some(rewritten))`; fork moved later while
       `recorded ≤ head` → `ForkScheduleIncompatible`; fork moved earlier to ≤ head → error; timestamp fork vs head
       timestamp; `chainKey` mismatch; genesis mismatch; no record + matching genesis → `Right(Some(backfill))`
-- [ ] T056 [P] [US3] Write `src/test/scala/com/chipprbots/ethereum/chainspec/DatadirCompatibilityNodeSpec.scala`
+- [x] T056 [P] [US3] Write `src/test/scala/com/chipprbots/ethereum/chainspec/DatadirCompatibilityNodeSpec.scala`
       (tags `IntegrationTest, DatabaseTest`): `Storages` over `EphemDataSource` seeded with a genesis and best block
       past Spiral on the shipped `mordor` entry; a ChainSpec with `spiral-block-number` moved later → the runner
       returns the error and a probe records that `loadGenesisData` and the actor system were never reached; the
       record is unchanged; first start on an empty store writes `fleet.chainKey`, `fleet.role` and both 024 keys in the one
       `recordFleetIdentity` batch; a pre-record store with
       a matching genesis gets backfilled
-- [ ] T057 [US3] `./scripts/fukuii-test only "*Datadir*"` → FAIL
+- [x] T057 [US3] `./scripts/fukuii-test only "*Datadir*"` → FAIL
 
 #### Implementation
 
-- [ ] T058 [US3] Edit `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: EXTEND spec 023's
+- [x] T058 [US3] Edit `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: EXTEND spec 023's
       `recordFleetIdentity` (same API, same synced batch that writes `fleet.chainKey` and `fleet.role`) with
       `Keys.ChainSpecGenesisHash = "chain.spec.genesisHash"` and `ChainSpecForkSchedule = "chain.spec.forkSchedule"`;
       no parallel key set; `getDatadirChainRecord(): Option[...]` (`fleet.chainKey` + both, or none) — `vault`
       reviews names and batch
-- [ ] T059 [P] [US3] Write `src/main/scala/com/chipprbots/ethereum/chainspec/DatadirChainRecord.scala` (pure
+- [x] T059 [P] [US3] Write `src/main/scala/com/chipprbots/ethereum/chainspec/DatadirChainRecord.scala` (pure
       render/parse) and `DatadirCompatibility.scala` (pure `check` + `run(storages, spec, chainKey, offline)` that
       reads best block / best header timestamp as `StdNode.scala:428-434` does and writes the record with
       `updateSync` unless offline)
-- [ ] T060 [US3] Edit `src/main/scala/com/chipprbots/ethereum/blockchain/data/GenesisDataLoader.scala` (after 020 PR
+- [x] T060 [US3] Edit `src/main/scala/com/chipprbots/ethereum/blockchain/data/GenesisDataLoader.scala` (after 020 PR
       5): `onFirstStored` also writes the genesis hash and fork-schedule digest from the active `ChainSpec` through the
       extended `recordFleetIdentity` batch (`:128`); the check compares `fleet.chainKey` to the resolved ChainSpec key; switch the genesis read to a `Reader` (no `mkString`, `:70, :79`) — behaviour of parsing
       unchanged
-- [ ] T061 [US3] Edit `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala` (after 020 PR 5): first
+- [x] T061 [US3] Edit `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala` (after 020 PR 5): first
       statement of `start()` (before `loadGenesisData()` at `:60`) runs `DatadirCompatibility.run`; on `Left` log the
       error, close the data source, `sys.exit(3)`; expose `ChainSpec` to `StdNode` via `InstanceConfig.chainSpec`
-- [ ] T062 [US3] Extend `src/main/scala/com/chipprbots/ethereum/chainspec/ChainsCli.scala`: `validate --datadir <path>`
+- [ ] T062 [US3] **Deferred to B-798** (no read-only RocksDB open exists yet). Extend `src/main/scala/com/chipprbots/ethereum/chainspec/ChainsCli.scala`: `validate --datadir <path>`
       opens read-only (RocksDB read-only open through the existing `RocksDbDataSource` options) and runs the check;
       exit 3 on refusal; update `ChainsCliSpec`
-- [ ] T063 [US3] `sbt compile-all`; `./scripts/fukuii-test only "*Datadir* *ChainsCli* *StdNode* *GenesisDataLoader*"`
+- [x] T063 [US3] `sbt compile-all`; `./scripts/fukuii-test only "*Datadir* *ChainsCli* *StdNode* *GenesisDataLoader*"`
       → PASS; manual: quickstart US3 AS-3 on a Mordor datadir (or the harness's); `sbt scalafmtAll`
-- [ ] T064 [US3] `vault` review (keys, batch, open order, backfill, mid-SNAP head); `forge`/`beacon` confirm the
+- [x] T064 [US3] `vault` review (keys, batch, open order, backfill, mid-SNAP head); `forge`/`beacon` confirm the
       fork-name list in `DatadirChainRecord` covers every `ForkBlockNumbers` and `ForkTimestamps` field plus TTD;
       `eye` runs `./scripts/fukuii-test essential` → baseline; open slice 5 PR
+
+> **Slice 5 as built (B-797).** Where the tasks above say otherwise, this holds (vault, forge and beacon reviews before
+> and after implementation):
+>
+> - **Keys** (T058): `chain.spec.chainKey`, `chain.spec.genesisHash`, `chain.spec.forkSchedule`, in one `update` batch
+>   committed with `commitSync`; not in `stateClearRemovals`. Spec 023's `recordFleetIdentity` does not exist, so this
+>   slice owns the writer (plan amendment); 023 adds `fleet.role` to it.
+> - **Schedule** (T059): `v1;key=value;…`, sorted, conf key names. Every `ForkBlockNumbers` field except the two gas
+>   parameters, every `ForkTimestamps` field, `etc-fork-N-{block-number|timestamp}`, `chain-id` (guarded by
+>   `eip155-block-number`), `dao.fork-block-number`, `monetary-policy.era-duration`, informational
+>   `terminal-total-difficulty`; value keys (rewards, `account-start-nonce`, `max-code-size`, `eth-compatible-storage`,
+>   `pow-target-time`) refused on any change past genesis; DAO values (a drain-list digest) refused once the DAO
+>   block is reached (forge review). A key added later bumps the version.
+> - **Head**: the higher of the best block and the held state anchor (the unified-layout reconcile runs after the
+>   check); the timestamp from the best header, else the header the number index names (vault review).
+> - **Placement** (T060, T061): `GenesisDataLoader` is unchanged. `StdNode.start` runs `DatadirCompatibility.atStart`
+>   after the JWT and allowlist refusals, before the history check, repairs and genesis load; `recordIfAbsent` after
+>   `loadGenesisData()` writes the record on a first start and backfills a pre-024 datadir (with a warning). Refusal
+>   is `StdNode.startupRefusal`: exit 1, not 3. The genesis is not compared here; `GenesisDataLoader` refuses that.
+> - **T056** drives `atStart` / `recordIfAbsent` on `EphemDataSource`, not the whole node.
+> - **T062** (`chains validate --datadir`) is deferred to B-798.
 
 **Checkpoint**: every FR-004/FR-005 rejection class has a test that proves the process exits before the datadir is
 created (DC-1/DC-5) or before anything binds (DC-6); `conf/sepolia.conf` carries a one-line reference instead of the

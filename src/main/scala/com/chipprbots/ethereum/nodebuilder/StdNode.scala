@@ -19,6 +19,7 @@ import com.chipprbots.ethereum.blockchain.sync.StoredBodyRepair
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
+import com.chipprbots.ethereum.chainspec.DatadirCompatibility
 import com.chipprbots.ethereum.consensus.engine.EngineApiMetrics
 import com.chipprbots.ethereum.consensus.mining.StdMiningBuilder
 import com.chipprbots.ethereum.consensus.mining.ifEthash
@@ -96,6 +97,9 @@ abstract class BaseNode extends Node:
     // A static node or bootnode that is not on the enabled node allowlist refuses the start too (spec 030 FR-053),
     // before any listener or the P2P server starts.
     StdNode.failIfRefused(nodeAllowlistStore)
+    // spec 024 DC-6: a datadir made for another chain, or one whose recorded fork schedule moved an activation the head
+    // has passed, refuses the start here, before any repair or store writer touches it.
+    checkDatadirChainRecord()
     // The history policy (spec 018 C9 decision 3, Bc-B1): a refused policy, or one this datadir cannot keep, refuses the
     // start here, before the metrics listener, any start-up repair or store writer, P2P and the RPC servers. Only the
     // datadir's open and AppState reads have happened. On a start, the cutoff is recorded here, before the stored-body
@@ -132,6 +136,7 @@ abstract class BaseNode extends Node:
         repairBestBlockMapping() // before any server binds, so no newPayload/FCU races the read-then-write
     )
     loadGenesisData()
+    recordDatadirChain() // after the genesis is stored: a first start, or a datadir from before spec 024
     repairStoredBodies() // after genesis is loaded, before the sync controller reads the backfill cursors
     deriveHistoryRange() // after the body repair (it may lower the body cursor), before P2P and RPC read the range
     importChainData() // Must complete before APIs so queries return chain data
@@ -381,6 +386,45 @@ abstract class BaseNode extends Node:
 
   private def loadGenesisData(): Unit =
     if !Config.testmode then genesisDataLoader.loadGenesisData()
+
+  /** The datadir's chain record against the chain and schedule this start asks for (spec 024 DC-6). Off in test mode,
+    * where the chain is the test's own and `testing_newChain` replaces it at will.
+    */
+  private def checkDatadirChainRecord(): Unit =
+    if !Config.testmode then
+      DatadirCompatibility.atStart(
+        storagesInstance.storages.appStateStorage,
+        blockchainReader,
+        instanceConfig.blockchains.network,
+        blockchainConfig
+      ) match
+        case Left(message) => throw StdNode.startupRefusal(message)
+        case Right(Some(changed)) =>
+          log.info(
+            s"[DatadirChainRecord] fork schedule changed ahead of the head; recorded ${changed.renderedSchedule}"
+          )
+        case Right(None) => ()
+
+  /** The record, written once the genesis is stored (spec 024 DC-6): a first start, or a datadir from before 024. */
+  private def recordDatadirChain(): Unit =
+    if !Config.testmode then
+      DatadirCompatibility
+        .recordIfAbsent(
+          storagesInstance.storages.appStateStorage,
+          blockchainReader,
+          instanceConfig.blockchains.network,
+          blockchainConfig
+        )
+        .foreach { r =>
+          val best = storagesInstance.storages.appStateStorage.getBestBlockNumber()
+          if best == 0 then log.info(s"[DatadirChainRecord] recorded chain '${r.chainKey}' for this datadir")
+          else
+            // a datadir from before spec 024: the schedule it was synced under is not known, so this start's is recorded
+            log.warn(
+              s"[DatadirChainRecord] recorded chain '${r.chainKey}' for this datadir (head $best) from this start's " +
+                "fork schedule: a schedule an older release synced it under is not checked"
+            )
+        }
 
   private def importChainData(): Unit =
     val chainFile = scala.util.Try(instanceConfig.config.getString("import-chain-file")).toOption
