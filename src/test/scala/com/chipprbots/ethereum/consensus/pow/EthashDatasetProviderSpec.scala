@@ -21,7 +21,8 @@ import com.chipprbots.ethereum.consensus.pow.miners.EthashDagFile
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** Spec 031 S1 (T005): the shared full-DAG provider, current and next epoch.
+/** Spec 031 S1 (T005): the shared full-DAG provider, current and next epoch; S4 (B-784): lookup by (epoch, seed),
+  * hysteresis at the lookahead threshold, and a backoff before a failed generation is retried.
   *
   * A real DAG of a modern epoch is 3–4 GiB, so the DAGs here are tiny: `numItemsOf` gives each epoch a few hundred
   * items, and the light cache is a small synthetic one per seed. The file layout, naming, reuse check and generation
@@ -68,8 +69,10 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
   private class Fixture(
       val lookahead: Long = 1_000L,
       lightCache: (Long, ByteString) => Array[Int] = syntheticCache,
-      executorFor: Executor => Executor = identity
+      executorFor: Executor => Executor = identity,
+      releaseMargin: Long = -1L
   ):
+    val clock = new java.util.concurrent.atomic.AtomicLong(0L)
     val root: Path = Files.createTempDirectory("ethash-dataset-provider")
     roots += root
     val dagDir: Path = root.resolve("dags")
@@ -80,13 +83,18 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
       executorFor(executor),
       numItemsOf = _ => numItems,
       lightCache = lightCache,
-      segmentShift = 4
+      segmentShift = 4,
+      releaseMargin = releaseMargin,
+      retryBackoff = Backoff,
+      nanoTime = () => clock.get
     )
     def files: Set[String] = if !Files.exists(dagDir) then Set.empty else namesIn(dagDir)
     def rootEntries: Set[String] = namesIn(root)
     def fileOf(block: Long, ecip1099: Long): String = EthashDagFile.fileName(EthashUtils.seed(block, ecip1099))
 
   private val noFork = Long.MaxValue
+
+  private val Backoff = scala.concurrent.duration.Duration(1, "minute")
 
   "EthashDatasetProvider" should "generate the current epoch's DAG in the background and serve it when ready" taggedAs (
     UnitTest,
@@ -235,6 +243,11 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
   private def assertRetriedAfterFailure(f: Fixture): Unit =
     f.provider.heldEpochs shouldBe empty // the failed epoch is not left "generating"
     f.files shouldBe empty // and no temporary file is left behind
+    // within the backoff, a head does not take it on again (B-784: not at every head)
+    f.provider.onHead(100L, noFork)
+    f.executor.pending shouldBe 0
+    f.provider.lookup(100L, noFork) shouldBe None
+    f.clock.addAndGet(Backoff.toNanos)
     f.provider.onHead(100L, noFork)
     f.executor.pending shouldBe 1
     f.executor.runAll()
@@ -307,16 +320,35 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     }
   }
 
-  it should "release the next epoch when the head steps back across the lookahead threshold, and take it on again" taggedAs (
+  it should "keep the next epoch across a reorg within the release margin (hysteresis), and keep generating it" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val f = new Fixture(lookahead = 1_000L)
+    f.provider.onHead(29_100L, noFork)
+    f.executor.pending shouldBe 2
+    // a reorg back across the lookahead line while the next DAG generates: 1,500 blocks out, within 1,000 + 1,000
+    f.provider.onHead(28_500L, noFork)
+    f.provider.heldEpochs shouldBe Vector((0L, false), (1L, false))
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+    // flipping across the line again changes nothing and generates nothing
+    f.provider.onHead(29_050L, noFork)
+    f.provider.onHead(28_900L, noFork)
+    f.executor.pending shouldBe 0
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
+  }
+
+  it should "release the next epoch when the head steps back past the release margin, and take it on again" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lookahead = 1_000L, releaseMargin = 500L)
     f.provider.onHead(29_500L, noFork)
     f.executor.runAll()
     f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
 
-    // a reorg to 28,000: far from the boundary again, so the next epoch goes (current behaviour; hysteresis is S4's)
+    // a reorg to 28,000: 2,000 blocks out, past lookahead + margin, so the next epoch goes
     f.provider.onHead(28_000L, noFork)
     f.executor.pending shouldBe 0
     f.provider.heldEpochs shouldBe Vector((0L, true))
@@ -327,6 +359,44 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     f.provider.onHead(29_600L, noFork)
     f.executor.runAll()
     f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+  }
+
+  it should "look a DAG up by its epoch and seed, so a pre- and a post-ECIP-1099 epoch of one number differ" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val fork = 60_000L // epoch 1 at 30k (30,000..59,999), then epoch 1 at 60k (60,000..119,999)
+    val f = new Fixture(lookahead = 1_000L)
+    f.provider.onHead(59_500L, fork)
+    f.executor.runAll()
+    val before = EthashUtils.seed(59_999L, fork)
+    val after = EthashUtils.seed(60_000L, fork)
+    EthashUtils.epoch(59_999L, fork) shouldBe 1L
+    EthashUtils.epoch(60_000L, fork) shouldBe 1L
+    before should not be after
+    f.provider.lookup(1L, before).map(_.seed) shouldBe Some(before)
+    f.provider.lookup(1L, after).map(_.seed) shouldBe Some(after)
+    f.provider.lookup(2L, after) shouldBe None
+  }
+
+  it should "double the backoff at each failure in a row, and clear it after a success" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lightCache = failingFirst(2, () => new IllegalStateException("cache build fails")))
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll() // failure 1: wait 1 min
+    f.clock.addAndGet(Backoff.toNanos)
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll() // failure 2: wait 2 min
+    f.clock.addAndGet(Backoff.toNanos)
+    f.provider.onHead(100L, noFork)
+    f.executor.pending shouldBe 0
+    f.clock.addAndGet(Backoff.toNanos)
+    f.provider.onHead(100L, noFork)
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(100L, noFork).map(_.epoch) shouldBe Some(0L)
   }
 
   "EthashDagFile.generate" should "write through a temporary file of its own, leaving another live writer's alone" taggedAs (
