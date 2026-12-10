@@ -4,8 +4,9 @@
 
 **Input**: Feature specification from `specs/031-mining-pool-service/spec.md`; design input `research/design-input.md`.
 
-**Scheduling**: future sprint. Nothing below starts before **Phase 0 (B-606)** passes. 031 is not the current plan:
-`.specify/feature.json` and CLAUDE.md's plan pointer are deliberately unchanged.
+**Scheduling**: Phase 0 (B-606) closed by the user on 2026-12-10 (`phase0-report.md` § Gate); `tasks.md` holds the
+slices (backlog B-770..B-783). 031 is not the current plan: `.specify/feature.json` and CLAUDE.md's plan pointer are
+deliberately unchanged.
 
 ## Summary
 
