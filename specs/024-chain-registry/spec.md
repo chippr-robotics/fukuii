@@ -4,9 +4,9 @@
 
 **Created**: 2026-10-30
 
-**Status**: Active (2026-12-10). Slice 1 (GT-1 golden capture, key tables, schema sync) in #2257; slice 2 (the registry loader behind `fukuii.blockchains.registry.enabled`, default off) follows it. Re-based on 0.14.0 by plan.md § "Amendment 2026-12-10" (B-788), which overrides the documents where they disagree: nine built-ins (Hoodi), ETC timestamp forks (spec 032), D-1 and D-2 closed; D-3 (drop the `storage-scheme` derivation, spec 018 path-live) and D-4 (Ephemery as a managed registry source) decided by the user 2026-12-10; no open decision, 020 PR 5 no longer gates slices 4–6.
+**Status**: Active (2026-12-10). Slice 1 (GT-1 golden capture, key tables, schema sync) and slice 2 (the registry loader behind `fukuii.blockchains.registry.enabled`, default off) in #2257. Re-based on 0.14.0 by plan.md § "Amendment 2026-12-10" (B-788), which overrides the documents where they disagree: nine built-ins (Hoodi), ETC timestamp forks (spec 032), D-1 and D-2 closed; D-3 (drop the `storage-scheme` derivation, spec 018 path-live) and D-4 (Ephemery as a managed registry source) decided by the user 2026-12-10; no open decision, 020 PR 5 no longer gates slices 4–6.
 
-**In flight**: `ccr-d4e743c8-nxbjx1` (cloud session): slice 1 (B-787, #2257); slice 2 (B-791, loader behind a flag) built, opens when #2257 merges
+**In flight**: `ccr-d4e743c8-nxbjx1` (cloud session): slices 1 (B-787) and 2 (B-791) in #2257; slice 3 (startup validation, operator CLI) next
 
 **Input**: Spec 023 Goal 2 and the user decision D-6 (MESS off by default): adding a network whose consensus type fukuii
 already implements must be a registry entry and a genesis file, with no code change and no release.
