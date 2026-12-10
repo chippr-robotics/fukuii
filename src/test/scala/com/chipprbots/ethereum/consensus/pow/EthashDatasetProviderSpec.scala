@@ -322,6 +322,23 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     }
   }
 
+  it should "queue every other epoch when queueing one throws a VirtualMachineError, then rethrow it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val fatals = new AtomicInteger(1)
+    val f = new Fixture(
+      lookahead = 1_000L,
+      executorFor = inner =>
+        (r: Runnable) =>
+          if fatals.getAndDecrement() > 0 then throw new StackOverflowError("queueing failed")
+          inner.execute(r)
+    )
+    // near a boundary two epochs are launched: the first one's queueing fails fatally, the second is still queued
+    a[StackOverflowError] should be thrownBy f.provider.onHead(29_100L, noFork)
+    f.executor.pending shouldBe 1
+  }
+
   it should "keep the next epoch across a reorg within the release margin (hysteresis), and keep generating it" taggedAs (
     UnitTest,
     ConsensusTest

@@ -143,6 +143,9 @@ final class EthashDatasetProvider(
 
   /** Queues the generation of `keys`, already marked `generating`, on `executor`. */
   private def launchAll(keys: Vector[Key]): Unit =
+    // every key was put in `generating` before this runs: a fatal error queueing one key must not abort the loop and
+    // leave the later keys "generating" with no task, so the first fatal error is rethrown after the loop
+    var fatalError: Option[VirtualMachineError] = None
     keys.foreach { k =>
       try executor.execute(() => generate(k))
       catch
@@ -156,9 +159,10 @@ final class EthashDatasetProvider(
           }
           log.error(s"DAG of epoch ${k.epoch} could not be queued for generation", ex)
           ex match
-            case fatal: VirtualMachineError => throw fatal
+            case fatal: VirtualMachineError => if fatalError.isEmpty then fatalError = Some(fatal)
             case _                          => ()
     }
+    fatalError.foreach(fatal => throw fatal)
 
   /** The DAG of the epoch of `blockNumber` if it is held and ready, else `None`. Never blocks. */
   def lookup(blockNumber: Long, ecip1099ActivationBlock: Long): Option[EthashDataset] =
