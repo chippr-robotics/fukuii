@@ -88,3 +88,4 @@ historyPoints["spiral"].number = 9957000
 historyPoints["spiral"].hash = 0x159fd662290149137adfc05f6080ba0939e3814c9ee5dbe1eab8761ab4145724
 etcForkSchedule.fork1 = none
 etcForkSchedule.fork2 = none
+etcForkSchedule.elysium = none

@@ -4,6 +4,11 @@ import org.apache.pekko.util.ByteString
 
 import scala.util.Try
 
+import org.bouncycastle.crypto.params.MLDSAParameters
+import org.bouncycastle.crypto.params.MLDSAPublicKeyParameters
+import org.bouncycastle.crypto.params.ParametersWithContext
+import org.bouncycastle.crypto.signers.MLDSASigner
+
 import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.crypto.Secp256r1
 import com.chipprbots.ethereum.crypto.zksnark.BN128.BN128G1
@@ -47,6 +52,9 @@ object PrecompiledContracts:
 
   // EIP-7951: P256VERIFY precompile address
   val P256VerifyAddr: Address = Address(0x100)
+
+  /** Draft Elysium ML-DSA-65 address, matching the Core-Geth proposal and draft EIP-8355. */
+  val Mldsa65VerifyAddr: Address = Address(0x13)
 
   val contracts: Map[Address, PrecompiledContract] = Map(
     EcDsaRecAddr -> EllipticCurveRecovery,
@@ -101,6 +109,11 @@ object PrecompiledContracts:
   val etcFork1Contracts: Map[Address, PrecompiledContract] = istanbulPhoenixContracts ++ blsContracts ++ Map(
     P256VerifyAddr -> P256Verify
   )
+
+  private val mldsa65Contracts: Map[Address, PrecompiledContract] = Map(Mldsa65VerifyAddr -> Mldsa65Verify)
+  private val frontierElysiumContracts: Map[Address, PrecompiledContract] = contracts ++ mldsa65Contracts
+  private val byzantiumAtlantisElysiumContracts: Map[Address, PrecompiledContract] =
+    byzantiumAtlantisContracts ++ mldsa65Contracts
 
   /** Checks whether `ProgramContext#recipientAddr` points to a precompiled contract
     */
@@ -207,23 +220,27 @@ object PrecompiledContracts:
     val bits =
       (if evmConfig.eip4844PrecompileEnabled then 1 else 0) |
         (if evmConfig.eip2537Enabled then 2 else 0) |
-        (if evmConfig.eip7951Enabled then 4 else 0)
-    if bits != 0 then forkContracts(bits)
+        (if evmConfig.eip7951Enabled then 4 else 0) |
+        (if evmConfig.mldsa65Enabled then 8 else 0)
+    if (bits & 7) != 0 then forkContracts(bits)
     else
       val ethFork = evmConfig.blockchainConfig.ethForkForBlockNumber(blockNumber)
       val etcFork = evmConfig.blockchainConfig.etcForkForBlockNumber(blockNumber)
-      if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then istanbulPhoenixContracts
+      if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then
+        if evmConfig.mldsa65Enabled then forkContracts(8) else istanbulPhoenixContracts
       else if ethFork >= EthForks.Byzantium || etcFork >= EtcForks.Atlantis then
         // byzantium and atlantis hard fork introduce the same set of precompiled contracts
-        byzantiumAtlantisContracts
+        if evmConfig.mldsa65Enabled then byzantiumAtlantisElysiumContracts else byzantiumAtlantisContracts
+      else if evmConfig.mldsa65Enabled then frontierElysiumContracts
       else contracts
 
-  /** The precompile set for each combination of the three flags [[getContracts]] reads, built once: a CALL asks for the
-    * set, so it must not be assembled per call. Bit 0 is the EIP-4844 precompile, bit 1 EIP-2537, bit 2 EIP-7951. The
-    * combinations every chain conf reaches are the named sets: Cancun (1), Prague (3), ETC Fork 1 (6), Osaka (7).
+  /** The precompile set for each combination of the flags [[getContracts]] reads, built once: a CALL asks for the set,
+    * so it must not be assembled per call. Bit 0 is the EIP-4844 precompile, bit 1 EIP-2537, bit 2 EIP-7951, bit 3
+    * Elysium's ML-DSA-65 precompile. The combinations every chain conf reaches are the named sets: Cancun (1), Prague
+    * (3), ETC Fork 1 (6), Osaka (7).
     */
   private val forkContracts: Vector[Map[Address, PrecompiledContract]] =
-    Vector.tabulate(8) {
+    Vector.tabulate(16) {
       case 1 => cancunContracts
       case 3 => pragueContracts
       case 6 => etcFork1Contracts
@@ -232,7 +249,8 @@ object PrecompiledContracts:
         istanbulPhoenixContracts ++
           (if (bits & 1) != 0 then Map(KzgPointEvalAddr -> KzgPointEvaluation) else Map.empty) ++
           (if (bits & 2) != 0 then blsContracts else Map.empty) ++
-          (if (bits & 4) != 0 then Map(P256VerifyAddr -> P256Verify) else Map.empty)
+          (if (bits & 4) != 0 then Map(P256VerifyAddr -> P256Verify) else Map.empty) ++
+          (if (bits & 8) != 0 then mldsa65Contracts else Map.empty)
     }
 
   /** What [[PrecompiledContract.failureReason]] answers for an input that none of go-ethereum's checks rejects.
@@ -273,6 +291,42 @@ object PrecompiledContracts:
       ): (ByteString, Option[ProgramError], BigInt)
 
       frameResult(context, result, gasRemaining, error)
+
+  /** Pure ML-DSA-65 with an empty FIPS-204 context, using Core-Geth's fixed `publicKey || signature || message` format.
+    * Every verification result is a 32-byte boolean; invalid or malformed input is not an EVM failure. Address and gas
+    * are provisional until the ETC proposal is finalized.
+    */
+  object Mldsa65Verify extends PrecompiledContract:
+    private val PublicKeyLength = 1952
+    private val SignatureLength = 3309
+    private val HeaderLength = PublicKeyLength + SignatureLength
+    private val Zero = ByteString(new Array[Byte](32))
+    private val One = ByteString(new Array[Byte](31)) ++ ByteString(1.toByte)
+
+    def exec(inputData: ByteString): Option[ByteString] =
+      val valid = inputData.length >= HeaderLength && Try {
+        // Bouncy Castle accepts some wrong-length public-key encodings directly. Always isolate the exact wire
+        // fields first, matching Core-Geth; the entire remainder is the message, including an empty message.
+        val publicKey = new MLDSAPublicKeyParameters(
+          MLDSAParameters.ml_dsa_65,
+          inputData.take(PublicKeyLength).toArray
+        )
+        val signature = inputData.slice(PublicKeyLength, HeaderLength).toArray
+        val message = inputData.drop(HeaderLength).toArray
+        // Signer instances are mutable and must never be shared across concurrent calls.
+        val signer = new MLDSASigner()
+        signer.init(false, new ParametersWithContext(publicKey, Array.emptyByteArray))
+        signer.update(message, 0, message.length)
+        signer.verifySignature(signature)
+      }.getOrElse(false)
+      Some(if valid then One else Zero)
+
+    def gas(inputData: ByteString, etcFork: EtcFork, ethFork: EthFork): BigInt =
+      val messageLength = BigInt((inputData.length - HeaderLength).max(0))
+      BigInt(250000) + 12 * ((messageLength + 31) / 32)
+
+    /** Verification rejection always returns a zero word, so this precompile has no EVM failure reason. */
+    def failureReason(inputData: ByteString): String = UnexplainedFailure
 
   object EllipticCurveRecovery extends PrecompiledContract:
     private val secp256k1n: BigInt = BigInt(curve.getN)

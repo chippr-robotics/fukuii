@@ -104,3 +104,4 @@ checkpointExpectedBlockHash = none
 historyPoints = {}
 etcForkSchedule.fork1 = none
 etcForkSchedule.fork2 = none
+etcForkSchedule.elysium = none
