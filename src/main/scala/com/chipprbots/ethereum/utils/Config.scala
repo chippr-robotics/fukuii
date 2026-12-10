@@ -436,6 +436,21 @@ object BlockchainsConfig extends Logger:
         // An unknown network fails on `blockchainConfig`, with the custom-chains-dir note of FR-023 (spec 028).
         registry.toBlockchainsConfig(rawConfig.getString(networkKey))
 
+  /** The consensus of an entry written before spec 024, which has no `consensus` key (beacon, B-794 review): an ETH
+    * family chain or one with a terminal total difficulty follows the Engine API, anything else is proof of work. The
+    * bundled profiles used to pin `engine-api` for the ETH chains; without this, an old operator `sepolia-chain.conf`
+    * on the legacy loader would run the proof-of-work header validator on post-merge headers.
+    */
+  private def inferredConsensus(network: String, chain: BlockchainConfig): ConsensusType =
+    val inferred =
+      if chain.networkType == NetworkType.ETH || chain.terminalTotalDifficulty.isDefined then ConsensusType.EngineApi
+      else ConsensusType.EthashPow
+    log.warn(
+      s"Chain '$network' declares no consensus (or one this build does not know); taking '${inferred.key}' from its " +
+        "network-type and terminal-total-difficulty. Add consensus to the entry (spec 024)."
+    )
+    inferred
+
   private def legacy(rawConfig: TypesafeConfig): BlockchainsConfig =
     // Get the network name first
     val network = rawConfig.getString(networkKey)
@@ -515,7 +530,10 @@ object BlockchainsConfig extends Logger:
       network,
       allBlockchains,
       Option.when(rawConfig.hasPath(customChainsDirKey))(rawConfig.getString(customChainsDirKey)),
-      consensus = entry.filter(_.hasPath("consensus")).flatMap(e => ConsensusType.fromKey(e.getString("consensus"))),
+      consensus = entry
+        .filter(_.hasPath("consensus"))
+        .flatMap(e => ConsensusType.fromKey(e.getString("consensus")))
+        .orElse(allBlockchains.get(network).map(inferredConsensus(network, _))),
       defaultSnapSync =
         entry.filter(_.hasPath("sync.do-snap-sync")).flatMap(e => Try(e.getBoolean("sync.do-snap-sync")).toOption)
     )

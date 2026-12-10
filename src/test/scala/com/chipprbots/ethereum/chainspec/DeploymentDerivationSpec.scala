@@ -180,6 +180,24 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
     errorNames(profile("""mining.protocol = "pow"""").withFallback(EngineApiOff), legacy) shouldBe empty
   }
 
+  // beacon's post-implementation review: an entry from before spec 024 has no `consensus`.
+  "the legacy loader" should "infer engine-api for an ETH entry without consensus, and pow for an ETC one" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def legacyChains(network: String) =
+      BlockchainsConfig(
+        shippedBlockchains
+          .set("registry.enabled", false)
+          .set("network", network)
+          .unset(s"$network.consensus")
+      )
+    legacyChains("sepolia").consensus shouldBe Some(ConsensusType.EngineApi)
+    legacyChains("mordor").consensus shouldBe Some(ConsensusType.EthashPow)
+    DeploymentDerivation.inject(Silent, legacyChains("sepolia")).getString(DeploymentDerivation.ProtocolKey) shouldBe
+      "engine-api"
+  }
+
   // beacon's finding: under `fukuii runtime` each instance must derive from its own chain, not the default network's.
   "InstanceConfig" should "derive each instance's protocol and sync mode from its own chain" taggedAs (
     UnitTest,

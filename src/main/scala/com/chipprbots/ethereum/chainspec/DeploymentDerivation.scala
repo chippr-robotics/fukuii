@@ -75,6 +75,8 @@ object DeploymentDerivation extends Logger:
       case None => Nil
       case Some(consensus) =>
         val chain = chains.network
+        // Any configured TTD counts, reached or not, zero or not: as in go-ethereum, a chain with one needs a consensus
+        // client from the start.
         val merged = chains.blockchains.get(chain).exists(_.terminalTotalDifficulty.isDefined)
         val accepted = acceptedProtocols(consensus, merged)
         val protocolError = Option
