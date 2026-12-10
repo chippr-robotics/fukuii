@@ -1,0 +1,295 @@
+package com.chipprbots.ethereum.stratum.job
+
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+import org.apache.pekko.actor.testkit.typed.scaladsl.ManualTime
+import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
+import org.apache.pekko.actor.typed.ActorRef
+import org.apache.pekko.actor.typed.pubsub.Topic
+import org.apache.pekko.util.ByteString
+
+import cats.effect.IO
+import cats.effect.unsafe.IORuntime
+
+import scala.concurrent.duration.*
+
+import com.typesafe.config.ConfigFactory
+import org.scalatest.flatspec.AnyFlatSpecLike
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.consensus.blocks.PendingBlock
+import com.chipprbots.ethereum.consensus.mining.Protocol
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.Block
+import com.chipprbots.ethereum.domain.BlockBody
+import com.chipprbots.ethereum.domain.BlockNumber
+import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.jsonrpc.EthMiningService
+import com.chipprbots.ethereum.jsonrpc.NewBlockImported
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.NetworkType
+
+/** Spec 031 S2, T014: the JobManager's jobs are pushed by the importer's heads, built again for the pool's new
+  * transactions at the recommit interval, and kept until core-geth's stale rule lets them go (research R-01, R-02).
+  *
+  * The templates come from a [[TemplateSource]] of the spec's own, so the actor's rules are tested apart from the block
+  * generator (`TemplateParitySpec` builds real ones). The recommit timer runs on [[ManualTime]].
+  */
+// scalastyle:off magic.number
+class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with AnyFlatSpecLike with Matchers:
+  import JobManager.*
+
+  private val manualTime: ManualTime = ManualTime()
+  private val runtime: IORuntime = IORuntime.global
+
+  private val Recommit = 2.seconds
+  private val Pool = Address(0xe7e7)
+  private val SoloA = Address(0xa11ce)
+  private val SoloB = Address(0xb0b)
+  private val Quiet = 300.millis
+
+  /** Templates on demand: the head's child, paying the coinbase, told apart by a count of the builds. */
+  final private class CountingSource extends TemplateSource:
+    @volatile var syncing: Boolean = false
+    val builds = new AtomicInteger(0)
+    val clockSecond: Long = 1_600_000_000L
+    def inputs(head: Block): IO[Either[String, RoundInputs]] =
+      IO(if syncing then Left(GeneratorTemplateSource.Syncing) else Right(RoundInputs(Nil, Nil)))
+    def build(head: Block, inputs: RoundInputs, coinbase: Address, at: Timestamp): IO[Either[String, BuiltTemplate]] =
+      IO {
+        val n = builds.incrementAndGet()
+        val header = head.header.copy(
+          number = head.header.number + 1,
+          parentHash = head.hash,
+          beneficiary = coinbase.bytes,
+          unixTimestamp = at,
+          extraData = ByteString(s"build $n")
+        )
+        Right(BuiltTemplate(PendingBlock(Block(header, BlockBody.empty), Nil), 1_000_000L))
+      }
+
+  private def head(number: Long): Block =
+    val header = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(BigInt(number)))
+    Block(header, BlockBody.empty)
+
+  final private class Setup(
+      staleThreshold: Int = 7,
+      maxCoinbases: Int = 64,
+      pool: Option[Address] = Some(Pool),
+      measure: Int = 0
+  ):
+    val source = new CountingSource
+    val topic: ActorRef[Topic.Command[NewBlockImported]] =
+      testKit.spawn(Topic[NewBlockImported](s"stratum-heads-${java.util.UUID.randomUUID()}"))
+    val settings: Settings = Settings(
+      staleThreshold = staleThreshold,
+      recommitInterval = Recommit,
+      ecip1099BlockNumber = 2_520_000L,
+      config = JobManagerConfig.Defaults.copy(maxCoinbases = maxCoinbases, measureCoinbases = measure)
+    )
+    val manager: ActorRef[Command] =
+      testKit.spawn(
+        JobManager(settings, source, () => pool, topic, None, () => None, new AtomicLong(0L), runtime)
+      )
+
+    def watcher(coinbase: Address): TestProbe[JobEvent] =
+      val probe = testKit.createTestProbe[JobEvent]()
+      manager ! Watch(coinbase, probe.ref)
+      probe
+
+    def lookup(id: JobId): LookupResult =
+      val probe = testKit.createTestProbe[LookupResult]()
+      manager ! Lookup(id, probe.ref)
+      probe.receiveMessage()
+
+  private def issued(probe: TestProbe[JobEvent]): Job = probe.expectMessageType[JobIssued].job
+
+  "The JobManager" should "issue exactly one clean job for the pool coinbase on a new head" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    val block = head(100)
+    setup.manager ! HeadImported(block, head = true)
+    val job = issued(pool)
+    job.clean shouldBe true
+    job.coinbase shouldBe Pool
+    job.height shouldBe BigInt(101)
+    job.parentHash shouldBe block.hash
+    job.id.generation shouldBe 1L
+    pool.expectNoMessage(Quiet)
+    setup.source.builds.get shouldBe 1
+  }
+
+  it should "give a job the work eth_getWork gives for its header" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    val job = issued(pool)
+    val work = EthMiningService.workPackage(job.template.block.header, 2_520_000L)
+    (job.sealHash, job.seedHash, job.networkTarget) shouldBe (work.powHeaderHash, work.dagSeed, work.target)
+  }
+
+  it should "take its heads from the importer's topic" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    val stats = testKit.createTestProbe[Topic.TopicStats]()
+    stats.awaitAssert {
+      setup.topic ! Topic.GetTopicStats(stats.ref)
+      stats.receiveMessage().localSubscriberCount shouldBe 1
+    }
+    setup.topic ! Topic.Publish(NewBlockImported(head(200)))
+    issued(pool).height shouldBe BigInt(201)
+  }
+
+  it should "issue nothing for a block imported below the head" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = false)
+    pool.expectNoMessage(Quiet)
+    setup.source.builds.get shouldBe 0
+  }
+
+  it should "issue nothing while the node is syncing, and the head's jobs once it is not" taggedAs UnitTest in {
+    val setup = new Setup()
+    setup.source.syncing = true
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    pool.expectNoMessage(Quiet)
+    setup.source.builds.get shouldBe 0
+
+    // caught up: the next recommit tick reads the head's inputs again, and its first job is clean
+    setup.source.syncing = false
+    manualTime.timePasses(Recommit)
+    val job = issued(pool)
+    job.clean shouldBe true
+    job.height shouldBe BigInt(101)
+  }
+
+  it should "issue no pool job on a node with no etherbase, and still serve a watched solo coinbase" taggedAs UnitTest in {
+    val setup = new Setup(pool = None)
+    val solo = setup.watcher(SoloA)
+    setup.manager ! HeadImported(head(100), head = true)
+    issued(solo).coinbase shouldBe SoloA
+    solo.expectNoMessage(Quiet)
+    setup.source.builds.get shouldBe 1
+  }
+
+  it should "build again at the recommit interval when the pool announced a transaction, with a job that is not clean" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    val block = head(100)
+    setup.manager ! HeadImported(block, head = true)
+    val first = issued(pool)
+
+    // no announcement: the recommit builds nothing
+    manualTime.timePasses(Recommit)
+    pool.expectNoMessage(Quiet)
+
+    setup.manager ! TxArrived
+    manualTime.timePasses(Recommit)
+    val again = issued(pool)
+    again.clean shouldBe false
+    again.parentHash shouldBe block.hash
+    again.height shouldBe first.height
+    again.id should not be first.id
+    again.id.generation shouldBe first.id.generation
+    // the job it supersedes is still held: a share for it is still judged against it
+    setup.lookup(first.id) shouldBe Found(first)
+    setup.lookup(again.id) shouldBe Found(again)
+  }
+
+  it should "let a job go once its block is staleThreshold below the current work, as eth_submitWork does" taggedAs UnitTest in {
+    // core-geth's rule (remoteSealer, and EthMiningService.workSubmitted): work on block n is stale once
+    // n + staleThreshold <= the current work's number (the head + 1)
+    val setup = new Setup(staleThreshold = 3)
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    val job = issued(pool) // block 101
+    setup.manager ! HeadImported(head(101), head = true)
+    issued(pool)
+    setup.manager ! HeadImported(head(102), head = true) // current work 103: 101 + 3 > 103
+    issued(pool)
+    setup.lookup(job.id) shouldBe Found(job)
+    setup.manager ! HeadImported(head(103), head = true) // current work 104: 101 + 3 <= 104
+    setup.lookup(job.id) shouldBe Stale
+    setup.lookup(JobId(9_999L, 1L)) shouldBe Unknown
+  }
+
+  it should "issue a new clean job, with a new generation, on each new head" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    val first = issued(pool)
+    setup.manager ! HeadImported(head(101), head = true)
+    val second = issued(pool)
+    second.clean shouldBe true
+    second.id.generation shouldBe first.id.generation + 1
+  }
+
+  it should "build a watched coinbase once and give the job to every watcher of it" taggedAs UnitTest in {
+    val setup = new Setup()
+    val first = setup.watcher(SoloA)
+    val second = setup.watcher(SoloA)
+    setup.manager ! HeadImported(head(100), head = true)
+    val job = issued(first)
+    issued(second) shouldBe job
+    // and a watcher that comes later is given the same job at once
+    issued(setup.watcher(SoloA)) shouldBe job
+    // pool + SoloA
+    setup.source.builds.get shouldBe 2
+  }
+
+  it should "refuse a solo coinbase past the cap, and not count the pool coinbase" taggedAs UnitTest in {
+    val setup = new Setup(maxCoinbases = 1)
+    val pool = setup.watcher(Pool)
+    val a = setup.watcher(SoloA)
+    setup.manager ! HeadImported(head(100), head = true)
+    issued(pool)
+    issued(a)
+    val b = setup.watcher(SoloB)
+    b.expectMessage(Refused(SoloB, TemplateCache.capReached(1)))
+  }
+
+  it should "serve its synthetic coinbases when it measures" taggedAs UnitTest in {
+    val setup = new Setup(measure = 3)
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    issued(pool)
+    // the pool's template and the three synthetic ones
+    pool.awaitAssert(setup.source.builds.get shouldBe 4)
+  }
+
+  "The measurement's coinbases" should "be the same on every run, distinct, and none the zero address or a precompile" taggedAs UnitTest in {
+    val coinbases = measurementCoinbases(64)
+    coinbases shouldBe measurementCoinbases(64)
+    coinbases.distinct.size shouldBe 64
+    coinbases.foreach(coinbase => BigInt(1, coinbase.bytes.toArray) should be > BigInt(0xffff))
+  }
+
+  "The JobManager's config" should "be off without its keys, and on with job-manager or measure-coinbases" taggedAs UnitTest in {
+    def fukuii(overrides: String) =
+      ConfigFactory.parseString(overrides).withFallback(ConfigFactory.load()).getConfig("fukuii")
+    JobManagerConfig.from(fukuii("")) shouldBe Right(None)
+    JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.measure-coinbases = 0")) shouldBe Right(None)
+    JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.job-manager = true")) shouldBe
+      Right(Some(JobManagerConfig.Defaults))
+    JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.measure-coinbases = 8")) shouldBe
+      Right(Some(JobManagerConfig.Defaults.copy(measureCoinbases = 8)))
+    JobManagerConfig.from(
+      fukuii(
+        "fukuii.mining.stratum.internal { measure-coinbases = 64, build-parallelism = 4, max-coinbases = 64 }"
+      )
+    ) shouldBe Right(Some(JobManagerConfig.Defaults.copy(measureCoinbases = 64, buildParallelism = 4)))
+    JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.build-parallelism = 0")).isLeft shouldBe true
+    JobManagerConfig.from(fukuii("fukuii.mining.stratum.internal.measure-coinbases = -1")).isLeft shouldBe true
+  }
+
+  it should "refuse an ETH-family chain and every protocol but plain proof of work" taggedAs UnitTest in {
+    JobManagerConfig.refusal(NetworkType.ETC, Protocol.PoW) shouldBe None
+    JobManagerConfig.refusal(NetworkType.ETH, Protocol.PoW) shouldBe defined
+    JobManagerConfig.refusal(NetworkType.ETH, Protocol.EngineApi) shouldBe defined
+    JobManagerConfig.refusal(NetworkType.ETC, Protocol.MockedPow) shouldBe defined
+    JobManagerConfig.refusal(NetworkType.ETC, Protocol.RestrictedPoW) shouldBe defined
+  }
