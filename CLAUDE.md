@@ -240,6 +240,10 @@ For comprehensive changes, cycle through:
 
 ## Conventions
 
+- **Every PR targets `staging`, never `main`.** `main` receives only promotions from staging (`.github/VERSIONING.md`).
+  A PR into `main` skips staging's version bump and leaves staging behind, which breaks other sessions branching from
+  it. Cut branches from `origin/staging`; a commit that reached `main` some other way goes back to staging first
+  (VERSIONING.md, "Releasing a minor version", step 0).
 - Add files to git individually; know what you're committing (avoid `git add .`).
 - Agents joining or leaving: adding a file to `.claude/agents/` (or retiring one) comes with a crier-drafted "Meet <name>" (or farewell) blog post and Discord note, posted on the maintainer's approval. The agents have characters; the community should know who they are.
 - Changelog: add a fragment, `changelog.d/<id>.<section>.md` (see `changelog.d/README.md`); never edit `CHANGELOG.md`, which `scripts/changelog/assemble.py` writes at release prep.
