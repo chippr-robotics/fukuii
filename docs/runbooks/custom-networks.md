@@ -45,10 +45,13 @@ names each file), edited:
 ```hocon
 {
   # The consensus engine: ethash-pow (an ETC-family PoW chain) or engine-api (an ETH-family chain driven by a
-  # consensus client). Every entry declares it.
+  # consensus client). Every entry declares it. It also sets the node's fukuii.mining.protocol (pow, or
+  # engine-api): leave that key out of your profile unless you want a variant the chain accepts
+  # (restricted-pow or mocked on ethash-pow). A value the chain does not accept stops the node at start.
   consensus = "ethash-pow"
 
-  # Whether the node SNAP-syncs this chain by default. Every entry declares it.
+  # Whether the node SNAP-syncs this chain by default. Every entry declares it; a profile's
+  # fukuii.sync.do-snap-sync overrides it.
   sync { do-snap-sync = false }
 
   # MESS (ECBP-1100). Every ethash-pow entry declares it; leave it off for a private chain.

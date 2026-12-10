@@ -333,8 +333,8 @@ abstract class BaseNode extends Node:
         if metricsConfig.enabled && metricsConfig.tlsEnabled then startMetricsTlsServer(metricsConfig)
 
         if metricsConfig.enabled then
-          val snapSyncEnabled =
-            Try(instanceConfig.config.getConfig("sync").getBoolean("do-snap-sync")).getOrElse(false)
+          // Always present: derived from the chain where the profile is silent (spec 024 DC-5).
+          val snapSyncEnabled = instanceConfig.config.getBoolean("sync.do-snap-sync")
 
           if snapSyncEnabled then
             // Ensure app_snapsync_* series exist even before SNAP sync starts.

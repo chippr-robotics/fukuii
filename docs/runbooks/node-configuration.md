@@ -543,8 +543,10 @@ fukuii {
     # Extra data in mined blocks
     header-extra-data = "fukuii"
 
-    # "pow" (Ethash), "mocked", "restricted-pow"; the ETH-family presets set "engine-api"
-    protocol = "pow"
+    # Derived from the chain when unset (spec 024): "pow" on an ethash-pow chain, "engine-api" on an Engine API
+    # chain. Set it only for a variant the chain accepts ("restricted-pow" or "mocked" on ethash-pow); any
+    # other value stops the node at start with [ProfileConsensusMismatch].
+    # protocol = "pow"
 
     # Gas limit the miner moves toward
     gas-limit-target = 60000000

@@ -8,8 +8,8 @@ import cats.data.NonEmptyList
   * one line, `[<Name>] <message>`, that names the field or file it is about. Tests match the `[<Name>]` prefix and the
   * named field, never the whole line.
   *
-  * Slice 2 holds the registry-load, selection and entry errors. The profile-derivation errors arrive with slice 4 and
-  * the datadir errors with slice 5, where something raises them.
+  * Registry-load, selection and entry errors (slices 2–3), and the profile-derivation errors (slice 4,
+  * [[DeploymentDerivation]]). The datadir errors arrive with slice 5, where something raises them.
   */
 sealed trait ChainSpecError extends Product:
   /** The error's name, as it appears between brackets: the case's own name. */
@@ -136,6 +136,35 @@ object ChainSpecError:
     */
   final case class InvalidChainParameter(source: ChainSpecSource, detail: String) extends ChainSpecError:
     def message: String = s"${source.render}: $detail"
+
+  // ---- profile derivation (DC-5, slice 4) ----------------------------------------------------------------------
+
+  /** The profile's `mining.protocol` contradicts the selected chain's consensus: the node would validate the chain's
+    * headers with the wrong rules (`pow` on post-merge headers, or `engine-api` skipping the seal check on a
+    * proof-of-work chain).
+    *
+    * @param origin
+    *   where the value was set, as HOCON describes it (a file and line, or a system property)
+    */
+  final case class ProfileConsensusMismatch(
+      chainKey: String,
+      consensus: ConsensusType,
+      protocol: String,
+      accepted: Seq[String],
+      origin: String
+  ) extends ChainSpecError:
+    def message: String =
+      s"""fukuii.mining.protocol = "$protocol" ($origin) contradicts chain '$chainKey', consensus = """ +
+        s""""${consensus.key}", which accepts ${accepted.mkString(", ")}. Remove the line: the protocol is derived """ +
+        "from the chain (spec 024 DC-5)"
+
+  /** A post-merge `engine-api` chain (one with a terminal total difficulty) with the Engine API switched off: no
+    * consensus client could drive the node, so it would never choose a pivot or follow the head.
+    */
+  final case class EngineApiNotConfigured(chainKey: String) extends ChainSpecError:
+    def message: String =
+      s"chain '$chainKey' follows its consensus client over the Engine API, but fukuii.network.engine-api.enabled " +
+        "is false; set it to true and give the consensus client the JWT secret"
 
 /** Thrown where a caller cannot return the errors: the `BlockchainsConfig` adapter. The message holds every rendered
   * error, one per line. `errors` is transient: a source holds a `java.nio.file.Path`, which is not serializable, and an

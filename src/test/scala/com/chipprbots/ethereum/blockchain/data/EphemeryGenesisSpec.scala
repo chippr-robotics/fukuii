@@ -80,12 +80,13 @@ class EphemeryGenesisSpec extends AnyFlatSpec with Matchers:
 
   private class Env extends EphemBlockchainTestSetup
 
-  "the shipped conf/ephemery.conf" should "select the ephemery network and engine-api, with no default custom-chains-dir" taggedAs (
+  "the shipped conf/ephemery.conf" should "select the ephemery network, leave the protocol to the chain, and set no default custom-chains-dir" taggedAs (
     UnitTest
   ) in {
     val conf = ConfigFactory.load(ConfigFactory.parseResources("conf/ephemery.conf"))
     conf.getString("fukuii.blockchains.network") shouldBe "ephemery"
-    conf.getString("fukuii.mining.protocol") shouldBe "engine-api"
+    // engine-api, derived from the generated entry's consensus (spec 024 DC-5; ChainConfRenderer writes it).
+    conf.hasPath("fukuii.mining.protocol") shouldBe false
     // The startup resolver chooses the iteration; the directory counts only when an operator sets it (spec 028 R5).
     conf.hasPath("fukuii.blockchains.custom-chains-dir") shouldBe false
     conf.getBoolean("fukuii.ephemery.refresh") shouldBe true

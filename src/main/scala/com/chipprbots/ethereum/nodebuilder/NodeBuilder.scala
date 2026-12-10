@@ -37,6 +37,7 @@ import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.consensus.mess.MESSConfig
 import com.chipprbots.ethereum.consensus.mining.MiningBuilder
+import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.consensus.mining.MiningConfigBuilder
 import com.chipprbots.ethereum.db.components.*
 import com.chipprbots.ethereum.db.components.Storages.PruningModeComponent
@@ -2058,6 +2059,9 @@ trait Node
     with BlacklistBuilder:
   // The node's own `secure-random-algo`, not the process's (B-339).
   override protected def secureRandomAlgo: Option[String] = instanceConfig.secureRandomAlgo
+  // The node's own mining protocol, not the process's: under `fukuii runtime` each instance derives it from its own
+  // chain (spec 024 DC-5), and the process's is the default network's.
+  override protected def buildMiningConfig(): MiningConfig = MiningConfig(instanceConfig.config)
 
   // Resolve conflicting ioRuntime from PeerDiscoveryManagerBuilder and PortForwardingBuilder
   implicit override lazy val ioRuntime: IORuntime = IORuntime.global

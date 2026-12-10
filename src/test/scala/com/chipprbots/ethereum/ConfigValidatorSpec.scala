@@ -323,6 +323,24 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
     errors.loneElement should startWith("[UnknownChainKey]")
   }
 
+  // Spec 024 slice 4 (DC-5): the profile is checked against the selected chain before anything starts.
+  it should "refuse a profile whose mining.protocol contradicts the chain" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+    val fukuii = cfg("""mining.protocol = "pow"
+                       |network.engine-api.enabled = true""".stripMargin)
+      .withFallback(shippedBlockchains.set("network", "sepolia").atPath("blockchains"))
+    ConfigValidator.validate(fukuii).loneElement should startWith("[ProfileConsensusMismatch]")
+  }
+
+  it should "refuse a merged engine-api chain with the Engine API off, unless the process is an offline tool" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+      val fukuii = cfg("").withFallback(shippedBlockchains.set("network", "sepolia").atPath("blockchains"))
+      ConfigValidator.validate(fukuii).loneElement should startWith("[EngineApiNotConfigured]")
+      ConfigValidator.validate(fukuii, offline = true) shouldBe empty
+      ConfigValidator.registryErrors(fukuii) shouldBe empty
+    }
+
   it should "check nothing when the registry is switched off" taggedAs UnitTest in {
     import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
     ConfigValidator.registryErrors(

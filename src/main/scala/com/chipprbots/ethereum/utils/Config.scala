@@ -14,6 +14,7 @@ import com.typesafe.config.ConfigFactory
 
 import com.chipprbots.ethereum.chainspec.ChainRegistry
 import com.chipprbots.ethereum.chainspec.ChainSpecLoadException
+import com.chipprbots.ethereum.chainspec.ConsensusType
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
@@ -377,10 +378,25 @@ object DaoForkConfig:
 /** @param customChainsDir
   *   `fukuii.blockchains.custom-chains-dir` as configured, for the message of a network that is not found
   */
+/** The chains this node knows and the one it runs.
+  *
+  * @param consensus
+  *   the selected chain's consensus type, from which the profile's `mining.protocol` is derived (spec 024 DC-5,
+  *   [[com.chipprbots.ethereum.chainspec.DeploymentDerivation]]); `None` when the legacy loader finds no `consensus`
+  *   key
+  * @param defaultSnapSync
+  *   the selected chain's `sync.do-snap-sync`, the default of the profile's key of the same name
+  * @param fromRegistry
+  *   loaded through the chain registry, which refuses a profile that contradicts the chain; the legacy loader
+  *   (`registry.enabled = false`) only derives
+  */
 case class BlockchainsConfig(
     network: String,
     blockchains: Map[String, BlockchainConfig],
-    customChainsDir: Option[String] = None
+    customChainsDir: Option[String] = None,
+    consensus: Option[ConsensusType] = None,
+    defaultSnapSync: Option[Boolean] = None,
+    fromRegistry: Boolean = false
 ):
   // Same exception type as the plain `blockchains(network)` lookup this replaces; only the message is new (FR-023).
   val blockchainConfig: BlockchainConfig = blockchains.getOrElse(
@@ -483,10 +499,25 @@ object BlockchainsConfig extends Logger:
         s"Loaded ${customBlockchains.size} custom chain configuration(s): ${customBlockchains.keys.mkString(", ")}"
       )
 
+    // What the profile derivation reads (spec 024 DC-5): the selected entry's own keys, from the directory file that
+    // supplies it (the managed one wins, as in the merge above), else from the built-in. Unreadable: nothing, and the
+    // derivation keeps the old defaults.
+    def dirEntry(dirKey: String): Option[TypesafeConfig] =
+      Option
+        .when(rawConfig.hasPath(dirKey))(new File(rawConfig.getString(dirKey), s"$network${ChainRegistry.FileSuffix}"))
+        .filter(_.isFile)
+        .flatMap(f => Try(ConfigFactory.parseFile(f)).toOption)
+    val entry =
+      if customBlockchains.contains(network) then
+        dirEntry(ChainRegistry.ManagedChainsDirKey).orElse(dirEntry(customChainsDirKey))
+      else Option.when(builtInBlockchains.contains(network))(rawConfig.getConfig(network))
     BlockchainsConfig(
       network,
       allBlockchains,
-      Option.when(rawConfig.hasPath(customChainsDirKey))(rawConfig.getString(customChainsDirKey))
+      Option.when(rawConfig.hasPath(customChainsDirKey))(rawConfig.getString(customChainsDirKey)),
+      consensus = entry.filter(_.hasPath("consensus")).flatMap(e => ConsensusType.fromKey(e.getString("consensus"))),
+      defaultSnapSync =
+        entry.filter(_.hasPath("sync.do-snap-sync")).flatMap(e => Try(e.getBoolean("sync.do-snap-sync")).toOption)
     )
 
 case class MonetaryPolicyConfig(
