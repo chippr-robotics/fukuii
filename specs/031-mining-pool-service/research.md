@@ -20,15 +20,16 @@ and is rejected. A pool-side header builder: forbidden by proposer–import pari
 
 ## R-02 The job registry is the pool's own, not the generator cache
 
-**Decision.** `JobManager` keeps its own map `jobId → Job` holding the `PendingBlockAndState`, for jobs on the last
+**Decision.** `JobManager` keeps its own map `jobId → Job` holding the `PendingBlock`, for jobs on the last
 `stale-threshold` heads. It does not use `PoWBlockGenerator.getPrepared`.
 
-**Rationale.** `getPrepared` is **take-once**: it removes the entry it returns (`BlockGeneratorSkeleton.scala:42`,
-`getAndUpdate` + `filterNot`), and the cache is a 30-entry list scanned linearly. A pool looks a job up on every
-share and must keep it until the head moves past the stale window.
+**Rationale.** The generator's cache is `eth_getWork`'s: a 30-entry list scanned linearly, sized and evicted for
+one miner's work, which a pool's jobs would evict. A pool looks a job up on every share and must keep it until the
+head moves past the stale window. (When this was written `getPrepared` was take-once; it has been non-destructive
+since B-625/B-637, which does not change the decision.)
 
-**Alternatives.** Enlarge `block-cache-size` and make `getPrepared` non-destructive. Rejected: it changes
-`eth_getWork` semantics that external users rely on, and the linear scan does not scale to many jobs.
+**Alternatives.** Enlarge `block-cache-size` and share the generator's cache. Rejected: the pool's jobs would evict
+`eth_getWork`'s work, which external users rely on, and the linear scan does not scale to many jobs.
 
 ## R-03 Solo mode: one template per distinct coinbase (main design risk)
 

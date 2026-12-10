@@ -43,6 +43,7 @@ import com.chipprbots.ethereum.network.PeerActor
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerTelemetry
 import com.chipprbots.ethereum.network.p2p.messages.Capability
+import com.chipprbots.ethereum.stratum.StratumMetrics
 import com.chipprbots.ethereum.tls.HandshakeFailureReason
 import com.chipprbots.ethereum.tls.ListenerId
 import com.chipprbots.ethereum.tls.TlsHandshakeMetrics
@@ -134,7 +135,8 @@ object ExposedMetricNames:
       PruningMetrics,
       RecoveryMetrics,
       RegularSyncMetrics,
-      SNAPSyncMetrics
+      SNAPSyncMetrics,
+      StratumMetrics
     )
     // Registered by the node once metrics are configured (StdNode).
     StateMetrics.register()

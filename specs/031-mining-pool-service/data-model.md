@@ -15,12 +15,20 @@ Units: a **difficulty** is an expected hash count (integer); **target** = ⌊2²
 | `sealHash` | 32 bytes | `kec256(header without nonce)` |
 | `seedHash` | 32 bytes | `EthashUtils.seed(height, ecip1099Block)` |
 | `networkTarget` | 32 bytes | ⌊2²⁵⁶ / header difficulty⌋ |
-| `template` | `PendingBlockAndState` | Held by the JobManager, not the generator cache (R-02) |
+| `template` | `PendingBlock` | The block and its receipts, held by the JobManager, not the generator cache (R-02). Its state is in the build's own layer, not held |
 | `issuedAt` | instant | |
 | `clean` | bool | True for the first job on a new head |
 
-Lifecycle: **issued** → **superseded** (newer job on the same head; shares still accepted) → **stale**
-(head ≥ height + `stale-threshold`; dropped). A job is never mutated.
+Lifecycle: **issued** → **superseded** (newer job on the same head; shares still accepted) → **stale** (dropped). A
+job is never mutated.
+
+- Stale rule, core-geth's and `eth_submitWork`'s: a job is stale once `height + stale-threshold <= head + 1` (the
+  current work's number). A job on the current work's own number is never stale by this rule.
+- Bound within a head: each coinbase keeps its latest job and at most 8 superseded jobs before it
+  (`JobManager.SupersededJobs`). An older one is dropped, and a share for it is answered stale. At 13 s blocks and a
+  recommit of 2 s or more, a head is built about six times, so the bound is reached only on a head that stands
+  unusually long. The registry is therefore at most `(max-coinbases + 1) × 9` jobs a head, over `stale-threshold`
+  heads.
 
 ### Session
 
