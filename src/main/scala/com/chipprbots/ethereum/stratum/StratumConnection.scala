@@ -54,8 +54,12 @@ object StratumConnection:
 
   /** What a connection needs from the server.
     *
+    * @param submit
+    *   judges a job's work (nonce, mix digest) at the share difficulty the job was sent with: the share validator
     * @param sessionCount
     *   a change of the authorized sessions of a dialect: `app_stratum_sessions`, or a test's own count
+    * @param judged
+    *   a submit the session judged itself (stale), from a session of a dialect: `app_stratum_shares_total`
     */
   final case class Deps(
       settings: Session.Settings,
@@ -66,7 +70,9 @@ object StratumConnection:
       maxOutbound: Int = MaxOutbound,
       nanoTime: () => Long = () => System.nanoTime(),
       firstRequestTimeout: FiniteDuration = FirstRequestTimeout,
-      sessionCount: (String, Int) => Unit = (dialect, delta) => StratumMetrics.sessionAuthorized(dialect, "solo", delta)
+      sessionCount: (String, Int) => Unit =
+        (dialect, delta) => StratumMetrics.sessionAuthorized(dialect, "solo", delta),
+      judged: (SubmitOutcome, String) => Unit = (outcome, dialect) => StratumMetrics.share(outcome, dialect, BigInt(0))
   )
 
   /** `first-request-timeout`'s default: a connection must log in this long after its accept. */
@@ -216,10 +222,15 @@ final class SessionStage(deps: StratumConnection.Deps, remote: String) extends G
             watched = Some(coinbase)
           case Session.Unwatch(_) => unwatch()
           case Session.AwaitLogin => scheduleOnce(LoginTimer, deps.loginWait)
-          case Session.Submit(requestId, job, nonce, mix, target) =>
+          case Session.Submit(requestId, job, nonce, mix, difficulty) =>
             deps
-              .submit(job, nonce, mix, BigInt(1, target.toArray))
+              .submit(job, nonce, mix, difficulty)
               .onComplete(result => submitted.invoke((requestId, result)))(using ExecutionContext.parasitic)
+          case Session.Judged(outcome) =>
+            deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))
+          case Session.Retargeted(difficulty) =>
+            // DEBUG: one line per session per retarget
+            debug(s"share difficulty now $difficulty")
           case Session.Authorized(login, dialect) =>
             if authorized.isEmpty then deps.sessionCount(dialect.label, 1)
             authorized = Some(dialect.label)
