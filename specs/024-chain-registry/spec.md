@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-30
 
-**Status**: Planned (2026-12-10). Re-based on 0.14.0 by plan.md § "Amendment 2026-12-10" (B-788), which overrides the documents where they disagree: nine built-ins (Hoodi), ETC timestamp forks (spec 032), D-1 and D-2 closed; D-3 (drop the `storage-scheme` derivation, spec 018 path-live) and D-4 (Ephemery as a managed source) open for the user; slices 1–3 can proceed, 020 PR 5 no longer gates 4–6.
+**Status**: Planned (2026-12-10). Re-based on 0.14.0 by plan.md § "Amendment 2026-12-10" (B-788), which overrides the documents where they disagree: nine built-ins (Hoodi), ETC timestamp forks (spec 032), D-1 and D-2 closed; D-3 (drop the `storage-scheme` derivation, spec 018 path-live) and D-4 (Ephemery as a managed registry source) decided by the user 2026-12-10; no open decision, 020 PR 5 no longer gates slices 4–6.
 
 **In flight**: `ccr-d4e743c8-nxbjx1` (cloud session): slice 1, GT-1 golden capture (B-787)
 

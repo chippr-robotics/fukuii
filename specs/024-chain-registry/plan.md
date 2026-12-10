@@ -91,20 +91,22 @@ every citation against `main` on 2026-12-10.
   already throws (`Config.scala:427-447`); others are still logged and dropped. The Problem section's claim is narrowed
   to the latter.
 
-**Open for the user**
+**Decided by the user (2026-12-10): both recommendations taken**
 
-- **D-3 (recommended: drop the `storage-scheme` derivation).** Spec 018 Track C syncs Path on every network,
+- **D-3: drop the `storage-scheme` derivation.** Spec 018 Track C syncs Path on every network,
   ETC included, under `fukuii.state.path-live`; `ConfigValidator.stateGuardErrors` (`:83-118`) already refuses
   `storage-scheme = hash` there, and `SyncController.snapStorageScheme` (`:249-262`) forces Path. R-5's
   `ethash-pow → hash` would break path-live ETC nodes. 024 keeps deriving `mining.protocol` and the sync-mode default,
   and stops deriving `storage-scheme`; `StorageScheme` leaves `ConsensusType` and DC-5/FR-004 lose the
-  `storage-scheme` clause. Alternative: derive it only when `path-live` is off (keeps a transitional rule 018 DC-9
-  deletes anyway).
-- **D-4 (recommended: a third source, `managed`).** `EphemeryResolver` overwrites `custom-chains-dir` with its release
+  `storage-scheme` clause. The data-model `StorageScheme` row, research R-5's `storage-scheme` column and the plan's
+  Complexity Tracking row 2 are void; 018 keeps owning the key.
+- **D-4: a third registry source, `managed`.** `EphemeryResolver` overwrites `custom-chains-dir` with its release
   directory (`:160-195`), so under `fukuii ephemery` the operator's other entries vanish and 024's "missing directory
-  fails" never sees the operator's value. Recommended: the resolver sets `fukuii.blockchains.managed-chains-dir`
-  instead; the registry layers built-in, managed, operator, with collisions refused across all three. Alternative:
-  keep the overwrite and document that `fukuii ephemery` runs with the managed directory only.
+  fails" never sees the operator's value. The resolver sets `fukuii.blockchains.managed-chains-dir`
+  instead; the registry layers built-in, managed, operator, with collisions refused across all three (the shadow flag
+  applies to operator over built-in only). `ChainSpecSource` gains `Managed(path)`; `fukuii chains list` shows it.
+  The resolver change and `EphemeryResetWatchdog`'s read of the key move to the new property in slice 3, and spec
+  028's R4 (no override of a built-in) holds unchanged.
 
 **Sequencing with spec 023 (reviewed 2026-12-10): 024 first; 023 is not a prerequisite.** 023 is still Planned with no
 code, and every 024 seam into it can be owned by 024 or left for 023 to add on top:
