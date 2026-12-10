@@ -14,6 +14,10 @@ Frame transactions and the other proposed signature schemes remain separate.
 - Provisional gas: `250000 + 12 * ceil(messageLength / 32)`; short input costs the base amount.
 - Fixed input offsets and a fresh Bouncy Castle verifier per call preserve the Core-Geth behavior.
 
+The [LogtreesTreemap example](../examples/logtrees_treemap_mldsa_example.sol) shows an ordinary transaction
+or relayer submitting an ML-DSA-authorized `logN` action. It is illustrative; enrollment must precede ECDSA
+compromise, and production key management, recovery and protection of every mutation path remain application work.
+
 An isolated ETC development chain can set `elysium-block-number = B` in its chain configuration.
 Absent/null disables it; zero activates from genesis. Elysium is independent of Fork 1, Fork 2 and frames.
 All shipped public-network settings remain unset. ETH activation is rejected.
