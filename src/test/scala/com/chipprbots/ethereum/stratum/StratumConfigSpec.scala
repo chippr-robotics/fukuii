@@ -1,0 +1,207 @@
+package com.chipprbots.ethereum.stratum
+
+import scala.concurrent.duration.*
+
+import com.typesafe.config.Config
+import com.typesafe.config.ConfigFactory
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.ConfigValidator
+import com.chipprbots.ethereum.consensus.mining.Protocol
+import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.NetworkType
+
+/** Spec 031 S3 (T028, FR-013, Q1): `fukuii.mining.stratum` parses with the defaults of `contracts/config.md`, its
+  * bounds are checked, and enabling it anywhere but an Ethereum Classic proof-of-work chain is a startup error naming
+  * stratum.
+  */
+class StratumConfigSpec extends AnyFlatSpec with Matchers:
+
+  /** The shipped `fukuii` config with `overrides`. */
+  private def fukuii(overrides: String): Config =
+    ConfigFactory.parseString(overrides).withFallback(ConfigFactory.load()).getConfig("fukuii")
+
+  "The shipped stratum config" should "be off, on loopback port 8008, with the contract's defaults" taggedAs UnitTest in {
+    val config = StratumConfig.from(fukuii("")).fold(fail(_), identity)
+    config shouldBe StratumConfig.Defaults
+    config.enabled shouldBe false
+    config.listeners shouldBe Seq(StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy), tls = false))
+    config.idleTimeout shouldBe 120.seconds
+    config.maxLineBytes shouldBe 4096
+    config.difficulty.ethproxy shouldBe BigInt(4000000000L)
+  }
+
+  it should "read the contract's block as written" taggedAs UnitTest in {
+    // contracts/config.md, the keys R1 reads in this release, verbatim
+    val contract =
+      """fukuii.mining.stratum {
+        |  enabled = false
+        |  listeners = [
+        |    { interface = "127.0.0.1", port = 8008, dialects = ["ethproxy", "es1"],
+        |      tls { enabled = false, profile = "default", client-auth = "none" } }
+        |  ]
+        |  allow-plaintext-public = false
+        |  max-connections = 10000
+        |  max-connections-per-ip = 64
+        |  idle-timeout = 120s
+        |  max-line-bytes = 4096
+        |  extranonce-bytes = 2
+        |  difficulty {
+        |    initial-ethproxy = 4000000000
+        |    initial-es1      = 8589934592
+        |    min = 100000000
+        |    max = 1000000000000000
+        |    target-share-interval = 5s
+        |    retarget-shares = 16
+        |    retarget-time = 60s
+        |  }
+        |  verification { mode = "light", threads = 2, queue = 4096 }
+        |  solo { max-coinbases = 64 }
+        |  pool-coinbase = null
+        |  abuse { invalid-ratio = 0.3, check-after-shares = 30, malformed-limit = 5, ban-duration = 30m, whitelist = [] }
+        |}""".stripMargin
+    val config = StratumConfig.from(fukuii(contract)).fold(fail(_), identity)
+    config.listeners.head.dialects shouldBe Set(Dialect.EthProxy, Dialect.Es1)
+    config shouldBe StratumConfig.Defaults.copy(listeners =
+      Seq(StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy, Dialect.Es1), tls = false))
+    )
+  }
+
+  it should "check every bound of T028" taggedAs UnitTest in {
+    val refused = Seq(
+      "difficulty.min = 5000000000" -> "difficulty.initial-ethproxy (4000000000) must be within",
+      "difficulty { min = 10, max = 5 }" -> "difficulty.min (10) must not exceed difficulty.max (5)",
+      "difficulty.initial-ethproxy = 10" -> "difficulty.initial-ethproxy (10) must be within",
+      "difficulty.initial-es1 = 10" -> "difficulty.initial-es1 (10) must be within",
+      "extranonce-bytes = 4" -> "extranonce-bytes must be 2 or 3",
+      "extranonce-bytes = 1" -> "extranonce-bytes must be 2 or 3",
+      "verification.threads = 0" -> "verification.threads must be within 1 and 64",
+      "verification.queue = 0" -> "verification.queue must be within 1 and",
+      "max-connections = 0" -> "max-connections must be within 1 and",
+      "max-connections-per-ip = 0" -> "max-connections-per-ip must be at least 1",
+      "max-line-bytes = 100" -> "max-line-bytes must be within 256 and",
+      "idle-timeout = 10ms" -> "idle-timeout must be within 1s and 1h",
+      "solo.max-coinbases = -1" -> "solo.max-coinbases must be within 0 and",
+      "abuse.malformed-limit = 0" -> "abuse.malformed-limit must be within 1 and",
+      """listeners = [ { interface = "127.0.0.1", port = 8008, dialects = ["getwork"] } ]""" ->
+        "listeners.0.dialects: 'getwork' is not a dialect",
+      """listeners = [ { interface = "127.0.0.1", port = 70000 } ]""" -> "listeners.0.port must be within",
+      "enabled = true, listeners = []" -> "enabled = true needs at least one listener",
+      "max-connections = many" -> "fukuii.mining.stratum.max-connections:"
+    )
+    refused.foreach { (setting, message) =>
+      withClue(setting) {
+        val result = StratumConfig.from(fukuii(s"fukuii.mining.stratum { $setting }"))
+        result.isLeft shouldBe true
+        result.left.toOption.get should include(message)
+        result.left.toOption.get should startWith("fukuii.mining.stratum.")
+      }
+    }
+    // the edges are in range
+    Seq("extranonce-bytes = 3", "difficulty { min = 1, initial-ethproxy = 1, initial-es1 = 1, max = 1 }").foreach {
+      setting =>
+        withClue(setting)(StratumConfig.from(fukuii(s"fukuii.mining.stratum { $setting }")).isRight shouldBe true)
+    }
+  }
+
+  "Stratum on a chain" should "be refused on every chain but Ethereum Classic proof of work, naming stratum" taggedAs UnitTest in {
+    StratumConfig.chainRefusal(NetworkType.ETC, Protocol.PoW) shouldBe None
+    Seq(
+      (NetworkType.ETH, Protocol.PoW),
+      (NetworkType.ETH, Protocol.EngineApi),
+      (NetworkType.ETC, Protocol.MockedPow),
+      (NetworkType.ETC, Protocol.RestrictedPoW)
+    ).foreach { (network, protocol) =>
+      withClue(s"$network $protocol") {
+        StratumConfig.chainRefusal(network, protocol).getOrElse(fail("not refused")) should include(
+          "fukuii.mining.stratum.enabled = true: stratum mining"
+        )
+      }
+    }
+  }
+
+  "ConfigValidator" should "refuse stratum on an ETH-family chain and take it on ETC (Q1)" taggedAs UnitTest in {
+    val on = fukuii("fukuii.mining.stratum.enabled = true")
+    ConfigValidator.stratumErrors(on, Some(NetworkType.ETH)).head should include(
+      "stratum mining is for Ethereum Classic"
+    )
+    ConfigValidator.stratumErrors(on, Some(NetworkType.ETC)) shouldBe Nil
+    // off by default: nothing to refuse, on any chain
+    ConfigValidator.stratumErrors(fukuii(""), Some(NetworkType.ETH)) shouldBe Nil
+    ConfigValidator.validate(on, Some(NetworkType.ETH)).exists(_.contains("stratum")) shouldBe true
+    // as the launcher calls it, before the chain config is read: the family comes from the chain registry (which the
+    // test config turns off, B-793, and whose test-chain entry it refuses; neither is the selected chain here)
+    def chain(network: String) = fukuii(
+      s"fukuii.mining.stratum.enabled = true\nfukuii.blockchains.network = $network\nfukuii.blockchains.registry.enabled = true"
+    )
+    ConfigValidator.registryNetworkType(chain("sepolia")) shouldBe Some(NetworkType.ETH)
+    ConfigValidator.stratumErrors(chain("sepolia"), None) should not be empty
+    ConfigValidator.registryNetworkType(chain("mordor")) shouldBe Some(NetworkType.ETC)
+    ConfigValidator.stratumErrors(chain("mordor"), None) shouldBe Nil
+  }
+
+  "The live-window config (T040)" should "start on Mordor: a LAN listener with no tls block, plaintext opted in" taggedAs UnitTest in {
+    // the recipe handed to the operator, verbatim: a list entry inherits nothing from the shipped one
+    val c = fukuii("""fukuii.mining.stratum {
+                     |  enabled = true
+                     |  allow-plaintext-public = true
+                     |  listeners = [ { interface = "192.0.2.10", port = 8008, dialects = ["ethproxy"] } ]
+                     |}""".stripMargin)
+    val stratum = StratumConfig.from(c).fold(fail(_), identity)
+    stratum.listeners shouldBe Seq(StratumListener(0, "192.0.2.10", 8008, Set(Dialect.EthProxy), tls = false))
+    ConfigValidator.stratumErrors(c, Some(NetworkType.ETC)) shouldBe Nil
+    com.chipprbots.ethereum.tls.TlsStartupCheck.run(c).isRight shouldBe true
+    com.chipprbots.ethereum.tls.BindPolicy
+      .insecureWarnings(c)
+      .exists(_.contains("allow-plaintext-public=true")) shouldBe true
+  }
+
+  it should "report the bounds and a port another listener holds" taggedAs UnitTest in {
+    ConfigValidator.stratumErrors(fukuii("fukuii.mining.stratum.extranonce-bytes = 9"), None).head should include(
+      "extranonce-bytes"
+    )
+    val clash = fukuii(
+      """fukuii.mining.stratum { enabled = true, listeners = [ { interface = "127.0.0.1", port = 8546 } ] }
+        |fukuii.network.rpc.http { enabled = true, port = 8546 }""".stripMargin
+    )
+    ConfigValidator.validate(clash, Some(NetworkType.ETC)).exists(_.contains("stratum listener 0")) shouldBe true
+  }
+
+  it should "bound every numeric key, refuse port 0, and keep first-request-timeout within idle-timeout" taggedAs UnitTest in {
+    Seq(
+      "max-line-bytes = 65537" -> "max-line-bytes must be within 256 and 65536",
+      "max-connections = 1000001" -> "max-connections must be within",
+      "idle-timeout = 2h" -> "idle-timeout must be within 1s and 1h",
+      "first-request-timeout = 0s" -> "first-request-timeout must be at least 1s",
+      "first-request-timeout = 200s" -> "first-request-timeout must be at least 1s and not exceed idle-timeout",
+      "verification.threads = 65" -> "verification.threads must be within 1 and 64",
+      "verification.queue = 1000001" -> "verification.queue must be within",
+      "solo.max-coinbases = 5000" -> "solo.max-coinbases must be within 0 and 4096",
+      "abuse.malformed-limit = 0" -> "abuse.malformed-limit must be within 1 and 1000",
+      "abuse.invalid-share-limit = 0" -> "abuse.invalid-share-limit must be within 1 and 100000",
+      "min-share-difficulty = -1" -> "min-share-difficulty (-1) must be within 0 and difficulty.max",
+      "min-share-difficulty = 1000000000000001" -> "min-share-difficulty (1000000000000001) must be within 0",
+      """listeners = [ { interface = "127.0.0.1", port = 0 } ]""" -> "port must be within 1 and 65535"
+    ).foreach { (setting, message) =>
+      withClue(setting) {
+        StratumConfig.from(fukuii(s"fukuii.mining.stratum.$setting")).left.toOption.get should include(message)
+      }
+    }
+    StratumConfig
+      .from(fukuii("fukuii.mining.stratum { first-request-timeout = 30s, abuse.invalid-share-limit = 4 }"))
+      .map(c => (c.firstRequestTimeout, c.invalidShareLimit)) shouldBe Right((30.seconds, 4))
+    StratumConfig
+      .from(fukuii("fukuii.mining.stratum.min-share-difficulty = 200000000"))
+      .map(_.minShareDifficulty) shouldBe
+      Right(BigInt(200000000))
+  }
+
+  it should "warn of S2's retired hidden keys" taggedAs UnitTest in {
+    val warnings = ConfigValidator.removedKeyWarnings(
+      fukuii("fukuii.mining.stratum.internal { job-manager = true, max-coinbases = 8 }")
+    )
+    warnings.exists(_.contains("Use fukuii.mining.stratum.enabled")) shouldBe true
+    warnings.exists(_.contains("Use fukuii.mining.stratum.solo.max-coinbases")) shouldBe true
+  }

@@ -1,0 +1,255 @@
+package com.chipprbots.ethereum.stratum
+
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+import scala.util.Try
+
+import com.typesafe.config.Config
+import com.typesafe.config.ConfigException
+
+import com.chipprbots.ethereum.consensus.mining.Protocol
+import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.utils.NetworkType
+
+/** One stratum listener of `fukuii.mining.stratum.listeners` (spec 031 `contracts/config.md`).
+  *
+  * @param index
+  *   its place in the list, for the messages (`listeners.0`) and the name it registers with the TLS reload loop
+  * @param tls
+  *   its `tls.enabled`; the profile and client-auth mode are read by `TlsConfig.stratum`
+  */
+final case class StratumListener(index: Int, interface: String, port: Int, dialects: Set[Dialect], tls: Boolean):
+  def path: String = s"${StratumConfig.Prefix}.listeners.$index"
+
+  /** The name the listener's TLS context registers under with the reload loop: one per listener. */
+  def reloadName: String = s"stratum-$index"
+
+/** Share difficulty, in expected hashes per share (research R-08): the unit of block difficulty, so a share target and
+  * a block target compare directly.
+  */
+final case class StratumDifficulty(initialEthproxy: BigInt, initialEs1: BigInt, min: BigInt, max: BigInt):
+  /** The EthProxy session's difficulty, within [min, max]. */
+  def ethproxy: BigInt = initialEthproxy.max(min).min(max)
+
+/** `fukuii.mining.stratum` (spec 031 `contracts/config.md`), the keys this release reads.
+  *
+  * The JobManager's own keys are in [[com.chipprbots.ethereum.stratum.job.JobManagerConfig]], which reads the same
+  * block: `enabled` and `solo.max-coinbases` here, and the hidden `internal` keys of the S2 measurement.
+  *
+  * @param verificationThreads
+  *   the threads that check submitted work, apart from import and sync (FR-017)
+  * @param verificationQueue
+  *   the checks that may wait for a thread; one more is answered busy (error 26)
+  * @param firstRequestTimeout
+  *   how long a connection has, from its accept, to log in (`first-request-timeout`): a TLS handshake, blank lines and
+  *   requests before the login all count against it
+  * @param malformedLimit
+  *   the protocol errors a connection may cause before it is closed (`abuse.malformed-limit`): malformed requests and
+  *   unknown methods
+  * @param minShareDifficulty
+  *   the floor of a session's share difficulty (`min-share-difficulty`; 0, the default, is no floor): a share target is
+  *   never easier than this, for ASICs that will not work a target too easy for them. Above the network difficulty it
+  *   hides the blocks the miner finds below the floor
+  * @param invalidShareLimit
+  *   the invalid or low-difficulty submits in a row a session may send before it is closed
+  *   (`abuse.invalid-share-limit`), so that a few connections cannot keep the verification threads busy with work that
+  *   is never a block
+  */
+final case class StratumConfig(
+    enabled: Boolean,
+    listeners: Seq[StratumListener],
+    allowPlaintextPublic: Boolean,
+    maxConnections: Int,
+    maxConnectionsPerIp: Int,
+    idleTimeout: FiniteDuration,
+    firstRequestTimeout: FiniteDuration,
+    maxLineBytes: Int,
+    extranonceBytes: Int,
+    difficulty: StratumDifficulty,
+    minShareDifficulty: BigInt,
+    verificationThreads: Int,
+    verificationQueue: Int,
+    soloMaxCoinbases: Int,
+    malformedLimit: Int,
+    invalidShareLimit: Int
+)
+
+object StratumConfig:
+
+  /** The block, under the node's `fukuii` config. */
+  val Path: String = "mining.stratum"
+
+  /** The block as the operator writes it, for the messages. */
+  val Prefix: String = s"fukuii.$Path"
+
+  /** The defaults of `contracts/config.md` for the keys an operator's file may leave out. */
+  val Defaults: StratumConfig = StratumConfig(
+    enabled = false,
+    listeners = Seq(StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy), tls = false)),
+    allowPlaintextPublic = false,
+    maxConnections = 10000,
+    maxConnectionsPerIp = 64,
+    idleTimeout = 120.seconds,
+    firstRequestTimeout = 10.seconds,
+    maxLineBytes = 4096,
+    extranonceBytes = 2,
+    difficulty = StratumDifficulty(
+      initialEthproxy = BigInt(4000000000L),
+      initialEs1 = BigInt(8589934592L),
+      min = BigInt(100000000L),
+      max = BigInt(1000000000000000L)
+    ),
+    minShareDifficulty = BigInt(0),
+    verificationThreads = 2,
+    verificationQueue = 4096,
+    soloMaxCoinbases = 64,
+    malformedLimit = 5,
+    invalidShareLimit = 10
+  )
+
+  /** The smallest `max-line-bytes`: an EthProxy `eth_submitWork` with its 0x-hex fields is about 250 bytes. */
+  val MinLineBytes: Int = 256
+
+  /** The largest `max-line-bytes`: no EthProxy or EthereumStratum request comes near it. */
+  val MaxLineBytes: Int = 65536
+
+  /** The block in `fukuii` (the node's config, rooted at `fukuii`), every bound checked. Left: the first key out of
+    * range or of the wrong type, named as the operator wrote it.
+    */
+  def from(fukuii: Config): Either[String, StratumConfig] =
+    if !fukuii.hasPath(Path) then Right(Defaults)
+    else
+      val block = fukuii.getConfig(Path)
+      val d = Defaults
+      for
+        enabled <- read(block, "enabled", d.enabled)(_.getBoolean(_))
+        listeners <- listenersOf(block)
+        plaintext <- read(block, "allow-plaintext-public", d.allowPlaintextPublic)(_.getBoolean(_))
+        maxConnections <- read(block, "max-connections", d.maxConnections)(_.getInt(_))
+        perIp <- read(block, "max-connections-per-ip", d.maxConnectionsPerIp)(_.getInt(_))
+        idle <- read(block, "idle-timeout", d.idleTimeout)((c, k) => c.getDuration(k).toMillis.millis)
+        firstRequest <- read(block, "first-request-timeout", d.firstRequestTimeout)((c, k) =>
+          c.getDuration(k).toMillis.millis
+        )
+        maxLine <- read(block, "max-line-bytes", d.maxLineBytes)(_.getInt(_))
+        extranonce <- read(block, "extranonce-bytes", d.extranonceBytes)(_.getInt(_))
+        initialEthproxy <- read(block, "difficulty.initial-ethproxy", d.difficulty.initialEthproxy)(big)
+        initialEs1 <- read(block, "difficulty.initial-es1", d.difficulty.initialEs1)(big)
+        min <- read(block, "difficulty.min", d.difficulty.min)(big)
+        max <- read(block, "difficulty.max", d.difficulty.max)(big)
+        minShare <- read(block, "min-share-difficulty", d.minShareDifficulty)(big)
+        threads <- read(block, "verification.threads", d.verificationThreads)(_.getInt(_))
+        queue <- read(block, "verification.queue", d.verificationQueue)(_.getInt(_))
+        coinbases <- read(block, "solo.max-coinbases", d.soloMaxCoinbases)(_.getInt(_))
+        malformed <- read(block, "abuse.malformed-limit", d.malformedLimit)(_.getInt(_))
+        invalidShares <- read(block, "abuse.invalid-share-limit", d.invalidShareLimit)(_.getInt(_))
+        config = StratumConfig(
+          enabled,
+          listeners,
+          plaintext,
+          maxConnections,
+          perIp,
+          idle,
+          firstRequest,
+          maxLine,
+          extranonce,
+          StratumDifficulty(initialEthproxy, initialEs1, min, max),
+          minShare,
+          threads,
+          queue,
+          coinbases,
+          malformed,
+          invalidShares
+        )
+        _ <- bounds(config)
+      yield config
+
+  /** The bounds of `contracts/config.md` (T028). */
+  def bounds(c: StratumConfig): Either[String, Unit] =
+    val d = c.difficulty
+    val checks: Seq[(Boolean, String)] = Seq(
+      (c.maxConnections >= 1 && c.maxConnections <= 1000000) -> s"$Prefix.max-connections must be within 1 and 1000000",
+      (c.maxConnectionsPerIp >= 1) -> s"$Prefix.max-connections-per-ip must be at least 1",
+      (c.maxConnectionsPerIp <= c.maxConnections) ->
+        s"$Prefix.max-connections-per-ip (${c.maxConnectionsPerIp}) must not exceed max-connections (${c.maxConnections})",
+      (c.idleTimeout >= 1.second && c.idleTimeout <= 1.hour) -> s"$Prefix.idle-timeout must be within 1s and 1h",
+      (c.firstRequestTimeout >= 1.second && c.firstRequestTimeout <= c.idleTimeout) ->
+        s"$Prefix.first-request-timeout must be at least 1s and not exceed idle-timeout (${c.idleTimeout})",
+      (c.maxLineBytes >= MinLineBytes && c.maxLineBytes <= MaxLineBytes) ->
+        s"$Prefix.max-line-bytes must be within $MinLineBytes and $MaxLineBytes",
+      Set(2, 3).contains(c.extranonceBytes) -> s"$Prefix.extranonce-bytes must be 2 or 3",
+      (d.min >= 1) -> s"$Prefix.difficulty.min must be at least 1",
+      (d.min <= d.max) -> s"$Prefix.difficulty.min (${d.min}) must not exceed difficulty.max (${d.max})",
+      (d.min <= d.initialEthproxy && d.initialEthproxy <= d.max) ->
+        s"$Prefix.difficulty.initial-ethproxy (${d.initialEthproxy}) must be within difficulty.min and difficulty.max",
+      (d.min <= d.initialEs1 && d.initialEs1 <= d.max) ->
+        s"$Prefix.difficulty.initial-es1 (${d.initialEs1}) must be within difficulty.min and difficulty.max",
+      (c.minShareDifficulty >= 0 && c.minShareDifficulty <= d.max) ->
+        s"$Prefix.min-share-difficulty (${c.minShareDifficulty}) must be within 0 and difficulty.max (${d.max})",
+      (c.verificationThreads >= 1 && c.verificationThreads <= 64) ->
+        s"$Prefix.verification.threads must be within 1 and 64",
+      (c.verificationQueue >= 1 && c.verificationQueue <= 1000000) ->
+        s"$Prefix.verification.queue must be within 1 and 1000000",
+      (c.soloMaxCoinbases >= 0 && c.soloMaxCoinbases <= 4096) ->
+        s"$Prefix.solo.max-coinbases must be within 0 and 4096",
+      (c.malformedLimit >= 1 && c.malformedLimit <= 1000) -> s"$Prefix.abuse.malformed-limit must be within 1 and 1000",
+      (c.invalidShareLimit >= 1 && c.invalidShareLimit <= 100000) ->
+        s"$Prefix.abuse.invalid-share-limit must be within 1 and 100000",
+      (!c.enabled || c.listeners.nonEmpty) -> s"$Prefix.listeners: enabled = true needs at least one listener"
+    )
+    checks.collectFirst { case (false, message) => message }.toLeft(())
+
+  /** Why a node on `networkType` with mining protocol `protocol` must not run stratum, if it must not: Ethereum Classic
+    * proof of work only (FR-013, constitution I). The message names stratum and the key that turned it on.
+    */
+  def chainRefusal(networkType: NetworkType, protocol: Protocol): Option[String] =
+    if networkType != NetworkType.ETC then
+      Some(
+        s"$Prefix.enabled = true: stratum mining is for Ethereum Classic proof-of-work chains only, and this chain is " +
+          s"$networkType. Set $Prefix.enabled = false"
+      )
+    else if protocol != Protocol.PoW then
+      Some(s"$Prefix.enabled = true: stratum mining needs mining protocol pow, and this node runs $protocol")
+    else None
+
+  private def listenersOf(block: Config): Either[String, Seq[StratumListener]] =
+    if !block.hasPath("listeners") then Right(Defaults.listeners)
+    else
+      guard(s"$Prefix.listeners")(block.getConfigList("listeners").asScala.toList).flatMap { list =>
+        list.zipWithIndex.foldLeft[Either[String, Vector[StratumListener]]](Right(Vector.empty)) {
+          case (acc, (entry, index)) =>
+            acc.flatMap(done => listener(entry, index).map(done :+ _))
+        }
+      }
+
+  private def listener(entry: Config, index: Int): Either[String, StratumListener] =
+    val path = s"$Prefix.listeners.$index"
+    for
+      interface <- guard(s"$path.interface")(entry.getString("interface").trim)
+      _ <- Either.cond(interface.nonEmpty, (), s"$path.interface must not be empty")
+      port <- guard(s"$path.port")(entry.getInt("port"))
+      // a miner is configured with the port, so an ephemeral one (0) cannot be found
+      _ <- Either.cond(port >= 1 && port <= 65535, (), s"$path.port must be within 1 and 65535")
+      names <- guard(s"$path.dialects")(
+        if entry.hasPath("dialects") then entry.getStringList("dialects").asScala.toList else List("ethproxy")
+      )
+      dialects <- names.foldLeft[Either[String, Set[Dialect]]](Right(Set.empty)) { (acc, name) =>
+        acc.flatMap(done =>
+          Dialect.parse(name).map(done + _).toRight(s"$path.dialects: '$name' is not a dialect (ethproxy or es1)")
+        )
+      }
+      _ <- Either.cond(dialects.nonEmpty, (), s"$path.dialects must name at least one dialect")
+      tls <- guard(s"$path.tls.enabled")(entry.hasPath("tls.enabled") && entry.getBoolean("tls.enabled"))
+    yield StratumListener(index, interface, port, dialects, tls)
+
+  private def read[A](block: Config, key: String, default: A)(get: (Config, String) => A): Either[String, A] =
+    if !block.hasPath(key) || block.getIsNull(key) then Right(default)
+    else guard(s"$Prefix.$key")(get(block, key))
+
+  // an integer of any size, written as a number or a string: difficulty.max is above Int and may be above Long
+  private def big(c: Config, key: String): BigInt =
+    Try(BigInt(c.getString(key).trim)).getOrElse(throw new ConfigException.BadValue(key, "not an integer"))
+
+  private def guard[A](path: String)(body: => A): Either[String, A] =
+    try Right(body)
+    catch case e: ConfigException => Left(s"$path: ${e.getMessage}")

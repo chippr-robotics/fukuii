@@ -515,7 +515,8 @@ final private class JobManager(
         refused.foreach(_ ! Refused(coinbase, reason))
         // a refused watcher that watches nothing else is no longer watched
         refused.filterNot(ref => watchers.values.exists(_.contains(ref))).foreach(ref => ctx.unwatch(ref))
-        log.info("Stratum coinbase {} refused on block {}: {}", coinbase, state.block.number, reason)
+        // DEBUG: any client can ask for coinbases past the cap; app_stratum_solo_coinbases shows the cap reached
+        log.debug("Stratum coinbase {} refused on block {}: {}", coinbase, state.block.number, reason)
 
   private def startBuild(state: HeadState, coinbase: Address): Unit =
     state.inputs match
@@ -545,7 +546,8 @@ final private class JobManager(
               template,
               settings.ecip1099BlockNumber,
               now(),
-              clean
+              clean,
+              state.arrivedAt
             )
           registry.update(job.id, job)
           remember(state, coinbase, job.id)

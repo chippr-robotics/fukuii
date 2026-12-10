@@ -1,0 +1,535 @@
+package com.chipprbots.ethereum.stratum
+
+import java.net.InetAddress
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
+
+import org.apache.pekko.actor.testkit.typed.scaladsl.ManualTime
+import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
+import org.apache.pekko.actor.typed.ActorRef
+import org.apache.pekko.stream.BoundedSourceQueue
+import org.apache.pekko.stream.Materializer
+import org.apache.pekko.stream.scaladsl.Keep
+import org.apache.pekko.stream.scaladsl.Sink
+import org.apache.pekko.stream.scaladsl.SinkQueueWithCancel
+import org.apache.pekko.stream.scaladsl.Source
+import org.apache.pekko.util.ByteString
+
+import scala.concurrent.Future
+import scala.concurrent.Promise
+import scala.concurrent.duration.*
+
+import org.json4s.JsonAST.*
+import org.json4s.jvalue2monadic
+import org.json4s.native.JsonMethods.parse
+import org.scalatest.flatspec.AnyFlatSpecLike
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.jsonrpc.EthMiningService
+import com.chipprbots.ethereum.stratum.StratumConnection.Deps
+import com.chipprbots.ethereum.stratum.StratumFixtures.*
+import com.chipprbots.ethereum.stratum.job.Job
+import com.chipprbots.ethereum.stratum.job.JobManager
+import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.testing.Tags.*
+
+/** Spec 031 S3 (T030): one stratum connection as a stream, driven by queues on both ends with no sleeps; its timers
+  * (the idle timeout and the login wait) on [[ManualTime]]. The JobManager is a probe.
+  *
+  * Covered: the EthProxy login (both forms), the push of each job to every authorized session in the push form, the
+  * share target, getWork, submit and its order, the framing at `max-line-bytes`, the idle timeout, the error 24 and -1
+  * limits, dialect detection, the unwatch on close, and the session and latency metrics.
+  */
+class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with AnyFlatSpecLike with Matchers:
+
+  private val manualTime = ManualTime()
+  private given Materializer = Materializer(system)
+
+  private val login = Address("0x00000000000000000000000000000000000c0ffe")
+  private val loginHex = "0x00000000000000000000000000000000000c0ffe"
+  private val Idle = 120.seconds
+
+  /** One connection: the miner's side is `send` and `next`. */
+  private class Connection(
+      val jobs: TestProbe[JobManager.Command] = createTestProbe[JobManager.Command](),
+      submit: (Job, ByteString, ByteString, BigInt) => Future[SubmitOutcome] = (_, _, _, _) =>
+        Future.successful(SubmitOutcome.Block),
+      shareDifficulty: BigInt = BigInt(4000000000L),
+      dialects: Set[Dialect] = Set(Dialect.EthProxy),
+      val clock: AtomicLong = new AtomicLong(1000L),
+      invalidShareLimit: Int = 10,
+      maxOutbound: Int = StratumConnection.MaxOutbound,
+      minShareDifficulty: BigInt = BigInt(0),
+      val sessionCount: AtomicLong = new AtomicLong(0L)
+  ):
+    val deps: Deps = StratumConnection.Deps(
+      Session.Settings(
+        dialects,
+        shareDifficulty,
+        maxLineBytes = 4096,
+        malformedLimit = 5,
+        invalidShareLimit = invalidShareLimit,
+        minShareDifficulty = minShareDifficulty
+      ),
+      Idle,
+      jobs.ref,
+      submit,
+      maxOutbound = maxOutbound,
+      nanoTime = () => clock.get(),
+      // this connection's own count, besides the global gauge, so a test can read it whatever runs alongside
+      sessionCount = (dialect, delta) =>
+        sessionCount.addAndGet(delta.toLong)
+        StratumMetrics.sessionAuthorized(dialect, "solo", delta)
+    )
+    private val queues: (BoundedSourceQueue[ByteString], SinkQueueWithCancel[ByteString]) =
+      Source
+        .queue[ByteString](64)
+        .via(StratumConnection.flow(deps, "test"))
+        .toMat(Sink.queue[ByteString]())(Keep.both)
+        .run()
+    val in: BoundedSourceQueue[ByteString] = queues._1
+    val out: SinkQueueWithCancel[ByteString] = queues._2
+
+    def send(line: String): Unit = in.offer(ByteString(line + "\n")): Unit
+    def sendRaw(bytes: ByteString): Unit = in.offer(bytes): Unit
+
+    /** The next line written, parsed. */
+    def next(): JValue = parse(nextLine())
+    def nextLine(): String = out.pull().futureValue.getOrElse(fail("connection closed")).utf8String.stripSuffix("\n")
+
+    /** The connection was closed by the server. */
+    def closed(): Unit = out.pull().futureValue shouldBe None
+
+    /** Logs in as `login` and answers the JobManager's watch: returns the watcher. */
+    def loginWith(
+        first: Job,
+        params: String = s""""$loginHex","x"""",
+        extra: String = ""
+    ): ActorRef[JobManager.JobEvent] =
+      send(s"""{"id":1,"jsonrpc":"2.0","method":"eth_submitLogin","params":[$params]$extra}""")
+      val watch = jobs.expectMessageType[JobManager.Watch]
+      watch.coinbase shouldBe login
+      watch.replyTo ! JobManager.JobIssued(first)
+      next() shouldBe parse("""{"id":1,"jsonrpc":"2.0","result":true}""")
+      watch.replyTo
+
+  private def work(push: JValue): List[String] = push \ "result" match
+    case JArray(items) => items.collect { case JString(s) => s }
+    case other         => fail(s"no work: $other")
+
+  private def hex(bytes: ByteString): String = "0x" + org.bouncycastle.util.encoders.Hex.toHexString(bytes.toArray)
+
+  "An EthProxy login" should "watch its address, answer true on the first job, and push that job with id 0" taggedAs UnitTest in {
+    val c = new Connection()
+    val first = job(login)
+    c.loginWith(first, extra = ""","worker":"ipollo"""")
+    val push = c.next()
+    push \ "id" shouldBe JInt(0)
+    push \ "jsonrpc" shouldBe JString("2.0")
+    // the share difficulty (4e9) is below the fixture block's: the target sent is the session's
+    work(push) shouldBe List(
+      hex(first.sealHash),
+      hex(first.seedHash),
+      hex(EthMiningService.workTarget(BigInt(4000000000L))),
+      s"0x${first.height.toString(16)}"
+    )
+    c.send("""{"id":2,"jsonrpc":"2.0","method":"eth_getWork","params":[]}""")
+    val getWork = c.next()
+    getWork \ "id" shouldBe JInt(2)
+    work(getWork) shouldBe work(push)
+  }
+
+  it should "send the network target where the session's would be harder, so no block is filtered out" taggedAs UnitTest in {
+    val c = new Connection(shareDifficulty = BigInt(10).pow(20))
+    val first = job(login)
+    c.loginWith(first, params = s""""$loginHex.rig1"""")
+    work(c.next())(2) shouldBe hex(first.networkTarget)
+  }
+
+  it should "send no target easier than min-share-difficulty, even above the network's" taggedAs UnitTest in {
+    val first = job(login)
+    val network = first.template.block.header.difficulty.value
+    val floored = new Connection(shareDifficulty = network, minShareDifficulty = network * 20)
+    floored.loginWith(first)
+    work(floored.next())(2) shouldBe hex(EthMiningService.workTarget(network * 20))
+    // below the session's own difficulty the floor changes nothing
+    val low = new Connection(minShareDifficulty = BigInt(1000))
+    low.loginWith(first)
+    work(low.next())(2) shouldBe hex(EthMiningService.workTarget(BigInt(4000000000L).min(network)))
+  }
+
+  it should "answer true when no job comes within the login wait, and push the job when it comes" taggedAs UnitTest in {
+    val c = new Connection()
+    c.send(s"""{"id":7,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    val watch = c.jobs.expectMessageType[JobManager.Watch]
+    c.send("""{"id":8,"method":"eth_getWork","params":[]}""")
+    manualTime.timePasses(StratumConnection.LoginWait)
+    c.next() shouldBe parse("""{"id":7,"jsonrpc":"2.0","result":true}""")
+    // the next request is read only now, and there is no work yet
+    (c.next() \ "error" \ "code") shouldBe JInt(20)
+    watch.replyTo ! JobManager.JobIssued(job(login))
+    (c.next() \ "id") shouldBe JInt(0)
+  }
+
+  it should "answer error 27 when the solo cap refuses the address" taggedAs UnitTest in {
+    val c = new Connection()
+    c.send(s"""{"id":3,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    val watch = c.jobs.expectMessageType[JobManager.Watch]
+    watch.replyTo ! JobManager.Refused(login, "64 solo coinbases on this block")
+    (c.next() \ "error" \ "code") shouldBe JInt(27)
+    // not authorized: getWork is refused
+    c.send("""{"id":4,"method":"eth_getWork"}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(24)
+  }
+
+  "A new job" should "be pushed to every authorized session, and to no other" taggedAs UnitTest in {
+    val a = new Connection()
+    val b = new Connection()
+    val idle = new Connection()
+    val watchA = a.loginWith(job(login))
+    val watchB = b.loginWith(job(login))
+    a.next(); b.next()
+    idle.send("""{"id":1,"method":"eth_submitHashrate","params":["0x1","0x2"]}""")
+    idle.next() // error 20: not a first message of a dialect, and closed
+    val next = job(login, generation = 2L, extra = 1)
+    Seq(watchA, watchB).foreach(_ ! JobManager.JobIssued(next))
+    Seq(a, b).foreach(c => work(c.next()).head shouldBe hex(next.sealHash))
+    idle.closed()
+  }
+
+  "eth_submitWork" should "be judged for a job the session was sent, at its share target, in request order" taggedAs UnitTest in {
+    val judged = Promise[SubmitOutcome]()
+    val seen = new java.util.concurrent.atomic.AtomicReference[(Job, ByteString, ByteString, BigInt)]()
+    val c = new Connection(submit = (j, n, m, t) =>
+      seen.set((j, n, m, t))
+      judged.future
+    )
+    val first = job(login)
+    c.loginWith(first)
+    c.next()
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    c.send("""{"id":6,"method":"eth_getWork"}""")
+    // the getWork waits for the submit's answer
+    judged.success(SubmitOutcome.Block)
+    c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+    (c.next() \ "id") shouldBe JInt(6)
+    val (j, n, m, t) = seen.get
+    (j.id, n, m, t) shouldBe (first.id, Nonce, MixDigest, BigInt(1, EthMiningService.workTarget(4000000000L).toArray))
+  }
+
+  it should "map each outcome to its answer, and call work for a seal hash never sent stale" taggedAs UnitTest in {
+    val outcomes = Iterator(
+      SubmitOutcome.Share,
+      SubmitOutcome.Stale,
+      SubmitOutcome.LowDifficulty,
+      SubmitOutcome.Invalid,
+      SubmitOutcome.Busy
+    )
+    val c = new Connection(submit = (_, _, _, _) => Future.successful(outcomes.next()))
+    val first = job(login)
+    c.loginWith(first)
+    c.next()
+    def submit(seal: ByteString) =
+      c.send(s"""{"id":9,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(seal)}","${hex(MixDigest)}"]}""")
+      c.next()
+    submit(first.sealHash) \ "result" shouldBe JBool(true)
+    Seq(21, 23, 23, 26).foreach(code => submit(first.sealHash) \ "error" \ "code" shouldBe JInt(code))
+    submit(ByteString(Array.fill[Byte](32)(1))) \ "error" \ "code" shouldBe JInt(21)
+  }
+
+  "A request before login" should "be error 24, and the third closes the connection" taggedAs UnitTest in {
+    val c = new Connection()
+    c.send("""{"id":1,"method":"eth_getWork"}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(24)
+    c.send("""{"id":2,"method":"eth_submitHashrate","params":["0x1","0x2"]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(24)
+    c.send("""{"id":3,"method":"eth_submitLogin","params":["0x12"]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(24)
+    c.closed()
+  }
+
+  "Malformed requests" should "be error -1, and close the connection at the malformed limit" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    (1 to 5).foreach { _ =>
+      c.send("{not json")
+      (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    }
+    c.closed()
+  }
+
+  "The first message" should "close the connection with error 20 when it selects no dialect the listener serves" taggedAs UnitTest in {
+    Seq(
+      """{"id":1,"method":"mining.subscribe","params":["m/1","EthereumStratum/1.0.0"]}""",
+      """{"id":1,"method":"mining.subscribe","params":["cgminer"]}""",
+      """{"id":1,"method":"eth_submitWork","params":[]}"""
+    ).foreach { line =>
+      val c = new Connection()
+      c.send(line)
+      val error = c.next() \ "error"
+      (error \ "code") shouldBe JInt(20)
+      // EthereumStratum's first message is told the dialect is not in this release, not that the listener omits it
+      if line.contains("EthereumStratum") then (error \ "message") shouldBe JString(Session.Es1Unavailable)
+      c.closed()
+    }
+    // a listener that does not list ethproxy
+    val es1Only = new Connection(dialects = Set(Dialect.Es1))
+    es1Only.send(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    (es1Only.next() \ "error" \ "code") shouldBe JInt(20)
+    es1Only.closed()
+  }
+
+  "The framing" should "take a line of 4 KiB and answer a longer one with -1, then close" taggedAs UnitTest in {
+    val c = new Connection()
+    val padded = s"""{"id":1,"method":"eth_getWork","params":["${"a" * 3900}"]}"""
+    padded.length should be < 4096
+    c.send(padded)
+    (c.next() \ "error" \ "code") shouldBe JInt(24)
+    c.sendRaw(ByteString("x" * 5000))
+    c.next() shouldBe parse(
+      """{"id":null,"jsonrpc":"2.0","result":null,"error":{"code":-1,"message":"Request longer than 4096 bytes"}}"""
+    )
+    c.closed()
+  }
+
+  "A connection idle for idle-timeout" should "be closed, and blank lines do not keep it open" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    manualTime.timePasses(Idle - 10.seconds)
+    // blank lines: no request, no answer, no error, and no reset of the idle timeout
+    c.sendRaw(ByteString("\n \r\n\n"))
+    val pulled = c.out.pull()
+    manualTime.timePasses(11.seconds)
+    pulled.failed.futureValue shouldBe a[TimeoutException]
+  }
+
+  "A connection that does not log in within first-request-timeout" should "be closed, whatever it sends" taggedAs UnitTest in {
+    val c = new Connection()
+    c.sendRaw(ByteString("\n\n"))
+    c.send("""{"id":1,"method":"eth_getWork"}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(24)
+    val pulled = c.out.pull()
+    manualTime.timePasses(StratumConnection.FirstRequestTimeout + 1.second)
+    pulled.failed.futureValue shouldBe a[TimeoutException]
+    // one that logs in in time is not
+    val in = new Connection()
+    in.loginWith(job(login))
+    in.next()
+    val open = in.out.pull()
+    manualTime.timePasses(StratumConnection.FirstRequestTimeout + 1.second)
+    open.isCompleted shouldBe false
+    in.in.complete()
+    open.futureValue shouldBe None
+  }
+
+  "A login change" should "be taken three times, a worker change included, and then be error 24 to the close" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    (1 to 3).foreach { i =>
+      c.send(s"""{"id":${10 + i},"method":"eth_submitLogin","params":["$loginHex.rig$i"]}""")
+      c.next() shouldBe parse(s"""{"id":${10 + i},"jsonrpc":"2.0","result":true}""")
+    }
+    // the same login again is no change
+    c.send(s"""{"id":20,"method":"eth_submitLogin","params":["$loginHex.rig3"]}""")
+    (c.next() \ "result") shouldBe JBool(true)
+    (1 to 3).foreach { i =>
+      c.send(s"""{"id":${30 + i},"method":"eth_submitLogin","params":["$loginHex.other$i"]}""")
+      (c.next() \ "error" \ "code") shouldBe JInt(24)
+    }
+    c.closed()
+  }
+
+  "Invalid or low-difficulty submits in a row" should "close the session at invalid-share-limit; a share resets the count" taggedAs UnitTest in {
+    val outcomes = Iterator(
+      SubmitOutcome.Invalid,
+      SubmitOutcome.LowDifficulty,
+      SubmitOutcome.Share,
+      SubmitOutcome.Invalid,
+      SubmitOutcome.Invalid,
+      SubmitOutcome.LowDifficulty
+    )
+    val c = new Connection(submit = (_, _, _, _) => Future.successful(outcomes.next()), invalidShareLimit = 3)
+    val first = job(login)
+    val watcher = c.loginWith(first)
+    c.next()
+    val answers = (1 to 6).map { _ =>
+      c.send(
+        s"""{"id":9,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+            MixDigest
+          )}"]}"""
+      )
+      c.next()
+    }
+    answers.map(a => (a \ "error" \ "code")) shouldBe Seq(23, 23).map(JInt(_)) ++ Seq(JNothing) ++
+      Seq(23, 23, 23).map(JInt(_))
+    c.closed()
+    c.jobs.expectMessage(JobManager.Unwatch(login, watcher))
+  }
+
+  "Unknown methods" should "count with malformed requests toward one malformed-limit" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    (1 to 2).foreach { i =>
+      c.send(s"""{"id":$i,"method":"eth_nonsense$i"}""")
+      (c.next() \ "error" \ "code") shouldBe JInt(20)
+    }
+    (1 to 2).foreach { _ =>
+      c.send("{not json")
+      (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    }
+    c.send("""{"id":5,"method":"mining.notify"}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(20)
+    c.closed()
+  }
+
+  it should "start again after an accepted share, so a long-lived miner is not closed for rare errors" taggedAs UnitTest in {
+    val c = new Connection(submit = (_, _, _, _) => Future.successful(SubmitOutcome.Share))
+    val first = job(login)
+    c.loginWith(first)
+    c.next()
+    def unknown(n: Int) = (1 to n).foreach { i =>
+      c.send(s"""{"id":$i,"method":"eth_nonsense"}""")
+      (c.next() \ "error" \ "code") shouldBe JInt(20)
+    }
+    unknown(4)
+    c.send(
+      s"""{"id":9,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(MixDigest)}"]}"""
+    )
+    (c.next() \ "result") shouldBe JBool(true)
+    unknown(4) // eight in all, five allowed between shares: still open
+    c.send("""{"id":10,"method":"eth_getWork"}""")
+    (c.next() \ "id") shouldBe JInt(10)
+  }
+
+  "A login the solo cap refuses" should "count as a bad login, so login, refusal, login cannot loop" taggedAs UnitTest in {
+    val c = new Connection()
+    (1 to 3).foreach { i =>
+      c.send(s"""{"id":$i,"method":"eth_submitLogin","params":["$loginHex"]}""")
+      c.jobs.expectMessageType[JobManager.Watch].replyTo ! JobManager.Refused(login, "64 solo coinbases on this block")
+      (c.next() \ "error" \ "code") shouldBe JInt(27)
+    }
+    c.closed()
+  }
+
+  "The lab iPollo's traffic (live window, S3)" should "be served on two sessions of one coinbase, pipelined, to every head" taggedAs UnitTest in {
+    // its exact lines: login with the worker field, getWork at once, hashrate later; two connections 15 ms apart
+    val loginLine =
+      s"""{"compact":true,"id":1,"method":"eth_submitLogin","params":["$loginHex",""],"worker":"ipollo"}"""
+    val getWorkLine = """{"id":5,"method":"eth_getWork","params":[]}"""
+    val hashrateLine =
+      s"""{"id":6,"jsonrpc":"2.0","method":"eth_submitHashrate","params":["0x7bfa480","0x${"ab" * 32}"],"worker":"ipollo"}"""
+    val jobs = createTestProbe[JobManager.Command]()
+    val a = new Connection(jobs = jobs)
+    val b = new Connection(jobs = jobs)
+    val first = job(login)
+    // a sends its login and its getWork in one segment, before any job is built
+    a.sendRaw(ByteString(loginLine + "\n" + getWorkLine + "\n"))
+    val watchA = jobs.expectMessageType[JobManager.Watch].replyTo
+    b.send(loginLine)
+    val watchB = jobs.expectMessageType[JobManager.Watch].replyTo
+    Seq(watchA, watchB).foreach(_ ! JobManager.JobIssued(first))
+    a.next() shouldBe parse("""{"id":1,"jsonrpc":"2.0","result":true}""")
+    (a.next() \ "id") shouldBe JInt(0)
+    (a.next() \ "id") shouldBe JInt(5)
+    b.next() shouldBe parse("""{"id":1,"jsonrpc":"2.0","result":true}""")
+    (b.next() \ "id") shouldBe JInt(0)
+    b.send(getWorkLine)
+    (b.next() \ "id") shouldBe JInt(5)
+    // every head after: both sessions are pushed to, and both answer the hashrate
+    (2 to 6).foreach { n =>
+      val next = job(login, generation = n.toLong, extra = n)
+      Seq(watchA, watchB).foreach(_ ! JobManager.JobIssued(next))
+      Seq(a, b).foreach(c => work(c.next()).head shouldBe hex(next.sealHash))
+      Seq(a, b).foreach { c =>
+        c.send(hashrateLine)
+        c.next() shouldBe parse("""{"id":6,"jsonrpc":"2.0","result":true}""")
+      }
+    }
+  }
+
+  "A session that fails (the idle timeout)" should "unwatch its address and leave the session count" taggedAs UnitTest in {
+    val c = new Connection()
+    val watcher = c.loginWith(job(login))
+    c.next()
+    c.sessionCount.get shouldBe 1L
+    val pulled = c.out.pull()
+    manualTime.timePasses(Idle + 1.second)
+    pulled.failed.futureValue shouldBe a[TimeoutException]
+    c.jobs.expectMessage(JobManager.Unwatch(login, watcher))
+    // the stage's count: what it added to app_stratum_sessions it took away, whatever other sessions did meanwhile
+    c.jobs.awaitAssert(c.sessionCount.get shouldBe 0L)
+  }
+
+  "A logged text" should "have its control characters replaced, so a client cannot forge a log line" taggedAs UnitTest in {
+    StratumConnection.sanitize("eth_x\r\n2026 INFO forged\u001b[2J\u0000") shouldBe "eth_x??2026 INFO forged?[2J?"
+    StratumConnection.sanitize("plain text, kept") shouldBe "plain text, kept"
+  }
+
+  "A miner that does not read" should "be closed past maxOutbound unread lines, unwatched, and no other session touched" taggedAs UnitTest in {
+    val slow = new Connection(maxOutbound = 2)
+    val other = new Connection()
+    val slowWatcher = slow.loginWith(job(login))
+    val otherWatcher = other.loginWith(job(login))
+    other.next()
+    // the slow miner pulls nothing more: the sink's buffer fills, then the stage's outbound queue
+    (1 to 64).foreach(i => slowWatcher ! JobManager.JobIssued(job(login, generation = 2L + i, extra = i)))
+    slow.jobs.expectMessage(JobManager.Unwatch(login, slowWatcher))
+    // what the sink buffered is still read, then the end
+    Iterator.continually(slow.out.pull().futureValue).takeWhile(_.isDefined).size should be < 64
+    val next = job(login, generation = 100L, extra = 100)
+    otherWatcher ! JobManager.JobIssued(next)
+    work(other.next()).head shouldBe hex(next.sealHash)
+  }
+
+  "A connection that ends" should "unwatch its address and leave the session count" taggedAs UnitTest in {
+    val before = StratumMetrics.sessions("ethproxy", "solo")
+    val c = new Connection()
+    val watcher = c.loginWith(job(login))
+    c.next()
+    StratumMetrics.sessions("ethproxy", "solo") shouldBe before + 1
+    c.in.complete()
+    c.closed()
+    c.jobs.expectMessage(JobManager.Unwatch(login, watcher))
+    StratumMetrics.sessions("ethproxy", "solo") shouldBe before
+  }
+
+  "The job latency" should "be counted for a head's first job pushed to a session authorized before the head" taggedAs UnitTest in {
+    val c = new Connection()
+    c.clock.set(5000L)
+    val watcher = c.loginWith(job(login, headSeenNanos = 4000L)) // a head from before the login: not counted
+    val before = StratumMetrics.jobLatencyCount
+    c.next()
+    StratumMetrics.jobLatencyCount shouldBe before
+    watcher ! JobManager.JobIssued(job(login, generation = 2L, extra = 2, headSeenNanos = 6000L))
+    c.next()
+    StratumMetrics.jobLatencyCount shouldBe before + 1
+    // a recommit's job is not a head's first
+    watcher ! JobManager.JobIssued(
+      job(login, generation = 2L, counter = 2L, clean = false, extra = 3, headSeenNanos = 6000L)
+    )
+    c.next()
+    StratumMetrics.jobLatencyCount shouldBe before + 1
+  }
+
+  "The connection limits" should "hold the node's and each address's bound, and free a slot on release" taggedAs UnitTest in {
+    val limits = new ConnectionLimits(maxConnections = 3, maxPerIp = 2)
+    val a = InetAddress.getByName("192.0.2.1")
+    val b = InetAddress.getByName("192.0.2.2")
+    limits.tryAcquire(a) shouldBe true
+    limits.tryAcquire(a) shouldBe true
+    limits.tryAcquire(a) shouldBe false
+    limits.tryAcquire(b) shouldBe true
+    limits.tryAcquire(b) shouldBe false // the node's bound
+    limits.open shouldBe 3
+    limits.release(a)
+    limits.tryAcquire(b) shouldBe true
+    limits.open shouldBe 3
+  }

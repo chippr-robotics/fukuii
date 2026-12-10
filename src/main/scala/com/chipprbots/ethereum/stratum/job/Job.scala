@@ -35,6 +35,9 @@ object JobId:
   *   the head the template is built on
   * @param clean
   *   the first job for this coinbase on this head: a miner drops the work it has
+  * @param headSeenNanos
+  *   when the JobManager was told of the head the job is built on, by its `nanoTime`: the start of the head → notify
+  *   latency (`stratum_job_latency_seconds`, SC-003)
   */
 final case class Job(
     id: JobId,
@@ -46,7 +49,8 @@ final case class Job(
     networkTarget: ByteString,
     template: PendingBlock,
     issuedAt: Instant,
-    clean: Boolean
+    clean: Boolean,
+    headSeenNanos: Long = 0L
 )
 
 object Job:
@@ -58,7 +62,8 @@ object Job:
       template: PendingBlock,
       ecip1099BlockNumber: Long,
       issuedAt: Instant,
-      clean: Boolean
+      clean: Boolean,
+      headSeenNanos: Long = 0L
   ): Job =
     val header = template.block.header
     val work = EthMiningService.workPackage(header, ecip1099BlockNumber)
@@ -72,5 +77,6 @@ object Job:
       networkTarget = work.target,
       template = template,
       issuedAt = issuedAt,
-      clean = clean
+      clean = clean,
+      headSeenNanos = headSeenNanos
     )

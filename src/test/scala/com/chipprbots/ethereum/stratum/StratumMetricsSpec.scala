@@ -41,3 +41,32 @@ class StratumMetricsSpec extends AnyFlatSpec with Matchers:
     lines.exists(_.startsWith("""app_stratum_solo_coinbases{bound="used"}""")) shouldBe true
     lines.exists(_.startsWith("""app_stratum_solo_coinbases{bound="max"}""")) shouldBe true
   }
+
+  "The stratum metrics of S3" should "be exported under the contract's names, with its labels" taggedAs UnitTest in {
+    (exposition.names should contain).allOf(
+      "app_stratum_listener_up",
+      "app_stratum_sessions",
+      "app_stratum_connections_total",
+      "app_stratum_job_latency_seconds_bucket",
+      "app_stratum_job_latency_seconds_count"
+    )
+    (exposition.monotonic should contain).allOf(
+      "app_stratum_connections_total",
+      "app_stratum_job_latency_seconds_bucket"
+    )
+    exposition.monotonic should not contain "app_stratum_sessions"
+    val lines = exposition.text.linesIterator.filter(_.startsWith("app_stratum_")).toSeq
+    Seq("accepted", "refused_limit", "refused_ban", "refused_tls").foreach { outcome =>
+      lines.exists(_.startsWith(s"""app_stratum_connections_total{outcome="$outcome"}""")) shouldBe true
+    }
+    for
+      dialect <- Seq("ethproxy", "es1")
+      mode <- Seq("solo", "pool")
+    do
+      lines.exists(l =>
+        l.startsWith("app_stratum_sessions{") && l.contains(s"""dialect="$dialect"""") && l.contains(
+          s"""mode="$mode""""
+        )
+      ) shouldBe true
+    lines.exists(l => l.startsWith("app_stratum_listener_up{") && l.contains("listener=")) shouldBe true
+  }
