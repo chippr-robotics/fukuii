@@ -382,6 +382,14 @@ trait ConsensusBuilder:
   import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
 
   lazy val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
+
+  /** The process's Ethash light caches (spec 031 S1): the one provider the seal validator reads, for the stratum share
+    * verification to share (S4) instead of building its own. The validators are objects, so the provider is the
+    * process-wide [[com.chipprbots.ethereum.consensus.pow.EthashCacheProvider.shared]]; this names it for the node.
+    */
+  lazy val ethashCacheProvider: com.chipprbots.ethereum.consensus.pow.EthashCacheProvider =
+    com.chipprbots.ethereum.consensus.pow.EthashCacheProvider.shared
+
   lazy val blockExecution = new BlockExecution(
     blockchain,
     blockchainReader,
