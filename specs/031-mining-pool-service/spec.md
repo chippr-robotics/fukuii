@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-30
 
-**Status**: Planned (2026-12-02). `plan.md`, `research.md`, `data-model.md`, `contracts/` and `quickstart.md` exist; no R1 code. Phase 0 (B-606) ran on fukuii-fc: the getwork/submitWork/pending defects it found are fixed for core-geth parity (#2207, #2209), and every case that needs no external GPU miner passes; P0-2's miner half and P0-3 are handed over (`phase0-report.md`). No slice starts until the user rules on the gate.
+**Status**: Planned (2026-12-10). `plan.md`, `research.md`, `data-model.md`, `contracts/`, `quickstart.md` and `tasks.md` exist; no R1 code. The Phase 0 gate (B-606) is closed: the user ruled on 2026-12-10 that P0-2's miner half, which passed on Mordor with an Etchash ASIC through open-etc-pool to an unmodified fukuii v0.14.0, is enough, and waived P0-3 (`phase0-report.md`). Slices S1–S14 are backlog rows B-770..B-783; S1 is next.
 
 **Input**: User description: "Investigate the work needed to add a mining pool service as a core service for fukuii.
 This would allow a miner to run their node and have it serve shares to others, track payouts, and other services
@@ -341,6 +341,13 @@ and alerts where `contracts/observability.md` says.
 - **FR-066**: The rewards service MUST expose its own metrics endpoint, with the node's TLS options.
 - **FR-067**: The metrics, TUI panels, alerts, actions and dashboards are specified in `contracts/observability.md`; a
   slice that adds a capability MUST add its metrics and TUI rows in the same PR.
+- **FR-068**: Where a connected miner exposes a management API the node can reach (first: the cgminer-style JSON API
+  on TCP 4028 that Etchash ASIC firmware ships, e.g. iPollo), the TUI SHOULD let the operator read its state (summary,
+  pools, devices, temperatures, fans) and change its configuration (add, switch, enable, disable and remove pools;
+  restart) from the Mining view. Miners are registered by the operator (address and API type); nothing is
+  discovered or contacted unregistered. Read-only access is the default; each write is a Disrupt-class Ops action
+  that asks for confirmation and is logged in the action log. A miner without a supported API is shown as "no
+  management API" and works as before. Miner API credentials, if any, never leave the node's config.
 
 ### Cross-cutting
 

@@ -115,6 +115,21 @@ These are in the Ops view, through the existing `ActionRunner`:
 | `stratum drain` | Disrupt | Stops accepting new connections and lets current sessions finish their jobs. `stratum resume` reverses it. For a planned restart behind a failover pair |
 | `stratum kick <session>` | Disrupt | Closes one session |
 
+### Miner management (FR-068)
+
+Operator-registered miners only, in `fukuii.mining.stratum.managed-miners` (`[{ name, address, port = 4028,
+api = "cgminer", write = false }]`), ETC only, off by default. The node talks to each miner's API on a small bounded
+client (timeouts, no retries on writes). A miner with `write = false` is read-only.
+
+| Where | What |
+|---|---|
+| Mining view, Miners panel (M tier and up) | Each registered miner: reachable, API type, hashrate 5 m, accepted/rejected/hardware errors, temperatures and fans, active pool, and whether that pool is this node's stratum |
+| Miner detail (overlay) | Its pool list with status, devices, uptime |
+| Ops actions (Disrupt, confirm + action log) | `miner <name> addpool <url> <user> <pass>`, `switchpool <n>`, `enablepool`/`disablepool <n>`, `removepool <n>`, `restart`; plus `miner <name> point-here` = addpool this node's stratum + switchpool, and `miner <name> restore` = switch back to the pool that was active before `point-here` and remove ours |
+
+Metrics: `stratum_managed_miner_up{miner}` (gauge) and `stratum_managed_miner_hashrate{miner}` (gauge, H/s); the
+label is the operator's miner name, capped by the config list.
+
 ## Grafana
 
 Dashboards live under `ops/grafana/ETC Mining/` and are mirrored in `ops/barad-dur/grafana/dashboards/ETC Mining/`
