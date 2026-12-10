@@ -348,6 +348,8 @@ object Session:
 
   /** The accepted or waiting shares one session may hold on one job: a sixteenth of the validator's per-job bound
     * ([[share.ShareValidator.MaxSharesPerJob]]), far above the 18 or so a job's life gives at the 5 s interval.
+    * Deliberately not a config key: it is a memory bound against a flooding session, not a tuning knob, and the
+    * validator's bound assumes it. `Settings.maxSharesPerJob` exists for tests only.
     */
   val MaxSharesPerJob: Int = 4096
 

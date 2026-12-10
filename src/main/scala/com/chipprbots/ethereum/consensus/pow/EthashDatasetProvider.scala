@@ -67,6 +67,8 @@ final case class EthashDataset(epoch: Long, seed: ByteString, dag: MappedDag, da
   *   how long an epoch whose generation failed waits before it is generated again (B-784)
   * @param nanoTime
   *   the clock of the retry backoff
+  * @param deleteFile
+  *   deletes a released DAG file, `true` if it was there; tests block or fail it
   * @param lightCache
   *   an epoch's light cache, from which the DAG is generated and a found file checked: by default the one the seal
   *   validator shares ([[EthashCacheProvider.shared]]), so a cache is not built twice
@@ -81,7 +83,8 @@ final class EthashDatasetProvider(
     segmentShift: Int = EthashDagFile.DefaultSegmentShift,
     releaseMargin: Long = -1L,
     retryBackoff: FiniteDuration = EthashDatasetProvider.DefaultRetryBackoff,
-    nanoTime: () => Long = () => System.nanoTime()
+    nanoTime: () => Long = () => System.nanoTime(),
+    deleteFile: Path => Boolean = Files.deleteIfExists
 ) extends Logger:
   import EthashDatasetProvider.*
 
@@ -133,8 +136,14 @@ final class EthashDatasetProvider(
       generating = generating ++ launch
       (launch, deletes)
     }
-    toDelete.foreach(delete)
-    toGenerate.foreach { k =>
+    // generations first: a launched epoch never uses a path claimed above, and a delete that fails cannot stop them;
+    // every claimed path is deleted, and its claim let go, whatever a launch throws
+    try launchAll(toGenerate)
+    finally deleteAll(toDelete)
+
+  /** Queues the generation of `keys`, already marked `generating`, on `executor`. */
+  private def launchAll(keys: Vector[Key]): Unit =
+    keys.foreach { k =>
       try executor.execute(() => generate(k))
       catch
         case ex: Throwable =>
@@ -192,7 +201,7 @@ final class EthashDatasetProvider(
           log.error(s"DAG of epoch ${key.epoch} could not be made in $path; retrying after a backoff", ex)
           None
     }
-    toDelete.foreach(delete)
+    deleteAll(toDelete)
     result match
       case Failure(fatal: VirtualMachineError) => throw fatal
       case _                                   => ()
@@ -243,14 +252,42 @@ final class EthashDatasetProvider(
       key -> path
     }
 
+  /** Runs every claimed delete, even after one throws (a fatal error), so no claim is left behind; the first throwable
+    * goes on up after the last.
+    */
+  private def deleteAll(claimed: Iterable[(Key, Path)]): Unit =
+    var first: Option[Throwable] = None
+    claimed.foreach { c =>
+      try delete(c)
+      catch case ex: Throwable => if first.isEmpty then first = Some(ex)
+    }
+    first.foreach(ex => throw ex)
+
   /** Deletes a claimed file, outside the lock. A failed delete (Windows refuses to delete a mapped file) is logged and
-    * left: it must not escape `onHead` or a generation task.
+    * left: it must not escape `onHead` or a generation task. The claim is let go whatever happens, a fatal error
+    * included, so the path is never blocked for ever.
+    *
+    * An epoch taken on again while its file was deleted was not launched then (its path was claimed); it is launched
+    * here, once the delete is done, rather than at the next head. After a fatal error it is not: it stays held and not
+    * generating, so the next [[onHead]] launches it.
     */
   private def delete(claimed: (Key, Path)): Unit =
     val (key, path) = claimed
-    try if Files.deleteIfExists(path) then log.info("Deleted the DAG file of epoch {}: {}", key.epoch, path)
-    catch case NonFatal(ex) => log.warn(s"Could not delete the DAG file of epoch ${key.epoch}: $path", ex)
+    try
+      try if deleteFile(path) then log.info("Deleted the DAG file of epoch {}: {}", key.epoch, path)
+      catch case NonFatal(ex) => log.warn(s"Could not delete the DAG file of epoch ${key.epoch}: $path", ex)
     finally synchronized(deleting -= path)
+    val relaunch = synchronized {
+      val now = nanoTime()
+      val again = held.collect {
+        case (k, None)
+            if pathOf(k) == path && !generating.contains(k) && !backingOff(k, now) && !deleting.contains(path) =>
+          k
+      }
+      generating = generating ++ again
+      again
+    }
+    launchAll(relaunch)
 
 object EthashDatasetProvider:
 

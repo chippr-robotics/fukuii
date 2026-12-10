@@ -18,6 +18,7 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
+import scala.util.control.NonFatal
 
 import org.slf4j.LoggerFactory
 
@@ -244,7 +245,7 @@ final class ShareValidator(
             catch
               case fault: Throwable =>
                 // not handed over: the parent is free again, so the next winning nonce is not taken for a sibling
-                claimed.foreach(claim => taken.remove(job.parentHash, claim))
+                claimed.foreach(own => taken.remove(job.parentHash, own))
                 throw fault
             SubmitOutcome.Block
 
@@ -352,8 +353,15 @@ object ShareValidator:
       val head = (job.height - 1).toLong
       if highest.getAndAccumulate(head, math.max) < head then
         // the latest head when the task runs: a burst of heads is one rotation to the highest
-        try rotation.execute(() => datasets.onHead(highest.get, ecip1099BlockNumber))
+        try rotation.execute(() => rotate(datasets, highest.get, ecip1099BlockNumber))
         catch case _: RejectedExecutionException => () // shut down: the server is stopping
+
+  // a failed rotation is logged, not left to kill the rotation thread silently; the next head tries again
+  private def rotate(datasets: EthashDatasetProvider, head: Long, ecip1099BlockNumber: Long): Unit =
+    try datasets.onHead(head, ecip1099BlockNumber)
+    catch case NonFatal(ex) => rotationLog.warn(s"DAG rotation to head $head failed", ex)
+
+  private val rotationLog = LoggerFactory.getLogger(classOf[ShareValidator])
 
   /** The verification threads: `threads` daemon threads named `stratum-verify-<n>`, and at most `queue` checks waiting;
     * one more is refused, and answered busy. The owner shuts it down.

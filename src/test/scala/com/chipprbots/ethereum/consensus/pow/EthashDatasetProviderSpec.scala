@@ -70,7 +70,8 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
       val lookahead: Long = 1_000L,
       lightCache: (Long, ByteString) => Array[Int] = syntheticCache,
       executorFor: Executor => Executor = identity,
-      releaseMargin: Long = -1L
+      releaseMargin: Long = -1L,
+      deleteFile: Path => Boolean = Files.deleteIfExists
   ):
     val clock = new java.util.concurrent.atomic.AtomicLong(0L)
     val root: Path = Files.createTempDirectory("ethash-dataset-provider")
@@ -86,7 +87,8 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
       segmentShift = 4,
       releaseMargin = releaseMargin,
       retryBackoff = Backoff,
-      nanoTime = () => clock.get
+      nanoTime = () => clock.get,
+      deleteFile = deleteFile
     )
     def files: Set[String] = if !Files.exists(dagDir) then Set.empty else namesIn(dagDir)
     def rootEntries: Set[String] = namesIn(root)
@@ -359,6 +361,109 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     f.provider.onHead(29_600L, noFork)
     f.executor.runAll()
     f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+  }
+
+  it should "launch no generation of an epoch taken on again while its file is deleted, and launch it when the delete is done" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // prism's S4 review (W2/W3): the delete runs outside the lock, here blocked until the test lets it go
+    val inDelete = new java.util.concurrent.CountDownLatch(1)
+    val letGo = new java.util.concurrent.CountDownLatch(1)
+    val blocking = new java.util.concurrent.atomic.AtomicBoolean(true)
+    val f = new Fixture(
+      lookahead = 1_000L,
+      releaseMargin = 500L,
+      deleteFile = path =>
+        if blocking.get then
+          inDelete.countDown()
+          letGo.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        Files.deleteIfExists(path)
+    )
+    f.provider.onHead(29_500L, noFork)
+    f.executor.runAll()
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
+
+    // a reorg past lookahead + margin releases the next epoch; its delete blocks on another thread
+    val releasing = new Thread(() => f.provider.onHead(28_000L, noFork), "release-epoch-1")
+    releasing.start()
+    inDelete.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+
+    // back near the boundary mid-delete: the epoch is taken on, but its generation waits for the delete
+    f.provider.onHead(29_600L, noFork)
+    f.executor.pending shouldBe 0
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, false))
+
+    // the delete ends: the epoch is launched then, not at the next head
+    blocking.set(false)
+    letGo.countDown()
+    releasing.join(10_000L)
+    releasing.isAlive shouldBe false
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+    f.files shouldBe Set(f.fileOf(0L, noFork), f.fileOf(30_000L, noFork))
+  }
+
+  it should "let go of a path whose delete failed, a fatal error included, so the epoch is generated again" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val failure = new java.util.concurrent.atomic.AtomicReference[Throwable](null)
+    val f = new Fixture(
+      lookahead = 1_000L,
+      releaseMargin = 500L,
+      deleteFile = path =>
+        Option(failure.get) match
+          case Some(ex) => throw ex
+          case None     => Files.deleteIfExists(path)
+    )
+    f.provider.onHead(29_500L, noFork)
+    f.executor.runAll()
+
+    // a failed delete (Windows refuses a mapped file) is logged, and the path is free: taken on again, it is generated
+    failure.set(new java.io.IOException("file in use"))
+    f.provider.onHead(28_000L, noFork)
+    f.provider.onHead(29_600L, noFork)
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+
+    // a fatal error goes on up, but the path is let go all the same
+    failure.set(new StackOverflowError("deep"))
+    a[StackOverflowError] should be thrownBy f.provider.onHead(28_000L, noFork)
+    failure.set(null)
+    f.provider.onHead(29_600L, noFork)
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+  }
+
+  it should "delete every released file after a fatal error in the first delete, leaving no path claimed" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val fatalOnce = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val f = new Fixture(
+      lookahead = 1_000L,
+      deleteFile = path =>
+        if fatalOnce.getAndSet(false) then throw new StackOverflowError("deep")
+        Files.deleteIfExists(path)
+    )
+    f.provider.onHead(29_500L, noFork)
+    f.executor.runAll()
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
+
+    // a head far ahead releases both epochs at once; the first delete dies
+    fatalOnce.set(true)
+    a[StackOverflowError] should be thrownBy f.provider.onHead(100_000L, noFork)
+    f.executor.runAll()
+
+    // both paths were let go: taken on again, both epochs are generated
+    f.provider.onHead(29_600L, noFork)
+    f.executor.pending shouldBe 2
+    f.executor.runAll()
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
   }
 
   it should "look a DAG up by its epoch and seed, so a pre- and a post-ECIP-1099 epoch of one number differ" taggedAs (

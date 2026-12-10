@@ -350,6 +350,53 @@ class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures wit
     refused.collect { case Session.Reply(line) => (parse(line) \ "error" \ "code") } shouldBe Seq(JInt(26))
   }
 
+  it should "let go of a job's marks when the job is evicted and when the login changes" taggedAs UnitTest in {
+    val miner = Address("0x00000000000000000000000000000000000c0ffe")
+    val other = Address("0x0000000000000000000000000000000000000bad")
+    val session = new Session(
+      Session.Settings(
+        Set(Dialect.EthProxy),
+        BigInt(1000),
+        4096,
+        5,
+        recentJobs = 2,
+        invalidShareLimit = 100,
+        maxLoginChanges = 10,
+        maxSharesPerJob = 1
+      ),
+      () => 0L
+    )
+    def login(address: Address): Unit =
+      session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["${address.toString}"]}""")
+    val hex = (b: ByteString) => "0x" + org.bouncycastle.util.encoders.Hex.toHexString(b.toArray)
+    // a submit on `j`, accepted if it is sent on: whether it was sent on, not refused busy
+    def sentOn(j: Job): Boolean =
+      val effects = session.onLine(
+        s"""{"id":2,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(j.sealHash)}","${hex(MixDigest)}"]}"""
+      )
+      val sent = effects.exists(_.isInstanceOf[Session.Submit])
+      if sent then session.onSubmitted(JInt(2), Right(SubmitOutcome.Share))
+      sent
+    login(miner)
+    val j = job(miner)
+    session.onJob(j)
+    sentOn(j) shouldBe true
+    sentOn(j) shouldBe false // its one mark is used
+
+    // evicted by two newer jobs, then sent again: its mark went with it
+    session.onJob(job(miner, counter = 2L, extra = 2))
+    session.onJob(job(miner, counter = 3L, extra = 3))
+    session.onJob(j)
+    sentOn(j) shouldBe true
+    sentOn(j) shouldBe false
+
+    // another coinbase and back: the marks are cleared with the jobs
+    login(other)
+    login(miner)
+    session.onJob(j)
+    sentOn(j) shouldBe true
+  }
+
   "A submit to import that throws" should "free the parent, so the next winning nonce is a block, not a sibling" taggedAs (
     UnitTest,
     ConsensusTest
