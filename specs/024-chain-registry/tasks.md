@@ -32,25 +32,30 @@ resources `src/main/resources/conf/...`, test resources `src/test/resources/chai
 
 ## Phase 1: Setup (Shared Infrastructure) — slice 1
 
+> Done 2026-12-10 (#2257) as re-based by plan.md "Amendment 2026-12-10": nine built-ins; `ConsensusType` carries
+> family, finality rule and default miner protocol (no fork dispatch, no storage scheme: D-3); the schema sync spec
+> reads the schema path directly (T005's pointer file was not needed); `ChainSpecSchemaSpec` also holds the tables to
+> every key the shipped entries use. T011's one finding is B-789.
+
 **Purpose**: package skeleton, fixture directories, schema committed, tables that both the schema test and the loader
 read. No behaviour change.
 
-- [ ] T001 Create package dir `src/main/scala/com/chipprbots/ethereum/chainspec/` and test dirs
+- [x] T001 Create package dir `src/main/scala/com/chipprbots/ethereum/chainspec/` and test dirs
       `src/test/scala/com/chipprbots/ethereum/chainspec/`, `src/test/resources/chainspec/golden/`,
       `src/test/resources/chainspec/fixtures/`
-- [ ] T002 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ConsensusType.scala`: `enum ConsensusType(key)`
+- [x] T002 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ConsensusType.scala`: `enum ConsensusType(key)`
       with `ethash-pow`, `engine-api`; `family`, `finalityRule`, `forkDispatch`, `storageScheme`, `fromKey`; enums
       `Family`, `FinalityRule`, `ForkDispatch` per data-model.md §1
-- [ ] T003 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpecSchema.scala`: `knownKeys`,
+- [x] T003 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpecSchema.scala`: `knownKeys`,
       `requiredKeys(consensus)`, `deploymentKeyPrefixes`, `messKeys`, `resourceKeys(role)` per data-model.md §5 (pure
       tables, no I/O)
-- [ ] T004 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/BlockchainConfigRender.scala`: canonical
+- [x] T004 [P] Write `src/main/scala/com/chipprbots/ethereum/chainspec/BlockchainConfigRender.scala`: canonical
       renderer of `BlockchainConfig` (sorted sets, `0x` hex `ByteString`/`Address`, decimal `BigInt`, explicit
       `Option`, one `path = value` line per field; research R-7)
-- [ ] T005 [P] `contracts/chainspec.schema.json` is committed (done in this plan); add
+- [x] T005 [P] `contracts/chainspec.schema.json` is committed (done in this plan); add
       `src/test/resources/chainspec/schema-path.txt` pointing at it so the sync test resolves the file from the repo
       root
-- [ ] T006 `sbt compile-all` → 0 errors; `sbt scalafmtAll`
+- [x] T006 `sbt compile-all` → 0 errors; `sbt scalafmtAll`
 
 ---
 
@@ -61,28 +66,28 @@ review phase A). Blocks every user story.
 
 **⚠️ CRITICAL**: T007–T010 are committed on today's conf files, untouched.
 
-- [ ] T007 Write `src/test/scala/com/chipprbots/ethereum/chainspec/GoldenBlockchainConfigSpec.scala` (tags
+- [x] T007 Write `src/test/scala/com/chipprbots/ethereum/chainspec/GoldenBlockchainConfigSpec.scala` (tags
       `UnitTest, ConsensusTest`): assemble shipped resources exactly as `ChainConfigMatrixSpec.scala:32-36`
       (`parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()`); for each of `etc`, `mordor`,
       `gorgoroth`, `test`, `eth`, `sepolia`, `plataberget`, `hive` assert
       `BlockchainConfigRender.canonical(BlockchainConfig.fromRawConfig(...))` equals
       `src/test/resources/chainspec/golden/<key>.golden.txt`; `-Dfukuii.chainspec.golden.regen=true` rewrites the
       fixtures; a missing fixture fails the test
-- [ ] T008 Run `./scripts/fukuii-test only "*GoldenBlockchainConfigSpec*"` with regen once; commit the eight fixtures
+- [x] T008 Run `./scripts/fukuii-test only "*GoldenBlockchainConfigSpec*"` with regen once; commit the eight fixtures
       under `src/test/resources/chainspec/golden/`; run again without regen → PASS
-- [ ] T009 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainSpecSchemaSyncSpec.scala` (tag
+- [x] T009 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainSpecSchemaSyncSpec.scala` (tag
       `UnitTest`): parse `contracts/chainspec.schema.json` with circe; assert flattened `properties` paths ==
       `ChainSpecSchema.knownKeys`, top-level `required` == `requiredKeys` common part, `consensus.enum` ==
       `ConsensusType.values.map(_.key)`, `network-type.enum` == `Family` keys, `additionalProperties == false` on every
       object, the two `allOf` `if/then` blocks name exactly `requiredKeys(ethash-pow)` / `requiredKeys(engine-api)`
       extras (research R-2)
-- [ ] T010 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/BlockchainConfigRenderSpec.scala`: renderer is
+- [x] T010 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/BlockchainConfigRenderSpec.scala`: renderer is
       deterministic (same input twice), sorts `bootstrapNodes`, renders every `BlockchainConfig` field (reflective
       field count == rendered line count prefix set)
-- [ ] T011 Ask `forge` (ETC fixtures) and `beacon` (ETH fixtures) to read the eight golden files for a value that is
+- [x] T011 Ask `forge` (ETC fixtures) and `beacon` (ETH fixtures) to read the eight golden files for a value that is
       wrong today; log any finding in `.claude/agent-protocols/working-docs/CHASE-QUEUE.md` — fixtures are not
       edited in this spec
-- [ ] T012 `sbt compile-all`; `./scripts/fukuii-test only "*chainspec*"` → PASS; `sbt scalafmtAll`; open slice 1 PR
+- [x] T012 `sbt compile-all`; `./scripts/fukuii-test only "*chainspec*"` → PASS; `sbt scalafmtAll`; open slice 1 PR
       (test-only; alignment review phase A)
 
 **Checkpoint**: GT-1 fixtures committed; schema ≡ tables test green; no `src/main` behaviour changed.
@@ -91,6 +96,20 @@ review phase A). Blocks every user story.
 
 ## Phase 3: User Story 2 — Existing chains are unchanged (Priority: P1) 🎯 MVP — slice 2
 
+> Done 2026-12-10 (slice 2 PR) as re-based by the amendment. Deviations: the T050 data edits that move no fixture
+> moved here, because the validator needs them to load the built-ins (`consensus` and `sync.do-snap-sync` on every
+> entry, `mess {}` off the five ETH entries and onto `test`, the dead `capabilities` and MESS tuning keys deleted;
+> `genesis-hash` values stay in T050). Fixtures are built from the shipped entries with one edit each, not files under
+> `fixtures/invalid/`. New errors: `InvalidChainParameter` (amendment), `RetiredField` (names the replacement) and
+> `InvalidChainKey` (a file name that is not a key); profile and datadir errors land with slices 4 and 5. T024's
+> `registry {}` block is a comment in `blockchains.conf`: four specs read every object under `fukuii.blockchains` as a
+> chain. A relative genesis path resolves as the node resolves it (working directory, then classpath), through
+> `GenesisDataLoader.genesisJson`, which `GenesisHash` shares. The genesis hash is computed only when declared. With the flag on, the
+> legacy tolerances become refusals, by design (DC-1, FR-001): a broken file of an unselected chain (ca4385bb skipped
+> it), a missing `custom-chains-dir` (a WARN) and a same-name operator file (silently won) all stop the node;
+> `ChainRegistrySpec` pins the difference. An exception the validator did not foresee (an unresolved substitution)
+> becomes that entry's `InvalidChainParameter`; a mistyped registry setting is `RegistrySettingInvalid`.
+
 **Goal**: the registry loader exists behind `fukuii.blockchains.registry.enabled` (default `false`) and reproduces
 every golden fixture exactly on both code paths (SC-002).
 
@@ -98,55 +117,55 @@ every golden fixture exactly on both code paths (SC-002).
 
 ### Tests for User Story 2 (write first, must fail)
 
-- [ ] T013 [P] [US2] Extend `src/test/scala/com/chipprbots/ethereum/chainspec/GoldenBlockchainConfigSpec.scala`:
+- [x] T013 [P] [US2] Extend `src/test/scala/com/chipprbots/ethereum/chainspec/GoldenBlockchainConfigSpec.scala`:
       for each built-in, `ChainRegistry.load(shipped.getConfig("fukuii.blockchains")).spec(key).blockchainConfig ==
       BlockchainConfig.fromRawConfig(...)` (case-class equality) and renders equal to the fixture; and
       `BlockchainsConfig(shipped.getConfig("fukuii.blockchains"))` equality with the flag `true` and `false`
-- [ ] T014 [P] [US2] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainSpecValidatorSpec.scala`: one test
+- [x] T014 [P] [US2] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainSpecValidatorSpec.scala`: one test
       per error in data-model.md §6 rows `UnknownField`, `DeploymentKeyInChainSpec`, `MissingRequiredField`,
       `UnknownConsensusType`, `FamilyConsensusMismatch`, `TimestampForkOnBlockDispatchChain`, `MessBlockMissing`,
       `MessBlockOnEngineApiChain`, `GenesisFileUnreadable`, `GenesisMismatch`; fixtures under
       `src/test/resources/chainspec/fixtures/invalid/*-chain.conf`; assert errors are collected (an entry with three
       faults reports three) and the rendering contains `[<Name>]` and the field
-- [ ] T015 [P] [US2] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainRegistrySpec.scala`: built-in set
+- [x] T015 [P] [US2] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainRegistrySpec.scala`: built-in set
       equals the eight keys; operator dir adds a key; `RegistryDirectoryMissing`; `EntryParseError` (today swallowed);
       `ChainKeyCollision` by default and shadowing with `allow-shadow = true` plus the WARN text;
       `UnknownChainKey` lists sorted keys; `ChainKeyFileNameMismatch`
-- [ ] T016 [P] [US2] Write `src/test/scala/com/chipprbots/ethereum/chainspec/GenesisHashSpec.scala`: hash of
+- [x] T016 [P] [US2] Write `src/test/scala/com/chipprbots/ethereum/chainspec/GenesisHashSpec.scala`: hash of
       `conf/base/chains/sepolia-genesis.json` equals Sepolia's published genesis hash (go-ethereum
       `params.SepoliaGenesisHash`, `0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9`);
       `mordor-genesis.json` equals core-geth `params.MordorGenesisHash` (copy the constant from the reference client
       at implementation time; the test pins what the reference client publishes, never a value fukuii computed);
       `plataberget-genesis.json` equals the block 0 hash quoted in `plataberget-chain.conf:13`; inline genesis object
       form; a relative path resolves against the entry directory
-- [ ] T017 [US2] Run `./scripts/fukuii-test only "*chainspec*"` → the new specs FAIL (types missing)
+- [x] T017 [US2] Run `./scripts/fukuii-test only "*chainspec*"` → the new specs FAIL (types missing)
 
 ### Implementation for User Story 2
 
-- [ ] T018 [P] [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpecError.scala`: sealed ADT with the
+- [x] T018 [P] [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpecError.scala`: sealed ADT with the
       19 cases of data-model.md §6 and `render: String` per contracts/errors.md templates
-- [ ] T019 [P] [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpec.scala`: `ChainSpec`,
+- [x] T019 [P] [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpec.scala`: `ChainSpec`,
       `ChainSpecSource`, `GenesisRef`, `ResourceProfile`, `SyncModeDefault`, `Role` (or import 023's once it exists)
-- [ ] T020 [P] [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/GenesisHash.scala`: parse genesis JSON
+- [x] T020 [P] [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/GenesisHash.scala`: parse genesis JSON
       from a `java.io.Reader` (json4s `parse(reader)`), build the header through `GenesisDataLoader.prepareHeader`
       logic over an in-memory `MptStorage` (`EphemDataSource`), return `ByteString`; expose
       `GenesisDataLoader`'s private `prepareHeader`/`getGenesisStateRoot` as `private[ethereum]` or move them to a
       shared object **without changing their bodies** (GT-1 of the genesis hash is `GenesisHashSpec`)
-- [ ] T021 [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpecValidator.scala`:
+- [x] T021 [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainSpecValidator.scala`:
       `validate(chainKey, source, entry: TypesafeConfig): Validated[NonEmptyList[ChainSpecError], ChainSpec]` running
       every check in data-model.md §2 invariants 1–5 and building
       `blockchainConfig = BlockchainConfig.fromRawConfig(entry)` (unchanged function) only when the entry is valid
-- [ ] T022 [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainRegistry.scala`: `load(blockchains:
+- [x] T022 [US2] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainRegistry.scala`: `load(blockchains:
       TypesafeConfig)`, built-in set from the `blockchains.*` object keys minus `network`, `custom-chains-dir`,
       `registry`; operator dir scan (`*-chain.conf`, file-name order); collision/shadow rule; `keys`, `spec`,
       `toBlockchainsConfig(network)`; sources from `ConfigValue.origin()` (built-in) and absolute path (operator)
-- [ ] T023 [US2] Edit `src/main/scala/com/chipprbots/ethereum/utils/Config.scala` `BlockchainsConfig.apply`: when
+- [x] T023 [US2] Edit `src/main/scala/com/chipprbots/ethereum/utils/Config.scala` `BlockchainsConfig.apply`: when
       `registry.enabled` (default `false`) delegate to `ChainRegistry.load(...).fold(errs => throw
       ChainSpecLoadException(errs), _.toBlockchainsConfig(network))`; otherwise today's code verbatim. Add
       `ChainSpecLoadException` in `ChainSpecError.scala`
-- [ ] T024 [US2] Edit `src/main/resources/conf/base/blockchains.conf`: add `registry { enabled = false,
+- [x] T024 [US2] Edit `src/main/resources/conf/base/blockchains.conf`: add `registry { enabled = false,
       allow-shadow = false }` with comments; exclude `registry` from the built-in key scan in both code paths
-- [ ] T025 [US2] `sbt compile-all`; `./scripts/fukuii-test only "*chainspec* *BlockchainsConfigSpec* *ChainConfig*Spec*
+- [x] T025 [US2] `sbt compile-all`; `./scripts/fukuii-test only "*chainspec* *BlockchainsConfigSpec* *ChainConfig*Spec*
       *MESSConfigParsingSpec*"` → PASS with `-Dfukuii.blockchains.registry.enabled=true` and without; `sbt scalafmtAll`
 - [ ] T026 [US2] `prism` review of `chainspec/` (non-consensus); `eye` runs `./scripts/fukuii-test essential` once →
       baseline; open slice 2 PR

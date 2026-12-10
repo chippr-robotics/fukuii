@@ -21,6 +21,122 @@ profile that contradicts them is refused (DC-5), which retires the 15-line comme
 hash and fork schedule) written at first start implements geth's `CheckCompatible` rule on every open (DC-6). Research:
 [research.md](./research.md); entities: [data-model.md](./data-model.md); contracts: [contracts/](./contracts/).
 
+## Amendment 2026-12-10 — re-based on 0.14.0 (B-788)
+
+The documents in this directory were written against 0.10.17. This section records what changed by 0.14.0
+(`main` d50e6019) and **overrides** spec.md, research.md, data-model.md, contracts/ and tasks.md where they disagree.
+Line citations elsewhere in these documents are as of 2026-10-31; prefer the ones below. Evidence: a read-only audit of
+every citation against `main` on 2026-12-10.
+
+**Scope and counts**
+
+- **Nine built-in entries**, read from `conf/base/blockchains.conf` (not a list in code): `etc`, `mordor`, `gorgoroth`,
+  `test`, `eth`, `sepolia`, `hoodi`, `plataberget`, `hive`. Hoodi became built-in by spec 028 and already carries
+  `consensus = "engine-api"` and `genesis-hash` (`hoodi-chain.conf:98,102`). Every "eight" in these documents reads
+  "nine". The launcher's `App.knownNetworks` (`App.scala:23-34`) holds ten names: the nine minus `test`, plus
+  `ephemery` and `bootnode`.
+- **Ephemery is a built-in resolved at start, not an operator entry** (spec 028): `EphemeryResolver.startup`
+  (`App.scala:280-285`) runs before dispatch, and its generated entry already emits `consensus` and `genesis-hash`
+  (`ephemery/ChainConfRenderer.scala`). `scripts/ephemery/fetch-genesis.sh` wraps `fukuii cli ephemery-fetch`; T037 is
+  obsolete.
+
+**Decisions closed**
+
+- **D-1 is moot.** Spec 032 Q3 removed the `reactivationBlock` fallback to `olympia-block-number`
+  (`BlockchainConfig.scala:722-731`): an entry without `mess {}` and one with `mess { enabled = false }` both load
+  `MESSConfig()`. Moving the block off the five ETH entries (`eth`, `sepolia`, `hoodi`, `plataberget`, `hive`) and onto
+  `test` changes no golden fixture. T046's delta allowlist is dropped; the golden fixtures change in **no** slice.
+- **D-2 is fixed** (B-398): `gorgoroth.conf:33` reads `protocol = "pow"`.
+- **Spec 020 PR 5 has landed** (0.13.0, #1717; `-source:3.9`). Slices 4–6 no longer wait for it; research R-9 is void.
+
+**Design changes**
+
+- **ETC forks may activate by timestamp** (spec 032, `utils/EtcForkSchedule.scala`): `etc-fork-1` and `etc-fork-2`,
+  each `-block-number` or `-timestamp`, are legal on `ethash-pow` entries. `TimestampForkOnBlockDispatchChain` is
+  narrowed to the ETH-only keys (`shanghai-timestamp` … `bpo5-timestamp`, `terminal-total-difficulty`) and the schema's
+  `ethash-pow` branch allows the two ETC fork keys. `ForkDispatch` is no longer a property of `ConsensusType`: ETC
+  dispatch is block number for the ladder up to Spiral and per-fork for the ETC forks after it. DC-4's code-path names
+  read `SpiralOpCodes` plus the ETC fork overlays (`EvmConfig.scala:51-56`); `OlympiaOpCodes` no longer exists. The
+  retired `bastion-*`, `olympia-zero-*`, `frames-*` keys are refused by `fromRawConfig` today and stay refused.
+- **`fromRawConfig` is no longer total.** It throws, on purpose, on unordered ETH forks, retired keys, Olympia on ETC,
+  `bogota` without `amsterdam`, a negative TTD, a malformed `history-cutoffs` or `blob-schedule`. The validator (T021)
+  runs it inside the error collection and reports the exception as `InvalidChainParameter(source, message)`, a new
+  `ChainSpecError` case; it does not re-implement these checks.
+- **`BlockchainConfig` equality**: `daoConfig` is an anonymous `DaoForkConfig` with reference equality, so two loads of
+  `etc` are never `==`. T013 compares canonical renderings (`BlockchainConfigRender`), not case-class equality.
+- **Genesis**: four entries (`etc`, `eth`, `hive`, `test`) use the default genesis (`custom-genesis-file = null`); the
+  other five embed it (`{ include required("<key>-genesis.json") }`). The data-model rule "required for every non-etc entry"
+  is wrong; a genesis reference stays optional, with the default genesis when absent, as `GenesisDataLoader` does today.
+  `GenesisHash` uses `GenesisDataLoader.genesisHeader` / `pureStateRoot` (spec 028, `:269-305`) instead of opening up
+  `prepareHeader`.
+- **Schema keys** (data-model §5, `contracts/chainspec.schema.json`), rebuilt from the keys `fromRawConfig` reads:
+  add `london-block-number`, `checkpoint-expected-block-hash`, `history-cutoffs.<name>.{number,hash}`,
+  `bogota-timestamp`, `bpo3..5-timestamp`, `blob-schedule.{bpo3,bpo4,bpo5,osaka,amsterdam,bogota}`,
+  `etc-fork-{1,2}-{block-number,timestamp}`; remove `gas-tie-breaker` and `olympia-gas-target` (nothing reads them);
+  `olympia-block-number` is a refused key, not a known one. Two dead keys in shipped files (`capabilities` in mordor,
+  `mess.{decay-constant,max-time-delta,min-weight-multiplier}` in gorgoroth) are deleted in slice 4, which is
+  fixture-neutral because nothing reads them.
+- **DC-6 fork record**: covers every activation in `ForkBlockNumbers`, `ForkTimestamps` and `EtcForkSchedule`
+  (`londonBlockNumber`, `bogotaTimestamp`, `bpo3..5Timestamp` are new since the plan), excluding the non-fork
+  `spiralGasTarget` and `olympiaGasLimitElasticity`. Because ETC forks can be timestamp-activated, the "synced past"
+  rule needs the head header's timestamp on both families.
+- **DC-6 write path**: `GenesisDataLoader.onFirstStored` is not called on the path-live branch (`commitGenesis`,
+  `:143-159`), so the record is written from both branches. The AppState prefix is `chain.spec.*` (no clash with
+  `chain.weight.*`, `history.*`). 023's `recordFleetIdentity` does not exist (023 is still Planned): slice 5 adds its
+  own one-batch writer, and 023 extends it, not the other way round.
+- **Startup order**: `Fukuii.run` touches `Config.blockchains` in `MilestoneLog` and `NativeBackends` (`:81,:96`) before
+  `ConfigValidator.validate` (`:83-86`), and `EphemeryResolver.startup` sets system properties before both. Slice 3
+  validates the registry after the resolver and before the first `Config` read.
+- **Bad entries are only partly swallowed today**: a broken file that is the selected network or shadows a built-in
+  already throws (`Config.scala:427-447`); others are still logged and dropped. The Problem section's claim is narrowed
+  to the latter.
+
+**Decided by the user (2026-12-10): both recommendations taken**
+
+- **D-3: drop the `storage-scheme` derivation.** Spec 018 Track C syncs Path on every network,
+  ETC included, under `fukuii.state.path-live`; `ConfigValidator.stateGuardErrors` (`:83-118`) already refuses
+  `storage-scheme = hash` there, and `SyncController.snapStorageScheme` (`:249-262`) forces Path. R-5's
+  `ethash-pow → hash` would break path-live ETC nodes. 024 keeps deriving `mining.protocol` and the sync-mode default,
+  and stops deriving `storage-scheme`; `StorageScheme` leaves `ConsensusType` and DC-5/FR-004 lose the
+  `storage-scheme` clause. The data-model `StorageScheme` row, research R-5's `storage-scheme` column and the plan's
+  Complexity Tracking row 2 are void; 018 keeps owning the key.
+- **D-4: a third registry source, `managed`.** `EphemeryResolver` overwrites `custom-chains-dir` with its release
+  directory (`:160-195`), so under `fukuii ephemery` the operator's other entries vanish and 024's "missing directory
+  fails" never sees the operator's value. The resolver sets `fukuii.blockchains.managed-chains-dir`
+  instead; the registry layers built-in, managed, operator, with collisions refused across all three (the shadow flag
+  applies to operator over built-in only). `ChainSpecSource` gains `Managed(path)`; `fukuii chains list` shows it.
+  The resolver change and `EphemeryResetWatchdog`'s read of the key move to the new property in slice 3, and spec
+  028's R4 (no override of a built-in) holds unchanged.
+
+**Sequencing with spec 023 (reviewed 2026-12-10): 024 first; 023 is not a prerequisite.** 023 is still Planned with no
+code, and every 024 seam into it can be owned by 024 or left for 023 to add on top:
+
+- `--chain <key>` is 023 T-003. 024 ships the positional `fukuii <key>` over the registry (FR-002); 023 then adds
+  `--chain` calling `ChainRegistry.resolve`, instead of building it on `knownNetworks` for 024 to remove (the order
+  023 plan.md cross-spec note 2 assumed, which means rework).
+- `InstanceConfig.chainKey`: 024 adds it (the registry key); 023 reads it.
+- The first-start record: 024 slice 5 owns the one-batch AppState writer (`chain.spec.*`); 023 adds `fleet.role` to
+  the same batch. The direction of 023 data-model.md:124 and analysis F7 is inverted, not their rule (one write path).
+- FR-007 per-role resource profiles: optional and inert; 024 parses them keyed by role name and 023's `Role` enum
+  types them later. `EngineApiNotConfigured` applies to any node on an `engine-api` chain until 023 brings roles.
+- SC-001 "in the 023 harness": the harness is 023 FR-007, unbuilt. 024 meets SC-001 with a launcher-level test
+  (Platåberget copied into an operator directory under a second key, `fukuii <key>` resolves and loads it) and the
+  quickstart smoke; the harness scenario is added when 023 T-007 exists.
+
+023 needs nothing from 024 to start either, but landing 024 first gives 023's `--chain`, datadir layout
+(`~/.fukuii/<chainKey>/<role>`) and identity record a registry key to stand on.
+
+**T011 (2026-12-10)**: `forge` (etc, mordor, gorgoroth, test) found no consensus-wrong value. `beacon` (eth, sepolia,
+hoodi, plataberget, hive) found one: `eth-chain.conf:99` carries ETC's block-1,920,000 hash as the DAO fork check, so
+ETH peers that serve that header are rejected at the handshake (**B-789**, P1, beacon + herald; its fix PR regenerates
+`eth.golden.txt`). The cosmetic findings (unset deposit contract on eth, Sepolia Muir Glacier as "never", unused
+ETC-only keys, a stale etc bootnode dump) are **B-790**. Bootnodes stay in GT-1: the registry must carry them too.
+
+**Task changes**: T037 obsolete; T046 (allowlist) dropped; T011's reviewers read nine fixtures; T013 compares
+renderings; T016 adds Hoodi's published genesis hash; T021 adds `InvalidChainParameter`; T051's conf line ranges are
+stale (re-derive at slice 4; `hoodi.conf` joins the list, and `base/mining.conf:22`, `base/sync.conf:6` keep their
+defaults until slice 4); slice 5 tasks follow the DC-6 notes above.
+
 ## Technical Context
 
 **Language/Version**: Scala 3.9.0 (LTS line, spec 020) on JDK 25; sbt 1.13.0 (constitution "Technology &
