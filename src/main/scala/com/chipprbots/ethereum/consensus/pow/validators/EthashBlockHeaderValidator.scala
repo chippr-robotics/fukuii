@@ -14,7 +14,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 object EthashBlockHeaderValidator:
 
   /** The light caches of the seal check: the process's one provider, shared with the pool (spec 031 S1). It holds two
-    * epochs, as the validator's own cache did (see [[EthashCacheProvider]]).
+    * epochs, as the validator's own cache did, and keys them by epoch and seed (see [[EthashCacheProvider]]).
     */
   private[pow] val cacheProvider: EthashCacheProvider = EthashCacheProvider.shared
 

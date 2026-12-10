@@ -91,6 +91,31 @@ class EthashCacheProviderSpec extends AnyFlatSpec with Matchers:
     finally pool.shutdownNow()
   }
 
+  it should "keep the caches of one epoch number with two seeds apart (ECIP-1099: pre- and post-fork epochs)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // ETC: block 5,850,000 is pre-fork epoch 195 (30k), block 11,700,000 is post-fork epoch 195 (60k), other seeds
+    val ecip1099 = 11_700_000L
+    val pre = 5_850_000L
+    val post = 11_700_000L
+    EthashUtils.epoch(pre, ecip1099) shouldBe EthashUtils.epoch(post, ecip1099)
+    EthashUtils.seed(pre, ecip1099) should not be EthashUtils.seed(post, ecip1099)
+
+    val b = new CountingBuilder
+    val provider = new EthashCacheProvider(build = (e, s) =>
+      b.build(e, s); s.take(4).toArray.map(_.toInt)
+    )
+    val a = provider.forBlock(pre, ecip1099)
+    val c = provider.forBlock(post, ecip1099)
+    b.calls.get shouldBe 2
+    a.seed shouldBe EthashUtils.seed(pre, ecip1099)
+    c.seed shouldBe EthashUtils.seed(post, ecip1099)
+    java.util.Arrays.equals(a.cache, c.cache) shouldBe false
+    (provider.forBlock(pre, ecip1099).cache should be).theSameInstanceAs(a.cache)
+    (provider.forBlock(post, ecip1099).cache should be).theSameInstanceAs(c.cache)
+  }
+
   it should "build again after a build that failed, rather than keep the failure" taggedAs (
     UnitTest,
     ConsensusTest

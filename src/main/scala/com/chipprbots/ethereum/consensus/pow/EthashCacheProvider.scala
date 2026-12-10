@@ -20,7 +20,10 @@ final case class EthashLightCache(epoch: Long, seed: ByteString, cache: Array[In
   * The seal validator (`EthashBlockHeaderValidator`) and, from spec 031 S4, the pool's share verification both read the
   * caches from here, so an epoch's cache (16–70 MiB, seconds to build) is built once per process.
   *
-  * '''Key.''' An entry is keyed by its epoch number, as the validator's previous private cache was.
+  * '''Key.''' An entry is keyed by its epoch number and its seed, like core-geth's `lru.get` keys on `epochLength +
+  * epoch`. The epoch number alone is ambiguous across ECIP-1099: the number halves at the activation (ETC 389 -> 195,
+  * Mordor 83 -> 42), so a pre-fork and a post-fork epoch can share a number while their seeds, and so their caches,
+  * differ.
   *
   * '''Concurrency.''' A miss installs a cell for the epoch with one compare-and-set; the cell's cache is built on the
   * first read, outside the atomic update. Concurrent first callers therefore find the same cell and wait for its one
@@ -62,7 +65,7 @@ final class EthashCacheProvider(
   @tailrec
   private def cellFor(epoch: Long, seed: ByteString): Cell =
     val current = cells.get()
-    current.find(_.epoch == epoch) match
+    current.find(c => c.epoch == epoch && c.seed == seed) match
       case Some(cell) => cell
       case None =>
         val fresh = new Cell(epoch, seed)
