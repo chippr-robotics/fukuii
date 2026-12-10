@@ -7,6 +7,7 @@ import org.apache.pekko.actor.typed.pubsub.Topic
 
 import cats.effect.unsafe.IORuntime
 
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -42,7 +43,7 @@ class TemplateParitySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike 
     val transactions = Seq(chain.transfer(0), chain.storeCoinbase(1))
     val sibling = TemplateSource.siblingGenerator(chain.nodeGenerator).fold(fail(_), identity)
     sibling should not be theSameInstanceAs(chain.nodeGenerator)
-    val source = new GeneratorTemplateSource(
+    def source(buildContext: ExecutionContext): TemplateSource = new GeneratorTemplateSource(
       chain.blockchainReader,
       sibling,
       SyncingProbe.Never,
@@ -51,7 +52,7 @@ class TemplateParitySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike 
       testKit.spawn(noOmmers),
       5.seconds,
       system.scheduler,
-      JobManager.buildContext(2),
+      buildContext,
       chain.blockchainConfig
     )
     val settings = JobManager.Settings(
@@ -67,6 +68,7 @@ class TemplateParitySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike 
         () => Some(Etherbase),
         testKit.spawn(Topic[NewBlockImported](s"stratum-parity-${java.util.UUID.randomUUID()}")),
         None,
+        () => Some(parent.number.value),
         () => Some(parent),
         new AtomicLong(0L),
         runtime

@@ -1,7 +1,11 @@
 package com.chipprbots.ethereum.stratum.job
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.ManualTime
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
@@ -50,6 +54,7 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
   private val SoloA = Address(0xa11ce)
   private val SoloB = Address(0xb0b)
   private val Quiet = 300.millis
+  private val RestartBackoff = 100.millis
 
   /** Templates on demand: the head's child, paying the coinbase, told apart by a count of the builds. */
   final private class CountingSource extends TemplateSource:
@@ -58,13 +63,15 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     @volatile var failing: Boolean = false
     // the builds for this coinbase never end (a slow build a newer head overtakes)
     @volatile var stuck: Option[Address] = None
+    // this many builds fail, as one whose head moved does, before the builds succeed again
+    val failNext = new AtomicInteger(0)
     val builds = new AtomicInteger(0)
     val clockSecond: Long = 1_600_000_000L
     def inputs(head: Block): IO[Either[String, RoundInputs]] =
       IO(if syncing then Left(GeneratorTemplateSource.Syncing) else Right(RoundInputs(Nil, Nil)))
     def build(head: Block, inputs: RoundInputs, coinbase: Address, at: Timestamp): IO[Either[String, BuiltTemplate]] =
       if stuck.contains(coinbase) then IO.never
-      else if failing then IO.pure(Left("the head moved"))
+      else if failing || failNext.getAndUpdate(n => (n - 1).max(0)) > 0 then IO.pure(Left("the head moved"))
       else
         IO {
           val n = builds.incrementAndGet()
@@ -86,20 +93,45 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
       staleThreshold: Int = 7,
       maxCoinbases: Int = 64,
       pool: Option[Address] = Some(Pool),
-      measure: Int = 0
+      measure: Int = 0,
+      supersededJobs: Int = SupersededJobs,
+      best: Option[Block] = None
   ):
     val source = new CountingSource
+    // the node's best block, as the store has it
+    val bestBlock = new AtomicReference[Option[Block]](best)
+    // the next read of the pool coinbase throws: the actor fails
+    val crash = new AtomicBoolean(false)
+    // the build pools the incarnations made, in order
+    val pools = new ConcurrentLinkedQueue[ExecutorService]()
     val topic: ActorRef[Topic.Command[NewBlockImported]] =
       testKit.spawn(Topic[NewBlockImported](s"stratum-heads-${java.util.UUID.randomUUID()}"))
     val settings: Settings = Settings(
       staleThreshold = staleThreshold,
       recommitInterval = Recommit,
       ecip1099BlockNumber = 2_520_000L,
-      config = JobManagerConfig.Defaults.copy(maxCoinbases = maxCoinbases, measureCoinbases = measure)
+      config = JobManagerConfig.Defaults.copy(maxCoinbases = maxCoinbases, measureCoinbases = measure),
+      supersededJobs = supersededJobs
     )
     val manager: ActorRef[Command] =
       testKit.spawn(
-        JobManager(settings, source, () => pool, topic, None, () => None, new AtomicLong(0L), runtime)
+        JobManager(
+          settings,
+          _ => source,
+          () => if crash.getAndSet(false) then throw new IllegalStateException("a test's crash") else pool,
+          topic,
+          None,
+          () => bestBlock.get.map(_.number.value),
+          () => bestBlock.get,
+          new AtomicLong(0L),
+          runtime,
+          newPool = Some { () =>
+            val made = JobManager.buildPool(1)
+            pools.add(made)
+            made
+          },
+          restartBackoff = RestartBackoff
+        )
       )
 
     def watcher(coinbase: Address): TestProbe[JobEvent] =
@@ -155,7 +187,7 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     issued(pool).height shouldBe BigInt(201)
   }
 
-  it should "issue nothing for a block imported below the head" taggedAs UnitTest in {
+  it should "issue nothing for an import the importer does not mark as the head" taggedAs UnitTest in {
     val setup = new Setup()
     val pool = setup.watcher(Pool)
     setup.manager ! HeadImported(head(100), head = false)
@@ -309,6 +341,111 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     manualTime.timePasses(Recommit)
     issued(pool)
     pool.awaitAssert(setup.measurement shouldBe Measurement(1, 1, 0, 0, 1))
+  }
+
+  it should "build on the same head once, however often it is told of it" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    val job = issued(pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    pool.expectNoMessage(Quiet)
+    setup.source.builds.get shouldBe 1
+    setup.lookup(job.id) shouldBe Found(job)
+    setup.measurement.heads shouldBe 1L
+  }
+
+  it should "build on a reorganisation's head numbered below the last" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    issued(pool)
+    setup.manager ! HeadImported(head(99), head = true)
+    val job = issued(pool)
+    job.height shouldBe BigInt(100)
+    job.clean shouldBe true
+  }
+
+  it should "try a coinbase whose first build failed again at the next tick, on the same head" taggedAs UnitTest in {
+    val setup = new Setup()
+    setup.source.failNext.set(1)
+    val pool = setup.watcher(Pool)
+    val block = head(100)
+    setup.manager ! HeadImported(block, head = true)
+    pool.expectNoMessage(Quiet)
+    manualTime.timePasses(Recommit)
+    val job = issued(pool)
+    job.clean shouldBe true
+    job.parentHash shouldBe block.hash
+    job.id.generation shouldBe 1L
+    // counted once as a failed first build, and not again for the try that built it
+    pool.awaitAssert(setup.measurement shouldBe Measurement(1, 0, 1, 0, 0))
+  }
+
+  it should "keep a coinbase's latest job on a head and at most supersededJobs before it" taggedAs UnitTest in {
+    val setup = new Setup(supersededJobs = 2)
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    val jobs = issued(pool) +: (1 to 3).map { _ =>
+      setup.manager ! TxArrived
+      manualTime.timePasses(Recommit)
+      issued(pool)
+    }
+    jobs.map(_.id).distinct.size shouldBe 4
+    setup.lookup(jobs(0).id) shouldBe Stale
+    jobs.drop(1).foreach(job => setup.lookup(job.id) shouldBe Found(job))
+  }
+
+  it should "take the best block as the head at a tick where no event told it of that block" taggedAs UnitTest in {
+    val setup = new Setup(best = Some(head(100)))
+    val pool = setup.watcher(Pool)
+    issued(pool).height shouldBe BigInt(101)
+    // a head published before the subscription took: no event comes for it
+    setup.bestBlock.set(Some(head(101)))
+    manualTime.timePasses(Recommit)
+    val job = issued(pool)
+    job.height shouldBe BigInt(102)
+    job.clean shouldBe true
+  }
+
+  it should "shut its build pool down when it stops" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    issued(pool)
+    testKit.stop(setup.manager)
+    setup.pools.size shouldBe 1
+    pool.awaitAssert(setup.pools.peek().isShutdown shouldBe true)
+  }
+
+  it should "restart after a failure, with its watchers, its registry, a new pool and ids never issued before" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    val before = issued(pool)
+
+    setup.crash.set(true)
+    setup.manager ! HeadImported(head(101), head = true)
+    pool.awaitAssert(setup.pools.peek().isShutdown shouldBe true)
+    // the backoff runs on the manual clock; it is scheduled as the failure is handled, so the clock moves until it ran
+    pool.awaitAssert {
+      manualTime.timePasses(RestartBackoff * 2)
+      setup.pools.size shouldBe 2
+    }
+
+    // subscribed again, once
+    val stats = testKit.createTestProbe[Topic.TopicStats]()
+    stats.awaitAssert {
+      setup.topic ! Topic.GetTopicStats(stats.ref)
+      stats.receiveMessage().localSubscriberCount shouldBe 1
+    }
+    // the watcher is still served, without watching again, and the new job's id is new
+    setup.topic ! Topic.Publish(NewBlockImported(head(102)))
+    val after = issued(pool)
+    after.height shouldBe BigInt(103)
+    after.id.generation should be > before.id.generation
+    // a share for the job issued before the failure is still judged against it
+    setup.lookup(before.id) shouldBe Found(before)
   }
 
   "The measurement's coinbases" should "be the same on every run, distinct, and none the zero address or a precompile" taggedAs UnitTest in {

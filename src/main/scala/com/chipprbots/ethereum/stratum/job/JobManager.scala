@@ -1,12 +1,15 @@
 package com.chipprbots.ethereum.stratum.job
 
 import java.time.Instant
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 import org.apache.pekko.actor.typed.ActorRef
 import org.apache.pekko.actor.typed.Behavior
 import org.apache.pekko.actor.typed.PostStop
+import org.apache.pekko.actor.typed.PreRestart
+import org.apache.pekko.actor.typed.SupervisorStrategy
 import org.apache.pekko.actor.typed.pubsub.Topic
 import org.apache.pekko.actor.typed.scaladsl.ActorContext
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
@@ -20,12 +23,13 @@ import scala.collection.mutable.ArrayBuffer
 import scala.collection.mutable.HashMap
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.*
 import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
 
 import org.slf4j.LoggerFactory
+import org.slf4j.event.Level
 
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Address
@@ -41,24 +45,33 @@ import com.chipprbots.ethereum.stratum.StratumMetrics
   *
   *   - **Push.** Each new head the importer publishes on `blockTopic` (`NewBlockImported(head = true)`) begins a round:
   *     the pool's transactions and the ommers are read once (nothing while the node is syncing, B-649), and a template
-  *     is built for the pool coinbase and for each coinbase watched. A head imported below the head is ignored.
+  *     is built for the pool coinbase and for each coinbase watched. An import the importer does not mark as the head
+  *     (`head = false`) is ignored; a `head = true` block numbered below the last head is a reorganisation's new head
+  *     and is built on like any other. The same head told twice is built on once. Each recommit tick also reads the
+  *     best block, and one the actor was not told of (a head published before its subscription took) becomes the head.
   *   - **Recommit.** Every `recommitInterval` (`mining.recommit-interval`, not under 1 s), a head whose templates are
   *     built and whose pool has announced a transaction since its round began gets a new round; its jobs are not clean.
-  *     Core-geth's `newWorkLoop` recommit.
+  *     Core-geth's `newWorkLoop` recommit. A head whose round read nothing (the node was syncing), or a coinbase whose
+  *     build failed and has no job on the head, is tried again at the next tick.
   *   - **One timestamp a head.** Every template on a head has the timestamp the clock gave when the head came (raised
   *     past the parent's by the generator, B-671), so every coinbase's job and every recommit has the same difficulty:
   *     core-geth's `newWorkLoop` `timestamp`, as `PoWPendingSource` keeps it (B-681).
   *   - **Registry.** Every job issued is kept by its [[JobId]] until it can no longer be taken: core-geth's rule, and
   *     `eth_submitWork`'s, that work on block `n` is stale once `n + staleThreshold <= current work number` (the head +
-  *     1). It is the pool's own (R-02): the generator's prepared work is not read or written.
+  *     1). It is the pool's own (R-02): the generator's prepared work is not read or written. Within a head, each
+  *     coinbase keeps its latest job and at most `supersededJobs` before it ([[SupersededJobs]]), so a head that stands
+  *     long under recommits does not grow the registry without bound.
   *   - **Cap.** At most `maxCoinbases` distinct solo coinbases are served on one head ([[TemplateCache]]); a watch of
   *     one more is refused with [[Refused]].
   *
   * Builds run off the actor ([[TemplateSource]]); their results come back as commands (P10). A build begun for a head
   * the actor has left is cancelled if it has not started, and its result is dropped if it has.
   *
-  * The ids are made from `generations`, which the caller holds: an actor started again on the same counter never issues
-  * an id again.
+  * The actor is supervised: a failure restarts it with backoff, logged at ERROR. The ids are made from `generations`,
+  * which the caller holds, so an actor started again never issues an id again; the registry and who watches which
+  * coinbase are kept across a restart too, so a share for a job issued before it is still judged, and a watcher still
+  * gets its jobs. The round and the build pool are the incarnation's own: a restart cancels the builds, shuts the pool
+  * down, makes a new one and begins on the best block.
   */
 object JobManager:
 
@@ -123,8 +136,14 @@ object JobManager:
       staleThreshold: Int,
       recommitInterval: FiniteDuration,
       ecip1099BlockNumber: Long,
-      config: JobManagerConfig
+      config: JobManagerConfig,
+      supersededJobs: Int = SupersededJobs
   )
+
+  /** How many jobs before its latest a coinbase keeps on one head (spec 031 data-model § Job). At ETC's 13 s blocks and
+    * a recommit of 2 s or more, a head is built about six times; a miner on a job eight recommits old is far behind.
+    */
+  val SupersededJobs: Int = 8
 
   /** The synthetic solo coinbases of the measurement (T025): `kec256("fukuii stratum measurement <i>")`'s last 20
     * bytes, so none is the zero address or a precompile, and the same on every run.
@@ -133,13 +152,21 @@ object JobManager:
     (1 to n).map(i => Address(kec256(s"fukuii stratum measurement $i".getBytes("UTF-8")).takeRight(Address.Length)))
 
   // scalastyle:off parameter.number
-  /** @param poolCoinbase
+  /** @param newSource
+    *   the templates' source, given the build pool of the incarnation
+    * @param poolCoinbase
     *   the coinbase of the pool's own template, built on every head: the node's etherbase where an operator set one
     *   (none: no pool template, as `eth_getWork` gives no work without one, B-648)
-    * @param initialHead
-    *   the head when the actor starts, which begins the first round
+    * @param bestBlockNumber
+    *   the node's best block number, read at each recommit tick: cheap, so the block is read only where it moved
+    * @param bestBlock
+    *   the node's best block: the first head of each incarnation, and a head the actor was not told of
     * @param generations
     *   the source of the head generations, kept across restarts of the actor
+    * @param newPool
+    *   makes the build pool of an incarnation, which shuts it down when it stops or restarts
+    * @param restartBackoff
+    *   the least wait before a failed actor starts again
     * @param nanoTime
     *   the clock of the latencies
     * @param now
@@ -147,49 +174,81 @@ object JobManager:
     */
   def apply(
       settings: Settings,
-      source: TemplateSource,
+      newSource: ExecutionContext => TemplateSource,
       poolCoinbase: () => Option[Address],
       blockTopic: ActorRef[Topic.Command[NewBlockImported]],
       pendingTxTopic: Option[ActorRef[Topic.Command[NewPendingTransaction]]],
-      initialHead: () => Option[Block],
+      bestBlockNumber: () => Option[BigInt],
+      bestBlock: () => Option[Block],
       generations: AtomicLong,
       runtime: IORuntime,
       nanoTime: () => Long = () => System.nanoTime(),
-      now: () => Instant = () => Instant.now()
+      now: () => Instant = () => Instant.now(),
+      newPool: Option[() => ExecutorService] = None,
+      restartBackoff: FiniteDuration = 1.second
   ): Behavior[Command] =
-    Behaviors.setup { ctx =>
-      Behaviors.withTimers { timers =>
-        new JobManager(
-          ctx,
-          timers,
-          settings,
-          source,
-          poolCoinbase,
-          blockTopic,
-          pendingTxTopic,
-          generations,
-          runtime,
-          nanoTime,
-          now
-        ).start(initialHead())
-      }
+    val makePool = newPool.getOrElse(() => buildPool(settings.config.buildParallelism))
+    Behaviors.setup[Command] { _ =>
+      // made once a spawn, kept across its restarts
+      val kept = new Kept
+      Behaviors
+        .supervise(Behaviors.setup[Command] { ctx =>
+          val pool = makePool()
+          val source = newSource(ExecutionContext.fromExecutorService(pool))
+          Behaviors.withTimers { timers =>
+            new JobManager(
+              ctx,
+              timers,
+              settings,
+              source,
+              pool,
+              poolCoinbase,
+              blockTopic,
+              pendingTxTopic,
+              bestBlockNumber,
+              bestBlock,
+              generations,
+              kept,
+              runtime,
+              nanoTime,
+              now
+            ).start()
+          }
+        })
+        .onFailure[Exception](
+          SupervisorStrategy
+            .restartWithBackoff(restartBackoff, 30.seconds, 0.2)
+            .withLoggingEnabled(true)
+            .withLogLevel(Level.ERROR)
+        )
     }
+
+  /** What a restart keeps: who watches which coinbase, the jobs issued and not yet stale, and the first generation the
+    * spawn issued under. Touched by one incarnation at a time, on its thread.
+    */
+  final private[job] class Kept:
+    // the coinbases watched, with who watches each, in the order they came
+    val watchers: mutable.LinkedHashMap[Address, Set[ActorRef[JobEvent]]] =
+      mutable.LinkedHashMap.empty[Address, Set[ActorRef[JobEvent]]]
+    // the jobs issued and not yet stale, by id (R-02)
+    val registry: mutable.HashMap[JobId, Job] = mutable.HashMap.empty[JobId, Job]
+    // the first generation issued under: an id below it, or above the current one, was never issued here
+    var firstGeneration: Option[Long] = None
 
   private val RecommitKey = "recommit"
 
   /** The fixed pool the templates are built on: `threads` daemon threads, apart from the compute pool block import
-    * shares (B-660) and from the blocking pool, so that no number of coinbases builds more than `threads` at once.
+    * shares (B-660) and from the blocking pool, so that no number of coinbases builds more than `threads` at once. The
+    * incarnation that makes it shuts it down (loom W1).
     */
-  def buildContext(threads: Int): ExecutionContext =
+  def buildPool(threads: Int): ExecutorService =
     val counter = new AtomicLong(0L)
-    ExecutionContext.fromExecutorService(
-      Executors.newFixedThreadPool(
-        threads,
-        (task: Runnable) =>
-          val thread = new Thread(task, s"stratum-template-build-${counter.incrementAndGet()}")
-          thread.setDaemon(true)
-          thread
-      )
+    Executors.newFixedThreadPool(
+      threads,
+      (task: Runnable) =>
+        val thread = new Thread(task, s"stratum-template-build-${counter.incrementAndGet()}")
+        thread.setDaemon(true)
+        thread
     )
 
 /** The behaviour of [[JobManager]]; its state is touched on the actor's thread only. */
@@ -198,10 +257,14 @@ final private class JobManager(
     timers: TimerScheduler[JobManager.Command],
     settings: JobManager.Settings,
     source: TemplateSource,
+    pool: ExecutorService,
     poolCoinbase: () => Option[Address],
     blockTopic: ActorRef[Topic.Command[NewBlockImported]],
     pendingTxTopic: Option[ActorRef[Topic.Command[NewPendingTransaction]]],
+    bestBlockNumber: () => Option[BigInt],
+    bestBlock: () => Option[Block],
     generations: AtomicLong,
+    kept: JobManager.Kept,
     runtime: IORuntime,
     nanoTime: () => Long,
     now: () => Instant
@@ -214,13 +277,13 @@ final private class JobManager(
   private val config = settings.config
   private val cache = new TemplateCache(config.maxCoinbases)
 
-  // the jobs issued and not yet stale, by id (R-02)
-  private val registry = mutable.HashMap.empty[JobId, Job]
-  // the first generation this actor issued under: an id below it, or above the current one, was never issued here
-  private var firstGeneration: Option[Long] = None
+  private val registry = kept.registry
+  private val watchers = kept.watchers
 
-  // the coinbases watched, with who watches each, in the order they came
-  private val watchers = mutable.LinkedHashMap.empty[Address, Set[ActorRef[JobEvent]]]
+  // the adapters subscribed to the topics, let go when this incarnation ends
+  private var subscriptions: List[() => Unit] = Nil
+  // the synthetic coinbases' watcher, a child: it ends with the incarnation
+  private var measurementSink: Option[ActorRef[JobEvent]] = None
 
   // the pool's announcements seen: a count that only grows (core-geth's `newTxs`)
   private var txSeq: Long = 0L
@@ -243,7 +306,11 @@ final private class JobManager(
     // the round's inputs are being read
     var reading: Boolean = false
     var mark: Long = 0L
+    // the round under way was begun for new transactions: it builds again the coinbases that have a template
+    var refresh: Boolean = false
     var counter: Long = 0L
+    // each coinbase's jobs on this head, oldest first: its latest and at most `supersededJobs` before it
+    val issued: HashMap[Address, mutable.Queue[JobId]] = mutable.HashMap.empty[Address, mutable.Queue[JobId]]
     // the builds under way, by coinbase, each with its cancellation
     val inFlight: HashMap[Address, () => Future[Unit]] = mutable.HashMap.empty[Address, () => Future[Unit]]
     // the measurement of the head's first jobs: built, failed, the first's and the last's latency, build times
@@ -252,16 +319,24 @@ final private class JobManager(
     var firstJobNanos: Option[Long] = None
     var lastJobNanos: Long = 0L
     val buildNanos: ArrayBuffer[Long] = mutable.ArrayBuffer.empty[Long]
-    // the first builds begun on the head, one a coinbase
+    // the first builds begun on the head, one a coinbase however often it is tried
     var firstBuilds: Int = 0
+    val firstBuilt: mutable.Set[Address] = mutable.Set.empty[Address]
+    // the coinbases whose first build failed: their clean job's latency waited for a tick, and is not counted
+    val retried: mutable.Set[Address] = mutable.Set.empty[Address]
     // the head's first round was refused (the node was syncing): its jobs wait for a recommit tick
     var deferred: Boolean = false
     var reported: Boolean = false
 
-  def start(initial: Option[Block]): Behavior[Command] =
-    blockTopic ! Topic.Subscribe(ctx.messageAdapter[NewBlockImported](e => HeadImported(e.block, e.head)))
+  def start(): Behavior[Command] =
+    val headAdapter = ctx.messageAdapter[NewBlockImported](e => HeadImported(e.block, e.head))
+    blockTopic ! Topic.Subscribe(headAdapter)
     val txAdapter = ctx.messageAdapter[NewPendingTransaction](_ => TxArrived)
     pendingTxTopic.foreach(_ ! Topic.Subscribe(txAdapter))
+    subscriptions = (() => blockTopic ! Topic.Unsubscribe(headAdapter)) ::
+      pendingTxTopic.toList.map(topic => () => topic ! Topic.Unsubscribe(txAdapter))
+    // the watchers an earlier incarnation was told of are watched again
+    watchers.values.flatten.toList.distinct.foreach(ref => ctx.watchWith(ref, WatcherGone(ref)))
     timers.startTimerWithFixedDelay(RecommitKey, RecommitTick, settings.recommitInterval)
     StratumMetrics.soloCoinbases(0, config.maxCoinbases)
     if config.measuring then
@@ -273,6 +348,7 @@ final private class JobManager(
           config.maxCoinbases
         )
       val sink = ctx.spawn(Behaviors.ignore[JobEvent], "measurement-coinbases")
+      measurementSink = Some(sink)
       coinbases.foreach(coinbase => ctx.self ! Watch(coinbase, sink))
       log.info(
         "Stratum measurement on: {} synthetic solo coinbases, build parallelism {}, a report every {} heads",
@@ -280,14 +356,15 @@ final private class JobManager(
         config.buildParallelism,
         config.reportEveryHeads
       )
-    initial.foreach(block => ctx.self ! HeadImported(block, head = true))
+    // the subscription takes asynchronously: a head published before it does is caught by the recommit tick's read
+    bestBlock().foreach(block => ctx.self ! HeadImported(block, head = true))
     running
 
   private def running: Behavior[Command] =
     Behaviors
       .receiveMessage[Command] {
         case HeadImported(block, true) =>
-          newHead(block)
+          if !head.exists(_.block.hash == block.hash) then newHead(block)
           Behaviors.same
         case HeadImported(_, false) =>
           Behaviors.same
@@ -295,7 +372,9 @@ final private class JobManager(
           txSeq += 1
           Behaviors.same
         case RecommitTick =>
-          recommit()
+          missedHead() match
+            case Some(best) => newHead(best)
+            case None       => recommit()
           Behaviors.same
         case InputsReady(generation, round, mark, result) =>
           inputsReady(generation, round, mark, result)
@@ -319,10 +398,31 @@ final private class JobManager(
           replyTo ! measured
           Behaviors.same
       }
-      .receiveSignal { case (_, PostStop) =>
-        head.foreach(cancelBuilds)
-        Behaviors.same
+      .receiveSignal {
+        case (_, PostStop) =>
+          stopped()
+          Behaviors.same
+        case (_, PreRestart) =>
+          stopped()
+          Behaviors.same
       }
+
+  // this incarnation ends: its builds are cancelled, its subscriptions let go, its child's watches dropped and its pool
+  // shut down (a build already running ends on it; its result goes nowhere)
+  private def stopped(): Unit =
+    head.foreach(cancelBuilds)
+    subscriptions.foreach(unsubscribe => unsubscribe())
+    subscriptions = Nil
+    measurementSink.foreach(sink => watchers.keys.toList.foreach(coinbase => forget(coinbase, sink)))
+    measurementSink = None
+    pool.shutdown()
+
+  // the best block, where it is not the head and the actor was not told of it
+  private def missedHead(): Option[Block] =
+    bestBlockNumber()
+      .filterNot(number => head.exists(_.block.number.value == number))
+      .flatMap(_ => bestBlock())
+      .filterNot(best => head.exists(_.block.hash == best.hash))
 
   // ── heads and rounds ──────────────────────────────────────────────────────
 
@@ -330,7 +430,7 @@ final private class JobManager(
     head.foreach(state => overtaken(state, block))
     head.foreach(cancelBuilds)
     val generation = generations.incrementAndGet()
-    if firstGeneration.isEmpty then firstGeneration = Some(generation)
+    if kept.firstGeneration.isEmpty then kept.firstGeneration = Some(generation)
     val state = new HeadState(generation, block, nanoTime(), Timestamp(source.clockSecond))
     head = Some(state)
     cache.reset(block.hash)
@@ -356,13 +456,11 @@ final private class JobManager(
         case Success(Right(inputs)) =>
           state.inputs = Some(inputs)
           state.mark = mark
-          // a recommit builds again every coinbase that has a template on the head
-          cache.coinbases.filter(cache.rebuild).foreach(coinbase => startBuild(state, coinbase))
+          // a recommit for new transactions builds again every coinbase that has a template on the head
+          if state.refresh then cache.coinbases.filter(cache.rebuild).foreach(coinbase => startBuild(state, coinbase))
           // and the pool coinbase and every coinbase watched that has none yet (a list: a refusal at the cap takes the
           // coinbase out of the watched)
-          (poolCoinbase().toList ++ watchers.keys.toList).distinct
-            .filter(coinbase => cache.latest(coinbase).isEmpty)
-            .foreach(request(state, _))
+          unbuilt.foreach(request(state, _))
         case Success(Left(why)) =>
           if state.cleanJobs == 0 && !state.deferred then
             state.deferred = true
@@ -385,13 +483,15 @@ final private class JobManager(
         val refused = watchers.getOrElse(coinbase, Set.empty)
         watchers.remove(coinbase)
         refused.foreach(_ ! Refused(coinbase, reason))
+        // a refused watcher that watches nothing else is no longer watched
+        refused.filterNot(ref => watchers.values.exists(_.contains(ref))).foreach(ref => ctx.unwatch(ref))
         log.info("Stratum coinbase {} refused on block {}: {}", coinbase, state.block.number, reason)
 
   private def startBuild(state: HeadState, coinbase: Address): Unit =
     state.inputs match
       case None => cache.failed(coinbase) // read again with the next round's inputs
       case Some(inputs) =>
-        if cache.firstFor(coinbase) then state.firstBuilds += 1
+        if cache.firstFor(coinbase) && state.firstBuilt.add(coinbase) then state.firstBuilds += 1
         val generation = state.generation
         val cancel = run(source.build(state.block, inputs, coinbase, state.timestamp))(result =>
           BuildDone(generation, coinbase, result)
@@ -418,32 +518,45 @@ final private class JobManager(
               clean
             )
           registry.update(job.id, job)
+          remember(state, coinbase, job.id)
           cache.built(coinbase, job)
           StratumMetrics.jobIssued(clean)
           watchers.getOrElse(coinbase, Set.empty).foreach(_ ! JobIssued(job))
-          if clean then cleanJobMeasured(state, buildNanos)
+          if clean then cleanJobMeasured(state, coinbase, buildNanos)
         case Success(Left(why)) =>
-          if cache.firstFor(coinbase) then state.failures += 1
+          firstBuildFailed(state, coinbase)
           cache.failed(coinbase)
           log.debug("No stratum template for {} on block {}: {}", coinbase, state.block.number, why)
         case Failure(fault) =>
-          if cache.firstFor(coinbase) then state.failures += 1
+          firstBuildFailed(state, coinbase)
           cache.failed(coinbase)
           log.warn(s"The stratum template for $coinbase on block ${state.block.number} failed", fault)
       if state.inFlight.isEmpty then headSettled(state)
     }
 
+  // a first build that failed is counted once for the head, however often the coinbase is tried again
+  private def firstBuildFailed(state: HeadState, coinbase: Address): Unit =
+    if cache.firstFor(coinbase) && state.retried.add(coinbase) then state.failures += 1
+
   // core-geth's recommit: a head whose templates are built and whose pool announced a transaction since its round
-  // began is built again. A head whose round read no inputs (the node was syncing as it came, or the read failed) is
-  // tried again, so that a node that has caught up does not wait for the next block for its first jobs.
+  // began is built again. A head whose round read no inputs (the node was syncing as it came, or the read failed), or
+  // that has a coinbase with no job (its build failed), is tried again, so that a node that has caught up, or a build
+  // that failed once, does not wait for the next block for its first jobs.
   private def recommit(): Unit =
     head.foreach { state =>
       val idle = !state.reading && state.inFlight.isEmpty
       val newTransactions = state.inputs.isDefined && txSeq > state.mark && cache.coinbases.nonEmpty
-      if idle && (newTransactions || state.inputs.isEmpty) then
+      val unbuiltCoinbases = state.inputs.isDefined && unbuilt.nonEmpty
+      if idle && (newTransactions || state.inputs.isEmpty || unbuiltCoinbases) then
         state.round += 1
+        state.refresh = newTransactions
         beginRound(state)
     }
+
+  // the pool coinbase and every coinbase watched that has no job on the head yet (a list: a refusal at the cap takes
+  // the coinbase out of the watched)
+  private def unbuilt: List[Address] =
+    (poolCoinbase().toList ++ watchers.keys.toList).distinct.filter(coinbase => cache.latest(coinbase).isEmpty)
 
   private def cancelBuilds(state: HeadState): Unit =
     state.inFlight.values.foreach(cancel => cancel())
@@ -460,6 +573,13 @@ final private class JobManager(
 
   // ── the registry ──────────────────────────────────────────────────────────
 
+  // the coinbase's jobs on this head past its latest and `supersededJobs` before it are let go (data-model § Job):
+  // a share for one is answered stale
+  private def remember(state: HeadState, coinbase: Address, id: JobId): Unit =
+    val ids = state.issued.getOrElseUpdate(coinbase, mutable.Queue.empty[JobId])
+    ids.enqueue(id)
+    while ids.size > settings.supersededJobs + 1 do registry.remove(ids.dequeue())
+
   // core-geth's and `eth_submitWork`'s rule: work on block n is stale once n + staleThreshold <= the current work's
   // number; the current work's own number is never let go
   private def forgetStale(currentWorkNumber: BigInt): Unit =
@@ -471,7 +591,7 @@ final private class JobManager(
     registry.get(id) match
       case Some(job) => Found(job)
       case None =>
-        val issuedHere = firstGeneration.exists(first => id.generation >= first) &&
+        val issuedHere = kept.firstGeneration.exists(first => id.generation >= first) &&
           head.exists(state => id.generation <= state.generation)
         if issuedHere then Stale else Unknown
 
@@ -487,18 +607,22 @@ final private class JobManager(
         head.filter(_.inputs.isDefined).foreach(state => request(state, coinbase))
 
   private def unwatch(coinbase: Address, replyTo: ActorRef[JobEvent]): Unit =
+    forget(coinbase, replyTo)
+    if !watchers.values.exists(_.contains(replyTo)) then ctx.unwatch(replyTo)
+
+  private def forget(coinbase: Address, replyTo: ActorRef[JobEvent]): Unit =
     watchers.get(coinbase).foreach { set =>
       val left = set - replyTo
       if left.isEmpty then watchers.remove(coinbase) else watchers.update(coinbase, left)
     }
-    if !watchers.values.exists(_.contains(replyTo)) then ctx.unwatch(replyTo)
 
   // ── the measurement (T025) ────────────────────────────────────────────────
 
-  // a head's first job for a coinbase; its latency is not counted where the head waited for a tick (deferred)
-  private def cleanJobMeasured(state: HeadState, buildNanos: Long): Unit =
+  // a head's first job for a coinbase; its latency is not counted where the head, or the coinbase, waited for a tick
+  // (deferred, or its first build failed)
+  private def cleanJobMeasured(state: HeadState, coinbase: Address, buildNanos: Long): Unit =
     val latency = nanoTime() - state.arrivedAt
-    if !state.deferred then headToJob.record(latency)
+    if !state.deferred && !state.retried.contains(coinbase) then headToJob.record(latency)
     state.cleanJobs += 1
     state.firstJobNanos = state.firstJobNanos.orElse(Some(latency))
     state.lastJobNanos = latency

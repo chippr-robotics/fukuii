@@ -12,6 +12,7 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.unsafe.IORuntime
 
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
 import org.bouncycastle.util.encoders.Hex
@@ -73,7 +74,7 @@ class EthGetWorkUnchangedSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
 
   private def jobsOn(chain: StratumTestChain, parent: Block, run: Run): Seq[Job] =
     val sibling = TemplateSource.siblingGenerator(chain.nodeGenerator).fold(fail(_), identity)
-    val source = new GeneratorTemplateSource(
+    def source(buildContext: ExecutionContext): TemplateSource = new GeneratorTemplateSource(
       chain.blockchainReader,
       sibling,
       SyncingProbe.Never,
@@ -82,7 +83,7 @@ class EthGetWorkUnchangedSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       run.ommers,
       5.seconds,
       system.scheduler,
-      JobManager.buildContext(2),
+      buildContext,
       chain.blockchainConfig
     )
     val settings = JobManager.Settings(
@@ -98,6 +99,7 @@ class EthGetWorkUnchangedSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
         () => Some(Etherbase),
         testKit.spawn(Topic[NewBlockImported](s"stratum-unchanged-${java.util.UUID.randomUUID()}")),
         None,
+        () => Some(parent.number.value),
         () => Some(parent),
         new AtomicLong(0L),
         runtime

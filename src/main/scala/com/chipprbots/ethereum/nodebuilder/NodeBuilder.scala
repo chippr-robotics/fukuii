@@ -876,9 +876,9 @@ trait PendingSourceBuilder:
         )
 
 /** The stratum service's JobManager (spec 031 S2, B-771): dark. It runs only where `fukuii.mining.stratum.internal`
-  * turns it on ([[com.chipprbots.ethereum.stratum.job.JobManagerConfig]]); `StdNode` forces [[stratumJobManager]] only
-  * then, so a node without those keys makes none of it. It never touches the node's block generator, pending block or
-  * sync probe: `eth_getWork` and `eth_submitWork` answer as they do without it.
+  * turns it on ([[com.chipprbots.ethereum.stratum.job.JobManagerConfig]]); `StdNode` calls [[spawnStratumJobManager]]
+  * only then, so a node without those keys makes none of it. It never touches the node's block generator, pending block
+  * or sync probe: `eth_getWork` and `eth_submitWork` answer as they do without it.
   */
 trait StratumJobsBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
@@ -889,12 +889,17 @@ trait StratumJobsBuilder:
   lazy val stratumJobsConfig: Either[String, Option[com.chipprbots.ethereum.stratum.job.JobManagerConfig]] =
     com.chipprbots.ethereum.stratum.job.JobManagerConfig.from(instanceConfig.config)
 
-  /** Spawns the JobManager with `config`; Left where this node cannot run it (an ETH-family chain, a protocol other
-    * than plain PoW, FR-013).
+  /** Whether this node can run the JobManager: Left where it cannot (an ETH-family chain, a protocol other than plain
+    * PoW, FR-013, or a block generator other than the plain proof-of-work one), else its Ethash mining and the sibling
+    * generator its templates are built by. `StdNode` asks it before any listener binds.
     */
-  def spawnStratumJobManager(
-      config: com.chipprbots.ethereum.stratum.job.JobManagerConfig
-  ): Either[String, org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]] =
+  def stratumJobsRunnable: Either[
+    String,
+    (
+        com.chipprbots.ethereum.consensus.pow.PoWMining,
+        com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl
+    )
+  ] =
     import com.chipprbots.ethereum.consensus.mining.ifEthash
     import com.chipprbots.ethereum.stratum.job.*
     JobManagerConfig
@@ -905,44 +910,56 @@ trait StratumJobsBuilder:
           Left("stratum jobs need the Ethash mining protocol")
         )
       }
-      .flatMap { ethash =>
-        TemplateSource.siblingGenerator(ethash.blockGenerator).map { generator =>
-          val scheduler = classicSystem.toTyped.scheduler
-          val source = new GeneratorTemplateSource(
-            blockchainReader,
-            generator,
-            // its own probe: the node's keeps its answer for a second, which eth_getWork reads
-            com.chipprbots.ethereum.jsonrpc.SyncingProbe.fromController(syncController, scheduler),
-            pendingTransactionsManager,
-            txPoolConfig.getTransactionFromPoolTimeout,
-            ommersPool,
-            ethash.config.specific.ommerPoolQueryTimeout,
-            scheduler,
-            JobManager.buildContext(config.buildParallelism),
-            blockchainConfig
-          )
-          val settings = JobManager.Settings(
-            staleThreshold = ethash.config.generic.staleThreshold,
-            recommitInterval = com.chipprbots.ethereum.jsonrpc.PoWPendingSource
-              .recommitIntervalOf(ethash.config.generic.recommitInterval),
-            ecip1099BlockNumber = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong,
-            config = config
-          )
-          classicSystem.spawn(
-            JobManager(
-              settings,
-              source,
-              () => coinbaseProvider.workEtherbase,
-              blockTopic,
-              Some(pendingTxTopic),
-              () => blockchainReader.getBestBlock,
-              new java.util.concurrent.atomic.AtomicLong(0L),
-              IORuntime.global
-            ),
-            "stratum-job-manager"
-          )
-        }
-      }
+      .flatMap(ethash => TemplateSource.siblingGenerator(ethash.blockGenerator).map(generator => (ethash, generator)))
+
+  /** Spawns the JobManager with `config`, supervised (it restarts with backoff); Left where this node cannot run it
+    * ([[stratumJobsRunnable]]).
+    */
+  def spawnStratumJobManager(
+      config: com.chipprbots.ethereum.stratum.job.JobManagerConfig
+  ): Either[String, org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]] =
+    import com.chipprbots.ethereum.stratum.job.*
+    stratumJobsRunnable.map { case (ethash, generator) =>
+      val scheduler = classicSystem.toTyped.scheduler
+      // its own probe: the node's keeps its answer for a second, which eth_getWork reads
+      val syncing = com.chipprbots.ethereum.jsonrpc.SyncingProbe.fromController(syncController, scheduler)
+      def source(buildContext: scala.concurrent.ExecutionContext): TemplateSource =
+        new GeneratorTemplateSource(
+          blockchainReader,
+          generator,
+          syncing,
+          pendingTransactionsManager,
+          txPoolConfig.getTransactionFromPoolTimeout,
+          ommersPool,
+          ethash.config.specific.ommerPoolQueryTimeout,
+          scheduler,
+          buildContext,
+          blockchainConfig
+        )
+      val settings = JobManager.Settings(
+        staleThreshold = ethash.config.generic.staleThreshold,
+        recommitInterval = com.chipprbots.ethereum.jsonrpc.PoWPendingSource
+          .recommitIntervalOf(ethash.config.generic.recommitInterval),
+        ecip1099BlockNumber = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong,
+        config = config
+      )
+      classicSystem.spawn(
+        JobManager(
+          settings,
+          source,
+          () => coinbaseProvider.workEtherbase,
+          blockTopic,
+          Some(pendingTxTopic),
+          () => Some(blockchainReader.getBestBlockNumber),
+          () => blockchainReader.getBestBlock,
+          new java.util.concurrent.atomic.AtomicLong(0L),
+          // the cake's `ioRuntime` is on the discovery and port-forwarding builders, both `IORuntime.global`; the
+          // pending source passes the same
+          IORuntime.global
+        ),
+        "stratum-job-manager"
+      )
+    }
 
 trait FilterManagerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & StorageBuilder & KeyStoreBuilder & PendingTransactionsManagerBuilder &

@@ -7,6 +7,7 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.unsafe.IORuntime
 
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -105,7 +106,7 @@ class TemplateCacheSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike w
       testKit.spawn(noOmmers),
       5.seconds,
       system.scheduler,
-      JobManager.buildContext(2),
+      ExecutionContext.global,
       chain.blockchainConfig
     )
     // a transfer, and a creation that stores COINBASE: the state depends on the coinbase beyond its credits

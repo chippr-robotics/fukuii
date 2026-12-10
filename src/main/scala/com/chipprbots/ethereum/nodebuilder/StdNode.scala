@@ -490,17 +490,16 @@ abstract class BaseNode extends Node:
     }(())
     mining.startProtocol(this)
 
-  /** Spec 031 S2 (B-771): the stratum JobManager's hidden keys are in range, and where they turn it on, this chain may
-    * run it (Ethereum Classic proof of work only, FR-013). A node without the keys is not looked at further.
+  /** Spec 031 S2 (B-771): the stratum JobManager's hidden keys are in range, and where they turn it on, this node may
+    * run it (Ethereum Classic plain proof of work only, FR-013, with the plain proof-of-work block generator). A node
+    * without the keys is not looked at further: its mining is not built here.
     */
   private def checkStratumJobsAtStart(): Unit =
     stratumJobsConfig match
       case Left(message) => throw StdNode.startupRefusal(message)
       case Right(None)   => ()
       case Right(Some(_)) =>
-        com.chipprbots.ethereum.stratum.job.JobManagerConfig
-          .refusal(blockchainConfig.networkType, miningConfig.protocol)
-          .foreach(message => throw StdNode.startupRefusal(message))
+        stratumJobsRunnable.left.foreach(message => throw StdNode.startupRefusal(message))
 
   /** Spec 031 S2 (B-771): the stratum JobManager, dark. It starts only where `fukuii.mining.stratum.internal` turns it
     * on; its metrics object is made first, off any IO path (TL3), and only then, so a node without it exposes none.

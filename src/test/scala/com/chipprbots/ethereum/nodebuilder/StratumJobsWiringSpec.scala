@@ -45,11 +45,28 @@ class StratumJobsWiringSpec extends AnyFlatSpec with Matchers:
       val answer = Await.result(manager.ask[JobManager.LookupResult](JobManager.Lookup(JobId(1L, 1L), _)), 10.seconds)
       answer should (be(JobManager.Unknown).or(be(JobManager.Stale)))
     finally
-      val _ = node.classicSystem.terminate()
+      // the build pool is shut down as the actor stops (loom W1)
+      val _ = Await.result(node.classicSystem.terminate(), 30.seconds)
   }
 
   it should "be refused on an ETH-family chain" taggedAs UnitTest in {
     val (_, eth) = chains.toSeq.filter(_._2.networkType == NetworkType.ETH).minBy(_._1)
     val node = new NodeOn(eth)
-    node.spawnStratumJobManager(JobManagerConfig.Defaults).isLeft shouldBe true
+    try
+      node.stratumJobsRunnable.isLeft shouldBe true
+      node.spawnStratumJobManager(JobManagerConfig.Defaults).isLeft shouldBe true
+    finally
+      val _ = Await.result(node.classicSystem.terminate(), 30.seconds)
+  }
+
+  it should "be found runnable on Mordor before anything binds, with the plain proof-of-work generator's sibling" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val node = new NodeOn(chains("mordor"))
+    try
+      val (_, generator) = node.stratumJobsRunnable.fold(fail(_), identity)
+      generator should not be theSameInstanceAs(node.mining.blockGenerator)
+    finally
+      val _ = Await.result(node.classicSystem.terminate(), 30.seconds)
   }
