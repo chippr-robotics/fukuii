@@ -9,6 +9,8 @@ import com.typesafe.config.ConfigException
 
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.stratum.share.Vardiff
+import com.chipprbots.ethereum.stratum.share.VerificationMode
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** One stratum listener of `fukuii.mining.stratum.listeners` (spec 031 `contracts/config.md`).
@@ -27,9 +29,52 @@ final case class StratumListener(index: Int, interface: String, port: Int, diale
 /** Share difficulty, in expected hashes per share (research R-08): the unit of block difficulty, so a share target and
   * a block target compare directly.
   */
-final case class StratumDifficulty(initialEthproxy: BigInt, initialEs1: BigInt, min: BigInt, max: BigInt):
+final case class StratumDifficulty(
+    initialEthproxy: BigInt,
+    initialEs1: BigInt,
+    min: BigInt,
+    max: BigInt,
+    targetShareInterval: FiniteDuration = 5.seconds,
+    retargetShares: Int = 16,
+    retargetTime: FiniteDuration = 60.seconds
+):
   /** The EthProxy session's difficulty, within [min, max]. */
   def ethproxy: BigInt = initialEthproxy.max(min).min(max)
+
+  /** A session's vardiff (research R-10), never below `floor` (`min-share-difficulty`). */
+  def vardiff(floor: BigInt): Vardiff.Settings =
+    Vardiff.Settings(targetShareInterval, retargetShares, retargetTime, min, max, floor)
+
+/** `verification` beyond its `threads` and `queue` (spec 031 S4, research R-04, B-784).
+  *
+  * @param mode
+  *   `light` (the default: the epoch's light cache, no DAG held) or `full-dag`
+  * @param dagDir
+  *   where full-dag mode keeps its DAG files; None is `<datadir>/pool-dag`. Never the miner's `ethash-dir`, whose
+  *   manager deletes the files it does not use
+  * @param dagLookahead
+  *   blocks before an epoch boundary at which full-dag mode generates the next epoch's DAG
+  * @param dagRetryBackoff
+  *   the wait before a DAG whose generation failed is generated again, doubled at each failure in a row
+  */
+final case class StratumVerification(
+    mode: VerificationMode = VerificationMode.Light,
+    dagDir: Option[String] = None,
+    dagLookahead: Long = 1000L,
+    dagRetryBackoff: FiniteDuration = 1.minute
+):
+  /** The full-DAG directory, absolute: `dag-dir`, or `<datadir>/pool-dag`. Left where it is the miner's `ethash-dir`,
+    * whose `EthashDAGManager` deletes the DAG files there that it does not use (B-784).
+    */
+  def dagDirectory(datadir: String, minerEthashDir: String): Either[String, java.nio.file.Path] =
+    val dir = java.nio.file.Paths.get(dagDir.getOrElse(s"$datadir/pool-dag")).toAbsolutePath.normalize
+    val minerDir = java.nio.file.Paths.get(minerEthashDir).toAbsolutePath.normalize
+    Either.cond(
+      dir != minerDir,
+      dir,
+      s"${StratumConfig.Prefix}.verification.dag-dir ($dir) must not be the miner's ethash-dir: its DAG manager " +
+        "deletes the DAG files there that it does not use"
+    )
 
 /** `fukuii.mining.stratum` (spec 031 `contracts/config.md`), the keys this release reads.
   *
@@ -71,7 +116,8 @@ final case class StratumConfig(
     verificationQueue: Int,
     soloMaxCoinbases: Int,
     malformedLimit: Int,
-    invalidShareLimit: Int
+    invalidShareLimit: Int,
+    verification: StratumVerification = StratumVerification()
 )
 
 object StratumConfig:
@@ -137,9 +183,19 @@ object StratumConfig:
         initialEs1 <- read(block, "difficulty.initial-es1", d.difficulty.initialEs1)(big)
         min <- read(block, "difficulty.min", d.difficulty.min)(big)
         max <- read(block, "difficulty.max", d.difficulty.max)(big)
+        interval <- read(block, "difficulty.target-share-interval", d.difficulty.targetShareInterval)(duration)
+        retargetShares <- read(block, "difficulty.retarget-shares", d.difficulty.retargetShares)(_.getInt(_))
+        retargetTime <- read(block, "difficulty.retarget-time", d.difficulty.retargetTime)(duration)
         minShare <- read(block, "min-share-difficulty", d.minShareDifficulty)(big)
         threads <- read(block, "verification.threads", d.verificationThreads)(_.getInt(_))
         queue <- read(block, "verification.queue", d.verificationQueue)(_.getInt(_))
+        modeName <- read(block, "verification.mode", "light")(_.getString(_))
+        mode <- VerificationMode
+          .parse(modeName)
+          .toRight(s"$Prefix.verification.mode: '$modeName' is not a mode (light or full-dag)")
+        dagDir <- read[Option[String]](block, "verification.dag-dir", None)((c, k) => Some(c.getString(k).trim))
+        dagLookahead <- read(block, "verification.dag-lookahead", d.verification.dagLookahead)(_.getLong(_))
+        dagBackoff <- read(block, "verification.dag-retry-backoff", d.verification.dagRetryBackoff)(duration)
         coinbases <- read(block, "solo.max-coinbases", d.soloMaxCoinbases)(_.getInt(_))
         malformed <- read(block, "abuse.malformed-limit", d.malformedLimit)(_.getInt(_))
         invalidShares <- read(block, "abuse.invalid-share-limit", d.invalidShareLimit)(_.getInt(_))
@@ -153,13 +209,14 @@ object StratumConfig:
           firstRequest,
           maxLine,
           extranonce,
-          StratumDifficulty(initialEthproxy, initialEs1, min, max),
+          StratumDifficulty(initialEthproxy, initialEs1, min, max, interval, retargetShares, retargetTime),
           minShare,
           threads,
           queue,
           coinbases,
           malformed,
-          invalidShares
+          invalidShares,
+          StratumVerification(mode, dagDir, dagLookahead, dagBackoff)
         )
         _ <- bounds(config)
       yield config
@@ -190,6 +247,17 @@ object StratumConfig:
         s"$Prefix.verification.threads must be within 1 and 64",
       (c.verificationQueue >= 1 && c.verificationQueue <= 1000000) ->
         s"$Prefix.verification.queue must be within 1 and 1000000",
+      (d.targetShareInterval >= 100.millis && d.targetShareInterval <= 10.minutes) ->
+        s"$Prefix.difficulty.target-share-interval must be within 100ms and 10m",
+      (d.retargetShares >= 1 && d.retargetShares <= 10000) ->
+        s"$Prefix.difficulty.retarget-shares must be within 1 and 10000",
+      (d.retargetTime >= 1.second && d.retargetTime <= 1.hour) ->
+        s"$Prefix.difficulty.retarget-time must be within 1s and 1h",
+      c.verification.dagDir.forall(_.nonEmpty) -> s"$Prefix.verification.dag-dir must not be empty",
+      (c.verification.dagLookahead >= 0 && c.verification.dagLookahead <= 30000) ->
+        s"$Prefix.verification.dag-lookahead must be within 0 and 30000",
+      (c.verification.dagRetryBackoff >= 1.second && c.verification.dagRetryBackoff <= 1.hour) ->
+        s"$Prefix.verification.dag-retry-backoff must be within 1s and 1h",
       (c.soloMaxCoinbases >= 0 && c.soloMaxCoinbases <= 4096) ->
         s"$Prefix.solo.max-coinbases must be within 0 and 4096",
       (c.malformedLimit >= 1 && c.malformedLimit <= 1000) -> s"$Prefix.abuse.malformed-limit must be within 1 and 1000",
@@ -245,6 +313,8 @@ object StratumConfig:
   private def read[A](block: Config, key: String, default: A)(get: (Config, String) => A): Either[String, A] =
     if !block.hasPath(key) || block.getIsNull(key) then Right(default)
     else guard(s"$Prefix.$key")(get(block, key))
+
+  private def duration(c: Config, key: String): FiniteDuration = c.getDuration(key).toMillis.millis
 
   // an integer of any size, written as a number or a string: difficulty.max is above Int and may be above Long
   private def big(c: Config, key: String): BigInt =

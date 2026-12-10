@@ -21,7 +21,8 @@ import com.chipprbots.ethereum.consensus.pow.miners.EthashDagFile
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** Spec 031 S1 (T005): the shared full-DAG provider, current and next epoch.
+/** Spec 031 S1 (T005): the shared full-DAG provider, current and next epoch; S4 (B-784): lookup by (epoch, seed),
+  * hysteresis at the lookahead threshold, and a backoff before a failed generation is retried.
   *
   * A real DAG of a modern epoch is 3–4 GiB, so the DAGs here are tiny: `numItemsOf` gives each epoch a few hundred
   * items, and the light cache is a small synthetic one per seed. The file layout, naming, reuse check and generation
@@ -68,8 +69,11 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
   private class Fixture(
       val lookahead: Long = 1_000L,
       lightCache: (Long, ByteString) => Array[Int] = syntheticCache,
-      executorFor: Executor => Executor = identity
+      executorFor: Executor => Executor = identity,
+      releaseMargin: Long = -1L,
+      deleteFile: Path => Boolean = Files.deleteIfExists
   ):
+    val clock = new java.util.concurrent.atomic.AtomicLong(0L)
     val root: Path = Files.createTempDirectory("ethash-dataset-provider")
     roots += root
     val dagDir: Path = root.resolve("dags")
@@ -80,13 +84,19 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
       executorFor(executor),
       numItemsOf = _ => numItems,
       lightCache = lightCache,
-      segmentShift = 4
+      segmentShift = 4,
+      releaseMargin = releaseMargin,
+      retryBackoff = Backoff,
+      nanoTime = () => clock.get,
+      deleteFile = deleteFile
     )
     def files: Set[String] = if !Files.exists(dagDir) then Set.empty else namesIn(dagDir)
     def rootEntries: Set[String] = namesIn(root)
     def fileOf(block: Long, ecip1099: Long): String = EthashDagFile.fileName(EthashUtils.seed(block, ecip1099))
 
   private val noFork = Long.MaxValue
+
+  private val Backoff = scala.concurrent.duration.Duration(1, "minute")
 
   "EthashDatasetProvider" should "generate the current epoch's DAG in the background and serve it when ready" taggedAs (
     UnitTest,
@@ -235,6 +245,11 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
   private def assertRetriedAfterFailure(f: Fixture): Unit =
     f.provider.heldEpochs shouldBe empty // the failed epoch is not left "generating"
     f.files shouldBe empty // and no temporary file is left behind
+    // within the backoff, a head does not take it on again (B-784: not at every head)
+    f.provider.onHead(100L, noFork)
+    f.executor.pending shouldBe 0
+    f.provider.lookup(100L, noFork) shouldBe None
+    f.clock.addAndGet(Backoff.toNanos)
     f.provider.onHead(100L, noFork)
     f.executor.pending shouldBe 1
     f.executor.runAll()
@@ -307,16 +322,52 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     }
   }
 
-  it should "release the next epoch when the head steps back across the lookahead threshold, and take it on again" taggedAs (
+  it should "queue every other epoch when queueing one throws a VirtualMachineError, then rethrow it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val fatals = new AtomicInteger(1)
+    val f = new Fixture(
+      lookahead = 1_000L,
+      executorFor = inner =>
+        (r: Runnable) =>
+          if fatals.getAndDecrement() > 0 then throw new StackOverflowError("queueing failed")
+          inner.execute(r)
+    )
+    // near a boundary two epochs are launched: the first one's queueing fails fatally, the second is still queued
+    a[StackOverflowError] should be thrownBy f.provider.onHead(29_100L, noFork)
+    f.executor.pending shouldBe 1
+  }
+
+  it should "keep the next epoch across a reorg within the release margin (hysteresis), and keep generating it" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val f = new Fixture(lookahead = 1_000L)
+    f.provider.onHead(29_100L, noFork)
+    f.executor.pending shouldBe 2
+    // a reorg back across the lookahead line while the next DAG generates: 1,500 blocks out, within 1,000 + 1,000
+    f.provider.onHead(28_500L, noFork)
+    f.provider.heldEpochs shouldBe Vector((0L, false), (1L, false))
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+    // flipping across the line again changes nothing and generates nothing
+    f.provider.onHead(29_050L, noFork)
+    f.provider.onHead(28_900L, noFork)
+    f.executor.pending shouldBe 0
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
+  }
+
+  it should "release the next epoch when the head steps back past the release margin, and take it on again" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lookahead = 1_000L, releaseMargin = 500L)
     f.provider.onHead(29_500L, noFork)
     f.executor.runAll()
     f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
 
-    // a reorg to 28,000: far from the boundary again, so the next epoch goes (current behaviour; hysteresis is S4's)
+    // a reorg to 28,000: 2,000 blocks out, past lookahead + margin, so the next epoch goes
     f.provider.onHead(28_000L, noFork)
     f.executor.pending shouldBe 0
     f.provider.heldEpochs shouldBe Vector((0L, true))
@@ -327,6 +378,208 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     f.provider.onHead(29_600L, noFork)
     f.executor.runAll()
     f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+  }
+
+  it should "launch no generation of an epoch taken on again while its file is deleted, and launch it when the delete is done" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // prism's S4 review (W2/W3): the delete runs outside the lock, here blocked until the test lets it go
+    val inDelete = new java.util.concurrent.CountDownLatch(1)
+    val letGo = new java.util.concurrent.CountDownLatch(1)
+    val blocking = new java.util.concurrent.atomic.AtomicBoolean(true)
+    val f = new Fixture(
+      lookahead = 1_000L,
+      releaseMargin = 500L,
+      deleteFile = path =>
+        if blocking.get then
+          inDelete.countDown()
+          letGo.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        Files.deleteIfExists(path)
+    )
+    f.provider.onHead(29_500L, noFork)
+    f.executor.runAll()
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
+
+    // a reorg past lookahead + margin releases the next epoch; its delete blocks on another thread
+    val releasing = new Thread(() => f.provider.onHead(28_000L, noFork), "release-epoch-1")
+    releasing.start()
+    inDelete.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+
+    // back near the boundary mid-delete: the epoch is taken on, but its generation waits for the delete
+    f.provider.onHead(29_600L, noFork)
+    f.executor.pending shouldBe 0
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, false))
+
+    // the delete ends: the epoch is launched then, not at the next head
+    blocking.set(false)
+    letGo.countDown()
+    releasing.join(10_000L)
+    releasing.isAlive shouldBe false
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+    f.files shouldBe Set(f.fileOf(0L, noFork), f.fileOf(30_000L, noFork))
+  }
+
+  it should "let go of a path whose delete failed, a fatal error included, so the epoch is generated again" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val failure = new java.util.concurrent.atomic.AtomicReference[Throwable](null)
+    val f = new Fixture(
+      lookahead = 1_000L,
+      releaseMargin = 500L,
+      deleteFile = path =>
+        Option(failure.get) match
+          case Some(ex) => throw ex
+          case None     => Files.deleteIfExists(path)
+    )
+    f.provider.onHead(29_500L, noFork)
+    f.executor.runAll()
+
+    // a failed delete (Windows refuses a mapped file) is logged, and the path is free: taken on again, it is generated
+    failure.set(new java.io.IOException("file in use"))
+    f.provider.onHead(28_000L, noFork)
+    f.provider.onHead(29_600L, noFork)
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+
+    // a fatal error goes on up, but the path is let go all the same
+    failure.set(new StackOverflowError("deep"))
+    a[StackOverflowError] should be thrownBy f.provider.onHead(28_000L, noFork)
+    failure.set(null)
+    f.provider.onHead(29_600L, noFork)
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+  }
+
+  it should "delete every released file after a fatal error in the first delete, leaving no path claimed" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val fatalOnce = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val f = new Fixture(
+      lookahead = 1_000L,
+      deleteFile = path =>
+        if fatalOnce.getAndSet(false) then throw new StackOverflowError("deep")
+        Files.deleteIfExists(path)
+    )
+    f.provider.onHead(29_500L, noFork)
+    f.executor.runAll()
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
+
+    // a head far ahead releases both epochs at once; the first delete dies
+    fatalOnce.set(true)
+    a[StackOverflowError] should be thrownBy f.provider.onHead(100_000L, noFork)
+    f.executor.runAll()
+
+    // both paths were let go: taken on again, both epochs are generated
+    f.provider.onHead(29_600L, noFork)
+    f.executor.pending shouldBe 2
+    f.executor.runAll()
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
+  }
+
+  it should "look a DAG up by its epoch and seed, so a pre- and a post-ECIP-1099 epoch of one number differ" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val fork = 60_000L // epoch 1 at 30k (30,000..59,999), then epoch 1 at 60k (60,000..119,999)
+    val f = new Fixture(lookahead = 1_000L)
+    f.provider.onHead(59_500L, fork)
+    f.executor.runAll()
+    val before = EthashUtils.seed(59_999L, fork)
+    val after = EthashUtils.seed(60_000L, fork)
+    EthashUtils.epoch(59_999L, fork) shouldBe 1L
+    EthashUtils.epoch(60_000L, fork) shouldBe 1L
+    before should not be after
+    f.provider.lookup(1L, before).map(_.seed) shouldBe Some(before)
+    f.provider.lookup(1L, after).map(_.seed) shouldBe Some(after)
+    f.provider.lookup(2L, after) shouldBe None
+  }
+
+  it should "double the backoff at each failure in a row, and clear it after a success" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lightCache = failingFirst(2, () => new IllegalStateException("cache build fails")))
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll() // failure 1: wait 1 min
+    f.clock.addAndGet(Backoff.toNanos)
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll() // failure 2: wait 2 min
+    f.clock.addAndGet(Backoff.toNanos)
+    f.provider.onHead(100L, noFork)
+    f.executor.pending shouldBe 0
+    f.clock.addAndGet(Backoff.toNanos)
+    f.provider.onHead(100L, noFork)
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(100L, noFork).map(_.epoch) shouldBe Some(0L)
+  }
+
+  it should "drop the backoff of an epoch it releases, so the epoch taken on again later is generated at once" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lightCache = failingFirst(1, () => new IllegalStateException("cache build fails")))
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll() // epoch 0 fails: a minute of backoff
+    f.provider.onHead(30_100L, noFork) // epoch 1; epoch 0 is released, and its backoff with it
+    f.executor.runAll()
+    f.provider.onHead(100L, noFork) // a reorg back into epoch 0, with no time passed
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(100L, noFork).map(_.epoch) shouldBe Some(0L)
+  }
+
+  it should "leave no file behind when its generation is interrupted (a shutdownNow mid-generation), and generate the DAG next time" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // B-784 #5: shutdownNow interrupts the generating thread; the file channel closes on the interrupt
+    val interrupting = new java.util.concurrent.atomic.AtomicBoolean(true)
+    val f = new Fixture(executorFor =
+      inner =>
+        (r: Runnable) =>
+          inner.execute { () =>
+            if interrupting.get then Thread.currentThread.interrupt()
+            try r.run()
+            finally Thread.interrupted(): Unit
+          }
+    )
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll()
+    f.provider.lookup(100L, noFork) shouldBe None
+    f.files shouldBe empty // no half-written tmp file, and nothing at the DAG's path
+    interrupting.set(false)
+    f.clock.addAndGet(Backoff.toNanos)
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll()
+    val ds = f.provider.lookup(100L, noFork).get
+    val cache = syntheticCache(0L, ds.seed)
+    (0 until numItems).foreach(i => ds.dag.item(i) shouldEqual EthashUtils.calcDatasetItem(cache, i))
+  }
+
+  it should "remove a dead process's half-written tmp file on the next start, and generate the DAG" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // B-784 #5: a crash (or a kill) mid-generation leaves `<file>.<pid>.<n>.tmp`; the DAG's own path is never written
+    // until the atomic rename, so only the tmp file can be half-written
+    val f = new Fixture()
+    Files.createDirectories(f.dagDir)
+    val name = f.fileOf(100L, noFork)
+    val halfWritten = f.dagDir.resolve(s"$name.${Long.MaxValue}.3.tmp")
+    Files.write(halfWritten, EthashDagFile.Magic.toArray ++ Array.fill[Byte](100)(7))
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll()
+    Files.exists(halfWritten) shouldBe false
+    f.files shouldBe Set(name)
+    Files.size(f.dagDir.resolve(name)) shouldBe EthashDagFile.expectedFileSize(numItems)
   }
 
   "EthashDagFile.generate" should "write through a temporary file of its own, leaving another live writer's alone" taggedAs (

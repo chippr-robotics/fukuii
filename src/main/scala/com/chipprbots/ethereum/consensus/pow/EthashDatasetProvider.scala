@@ -6,6 +6,7 @@ import java.util.concurrent.Executor
 
 import org.apache.pekko.util.ByteString
 
+import scala.concurrent.duration.*
 import scala.util.Failure
 import scala.util.Success
 import scala.util.control.NonFatal
@@ -39,6 +40,13 @@ final case class EthashDataset(epoch: Long, seed: ByteString, dag: MappedDag, da
   * deleted, and never while another held epoch uses that path. A DAG released while it is generated is deleted when the
   * generation ends.
   *
+  * '''Hysteresis (B-784).''' The next epoch, once taken on, is kept while the head is within `lookahead +
+  * releaseMargin` blocks of the boundary, so a reorg that moves the head back and forth across the `lookahead` line
+  * does not release a DAG being generated and take it on again.
+  *
+  * '''Retry backoff (B-784).''' A generation that fails is not taken on again at every head: the epoch waits
+  * `retryBackoff`, doubled at each further failure up to [[EthashDatasetProvider.MaxBackoffDoublings]] doublings.
+  *
   * [[onHead]] drives the rotation; [[lookup]] is non-blocking and serves only a DAG that is ready, so a caller falls
   * back to the light cache meanwhile. Both are safe from any thread.
   *
@@ -52,6 +60,15 @@ final case class EthashDataset(epoch: Long, seed: ByteString, dag: MappedDag, da
   *   where a DAG is generated (several minutes and one core for a modern epoch); never the import or sync pools
   * @param numItemsOf
   *   items in an epoch's DAG: `EthashUtils.dagSize(epoch) / 64`; tests give tiny DAGs
+  * @param releaseMargin
+  *   blocks past `lookahead` within which a next epoch already taken on is kept (B-784 hysteresis); by default
+  *   `lookahead`
+  * @param retryBackoff
+  *   how long an epoch whose generation failed waits before it is generated again (B-784)
+  * @param nanoTime
+  *   the clock of the retry backoff
+  * @param deleteFile
+  *   deletes a released DAG file, `true` if it was there; tests block or fail it
   * @param lightCache
   *   an epoch's light cache, from which the DAG is generated and a found file checked: by default the one the seal
   *   validator shares ([[EthashCacheProvider.shared]]), so a cache is not built twice
@@ -63,15 +80,25 @@ final class EthashDatasetProvider(
     numItemsOf: Long => Int = epoch => (EthashUtils.dagSize(epoch) / EthashUtils.HASH_BYTES).toInt,
     lightCache: (Long, ByteString) => Array[Int] = (epoch, seed) =>
       EthashCacheProvider.shared.forEpoch(epoch, seed).cache,
-    segmentShift: Int = EthashDagFile.DefaultSegmentShift
+    segmentShift: Int = EthashDagFile.DefaultSegmentShift,
+    releaseMargin: Long = -1L,
+    retryBackoff: FiniteDuration = EthashDatasetProvider.DefaultRetryBackoff,
+    nanoTime: () => Long = () => System.nanoTime(),
+    deleteFile: Path => Boolean = Files.deleteIfExists
 ) extends Logger:
   import EthashDatasetProvider.*
 
   require(lookahead >= 0, s"lookahead must be at least 0, was $lookahead")
 
+  private val margin: Long = if releaseMargin < 0 then lookahead else releaseMargin
+
   // Guarded by `this`. `held`: wanted epochs, in the order they were taken on; `None` until the DAG is ready.
   private var held: Vector[(Key, Option[EthashDataset])] = Vector.empty
   private var generating: Set[Key] = Set.empty
+  // epochs whose generation failed: the failures in a row, and when the next attempt may start
+  private var failed: Map[Key, (Int, Long)] = Map.empty
+  // DAG files being deleted, outside the lock: no generation of one is launched until its delete is done
+  private var deleting: Set[Path] = Set.empty
 
   /** Moves the held epochs to `headNumber`: takes the current epoch (and, near the boundary, the next) on, generating
     * what is missing in the background, and releases the rest.
@@ -84,37 +111,69 @@ final class EthashDatasetProvider(
       if nearBoundary then Vector(current, keyOf(boundary, ecip1099ActivationBlock)) else Vector(current)
     // far from the boundary the previous epoch is kept while it is held, never taken on again
     val start = epochStart(headNumber, ecip1099ActivationBlock)
-    val keepIfHeld =
+    val previousIfHeld =
       if nearBoundary || start == 0 then Vector.empty else Vector(keyOf(start - 1, ecip1099ActivationBlock))
-    val wanted = takeOn ++ keepIfHeld
-    val toGenerate = synchronized {
+    // the next epoch, once taken on, stays while the head is within the release margin past lookahead (hysteresis)
+    val nextIfHeld =
+      if !nearBoundary && boundary - headNumber <= lookahead + margin then
+        Vector(keyOf(boundary, ecip1099ActivationBlock))
+      else Vector.empty
+    val wanted = takeOn ++ previousIfHeld ++ nextIfHeld
+    val now = nanoTime()
+    val (toGenerate, toDelete) = synchronized {
       val (keep, release) = held.partition { case (k, _) => wanted.contains(k) }
       held = keep
-      release.foreach { case (k, ready) => ready.foreach(ds => deleteUnlessHeld(k, ds.dag.path)) }
+      // a backoff matters only for an epoch generated now: one released, or kept only while held, loses it
+      failed = failed.filter((k, _) => takeOn.contains(k))
+      val deletes = release.flatMap { case (k, ready) => ready.flatMap(ds => claimDelete(k, ds.dag.path)) }
       val missing = takeOn.filterNot(k => held.exists(_._1 == k))
       held = held ++ missing.map(_ -> None)
-      val launch = missing.filterNot(generating.contains)
+      // every wanted epoch not ready and not generating, unless its last generation failed within its backoff or its
+      // file is being deleted
+      val notReady = takeOn.filter(k => held.exists((key, ready) => key == k && ready.isEmpty))
+      val launch =
+        notReady.filterNot(k => generating.contains(k) || backingOff(k, now) || deleting.contains(pathOf(k)))
       generating = generating ++ launch
-      launch
+      (launch, deletes)
     }
-    toGenerate.foreach { k =>
+    // generations first: a launched epoch never uses a path claimed above, and a delete that fails cannot stop them;
+    // every claimed path is deleted, and its claim let go, whatever a launch throws
+    try launchAll(toGenerate)
+    finally deleteAll(toDelete)
+
+  /** Queues the generation of `keys`, already marked `generating`, on `executor`. */
+  private def launchAll(keys: Vector[Key]): Unit =
+    // every key was put in `generating` before this runs: a fatal error queueing one key must not abort the loop and
+    // leave the later keys "generating" with no task, so the first fatal error is rethrown after the loop
+    var fatalError: Option[VirtualMachineError] = None
+    keys.foreach { k =>
       try executor.execute(() => generate(k))
       catch
         case ex: Throwable =>
-          // a rejected task (an executor shut down or full) must not leave the epoch "generating" for ever
+          // a rejected task (an executor shut down or full) must not leave the epoch "generating" for ever; it waits its
+          // backoff like a failed generation
           synchronized {
             generating -= k
             held = held.filterNot(_._1 == k)
+            recordFailure(k)
           }
           log.error(s"DAG of epoch ${k.epoch} could not be queued for generation", ex)
           ex match
-            case fatal: VirtualMachineError => throw fatal
+            case fatal: VirtualMachineError => if fatalError.isEmpty then fatalError = Some(fatal)
             case _                          => ()
     }
+    fatalError.foreach(fatal => throw fatal)
 
   /** The DAG of the epoch of `blockNumber` if it is held and ready, else `None`. Never blocks. */
   def lookup(blockNumber: Long, ecip1099ActivationBlock: Long): Option[EthashDataset] =
-    val key = keyOf(blockNumber, ecip1099ActivationBlock)
+    lookupKey(keyOf(blockNumber, ecip1099ActivationBlock))
+
+  /** The DAG of `epoch` with `seed` if it is held and ready, else `None`: a job's own epoch, as a light cache is looked
+    * up (B-784). Never blocks.
+    */
+  def lookup(epoch: Long, seed: ByteString): Option[EthashDataset] = lookupKey(Key(epoch, seed))
+
+  private def lookupKey(key: Key): Option[EthashDataset] =
     synchronized(held.collectFirst { case (`key`, ready) => ready }.flatten)
 
   /** The held epochs, oldest first, with whether each DAG is ready. */
@@ -126,24 +185,39 @@ final class EthashDatasetProvider(
     val result =
       try Success(openOrGenerate(key, path, numItemsOf(key.epoch)))
       catch case ex: Throwable => Failure(ex)
-    synchronized {
+    val toDelete = synchronized {
       generating -= key
       val index = held.indexWhere(_._1 == key)
+      result match
+        case Failure(_) => recordFailure(key)
+        case Success(_) => failed -= key
       result match
         case Success(dag) if index >= 0 =>
           held = held.updated(index, key -> Some(EthashDataset(key.epoch, key.seed, dag, dag.sizeBytes)))
           log.info("DAG of epoch {} ready: {} ({} bytes)", key.epoch, path, dag.sizeBytes)
+          None
         case Success(_) =>
           // released while it was generated
-          deleteUnlessHeld(key, path)
+          claimDelete(key, path)
         case Failure(ex) =>
-          // the next onHead takes the epoch on again
+          // an onHead after the backoff takes the epoch on again
           if index >= 0 then held = held.patch(index, Nil, 1)
-          log.error(s"DAG of epoch ${key.epoch} could not be made in $path", ex)
+          log.error(s"DAG of epoch ${key.epoch} could not be made in $path; retrying after a backoff", ex)
+          None
     }
+    deleteAll(toDelete)
     result match
       case Failure(fatal: VirtualMachineError) => throw fatal
       case _                                   => ()
+
+  // called holding `this`
+  private def recordFailure(key: Key): Unit =
+    val failures = failed.get(key).fold(1)(_._1 + 1)
+    val wait = retryBackoff * (1L << (failures - 1).min(MaxBackoffDoublings))
+    failed += key -> (failures, nanoTime() + wait.toNanos)
+
+  // called holding `this`
+  private def backingOff(key: Key, now: Long): Boolean = failed.get(key).exists((_, retryAt) => now - retryAt < 0)
 
   /** The DAG file at `path` if it checks out against the light cache, else a new one generated into it. */
   private def openOrGenerate(key: Key, path: Path, numItems: Int): MappedDag =
@@ -169,17 +243,63 @@ final class EthashDatasetProvider(
       EthashDagFile.open(path, numItems, segmentShift).get
     }
 
-  /** Deletes `path` unless a held epoch other than `key` uses it. Called holding `this`, so that no generation of the
-    * same path can be taken on between the check and the delete. A failed delete (Windows refuses to delete a mapped
-    * file) is logged and left: it must not escape `onHead` or a generation task.
+  private def pathOf(key: Key): Path = dagDir.resolve(EthashDagFile.fileName(key.seed))
+
+  /** Claims `path` for deletion unless a held epoch other than `key` uses it. Called holding `this`; the delete itself
+    * ([[delete]]) runs after the lock is let go, and until it is done no generation of the path is launched, so a
+    * delete never removes a file a new generation made.
     */
-  private def deleteUnlessHeld(key: Key, path: Path): Unit =
-    val sharedPath = held.exists { case (k, _) => k != key && dagDir.resolve(EthashDagFile.fileName(k.seed)) == path }
-    if !sharedPath then
-      try if Files.deleteIfExists(path) then log.info("Deleted the DAG file of epoch {}: {}", key.epoch, path)
+  private def claimDelete(key: Key, path: Path): Option[(Key, Path)] =
+    val sharedPath = held.exists { case (k, _) => k != key && pathOf(k) == path }
+    Option.when(!sharedPath && !deleting.contains(path)) {
+      deleting += path
+      key -> path
+    }
+
+  /** Runs every claimed delete, even after one throws (a fatal error), so no claim is left behind; the first throwable
+    * goes on up after the last.
+    */
+  private def deleteAll(claimed: Iterable[(Key, Path)]): Unit =
+    var first: Option[Throwable] = None
+    claimed.foreach { c =>
+      try delete(c)
+      catch case ex: Throwable => if first.isEmpty then first = Some(ex)
+    }
+    first.foreach(ex => throw ex)
+
+  /** Deletes a claimed file, outside the lock. A failed delete (Windows refuses to delete a mapped file) is logged and
+    * left: it must not escape `onHead` or a generation task. The claim is let go whatever happens, a fatal error
+    * included, so the path is never blocked for ever.
+    *
+    * An epoch taken on again while its file was deleted was not launched then (its path was claimed); it is launched
+    * here, once the delete is done, rather than at the next head. After a fatal error it is not: it stays held and not
+    * generating, so the next [[onHead]] launches it.
+    */
+  private def delete(claimed: (Key, Path)): Unit =
+    val (key, path) = claimed
+    try
+      try if deleteFile(path) then log.info("Deleted the DAG file of epoch {}: {}", key.epoch, path)
       catch case NonFatal(ex) => log.warn(s"Could not delete the DAG file of epoch ${key.epoch}: $path", ex)
+    finally synchronized(deleting -= path)
+    val relaunch = synchronized {
+      val now = nanoTime()
+      val again = held.collect {
+        case (k, None)
+            if pathOf(k) == path && !generating.contains(k) && !backingOff(k, now) && !deleting.contains(path) =>
+          k
+      }
+      generating = generating ++ again
+      again
+    }
+    launchAll(relaunch)
 
 object EthashDatasetProvider:
+
+  /** The wait before a failed epoch is generated again, at its first failure. */
+  val DefaultRetryBackoff: FiniteDuration = 1.minute
+
+  /** The backoff doubles at each failure in a row, at most this many times (×32). */
+  val MaxBackoffDoublings: Int = 5
 
   final private case class Key(epoch: Long, seed: ByteString)
 

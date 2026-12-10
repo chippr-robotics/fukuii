@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.stratum
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.Gauge
@@ -23,6 +24,15 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   *     `refused_tls` (a failed handshake);
   *   - `app_stratum_job_latency_seconds`: from the JobManager being told of a head to its first job's push being
   *     written to a session authorized before the head (SC-003).
+  *
+  * S4 (B-773) adds share verification:
+  *   - `app_stratum_shares_total{outcome,dialect}`: judged submits, `accepted` (blocks and siblings included), `stale`,
+  *     `duplicate`, `low_difficulty`, `invalid` and `busy`;
+  *   - `app_stratum_share_difficulty_total`: the difficulty credited to accepted shares (each at its job's), whose
+  *     `rate()` is the hash rate;
+  *   - `app_stratum_verify_seconds{mode}`: one hashimoto, `light` or `full_dag`;
+  *   - `app_stratum_verify_queue`: checks waiting for a verification thread;
+  *   - `app_stratum_blocks_found_total{result}`: verified blocks, `submitted` to import or `sibling` (one per parent).
   *
   * The meters are made on first touch of the object, so a node that never starts the JobManager exposes none of them.
   * The object is touched in `StdNode` before the JobManager starts (TL3), and every record is an atomic write.
@@ -155,3 +165,77 @@ object StratumMetrics extends MetricsContainer:
 
   /** The job latencies recorded, for tests. */
   def jobLatencyCount: Long = jobLatency.count()
+
+  // ── S4: share verification ──────────────────────────────────────────────────
+
+  private val shareCounters = new ConcurrentHashMap[(String, String), Counter]()
+
+  private def shareCounter(outcome: String, dialect: String): Counter =
+    shareCounters.computeIfAbsent(
+      (outcome, dialect),
+      _ =>
+        Counter
+          .builder(name("shares"))
+          .description("Judged stratum submits, by outcome and dialect (spec 031)")
+          .tags("outcome", outcome, "dialect", dialect)
+          .register(metrics.registry)
+    )
+
+  private val shareDifficulty: Counter =
+    Counter
+      .builder(name("share.difficulty"))
+      .description("Difficulty credited to accepted stratum shares; its rate is the hash rate (spec 031 R-08)")
+      .register(metrics.registry)
+
+  private def blocksFound(result: String): Counter =
+    Counter
+      .builder(name("blocks.found"))
+      .description(
+        "Verified stratum blocks: submitted to import, or a sibling on a parent already submitted (spec 031)"
+      )
+      .tag("result", result)
+      .register(metrics.registry)
+
+  private val blocksSubmitted: Counter = blocksFound("submitted")
+  private val blocksSibling: Counter = blocksFound("sibling")
+
+  private def verifyTimer(mode: String): Timer =
+    Timer
+      .builder(name("verify"))
+      .description("One stratum share hashimoto (spec 031 R-04)")
+      .tag("mode", mode)
+      .publishPercentileHistogram()
+      .register(metrics.registry)
+
+  private val verifyTimers: Map[String, Timer] = Seq("light", "full_dag").map(m => m -> verifyTimer(m)).toMap
+
+  private val verifyQueueDepth = new AtomicReference[() => Int](() => 0)
+
+  val verifyQueueGauge: Gauge =
+    Gauge
+      .builder(name("verify.queue"), verifyQueueDepth, (d: AtomicReference[() => Int]) => d.get()().toDouble)
+      .description("Stratum checks waiting for a verification thread (spec 031 R-04)")
+      .register(metrics.registry)
+
+  /** A submit from a session of `dialect` was judged `outcome`; an accepted one is credited `credited`. */
+  def share(outcome: SubmitOutcome, dialect: String, credited: BigInt): Unit =
+    shareCounter(outcome.label, dialect).increment()
+    if outcome.accepted then shareDifficulty.increment(credited.toDouble)
+    outcome match
+      case SubmitOutcome.Block   => blocksSubmitted.increment()
+      case SubmitOutcome.Sibling => blocksSibling.increment()
+      case _                     => ()
+
+  /** One hashimoto in `mode` (`light`, `full_dag`) took `nanos`. */
+  def verified(mode: String, nanos: Long): Unit =
+    verifyTimers.get(mode).foreach(_.record(nanos.max(0L), TimeUnit.NANOSECONDS))
+
+  /** The verification queue's depth, read when the gauge is scraped. */
+  def verifyQueue(depth: () => Int): Unit = verifyQueueDepth.set(depth)
+
+  /** The submits counted with `outcome` from `dialect`, for tests. */
+  def shareCount(outcome: String, dialect: String): Double = shareCounter(outcome, dialect).count()
+
+  /** The blocks found with `result` (`submitted`, `sibling`), for tests. */
+  def blocksFoundCount(result: String): Double =
+    if result == "sibling" then blocksSibling.count() else blocksSubmitted.count()

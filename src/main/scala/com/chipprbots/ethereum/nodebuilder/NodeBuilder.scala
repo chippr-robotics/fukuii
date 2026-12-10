@@ -890,18 +890,20 @@ trait StratumJobsBuilder:
   lazy val stratumConfig: Either[String, com.chipprbots.ethereum.stratum.StratumConfig] =
     com.chipprbots.ethereum.stratum.StratumConfig.from(instanceConfig.config)
 
-  // the running server and its verification threads, for the stop
-  @volatile private var stratumRunning
-      : Option[(com.chipprbots.ethereum.stratum.StratumServer, java.util.concurrent.ExecutorService)] =
+  // the running server and its verification and DAG-generation threads, for the stop
+  @volatile private var stratumRunning: Option[
+    (com.chipprbots.ethereum.stratum.StratumServer, Seq[java.util.concurrent.ExecutorService])
+  ] =
     None
 
   /** Starts the stratum server of `config` on the JobManager `jobs` (spec 031 S3): each TLS listener's context is
     * loaded and registered with the reload loop, and every listener bound. The future fails where one cannot bind.
     *
-    * Submitted work is judged by a [[com.chipprbots.ethereum.stratum.SolutionSubmitter]] (T039): the light-cache
-    * hashimoto over the shared `EthashCacheProvider` classifies it, and a solution within the network target is handed
-    * to import (`SyncProtocol.MinedBlock`) only after the header check `eth_submitWork` makes
-    * (`blockHeaderValidator.validateHeaderOnly`, the Ethash seal on PoW).
+    * Submitted work is judged by a [[com.chipprbots.ethereum.stratum.share.ShareValidator]] (S4, T047): the hashimoto
+    * of the job's own epoch, from the shared `EthashCacheProvider` (light, the default) or, in `full-dag` mode, from an
+    * `EthashDatasetProvider` of the pool's own DAG directory where its DAG is ready, classifies it, and a solution
+    * within the network target is handed to import (`SyncProtocol.MinedBlock`), one per parent, only after the header
+    * check `eth_submitWork` makes (`blockHeaderValidator.validateHeaderOnly`, the Ethash seal on PoW).
     */
   def startStratumServer(
       config: com.chipprbots.ethereum.stratum.StratumConfig,
@@ -925,15 +927,40 @@ trait StratumJobsBuilder:
     val ethash = mining.ifEthash[com.chipprbots.ethereum.consensus.pow.PoWMining](identity)(
       throw new IllegalStateException("stratum mining needs the Ethash mining protocol")
     )
+    import com.chipprbots.ethereum.stratum.share.*
     val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
-    val verification = SolutionSubmitter.verificationPool(config.verificationThreads, config.verificationQueue)
+    val verification = ShareValidator.verificationPool(config.verificationThreads, config.verificationQueue)
+    StratumMetrics.verifyQueue(() => verification.getQueue.size)
+    val light = ShareValidator.lightPow(ecip1099)
+    val (pow, dagPools) = config.verification.mode match
+      case VerificationMode.Light => (light, Seq.empty)
+      case VerificationMode.FullDag =>
+        val dagDir = config.verification
+          .dagDirectory(instanceConfig.config.getString("datadir"), ethash.config.specific.ethashDir)
+          .fold(error => throw new IllegalStateException(error), identity)
+        java.nio.file.Files.createDirectories(dagDir)
+        val generation = ShareValidator.dagGenerationPool()
+        val datasets = new com.chipprbots.ethereum.consensus.pow.EthashDatasetProvider(
+          dagDir,
+          config.verification.dagLookahead,
+          generation,
+          retryBackoff = config.verification.dagRetryBackoff
+        )
+        datasets.onHead(blockchainReader.getBestBlockNumber.toLong, ecip1099)
+        val rotation = ShareValidator.dagRotationPool()
+        val follow = ShareValidator.headFollower(datasets, ecip1099, rotation)
+        val full = ShareValidator.fullPow(ecip1099, datasets.lookup, light)
+        val pow: ShareValidator.Pow = (job, nonce) =>
+          follow(job)
+          full(job, nonce)
+        (pow, Seq(rotation, generation))
     given org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
     given org.apache.pekko.util.Timeout =
       org.apache.pekko.util.Timeout(scala.concurrent.duration.Duration(10, "seconds"))
     given scala.concurrent.ExecutionContext = classicSystem.dispatcher
-    val submitter = new SolutionSubmitter(
+    val validator = new ShareValidator(
       lookup = id => jobs.ask[JobManager.LookupResult](JobManager.Lookup(id, _)),
-      pow = SolutionSubmitter.lightPow(ecip1099),
+      pow = pow,
       sealCheck = header =>
         ethash.validators.blockHeaderValidator
           .validateHeaderOnly(header)(using blockchainConfig)
@@ -958,23 +985,26 @@ trait StratumJobsBuilder:
         maxLineBytes = config.maxLineBytes,
         malformedLimit = config.malformedLimit,
         invalidShareLimit = config.invalidShareLimit,
-        minShareDifficulty = config.minShareDifficulty
+        minShareDifficulty = config.minShareDifficulty,
+        vardiff = config.difficulty.vardiff(config.minShareDifficulty)
       ),
       config.idleTimeout,
       jobs,
-      submitter.submit,
+      (job, nonce, mix, difficulty) => validator.submit(job, nonce, mix, difficulty),
       firstRequestTimeout = config.firstRequestTimeout
     )
     val server = new StratumServer(config, tls, deps)(using classicSystem)
-    stratumRunning = Some(server -> verification)
+    stratumRunning = Some(server -> (verification +: dagPools))
     server.start()
 
   /** Unbinds the stratum listeners and stops the verification threads; nothing where the server never started. */
   def stopStratumServer(wait: scala.concurrent.duration.FiniteDuration): Unit =
     // Option(...).flatten: a start refused while a parent trait initialises runs the stop before this field is set (B-399)
-    Option(stratumRunning).flatten.foreach { case (server, verification) =>
+    Option(stratumRunning).flatten.foreach { case (server, pools) =>
       try scala.concurrent.Await.ready(server.stop(), wait): Unit
-      finally verification.shutdownNow(): Unit
+      finally
+        pools.foreach(_.shutdownNow(): Unit)
+        com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueue(() => 0)
     }
     stratumRunning = None
 
