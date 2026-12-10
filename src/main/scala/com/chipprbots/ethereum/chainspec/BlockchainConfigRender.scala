@@ -31,6 +31,23 @@ object BlockchainConfigRender:
     */
   private val LongString = 200
 
+  /** A string as a JSON-style quoted literal: quotes, backslashes and control characters escaped, so every value stays
+    * on its own line and no string can render the same as two list entries.
+    */
+  private[chainspec] def quote(s: String): String =
+    val b = new StringBuilder("\"")
+    s.foreach {
+      case '"'          => b ++= "\\\""
+      case '\\'         => b ++= "\\\\"
+      case '\n'         => b ++= "\\n"
+      case '\r'         => b ++= "\\r"
+      case '\t'         => b ++= "\\t"
+      case c if c < ' ' => b ++= f"\\u${c.toInt}%04x"
+      case c            => b += c
+    }
+    b += '"'
+    b.result()
+
   def canonical(config: BlockchainConfig): String =
     val out = List.newBuilder[String]
     render("", config, out)
@@ -89,5 +106,5 @@ object BlockchainConfigRender:
     case s: String if s.length > LongString =>
       val digest = java.security.MessageDigest.getInstance("SHA-256").digest(s.getBytes("UTF-8"))
       s"sha256:${Hex.toHexString(digest)} (${s.length} chars)"
-    case s: String => "\"" + s + "\""
+    case s: String => quote(s)
     case other     => String.valueOf(other)

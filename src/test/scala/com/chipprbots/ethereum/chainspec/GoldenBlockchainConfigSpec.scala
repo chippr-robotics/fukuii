@@ -100,3 +100,8 @@ class GoldenBlockchainConfigSpec extends AnyFlatSpec with Matchers:
     nodes should not be empty
     nodes shouldBe nodes.sorted
   }
+
+  it should "escape strings, so a value cannot render as two list entries" taggedAs UnitTest in {
+    BlockchainConfigRender.quote("a.net") shouldBe "\"a.net\""
+    BlockchainConfigRender.quote("a\"\nb[1] = \"c\\d\u0001") shouldBe "\"a\\\"\\nb[1] = \\\"c\\\\d\\u0001\""
+  }
