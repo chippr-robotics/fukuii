@@ -1,0 +1,340 @@
+package com.chipprbots.ethereum.stratum
+
+import org.apache.pekko.util.ByteString
+
+import scala.collection.mutable
+import scala.util.Try
+
+import org.json4s.JsonAST.*
+
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.jsonrpc.EthMiningService
+import com.chipprbots.ethereum.stratum.job.Job
+import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec
+import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec.Login
+import com.chipprbots.ethereum.stratum.protocol.EthProxyWork
+import com.chipprbots.ethereum.stratum.protocol.StratumError
+import com.chipprbots.ethereum.stratum.protocol.StratumRequest
+
+/** One miner's connection as a state machine (spec 031 data-model § Session): `Connected` → `Authorized` → `Closed`.
+  * For EthProxy, the login is the authorize step. It holds no Pekko: the connection stage feeds it lines and job events
+  * and carries out the [[Session.Effect]]s it returns, in order.
+  *
+  *   - **Dialect.** The first request picks it (research R-07). EthereumStratum (not available until S5), a dialect the
+  *     listener does not list, or anything else is answered with error 20 and the connection is closed.
+  *   - **Login.** `eth_submitLogin` watches the login's coinbase at the JobManager, and its answer waits for the first
+  *     job (`true`), the solo cap's refusal (error 27) or the stage's login wait (`true`; the work comes as a push). A
+  *     bad login is error 24; the third error 24 closes the connection. A session may change its login
+  *     [[Session.Settings.maxLoginChanges]] times; a further change is error 24, counted as a bad login. A login with
+  *     the same address and a new worker name is a worker change, not a new login.
+  *   - **Work.** Every job for the login is pushed in the EthProxy push form and kept, by its seal hash, among the
+  *     session's last [[Session.Settings.recentJobs]]; `eth_getWork` answers the latest. The share target sent is the
+  *     session's, but never harder than the job's network target: a miner always sends the solutions that are blocks.
+  *   - **Submit.** Work for a seal hash the session was not sent, or no longer keeps, is stale (21); work for a kept
+  *     job is judged by the stage's submitter, at the target the job was sent with.
+  *     [[Session.Settings.invalidShareLimit]] invalid or low-difficulty submits in a row close the connection: they
+  *     hold verification threads that blocks need.
+  *   - **Abuse.** A malformed request (-1) and an unknown method (20) each count once; the connection is closed at the
+  *     listener's `malformed-limit`. A request the codec cannot decode for any reason is malformed. The count, and the
+  *     count of error 24, is a budget between accepted shares: a share or a block resets both, so a long-lived miner
+  *     that now and then sends a method this server does not serve is not closed for it. A login the solo cap refuses
+  *     (27) counts as an error 24, so a client cannot loop login, refusal, login.
+  *
+  * A session handles one request at a time: the stage reads no further line while a login or a submit waits ([[busy]]),
+  * so the answers keep the order of the requests.
+  *
+  * @param nanoTime
+  *   the clock of the head → notify latency: a session counts only the heads that came after it was authorized
+  */
+final class Session(settings: Session.Settings, nanoTime: () => Long):
+  import Session.*
+
+  private var state: State = State.Connected
+  private var dialect: Option[Dialect] = None
+  private var authorizedAt: Long = Long.MaxValue
+  // a login whose answer waits for its first job
+  private var pendingLogin: Option[JValue] = None
+  // a submit whose answer waits for its judgement
+  private var pendingSubmit: Boolean = false
+  private val recent = mutable.LinkedHashMap.empty[ByteString, Sent]
+  private var latest: Option[Sent] = None
+  private var unauthorized: Int = 0
+  private var abuse: Int = 0
+  private var loginChanges: Int = 0
+  private var invalidInARow: Int = 0
+
+  /** The miner's last reported hashrate (`eth_submitHashrate`); never used for accounting. */
+  var reportedHashrate: Option[BigInt] = None
+
+  def login: Option[Login] = state match
+    case State.Authorized(login) => Some(login)
+    case _                       => None
+
+  def isClosed: Boolean = state == State.Closed
+
+  /** A login or a submit waits for its answer: no further request is read. */
+  def busy: Boolean = pendingLogin.isDefined || pendingSubmit
+
+  def selectedDialect: Option[Dialect] = dialect
+
+  /** One request line, without its newline. */
+  def onLine(line: String): Vector[Effect] =
+    if isClosed then Vector.empty
+    else
+      // no exception of the parser or the codec leaves the session: whatever cannot be read is malformed (-1)
+      Try(StratumRequest.parse(line)).toEither.left
+        .map(e => unreadable("request", e, StratumRequest.Malformed(JNull, "unreadable")))
+        .flatten match
+        case Left(StratumRequest.Malformed(id, reason)) => malformedRequest(id, s"Malformed request: $reason")
+        case Right(request) =>
+          dialect match
+            // only EthProxy is ever selected: EthereumStratum's first message is closed below, until S5 serves it
+            case Some(_) => ethProxy(request)
+            case None =>
+              Dialect.detect(request) match
+                case Dialect.Detection.Selected(Dialect.EthProxy) if settings.dialects(Dialect.EthProxy) =>
+                  dialect = Some(Dialect.EthProxy)
+                  ethProxy(request)
+                case Dialect.Detection.Selected(Dialect.Es1) =>
+                  close(request.id, StratumError.other(Es1Unavailable))
+                case Dialect.Detection.Selected(selected) =>
+                  close(request.id, StratumError.other(s"Dialect ${selected.label} is not served on this listener"))
+                case Dialect.Detection.Unrecognised =>
+                  close(request.id, StratumError.other("Unknown stratum dialect: login first"))
+
+  /** A line longer than the listener's `max-line-bytes`: answered -1, and the connection closed. */
+  def onLineTooLong(): Vector[Effect] =
+    if isClosed then Vector.empty
+    else close(JNull, StratumError.malformed(s"Request longer than ${settings.maxLineBytes} bytes"))
+
+  /** A job for a coinbase this session watches. */
+  def onJob(job: Job): Vector[Effect] =
+    login.filter(_.address == job.coinbase) match
+      case None => Vector.empty
+      case Some(_) =>
+        val sent = Sent(job, shareTargetOf(job))
+        recent.update(job.sealHash, sent)
+        while recent.size > settings.recentJobs do recent.remove(recent.head._1)
+        latest = Some(sent)
+        // the latency of a head's first job, for a session that was authorized before the head came (SC-003)
+        val measured = job.clean && job.headSeenNanos > authorizedAt
+        val push = Push(EthProxyCodec.push(sent.work), Option.when(measured)(job.headSeenNanos))
+        pendingLogin match
+          case Some(id) =>
+            pendingLogin = None
+            Vector(Reply(EthProxyCodec.result(id, JBool(true))), push)
+          case None => Vector(push)
+
+  /** The JobManager refused the login's coinbase: the cap of solo coinbases on this head is reached (research R-03). */
+  def onRefused(reason: String): Vector[Effect] =
+    login match
+      case None => Vector.empty
+      case Some(refused) =>
+        state = State.Connected
+        authorizedAt = Long.MaxValue
+        recent.clear()
+        latest = None
+        pendingLogin match
+          case Some(id) =>
+            pendingLogin = None
+            // counted as a bad login, so that login, refusal, login cannot loop
+            unauthorized += 1
+            val error = StratumError.soloLimit(reason)
+            if unauthorized >= settings.unauthorizedLimit then
+              state = State.Closed
+              Vector(Deauthorized(refused), Reply(EthProxyCodec.error(id, error)), Close(s"coinbase refused: $reason"))
+            else Vector(Deauthorized(refused), Reply(EthProxyCodec.error(id, error)))
+          case None =>
+            state = State.Closed
+            Vector(Deauthorized(refused), Close(s"coinbase refused: $reason"))
+
+  /** The login's wait for its first job ran out (the node is syncing, or the build is slow): it is answered `true`, and
+    * the work comes as a push when it is built.
+    */
+  def onLoginWaitOver(): Vector[Effect] =
+    pendingLogin match
+      case Some(id) =>
+        pendingLogin = None
+        Vector(Reply(EthProxyCodec.result(id, JBool(true))))
+      case None => Vector.empty
+
+  /** The judgement of the submit `id`. */
+  def onSubmitted(id: JValue, outcome: Either[Throwable, SubmitOutcome]): Vector[Effect] =
+    pendingSubmit = false
+    if isClosed then Vector.empty
+    else
+      outcome match
+        case Right(SubmitOutcome.Invalid | SubmitOutcome.LowDifficulty) => invalidInARow += 1
+        case Right(SubmitOutcome.Block | SubmitOutcome.Share)           =>
+          // an accepted share: the error budgets start again
+          invalidInARow = 0
+          abuse = 0
+          unauthorized = 0
+        case _ => ()
+      val reply = outcome match
+        case Right(SubmitOutcome.Block | SubmitOutcome.Share) => EthProxyCodec.result(id, JBool(true))
+        case Right(SubmitOutcome.Stale)                       => EthProxyCodec.error(id, StratumError.Stale)
+        case Right(SubmitOutcome.LowDifficulty)               => EthProxyCodec.error(id, StratumError.LowDifficulty)
+        case Right(SubmitOutcome.Invalid)                     => EthProxyCodec.error(id, StratumError.Invalid)
+        case Right(SubmitOutcome.Busy)                        => EthProxyCodec.error(id, StratumError.Busy)
+        case Left(_) => EthProxyCodec.error(id, StratumError.other("Internal error"))
+      if invalidInARow >= settings.invalidShareLimit then
+        val leave = login.toVector.flatMap(l => Vector(Unwatch(l.address), Deauthorized(l)))
+        state = State.Closed
+        Vector(Reply(reply)) ++ leave :+ Close(s"$invalidInARow invalid or low-difficulty submits in a row")
+      else Vector(Reply(reply))
+
+  // ── EthProxy ───────────────────────────────────────────────────────────────
+
+  private def ethProxy(request: StratumRequest): Vector[Effect] =
+    val decoded = Try(EthProxyCodec.decode(request)).toEither.left
+      .map(e => unreadable("params", e, EthProxyCodec.Refused(request.id, StratumError.malformed("Unreadable params"))))
+      .flatten
+    decoded match
+      case Left(EthProxyCodec.Refused(id, error)) if error.code == StratumError.malformed("").code =>
+        malformedRequest(id, error.message)
+      case Left(EthProxyCodec.Refused(id, error)) if error.code == StratumError.unauthorized("").code =>
+        unauthorizedRequest(id, error)
+      case Left(EthProxyCodec.Refused(id, error)) if error.code == StratumError.other("").code =>
+        abusive(id, error) // an unknown method
+      case Left(EthProxyCodec.Refused(id, error))         => Vector(Reply(EthProxyCodec.error(id, error)))
+      case Right(EthProxyCodec.SubmitLogin(id, newLogin)) => loginAs(id, newLogin)
+      case Right(other) =>
+        login match
+          case None => unauthorizedRequest(other.id, StratumError.unauthorized("Unauthorized: login first"))
+          case Some(_) =>
+            other match
+              case EthProxyCodec.GetWork(id) =>
+                latest match
+                  case Some(sent) => Vector(Reply(EthProxyCodec.work(id, sent.work)))
+                  case None       => Vector(Reply(EthProxyCodec.error(id, StratumError.other("Work not ready"))))
+              case EthProxyCodec.SubmitWork(id, nonce, sealHash, mixDigest) =>
+                recent.get(sealHash) match
+                  case None => Vector(Reply(EthProxyCodec.error(id, StratumError.Stale)))
+                  case Some(sent) =>
+                    pendingSubmit = true
+                    Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareTarget))
+              case EthProxyCodec.SubmitHashrate(id, rate) =>
+                rate.foreach(r => reportedHashrate = Some(r))
+                Vector(Reply(EthProxyCodec.result(id, JBool(true))))
+              case _: EthProxyCodec.SubmitLogin => Vector.empty // handled above
+
+  private def loginAs(id: JValue, next: Login): Vector[Effect] =
+    login match
+      case Some(current) if current == next => Vector(Reply(EthProxyCodec.result(id, JBool(true))))
+      case _ if loginChanges >= settings.maxLoginChanges && login.isDefined =>
+        unauthorizedRequest(id, StratumError.unauthorized("Too many login changes on one connection"))
+      case Some(current) if current.address == next.address =>
+        // a worker change: the same coinbase, so the same jobs
+        loginChanges += 1
+        state = State.Authorized(next)
+        Vector(Reply(EthProxyCodec.result(id, JBool(true))), Authorized(next, Dialect.EthProxy))
+      case previous =>
+        if previous.isDefined then loginChanges += 1
+        val leave = previous.toVector.flatMap(p => Vector(Unwatch(p.address), Deauthorized(p)))
+        recent.clear()
+        latest = None
+        state = State.Authorized(next)
+        authorizedAt = nanoTime()
+        pendingLogin = Some(id)
+        leave ++ Vector(Authorized(next, Dialect.EthProxy), Watch(next.address), AwaitLogin)
+
+  private def unauthorizedRequest(id: JValue, error: StratumError): Vector[Effect] =
+    unauthorized += 1
+    if unauthorized >= settings.unauthorizedLimit then close(id, error)
+    else Vector(Reply(EthProxyCodec.error(id, error)))
+
+  private def malformedRequest(id: JValue, message: String): Vector[Effect] =
+    abusive(id, StratumError.malformed(message))
+
+  // a protocol error: malformed (-1) or an unknown method (20); one count, closed at malformed-limit
+  private def abusive(id: JValue, error: StratumError): Vector[Effect] =
+    abuse += 1
+    if abuse >= settings.malformedLimit then close(id, error)
+    else Vector(Reply(EthProxyCodec.error(id, error)))
+
+  private def close(id: JValue, error: StratumError): Vector[Effect] =
+    val leave = login.toVector.flatMap(l => Vector(Unwatch(l.address), Deauthorized(l)))
+    state = State.Closed
+    pendingLogin = None
+    Vector(Reply(EthProxyCodec.error(id, error))) ++ leave :+ Close(error.message)
+
+  // the session's share target: never harder than the job's network target, and never easier than the listener's
+  // min-share-difficulty floor where one is set (R-08: one unit for both)
+  private def shareTargetOf(job: Job): ByteString =
+    val networkDifficulty = job.template.block.header.difficulty.value
+    EthMiningService.workTarget(
+      settings.shareDifficulty.min(networkDifficulty).max(settings.minShareDifficulty).max(BigInt(1))
+    )
+
+object Session:
+
+  private val log = org.slf4j.LoggerFactory.getLogger(classOf[Session])
+
+  // a parser or codec exception, answered -1: logged at DEBUG, since any client can cause one
+  private def unreadable[A](what: String, e: Throwable, answer: A): A =
+    log.debug(s"Stratum $what unreadable: ${e.getClass.getSimpleName}: ${e.getMessage}")
+    answer
+
+  /** @param dialects
+    *   the dialects the listener serves
+    * @param shareDifficulty
+    *   the session's share difficulty in expected hashes (`difficulty.initial-ethproxy`, clamped)
+    * @param recentJobs
+    *   how many of the jobs sent the session keeps for submits: at ETC's 13 s blocks and a 2 s recommit, about the
+    *   stale threshold's seven blocks of a head's first jobs, or two heads of recommits
+    * @param invalidShareLimit
+    *   invalid or low-difficulty submits in a row that close the session (`abuse.invalid-share-limit`)
+    * @param minShareDifficulty
+    *   the floor of the share difficulty (`min-share-difficulty`), applied after the cap at the network difficulty
+    * @param maxLoginChanges
+    *   the login changes (a new address or a new worker) a session may make after its first login
+    */
+  final case class Settings(
+      dialects: Set[Dialect],
+      shareDifficulty: BigInt,
+      maxLineBytes: Int,
+      malformedLimit: Int,
+      unauthorizedLimit: Int = 3,
+      recentJobs: Int = 16,
+      invalidShareLimit: Int = 10,
+      maxLoginChanges: Int = 3,
+      minShareDifficulty: BigInt = BigInt(0)
+  )
+
+  /** The answer to an EthereumStratum/1.0.0 first message until S5 serves the dialect. */
+  val Es1Unavailable: String = "EthereumStratum/1.0.0 is not available in this release"
+
+  enum State:
+    case Connected
+    case Authorized(login: Login)
+    case Closed
+
+  /** A job as it was sent: with the share target it was sent with, which its shares are judged at. */
+  final case class Sent(job: Job, shareTarget: ByteString):
+    def work: EthProxyWork = EthProxyWork(job.sealHash, job.seedHash, shareTarget, job.height)
+
+  sealed trait Effect
+
+  /** A response line. */
+  final case class Reply(line: String) extends Effect
+
+  /** A pushed job; `headSeenNanos` where its latency is to be counted when it is written. */
+  final case class Push(line: String, headSeenNanos: Option[Long]) extends Effect
+
+  final case class Watch(coinbase: Address) extends Effect
+  final case class Unwatch(coinbase: Address) extends Effect
+
+  /** The login waits for its first job: the stage arms the login wait. */
+  case object AwaitLogin extends Effect
+
+  /** Judge this work; the answer goes to [[Session.onSubmitted]]. */
+  final case class Submit(id: JValue, job: Job, nonce: ByteString, mixDigest: ByteString, shareTarget: ByteString)
+      extends Effect
+
+  final case class Authorized(login: Login, dialect: Dialect) extends Effect
+  final case class Deauthorized(login: Login) extends Effect
+
+  /** Close the connection once the replies before it are written. */
+  final case class Close(reason: String) extends Effect

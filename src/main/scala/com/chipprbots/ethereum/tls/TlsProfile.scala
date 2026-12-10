@@ -25,6 +25,9 @@ enum ListenerId(val label: String):
   case Metrics extends ListenerId("metrics")
   case FaucetHttp extends ListenerId("faucet-http")
 
+  /** A stratum listener of `fukuii.mining.stratum.listeners` (spec 031 research R-14): raw TCP, not HTTP. */
+  case Stratum extends ListenerId("stratum")
+
 /** A keystore or truststore on disk: its file, its type (`pkcs12` or `jks`) and the file holding its password. */
 final case class StoreRef(path: Path, storeType: String, passwordFile: Path)
 

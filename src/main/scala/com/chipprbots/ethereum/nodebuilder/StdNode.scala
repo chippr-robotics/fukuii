@@ -105,6 +105,8 @@ abstract class BaseNode extends Node:
     // Phase -1 (spec 030 FR-010): every TLS listener's material is validated before the first port binds. The first
     // failure is the refusal, so a listener never comes up half-configured next to one that did.
     checkTlsAtStart()
+    // spec 031 S2 (B-771): the dark stratum JobManager's keys, and the chain it may run on, before anything binds
+    checkStratumJobsAtStart()
     // the identity-rules file reloads from here on (spec 030 FR-033); each TLS listener registers itself as it binds
     startIdentityReload()
 
@@ -191,6 +193,7 @@ abstract class BaseNode extends Node:
     // Phase 5: Background work
     startSyncController()
     startMining()
+    startStratumJobs()
     tuiStarted(StartupPhase.Sync)
 
     // Phase 6: Non-critical maintenance
@@ -486,6 +489,51 @@ abstract class BaseNode extends Node:
       val _ = PoWMiningMetrics
     }(())
     mining.startProtocol(this)
+
+  /** Spec 031 (B-771, B-772): the stratum block and the JobManager's keys are in range, and where they turn stratum on,
+    * this node may run it: Ethereum Classic plain proof of work only (FR-013), with the plain proof-of-work block
+    * generator. A node with stratum off is not looked at further: its mining is not built here.
+    */
+  private def checkStratumJobsAtStart(): Unit =
+    val stratum = stratumConfig.fold(message => throw StdNode.startupRefusal(message), identity)
+    if stratum.enabled then
+      com.chipprbots.ethereum.stratum.StratumConfig
+        .chainRefusal(blockchainConfig.networkType, miningConfig.protocol)
+        .foreach(message => throw StdNode.startupRefusal(message))
+    stratumJobsConfig match
+      case Left(message) => throw StdNode.startupRefusal(message)
+      case Right(None)   => ()
+      case Right(Some(_)) =>
+        stratumJobsRunnable.left.foreach(message => throw StdNode.startupRefusal(message))
+
+  /** Spec 031: the stratum JobManager, and with `enabled = true` the stratum server on it (S3, B-772). With stratum off
+    * the JobManager runs only for the S2 measurement (`internal.measure-coinbases`), and no listener binds. The metrics
+    * object is made first, off any IO path (TL3), and only then, so a node without stratum exposes none of it. A
+    * listener that cannot bind refuses the start.
+    */
+  private def startStratumJobs(): Unit =
+    stratumJobsConfig.toOption.flatten.foreach { config =>
+      val _ = com.chipprbots.ethereum.stratum.StratumMetrics
+      spawnStratumJobManager(config) match
+        case Left(message) => throw StdNode.startupRefusal(message)
+        case Right(jobs) =>
+          log.info(
+            "Stratum JobManager started (spec 031): build parallelism {}, at most {} solo coinbases a block, " +
+              "{} synthetic coinbases measured",
+            config.buildParallelism,
+            config.maxCoinbases,
+            config.measureCoinbases
+          )
+          stratumConfig.toOption.filter(_.enabled).foreach { stratum =>
+            try Await.result(startStratumServer(stratum, jobs), 10.seconds): Unit
+            catch
+              case scala.util.control.NonFatal(e) =>
+                throw StdNode.startupRefusal(
+                  s"Refusing to start: the stratum server cannot start (${e.getClass.getSimpleName}: " +
+                    s"${e.getMessage}). Fix fukuii.mining.stratum.listeners, or set fukuii.mining.stratum.enabled = false."
+                )
+          }
+    }
 
   /** The pre-bind TLS pass: refuses the start on the first misconfiguration, logs one line per TLS listener. */
   private def checkTlsAtStart(): Unit =
@@ -867,6 +915,8 @@ abstract class BaseNode extends Node:
     val ownWait: Budget = Budget.upTo(shutdownTimeoutDuration + StdNode.OwnWaitMargin)
     val steps = Seq(
       Step("TLS reloader", quick, () => tlsReloader.shutdown()),
+      // the stratum listeners stop taking connections first (spec 031 S3); the sessions open end with the actor system
+      Step("stratum server", quick, () => stopStratumServer(StdNode.QuickStepBudget)),
       // Option(...).flatten: a start refused while a parent trait initialises runs this stop before BaseNode's
       // constructor has set these fields, so they are still null, not None (B-399).
       Step("TUI probe", quick, () => Option(tuiProbe).flatten.foreach(_.stop())),

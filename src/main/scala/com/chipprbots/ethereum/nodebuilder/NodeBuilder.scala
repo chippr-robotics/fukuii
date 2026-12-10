@@ -876,6 +876,184 @@ trait PendingSourceBuilder:
           extraData = miningConfig.headerExtraData
         )
 
+/** The stratum service's JobManager (spec 031 S2, B-771): dark. It runs only where `fukuii.mining.stratum.internal`
+  * turns it on ([[com.chipprbots.ethereum.stratum.job.JobManagerConfig]]); `StdNode` calls [[spawnStratumJobManager]]
+  * only then, so a node without those keys makes none of it. It never touches the node's block generator, pending block
+  * or sync probe: `eth_getWork` and `eth_submitWork` answer as they do without it.
+  */
+trait StratumJobsBuilder:
+  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
+    PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EventTopicsBuilder &
+    SyncControllerRefBuilder & InstanceConfigProvider & SecureRandomBuilder & RpcIdentityBuilder =>
+
+  /** `fukuii.mining.stratum` (spec 031 S3); Left where a key is out of range. */
+  lazy val stratumConfig: Either[String, com.chipprbots.ethereum.stratum.StratumConfig] =
+    com.chipprbots.ethereum.stratum.StratumConfig.from(instanceConfig.config)
+
+  // the running server and its verification threads, for the stop
+  @volatile private var stratumRunning
+      : Option[(com.chipprbots.ethereum.stratum.StratumServer, java.util.concurrent.ExecutorService)] =
+    None
+
+  /** Starts the stratum server of `config` on the JobManager `jobs` (spec 031 S3): each TLS listener's context is
+    * loaded and registered with the reload loop, and every listener bound. The future fails where one cannot bind.
+    *
+    * Submitted work is judged by a [[com.chipprbots.ethereum.stratum.SolutionSubmitter]] (T039): the light-cache
+    * hashimoto over the shared `EthashCacheProvider` classifies it, and a solution within the network target is handed
+    * to import (`SyncProtocol.MinedBlock`) only after the header check `eth_submitWork` makes
+    * (`blockHeaderValidator.validateHeaderOnly`, the Ethash seal on PoW).
+    */
+  def startStratumServer(
+      config: com.chipprbots.ethereum.stratum.StratumConfig,
+      jobs: org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]
+  ): scala.concurrent.Future[Seq[org.apache.pekko.stream.scaladsl.Tcp.ServerBinding]] =
+    import com.chipprbots.ethereum.stratum.*
+    import com.chipprbots.ethereum.stratum.job.JobManager
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import org.apache.pekko.actor.typed.scaladsl.AskPattern.*
+    val tls = config.listeners
+      .filter(_.tls)
+      .map { l =>
+        com.chipprbots.ethereum.tls.TlsServerEngine.stratum(instanceConfig.config, l.index, secureRandom) match
+          case Right(Some(ctx)) =>
+            tlsReloader.register(l.reloadName, ctx)
+            l.index -> ctx
+          case Right(None) => throw new IllegalStateException(s"${l.path}.tls: TLS is not configured")
+          case Left(error) => throw new IllegalStateException(error.message)
+      }
+      .toMap
+    val ethash = mining.ifEthash[com.chipprbots.ethereum.consensus.pow.PoWMining](identity)(
+      throw new IllegalStateException("stratum mining needs the Ethash mining protocol")
+    )
+    val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+    val verification = SolutionSubmitter.verificationPool(config.verificationThreads, config.verificationQueue)
+    given org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
+    given org.apache.pekko.util.Timeout =
+      org.apache.pekko.util.Timeout(scala.concurrent.duration.Duration(10, "seconds"))
+    given scala.concurrent.ExecutionContext = classicSystem.dispatcher
+    val submitter = new SolutionSubmitter(
+      lookup = id => jobs.ask[JobManager.LookupResult](JobManager.Lookup(id, _)),
+      pow = SolutionSubmitter.lightPow(ecip1099),
+      sealCheck = header =>
+        ethash.validators.blockHeaderValidator
+          .validateHeaderOnly(header)(using blockchainConfig)
+          .left
+          .map(_.toString)
+          .map(_ => ()),
+      submitBlock = block =>
+        syncController ! com.chipprbots.ethereum.blockchain.sync.SyncController.WrappedSyncProtocol(
+          com.chipprbots.ethereum.blockchain.sync.SyncProtocol.MinedBlock(block)
+        )
+        com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics.recordBlockMined(0L)
+      ,
+      isKnown = hash => blockchainReader.getBlockHeaderByHash(hash).isDefined,
+      currentWorkNumber = () => blockchainReader.getBestBlockNumber + 1,
+      staleThreshold = ethash.config.generic.staleThreshold,
+      verification = verification
+    )
+    val deps = StratumConnection.Deps(
+      Session.Settings(
+        dialects = config.listeners.flatMap(_.dialects).toSet,
+        shareDifficulty = config.difficulty.ethproxy,
+        maxLineBytes = config.maxLineBytes,
+        malformedLimit = config.malformedLimit,
+        invalidShareLimit = config.invalidShareLimit,
+        minShareDifficulty = config.minShareDifficulty
+      ),
+      config.idleTimeout,
+      jobs,
+      submitter.submit,
+      firstRequestTimeout = config.firstRequestTimeout
+    )
+    val server = new StratumServer(config, tls, deps)(using classicSystem)
+    stratumRunning = Some(server -> verification)
+    server.start()
+
+  /** Unbinds the stratum listeners and stops the verification threads; nothing where the server never started. */
+  def stopStratumServer(wait: scala.concurrent.duration.FiniteDuration): Unit =
+    // Option(...).flatten: a start refused while a parent trait initialises runs the stop before this field is set (B-399)
+    Option(stratumRunning).flatten.foreach { case (server, verification) =>
+      try scala.concurrent.Await.ready(server.stop(), wait): Unit
+      finally verification.shutdownNow(): Unit
+    }
+    stratumRunning = None
+
+  /** The JobManager's settings; None where it is off; Left where a key is out of range. */
+  lazy val stratumJobsConfig: Either[String, Option[com.chipprbots.ethereum.stratum.job.JobManagerConfig]] =
+    com.chipprbots.ethereum.stratum.job.JobManagerConfig.from(instanceConfig.config)
+
+  /** Whether this node can run the JobManager: Left where it cannot (an ETH-family chain, a protocol other than plain
+    * PoW, FR-013, or a block generator other than the plain proof-of-work one), else its Ethash mining and the sibling
+    * generator its templates are built by. `StdNode` asks it before any listener binds.
+    */
+  def stratumJobsRunnable: Either[
+    String,
+    (
+        com.chipprbots.ethereum.consensus.pow.PoWMining,
+        com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl
+    )
+  ] =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import com.chipprbots.ethereum.stratum.job.*
+    JobManagerConfig
+      .refusal(blockchainConfig.networkType, miningConfig.protocol)
+      .toLeft(())
+      .flatMap { _ =>
+        mining.ifEthash[Either[String, com.chipprbots.ethereum.consensus.pow.PoWMining]](Right(_))(
+          Left("stratum jobs need the Ethash mining protocol")
+        )
+      }
+      .flatMap(ethash => TemplateSource.siblingGenerator(ethash.blockGenerator).map(generator => (ethash, generator)))
+
+  /** Spawns the JobManager with `config`, supervised (it restarts with backoff); Left where this node cannot run it
+    * ([[stratumJobsRunnable]]).
+    */
+  def spawnStratumJobManager(
+      config: com.chipprbots.ethereum.stratum.job.JobManagerConfig
+  ): Either[String, org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]] =
+    import com.chipprbots.ethereum.stratum.job.*
+    stratumJobsRunnable.map { case (ethash, generator) =>
+      val scheduler = classicSystem.toTyped.scheduler
+      // its own probe: the node's keeps its answer for a second, which eth_getWork reads
+      val syncing = com.chipprbots.ethereum.jsonrpc.SyncingProbe.fromController(syncController, scheduler)
+      def source(buildContext: scala.concurrent.ExecutionContext): TemplateSource =
+        new GeneratorTemplateSource(
+          blockchainReader,
+          generator,
+          syncing,
+          pendingTransactionsManager,
+          txPoolConfig.getTransactionFromPoolTimeout,
+          ommersPool,
+          ethash.config.specific.ommerPoolQueryTimeout,
+          scheduler,
+          buildContext,
+          blockchainConfig
+        )
+      val settings = JobManager.Settings(
+        staleThreshold = ethash.config.generic.staleThreshold,
+        recommitInterval = com.chipprbots.ethereum.jsonrpc.PoWPendingSource
+          .recommitIntervalOf(ethash.config.generic.recommitInterval),
+        ecip1099BlockNumber = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong,
+        config = config
+      )
+      classicSystem.spawn(
+        JobManager(
+          settings,
+          source,
+          () => coinbaseProvider.workEtherbase,
+          blockTopic,
+          Some(pendingTxTopic),
+          () => Some(blockchainReader.getBestBlockNumber),
+          () => blockchainReader.getBestBlock,
+          new java.util.concurrent.atomic.AtomicLong(0L),
+          // the cake's `ioRuntime` is on the discovery and port-forwarding builders, both `IORuntime.global`; the
+          // pending source passes the same
+          IORuntime.global
+        ),
+        "stratum-job-manager"
+      )
+    }
+
 trait FilterManagerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & StorageBuilder & KeyStoreBuilder & PendingTransactionsManagerBuilder &
     FilterConfigBuilder & TxPoolConfigBuilder & MiningBuilder & PendingSourceBuilder =>
@@ -1999,6 +2177,7 @@ trait Node
     with EthSimulateServiceBuilder
     with EthMiningServiceBuilder
     with PendingSourceBuilder
+    with StratumJobsBuilder
     with GasPriceOracleBuilder
     with EthBlocksServiceBuilder
     with EthTxServiceBuilder
