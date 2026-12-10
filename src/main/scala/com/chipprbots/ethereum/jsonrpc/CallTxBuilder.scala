@@ -185,7 +185,7 @@ object CallTxBuilder:
       )
 
   /** go-ethereum `CallDefaults` with a nil base fee: "maxFeePerGas and maxPriorityFeePerGas are not valid before London
-    * is active" (-32000). Applies to every block without a base fee: ETH before London, ETC before Olympia Zero
+    * is active" (-32000). Applies to every block without a base fee: ETH before London, ETC before ETC Fork 1
     * (core-geth's CallDefaults is the same). The base fee is the block context's, block overrides applied.
     */
   private[jsonrpc] def checkLondon(args: TxArgs, header: BlockHeader): Either[JsonRpcError, Unit] =
@@ -247,7 +247,7 @@ object CallTxBuilder:
     *   - blobVersionedHashes before Cancun (every ETC block);
     *   - authorizationList where EIP-7702 is not active (ETC until Frames, ETH before Prague).
     *
-    * maxFeePerGas / maxPriorityFeePerGas at a block without a base fee (ETC before Olympia Zero, ETH before London) are
+    * maxFeePerGas / maxPriorityFeePerGas at a block without a base fee (ETC before ETC Fork 1, ETH before London) are
     * -32000 "maxFeePerGas and maxPriorityFeePerGas are not valid before London is active", geth's `CallDefaults` error
     * ([[checkLondon]], which runs first).
     */

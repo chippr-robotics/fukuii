@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.vm.Fixtures.blockchainConfig
+import com.chipprbots.ethereum.vm.MemoryTestOps.*
 import com.chipprbots.ethereum.vm.MockWorldState.PC
 import com.chipprbots.ethereum.vm.MockWorldState.TestVM
 
@@ -132,7 +133,7 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
             val state: ProgramState[MockWorldState, MockStorage] = prepareProgramState(assemblyCode, arg1, arg2)
 
             val result: ProgramState[MockWorldState, MockStorage] = SHL.execute(state)
-            result.stack.pop()._1 shouldBe UInt256(expectedResult)
+            result.stack.peek(0) shouldBe UInt256(expectedResult)
       }
 
       SHRTable.foreach { case (index, assemblyCode, arg1, arg2, expectedResult) =>
@@ -141,7 +142,7 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
             val state: ProgramState[MockWorldState, MockStorage] = prepareProgramState(assemblyCode, arg1, arg2)
 
             val result: ProgramState[MockWorldState, MockStorage] = SHR.execute(state)
-            result.stack.pop()._1 shouldBe UInt256(expectedResult)
+            result.stack.peek(0) shouldBe UInt256(expectedResult)
       }
 
       SARTable.foreach { case (index, assemblyCode, arg1, arg2, expectedResult) =>
@@ -150,7 +151,7 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
             val state: ProgramState[MockWorldState, MockStorage] = prepareProgramState(assemblyCode, arg1, arg2)
 
             val result: ProgramState[MockWorldState, MockStorage] = SAR.execute(state)
-            result.stack.pop()._1 shouldBe UInt256(expectedResult)
+            result.stack.peek(0) shouldBe UInt256(expectedResult)
       }
     }
   }
@@ -207,9 +208,9 @@ class ShiftingOpCodeSpec extends AnyWordSpec with Matchers with ScalaCheckProper
       val context: PC = getContext(newWorld)
       val env = ExecEnv(context, ByteString.empty, context.originAddr)
 
-      val initMemory = Memory.empty.store(UInt256.Zero, assemblyCode)
+      val initMemory = Memory.empty.stored(UInt256.Zero, assemblyCode)
       val initStack: Seq[UInt256] = Seq(UInt256(arg1), UInt256(arg2))
 
       ProgramState(vm, context, env)
-        .withStack(Stack.empty().push(initStack))
+        .withStack(Stack.of(initStack*))
         .withMemory(initMemory)

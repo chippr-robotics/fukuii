@@ -60,7 +60,7 @@ class SpiralToOlympiaZeroGasTransitionSpec
   // (spec 032 Q4), so this suite would fail if the London one-shot 2x scaling ever reached the ETC fee market.
   implicit val config: BlockchainConfig = blockchainConfig
     .withUpdatedForkBlocks(_.copy(olympiaGasLimitElasticity = Some(2)))
-    .copy(etcForkSchedule = EtcForkSchedule(olympiaZero = Some(ForkActivation.AtBlock(zeroBlock))))
+    .copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(zeroBlock))))
 
   private val SpiralGasLimit: BigInt = BigInt(8_000_000)
   private val OperatorGasTarget60M: BigInt = BigInt(60_000_000)

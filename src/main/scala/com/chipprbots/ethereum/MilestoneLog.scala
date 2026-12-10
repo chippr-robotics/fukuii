@@ -13,7 +13,7 @@ enum MilestoneGroup:
   /** The block-number ladder, Frontier to Spiral, read on both families. */
   case Ladder
 
-  /** An ETC fork after Spiral (spec 032: Bastion, Olympia Zero, Frames), activated by block or by timestamp
+  /** An ETC fork after Spiral (ETC Fork 1, ETC Fork 2; spec 032, B-760), activated by block or by timestamp
     * ([[EtcForkSchedule]]).
     */
   case EtcAfterSpiral
@@ -77,9 +77,8 @@ object MilestoneLog extends Logger:
     val after = networkType match
       case NetworkType.ETC =>
         Seq(
-          "Bastion" -> etcSchedule.bastion,
-          "Olympia Zero" -> etcSchedule.olympiaZero,
-          "Frames" -> etcSchedule.frames
+          "ETC Fork 1" -> etcSchedule.fork1,
+          "ETC Fork 2" -> etcSchedule.fork2
         ).map((name, activation) => NamedMilestone(name, activation, MilestoneGroup.EtcAfterSpiral))
       case NetworkType.ETH =>
         def byTime(group: MilestoneGroup)(name: String, at: Option[Long]) =

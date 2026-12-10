@@ -303,21 +303,21 @@ object BastionOlympiaZeroBlockSpec:
 
   val ChainId: BigInt = etcAtGenesis.chainId.value
 
-  /** Bastion and Olympia Zero together at T. */
+  /** ETC Fork 1 at T. */
   val byTimestamp: BlockchainConfig = withSchedule(
-    EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)), Some(ForkActivation.AtTimestamp(T)), None)
+    EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)))
   )
 
-  /** Olympia Zero alone at block 1, with no treasury address: ECIPs PR #592 case 10. */
+  /** ETC Fork 1 at block 1, with no treasury address: ECIPs PR #592 case 10. */
   val zeroAtOne: BlockchainConfig =
-    withSchedule(EtcForkSchedule(None, Some(ForkActivation.AtBlock(1)), None)).copy(treasuryAddress = Address(0))
+    withSchedule(EtcForkSchedule(Some(ForkActivation.AtBlock(1)))).copy(treasuryAddress = Address(0))
 
   /** The vault address ETC mainnet's conf carries (etc-chain.conf `treasury-address`). */
   val ShippedTreasury: Address = etcAtGenesis.treasuryAddress
 
-  /** Olympia Zero alone at block 1, with the shipped treasury address left in place: ECIP rule 5. */
+  /** ETC Fork 1 at block 1, with the shipped treasury address left in place: ECIP rule 5. */
   val zeroAtOneShippedTreasury: BlockchainConfig =
-    withSchedule(EtcForkSchedule(None, Some(ForkActivation.AtBlock(1)), None))
+    withSchedule(EtcForkSchedule(Some(ForkActivation.AtBlock(1))))
 
   private def withSchedule(schedule: EtcForkSchedule): BlockchainConfig =
     EtcForkSchedule.validate(schedule, etcAtGenesis.networkType)

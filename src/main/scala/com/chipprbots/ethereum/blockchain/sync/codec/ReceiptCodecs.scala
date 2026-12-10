@@ -44,27 +44,72 @@ object ReceiptCodecs:
 
   // ── Receipt ──────────────────────────────────────────────────────────────────
 
-  extension (receipt: Receipt)
-    def toRLPEncodable: RLPEncodeable =
-      import receipt.*
-      val stateHash: RLPEncodeable = postTransactionStateHash match
-        case HashOutcome(hash) => RLPValue(hash.toArray[Byte])
-        case SuccessOutcome    => 1.toByte
-        case _                 => 0.toByte
-      val legacyRLPReceipt = RLPList(
-        stateHash,
-        cumulativeGasUsed,
-        RLPValue(logsBloomFilter.toArray),
-        RLPList(logs.map(_.toRLPEncodable)*)
+  private def uint(v: BigInt): RLPValue = RLPValue(ByteUtils.bigIntToUnsignedByteArray(v))
+
+  /** EIP-8141 `[status, [execution, state], logs]`. */
+  private def frameReceiptItem(f: FrameReceipt): RLPList =
+    RLPList(
+      uint(BigInt(f.status)),
+      RLPList(uint(f.executionGasUsed), uint(f.stateGasUsed)),
+      RLPList(f.logs.map(_.toRLPEncodable)*)
+    )
+
+  /** EIP-8141 `ReceiptPayload`, `[cumulative_gas_used, payer, [frame_receipt, ...]]`. */
+  def frameTxReceiptPayload(r: FrameTxReceipt): RLPList =
+    RLPList(uint(r.cumulativeGasUsed), RLPValue(r.payer.toArray), RLPList(r.frames.map(frameReceiptItem)*))
+
+  private def canonicalUint(item: RLPEncodeable, field: String): BigInt =
+    CanonicalInt.decode(item, s"frame receipt $field", CanonicalInt.Uint256Bytes)
+
+  private def decodeFrameReceipt(item: RLPEncodeable): FrameReceipt = item match
+    case RLPList(status, RLPList(exec, state), logs: RLPList) =>
+      val st = canonicalUint(status, "status")
+      if st > FrameReceipt.Skipped then throw new RuntimeException(s"Cannot decode frame receipt: status $st")
+      FrameReceipt(
+        st.toInt,
+        canonicalUint(exec, "execution gas"),
+        canonicalUint(state, "state gas"),
+        logs.items.map(_.toTxLogEntry)
       )
-      receipt match
-        case _: LegacyReceipt      => legacyRLPReceipt
-        case _: Type01Receipt      => PrefixedRLPEncodable(Transaction.Type01, legacyRLPReceipt)
-        case _: Type02Receipt      => PrefixedRLPEncodable(Transaction.Type02, legacyRLPReceipt)
-        case _: Type03Receipt      => PrefixedRLPEncodable(Transaction.Type03, legacyRLPReceipt)
-        case _: Type04Receipt      => PrefixedRLPEncodable(Transaction.Type04, legacyRLPReceipt)
-        case _: TypedLegacyReceipt => legacyRLPReceipt
-    def toBytes: Array[Byte] = encode(receipt.toRLPEncodable)
+    case other => throw new RuntimeException(s"Cannot decode frame receipt: $other")
+
+  /** Decode an EIP-8141 `ReceiptPayload` (the item after the 0x06 type byte). */
+  def decodeFrameTxReceiptPayload(payload: RLPEncodeable): FrameTxReceipt = payload match
+    case RLPList(cumulative, RLPValue(payer), frames: RLPList) if payer.length == Address.Length =>
+      FrameTxReceipt(
+        canonicalUint(cumulative, "cumulative gas"),
+        Address(payer),
+        frames.items.map(decodeFrameReceipt).toVector
+      )
+    case other => throw new RuntimeException(s"Cannot decode frame transaction receipt: $other")
+
+  extension (receipt: Receipt)
+    def toRLPEncodable: RLPEncodeable = receipt match
+      case fr: FrameTxReceipt => PrefixedRLPEncodable(FrameTransaction.Type, frameTxReceiptPayload(fr))
+      case _                  => nonFrameRLPEncodable(receipt)
+
+  private def nonFrameRLPEncodable(receipt: Receipt): RLPEncodeable =
+    import receipt.*
+    val stateHash: RLPEncodeable = postTransactionStateHash match
+      case HashOutcome(hash) => RLPValue(hash.toArray[Byte])
+      case SuccessOutcome    => 1.toByte
+      case _                 => 0.toByte
+    val legacyRLPReceipt = RLPList(
+      stateHash,
+      cumulativeGasUsed,
+      RLPValue(logsBloomFilter.toArray),
+      RLPList(logs.map(_.toRLPEncodable)*)
+    )
+    receipt match
+      case _: LegacyReceipt      => legacyRLPReceipt
+      case _: Type01Receipt      => PrefixedRLPEncodable(Transaction.Type01, legacyRLPReceipt)
+      case _: Type02Receipt      => PrefixedRLPEncodable(Transaction.Type02, legacyRLPReceipt)
+      case _: Type03Receipt      => PrefixedRLPEncodable(Transaction.Type03, legacyRLPReceipt)
+      case _: Type04Receipt      => PrefixedRLPEncodable(Transaction.Type04, legacyRLPReceipt)
+      case _: TypedLegacyReceipt => legacyRLPReceipt
+      case _: FrameTxReceipt     => throw new IllegalStateException("frame receipts encode in toRLPEncodable")
+
+  extension (receipt: Receipt) def toBytes: Array[Byte] = encode(receipt.toRLPEncodable)
 
   extension (receipts: Seq[Receipt])
     def toRLPEncodable: RLPEncodeable = RLPList(receipts.map(_.toRLPEncodable)*)
@@ -137,6 +182,7 @@ object ReceiptCodecs:
           case Transaction.Type01 => Type01Receipt(payload.toLegacyReceipt)
           case other              => throw new RuntimeException(s"Unsupported typed receipt type: $other")
       rlpEncodeable match
+        case PrefixedRLPEncodable(FrameTransaction.Type, payload)    => decodeFrameTxReceiptPayload(payload)
         case PrefixedRLPEncodable(Transaction.Type04, legacyReceipt) => Type04Receipt(legacyReceipt.toLegacyReceipt)
         case PrefixedRLPEncodable(Transaction.Type03, legacyReceipt) => Type03Receipt(legacyReceipt.toLegacyReceipt)
         case PrefixedRLPEncodable(Transaction.Type02, legacyReceipt) => Type02Receipt(legacyReceipt.toLegacyReceipt)
@@ -153,6 +199,10 @@ object ReceiptCodecs:
       * gas and bloom are all wrong.
       */
     def toEth69Receipt: Receipt = rlpEncodeable match
+      // EIP-8141 "Networking": `[tx-type, cumulative-gas, payer, [[status, [execution, state], logs], ...]]`.
+      case RLPList(RLPValue(txType), cumulative, payer, frames: RLPList)
+          if txType.length == 1 && txType(0) == FrameTransaction.Type =>
+        decodeFrameTxReceiptPayload(RLPList(cumulative, payer, frames))
       case RLPList(RLPValue(txType), RLPValue(outcome), RLPValue(cumulativeGasUsed), logs: RLPList) =>
         val postTransactionStateHash =
           if outcome.isEmpty then FailureOutcome

@@ -458,7 +458,7 @@ class EthBlocksService(
     }
 
   /** The base fee of the block after `header`, as go-ethereum's `processBlock` takes it (`CalcBaseFee` when that block
-    * is past the activation, else 0): `eth_baseFee`'s rule, which gives 0 on an ETC chain before Olympia Zero (and 0
+    * is past the activation, else 0): `eth_baseFee`'s rule, which gives 0 on an ETC chain before ETC Fork 1 (and 0
     * after it, Zero's pinned base fee).
     */
   private def nextBaseFee(header: BlockHeader): BigInt =
@@ -659,8 +659,11 @@ class EthBlocksService(
                 val cumulative = receipts.map(_.cumulativeGasUsed)
                 val perTxGas = cumulative.zip(BigInt(0) +: cumulative).map((cum, prev) => cum - prev)
                 val baseFee = header.baseFee.getOrElse(BigInt(0))
+                // A blob-carrying frame transaction's price (EIP-8141 GASPRICE) reads the block's blob base fee.
+                val blobBaseFee = com.chipprbots.ethereum.consensus.engine.BlobGasUtils
+                  .blobBaseFeeOf(header, blockchainConfig)
                 block.body.transactionList.zip(perTxGas).map { case (stx, gas) =>
-                  val tip = (Transaction.effectiveGasPrice(stx.tx, header.baseFee) - baseFee).max(0)
+                  val tip = (Transaction.effectiveGasPrice(stx.tx, header.baseFee, blobBaseFee) - baseFee).max(0)
                   (tip, gas)
                 }
               }
@@ -694,7 +697,7 @@ class EthBlocksService(
 
   def maxPriorityFeePerGas(@unused req: MaxPriorityFeePerGasRequest): ServiceResponse[MaxPriorityFeePerGasResponse] =
     // go-ethereum / core-geth `EthereumAPI.MaxPriorityFeePerGas`: the oracle's suggested tip, on every chain. Where
-    // no base fee exists yet (ETC/Mordor before Olympia Zero) every sampled tip is a whole gas price, so this equals
+    // no base fee exists yet (ETC/Mordor before ETC Fork 1) every sampled tip is a whole gas price, so this equals
     // eth_gasPrice, as core-geth answers there.
     IO(Right(MaxPriorityFeePerGasResponse(gasPriceOracle.suggestTipCap())))
 
@@ -712,7 +715,7 @@ class EthBlocksService(
     *
     * Reuses [[com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator.calcBaseFee]] — the same function used by
     * block production and header validation — rather than re-deriving the formula. Gated on whether the next block
-    * number has actually crossed the fee market's activation (London on ETH, Olympia Zero on ETC): `calcBaseFee` alone
+    * number has actually crossed the fee market's activation (London on ETH, ETC Fork 1 on ETC): `calcBaseFee` alone
     * would return the 1 gwei `InitialBaseFee` floor even for a chain that hasn't activated base fees yet, which would
     * be a fabricated answer here. When the next block wouldn't carry a base fee, report `0` — consistent with the
     * `getOrElse(BigInt(0))` fallback already used in [[feeHistory]].

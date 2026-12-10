@@ -128,9 +128,9 @@ class SignedLegacyTransactionSpec extends AnyFlatSpec with SignedTransactionBeha
     val senderKeyPair = crypto.keyPairFromPrvKey(Hex.decode(privateKey))
     val signedTransaction = SignedTransaction.sign(legacyTransaction, senderKeyPair, Some(1))
 
-    signedTransaction.signature.v shouldEqual expectedSignatureV
-    signedTransaction.signature.r shouldEqual expectedSignatureR
-    signedTransaction.signature.s shouldEqual expectedSignatureS
+    signedTransaction.ecdsaSignature.get.v shouldEqual expectedSignatureV
+    signedTransaction.ecdsaSignature.get.r shouldEqual expectedSignatureR
+    signedTransaction.ecdsaSignature.get.s shouldEqual expectedSignatureS
 
     import SignedTransactions.SignedTransactionEnc
     val encodedSignedTransaction: Array[Byte] = signedTransaction.toBytes

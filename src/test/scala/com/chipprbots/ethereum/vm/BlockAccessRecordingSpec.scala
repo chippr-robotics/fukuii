@@ -53,9 +53,9 @@ class BlockAccessRecordingSpec extends AnyFunSuite with Matchers:
       .copy(gas = gas, env = base.env.copy(accessRecorder = Some(recorder)))
     (s, recorder)
 
-  private def addressStack = Stack.empty().push(target.toUInt256)
+  private def addressStack = Stack.of(target.toUInt256)
   // SSTORE(slot=1, value=9): pop order is (slot, value), so push value then slot.
-  private def sstoreStack = Stack.empty().push(Seq(UInt256(9), UInt256(1)))
+  private def sstoreStack = Stack.of(UInt256(9), UInt256(1))
 
   test("BALANCE records its target once it reaches exec", UnitTest, VMTest) {
     val (state, rec) = stateWith(addressStack, gas = 100000)
@@ -64,7 +64,7 @@ class BlockAccessRecordingSpec extends AnyFunSuite with Matchers:
   }
 
   test("SLOAD records its slot once it reaches exec", UnitTest, VMTest) {
-    val (state, rec) = stateWith(Stack.empty().push(UInt256(7)), gas = 100000)
+    val (state, rec) = stateWith(Stack.of(UInt256(7)), gas = 100000)
     SLOAD.execute(state).error shouldBe None
     rec.slots.get(state.ownAddress).map(_.toSet) shouldBe Some(Set(UInt256(7)))
   }
@@ -123,7 +123,7 @@ class BlockAccessRecordingSpec extends AnyFunSuite with Matchers:
 
   test("a recorder is untouched by an opcode that reads no state", UnitTest, VMTest) {
     // ADD: pure stack op, no account or slot access.
-    val (state, rec) = stateWith(Stack.empty().push(Seq(UInt256(1), UInt256(2))), gas = 100000)
+    val (state, rec) = stateWith(Stack.of(UInt256(1), UInt256(2)), gas = 100000)
     ADD.execute(state).error shouldBe None
     rec.isEmpty shouldBe true
   }

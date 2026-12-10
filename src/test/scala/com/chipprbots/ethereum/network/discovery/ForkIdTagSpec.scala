@@ -41,11 +41,8 @@ class ForkIdTagSpec extends AnyWordSpec with Matchers:
 
   // The next ETC fork, by block number (as in NetworkForkIdFilteringSpec): Bastion at 30M.
   private val bastionConf: BlockchainConfig = etcConf.copy(
-    etcForkSchedule = com.chipprbots.ethereum.utils.EtcForkSchedule(
-      Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(30000000)),
-      None,
-      None
-    )
+    etcForkSchedule = com.chipprbots.ethereum.utils
+      .EtcForkSchedule(Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(30000000)))
   )
 
   private val enrWithoutEth: EthereumNodeRecord =
@@ -97,11 +94,8 @@ class ForkIdTagSpec extends AnyWordSpec with Matchers:
     // Olympia's block number was announced. ForkIdValidator.validatePeer must reject them.
     "reject a peer on an incompatible chain even when local has a future fork pending (Bastion scheduled)" in {
       val pendingConf = etcConf.copy(
-        etcForkSchedule = com.chipprbots.ethereum.utils.EtcForkSchedule(
-          Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(30000000)),
-          None,
-          None
-        )
+        etcForkSchedule = com.chipprbots.ethereum.utils
+          .EtcForkSchedule(Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(30000000)))
       )
       // Local: past Spiral (20M), Bastion pending at 30M → local.next = Some(30000000).
       val tag = makeTag(20000000, pendingConf)

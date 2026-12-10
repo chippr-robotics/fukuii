@@ -97,11 +97,30 @@ jobs:
       - name: Check that no keystore or private key is committed
         run: scripts/check-no-committed-keys.sh
 
-      # Spec 021 T028/T030: the self-test of the DC-3 usage check (planted BigInt references must fail). The check
-      # itself, scripts/spec021/check_uint256_bigint.sh, is red on today's BigInt-backed UInt256 by design; it joins
-      # this job at T037, with S1's allow-list fences (tasks.md, T028).
+      # Spec 021 T028/T030: the self-test of the DC-3 usage check (planted BigInt references must fail).
       - name: Self-test the UInt256 DC-3 check (spec 021)
         run: scripts/spec021/test_check_uint256_bigint.sh
+
+      # Spec 021 FR-004 / DC-3, research R-15 (T037): no BigInt in UInt256.scala or UInt256Kernels.scala outside the
+      # `// DC-3 allow: <member>` ... `// DC-3 end` fences. Source-only, so it runs before the compile.
+      - name: Check UInt256 arithmetic is BigInt-free (spec 021 DC-3)
+        run: scripts/spec021/check_uint256_bigint.sh
+
+      # Spec 021 S3 (beacon 7, contracts/word-stack.md §5): the frame's stack is mutable and shared, and the tracers
+      # live in package `vm`, where its `private[vm]` mutators are visible: no vm/*Tracer.scala may call one.
+      # Source-only, so it runs before the compile.
+      - name: Check no tracer mutates the EVM stack (spec 021 S3)
+        run: |
+          scripts/spec021/test_check_tracer_no_mutator.sh
+          scripts/spec021/check_tracer_no_mutator.sh
+
+      # Spec 021 S4 (T093, RP-5 B9, contracts/memory.md §4): the frame's memory is one mutable buffer, and onStep's
+      # prevState shares it with nextState, so it is post-step: no vm/*Tracer.scala may read prevState.memory (or an
+      # alias, or after importing it). Source-only, so it runs before the compile.
+      - name: Check no tracer reads the pre-step state's memory (spec 021 S4)
+        run: |
+          scripts/spec021/test_check_tracer_no_prestate_memory.sh
+          scripts/spec021/check_tracer_no_prestate_memory.sh
 
       # sbt-retry.sh runs sbt again only when it failed to download something (sbt's launcher or a dependency
       # answered 429, 5xx or a reset); a compile, format or test failure fails at once (B-417).
@@ -115,6 +134,22 @@ jobs:
             scripts/ci/sbt-retry.sh compile-all
         env:
           FUKUII_DEV: true
+
+      # Spec 021 DC-5, research R-1 and R-16 (T037, mithril C15): javap on the UInt256 classes just compiled finds no
+      # LambdaMetafactory closure and no lazy val. Its self-test (javac fixtures) runs first. Here, on uninstrumented
+      # classes; never in the Coverage job, whose classes are instrumented.
+      - name: Check the UInt256 classes hold no closure and no lazy val (spec 021 DC-5)
+        run: |
+          scripts/spec021/test_check_no_closures.sh
+          scripts/spec021/check_no_closures.sh
+
+      # Spec 021 DC-3, the bytecode half of the opcode check (S2 review): javap on ADD$ to CLZ$ and the op classes finds
+      # no BigInt outside baseGas and varGas. It catches the implicit UInt256 => BigInt conversion, which has no name in
+      # the source for check_uint256_bigint.sh to see. Its self-test (javac fixtures) runs first.
+      - name: Check the arithmetic opcodes reach no BigInt in bytecode (spec 021 DC-3)
+        run: |
+          scripts/spec021/test_check_opcode_no_bigint.sh
+          scripts/spec021/check_opcode_no_bigint.sh
 
       # B-635: compiling the root's test sources is the sbt JVM's peak, and it grows with every test file (B-632). This
       # warns when the heap left after a GC passed 85% of -Xmx, and writes the number to the job summary. Fail-soft: it
@@ -150,8 +185,10 @@ jobs:
         timeout-minutes: 25  # Tier 1 runs ~11–15 min on GitHub runners (incl. ~1.5 min for scalanetDiscovery / test, B-416); 15 left no headroom (spec 016 S0d, #1514)
 
       # Spec 021 T028: GT-2's full differential, UInt256DifferentialFullSpec (tag DifferentialTest, >= 10^7 cases per
-      # operation against the BigInt oracle), on PRs that touch UInt256, vm/, or the suite and its oracle. Tiers 1
-      # and 2 exclude the tag; the nightly run is in ethereum-tests-nightly.yml.
+      # operation against the BigInt oracle), with S3's word-stack and S4's memory differentials (>= 10^6 sequences
+      # against vm.oracle.ImmutableMemory), on PRs that touch UInt256, vm/, the suite and its oracle, the allocation
+      # budgets, or scripts/spec021/. Tiers 1 and 2 exclude the tag. PR-only: a direct push to staging is not covered
+      # here, and the nightly uint256-differential job in ethereum-tests-nightly.yml is the backstop.
       - name: Detect UInt256 or vm/ changes (spec 021 GT-2)
         id: gt2_paths
         if: github.event_name == 'pull_request'
@@ -159,7 +196,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if git diff --name-only "origin/$BASE_REF...HEAD" \
-               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|oracle/)'; then
+               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^src/test/scala/com/chipprbots/ethereum/vm/(WordStack|MemoryDifferential|SubjectMemory|oracle/)|^scripts/spec021/'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -169,10 +206,22 @@ jobs:
         if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
         run: |
           set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
+          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
         env:
           FUKUII_DEV: true
-        timeout-minutes: 30  # about 8 min on 4 cores before the swap (2026-11-25)
+        timeout-minutes: 30  # about 17 min on a GitHub runner at S4 (UInt256 12, word stack 5; 2026-12-06)
+
+      # S4's memory differential in its own step, so its time is budgeted and a timeout names it: 10^6 sequences with a
+      # heap check after every operation, 22 min on 4 cores locally (1,330 s), more on a GitHub runner. In the step
+      # above it pushed GT-2 past 30 minutes (#2243).
+      - name: Memory differential full (spec 021 S4)
+        if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
+        run: |
+          set -o pipefail
+          sbt -v "testOnly com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-memory-full.log
+        env:
+          FUKUII_DEV: true
+        timeout-minutes: 50
       
       - name: Run Standard Tests (Tier 2)
         # Uninstrumented pass/fail gate: `testStandard` = compile-all + every non-Tier-3 suite (SlowTest included).
@@ -337,7 +386,9 @@ jobs:
         # The root run uses the testStandard exclusions from build.sbt plus -l SlowTest: scoverage's per-statement
         # Invoker makes the Ethash hot loops effectively never finish (EthashNonceSearchSpec ran >2 h), and the
         # gating job runs SlowTest uninstrumented. -l DifferentialTest likewise: spec 021's full GT-2 suites run
-        # 10^7 cases per operation, uninstrumented, in their own step; their fast siblings are measured here. It is a
+        # 10^7 cases per operation, uninstrumented, in their own step; their fast siblings are measured here.
+        # -l AllocationTest: spec 021's allocation budgets (UInt256AllocationSpec) would count scoverage's probes as
+        # allocation; they run uninstrumented in testEssential and testStandard (research R-12, T029). It is a
         # superset of the root half of testEssential, so testEssential is not run again. Test failures (instrumented
         # runs are several times slower and expose timing-sensitive specs) must not stop the report, so this step is
         # continue-on-error; pass/fail is gated by the uninstrumented job. -XX:-ReduceAllocationMerges comes from
@@ -347,7 +398,7 @@ jobs:
         run: |
           rc=0
           sbt -v "clean; coverage; rlp / test; bytes / test; crypto / test; scalanetDiscovery / test" 2>&1 | tee /tmp/sbt-coverage-submodules.log || rc=1
-          sbt -v "coverage; testOnly -- -l BenchmarkTest -l EthereumTest -l SyncTest -l DisabledTest -l SlowTest -l DifferentialTest" 2>&1 | tee /tmp/sbt-coverage-root.log || rc=1
+          sbt -v "coverage; testOnly -- -l BenchmarkTest -l EthereumTest -l SyncTest -l DisabledTest -l SlowTest -l DifferentialTest -l AllocationTest" 2>&1 | tee /tmp/sbt-coverage-root.log || rc=1
           exit $rc
         env:
           FUKUII_DEV: true

@@ -48,7 +48,7 @@ class BlockchainTestsSpec extends EthereumTestsSpec:
     *   List of test file paths
     */
   def discoverTests(testCategory: String): Seq[String] =
-    val basePath = "/home/runner/work/fukuii/fukuii/ets/tests/BlockchainTests"
+    val basePath = s"${EthereumTestHelper.EtsRoot}/BlockchainTests"
     val categoryPath = new File(s"$basePath/$testCategory")
 
     if !categoryPath.exists() || !categoryPath.isDirectory then Seq.empty
@@ -67,7 +67,7 @@ class BlockchainTestsSpec extends EthereumTestsSpec:
     *   Filtered test suite with only supported networks
     */
   def loadAndFilterTestSuite(resourcePath: String): BlockchainTestSuite =
-    val fullPath = s"/home/runner/work/fukuii/fukuii/ets/tests$resourcePath"
+    val fullPath = s"${EthereumTestHelper.EtsRoot}$resourcePath"
     val file = new File(fullPath)
 
     if !file.exists() then BlockchainTestSuite(Map.empty)
@@ -176,7 +176,7 @@ class BlockchainTestsSpec extends EthereumTestsSpec:
   }
 
   it should "discover tests in ValidBlocks/bcValidBlockTest" taggedAs (IntegrationTest, EthereumTest, SlowTest) in {
-    val basePath = "/home/runner/work/fukuii/fukuii/ets/tests/BlockchainTests"
+    val basePath = s"${EthereumTestHelper.EtsRoot}/BlockchainTests"
     val baseDir = new File(basePath)
 
     if !baseDir.exists() then
@@ -190,7 +190,7 @@ class BlockchainTestsSpec extends EthereumTestsSpec:
   }
 
   it should "discover tests in ValidBlocks/bcStateTests" taggedAs (IntegrationTest, EthereumTest, SlowTest) in {
-    val basePath = "/home/runner/work/fukuii/fukuii/ets/tests/BlockchainTests"
+    val basePath = s"${EthereumTestHelper.EtsRoot}/BlockchainTests"
     val baseDir = new File(basePath)
 
     if !baseDir.exists() then

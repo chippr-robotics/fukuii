@@ -25,8 +25,9 @@ import com.chipprbots.ethereum.utils.NetworkType
 
 /** EIP-7825: the per-transaction gas limit cap of 2^24 (16,777,216).
   *
-  * ETH caps from Osaka (by timestamp). ETC does not cap: ECIP-1121 lists EIP-7825, but spec 032 (Q2) moves it with
-  * EIP-7702 and EIP-7623 to Frames (T086), so it is off under Bastion and Olympia Zero until Frames schedules it.
+  * ETH caps from Osaka (by timestamp). ETC caps from ETC Fork 2 (B-760, by block number or timestamp), and not under
+  * ETC Fork 1 alone. The block validator and the pool (`TxAdmission.txGasLimitCapped`) read one predicate,
+  * `BlockchainConfig.isEip7825Active`.
   */
 class EIP7825GasCapSpec
     extends AnyFlatSpec
@@ -37,15 +38,21 @@ class EIP7825GasCapSpec
   val forkBlock: BigInt = 10
   val osakaTime: Long = 1_800_000_000L
 
-  /** ETC with Bastion and Olympia Zero at `forkBlock`. */
+  /** ETC with ETC Fork 1 at `forkBlock`. */
   val etcConfig: BlockchainConfig = blockchainConfig
     .withUpdatedForkBlocks(_.copy(homesteadBlockNumber = 0, eip155BlockNumber = 0))
     .copy(etcForkSchedule =
       EtcForkSchedule(
-        bastion = Some(ForkActivation.AtBlock(forkBlock)),
-        olympiaZero = Some(ForkActivation.AtBlock(forkBlock))
+        fork1 = Some(ForkActivation.AtBlock(forkBlock))
       )
     )
+
+  val fork2Block: BigInt = 20
+
+  /** ETC with ETC Fork 1 at `forkBlock` and ETC Fork 2 at `fork2Block`. */
+  val etcFork2Config: BlockchainConfig = etcConfig.copy(etcForkSchedule =
+    EtcForkSchedule(Some(ForkActivation.AtBlock(forkBlock)), Some(ForkActivation.AtBlock(fork2Block)))
+  )
 
   /** ETH with London from genesis and Osaka at `osakaTime`. */
   val ethConfig: BlockchainConfig = blockchainConfig
@@ -104,13 +111,48 @@ class EIP7825GasCapSpec
     validate(makeTx(BigInt(50_000_000)), makeHeader(100, osakaTime - 1)) shouldBe a[Right[?, ?]]
   }
 
-  it should "accept tx > 2^24 on ETC under Bastion and Olympia Zero: deferred to Frames (spec 032 Q2)" taggedAs (
+  it should "accept tx > 2^24 on ETC under ETC Fork 1 alone (the cap is Fork 2's)" taggedAs (
     OlympiaTest,
     ConsensusTest
   ) in {
     given BlockchainConfig = etcConfig
     validate(makeTx(BigInt(50_000_000)), makeHeader(forkBlock, osakaTime)) shouldBe a[Right[?, ?]]
     validate(makeTx(BigInt(50_000_000)), makeHeader(forkBlock - 1, feeMarket = false)) shouldBe a[Right[?, ?]]
+  }
+
+  it should "reject tx > 2^24 on ETC from ETC Fork 2 by block number, and accept it one block before" taggedAs (
+    OlympiaTest,
+    ConsensusTest
+  ) in {
+    given BlockchainConfig = etcFork2Config
+    // the cap is not keyed on ETH's Osaka timestamp: the header's timestamp is past it either way
+    validate(makeTx(BigInt(50_000_000)), makeHeader(fork2Block - 1, osakaTime)) shouldBe a[Right[?, ?]]
+    val over = validate(makeTx(BigInt(16_777_217)), makeHeader(fork2Block))
+    over.left.toOption.get shouldBe a[TransactionGasLimitExceedsCap]
+    validate(makeTx(BigInt(16_777_216)), makeHeader(fork2Block)) shouldBe a[Right[?, ?]]
+    validate(makeTx(BigInt(16_777_217)), makeHeader(fork2Block + 1)).left.toOption.get shouldBe
+      a[TransactionGasLimitExceedsCap]
+    // the pool asks the same predicate, at its admission point
+    com.chipprbots.ethereum.transactions.TxAdmission
+      .txGasLimitCapped(com.chipprbots.ethereum.transactions.ForkPoint(fork2Block - 1, Timestamp(osakaTime))) shouldBe
+      false
+    com.chipprbots.ethereum.transactions.TxAdmission
+      .txGasLimitCapped(com.chipprbots.ethereum.transactions.ForkPoint(fork2Block, Timestamp(0L))) shouldBe true
+  }
+
+  it should "reject tx > 2^24 on ETC from ETC Fork 2 by timestamp, whatever the number" taggedAs (
+    OlympiaTest,
+    ConsensusTest
+  ) in {
+    given BlockchainConfig = etcConfig.copy(etcForkSchedule =
+      EtcForkSchedule(Some(ForkActivation.AtBlock(forkBlock)), Some(ForkActivation.AtTimestamp(osakaTime)))
+    )
+    validate(makeTx(BigInt(16_777_217)), makeHeader(fork2Block, osakaTime - 1)) shouldBe a[Right[?, ?]]
+    validate(makeTx(BigInt(16_777_217)), makeHeader(fork2Block, osakaTime)).left.toOption.get shouldBe
+      a[TransactionGasLimitExceedsCap]
+    // Fork 2 requires Fork 1 in the same block: past the time but before Fork 1's block, no cap
+    validate(makeTx(BigInt(50_000_000)), makeHeader(forkBlock - 1, osakaTime, feeMarket = false)) shouldBe
+      a[Right[?, ?]]
   }
 
   "TxGasLimitCap constant" should "be 2^24 (16,777,216)" taggedAs (OlympiaTest, ConsensusTest) in {

@@ -635,11 +635,7 @@ class EngineApiService(
       // tampered second call hits the dedup branch and silently returns VALID.
       payload.expectedBlobVersionedHashes.exists { expected =>
         val payloadHashes: Seq[ByteString] =
-          block.body.transactionList.flatMap {
-            case SignedTransaction(blobTx: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
-              blobTx.blobVersionedHashes.map(_.value)
-            case _ => Nil
-          }
+          block.body.transactionList.flatMap(stx => Transaction.blobVersionedHashes(stx.tx).map(_.value))
         expected != payloadHashes
       }
     then
@@ -744,7 +740,7 @@ class EngineApiService(
           // block, go-ethereum validates the ±1/1024 window around parent.gasLimit * multiplier.
           // Some(2) on ETH/Sepolia/hive; None on ETC (see BlockchainConfig field comment).
           // Both the diff and the divisor come from the scaled value.
-          // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Olympia Zero on ETC.
+          // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, ETC Fork 1 on ETC.
           val feeMarketActivates = blockchainConfig.feeMarketActivatesAt(
             parent.number.value,
             parent.unixTimestamp,
@@ -804,10 +800,8 @@ class EngineApiService(
               Some(s"INCORRECT_EXCESS_BLOB_GAS: expected $expectedExcess got $actual")
             else
               // Validate blobGasUsed: count blob txs * GAS_PER_BLOB
-              val blobTxCount = block.body.transactionList.collect {
-                case SignedTransaction(blobTx: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
-                  blobTx.blobVersionedHashes.size
-              }.sum
+              // Blob and (EIP-8141) frame transactions alike.
+              val blobTxCount = block.body.transactionList.map(stx => Transaction.blobVersionedHashes(stx.tx).size).sum
               val expectedBlobGas = BigInt(blobTxCount) * BlobGasUtils.GAS_PER_BLOB
               val actualBlobGas = block.header.blobGasUsed.getOrElse(BigInt(0))
               if actualBlobGas != expectedBlobGas then
@@ -820,11 +814,7 @@ class EngineApiService(
       // compare. Mismatch ⇒ INVALID (same response shape as an INCORRECT_* header error).
       val versionedHashesInvalid: Option[String] = payload.expectedBlobVersionedHashes.flatMap { expected =>
         val payloadHashes: Seq[ByteString] =
-          block.body.transactionList.flatMap {
-            case SignedTransaction(blobTx: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
-              blobTx.blobVersionedHashes.map(_.value)
-            case _ => Nil
-          }
+          block.body.transactionList.flatMap(stx => Transaction.blobVersionedHashes(stx.tx).map(_.value))
         if expected == payloadHashes then None
         else
           Some(
@@ -1613,6 +1603,9 @@ class EngineApiService(
       ptx.stx.tx.tx match
         case _: com.chipprbots.ethereum.domain.BlobTransaction =>
           response.blobTxNetworkBytes.contains(ptx.stx.tx.hash.value)
+        // EIP-8141: a frame tx with blob versioned hashes, likewise (buildBlobsBundle covers it); one without is plain.
+        case ft: com.chipprbots.ethereum.domain.FrameTransaction if ft.blobVersionedHashes.nonEmpty =>
+          response.blobTxNetworkBytes.contains(ptx.stx.tx.hash.value)
         case _ => true
     }
     // executableAtParent needs each sender's transactions together and in nonce order (the pool
@@ -1756,7 +1749,7 @@ class EngineApiService(
     *   `testing_*` namespace passes its configured target, so fixtures generated against geth (which always has a
     *   `--miner.gaslimit`) match, and the engine path passes the target or gas ceiling of [[enginePayloadGasLimit]].
     *
-    * Both branches respect the one-shot EIP-1559 elasticity scale at London activation (Olympia Zero scales by 1):
+    * Both branches respect the one-shot EIP-1559 elasticity scale at London activation (ETC Fork 1 scales by 1):
     * producer and validator must agree, and BlockHeaderValidatorSkeleton.validateGasLimit centres its +-1/1024 window
     * on the scaled parent at exactly that block.
     */
@@ -2385,7 +2378,7 @@ class EngineApiService(
         )
       else if isShanghai then HefPostShanghai(baseFee, computedWithdrawalsRoot)
       else if proofOfWork && !blockchainConfig.isFeeMarketActive(blockNumber.value, attrTs) then
-        // the pending block before the merge and before the fee market (London on ETH, Olympia Zero on ETC): no base fee, the
+        // the pending block before the merge and before the fee market (London on ETH, ETC Fork 1 on ETC): no base fee, the
         // header the proof-of-work block generator gives (BlockGeneratorSkeleton.baseFeeFields)
         HefEmpty
       else
@@ -2475,10 +2468,8 @@ class EngineApiService(
         ByteString(trie.getRootHash)
 
       // Blob-gas accounting: sum GAS_PER_BLOB * blob_count across blob txs.
-      val blobGasUsed: BigInt = skeletonBlock.body.transactionList.map {
-        case SignedTransaction(blobTx: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
-          BigInt(blobTx.blobVersionedHashes.size) * BlobGasUtils.GAS_PER_BLOB
-        case _ => BigInt(0)
+      val blobGasUsed: BigInt = skeletonBlock.body.transactionList.map { stx =>
+        BigInt(Transaction.blobVersionedHashes(stx.tx).size) * BlobGasUtils.GAS_PER_BLOB
       }.sum
 
       // Finalize extraFields with execution-derived values.
@@ -2738,16 +2729,22 @@ class EngineApiService(
     import com.chipprbots.ethereum.crypto.KzgCellProofs
     import com.chipprbots.ethereum.transactions.BlobSidecar
     def hex(h: ByteString): String = h.toArray.map("%02x".format(_)).mkString
-    val blobTxHashes = txs.collect {
-      case stx @ SignedTransaction(_: com.chipprbots.ethereum.domain.BlobTransaction, _) => stx.hash
+    // In block order, every tx whose blobs the payload's versioned hashes name: type 3, and a type-6 frame tx with blob
+    // versioned hashes (EIP-8141 "Blob handling"). Each sidecar must be in the network form of its own type.
+    val blobTxHashes: Seq[(com.chipprbots.ethereum.domain.TxHash, Byte)] = txs.collect {
+      case stx @ SignedTransaction(_: com.chipprbots.ethereum.domain.BlobTransaction, _) =>
+        (stx.hash, com.chipprbots.ethereum.domain.Transaction.Type03)
+      case stx @ SignedTransaction(ft: com.chipprbots.ethereum.domain.FrameTransaction, _)
+          if ft.blobVersionedHashes.nonEmpty =>
+        (stx.hash, com.chipprbots.ethereum.domain.FrameTransaction.Type)
     }
     val allBlobs = Seq.newBuilder[ByteString]
     val allCommitments = Seq.newBuilder[ByteString]
     val allProofs = Seq.newBuilder[ByteString]
     val allCellProofsPerBlob = Seq.newBuilder[Seq[ByteString]]
-    blobTxHashes.foreach { h =>
+    blobTxHashes.foreach { (h, txType) =>
       blobTxRawBytes.get(h.value) match
-        case Some(raw) if raw.length > 1 && raw(0) == 0x03 =>
+        case Some(raw) if raw.length > 1 && raw(0) == txType =>
           val parsed =
             try BlobSidecar.fromNetworkForm(raw.toArray)
             catch case e: Exception => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
@@ -3187,6 +3184,14 @@ object BlobGasUtils:
       blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig
   ): BigInt =
     fakeExponential(MIN_BLOB_BASE_FEE, excessBlobGas, paramsAt(blockTimestamp, blockchainConfig).baseFeeUpdateFraction)
+
+  /** The blob base fee of `header`'s block, 0 for a block before Cancun (no `excessBlobGas`). An EIP-8141 frame
+    * transaction's GASPRICE reads it when the transaction carries blobs, so the RPC views of a mined transaction's
+    * price pass it to [[com.chipprbots.ethereum.domain.Transaction.effectiveGasPrice]], as `TransactionReceiptResponse`
+    * does.
+    */
+  def blobBaseFeeOf(header: BlockHeader, blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig): BigInt =
+    header.excessBlobGas.fold(BigInt(0))(getBlobGasPrice(_, header.unixTimestamp, blockchainConfig))
 
   /** Fork-aware blob-base-fee update fraction from the chain's `blob-schedule`. */
   def updateFractionFor(

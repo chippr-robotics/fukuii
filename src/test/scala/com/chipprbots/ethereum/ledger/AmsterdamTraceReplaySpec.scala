@@ -364,11 +364,8 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
   private val BastionAt: Long = 25_000_000L
   private val etcBastion: BlockchainConfig =
     etcMainnet.copy(etcForkSchedule =
-      com.chipprbots.ethereum.utils.EtcForkSchedule(
-        Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(BastionAt)),
-        None,
-        None
-      )
+      com.chipprbots.ethereum.utils
+        .EtcForkSchedule(Some(com.chipprbots.ethereum.utils.ForkActivation.AtBlock(BastionAt)))
     )
   private val DaoForkBlock: Long = 1_920_000L
 

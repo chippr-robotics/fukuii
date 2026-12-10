@@ -175,3 +175,81 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
         Seq(KzgCellProofs.CELLS_PER_EXT_BLOB)
     }
   }
+
+  // EIP-8141 "Blob handling" (B-741): a frame tx's blobs are named by the payload's versioned hashes as a type-3 tx's
+  // are, so the bundle carries them in block order; its sidecar is the EIP-7594 form under the frame type byte.
+  private lazy val oneBlob: Array[Byte] = zeroBlob.updated(31, 1.toByte) // field element 1: a valid, distinct blob
+  private lazy val oneCommitment: Array[Byte] = CKZG4844JNI.blobToKzgCommitment(oneBlob)
+
+  private def frameTx(nonce: Int, hashes: List[BlobVersionedHash]): SignedTransaction =
+    SignedTransaction(
+      FrameTransaction(
+        chainId = blockchainConfig.chainId.value,
+        frameNonce = FrameNonce.Account(nonce),
+        sender = Address(ByteString(Array.fill[Byte](20)(0x51))),
+        frames = Vector(Frame(Frame.ModeSender, 0, None, 50000, 0, 0, ByteString.empty)),
+        maxFee = BigInt(10).pow(15),
+        maxPriorityFeePerGas = 1,
+        blobVersionedHashes = hashes
+      )
+    )
+
+  private lazy val blobFrame: SignedTransaction =
+    frameTx(0, List(BlobVersionedHash(ByteString(0x01.toByte) ++ ByteString(crypto.sha256(oneCommitment).drop(1)))))
+  private lazy val plainFrame: SignedTransaction = frameTx(1, Nil)
+
+  /** The EIP-7594 form under `txType`: txType || rlp([tx, 1, [blob], [commitment], cell_proofs]). */
+  private def v1Form(txType: Byte, blob: Array[Byte], c: Array[Byte]): ByteString =
+    val proofs = Seq.fill(KzgCellProofs.CELLS_PER_EXT_BLOB)(RLPValue(Array.fill[Byte](48)(0xc2.toByte)))
+    ByteString(
+      txType +: rlp.encode(
+        RLPList(
+          RLPValue(Array.empty[Byte]),
+          RLPValue(Array[Byte](1)),
+          RLPList(RLPValue(blob)),
+          RLPList(RLPValue(c)),
+          RLPList(proofs*)
+        )
+      )
+    )
+
+  private def versionedHashes(txs: Seq[SignedTransaction]): Seq[ByteString] =
+    txs.flatMap(stx => Transaction.blobVersionedHashes(stx.tx).map(_.value))
+
+  "buildBlobsBundle on an EIP-8141 frame transaction (B-741)" should {
+
+    "carry a blob-carrying frame tx's blobs in block order, lined up with the payload's versioned hashes" taggedAs (
+      UnitTest,
+      CryptoTest
+    ) in {
+      val txs = Seq(v1BlobTx, plainFrame, blobFrame)
+      val forms = v1NetworkBytes + (blobFrame.hash.value -> v1Form(FrameTransaction.Type, oneBlob, oneCommitment))
+      val bundle = service.buildBlobsBundle(txs, forms, withCellProofs = false)
+      bundle.blobs shouldBe Seq(ByteString(zeroBlob), ByteString(oneBlob))
+      bundle.commitments shouldBe Seq(ByteString(realCommitment), ByteString(oneCommitment))
+      bundle.commitments.map(c => ByteString(0x01.toByte) ++ ByteString(crypto.sha256(c.toArray).drop(1))) shouldBe
+        versionedHashes(txs)
+      bundle.proofs shouldBe Seq(
+        ByteString(CKZG4844JNI.computeBlobKzgProof(zeroBlob, realCommitment)),
+        ByteString(CKZG4844JNI.computeBlobKzgProof(oneBlob, oneCommitment))
+      )
+    }
+
+    "put the frame tx's blobs first when it comes first in the block" taggedAs (UnitTest, CryptoTest) in {
+      val txs = Seq(blobFrame, v1BlobTx)
+      val forms = v1NetworkBytes + (blobFrame.hash.value -> v1Form(FrameTransaction.Type, oneBlob, oneCommitment))
+      service.buildBlobsBundle(txs, forms, withCellProofs = false).blobs shouldBe
+        Seq(ByteString(oneBlob), ByteString(zeroBlob))
+    }
+
+    "take no blobs for a frame tx with no blob versioned hashes, whatever the map holds for it" taggedAs UnitTest in {
+      val forms = Map(plainFrame.hash.value -> v1Form(FrameTransaction.Type, oneBlob, oneCommitment))
+      val bundle = service.buildBlobsBundle(Seq(plainFrame), forms, withCellProofs = false)
+      bundle shouldBe BlobsBundleData(Nil, Nil, Nil, Nil)
+    }
+
+    "not read a frame tx's blobs from a sidecar held under another type byte" taggedAs UnitTest in {
+      val forms = Map(blobFrame.hash.value -> v1Form(Transaction.Type03, oneBlob, oneCommitment))
+      service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = false).blobs shouldBe empty
+    }
+  }

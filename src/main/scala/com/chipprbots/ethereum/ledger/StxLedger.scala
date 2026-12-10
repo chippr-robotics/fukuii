@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.SetCodeAuthorization
 import com.chipprbots.ethereum.domain.SetCodeTransaction
@@ -159,6 +160,18 @@ class StxLedger(
     * Caller is responsible for selecting the tracer and extracting [[tracer.getResult]] afterwards.
     */
   def simulateTransactionWithTracer(
+      stx: SignedTransactionWithSender,
+      blockHeader: BlockHeader,
+      world: InMemoryWorldStateProxy,
+      tracer: ExecutionTracer
+  ): TxResult = stx.tx.tx match
+    // EIP-8141: a frame transaction (only ever one replayed from a block; no RPC builds one) runs the block's frame loop,
+    // so the world the replay hands on is the one import produced. Its frames are not traced yet (B-733).
+    case _: FrameTransaction =>
+      blockPreparator.executeTransaction(stx.tx, stx.senderAddress, blockHeader, world)
+    case _ => simulateSingleCallWithTracer(stx, blockHeader, world, tracer)
+
+  private def simulateSingleCallWithTracer(
       stx: SignedTransactionWithSender,
       blockHeader: BlockHeader,
       world: InMemoryWorldStateProxy,
@@ -591,8 +604,9 @@ class StxLedger(
           else Right(())
     yield ()
 
-  /** The calldata floor of `stx` where it is a validity rule (EIP-7623 from Prague, EIP-7976 at Amsterdam; no ETC
-    * fork), else `None`. go-ethereum's `ExecutionResult.UsedGas` is never below it, which eth_createAccessList reports.
+  /** The calldata floor of `stx` where it is a validity rule (EIP-7623 from Prague or ETC Fork 2, EIP-7976 at
+    * Amsterdam), else `None`. go-ethereum's `ExecutionResult.UsedGas` is never below it, which eth_createAccessList
+    * reports.
     */
   def callFloorGas(stx: SignedTransactionWithSender, blockHeader: BlockHeader): Option[BigInt] =
     intrinsicAndFloor(stx, blockHeader)._2

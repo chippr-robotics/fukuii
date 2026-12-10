@@ -81,9 +81,37 @@ object EthTxJsonMethodsImplicits extends JsonMethodsImplicits:
     val blobGasUsedField = receipt.blobGasUsed.map(v => "blobGasUsed" -> encodeAsHex(v)).toList
     val blobGasPriceField = receipt.blobGasPrice.map(v => "blobGasPrice" -> encodeAsHex(v)).toList
 
+    val payerField = receipt.payer.map(a => "payer" -> encodeAsHex(a.bytes)).toList
+    val frameReceiptsField = receipt.frameReceipts.map { frs =>
+      "frameReceipts" -> JArray(frs.toList.map { fr =>
+        JObject(
+          "status" -> encodeAsHex(fr.status),
+          "gasUsed" -> encodeAsHex(fr.executionGasUsed + fr.stateGasUsed),
+          "executionGasUsed" -> encodeAsHex(fr.executionGasUsed),
+          "stateGasUsed" -> encodeAsHex(fr.stateGasUsed),
+          "logs" -> JArray(fr.logs.toList.map(encodeTxLog))
+        )
+      })
+    }.toList
+
     JObject(
       baseFields ::: toField ::: middleFields ::: rootField ::: statusField :::
-        typeField ::: effectiveGasPriceField ::: blobGasUsedField ::: blobGasPriceField
+        typeField ::: effectiveGasPriceField ::: blobGasUsedField ::: blobGasPriceField :::
+        payerField ::: frameReceiptsField
+    )
+
+  /** A frame of an EIP-8141 transaction. `mode` and `flags` are uint64 (read unsigned); `target` is null when the frame
+    * runs at the transaction sender.
+    */
+  private def encodeFrame(f: com.chipprbots.ethereum.domain.Frame): JValue =
+    JObject(
+      "mode" -> encodeAsHex(com.chipprbots.ethereum.domain.Frame.unsigned(f.mode)),
+      "flags" -> encodeAsHex(com.chipprbots.ethereum.domain.Frame.unsigned(f.flags)),
+      "target" -> f.target.map(a => encodeAsHex(a.bytes)).getOrElse(JNull),
+      "executionGas" -> encodeAsHex(f.executionLimit),
+      "stateGas" -> encodeAsHex(f.stateLimit),
+      "value" -> encodeAsHex(f.value),
+      "data" -> encodeAsHex(f.data)
     )
 
   given transactionResponseJsonEncoder: JsonEncoder[TransactionResponse] = tx =>
@@ -151,9 +179,19 @@ object EthTxJsonMethodsImplicits extends JsonMethodsImplicits:
 
     val blockTimestampField = tx.blockTimestamp.map(v => "blockTimestamp" -> encodeAsHex(v)).toList
 
+    // EIP-8141 frame transaction (execution-apis PR-907 `Transaction8141`): no ECDSA signature (sigFields is empty);
+    // the sender is `from` (no separate `sender` key); `maxFee` is the total fee budget (`maxFeePerGas` above carries the
+    // same value, as go-ethereum's RPC input names it); frames carry `executionGas` / `stateGas`.
+    val frameFields = List(
+      tx.maxFee.map(v => "maxFee" -> encodeAsHex(v)),
+      tx.nonceKeys.map(ks => "nonceKeys" -> JArray(ks.toList.map(encodeAsHex))),
+      tx.frames.map(fs => "frames" -> JArray(fs.toList.map(encodeFrame)))
+    ).flatten
+
     JObject(
       baseFields ::: typeField ::: chainIdField ::: maxFeeField ::: maxPriorityField :::
-        accessListField ::: maxBlobFeeField ::: blobHashesField ::: authListField ::: sigFields ::: blockTimestampField
+        accessListField ::: maxBlobFeeField ::: blobHashesField ::: authListField ::: sigFields :::
+        frameFields ::: blockTimestampField
     )
 
   given eth_gasPrice: (NoParamsMethodDecoder[GetGasPriceRequest] & JsonEncoder[GetGasPriceResponse]) =

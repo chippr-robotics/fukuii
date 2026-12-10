@@ -8,7 +8,7 @@ import com.chipprbots.ethereum.domain.Timestamp
 
 /** When a fork activates: at a block number or at a block timestamp (spec 032 FR-001).
   *
-  * ETC has activated every fork so far by block number. From Bastion on, a chain config may choose either, so the
+  * ETC has activated every fork so far by block number. From ETC Fork 1 on, a chain config may choose either, so the
   * choice can be made late without a code change (#2215). A fork is active in a block when that block's own number (or
   * timestamp) reaches the value; a timestamp activation is therefore per chain, not per height: two sibling blocks at
   * one height can sit on opposite sides of it, and each is validated under its own rules.
@@ -42,26 +42,27 @@ enum ForkActivation:
     case AtBlock(n)      => s"block $n"
     case AtTimestamp(ts) => s"timestamp ${java.lang.Long.toUnsignedString(ts)}"
 
-/** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 032 FR-002).
+/** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 032 FR-002, B-760).
   *
-  * Bastion (ECIP-1130) and Olympia Zero (ECIPs PR #592) are independent: either may come first, or both at one
-  * activation, and nothing may assume an order. Frames requires both. None of the three is scheduled on ETC, Mordor or
-  * Gorgoroth; the shipped configs set none of the keys, so [[EtcForkSchedule.Empty]] is what they load.
+  * ETC Fork 1 is the EVM set (EIP-1153, 5656, 6780, 2537 at 0x0b-0x11, 7823, 7883, 7939, 7951), the zero-base-fee fee
+  * market (EIP-1559 with the base fee pinned to 0, and EIP-3198) and EIP-7702. ETC Fork 2 is EIP-7623 and EIP-7825, and
+  * later the ETC profile of EIP-8141. Fork 2 requires Fork 1: it is active in a block only where Fork 1 is. Neither is
+  * scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so [[EtcForkSchedule.Empty]] is
+  * what they load. (User decision 2026-12-08, ECIPs discussion #593.)
   *
-  * Slice 1 parses, validates and advertises the schedule (fork id). Slice 4 gates on it: Bastion's EIPs through
-  * `EvmConfig.BastionOverlay`, Olympia Zero's through `EvmConfig.OlympiaZeroOverlay` and the fee market
-  * (`BlockchainConfig.isFeeMarketActive`, `isPinnedZeroBaseFee`). Frames gates nothing until slice 8.
+  * The gates: Fork 1 through `EvmConfig.Fork1Overlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
+  * `isPinnedZeroBaseFee`) and the type-4 admission (`BlockchainConfig.isEip7702Active`); Fork 2 through
+  * `BlockchainConfig.isEip7623Active` and `isEip7825Active`, and `EvmConfig.Fork2Overlay` (identity until EIP-8141).
   */
 final case class EtcForkSchedule(
-    bastion: Option[ForkActivation] = None,
-    olympiaZero: Option[ForkActivation] = None,
-    frames: Option[ForkActivation] = None
+    fork1: Option[ForkActivation] = None,
+    fork2: Option[ForkActivation] = None
 ):
   def isEmpty: Boolean = all.isEmpty
 
   /** Every scheduled activation, named by its config prefix. */
   def all: List[(String, ForkActivation)] =
-    List("bastion" -> bastion, "olympia-zero" -> olympiaZero, "frames" -> frames).collect { case (name, Some(a)) =>
+    List(EtcForkSchedule.Fork1Key -> fork1, EtcForkSchedule.Fork2Key -> fork2).collect { case (name, Some(a)) =>
       name -> a
     }
 
@@ -69,30 +70,37 @@ final case class EtcForkSchedule(
 
   def timestampActivations: List[Long] = all.collect { case (_, ForkActivation.AtTimestamp(ts)) => ts }
 
-  def isBastionActive(number: BigInt, timestamp: Timestamp): Boolean = bastion.exists(_.isActive(number, timestamp))
+  def isFork1Active(number: BigInt, timestamp: Timestamp): Boolean = fork1.exists(_.isActive(number, timestamp))
 
-  def isOlympiaZeroActive(number: BigInt, timestamp: Timestamp): Boolean =
-    olympiaZero.exists(_.isActive(number, timestamp))
-
-  /** Frames is active in a block when its own activation is reached **and** both forks it requires are active in that
-    * block (ECIP Frames, Activation, rule 1). With Frames of the same kind as Bastion and Olympia Zero that is exactly
-    * Frames' own activation, since [[EtcForkSchedule.validate]] keeps Frames' value at or after theirs. With Bastion
-    * and Zero by block and Frames by timestamp (the mix the ordering rule allows once those blocks are passed), a block
-    * whose timestamp reaches Frames' before the chain reaches the required blocks (hashrate dropped, or the schedule
-    * was written too early) stays without Frames: the rules never run without the rules they depend on (Olympia Zero
-    * ECIP, Rationale). The fork id is unchanged (EIP-6122: block entries fold first, so a head short of the required
-    * blocks does not pass Frames' timestamp entry either).
+  /** Fork 2 is active in a block when its own activation is reached **and** Fork 1 is active in that block. With both
+    * of one kind that is exactly Fork 2's own activation, since [[EtcForkSchedule.validate]] keeps Fork 2's value at or
+    * after Fork 1's. With Fork 1 by block and Fork 2 by timestamp (the mix the ordering rule allows), a block whose
+    * timestamp reaches Fork 2's before the chain reaches Fork 1's block (hashrate dropped, or the schedule was written
+    * too early) stays without Fork 2: its rules never run without the rules they depend on. The fork id is unchanged
+    * (EIP-6122: block entries fold first, so a head short of Fork 1's block does not pass Fork 2's timestamp entry
+    * either).
     */
-  def isFramesActive(number: BigInt, timestamp: Timestamp): Boolean =
-    frames.exists(_.isActive(number, timestamp)) &&
-      isBastionActive(number, timestamp) &&
-      isOlympiaZeroActive(number, timestamp)
+  def isFork2Active(number: BigInt, timestamp: Timestamp): Boolean =
+    fork2.exists(_.isActive(number, timestamp)) && isFork1Active(number, timestamp)
 
 object EtcForkSchedule:
   val Empty: EtcForkSchedule = EtcForkSchedule()
 
+  val Fork1Key: String = "etc-fork-1"
+  val Fork2Key: String = "etc-fork-2"
+
   /** The config prefixes, in the order they are read. Each takes `<prefix>-block-number` or `<prefix>-timestamp`. */
-  val ForkKeys: List[String] = List("bastion", "olympia-zero", "frames")
+  val ForkKeys: List[String] = List(Fork1Key, Fork2Key)
+
+  /** The keys of spec 032's first fork split, retired by B-760 (user decision 2026-12-08): each prefix and the key that
+    * replaces it. A conf that still sets one is refused at load, whatever its value, so a schedule written for the old
+    * split cannot load as a different chain.
+    */
+  val RetiredForkKeys: List[(String, String)] = List(
+    "bastion" -> Fork1Key,
+    "olympia-zero" -> Fork1Key,
+    "frames" -> Fork2Key
+  )
 
   private val MaxUint64: BigInt = (BigInt(1) << 64) - 1
 
@@ -100,6 +108,8 @@ object EtcForkSchedule:
     * schedule fukuii would mis-advertise or mis-execute, so the node refuses to start rather than fork off later.
     */
   def fromConfig(chainConfig: TypesafeConfig, networkType: NetworkType): EtcForkSchedule =
+    refuseRetiredKeys(chainConfig)
+
     def read(prefix: String): Option[ForkActivation] =
       val blockKey = s"$prefix-block-number"
       val timeKey = s"$prefix-timestamp"
@@ -114,9 +124,28 @@ object EtcForkSchedule:
           Some(ForkActivation.AtTimestamp(t.toLong)) // values above Long.MaxValue wrap; compared unsigned
         case (None, None) => None
 
-    val schedule = EtcForkSchedule(read("bastion"), read("olympia-zero"), read("frames"))
+    val schedule = EtcForkSchedule(read(Fork1Key), read(Fork2Key))
     validate(schedule, networkType)
     schedule
+
+  /** Refuses a conf that sets any of the [[RetiredForkKeys]], on either network type and whatever the value (`null`
+    * included: the key's presence means the conf was written for the retired split), naming the key to use instead.
+    */
+  private def refuseRetiredKeys(chainConfig: TypesafeConfig): Unit =
+    for
+      (prefix, replacement) <- RetiredForkKeys
+      suffix <- List("block-number", "timestamp")
+      key = s"$prefix-$suffix"
+      if chainConfig.hasPathOrNull(key)
+    do
+      throw new IllegalArgumentException(
+        s"$key is retired (B-760): the ETC forks after Spiral are $Fork1Key and $Fork2Key. Use " +
+          s"$replacement-$suffix instead (${describeFork(replacement)}), or remove the key"
+      )
+
+  private def describeFork(prefix: String): String =
+    if prefix == Fork1Key then "the EVM set, the zero-base-fee fee market and EIP-7702"
+    else "EIP-7623 and EIP-7825"
 
   /** A fork key's value: `None` when the key is absent or `null` (unscheduled), else a non-negative integer. Anything
     * else present (`"abc"`, `-5`, `1.5`, an object) throws IllegalArgumentException naming the key: a typo must stop
@@ -134,38 +163,37 @@ object EtcForkSchedule:
       require(parsed >= 0, s"$key must not be negative, found $parsed")
       Some(parsed)
 
-  /** The rules of spec 032 FR-003. Bastion and Zero have no required order between them.
+  /** The rules of spec 032 FR-003, for the two forks: Fork 2 requires Fork 1.
     *
     * `genesisTimestamp` is the chain's genesis timestamp where the caller knows it (the genesis loader; the chain conf
-    * alone does not carry it). With it, a Frames timestamp that cannot come after the block that activates a required
-    * block-number fork is refused: block N's timestamp is at least genesis + N (each block's timestamp exceeds its
-    * parent's), and the ordering rule asks Frames' timestamp to be later than that block's.
+    * alone does not carry it). With it, a Fork 2 timestamp that cannot come after the block that activates Fork 1 by
+    * block number is refused: block N's timestamp is at least genesis + N (each block's timestamp exceeds its
+    * parent's), and the ordering rule asks Fork 2's timestamp to be later than that block's.
     */
   def validate(schedule: EtcForkSchedule, networkType: NetworkType, genesisTimestamp: Option[Long] = None): Unit =
     if !schedule.isEmpty then
       validateScheduled(schedule, networkType)
-      genesisTimestamp.foreach(validateFramesAfterRequiredBlocks(schedule, _))
+      genesisTimestamp.foreach(validateFork2AfterFork1Block(schedule, _))
 
-  /** Olympia Zero ECIP, Activation, ordering: "MUST NOT schedule a timestamp fork that requires a fork activated by
-    * block number until that block-number fork is active on the network; the timestamp MUST be later than the timestamp
-    * of the block that activated it". A required fork at block 0 is active from genesis, so any Frames timestamp
-    * follows it. Otherwise block N's timestamp is at least `genesis + N`, so Frames at a timestamp at or below that is
-    * impossible to order and is refused. Timestamps are uint64, compared unsigned.
+  /** Ordering: a timestamp fork that requires a fork activated by block number MUST NOT be scheduled until that
+    * block-number fork is active on the network; the timestamp MUST be later than the timestamp of the block that
+    * activated it. Fork 1 at block 0 is active from genesis, so any Fork 2 timestamp follows it. Otherwise block N's
+    * timestamp is at least `genesis + N`, so Fork 2 at a timestamp at or below that is impossible to order and is
+    * refused. Timestamps are uint64, compared unsigned.
     */
-  private def validateFramesAfterRequiredBlocks(schedule: EtcForkSchedule, genesisTimestamp: Long): Unit =
-    schedule.frames.foreach {
+  private def validateFork2AfterFork1Block(schedule: EtcForkSchedule, genesisTimestamp: Long): Unit =
+    schedule.fork2.foreach {
       case f @ ForkActivation.AtTimestamp(ft) =>
         for
-          (name, required) <- List("bastion" -> schedule.bastion, "olympia-zero" -> schedule.olympiaZero)
-          case ForkActivation.AtBlock(n) <- required
+          case ForkActivation.AtBlock(n) <- schedule.fork1
           if n > 0
         do
           val earliest = BigInt(java.lang.Long.toUnsignedString(genesisTimestamp)) + n
           require(
             BigInt(java.lang.Long.toUnsignedString(ft)) > earliest,
-            s"frames (${f.describe}) cannot come after $name (block $n): block $n's timestamp is at least $earliest " +
-              s"(genesis timestamp ${java.lang.Long.toUnsignedString(genesisTimestamp)} + $n), and a Frames timestamp " +
-              s"must be later than the timestamp of the block that activates $name"
+            s"$Fork2Key (${f.describe}) cannot come after $Fork1Key (block $n): block $n's timestamp is at least " +
+              s"$earliest (genesis timestamp ${java.lang.Long.toUnsignedString(genesisTimestamp)} + $n), and a " +
+              s"$Fork2Key timestamp must be later than the timestamp of the block that activates $Fork1Key"
           )
       case ForkActivation.AtBlock(_) => ()
     }
@@ -177,35 +205,24 @@ object EtcForkSchedule:
     )
 
     // EIP-6122 folds block forks before timestamp forks. A block fork that activates after a timestamp fork would keep
-    // the timestamp fork out of the advertised hash until the block passes, so a mix is allowed only where the block
-    // fork is required to come first. Bastion and Zero have no required order, so they must be of one kind.
-    for
-      b <- schedule.bastion
-      z <- schedule.olympiaZero
-    do
-      require(
-        b.isBlock == z.isBlock,
-        s"bastion (${b.describe}) and olympia-zero (${z.describe}) must both activate by block number or both by " +
-          "timestamp: they have no required order, and a block fork after a timestamp fork breaks the fork id"
+    // the timestamp fork out of the advertised hash until the block passes, so Fork 2 by block after Fork 1 by
+    // timestamp is refused; Fork 1 by block and Fork 2 by timestamp is fine (the block fork is required first).
+    schedule.fork2.foreach { f =>
+      val r = schedule.fork1.getOrElse(
+        throw new IllegalArgumentException(s"$Fork2Key (${f.describe}) requires $Fork1Key to be scheduled")
       )
-
-    schedule.frames.foreach { f =>
-      for (name, required) <- List("bastion" -> schedule.bastion, "olympia-zero" -> schedule.olympiaZero) do
-        val r = required.getOrElse(
-          throw new IllegalArgumentException(s"frames (${f.describe}) requires $name to be scheduled")
-        )
-        (r, f) match
-          case (ForkActivation.AtBlock(rn), ForkActivation.AtBlock(fn)) =>
-            require(fn >= rn, s"frames (${f.describe}) activates before $name (${r.describe})")
-          case (ForkActivation.AtTimestamp(rt), ForkActivation.AtTimestamp(ft)) =>
-            require(
-              java.lang.Long.compareUnsigned(ft, rt) >= 0,
-              s"frames (${f.describe}) activates before $name (${r.describe})"
-            )
-          case (ForkActivation.AtTimestamp(_), ForkActivation.AtBlock(_)) =>
-            throw new IllegalArgumentException(
-              s"frames (${f.describe}) cannot activate by block number after $name (${r.describe}) activates by " +
-                "timestamp: a block fork after a timestamp fork breaks the fork id"
-            )
-          case (ForkActivation.AtBlock(_), ForkActivation.AtTimestamp(_)) => () // block fork required first: fine
+      (r, f) match
+        case (ForkActivation.AtBlock(rn), ForkActivation.AtBlock(fn)) =>
+          require(fn >= rn, s"$Fork2Key (${f.describe}) activates before $Fork1Key (${r.describe})")
+        case (ForkActivation.AtTimestamp(rt), ForkActivation.AtTimestamp(ft)) =>
+          require(
+            java.lang.Long.compareUnsigned(ft, rt) >= 0,
+            s"$Fork2Key (${f.describe}) activates before $Fork1Key (${r.describe})"
+          )
+        case (ForkActivation.AtTimestamp(_), ForkActivation.AtBlock(_)) =>
+          throw new IllegalArgumentException(
+            s"$Fork2Key (${f.describe}) cannot activate by block number after $Fork1Key (${r.describe}) activates " +
+              "by timestamp: a block fork after a timestamp fork breaks the fork id"
+          )
+        case (ForkActivation.AtBlock(_), ForkActivation.AtTimestamp(_)) => () // block fork required first: fine
     }

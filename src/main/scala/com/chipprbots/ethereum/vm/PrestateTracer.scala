@@ -68,19 +68,19 @@ class PrestateTracer[W <: WorldStateProxy[W, S], S <: Storage[S]](
       val stack = prevState.stack
       if stack.size >= 1 then
         val addr = prevState.env.ownerAddr
-        val key = stack.toSeq.head
+        val key = stack.peek(0)
         touchedAddresses += addr
         touchedStorageKeys.getOrElseUpdate(addr, mutable.LinkedHashSet.empty) += key
     opName match
       case "BALANCE" | "EXTCODESIZE" | "EXTCODECOPY" | "EXTCODEHASH" =>
         val stack = prevState.stack
         if stack.size >= 1 then
-          val addrUint = stack.toSeq.head
+          val addrUint = stack.peek(0)
           touchedAddresses += Address(addrUint)
       case "SELFDESTRUCT" =>
         val stack = prevState.stack
         if stack.size >= 1 then
-          val beneficiary = stack.toSeq.head
+          val beneficiary = stack.peek(0)
           touchedAddresses += Address(beneficiary)
           touchedAddresses += prevState.env.ownerAddr
       case _ => ()

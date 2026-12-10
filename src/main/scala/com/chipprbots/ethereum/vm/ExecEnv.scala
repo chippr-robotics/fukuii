@@ -36,7 +36,8 @@ object ExecEnv:
       context.traceTransfers,
       context.tracer,
       context.accessRecorder,
-      context.blobBaseFeeOverride
+      context.blobBaseFeeOverride,
+      context.frameTx
     )
 
 /** Execution environment constants of an EVM program. See section 9.3 in Yellow Paper for more detail.
@@ -86,5 +87,7 @@ case class ExecEnv(
     traceTransfers: Boolean = false,
     tracer: Option[ExecutionTracer] = None,
     accessRecorder: Option[BlockAccessRecorder] = None,
-    blobBaseFeeOverride: Option[BigInt] = None
+    blobBaseFeeOverride: Option[BigInt] = None,
+    /** EIP-8141: see [[ProgramContext.frameTx]]. */
+    frameTx: Option[FrameTxEnv] = None
 )

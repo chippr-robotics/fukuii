@@ -106,7 +106,7 @@ class ComprehensiveBlockchainTestsSpec extends EthereumTestsSpec:
     EthereumTest,
     SlowTest
   ) in {
-    val testDir = "/home/runner/work/fukuii/fukuii/ets/tests/BlockchainTests/ValidBlocks/bcValidBlockTest"
+    val testDir = s"${EthereumTestHelper.EtsRoot}/BlockchainTests/ValidBlocks/bcValidBlockTest"
 
     info(s"Running tests from ValidBlocks/bcValidBlockTest (max 10)...")
     val (passed, failed, skipped) = runTestsInDirectory(testDir, maxTests = 10)
@@ -120,7 +120,7 @@ class ComprehensiveBlockchainTestsSpec extends EthereumTestsSpec:
   }
 
   it should "run multiple tests from ValidBlocks/bcStateTests" taggedAs (IntegrationTest, EthereumTest, SlowTest) in {
-    val testDir = "/home/runner/work/fukuii/fukuii/ets/tests/BlockchainTests/ValidBlocks/bcStateTests"
+    val testDir = s"${EthereumTestHelper.EtsRoot}/BlockchainTests/ValidBlocks/bcStateTests"
 
     info(s"Running tests from ValidBlocks/bcStateTests (max 20)...")
     val (passed, failed, skipped) = runTestsInDirectory(testDir, maxTests = 20)
@@ -132,7 +132,7 @@ class ComprehensiveBlockchainTestsSpec extends EthereumTestsSpec:
   }
 
   it should "run tests from ValidBlocks/bcUncleTest" taggedAs (IntegrationTest, EthereumTest, SlowTest) in {
-    val testDir = "/home/runner/work/fukuii/fukuii/ets/tests/BlockchainTests/ValidBlocks/bcUncleTest"
+    val testDir = s"${EthereumTestHelper.EtsRoot}/BlockchainTests/ValidBlocks/bcUncleTest"
 
     info(s"Running tests from ValidBlocks/bcUncleTest (max 5)...")
     val (passed, failed, skipped) = runTestsInDirectory(testDir, maxTests = 5)
@@ -159,7 +159,7 @@ class ComprehensiveBlockchainTestsSpec extends EthereumTestsSpec:
     )
 
     testCategories.foreach { case (category, maxTests) =>
-      val testDir = s"/home/runner/work/fukuii/fukuii/ets/tests/BlockchainTests/$category"
+      val testDir = s"${EthereumTestHelper.EtsRoot}/BlockchainTests/$category"
       info(s"Running tests from $category (max $maxTests)...")
 
       val (passed, failed, skipped) = runTestsInDirectory(testDir, maxTests)

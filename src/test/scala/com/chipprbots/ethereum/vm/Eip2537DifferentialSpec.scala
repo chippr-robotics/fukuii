@@ -157,8 +157,8 @@ class Eip2537DifferentialSpec extends AnyFlatSpec with Matchers:
       withClue(s"${op.label} in osakaContracts (ETH Osaka): ") {
         PrecompiledContracts.osakaContracts(addr).eq(expected) shouldBe true
       }
-      withClue(s"${op.label} in bastionContracts (ETC Olympia): ") {
-        PrecompiledContracts.bastionContracts(addr).eq(expected) shouldBe true
+      withClue(s"${op.label} in etcFork1Contracts (ETC Olympia): ") {
+        PrecompiledContracts.etcFork1Contracts(addr).eq(expected) shouldBe true
       }
     }
   }

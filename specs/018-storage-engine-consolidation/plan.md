@@ -1537,6 +1537,10 @@ Track H exit: SC-014; the node with no cold store is byte-identical on every RPC
 | R4 | *(spec 021)* Fixed-width `UInt256` is delivered by spec 021 (after spec 020, in parallel with 017); this track only consumes it | spec 021 owners |
 | R5 | GT-1 RPC arm re-run after R1–R4 (SC-015, SC-016); figures published beside the comparators | eye |
 
+*Spec 021 (closed 2026-12-09, T102):* the fixed-width `UInt256`, the in-place word stack and the mutable `Memory` are on
+staging (#2205, #2241, #2242, #2243), so R4 is delivered and SC-016's trace re-execution can be re-measured. Spec 021
+closed without its own GT-4 figure (its SC-003), so R5's measurement is the first one taken on the new interpreter.
+
 Track R exit: SC-015 and SC-016; DC-15 holds under the harness; operator docs describe the DC-16 topology
 (`quickstart.md`: validating node, snapshot-seeded replicas, cold tier).
 

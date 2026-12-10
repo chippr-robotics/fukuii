@@ -24,6 +24,23 @@ import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.EvmConfig
 
+/** How a transaction is authorised.
+  *
+  * Every type before EIP-8141 carries one outer ECDSA signature, from which the sender is recovered. A frame
+  * transaction (type 0x06) carries none: its sender is a field, and its frames authorise it (PROOF frames and
+  * `APPROVE`). Every reader of the outer signature handles both cases, and nothing recovers a sender from a frame
+  * transaction.
+  */
+enum TxSignature:
+  case Ecdsa(value: ECDSASignature)
+
+  /** EIP-8141: no outer signature; validity comes from the frames. */
+  case FrameProofs
+
+  def ecdsa: Option[ECDSASignature] = this match
+    case Ecdsa(v)    => Some(v)
+    case FrameProofs => None
+
 object SignedTransaction:
 
   implicit private val ioRuntime: IORuntime = IORuntime.global
@@ -72,6 +89,13 @@ object SignedTransaction:
     )
     SignedTransaction(tx, txSignature)
 
+  /** A transaction with an outer ECDSA signature: every type except a frame transaction. */
+  def apply(tx: Transaction, signature: ECDSASignature): SignedTransaction =
+    SignedTransaction(tx, TxSignature.Ecdsa(signature))
+
+  /** An EIP-8141 frame transaction, which has no outer signature. */
+  def apply(tx: FrameTransaction): SignedTransaction = SignedTransaction(tx, TxSignature.FrameProofs)
+
   def sign(
       tx: Transaction,
       keyPair: AsymmetricCipherKeyPair,
@@ -88,6 +112,8 @@ object SignedTransaction:
       case twdf: TransactionWithDynamicFee      => getTWDFBytesToSign(twdf)
       case btx: BlobTransaction                 => getBlobTxBytesToSign(btx)
       case sct: SetCodeTransaction              => getSCTBytesToSign(sct)
+      case _: FrameTransaction =>
+        throw new IllegalArgumentException("a frame transaction has no outer ECDSA signature to sign")
 
   private def getLegacyBytesToSign(legacyTransaction: LegacyTransaction, chainIdOpt: Option[BigInt]): Array[Byte] =
     chainIdOpt match
@@ -112,23 +138,26 @@ object SignedTransaction:
     *   a raw crypto signature, with only 27 or 28 as valid ECDSASignature.v value
     */
   private def getRawSignature(
-      signedTransaction: SignedTransaction
+      signedTransaction: SignedTransaction,
+      signature: ECDSASignature
   )(implicit blockchainConfig: BlockchainConfig): ECDSASignature =
     signedTransaction.tx match
       case _: LegacyTransaction =>
         val chainIdOpt = extractChainId(signedTransaction)
-        getLegacyTransactionRawSignature(signedTransaction.signature, chainIdOpt)
+        getLegacyTransactionRawSignature(signature, chainIdOpt)
       case _: TransactionWithAccessList =>
-        getTWALRawSignature(signedTransaction.signature)
+        getTWALRawSignature(signature)
       case _: TransactionWithDynamicFee =>
         // Type-2 uses same y-parity encoding as Type-1
-        getTWALRawSignature(signedTransaction.signature)
+        getTWALRawSignature(signature)
       case _: BlobTransaction =>
         // Type-3 uses same y-parity encoding as Type-1/Type-2
-        getTWALRawSignature(signedTransaction.signature)
+        getTWALRawSignature(signature)
       case _: SetCodeTransaction =>
         // Type-4 uses same y-parity encoding as Type-1/Type-2
-        getTWALRawSignature(signedTransaction.signature)
+        getTWALRawSignature(signature)
+      case _: FrameTransaction =>
+        throw new IllegalArgumentException("a frame transaction has no outer ECDSA signature")
 
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
     *
@@ -226,6 +255,8 @@ object SignedTransaction:
       case _: SetCodeTransaction =>
         // Type-4 uses same y-parity encoding as Type-1/Type-2
         getTWALEthereumSignature(rawSignature)
+      case _: FrameTransaction =>
+        throw new IllegalArgumentException("a frame transaction has no outer ECDSA signature")
 
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
     *
@@ -273,7 +304,15 @@ object SignedTransaction:
               .mkString(", ")}"
         )
 
+  /** The sender: recovered from the outer signature, or, for an EIP-8141 frame transaction, its `sender` field. A frame
+    * transaction's sender is never recovered; whether it authorised the transaction is decided by executing its frames.
+    */
   def getSender(tx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig): Option[Address] =
+    tx.tx match
+      case ft: FrameTransaction => Some(ft.sender)
+      case _                    => getRecoveredSender(tx)
+
+  private def getRecoveredSender(tx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig): Option[Address] =
     val key = SenderKey(tx.hash, blockchainConfig.chainId.value)
     Option(txSenders.getIfPresent(key)).orElse {
       val result = calculateSender(tx)
@@ -282,16 +321,19 @@ object SignedTransaction:
     }
 
   private def calculateSender(tx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig): Option[Address] =
-    Try {
-      val bytesToSign: Array[Byte] = getBytesToSign(tx)
-      val recoveredPublicKey: Option[Array[Byte]] = getRawSignature(tx).publicKey(bytesToSign)
+    tx.signature match
+      case TxSignature.FrameProofs => None
+      case TxSignature.Ecdsa(signature) =>
+        Try {
+          val bytesToSign: Array[Byte] = getBytesToSign(tx)
+          val recoveredPublicKey: Option[Array[Byte]] = getRawSignature(tx, signature).publicKey(bytesToSign)
 
-      for
-        key <- recoveredPublicKey
-        addrBytes = crypto.kec256(key).slice(FirstByteOfAddress, LastByteOfAddress)
-        if addrBytes.length == Address.Length
-      yield Address(addrBytes)
-    }.toOption.flatten
+          for
+            key <- recoveredPublicKey
+            addrBytes = crypto.kec256(key).slice(FirstByteOfAddress, LastByteOfAddress)
+            if addrBytes.length == Address.Length
+          yield Address(addrBytes)
+        }.toOption.flatten
 
   def retrieveSendersInBackGround(blocks: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
     val blocktx = blocks
@@ -368,9 +410,9 @@ object SignedTransaction:
     * compare the ID with the local chain's, so admission can say which chain a transaction was signed for.
     */
   private[ethereum] def legacyEip155ChainId(stx: SignedTransaction): Option[BigInt] =
-    stx.tx match
-      case _: LegacyTransaction =>
-        val normalizedV = if stx.signature.v < 0 then stx.signature.v + 256 else stx.signature.v
+    (stx.tx, stx.signature) match
+      case (_: LegacyTransaction, TxSignature.Ecdsa(sig)) =>
+        val normalizedV = if sig.v < 0 then sig.v + 256 else sig.v
         Option.when(normalizedV >= EIP155NegativePointSign)((normalizedV - EIP155NegativePointSign) / 2)
       case _ => None
 
@@ -382,15 +424,16 @@ object SignedTransaction:
     *   Some(chainId) if available, None if not (unprotected signed transaction)
     */
   private def extractChainId(stx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig): Option[BigInt] =
+    val legacyV: BigInt = stx.signature.ecdsa.map(_.v).getOrElse(BigInt(0))
     val chainIdOpt: Option[BigInt] = stx.tx match
       case _: LegacyTransaction
-          if stx.signature.v == ECDSASignature.negativePointSign || stx.signature.v == ECDSASignature.positivePointSign =>
+          if legacyV == ECDSASignature.negativePointSign || legacyV == ECDSASignature.positivePointSign =>
         None
       case _: LegacyTransaction =>
         // EIP-155: Extract chainId from v value
         // v = chainId * 2 + 35 (for negative y-parity) or chainId * 2 + 36 (for positive y-parity)
         // Handle negative v values by converting to unsigned (e.g., -98 byte -> 158 unsigned)
-        val normalizedV = if stx.signature.v < 0 then stx.signature.v + 256 else stx.signature.v
+        val normalizedV = if legacyV < 0 then legacyV + 256 else legacyV
 
         // Only extract chainId if v is >= 35 (valid EIP-155 range)
         // Values < 35 that aren't 27 or 28 are invalid
@@ -409,6 +452,7 @@ object SignedTransaction:
       case twdf: TransactionWithDynamicFee => Some(twdf.chainId)
       case btx: BlobTransaction            => Some(btx.chainId)
       case sct: SetCodeTransaction         => Some(sct.chainId)
+      case ft: FrameTransaction            => Some(ft.chainId)
     chainIdOpt
 
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
@@ -427,6 +471,8 @@ object SignedTransaction:
       case twdf: TransactionWithDynamicFee => getTWDFBytesToSign(twdf)
       case btx: BlobTransaction            => getBlobTxBytesToSign(btx)
       case sct: SetCodeTransaction         => getSCTBytesToSign(sct)
+      case _: FrameTransaction =>
+        throw new IllegalArgumentException("a frame transaction has no outer ECDSA signature")
 
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
     *
@@ -549,7 +595,10 @@ object SignedTransaction:
 
     override def toBytes(input: SignedTransaction): Array[Byte] = input.toBytes
 
-case class SignedTransaction(tx: Transaction, signature: ECDSASignature):
+case class SignedTransaction(tx: Transaction, signature: TxSignature):
+
+  /** The outer ECDSA signature; `None` for a frame transaction. */
+  def ecdsaSignature: Option[ECDSASignature] = signature.ecdsa
 
   def safeSenderIsEqualTo(address: Address)(implicit blockchainConfig: BlockchainConfig): Boolean =
     SignedTransaction.getSender(this).contains(address)
@@ -560,10 +609,17 @@ case class SignedTransaction(tx: Transaction, signature: ECDSASignature):
       s"signature: $signature" +
       s"}"
 
-  def isChainSpecific: Boolean =
-    signature.v != ECDSASignature.negativePointSign && signature.v != ECDSASignature.positivePointSign
+  def isChainSpecific: Boolean = signature match
+    case TxSignature.Ecdsa(sig) =>
+      sig.v != ECDSASignature.negativePointSign && sig.v != ECDSASignature.positivePointSign
+    case TxSignature.FrameProofs => true
 
-  lazy val hash: TxHash = TxHash(ByteString(kec256(this.toBytes: Array[Byte])))
+  /** The identifying hash: keccak of the encoding, or EIP-8141's `compute_tx_hash` for a frame transaction (which binds
+    * the signature hash to the proof digests, so a stripped proof keeps the identity).
+    */
+  lazy val hash: TxHash = tx match
+    case ft: FrameTransaction => TxHash(FrameTransaction.transactionHash(ft))
+    case _                    => TxHash(ByteString(kec256(this.toBytes: Array[Byte])))
 
 case class SignedTransactionWithSender(tx: SignedTransaction, senderAddress: Address)
 
@@ -674,15 +730,15 @@ object SignedTransactionWithSender:
     else StatelessRules(etcConfiguredForksConfig, eip7623Floor = false)
 
   /** The ETC pool's EVM config: the config with every configured ETC fork active (spec 032 D6, T052). The ETC head is
-    * not read: the filter's callers pass a timestamp only, and from Bastion on a fork may activate by number or by
+    * not read: the filter's callers pass a timestamp only, and from ETC Fork 1 on a fork may activate by number or by
     * timestamp, so "the fork at the head" is not a question this filter can ask.
     *
     * "Configured" is what the fork id counts ([[com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks]]): every block
-    * fork entry, the ladder's and the Bastion / Olympia Zero / Frames block activations, but no 10^18 "not yet
-    * scheduled" sentinel and no `Long.MaxValue` "key absent" fallback; and every timestamp activation of the schedule,
-    * compared unsigned. The config is built at the latest of each, so every configured fork is active in it and no
-    * unscheduled one is. Before spec 032 T052 the block coordinate included `olympiaBlockNumber` even while it was the
-    * sentinel, which built the (since retired, slice 6) Olympia config on chains that did not schedule Olympia.
+    * fork entry, the ladder's and the ETC Fork 1 / Fork 2 block activations, but no 10^18 "not yet scheduled" sentinel
+    * and no `Long.MaxValue` "key absent" fallback; and every timestamp activation of the schedule, compared unsigned.
+    * The config is built at the latest of each, so every configured fork is active in it and no unscheduled one is.
+    * Before spec 032 T052 the block coordinate included `olympiaBlockNumber` even while it was the sentinel, which
+    * built the (since retired, slice 6) Olympia config on chains that did not schedule Olympia.
     *
     * On every shipped ETC conf (ETC, Mordor, Gorgoroth: no schedule) this is Spiral's config at timestamp 0. The filter
     * reads only intrinsic gas from it (pinned by `StatelessFilterConfiguredForksSpec`).
@@ -772,6 +828,7 @@ object SignedTransactionWithSender:
       case twdf: TransactionWithDynamicFee => Some(twdf.chainId)
       case btx: BlobTransaction            => Some(btx.chainId)
       case sct: SetCodeTransaction         => Some(sct.chainId)
+      case ft: FrameTransaction            => Some(ft.chainId)
       case _: LegacyTransaction            => None // validated in getSender
     typedChainId.filter(_ != want) match
       case Some(have)                         => Some(StatelessRejection.WrongChainId(have, want))

@@ -372,8 +372,8 @@ class EthInfoService(
     cancun ++ prague ++ amsterdam
 
   /** EIP-7910 response for ETC/Mordor: the block-numbered ladder (Frontier to Spiral), then the forks after Spiral that
-    * the chain schedules (spec 032: Bastion and Olympia Zero), each row keyed on its own activation, `activationBlock`
-    * or `activationTime`. Frames has no row: it has no rules yet (spec 032 Q2).
+    * the chain schedules (ETC Fork 1, ETC Fork 2; spec 032, B-760), each row keyed on its own activation,
+    * `activationBlock` or `activationTime`.
     *
     * Each row's precompiles are the set the EVM runs at that activation, [[PrecompiledContracts.getContracts]] on
     * `EvmConfig.forBlock` there, under their EIP-7910 names, so the advertised set cannot drift from the executed one.
@@ -422,14 +422,10 @@ class EthInfoService(
     val blockRows: List[ForkActivation] =
       (ladder ++ schedule.blockActivations.filter(scheduled)).distinct.sorted.map(ForkActivation.AtBlock(_))
     val timeRows: List[ForkActivation] =
-      List(schedule.bastion, schedule.olympiaZero).flatten
-        .collect { case ForkActivation.AtTimestamp(t) => t }
-        .distinct
+      schedule.timestampActivations.distinct
         .sortWith((a, b) => java.lang.Long.compareUnsigned(a, b) < 0)
         .map(ForkActivation.AtTimestamp(_))
-    // Frames is the only fork whose activation can be absent from Bastion's and Zero's; it has no row.
-    val framesOnly = schedule.frames.filterNot(f => schedule.bastion.contains(f) || schedule.olympiaZero.contains(f))
-    val rows: List[ForkActivation] = (blockRows ++ timeRows).filterNot(r => framesOnly.contains(r))
+    val rows: List[ForkActivation] = blockRows ++ timeRows
 
     def toForkConfig(activation: ForkActivation): ForkConfig = activation match
       case ForkActivation.AtBlock(n) =>

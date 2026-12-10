@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.domain.Difficulty
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyTransaction
@@ -89,17 +90,32 @@ object Picklers:
   given setCodeTransactionPickler: Pickler[SetCodeTransaction] =
     generatePickler[SetCodeTransaction]
 
+  /** EIP-8141: a frame transaction is stored as its canonical RLP payload, the one encoding the wire and the hash use.
+    */
+  given frameTransactionPickler: Pickler[FrameTransaction] =
+    transformPickler[FrameTransaction, Array[Byte]](b =>
+      FrameTransaction.decode(com.chipprbots.ethereum.rlp.rawDecodeExact(b))
+    )(ft => com.chipprbots.ethereum.rlp.encode(FrameTransaction.payload(ft)))
+
   given transactionPickler: Pickler[Transaction] = compositePickler[Transaction]
     .addConcreteType[LegacyTransaction]
     .addConcreteType[TransactionWithAccessList]
     .addConcreteType[TransactionWithDynamicFee]
     .addConcreteType[BlobTransaction]
     .addConcreteType[SetCodeTransaction]
+    .addConcreteType[FrameTransaction] // appended: the earlier types keep their composite indices on disk
 
+  /** The stored shape stays `(Transaction, ECDSASignature)`, byte-identical for every pre-existing type. A frame
+    * transaction has no signature: it stores [[FrameSignaturePlaceholder]] and reads back as `FrameProofs`, decided by
+    * the transaction's type, never by the placeholder.
+    */
   given signedTransactionPickler: Pickler[SignedTransaction] =
-    transformPickler[SignedTransaction, (Transaction, ECDSASignature)] { case (tx, signature) =>
-      new SignedTransaction(tx, signature)
-    }(stx => (stx.tx, stx.signature))
+    transformPickler[SignedTransaction, (Transaction, ECDSASignature)] {
+      case (ft: FrameTransaction, _) => SignedTransaction(ft)
+      case (tx, signature)           => SignedTransaction(tx, signature)
+    }(stx => (stx.tx, stx.ecdsaSignature.getOrElse(FrameSignaturePlaceholder)))
+
+  private val FrameSignaturePlaceholder: ECDSASignature = ECDSASignature(BigInt(0), BigInt(0), BigInt(0))
 
   given blockHeaderPickler: Pickler[BlockHeader] = generatePickler[BlockHeader]
   given withdrawalPickler: Pickler[Withdrawal] = generatePickler[Withdrawal]

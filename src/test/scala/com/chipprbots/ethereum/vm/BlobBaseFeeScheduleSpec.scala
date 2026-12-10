@@ -69,7 +69,7 @@ class BlobBaseFeeScheduleSpec extends AnyFlatSpec with Matchers:
     val state = ProgramState(new MockWorldState.TestVM, context, ExecEnv(context, ByteString.empty, owner))
     val result = BLOBBASEFEE.execute(state)
     result.error shouldBe None
-    result.stack.pop()._1.toBigInt
+    result.stack.peek(0).toBigInt
 
   private lazy val shippedRoot =
     ConfigFactory.parseResources("conf/base/blockchains.conf").atPath("fukuii").resolve()

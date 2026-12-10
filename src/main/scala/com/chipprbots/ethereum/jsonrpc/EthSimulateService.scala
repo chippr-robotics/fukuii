@@ -203,7 +203,7 @@ object EthSimulateService:
     * (api.go:769 for eth_call, :940 for eth_estimateGas, simulate.go:558-563 for each simulated block). It is read from
     * the `PrecompiledContracts.getContracts` the EVM dispatches on, so a state override can name exactly the
     * precompiles the block runs: 0x0a (KZG) from Cancun, BLS12-381 from Prague, P256VERIFY from Osaka (ETC: both from
-    * Bastion), and none of a later fork.
+    * ETC Fork 1), and none of a later fork.
     *
     * `header` is the block the call runs in with its block overrides applied: geth builds the rules from the overridden
     * block context (`blockCtx.BlockNumber`, `blockCtx.Time`).
@@ -544,7 +544,7 @@ class EthSimulateService(
     // execution-apis BlockOverrides: a client that supports `difficulty` MUST reject it with -32602 for a block after
     // the merge (post-merge difficulty is 0). go-ethereum makeHeaders (simulate.go:667-669) refuses it where the
     // difficulty the block would get without it is zero (see inheritedDifficulty). An ETC block, which never merges,
-    // takes it at every fork, Olympia Zero's included.
+    // takes it at every fork, ETC Fork 1's included.
     if blockOverrides.exists(_.difficulty.isDefined) &&
       inheritedDifficulty(parentHeader, simHeader.number, simHeader.unixTimestamp).value == 0
     then
@@ -810,9 +810,9 @@ class EthSimulateService(
     * proof-of-work reward (buildAndFinalizeBlock) and reads it with DIFFICULTY.
     *
     * The chain decides, through its configuration: an ETC chain never merges, so every ETC block keeps a proof-of-work
-    * difficulty, its Olympia Zero blocks included; on ETH a block before the merge keeps the parent's (a London-era
-    * block included), and one after it, or on a post-merge parent, has zero. This used to be read from the header's
-    * shape, which gave every block with a base fee zero, an ETC Olympia Zero block among them.
+    * difficulty, its ETC Fork 1 blocks included; on ETH a block before the merge keeps the parent's (a London-era block
+    * included), and one after it, or on a post-merge parent, has zero. This used to be read from the header's shape,
+    * which gave every block with a base fee zero, an ETC ETC Fork 1 block among them.
     */
   private def inheritedDifficulty(parentHeader: BlockHeader, number: BlockNumber, timestamp: Timestamp): Difficulty =
     if blockchainConfig.isPostMerge(number.value, timestamp) then Difficulty.Zero else parentHeader.difficulty
@@ -832,7 +832,7 @@ class EthSimulateService(
     val beneficiary = ov.feeRecipient.map(_.bytes).getOrElse(parentHeader.beneficiary)
     val prevRandao = ov.prevRandao.getOrElse(ByteString(new Array[Byte](32)))
     // The header has a base fee from the fork that brings EIP-1559 on: London on ETH (`london-block-number`;
-    // eth-chain.conf: 12965000; Sepolia, Hoodi: 0), Olympia Zero on ETC, both asked through
+    // eth-chain.conf: 12965000; Sepolia, Hoodi: 0), ETC Fork 1 on ETC, both asked through
     // BlockchainConfig.isFeeMarketActive. So the header has one from that block on, whatever the parent has, gated as import's header
     // validator (validateHeaderExtraFields, validateBaseFee) gates it and as go-ethereum's makeHeaders gates it
     // (`IsLondon(header.Number)`). With validation the value is import's: BaseFeeCalculator.calcBaseFee, the function
@@ -844,7 +844,7 @@ class EthSimulateService(
     // `Timestamp` is a uint64 held in a Long, so this narrowing is the representation, not a loss: an override is a
     // hexutil.Uint64 (decoded to at most 2^64 - 1), and the default is the parent's time + 12, which wraps at 2^64 as
     // go-ethereum's `prevTimestamp + timestampIncrement` does. Narrowed once, here, before any fork gate reads it: the
-    // fee market's gate (by block number or, on an ETC fork from Bastion on, by timestamp), the header's shape and the
+    // fee market's gate (by block number or, on an ETC fork from ETC Fork 1 on, by timestamp), the header's shape and the
     // difficulty all read this one value, the block's own (spec 032 FR-005).
     val ts = Timestamp(timestamp.toLong)
     val feeMarket = blockchainConfig.isFeeMarketActive(number.value, ts)
@@ -909,8 +909,8 @@ class EthSimulateService(
           parentBeaconBlockRoot
         )
       else if blockchainConfig.isShanghaiTimestamp(ts) then HefPostShanghai(baseFee, EmptyWithdrawalsRoot)
-      else if feeMarket then HefPostOlympia(baseFee) // ETH from London, ETC from Olympia Zero, as import
-      else HefEmpty // ETH before London, ETC before Olympia Zero
+      else if feeMarket then HefPostOlympia(baseFee) // ETH from London, ETC from ETC Fork 1, as import
+      else HefEmpty // ETH before London, ETC before ETC Fork 1
 
     // The difficulty: the `difficulty` override, or the one the block inherits (see inheritedDifficulty).
     // buildAndFinalizeBlock refuses an override where the inherited difficulty is zero.
@@ -944,8 +944,8 @@ class EthSimulateService(
     *     accessList alone rides in a 0x2 transaction, as in geth;
     *   - gasPrice -> legacy, except that gasPrice with an accessList is 0x1 (transaction_args.go:555-560), and gasPrice
     *     with blob fields or an authorizationList is refused rather than dropping them (fukuii fail-loudly rule);
-    *   - at a block without a base fee (ETH before London, ETC before Olympia Zero) geth's CallDefaults sets gasPrice
-    *     to 0, so the default is legacy, and an accessList gives 0x1, as gasPrice with an accessList does in geth;
+    *   - at a block without a base fee (ETH before London, ETC before ETC Fork 1) geth's CallDefaults sets gasPrice to
+    *     0, so the default is legacy, and an accessList gives 0x1, as gasPrice with an accessList does in geth;
     *   - a `type` in the call is NOT read: geth's TransactionArgs has no such field and ignores the key
     *     (transaction_args.go:42-71), so TxArgsJson drops it and the type is always inferred as above (user decision
     *     2026-10-21, #1660 item 10; it replaces the #1629 S1 "explicit type wins" rule).
@@ -1053,7 +1053,7 @@ class EthSimulateService(
     val stateNonce = account.map(_.nonce.toBigInt).getOrElse(BigInt(0))
     val balance = account.map(_.balance.toBigInt).getOrElse(BigInt(0))
     val evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
-    // which types the block admits, per chain (TxTypeGate: ETH Berlin / Cancun / Prague, ETC Magneto / Olympia Zero)
+    // which types the block admits, per chain (TxTypeGate: ETH Berlin / Cancun / Prague, ETC Magneto / ETC Fork 1)
     val activeTypes = TxTypeGate.activeTypes(ForkPoint.of(header))
     for
       // nonce (state_transition.go:547-559), only with validation; -38011 / -38010 / -32603 (errors.go:125-128)
@@ -1345,6 +1345,9 @@ class EthSimulateService(
         case _: TransactionWithDynamicFee => Type02Receipt(legacyReceipt)
         case _: BlobTransaction           => Type03Receipt(legacyReceipt)
         case _: SetCodeTransaction        => Type04Receipt(legacyReceipt)
+        case _: FrameTransaction          =>
+          // eth_simulateV1 builds its calls from TxArgs, which has no frame form.
+          throw new IllegalStateException("eth_simulateV1 cannot run an EIP-8141 frame transaction")
 
       accumGas += gasUsed
       accumExecutionGas += txExecutionGas

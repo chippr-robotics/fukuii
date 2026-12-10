@@ -156,7 +156,7 @@ class PoWBlockGeneratorImpl(
     *
     * `at` is the template's own (number, timestamp), chosen before this runs (spec 032 FR-005, B-706). The check is
     * import's, with import's inputs: the including block's parent hash and number (`ValidatorsExecutor`). Each ommer is
-    * judged under its own (number, timestamp) against its own parent (spec Q6, Olympia Zero ECIP rule 9), so a
+    * judged under its own (number, timestamp) against its own parent (spec Q6, zero-base-fee ECIP rule 9), so a
     * timestamp activation moves which offered ommers are kept by their own timestamps, never the template's; import's
     * ommers rule reads no timestamp of the including block. A rule that comes to read one goes into `OmmersValidator`,
     * which this calls.

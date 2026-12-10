@@ -9,7 +9,7 @@
 ────────────────────────────────────────────────────────────────────────────────
  Mining  off (internal) · external: 48.2 MH/s · getWork 1,204 (20/min)          
 ────────────────────────────────────────────────────────────────────────────────
- Forks   Spiral ✓ ══════════════════════════════════════▶ Bastion not scheduled 
+ Forks   Spiral ✓ ═══════════════════════════════════▶ ETC Fork 1 not scheduled 
 ────────────────────────────────────────────────────────────────────────────────
  Node    …/fukuii/etc · SNAP sync · archive pruning · 50 peers max · mining off 
  Health  P2P ████░ · Chain █████ · Disk █░░░░                                   

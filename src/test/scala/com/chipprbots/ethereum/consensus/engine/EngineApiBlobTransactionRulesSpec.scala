@@ -97,6 +97,20 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       Some(ChainId)
     )
 
+  /** An EIP-8141 frame transaction from the funded sender, carrying blobs when `hashes` is non-empty. */
+  private def frameTx(hashes: List[BlobVersionedHash], nonce: BigInt = 0): SignedTransaction =
+    SignedTransaction(
+      FrameTransaction(
+        chainId = ChainId,
+        frameNonce = FrameNonce.Account(nonce),
+        sender = sender,
+        frames = Vector(Frame(Frame.ModeSender, 0, Some(Recipient), 50_000, 0, 0, ByteString.empty)),
+        maxFee = BigInt(10).pow(17),
+        maxPriorityFeePerGas = 1_000_000_000,
+        blobVersionedHashes = hashes
+      )
+    )
+
   private def hashesOf(txs: Seq[SignedTransaction]): Seq[ByteString] =
     txs.flatMap(_.tx match
       case b: BlobTransaction => b.blobVersionedHashes.map(_.value)
@@ -275,6 +289,19 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
         .buildBlockOnParent(genesisBlock, attrs, selected, ByteString.empty, genesis.gasLimit, strict = false)
         .fold(err => fail(s"build failed: $err"), _.block)
 
+    /** The pool selection alone (`selectFromPool`), for a pool holding `pool` with `sidecars`: no block is built. */
+    def select(
+        timestamp: Long,
+        pool: Seq[SignedTransaction],
+        sidecars: Map[ByteString, ByteString] = Map.empty
+    ): Seq[SignedTransaction] =
+      import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
+      val response = PendingTransactionsResponse(
+        pool.zipWithIndex.map((stx, i) => PendingTransaction(SignedTransactionWithSender(stx, sender), i.toLong)),
+        sidecars
+      )
+      service.selectFromPool(response, genesis, Timestamp(timestamp), Some(Nil))._1
+
     def newPayload(block: Block): PayloadStatusV1 =
       service
         .newPayload(
@@ -399,5 +426,42 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       val blob = blobTx(List(versioned(0)))
       val sidecars = Map(blob.hash.value -> ByteString(0x03.toByte))
       chain.buildPayload(PragueTs, Seq(blob), sidecars).body.transactionList.map(_.hash) shouldBe Seq(blob.hash)
+    }
+
+    // EIP-8141 (B-741): a frame tx with blob versioned hashes goes in only with its sidecar, as a type-3 tx does; the
+    // selection is checked alone, since a frame tx does not execute on this Prague/Osaka schedule.
+
+    "leave out a blob-carrying frame tx whose sidecar the pool does not hold" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      chain.select(PragueTs, Seq(frameTx(List(versioned(0))))) shouldBe empty
+    }
+
+    "select a blob-carrying frame tx whose sidecar the pool holds" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val frame = frameTx(List(versioned(0)))
+      val sidecars = Map(frame.hash.value -> ByteString(FrameTransaction.Type))
+      chain.select(PragueTs, Seq(frame), sidecars).map(_.hash) shouldBe Seq(frame.hash)
+    }
+
+    "select a frame tx with no blob versioned hashes without any sidecar" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val frame = frameTx(Nil)
+      chain.select(PragueTs, Seq(frame)).map(_.hash) shouldBe Seq(frame.hash)
+    }
+
+    "end the sender's nonce run at a sidecarless blob-carrying frame tx, as for type 3" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val sidecarless = frameTx(List(versioned(0)))
+      val later = frameTx(Nil, nonce = 1)
+      val laterBlob = frameTx(List(versioned(1)), nonce = 2)
+      val sidecars = Map(laterBlob.hash.value -> ByteString(FrameTransaction.Type))
+      chain.select(PragueTs, Seq(sidecarless, later, laterBlob), sidecars) shouldBe empty
+      // control: with the first one's sidecar, the whole run goes in, in nonce order
+      val all = sidecars + (sidecarless.hash.value -> ByteString(FrameTransaction.Type))
+      chain.select(PragueTs, Seq(laterBlob, later, sidecarless), all).map(_.hash) shouldBe
+        Seq(sidecarless.hash, later.hash, laterBlob.hash)
     }
   }

@@ -77,8 +77,8 @@ class PointAtInfinitySenderSpec extends AnyFlatSpec with Matchers:
 
   private def assertRejected(stx: SignedTransaction)(using cfg: BlockchainConfig): Unit =
     // Syntactically valid: r and s are in range, s <= n/2, v matches the chain.
-    stx.signature.r should ((be > BigInt(0)).and(be < PointAtInfinitySignature.N))
-    stx.signature.s should ((be > BigInt(0)).and(be <= PointAtInfinitySignature.N / 2))
+    stx.ecdsaSignature.get.r should ((be > BigInt(0)).and(be < PointAtInfinitySignature.N))
+    stx.ecdsaSignature.get.s should ((be > BigInt(0)).and(be <= PointAtInfinitySignature.N / 2))
     val sender = SignedTransaction.getSender(stx)
     val result = execute(stx)
     withClue(s"sender=$sender, executed=${result.map(r => s"${r.receipts.size} receipt(s)")}: ") {

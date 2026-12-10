@@ -1,7 +1,7 @@
 # Olympia: deploying the EIP-2935 history contract
 
 > **Superseded (spec 032, 2026-12-05). Do not send this transaction for any scheduled ETC fork.** ETC no longer
-> carries EIP-2935: ECIP-1130 (Bastion) drops it and no ECIP re-adds it (spec 032 Q2, ECIPs discussion #593). fukuii
+> carries EIP-2935: neither ETC Fork 1 nor ETC Fork 2 includes it (spec 032 Q2, B-760, ECIPs discussion #593). fukuii
 > runs the history-contract system call on ETH Prague only (`BlockExecution.applyEip2935`). This runbook is kept for
 > the day an ECIP claims EIP-2935 again; the deploy transaction below is still the right one then.
 
