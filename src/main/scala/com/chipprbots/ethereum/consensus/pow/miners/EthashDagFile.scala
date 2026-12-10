@@ -87,6 +87,9 @@ object EthashDagFile:
 
   final val Magic: ByteString = EthashMiner.DagFilePrefix
 
+  /** Numbers each generation's temporary file within the process. */
+  private val TempSequence = new java.util.concurrent.atomic.AtomicLong(0L)
+
   def fileName(seed: ByteString): String =
     s"full-R${EthashUtils.Revision}-${Hex.toHexString(seed.take(8).toArray[Byte])}"
 
@@ -101,7 +104,10 @@ object EthashDagFile:
   def generate(path: Path, cache: Array[Int], numItems: Int, onProgress: Int => Unit): Unit =
     Files.createDirectories(path.toAbsolutePath.getParent)
     removeDeadTempFiles(path)
-    val tmp = path.resolveSibling(s"${path.getFileName}.${ProcessHandle.current().pid()}.tmp")
+    // unique per call: two writers in one process (two providers, or a provider and the miner) never share a tmp file
+    val tmp = path.resolveSibling(
+      s"${path.getFileName}.${ProcessHandle.current().pid()}.${TempSequence.incrementAndGet()}.tmp"
+    )
     try
       Using.resource(
         FileChannel.open(
@@ -139,7 +145,8 @@ object EthashDagFile:
     buf.clear()
 
   /** Deletes the temporary files of generations of `path` whose process is gone (a crash or a kill mid-generation). A
-    * live process's temporary file is left alone: two nodes may share an ethash directory.
+    * live process's temporary file is left alone: two nodes may share an ethash directory, and one process may run two
+    * generations (`<file>.<pid>.<sequence>.tmp`).
     */
   private def removeDeadTempFiles(path: Path): Unit =
     val dir = path.toAbsolutePath.getParent
@@ -151,7 +158,8 @@ object EthashDagFile:
           n.startsWith(prefix) && n.endsWith(".tmp")
         }
         .foreach { f =>
-          val pidPart = f.getFileName.toString.stripPrefix(prefix).stripSuffix(".tmp")
+          // `<pid>.<sequence>`, or `<pid>` alone from a build before the sequence was added
+          val pidPart = f.getFileName.toString.stripPrefix(prefix).stripSuffix(".tmp").takeWhile(_ != '.')
           val alive = pidPart.toLongOption.exists(pid => ProcessHandle.of(pid).isPresent)
           if !alive then Files.deleteIfExists(f)
         }

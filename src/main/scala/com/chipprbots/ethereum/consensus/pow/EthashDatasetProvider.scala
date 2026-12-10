@@ -53,14 +53,16 @@ final case class EthashDataset(epoch: Long, seed: ByteString, dag: MappedDag, da
   * @param numItemsOf
   *   items in an epoch's DAG: `EthashUtils.dagSize(epoch) / 64`; tests give tiny DAGs
   * @param lightCache
-  *   an epoch's light cache, from which the DAG is generated and a found file checked
+  *   an epoch's light cache, from which the DAG is generated and a found file checked: by default the one the seal
+  *   validator shares ([[EthashCacheProvider.shared]]), so a cache is not built twice
   */
 final class EthashDatasetProvider(
     dagDir: Path,
     lookahead: Long,
     executor: Executor,
     numItemsOf: Long => Int = epoch => (EthashUtils.dagSize(epoch) / EthashUtils.HASH_BYTES).toInt,
-    lightCache: (Long, ByteString) => Array[Int] = EthashUtils.makeCache,
+    lightCache: (Long, ByteString) => Array[Int] = (epoch, seed) =>
+      EthashCacheProvider.shared.forEpoch(epoch, seed).cache,
     segmentShift: Int = EthashDagFile.DefaultSegmentShift
 ) extends Logger:
   import EthashDatasetProvider.*
@@ -95,7 +97,20 @@ final class EthashDatasetProvider(
       generating = generating ++ launch
       launch
     }
-    toGenerate.foreach(k => executor.execute(() => generate(k)))
+    toGenerate.foreach { k =>
+      try executor.execute(() => generate(k))
+      catch
+        case ex: Throwable =>
+          // a rejected task (an executor shut down or full) must not leave the epoch "generating" for ever
+          synchronized {
+            generating -= k
+            held = held.filterNot(_._1 == k)
+          }
+          log.error(s"DAG of epoch ${k.epoch} could not be queued for generation", ex)
+          ex match
+            case fatal: VirtualMachineError => throw fatal
+            case _                          => ()
+    }
 
   /** The DAG of the epoch of `blockNumber` if it is held and ready, else `None`. Never blocks. */
   def lookup(blockNumber: Long, ecip1099ActivationBlock: Long): Option[EthashDataset] =
@@ -107,10 +122,10 @@ final class EthashDatasetProvider(
 
   private def generate(key: Key): Unit =
     val path = dagDir.resolve(EthashDagFile.fileName(key.seed))
-    val numItems = numItemsOf(key.epoch)
+    // every outcome, an Error included, reaches the completion below, so the epoch is never left "generating"
     val result =
-      try Success(openOrGenerate(key, path, numItems))
-      catch case NonFatal(ex) => Failure(ex)
+      try Success(openOrGenerate(key, path, numItemsOf(key.epoch)))
+      catch case ex: Throwable => Failure(ex)
     synchronized {
       generating -= key
       val index = held.indexWhere(_._1 == key)
@@ -124,8 +139,11 @@ final class EthashDatasetProvider(
         case Failure(ex) =>
           // the next onHead takes the epoch on again
           if index >= 0 then held = held.patch(index, Nil, 1)
-          log.error("DAG of epoch {} could not be made in {}: {}", key.epoch, path, ex.toString)
+          log.error(s"DAG of epoch ${key.epoch} could not be made in $path", ex)
     }
+    result match
+      case Failure(fatal: VirtualMachineError) => throw fatal
+      case _                                   => ()
 
   /** The DAG file at `path` if it checks out against the light cache, else a new one generated into it. */
   private def openOrGenerate(key: Key, path: Path, numItems: Int): MappedDag =
@@ -151,10 +169,15 @@ final class EthashDatasetProvider(
       EthashDagFile.open(path, numItems, segmentShift).get
     }
 
-  // Called holding `this`.
+  /** Deletes `path` unless a held epoch other than `key` uses it. Called holding `this`, so that no generation of the
+    * same path can be taken on between the check and the delete. A failed delete (Windows refuses to delete a mapped
+    * file) is logged and left: it must not escape `onHead` or a generation task.
+    */
   private def deleteUnlessHeld(key: Key, path: Path): Unit =
     val sharedPath = held.exists { case (k, _) => k != key && dagDir.resolve(EthashDagFile.fileName(k.seed)) == path }
-    if !sharedPath && Files.deleteIfExists(path) then log.info("Deleted the DAG file of epoch {}: {}", key.epoch, path)
+    if !sharedPath then
+      try if Files.deleteIfExists(path) then log.info("Deleted the DAG file of epoch {}: {}", key.epoch, path)
+      catch case NonFatal(ex) => log.warn(s"Could not delete the DAG file of epoch ${key.epoch}: $path", ex)
 
 object EthashDatasetProvider:
 

@@ -4,11 +4,14 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Comparator
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
 
 import org.apache.pekko.util.ByteString
 
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
+import scala.util.Using
 
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
@@ -53,11 +56,20 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
   override def afterAll(): Unit =
     roots.foreach { d =>
       if Files.exists(d) then
-        Files.walk(d).sorted(Comparator.reverseOrder()).iterator.asScala.foreach(Files.deleteIfExists)
+        Using.resource(Files.walk(d))(
+          _.sorted(Comparator.reverseOrder()).iterator.asScala.foreach(Files.deleteIfExists)
+        )
     }
 
   /** A temp root holding only the DAG dir, so any file written outside the DAG dir shows up in the root. */
-  private class Fixture(val lookahead: Long = 1_000L):
+  private def namesIn(dir: Path): Set[String] =
+    Using.resource(Files.list(dir))(_.iterator.asScala.map(_.getFileName.toString).toSet)
+
+  private class Fixture(
+      val lookahead: Long = 1_000L,
+      lightCache: (Long, ByteString) => Array[Int] = syntheticCache,
+      executorFor: Executor => Executor = identity
+  ):
     val root: Path = Files.createTempDirectory("ethash-dataset-provider")
     roots += root
     val dagDir: Path = root.resolve("dags")
@@ -65,15 +77,13 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     val provider = new EthashDatasetProvider(
       dagDir,
       lookahead,
-      executor,
+      executorFor(executor),
       numItemsOf = _ => numItems,
-      lightCache = syntheticCache,
+      lightCache = lightCache,
       segmentShift = 4
     )
-    def files: Set[String] =
-      if !Files.exists(dagDir) then Set.empty
-      else Files.list(dagDir).iterator.asScala.map(_.getFileName.toString).toSet
-    def rootEntries: Set[String] = Files.list(root).iterator.asScala.map(_.getFileName.toString).toSet
+    def files: Set[String] = if !Files.exists(dagDir) then Set.empty else namesIn(dagDir)
+    def rootEntries: Set[String] = namesIn(root)
     def fileOf(block: Long, ecip1099: Long): String = EthashDagFile.fileName(EthashUtils.seed(block, ecip1099))
 
   private val noFork = Long.MaxValue
@@ -213,4 +223,131 @@ class EthashDatasetProviderSpec extends AnyFlatSpec with Matchers with BeforeAnd
     f.executor.runAll()
     again.lookup(200L, noFork).map(_.epoch) shouldBe Some(0L)
     Files.getLastModifiedTime(path) shouldBe stamp
+  }
+
+  /** A light cache whose first `failures` builds throw `failure`. */
+  private def failingFirst(failures: Int, failure: () => Throwable): (Long, ByteString) => Array[Int] =
+    val calls = new AtomicInteger(0)
+    (epoch, seed) =>
+      if calls.incrementAndGet() <= failures then throw failure()
+      syntheticCache(epoch, seed)
+
+  private def assertRetriedAfterFailure(f: Fixture): Unit =
+    f.provider.heldEpochs shouldBe empty // the failed epoch is not left "generating"
+    f.files shouldBe empty // and no temporary file is left behind
+    f.provider.onHead(100L, noFork)
+    f.executor.pending shouldBe 1
+    f.executor.runAll()
+    f.provider.lookup(100L, noFork).map(_.epoch) shouldBe Some(0L)
+
+  it should "take an epoch on again after its generation threw a RuntimeException" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lightCache = failingFirst(1, () => new IllegalStateException("cache build fails")))
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll() // a non-fatal failure is logged, not thrown out of the task
+    assertRetriedAfterFailure(f)
+  }
+
+  it should "take an epoch on again after its generation threw an Error" taggedAs (UnitTest, ConsensusTest) in {
+    val f = new Fixture(lightCache = failingFirst(1, () => new AssertionError("cache build fails")))
+    f.provider.onHead(100L, noFork)
+    f.executor.runAll()
+    assertRetriedAfterFailure(f)
+  }
+
+  it should "clean up, then rethrow, a VirtualMachineError thrown by a generation" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lightCache = failingFirst(1, () => new StackOverflowError("test")))
+    f.provider.onHead(100L, noFork)
+    a[StackOverflowError] should be thrownBy f.executor.runAll()
+    assertRetriedAfterFailure(f)
+  }
+
+  it should "not leave an epoch stuck when the executor rejects its generation" taggedAs (UnitTest, ConsensusTest) in {
+    val rejections = new AtomicInteger(1)
+    val f = new Fixture(executorFor =
+      inner =>
+        (r: Runnable) =>
+          if rejections.getAndDecrement() > 0 then throw new RejectedExecutionException("executor shut down")
+          inner.execute(r)
+    )
+    f.provider.onHead(100L, noFork) // the rejection is logged, not thrown
+    f.executor.pending shouldBe 0
+    assertRetriedAfterFailure(f)
+  }
+
+  it should "regenerate a truncated, bad-magic or garbage file at the target path instead of using it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val goodMagic = EthashDagFile.Magic.toArray
+    val size = EthashDagFile.expectedFileSize(numItems).toInt
+    val badFiles = Seq(
+      "truncated" -> (goodMagic ++ Array.fill[Byte](100)(7)),
+      "bad magic" -> Array.fill[Byte](size)(0),
+      "garbage items" -> (goodMagic ++ Array.tabulate[Byte](size - goodMagic.length)(i => (i * 31).toByte))
+    )
+    badFiles.foreach { case (what, bytes) =>
+      withClue(s"$what: ") {
+        val f = new Fixture()
+        Files.createDirectories(f.dagDir)
+        val path = f.dagDir.resolve(f.fileOf(100L, noFork))
+        Files.write(path, bytes)
+        f.provider.onHead(100L, noFork)
+        f.executor.runAll()
+        val ds = f.provider.lookup(100L, noFork).get
+        Files.size(path) shouldBe EthashDagFile.expectedFileSize(numItems)
+        val cache = syntheticCache(0L, ds.seed)
+        (0 until numItems).foreach(i => ds.dag.item(i) shouldEqual EthashUtils.calcDatasetItem(cache, i))
+      }
+    }
+  }
+
+  it should "release the next epoch when the head steps back across the lookahead threshold, and take it on again" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture(lookahead = 1_000L)
+    f.provider.onHead(29_500L, noFork)
+    f.executor.runAll()
+    f.provider.heldEpochs shouldBe Vector((0L, true), (1L, true))
+
+    // a reorg to 28,000: far from the boundary again, so the next epoch goes (current behaviour; hysteresis is S4's)
+    f.provider.onHead(28_000L, noFork)
+    f.executor.pending shouldBe 0
+    f.provider.heldEpochs shouldBe Vector((0L, true))
+    f.provider.lookup(30_000L, noFork) shouldBe None
+    f.files shouldBe Set(f.fileOf(0L, noFork))
+
+    // nothing is stuck: back near the boundary, it is generated again
+    f.provider.onHead(29_600L, noFork)
+    f.executor.runAll()
+    f.provider.lookup(30_000L, noFork).map(_.epoch) shouldBe Some(1L)
+  }
+
+  "EthashDagFile.generate" should "write through a temporary file of its own, leaving another live writer's alone" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture()
+    Files.createDirectories(f.dagDir)
+    val path = f.dagDir.resolve("full-R23-0000000000000000")
+    val pid = ProcessHandle.current().pid()
+    // another generation of the same file in this process, in flight
+    val otherWriter = f.dagDir.resolve(s"${path.getFileName}.$pid.${Long.MaxValue}.tmp")
+    // a dead process's leftovers, in the old and the new name forms
+    val deadOld = f.dagDir.resolve(s"${path.getFileName}.${Long.MaxValue}.tmp")
+    val deadNew = f.dagDir.resolve(s"${path.getFileName}.${Long.MaxValue}.5.tmp")
+    Seq(otherWriter, deadOld, deadNew).foreach(Files.write(_, Array[Byte](1)))
+
+    EthashDagFile.generate(path, syntheticCache(0L, ByteString(new Array[Byte](32))), 2, _ => ())
+    Files.exists(otherWriter) shouldBe true
+    Files.size(otherWriter) shouldBe 1L // not truncated
+    Files.exists(deadOld) shouldBe false
+    Files.exists(deadNew) shouldBe false
+    Files.size(path) shouldBe EthashDagFile.expectedFileSize(2)
   }

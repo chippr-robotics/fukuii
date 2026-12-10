@@ -69,6 +69,8 @@ final class EthashCacheProvider(
       case Some(cell) => cell
       case None =>
         val fresh = new Cell(epoch, seed)
+        // A cell whose build throws stays in the list, unbuilt, and keeps its slot until it is evicted; its next reader
+        // builds again.
         if cells.compareAndSet(current, (fresh :: current).take(maxEpochs)) then fresh
         else cellFor(epoch, seed) // lost the race: `fresh` was never built; look again
 
