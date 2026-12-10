@@ -35,7 +35,7 @@ object ChainSpecError:
   /** A file's name, before `-chain.conf`, is not a usable chain key. */
   final case class ReservedChainKey(source: ChainSpecSource, key: String) extends ChainSpecError:
     def message: String =
-      s"${source.render}: '$key' is a launcher command, so a chain under that key could not be started by name; " +
+      s"${source.render}: '$key' is a launcher command or modifier, so a chain under that key could not be started by name; " +
         "rename the file <key>-chain.conf"
 
   final case class InvalidChainKey(source: ChainSpecSource, key: String) extends ChainSpecError:

@@ -430,9 +430,10 @@ object BlockchainsConfig extends Logger:
       .map(name => name -> BlockchainConfig.fromRawConfig(rawConfig.getConfig(name)))
       .toMap
 
-    // Check for custom chains directory
-    val customBlockchains = if rawConfig.hasPath(customChainsDirKey) then
-      val customChainsDir = rawConfig.getString(customChainsDirKey)
+    // The operator's directory, then the one fukuii manages (Ephemery's iteration, spec 024 D-4): with the registry
+    // switched off, a managed entry must still load, or `fukuii ephemery` is "not configured".
+    def dirChains(dirKey: String): Map[String, BlockchainConfig] = if rawConfig.hasPath(dirKey) then
+      val customChainsDir = rawConfig.getString(dirKey)
       val chainsDir = new File(customChainsDir)
 
       if chainsDir.exists() && chainsDir.isDirectory then
@@ -471,6 +472,8 @@ object BlockchainsConfig extends Logger:
         else log.warn(s"Custom chains directory does not exist: $customChainsDir")
         Map.empty[String, BlockchainConfig]
     else Map.empty[String, BlockchainConfig]
+
+    val customBlockchains = dirChains(customChainsDirKey) ++ dirChains(ChainRegistry.ManagedChainsDirKey)
 
     // Merge blockchains, with custom configs taking precedence
     val allBlockchains = builtInBlockchains ++ customBlockchains

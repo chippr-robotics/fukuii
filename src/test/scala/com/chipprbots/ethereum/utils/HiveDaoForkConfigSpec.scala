@@ -130,3 +130,41 @@ class HiveDaoForkConfigSpec extends AnyFlatSpec with Matchers:
       d.blockExtraData shouldBe None
     }
   }
+
+  // Spec 024: the node validates the hive entry through the chain registry before it starts. fukuii.sh writes the DAO
+  // drain list as indexed keys and London under both london-block-number and its deprecated alias (B-702); the
+  // registry must read both the way fromRawConfig does, or the hive image's AOT training run cannot boot.
+  "the chain registry" should "accept the hive entry fukuii.sh writes" taggedAs (UnitTest, ConsensusTest) in {
+    val p = hiveDaoProps(0)
+    // aot-train.sh's environment: every fork through Prague at genesis.
+    Seq(
+      "eip150",
+      "eip155",
+      "eip160",
+      "eip161",
+      "byzantium",
+      "constantinople",
+      "petersburg",
+      "istanbul",
+      "muir-glacier",
+      "berlin"
+    ).foreach(f => p.setProperty(s"fukuii.blockchains.hive.$f-block-number", "0"))
+    Seq(
+      "chain-id" -> "1",
+      "network-id" -> "1",
+      "london-block-number" -> "0",
+      "olympia-block-number" -> "0",
+      "terminal-total-difficulty" -> "0",
+      "shanghai-timestamp" -> "0",
+      "cancun-timestamp" -> "0",
+      "prague-timestamp" -> "0"
+    ).foreach((k, v) => p.setProperty(s"fukuii.blockchains.hive.$k", v))
+    val blockchains =
+      ConfigFactory.parseProperties(p).withFallback(shippedRoot).resolve().getConfig("fukuii.blockchains")
+    com.chipprbots.ethereum.chainspec.ChainRegistry.load(blockchains) match
+      case Left(errors) => fail(errors.toList.map(_.render).mkString("\n"))
+      case Right(registry) =>
+        val hive = registry.specs("hive").blockchainConfig
+        hive.daoForkConfig.map(_.drainList.size) shouldBe Some(116)
+        hive.forkBlockNumbers.londonBlockNumber shouldBe 0
+  }

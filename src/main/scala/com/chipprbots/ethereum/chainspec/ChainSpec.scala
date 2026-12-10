@@ -85,9 +85,9 @@ object ChainSpec:
   /** Whether `key` may name a chain: what an operator types after `fukuii`, and a datadir path segment (spec 023). */
   def isValidKey(key: String): Boolean = KeyPattern.matches(key)
 
-  /** The launcher's command words (`App.commands`): a chain under one of these keys could never be started by name,
-    * because the command wins. Kept here so the registry can refuse such an entry; `LauncherIntegrationSpec` keeps the
-    * two lists equal.
+  /** The launcher's command and modifier words (`App.commands`, `App.knownModifiers`): a chain under one of these keys
+    * could never be started by name, because the launcher reads the word first. Kept here so the registry can refuse
+    * such an entry; `LauncherIntegrationSpec` keeps the two lists equal.
     */
   val ReservedKeys: Set[String] = Set(
     "fukuii",
@@ -100,5 +100,7 @@ object ChainSpec:
     "runtime",
     "checkpoint",
     "export",
-    "import"
+    "import",
+    "public",
+    "enterprise"
   )

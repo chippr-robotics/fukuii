@@ -260,6 +260,17 @@ named error values; nothing in the node's startup has changed yet.
 > - **D-3**: `chains list` and its JSON have no `storageScheme` or `forkDispatch`; contracts/cli.md's columns are
 >   CHAIN, CHAIN-ID, FAMILY, CONSENSUS, FINALITY, SNAP, SOURCE (`--verbose` adds NETWORK-ID, GENESIS-HASH and the
 >   resource lines).
+> - **Hive compatibility.** `olympia-block-number` is deprecated, not retired, for its B-702 release:
+>   - on ETH it is London's alias and must agree with `london-block-number`; on ETC only the never sentinel is accepted;
+>   - `fromRawConfig` enforces both, and hive's `fukuii.sh` still writes it for older images;
+>   - slice 2 had listed it in `RetiredKeys`, against `contracts/chainspec.md`.
+>
+>   A numerically indexed object (`dao.drain-list.0 = ...`, as `-D` properties write a list) is read as one list leaf.
+> - **Ordering and the opt-out.**
+>   - For `fukuii ephemery`, the existing entries are validated before the resolver writes anything.
+>   - The legacy loader (`registry.enabled = false`) also reads `managed-chains-dir`.
+>   - The launcher's modifiers (`public`, `enterprise`) are reserved keys too, and `chains` takes its arguments
+>     unfiltered.
 > - **T040**: no `version.sbt` edit; auto-version bumps on merge. The breaking change is in
 >   `changelog.d/B-792.breaking.md`.
 

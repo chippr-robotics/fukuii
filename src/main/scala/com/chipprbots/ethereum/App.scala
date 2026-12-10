@@ -21,7 +21,7 @@ object App extends Logger:
 
   // Known modifiers that affect launcher behavior
   // public is for nodes with discovery on and connecting to any peer
-  private val knownModifiers = Set("public", "enterprise")
+  private[ethereum] val knownModifiers = Set("public", "enterprise")
 
   // Launcher commands
   private val launchFukuii = "fukuii"
@@ -291,12 +291,11 @@ object App extends Logger:
   private[ethereum] def run(args: Array[String], deps: StartupDeps): Unit =
 
     // Parse and extract modifiers from arguments
-    val modifiers = args.filter(isModifier).toSet
-    if args.contains(AllowShadowFlag) then
+    val (modifiers, argsWithoutModifiers) = splitLauncherArgs(args)
+    if args.takeWhile(_ != chains).contains(AllowShadowFlag) then
       System.setProperty("fukuii.blockchains.registry.allow-shadow", "true")
       // The launcher's logger may already have loaded (and cached) the configuration; see setNetworkConfig.
       ConfigFactory.invalidateCaches()
-    val argsWithoutModifiers = args.filterNot(a => isModifier(a) || a == AllowShadowFlag)
 
     // A `cli` command is a one-shot tool, not a node: its log belongs on the console, not in a node's datadir
     // (`cli ephemery-fetch` writes into the directory it is given, spec 028 S3; every other subcommand, B-241). So the
@@ -314,7 +313,7 @@ object App extends Logger:
     // anything reads `utils.Config`, which reads its properties once. A refusal ends the process with its code.
     val refused =
       if network.contains("ephemery") && !argsWithoutModifiers.headOption.contains(cli) then
-        EphemeryResolver.startup(deps)
+        registryRefusedBeforeEphemery().orElse(EphemeryResolver.startup(deps))
       else None
 
     refused match
@@ -327,6 +326,30 @@ object App extends Logger:
         finally EphemeryResolver.flushReport()
 
   // `chains list|validate` is a one-shot tool too: it opens no datadir (contracts/cli.md).
+  /** The modifiers, and the arguments without them and without the allow-shadow flag. `chains` takes its own arguments
+    * (a directory may be called `public`), so the launcher's words are read only before it.
+    */
+  private[ethereum] def splitLauncherArgs(args: Array[String]): (Set[String], Array[String]) =
+    val (launcherWords, chainsArgs) = args.span(_ != chains)
+    (
+      launcherWords.filter(isModifier).toSet,
+      launcherWords.filterNot(a => isModifier(a) || a == AllowShadowFlag) ++ chainsArgs
+    )
+
+  /** The resolver writes (a release into the cache, an iteration into the datadir) before `Fukuii.start` validates the
+    * registry. So the entries that exist already, built-in and operator, are checked first: a broken one stops the
+    * process before anything is written (SC-003). The selected network is not checked here: the resolver adds it.
+    */
+  private def registryRefusedBeforeEphemery(): Option[Int] =
+    val blockchains = ConfigFactory.load().getConfig("fukuii.blockchains")
+    if !com.chipprbots.ethereum.chainspec.ChainRegistry.enabled(blockchains) then None
+    else
+      com.chipprbots.ethereum.chainspec.ChainRegistry.load(blockchains).left.toOption.map { errors =>
+        errors.toList.foreach(e => log.error(e.render))
+        log.error("Configuration validation failed; the chain registry refused the entries above. Exiting.")
+        1
+      }
+
   private def isCli(args: Array[String]): Boolean = args.headOption.exists(a => a == cli || a == chains)
 
   private def dispatch(argsWithoutModifiers: Array[String], modifiers: Set[String], deps: StartupDeps): Unit =

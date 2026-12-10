@@ -129,6 +129,10 @@ object ChainSpecSchema:
         "allowed-miners",
         "spiral-gas-target",
         "olympia-gas-limit-elasticity",
+        // Deprecated for one release (B-702), not retired: on an ETH chain it is read as London's alias, and must agree
+        // with london-block-number; on ETC only the unscheduled sentinel is accepted. fromRawConfig enforces both, and
+        // hive's fukuii.sh still sets it for images that predate london-block-number.
+        "olympia-block-number",
         "treasury-address",
         "base-fee-floor",
         "min-tip",
@@ -184,7 +188,6 @@ object ChainSpecSchema:
     EtcForkSchedule.RetiredForkKeys.flatMap { (old, replacement) =>
       Seq("block-number", "timestamp").map(kind => s"$old-$kind" -> s"$replacement-$kind")
     }.toMap ++ Map(
-      "olympia-block-number" -> "london-block-number (ETH family); no ETC fork reads it",
       "olympia-gas-target" -> "nothing (removed by spec 032)"
     )
 

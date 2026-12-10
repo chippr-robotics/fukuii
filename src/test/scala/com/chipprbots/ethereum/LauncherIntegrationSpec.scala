@@ -140,8 +140,17 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
       Seq("Bad_Key", "-Dx=y", "")).foreach(arg => withClue(s"'$arg': ")(isNetwork(arg) shouldBe false))
   }
 
-  it should "reserve every launcher command as a chain key" taggedAs (UnitTest) in {
-    com.chipprbots.ethereum.chainspec.ChainSpec.ReservedKeys shouldBe App.commands
+  it should "leave the arguments of 'chains' alone, a directory called 'public' included" taggedAs (UnitTest) in {
+    val (mods, rest) = App.splitLauncherArgs(Array("enterprise", "chains", "validate", "public", "--json"))
+    mods shouldBe Set("enterprise")
+    rest.toSeq shouldBe Seq("chains", "validate", "public", "--json")
+    val (mods2, rest2) = App.splitLauncherArgs(Array("public", "mordor", App.AllowShadowFlag, "--tui"))
+    mods2 shouldBe Set("public")
+    rest2.toSeq shouldBe Seq("mordor", "--tui")
+  }
+
+  it should "reserve every launcher command and modifier as a chain key" taggedAs (UnitTest) in {
+    com.chipprbots.ethereum.chainspec.ChainSpec.ReservedKeys shouldBe App.commands ++ App.knownModifiers
   }
 
   it should "select a chain with no profile of its own on the default configuration" taggedAs (UnitTest) in {

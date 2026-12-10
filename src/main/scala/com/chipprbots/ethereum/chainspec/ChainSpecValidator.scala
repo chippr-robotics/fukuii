@@ -93,10 +93,16 @@ object ChainSpecValidator:
     obj.asScala.toSeq.sortBy(_._1).flatMap { (key, value) =>
       val path = prefix + key
       value.valueType match
-        case ConfigValueType.NULL                         => Seq(path -> true)
+        case ConfigValueType.NULL => Seq(path -> true)
+        // A numerically indexed object (`drain-list.0 = ...`, as -D properties write a list; hive's fukuii.sh does)
+        // is a list to Typesafe Config's getList, so it is one leaf here too.
+        case ConfigValueType.OBJECT if isIndexedList(value.asInstanceOf[ConfigObject]) => Seq(path -> false)
         case ConfigValueType.OBJECT if path != GenesisKey => leaves(value.asInstanceOf[ConfigObject], s"$path.")
         case _                                            => Seq(path -> false)
     }
+
+  private def isIndexedList(obj: ConfigObject): Boolean =
+    !obj.isEmpty && obj.keySet.asScala.forall(k => k.nonEmpty && k.forall(_.isDigit))
 
   private val GenesisKey = "custom-genesis-file"
 

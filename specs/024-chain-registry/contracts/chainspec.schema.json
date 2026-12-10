@@ -390,6 +390,10 @@
       ],
       "default": "etc"
     },
+    "olympia-block-number": {
+      "description": "Deprecated for one release (B-702): on the ETH family, London's former key, which must equal london-block-number; on ETC only the never sentinel is accepted.",
+      "$ref": "#/$defs/blockNumber"
+    },
     "olympia-gas-limit-elasticity": {
       "type": "integer",
       "minimum": 1

@@ -492,3 +492,17 @@ class BlockchainsConfigSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     e.getMessage should include("'nosuchnet' is not configured")
     e.getMessage should include("fukuii chains list")
   }
+
+  "The legacy loader" should "load the managed directory too, so Ephemery runs with the registry switched off" taggedAs (
+    UnitTest
+  ) in {
+    val managed = new File(getClass.getResource("/ephemery/ephemery-164").toURI).getAbsolutePath
+    val bc = BlockchainsConfig(
+      shippedBlockchains
+        .set("registry.enabled", false)
+        .set("managed-chains-dir", managed)
+        .set("network", "ephemery")
+    )
+    bc.network shouldBe "ephemery"
+    bc.blockchainConfig.chainId shouldBe ChainId(39438164)
+  }
