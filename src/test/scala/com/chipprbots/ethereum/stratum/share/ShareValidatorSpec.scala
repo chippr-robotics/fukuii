@@ -243,18 +243,16 @@ class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures wit
     s.pool.shutdown()
   }
 
-  "Work for a job the registry let go" should "be stale, not hashed, and drop the job's nonces" taggedAs UnitTest in {
+  "Work for a job the registry let go" should "be stale, and not be hashed" taggedAs UnitTest in {
     val calls = new AtomicInteger(0)
     var answer: JobManager.LookupResult = JobManager.Found(sealedJob)
     val s = new Setup(lookup = _ => answer, pow = fixed(BigInt(1) << 255, calls = calls))
     s.submit(sealedJob, nonce(1)) shouldBe SubmitOutcome.LowDifficulty
-    s.validator.heldJobs shouldBe 1
     Seq(JobManager.Stale, JobManager.Unknown).foreach { a =>
       answer = a
       s.submit(sealedJob, nonce(2)) shouldBe SubmitOutcome.Stale
     }
     calls.get shouldBe 1
-    s.validator.heldJobs shouldBe 0
     s.recorded.shares.map(_._1) shouldBe Seq(SubmitOutcome.LowDifficulty, SubmitOutcome.Stale, SubmitOutcome.Stale)
     s.pool.shutdown()
   }
@@ -273,6 +271,17 @@ class ShareValidatorSpec extends AnyFlatSpec with Matchers with ScalaFutures wit
     val other = job(Address("0x00000000000000000000000000000000000c0ffe"), counter = 2L)
     s.submit(other, nonce(7), d = 4000000000L) shouldBe SubmitOutcome.Share
     calls.get shouldBe 3
+    s.pool.shutdown()
+  }
+
+  it should "hold across job ids that share a seal hash (a rebuild that changed nothing)" taggedAs UnitTest in {
+    val calls = new AtomicInteger(0)
+    val s = new Setup(pow = fixed(BigInt(1) << 255, calls = calls))
+    val rebuilt = sealedJob.copy(id = JobId(1L, 2L))
+    rebuilt.sealHash shouldBe sealedJob.sealHash
+    s.submit(sealedJob, nonce(5)) shouldBe SubmitOutcome.LowDifficulty
+    s.submit(rebuilt, nonce(5)) shouldBe SubmitOutcome.Duplicate
+    calls.get shouldBe 1
     s.pool.shutdown()
   }
 

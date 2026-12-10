@@ -97,6 +97,17 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     StratumConfig.Defaults.verification.mode shouldBe com.chipprbots.ethereum.stratum.share.VerificationMode.Light
   }
 
+  it should "put full-dag DAGs in <datadir>/pool-dag by default, and refuse the miner's ethash-dir (B-784)" taggedAs UnitTest in {
+    val default = StratumVerification()
+    default.dagDirectory("/srv/fukuii", "/srv/ethash") shouldBe Right(java.nio.file.Paths.get("/srv/fukuii/pool-dag"))
+    StratumVerification(dagDir = Some("/srv/dags/../pool")).dagDirectory("/srv/fukuii", "/srv/ethash") shouldBe
+      Right(java.nio.file.Paths.get("/srv/pool"))
+    val shared = StratumVerification(dagDir = Some("/srv/ethash/")).dagDirectory("/srv/fukuii", "/srv/ethash")
+    shared.isLeft shouldBe true
+    shared.left.toOption.get should include("must not be the miner's ethash-dir")
+    default.dagDirectory("/srv/ethash/..", "/srv/pool-dag").isLeft shouldBe true
+  }
+
   it should "check every bound of T028" taggedAs UnitTest in {
     val refused = Seq(
       "difficulty.min = 5000000000" -> "difficulty.initial-ethproxy (4000000000) must be within",

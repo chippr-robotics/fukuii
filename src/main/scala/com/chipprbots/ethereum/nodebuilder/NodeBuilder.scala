@@ -934,16 +934,9 @@ trait StratumJobsBuilder:
     val (pow, dagGeneration) = config.verification.mode match
       case VerificationMode.Light => (light, None)
       case VerificationMode.FullDag =>
-        val dagDir = java.nio.file.Paths
-          .get(config.verification.dagDir.getOrElse(s"${instanceConfig.config.getString("datadir")}/pool-dag"))
-          .toAbsolutePath
-          .normalize
-        val minerDir = java.nio.file.Paths.get(ethash.config.specific.ethashDir).toAbsolutePath.normalize
-        // the miner's EthashDAGManager deletes the files of its directory it does not use (B-784)
-        if dagDir == minerDir then
-          throw new IllegalStateException(
-            s"${StratumConfig.Prefix}.verification.dag-dir ($dagDir) must not be the miner's ethash-dir"
-          )
+        val dagDir = config.verification
+          .dagDirectory(instanceConfig.config.getString("datadir"), ethash.config.specific.ethashDir)
+          .fold(error => throw new IllegalStateException(error), identity)
         java.nio.file.Files.createDirectories(dagDir)
         val generation = ShareValidator.dagGenerationPool()
         val datasets = new com.chipprbots.ethereum.consensus.pow.EthashDatasetProvider(

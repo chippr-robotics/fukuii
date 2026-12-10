@@ -38,7 +38,7 @@ import com.chipprbots.ethereum.utils.ByteStringUtils
 
 /** How a share's hashimoto was computed; `label` is the `stratum_verify_seconds` mode. */
 enum VerificationMode(val label: String):
-  /** From the epoch's light cache (`EthashCacheProvider`): about 1 ms per share, no DAG held. The default. */
+  /** From the epoch's light cache (`EthashCacheProvider`): about 3 ms per share, no DAG held. The default. */
   case Light extends VerificationMode("light")
 
   /** From the epoch's full DAG (`EthashDatasetProvider`), where it is ready; light otherwise. */
@@ -73,9 +73,11 @@ object ShareRecorder:
   *
   * The checks, cheapest first:
   *   1. the job must still be taken, by the JobManager's registry ([[JobManager.Lookup]]); else stale (21);
-  *   1. its `(job id, nonce)` must be new: a nonce is marked on first sight, before it is verified, per job and across
-  *      sessions (two sessions of one coinbase share its jobs); else duplicate (22). The marks of a job are dropped
-  *      once the job is stale, and a job holds at most `maxSharesPerJob`;
+  *   1. its `(job, nonce)` must be new: a nonce is marked on first sight, before it is verified, per job and across
+  *      sessions (two sessions of one coinbase share its jobs); else duplicate (22). A job is keyed by its seal hash,
+  *      not its id: a rebuild that changes nothing (a transaction announced and not included) issues a new id for the
+  *      same header, and the same nonce on it is the same work. The marks are dropped once the job is stale by height
+  *      (the JobManager's stale rule), and a job holds at most `maxSharesPerJob`;
   *   1. a verification thread must be free or the queue below its bound; else busy (26), and the nonce is unmarked so
   *      the miner may send it again;
   *   1. on the verification threads (apart from import, sync and DAG generation, FR-017), the hashimoto of the job's
@@ -133,8 +135,8 @@ final class ShareValidator(
 
   private val log = LoggerFactory.getLogger(classOf[ShareValidator])
 
-  // the nonces seen per live job
-  private val seen = new ConcurrentHashMap[JobId, JobShares]()
+  // the nonces seen per live job, by its seal hash
+  private val seen = new ConcurrentHashMap[ByteString, JobShares]()
   // the parents a block was handed to import for, with the block's number and when
   private val taken = new TrieMap[BlockHash, Claim]()
   // the current work number at the last prune
@@ -157,7 +159,7 @@ final class ShareValidator(
             case Some(refused) => Future.successful(refused)
             case None          => verify(job, nonce, mixDigest, shareDifficulty)
         case _ =>
-          seen.remove(job.id)
+          // its marks stay until the height prune: another live job id may share its seal hash
           Future.successful(SubmitOutcome.Stale)
       }
       .map { outcome =>
@@ -247,7 +249,7 @@ final class ShareValidator(
 
   private def mark(job: Job, nonce: ByteString): Option[SubmitOutcome] =
     prune()
-    val shares = seen.computeIfAbsent(job.id, _ => new JobShares(job.height))
+    val shares = seen.computeIfAbsent(job.sealHash, _ => new JobShares(job.height))
     if shares.nonces.contains(nonce) then Some(SubmitOutcome.Duplicate)
     // a job at its bound refuses more as busy: nothing about the nonce is judged, and nothing grows without bound
     else if shares.nonces.size >= maxSharesPerJob then Some(SubmitOutcome.Busy)
@@ -255,7 +257,7 @@ final class ShareValidator(
     else None
 
   private def unmark(job: Job, nonce: ByteString): Unit =
-    Option(seen.get(job.id)).foreach(_.nonces.remove(nonce): Unit)
+    Option(seen.get(job.sealHash)).foreach(_.nonces.remove(nonce): Unit)
 
   // the stale rule of the JobManager and eth_submitWork: work on block n is stale once n + staleThreshold <= the
   // current work's number. Run once per current work number.
@@ -271,7 +273,8 @@ object ShareValidator:
   /** The hashimoto of a job's seal hash and a nonce. */
   type Pow = (Job, ByteString) => Verified
 
-  /** The nonces held per job: at a 5 s share interval, a job's ~90 s of life and about 2,900 sessions on one coinbase.
+  /** The nonces held per job: at a 5 s share interval, a job's ~90 s of life (18 shares per session) and about 3,600
+    * sessions on one coinbase.
     */
   val MaxSharesPerJob: Int = 1 << 16
 

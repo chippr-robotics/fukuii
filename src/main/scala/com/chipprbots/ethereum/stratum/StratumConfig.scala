@@ -62,7 +62,19 @@ final case class StratumVerification(
     dagDir: Option[String] = None,
     dagLookahead: Long = 1000L,
     dagRetryBackoff: FiniteDuration = 1.minute
-)
+):
+  /** The full-DAG directory, absolute: `dag-dir`, or `<datadir>/pool-dag`. Left where it is the miner's `ethash-dir`,
+    * whose `EthashDAGManager` deletes the DAG files there that it does not use (B-784).
+    */
+  def dagDirectory(datadir: String, minerEthashDir: String): Either[String, java.nio.file.Path] =
+    val dir = java.nio.file.Paths.get(dagDir.getOrElse(s"$datadir/pool-dag")).toAbsolutePath.normalize
+    val minerDir = java.nio.file.Paths.get(minerEthashDir).toAbsolutePath.normalize
+    Either.cond(
+      dir != minerDir,
+      dir,
+      s"${StratumConfig.Prefix}.verification.dag-dir ($dir) must not be the miner's ethash-dir: its DAG manager " +
+        "deletes the DAG files there that it does not use"
+    )
 
 /** `fukuii.mining.stratum` (spec 031 `contracts/config.md`), the keys this release reads.
   *
