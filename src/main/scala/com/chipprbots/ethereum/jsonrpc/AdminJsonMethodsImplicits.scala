@@ -132,6 +132,29 @@ object AdminJsonMethodsImplicits extends JsonMethodsImplicits:
 
       override def encodeJson(t: AdminUnblockIPResponse): JValue = JBool(t.success)
 
+  // Spec 031 S6 (contracts/pool-rpc.md): `[key, durationSeconds, reason?]` and `[key]`
+  given admin_stratumBan: (JsonMethodDecoder[AdminStratumBanRequest] & JsonEncoder[AdminStratumBanResponse]) =
+    new JsonMethodDecoder[AdminStratumBanRequest] with JsonEncoder[AdminStratumBanResponse]:
+      override def decodeJson(params: Option[JsonAST.JArray]): Either[JsonRpcError, AdminStratumBanRequest] =
+        params match
+          case Some(JArray(JString(key) :: JInt(seconds) :: Nil)) => Right(AdminStratumBanRequest(key, seconds, None))
+          case Some(JArray(JString(key) :: JInt(seconds) :: JNull :: Nil)) =>
+            Right(AdminStratumBanRequest(key, seconds, None))
+          case Some(JArray(JString(key) :: JInt(seconds) :: JString(reason) :: Nil)) =>
+            Right(AdminStratumBanRequest(key, seconds, Some(reason)))
+          case _ => Left(InvalidParams("Expected [key, durationSeconds, reason?]"))
+
+      override def encodeJson(t: AdminStratumBanResponse): JValue = JBool(t.success)
+
+  given admin_stratumUnban: (JsonMethodDecoder[AdminStratumUnbanRequest] & JsonEncoder[AdminStratumUnbanResponse]) =
+    new JsonMethodDecoder[AdminStratumUnbanRequest] with JsonEncoder[AdminStratumUnbanResponse]:
+      override def decodeJson(params: Option[JsonAST.JArray]): Either[JsonRpcError, AdminStratumUnbanRequest] =
+        params match
+          case Some(JArray(JString(key) :: Nil)) => Right(AdminStratumUnbanRequest(key))
+          case _                                 => Left(InvalidParams("Expected [key]"))
+
+      override def encodeJson(t: AdminStratumUnbanResponse): JValue = JBool(t.success)
+
   given admin_listBlockedIPs
       : (NoParamsMethodDecoder[AdminListBlockedIPsRequest] & JsonEncoder[AdminListBlockedIPsResponse]) =
     new NoParamsMethodDecoder(AdminListBlockedIPsRequest()) with JsonEncoder[AdminListBlockedIPsResponse]:

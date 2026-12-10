@@ -880,10 +880,27 @@ trait PendingSourceBuilder:
   * only then, so a node without those keys makes none of it. It never touches the node's block generator, pending block
   * or sync probe: `eth_getWork` and `eth_submitWork` answer as they do without it.
   */
+/** The stratum server's abuse policy and worker statistics (spec 031 S6), made where `fukuii.mining.stratum.enabled` is
+  * true: the policy is always on with stratum (the operator's opt-out is `abuse.whitelist`), and `admin_stratumBan`
+  * edits the same instance the server enforces.
+  */
+trait StratumAbuseBuilder:
+  self: InstanceConfigProvider =>
+
+  private lazy val enabledStratum: Option[com.chipprbots.ethereum.stratum.StratumConfig] =
+    com.chipprbots.ethereum.stratum.StratumConfig.from(instanceConfig.config).toOption.filter(_.enabled)
+
+  lazy val stratumAbuse: Option[com.chipprbots.ethereum.stratum.AbusePolicy] =
+    enabledStratum.map(c => new com.chipprbots.ethereum.stratum.AbusePolicy(c.abuse))
+
+  lazy val stratumWorkerStats: Option[com.chipprbots.ethereum.stratum.WorkerStats] =
+    enabledStratum.map(c => new com.chipprbots.ethereum.stratum.WorkerStats(c.statsRetention))
+
 trait StratumJobsBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
     PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EventTopicsBuilder &
-    SyncControllerRefBuilder & InstanceConfigProvider & SecureRandomBuilder & RpcIdentityBuilder =>
+    SyncControllerRefBuilder & InstanceConfigProvider & SecureRandomBuilder & RpcIdentityBuilder &
+    StratumAbuseBuilder =>
 
   /** `fukuii.mining.stratum` (spec 031 S3); Left where a key is out of range. */
   lazy val stratumConfig: Either[String, com.chipprbots.ethereum.stratum.StratumConfig] =
@@ -977,6 +994,9 @@ trait StratumJobsBuilder:
       staleThreshold = ethash.config.generic.staleThreshold,
       verification = verification
     )
+    // S6: the policy and the statistics admin_stratumBan sees; made here too where the builder's config is not on
+    val abuse = stratumAbuse.getOrElse(new AbusePolicy(config.abuse))
+    StratumMetrics.bans(abuse.banCount)
     val deps = StratumConnection.Deps(
       Session.Settings(
         dialects = config.listeners.flatMap(_.dialects).toSet,
@@ -985,11 +1005,16 @@ trait StratumJobsBuilder:
         malformedLimit = config.malformedLimit,
         invalidShareLimit = config.invalidShareLimit,
         minShareDifficulty = config.minShareDifficulty,
-        vardiff = config.difficulty.vardiff(config.minShareDifficulty)
+        vardiff = config.difficulty.vardiff(config.minShareDifficulty),
+        throttleDifficultyFactor = config.abuse.throttleDifficultyFactor,
+        throttleInterval = config.abuse.throttleInterval
       ),
       config.idleTimeout,
       jobs,
       (job, nonce, mix, difficulty) => validator.submit(job, nonce, mix, difficulty),
+      abuse = abuse,
+      stats = stratumWorkerStats.getOrElse(new WorkerStats(config.statsRetention)),
+      perLogin = new PerLoginMetrics(config.perLogin, config.maxLogins),
       firstRequestTimeout = config.firstRequestTimeout
     )
     val server = new StratumServer(config, tls, deps)(using classicSystem)
@@ -1004,6 +1029,7 @@ trait StratumJobsBuilder:
       finally
         pools.foreach(_.shutdownNow(): Unit)
         com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueue(() => 0)
+        com.chipprbots.ethereum.stratum.StratumMetrics.bans(_ => 0)
     }
     stratumRunning = None
 
@@ -1338,7 +1364,7 @@ trait ApisBuilder extends ApisBase:
 trait AdminServiceBuilder:
   this: PeerManagerActorBuilder & NodeStatusBuilder & BlockchainBuilder & BlockchainConfigBuilder &
     InstanceConfigProvider & ActorSystemBuilder & ConsensusBuilder & SyncControllerRefBuilder & BlacklistBuilder &
-    NodeAllowlistBuilder & NetworkPeerManagerActorBuilder =>
+    NodeAllowlistBuilder & NetworkPeerManagerActorBuilder & StratumAbuseBuilder =>
 
   lazy val adminService: AdminService = new AdminService(
     nodeStatusHolder,
@@ -1370,7 +1396,8 @@ trait AdminServiceBuilder:
       )
     ),
     allowlist = nodeAllowlist,
-    allowlistStore = nodeAllowlistStore
+    allowlistStore = nodeAllowlistStore,
+    stratumAbuse = stratumAbuse
   )(using classicSystem.toTyped.scheduler)
 
 trait TxPoolServiceBuilder:
@@ -2206,6 +2233,7 @@ trait Node
     with EthSimulateServiceBuilder
     with EthMiningServiceBuilder
     with PendingSourceBuilder
+    with StratumAbuseBuilder
     with StratumJobsBuilder
     with GasPriceOracleBuilder
     with EthBlocksServiceBuilder

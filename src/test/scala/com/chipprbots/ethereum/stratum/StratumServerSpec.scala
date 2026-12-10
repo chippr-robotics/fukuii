@@ -50,6 +50,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
   private val login = Address("0x00000000000000000000000000000000000c0ffe")
   private val loginHex = "0x00000000000000000000000000000000000c0ffe"
   private val Idle = 120.seconds
+  private val Remote = InetAddress.getByName("192.0.2.1")
 
   /** One connection: the miner's side is `send` and `next`. */
   private class Connection(
@@ -62,7 +63,9 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       invalidShareLimit: Int = 10,
       maxOutbound: Int = StratumConnection.MaxOutbound,
       minShareDifficulty: BigInt = BigInt(0),
-      val sessionCount: AtomicLong = new AtomicLong(0L)
+      val sessionCount: AtomicLong = new AtomicLong(0L),
+      val abuse: AbusePolicy = new AbusePolicy(AbuseSettings()),
+      val stats: WorkerStats = new WorkerStats(1.hour)
   ):
     val deps: Deps = StratumConnection.Deps(
       Session.Settings(
@@ -76,6 +79,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       Idle,
       jobs.ref,
       submit,
+      abuse = abuse,
+      stats = stats,
       maxOutbound = maxOutbound,
       nanoTime = () => clock.get(),
       // this connection's own count, besides the global gauge, so a test can read it whatever runs alongside
@@ -86,7 +91,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     private val queues: (BoundedSourceQueue[ByteString], SinkQueueWithCancel[ByteString]) =
       Source
         .queue[ByteString](64)
-        .via(StratumConnection.flow(deps, "test"))
+        .via(StratumConnection.flow(deps, new java.net.InetSocketAddress(Remote, 40000)))
         .toMat(Sink.queue[ByteString]())(Keep.both)
         .run()
     val in: BoundedSourceQueue[ByteString] = queues._1
@@ -526,6 +531,79 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     )
     c.next()
     StratumMetrics.jobLatencyCount shouldBe before + 1
+  }
+
+  "An eth_submitWork whose params cannot be read" should "be answered -1 and counted malformed in stratum_shares_total" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    val before = StratumMetrics.shareCount("malformed", "ethproxy")
+    c.send("""{"id":3,"method":"eth_submitWork","params":["0x01","nothex","0x02"]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    StratumMetrics.shareCount("malformed", "ethproxy") shouldBe before + 1
+    c.stats.of(login).map(_.invalid) shouldBe Seq(1L)
+    // another malformed request is not a share
+    c.send("{not json")
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    StratumMetrics.shareCount("malformed", "ethproxy") shouldBe before + 1
+  }
+
+  "A throttled session" should "get its jobs at the throttle's difficulty, and submits past its rate cap answered busy" taggedAs UnitTest in {
+    val submitted = new AtomicLong(0L)
+    val c = new Connection(
+      submit = (_, _, _, _) =>
+        submitted.incrementAndGet()
+        Future.successful(SubmitOutcome.Share)
+      ,
+      shareDifficulty = BigInt(1000)
+    )
+    val watcher = c.loginWith(job(login))
+    work(c.next())(2) shouldBe hex(EthMiningService.workTarget(BigInt(1000)))
+    c.abuse.onInvalidRun(Remote) shouldBe Some(AbuseAction.Throttle)
+    val next = job(login, generation = 2L, extra = 2)
+    watcher ! JobManager.JobIssued(next)
+    // four times the vardiff difficulty (abuse.throttle.difficulty-factor)
+    work(c.next())(2) shouldBe hex(EthMiningService.workTarget(BigInt(4000)))
+    def submit(id: Int, n: Int) =
+      c.send(
+        s"""{"id":$id,"method":"eth_submitWork","params":["${hex(
+            ByteString(Array.fill[Byte](7)(0) :+ n.toByte)
+          )}","${hex(
+            next.sealHash
+          )}","${hex(MixDigest)}"]}"""
+      )
+      c.next()
+    (submit(3, 1) \ "result") shouldBe JBool(true)
+    // sooner than a second (submits-per-minute = 60) after the last verified one: busy, never verified
+    (submit(4, 2) \ "error" \ "code") shouldBe JInt(26)
+    submitted.get shouldBe 1L
+    c.clock.addAndGet(1.second.toNanos)
+    (submit(5, 3) \ "result") shouldBe JBool(true)
+    submitted.get shouldBe 2L
+  }
+
+  "A login" should "be refused with 24 while the operator bans it, and a ban by login close its sessions" taggedAs UnitTest in {
+    val c = new Connection()
+    c.abuse.ban(BanKey.Login(login), 1.hour, "spam")
+    c.send(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(24)
+    c.jobs.expectNoMessage(100.millis) // nothing watched
+    c.abuse.unban(BanKey.Login(login))
+    c.loginWith(job(login))
+    c.next()
+    c.abuse.ban(BanKey.Login(login), 1.hour, "spam")
+    c.closed()
+  }
+
+  it should "be refused with 27 past abuse.max-coinbases-per-ip distinct addresses from one IP address" taggedAs UnitTest in {
+    val abuse = new AbusePolicy(AbuseSettings(maxCoinbasesPerIp = 1))
+    val a = new Connection(abuse = abuse)
+    a.loginWith(job(login))
+    val b = new Connection(abuse = abuse)
+    b.send("""{"id":1,"method":"eth_submitLogin","params":["0x0000000000000000000000000000000000000b0b"]}""")
+    (b.next() \ "error" \ "code") shouldBe JInt(27)
+    // the same address from the same IP is let in
+    b.loginWith(job(login))
   }
 
   "The connection limits" should "hold the node's and each address's bound, and free a slot on release" taggedAs UnitTest in {

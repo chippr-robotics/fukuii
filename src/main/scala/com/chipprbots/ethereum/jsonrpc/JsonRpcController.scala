@@ -666,6 +666,10 @@ case class JsonRpcController(
       handle[AdminBlockIPRequest, AdminBlockIPResponse](adminService.blockIP, req)
     case req @ JsonRpcRequest(_, "admin_unblockIP", _, _) =>
       handle[AdminUnblockIPRequest, AdminUnblockIPResponse](adminService.unblockIP, req)
+    case req @ JsonRpcRequest(_, "admin_stratumBan", _, _) =>
+      handle[AdminStratumBanRequest, AdminStratumBanResponse](adminService.stratumBan, req)
+    case req @ JsonRpcRequest(_, "admin_stratumUnban", _, _) =>
+      handle[AdminStratumUnbanRequest, AdminStratumUnbanResponse](adminService.stratumUnban, req)
     case req @ JsonRpcRequest(_, "admin_listBlockedIPs", _, _) =>
       handle[AdminListBlockedIPsRequest, AdminListBlockedIPsResponse](adminService.listBlockedIPs, req)
     // ── Geth-compatible methods ──────────────────────────────────────────
