@@ -499,7 +499,7 @@ abstract class BaseNode extends Node:
       case Right(None)   => ()
       case Right(Some(_)) =>
         com.chipprbots.ethereum.stratum.job.JobManagerConfig
-          .refusal(blockchainConfig.networkType, mining.config.generic.protocol)
+          .refusal(blockchainConfig.networkType, miningConfig.protocol)
           .foreach(message => throw StdNode.startupRefusal(message))
 
   /** Spec 031 S2 (B-771): the stratum JobManager, dark. It starts only where `fukuii.mining.stratum.internal` turns it

@@ -161,6 +161,10 @@
     <logger name="com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncControllerImpl" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.sync.AdaptiveSyncStrategy" level="INFO" />
     
+    <!-- Stratum (spec 031): the JobManager's refusals, and its measurement lines when measure-coinbases is set.
+         Nothing is logged here unless the operator turns the service on. -->
+    <logger name="com.chipprbots.ethereum.stratum" level="INFO" />
+
     <!-- Ephemery: the startup report, the choice of iteration, and the exit at its reset (spec 028) -->
     <logger name="com.chipprbots.ethereum.ephemery" level="INFO" />
 

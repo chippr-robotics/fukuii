@@ -54,22 +54,29 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
   /** Templates on demand: the head's child, paying the coinbase, told apart by a count of the builds. */
   final private class CountingSource extends TemplateSource:
     @volatile var syncing: Boolean = false
+    // every build fails as one whose head moved does
+    @volatile var failing: Boolean = false
+    // the builds for this coinbase never end (a slow build a newer head overtakes)
+    @volatile var stuck: Option[Address] = None
     val builds = new AtomicInteger(0)
     val clockSecond: Long = 1_600_000_000L
     def inputs(head: Block): IO[Either[String, RoundInputs]] =
       IO(if syncing then Left(GeneratorTemplateSource.Syncing) else Right(RoundInputs(Nil, Nil)))
     def build(head: Block, inputs: RoundInputs, coinbase: Address, at: Timestamp): IO[Either[String, BuiltTemplate]] =
-      IO {
-        val n = builds.incrementAndGet()
-        val header = head.header.copy(
-          number = head.header.number + 1,
-          parentHash = head.hash,
-          beneficiary = coinbase.bytes,
-          unixTimestamp = at,
-          extraData = ByteString(s"build $n")
-        )
-        Right(BuiltTemplate(PendingBlock(Block(header, BlockBody.empty), Nil), 1_000_000L))
-      }
+      if stuck.contains(coinbase) then IO.never
+      else if failing then IO.pure(Left("the head moved"))
+      else
+        IO {
+          val n = builds.incrementAndGet()
+          val header = head.header.copy(
+            number = head.header.number + 1,
+            parentHash = head.hash,
+            beneficiary = coinbase.bytes,
+            unixTimestamp = at,
+            extraData = ByteString(s"build $n")
+          )
+          Right(BuiltTemplate(PendingBlock(Block(header, BlockBody.empty), Nil), 1_000_000L))
+        }
 
   private def head(number: Long): Block =
     val header = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(BigInt(number)))
@@ -105,7 +112,12 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
       manager ! Lookup(id, probe.ref)
       probe.receiveMessage()
 
-  private def issued(probe: TestProbe[JobEvent]): Job = probe.expectMessageType[JobIssued].job
+    def measurement: Measurement =
+      val probe = testKit.createTestProbe[Measurement]()
+      manager ! Measured(probe.ref)
+      probe.receiveMessage()
+
+  private def issued(probe: TestProbe[JobEvent]): Job = probe.expectMessageType[JobIssued](10.seconds).job
 
   "The JobManager" should "issue exactly one clean job for the pool coinbase on a new head" taggedAs UnitTest in {
     val setup = new Setup()
@@ -259,6 +271,44 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     issued(pool)
     // the pool's template and the three synthetic ones
     pool.awaitAssert(setup.source.builds.get shouldBe 4)
+  }
+
+  it should "count a head complete only where every first build was built" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    val solo = setup.watcher(SoloA)
+    setup.manager ! HeadImported(head(100), head = true)
+    issued(pool)
+    issued(solo)
+    pool.awaitAssert(setup.measurement shouldBe Measurement(1, 1, 0, 0, 0))
+
+    setup.source.failing = true
+    setup.manager ! HeadImported(head(101), head = true)
+    pool.awaitAssert(setup.measurement shouldBe Measurement(2, 1, 1, 0, 0))
+  }
+
+  it should "count a head left for a newer one before its first builds ended as overtaken, not complete" taggedAs UnitTest in {
+    val setup = new Setup()
+    setup.source.stuck = Some(SoloB)
+    val pool = setup.watcher(Pool)
+    setup.watcher(SoloB)
+    setup.manager ! HeadImported(head(100), head = true)
+    issued(pool)
+    setup.manager ! HeadImported(head(101), head = true)
+    issued(pool)
+    pool.awaitAssert(setup.measurement shouldBe Measurement(2, 0, 0, 1, 0))
+  }
+
+  it should "count a head first refused as syncing as deferred" taggedAs UnitTest in {
+    val setup = new Setup()
+    setup.source.syncing = true
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    pool.awaitAssert(setup.measurement.deferred shouldBe 1L)
+    setup.source.syncing = false
+    manualTime.timePasses(Recommit)
+    issued(pool)
+    pool.awaitAssert(setup.measurement shouldBe Measurement(1, 1, 0, 0, 1))
   }
 
   "The measurement's coinbases" should "be the same on every run, distinct, and none the zero address or a precompile" taggedAs UnitTest in {

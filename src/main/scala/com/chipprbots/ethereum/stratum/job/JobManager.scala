@@ -57,8 +57,8 @@ import com.chipprbots.ethereum.stratum.StratumMetrics
   * Builds run off the actor ([[TemplateSource]]); their results come back as commands (P10). A build begun for a head
   * the actor has left is cancelled if it has not started, and its result is dropped if it has.
   *
-  * The ids are made from `generations`, held outside the behaviour, so that a restart of the actor never issues an id
-  * again.
+  * The ids are made from `generations`, which the caller holds: an actor started again on the same counter never issues
+  * an id again.
   */
 object JobManager:
 
@@ -85,6 +85,15 @@ object JobManager:
   final private case class BuildDone(generation: Long, coinbase: Address, result: Try[Either[String, BuiltTemplate]])
       extends Command
   final private case class WatcherGone(watcher: ActorRef[JobEvent]) extends Command
+
+  /** The measurement's counts of heads (T025): a test reads them. */
+  final private[job] case class Measured(replyTo: ActorRef[Measurement]) extends Command
+
+  /** Of the heads seen: all of whose first jobs were built (`complete`), some of whose first builds failed
+    * (`incomplete`), left for a newer head before their first builds ended (`overtaken`), and first refused as syncing
+    * (`deferred`, their jobs waited for a recommit tick).
+    */
+  final case class Measurement(heads: Long, complete: Long, incomplete: Long, overtaken: Long, deferred: Long)
 
   sealed trait JobEvent
 
@@ -223,7 +232,9 @@ final private class JobManager(
   private val headToAll = new LatencyHistogram
   private val soloBuild = new LatencyHistogram
   private val poolBuild = new LatencyHistogram
-  private var headsMeasured: Long = 0L
+  // the heads: seen; all of whose first jobs were built (complete); some of whose first builds failed (incomplete);
+  // left for a newer head before their first builds ended (overtaken); first refused as syncing (deferred)
+  private var measured = Measurement(0L, 0L, 0L, 0L, 0L)
 
   /** The head of the current round, and what its round holds. */
   final private class HeadState(val generation: Long, val block: Block, val arrivedAt: Long, val timestamp: Timestamp):
@@ -241,6 +252,10 @@ final private class JobManager(
     var firstJobNanos: Option[Long] = None
     var lastJobNanos: Long = 0L
     val buildNanos: ArrayBuffer[Long] = mutable.ArrayBuffer.empty[Long]
+    // the first builds begun on the head, one a coinbase
+    var firstBuilds: Int = 0
+    // the head's first round was refused (the node was syncing): its jobs wait for a recommit tick
+    var deferred: Boolean = false
     var reported: Boolean = false
 
   def start(initial: Option[Block]): Behavior[Command] =
@@ -300,6 +315,9 @@ final private class JobManager(
         case Lookup(id, replyTo) =>
           replyTo ! lookup(id)
           Behaviors.same
+        case Measured(replyTo) =>
+          replyTo ! measured
+          Behaviors.same
       }
       .receiveSignal { case (_, PostStop) =>
         head.foreach(cancelBuilds)
@@ -309,6 +327,7 @@ final private class JobManager(
   // ── heads and rounds ──────────────────────────────────────────────────────
 
   private def newHead(block: Block): Unit =
+    head.foreach(state => overtaken(state, block))
     head.foreach(cancelBuilds)
     val generation = generations.incrementAndGet()
     if firstGeneration.isEmpty then firstGeneration = Some(generation)
@@ -317,6 +336,8 @@ final private class JobManager(
     cache.reset(block.hash)
     StratumMetrics.soloCoinbases(0, config.maxCoinbases)
     forgetStale(block.number.value + 1)
+    measured = measured.copy(heads = measured.heads + 1)
+    if config.measuring && measured.heads % config.reportEveryHeads == 0 then report()
     beginRound(state)
 
   // a round: the inputs are read once, then each coinbase is built from them
@@ -343,6 +364,9 @@ final private class JobManager(
             .filter(coinbase => cache.latest(coinbase).isEmpty)
             .foreach(request(state, _))
         case Success(Left(why)) =>
+          if state.cleanJobs == 0 && !state.deferred then
+            state.deferred = true
+            measured = measured.copy(deferred = measured.deferred + 1)
           log.debug("No stratum jobs on block {}: {}", state.block.number, why)
         case Failure(fault) =>
           log.warn(s"No stratum jobs on block ${state.block.number} yet: reading the pool failed", fault)
@@ -367,6 +391,7 @@ final private class JobManager(
     state.inputs match
       case None => cache.failed(coinbase) // read again with the next round's inputs
       case Some(inputs) =>
+        if cache.firstFor(coinbase) then state.firstBuilds += 1
         val generation = state.generation
         val cancel = run(source.build(state.block, inputs, coinbase, state.timestamp))(result =>
           BuildDone(generation, coinbase, result)
@@ -470,37 +495,55 @@ final private class JobManager(
 
   // ── the measurement (T025) ────────────────────────────────────────────────
 
+  // a head's first job for a coinbase; its latency is not counted where the head waited for a tick (deferred)
   private def cleanJobMeasured(state: HeadState, buildNanos: Long): Unit =
     val latency = nanoTime() - state.arrivedAt
-    headToJob.record(latency)
+    if !state.deferred then headToJob.record(latency)
     state.cleanJobs += 1
     state.firstJobNanos = state.firstJobNanos.orElse(Some(latency))
     state.lastJobNanos = latency
     state.buildNanos += buildNanos
 
-  // the head's first round has ended: every coinbase built or failed
+  // the head's first builds have all ended, each built or failed. Its head-to-all latency is counted only where every
+  // one was built and the head did not wait for a tick: a failed build is no measure of the cost of the last.
   private def headSettled(state: HeadState): Unit =
     if !state.reported && state.cleanJobs + state.failures > 0 then
       state.reported = true
-      headToAll.record(state.lastJobNanos)
+      val complete = state.failures == 0
+      if complete then
+        measured = measured.copy(complete = measured.complete + 1)
+        if !state.deferred then headToAll.record(state.lastJobNanos)
+      else measured = measured.copy(incomplete = measured.incomplete + 1)
       val builds = state.buildNanos.sorted
-      def ms(nanos: Long): String = f"${nanos / 1e6}%.1f"
       val line =
         s"Stratum jobs on block ${state.block.number}: jobs=${state.cleanJobs} failed=${state.failures} " +
+          s"complete=$complete deferred=${state.deferred} " +
           s"headToFirstJob=${state.firstJobNanos.fold("-")(ms)}ms headToLastJob=${ms(state.lastJobNanos)}ms " +
           s"buildP50=${builds.lift(builds.size / 2).fold("-")(ms)}ms buildMax=${builds.lastOption.fold("-")(ms)}ms " +
           s"parallelism=${config.buildParallelism}"
       if config.measuring then log.info(line) else log.debug(line)
-      headsMeasured += 1
-      if config.measuring && headsMeasured % config.reportEveryHeads == 0 then report()
+
+  // a head left for `next` before its first builds ended: the slowest heads, which a measurement must not lose
+  private def overtaken(state: HeadState, next: Block): Unit =
+    if !state.reported && state.firstBuilds > 0 then
+      state.reported = true
+      measured = measured.copy(overtaken = measured.overtaken + 1)
+      val line =
+        s"Stratum jobs on block ${state.block.number} overtaken by block ${next.number}: " +
+          s"built ${state.cleanJobs} of ${state.firstBuilds} (failed=${state.failures}) " +
+          s"after ${ms(nanoTime() - state.arrivedAt)}ms deferred=${state.deferred} parallelism=${config.buildParallelism}"
+      if config.measuring then log.info(line) else log.debug(line)
+
+  private def ms(nanos: Long): String = f"${nanos / 1e6}%.1f"
 
   private def report(): Unit =
     def pct(h: LatencyHistogram): String =
       val s = h.snapshot
-      def at(p: Double): String = s.percentile(p).fold("-")(n => f"${n / 1e6}%.1f")
-      s"n=${s.count} p50=${at(0.5)}ms p99=${at(0.99)}ms max=${f"${s.maxNanos / 1e6}%.1f"}ms"
+      def at(p: Double): String = s.percentile(p).fold("-")(ms)
+      s"n=${s.count} p50=${at(0.5)}ms p99=${at(0.99)}ms max=${ms(s.maxNanos)}ms"
     log.info(
-      s"Stratum measurement over $headsMeasured heads since start (coinbases=${config.measureCoinbases} " +
-        s"parallelism=${config.buildParallelism}): headToJob[${pct(headToJob)}] headToAllJobs[${pct(headToAll)}] " +
-        s"soloBuild[${pct(soloBuild)}] poolBuild[${pct(poolBuild)}]"
+      s"Stratum measurement over ${measured.heads} heads since start (coinbases=${config.measureCoinbases} " +
+        s"parallelism=${config.buildParallelism}): complete=${measured.complete} incomplete=${measured.incomplete} " +
+        s"overtaken=${measured.overtaken} deferred=${measured.deferred} headToJob[${pct(headToJob)}] " +
+        s"headToAllJobs[${pct(headToAll)}] soloBuild[${pct(soloBuild)}] poolBuild[${pct(poolBuild)}]"
     )
