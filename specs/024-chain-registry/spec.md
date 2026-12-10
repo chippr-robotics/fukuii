@@ -4,7 +4,9 @@
 
 **Created**: 2026-10-30
 
-**Status**: Planned (2026-11-03). Clarified 2026-10-31; plan, JSON Schema, contracts, quickstart and 72 tasks written; D-1 (GT-1 vs DC-2 mess block) and D-2 (gorgoroth `protocol = "ethash"`) escalated to the user; slices 1–3 can start now.
+**Status**: Planned (2026-12-10). Re-based on 0.14.0 by plan.md § "Amendment 2026-12-10" (B-788), which overrides the documents where they disagree: nine built-ins (Hoodi), ETC timestamp forks (spec 032), D-1 and D-2 closed; D-3 (drop the `storage-scheme` derivation, spec 018 path-live) and D-4 (Ephemery as a managed source) open for the user; slices 1–3 can proceed, 020 PR 5 no longer gates 4–6.
+
+**In flight**: `ccr-d4e743c8-nxbjx1` (cloud session): slice 1, GT-1 golden capture (B-787)
 
 **Input**: Spec 023 Goal 2 and the user decision D-6 (MESS off by default): adding a network whose consensus type fukuii
 already implements must be a registry entry and a genesis file, with no code change and no release.
