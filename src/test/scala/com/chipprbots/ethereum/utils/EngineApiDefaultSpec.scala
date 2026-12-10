@@ -27,10 +27,22 @@ class EngineApiDefaultSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "be exactly the confs that select the engine-api mining protocol" taggedAs UnitTest in {
+  /** The protocol the node runs for `conf/<name>.conf`: derived from the chain since spec 024 DC-5, so read through
+    * `InstanceConfig`. Ephemery's chain is generated at start into the managed directory; a rendered iteration from the
+    * test resources stands in for it.
+    */
+  private def protocol(name: String): String =
+    val fukuii = shipped(name).getConfig("fukuii")
+    val withChain =
+      if name != "ephemery" then fukuii
+      else
+        val dir = new java.io.File(getClass.getResource("/ephemery/ephemery-165/ephemery-chain.conf").toURI).getParent
+        fukuii.withValue("blockchains.managed-chains-dir", com.typesafe.config.ConfigValueFactory.fromAnyRef(dir))
+    new InstanceConfig(withChain, s"engine-api-default-$name").config.getString("mining.protocol")
+
+  it should "be exactly the confs whose chain derives the engine-api mining protocol" taggedAs UnitTest in {
     val all = NeedConsensusClient ++ NoConsensusClient
-    all.filter(n => shipped(n).getString("fukuii.mining.protocol") == "engine-api") should contain theSameElementsAs
-      NeedConsensusClient
+    all.filter(n => protocol(n) == "engine-api") should contain theSameElementsAs NeedConsensusClient
   }
 
   it should "keep the Engine API on localhost:8551, with no secret path of its own" taggedAs UnitTest in {
