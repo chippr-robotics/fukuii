@@ -341,6 +341,13 @@ and alerts where `contracts/observability.md` says.
 - **FR-066**: The rewards service MUST expose its own metrics endpoint, with the node's TLS options.
 - **FR-067**: The metrics, TUI panels, alerts, actions and dashboards are specified in `contracts/observability.md`; a
   slice that adds a capability MUST add its metrics and TUI rows in the same PR.
+- **FR-068**: Where a connected miner exposes a management API the node can reach (first: the cgminer-style JSON API
+  on TCP 4028 that Etchash ASIC firmware ships, e.g. iPollo), the TUI SHOULD let the operator read its state (summary,
+  pools, devices, temperatures, fans) and change its configuration (add, switch, enable, disable and remove pools;
+  restart) from the Mining view. Miners are registered by the operator (address and API type); nothing is
+  discovered or contacted unregistered. Read-only access is the default; each write is a Disrupt-class Ops action
+  that asks for confirmation and is logged in the action log. A miner without a supported API is shown as "no
+  management API" and works as before. Miner API credentials, if any, never leave the node's config.
 
 ### Cross-cutting
 
