@@ -6073,14 +6073,14 @@
 
 <h1 id="fukuii-0140-amsterdam-on-hoodi-history-expiry-and-etc-mining-parity">fukuii 0.14.0: Amsterdam on Hoodi, history expiry, and ETC mining parity<a class="headerlink" href="#fukuii-0140-amsterdam-on-hoodi-history-expiry-and-etc-mining-parity" title="Permanent link">&para;</a></h1>
 <p><img alt="fukuii v0.14.0" src="../../../../images/v0.14.0-card.svg" /></p>
-<p>0.14.0 covers everything since 0.13.1: 81 commits. It has one date attached. Hoodi activates Amsterdam (Glamsterdam) on
+<p>0.14.0 covers everything since 0.13.1: 81 changes. It has one date attached. Hoodi activates Amsterdam (Glamsterdam) on
 2026-12-15 at 19:12:24 UTC, and a Hoodi node has to run this release before then. Nothing changes on ETC mainnet or
 Mordor's fork schedule: the new ETC fork keys are config only, and no shipped chain sets them.</p>
 <!-- more -->
 
 <h2 id="hoodi-node-operators-upgrade-before-2026-12-15">Hoodi node operators: upgrade before 2026-12-15<a class="headerlink" href="#hoodi-node-operators-upgrade-before-2026-12-15" title="Permanent link">&para;</a></h2>
 <p><code>hoodi-chain.conf</code> now sets <code>amsterdam-timestamp = 1797361944</code>, which is 2026-12-15 19:12:24 UTC (Gloas epoch 143616).
-From that time a Hoodi node runs the Amsterdam rules and advertises fork id <code>0x3ae0b2e6</code>. A node on an older release
+From that time a Hoodi node runs the Amsterdam rules. A node on an older release
 stops following the chain at the first Amsterdam block. Your consensus client has to be a Gloas-ready release by then as
 well; the <a href="../../../../../runbooks/hoodi/">Hoodi runbook</a> has the pairing steps. Amsterdam is still not
 scheduled on ETH mainnet.</p>
@@ -6110,10 +6110,10 @@ Sepolia (<code>prague</code> or <code>osaka</code> on Hoodi), <code>spiral</code
 keep from the SNAP pivot, or a custom <code>"&lt;number&gt;:&lt;hash&gt;"</code>. Headers are always kept. Below the cutoff, JSON-RPC answers
 <code>4444 pruned history unavailable</code> and a background prune frees the space. A second
 setting, <code>fukuii.history.transactions</code>, keeps only the last W blocks in the transaction index. The default, <code>none</code>,
-keeps everything. See <a href="../../../../../operations/history-expiry/">History expiry</a> (spec 018).</p>
+keeps everything. A prune is one-way: on ETC there is no era archive to bring history back, so do not set a
+cutoff on a node you use as an archive source. See <a href="../../../../../operations/history-expiry/">History expiry</a> (spec 018).</p>
 <p><strong>ETC mining RPCs match core-geth.</strong> <code>eth_getWork</code>, <code>eth_submitWork</code> and the <code>pending</code> block now behave as core-geth's
-do. A bad seal is refused before the block is taken, and stale work at core-geth's
-boundary. A node that is syncing, or has no etherbase, serves no work. The pending block is rebuilt on every new head.
+do. A node that is syncing, or has no etherbase, serves no work. The pending block is rebuilt on every new head.
 A fresh proof-of-work node with nothing to sync from now mines instead of waiting in SNAP. This is phase 0 of
 <a href="https://github.com/chippr-robotics/fukuii/blob/main/specs/031-mining-pool-service/spec.md">spec 031</a>. Its pool
 service is planned, not built.</p>
@@ -6145,7 +6145,7 @@ checkpoint archive with <code>fukuii.sync.checkpoint-sync-url</code> and no expe
 </ul>
 <h2 id="get-it">Get it<a class="headerlink" href="#get-it" title="Permanent link">&para;</a></h2>
 <p>Download from the <a href="https://github.com/chippr-robotics/fukuii/releases/tag/v0.14.0">v0.14.0 release</a>: the assembly JAR,
-zip and tgz distributions (JDK 25 or later), and an SBOM. Verify them with <code>sha256sum -c SHA256SUMS.txt</code>. The Docker
+zip and tgz distributions (JDK 25 or later). Verify them with <code>sha256sum -c SHA256SUMS.txt</code>. The Docker
 image is <code>ghcr.io/chippr-robotics/fukuii:0.14.0</code>. The full list of changes is in the
 <a href="https://github.com/chippr-robotics/fukuii/blob/main/CHANGELOG.md">CHANGELOG</a>.</p>
 
