@@ -1,5 +1,5 @@
 ## 🦗 fukuii v0.14.0 is out
-Everything since 0.13.1 (81 commits). Hoodi nodes must upgrade before Amsterdam; no fork is scheduled on ETC mainnet or Mordor.
+Everything since 0.13.1 (81 changes). Hoodi nodes must upgrade before Amsterdam; no fork is scheduled on ETC mainnet or Mordor.
 
 **Upgrade first**
 ⏰ **Hoodi (ETH)**: Amsterdam activates 2026-12-15 19:12:24 UTC. An older release stops following Hoodi at the first Amsterdam block; the consensus client must be Gloas-ready too.
