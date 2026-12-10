@@ -199,7 +199,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     idle.closed()
   }
 
-  "eth_submitWork" should "be judged for a job the session was sent, at its share target, in request order" taggedAs UnitTest in {
+  "eth_submitWork" should "be judged for a job the session was sent, at its share difficulty, in request order" taggedAs UnitTest in {
     val judged = Promise[SubmitOutcome]()
     val seen = new java.util.concurrent.atomic.AtomicReference[(Job, ByteString, ByteString, BigInt)]()
     val c = new Connection(submit = (j, n, m, t) =>
@@ -218,13 +218,22 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
     (c.next() \ "id") shouldBe JInt(6)
     val (j, n, m, t) = seen.get
-    (j.id, n, m, t) shouldBe (first.id, Nonce, MixDigest, BigInt(1, EthMiningService.workTarget(4000000000L).toArray))
+    // the difficulty the job was sent with: the initial 4e9, below the fixture's network difficulty
+    (j.id, n, m, t) shouldBe (
+      first.id,
+      Nonce,
+      MixDigest,
+      BigInt(4000000000L).min(first.template.block.header.difficulty.value)
+    )
   }
 
   it should "map each outcome to its answer, and call work for a seal hash never sent stale" taggedAs UnitTest in {
     val outcomes = Iterator(
       SubmitOutcome.Share,
+      SubmitOutcome.Sibling,
+      SubmitOutcome.Block,
       SubmitOutcome.Stale,
+      SubmitOutcome.Duplicate,
       SubmitOutcome.LowDifficulty,
       SubmitOutcome.Invalid,
       SubmitOutcome.Busy
@@ -236,8 +245,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     def submit(seal: ByteString) =
       c.send(s"""{"id":9,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(seal)}","${hex(MixDigest)}"]}""")
       c.next()
-    submit(first.sealHash) \ "result" shouldBe JBool(true)
-    Seq(21, 23, 23, 26).foreach(code => submit(first.sealHash) \ "error" \ "code" shouldBe JInt(code))
+    Seq.fill(3)(submit(first.sealHash) \ "result" shouldBe JBool(true))
+    Seq(21, 22, 23, 23, 26).foreach(code => submit(first.sealHash) \ "error" \ "code" shouldBe JInt(code))
     submit(ByteString(Array.fill[Byte](32)(1))) \ "error" \ "code" shouldBe JInt(21)
   }
 
@@ -346,14 +355,14 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.closed()
   }
 
-  "Invalid or low-difficulty submits in a row" should "close the session at invalid-share-limit; a share resets the count" taggedAs UnitTest in {
+  "Invalid, low-difficulty or duplicate submits in a row" should "close the session at invalid-share-limit; a share resets the count" taggedAs UnitTest in {
     val outcomes = Iterator(
       SubmitOutcome.Invalid,
       SubmitOutcome.LowDifficulty,
       SubmitOutcome.Share,
       SubmitOutcome.Invalid,
       SubmitOutcome.Invalid,
-      SubmitOutcome.LowDifficulty
+      SubmitOutcome.Duplicate
     )
     val c = new Connection(submit = (_, _, _, _) => Future.successful(outcomes.next()), invalidShareLimit = 3)
     val first = job(login)
@@ -368,7 +377,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       c.next()
     }
     answers.map(a => (a \ "error" \ "code")) shouldBe Seq(23, 23).map(JInt(_)) ++ Seq(JNothing) ++
-      Seq(23, 23, 23).map(JInt(_))
+      Seq(23, 23, 22).map(JInt(_))
     c.closed()
     c.jobs.expectMessage(JobManager.Unwatch(login, watcher))
   }

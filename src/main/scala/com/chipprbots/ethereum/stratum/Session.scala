@@ -8,7 +8,6 @@ import scala.util.Try
 import org.json4s.JsonAST.*
 
 import com.chipprbots.ethereum.domain.Address
-import com.chipprbots.ethereum.jsonrpc.EthMiningService
 import com.chipprbots.ethereum.stratum.job.Job
 import com.chipprbots.ethereum.stratum.protocol.Dialect
 import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec
@@ -16,6 +15,8 @@ import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec.Login
 import com.chipprbots.ethereum.stratum.protocol.EthProxyWork
 import com.chipprbots.ethereum.stratum.protocol.StratumError
 import com.chipprbots.ethereum.stratum.protocol.StratumRequest
+import com.chipprbots.ethereum.stratum.share.Difficulty
+import com.chipprbots.ethereum.stratum.share.Vardiff
 
 /** One miner's connection as a state machine (spec 031 data-model § Session): `Connected` → `Authorized` → `Closed`.
   * For EthProxy, the login is the authorize step. It holds no Pekko: the connection stage feeds it lines and job events
@@ -29,12 +30,17 @@ import com.chipprbots.ethereum.stratum.protocol.StratumRequest
   *     [[Session.Settings.maxLoginChanges]] times; a further change is error 24, counted as a bad login. A login with
   *     the same address and a new worker name is a worker change, not a new login.
   *   - **Work.** Every job for the login is pushed in the EthProxy push form and kept, by its seal hash, among the
-  *     session's last [[Session.Settings.recentJobs]]; `eth_getWork` answers the latest. The share target sent is the
-  *     session's, but never harder than the job's network target: a miner always sends the solutions that are blocks.
+  *     session's last [[Session.Settings.recentJobs]]; `eth_getWork` answers the latest. The share difficulty sent is
+  *     the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder than the job's network
+  *     difficulty (a miner always sends the solutions that are blocks), then raised to the `min-share-difficulty`
+  *     floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so a new difficulty
+  *     applies to the next job only; EthProxy has no message that changes a sent job's target, so the job is not sent
+  *     again. A job sent twice under one seal hash is judged and credited at the easier of its difficulties.
   *   - **Submit.** Work for a seal hash the session was not sent, or no longer keeps, is stale (21); work for a kept
-  *     job is judged by the stage's submitter, at the target the job was sent with.
-  *     [[Session.Settings.invalidShareLimit]] invalid or low-difficulty submits in a row close the connection: they
-  *     hold verification threads that blocks need.
+  *     job is judged by the stage's share validator, at the difficulty the job was sent with. An accepted share (a
+  *     block, a sibling or a share) is credited to the vardiff at that difficulty.
+  *     [[Session.Settings.invalidShareLimit]] invalid, low-difficulty or duplicate submits in a row close the
+  *     connection: they hold verification threads that blocks need.
   *   - **Abuse.** A malformed request (-1) and an unknown method (20) each count once; the connection is closed at the
   *     listener's `malformed-limit`. A request the codec cannot decode for any reason is malformed. The count, and the
   *     count of error 24, is a budget between accepted shares: a share or a block resets both, so a long-lived miner
@@ -55,8 +61,10 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
   private var authorizedAt: Long = Long.MaxValue
   // a login whose answer waits for its first job
   private var pendingLogin: Option[JValue] = None
-  // a submit whose answer waits for its judgement
-  private var pendingSubmit: Boolean = false
+  // a submit whose answer waits for its judgement, with the difficulty its job was sent with
+  private var pendingSubmit: Option[BigInt] = None
+  private val vardiffSettings = settings.vardiff.copy(floor = settings.minShareDifficulty)
+  private var vardiff: Vardiff = new Vardiff(vardiffSettings, settings.shareDifficulty, nanoTime())
   private val recent = mutable.LinkedHashMap.empty[ByteString, Sent]
   private var latest: Option[Sent] = None
   private var unauthorized: Int = 0
@@ -74,7 +82,10 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
   def isClosed: Boolean = state == State.Closed
 
   /** A login or a submit waits for its answer: no further request is read. */
-  def busy: Boolean = pendingLogin.isDefined || pendingSubmit
+  def busy: Boolean = pendingLogin.isDefined || pendingSubmit.isDefined
+
+  /** The session's vardiff difficulty: what its next job is sent with, before the network cap and the floor. */
+  def shareDifficulty: BigInt = vardiff.difficulty
 
   def selectedDialect: Option[Dialect] = dialect
 
@@ -113,7 +124,12 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
     login.filter(_.address == job.coinbase) match
       case None => Vector.empty
       case Some(_) =>
-        val sent = Sent(job, shareTargetOf(job))
+        val retargeted = vardiff.retarget(nanoTime()).toVector.map(Retargeted(_))
+        val difficulty = shareDifficultyOf(job)
+        // a job sent again under one seal hash is judged at the easier of its difficulties: a share the miner found at
+        // the first send's target is not refused as low
+        val judged = recent.get(job.sealHash).fold(difficulty)(_.shareDifficulty.min(difficulty))
+        val sent = Sent(job, judged, Difficulty.targetBytes(difficulty))
         recent.update(job.sealHash, sent)
         while recent.size > settings.recentJobs do recent.remove(recent.head._1)
         latest = Some(sent)
@@ -123,8 +139,8 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
         pendingLogin match
           case Some(id) =>
             pendingLogin = None
-            Vector(Reply(EthProxyCodec.result(id, JBool(true))), push)
-          case None => Vector(push)
+            retargeted ++ Vector(Reply(EthProxyCodec.result(id, JBool(true))), push)
+          case None => retargeted :+ push
 
   /** The JobManager refused the login's coinbase: the cap of solo coinbases on this head is reached (research R-03). */
   def onRefused(reason: String): Vector[Effect] =
@@ -161,28 +177,32 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
 
   /** The judgement of the submit `id`. */
   def onSubmitted(id: JValue, outcome: Either[Throwable, SubmitOutcome]): Vector[Effect] =
-    pendingSubmit = false
+    val credited = pendingSubmit
+    pendingSubmit = None
     if isClosed then Vector.empty
     else
       outcome match
-        case Right(SubmitOutcome.Invalid | SubmitOutcome.LowDifficulty) => invalidInARow += 1
-        case Right(SubmitOutcome.Block | SubmitOutcome.Share)           =>
-          // an accepted share: the error budgets start again
+        case Right(SubmitOutcome.Invalid | SubmitOutcome.LowDifficulty | SubmitOutcome.Duplicate) => invalidInARow += 1
+        case Right(accepted) if accepted.accepted                                                 =>
+          // an accepted share: the error budgets start again, and the vardiff counts it at its job's difficulty
           invalidInARow = 0
           abuse = 0
           unauthorized = 0
+          credited.foreach(vardiff.onShare)
         case _ => ()
       val reply = outcome match
-        case Right(SubmitOutcome.Block | SubmitOutcome.Share) => EthProxyCodec.result(id, JBool(true))
-        case Right(SubmitOutcome.Stale)                       => EthProxyCodec.error(id, StratumError.Stale)
-        case Right(SubmitOutcome.LowDifficulty)               => EthProxyCodec.error(id, StratumError.LowDifficulty)
-        case Right(SubmitOutcome.Invalid)                     => EthProxyCodec.error(id, StratumError.Invalid)
-        case Right(SubmitOutcome.Busy)                        => EthProxyCodec.error(id, StratumError.Busy)
-        case Left(_) => EthProxyCodec.error(id, StratumError.other("Internal error"))
+        case Right(SubmitOutcome.Block | SubmitOutcome.Sibling | SubmitOutcome.Share) =>
+          EthProxyCodec.result(id, JBool(true))
+        case Right(SubmitOutcome.Stale)         => EthProxyCodec.error(id, StratumError.Stale)
+        case Right(SubmitOutcome.Duplicate)     => EthProxyCodec.error(id, StratumError.Duplicate)
+        case Right(SubmitOutcome.LowDifficulty) => EthProxyCodec.error(id, StratumError.LowDifficulty)
+        case Right(SubmitOutcome.Invalid)       => EthProxyCodec.error(id, StratumError.Invalid)
+        case Right(SubmitOutcome.Busy)          => EthProxyCodec.error(id, StratumError.Busy)
+        case Left(_)                            => EthProxyCodec.error(id, StratumError.other("Internal error"))
       if invalidInARow >= settings.invalidShareLimit then
         val leave = login.toVector.flatMap(l => Vector(Unwatch(l.address), Deauthorized(l)))
         state = State.Closed
-        Vector(Reply(reply)) ++ leave :+ Close(s"$invalidInARow invalid or low-difficulty submits in a row")
+        Vector(Reply(reply)) ++ leave :+ Close(s"$invalidInARow invalid, low-difficulty or duplicate submits in a row")
       else Vector(Reply(reply))
 
   // ── EthProxy ───────────────────────────────────────────────────────────────
@@ -211,10 +231,10 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
                   case None       => Vector(Reply(EthProxyCodec.error(id, StratumError.other("Work not ready"))))
               case EthProxyCodec.SubmitWork(id, nonce, sealHash, mixDigest) =>
                 recent.get(sealHash) match
-                  case None => Vector(Reply(EthProxyCodec.error(id, StratumError.Stale)))
+                  case None => Vector(Judged(SubmitOutcome.Stale), Reply(EthProxyCodec.error(id, StratumError.Stale)))
                   case Some(sent) =>
-                    pendingSubmit = true
-                    Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareTarget))
+                    pendingSubmit = Some(sent.shareDifficulty)
+                    Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareDifficulty))
               case EthProxyCodec.SubmitHashrate(id, rate) =>
                 rate.foreach(r => reportedHashrate = Some(r))
                 Vector(Reply(EthProxyCodec.result(id, JBool(true))))
@@ -237,6 +257,8 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
         latest = None
         state = State.Authorized(next)
         authorizedAt = nanoTime()
+        // a new coinbase starts at the initial difficulty
+        vardiff = new Vardiff(vardiffSettings, settings.shareDifficulty, authorizedAt)
         pendingLogin = Some(id)
         leave ++ Vector(Authorized(next, Dialect.EthProxy), Watch(next.address), AwaitLogin)
 
@@ -260,13 +282,11 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
     pendingLogin = None
     Vector(Reply(EthProxyCodec.error(id, error))) ++ leave :+ Close(error.message)
 
-  // the session's share target: never harder than the job's network target, and never easier than the listener's
-  // min-share-difficulty floor where one is set (R-08: one unit for both)
-  private def shareTargetOf(job: Job): ByteString =
+  // the session's share difficulty for `job`: its vardiff difficulty, never harder than the job's network difficulty,
+  // and never easier than the listener's min-share-difficulty floor where one is set (R-08: one unit for both)
+  private def shareDifficultyOf(job: Job): BigInt =
     val networkDifficulty = job.template.block.header.difficulty.value
-    EthMiningService.workTarget(
-      settings.shareDifficulty.min(networkDifficulty).max(settings.minShareDifficulty).max(BigInt(1))
-    )
+    vardiff.difficulty.min(networkDifficulty).max(settings.minShareDifficulty).max(BigInt(1))
 
 object Session:
 
@@ -287,7 +307,10 @@ object Session:
     * @param invalidShareLimit
     *   invalid or low-difficulty submits in a row that close the session (`abuse.invalid-share-limit`)
     * @param minShareDifficulty
-    *   the floor of the share difficulty (`min-share-difficulty`), applied after the cap at the network difficulty
+    *   the floor of the share difficulty (`min-share-difficulty`), applied after the cap at the network difficulty, and
+    *   the floor of the vardiff
+    * @param vardiff
+    *   the vardiff's interval, retarget triggers and bounds (`difficulty.*`); its floor is `minShareDifficulty`
     * @param maxLoginChanges
     *   the login changes (a new address or a new worker) a session may make after its first login
     */
@@ -300,7 +323,8 @@ object Session:
       recentJobs: Int = 16,
       invalidShareLimit: Int = 10,
       maxLoginChanges: Int = 3,
-      minShareDifficulty: BigInt = BigInt(0)
+      minShareDifficulty: BigInt = BigInt(0),
+      vardiff: Vardiff.Settings = Vardiff.Settings()
   )
 
   /** The answer to an EthereumStratum/1.0.0 first message until S5 serves the dialect. */
@@ -311,8 +335,10 @@ object Session:
     case Authorized(login: Login)
     case Closed
 
-  /** A job as it was sent: with the share target it was sent with, which its shares are judged at. */
-  final case class Sent(job: Job, shareTarget: ByteString):
+  /** A job as it was sent: with the share difficulty its shares are judged and credited at, and the share target sent
+    * (the target of that difficulty, or of a harder one where the job was sent again).
+    */
+  final case class Sent(job: Job, shareDifficulty: BigInt, shareTarget: ByteString):
     def work: EthProxyWork = EthProxyWork(job.sealHash, job.seedHash, shareTarget, job.height)
 
   sealed trait Effect
@@ -329,9 +355,17 @@ object Session:
   /** The login waits for its first job: the stage arms the login wait. */
   case object AwaitLogin extends Effect
 
-  /** Judge this work; the answer goes to [[Session.onSubmitted]]. */
-  final case class Submit(id: JValue, job: Job, nonce: ByteString, mixDigest: ByteString, shareTarget: ByteString)
+  /** Judge this work at `shareDifficulty`, the difficulty its job was sent with; the answer goes to
+    * [[Session.onSubmitted]].
+    */
+  final case class Submit(id: JValue, job: Job, nonce: ByteString, mixDigest: ByteString, shareDifficulty: BigInt)
       extends Effect
+
+  /** A submit the session judged itself (a seal hash it does not keep is stale), for the metrics. */
+  final case class Judged(outcome: SubmitOutcome) extends Effect
+
+  /** The vardiff moved the session's difficulty; the next job carries it. */
+  final case class Retargeted(difficulty: BigInt) extends Effect
 
   final case class Authorized(login: Login, dialect: Dialect) extends Effect
   final case class Deauthorized(login: Login) extends Effect

@@ -69,6 +69,34 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     )
   }
 
+  it should "read the S4 vardiff and verification keys" taggedAs UnitTest in {
+    val config = StratumConfig
+      .from(
+        fukuii(
+          """fukuii.mining.stratum {
+            |  difficulty { target-share-interval = 3s, retarget-shares = 8, retarget-time = 30s }
+            |  verification { mode = "full-dag", dag-dir = "/var/lib/pool-dag", dag-lookahead = 2000, dag-retry-backoff = 5m }
+            |}""".stripMargin
+        )
+      )
+      .fold(fail(_), identity)
+    config.difficulty.vardiff(BigInt(7)) shouldBe com.chipprbots.ethereum.stratum.share.Vardiff.Settings(
+      3.seconds,
+      8,
+      30.seconds,
+      StratumConfig.Defaults.difficulty.min,
+      StratumConfig.Defaults.difficulty.max,
+      BigInt(7)
+    )
+    config.verification shouldBe StratumVerification(
+      com.chipprbots.ethereum.stratum.share.VerificationMode.FullDag,
+      Some("/var/lib/pool-dag"),
+      2000L,
+      5.minutes
+    )
+    StratumConfig.Defaults.verification.mode shouldBe com.chipprbots.ethereum.stratum.share.VerificationMode.Light
+  }
+
   it should "check every bound of T028" taggedAs UnitTest in {
     val refused = Seq(
       "difficulty.min = 5000000000" -> "difficulty.initial-ethproxy (4000000000) must be within",
@@ -79,6 +107,13 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
       "extranonce-bytes = 1" -> "extranonce-bytes must be 2 or 3",
       "verification.threads = 0" -> "verification.threads must be within 1 and 64",
       "verification.queue = 0" -> "verification.queue must be within 1 and",
+      """verification.mode = "heavy"""" -> "verification.mode: 'heavy' is not a mode (light or full-dag)",
+      """verification.dag-dir = " """" -> "verification.dag-dir must not be empty",
+      "verification.dag-lookahead = -1" -> "verification.dag-lookahead must be within 0 and 30000",
+      "verification.dag-retry-backoff = 10ms" -> "verification.dag-retry-backoff must be within 1s and 1h",
+      "difficulty.target-share-interval = 10ms" -> "difficulty.target-share-interval must be within 100ms and 10m",
+      "difficulty.retarget-shares = 0" -> "difficulty.retarget-shares must be within 1 and 10000",
+      "difficulty.retarget-time = 2h" -> "difficulty.retarget-time must be within 1s and 1h",
       "max-connections = 0" -> "max-connections must be within 1 and",
       "max-connections-per-ip = 0" -> "max-connections-per-ip must be at least 1",
       "max-line-bytes = 100" -> "max-line-bytes must be within 256 and",
