@@ -55,6 +55,10 @@ object ChainSpecError:
         case _ => "; remove one"
       s"chain '$chainKey' is defined twice: ${first.render} and ${second.render}$hint"
 
+  /** A setting of the registry itself (`fukuii.blockchains.registry.*`) has a value of the wrong type. */
+  final case class RegistrySettingInvalid(key: String, detail: String) extends ChainSpecError:
+    def message: String = s"fukuii.blockchains.$key: $detail"
+
   // ---- selection -----------------------------------------------------------------------------------------------
 
   final case class UnknownChainKey(chainKey: String, known: Seq[String]) extends ChainSpecError:

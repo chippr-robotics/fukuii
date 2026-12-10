@@ -74,14 +74,14 @@ object ChainSpecValidator:
       errors += MissingRequiredField(source, "consensus", None)
       None
     else
-      val value = entry.getValue("consensus").unwrapped.toString
+      val value = scalar(entry, "consensus")
       ConsensusType.fromKey(value) match
         case None =>
           errors += UnknownConsensusType(source, value)
           None
         case Some(c) =>
           if entry.hasPath("network-type") then
-            val family = entry.getValue("network-type").unwrapped.toString
+            val family = scalar(entry, "network-type")
             if !Family.fromKey(family.toLowerCase).contains(c.family) then
               errors += FamilyConsensusMismatch(source, family, c)
           Some(c)
@@ -99,6 +99,13 @@ object ChainSpecValidator:
     }
 
   private val GenesisKey = "custom-genesis-file"
+
+  /** A value as written, for a message: a scalar's text, or what kind of value stands where a scalar belongs. */
+  private def scalar(entry: TypesafeConfig, path: String): String =
+    val value = entry.getValue(path)
+    value.valueType match
+      case ConfigValueType.OBJECT | ConfigValueType.LIST => s"<${value.valueType.name.toLowerCase}>"
+      case _                                             => value.unwrapped.toString
 
   /** The steps that need a structurally valid entry: the loader's own parse, the genesis check, the optional fields. */
   private def build(
@@ -131,7 +138,7 @@ object ChainSpecValidator:
   ): Either[NonEmptyList[ChainSpecError], Option[ByteString]] =
     if !entry.hasPath("genesis-hash") then Right(None)
     else
-      val raw = entry.getValue("genesis-hash").unwrapped.toString
+      val raw = scalar(entry, "genesis-hash")
       GenesisHash
         .parse(raw)
         .map(Some(_))

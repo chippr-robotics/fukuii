@@ -11,6 +11,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.chainspec.ChainSpecError.*
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainsConfig
 
 import ChainSpecFixtures.*
 
@@ -124,4 +125,44 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
     val err = loaded(shippedBlockchains).spec("nope").left.toOption.get
     err.render should startWith("[UnknownChainKey] 'nope'")
     err.render should include("etc, eth, gorgoroth, hive, hoodi, mordor, plataberget, sepolia, test")
+  }
+
+  "a failure no check foresaw" should "be that entry's error, not an exception out of load" taggedAs UnitTest in {
+    writeText(operatorDir, "subst-chain.conf", "consensus = ${UNDEFINED_SUBSTITUTION}\nchain-id = \"0x1\"")
+    writeEntry(operatorDir, "two", copied.set("foo", 1))
+    refused(withOperator()).map(_.name) should contain theSameElementsAs Seq("InvalidChainParameter", "UnknownField")
+
+    refused(shippedBlockchains.set("registry.allow-shadow", "sometimes")).loneElement.render should
+      startWith("[RegistrySettingInvalid] fukuii.blockchains.registry.allow-shadow")
+  }
+
+  it should "name an empty wrapped file as keying no chain" taggedAs UnitTest in {
+    writeText(operatorDir, "empty-chain.conf", "blockchains {}")
+    refused(withOperator()).loneElement.render should include("'(no chain)'")
+  }
+
+  // Pinned on purpose: the registry is stricter than the loader it replaces, which skips a broken file of an
+  // unselected chain (ca4385bb), warns on a missing directory, and lets an operator file replace a built-in silently.
+  // With the registry every chain the node knows is valid or the node does not start (spec 024 DC-1, FR-001).
+  "registry.enabled" should "turn the legacy tolerances into refusals" taggedAs UnitTest in {
+    def legacy(c: TypesafeConfig) = BlockchainsConfig(c.set("network", "etc"))
+    def registry(c: TypesafeConfig) =
+      an[ChainSpecLoadException] should be thrownBy BlockchainsConfig(
+        c.set("network", "etc").set("registry.enabled", true)
+      )
+
+    val missing = shippedBlockchains.set("custom-chains-dir", operatorDir.resolve("absent").toString)
+    legacy(missing).blockchains.keySet should contain("etc")
+    registry(missing)
+
+    writeText(operatorDir, "broken-chain.conf", "chain-id = {{{")
+    legacy(withOperator()).blockchains.keySet should not contain "broken"
+    registry(withOperator())
+    Files.delete(operatorDir.resolve("broken-chain.conf"))
+
+    writeEntry(operatorDir, "mordor", copied)
+    legacy(withOperator())
+      .blockchains("mordor")
+      .chainId shouldBe loaded(shippedBlockchains).specs("sepolia").blockchainConfig.chainId
+    registry(withOperator())
   }

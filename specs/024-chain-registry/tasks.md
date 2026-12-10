@@ -104,7 +104,11 @@ review phase A). Blocks every user story.
 > `InvalidChainKey` (a file name that is not a key); profile and datadir errors land with slices 4 and 5. T024's
 > `registry {}` block is a comment in `blockchains.conf`: four specs read every object under `fukuii.blockchains` as a
 > chain. A relative genesis path resolves as the node resolves it (working directory, then classpath), through
-> `GenesisDataLoader.genesisJson`, which `GenesisHash` shares. The genesis hash is computed only when declared.
+> `GenesisDataLoader.genesisJson`, which `GenesisHash` shares. The genesis hash is computed only when declared. With the flag on, the
+> legacy tolerances become refusals, by design (DC-1, FR-001): a broken file of an unselected chain (ca4385bb skipped
+> it), a missing `custom-chains-dir` (a WARN) and a same-name operator file (silently won) all stop the node;
+> `ChainRegistrySpec` pins the difference. An exception the validator did not foresee (an unresolved substitution)
+> becomes that entry's `InvalidChainParameter`; a mistyped registry setting is `RegistrySettingInvalid`.
 
 **Goal**: the registry loader exists behind `fukuii.blockchains.registry.enabled` (default `false`) and reproduces
 every golden fixture exactly on both code paths (SC-002).

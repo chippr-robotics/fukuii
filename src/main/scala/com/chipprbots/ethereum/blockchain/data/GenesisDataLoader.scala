@@ -261,9 +261,10 @@ object GenesisDataLoader:
           case None => resource(DefaultGenesis).flatMap(readAll)
 
   private def resource(name: String): Try[Source] =
-    Option(Thread.currentThread.getContextClassLoader.getResourceAsStream(name)) match
+    Try(Option(Thread.currentThread.getContextClassLoader.getResourceAsStream(name))).flatMap {
       case Some(in) => Success(Source.fromInputStream(in))
       case None     => Failure(new FileNotFoundException(s"no file or classpath resource '$name'"))
+    }
 
   private def readAll(source: Source): Try[String] =
     Try {

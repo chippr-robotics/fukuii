@@ -6,6 +6,8 @@ import cats.data.NonEmptyList
 
 import scala.collection.immutable.SortedMap
 import scala.jdk.CollectionConverters.*
+import scala.util.Failure
+import scala.util.Success
 import scala.util.Try
 
 import com.typesafe.config.Config as TypesafeConfig
@@ -53,8 +55,10 @@ object ChainRegistry:
     * entries are returned together.
     */
   def load(blockchains: TypesafeConfig): Either[NonEmptyList[ChainSpecError], ChainRegistry] =
-    val allowShadow =
-      blockchains.hasPath("registry.allow-shadow") && blockchains.getBoolean("registry.allow-shadow")
+    val (allowShadow, settingErrors) =
+      Try(blockchains.hasPath("registry.allow-shadow") && blockchains.getBoolean("registry.allow-shadow")) match
+        case Success(b) => (b, Nil)
+        case Failure(e) => (false, List(RegistrySettingInvalid("registry.allow-shadow", e.getMessage)))
 
     val builtIn: Seq[Candidate] =
       blockchains
@@ -74,9 +78,9 @@ object ChainRegistry:
     val candidates = builtIn ++ managed.getOrElse(Nil) ++ operator.getOrElse(Nil)
 
     val (chosen, collisions, warnings) = resolve(candidates, allowShadow)
-    val validated = chosen.map(c => c.entry.flatMap(e => ChainSpecValidator.validate(c.key, c.source, e)))
+    val validated = chosen.map(c => c.entry.flatMap(e => validateContained(c.key, c.source, e)))
 
-    val errors = dirErrors ++ collisions ++ validated.flatMap(_.left.toSeq.flatMap(_.toList))
+    val errors = settingErrors ++ dirErrors ++ collisions ++ validated.flatMap(_.left.toSeq.flatMap(_.toList))
     NonEmptyList.fromList(errors.toList) match
       case Some(errs) => Left(errs)
       case None =>
@@ -92,6 +96,19 @@ object ChainRegistry:
             Option.when(blockchains.hasPath(CustomChainsDirKey))(blockchains.getString(CustomChainsDirKey))
           )
         )
+
+  /** The validator, with any exception it did not foresee (an unresolved `${...}` substitution in an operator file, a
+    * value of a type no check expected) kept as an error of that entry, so one file cannot hide the others' problems.
+    */
+  private def validateContained(
+      key: String,
+      source: ChainSpecSource,
+      entry: TypesafeConfig
+  ): Either[NonEmptyList[ChainSpecError], ChainSpec] =
+    Try(ChainSpecValidator.validate(key, source, entry)) match
+      case Success(result) => result
+      case Failure(e) =>
+        Left(NonEmptyList.one(InvalidChainParameter(source, Option(e.getMessage).getOrElse(e.getClass.getSimpleName))))
 
   /** One entry before validation. `entry` is `Left` when the file could not be read as an entry at all. */
   final private case class Candidate(
@@ -166,4 +183,5 @@ object ChainRegistry:
       parsed.getConfig("blockchains").root().keySet.asScala.toList match
         case `key` :: Nil => Right(parsed.getConfig(s"blockchains.$key"))
         case inner =>
-          Left(NonEmptyList.one(ChainKeyFileNameMismatch(source, key, inner.sorted.mkString(", "))))
+          val keyed = if inner.isEmpty then "(no chain)" else inner.sorted.mkString(", ")
+          Left(NonEmptyList.one(ChainKeyFileNameMismatch(source, key, keyed)))
