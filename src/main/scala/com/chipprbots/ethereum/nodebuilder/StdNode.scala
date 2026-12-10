@@ -105,6 +105,8 @@ abstract class BaseNode extends Node:
     // Phase -1 (spec 030 FR-010): every TLS listener's material is validated before the first port binds. The first
     // failure is the refusal, so a listener never comes up half-configured next to one that did.
     checkTlsAtStart()
+    // spec 031 S2 (B-771): the dark stratum JobManager's keys, and the chain it may run on, before anything binds
+    checkStratumJobsAtStart()
     // the identity-rules file reloads from here on (spec 030 FR-033); each TLS listener registers itself as it binds
     startIdentityReload()
 
@@ -191,6 +193,7 @@ abstract class BaseNode extends Node:
     // Phase 5: Background work
     startSyncController()
     startMining()
+    startStratumJobs()
     tuiStarted(StartupPhase.Sync)
 
     // Phase 6: Non-critical maintenance
@@ -486,6 +489,36 @@ abstract class BaseNode extends Node:
       val _ = PoWMiningMetrics
     }(())
     mining.startProtocol(this)
+
+  /** Spec 031 S2 (B-771): the stratum JobManager's hidden keys are in range, and where they turn it on, this chain may
+    * run it (Ethereum Classic proof of work only, FR-013). A node without the keys is not looked at further.
+    */
+  private def checkStratumJobsAtStart(): Unit =
+    stratumJobsConfig match
+      case Left(message) => throw StdNode.startupRefusal(message)
+      case Right(None)   => ()
+      case Right(Some(_)) =>
+        com.chipprbots.ethereum.stratum.job.JobManagerConfig
+          .refusal(blockchainConfig.networkType, mining.config.generic.protocol)
+          .foreach(message => throw StdNode.startupRefusal(message))
+
+  /** Spec 031 S2 (B-771): the stratum JobManager, dark. It starts only where `fukuii.mining.stratum.internal` turns it
+    * on; its metrics object is made first, off any IO path (TL3), and only then, so a node without it exposes none.
+    */
+  private def startStratumJobs(): Unit =
+    stratumJobsConfig.toOption.flatten.foreach { config =>
+      val _ = com.chipprbots.ethereum.stratum.StratumMetrics
+      spawnStratumJobManager(config) match
+        case Left(message) => throw StdNode.startupRefusal(message)
+        case Right(_) =>
+          log.info(
+            "Stratum JobManager started (dark, spec 031 S2): build parallelism {}, at most {} solo coinbases a block, " +
+              "{} synthetic coinbases measured",
+            config.buildParallelism,
+            config.maxCoinbases,
+            config.measureCoinbases
+          )
+    }
 
   /** The pre-bind TLS pass: refuses the start on the first misconfiguration, logs one line per TLS listener. */
   private def checkTlsAtStart(): Unit =
