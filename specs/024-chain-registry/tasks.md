@@ -374,7 +374,8 @@ quickstart US3.
 > - **Where it runs** (T049): `InstanceConfig` derives its `config` with the total `inject` (never throws), so every
 >   reader, `utils.Config` and each `fukuii runtime` instance, sees one value; `ConfigValidator.validate` refuses with
 >   `errors` first. The legacy loader derives but refuses nothing; it reads `consensus` from the built-in entry or the
->   directory file, and falls back to `pow`/`true` with a WARN.
+>   directory file, and falls back to `pow`/`true` with a WARN. `fukuii runtime` refuses a contradicting instance too
+>   (`FukuiiRuntime.fromConfig`, forge's post-implementation review).
 > - **Per-instance miner** (beacon): `MiningConfigBuilder` read the process's `Config.config`, so a `fukuii runtime`
 >   Sepolia instance beside Mordor ran the proof-of-work header validator. `Node` now builds its `MiningConfig` from its
 >   own `instanceConfig`.
