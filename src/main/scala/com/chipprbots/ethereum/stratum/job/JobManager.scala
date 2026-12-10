@@ -49,6 +49,8 @@ import com.chipprbots.ethereum.stratum.StratumMetrics
   *     (`head = false`) is ignored; a `head = true` block numbered below the last head is a reorganisation's new head
   *     and is built on like any other. The same head told twice is built on once. Each recommit tick also reads the
   *     best block, and one the actor was not told of (a head published before its subscription took) becomes the head.
+  *     A head event below the head while the best block is not below it (the tick took the best block first) is left
+  *     behind. While the node syncs, the tick reads the head's inputs again and does not follow the best block.
   *   - **Recommit.** Every `recommitInterval` (`mining.recommit-interval`, not under 1 s), a head whose templates are
   *     built and whose pool has announced a transaction since its round began gets a new round; its jobs are not clean.
   *     Core-geth's `newWorkLoop` recommit. A head whose round read nothing (the node was syncing), or a coinbase whose
@@ -327,8 +329,21 @@ final private class JobManager(
     // the head's first round was refused (the node was syncing): its jobs wait for a recommit tick
     var deferred: Boolean = false
     var reported: Boolean = false
+    // the last round's inputs were refused (the node is syncing): the tick reads them again and follows no best block
+    var refused: Boolean = false
+    // a failure is warned of once a head (the pool's read) or once a head and coinbase (a build), then logged at debug
+    var inputsWarned: Boolean = false
+    val buildWarned: mutable.Set[Address] = mutable.Set.empty[Address]
 
+  // a start that throws gets no PreRestart from the supervisor: what it began is ended here before the throw goes on
   def start(): Behavior[Command] =
+    try starting()
+    catch
+      case fault: Throwable =>
+        stopped()
+        throw fault
+
+  private def starting(): Behavior[Command] =
     val headAdapter = ctx.messageAdapter[NewBlockImported](e => HeadImported(e.block, e.head))
     blockTopic ! Topic.Subscribe(headAdapter)
     val txAdapter = ctx.messageAdapter[NewPendingTransaction](_ => TxArrived)
@@ -364,7 +379,7 @@ final private class JobManager(
     Behaviors
       .receiveMessage[Command] {
         case HeadImported(block, true) =>
-          if !head.exists(_.block.hash == block.hash) then newHead(block)
+          if !head.exists(_.block.hash == block.hash) && !overtakenEvent(block) then newHead(block)
           Behaviors.same
         case HeadImported(_, false) =>
           Behaviors.same
@@ -372,7 +387,8 @@ final private class JobManager(
           txSeq += 1
           Behaviors.same
         case RecommitTick =>
-          missedHead() match
+          // while the node syncs, the head waits for its inputs, not for each block the sync imports
+          (if head.exists(_.refused) then None else missedHead()) match
             case Some(best) => newHead(best)
             case None       => recommit()
           Behaviors.same
@@ -417,6 +433,14 @@ final private class JobManager(
     measurementSink = None
     pool.shutdown()
 
+  // a head event the actor has already left behind: below the head while the best block is not (a tick took the best
+  // block before the event came). A reorganisation's lower head lowers the best block too, and is built on.
+  private def overtakenEvent(block: Block): Boolean =
+    head.exists(state =>
+      block.number.value < state.block.number.value &&
+        bestBlockNumber().exists(_ >= state.block.number.value)
+    )
+
   // the best block, where it is not the head and the actor was not told of it
   private def missedHead(): Option[Block] =
     bestBlockNumber()
@@ -454,6 +478,7 @@ final private class JobManager(
       state.reading = false
       result match
         case Success(Right(inputs)) =>
+          state.refused = false
           state.inputs = Some(inputs)
           state.mark = mark
           // a recommit for new transactions builds again every coinbase that has a template on the head
@@ -462,12 +487,17 @@ final private class JobManager(
           // coinbase out of the watched)
           unbuilt.foreach(request(state, _))
         case Success(Left(why)) =>
+          state.refused = true
           if state.cleanJobs == 0 && !state.deferred then
             state.deferred = true
             measured = measured.copy(deferred = measured.deferred + 1)
           log.debug("No stratum jobs on block {}: {}", state.block.number, why)
         case Failure(fault) =>
-          log.warn(s"No stratum jobs on block ${state.block.number} yet: reading the pool failed", fault)
+          val line = s"No stratum jobs on block ${state.block.number} yet: reading the pool failed"
+          if state.inputsWarned then log.debug(line, fault)
+          else
+            state.inputsWarned = true
+            log.warn(line, fault)
     }
 
   // the template of `coinbase` on the current head: shared where it is built, built where the cap lets it be
@@ -530,7 +560,8 @@ final private class JobManager(
         case Failure(fault) =>
           firstBuildFailed(state, coinbase)
           cache.failed(coinbase)
-          log.warn(s"The stratum template for $coinbase on block ${state.block.number} failed", fault)
+          val line = s"The stratum template for $coinbase on block ${state.block.number} failed"
+          if state.buildWarned.add(coinbase) then log.warn(line, fault) else log.debug(line, fault)
       if state.inFlight.isEmpty then headSettled(state)
     }
 

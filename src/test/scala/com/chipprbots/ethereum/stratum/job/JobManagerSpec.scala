@@ -95,13 +95,16 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
       pool: Option[Address] = Some(Pool),
       measure: Int = 0,
       supersededJobs: Int = SupersededJobs,
-      best: Option[Block] = None
+      best: Option[Block] = None,
+      failStart: Boolean = false
   ):
     val source = new CountingSource
     // the node's best block, as the store has it
     val bestBlock = new AtomicReference[Option[Block]](best)
     // the next read of the pool coinbase throws: the actor fails
     val crash = new AtomicBoolean(false)
+    // the next read of the best block throws: the actor fails as it starts
+    val crashOnStart = new AtomicBoolean(failStart)
     // the build pools the incarnations made, in order
     val pools = new ConcurrentLinkedQueue[ExecutorService]()
     val topic: ActorRef[Topic.Command[NewBlockImported]] =
@@ -122,7 +125,8 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
           topic,
           None,
           () => bestBlock.get.map(_.number.value),
-          () => bestBlock.get,
+          () =>
+            if crashOnStart.getAndSet(false) then throw new IllegalStateException("a test's crash") else bestBlock.get,
           new AtomicLong(0L),
           runtime,
           newPool = Some { () =>
@@ -446,6 +450,49 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     after.id.generation should be > before.id.generation
     // a share for the job issued before the failure is still judged against it
     setup.lookup(before.id) shouldBe Found(before)
+  }
+
+  it should "end what a failed start began, and start again" taggedAs UnitTest in {
+    val setup = new Setup(failStart = true)
+    val pool = setup.watcher(Pool)
+    pool.awaitAssert {
+      manualTime.timePasses(RestartBackoff * 2)
+      setup.pools.size shouldBe 2
+    }
+    // the failed start's pool is shut down and its subscription let go: one subscriber, the restarted one's
+    setup.pools.peek().isShutdown shouldBe true
+    val stats = testKit.createTestProbe[Topic.TopicStats]()
+    stats.awaitAssert {
+      setup.topic ! Topic.GetTopicStats(stats.ref)
+      stats.receiveMessage().localSubscriberCount shouldBe 1
+    }
+    setup.topic ! Topic.Publish(NewBlockImported(head(100)))
+    issued(pool).height shouldBe BigInt(101)
+  }
+
+  it should "not go back to a head event a tick has already left behind" taggedAs UnitTest in {
+    val setup = new Setup(best = Some(head(100)))
+    val pool = setup.watcher(Pool)
+    issued(pool)
+    setup.bestBlock.set(Some(head(101)))
+    manualTime.timePasses(Recommit)
+    issued(pool).height shouldBe BigInt(102)
+    // the importer's event for block 101's parent, late
+    setup.manager ! HeadImported(head(100), head = true)
+    pool.expectNoMessage(Quiet)
+    setup.measurement.heads shouldBe 2L
+  }
+
+  it should "not follow the best block at each tick while the node syncs" taggedAs UnitTest in {
+    val setup = new Setup(best = Some(head(100)))
+    setup.source.syncing = true
+    val pool = setup.watcher(Pool)
+    pool.awaitAssert(setup.measurement.deferred shouldBe 1L)
+    setup.bestBlock.set(Some(head(101)))
+    manualTime.timePasses(Recommit)
+    manualTime.timePasses(Recommit)
+    pool.expectNoMessage(Quiet)
+    setup.measurement.heads shouldBe 1L
   }
 
   "The measurement's coinbases" should "be the same on every run, distinct, and none the zero address or a precompile" taggedAs UnitTest in {
