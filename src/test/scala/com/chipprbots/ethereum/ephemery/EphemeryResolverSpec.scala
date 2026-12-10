@@ -138,7 +138,7 @@ class EphemeryResolverSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     val r = resolve(inside165, settings(customChainsDir = Some(empty)))
     managed(r).entry.release shouldBe "ephemery-165"
     texts(r, Level.Info).exists(l => l.contains(empty.toString) && l.contains("no ephemery-chain.conf")) shouldBe true
-    r.properties("fukuii.blockchains.custom-chains-dir") shouldBe root.resolve("releases/ephemery-165/chains").toString
+    r.properties("fukuii.blockchains.managed-chains-dir") shouldBe root.resolve("releases/ephemery-165/chains").toString
   }
 
   it should "run the bundled iteration while it is current, placing it in the root" taggedAs UnitTest in {
@@ -153,7 +153,7 @@ class EphemeryResolverSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     Files.isDirectory(root.resolve("ephemery-165")) shouldBe true
     Files.readSymbolicLink(root.resolve("current")).toString shouldBe "releases/ephemery-165"
     r.properties shouldBe Map(
-      "fukuii.blockchains.custom-chains-dir" -> root.resolve("releases/ephemery-165/chains").toString,
+      "fukuii.blockchains.managed-chains-dir" -> root.resolve("releases/ephemery-165/chains").toString,
       "fukuii.datadir" -> root.resolve("ephemery-165").toString,
       "logging.logs-dir" -> root.resolve("logs").toString,
       "fukuii.network.engine-api.jwt-secret-path" -> root.resolve("jwt.hex").toString,

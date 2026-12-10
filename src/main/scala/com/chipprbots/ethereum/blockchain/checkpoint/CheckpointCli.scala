@@ -82,6 +82,12 @@ object CheckpointCli extends Logger:
   def main(args: Array[String]): Unit =
     // The exporter reads chain state into a consensus-relevant archive: same JVM check as a node.
     com.chipprbots.ethereum.utils.JvmFlagGuard.check()
+    // The chain registry before `Config` is read (spec 024 SC-003): a refused chain exits without opening a datadir.
+    val registryErrors =
+      com.chipprbots.ethereum.ConfigValidator.registryErrors(com.typesafe.config.ConfigFactory.load().getConfig("fukuii"))
+    if registryErrors.nonEmpty then
+      registryErrors.foreach(err => log.error("Configuration error: {}", err))
+      sys.exit(1)
     val parsed = rootCommand.parse(ArraySeq.unsafeWrapArray(args), sys.env)
     parsed match
       case Left(help) =>

@@ -184,51 +184,51 @@ named error values; nothing in the node's startup has changed yet.
 
 ### Tests for User Story 1 (write first, must fail)
 
-- [ ] T027 [P] [US1] Write `src/test/scala/com/chipprbots/ethereum/chainspec/FailFastSpec.scala` (tags `UnitTest,
+- [x] T027 [P] [US1] Write `src/test/scala/com/chipprbots/ethereum/chainspec/FailFastSpec.scala` (tags `UnitTest,
       DatabaseTest`): for every "entry validation" / "selection" error class, build a `fukuii` config whose
       `db.rocksdb.path` is a fresh temp path and whose `custom-chains-dir` holds the invalid fixture; call
       `ConfigValidator.validate(config)`; assert the error line is present and `Files.exists(path)` is false (SC-003)
-- [ ] T028 [P] [US1] Rewrite `src/test/scala/com/chipprbots/ethereum/LauncherIntegrationSpec.scala`: remove the
+- [x] T028 [P] [US1] Rewrite `src/test/scala/com/chipprbots/ethereum/LauncherIntegrationSpec.scala`: remove the
       reflective `isNetwork` (`:31-34, :54-55, :115, :125`); assert the candidate rule (`isChainKeyCandidate`:
       not a command, modifier or `-`-prefixed word), that `setNetworkConfig("plataberget2")` with no profile sets
       `fukuii.blockchains.network` on the default config, and that `--chain-registry-allow-shadow` sets
       `fukuii.blockchains.registry.allow-shadow`
-- [ ] T029 [P] [US1] Edit `src/test/scala/com/chipprbots/ethereum/utils/BlockchainsConfigSpec.scala`: "give priority
+- [x] T029 [P] [US1] Edit `src/test/scala/com/chipprbots/ethereum/utils/BlockchainsConfigSpec.scala`: "give priority
       to custom configurations over built-in ones" (`:148`) becomes "refuses a custom entry that shadows a built-in"
       and "allows it with registry.allow-shadow = true"; add "fails on a missing custom-chains-dir" and "fails on an
       unparsable entry"
-- [ ] T030 [P] [US1] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainsCliSpec.scala`: `list` columns and
+- [x] T030 [P] [US1] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ChainsCliSpec.scala`: `list` columns and
       sort order on the shipped set plus one operator entry; `--json` keys per contracts/cli.md; `validate <dir>`
       output and exit codes 0/1/2 (capture stdout; decline `Command.parse`)
-- [ ] T031 [US1] `./scripts/fukuii-test only "*FailFastSpec* *LauncherIntegrationSpec* *BlockchainsConfigSpec*
+- [x] T031 [US1] `./scripts/fukuii-test only "*FailFastSpec* *LauncherIntegrationSpec* *BlockchainsConfigSpec*
       *ChainsCliSpec*"` → FAIL
 
 ### Implementation for User Story 1
 
-- [ ] T032 [US1] Edit `src/main/scala/com/chipprbots/ethereum/ConfigValidator.scala`: `validate(config)` runs
+- [x] T032 [US1] Edit `src/main/scala/com/chipprbots/ethereum/ConfigValidator.scala`: `validate(config)` runs
       `ChainRegistry.load(config.getConfig("blockchains"))`, then
       `registry.spec(config.getString("blockchains.network"))` (`UnknownChainKey`), appends every `render`ed error
       to the fatal list; shadow warnings logged at WARN
-- [ ] T033 [US1] Edit `src/main/scala/com/chipprbots/ethereum/Fukuii.scala`: move `ConfigValidator.validate` to the top
+- [x] T033 [US1] Edit `src/main/scala/com/chipprbots/ethereum/Fukuii.scala`: move `ConfigValidator.validate` to the top
       of `main` on `ConfigFactory.load().getConfig("fukuii")` (before `Config` is touched at `:27`); read `tmpdir`
       from the raw config; keep the exit at `System.exit(1)`; same ordering in `nodebuilder/ChainTool.run` entry and
       `blockchain/checkpoint/CheckpointCli.main`
-- [ ] T034 [US1] Edit `src/main/scala/com/chipprbots/ethereum/App.scala`: delete `knownNetworks` and `isNetwork`
+- [x] T034 [US1] Edit `src/main/scala/com/chipprbots/ethereum/App.scala`: delete `knownNetworks` and `isNetwork`
       (`:17-28, :45-46`); add `isChainKeyCandidate`; `determineNetworkArg` and the dispatch (`:94-100, :245-296`) use
       it; `setNetworkConfig` sets `fukuii.blockchains.network` when no profile file exists (research R-4); add
       `--chain-registry-allow-shadow` → `System.setProperty("fukuii.blockchains.registry.allow-shadow","true")` and
       strip it; add `case Some("chains") => ChainsCli.main(tail)`; `showHelp` renders the `Networks:` block from
       `ChainRegistry` (read-only load; on failure print the error and point to `fukuii chains validate`)
-- [ ] T035 [US1] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainsCli.scala` (decline): `list [--json]
+- [x] T035 [US1] Write `src/main/scala/com/chipprbots/ethereum/chainspec/ChainsCli.scala` (decline): `list [--json]
       [--verbose]`, `validate [<dir>] [--json]` per contracts/cli.md; exit codes 0/1/2 (3 reserved for T054)
-- [ ] T036 [US1] Edit `src/main/resources/conf/base/blockchains.conf`: `registry.enabled = true`; update the
+- [x] T036 [US1] Edit `src/main/resources/conf/base/blockchains.conf`: `registry.enabled = true`; update the
       `custom-chains-dir` comment (`:10-15`): entries no longer override built-ins; use `--chain-registry-allow-shadow`
-- [ ] T037 [US1] Edit `scripts/ephemery/fetch-genesis.sh` (`:283-380`): emit `consensus = "engine-api"` and
+- [x] T037 [US1] Edit `scripts/ephemery/fetch-genesis.sh` (`:283-380`): emit `consensus = "engine-api"` and
       `genesis-hash = "${EXPECTED_HASH}"` into the generated entry; keep `sync { do-snap-sync = false }` and drop
       the `mess` block (DC-2)
-- [ ] T038 [US1] Write `docs/adr/infrastructure/INF-010-chain-registry.md` (decision, GT-1, DC-5 derivation, DC-6
+- [x] T038 [US1] Write `docs/adr/infrastructure/INF-010-chain-registry.md` (decision, GT-1, DC-5 derivation, DC-6
       record, D-1 outcome) and link it from `docs/adr/infrastructure/README.md`
-- [ ] T039 [US1] `sbt compile-all`; `./scripts/fukuii-test only "*chainspec* *LauncherIntegrationSpec*
+- [x] T039 [US1] `sbt compile-all`; `./scripts/fukuii-test only "*chainspec* *LauncherIntegrationSpec*
       *BlockchainsConfigSpec* *ConfigSpec*"` → PASS; manual smoke per quickstart US1 AS-2/AS-3 (`fukuii plataberget2`
       with an operator dir; `fukuii foo` → `[UnknownChainKey]`, exit 1, no datadir); `sbt scalafmtAll`
 - [ ] T040 [US1] `prism` review; `eye` runs `./scripts/fukuii-test essential` → baseline; bump minor version
@@ -236,6 +236,32 @@ named error values; nothing in the node's startup has changed yet.
 
 **Checkpoint**: an operator entry starts with `fukuii <key>`; every DC-1 error exits before the datadir exists;
 `fukuii chains list|validate` work; `knownNetworks` is gone.
+
+> **Slice 3 as built (B-792).** Where the tasks above say otherwise, this holds:
+>
+> - **T027** is three cases in `ConfigValidatorSpec` ("ConfigValidator.registryErrors"), not a `FailFastSpec`: an
+>   invalid operator entry is refused with its file named and the temp `db.rocksdb.path` never created; an unknown
+>   network is `[UnknownChainKey]`; `registry.enabled = false` checks nothing. Every DC-1 error class is already
+>   covered by `ChainSpecValidatorSpec`, and `validate` only renders them.
+> - **T029**: the old cases stay, on `registry.enabled = false`, until the legacy loader goes; the registry cases are
+>   new. An unknown network still fails on `BlockchainsConfig.blockchainConfig` with the FR-023 (spec 028) message,
+>   which now points at `fukuii chains list`; a `custom-chains-dir` that does not exist is `[RegistryDirectoryMissing]`.
+> - **T037 is obsolete**: `fetch-genesis.sh` wraps `fukuii cli ephemery-fetch` since spec 028, so the renderer
+>   (`ChainConfRenderer`) is the one place. It no longer writes `mess {}`; it already wrote `consensus` and
+>   `genesis-hash`. A rendered release is validated as a managed entry in `EphemeryRelease.recompute`, so a cached
+>   release from before the registry fails there and is fetched and rendered again. A declared hash that does not
+>   match is left to the caller's `HashMismatch`.
+> - **Ephemery's directory is `managed-chains-dir`** (D-4): the resolver sets
+>   `fukuii.blockchains.managed-chains-dir`, and an operator's `custom-chains-dir` loads alongside it.
+> - **The unit tests stay on the legacy loader** (`registry.enabled = false` in `src/test/resources/application.conf`):
+>   its `test` chain is an `ethash-pow` chain with ETH timestamp forks and a blob schedule, which ~20 Engine API specs
+>   read and the registry refuses (`TimestampForkOnBlockDispatchChain`). Splitting it is B-793, which must land
+>   before the legacy loader is removed.
+> - **D-3**: `chains list` and its JSON have no `storageScheme` or `forkDispatch`; contracts/cli.md's columns are
+>   CHAIN, CHAIN-ID, FAMILY, CONSENSUS, FINALITY, SNAP, SOURCE (`--verbose` adds NETWORK-ID, GENESIS-HASH and the
+>   resource lines).
+> - **T040**: no `version.sbt` edit; auto-version bumps on merge. The breaking change is in
+>   `changelog.d/B-792.breaking.md`.
 
 ### SC-001 fixture (slice 6, after US3)
 

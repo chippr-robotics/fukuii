@@ -106,11 +106,13 @@ class EphemeryGenesisSpec extends AnyFlatSpec with Matchers:
     UnitTest
   ) in {
     // Ephemery never reaches this error: the resolver gives it an iteration first. Any other unknown network does.
+    // A custom-chains-dir that does not exist is refused by the chain registry (spec 024) before any network is looked
+    // up, naming the directory.
     val missing = new File(fixtureDir, "does-not-exist").getAbsolutePath
-    val absent = intercept[NoSuchElementException](blockchainsFor("nowhere", missing))
-    absent.getMessage should include("'nowhere' is not configured")
-    absent.getMessage should include(s"<custom-chains-dir>/nowhere-chain.conf; that directory is $missing")
-    absent.getMessage should include("(it does not exist)")
+    val absent =
+      intercept[com.chipprbots.ethereum.chainspec.ChainSpecLoadException](blockchainsFor("nowhere", missing))
+    absent.getMessage should include("[RegistryDirectoryMissing]")
+    absent.getMessage should include(missing)
 
     val noFile = intercept[NoSuchElementException](blockchainsFor("nowhere", fixtureDir))
     noFile.getMessage should include(s"that directory is $fixtureDir (it has no nowhere-chain.conf)")

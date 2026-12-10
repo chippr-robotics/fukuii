@@ -49,12 +49,55 @@ object ChainRegistry:
   /** Keys under `fukuii.blockchains` that are settings of the registry, not chains. */
   val SettingKeys: Set[String] = Set("network", CustomChainsDirKey, ManagedChainsDirKey, "registry")
 
+  /** One entry as the registry saw it: valid, or with every error found in it. A key defined twice has one report per
+    * definition: the one kept, and the refused one carrying the [[ChainSpecError.ChainKeyCollision]].
+    *
+    * @param shadows
+    *   an operator entry kept over the built-in of the same key (`registry.allow-shadow`)
+    */
+  final case class EntryReport(
+      chainKey: String,
+      source: ChainSpecSource,
+      result: Either[NonEmptyList[ChainSpecError], ChainSpec],
+      shadows: Boolean = false
+  ):
+    def errors: List[ChainSpecError] = result.left.toOption.fold(Nil)(_.toList)
+
+  /** Everything a load found, entry by entry, for `fukuii chains list|validate`. [[ChainRegistry.load]] is its summary.
+    *
+    * @param registryErrors
+    *   errors of no one entry: a registry setting, a missing directory
+    */
+  final case class Report(
+      entries: Seq[EntryReport],
+      registryErrors: Seq[ChainSpecError],
+      warnings: List[String],
+      customChainsDir: Option[String]
+  ):
+    def errors: Seq[ChainSpecError] = registryErrors ++ entries.flatMap(_.errors)
+
+    def registry: Either[NonEmptyList[ChainSpecError], ChainRegistry] =
+      NonEmptyList.fromList(errors.toList) match
+        case Some(errs) => Left(errs)
+        case None =>
+          val specs = entries.collect { case EntryReport(key, _, Right(spec), _) => key -> spec }
+          Right(ChainRegistry(SortedMap.from(specs), warnings, customChainsDir))
+
   /** Loads the registry from `fukuii.blockchains`: the built-ins (its object-valued keys), then the managed directory,
     * then the operator's. A key defined twice is refused, except an operator entry over a built-in when
     * `registry.allow-shadow` is set, which wins with a warning. Every entry is validated; all the errors of all the
     * entries are returned together.
     */
   def load(blockchains: TypesafeConfig): Either[NonEmptyList[ChainSpecError], ChainRegistry] =
+    report(blockchains).registry
+
+  /** Whether the node loads its chains through the registry: yes, unless `registry.enabled = false` opts out (kept for
+    * one release after the registry became the default, spec 024 slice 3).
+    */
+  def enabled(blockchains: TypesafeConfig): Boolean =
+    !blockchains.hasPath("registry.enabled") || Try(blockchains.getBoolean("registry.enabled")).getOrElse(true)
+
+  def report(blockchains: TypesafeConfig): Report =
     val (allowShadow, settingErrors) =
       Try(blockchains.hasPath("registry.allow-shadow") && blockchains.getBoolean("registry.allow-shadow")) match
         case Success(b) => (b, Nil)
@@ -67,7 +110,7 @@ object ChainRegistry:
         .toSeq
         .collect {
           case (key, value) if value.valueType == ConfigValueType.OBJECT && !SettingKeys.contains(key) =>
-            Candidate(key, ChainSpecSource.BuiltIn(value.origin.description), Right(blockchains.getConfig(key)))
+            Candidate(key, ChainSpecSource.BuiltIn(builtInOrigin(key, value)), Right(blockchains.getConfig(key)))
         }
         .sortBy(_.key)
 
@@ -77,25 +120,30 @@ object ChainRegistry:
     val dirErrors = managed.left.toSeq ++ operator.left.toSeq
     val candidates = builtIn ++ managed.getOrElse(Nil) ++ operator.getOrElse(Nil)
 
-    val (chosen, collisions, warnings) = resolve(candidates, allowShadow)
-    val validated = chosen.map(c => c.entry.flatMap(e => validateContained(c.key, c.source, e)))
+    val (chosen, refused, warnings) = resolve(candidates, allowShadow)
+    val kept = chosen.map { (c, shadows) =>
+      EntryReport(c.key, c.source, c.entry.flatMap(e => validateContained(c.key, c.source, e)), shadows)
+    }
+    val entries = (kept ++ refused).sortBy(_.chainKey)
+    val genesisWarnings = kept.collect {
+      case EntryReport(_, source, Right(spec), _)
+          if !source.isInstanceOf[ChainSpecSource.BuiltIn] && spec.declaredGenesisHash.isEmpty =>
+        s"${source.render}: no genesis-hash declared; the registry cannot check the genesis file against the entry"
+    }
+    Report(
+      entries,
+      settingErrors ++ dirErrors,
+      warnings ++ genesisWarnings,
+      Option.when(blockchains.hasPath(CustomChainsDirKey))(blockchains.getString(CustomChainsDirKey))
+    )
 
-    val errors = settingErrors ++ dirErrors ++ collisions ++ validated.flatMap(_.left.toSeq.flatMap(_.toList))
-    NonEmptyList.fromList(errors.toList) match
-      case Some(errs) => Left(errs)
-      case None =>
-        val specs = validated.collect { case Right(s) => s.chainKey -> s }
-        val genesisWarnings = specs.collect {
-          case (_, s) if !s.source.isInstanceOf[ChainSpecSource.BuiltIn] && s.declaredGenesisHash.isEmpty =>
-            s"${s.source.render}: no genesis-hash declared; the registry cannot check the genesis file against the entry"
-        }
-        Right(
-          ChainRegistry(
-            SortedMap.from(specs),
-            warnings ++ genesisWarnings,
-            Option.when(blockchains.hasPath(CustomChainsDirKey))(blockchains.getString(CustomChainsDirKey))
-          )
-        )
+  /** Where a built-in's value comes from, for messages: its chain file when the entry includes one (the shipped
+    * `etc { include required("chains/etc-chain.conf") }`), else HOCON's own description of the origin.
+    */
+  private def builtInOrigin(key: String, value: com.typesafe.config.ConfigValue): String =
+    val resource = s"conf/base/chains/$key$FileSuffix"
+    if Option(getClass.getClassLoader.getResource(resource)).isDefined then s"classpath:$resource"
+    else value.origin.description
 
   /** The validator, with any exception it did not foresee (an unresolved `${...}` substitution in an operator file, a
     * value of a type no check expected) kept as an error of that entry, so one file cannot hide the others' problems.
@@ -117,26 +165,27 @@ object ChainRegistry:
       entry: Either[NonEmptyList[ChainSpecError], TypesafeConfig]
   )
 
-  /** Keeps one candidate per key, in order. */
+  /** Keeps one candidate per key, in order, each with whether it shadows a built-in; the others are refused. */
   private def resolve(
       candidates: Seq[Candidate],
       allowShadow: Boolean
-  ): (Seq[Candidate], Seq[ChainSpecError], List[String]) =
-    val chosen = scala.collection.mutable.LinkedHashMap.empty[String, Candidate]
-    val errors = Seq.newBuilder[ChainSpecError]
+  ): (Seq[(Candidate, Boolean)], Seq[EntryReport], List[String]) =
+    val chosen = scala.collection.mutable.LinkedHashMap.empty[String, (Candidate, Boolean)]
+    val refused = Seq.newBuilder[EntryReport]
     val warnings = List.newBuilder[String]
     candidates.foreach { c =>
       chosen.get(c.key) match
-        case None => chosen(c.key) = c
-        case Some(first) =>
+        case None => chosen(c.key) = (c, false)
+        case Some((first, _)) =>
           (first.source, c.source) match
             case (_: ChainSpecSource.BuiltIn, _: ChainSpecSource.Operator) if allowShadow =>
               warnings += s"chain '${c.key}': ${c.source.render} shadows ${first.source.render} " +
                 "(fukuii.blockchains.registry.allow-shadow)"
-              chosen(c.key) = c
-            case _ => errors += ChainKeyCollision(c.key, first.source, c.source)
+              chosen(c.key) = (c, true)
+            case _ =>
+              refused += EntryReport(c.key, c.source, Left(NonEmptyList.one(ChainKeyCollision(c.key, first.source, c.source))))
     }
-    (chosen.values.toSeq, errors.result(), warnings.result())
+    (chosen.values.toSeq, refused.result(), warnings.result())
 
   /** The `*-chain.conf` files of the directory at `configKey`, in file-name order. Unset is no directory; set but
     * missing is an error.

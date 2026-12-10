@@ -63,7 +63,8 @@ object ChainSpecError:
 
   final case class UnknownChainKey(chainKey: String, known: Seq[String]) extends ChainSpecError:
     def message: String =
-      s"'$chainKey' is not a chain in the registry (known: ${known.sorted.mkString(", ")})"
+      s"'$chainKey' is not a chain in the registry (known: ${known.sorted.mkString(", ")}). An unrecognised " +
+        "launcher word is read as a chain key; run 'fukuii chains list' or 'fukuii --help'."
 
   // ---- entry validation ----------------------------------------------------------------------------------------
 

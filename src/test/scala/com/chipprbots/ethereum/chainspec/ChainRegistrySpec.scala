@@ -145,11 +145,10 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
   // unselected chain (ca4385bb), warns on a missing directory, and lets an operator file replace a built-in silently.
   // With the registry every chain the node knows is valid or the node does not start (spec 024 DC-1, FR-001).
   "registry.enabled" should "turn the legacy tolerances into refusals" taggedAs UnitTest in {
-    def legacy(c: TypesafeConfig) = BlockchainsConfig(c.set("network", "etc"))
+    def legacy(c: TypesafeConfig) = BlockchainsConfig(c.set("network", "etc").set("registry.enabled", false))
+    // The registry is the default (slice 3): no setting at all selects it.
     def registry(c: TypesafeConfig) =
-      an[ChainSpecLoadException] should be thrownBy BlockchainsConfig(
-        c.set("network", "etc").set("registry.enabled", true)
-      )
+      an[ChainSpecLoadException] should be thrownBy BlockchainsConfig(c.set("network", "etc"))
 
     val missing = shippedBlockchains.set("custom-chains-dir", operatorDir.resolve("absent").toString)
     legacy(missing).blockchains.keySet should contain("etc")

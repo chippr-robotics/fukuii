@@ -387,7 +387,8 @@ case class BlockchainsConfig(
     network,
     throw new NoSuchElementException(
       s"blockchain network '$network' is not configured (known: ${blockchains.keys.toSeq.sorted.mkString(", ")}). " +
-        s"A custom network is loaded from <custom-chains-dir>/$network-chain.conf; " + customChainsDirNote
+        s"A custom network is loaded from <custom-chains-dir>/$network-chain.conf; " + customChainsDirNote +
+        " Run 'fukuii chains list' for the chains this node knows."
     )
   )
 
@@ -405,17 +406,18 @@ object BlockchainsConfig extends Logger:
   private val customChainsDirKey = "custom-chains-dir"
 
   def apply(rawConfig: TypesafeConfig): BlockchainsConfig =
-    if rawConfig.hasPath("registry.enabled") && rawConfig.getBoolean("registry.enabled") then fromRegistry(rawConfig)
+    if ChainRegistry.enabled(rawConfig) then fromRegistry(rawConfig)
     else legacy(rawConfig)
 
-  /** Spec 024 slice 2: every chain through the registry, which validates each entry and refuses with every problem at
-    * once. Behind `fukuii.blockchains.registry.enabled` (default false) until the registry becomes the only path.
+  /** Every chain through the registry (spec 024), which validates each entry and refuses with every problem at once.
+    * The default since slice 3; `fukuii.blockchains.registry.enabled = false` keeps [[legacy]] for one release.
     */
   private def fromRegistry(rawConfig: TypesafeConfig): BlockchainsConfig =
     ChainRegistry.load(rawConfig) match
       case Left(errors) => throw new ChainSpecLoadException(errors)
       case Right(registry) =>
         registry.warnings.foreach(w => log.warn(w))
+        // An unknown network fails on `blockchainConfig`, with the custom-chains-dir note of FR-023 (spec 028).
         registry.toBlockchainsConfig(rawConfig.getString(networkKey))
 
   private def legacy(rawConfig: TypesafeConfig): BlockchainsConfig =
