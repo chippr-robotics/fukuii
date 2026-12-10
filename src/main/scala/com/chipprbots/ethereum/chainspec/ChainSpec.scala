@@ -58,7 +58,7 @@ final case class ResourceProfile(
   * @param declaredGenesisHash
   *   `genesis-hash`, when the entry declares it; the validator has already checked it against [[genesis]]
   * @param defaultSnapSync
-  *   `sync.do-snap-sync`, the chain's default sync mode; inert until the profile derivation (slice 4)
+  *   `sync.do-snap-sync`, the chain's default sync mode: the profile's value when it sets none (DC-5)
   * @param resourceProfiles
   *   keyed by role name until spec 023 brings a `Role` type
   * @param blockchainConfig

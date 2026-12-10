@@ -6,6 +6,7 @@ import scala.concurrent.duration.*
 
 import com.typesafe.config.Config as TypesafeConfig
 
+import com.chipprbots.ethereum.chainspec.DeploymentDerivation
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.network.DetectionMode
 import com.chipprbots.ethereum.network.NetworkProtocolConfig
@@ -21,12 +22,20 @@ import com.chipprbots.ethereum.network.rlpx.RLPxConnectionHandler.RLPxConfigurat
   * For backward compatibility, `object Config` extends `InstanceConfig` with the default
   * `ConfigFactory.load().getConfig("fukuii")` configuration.
   *
-  * @param config
-  *   the "fukuii" section of the HOCON configuration
+  * @param rawConfig
+  *   the "fukuii" section of the HOCON configuration, as loaded
   * @param instanceId
   *   optional instance identifier for multi-instance mode (e.g., "etc", "mordor", "sepolia")
   */
-class InstanceConfig(val config: TypesafeConfig, val instanceId: String = "default") extends LazyLogger:
+class InstanceConfig(rawConfig: TypesafeConfig, val instanceId: String = "default") extends LazyLogger:
+
+  val blockchains: BlockchainsConfig = BlockchainsConfig(rawConfig.getConfig("blockchains"))
+
+  /** The configuration every reader of this instance sees: `rawConfig` with `mining.protocol` and `sync.do-snap-sync`
+    * derived from the selected chain where the profile leaves them unset (spec 024 DC-5). Derived per instance, so each
+    * chain of a `fukuii runtime` gets its own.
+    */
+  val config: TypesafeConfig = DeploymentDerivation.inject(rawConfig, blockchains)
 
   val testmode: Boolean = config.getBoolean("testmode")
 
@@ -83,8 +92,6 @@ class InstanceConfig(val config: TypesafeConfig, val instanceId: String = "defau
         s" (network=$networkName$disabledNote)"
     )
   }
-
-  val blockchains: BlockchainsConfig = BlockchainsConfig(config.getConfig("blockchains"))
 
   object Network:
     private val networkConfig = config.getConfig("network")

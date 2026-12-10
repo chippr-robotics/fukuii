@@ -38,7 +38,15 @@ final case class ChainRegistry(
 
   /** The view the node reads today (`InstanceConfig.blockchains`): one `BlockchainConfig` per key. */
   def toBlockchainsConfig(network: String): BlockchainsConfig =
-    BlockchainsConfig(network, specs.view.mapValues(_.blockchainConfig).toMap, customChainsDir)
+    val selected = specs.get(network)
+    BlockchainsConfig(
+      network,
+      specs.view.mapValues(_.blockchainConfig).toMap,
+      customChainsDir,
+      consensus = selected.map(_.consensus),
+      defaultSnapSync = selected.map(_.defaultSnapSync),
+      fromRegistry = true
+    )
 
 object ChainRegistry:
 

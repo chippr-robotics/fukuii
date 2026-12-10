@@ -3,9 +3,11 @@ package com.chipprbots.ethereum
 import com.typesafe.config.Config as TypesafeConfig
 
 import com.chipprbots.ethereum.chainspec.ChainRegistry
+import com.chipprbots.ethereum.chainspec.DeploymentDerivation
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.stratum.StratumConfig
 import com.chipprbots.ethereum.stratum.job.JobManagerConfig
+import com.chipprbots.ethereum.utils.BlockchainsConfig
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.NetworkType
 
@@ -54,35 +56,63 @@ object ConfigValidator extends Logger:
 
   /** Returns the fatal errors in `config`. Warnings, including [[removedKeyWarnings]], are logged and do not stop
     * startup.
+    *
+    * The chain comes first: the checks after it read the configuration as the node will, with `mining.protocol` and
+    * `sync.do-snap-sync` derived from the chain (spec 024 DC-5).
+    *
+    * @param offline
+    *   the process is a tool that opens the database with the node stopped (`export`, `import`): no consensus client
+    *   drives it
     */
-  def validate(config: TypesafeConfig, networkType: Option[NetworkType] = None): List[String] =
-    removedKeyWarnings(config).foreach(warning => log.warn(warning))
+  def validate(
+      config: TypesafeConfig,
+      networkType: Option[NetworkType] = None,
+      offline: Boolean = false
+  ): List[String] =
+    val (chainErrors, derived) = chainChecks(config, offline)
+    removedKeyWarnings(derived).foreach(warning => log.warn(warning))
 
     val errors = List.newBuilder[String]
-    errors ++= registryErrors(config)
-    checkPortClash(config, errors)
-    errors ++= stateGuardErrors(config)
-    errors ++= ephemeryErrors(config)
-    errors ++= stratumErrors(config, networkType)
+    errors ++= chainErrors
+    checkPortClash(derived, errors)
+    errors ++= stateGuardErrors(derived)
+    errors ++= ephemeryErrors(derived)
+    errors ++= stratumErrors(derived, networkType)
     errors.result()
 
-  /** The chain registry (spec 024): every entry valid, no key defined twice, and the selected network one of its keys.
-    * Each problem is one `[<Name>] <message>` line; shadowing notices are logged as warnings. Runs on the raw
-    * configuration, before `utils.Config` is read, so a refused chain stops the process before a datadir or port exists
-    * (SC-003). Nothing to check when the operator opted out with `registry.enabled = false`.
+  /** The chain registry (spec 024): every entry valid, no key defined twice, the selected network one of its keys, and
+    * a profile that does not contradict it (DC-5). Each problem is one `[<Name>] <message>` line; shadowing notices are
+    * logged as warnings. Runs on the raw configuration, before `utils.Config` is read, so a refused chain stops the
+    * process before a datadir or port exists (SC-003). With `registry.enabled = false` (the legacy opt-out) nothing is
+    * refused.
+    *
+    * @param offline
+    *   as for [[validate]]; the default suits the offline tools that call this alone (`checkpoint`)
     */
-  def registryErrors(config: TypesafeConfig): List[String] =
-    if !config.hasPath("blockchains") then Nil
+  def registryErrors(config: TypesafeConfig, offline: Boolean = true): List[String] =
+    chainChecks(config, offline)._1
+
+  /** The chain errors, and `config` as the node will read it. With errors, or when the chain cannot be loaded at all,
+    * `config` comes back as it is: `utils.Config` then fails with the loader's own message.
+    */
+  private def chainChecks(config: TypesafeConfig, offline: Boolean): (List[String], TypesafeConfig) =
+    if !config.hasPath("blockchains") then (Nil, config)
     else
       val blockchains = config.getConfig("blockchains")
-      if !ChainRegistry.enabled(blockchains) then Nil
+      if !ChainRegistry.enabled(blockchains) then
+        (Nil, scala.util.Try(DeploymentDerivation.inject(config, BlockchainsConfig(blockchains))).getOrElse(config))
       else
         ChainRegistry.load(blockchains) match
-          case Left(errors) => errors.toList.map(_.render)
+          case Left(errors) => (errors.toList.map(_.render), config)
           case Right(registry) =>
             registry.warnings.foreach(w => log.warn(w))
             val network = if blockchains.hasPath("network") then blockchains.getString("network") else "etc"
-            registry.spec(network).left.toOption.map(_.render).toList
+            registry.spec(network) match
+              case Left(unknown) => (List(unknown.render), config)
+              case Right(_) =>
+                val chains = registry.toBlockchainsConfig(network)
+                val errors = DeploymentDerivation.errors(config, chains, offline).map(_.render)
+                (errors, DeploymentDerivation.inject(config, chains))
 
   /** The family of the selected chain, from the chain registry, where the registry is on and its entry is valid. */
   def registryNetworkType(config: TypesafeConfig): Option[NetworkType] =

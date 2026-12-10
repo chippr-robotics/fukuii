@@ -48,7 +48,11 @@ object Fukuii extends Logger:
     // Validate the configuration before anything is created or `utils.Config` is read: `Config` loads the chain
     // registry and would throw from its initialiser, and the tmpdir below lives in the datadir, so a refused chain must
     // stop here to leave no datadir behind (spec 024 SC-003).
-    val configErrors = ConfigValidator.validate(ConfigFactory.load().getConfig("fukuii"))
+    // `export` / `import` run with the node stopped and no consensus client (spec 024 EngineApiNotConfigured).
+    val configErrors = ConfigValidator.validate(
+      ConfigFactory.load().getConfig("fukuii"),
+      offline = args.headOption.exists(ChainTool.isCommand)
+    )
     if configErrors.nonEmpty then
       configErrors.foreach(err => log.error("Configuration error: {}", err))
       System.exit(1)

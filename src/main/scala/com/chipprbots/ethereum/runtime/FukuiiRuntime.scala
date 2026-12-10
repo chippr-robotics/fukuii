@@ -90,8 +90,14 @@ object FukuiiRuntime extends Logger:
           throw new IllegalArgumentException(s"Instance $instanceId: $error")
         }
         val ic = new InstanceConfig(instanceConf, instanceId)
-        // ConfigValidator.validate only runs for the single-instance launcher; report removed keys here too.
-        ConfigValidator.removedKeyWarnings(instanceConf).foreach(warning => log.warn(s"Instance $instanceId: $warning"))
+        // A profile that contradicts the instance's chain (spec 024 DC-5) is refused, as by the single-instance launcher.
+        com.chipprbots.ethereum.chainspec.DeploymentDerivation
+          .errors(instanceConf, ic.blockchains, offline = false)
+          .headOption
+          .foreach(error => throw new IllegalArgumentException(s"Instance $instanceId: ${error.render}"))
+        // ConfigValidator.validate only runs for the single-instance launcher; report removed keys here too, on the
+        // configuration as the instance reads it (its derived do-snap-sync).
+        ConfigValidator.removedKeyWarnings(ic.config).foreach(warning => log.warn(s"Instance $instanceId: $warning"))
         log.info(s"Parsed chain instance: $instanceId (network=${ic.blockchains.network})")
         instanceId -> new ChainInstance(instanceId, ic)
       }

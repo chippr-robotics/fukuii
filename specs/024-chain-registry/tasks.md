@@ -300,7 +300,7 @@ quickstart US3.
 
 #### Tests (write first, must fail)
 
-- [ ] T044 [P] [US3] Write `src/test/scala/com/chipprbots/ethereum/chainspec/DeploymentDerivationSpec.scala` (tags
+- [x] T044 [P] [US3] Write `src/test/scala/com/chipprbots/ethereum/chainspec/DeploymentDerivationSpec.scala` (tags
       `UnitTest, ConsensusTest`): for each built-in, `DeploymentDerivation.apply(fukuiiConfig, spec)` yields
       `mining.protocol`, `sync.snap-sync.storage-scheme`, `sync.do-snap-sync` per research R-5 table;
       `ValidatorsExecutor.apply(MiningConfig(derived).protocol).blockHeaderValidator` is `PoWBlockHeaderValidator`
@@ -309,30 +309,30 @@ quickstart US3.
       "pow"` on `sepolia` → `ProfileConsensusMismatch` naming `pow`, `engine-api`, the origin line; `restricted-pow`
       and `mocked` accepted on `ethash-pow`; `storage-scheme = "hash"` on `eth` → error; explicit equal values accepted;
       `EngineApiNotConfigured` on `sepolia` with `engine-api.enabled = false` for role `ingest`, not for offline mode
-- [ ] T045 [P] [US3] Extend `ChainSpecValidatorSpec`: shipped `etc`/`mordor`/`gorgoroth`/`test` entries pass DC-2;
+- [x] T045 [P] [US3] Extend `ChainSpecValidatorSpec`: shipped `etc`/`mordor`/`gorgoroth`/`test` entries pass DC-2;
       `eth`/`sepolia`/`plataberget`/`hive` pass (no `mess`); the quickstart `mordor2` (mess removed) →
       `MessBlockMissing` with "default is false" in the message; an ETH entry with `mess` → `MessBlockOnEngineApiChain`
-- [ ] T046 [US3] Extend `GoldenBlockchainConfigSpec` with the D-1 delta allowlist: a per-key set of permitted
+- [x] T046 [US3] **Dropped** (amendment, D-1 moot; see "Slice 4 as built"). Was: Extend `GoldenBlockchainConfigSpec` with the D-1 delta allowlist: a per-key set of permitted
       differing paths (`messConfig.reactivationBlock` for `eth`, `sepolia`, `plataberget`, `hive`, `test`; empty for
       the rest) compared against the slice-1 fixtures kept as `src/test/resources/chainspec/golden/v0/<key>.golden.txt`;
       assert `messConfig.enabled == false` on all five before and after
-- [ ] T047 [US3] `./scripts/fukuii-test only "*DeploymentDerivationSpec* *ChainSpecValidatorSpec* *Golden*"` → FAIL
+- [x] T047 [US3] `./scripts/fukuii-test only "*DeploymentDerivationSpec* *ChainSpecValidatorSpec* *Golden*"` → FAIL
 
 #### Implementation
 
-- [ ] T048 [US3] Write `src/main/scala/com/chipprbots/ethereum/chainspec/DeploymentDerivation.scala`:
+- [x] T048 [US3] Write `src/main/scala/com/chipprbots/ethereum/chainspec/DeploymentDerivation.scala`:
       `apply(fukuii: TypesafeConfig, spec: ChainSpec, role: Role, offline: Boolean):
       Either[NonEmptyList[ChainSpecError], TypesafeConfig]` — inject `mining.protocol`,
       `sync.snap-sync.storage-scheme`, `sync.do-snap-sync` when absent
       (`withValue`), check when present (research R-5 table), `EngineApiNotConfigured` for `engine-api` + `ingest` +
       not offline
-- [ ] T049 [US3] Edit `src/main/scala/com/chipprbots/ethereum/utils/InstanceConfig.scala`: primary constructor takes
+- [x] T049 [US3] Edit `src/main/scala/com/chipprbots/ethereum/utils/InstanceConfig.scala`: primary constructor takes
       `rawConfig`; `val config: TypesafeConfig = DeploymentDerivation.apply(rawConfig, registry.spec(network), role,
       offline).fold(throw ChainSpecLoadException(_), identity)`; `blockchains` from the registry; `ConfigValidator`
       runs the same derivation first so the throw is unreachable at runtime. Edit `ConfigValidator.validate` to call
       `DeploymentDerivation` after the registry step (role from 023's flag when present, else `ingest`; offline for
       `ChainTool`/`CheckpointCli`/`ChainsCli`)
-- [ ] T050 [US3] **After D-1**: edit the eight entries in `src/main/resources/conf/base/chains/`: add
+- [x] T050 [US3] **After D-1**: edit the eight entries in `src/main/resources/conf/base/chains/`: add
       `consensus = "ethash-pow"` (etc, mordor, gorgoroth, test) / `"engine-api"` (eth, sepolia, plataberget, hive);
       add `sync { do-snap-sync = true }` (etc, mordor, test) / `false` (gorgoroth, eth, sepolia, hive; plataberget
       already has it `:58-60`); add `genesis-hash` for every entry with a genesis file (values from the reference
@@ -341,19 +341,50 @@ quickstart US3.
       `sepolia-chain.conf:134-136`, `plataberget-chain.conf:156-158`, `hive-chain.conf:102-104`; add
       `mess { enabled = false }` to `test-chain.conf`; regenerate the golden fixtures (T046 allowlist must be the
       only diff)
-- [ ] T051 [US3] Edit profiles: `conf/sepolia.conf` (`:8-20` sync lines, `:32-49` mining block → one line
+- [x] T051 [US3] Edit profiles: `conf/sepolia.conf` (`:8-20` sync lines, `:32-49` mining block → one line
       "mining.protocol and storage-scheme are derived from the ChainSpec's consensus (spec 024 DC-5); a wrong value
       here is a load-time error"), `conf/eth.conf:8-19, :31-48`, `conf/plataberget.conf:13-25, :37-42`,
       `conf/ephemery.conf:24-35, :44-48`,
       `conf/gorgoroth.conf:27-33 protocol = "ethash"` and `:35-38`, `conf/hive.conf:8-10`; keep `testmode.conf:7`;
       `conf/base/mining.conf:15-21` remove `protocol = pow` (comment explains derivation); `conf/base/sync.conf:6`
       remove `do-snap-sync = true` (comment explains derivation); SC-004
-- [ ] T052 [US3] `sbt compile-all`; `./scripts/fukuii-test only "*chainspec* *ConfigSpec* *MiningConfig* *SyncConfig*
+- [x] T052 [US3] `sbt compile-all`; `./scripts/fukuii-test only "*chainspec* *ConfigSpec* *MiningConfig* *SyncConfig*
       *ChainConfig*Spec*"` → PASS; manual smoke: `fukuii mordor`, `fukuii sepolia` start and log the derived protocol
       (`MiningBuilder.scala:73` line); quickstart US3 AS-1/AS-2; `sbt scalafmtAll`
 - [ ] T053 [US3] `forge` review (ETC derivation, `test` delta, gorgoroth), `beacon` review (ETH derivation, four
       deltas, sepolia.conf comment); `eye` runs `./scripts/fukuii-test essential` and both ethereum/tests jobs →
       baseline; open slice 4 PR (after 020 PR 5 is on staging, or rebased onto it)
+
+> **Slice 4 as built (B-794).** Where the tasks above say otherwise, this holds (forge and beacon impact reviews,
+> 2026-12-10):
+>
+> - **T046 dropped** (amendment, D-1 moot): the golden fixtures do not change. **T050** needed no entry edit for DC-2 or
+>   the dead keys (done in slices 1–3); the built-ins do not gain `genesis-hash`, which `GenesisHashSpec` already pins
+>   at test time, because every registry load would recompute nine genesis state roots (the default genesis is 0.7 MB).
+> - **What is derived**: `mining.protocol` (from the consensus type) and `sync.do-snap-sync` (the entry's own) when the
+>   profile leaves them unset; `conf/base/mining.conf` and `conf/base/sync.conf` no longer set them. `do-snap-sync` is a
+>   preference and is never refused. `storage-scheme` is not derived (D-3).
+> - **Accepted protocols** (`DeploymentDerivation.acceptedProtocols`): `ethash-pow` takes `pow`, `restricted-pow`,
+>   `mocked`; a merged `engine-api` chain (a `terminal-total-difficulty`) takes `engine-api` only; an unmerged one takes
+>   `engine-api`, `mocked`, `pow`. The unmerged case is Hive: `fukuii.sh` runs the `hive` entry with `mocked` and the
+>   Engine API off when TTD is MAX. Anything else is `[ProfileConsensusMismatch]`, naming the value, the accepted ones
+>   and the origin.
+> - **`[EngineApiNotConfigured]`**: a merged `engine-api` chain with `network.engine-api.enabled` off, except for an
+>   offline tool (`export`, `import`, `checkpoint`). No role exemption until spec 023.
+> - **Where it runs** (T049): `InstanceConfig` derives its `config` with the total `inject` (never throws), so every
+>   reader, `utils.Config` and each `fukuii runtime` instance, sees one value; `ConfigValidator.validate` refuses with
+>   `errors` first. The legacy loader derives but refuses nothing; it reads `consensus` from the built-in entry or the
+>   directory file; an entry with none (written before spec 024) is `engine-api` when it is ETH-family or has a
+>   terminal total difficulty, else `ethash-pow`, with a WARN (beacon's post-implementation review). `fukuii runtime` refuses a contradicting instance too
+>   (`FukuiiRuntime.fromConfig`, forge's post-implementation review).
+> - **Per-instance miner** (beacon): `MiningConfigBuilder` read the process's `Config.config`, so a `fukuii runtime`
+>   Sepolia instance beside Mordor ran the proof-of-work header validator. `Node` now builds its `MiningConfig` from its
+>   own `instanceConfig`.
+> - **T051**: the protocol and `do-snap-sync` lines are gone from eth, sepolia, hoodi, plataberget, ephemery and hive
+>   profiles. Profiles that choose otherwise keep theirs: `gorgoroth.conf` (`ChainConfigMatrixSpec` pins `pow`),
+>   `testmode.conf`, `bootnode.conf`, `enterprise-template.conf`.
+> - **T052/T053**: no manual smoke run in this session; tests are `DeploymentDerivationSpec`, three `ConfigValidatorSpec`
+>   cases and the updated `EphemeryGenesisSpec`.
 
 ### Slice 5 — Datadir compatibility record (DC-6, FR-005)
 

@@ -56,9 +56,12 @@ wrong chain.
 - A file that used to override a built-in now stops the node at start, with the fix in the message. This is the
   breaking change of slice 3.
 - An Ephemery release cached before the registry fails its re-check and is fetched and rendered again.
+- Since slice 4 (DC-5), `mining.protocol` and `sync.do-snap-sync` follow from the chain when a profile leaves them
+  unset, and a protocol the chain does not accept stops the node at start (`[ProfileConsensusMismatch]`), as does a
+  merged Engine API chain with the Engine API off (`[EngineApiNotConfigured]`). A `fukuii runtime` instance derives
+  from its own chain. Hive's pre-merge runs keep `mocked` on the `hive` entry: an Engine API chain with no terminal
+  total difficulty also accepts `mocked` and `pow`.
 - Pending in this ADR's scope:
-  - slice 4: derive `mining.protocol` and the SNAP default from the consensus type (DC-5), retiring the profile keys
-    that can contradict it;
   - slice 5: a datadir compatibility record (DC-6) that refuses to open a datadir for another chain or an incompatible
     fork schedule.
 
