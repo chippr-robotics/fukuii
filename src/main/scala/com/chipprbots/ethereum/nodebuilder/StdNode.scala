@@ -13,6 +13,9 @@ import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
 
+import com.chipprbots.ethereum.admin.AdminHttpServer
+import com.chipprbots.ethereum.admin.FleetMetrics
+import com.chipprbots.ethereum.admin.LifecycleState
 import com.chipprbots.ethereum.blockchain.sync.BackgroundAudit
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyCheck
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyRepair
@@ -85,6 +88,11 @@ abstract class BaseNode extends Node:
   // Set on the thread that starts the node, read by the shutdown hook's.
   @volatile private var tuiUpdater: Option[TuiUpdater] = None
   @volatile private var tuiProbe: Option[TuiProbeThread] = None
+
+  /** The admin server once its start began: the stop closes it, and a node whose start was refused earlier has none to
+    * close (it must not be built for the stop).
+    */
+  @volatile private var adminServerStarted: Option[AdminHttpServer] = None
 
   /** The TUI's latest status snapshot: [[TuiProbeThread]] publishes it, the frame loop reads it (spec 027 FR-011). */
   private val tuiSnapshots = new AtomicReference[Option[NodeStatusSnapshot]](None)
@@ -159,6 +167,8 @@ abstract class BaseNode extends Node:
     case StartStep.ImportChainData => importChainData()
     // after the genesis and a chain file: what they leave is what syncs
     case StartStep.RefuseRegularSyncWithNoState => refuseRegularSyncWithNoStateOnTheGuard()
+    // the admin listener (spec 023 S4): every role, before P2P and the RPC servers; a bind failure refuses the start
+    case StartStep.StartAdminServer => startAdminServer()
     // Phase 2: P2P networking — bind discovery + TCP server BEFORE the user-facing APIs come up. Hive's client
     // readiness check is on the RPC port (8545); if we bring up RPC first, hive starts probing UDP 30303 (discovery)
     // before our discovery service has bound. Race is small but real and shows up as i/o-timeout failures in the discv4
@@ -638,6 +648,27 @@ abstract class BaseNode extends Node:
 
   private def startDiscoveryManager(): Unit = peerDiscoveryManagerTyped ! PeerDiscoveryManager.Start
 
+  /** Starts the admin server and BLOCKS until the socket is listening, as [[startJsonRpcHttpServer]] does; none when
+    * `fukuii.admin.enabled = false`. A bind failure refuses the start: an orchestrator that cannot probe the node could
+    * not tell it is up.
+    *
+    * [[FleetMetrics]] is initialised here, on the start thread (protocol TL3: a metrics object's initialiser must not
+    * run on an IO fiber, where a failure is fatal to every IORuntime), after the metrics client and before the first
+    * request.
+    */
+  private def startAdminServer(): Unit =
+    adminHttpServer.foreach { server =>
+      FleetMetrics.register(instanceConfig.role.key, instanceConfig.chainKey)
+      adminServerStarted = Some(server)
+      StdNode.awaitAdminBind(server.run(), adminConfig.interface, adminConfig.port, 10.seconds) match
+        case Right(binding) => log.info(s"Admin server bound to ${binding.localAddress}")
+        case Left(message)  =>
+          // its ActorSystem is closed here, not left to a stop the refused start may never run
+          adminServerStarted = None
+          scala.util.Try(Await.ready(server.stop(), StdNode.QuickStepBudget))
+          throw StdNode.startupRefusal(message)
+    }
+
   /** Starts the JSON-RPC HTTP server and BLOCKS until the socket is listening.
     *
     * `run()` only requests the bind -- it attaches a logging callback to the binding future and returns immediately --
@@ -787,7 +818,11 @@ abstract class BaseNode extends Node:
       val _ = EngineApiMetrics
       StdNode.awaitEngineApiBind(server.start(), engineApiConfig.interface, engineApiConfig.port, 10.seconds) match
         case Right(binding) => log.info(s"Engine API server bound to ${binding.localAddress}")
-        case Left(message)  => throw StdNode.startupRefusal(message)
+        case Left(message)  =>
+          // its ActorSystem is closed here, not left to a stop the refused start may never run
+          adminServerStarted = None
+          scala.util.Try(Await.ready(server.stop(), StdNode.QuickStepBudget))
+          throw StdNode.startupRefusal(message)
     }
 
   def startPeriodicDBConsistencyCheck(): Unit =
@@ -1017,6 +1052,12 @@ abstract class BaseNode extends Node:
     // the sequence's, is what ends it.
     val ownWait: Budget = Budget.upTo(shutdownTimeoutDuration + StdNode.OwnWaitMargin)
     val steps = Seq(
+      // the admin surface reports `stopping` from here, and reads no more of the store than it already has (spec 023)
+      Step(
+        "admin lifecycle",
+        quick,
+        () => Option(adminServerStarted).flatten.foreach(_ => lifecycleState.set(LifecycleState.Stopping))
+      ),
       Step("TLS reloader", quick, () => tlsReloader.shutdown()),
       // the stratum listeners stop taking connections first (spec 031 S3); the sessions open end with the actor system
       Step("stratum server", quick, () => stopStratumServer(StdNode.QuickStepBudget)),
@@ -1105,6 +1146,16 @@ abstract class BaseNode extends Node:
             StdNode.ImportWait,
             wait => close => com.chipprbots.ethereum.ledger.ChainInsertLock.tryExclusive(wait)(close()),
             () => storagesInstance.dataSource.close()
+          )
+      ),
+      // The admin listener goes last, with an actor system of its own, so that a stopping process can be observed to the
+      // end (spec 023 contracts/admin-api.md). It is not the database's close: a clean stop does not depend on it.
+      Step(
+        "admin server",
+        quick,
+        () =>
+          Option(adminServerStarted).flatten.foreach(server =>
+            Await.ready(server.stop(), StdNode.QuickStepBudget): Unit
           )
       )
     )
@@ -1438,6 +1489,22 @@ object StdNode:
           s"Refusing to start: the JSON-RPC WebSocket server cannot start on $interface:$port " +
             s"(${e.getClass.getSimpleName}: ${e.getMessage}). Fix network.rpc.ws (interface, port, tls), or set " +
             "network.rpc.ws.enabled = false."
+        )
+
+  /** Waits for the admin listener's bind: a failure, or no answer in `timeout`, is the refusal's message. */
+  def awaitAdminBind[A](
+      bind: => scala.concurrent.Future[A],
+      interface: String,
+      port: Int,
+      timeout: scala.concurrent.duration.FiniteDuration
+  ): Either[String, A] =
+    try Right(scala.concurrent.Await.result(bind, timeout))
+    catch
+      case scala.util.control.NonFatal(e) =>
+        Left(
+          s"Refusing to start: the admin server cannot bind $interface:$port " +
+            s"(${e.getClass.getSimpleName}: ${e.getMessage}). Free the port, change admin.port, or set " +
+            "admin.enabled = false."
         )
 
   def awaitJsonRpcHttpBind[A](

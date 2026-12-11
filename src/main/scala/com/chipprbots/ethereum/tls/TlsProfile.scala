@@ -25,6 +25,9 @@ enum ListenerId(val label: String):
   case Metrics extends ListenerId("metrics")
   case FaucetHttp extends ListenerId("faucet-http")
 
+  /** The admin listener (spec 023): plain HTTP only, never TLS in this release. */
+  case Admin extends ListenerId("admin")
+
   /** A stratum listener of `fukuii.mining.stratum.listeners` (spec 031 research R-14): raw TCP, not HTTP. */
   case Stratum extends ListenerId("stratum")
 

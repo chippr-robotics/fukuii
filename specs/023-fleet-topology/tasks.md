@@ -98,7 +98,7 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
       refused transition of data-model.md §2; `fence` on `Role.Replica` → `NotSupportedByRole`; hook order is
       registration order; a failing hook restores the previous state and runs no later hook; uses a fake clock and
       `IO` run with `unsafeRunSync()` (no sleeps; timeouts via `TestControl.executeEmbed`).
-- [ ] T013 Create `src/main/scala/com/chipprbots/ethereum/admin/HealthReporter.scala`: `case class HealthSnapshot(...)`
+- [x] T013 Create `src/main/scala/com/chipprbots/ethereum/admin/HealthReporter.scala`: `case class HealthSnapshot(...)`
       mirroring data-model.md §3 (all fields, `Option` for nullable ones); `trait HealthSources` with `role`,
       `chainKey`,
       `chainId`, `head: () => Option[(BigInt, ByteString)]`, `finalized: () => Option[(BigInt, ByteString)]`,
@@ -107,7 +107,7 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
       (sim); `HealthReporter.snapshot(sources, config): IO[HealthSnapshot]` with the per-role readiness rules of
       contracts/role-matrix.md §Readiness and the ETC rule "finalized = block 0". json4s serialisation to the documented
       field names; exporter fields emitted only for `Ingest`, `retentionWindow` only for followers.
-- [ ] T014 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/HealthReporterSpec.scala`: fake `HealthSources`
+- [x] T014 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/HealthReporterSpec.scala`: fake `HealthSources`
       per role; asserts field presence/absence per role, `ready` truth table (follower ready with `peerCount = 0`;
       ingest not ready in `Draining`; sim ready iff follower ready ∧ lag ≤ bound), ETC finalized is genesis, JSON keys
       match data-model.md §3 exactly (golden string compare on a fixed snapshot); follower snapshots carry `fault` and
@@ -118,12 +118,12 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
       `Http(actorSystem).newServerAt(config.interface, config.port).bind(route)` (pattern:
       `src/main/scala/com/chipprbots/ethereum/jsonrpc/server/http/InsecureJsonRpcHttpServer.scala:25-35`); `def stop():
       Future[Unit]` unbinds. Serialise with `org.json4s.native.Serialization` as `JsonRpcHttpServer.scala:52-54`.
-- [ ] T016 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/AdminHttpServerSpec.scala` with Pekko HTTP
+- [x] T016 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/AdminHttpServerSpec.scala` with Pekko HTTP
       `ScalatestRouteTest` (add `pekko-http-testkit` to the test dependencies in `build.sbt` if absent): GET /health 200
       body = reporter output; GET /ready 503 when not ready; POST drain 202; POST fence on replica 400
       `not_supported_by_role`; POST unfence from Running 409 `invalid_transition`; `POST /` with a JSON-RPC body 404;
       unknown path 404.
-- [ ] T017 Add `trait AdminServerBuilder` to `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala`
+- [x] T017 Add `trait AdminServerBuilder` to `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala`
       (self-type `ActorSystemBuilder & InstanceConfigProvider & BlockchainBuilder & SyncControllerBuilder &
       NetServiceBuilder & EngineApiBuilder & Logger`): `lazy val lifecycleController`, `lazy val healthSources:
       HealthSources` (head from `blockchainReader.getBestBlock`, finalized from `forkChoiceManager` on ETH family,
@@ -131,7 +131,7 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
       `trait Node` (line 1299-1381); in `nodebuilder/StdNode.scala` `BaseNode.start()` call `startAdminServer()`
       (awaited bind, 10 s, pattern of `startJsonRpcHttpServer` lines 232-249) right after Phase 1 and before any RPC
       server; in `shutdown` stop it **last**, after `storagesInstance.dataSource.close()`.
-- [ ] T018 [P] Create `src/main/scala/com/chipprbots/ethereum/admin/FleetMetrics.scala` (`extends MetricsContainer`):
+- [x] T018 [P] Create `src/main/scala/com/chipprbots/ethereum/admin/FleetMetrics.scala` (`extends MetricsContainer`):
       gauges `fleet.head.number`, `fleet.finalized.number`, `fleet.source.lag`, `fleet.ready`, `fleet.fenced`,
       `fleet.lifecycle.state` with tags `role`, `chain`, registered from `AdminServerBuilder` against the latest
       `HealthSnapshot` (an `AtomicReference` refreshed by each `GET /health` and by a 5 s scheduler tick on
@@ -502,7 +502,7 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
 
 **Independent Test**: quickstart.md §3; `HealthReporterSpec`; `sc005`.
 
-- [ ] T072 [US5] Finalise the per-role readiness rules in
+- [x] T072 [US5] Finalise the per-role readiness rules in
       `src/main/scala/com/chipprbots/ethereum/admin/HealthReporter.scala`
       per contracts/role-matrix.md §Readiness: `Ingest` = `Running` ∧ best block present ∧ head advanced within
       `rpc.health.no-update-duration-threshold` (reuse the predicate of `NodeJsonRpcHealthChecker.scala:118-124`,
@@ -510,16 +510,16 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
       forkchoiceUpdated seen, or `peerCount > 0`) ∧ `sourceLag <= readyLagBlocks`; followers = `Running` ∧ store open
       ∧ `sourceLag <= readyLagBlocks`; readiness false in every non-`Running` state. Add the ETH/ETC branch cases to
       `HealthReporterSpec`.
-- [ ] T073 [US5] Define `trait ExporterHealthSource { def exportLag: Option[Long]; def exportQueueDepth: Option[Long];
+- [x] T073 [US5] Define `trait ExporterHealthSource { def exportLag: Option[Long]; def exportQueueDepth: Option[Long];
       def exportBufferBytes: Option[Long]; def exportLastError: Option[String] }` in `admin/HealthReporter.scala` and a
       `registerExporter(src)` on `AdminServerBuilder`; add `def exportState: Option[Int]` (0 running, 1 halted, 2
       fenced); with none registered an `Ingest` emits the four fields and `exportState` as `null` (spec 025 T-007
       registers the real one). Golden JSON case in `HealthReporterSpec`.
-- [ ] T074 [US5] Define `trait RetentionWindowSource { def window: Option[(BigInt, BigInt)] }` and `registerRetention`
+- [x] T074 [US5] Define `trait RetentionWindowSource { def window: Option[(BigInt, BigInt)] }` and `registerRetention`
       likewise, plus `FollowerFaultSource { def fault: Option[String]; def seedBlock: Option[(BigInt, ByteString)] }`
       for `fault` and `seedBlock`; followers emit `retentionWindow: null` until 026 registers; `archive` reports
       `fromBlock = 0` when registered. Golden JSON case in `HealthReporterSpec`.
-- [ ] T075 [P] [US5] Create `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcHttpServerHealthRoutesSpec.scala`
+- [x] T075 [P] [US5] Create `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcHttpServerHealthRoutesSpec.scala`
       (`ScalatestRouteTest` over `JsonRpcHttpServer.route` with a stub controller and health checker): `GET /health`,
       `/readiness`, `/healthcheck`, `/buildinfo` keep today's status codes and bodies (hive and
       `ops/*/docker-compose.yml`
@@ -532,7 +532,7 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
       write `results/sc005-*.json`.
 - [ ] T077 [P] [US5] In `sc005` also scrape `/metrics` of one container per role and assert the six `app_fleet_*`
       series exist with `role`/`chain` tags equal to the health body.
-- [ ] T078 [P] [US5] Docs: add the `app_fleet_*` rows to `docs/operations/metrics-reference.md`; create
+- [x] T078 [P] [US5] Docs: add the `app_fleet_*` rows to `docs/operations/metrics-reference.md`; create
       `docs/api/admin-api.md` as the operator copy of `specs/023-fleet-topology/contracts/admin-api.md` (same tables),
       linked from `docs/api/README.md` or the API index that exists there.
 

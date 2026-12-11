@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.OperatorBlockingBlacklist
 import com.chipprbots.ethereum.blockchain.sync.ScoringBlacklist
 import com.chipprbots.ethereum.blockchain.sync.SyncController
+import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.ConsensusImpl
@@ -2404,6 +2405,110 @@ trait GenesisDataLoaderBuilder:
   lazy val genesisDataLoader: GenesisDataLoader =
     GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages)
 
+/** The admin listener (spec 023 S4): `GET /health` and `GET /ready` on `fukuii.admin.interface:port`, on every role.
+  *
+  * The server has an actor system of its own, as the Engine API server has, so that it is the last thing the stop
+  * closes (`StdNode`'s "admin server" step, after the database) and a process that is stopping can still be observed.
+  * Spec 025 and 026 register the exporter, retention and fault sources the health body leaves `null` until then.
+  */
+trait AdminServerBuilder:
+  self: InstanceConfigProvider & ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder &
+    SyncControllerBuilder & NetServiceBuilder & EngineApiBuilder & JSONRpcConfigBuilder & AsyncConfigBuilder =>
+
+  import com.chipprbots.ethereum.admin.AdminConfig
+  import com.chipprbots.ethereum.admin.AdminHttpServer
+  import com.chipprbots.ethereum.admin.BlockRef
+  import com.chipprbots.ethereum.admin.ExporterHealthSource
+  import com.chipprbots.ethereum.admin.FleetMetrics
+  import com.chipprbots.ethereum.admin.FollowerFaultSource
+  import com.chipprbots.ethereum.admin.HealthReporter
+  import com.chipprbots.ethereum.admin.HealthSources
+  import com.chipprbots.ethereum.admin.LifecycleState
+  import com.chipprbots.ethereum.admin.RetentionWindowSource
+
+  lazy val adminConfig: AdminConfig = AdminConfig(instanceConfig.config)
+
+  /** The lifecycle state. S4 starts it `Running` and the stop sets `Stopping`; S5's controller owns the transitions. */
+  val lifecycleState: AtomicReference[LifecycleState] = new AtomicReference(LifecycleState.Running)
+
+  // What 025 and 026 register; none does yet, so the health body carries these as null
+  private val exporterSource = new AtomicReference[Option[ExporterHealthSource]](None)
+  private val retentionSource = new AtomicReference[Option[RetentionWindowSource]](None)
+  private val followerFaultSource = new AtomicReference[Option[FollowerFaultSource]](None)
+
+  def registerExporter(source: ExporterHealthSource): Unit = exporterSource.set(Some(source))
+  def registerRetention(source: RetentionWindowSource): Unit = retentionSource.set(Some(source))
+  def registerFollowerFault(source: FollowerFaultSource): Unit = followerFaultSource.set(Some(source))
+
+  // The head and finalized block as they were when the stop began: once the stop begins (the first shutdown step sets
+  // Stopping, before the database closes) the store is not read again
+  private val lastHead = new AtomicReference[Option[BlockRef]](None)
+  private val lastFinalized = new AtomicReference[Option[BlockRef]](None)
+  private val lastGenesis = new AtomicReference[Option[BlockRef]](None)
+  private def stopping: Boolean = lifecycleState.get() == LifecycleState.Stopping
+
+  lazy val healthSources: HealthSources = new HealthSources:
+    private val typedScheduler = classicSystem.toTyped.scheduler
+    def role: Role = instanceConfig.role
+    def chainKey: String = instanceConfig.chainKey
+    def chainId: BigInt = blockchainConfig.chainId.value
+    def version: String = instanceConfig.clientVersion
+    def ethFamily: Boolean = blockchainConfig.networkType == NetworkType.ETH
+    def head: () => Option[BlockRef] = () =>
+      if stopping then lastHead.get()
+      else
+        val read = blockchainReader.getBestBlock.map(b => BlockRef(b.header.number.value, b.header.hash.value))
+        lastHead.set(read)
+        read
+    // genesis never changes: read once, before the stop, and never from the store again
+    def genesis: () => Option[BlockRef] = () =>
+      lastGenesis.get().orElse {
+        if stopping then None
+        else
+          val header = blockchainReader.genesisHeader
+          val read = Some(BlockRef(header.number.value, header.hash.value))
+          lastGenesis.set(read)
+          read
+      }
+    def forkChoiceFinalized: () => Option[BlockRef] = () =>
+      if stopping then lastFinalized.get()
+      else
+        val read = forkChoiceManager.getFinalizedBlockHash
+          .filter(_ != com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.ZeroHash)
+          .flatMap(hash => blockchainReader.getBlockHeaderByHash(BlockHash(hash)))
+          .map(h => BlockRef(h.number.value, h.hash.value))
+        lastFinalized.set(read)
+        read
+    def syncStatus: IO[SyncProtocol.Status] =
+      given org.apache.pekko.util.Timeout = asyncConfig.askTimeout
+      given org.apache.pekko.actor.typed.Scheduler = typedScheduler
+      import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
+      syncController.askForTyped[SyncProtocol.Status](replyTo =>
+        SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo))
+      )
+    def peerCount: IO[Int] =
+      netService.peerCount(NetService.PeerCountRequest()).map(_.fold(_ => 0, _.value))
+    def engineApiEnabled: Boolean = engineApiConfig.enabled
+    // a `forkchoiceUpdated` the fork choice applied; EngineApiMetrics is not read here, it may not be started yet
+    def forkchoiceSeen: () => Boolean = () => forkChoiceManager.isActive
+    def lifecycle: () => LifecycleState = () => lifecycleState.get()
+    val headAdvance: HeadAdvanceTracker = new HeadAdvanceTracker(jsonRpcConfig.healthConfig.noUpdateDurationThreshold)
+    override def exporter: Option[ExporterHealthSource] = exporterSource.get()
+    override def retention: Option[RetentionWindowSource] = retentionSource.get()
+    override def followerFault: Option[FollowerFaultSource] = followerFaultSource.get()
+
+  /** The admin server; none when `fukuii.admin.enabled = false`. */
+  lazy val adminHttpServer: Option[AdminHttpServer] =
+    Option.when(adminConfig.enabled) {
+      val system = org.apache.pekko.actor.ActorSystem(
+        s"fukuii_admin_${instanceConfig.blockchains.network}",
+        AdminHttpServer.SystemConfig.withFallback(ConfigFactory.load())
+      )
+      // each read of the body, by a request or by the tick, refreshes the gauges
+      val snapshot = HealthReporter.snapshot(healthSources, adminConfig).flatTap(s => IO(FleetMetrics.update(s)))
+      new AdminHttpServer(adminConfig, snapshot, terminateSystemOnStop = true)(using system)
+    }
+
 /** Provides the basic functionality of a Node, except the mining algorithm. The latter is loaded dynamically based on
   * configuration.
   *
@@ -2496,6 +2601,7 @@ trait Node
     with AsyncConfigBuilder
     with TransactionHistoryServiceBuilder.Default
     with PortForwardingBuilder
+    with AdminServerBuilder
     with BlacklistBuilder:
   // The node's own `secure-random-algo`, not the process's (B-339).
   override protected def secureRandomAlgo: Option[String] = instanceConfig.secureRandomAlgo

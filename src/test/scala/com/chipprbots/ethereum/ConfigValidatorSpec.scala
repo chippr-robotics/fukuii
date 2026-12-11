@@ -152,6 +152,42 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
     errors.exists(_.contains("multiple times")) shouldBe true
   }
 
+  it should "report error when the admin port equals an enabled JSON-RPC port (spec 023)" taggedAs UnitTest in {
+    val errors = ConfigValidator.validate(
+      cfg("admin.enabled = true\nadmin.port = 8546\nnetwork.rpc.http.enabled = true")
+    )
+    errors should have size 1
+    errors.head should include("8546")
+    errors.head should include("(admin)")
+  }
+
+  it should "report error when the admin port equals the P2P port" taggedAs UnitTest in {
+    val errors = ConfigValidator.validate(cfg("admin.enabled = true\nadmin.port = 30303"))
+    errors.loneElement should include("30303")
+  }
+
+  it should "report error when the metrics port equals the admin port, and not when metrics is off" taggedAs
+    UnitTest in {
+      val clash = ConfigValidator.validate(
+        cfg("admin.enabled = true\nadmin.port = 13798\nmetrics.enabled = true\nmetrics.port = 13798")
+      )
+      clash.loneElement should include("13798")
+      ConfigValidator.validate(
+        cfg("admin.enabled = true\nadmin.port = 13798\nmetrics.enabled = false\nmetrics.port = 13798")
+      ) shouldBe empty
+    }
+
+  it should "report error when the metrics port equals the Engine API port" taggedAs UnitTest in {
+    val errors = ConfigValidator.validate(
+      cfg("metrics.enabled = true\nmetrics.port = 8551\nnetwork.engine-api.enabled = true")
+    )
+    errors.loneElement should include("(metrics)")
+  }
+
+  it should "not check the admin port when the admin listener is disabled" taggedAs UnitTest in {
+    ConfigValidator.validate(cfg("admin.enabled = false\nadmin.port = 30303")) shouldBe empty
+  }
+
   it should "not report conflict when HTTP port equals P2P port but HTTP is disabled" taggedAs UnitTest in {
     val errors = ConfigValidator.validate(
       cfg("network.rpc.http.enabled = false\nnetwork.rpc.http.port = 30303")

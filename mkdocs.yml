@@ -193,6 +193,7 @@ nav:
     - api/README.md
     - Interactive API Reference: api/interactive-api-reference.md
     - JSON-RPC Reference: api/JSON_RPC_API_REFERENCE.md
+    - Admin API: api/admin-api.md
     - RPC Coverage Analysis: api/JSON_RPC_COVERAGE_ANALYSIS.md
     - Insomnia Workspace: api/INSOMNIA_WORKSPACE_GUIDE.md
     - MCP Integration: api/MCP_INTEGRATION_GUIDE.md

@@ -85,6 +85,7 @@ enum StartStep:
   case DeriveHistoryRange
   case ImportChainData
   case RefuseRegularSyncWithNoState
+  case StartAdminServer
   case StartAllowlistReload
   case StartServer
   case LoadStaticNodes
@@ -137,13 +138,16 @@ object StartPlan:
         List(StartIdentityReload, StartTuiFrames)
 
     // Phase 1: the metrics listener, then the store's repairs, the genesis, the datadir record, the stored bodies, the
-    // history range and a chain file, before P2P and RPC read any of it
+    // history range and a chain file, before P2P and RPC read any of it; then the admin listener (every role)
     val storage =
       List(StartMetricsClient) ++
         when(store)(RepairsAtStart, LoadGenesisData, RecordDatadirChain, RepairStoredBodies, DeriveHistoryRange) ++
         // a chain file writes blocks: only the role that imports does (a follower's head is its apply loop's, 026)
         when(store && profile.startsSync)(ImportChainData, RefuseRegularSyncWithNoState) ++
-        List(TuiStarted(StartupPhase.Storage))
+        List(TuiStarted(StartupPhase.Storage)) ++
+        // the admin listener (spec 023 S4), on every role: before P2P and the RPC servers, so that a node that is still
+        // starting can be probed, and `fukuii.admin.enabled = false` is the one thing that turns it off
+        List(StartAdminServer)
 
     // Phase 2: P2P binds before the RPC servers: hive probes discovery once the RPC port is up (the discv4 suite)
     val network =

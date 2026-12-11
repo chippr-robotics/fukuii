@@ -74,7 +74,10 @@ object BindPolicy:
       ),
       listener(ListenerId.RpcWs, "network.rpc.ws", "ws", false, 8552, false),
       listener(ListenerId.EngineApi, "network.engine-api", "http", false, 8551, false),
-      listener(ListenerId.Metrics, "metrics", "http", false, 13798, false)
+      listener(ListenerId.Metrics, "metrics", "http", false, 13798, false),
+      // the admin listener (spec 023) has no TLS in this release: whatever `admin.tls` says, it is plaintext, so a
+      // non-loopback interface needs `admin.allow-insecure-bind`
+      listener(ListenerId.Admin, "admin", "http", true, 8560, false).copy(tls = false)
     ) ++ stratumListeners(config)
 
   /** The stratum listeners (spec 031 research R-14): `fukuii.mining.stratum.listeners`, enabled with the block. Most
@@ -114,9 +117,15 @@ object BindPolicy:
     }
 
   def refusal(l: Listener): String =
-    s"${TlsStartupCheck.RefusalPrefix}${l.path} binds ${l.interface} (not loopback) without TLS. Set " +
-      s"${l.path}.tls.enabled = true with a profile, or ${l.optOut} = true to accept plaintext on " +
-      "that interface (docs/runbooks/tls-operations.md#migration)"
+    if l.id == ListenerId.Admin then
+      // the admin listener has no TLS (spec 023 S4): the opt-out is the only way to bind it off loopback
+      s"${TlsStartupCheck.RefusalPrefix}${l.path} binds ${l.interface} (not loopback), and the admin listener has no " +
+        s"TLS. Set ${l.optOut} = true to accept plaintext on that interface, or put a TLS proxy in front of a " +
+        "loopback bind (docs/api/admin-api.md)"
+    else
+      s"${TlsStartupCheck.RefusalPrefix}${l.path} binds ${l.interface} (not loopback) without TLS. Set " +
+        s"${l.path}.tls.enabled = true with a profile, or ${l.optOut} = true to accept plaintext on " +
+        "that interface (docs/runbooks/tls-operations.md#migration)"
 
   /** One WARN line per enabled plaintext listener a non-loopback interface serves under the opt-out, for every start
     * (FR-018).
