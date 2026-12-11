@@ -486,6 +486,29 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     work(c.next()).head shouldBe hex(next.sealHash)
   }
 
+  it should "start the quiet check at the first login, not at the accept (B-831)" taggedAs UnitTest in {
+    val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share), quietResend = 3.seconds)
+    // the connection waits half a tick before it logs in: a check started at the accept would run at 1s and 2s
+    manualTime.timePasses(500.millis)
+    val first = job(login)
+    val watch = c.loginWith(first)
+    work(c.next()).head shouldBe hex(first.sealHash)
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+    // the quiet time is over, but the first check, a second after the login, is not reached
+    c.clock.addAndGet(3000000000L)
+    manualTime.timePasses(600.millis)
+    val next = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(next)
+    work(c.next()).head shouldBe hex(next.sealHash)
+    // the check at 1s after the login finds the new job quiet: sent again
+    c.clock.addAndGet(3000000000L)
+    manualTime.timePasses(500.millis)
+    work(c.next()).head shouldBe hex(next.sealHash)
+  }
+
   it should "map each outcome to its answer, and call work for a seal hash never sent stale" taggedAs UnitTest in {
     val outcomes = Iterator(
       SubmitOutcome.Share,

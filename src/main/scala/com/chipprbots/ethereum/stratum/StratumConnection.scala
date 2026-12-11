@@ -278,10 +278,6 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         deps.abuse.bannedIp(ip).foreach(entry => kicked.invoke(s"banned: ${entry.reason}"))
         debug(s"connection from $remote opened")
         scheduleOnce(FirstRequestTimer, deps.firstRequestTimeout)
-        // B-818: a session that shared and went quiet is sent its job again; checked a third of the quiet time apart
-        if deps.quietResend > scala.concurrent.duration.Duration.Zero then
-          val tick = (deps.quietResend / 3).max(scala.concurrent.duration.Duration(1, "second"))
-          scheduleWithFixedDelay(QuietTimer, tick, tick)
         active()
         pull(in)
 
@@ -417,6 +413,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             statsKey.foreach(deps.stats.closed)
             statsKey = deps.stats.opened(login.address, login.worker)
             cancelTimer(FirstRequestTimer)
+            startQuietCheck()
             // a ban of the login made while this session was logging in
             deps.abuse.banOf(BanKey.Login(login.address)).foreach(_ => kicked.invoke("the login is banned"))
             eventLogin = Some(login)
@@ -458,6 +455,15 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           if isAvailable(out) && outbound.nonEmpty then write()
           pullIfReady()
           completeIfDone()
+
+      // B-818: a session that shared and went quiet is sent its job again; checked a third of the quiet time apart. The
+      // check starts at the session's first login (B-831): until then there is nothing to send, and a connection that
+      // never logs in (a scanner, a health probe) costs no timer. It runs for the rest of the connection, through a
+      // later logout and login, where onQuietCheck finds nothing to send without a login.
+      private def startQuietCheck(): Unit =
+        if deps.quietResend > scala.concurrent.duration.Duration.Zero && !isTimerActive(QuietTimer) then
+          val tick = (deps.quietResend / 3).max(scala.concurrent.duration.Duration(1, "second"))
+          scheduleWithFixedDelay(QuietTimer, tick, tick)
 
       private def enqueue(line: String, head: Option[Long]): Unit = outbound.enqueue(line -> head)
 
