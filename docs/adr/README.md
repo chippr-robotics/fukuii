@@ -78,6 +78,8 @@ Operational features, administration, monitoring, user interfaces, and deploymen
 - [OPS-001: Enhanced Console User Interface](operations/OPS-001-console-ui.md) - Accepted
 - [OPS-002: Logging Level Categorization Standards](operations/OPS-002-logging-level-categorization.md) - Accepted
 - [OPS-004: Operator Actions in the Terminal Dashboard](operations/OPS-004-tui-operator-actions.md) - Accepted
+- [OPS-005: Zero-Trust Listeners](operations/OPS-005-zero-trust-listeners.md) - Accepted
+- [OPS-006: Stratum in the Node, Rewards out of the Node](operations/OPS-006-stratum-in-node-rewards-out.md) - Accepted
 
 [View all Operations ADRs →](operations/README.md)
 
