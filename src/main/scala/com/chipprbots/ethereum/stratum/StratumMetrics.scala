@@ -52,6 +52,10 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   *   - `app_stratum_managed_miner_up{miner}`: 1 while the miner answers its API;
   *   - `app_stratum_managed_miner_hashrate{miner}`: its five-minute hash rate as it reports it, in H/s.
   *
+  * B-836 and B-830 add two counters: `app_stratum_verification_timeouts_total` (a submit answered busy because its
+  * verification passed `verification.deadline`) and `app_stratum_quiet_resends_total` (a job sent again to a quiet
+  * session).
+  *
   * The meters are made on first touch of the object, so a node that never starts the JobManager exposes none of them.
   * The object is touched in `StdNode` before the JobManager starts (TL3), and every record is an atomic write.
   */
@@ -446,6 +450,29 @@ object StratumMetrics extends MetricsContainer:
       .description("One group commit of the stratum event outbox, an fsync included (spec 031 R-11)")
       .publishPercentileHistogram()
       .register(metrics.registry)
+
+  private val verificationTimeouts: Counter =
+    Counter
+      .builder(name("verification.timeouts"))
+      .description(
+        "Stratum submits answered busy because their verification passed verification.deadline (spec 031, B-836)"
+      )
+      .register(metrics.registry)
+
+  private val quietResends: Counter =
+    Counter
+      .builder(name("quiet.resends"))
+      .description("Stratum jobs sent again to a session that shared and went quiet (spec 031, B-818, B-830)")
+      .register(metrics.registry)
+
+  /** A submit's verification passed its deadline and the session was answered busy. */
+  def verificationTimedOut(): Unit = verificationTimeouts.increment()
+
+  /** The submits answered busy for a passed verification deadline, for the tests. */
+  def verificationTimeoutCount: Double = verificationTimeouts.count()
+
+  /** A quiet session was sent its latest job again. */
+  def quietResent(): Unit = quietResends.increment()
 
   private val eventGaps: Counter =
     Counter

@@ -97,6 +97,8 @@ final class Session(
   private var pendingLogin: Option[JValue] = None
   // a submit whose answer waits for its judgement: its job's key, and the difficulty the job was sent with
   private var pendingSubmit: Option[(ByteString, BigInt, Job)] = None
+  // the request id of that submit, for the answer a verification deadline gives (B-836)
+  private var pendingSubmitId: JValue = JNothing
   // the job pushes that came while a submit waited for its judgement, sent right after its answer (B-818)
   private val held = mutable.ArrayBuffer.empty[Effect]
   // the quiet re-send (B-818): whether the login has sent a share, when it last sent one or was last sent work, and
@@ -338,6 +340,21 @@ final class Session(
     held.clear()
     if isClosed then Vector.empty else release
 
+  /** The pending submit's verification passed its deadline (B-836): it is answered busy, as a submit the verification
+    * queue refuses is, so the miner retries and the session reads its next request again. The busy is the node's, not
+    * the miner's, so the abuse policy does not count it. The pushes held for the answer go out after it, as they do
+    * after a judgement. Nothing where no submit waits.
+    */
+  def onSubmitTimedOut(): Vector[Effect] =
+    if pendingSubmit.isEmpty then Vector.empty
+    else
+      // no validator counted this share, so the session does, as it counts a busy of its own
+      val answered = onSubmitted(pendingSubmitId, Right(SubmitOutcome.Busy)).map {
+        case scored: Scored => scored.copy(counted = false)
+        case other          => other
+      }
+      if answered.isEmpty then answered else Judged(SubmitOutcome.Busy) +: answered
+
   /** The judgement of the submit `id`. */
   def onSubmitted(id: JValue, outcome: Either[Throwable, SubmitOutcome]): Vector[Effect] =
     val pending = pendingSubmit
@@ -508,6 +525,7 @@ final class Session(
       case Some((sent, Some(nonce))) =>
         if throttledNow then lastVerifiedAt = Some(nanoTime())
         pendingSubmit = Some((key, sent.shareDifficulty, sent.job))
+        pendingSubmitId = id
         marked.update(key, marked.getOrElse(key, 0) + 1)
         Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareDifficulty))
 

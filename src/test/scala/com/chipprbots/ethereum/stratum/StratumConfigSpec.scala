@@ -267,6 +267,18 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     StratumConfig.from(fukuii("fukuii.mining.stratum.quiet-resend = 30s")).map(_.quietResend) shouldBe Right(30.seconds)
   }
 
+  it should "give a share's verification a 30s deadline by default, within 1s and idle-timeout (B-836)" taggedAs UnitTest in {
+    StratumConfig.Defaults.verification.deadline shouldBe 30.seconds
+    StratumConfig.from(fukuii("fukuii.mining.stratum.verification.deadline = 5s")).map(_.verification.deadline) shouldBe
+      Right(5.seconds)
+    Seq("500ms", "0s", "120s", "3m").foreach { bad =>
+      StratumConfig
+        .from(fukuii(s"fukuii.mining.stratum.verification.deadline = $bad"))
+        .left
+        .getOrElse("") should include("verification.deadline must be at least 1s and below idle-timeout")
+    }
+  }
+
   it should "bound every numeric key, refuse port 0, and keep first-request-timeout within idle-timeout" taggedAs UnitTest in {
     Seq(
       "max-line-bytes = 65537" -> "max-line-bytes must be within 256 and 65536",

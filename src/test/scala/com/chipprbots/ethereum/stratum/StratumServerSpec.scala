@@ -87,7 +87,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       val events: RecordingSink = new RecordingSink,
       val shuttingDown: java.util.concurrent.atomic.AtomicBoolean =
         new java.util.concurrent.atomic.AtomicBoolean(false),
-      quietResend: FiniteDuration = Duration.Zero
+      quietResend: FiniteDuration = Duration.Zero,
+      verifyDeadline: FiniteDuration = StratumConnection.VerifyDeadline
   ):
     val deps: Deps = StratumConnection.Deps(
       Session.Settings(
@@ -113,7 +114,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       ,
       events = events,
       shuttingDown = () => shuttingDown.get(),
-      quietResend = quietResend
+      quietResend = quietResend,
+      verifyDeadline = verifyDeadline
     )
     private val queues: (BoundedSourceQueue[ByteString], SinkQueueWithCancel[ByteString]) =
       Source
@@ -343,6 +345,74 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     work(c.next()).head shouldBe hex(next.sealHash)
     judged.success(SubmitOutcome.Share)
     c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+  }
+
+  it should "answer busy and write the held job where a verification passes its deadline, and ignore its late result (B-836)" taggedAs UnitTest in {
+    val judged = Promise[SubmitOutcome]()
+    val asked = Promise[Unit]()
+    val c = new Connection(
+      submit = { (_, _, _, _, _) =>
+        asked.trySuccess(())
+        judged.future
+      },
+      verifyDeadline = 5.seconds
+    )
+    val timeouts = StratumMetrics.verificationTimeoutCount
+    val first = job(login)
+    val watch = c.loginWith(first)
+    c.next()
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    asked.future.futureValue
+    val next = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(next)
+    // the verification never ends: past the deadline the miner is answered busy, then sent the held job
+    manualTime.timePasses(5.seconds)
+    val busy = c.next()
+    busy \ "id" shouldBe JInt(5)
+    (busy \ "error") should not be JNull
+    work(c.next()).head shouldBe hex(next.sealHash)
+    StratumMetrics.verificationTimeoutCount shouldBe timeouts + 1
+    // the result that comes late writes nothing: the next line is the next job's
+    judged.success(SubmitOutcome.Share)
+    val after = job(login, generation = 3L, extra = 2)
+    watch ! JobManager.JobIssued(after)
+    work(c.next()).head shouldBe hex(after.sealHash)
+  }
+
+  it should "read the next request after a verification's deadline, and not mistake the late result for its answer (B-836)" taggedAs UnitTest in {
+    val first = Promise[SubmitOutcome]()
+    val askedSecond = Promise[Unit]()
+    val asked = new java.util.concurrent.atomic.AtomicInteger(0)
+    val c = new Connection(
+      submit = { (_, _, _, _, _) =>
+        if asked.incrementAndGet() == 1 then first.future
+        else
+          askedSecond.trySuccess(())
+          Promise[SubmitOutcome]().future
+      },
+      verifyDeadline = 5.seconds
+    )
+    val j = job(login)
+    c.loginWith(j)
+    c.next()
+    def submitWork() = c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(
+        j.sealHash
+      )}","${hex(MixDigest)}"]}""")
+    submitWork()
+    manualTime.timePasses(5.seconds)
+    (c.next() \ "error") should not be JNull
+    // a second submit waits; the first's late result must not answer it
+    c.send(s"""{"id":6,"method":"eth_submitWork","params":["0x0000000000000002","${hex(j.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    askedSecond.future.futureValue
+    first.success(SubmitOutcome.Share)
+    manualTime.timePasses(5.seconds)
+    val second = c.next()
+    second \ "id" shouldBe JInt(6)
+    (second \ "error") should not be JNull
   }
 
   it should "send a quiet login's job again once, and only to a login that has shared (B-818)" taggedAs UnitTest in {

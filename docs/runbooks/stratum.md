@@ -125,6 +125,11 @@ Verification runs on its own threads, apart from import and sync.
   keep up with, and give the page cache room. `dag-dir` must not be the miner's `ethash-dir`.
 - `verification.threads` (default 2) and `verification.queue` (default 4096). Work submitted while `queue` checks wait
   is answered busy (error 26). A busy answer throttles a session and never strikes its address.
+- `verification.deadline` (default 30s, at least 1s and below `idle-timeout`): how long one share's verification may
+  take. Past it the session is answered busy (error 26) and reads its next request, the node logs a WARN with the
+  session id, and `app_stratum_verification_timeouts_total` counts it; a result that comes later is dropped. A count
+  above zero means a verification thread is wedged or a light-cache build is very slow: look at
+  `app_stratum_verify_seconds` and a thread dump.
 - Raise `threads` before raising `queue`: a deep queue only delays the answer.
 
 ### Solo coinbases

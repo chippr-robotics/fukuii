@@ -74,13 +74,17 @@ final case class StratumDifficulty(
   * @param siblingRearm
   *   the sibling safety valve (`verification.sibling-rearm`): where the chain has not moved past a parent this long
   *   after a block on it was handed to import, the next verified block on the parent is handed over too
+  * @param deadline
+  *   how long a submit's verification may take (`verification.deadline`, B-836) before its session is answered busy
+  *   and reads its next request; 1s up to below idle-timeout
   */
 final case class StratumVerification(
     mode: VerificationMode = VerificationMode.Light,
     dagDir: Option[String] = None,
     dagLookahead: Long = 1000L,
     dagRetryBackoff: FiniteDuration = 1.minute,
-    siblingRearm: FiniteDuration = 15.seconds
+    siblingRearm: FiniteDuration = 15.seconds,
+    deadline: FiniteDuration = 30.seconds
 ):
   /** The full-DAG directory, absolute: `dag-dir`, or `<datadir>/pool-dag`. Left where it is the miner's `ethash-dir`,
     * whose `EthashDAGManager` deletes the DAG files there that it does not use (B-784).
@@ -258,6 +262,7 @@ object StratumConfig:
         dagLookahead <- read(block, "verification.dag-lookahead", d.verification.dagLookahead)(_.getLong(_))
         dagBackoff <- read(block, "verification.dag-retry-backoff", d.verification.dagRetryBackoff)(duration)
         siblingRearm <- read(block, "verification.sibling-rearm", d.verification.siblingRearm)(duration)
+        deadline <- read(block, "verification.deadline", d.verification.deadline)(duration)
         coinbases <- read(block, "solo.max-coinbases", d.soloMaxCoinbases)(_.getInt(_))
         malformed <- read(block, "abuse.malformed-limit", d.malformedLimit)(_.getInt(_))
         invalidShares <- read(block, "abuse.invalid-share-limit", d.invalidShareLimit)(_.getInt(_))
@@ -290,7 +295,7 @@ object StratumConfig:
           coinbases,
           malformed,
           invalidShares,
-          StratumVerification(mode, dagDir, dagLookahead, dagBackoff, siblingRearm),
+          StratumVerification(mode, dagDir, dagLookahead, dagBackoff, siblingRearm, deadline),
           abuse,
           statsRetention,
           perLogin,
@@ -314,6 +319,8 @@ object StratumConfig:
       (c.idleTimeout >= 1.second && c.idleTimeout <= 1.hour) -> s"$Prefix.idle-timeout must be within 1s and 1h",
       (c.quietResend == Duration.Zero || (c.quietResend >= 1.second && c.quietResend < c.idleTimeout)) ->
         s"$Prefix.quiet-resend must be 0 (off) or at least 1s and below idle-timeout (${c.idleTimeout})",
+      (c.verification.deadline >= 1.second && c.verification.deadline < c.idleTimeout) ->
+        s"$Prefix.verification.deadline must be at least 1s and below idle-timeout (${c.idleTimeout})",
       (c.firstRequestTimeout >= 1.second && c.firstRequestTimeout <= c.idleTimeout) ->
         s"$Prefix.first-request-timeout must be at least 1s and not exceed idle-timeout (${c.idleTimeout})",
       (c.maxLineBytes >= MinLineBytes && c.maxLineBytes <= MaxLineBytes) ->

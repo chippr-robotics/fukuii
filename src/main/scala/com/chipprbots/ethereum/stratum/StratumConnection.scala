@@ -85,6 +85,9 @@ object StratumConnection:
     *   the opt-in per-login series (`metrics.per-login`)
     * @param events
     *   the mining events (S7): the outbox, or nowhere
+    * @param verifyDeadline
+    *   how long a submit's verification may take (`verification.deadline`) before the session is answered busy and
+    *   reads its next request, whatever the verification does later
     * @param shuttingDown
     *   whether the server is stopping: a session that ends then is closed for `shutdown`
     * @param draining
@@ -102,6 +105,7 @@ object StratumConnection:
       perLogin: PerLoginMetrics = PerLoginMetrics.Off,
       loginWait: FiniteDuration = LoginWait,
       pushHold: FiniteDuration = PushHold,
+      verifyDeadline: FiniteDuration = VerifyDeadline,
       // off here, for the tests; the node passes stratum's quiet-resend (15s by default)
       quietResend: FiniteDuration = scala.concurrent.duration.Duration.Zero,
       maxOutbound: Int = MaxOutbound,
@@ -133,6 +137,12 @@ object StratumConnection:
     * left without the head's work for longer.
     */
   val PushHold: FiniteDuration = scala.concurrent.duration.Duration(2, "seconds")
+
+  /** `verification.deadline`'s default: how long a submit's verification may take before the session is answered busy
+    * (B-836). Far above a share's verification (milliseconds), and above a light-cache build at an epoch boundary, so
+    * only a wedged verification thread reaches it.
+    */
+  val VerifyDeadline: FiniteDuration = scala.concurrent.duration.Duration(30, "seconds")
 
   /** The lines a connection may have waiting to be written; one more closes it (a miner that does not read). The stage
     * reads no request while this many wait, so only pushes can pass it.
@@ -211,24 +221,36 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       private def debug(message: => String): Unit =
         if log.isDebugEnabled then log.debug(s"stratum $id: ${StratumConnection.sanitize(message)}")
 
+      // the submit whose verification is awaited: a result of any other (one that passed its deadline) is late
+      private var submitSeq = 0L
+      private var awaitedSeq = -1L
+
       // the job travels with its own submit's answer: block.found names the job that was sealed, whatever else is sent
-      private val submitted = getAsyncCallback[(JValue, Job, Try[Judgement])] { case (requestId, sealedJob, result) =>
-        // no stack trace: a miner's submits reach this, and one line is enough to find the cause
-        result.failed.foreach(e =>
-          log.warn(
-            s"Stratum session $id: a submit failed: ${e.getClass.getSimpleName}: " +
-              StratumConnection.sanitize(String.valueOf(e.getMessage).take(StratumConnection.LoggedLineChars))
+      private val submitted = getAsyncCallback[(Long, JValue, Job, Try[Judgement])] {
+        case (seq, requestId, sealedJob, result) =>
+          val late = seq != awaitedSeq
+          // no stack trace: a miner's submits reach this, and one line is enough to find the cause
+          result.failed.foreach(e =>
+            log.warn(
+              s"Stratum session $id: a submit failed${if late then " after its deadline" else ""}: " +
+                s"${e.getClass.getSimpleName}: " +
+                StratumConnection.sanitize(String.valueOf(e.getMessage).take(StratumConnection.LoggedLineChars))
+            )
           )
-        )
-        perform(session.onSubmitted(requestId, result.toEither.map(_.outcome)))
-        // the pushes it held went out after its answer
-        cancelTimer(HoldTimer)
-        // after its share.accepted; the event is the stage's, never the validator's
-        for
-          judgement <- result.toOption
-          header <- judgement.block
-          login <- eventLogin
-        do deps.events.found(id, login, sealedJob, header)
+          // a late result was answered busy already: it answers nothing now, and the session may be waiting for
+          // another submit. The block it found, if any, was handed to import, and is still told of.
+          if !late then
+            awaitedSeq = -1L
+            cancelTimer(VerifyTimer)
+            perform(session.onSubmitted(requestId, result.toEither.map(_.outcome)))
+            // the pushes it held went out after its answer
+            cancelTimer(HoldTimer)
+          // after its share.accepted; the event is the stage's, never the validator's
+          for
+            judgement <- result.toOption
+            header <- judgement.block
+            login <- eventLogin
+          do deps.events.found(id, login, sealedJob, header)
       }
 
       // a ban (by the policy or the operator) that covers this connection closes it, once the replies already queued
@@ -304,6 +326,16 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       override protected def onTimer(timerKey: Any): Unit =
         if timerKey == LoginTimer then perform(session.onLoginWaitOver())
         else if timerKey == HoldTimer then perform(session.onHoldOver())
+        else if timerKey == VerifyTimer then
+          if awaitedSeq >= 0 then
+            awaitedSeq = -1L
+            log.warn(
+              s"Stratum session $id: a submit's verification passed its deadline of ${deps.verifyDeadline}; " +
+                "answered busy"
+            )
+            StratumMetrics.verificationTimedOut()
+            perform(session.onSubmitTimedOut())
+            cancelTimer(HoldTimer)
         else if timerKey == QuietTimer then
           val resent = session.onQuietCheck(deps.quietResend)
           if resent.nonEmpty then
@@ -351,9 +383,14 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           case Session.Unwatch(_) => unwatch()
           case Session.AwaitLogin => scheduleOnce(LoginTimer, deps.loginWait)
           case Session.Submit(requestId, job, nonce, mix, difficulty) =>
+            submitSeq += 1
+            val seq = submitSeq
+            awaitedSeq = seq
+            // a verification that never ends must not leave the session unanswered and unread (B-836)
+            scheduleOnce(VerifyTimer, deps.verifyDeadline)
             deps
               .submit(job, nonce, mix, difficulty, session.selectedDialect.getOrElse(Dialect.EthProxy))
-              .onComplete(result => submitted.invoke((requestId, job, result)))(using ExecutionContext.parasitic)
+              .onComplete(result => submitted.invoke((seq, requestId, job, result)))(using ExecutionContext.parasitic)
           case Session.Judged(outcome) =>
             deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))
           case Session.Scored(outcome, difficulty, counted, job) =>
@@ -471,5 +508,6 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
   private val LoginTimer = "login-wait"
   private val IdleTimer = "idle"
   private val HoldTimer = "push-hold"
+  private val VerifyTimer = "verify-deadline"
   private val QuietTimer = "quiet-resend"
   private val FirstRequestTimer = "first-request"

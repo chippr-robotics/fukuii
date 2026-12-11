@@ -38,6 +38,7 @@ fukuii.mining.stratum {
     mode = "light"                   # "light" | "full-dag" (R-04); "full" is read as "full-dag"; metric label full_dag
     threads = 2                      # dedicated budget; never the import/sync pools
     queue = 4096                     # overflow → error 26 busy
+    deadline = 30s                   # B-836: one share's verification; past it the session is answered busy (26). 1s to below idle-timeout
     sibling-rearm = 15s              # S5 (S4's constant made a key): 1s to 10m; see the one-block-per-parent rule
   }
 
