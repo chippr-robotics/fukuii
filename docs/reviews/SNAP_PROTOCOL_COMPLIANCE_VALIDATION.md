@@ -4,7 +4,7 @@
 # SNAP Protocol Compliance Validation
 
 **Date:** 2025-12-04 (Updated: 2025-12-12)  
-**Reference Spec:** https://github.com/ethereum/devp2p/blob/master/caps/snap.md  
+**Reference Spec:** https://github.com/ethereum/network-specs/blob/master/execution/snap.md  
 **Review Scope:** fukuii SNAP/1 protocol implementation
 
 ## Executive Summary
@@ -459,7 +459,7 @@ The implementation provides a solid foundation for SNAP sync functionality.
 
 ## References
 
-- SNAP Protocol Spec: https://github.com/ethereum/devp2p/blob/master/caps/snap.md
+- SNAP Protocol Spec: https://github.com/ethereum/network-specs/blob/master/execution/snap.md
 - Implementation Files:
   - `src/main/scala/com/chipprbots/ethereum/network/p2p/messages/SNAP.scala`
   - `src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/SNAPSyncController.scala`

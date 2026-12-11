@@ -20,7 +20,7 @@ import com.chipprbots.ethereum.rlp.RLPImplicits.given
 import com.chipprbots.ethereum.rlp.RLPList
 
 /** RLP codecs for discv5 [[Payload]] types per
-  * https://github.com/ethereum/devp2p/blob/master/discv5/discv5-wire.md#protocol-messages.
+  * https://github.com/ethereum/network-specs/blob/master/discovery/discv5/discv5-wire.md#protocol-messages.
   *
   * The wire form is `messageType (1 byte) || RLP-encoded fields`. The `messageType` discriminator is one of: 0x01 PING,
   * 0x02 PONG, 0x03 FINDNODE, 0x04 NODES, 0x05 TALKREQ, 0x06 TALKRESP

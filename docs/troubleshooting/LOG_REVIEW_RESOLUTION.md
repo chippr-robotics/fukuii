@@ -149,7 +149,7 @@ RLPValue(types.toArray)  // Not RLPList
 - [Block Sync Guide](BLOCK_SYNC_TROUBLESHOOTING.md)
 - [SNAP Sync State Storage Review](../architecture/SNAP_SYNC_STATE_STORAGE_REVIEW.md)
 - [Known Issues](../runbooks/known-issues.md)
-- [devp2p Specification](https://github.com/ethereum/devp2p)
+- [devp2p Specification](https://github.com/ethereum/network-specs)
 
 ---
 
