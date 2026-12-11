@@ -85,7 +85,9 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       val extranonces: ExtranonceAllocator = new ExtranonceAllocator(2),
       judge: Option[(Job, ByteString, Option[ByteString], BigInt, Dialect) => Future[Judgement]] = None,
       val events: RecordingSink = new RecordingSink,
-      val shuttingDown: java.util.concurrent.atomic.AtomicBoolean = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val shuttingDown: java.util.concurrent.atomic.AtomicBoolean =
+        new java.util.concurrent.atomic.AtomicBoolean(false),
+      quietResend: FiniteDuration = Duration.Zero
   ):
     val deps: Deps = StratumConnection.Deps(
       Session.Settings(
@@ -110,7 +112,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
         StratumMetrics.sessionAuthorized(dialect, "solo", delta)
       ,
       events = events,
-      shuttingDown = () => shuttingDown.get()
+      shuttingDown = () => shuttingDown.get(),
+      quietResend = quietResend
     )
     private val queues: (BoundedSourceQueue[ByteString], SinkQueueWithCancel[ByteString]) =
       Source
@@ -299,6 +302,93 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     judged.success(SubmitOutcome.Block)
     c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
     work(c.next()).head shouldBe hex(next.sealHash)
+  }
+
+  it should "release held jobs after a failed judgement's answer (B-818)" taggedAs UnitTest in {
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => 0L)
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    session.onLine(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    session.onJob(job(login, generation = 2L, extra = 1))
+    session.holding shouldBe true
+    val effects = session.onSubmitted(JInt(5), Left(new RuntimeException("verification failed")))
+    effects.collect {
+      case Session.Reply(line)   => (parse(line) \ "id", (parse(line) \ "error") != JNull)
+      case Session.Push(line, _) => (parse(line) \ "id", false)
+    } shouldBe Vector((JInt(5), true), (JInt(0), false))
+    session.holding shouldBe false
+  }
+
+  it should "write held jobs after the push hold where the judgement is slower (B-818)" taggedAs UnitTest in {
+    val judged = Promise[SubmitOutcome]()
+    val asked = Promise[Unit]()
+    val c = new Connection(submit = (_, _, _, _, _) =>
+      asked.trySuccess(())
+      judged.future
+    )
+    val first = job(login)
+    val watch = c.loginWith(first)
+    c.next()
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    asked.future.futureValue
+    val next = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(next)
+    // the judgement is stuck: the miner gets the head's work once the hold is over, then the answer when it comes
+    manualTime.timePasses(StratumConnection.PushHold)
+    work(c.next()).head shouldBe hex(next.sealHash)
+    judged.success(SubmitOutcome.Share)
+    c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+  }
+
+  it should "send a quiet login's job again once, and only to a login that has shared (B-818)" taggedAs UnitTest in {
+    var now = 0L
+    val second = 1000000000L
+    val quiet = 15.seconds
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => now)
+    def resent(effects: Vector[Session.Effect]) = effects.collect { case Session.Push(line, _) =>
+      work(parse(line)).head
+    }
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    // never shared: a login without hardware is sent nothing
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    session.onLine(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    session.onSubmitted(JInt(5), Right(SubmitOutcome.Share))
+    now += 14 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    now += 2 * second
+    resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(first.sealHash))
+    // once: a miner that is gone is not sent the job every check
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    // a new job starts it again
+    val next = job(login, generation = 2L, extra = 1)
+    session.onJob(next)
+    now += 16 * second
+    resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(next.sealHash))
+  }
+
+  it should "write a quiet session's job again on the connection's quiet check (B-818)" taggedAs UnitTest in {
+    val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share), quietResend = 3.seconds)
+    val first = job(login)
+    c.loginWith(first)
+    work(c.next()).head shouldBe hex(first.sealHash)
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+    c.clock.addAndGet(4000000000L)
+    manualTime.timePasses(1.second)
+    work(c.next()).head shouldBe hex(first.sealHash)
   }
 
   it should "map each outcome to its answer, and call work for a seal hash never sent stale" taggedAs UnitTest in {

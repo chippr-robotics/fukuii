@@ -305,6 +305,27 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
     nonceOf(submit(subscribed, after, newValue ++ miner2)) shouldBe Some(newValue ++ miner2)
   }
 
+  "A job that comes while a submit is judged" should "follow the submit's answer, set_difficulty before notify (B-818)" taggedAs UnitTest in {
+    val session = es1Session(new ExtranonceAllocator(2))
+    subscribe(session)
+    authorize(session, login)
+    val before = job(login)
+    session.onJob(before)
+    val submitted = submit(session, before, session.heldExtranonce.get ++ ByteString(Array[Byte](1, 2, 3, 4, 5, 6)))
+    submitted.collect { case s: Session.Submit => s } should have size 1
+    // held until the answer; a set_difficulty, where the difficulty changed, goes before its notify
+    val after = job(login, counter = 2L, extra = 2)
+    session.onJob(after).collect { case p: Session.Push => p } shouldBe empty
+    val methods = lines(session.onSubmitted(JInt(4), Right(SubmitOutcome.Block))).map { line =>
+      (line \ "method") match
+        case JString(m) => m
+        case _          => "answer"
+    }
+    methods.head shouldBe "answer"
+    methods.last shouldBe "mining.notify"
+    methods.indexOf("mining.notify") should be > 0
+  }
+
   "A submit before the subscribe or the authorize" should "be refused by the state guard, never verified" taggedAs UnitTest in {
     val unsubscribed = es1Session(new ExtranonceAllocator(2))
     val subscribedOnly = es1Session(new ExtranonceAllocator(2))
