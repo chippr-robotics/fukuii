@@ -162,6 +162,28 @@ object SyncProtocol:
     */
   final case class CalibrateChainWeightFromPeer(peerTD: BigInt, peerMaxBlock: BigInt) extends SyncProtocolMsg
 
+  /** The fence's pause (spec 023 S5b-1, contracts/admin-api.md §fence): the controller stops every sync it runs and
+    * every worker beside it, and answers [[Paused]] once nothing it started imports or writes: the import under way has
+    * ended (the import lock), each stopped child has terminated, and the writes they ran off their threads have
+    * returned. A pause asked during work that cannot be stopped part-way (a checkpoint import, a clear of the state,
+    * the check before SNAP, a recovery scan) is held until that work ends, and answered then. A controller that is
+    * paused answers at once. Until [[Resume]], nothing is imported, and `GetStatus` is still answered.
+    */
+  final case class Pause(replyTo: org.apache.pekko.actor.typed.ActorRef[Paused.type]) extends SyncProtocolMsg
+
+  /** The answer to [[Pause]]: nothing the controller started imports or writes any more. */
+  case object Paused
+
+  /** The unfence's resume (spec 023 S5b-1): a paused controller starts again from idle, through the start path, without
+    * the operator's one-shot overrides of the process's first start (`fukuii.snap.clearDoneOnStart`, the checkpoint
+    * import); one never started (a fenced start) starts as at `Start`. Answered with [[Resumed]] once the start has
+    * begun; a controller that is not paused answers at once.
+    */
+  final case class Resume(replyTo: org.apache.pekko.actor.typed.ActorRef[Resumed.type]) extends SyncProtocolMsg
+
+  /** The answer to [[Resume]]. */
+  case object Resumed
+
   sealed trait Status:
     def syncing: Boolean = this match
       case Status.Syncing(_, _, _) => true
