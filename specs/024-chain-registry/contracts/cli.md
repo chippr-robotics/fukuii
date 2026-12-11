@@ -47,7 +47,12 @@ Exit: `0` registry loaded; `1` at least one entry failed to load; `2` usage erro
 Runs the full loader (every check in `errors.md` except the datadir ones) without starting a node and reports **every**
 error, not the first. `<dir>` overrides `custom-chains-dir` for this run. `--datadir <path>` additionally opens that
 datadir **read-only** and runs the DC-6 compatibility check for the selected chain (`fukuii.blockchains.network`, or
-`--chain` once 023 lands); it never writes the record.
+`--chain` once 023 lands); it never writes the record. The database is `<path>/rocksdb`, opened with RocksDB's
+read-only open (no `LOCK`, no `LOG`, nothing created or repaired), so it works while a node has the datadir open; it
+reads AppState and the headers only, and applies the check a node start applies. The registry is validated first: when
+any entry is invalid the exit is `1` and the datadir is not opened (the output says so). Outcomes: no record yet,
+compatible, compatible and the record would be updated on the next start (nothing is written), refused. A path with no
+database (absent, or a directory without one) or one that cannot be read is refused too, with a message.
 
 ```
 $ fukuii chains validate /etc/fukuii/chains
@@ -65,10 +70,13 @@ ERROR sepolia      /etc/fukuii/chains/sepolia-chain.conf
 ```
 
 `--json` prints `{ "entries": [ { "chainKey", "source", "ok", "errors": [ { "name", "message", "path"? } ] } ],
-"registryErrors": [...], "ok": boolean }`.
+"registryErrors": [...], "ok": boolean, "datadir"?: { "path", "chainKey" (nullable), "outcome", "ok", "errors":
+[ { "name", "message" } ] } }`, `datadir` present only with `--datadir`; `outcome` is one of `compatible`, `no-record`,
+`will-update`, `refused`, `no-database`, `unreadable`, `skipped`; top-level `ok` includes the datadir's.
 
 Exit: `0` every entry valid (and, with `--datadir`, compatible); `1` at least one validation error; `3` datadir
-incompatibility only (every entry valid, `--datadir` check refused); `2` usage error or `<dir>` not a directory.
+check refused (every entry valid; incompatible, no database at the path, or unreadable); `2` usage error or `<dir>` not
+a directory.
 
 ## `fukuii --help`
 

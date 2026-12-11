@@ -2,8 +2,11 @@ package com.chipprbots.ethereum.chainspec
 
 import java.io.File
 import java.io.PrintStream
+import java.nio.file.Paths
 
 import cats.syntax.all.*
+
+import scala.util.Try
 
 import com.monovore.decline.Command
 import com.monovore.decline.Opts
@@ -17,17 +20,18 @@ import io.circe.Json
   * diagnostics to stderr.
   *
   * Exit codes: 0 the registry loads; 1 at least one entry or setting is refused; 2 a usage error, or a `validate`
-  * directory that is not one. 3 is reserved for the datadir check (`--datadir`, slice 5).
+  * directory that is not one; 3 the `--datadir` check refused (every entry valid), see [[datadirCheck]].
   */
 object ChainsCli:
 
   val Ok = 0
   val Refused = 1
   val Usage = 2
+  val DatadirRefused = 3
 
   private enum Action:
     case List(json: Boolean, verbose: Boolean)
-    case Validate(dir: Option[String], json: Boolean)
+    case Validate(dir: Option[String], json: Boolean, datadir: Option[String])
 
   private val jsonOpt = Opts.flag("json", "Print JSON instead of a table.").orFalse
 
@@ -38,7 +42,17 @@ object ChainsCli:
 
   private val validateCommand =
     Command("validate", "Validate every entry and report every error, not only the first.")(
-      (Opts.argument[String]("dir").orNone, jsonOpt).mapN(Action.Validate.apply)
+      (
+        Opts.argument[String]("dir").orNone,
+        jsonOpt,
+        Opts
+          .option[String](
+            "datadir",
+            "Also open this datadir read-only and check it against the selected chain (fukuii.blockchains.network); " +
+              "never writes."
+          )
+          .orNone
+      ).mapN(Action.Validate.apply)
     )
 
   private val rootCommand = Command("chains", "Inspect and validate the chain registry (spec 024).")(
@@ -63,7 +77,7 @@ object ChainsCli:
         report.warnings.foreach(w => err.println(s"WARN  $w"))
         report.errors.foreach(e => err.println(e.render))
         if report.errors.isEmpty then Ok else Refused
-      case Right(Action.Validate(dir, json)) =>
+      case Right(Action.Validate(dir, json, datadir)) =>
         dir match
           case Some(d) if !isDirectory(d) =>
             err.println(s"'$d' is not a directory")
@@ -73,9 +87,99 @@ object ChainsCli:
               case Some(d) => blockchains.withValue(ChainRegistry.CustomChainsDirKey, ConfigValueFactory.fromAnyRef(d))
               case None    => blockchains
             val report = ChainRegistry.report(config)
-            if json then out.println(validateJson(report).spaces2) else out.print(validateText(report))
+            // An invalid registry ends it at 1: the chain the datadir would be checked against may be one of the invalid
+            // entries, and a datadir verdict from a registry that does not load would mislead. The datadir is not opened.
+            val check = datadir.map(d => DatadirCheck.of(d, report, config, ran = report.errors.isEmpty))
+            if json then out.println(validateJson(report, check).spaces2)
+            else out.print(validateText(report) + check.fold("")(datadirText))
             report.warnings.foreach(w => err.println(s"WARN  $w"))
-            if report.errors.isEmpty then Ok else Refused
+            if report.errors.nonEmpty then Refused
+            else if check.exists(!_.ok) then DatadirRefused
+            else Ok
+
+  // ---- the datadir check ---------------------------------------------------------------------------------------------
+
+  /** What `validate --datadir` found: the outcome, one line, and the errors a refusal carries. */
+  final private[chainspec] case class DatadirCheck(
+      path: String,
+      chainKey: Option[String],
+      outcome: String,
+      ok: Boolean,
+      detail: String,
+      errors: Seq[(String, String)]
+  )
+
+  private[chainspec] object DatadirCheck:
+
+    private def refused(path: String, key: Option[String], outcome: String, name: String, message: String) =
+      DatadirCheck(path, key, outcome, ok = false, message, Seq(name -> message))
+
+    /** Runs the check, read-only, for the chain `fukuii.blockchains.network` selects; `ran = false` (the registry is
+      * invalid) skips it.
+      */
+    def of(path: String, report: ChainRegistry.Report, blockchains: TypesafeConfig, ran: Boolean): DatadirCheck =
+      val chainKey = Try(blockchains.getString("network")).toOption
+      if !ran then DatadirCheck(path, chainKey, "skipped", ok = false, "not checked: the registry has errors", Nil)
+      else
+        val selected = for
+          key <- chainKey.toRight(("NoChainSelected", "fukuii.blockchains.network is not set"))
+          spec <- report.entries
+            .collectFirst { case ChainRegistry.EntryReport(`key`, _, Right(spec), _) => spec }
+            .toRight(("UnknownChainKey", s"'$key' is not a chain in the registry"))
+        yield key -> spec
+        selected match
+          case Left((name, message)) => refused(path, chainKey, "refused", name, message)
+          case Right((key, spec)) =>
+            DatadirCompatibility.readOnly(Paths.get(path), key, spec.blockchainConfig) match
+              case DatadirCompatibility.ReadOnlyResult.NoDatabase(dir) =>
+                refused(path, Some(key), "no-database", "DatadirNotFound", s"there is no RocksDB database at $dir")
+              case DatadirCompatibility.ReadOnlyResult.Unreadable(message) =>
+                refused(path, Some(key), "unreadable", "DatadirUnreadable", message)
+              case DatadirCompatibility.ReadOnlyResult.Checked(None, _) =>
+                DatadirCheck(
+                  path,
+                  Some(key),
+                  "no-record",
+                  ok = true,
+                  s"no record yet: the datadir has none, so the next start of '$key' passes and records it",
+                  Nil
+                )
+              case DatadirCompatibility.ReadOnlyResult.Checked(Some(_), Right(None)) =>
+                DatadirCheck(path, Some(key), "compatible", ok = true, s"compatible with '$key'", Nil)
+              case DatadirCompatibility.ReadOnlyResult.Checked(Some(_), Right(Some(_))) =>
+                DatadirCheck(
+                  path,
+                  Some(key),
+                  "will-update",
+                  ok = true,
+                  s"compatible with '$key': a fork moved ahead of the head, so the record would be updated on the next " +
+                    "start (nothing was written)",
+                  Nil
+                )
+              case DatadirCompatibility.ReadOnlyResult.Checked(Some(_), Left(errors)) =>
+                DatadirCheck(
+                  path,
+                  Some(key),
+                  "refused",
+                  ok = false,
+                  s"refused for '$key'",
+                  errors.toList.map(e => e.name -> e.message)
+                )
+
+  private def datadirText(c: DatadirCheck): String =
+    val status = if c.ok then "OK   " else "ERROR"
+    s"$status datadir ${c.path}: ${c.detail}\n" + c.errors.map((n, m) => s"      [$n] $m\n").mkString
+
+  private def datadirJson(c: DatadirCheck): Json =
+    Json.obj(
+      "path" -> Json.fromString(c.path),
+      "chainKey" -> c.chainKey.fold(Json.Null)(Json.fromString),
+      "outcome" -> Json.fromString(c.outcome),
+      "ok" -> Json.fromBoolean(c.ok),
+      "errors" -> Json.arr(
+        c.errors.map((n, m) => Json.obj("name" -> Json.fromString(n), "message" -> Json.fromString(m)))*
+      )
+    )
 
   private def isDirectory(path: String): Boolean = new File(path).isDirectory
 
@@ -173,16 +277,18 @@ object ChainsCli:
   private def errorJson(e: ChainSpecError) =
     Json.obj("name" -> Json.fromString(e.name), "message" -> Json.fromString(e.message))
 
-  private[chainspec] def validateJson(report: ChainRegistry.Report): Json =
-    Json.obj(
-      "entries" -> Json.arr(report.entries.map { e =>
-        Json.obj(
-          "chainKey" -> Json.fromString(e.chainKey),
-          "source" -> Json.fromString(sourceText(e)),
-          "ok" -> Json.fromBoolean(e.errors.isEmpty),
-          "errors" -> Json.arr(e.errors.map(errorJson)*)
-        )
-      }*),
-      "registryErrors" -> Json.arr(report.registryErrors.map(errorJson)*),
-      "ok" -> Json.fromBoolean(report.errors.isEmpty)
-    )
+  private[chainspec] def validateJson(report: ChainRegistry.Report, datadir: Option[DatadirCheck] = None): Json =
+    Json
+      .obj(
+        "entries" -> Json.arr(report.entries.map { e =>
+          Json.obj(
+            "chainKey" -> Json.fromString(e.chainKey),
+            "source" -> Json.fromString(sourceText(e)),
+            "ok" -> Json.fromBoolean(e.errors.isEmpty),
+            "errors" -> Json.arr(e.errors.map(errorJson)*)
+          )
+        }*),
+        "registryErrors" -> Json.arr(report.registryErrors.map(errorJson)*),
+        "ok" -> Json.fromBoolean(report.errors.isEmpty && datadir.forall(_.ok))
+      )
+      .deepMerge(datadir.fold(Json.obj())(c => Json.obj("datadir" -> datadirJson(c))))

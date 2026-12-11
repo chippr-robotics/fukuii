@@ -426,9 +426,14 @@ quickstart US3.
 - [x] T061 [US3] Edit `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala` (after 020 PR 5): first
       statement of `start()` (before `loadGenesisData()` at `:60`) runs `DatadirCompatibility.run`; on `Left` log the
       error, close the data source, `sys.exit(3)`; expose `ChainSpec` to `StdNode` via `InstanceConfig.chainSpec`
-- [ ] T062 [US3] **Deferred to B-798** (no read-only RocksDB open exists yet). Extend `src/main/scala/com/chipprbots/ethereum/chainspec/ChainsCli.scala`: `validate --datadir <path>`
-      opens read-only (RocksDB read-only open through the existing `RocksDbDataSource` options) and runs the check;
-      exit 3 on refusal; update `ChainsCliSpec`
+- [x] T062 [US3] (B-798) Extend `src/main/scala/com/chipprbots/ethereum/chainspec/ChainsCli.scala`: `validate --datadir <path>`
+      opens read-only and runs the check; exit 3 on refusal; `ChainsCliDatadirSpec`. **As built:** the new
+      `db/dataSource/RocksDbReadOnly` (RocksDB `openReadOnly`, column families from `listColumnFamilies`, a discarding
+      logger so no `LOG` is created or rotated, no `LOCK`) is opened on `<path>/rocksdb`, the one database holding
+      AppState and headers (the unified layout lives in it too). `DatadirCompatibility.readOnly` reads the head through
+      the same `headOf` as `atStart` and calls `onOpen`; it never commits the rewrite. Registry errors end it at exit 1
+      without opening the datadir; no database, an unreadable one and an incompatible one exit 3. `--json` gains
+      `datadir`.
 - [x] T063 [US3] `sbt compile-all`; `./scripts/fukuii-test only "*Datadir* *ChainsCli* *StdNode* *GenesisDataLoader*"`
       → PASS; manual: quickstart US3 AS-3 on a Mordor datadir (or the harness's); `sbt scalafmtAll`
 - [x] T064 [US3] `vault` review (keys, batch, open order, backfill, mid-SNAP head); `forge`/`beacon` confirm the
@@ -454,7 +459,7 @@ quickstart US3.
 >   `loadGenesisData()` writes the record on a first start and backfills a pre-024 datadir (with a warning). Refusal
 >   is `StdNode.startupRefusal`: exit 1, not 3. The genesis is not compared here; `GenesisDataLoader` refuses that.
 > - **T056** drives `atStart` / `recordIfAbsent` on `EphemDataSource`, not the whole node.
-> - **T062** (`chains validate --datadir`) is deferred to B-798.
+> - **T062** (`chains validate --datadir`) landed in B-798 (above).
 
 **Checkpoint**: every FR-004/FR-005 rejection class has a test that proves the process exits before the datadir is
 created (DC-1/DC-5) or before anything binds (DC-6); `conf/sepolia.conf` carries a one-line reference instead of the
