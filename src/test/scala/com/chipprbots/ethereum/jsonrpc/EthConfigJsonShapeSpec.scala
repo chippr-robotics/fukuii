@@ -70,10 +70,12 @@ class EthConfigJsonShapeSpec extends AnyFlatSpec with Matchers:
     (rendered should not).include("de0b6b3a7640000") // 1e18 "never" sentinel
   }
 
-  "the canonical precompile table" should "name every precompile the EVM runs at Osaka, and no others" in {
+  "the canonical precompile table" should "name every precompile the EVM runs at Osaka, plus ETC Elysium's, and no others" in {
     // Anti-drift ratchet: advertising a precompile we do not implement is a lie, and failing to
-    // advertise one we do implement is how KZG_POINT_EVALUATION went missing.
-    Eip7910PrecompileNames.keySet shouldBe PrecompiledContracts.osakaContracts.keySet
+    // advertise one we do implement is how KZG_POINT_EVALUATION went missing. VERIFY_MLDSA65 (0x13) runs only on an
+    // ETC chain that schedules Elysium, never at Osaka, so it is the one name outside the Osaka set.
+    Eip7910PrecompileNames.keySet shouldBe
+      (PrecompiledContracts.osakaContracts.keySet + PrecompiledContracts.Mldsa65VerifyAddr)
     osakaPrecompiles should have size 18
   }
 
