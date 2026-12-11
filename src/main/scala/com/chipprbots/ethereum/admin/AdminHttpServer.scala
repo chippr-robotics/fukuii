@@ -141,14 +141,40 @@ class AdminHttpServer(
     * the drain bound for this signal. Other fields are ignored.
     */
   private def signalBody(inner: Option[FiniteDuration] => Route): Route =
-    handleExceptions(bodyErrors) {
-      withSizeLimit(AdminHttpServer.MaxBodyBytes) {
-        extractStrictEntity(AdminHttpServer.BodyTimeout) { entity =>
-          AdminHttpServer.parseSignalBody(entity.data.utf8String) match
-            case Left(message) => complete(error(StatusCodes.BadRequest, "invalid_request", message))
-            case Right(bound)  => inner(bound)
+    notFromABrowser {
+      handleExceptions(bodyErrors) {
+        withSizeLimit(AdminHttpServer.MaxBodyBytes) {
+          extractStrictEntity(AdminHttpServer.BodyTimeout) { entity =>
+            AdminHttpServer.parseSignalBody(entity.data.utf8String) match
+              case Left(message) => complete(error(StatusCodes.BadRequest, "invalid_request", message))
+              case Right(bound)  => inner(bound)
+          }
         }
       }
+    }
+
+  /** A lifecycle signal is refused when a browser could have sent it: a web page open on the node's host can POST to
+    * `127.0.0.1:8560` without a CORS preflight (a "simple" request), and DNS rebinding reaches it under another name. A
+    * browser sends `Origin` on every POST, so a request that carries one is refused (`403 cross_origin`); a body that
+    * is not empty must say `application/json` (`415 unsupported_media_type`), which a simple request cannot.
+    */
+  private def notFromABrowser(inner: Route): Route =
+    optionalHeaderValueByName("Origin") {
+      case Some(_) =>
+        complete(error(StatusCodes.Forbidden, "cross_origin", "a lifecycle signal is not taken from a browser origin"))
+      case None =>
+        extractRequestEntity { entity =>
+          val empty = entity.isKnownEmpty || entity.contentLengthOption.contains(0L)
+          if empty || entity.contentType.mediaType == MediaTypes.`application/json` then inner
+          else
+            complete(
+              error(
+                StatusCodes.UnsupportedMediaType,
+                "unsupported_media_type",
+                "a lifecycle signal's body is application/json"
+              )
+            )
+        }
     }
 
   private def startStop(drainBound: FiniteDuration): Unit =

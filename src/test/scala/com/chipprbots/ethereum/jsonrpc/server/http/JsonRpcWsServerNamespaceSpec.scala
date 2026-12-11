@@ -23,10 +23,10 @@ import com.chipprbots.ethereum.admin.LifecycleController
 import com.chipprbots.ethereum.admin.RpcGate
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager
+import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.Unsubscribe
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer.JsonRpcWsServerConfig
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Role
-import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.Unsubscribe
 
 /** `eth_subscribe` and `eth_unsubscribe` belong to the `eth` namespace, as in go-ethereum. The WebSocket server answers
   * them from the SubscriptionManager before the controller runs, so it checks the controller's enabled namespaces

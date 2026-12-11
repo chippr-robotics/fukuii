@@ -27,6 +27,7 @@ import org.apache.pekko.stream.scaladsl.Sink
 import org.apache.pekko.stream.scaladsl.Source
 import org.apache.pekko.util.Timeout
 
+import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.ExecutionContext
@@ -430,8 +431,8 @@ class JsonRpcWsServer(
                 // counted in flight until answered, so that a drain waits for it; refused if the drain began since
                 // the check above
                 if rpcGate.enter() then
-                  controller
-                    .handleRequest(req)
+                  // deferred, so a request whose IO throws while it is built still reaches `exit` below
+                  IO.defer(controller.handleRequest(req))
                     .unsafeToFuture()
                     .andThen { case _ => rpcGate.exit() }
                     .foreach(resp => sendResponse(Serialization.write(resp)))

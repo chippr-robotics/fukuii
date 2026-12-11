@@ -244,6 +244,43 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
     lifecycle.state shouldBe LifecycleState.Running
   }
 
+  it should "refuse a request a browser sent (Origin) with 403, and a non-JSON body with 415" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val lifecycle = idle
+    val calls = new java.util.concurrent.atomic.AtomicInteger(0)
+    val route = signalServer(lifecycle, stop = _ => calls.incrementAndGet(): Unit).route
+    // what `fetch(..., {method: "POST", mode: "no-cors"})` from a page on the node's host looks like
+    val fromPage = HttpRequest(
+      HttpMethods.POST,
+      uri = "/lifecycle/stop",
+      headers = List(org.apache.pekko.http.scaladsl.model.headers.RawHeader("Origin", "https://example.org")),
+      entity = HttpEntity(ContentTypes.`text/plain(UTF-8)`, "")
+    )
+    fromPage ~> route ~> check {
+      status shouldBe StatusCodes.Forbidden
+      (parse(responseAs[String]) \ "error" \ "code") shouldBe JString("cross_origin")
+    }
+    post("/lifecycle/drain", "{}").withHeaders(
+      org.apache.pekko.http.scaladsl.model.headers.RawHeader("Origin", "null")
+    ) ~> route ~> check(
+      status shouldBe StatusCodes.Forbidden
+    )
+    HttpRequest(
+      HttpMethods.POST,
+      uri = "/lifecycle/drain",
+      entity = HttpEntity(ContentTypes.`text/plain(UTF-8)`, """{"timeoutSeconds": 5}""")
+    ) ~> route ~> check {
+      status shouldBe StatusCodes.UnsupportedMediaType
+      (parse(responseAs[String]) \ "error" \ "code") shouldBe JString("unsupported_media_type")
+    }
+    // an empty body needs no content type (curl -X POST)
+    HttpRequest(HttpMethods.POST, uri = "/lifecycle/drain") ~> route ~> check(status shouldBe StatusCodes.Accepted)
+    lifecycle.state shouldBe LifecycleState.Draining
+    calls.get() shouldBe 0
+  }
+
   "POST /lifecycle/stop" should "answer 202 stopping and call the injected stop once, however often it is asked" taggedAs
     (UnitTest, RPCTest) in {
       val lifecycle = idle

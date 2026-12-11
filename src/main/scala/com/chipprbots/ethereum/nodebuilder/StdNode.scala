@@ -1045,20 +1045,29 @@ abstract class BaseNode extends Node:
       StopSignal.stopThenExitAside("the store failed", () => stopForExit(), code => sys.exit(code))
     _ => stop()
 
-  /** The drain half of a stop: [[LifecycleController.drain]] within `bound`, from `Running` or `Draining`. From
-    * `Stopping` (the admin API's stop waited already, or this stop is a second look) nothing is waited for. A drain
-    * that ends in a timeout is logged, not thrown: the stop goes on with requests still in flight, as it always did.
+  /** The drain half of a stop: [[LifecycleController.drain]] within `bound`, from `Running` or `Draining`; from
+    * `Stopping` (an admin stop) it waits for the same count, which is zero if that stop drained already. A drain that
+    * ends in a timeout is logged, not thrown: the stop goes on with requests still in flight, as it always did.
     */
   private def drainBeforeStop(bound: FiniteDuration): Unit =
-    if lifecycleController.state != LifecycleState.Stopping then
-      import cats.effect.unsafe.IORuntime
-      lifecycleController.drain(bound).unsafeRunSync()(using IORuntime.global) match
+    import cats.effect.unsafe.IORuntime
+    // From `Stopping` (an admin stop answered, and may still be waiting) the wait is not skipped: a SIGTERM in that
+    // window would otherwise close the node under requests in flight. When the admin stop has drained already the
+    // count is zero and the wait returns at once.
+    val waited =
+      if lifecycleController.state == LifecycleState.Stopping then lifecycleController.awaitDrained(bound)
+      else lifecycleController.drain(bound).map(_.map(_ => ()))
+    Try(waited.unsafeRunSync()(using IORuntime.global)).fold(
+      e => log.warn("[SHUTDOWN] the drain failed; the stop goes on", e),
+      {
         case Right(_) => log.info("[SHUTDOWN] drained: no request in flight")
         case Left(LifecycleError.Timeout) =>
           log.warn(
             s"[SHUTDOWN] the drain gave up after $bound with ${lifecycleController.inFlight} request(s) in flight"
           )
         case Left(other) => log.warn(s"[SHUTDOWN] the drain ended with $other")
+      }
+    )
 
   /** `POST /lifecycle/stop`, on the admin stop thread: waits for the requests in flight (at most `drainBound`; the
     * state is `Stopping`, so new ones are refused already), then the same stop as SIGTERM's, then exits the process
@@ -1066,12 +1075,15 @@ abstract class BaseNode extends Node:
     */
   override protected def stopFromAdmin(drainBound: FiniteDuration): Unit =
     import cats.effect.unsafe.IORuntime
-    lifecycleController.awaitDrained(drainBound).unsafeRunSync()(using IORuntime.global) match
-      case Right(_) => log.info("[SHUTDOWN] drained: no request in flight")
-      case Left(error) =>
-        log.warn(
-          s"[SHUTDOWN] the drain before the stop ended with $error; requests in flight: ${lifecycleController.inFlight}"
-        )
+    // whatever the drain does, the stop runs: a throw here would leave the node `Stopping` (503, not ready) for good
+    try
+      lifecycleController.awaitDrained(drainBound).unsafeRunSync()(using IORuntime.global) match
+        case Right(_) => log.info("[SHUTDOWN] drained: no request in flight")
+        case Left(error) =>
+          log.warn(
+            s"[SHUTDOWN] the drain before the stop ended with $error; requests in flight: ${lifecycleController.inFlight}"
+          )
+    catch case scala.util.control.NonFatal(e) => log.warn("[SHUTDOWN] the drain before the stop failed; stopping", e)
     StopSignal.stopThenExit("admin stop", () => stopForExit(), code => sys.exit(code))
 
   private def shutDownOnce(): ShutdownSequence.Outcome =

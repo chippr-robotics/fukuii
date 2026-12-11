@@ -18,6 +18,8 @@ with a JSON-RPC body answers `404`.
 | `timeout` | 504 | a synchronous signal did not complete inside its bound (`fence` waits for the Engine API close and the marker sync; bound = `fukuii.admin.drain-timeout`) |
 | `invalid_request` | 400 | a lifecycle body that is not empty or a JSON object, or whose `timeoutSeconds` is not an integer from 1 to 3600 (added by S5a: the table named no code for a malformed body) |
 | `payload_too_large` | 413 | a lifecycle body over 1024 bytes (added by S5a) |
+| `cross_origin` | 403 | a lifecycle POST that carries an `Origin` header: a browser sent it (a web page or DNS rebinding against the loopback listener; added by S5a after prism's review) |
+| `unsupported_media_type` | 415 | a non-empty lifecycle body that is not `application/json` (added by S5a) |
 | `not_found` | 404 | unknown path or method |
 
 ## Paths

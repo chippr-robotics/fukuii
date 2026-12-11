@@ -40,6 +40,8 @@ Every response body is `application/json; charset=UTF-8`. An error has one shape
 | `invalid_request` | 400 | A lifecycle body that is not empty or a JSON object, or whose `timeoutSeconds` is not an integer from 1 to 3600. |
 | `invalid_transition` | 409 | The signal is not allowed from the current lifecycle state (`drain` while `stopping`). |
 | `payload_too_large` | 413 | A lifecycle body over 1024 bytes. |
+| `cross_origin` | 403 | A lifecycle POST that carries an `Origin` header. Browsers send one on every POST, so a web page on the node's host cannot stop or drain it. |
+| `unsupported_media_type` | 415 | A non-empty lifecycle body that is not `application/json`. |
 | `not_found` | 404 | An unknown path or method, including `POST /` and `POST /lifecycle/fence` and `/unfence`. |
 | `internal_error` | 500 | The health snapshot could not be read (a fault in the node, not a state of the chain). |
 

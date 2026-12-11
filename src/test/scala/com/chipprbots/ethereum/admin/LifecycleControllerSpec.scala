@@ -181,3 +181,29 @@ class LifecycleControllerSpec extends AnyFlatSpec with Matchers:
     Await.result(done.future, 10.seconds)
     ran.get() shouldBe 1
   }
+
+  "enter and drain" should "never admit a request after a drain reported idle, nor count below zero" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val c = controller()
+    val admittedAfterIdle = new java.util.concurrent.atomic.AtomicInteger(0)
+    val idle = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val workers = (1 to 8).map { _ =>
+      new Thread(() =>
+        var i = 0
+        while i < 20000 do
+          if c.enter() then
+            if idle.get() then admittedAfterIdle.incrementAndGet(): Unit
+            c.exit()
+          i += 1
+      )
+    }
+    workers.foreach(_.start())
+    run(c.drain(10.seconds)) shouldBe Right(Draining)
+    idle.set(true)
+    workers.foreach(_.join())
+    admittedAfterIdle.get() shouldBe 0
+    c.inFlight shouldBe 0
+    c.enter() shouldBe false
+  }
