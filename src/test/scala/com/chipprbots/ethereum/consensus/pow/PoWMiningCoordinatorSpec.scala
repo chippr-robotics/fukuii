@@ -437,6 +437,135 @@ class PoWMiningCoordinatorSpec
         coordinator ! StopMining
         testKit.stop(coordinator, Timeouts.veryLongTimeout)
 
+      // B-428: a build that failed was retried at once, so one that fails every time spun and logged an ERROR per turn
+      "the error backoff doubles from its base up to its cap, for any count (B-428)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in {
+        val base = 100.millis
+        val max = 1.second
+        PoWMiningCoordinator.errorRetryDelay(0, base, max) shouldBe 100.millis
+        PoWMiningCoordinator.errorRetryDelay(1, base, max) shouldBe 100.millis
+        PoWMiningCoordinator.errorRetryDelay(2, base, max) shouldBe 200.millis
+        PoWMiningCoordinator.errorRetryDelay(3, base, max) shouldBe 400.millis
+        PoWMiningCoordinator.errorRetryDelay(4, base, max) shouldBe 800.millis
+        PoWMiningCoordinator.errorRetryDelay(5, base, max) shouldBe 1.second
+        PoWMiningCoordinator.errorRetryDelay(64, base, max) shouldBe 1.second
+        PoWMiningCoordinator.errorRetryDelay(Int.MaxValue, base, max) shouldBe 1.second
+        PoWMiningCoordinator.errorRetryDelay(Int.MaxValue, 1.day, 7.days) shouldBe 7.days
+        // a cap below the base: the cap
+        PoWMiningCoordinator.errorRetryDelay(1, 2.seconds, 1.second) shouldBe 1.second
+        PoWMiningCoordinator.ErrorRetryDelay should be <= PoWMiningCoordinator.MaxErrorRetryDelay
+      }
+
+      "backs off after failed rounds, and starts the count again after a round that did not fail (B-428)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new TestSetup:
+        override def coordinatorName: String = s"FailedRoundsBackOff-${System.nanoTime()}"
+        val failed: CoordinatorProtocol = MiningFailed("the build failed")
+        // five failures (waits 50, 100, 200, 400, 400 ms: capped), a found block, then a failure (50 ms again); the round
+        // after it never ends, so no further failure is logged
+        val script: Vector[CoordinatorProtocol] = Vector.fill(5)(failed) ++ Vector(MiningSuccessful, failed)
+        val scripted = new ScriptedMiner(script)
+        override val coordinator: org.apache.pekko.actor.typed.ActorRef[CoordinatorProtocol] = testKit.spawn(
+          PoWMiningCoordinator(
+            sync.ref,
+            ethMiningService,
+            blockCreator,
+            blockchainReader,
+            this,
+            work = templateWork,
+            etherbase = () => etherbaseChosen,
+            minerOpt = Some(scripted),
+            errorRetryDelay = 50.millis,
+            maxErrorRetryDelay = 400.millis
+          ),
+          coordinatorName
+        )
+        (() => blockchainReader.getBestBlock).expects().returns(Some(parentBlock)).anyNumberOfTimes()
+
+        val warned = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+        LoggingTestKit
+          .custom { event =>
+            val failedRound = event.message.startsWith("Mining round failed")
+            if failedRound then warned.add(event.message)
+            failedRound
+          }
+          .withOccurrences(6)
+          .expect {
+            coordinator ! SetMiningMode(RecurrentMining)
+          }
+        import scala.jdk.CollectionConverters.*
+        warned.asScala.toList.map(m => m.substring(m.indexOf('(') + 1, m.indexOf(" in a row"))) shouldBe
+          List("1", "2", "3", "4", "5", "1")
+        warned.asScala.toList.map(m => m.substring(m.lastIndexOf("Next round in ") + 14)) shouldBe
+          List(
+            "50 milliseconds",
+            "100 milliseconds",
+            "200 milliseconds",
+            "400 milliseconds",
+            "400 milliseconds",
+            "50 milliseconds"
+          )
+
+        // a timer never fires early: each round after a failure began at least its wait after the failed one
+        val starts: Vector[Long] = scripted.startedAt.asScala.toVector.map(_.longValue).take(script.size)
+        starts.size shouldBe script.size
+        val waits: Vector[Long] = starts.zip(starts.tail).map((a, b) => (b - a) / 1_000_000L)
+        waits.zip(List(50L, 100L, 200L, 400L, 400L)).foreach((waited, atLeast) => waited should be >= atLeast)
+
+        coordinator ! StopMining
+        testKit.stop(coordinator, Timeouts.veryLongTimeout)
+
+      "starts the next round at once after a nonce search that found nothing (B-428)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new TestSetup:
+        override def coordinatorName: String = s"UnsuccessfulAtOnce-${System.nanoTime()}"
+        val scripted = new ScriptedMiner(Vector.empty, otherwise = Some(MiningUnsuccessful))
+        override val coordinator: org.apache.pekko.actor.typed.ActorRef[CoordinatorProtocol] = testKit.spawn(
+          PoWMiningCoordinator(
+            sync.ref,
+            ethMiningService,
+            blockCreator,
+            blockchainReader,
+            this,
+            work = templateWork,
+            etherbase = () => etherbaseChosen,
+            minerOpt = Some(scripted),
+            // a backoff this long would allow one round in the test's time: many rounds mean none was applied
+            errorRetryDelay = 1.minute,
+            notReadyRetryDelay = 1.minute
+          ),
+          coordinatorName
+        )
+        (() => blockchainReader.getBestBlock).expects().returns(Some(parentBlock)).anyNumberOfTimes()
+
+        coordinator ! SetMiningMode(RecurrentMining)
+        eventually(scripted.startedAt.size should be >= 20)
+
+        coordinator ! StopMining
+        testKit.stop(coordinator, Timeouts.veryLongTimeout)
+
+      "a round whose template cannot be had is a failed round, not one that found no nonce (B-428)" taggedAs (
+        UnitTest,
+        ConsensusTest
+      ) in new TestSetup:
+        override def coordinatorName: String = s"FailedBuild-${System.nanoTime()}"
+        val miner = new com.chipprbots.ethereum.consensus.pow.miners.EthashMiner(
+          new com.chipprbots.ethereum.consensus.pow.miners.EthashDAGManager(blockCreator),
+          blockCreator,
+          sync.ref,
+          ethMiningService,
+          () => IO.raiseError(new IllegalStateException("state fault")),
+          () => Some(miningConfig.coinbase)
+        )(using IORuntime.global)
+        scala.concurrent.Await.result(miner.processMining(parentBlock), 10.seconds) match
+          case MiningFailed(why) => why should include("state fault")
+          case other             => fail(s"expected MiningFailed, got $other")
+        sync.expectNoMessage(200.millis)
+
       // B-626: the built-in miner seals the pending source's template, and only one made for the etherbase
       "seal only a template for the etherbase, and say why there is none (B-626)" taggedAs (
         UnitTest,
@@ -566,6 +695,22 @@ class PoWMiningCoordinatorSpec
         running.decrementAndGet()
         r
       }(using scala.concurrent.ExecutionContext.parasitic)
+
+  /** A miner whose rounds end with `script`'s results in turn, then with `otherwise` (None: a round that never ends),
+    * recording when each began (B-428).
+    */
+  private class ScriptedMiner(
+      script: Vector[CoordinatorProtocol],
+      otherwise: Option[CoordinatorProtocol] = None
+  ) extends Miner:
+    val startedAt = new java.util.concurrent.ConcurrentLinkedQueue[java.lang.Long]()
+    private val rounds = new AtomicInteger(0)
+
+    def processMining(
+        bestBlock: Block
+    )(implicit blockchainConfig: BlockchainConfig): Future[CoordinatorProtocol] =
+      startedAt.add(System.nanoTime())
+      script.lift(rounds.getAndIncrement()).orElse(otherwise).fold(Future.never)(Future.successful)
 
   private class InstantMiner(
       blockCreator: PoWBlockCreator,
