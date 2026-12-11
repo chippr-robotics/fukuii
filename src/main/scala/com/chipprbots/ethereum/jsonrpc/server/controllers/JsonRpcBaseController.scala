@@ -101,10 +101,14 @@ trait JsonRpcBaseController:
       IO.pure(errorResponse(request, MethodNotFound))
     }
 
-    // The handler of the namespace folded in last is tried first. A method the role does not serve is refused first:
-    // -32020 says why, where -32601 would say it does not exist (spec 023 contracts/role-matrix.md, precedence).
+    // The handler of the namespace folded in last is tried first. A method the role does not serve is refused before
+    // it: -32020 says why, where -32601 would say it does not exist (spec 023 contracts/role-matrix.md, precedence).
+    // Not for a client identity denied the namespace (spec 030 FR-024): its denial is counted and answered as before,
+    // and it learns nothing of the role.
+    val deniedToIdentity =
+      identityRule.isDefined && !enabledApis.contains(RpcNamespaceDenials.namespaceOf(request.method))
     val handleFn: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
-      if !RoleMethodPolicy.servedBy(role, request.method) then { case _ =>
+      if !deniedToIdentity && !RoleMethodPolicy.servedBy(role, request.method) then { case _ =>
         IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method)))
       }
       else enabledApis.foldLeft(notFoundFn)((fn, api) => apisHandleFns.getOrElse(api, PartialFunction.empty).orElse(fn))

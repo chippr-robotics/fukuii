@@ -92,7 +92,8 @@ object DeploymentDerivation extends Logger:
           }
         val engineApiOn = fukuii.hasPath(EngineApiEnabledKey) && fukuii.getBoolean(EngineApiEnabledKey)
         // only ingest follows a consensus client (spec 023 S3): a follower binds no Engine API, configured or not
-        val ingest = !fukuii.hasPath(RoleKey) || fukuii.getString(RoleKey) == Role.Ingest.key
+        // read as InstanceConfig reads it; a role that does not parse (refused by roleErrors) keeps the refusal
+        val ingest = !fukuii.hasPath(RoleKey) || Role.fromString(fukuii.getString(RoleKey)).forall(_ == Role.Ingest)
         val engineApiError =
           Option.when(consensus == ConsensusType.EngineApi && merged && !offline && ingest && !engineApiOn)(
             ChainSpecError.EngineApiNotConfigured(chain)

@@ -100,11 +100,6 @@ abstract class BaseNode extends Node:
     * roles; why each step is where it is, is said at its case in [[execute]] and in [[StartPlan.steps]].
     */
   def start(): Unit =
-    if instanceConfig.role != com.chipprbots.ethereum.utils.Role.Ingest then
-      log.warn(
-        s"[Role] ${instanceConfig.role.key}: no P2P, discovery, Engine API, sync or mining is started. This release has " +
-          "no follower apply loop (spec 026): the store is served as it is, and its head does not move"
-      )
     StartPlan
       .steps(roleProfile, StdNode.engineApiBindsLast(readinessPort, engineApiConfig.port))
       .foreach(execute)

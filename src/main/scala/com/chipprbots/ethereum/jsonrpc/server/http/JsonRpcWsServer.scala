@@ -44,6 +44,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.PoolJsonMethodsImplicits
 import com.chipprbots.ethereum.jsonrpc.PoolService
+import com.chipprbots.ethereum.jsonrpc.RoleMethodPolicy
 import com.chipprbots.ethereum.jsonrpc.RpcCallStats
 import com.chipprbots.ethereum.jsonrpc.RpcNamespaceDenials
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager
@@ -277,6 +278,15 @@ class JsonRpcWsServer(
         val params = (json \ "params").toOption
 
         method match
+          // the subscriptions are answered here, not by the controller, so the role is asked here too (spec 023 S3), as
+          // the controller asks it: after a denied namespace of a client identity, before a namespace not configured
+          case "eth_subscribe" | "eth_unsubscribe" | "pool_subscribe" | "pool_unsubscribe"
+              if !RoleMethodPolicy.servedBy(controller.role, method) &&
+                !(controller.identityRule.isDefined && !controller.enabledApis.contains(
+                  RpcNamespaceDenials.namespaceOf(method)
+                )) =>
+            sendResponse(errorJson(id, JsonRpcError.NotServedByRole(controller.role, method)))
+
           // eth_subscribe and eth_unsubscribe are in the `eth` namespace, as in go-ethereum: a WebSocket endpoint that
           // does not serve `eth` answers them like any other method it does not serve.
           case "eth_subscribe" | "eth_unsubscribe" if !controller.enabledApis.contains("eth") =>

@@ -224,6 +224,9 @@ class JsonRpcControllerSpec
       haveError(JsonRpcError.MethodNotFound)
     // served and configured: as before
     replica.handleRequest(newJsonRpcRequest("web3_clientVersion")).unsafeRunSync() should haveStringResult(version)
+    // a client identity denied the namespace (spec 030 FR-024) gets its denial, not the role, as before
+    replica.forCaller("auditor").handleRequest(newJsonRpcRequest("txpool_status")).unsafeRunSync() should
+      haveError(JsonRpcError.MethodNotFound)
     // ingest, the default, answers as it did: a namespace that is not configured does not exist for the caller
     jsonRpcController.role shouldBe Role.Ingest
     jsonRpcController

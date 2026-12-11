@@ -6,13 +6,14 @@ import com.chipprbots.ethereum.utils.Role
 /** What a process of one role binds and starts (spec 023 FR-002, FR-008; `contracts/role-matrix.md`).
   *
   * @param bindsP2P
-  *   the P2P server, static nodes, the peer manager, port forwarding and the node allowlist
+  *   the P2P server, static nodes, the peer manager, port forwarding and the allowlist reload
   * @param bindsDiscovery
   *   discv4/v5 and the DNS walk
   * @param bindsEngineApi
   *   the Engine API and its consumers on the import path; a configured Engine API is still off unless this holds
   * @param startsSync
-  *   the `SyncController` (SNAP or full, Engine-API-driven on an ETH chain). A follower's apply loop is spec 026's
+  *   the `SyncController` (SNAP or full, Engine-API-driven on an ETH chain) and a chain file import; a follower's apply
+  *   loop is spec 026's
   * @param mayMine
   *   the miner and the stratum JobManager and server (spec 031)
   * @param opensStore
@@ -128,7 +129,8 @@ object StartPlan:
     // history policy (spec 018 C9), spec 030 FR-010 (every TLS listener's material), spec 031 S2 (the stratum JobManager)
     val checks =
       when(engine)(CheckEngineApiSecret) ++
-        when(p2p)(CheckNodeAllowlist) ++
+        // every role: the RPC services read the allowlist too, and would refuse it later, with a stack trace
+        List(CheckNodeAllowlist) ++
         when(store)(CheckDatadirChainRecord, CheckHistory) ++
         List(CheckTls) ++
         when(profile.mayMine)(CheckStratumJobs) ++
@@ -138,15 +140,9 @@ object StartPlan:
     // history range and a chain file, before P2P and RPC read any of it
     val storage =
       List(StartMetricsClient) ++
-        when(store)(
-          RepairsAtStart,
-          LoadGenesisData,
-          RecordDatadirChain,
-          RepairStoredBodies,
-          DeriveHistoryRange,
-          ImportChainData
-        ) ++
-        when(store && profile.startsSync)(RefuseRegularSyncWithNoState) ++
+        when(store)(RepairsAtStart, LoadGenesisData, RecordDatadirChain, RepairStoredBodies, DeriveHistoryRange) ++
+        // a chain file writes blocks: only the role that imports does (a follower's head is its apply loop's, 026)
+        when(store && profile.startsSync)(ImportChainData, RefuseRegularSyncWithNoState) ++
         List(TuiStarted(StartupPhase.Storage))
 
     // Phase 2: P2P binds before the RPC servers: hive probes discovery once the RPC port is up (the discv4 suite)

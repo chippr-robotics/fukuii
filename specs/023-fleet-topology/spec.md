@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-30
 
-**Status**: Planned (2026-11-03). Clarified 2026-10-31; plan, data model, contracts, quickstart and 84 tasks written; cross-spec analysis `analysis-2026-10-31.md` applied. Re-based on 0.14.20 on 2026-12-11 (B-811, plan.md § "Amendment 2026-12-11"): the spec 020 and 022 gates are cleared, spec 024's datadir record replaces `fleet.chainKey`, and Phase B started 2026-12-11: S1, the runtime retirement (B-812, #2280), merged; S2 (B-813, #2281: `Role`, `--chain`/`--role`, `fleet.role` in the datadir record) merged; S3 (B-815: the role-gated start plan, `RoleMethodPolicy` and -32020; `replica`/`archive` start, `sim` refused until S9) in review; the role-path datadir default (T041/T042) awaits the user's placement decision.
+**Status**: Planned (2026-11-03). Clarified 2026-10-31; plan, data model, contracts, quickstart and 84 tasks written; cross-spec analysis `analysis-2026-10-31.md` applied. Re-based on 0.14.20 on 2026-12-11 (B-811, plan.md § "Amendment 2026-12-11"): the spec 020 and 022 gates are cleared, spec 024's datadir record replaces `fleet.chainKey`, and Phase B started 2026-12-11: S1, the runtime retirement (B-812, #2280), merged; S2 (B-813, #2281: `Role`, `--chain`/`--role`, `fleet.role` in the datadir record) merged; S3 (B-815: the role-gated start plan, `RoleMethodPolicy` and -32020; non-ingest roles still refused, B-816) in review; the role-path datadir default (T041/T042) awaits the user's placement decision.
 
 **Input**: User direction, 2026-10-30: "the eventual goal will be to have a scalable fukuii 'cluster' running that is
 capable of syncing and managing multiple EVM networks", feeding a larger pipeline for **analytics and transactional

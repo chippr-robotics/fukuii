@@ -1411,8 +1411,8 @@ transaction submission, mining and the stratum pool, `engine_*` and `testing_*` 
 (and `sim`'s); a follower serves blocks, receipts, logs and state. The full table is spec 023's
 `contracts/role-matrix.md`.
 
-In this release a `replica` or `archive` process serves its store as it is: nothing moves its head until spec 026's
-apply loop lands, and it says so at start. `sim` is refused at start: it waits for spec 018 Track R.
+In this release only `ingest` starts: `replica` and `archive` are refused at start until they follow the chain (spec
+026), and `sim` until spec 018 Track R lands. The table is what each role binds once it does.
 
 ```bash
 ./bin/fukuii mordor                          # ingest

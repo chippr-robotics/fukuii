@@ -70,8 +70,8 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
 
   private val NeverOnAFollower = Set[StartStep](
     CheckEngineApiSecret,
-    CheckNodeAllowlist,
     CheckStratumJobs,
+    ImportChainData,
     RefuseRegularSyncWithNoState,
     StartAllowlistReload,
     StartServer,
@@ -106,9 +106,39 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
       List(false, true).foreach { last =>
         plan(role, last) shouldBe plan(Role.Ingest, last).filterNot(NeverOnAFollower)
       }
-      plan(role).filter(StoreSteps) shouldBe plan(Role.Ingest).filter(StoreSteps)
+      plan(role).filter(StoreSteps) shouldBe plan(Role.Ingest).filter(StoreSteps).filterNot(_ == ImportChainData)
       (plan(role) should contain).allOf(StartJsonRpcHttpServer, StartJsonRpcWsServer, StartJsonRpcIpcServer)
     }
+  }
+
+  "a follower's start" should "be this list, independently of ingest's" taggedAs UnitTest in {
+    plan(Role.Replica) shouldBe List(
+      CheckNodeAllowlist,
+      CheckDatadirChainRecord,
+      CheckHistory,
+      CheckTls,
+      StartIdentityReload,
+      StartTuiFrames,
+      StartMetricsClient,
+      RepairsAtStart,
+      LoadGenesisData,
+      RecordDatadirChain,
+      RepairStoredBodies,
+      DeriveHistoryRange,
+      TuiStarted(StartupPhase.Storage),
+      TuiStarted(StartupPhase.Network),
+      WarnOnExposedNamespaces,
+      StartJsonRpcHttpServer,
+      StartJsonRpcWsServer,
+      StartJsonRpcIpcServer,
+      TuiStarted(StartupPhase.Api),
+      TuiStarted(StartupPhase.Sync),
+      RunDBConsistencyCheck,
+      StartPeriodicDBConsistencyCheck,
+      StartTuiUpdater,
+      TuiStarted(StartupPhase.Checks)
+    )
+    plan(Role.Archive) shouldBe plan(Role.Replica)
   }
 
   "sim's start" should "be a follower's, less every step on a store" taggedAs UnitTest in {

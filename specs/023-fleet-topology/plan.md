@@ -84,15 +84,24 @@ task, are in [citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md), whi
   from the start of 0.14.20 (citation audit T045/T046), executed by `BaseNode.execute`. On `ingest` it is the old start,
   step for step (`StartPlanSpec`'s golden list, both bind orders). No `fenced` parameter: there is no fence until S5,
   which adds it.
-- **Followers start.** `replica` and `archive` skip the Engine API secret, the node allowlist, the stratum check, P2P,
-  discovery, port forwarding, the Engine API and its three import-path consumers, the sync controller, mining and the
-  stratum JobManager; they keep every store step, the TLS check and the RPC servers. With no apply loop (026) their head
-  does not move, which the start logs. `sim` stays refused at validation until S9 (018 R1): it has no store, and nothing
-  to read a follower with.
+- **No role but `ingest` starts yet.** The plan for `replica` and `archive` skips the Engine API secret, the node
+  allowlist, the stratum check, P2P, discovery, port forwarding, the Engine API and its three import-path consumers, the
+  sync controller, mining and the stratum JobManager, and keeps every store step, the TLS check and the RPC servers. The
+  reviews of #2282 (herald, conduit) found that such a process does not yet answer what the node asks of it: the peer
+  manager it never starts stashes every `net_peerCount`, health and TUI peer query until its stash overflows and it
+  stops; an unstarted sync controller answers `eth_syncing` as syncing forever; GraphQL's `sendRawTransaction` and pool
+  fields bypass the policy. With no apply loop (026) its head does not move either. So `ConfigValidator.roleErrors`
+  still refuses `replica` and `archive`, and B-816 lists what must hold before it stops; prism added to that list the
+  stratum JobManager keys (`stratum.internal`, `managed-miners`) a follower would ignore silently, the Engine API TLS check
+  that still reads the raw `enabled` key, and a runtime test that `engineApiConfig.enabled` is false off ingest. The
+  node allowlist check runs on every role (the RPC services read it), and a chain file is imported only by `ingest`. `sim` is refused until S9 (018
+  R1).
 - **The Engine API** is `configured && RoleProfile.bindsEngineApi`, and `DeploymentDerivation` raises
   `EngineApiNotConfigured` on `ingest` only (the audit's T047 blocker). Shutdown no longer builds discovery or the
   miner to stop them on a role that never started them; the other stop steps were already no-ops when unstarted.
-- **`RoleMethodPolicy`** runs before the `enabledApis` fold, inside the call accounting. Transaction submission is
+- **`RoleMethodPolicy`** runs before the `enabledApis` fold, inside the call accounting, and after a client identity's
+  denied namespace (spec 030 FR-024: that denial is still counted and answered -32601). The WebSocket subscriptions
+  (`eth_subscribe`, `pool_subscribe`), which do not reach the controller, ask it the same way. Transaction submission is
   ingest-only until S6's forwarder (the matrix's "no endpoint ⇒ -32020"). A method the table does not name is served.
 - **Error codes:** only -32020 is added. -32021 comes with S5's fence and -32022 with S6's forwarder, each with its
   first user.

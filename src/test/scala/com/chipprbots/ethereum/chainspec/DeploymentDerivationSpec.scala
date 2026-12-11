@@ -201,8 +201,11 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
     List("replica", "archive").foreach(r =>
       errorNames(profile(s"role = $r").withFallback(EngineApiOff), chains("sepolia")) shouldBe empty
     )
-    errorNames(profile("role = ingest").withFallback(EngineApiOff), chains("sepolia")) shouldBe
-      List("EngineApiNotConfigured")
+    // as InstanceConfig reads it: case and padding do not make an ingest a follower, nor does a role that does not parse
+    List("ingest", "Ingest", "\" ingest \"", "relay").foreach(r =>
+      errorNames(profile(s"role = $r").withFallback(EngineApiOff), chains("sepolia")) shouldBe
+        List("EngineApiNotConfigured")
+    )
   }
 
   it should "refuse nothing on the legacy loader, which only derives" taggedAs UnitTest in {
