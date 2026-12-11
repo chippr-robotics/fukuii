@@ -5,7 +5,8 @@ classpath (`conf/base/chains/*.conf`, included by `conf/base/blockchains.conf:17
 `scripts/ephemery/fetch-genesis.sh` generates into the operator directory. Operator entries live in
 `fukuii.blockchains.custom-chains-dir` and are named `<chainKey>-chain.conf`; a genesis JSON sits beside them. The
 machine-readable shape is [chainspec.schema.json](./chainspec.schema.json) (JSON Schema draft 2020-12, the HOCON
-rendered as JSON); `ChainSpecSchemaSyncSpec` keeps it equal to the loader's tables.
+rendered as JSON); `ChainSpecSchemaSyncSpec` keeps it equal to the loader's tables. Each release attaches the copy
+it validates against as `fukuii-chainspec-schema-<version>.json` (T068).
 
 Rules of thumb:
 - **Chain keys** describe the chain: consensus, forks, genesis, bootnodes, MESS, the default sync mode, optional

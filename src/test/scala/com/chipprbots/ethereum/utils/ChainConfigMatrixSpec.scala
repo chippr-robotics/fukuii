@@ -466,7 +466,11 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
             .find(conf.getString("fukuii.mining.protocol")) should not be empty
         }
     }
-    ConfigFactory.parseResources("conf/gorgoroth.conf").getString("fukuii.mining.protocol") shouldBe "pow"
+    // B-398: the PoW miner's name is "pow" ("ethash" is refused at start). Since spec 024 DC-5 it is derived from the
+    // chain's consensus rather than written in conf/gorgoroth.conf.
+    com.chipprbots.ethereum.chainspec.ConsensusType.EthashPow.miningProtocol shouldBe "pow"
+    com.chipprbots.ethereum.consensus.mining.Protocol
+      .find(com.chipprbots.ethereum.chainspec.ConsensusType.EthashPow.miningProtocol) should not be empty
   }
 
   "the enterprise network template" should "schedule no fork after Spiral and set no olympia-block-number" taggedAs (
@@ -474,8 +478,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   ) in {
     // conf/enterprise-template.conf is the ETC-type starting point for private networks; it set
     // Olympia at genesis until the deferral, and at 10^18 until spec 032 slice 6 retired the key on ETC. Read at the
-    // HOCON level: the template declares no eip106-block-number, so BlockchainConfig.fromRawConfig cannot read its
-    // chain as shipped.
+    // HOCON level, as the template is shipped. That it loads through the registry is ProfileCommentSpec (spec 024 T072).
     val template = ConfigFactory.parseResources("conf/enterprise-template.conf").resolve()
     template.getString("fukuii.blockchains.network") shouldBe "enterprise-network"
     val chain = template.getConfig("fukuii.blockchains.enterprise-network")

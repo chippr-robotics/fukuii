@@ -230,9 +230,10 @@ exercising the Amsterdam implementation **before Sepolia activates on 2026-10-06
 4. **Check the handshake.** Peers should accept the fork id `0x05842a50` (and `0x94ebe4ed` before Amsterdam);
    anything else means the fork schedule or genesis is wrong.
 
-**SNAP or regular sync.** `conf/plataberget.conf` sets `fukuii.sync.do-snap-sync = false`: a fresh node imports
+**SNAP or regular sync.** The `plataberget` chain entry declares `sync.do-snap-sync = false`, which the node takes
+when its profile sets none (spec 024 DC-5): a fresh node imports
 the chain from genesis over devp2p, toward the head the CL designates with `forkchoiceUpdated`. Set
-`do-snap-sync = true` to SNAP-sync to the head instead (Platåberget uses `storage-scheme = "path"`, which the
+`fukuii.sync.do-snap-sync = true` in the profile to SNAP-sync to the head instead (Platåberget uses `storage-scheme = "path"`, which the
 config already sets). A SNAP sync from an empty datadir to the head of Platåberget completed on 2026-10-05; see the
 [0.9.0 release notes](https://github.com/chippr-robotics/fukuii/blob/main/docs/releases/0.9.0.md#known-issues)
 for the known limits.

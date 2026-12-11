@@ -276,7 +276,7 @@ named error values; nothing in the node's startup has changed yet.
 
 ### SC-001 fixture (slice 6, after US3)
 
-- [ ] T041 [US1] Add the Platåberget-as-operator fixture to the 023 harness (`specs/023-fleet-topology` harness
+- [x] T041 [US1] Add the Platåberget-as-operator fixture to the 023 harness (`specs/023-fleet-topology` harness
       location, FR-007): `plataberget2-chain.conf` copied from `conf/base/chains/plataberget-chain.conf` with the
       Engine API devnet's genesis when the harness runs a devnet instead; a harness step runs `fukuii chains validate`
       then starts `ingest` and asserts the first imported block (SC-001)
@@ -463,27 +463,51 @@ warning.
 
 ## Phase 6: Polish & Cross-Cutting Concerns — slice 6
 
-- [ ] T065 Remove the `fukuii.blockchains.registry.enabled` flag and the legacy code path in
+- [ ] T065 **Deferred to B-801** (after B-793, at a minor release). Remove the `fukuii.blockchains.registry.enabled` flag and the legacy code path in
       `src/main/scala/com/chipprbots/ethereum/utils/Config.scala` `BlockchainsConfig.apply`; drop the dual-path
       assertions from `GoldenBlockchainConfigSpec` (keep the fixture equality); delete
       `src/test/resources/chainspec/golden/v0/` once D-1's delta is recorded in INF-010
-- [ ] T066 [P] `fukuii chains list --verbose` shows resource profiles and the derived storage scheme; `fukuii --help`
+- [x] T066 [P] `fukuii chains list --verbose` shows resource profiles and the derived storage scheme; `fukuii --help`
       text reviewed in `App.scala`
-- [ ] T067 [P] Log lines and metrics introduced by this spec use `chainKey` (DC-3): grep `src/main/scala/com/chipprbots/
+- [x] T067 [P] Log lines and metrics introduced by this spec use `chainKey` (DC-3): grep `src/main/scala/com/chipprbots/
       ethereum/chainspec/` for `chainId` in log templates without a `chainKey` beside it → 0
-- [ ] T068 [P] Add `specs/024-chain-registry/contracts/chainspec.schema.json` to the release artefact list
+- [x] T068 [P] Add `specs/024-chain-registry/contracts/chainspec.schema.json` to the release artefact list
       (`specs/020-scala-3-9-lts-migration/contracts/published-artifacts.md` pattern) so Orbita fetches a versioned copy
-- [ ] T069 Run quickstart.md end to end (US1, US2, US3) on a built distribution; record `VERIFY:` lines in the PR
-- [ ] T070 `sbt pp` on the clean branch; `eye` runs `./scripts/fukuii-test essential` and both ethereum/tests jobs →
+- [x] T069 Run quickstart.md end to end (US1, US2, US3) on a built distribution; record `VERIFY:` lines in the PR
+- [x] T070 `sbt pp` on the clean branch; `eye` runs `./scripts/fukuii-test essential` and both ethereum/tests jobs →
       baseline; open slice 6 PR
-- [ ] T071 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ResourceProfileSpec.scala` (tags `UnitTest`)
+- [x] T071 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ResourceProfileSpec.scala` (tags `UnitTest`)
       (FR-007, FR-008): `resources.replica.retention-window-blocks` parses as `Option[Int]`; `0`, negative, a string
       or a duration is rejected; the key under `ingest`/`archive`/`sim` is `UnknownField`; `heap-hint` and
       `engine-memory-budget` parse as sizes; `finalityRule` is `genesis-only` for `ethash-pow` and
       `consensus-layer` for `engine-api`, and an entry that sets `finality-rule` fails with `UnknownField`
-- [ ] T072 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ProfileCommentSpec.scala` (tags `UnitTest`)
+- [x] T072 [P] Write `src/test/scala/com/chipprbots/ethereum/chainspec/ProfileCommentSpec.scala` (tags `UnitTest`)
       (SC-004): `conf/sepolia.conf` has no `mining.protocol` warning comment and carries the one-line reference; no
       file under `conf/` sets `mining.protocol` except `testmode.conf`
+
+> **Slice 6a as built (B-800).** Where the tasks above say otherwise, this holds:
+>
+> - **T065 deferred to B-801.** The flag is the opt-out shipped in 0.14.6–0.14.8, and the unit tests still need the
+>   legacy loader until B-793 splits the hybrid `test` chain. Removing it is a breaking change, for 0.15.0, not a patch.
+> - **T041**: SC-001 at the launcher level, as plan.md "Sequencing with spec 023" allows: `OperatorEntrySpec` copies
+>   Platåberget's entry and genesis byte for byte into an operator directory as `plataberget2`; the launcher accepts the
+>   key, the registry loads it as an operator source, the chain (ids, forks, TTD, genesis hash) equals the shipped one,
+>   and the Engine API protocol is derived. The harness step (first imported block) waits for 023 T-007.
+> - **T042, T043, T066**: already done by slices 3 and 4 (skill step 3, runbook, `chains list --verbose` resource
+>   lines). The ETH runbooks that still named `do-snap-sync` and `mining.protocol` as profile settings
+>   (`hoodi.md`, `GLAMSTERDAM.md`) now say they come from the entry.
+> - **T067**: the grep finds no `chainId` in a `chainspec/` log template.
+> - **T068**: `release.yml` attaches `fukuii-chainspec-schema-<version>.json`, checksummed with the rest.
+> - **T071**: `ResourceProfileSpec`, beside the cases already in `ChainSpecValidatorSpec`.
+> - **T072**: `ProfileCommentSpec` also loads every node profile through the registry and DC-5's checks. It found
+>   `conf/enterprise-template.conf` refused since 0.14.6 (no `consensus`, `mess.enabled`, `sync.do-snap-sync`,
+>   `eip106-block-number`; the last also broke the legacy loader). Fixed; `gorgoroth.conf` and the template no longer
+>   set `mining.protocol`. `bootnode.conf` keeps `do-snap-sync = false`: a bootnode never starts a state download.
+>   `ChainConfigMatrixSpec`'s B-398 pin now checks the derived `pow`.
+> - **T069**: on `sbt stage`, run through `java -cp` (the launcher's JVM flags need JDK 25; this host has 21): `chains
+>   list` and `chains validate` with an operator `plataberget2`; `sepolia` with `mining.protocol=pow` refused with
+>   `[ProfileConsensusMismatch]`, exit 1; a plain `sepolia` start writes the DC-6 record; the template lists. US3 AS-3
+>   (a moved fork on a synced datadir) is covered by `DatadirCompatibilityNodeSpec`, not run by hand.
 
 ---
 

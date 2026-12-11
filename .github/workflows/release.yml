@@ -151,6 +151,11 @@ jobs:
           # Copy assembly JAR
           find target -name "*-assembly-*.jar" -exec cp {} release-artifacts/fukuii-assembly-${VERSION}.jar \; || echo "Warning: No assembly JAR found"
 
+          # The chain registry entry schema (spec 024 T068), versioned so operator tooling (Orbita) fetches the copy
+          # this release validates against. ChainSpecSchemaSyncSpec keeps it in step with the loader; a missing file
+          # fails the release.
+          cp specs/024-chain-registry/contracts/chainspec.schema.json "release-artifacts/fukuii-chainspec-schema-${VERSION}.json"
+
           # Copy SBOM (full releases only)
           if [ -f sbom.json ]; then
             cp sbom.json release-artifacts/fukuii-sbom-${VERSION}.json
@@ -219,6 +224,7 @@ jobs:
           echo "| \`fukuii-assembly-${VERSION}.jar\` | Standalone executable JAR | All (JDK 25+) |" >> release_notes.md
           echo "| \`fukuii-${VERSION}.zip\` | Distribution with launch scripts + config | All |" >> release_notes.md
           echo "| \`fukuii-${VERSION}.tgz\` | Distribution tarball | Linux/Mac |" >> release_notes.md
+          echo "| \`fukuii-chainspec-schema-${VERSION}.json\` | JSON Schema of a chain registry entry (\`<key>-chain.conf\`) | - |" >> release_notes.md
           echo "| \`SHA256SUMS.txt\` | Checksums for all artifacts | - |" >> release_notes.md
           if [ "$TIER" = "full" ]; then
             echo "| \`fukuii-sbom-${VERSION}.json\` | Software Bill of Materials (CycloneDX) | - |" >> release_notes.md
