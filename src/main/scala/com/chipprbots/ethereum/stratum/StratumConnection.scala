@@ -191,6 +191,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         }
         watcher = Some(stageActor.ref.toTyped[JobManager.JobEvent])
         registration = Some(deps.abuse.register(ip, () => loggedIn, reason => kicked.invoke(reason)))
+        // a ban between the server's accept check and this registration would miss this connection
+        deps.abuse.bannedIp(ip).foreach(entry => kicked.invoke(s"banned: ${entry.reason}"))
         debug(s"connection from $remote opened")
         scheduleOnce(FirstRequestTimer, deps.firstRequestTimeout)
         active()

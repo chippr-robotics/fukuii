@@ -218,6 +218,23 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
     f.policy.onConnectionRefused(addresses.last) shouldBe Some(AbuseAction.Throttle)
   }
 
+  "An IPv6 client" should "be scored and banned by its /64, so it cannot start afresh from another address in it" taggedAs UnitTest in {
+    val f = new Fixture()
+    val one = InetAddress.getByName("2001:db8:1:2::10")
+    val other = InetAddress.getByName("2001:db8:1:2:ffff::99")
+    val elsewhere = InetAddress.getByName("2001:db8:1:3::10")
+    f.shares(one, 30, 30) shouldBe Seq(AbuseAction.Throttle)
+    f.policy.throttled(other) shouldBe true
+    f.shares(other, 30, 30) shouldBe Seq(AbuseAction.Disconnect)
+    f.shares(one, 30, 30) shouldBe Seq(AbuseAction.Ban)
+    f.policy.bannedIp(other) shouldBe defined
+    f.policy.bannedIp(elsewhere) shouldBe None
+    // an operator's ban of one address bans its /64 too, and its unban lifts it
+    f.policy.ban(BanKey.Ip(elsewhere), 1.minute, "x")
+    f.policy.bannedIp(InetAddress.getByName("2001:db8:1:3::abcd")) shouldBe defined
+    f.policy.unban(BanKey.Ip(InetAddress.getByName("2001:db8:1:3::1"))) shouldBe true
+  }
+
   "A ban key" should "parse ip: and login: keys, canonically and never resolving a name" taggedAs UnitTest in {
     BanKey.parse("ip:192.0.2.10") shouldBe Right(BanKey.Ip(miner))
     BanKey.parse("ip:2001:db8::1").map(_.toString) shouldBe Right("ip:2001:db8:0:0:0:0:0:1")

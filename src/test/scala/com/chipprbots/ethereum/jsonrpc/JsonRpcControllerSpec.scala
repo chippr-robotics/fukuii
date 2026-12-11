@@ -147,6 +147,37 @@ class JsonRpcControllerSpec
       case Some(JObject(fields)) => fields.map(_._1).toSet
       case other                 => fail(s"unexpected rpc_modules result: $other")
 
+  it should "route admin_stratumBan and admin_stratumUnban where admin is granted, and only there (spec 031 S6)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val admin = new AdminService(
+      new java.util.concurrent.atomic.AtomicReference(null),
+      null,
+      null,
+      com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig,
+      5.seconds,
+      "/tmp",
+      new com.chipprbots.ethereum.network.BlockedIPRegistry(Set.empty),
+      null,
+      () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing),
+      stratumAbuse = Some(
+        new com.chipprbots.ethereum.stratum.AbusePolicy(com.chipprbots.ethereum.stratum.AbuseSettings())
+      )
+    )(using system.scheduler)
+    val controller: JsonRpcController = jsonRpcController.copy(adminService = admin)
+    val ban: JsonRpcRequest = newJsonRpcRequest(
+      "admin_stratumBan",
+      List(org.json4s.JString("ip:192.0.2.10"), org.json4s.JInt(60), org.json4s.JString("flood"))
+    )
+    val unban: JsonRpcRequest = newJsonRpcRequest("admin_stratumUnban", List(org.json4s.JString("ip:192.0.2.10")))
+    controller.forApis(Seq("admin")).handleRequest(ban).unsafeRunSync().result shouldBe Some(org.json4s.JBool(true))
+    controller.forApis(Seq("admin")).handleRequest(unban).unsafeRunSync().result shouldBe Some(org.json4s.JBool(true))
+    Seq(ban, unban).foreach { request =>
+      controller.forApis(Seq("eth", "net", "web3", "miner")).handleRequest(request).unsafeRunSync() should
+        haveError(JsonRpcError.MethodNotFound)
+    }
+
   it should "serve the allowlist methods where admin is granted, and only there (spec 030 FR-059)" taggedAs (
     UnitTest,
     RPCTest
@@ -194,6 +225,9 @@ class JsonRpcControllerSpec
       "admin_addNodesToAllowlist",
       "admin_removeNodesFromAllowlist",
       "admin_getNodesAllowlist",
+      // spec 031 S6: the stratum ban list's edits
+      "admin_stratumBan",
+      "admin_stratumUnban",
       "qa_mineBlocks",
       "txpool_status",
       "trace_block",

@@ -159,6 +159,9 @@ final case class BanEntry(key: BanKey, reason: String, until: Long, admin: Boole
   * **Bans take effect** at the accept (refused, `refused_ban`), at the login (a banned login gets error 24), and on the
   * connections open: each registers with [[register]], and a ban closes the ones it covers.
   *
+  * **IPv6.** An IPv6 address is scored, banned and counted by its /64 ([[AbusePolicy.subject]]): one client is
+  * routinely given a whole /64, and per-address keys would let it start afresh from each address in it.
+  *
   * Every table is bounded by `max-tracked`, the least recently seen entry forgotten first; expiry is computed on read
   * against `now`, so no timer runs and a test's clock drives it all. Thread-safe: every method holds the policy's lock
   * briefly, and no callback is run under it.
@@ -188,10 +191,11 @@ final class AbusePolicy(
 
   /** The ban of `key` in force, if any. */
   def banOf(key: BanKey): Option[BanEntry] = synchronized {
-    banned.get(key).flatMap { entry =>
+    val k = normalized(key)
+    banned.get(k).flatMap { entry =>
       if entry.until > now() then Some(entry)
       else
-        banned.remove(key)
+        banned.remove(k)
         None
     }
   }
@@ -201,19 +205,21 @@ final class AbusePolicy(
 
   /** Bans `key` for `duration`, and closes every connection open that it covers. An operator's ban. */
   def ban(key: BanKey, duration: FiniteDuration, reason: String): BanEntry =
+    val k = normalized(key)
     val entry = synchronized {
-      val e = BanEntry(key, reason, now() + duration.toMillis, admin = true)
-      banned.put(key, e)
+      val e = BanEntry(k, reason, now() + duration.toMillis, admin = true)
+      banned.put(k, e)
       e
     }
-    kick(key, s"banned: $reason")
+    kick(k, s"banned: $reason")
     entry
 
   /** Lifts the ban of `key`; whether there was one in force. Its scores start again. */
   def unban(key: BanKey): Boolean = synchronized {
-    val was = banOf(key).isDefined
-    banned.remove(key)
-    key match
+    val k = normalized(key)
+    val was = banOf(k).isDefined
+    banned.remove(k)
+    k match
       case BanKey.Ip(ip) => scores.remove(ip)
       case _             => ()
     was
@@ -242,7 +248,7 @@ final class AbusePolicy(
     live.asScala.toSeq
       .filter(l =>
         key match
-          case BanKey.Ip(ip)       => l.ip == ip
+          case BanKey.Ip(ip)       => subject(l.ip) == ip
           case BanKey.Login(login) => l.login().contains(login)
       )
       .foreach(_.kick(reason))
@@ -257,7 +263,8 @@ final class AbusePolicy(
       case Some(entry)             => Some(StratumError.unauthorized(s"Login banned: ${entry.reason}"))
       case None if whitelisted(ip) => None
       case None =>
-        val others = live.asScala.iterator.filter(_.ip == ip).flatMap(_.login()).toSet - address
+        val s = subject(ip)
+        val others = live.asScala.iterator.filter(l => subject(l.ip) == s).flatMap(_.login()).toSet - address
         Option.when(others.size >= settings.maxCoinbasesPerIp)(
           StratumError.soloLimit(
             s"At most ${settings.maxCoinbasesPerIp} login addresses at once from one IP address on this node"
@@ -324,7 +331,7 @@ final class AbusePolicy(
 
   /** Whether sessions from `ip` are throttled now. */
   def throttled(ip: InetAddress): Boolean = synchronized {
-    scores.get(ip).exists(_.throttledUntil > now())
+    scores.get(subject(ip)).exists(_.throttledUntil > now())
   }
 
   // the ratio, judged once check-after-shares submits are counted; the count then starts again
@@ -336,7 +343,8 @@ final class AbusePolicy(
       s.invalid = 0
       if over then Signal.Strike else Signal.Nothing
 
-  private def score(ip: InetAddress)(update: Score => Signal): Option[AbuseAction] =
+  private def score(address: InetAddress)(update: Score => Signal): Option[AbuseAction] =
+    val ip = subject(address)
     val (action, banned) = synchronized {
       val t = now()
       val s = scores.get(ip).getOrElse(new Score(t))
@@ -353,7 +361,7 @@ final class AbusePolicy(
           s.lastStrikeAt = t
           val action =
             if s.strikes == 1 then AbuseAction.Throttle
-            else if s.strikes == 2 || whitelisted(ip) then AbuseAction.Disconnect
+            else if s.strikes == 2 || whitelisted(address) then AbuseAction.Disconnect
             else AbuseAction.Ban
           s.throttledUntil = t + windowMillis
           if action == AbuseAction.Ban then
@@ -369,6 +377,15 @@ final class AbusePolicy(
     action
 
 object AbusePolicy:
+
+  /** What the policy scores and bans for a remote address: an IPv4 address itself, an IPv6 address's /64. */
+  def subject(ip: InetAddress): InetAddress = ip match
+    case v6: java.net.Inet6Address => InetAddress.getByAddress(v6.getAddress.take(8) ++ new Array[Byte](8))
+    case other                     => other
+
+  private def normalized(key: BanKey): BanKey = key match
+    case BanKey.Ip(ip) => BanKey.Ip(subject(ip))
+    case login         => login
 
   /** A connection open: see [[AbusePolicy.register]]. Compared by identity. */
   final class Live(val ip: InetAddress, val login: () => Option[Address], val kick: String => Unit)
