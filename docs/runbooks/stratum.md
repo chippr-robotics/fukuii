@@ -50,7 +50,9 @@ fukuii.mining.stratum {
 
 The `pool` namespace (`pool_status`, `pool_workers`, `pool_foundBlocks`, `pool_bans`, `pool_events`, `pool_subscribe`)
 is opt-in on every transport: add it to `fukuii.network.rpc.http.apis` (or `ws`, `ipc`) and expose it only to hosts you
-trust. `admin_stratumBan` and `admin_stratumUnban` are in the `admin` namespace.
+trust. The operator methods (`admin_stratumBan`, `admin_stratumUnban`, `admin_stratumKick`, `admin_stratumDrain`,
+`admin_stratumResume`) are in the `admin` namespace, which is not in the default `apis` either: add `admin` too, on a
+loopback or IPC transport only, or those calls answer "method not found".
 
 ## TLS or plaintext on a public interface
 
@@ -149,8 +151,9 @@ automatically, never a login. An IPv6 client is scored by its /64.
 
 **NiceHash and farm operators: raise or whitelist `max-coinbases-per-ip`.** A NiceHash order, or a farm that logs
 each rig in under its own address, shows the node many distinct logins from few IP addresses. With the default of 8,
-the ninth login from one address is refused with error 27 ("Solo coinbase limit reached"), and the miner sees an
-authorize failure. Either raise `abuse.max-coinbases-per-ip` (1 to 4096), or put the source addresses in
+the ninth login from one address is refused with error 27 ("At most 8 login addresses at once from one IP address on
+this node"), and the miner sees an authorize failure. (The `solo.max-coinbases` cap is also error 27, with the text
+"this node serves at most N solo coinbases per block; try again on the next block or another node".) Either raise `abuse.max-coinbases-per-ip` (1 to 4096), or put the source addresses in
 `abuse.whitelist`, for example `["192.0.2.0/24"]`, which also stops automatic bans of them. A whitelisted address is
 still held to `max-connections-per-ip`, an IPv6 one by its /64, and its shares are still verified. Raising
 `max-coinbases-per-ip` does not raise `solo.max-coinbases`: set that too if the distinct logins on one head exceed 64.
@@ -166,7 +169,9 @@ Collateral to know about:
   of a new head is not counted.
 
 Manual control: `admin_stratumBan` with `[key, durationSeconds, reason?]`, where `key` is `ip:<address>` or
-`login:<address>`, and `admin_stratumUnban` with `[key]`. Bans last until they end or the node restarts. `pool_bans`
+`login:<address>`, and `admin_stratumUnban` with `[key]`. `durationSeconds` is 1 to 2592000 (30 days), decimal or
+a `0x` quantity; a bad key or duration answers `-32602`, a full operator ban table `-32053`, and every `admin_stratum*`
+call answers `-32052` while stratum is off. Bans last until they end or the node restarts. `pool_bans`
 lists them. `admin_stratumKick` closes one session (see Farm failover and drain).
 
 ## Things miners and operators trip over
@@ -234,7 +239,9 @@ For a planned restart of the primary, drain it first so no new miner connects to
    already open stay open and keep working, so drain alone moves no one. Miners that reconnect are refused and fall to
    their next pool.
 3. Let the open sessions leave: they end when the miner reconnects elsewhere, or close one with `admin_stratumKick
-   [sessionId]` (Ops: `stratum kick <session>`). A kicked session's `session.closed` event carries `reason: "abuse"`:
+   [sessionId]` (Ops: `stratum kick <session>`). The RPC takes the full 32-hex-digit session id, which is in each
+`session.opened` event (`pool_events`); the Mining view's worker detail shows the first 12 digits, and the TUI command
+accepts a prefix of 6 or more. A kicked session's `session.closed` event carries `reason: "abuse"`:
    events v1 has no separate operator reason (it is planned for v2), so a consumer cannot tell a kick from an abuse
    close.
 4. Watch the primary's `app_stratum_sessions` fall to 0 and the secondary's rise to the farm's size.

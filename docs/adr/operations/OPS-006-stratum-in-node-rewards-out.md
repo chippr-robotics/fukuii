@@ -47,8 +47,8 @@ chain id and node id, and depends on no broker: a broker, if wanted, is a bridge
 
 ### Rewards are a separate process
 
-The rewards service (R2, `fukuii rewards`) is the same distribution with its own config, datadir and ledger store. It
-consumes the event contract and standard RPC, uses the shared reward calculator rather than a copy, and is the only
+The rewards service (R2, `fukuii rewards`; planned, not yet built) will be the same distribution with its own config,
+datadir and ledger store. It consumes the event contract and standard RPC, uses the shared reward calculator rather than a copy, and is the only
 place a signer lives. It can be stopped, upgraded or rebuilt without touching the node, and several stratum nodes can
 feed one service.
 
