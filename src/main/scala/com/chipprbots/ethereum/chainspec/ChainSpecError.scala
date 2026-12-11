@@ -166,6 +166,16 @@ object ChainSpecError:
       s"chain '$chainKey' follows its consensus client over the Engine API, but fukuii.network.engine-api.enabled " +
         "is false; set it to true and give the consensus client the JWT secret"
 
+  /** `restricted-pow` on a chain that lists no `allowed-miners` (B-795): the restricted header validator accepts every
+    * header when the list is empty, so the node would run as plain `pow` while the operator believes mining is
+    * permissioned.
+    */
+  final case class RestrictedPowWithoutAllowedMiners(chainKey: String, origin: String) extends ChainSpecError:
+    def message: String =
+      s"""fukuii.mining.protocol = "restricted-pow" ($origin), but chain '$chainKey' lists no allowed-miners, so any """ +
+        "miner's block would be accepted; add the permitted miners' public keys to the entry's allowed-miners, or " +
+        "remove the line"
+
   // ---- datadir compatibility (DC-6, slice 5) -------------------------------------------------------------------
 
   /** The datadir was synced on another chain: its record names a different chain key. */

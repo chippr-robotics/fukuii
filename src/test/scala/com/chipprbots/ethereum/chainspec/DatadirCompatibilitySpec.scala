@@ -184,6 +184,22 @@ class DatadirCompatibilitySpec extends AnyFlatSpec with Matchers:
     )
   }
 
+  it should "rewrite, not refuse, the ETH DAO fork hash that v0.14.8 to v0.14.10 recorded (B-789)" taggedAs UnitTest in {
+    val eth = recordOf("eth")
+    val (wrong, right) = DatadirChainRecord.Corrections(("eth", "dao.fork-block-hash"))
+    eth.schedule("dao.fork-block-hash") shouldBe right
+    val recorded = eth.withValue("dao.fork-block-hash", wrong)
+    DatadirCompatibility.check(recorded, eth, at(20_000_000, Some(1_700_000_000L))) shouldBe Right(Some(eth))
+    // the correction is one way, and only for that chain
+    errorsOf(DatadirCompatibility.check(eth, recorded, at(20_000_000, Some(1_700_000_000L)))).map(_.name) shouldBe List(
+      "ForkScheduleIncompatible"
+    )
+    val etc = recordOf("etc")
+    errorsOf(
+      DatadirCompatibility.check(etc, etc.withValue("dao.fork-block-hash", right), at(20_000_000, Some(1_700_000_000L)))
+    ).map(_.name) shouldBe List("ForkScheduleIncompatible")
+  }
+
   it should "accept moving an ETC fork from a block number to a timestamp while both are ahead" taggedAs UnitTest in {
     val recorded =
       mordor.copy(schedule = mordor.schedule - "etc-fork-1-timestamp" + ("etc-fork-1-block-number" -> "5000"))

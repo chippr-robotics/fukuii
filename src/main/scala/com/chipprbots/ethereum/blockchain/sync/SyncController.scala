@@ -468,6 +468,10 @@ object SyncController:
       txGossipGate: com.chipprbots.ethereum.transactions.TxGossipGate =
         com.chipprbots.ethereum.transactions.TxGossipGate.alwaysOpen,
       backgroundAuditEnabled: Boolean = BackgroundAudit.enabledInNodeConfig,
+      // This node's own `fukuii` configuration (B-796): SNAP's settings (`sync`) and the datadir its task files live
+      // under. Under `fukuii runtime` each instance's, not the process's, so two instances never share a task
+      // directory. Unit fixtures keep the process's.
+      nodeConfig: com.typesafe.config.Config = Config.config,
       // #1654: the one-time chain-weight pass. On in production; unit fixtures that set inconsistent weights on purpose,
       // and test something else, turn it off so it does not repair them under the test.
       chainWeightReconcileOn: Boolean = true,
@@ -526,6 +530,7 @@ object SyncController:
           reorgState,
           txGossipGate,
           backgroundAuditEnabled,
+          nodeConfig,
           chainWeightReconcileOn,
           peerScoringManager,
           stateEscalation,
@@ -577,6 +582,7 @@ object SyncController:
       // regular sync takes over; regular sync marks the node synced once it reaches the network's best block.
       txGossipGate: com.chipprbots.ethereum.transactions.TxGossipGate,
       backgroundAuditEnabled: Boolean,
+      nodeConfig: com.typesafe.config.Config,
       chainWeightReconcileOn: Boolean,
       peerScoringManager: Option[PeerScoringManager],
       stateEscalation: Option[StateEscalationPort],
@@ -897,7 +903,7 @@ object SyncController:
     /** Load SNAP sync configuration with fallback to defaults */
     private def loadSnapSyncConfig(): SNAPSyncConfig =
       val loaded =
-        try SNAPSyncConfig.fromConfig(Config.config.getConfig("sync"))
+        try SNAPSyncConfig.fromConfig(nodeConfig.getConfig("sync"))
         catch
           case e: Exception =>
             log.warn(s"Failed to load SNAP sync config, using defaults: ${e.getMessage}")
@@ -932,7 +938,7 @@ object SyncController:
         )
       // Keep the SNAP storage-task file under the datadir so it survives a reboot (/tmp does not).
       val taskFileDir = scala.util
-        .Try(Config.config.getString("datadir"))
+        .Try(nodeConfig.getString("datadir"))
         .toOption
         .map(d => StorageTaskFile.dirUnder(java.nio.file.Paths.get(d)))
       config.copy(taskFileDir = taskFileDir, storageScheme = scheme)
@@ -2592,7 +2598,7 @@ object SyncController:
       SnapTaskFileCleanup.discardFinishedTaskFiles(
         appStateStorage,
         scala.util
-          .Try(Config.config.getString("datadir"))
+          .Try(nodeConfig.getString("datadir"))
           .toOption
           .map(d => StorageTaskFile.dirUnder(java.nio.file.Paths.get(d))),
         (p, e) => log.warn("Could not delete SNAP task file {}: {}", p, e)

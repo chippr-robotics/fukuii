@@ -119,6 +119,7 @@ object DatadirCompatibility:
         val was = recorded.schedule.getOrElse(key, Never)
         val now = requested.schedule.getOrElse(key, Never)
         if was == now || DatadirChainRecord.InformationalKeys(key) then None
+        else if DatadirChainRecord.isCorrection(requested.chainKey, key, was, now) then None
         else if key == DatadirChainRecord.ChainIdKey then chainIdChange(was, now, requested, head)
         else if DatadirChainRecord.ValueKeys(key) then
           // in force from genesis, and the head is past it

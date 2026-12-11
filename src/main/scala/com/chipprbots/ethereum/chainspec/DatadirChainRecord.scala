@@ -70,6 +70,22 @@ object DatadirChainRecord:
 
   val DaoGuardKey = "dao.fork-block-number"
 
+  /** Recorded values that were wrong in the shipped config and are corrected in place (chain key, key) -> (was, now): a
+    * record holding `was` where the chain now asks for `now` is rewritten, not refused. B-789: v0.14.8 to v0.14.10
+    * shipped ETC's DAO fork hash on `eth`, so every ETH peer serving the real header was disconnected; the record those
+    * versions wrote holds that hash.
+    */
+  val Corrections: Map[(String, String), (String, String)] = Map(
+    ("eth", "dao.fork-block-hash") -> (
+      "0x94365e3a8c0b35089c1d1195081fe7489b528a84b22199c916180db8b28ade7f",
+      "0x4985f5ca3d2afbec36529aa96f74de3cc10a2a4a6c44f2157a57d2c6059a11bb"
+    )
+  )
+
+  /** Whether `was` -> `now` on `key` of `chainKey` is a listed correction. */
+  def isCorrection(chainKey: String, key: String, was: String, now: String): Boolean =
+    Corrections.get((chainKey, key)).contains((was, now))
+
   val ChainIdKey = "chain-id"
 
   /** The fork whose activation fixes the chain id in signed transactions (EIP-155): a chain id change is refused once
