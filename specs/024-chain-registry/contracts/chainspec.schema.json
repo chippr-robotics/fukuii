@@ -261,6 +261,10 @@
       "description": "ETC fork after Spiral by timestamp (spec 032). At most one of etc-fork-2-block-number and etc-fork-2-timestamp.",
       "$ref": "#/$defs/unixTimestamp"
     },
+    "elysium-block-number": {
+      "description": "Draft ETC Elysium activation by block number: the ML-DSA-65 verification precompile at 0x13 (PR #2264). Block number only; elysium-timestamp is refused.",
+      "$ref": "#/$defs/blockNumber"
+    },
     "eth-compatible-storage": {
       "type": "boolean"
     },
