@@ -4,7 +4,9 @@
 
 **Created**: 2026-11-30
 
-**Status**: Planned (2026-12-10). `plan.md`, `research.md`, `data-model.md`, `contracts/`, `quickstart.md` and `tasks.md` exist; no R1 code. The Phase 0 gate (B-606) is closed: the user ruled on 2026-12-10 that P0-2's miner half, which passed on Mordor with an Etchash ASIC through open-etc-pool to an unmodified fukuii v0.14.0, is enough, and waived P0-3 (`phase0-report.md`). Slices S1–S14 are backlog rows B-770..B-783; S1 is next.
+**Status**: Active (2026-12-11). R1 code is landing slice by slice: S1 (#2258), S2 (#2260), S3 (#2262) and S4 (#2263) are merged; S6 is in review ahead of S5 by user decision (2026-12-10), so abuse limits are on staging before the NiceHash work. Each slice is live-validated on Mordor with an Etchash ASIC.
+
+**In flight**: `feat/031-s6-abuse-solo` (S6, #2266); then S5 (B-774)
 
 **Input**: User description: "Investigate the work needed to add a mining pool service as a core service for fukuii.
 This would allow a miner to run their node and have it serve shares to others, track payouts, and other services
