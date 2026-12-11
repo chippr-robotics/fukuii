@@ -8,6 +8,7 @@ import com.typesafe.config.Config
 import com.typesafe.config.ConfigException
 
 import com.chipprbots.ethereum.consensus.mining.Protocol
+import com.chipprbots.ethereum.stratum.miners.ManagedMiner
 import com.chipprbots.ethereum.stratum.protocol.Dialect
 import com.chipprbots.ethereum.stratum.share.Vardiff
 import com.chipprbots.ethereum.stratum.share.VerificationMode
@@ -125,6 +126,8 @@ final case class StratumVerification(
   *   `metrics.per-login`: the per-login series, off by default
   * @param maxLogins
   *   `metrics.max-logins`: the logins with a series of their own; the rest are `login="other"`
+  * @param managedMiners
+  *   `managed-miners` (S8c, FR-068): the miners whose cgminer API the node polls, and with `write = true` may change
   */
 final case class StratumConfig(
     enabled: Boolean,
@@ -148,7 +151,8 @@ final case class StratumConfig(
     statsRetention: FiniteDuration = 1.hour,
     perLogin: Boolean = false,
     maxLogins: Int = 200,
-    events: StratumEventsConfig = StratumEventsConfig()
+    events: StratumEventsConfig = StratumEventsConfig(),
+    managedMiners: Vector[ManagedMiner] = Vector.empty
 )
 
 /** `events` (spec 031 S7, FR-022, FR-026, FR-027; research R-11, R-13): the durable event outbox.
@@ -266,6 +270,7 @@ object StratumConfig:
         remoteAddr <- read(block, "events.include-remote-addr", d.events.includeRemoteAddr)(_.getBoolean(_))
         finalDepth <- read(block, "events.status-final-depth", d.events.statusFinalDepth)(_.getInt(_))
         subscriptionBuffer <- read(block, "events.subscription-buffer", d.events.subscriptionBuffer)(_.getInt(_))
+        managedMiners <- ManagedMiner.listOf(block, Prefix)
         config = StratumConfig(
           enabled,
           listeners,
@@ -288,7 +293,8 @@ object StratumConfig:
           statsRetention,
           perLogin,
           maxLogins,
-          StratumEventsConfig(eventsOn, retentionCount, retentionAge, remoteAddr, finalDepth, subscriptionBuffer)
+          StratumEventsConfig(eventsOn, retentionCount, retentionAge, remoteAddr, finalDepth, subscriptionBuffer),
+          managedMiners
         )
         _ <- bounds(config)
       yield config
@@ -394,6 +400,15 @@ object StratumConfig:
     else if protocol != Protocol.PoW then
       Some(s"$Prefix.enabled = true: stratum mining needs mining protocol pow, and this node runs $protocol")
     else None
+
+  /** FR-068: managed miners are Ethereum Classic proof of work's, as stratum is: a list on another chain refuses the
+    * start, whether or not stratum is enabled.
+    */
+  def managedMinersRefusal(networkType: NetworkType, miners: Seq[ManagedMiner]): Option[String] =
+    Option.when(networkType != NetworkType.ETC && miners.nonEmpty)(
+      s"$Prefix.${ManagedMiner.Key}: managed miners are for Ethereum Classic proof-of-work chains only, and this chain " +
+        s"is $networkType. Set $Prefix.${ManagedMiner.Key} = []"
+    )
 
   /** `contracts/pool-rpc.md`, FR-013: the `pool` namespace is ETC proof-of-work's; on another chain, enabled on any
     * transport, it refuses the start, naming the transports.
