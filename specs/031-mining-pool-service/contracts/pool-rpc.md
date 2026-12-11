@@ -17,6 +17,11 @@
 | `pool_events` | see `events-v1.md` | |
 | `pool_subscribe` / `pool_unsubscribe` | WebSocket only, see `events-v1.md` | subscription id / bool |
 
+Seqs, `shareDifficulty` and `hashrateEstimate` are decimal strings; `lastShareAt`, `foundAt`, `until` and `issuedAt` are
+epoch milliseconds; `currentJob` is `null` before the first job. `pool_foundBlocks`' `status` is `pending` until the
+first checkpoint judges the block, then `canonical`, `uncle` or `orphaned`. `limit` defaults to 100 and is at most 1,000;
+a param of the wrong shape is `-32602`, its message naming the param. `login` takes `0x` and 40 hex digits.
+
 `admin` additions:
 
 | Method | Params | Result |
@@ -37,6 +42,8 @@ Errors:
 
 - `-32050 gap` and `-32051 lagging` (events).
 - `-32052 stratum disabled`: any `pool_*` call while stratum is off returns this, except `pool_status`, which reports
-  `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`.
+  `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`. With stratum on and
+  `stratum.events.enabled = false`, `pool_events` and `pool_subscribe` answer `-32052 stratum events disabled`, and
+  `pool_status`' `outbox` is `null`.
 - `-32053 ban table full`: `admin_stratumBan` of a new key while 100,000 keys are banned by the operator (expired bans
   are purged first). A server-side limit, not a bad param: lift a ban with `admin_stratumUnban`, or wait for one to end.
