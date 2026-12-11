@@ -22,8 +22,8 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   * S3 (B-772) adds the server's rows:
   *   - `app_stratum_listener_up{listener}`: 1 while a listener is bound (`interface:port`);
   *   - `app_stratum_sessions{dialect,mode}`: authorized sessions;
-  *   - `app_stratum_connections_total{outcome}`: connections `accepted`, `refused_limit`, `refused_ban` (S6) and
-  *     `refused_tls` (a failed handshake);
+  *   - `app_stratum_connections_total{outcome}`: connections `accepted`, `refused_limit`, `refused_ban` (S6),
+  *     `refused_drain` (S8) and `refused_tls` (a failed handshake);
   *   - `app_stratum_job_latency_seconds`: from the JobManager being told of a head to its first job's push being
   *     written to a session authorized before the head (SC-003).
   *
@@ -154,6 +154,9 @@ object StratumMetrics extends MetricsContainer:
     case RefusedLimit extends ConnectionOutcome("refused_limit")
     case RefusedBan extends ConnectionOutcome("refused_ban")
     case RefusedTls extends ConnectionOutcome("refused_tls")
+
+    /** Refused while the operator holds the service drained (`admin_stratumDrain`, S8). */
+    case RefusedDrain extends ConnectionOutcome("refused_drain")
 
   private val connections: Map[ConnectionOutcome, Counter] =
     ConnectionOutcome.values.toSeq

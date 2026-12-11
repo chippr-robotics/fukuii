@@ -138,7 +138,7 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     s.stop().futureValue
   }
 
-  "A drained service" should "refuse new connections as refused_limit, keep the ones open, and accept again on resume (S8)" taggedAs UnitTest in {
+  "A drained service" should "refuse new connections as refused_drain, keep the ones open, and accept again on resume (S8)" taggedAs UnitTest in {
     val pool = new StratumPool(config(), new WorkerStats(1.hour), new AbusePolicy(AbuseSettings()))
     val (s, address) = server(config(), abuse = pool.abuse, draining = () => pool.isDraining)
     // open before the drain: it keeps its work
@@ -150,9 +150,11 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     eventually(s.limits.open shouldBe 1)
     pool.drain() shouldBe true
     pool.drain() shouldBe false // already drained
-    val refusedBefore = StratumMetrics.connectionCount(ConnectionOutcome.RefusedLimit)
+    val refusedBefore = StratumMetrics.connectionCount(ConnectionOutcome.RefusedDrain)
+    val limitBefore = StratumMetrics.connectionCount(ConnectionOutcome.RefusedLimit)
     exchange(Tcp(system.toClassic).outgoingConnection(address), Seq(getWork), take = 1).futureValue shouldBe empty
-    StratumMetrics.connectionCount(ConnectionOutcome.RefusedLimit) shouldBe refusedBefore + 1
+    StratumMetrics.connectionCount(ConnectionOutcome.RefusedDrain) shouldBe refusedBefore + 1
+    StratumMetrics.connectionCount(ConnectionOutcome.RefusedLimit) shouldBe limitBefore
     done.isCompleted shouldBe false
     s.limits.open shouldBe 1
     pool.resume() shouldBe true

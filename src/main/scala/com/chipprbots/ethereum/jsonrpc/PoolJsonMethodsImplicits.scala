@@ -43,6 +43,8 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
             "sessions" -> JLong(s.sessions),
             "workers" -> JInt(s.workers),
             "sharesPerMin" -> JLong(s.sharesPerMin),
+            // S8: refusing new connections, by admin_stratumDrain, until admin_stratumResume or a restart
+            "draining" -> JBool(s.draining),
             "currentJob" -> s.currentJob.fold[JValue](JNull) { job =>
               JObject(
                 "jobId" -> JString(job.id.hex),

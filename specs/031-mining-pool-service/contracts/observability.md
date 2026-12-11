@@ -17,7 +17,7 @@ Metrics are Micrometer, exported with the `app_` prefix (`metrics/Metrics.scala`
 |---|---|---|---|
 | `stratum_listener_up` | gauge | `listener` | 1 while bound |
 | `stratum_sessions` | gauge | `dialect` (`ethproxy`\|`es1`), `mode` (`solo`\|`pool`) | Authorized sessions |
-| `stratum_connections_total` | counter | `outcome` (`accepted`\|`refused_limit`\|`refused_ban`\|`refused_tls`) | |
+| `stratum_connections_total` | counter | `outcome` (`accepted`\|`refused_limit`\|`refused_ban`\|`refused_tls`\|`refused_drain`) | `refused_drain`: refused while the operator holds the service drained (S8) |
 | `stratum_jobs_total` | counter | `clean` (`true`\|`false`) | Jobs issued |
 | `stratum_job_latency_seconds` | histogram | — | Head import → `notify` sent (SC-003) |
 | `stratum_template_build_seconds` | histogram | `kind` (`pool`\|`solo`) | Per (head, coinbase) build (R-03) |
@@ -28,7 +28,7 @@ Metrics are Micrometer, exported with the `app_` prefix (`metrics/Metrics.scala`
 | `stratum_verify_queue` | gauge | — | Queue depth |
 | `stratum_verify_queue_capacity` | gauge | — | The queue's configured size (`verification-queue`): depth is plotted against it. 0 while stratum is stopped (S8) |
 | `stratum_blocks_found_total` | counter | `result` (`submitted`\|`sibling`) | Verified shares meeting the network target: `submitted` to import, or a `sibling` on a parent already handed over (one block per parent, S4) |
-| `stratum_found_block_status` | gauge | `status` (`pending`\|`canonical`\|`uncle`\|`orphaned`) | Found blocks still tracked, by status: those not yet settled at `status-final-depth`, read from the tracker at each scrape (S8) |
+| `stratum_found_block_status` | gauge | `status` (`pending`\|`canonical`\|`uncle`\|`orphaned`) | Found blocks still tracked, by status: those not yet settled at `status-final-depth`, read at each scrape without the tracker's lock (S8). A block leaves the gauge when it settles, so it is no total and takes no `rate()`: totals come from `stratum_blocks_found_total` |
 | `stratum_bans` | gauge | `kind` (`ip`\|`login`) | |
 | `stratum_abuse_actions_total` | counter | `action` (`throttle`\|`disconnect`\|`ban`) | |
 | `stratum_events_next_seq` / `stratum_events_oldest_seq` | gauge | — | Outbox head and tail |
@@ -121,7 +121,7 @@ These are in the Ops view, through the existing `ActionRunner`:
 As built (S8): each runs the function of an admin method, in process: `admin_stratumBan`, `admin_stratumUnban`,
 `admin_stratumKick`, `admin_stratumDrain`, `admin_stratumResume` (`pool-rpc.md`). The dashboard has no "Change" class:
 a ban and an unban are Disrupt, as every action that closes, refuses or lets back connections is, and each asks for `y`
-over its preview. A drained service refuses new connections as `stratum_connections_total{outcome="refused_limit"}`.
+over its preview. A drained service refuses new connections as `stratum_connections_total{outcome="refused_drain"}`.
 The Mining view's alerts read in-process figures, not `/metrics`: the `lagging` count is the node's own counter, not an
 exported series (the `gap` reads are `stratum_events_gap_total`). The found blocks' `Enter` (open in the explorer) is
 not built: `Enter` on the view opens the selected worker.

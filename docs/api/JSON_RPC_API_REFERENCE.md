@@ -2313,7 +2313,7 @@ Seqs are decimal strings (they exceed JSON number precision). `nodeId` is lowerc
 
 | Method | Params | Result |
 |---|---|---|
-| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }`; `{ enabled: false }` while stratum is off |
+| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, draining, currentJob, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }`; `{ enabled: false }` while stratum is off |
 | `pool_workers` | `[{ login?, limit?, offset? }]` | the workers' statistics, a page at a time |
 | `pool_foundBlocks` | `[{ fromHeight?, limit? }]` | the found blocks, with `status` (`pending`, `canonical`, `uncle`, `orphaned`) and `depth` |
 | `pool_bans` | `[]` | the bans in force |

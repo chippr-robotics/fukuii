@@ -56,7 +56,7 @@ class StratumMetricsSpec extends AnyFlatSpec with Matchers:
     )
     exposition.monotonic should not contain "app_stratum_sessions"
     val lines = exposition.text.linesIterator.filter(_.startsWith("app_stratum_")).toSeq
-    Seq("accepted", "refused_limit", "refused_ban", "refused_tls").foreach { outcome =>
+    Seq("accepted", "refused_limit", "refused_ban", "refused_tls", "refused_drain").foreach { outcome =>
       lines.exists(_.startsWith(s"""app_stratum_connections_total{outcome="$outcome"}""")) shouldBe true
     }
     for

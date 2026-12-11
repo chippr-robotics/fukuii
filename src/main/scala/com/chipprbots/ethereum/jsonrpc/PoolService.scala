@@ -46,7 +46,8 @@ class PoolService(pool: Option[StratumPool]):
         currentJob = p.currentJob,
         soloCoinbases = (used, max),
         outbox = attached.map(o => OutboxStatus(o.oldestSeq, o.nextSeq, o.healthy, o.dropped)),
-        events = state
+        events = state,
+        draining = p.isDraining
       )
     }))
   }
@@ -161,7 +162,8 @@ object PoolService:
       currentJob: Option[Job],
       soloCoinbases: (Long, Long),
       outbox: Option[OutboxStatus],
-      events: StratumPool.EventsState = StratumPool.EventsState.Open
+      events: StratumPool.EventsState = StratumPool.EventsState.Open,
+      draining: Boolean = false
   )
 
   /** `pool_status`' `outbox`: the retained range, whether the writer is running, and the share and session events

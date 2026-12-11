@@ -664,7 +664,7 @@ class AdminService(
           Right(AdminStratumKickResponse(kicked))
         }
 
-  /** Drains the stratum service (spec 031 S8): new connections are refused (`refused_limit`) until
+  /** Drains the stratum service (spec 031 S8): new connections are refused (`refused_drain`) until
     * `admin_stratumResume`, and the sessions open keep their work, for a planned restart behind a failover pair. `true`
     * where it was accepting, `false` where it was drained already. Held in memory: a restart accepts again.
     */
