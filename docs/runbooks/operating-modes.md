@@ -1395,8 +1395,24 @@ each process its own heap (`-Xmx`) where one JVM's covered both.
 ## Roles
 
 A fukuii process runs one chain in one **role** (spec 023): `ingest` syncs, imports, serves RPC and (on ETC) mines; it
-is the single-node profile and every launch without `--role` is one. The follower roles `replica` and `archive` and the
-execution role `sim` come in later releases; a process started with one of them today is refused at start.
+is the single-node profile and every launch without `--role` is one.
+
+| | `ingest` | `replica`, `archive` | `sim` |
+| --- | --- | --- | --- |
+| P2P (30303), discovery, port forwarding | yes | no | no |
+| Engine API (8551) | if enabled | never | never |
+| Sync | yes | no: the follower apply loop is spec 026's | no |
+| Mining, stratum | if enabled | never (a config error) | never |
+| JSON-RPC HTTP, WS, IPC | yes | yes | yes |
+
+A role serves only the JSON-RPC methods it can answer truthfully; any other answers `-32020` ("method m is not served
+by role r", with `data: {role, method}`), before the namespace check: peers and P2P control, the transaction pool,
+transaction submission, mining and the stratum pool, `engine_*` and `testing_*` are `ingest`'s; traces are `archive`'s
+(and `sim`'s); a follower serves blocks, receipts, logs and state. The full table is spec 023's
+`contracts/role-matrix.md`.
+
+In this release a `replica` or `archive` process serves its store as it is: nothing moves its head until spec 026's
+apply loop lands, and it says so at start. `sim` is refused at start: it waits for spec 018 Track R.
 
 ```bash
 ./bin/fukuii mordor                          # ingest

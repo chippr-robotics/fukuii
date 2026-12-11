@@ -78,6 +78,27 @@ task, are in [citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md), whi
   and every `~/.fukuii/<chain>` reference in docs and scripts (20 files), and only matter once two roles of one chain
   share a host, which needs S3 and spec 026. Their placement is the user's decision.
 
+**S3 as built (B-815, 2026-12-11)**
+
+- **The start plan** is `StartPlan.steps(RoleProfile.of(role), engineApiBindsLast)` over 37 `StartStep`s re-derived
+  from the start of 0.14.20 (citation audit T045/T046), executed by `BaseNode.execute`. On `ingest` it is the old start,
+  step for step (`StartPlanSpec`'s golden list, both bind orders). No `fenced` parameter: there is no fence until S5,
+  which adds it.
+- **Followers start.** `replica` and `archive` skip the Engine API secret, the node allowlist, the stratum check, P2P,
+  discovery, port forwarding, the Engine API and its three import-path consumers, the sync controller, mining and the
+  stratum JobManager; they keep every store step, the TLS check and the RPC servers. With no apply loop (026) their head
+  does not move, which the start logs. `sim` stays refused at validation until S9 (018 R1): it has no store, and nothing
+  to read a follower with.
+- **The Engine API** is `configured && RoleProfile.bindsEngineApi`, and `DeploymentDerivation` raises
+  `EngineApiNotConfigured` on `ingest` only (the audit's T047 blocker). Shutdown no longer builds discovery or the
+  miner to stop them on a role that never started them; the other stop steps were already no-ops when unstarted.
+- **`RoleMethodPolicy`** runs before the `enabledApis` fold, inside the call accounting. Transaction submission is
+  ingest-only until S6's forwarder (the matrix's "no endpoint ⇒ -32020"). A method the table does not name is served.
+- **Error codes:** only -32020 is added. -32021 comes with S5's fence and -32022 with S6's forwarder, each with its
+  first user.
+- Not in S3: T084 (`RoleMatrixSpec`, which parses the contract's markdown); `RoleMethodPolicySpec` holds the namespace
+  rows as code.
+
 **S1 grew after the inventory**
 
 The runtime was fixed, not frozen, after research §2 was written (B-339, B-794, B-796), so S1 also removes:
