@@ -365,8 +365,9 @@ final class Session(
   // ── EthereumStratum/1.0.0 (S5) ─────────────────────────────────────────────
 
   private def es1(request: StratumRequest): Vector[Effect] =
-    val nonceLength = extranonce.fold(extranonces.bytes)(_.length)
-    val decoded = Try(Es1Codec.decode(request, nonceLength)).toEither.left
+    // before the subscribe no request reaches a submit; the length is the allocator's
+    val held = extranonce.getOrElse(ByteString(new Array[Byte](extranonces.bytes)))
+    val decoded = Try(Es1Codec.decode(request, held)).toEither.left
       .map(e => unreadable("params", e, Es1Codec.Refused(request.id, StratumError.malformed("Unreadable params"))))
       .flatten
     decoded match

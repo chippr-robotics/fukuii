@@ -46,12 +46,11 @@ class EthProxyCodecSpec extends AnyFlatSpec with Matchers:
     parseLogin(address.drop(2), None).map(_.address) shouldBe Right(addr)
   }
 
-  it should "refuse a bad address, the zero address and a bad worker with error 24" taggedAs UnitTest in {
+  it should "refuse a bad address and the zero address with error 24" taggedAs UnitTest in {
     Seq(
       """["0x1234"]""",
       """["0x0000000000000000000000000000000000000000"]""",
-      s"""["$address.bad worker"]""",
-      s"""["$address.${"w" * 33}"]""",
+      """["0x1234.rig"]""",
       """[]""",
       """[42]"""
     ).foreach { params =>
@@ -59,6 +58,15 @@ class EthProxyCodecSpec extends AnyFlatSpec with Matchers:
         decoded(s"""{"id":3,"method":"eth_submitLogin","params":$params}""").left.map(_.error.code) shouldBe Left(24)
       }
     }
+  }
+
+  it should "keep an overlong or odd worker name as a label, never refusing the login (S5, herald)" taggedAs UnitTest in {
+    parseLogin(s"$address.bad worker", None).map(_.worker) shouldBe Right("bad_worker")
+    parseLogin(s"$address.${"w" * 33}", None).map(_.worker) shouldBe Right("w" * 32)
+    parseLogin(s"$address.r\u00efg", None).map(_.worker) shouldBe Right("r_g")
+    parseLogin(address, Some("   ")).map(_.worker) shouldBe Right(DefaultWorker)
+    parseLogin(address, Some("rig\u001b[31m")).map(_.worker) shouldBe Right("rig__31m")
+    workerLabel("ok.rig-1_x") shouldBe "ok.rig-1_x"
   }
 
   "eth_getWork and eth_submitHashrate" should "decode" taggedAs UnitTest in {

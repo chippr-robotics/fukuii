@@ -127,6 +127,28 @@ class Es1CodecSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
     effects.collect { case s: Session.Signal => s } shouldBe empty
   }
 
+  "mining.submit_hashrate" should "be answered true, as eth_submitHashrate is" taggedAs UnitTest in {
+    val c = new Es1
+    c.authorize()
+    Seq("mining.submit_hashrate", "eth_submitHashrate").zipWithIndex.foreach { (m, i) =>
+      val effects = c.send(s"""{"id":${20 + i},"method":"$m","params":["0x7bfa480","0x${"ab" * 32}"]}""")
+      lines(effects) shouldBe Vector(parse(s"""{"id":${20 + i},"result":true,"error":null}"""))
+    }
+    c.session.reportedHashrate shouldBe Some(BigInt(0x7bfa480))
+  }
+
+  "An ES1 authorize" should "keep an overlong or odd worker name as a label, and still refuse a bad address" taggedAs UnitTest in {
+    val c = new Es1
+    c.subscribe()
+    val effects =
+      c.send(s"""{"id":2,"method":"mining.authorize","params":["$loginHex.${"r" * 40}/nicehash order#7","x"]}""")
+    effects should contain(Session.Authorized(EthProxyCodec.Login(login, "r" * 32), Dialect.Es1))
+    val bad = new Es1
+    bad.subscribe()
+    (lines(bad.send("""{"id":2,"method":"mining.authorize","params":["0x1234.rig","x"]}""")).head \ "error")(0) shouldBe
+      JInt(24)
+  }
+
   "An unknown ES1 method" should "be answered error 20 in the ES1 form, not counted as malformed" taggedAs UnitTest in {
     val c = new Es1
     c.subscribe()
@@ -147,6 +169,10 @@ class Es1CodecSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
     Es1Codec.options("d=-1") shouldBe Es1Codec.Options()
     Es1Codec.options("d=0") shouldBe Es1Codec.Options()
     Es1Codec.options("d=Infinity,d=NaN") shouldBe Es1Codec.Options()
+    // only [0-9.eE+-] is read as a number (forge): Java's other forms are ignored
+    Es1Codec.options("d=0x1p3") shouldBe Es1Codec.Options()
+    Es1Codec.options("d=1d") shouldBe Es1Codec.Options()
+    Es1Codec.options("d=2.5E-3") shouldBe Es1Codec.Options(Some(2.5e-3))
   }
 
   it should "start the session at d= (NiceHash units), clamped to the vardiff's bounds" taggedAs UnitTest in {
@@ -222,13 +248,34 @@ class Es1CodecSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
       Gen.choose(1, 1 << 20).map(n => BigInt(2).pow(64) * n + 1)
     )
     forAll(difficulties, minSuccessful(3000)) { d =>
-      // as the miner reads it: the double parsed back from the line, its target the exact quotient floored
-      val D = es1Difficulty(parse(Es1Codec.setDifficulty(Difficulty.es1Wire(d))))
+      val line = Es1Codec.setDifficulty(Difficulty.es1Wire(d))
+      // a plain decimal: no exponent (herald)
+      (line should not).include("E")
+      (line should not).include("e-")
+      (line should not).include("e+")
+      // as a miner reads it as a double: the line parsed back, its target the exact quotient floored
+      val D = es1Difficulty(parse(line))
       val minerTarget = Difficulty.targetOfEs1(D)
       minerTarget should be <= Difficulty.target(d)
       // and as close as a double allows: within one part in 2^50
       ((Difficulty.target(d) - minerTarget) * (BigInt(1) << 50) <= Difficulty.target(d)) shouldBe true
+      // as a miner reads it exactly, as a decimal: never easier either
+      val text = line.drop(line.indexOf("[") + 1).takeWhile(_ != ']')
+      val exact = new java.math.BigDecimal(text)
+      val mc = new java.math.MathContext(200)
+      val exactTarget = new java.math.BigDecimal(Difficulty.Diff1Target.bigInteger)
+        .divide(exact, mc)
+        .setScale(0, java.math.RoundingMode.FLOOR)
+      BigInt(exactTarget.toBigInteger) should be <= Difficulty.target(d)
     }
+    Es1Codec.setDifficulty(2.0) shouldBe """{"id":null,"method":"mining.set_difficulty","params":[2]}"""
+    Es1Codec.plainDecimal(0.5) shouldBe "0.5"
+    Es1Codec.plainDecimal(1e15) shouldBe "1000000000000000"
+    // 1e-9's shortest decimal is below the double: the exact value, rounded up, and still the same double
+    val small = Es1Codec.plainDecimal(1e-9)
+    small should startWith("0.000000001")
+    small.toDouble shouldBe 1e-9
+    new java.math.BigDecimal(small).compareTo(new java.math.BigDecimal(1e-9)) should be >= 0
   }
 
   "mining.notify" should "carry the job id, seed hash, header hash and clean flag, in that order" taggedAs UnitTest in {
@@ -265,8 +312,15 @@ class Es1CodecSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
       submit(6, "0x" + hex(miner)).head shouldBe a[Session.Submit]
       c.session.onSubmitted(JInt(6), Right(SubmitOutcome.Duplicate))
 
-      Seq(hex(miner) + "00", hex(miner).drop(2), hex(extranonce ++ miner))
-        .filter(_.length != miner.length * 2)
+      // the full 8-byte nonce, starting with the session's extranonce: its prefix is dropped (herald)
+      submit(8, hex(extranonce ++ miner)) shouldBe
+        Vector(Session.Submit(JInt(8), first, extranonce ++ miner, None, BigInt(8589934592L)))
+      c.session.onSubmitted(JInt(8), Right(SubmitOutcome.Duplicate))
+
+      // a wrong length, or a full nonce whose prefix is not the session's extranonce: -1
+      val otherPrefix = extranonce.map(b => (b ^ 0xff).toByte)
+      Seq(hex(miner) + "00", hex(miner).drop(2), hex(otherPrefix ++ miner), hex(miner) + "00" * extranonceBytes)
+        .filter(w => w.length != miner.length * 2 && w != hex(extranonce ++ miner))
         .foreach { wrong =>
           val effects = submit(7, wrong)
           effects should contain(Session.Judged(SubmitOutcome.Malformed))

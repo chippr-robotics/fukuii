@@ -162,6 +162,8 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
       "difficulty.retarget-shares = 0" -> "difficulty.retarget-shares must be within 1 and 10000",
       "difficulty.retarget-time = 2h" -> "difficulty.retarget-time must be within 1s and 1h",
       "max-connections = 0" -> "max-connections must be within 1 and",
+      // the default listener serves es1: no more connections than 2-byte extranonces (herald)
+      "max-connections = 65537" -> "max-connections (65537) must not exceed 65536, the extranonces of extranonce-bytes = 2",
       "max-connections-per-ip = 0" -> "max-connections-per-ip must be at least 1",
       "max-line-bytes = 100" -> "max-line-bytes must be within 256 and",
       "idle-timeout = 10ms" -> "idle-timeout must be within 1s and 1h",
@@ -182,9 +184,15 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
       }
     }
     // the edges are in range
-    Seq("extranonce-bytes = 3", "difficulty { min = 1, initial-ethproxy = 1, initial-es1 = 1, max = 1 }").foreach {
-      setting =>
-        withClue(setting)(StratumConfig.from(fukuii(s"fukuii.mining.stratum { $setting }")).isRight shouldBe true)
+    Seq(
+      "extranonce-bytes = 3",
+      "difficulty { min = 1, initial-ethproxy = 1, initial-es1 = 1, max = 1 }",
+      "max-connections = 65536",
+      "max-connections = 1000000, extranonce-bytes = 3",
+      // no listener serves es1: the extranonce space does not bound it
+      """max-connections = 1000000, listeners = [ { interface = "127.0.0.1", port = 8008, dialects = ["ethproxy"] } ]"""
+    ).foreach { setting =>
+      withClue(setting)(StratumConfig.from(fukuii(s"fukuii.mining.stratum { $setting }")).isRight shouldBe true)
     }
   }
 

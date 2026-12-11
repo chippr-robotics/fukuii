@@ -22,8 +22,10 @@ import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec.Login
   *   - `mining.authorize ["<address>.<worker>", "<password>"]` → `true`; the password may carry `d=<difficulty>` (in
   *     NiceHash units, as `mining.set_difficulty` sends them) and `solo`, and anything else in it is ignored.
   *   - `mining.submit ["<address>.<worker>", "<jobId>", "<minernonce hex>"]` → `true` or an error; the miner nonce is
-  *     exactly `8 − len(extranonce)` bytes, or the request is malformed (-1).
-  *   - `eth_submitHashrate [rate, id]` → `true`, as EthProxy: ES1 miners send it too; never used for accounting.
+  *     exactly `8 − len(extranonce)` bytes, or the full 8-byte nonce whose first bytes are the session's extranonce
+  *     (some miners send that; the prefix is dropped); anything else is malformed (-1).
+  *   - `eth_submitHashrate [rate, id]` and `mining.submit_hashrate` → `true`: ES1 miners send them; never used for
+  *     accounting.
   *
   * Server notifications have `"id":null`: `mining.set_difficulty [D]`, `mining.notify [jobId, seedHash, headerHash,
   * clean]` and `mining.set_extranonce [hex]`. Responses are `{"id":…,"result":…,"error":null}`, and an error is
@@ -68,11 +70,12 @@ object Es1Codec:
   /** The longest job id read back: the node sends 16 hex digits. */
   val MaxJobIdChars: Int = 64
 
-  /** The request of `message`, for a session whose extranonce is `extranonceBytes` long: an unknown method is error 20,
-    * a request whose parameters do not have the contract's shape (a miner nonce of the wrong length among them) is -1,
-    * and a login that is not a valid address or worker is 24.
+  /** The request of `message`, for a session whose extranonce is `extranonce`: an unknown method is error 20, a request
+    * whose parameters do not have the contract's shape (a miner nonce of the wrong length, or a full nonce that does
+    * not start with `extranonce`) is -1, and a login that is not a valid address is 24.
     */
-  def decode(message: StratumRequest, extranonceBytes: Int): Either[Refused, Request] =
+  def decode(message: StratumRequest, extranonce: ByteString): Either[Refused, Request] =
+    val extranonceBytes = extranonce.length
     val id = message.id
     message.method match
       case "mining.subscribe" =>
@@ -95,25 +98,41 @@ object Es1Codec:
         val nonceBytes = 8 - extranonceBytes
         message.params match
           case JString(_) :: JString(jobId) :: JString(nonce) :: _ =>
-            (Option(jobId.trim).filter(j => j.nonEmpty && j.length <= MaxJobIdChars), hex(nonce, nonceBytes)) match
+            // the miner's bytes, or the full nonce with the session's extranonce in front (dropped)
+            val minerNonce = hex(nonce, nonceBytes).orElse(
+              hex(nonce, 8)
+                .filter(full => extranonceBytes > 0 && full.take(extranonceBytes) == extranonce)
+                .map(_.drop(extranonceBytes))
+            )
+            (Option(jobId.trim).filter(j => j.nonEmpty && j.length <= MaxJobIdChars), minerNonce) match
               case (Some(job), Some(n)) => Right(Submit(id, job, n))
               case (None, _)            => Left(Refused(id, StratumError.malformed("Invalid job id")))
               case (_, None) =>
-                Left(Refused(id, StratumError.malformed(s"The miner nonce must be $nonceBytes bytes of hex")))
+                Left(
+                  Refused(
+                    id,
+                    StratumError.malformed(
+                      s"The miner nonce must be $nonceBytes bytes of hex, or 8 starting with the extranonce"
+                    )
+                  )
+                )
           case _ => Left(Refused(id, StratumError.malformed("Invalid params: [worker, job id, miner nonce]")))
-      case "eth_submitHashrate" =>
+      case "eth_submitHashrate" | "mining.submit_hashrate" =>
         Right(SubmitHashrate(id, message.params.headOption.collect { case JString(r) => r }.flatMap(quantity)))
       case other => Left(Refused(id, StratumError.other(s"Method not found: ${other.take(64)}")))
 
   /** The options of an authorize password: tokens split at commas, semicolons and spaces; `d=<n>` with n a positive
-    * finite decimal, and `solo`. A token that is neither, or a `d=` that does not parse, is ignored.
+    * finite decimal of `[0-9.eE+-]` only, and `solo`. A token that is neither, or a `d=` that does not parse, is
+    * ignored.
     */
   def options(password: String): Options =
     password.split("[,;\\s]+").iterator.map(_.trim).filter(_.nonEmpty).foldLeft(Options()) { (acc, token) =>
       val lower = token.toLowerCase
       if lower == "solo" then acc.copy(solo = true)
       else if lower.startsWith("d=") then
-        Try(lower.drop(2).toDouble).toOption
+        Option(lower.drop(2))
+          .filter(DecimalPattern.matches)
+          .flatMap(n => Try(n.toDouble).toOption)
           .filter(d => d > 0 && !d.isInfinite && !d.isNaN)
           .fold(acc)(d => acc.copy(difficulty = Some(d)))
       else acc
@@ -141,8 +160,25 @@ object Es1Codec:
       )
     )
 
-  /** `mining.set_difficulty [D]`, D a NiceHash difficulty (`share.Difficulty.es1Wire`). */
-  def setDifficulty(es1: Double): String = notification("mining.set_difficulty", List(JDouble(es1)))
+  /** `mining.set_difficulty [D]`, D a NiceHash difficulty (`share.Difficulty.es1Wire`), written as a plain decimal (no
+    * exponent, which some miners do not read) by [[plainDecimal]].
+    */
+  def setDifficulty(es1: Double): String =
+    s"""{"id":null,"method":"mining.set_difficulty","params":[${plainDecimal(es1)}]}"""
+
+  /** `d` as a plain decimal (no exponent) never below `d`, so a miner that reads it exactly or as a double (which then
+    * rounds to `d` or the next double up) derives a target never easier than `d`'s: the shortest decimal of the double
+    * where it is not below the double's exact value, else its exact value rounded up to 17 significant digits.
+    */
+  def plainDecimal(d: Double): String =
+    val exact = new java.math.BigDecimal(d)
+    val shortest = new java.math.BigDecimal(java.lang.Double.toString(d))
+    val decimal =
+      if shortest.compareTo(exact) >= 0 then shortest
+      else exact.round(new java.math.MathContext(17, java.math.RoundingMode.CEILING))
+    decimal.stripTrailingZeros.toPlainString
+
+  private val DecimalPattern = "[0-9.e+-]+".r
 
   /** `mining.notify [jobId, seedHash, headerHash, clean]`; the header hash is the job's seal hash. */
   def notify(jobId: String, seedHash: ByteString, headerHash: ByteString, clean: Boolean): String =

@@ -65,7 +65,8 @@ object EthProxyCodec:
 
   val DefaultWorker: String = "default"
 
-  private val WorkerPattern = "[A-Za-z0-9._-]{1,32}".r
+  /** The longest worker name kept; a longer one is cut to it. */
+  val MaxWorkerChars: Int = 32
   private val AddressHex = "(?:0[xX])?([0-9a-fA-F]{40})".r
 
   /** The request of `message`, or the error it is answered with: an unknown method is error 20, a request whose
@@ -96,7 +97,8 @@ object EthProxyCodec:
 
   /** `address`, `0xaddress` or `address.worker`; a `worker` field names the worker when the login does not. The address
     * is 20 bytes of hex in either case (a checksum is accepted, not required); the zero address is refused, as work for
-    * it is (B-648). The worker is `[A-Za-z0-9._-]{1,32}`.
+    * it is (B-648). The worker is only a label, so it is never refused: it is made `[A-Za-z0-9._-]{1,32}` by
+    * [[workerLabel]] (spec 031 S5, herald).
     */
   def parseLogin(login: String, workerField: Option[String]): Either[String, Login] =
     val trimmed = login.trim
@@ -109,11 +111,21 @@ object EthProxyCodec:
         case AddressHex(digits) => Right(Address(ByteString(Hex.decode(digits))))
         case _                  => Left("Invalid login: not a 20-byte address")
       _ <- Either.cond(address != Address(0L), (), "Invalid login: the zero address")
-      worker <- workerPart.orElse(workerField.map(_.trim).filter(_.nonEmpty)) match
-        case None                                      => Right(DefaultWorker)
-        case Some(name) if WorkerPattern.matches(name) => Right(name)
-        case Some(_) => Left("Invalid worker name: [A-Za-z0-9._-], 1 to 32 characters")
-    yield Login(address, worker)
+    yield Login(address, workerPart.orElse(workerField.map(_.trim).filter(_.nonEmpty)).fold(DefaultWorker)(workerLabel))
+
+  /** A worker name as a label: each character outside `[A-Za-z0-9._-]` (ASCII only) becomes `_`, and the name is cut to
+    * [[MaxWorkerChars]]; an empty one is [[DefaultWorker]]. Miners send long or odd names (a rig id, a NiceHash order
+    * name), and the worker counts nothing but statistics, so a login is never refused for it.
+    */
+  def workerLabel(name: String): String =
+    val label = name.trim
+      .take(MaxWorkerChars)
+      .map(c =>
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+        then c
+        else '_'
+      )
+    if label.isEmpty then DefaultWorker else label
 
   // ── responses ──────────────────────────────────────────────────────────────
 

@@ -21,7 +21,8 @@ fukuii.mining.stratum {
   max-line-bytes = 4096
 
   min-share-difficulty = 0           # S3: share difficulty floor, 0 = none; a listener's own replaces it (S5)
-  extranonce-bytes = 2               # es1: 2 or 3; unique among live ES1 sessions (65536 or 16777216 at once)
+  extranonce-bytes = 2               # es1: 2 or 3; unique among live ES1 sessions (65536 or 16777216 at once);
+                                     # with an es1 listener, max-connections must not exceed 2^(8·extranonce-bytes)
 
   difficulty {                       # expected hashes per share (R-08/R-10)
     initial-ethproxy = 4000000000

@@ -275,6 +275,10 @@ object StratumConfig:
       (c.maxLineBytes >= MinLineBytes && c.maxLineBytes <= MaxLineBytes) ->
         s"$Prefix.max-line-bytes must be within $MinLineBytes and $MaxLineBytes",
       Set(2, 3).contains(c.extranonceBytes) -> s"$Prefix.extranonce-bytes must be 2 or 3",
+      // every ES1 session holds a distinct extranonce: the node must not admit more connections than there are values
+      (!c.listeners.exists(_.dialects(Dialect.Es1)) || c.maxConnections.toLong <= (1L << (8 * c.extranonceBytes))) ->
+        (s"$Prefix.max-connections (${c.maxConnections}) must not exceed ${1L << (8 * c.extranonceBytes)}, the " +
+          s"extranonces of extranonce-bytes = ${c.extranonceBytes}, while a listener serves es1: set extranonce-bytes = 3"),
       (d.min >= 1) -> s"$Prefix.difficulty.min must be at least 1",
       (d.min <= d.max) -> s"$Prefix.difficulty.min (${d.min}) must not exceed difficulty.max (${d.max})",
       (d.min <= d.initialEthproxy && d.initialEthproxy <= d.max) ->
