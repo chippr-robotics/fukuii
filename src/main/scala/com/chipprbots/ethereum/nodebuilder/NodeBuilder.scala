@@ -1083,6 +1083,7 @@ trait StratumJobsBuilder:
     val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
     val verification = ShareValidator.verificationPool(config.verificationThreads, config.verificationQueue)
     StratumMetrics.verifyQueue(() => verification.getQueue.size)
+    StratumMetrics.verifyQueueCapacity(config.verificationQueue)
     val light = ShareValidator.lightPow(ecip1099)
     val (pow, dagPools) = config.verification.mode match
       case VerificationMode.Light => (light, Seq.empty)
@@ -1191,6 +1192,7 @@ trait StratumJobsBuilder:
       finally
         pools.foreach(_.shutdownNow(): Unit)
         com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueue(() => 0)
+        com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueueCapacity(0)
         com.chipprbots.ethereum.stratum.StratumMetrics.bans(_ => 0)
     }
     stratumRunning = None

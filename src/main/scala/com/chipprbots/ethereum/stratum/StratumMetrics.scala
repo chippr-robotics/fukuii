@@ -44,6 +44,10 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   *     `app_stratum_login_shares_total{login,outcome}`, for at most `metrics.max-logins` logins, the rest folded into
   *     `login="other"` ([[PerLoginMetrics]]).
   *
+  * S8 (B-777) adds two the dashboards plot:
+  *   - `app_stratum_found_block_status{status}`: found blocks the tracker still follows, by status;
+  *   - `app_stratum_verify_queue_capacity`: the verification queue's configured size.
+  *
   * The meters are made on first touch of the object, so a node that never starts the JobManager exposes none of them.
   * The object is touched in `StdNode` before the JobManager starts (TL3), and every record is an atomic write.
   */
@@ -232,6 +236,42 @@ object StratumMetrics extends MetricsContainer:
       .builder(name("verify.queue"), verifyQueueDepth, (d: AtomicReference[() => Int]) => d.get()().toDouble)
       .description("Stratum checks waiting for a verification thread (spec 031 R-04)")
       .register(metrics.registry)
+
+  private val verifyQueueSize = new AtomicLong(0L)
+
+  /** `stratum_verify_queue_capacity`: the configured `verification-queue`, so a dashboard plots depth against it. */
+  val verifyQueueCapacityGauge: Gauge =
+    Gauge
+      .builder(name("verify.queue.capacity"), verifyQueueSize, (n: AtomicLong) => n.get().toDouble)
+      .description("Stratum checks the verification queue holds: its configured size (spec 031 R-04)")
+      .register(metrics.registry)
+
+  /** The verification queue holds `size` checks; 0 when stratum stops. */
+  def verifyQueueCapacity(size: Int): Unit = verifyQueueSize.set(size.toLong)
+
+  def verifyQueueCapacityNow: Long = verifyQueueSize.get()
+
+  /** The found blocks still followed, by status: read from the tracker when the gauges are scraped. */
+  private val foundStatuses = new AtomicReference[() => Map[String, Int]](() => Map.empty)
+
+  /** `stratum_found_block_status{status}`: the found blocks the tracker still follows (not yet settled at
+    * `status-final-depth`), by status, `pending`, `canonical`, `uncle` or `orphaned`.
+    */
+  val foundBlockStatusGauges: Map[String, Gauge] =
+    Seq("pending", "canonical", "uncle", "orphaned").map { status =>
+      status -> Gauge
+        .builder(
+          name("found.block.status"),
+          foundStatuses,
+          (r: AtomicReference[() => Map[String, Int]]) => r.get()().getOrElse(status, 0).toDouble
+        )
+        .description("Found blocks the stratum service still follows, by status (spec 031 S7)")
+        .tag("status", status)
+        .register(metrics.registry)
+    }.toMap
+
+  /** The found blocks followed, by status, read at each scrape; `() => Map.empty` when the tracker closes. */
+  def foundBlockStatus(read: () => Map[String, Int]): Unit = foundStatuses.set(read)
 
   /** A submit from a session of `dialect` was judged `outcome`; an accepted one is credited `credited`. */
   def share(outcome: SubmitOutcome, dialect: String, credited: BigInt): Unit =

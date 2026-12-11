@@ -26,8 +26,9 @@ Metrics are Micrometer, exported with the `app_` prefix (`metrics/Metrics.scala`
 | `stratum_share_difficulty_total` | counter | — | Σ accepted share difficulty. `rate()` of it is the pool hashrate |
 | `stratum_verify_seconds` | histogram | `mode` (`light`\|`full_dag`) | |
 | `stratum_verify_queue` | gauge | — | Queue depth |
+| `stratum_verify_queue_capacity` | gauge | — | The queue's configured size (`verification-queue`): depth is plotted against it. 0 while stratum is stopped (S8) |
 | `stratum_blocks_found_total` | counter | `result` (`submitted`\|`sibling`) | Verified shares meeting the network target: `submitted` to import, or a `sibling` on a parent already handed over (one block per parent, S4) |
-| `stratum_found_block_status` | gauge | `status` (`pending`\|`canonical`\|`uncle`\|`orphaned`) | Found blocks still tracked, by status |
+| `stratum_found_block_status` | gauge | `status` (`pending`\|`canonical`\|`uncle`\|`orphaned`) | Found blocks still tracked, by status: those not yet settled at `status-final-depth`, read from the tracker at each scrape (S8) |
 | `stratum_bans` | gauge | `kind` (`ip`\|`login`) | |
 | `stratum_abuse_actions_total` | counter | `action` (`throttle`\|`disconnect`\|`ban`) | |
 | `stratum_events_next_seq` / `stratum_events_oldest_seq` | gauge | — | Outbox head and tail |

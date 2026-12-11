@@ -26,12 +26,15 @@ final class StratumPool(val config: StratumConfig, val stats: WorkerStats, val a
 
   def isServing: Boolean = serving
 
-  def attach(outbox: EventOutbox, tracker: FoundBlockTracker): Unit = events = Some(outbox -> tracker)
+  def attach(outbox: EventOutbox, tracker: FoundBlockTracker): Unit =
+    events = Some(outbox -> tracker)
+    StratumMetrics.foundBlockStatus(() => tracker.followingByStatus)
 
   def detach(): Unit =
     // detached first: a reader that then sees no outbox says stopping, never starting
     eventsDetached = true
     events = None
+    StratumMetrics.foundBlockStatus(() => Map.empty)
 
   // the outbox was attached and let go: the node is stopping, not yet starting
   @volatile private var eventsDetached = false

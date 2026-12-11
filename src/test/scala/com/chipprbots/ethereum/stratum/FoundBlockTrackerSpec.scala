@@ -56,7 +56,12 @@ class FoundBlockTrackerSpec extends AnyFlatSpec with Matchers:
     f.canonical(BigInt(100)) = hash(1)
     f.tracker.found(found(100, hash(1)), 1L)
     f.tracker.snapshot(None, 10).map(_.statusLabel) shouldBe Seq("pending")
-    (101 to 300).foreach(h => f.tracker.onHead(BigInt(h)))
+    f.tracker.followingByStatus shouldBe Map("pending" -> 1)
+    f.tracker.onHead(BigInt(101))
+    f.tracker.followingByStatus shouldBe Map("canonical" -> 1)
+    (102 to 300).foreach(h => f.tracker.onHead(BigInt(h)))
+    // settled: no longer followed, so stratum_found_block_status no longer counts it
+    f.tracker.followingByStatus shouldBe empty
     f.statuses.map(_.depth) shouldBe Vector(1L, 7L, 32L, 64L, 128L)
     all(f.statuses.map(_.status)) shouldBe BlockState.Canonical
     f.tracker.following shouldBe 0

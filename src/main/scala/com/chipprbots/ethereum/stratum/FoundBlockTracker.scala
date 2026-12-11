@@ -119,6 +119,10 @@ final class FoundBlockTracker(
     blocks.valuesIterator.filter(b => fromHeight.forall(b.height >= _)).take(limit).toVector
   }
 
+  /** The blocks not yet settled, by `pool_foundBlocks`' status: `stratum_found_block_status`. */
+  def followingByStatus: Map[String, Int] =
+    synchronized(blocks.valuesIterator.filter(!_.settled).toVector).groupMapReduce(_.statusLabel)(_ => 1)(_ + _)
+
   /** The blocks not yet settled. */
   def following: Int = synchronized(blocks.valuesIterator.count(!_.settled))
 
