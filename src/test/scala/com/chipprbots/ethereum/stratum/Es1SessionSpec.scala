@@ -254,3 +254,24 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
       Right(Es1TestClient.Run(port = 8009, login = "0x00000000000000000000000000000000000c0ffe.cpu"))
     Es1TestClient.parseArgs(List("--port", "x")).isLeft shouldBe true
   }
+
+  it should "find the fixture block's real solution with its light search, as the validator judges it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // the job as the client is notified it: no height, only the seed; the fixture block predates ECIP-1099
+    val j = Es1TestClient.Es1Job(
+      sealedJob.id.hex,
+      sealedJob.seedHash,
+      sealedJob.sealHash,
+      clean = true,
+      com.chipprbots.ethereum.stratum.share.Difficulty.target(SealedHeader.difficulty.value),
+      Nonce.take(2)
+    )
+    val cache = new Es1TestClient.LightCaches(etchash = false).of(j.seedHash)
+    cache.epoch shouldBe ShareValidator.epochOf(sealedJob, Ecip1099)._1
+    val n = BigInt(1, Nonce.drop(2).toArray).toLong
+    j.fullNonce(j.minerNonce(n)) shouldBe Nonce
+    Es1TestClient.lightResult(j, n, cache) should be <= j.shareTarget
+    Es1TestClient.lightResult(j, n + 1, cache) should be > j.shareTarget
+  }
