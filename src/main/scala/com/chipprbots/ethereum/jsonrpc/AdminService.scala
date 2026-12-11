@@ -95,6 +95,22 @@ object AdminService:
   case class AdminUnblockIPRequest(ip: String)
   case class AdminUnblockIPResponse(success: Boolean)
 
+  // Spec 031 S6 (contracts/pool-rpc.md): the stratum ban list's operator edits.
+  case class AdminStratumBanRequest(key: String, durationSeconds: BigInt, reason: Option[String])
+  case class AdminStratumBanResponse(success: Boolean)
+  case class AdminStratumUnbanRequest(key: String)
+  case class AdminStratumUnbanResponse(success: Boolean)
+
+  /** `-32052 stratum disabled` (`contracts/pool-rpc.md`): a stratum method on a node whose stratum server is off. */
+  val StratumDisabled: JsonRpcError = JsonRpcError(-32052, "stratum disabled", None)
+
+  /** The operator's ban table is full (`AbusePolicy.MaxAdminBans` keys banned): a server-side limit, not a bad param.
+    */
+  val StratumBanTableFull: Int = -32053
+
+  /** The longest operator ban, in seconds: 30 days. */
+  val MaxStratumBanSeconds: Long = 30L * 24 * 3600
+
   case class AdminListBlockedIPsRequest()
   case class AdminListBlockedIPsResponse(ips: List[String])
 
@@ -272,7 +288,9 @@ class AdminService(
     // B-093: the name admin_nodeInfo gives (go-ethereum: the node's client id, as its Hello says it), and where
     // admin_peers learns each peer's own (the Hello clientId the handshake read). None: the peers' names are not known.
     clientId: String = "fukuii",
-    networkPeerManager: Option[typed.ActorRef[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command]] = None
+    networkPeerManager: Option[typed.ActorRef[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command]] = None,
+    // Spec 031 S6: the stratum server's abuse policy; None where stratum is off (admin_stratumBan answers -32052)
+    stratumAbuse: Option[com.chipprbots.ethereum.stratum.AbusePolicy] = None
 )(implicit scheduler: typed.Scheduler)
     extends Logger:
   import AdminService.*
@@ -571,6 +589,44 @@ class AdminService(
           if added then log.info(s"Blocked IP: $ip")
           disconnectPeersAt(ip).map(_ => Right(AdminBlockIPResponse(added)))
         }
+
+  /** Bans a stratum key (spec 031 S6, `contracts/pool-rpc.md`): `ip:<address>` (an IP literal, never resolved) or
+    * `login:<0x address>`, for `durationSeconds` (1 s to 30 days), with an optional reason. The connections open that
+    * it covers are closed, and new ones (an IP) or logins (a login) are refused until it ends. It lasts until it ends
+    * or the node restarts. An operator's ban applies to a whitelisted address too.
+    */
+  def stratumBan(req: AdminStratumBanRequest): ServiceResponse[AdminStratumBanResponse] =
+    stratumAbuse match
+      case None => IO.pure(Left(StratumDisabled))
+      case Some(policy) =>
+        com.chipprbots.ethereum.stratum.BanKey.parse(req.key) match
+          case Left(why) => IO.pure(Left(JsonRpcError.InvalidParams(s"Not a stratum ban key: $why")))
+          case Right(_) if req.durationSeconds < 1 || req.durationSeconds > MaxStratumBanSeconds =>
+            IO.pure(Left(JsonRpcError.InvalidParams(s"durationSeconds must be within 1 and $MaxStratumBanSeconds")))
+          case Right(key) =>
+            val reason = loggable(req.reason.getOrElse("operator"))
+            // the policy logs the ban; past its cap of operator bans the call is refused with -32053, naming why
+            IO {
+              policy
+                .tryBan(key, scala.concurrent.duration.Duration(req.durationSeconds.toLong, "seconds"), reason)
+                .left
+                .map(why => JsonRpcError(StratumBanTableFull, why, None))
+                .map(_ => AdminStratumBanResponse(true))
+            }
+
+  /** Lifts a stratum ban (spec 031 S6); `true` where the key was banned, `false` where it was not. */
+  def stratumUnban(req: AdminStratumUnbanRequest): ServiceResponse[AdminStratumUnbanResponse] =
+    stratumAbuse match
+      case None => IO.pure(Left(StratumDisabled))
+      case Some(policy) =>
+        com.chipprbots.ethereum.stratum.BanKey.parse(req.key) match
+          case Left(why) => IO.pure(Left(JsonRpcError.InvalidParams(s"Not a stratum ban key: $why")))
+          case Right(key) =>
+            IO {
+              val lifted = policy.unban(key)
+              if lifted then log.info(s"Stratum unban: $key")
+              Right(AdminStratumUnbanResponse(lifted))
+            }
 
   /** Disconnects every peer connected from `ip` (canonical form), by the same command `admin_removePeer` uses. A
     * failure to reach the peer manager is logged: the block stands, and refuses the next connection anyway.

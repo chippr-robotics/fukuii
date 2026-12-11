@@ -99,6 +99,14 @@ final case class StratumVerification(
   *   the invalid or low-difficulty submits in a row a session may send before it is closed
   *   (`abuse.invalid-share-limit`), so that a few connections cannot keep the verification threads busy with work that
   *   is never a block
+  * @param abuse
+  *   the abuse policy across connections (S6, research R-15): on whenever stratum is
+  * @param statsRetention
+  *   how long a worker's statistics are kept after its last session closes (`stats-retention`)
+  * @param perLogin
+  *   `metrics.per-login`: the per-login series, off by default
+  * @param maxLogins
+  *   `metrics.max-logins`: the logins with a series of their own; the rest are `login="other"`
   */
 final case class StratumConfig(
     enabled: Boolean,
@@ -117,7 +125,11 @@ final case class StratumConfig(
     soloMaxCoinbases: Int,
     malformedLimit: Int,
     invalidShareLimit: Int,
-    verification: StratumVerification = StratumVerification()
+    verification: StratumVerification = StratumVerification(),
+    abuse: AbuseSettings = AbuseSettings(),
+    statsRetention: FiniteDuration = 1.hour,
+    perLogin: Boolean = false,
+    maxLogins: Int = 200
 )
 
 object StratumConfig:
@@ -199,6 +211,10 @@ object StratumConfig:
         coinbases <- read(block, "solo.max-coinbases", d.soloMaxCoinbases)(_.getInt(_))
         malformed <- read(block, "abuse.malformed-limit", d.malformedLimit)(_.getInt(_))
         invalidShares <- read(block, "abuse.invalid-share-limit", d.invalidShareLimit)(_.getInt(_))
+        abuse <- abuseOf(block, malformed)
+        statsRetention <- read(block, "stats-retention", d.statsRetention)(duration)
+        perLogin <- read(block, "metrics.per-login", d.perLogin)(_.getBoolean(_))
+        maxLogins <- read(block, "metrics.max-logins", d.maxLogins)(_.getInt(_))
         config = StratumConfig(
           enabled,
           listeners,
@@ -216,7 +232,11 @@ object StratumConfig:
           coinbases,
           malformed,
           invalidShares,
-          StratumVerification(mode, dagDir, dagLookahead, dagBackoff)
+          StratumVerification(mode, dagDir, dagLookahead, dagBackoff),
+          abuse,
+          statsRetention,
+          perLogin,
+          maxLogins
         )
         _ <- bounds(config)
       yield config
@@ -224,6 +244,7 @@ object StratumConfig:
   /** The bounds of `contracts/config.md` (T028). */
   def bounds(c: StratumConfig): Either[String, Unit] =
     val d = c.difficulty
+    val a = c.abuse
     val checks: Seq[(Boolean, String)] = Seq(
       (c.maxConnections >= 1 && c.maxConnections <= 1000000) -> s"$Prefix.max-connections must be within 1 and 1000000",
       (c.maxConnectionsPerIp >= 1) -> s"$Prefix.max-connections-per-ip must be at least 1",
@@ -263,7 +284,30 @@ object StratumConfig:
       (c.malformedLimit >= 1 && c.malformedLimit <= 1000) -> s"$Prefix.abuse.malformed-limit must be within 1 and 1000",
       (c.invalidShareLimit >= 1 && c.invalidShareLimit <= 100000) ->
         s"$Prefix.abuse.invalid-share-limit must be within 1 and 100000",
-      (!c.enabled || c.listeners.nonEmpty) -> s"$Prefix.listeners: enabled = true needs at least one listener"
+      (!c.enabled || c.listeners.nonEmpty) -> s"$Prefix.listeners: enabled = true needs at least one listener",
+      (a.invalidRatio > 0 && a.invalidRatio <= 1) -> s"$Prefix.abuse.invalid-ratio must be above 0 and at most 1",
+      (a.staleRatio > 0 && a.staleRatio <= 1) -> s"$Prefix.abuse.stale-ratio must be above 0 and at most 1",
+      (a.maxRequestsPerSecond >= 1 && a.maxRequestsPerSecond <= 100000) ->
+        s"$Prefix.abuse.max-requests-per-second must be within 1 and 100000",
+      (a.checkAfterShares >= 1 && a.checkAfterShares <= 100000) ->
+        s"$Prefix.abuse.check-after-shares must be within 1 and 100000",
+      (a.busyLimit >= 1 && a.busyLimit <= 1000000) -> s"$Prefix.abuse.busy-limit must be within 1 and 1000000",
+      (a.authorizeFailureLimit >= 1 && a.authorizeFailureLimit <= 10000) ->
+        s"$Prefix.abuse.authorize-failure-limit must be within 1 and 10000",
+      (a.connectionRefusalLimit >= 1 && a.connectionRefusalLimit <= 1000000) ->
+        s"$Prefix.abuse.connection-refusal-limit must be within 1 and 1000000",
+      (a.maxCoinbasesPerIp >= 1 && a.maxCoinbasesPerIp <= 4096) ->
+        s"$Prefix.abuse.max-coinbases-per-ip must be within 1 and 4096",
+      (a.window >= 1.second && a.window <= 24.hours) -> s"$Prefix.abuse.window must be within 1s and 24h",
+      (a.banDuration >= 1.second && a.banDuration <= 30.days) -> s"$Prefix.abuse.ban-duration must be within 1s and 30d",
+      (a.throttleDifficultyFactor >= 1 && a.throttleDifficultyFactor <= 1024) ->
+        s"$Prefix.abuse.throttle.difficulty-factor must be within 1 and 1024",
+      (a.throttleSubmitsPerMinute >= 1 && a.throttleSubmitsPerMinute <= 60000) ->
+        s"$Prefix.abuse.throttle.submits-per-minute must be within 1 and 60000",
+      (a.maxTracked >= 1000 && a.maxTracked <= 10000000) -> s"$Prefix.abuse.max-tracked must be within 1000 and 10000000",
+      (c.statsRetention >= 1.minute && c.statsRetention <= 7.days) ->
+        s"$Prefix.stats-retention must be within 1m and 7d",
+      (c.maxLogins >= 1 && c.maxLogins <= 10000) -> s"$Prefix.metrics.max-logins must be within 1 and 10000"
     )
     checks.collectFirst { case (false, message) => message }.toLeft(())
 
@@ -309,6 +353,45 @@ object StratumConfig:
       _ <- Either.cond(dialects.nonEmpty, (), s"$path.dialects must name at least one dialect")
       tls <- guard(s"$path.tls.enabled")(entry.hasPath("tls.enabled") && entry.getBoolean("tls.enabled"))
     yield StratumListener(index, interface, port, dialects, tls)
+
+  // `abuse.*` beyond S3's two keys; `malformed-limit` is S3's, the per-IP count uses it too
+  private def abuseOf(block: Config, malformedLimit: Int): Either[String, AbuseSettings] =
+    val d = AbuseSettings()
+    for
+      ratio <- read(block, "abuse.invalid-ratio", d.invalidRatio)(_.getDouble(_))
+      staleRatio <- read(block, "abuse.stale-ratio", d.staleRatio)(_.getDouble(_))
+      perSecond <- read(block, "abuse.max-requests-per-second", d.maxRequestsPerSecond)(_.getInt(_))
+      checkAfter <- read(block, "abuse.check-after-shares", d.checkAfterShares)(_.getInt(_))
+      busy <- read(block, "abuse.busy-limit", d.busyLimit)(_.getInt(_))
+      authorize <- read(block, "abuse.authorize-failure-limit", d.authorizeFailureLimit)(_.getInt(_))
+      refusals <- read(block, "abuse.connection-refusal-limit", d.connectionRefusalLimit)(_.getInt(_))
+      perIp <- read(block, "abuse.max-coinbases-per-ip", d.maxCoinbasesPerIp)(_.getInt(_))
+      window <- read(block, "abuse.window", d.window)(duration)
+      ban <- read(block, "abuse.ban-duration", d.banDuration)(duration)
+      factor <- read(block, "abuse.throttle.difficulty-factor", d.throttleDifficultyFactor)(_.getInt(_))
+      perMinute <- read(block, "abuse.throttle.submits-per-minute", d.throttleSubmitsPerMinute)(_.getInt(_))
+      tracked <- read(block, "abuse.max-tracked", d.maxTracked)(_.getInt(_))
+      entries <- read(block, "abuse.whitelist", List.empty[String])((c, k) => c.getStringList(k).asScala.toList)
+      whitelist <- entries.foldLeft[Either[String, Vector[Cidr]]](Right(Vector.empty)) { (acc, entry) =>
+        acc.flatMap(done => Cidr.parse(entry).map(done :+ _).left.map(why => s"$Prefix.abuse.whitelist: $why"))
+      }
+    yield AbuseSettings(
+      invalidRatio = ratio,
+      staleRatio = staleRatio,
+      checkAfterShares = checkAfter,
+      malformedLimit = malformedLimit,
+      busyLimit = busy,
+      authorizeFailureLimit = authorize,
+      connectionRefusalLimit = refusals,
+      maxCoinbasesPerIp = perIp,
+      window = window,
+      banDuration = ban,
+      throttleDifficultyFactor = factor,
+      throttleSubmitsPerMinute = perMinute,
+      maxRequestsPerSecond = perSecond,
+      whitelist = whitelist,
+      maxTracked = tracked
+    )
 
   private def read[A](block: Config, key: String, default: A)(get: (Config, String) => A): Either[String, A] =
     if !block.hasPath(key) || block.getIsNull(key) then Right(default)

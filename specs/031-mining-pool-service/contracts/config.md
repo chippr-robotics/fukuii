@@ -41,15 +41,26 @@ fukuii.mining.stratum {
   }
   pool-coinbase = null               # set only when an R2 rewards service runs; enables mode=pool sessions
 
-  abuse {
+  abuse {                            # R-15; on whenever stratum is (S6)
     invalid-ratio = 0.3
+    stale-ratio = 0.5                # S6: stale share of all submits; invalid-ratio is of verified submits only
     check-after-shares = 30
+    max-requests-per-second = 50     # S6: per session, burst 2x; 3 s over (less 1 per quiet s) closes and strikes
     malformed-limit = 5
+    invalid-share-limit = 10         # S3: invalid submits in a row that close a session
+    busy-limit = 200                 # S6: busy answers that throttle (never strike)
+    authorize-failure-limit = 10     # S6: bad logins (24) that strike an address
+    connection-refusal-limit = 100   # S6: refusals at max-connections-per-ip that strike an address
+    max-coinbases-per-ip = 8         # S6: distinct logins at once from one address; one more is error 27
+    window = 10m                     # S6: the counting window; how long a strike or a throttle lasts
     ban-duration = 30m
-    whitelist = []                   # CIDRs, e.g. a farm LAN
+    throttle { difficulty-factor = 4, submits-per-minute = 60 }   # S6; the cap is per session, not per address
+    whitelist = []                   # CIDRs, e.g. a farm LAN: never banned automatically, still verified
+    max-tracked = 100000             # S6: addresses scored and bans held at once
   }
 
   stats-retention = 1h
+  metrics { per-login = false, max-logins = 200 }   # observability.md: opt-in per-login series
 
   events {
     enabled = true                   # the outbox (FR-022); no consumer is required
@@ -62,6 +73,25 @@ fukuii.mining.stratum {
 ```
 
 The `pool` namespace is enabled through the existing `fukuii.network.rpc.{http,ws,ipc}.apis` lists.
+
+**Abuse policy collateral (S6).** The policy scores and bans an IP address, and an IPv6 address by its /64 (connection
+counts too). Every client behind one NAT, or in one /64, shares the throttle and the ban that one of them earns. A TCP
+load balancer in front of the node makes every client one address: no proxy protocol is read, so the policy throttles
+and bans them all together, and whitelisting the balancer turns automatic bans off for all of them. The throttle's
+`submits-per-minute` and `max-requests-per-second` are caps per session, not per address. A whitelisted address is still
+held to `max-connections-per-ip`, an IPv6 one by its /64.
+
+**Honest farms (S6).** The invalid and stale ratios strike an address once a `window`, so a farm behind one address
+hit by a job lag or a reorg is throttled, never banned, by them. An address still throttled and over a ratio at every
+judgement for half a window after that strike is struck again, so persistent abuse still escalates. A stale submit
+within 5 s of a new head is not counted. The grace is judged per session (from its own head job); the ratios are counted
+per address, over all its sessions. An unknown method (error 20) is never counted as malformed: miners probe for methods on each connect. Where a
+job's nonce cap and the throttle both refuse a submit, the busy answer is the nonce cap's and counts toward
+`busy-limit`; the throttle's own busy answers never do.
+
+**Worker statistics are unauthenticated.** A login is an address anyone may type, and a worker name is the client's, so
+the per-login statistics (`pool_workers`, the opt-in per-login metrics) count whatever any client submits under that
+login. They describe the traffic, not the owner of the address.
 
 ## Rewards service (R2): `conf/rewards.conf`, run as `fukuii rewards`
 

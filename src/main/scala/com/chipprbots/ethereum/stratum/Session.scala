@@ -41,19 +41,32 @@ import com.chipprbots.ethereum.stratum.share.Vardiff
   *     block, a sibling or a share) is credited to the vardiff at that difficulty.
   *     [[Session.Settings.invalidShareLimit]] invalid, low-difficulty or duplicate submits in a row close the
   *     connection: they hold verification threads that blocks need.
-  *   - **Abuse.** A malformed request (-1) and an unknown method (20) each count once; the connection is closed at the
-  *     listener's `malformed-limit`. A request the codec cannot decode for any reason is malformed. The count, and the
-  *     count of error 24, is a budget between accepted shares: a share or a block resets both, so a long-lived miner
-  *     that now and then sends a method this server does not serve is not closed for it. A login the solo cap refuses
-  *     (27) counts as an error 24, so a client cannot loop login, refusal, login.
+  *   - **Abuse.** A malformed request (-1) counts once; the connection is closed at the listener's `malformed-limit`. A
+  *     request the codec cannot decode for any reason is malformed. An unknown method (20) is not: miners probe for
+  *     methods on each connect, so it is answered and counted apart, closing only at [[Session.UnknownMethodLimit]].
+  *     The counts, and the count of error 24, are a budget between accepted shares: a share or a block resets them. A
+  *     login the solo cap refuses (27) counts as an error 24, so a client cannot loop login, refusal, login.
+  *   - **Abuse policy (S6).** The session reports what the [[AbusePolicy]] scores across connections as [[Signal]]s
+  *     (each malformed request, each error 24, a close for invalid submits in a row or for a flood) and every judged
+  *     submit as [[Scored]]; a login to a new address is first put to `admit` (a banned login is error 24, the per-IP
+  *     coinbase limit error 27, both counted as a bad login). While [[throttled]], each job is sent at
+  *     `throttleDifficultyFactor` times the vardiff difficulty (still capped at the network's), and a submit sooner
+  *     than `throttleInterval` after the last verified one is answered busy (26) without being verified.
   *
   * A session handles one request at a time: the stage reads no further line while a login or a submit waits ([[busy]]),
   * so the answers keep the order of the requests.
   *
   * @param nanoTime
-  *   the clock of the head → notify latency: a session counts only the heads that came after it was authorized
+  *   the clock of the head → notify latency (a session counts only the heads that came after it was authorized), and of
+  *   the throttle's submit interval
+  * @param admit
+  *   whether a login to a new address is admitted: None, or the error it is refused with (the abuse policy's)
   */
-final class Session(settings: Session.Settings, nanoTime: () => Long):
+final class Session(
+    settings: Session.Settings,
+    nanoTime: () => Long,
+    admit: Address => Option[StratumError] = _ => None
+):
   import Session.*
 
   private var state: State = State.Connected
@@ -74,6 +87,19 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
   private var abuse: Int = 0
   private var loginChanges: Int = 0
   private var invalidInARow: Int = 0
+  private var throttledNow: Boolean = false
+  // when the last submit was handed to verification while throttled
+  private var lastVerifiedAt: Option[Long] = None
+  // max-requests-per-second: a token bucket of twice the rate, full at the start; and the seconds over it, counted at
+  // most one a second of elapsed time and decaying by one a quiet second (overRun), with the time of the last counted
+  private var tokens: Double = 2.0 * settings.maxRequestsPerSecond
+  private var tokensAt: Long = nanoTime()
+  private var overCountedAt: Long = Long.MinValue / 2
+  private var overRun: Int = 0
+  // when the last job of a new head came: a stale submit within staleGrace of it is not the miner's fault
+  private var lastHeadAt: Long = Long.MinValue / 2
+  // unknown methods since the last accepted share: answered 20, never malformed (miners probe), closed at a high bound
+  private var unknownMethods: Int = 0
 
   /** The miner's last reported hashrate (`eth_submitHashrate`); never used for accounting. */
   var reportedHashrate: Option[BigInt] = None
@@ -92,9 +118,27 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
 
   def selectedDialect: Option[Dialect] = dialect
 
+  /** Whether the abuse policy throttles the session: see the class comment. */
+  def throttled: Boolean = throttledNow
+
+  def throttle(on: Boolean): Unit =
+    if on != throttledNow then lastVerifiedAt = None
+    throttledNow = on
+
   /** One request line, without its newline. */
   def onLine(line: String): Vector[Effect] =
     if isClosed then Vector.empty
+    else if overRate() then
+      // past max-requests-per-second: answered unread (id null). Over it in FloodSeconds seconds (see overRate):
+      // closed, and the address struck
+      val error = StratumError.malformed("Too many requests")
+      if overRun >= FloodSeconds then
+        val leave = loginLeave()
+        state = State.Closed
+        pendingLogin = None
+        Vector(Signal(AbuseSignal.Flood), Reply(EthProxyCodec.error(JNull, error))) ++ leave :+
+          Close(s"over ${settings.maxRequestsPerSecond} requests a second for $FloodSeconds seconds in a row")
+      else Vector(Reply(EthProxyCodec.error(JNull, error)))
     else
       // no exception of the parser or the codec leaves the session: whatever cannot be read is malformed (-1)
       Try(StratumRequest.parse(line)).toEither.left
@@ -139,6 +183,7 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
           recent.remove(evicted)
           marked.remove(evicted)
         latest = Some(sent)
+        if job.clean then lastHeadAt = nanoTime()
         // the latency of a head's first job, for a session that was authorized before the head came (SC-003)
         val measured = job.clean && job.headSeenNanos > authorizedAt
         val push = Push(EthProxyCodec.push(sent.work), Option.when(measured)(job.headSeenNanos))
@@ -199,8 +244,11 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
           invalidInARow = 0
           abuse = 0
           unauthorized = 0
+          unknownMethods = 0
           credited.foreach(vardiff.onShare)
         case _ => ()
+      val scored =
+        outcome.toOption.map(o => Scored(o, credited.getOrElse(BigInt(0)), counted = !graced(o))).toVector
       val reply = outcome match
         case Right(SubmitOutcome.Block | SubmitOutcome.Sibling | SubmitOutcome.Share) =>
           EthProxyCodec.result(id, JBool(true))
@@ -209,12 +257,14 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
         case Right(SubmitOutcome.LowDifficulty) => EthProxyCodec.error(id, StratumError.LowDifficulty)
         case Right(SubmitOutcome.Invalid)       => EthProxyCodec.error(id, StratumError.Invalid)
         case Right(SubmitOutcome.Busy)          => EthProxyCodec.error(id, StratumError.Busy)
+        case Right(SubmitOutcome.Malformed)     => EthProxyCodec.error(id, StratumError.malformed("Malformed share"))
         case Left(_)                            => EthProxyCodec.error(id, StratumError.other("Internal error"))
       if invalidInARow >= settings.invalidShareLimit then
         val leave = login.toVector.flatMap(l => Vector(Unwatch(l.address), Deauthorized(l)))
         state = State.Closed
-        Vector(Reply(reply)) ++ leave :+ Close(s"$invalidInARow invalid, low-difficulty or duplicate submits in a row")
-      else Vector(Reply(reply))
+        scored ++ Vector(Reply(reply), Signal(AbuseSignal.InvalidRun)) ++ leave :+
+          Close(s"$invalidInARow invalid, low-difficulty or duplicate submits in a row")
+      else scored :+ Reply(reply)
 
   // ── EthProxy ───────────────────────────────────────────────────────────────
 
@@ -224,11 +274,21 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
       .flatten
     decoded match
       case Left(EthProxyCodec.Refused(id, error)) if error.code == StratumError.malformed("").code =>
-        malformedRequest(id, error.message)
+        // an eth_submitWork whose params cannot be read is a malformed share too (stratum_shares_total)
+        val share =
+          if request.method == "eth_submitWork" then
+            Vector(Judged(SubmitOutcome.Malformed), Scored(SubmitOutcome.Malformed, BigInt(0)))
+          else Vector.empty
+        share ++ malformedRequest(id, error.message)
       case Left(EthProxyCodec.Refused(id, error)) if error.code == StratumError.unauthorized("").code =>
         unauthorizedRequest(id, error)
       case Left(EthProxyCodec.Refused(id, error)) if error.code == StratumError.other("").code =>
-        abusive(id, error) // an unknown method
+        // an unknown method: miners probe (mining.extranonce.subscribe and the like on each connect), so it is not
+        // malformed and the abuse policy never hears of it; only a session that does nothing else is closed
+        unknownMethods += 1
+        // a session that does nothing else is closed, and that close is scored once as malformed (a reconnect cycler)
+        if unknownMethods >= UnknownMethodLimit then Signal(AbuseSignal.Malformed) +: close(id, error)
+        else Vector(Reply(EthProxyCodec.error(id, error)))
       case Left(EthProxyCodec.Refused(id, error))         => Vector(Reply(EthProxyCodec.error(id, error)))
       case Right(EthProxyCodec.SubmitLogin(id, newLogin)) => loginAs(id, newLogin)
       case Right(other) =>
@@ -242,11 +302,25 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
                   case None       => Vector(Reply(EthProxyCodec.error(id, StratumError.other("Work not ready"))))
               case EthProxyCodec.SubmitWork(id, nonce, sealHash, mixDigest) =>
                 recent.get(sealHash) match
-                  case None => Vector(Judged(SubmitOutcome.Stale), Reply(EthProxyCodec.error(id, StratumError.Stale)))
-                  case Some(_) if marked.getOrElse(sealHash, 0) >= settings.maxSharesPerJob =>
-                    // the session's share of the job's bounded nonce set is used up: busy, not counted as abuse
-                    Vector(Judged(SubmitOutcome.Busy), Reply(EthProxyCodec.error(id, StratumError.Busy)))
+                  case None =>
+                    Vector(
+                      Judged(SubmitOutcome.Stale),
+                      Scored(SubmitOutcome.Stale, BigInt(0), counted = !graced(SubmitOutcome.Stale)),
+                      Reply(EthProxyCodec.error(id, StratumError.Stale))
+                    )
+                  case Some(_) if marked.getOrElse(sealHash, 0) >= settings.maxSharesPerJob || throttledTooSoon() =>
+                    // the session's share of the job's bounded nonce set is used up, or it is throttled and submits
+                    // faster than its cap: busy, never verified. The throttle's own busy is not the server's capacity,
+                    // so the abuse policy does not count it toward busy-limit
+                    // where the job's nonce cap and the throttle both apply, it is the nonce cap's busy: counted
+                    val throttleOnly = marked.getOrElse(sealHash, 0) < settings.maxSharesPerJob
+                    Vector(
+                      Judged(SubmitOutcome.Busy),
+                      Scored(SubmitOutcome.Busy, BigInt(0), counted = !throttleOnly),
+                      Reply(EthProxyCodec.error(id, StratumError.Busy))
+                    )
                   case Some(sent) =>
+                    if throttledNow then lastVerifiedAt = Some(nanoTime())
                     pendingSubmit = Some(sealHash -> sent.shareDifficulty)
                     marked.update(sealHash, marked.getOrElse(sealHash, 0) + 1)
                     Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareDifficulty))
@@ -266,34 +340,76 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
         state = State.Authorized(next)
         Vector(Reply(EthProxyCodec.result(id, JBool(true))), Authorized(next, Dialect.EthProxy))
       case previous =>
-        if previous.isDefined then loginChanges += 1
-        val leave = previous.toVector.flatMap(p => Vector(Unwatch(p.address), Deauthorized(p)))
-        recent.clear()
-        marked.clear()
-        latest = None
-        state = State.Authorized(next)
-        authorizedAt = nanoTime()
-        // a new coinbase starts at the initial difficulty
-        vardiff = new Vardiff(vardiffSettings, settings.shareDifficulty, authorizedAt)
-        pendingLogin = Some(id)
-        leave ++ Vector(Authorized(next, Dialect.EthProxy), Watch(next.address), AwaitLogin)
+        admit(next.address) match
+          case Some(error) => refusedLogin(id, error)
+          case None =>
+            if previous.isDefined then loginChanges += 1
+            val leave = previous.toVector.flatMap(p => Vector(Unwatch(p.address), Deauthorized(p)))
+            recent.clear()
+            marked.clear()
+            latest = None
+            state = State.Authorized(next)
+            authorizedAt = nanoTime()
+            // a new coinbase starts at the initial difficulty
+            vardiff = new Vardiff(vardiffSettings, settings.shareDifficulty, authorizedAt)
+            pendingLogin = Some(id)
+            leave ++ Vector(Authorized(next, Dialect.EthProxy), Watch(next.address), AwaitLogin)
+
+  // refused by the abuse policy: a banned login (24) or the per-IP coinbase limit (27). The current login, if any,
+  // stays; it counts as a bad login, so a client cannot loop on it
+  private def refusedLogin(id: JValue, error: StratumError): Vector[Effect] =
+    unauthorized += 1
+    val signal = Option.when(error.code == StratumError.unauthorized("").code)(Signal(AbuseSignal.AuthorizeFailure))
+    if unauthorized >= settings.unauthorizedLimit then signal.toVector ++ close(id, error)
+    else signal.toVector :+ Reply(EthProxyCodec.error(id, error))
 
   private def unauthorizedRequest(id: JValue, error: StratumError): Vector[Effect] =
     unauthorized += 1
-    if unauthorized >= settings.unauthorizedLimit then close(id, error)
-    else Vector(Reply(EthProxyCodec.error(id, error)))
+    val signal = Signal(AbuseSignal.AuthorizeFailure)
+    if unauthorized >= settings.unauthorizedLimit then signal +: close(id, error)
+    else Vector(signal, Reply(EthProxyCodec.error(id, error)))
 
   private def malformedRequest(id: JValue, message: String): Vector[Effect] =
     abusive(id, StratumError.malformed(message))
 
-  // a protocol error: malformed (-1) or an unknown method (20); one count, closed at malformed-limit
+  // a protocol error, malformed (-1): one count, closed at malformed-limit
   private def abusive(id: JValue, error: StratumError): Vector[Effect] =
     abuse += 1
-    if abuse >= settings.malformedLimit then close(id, error)
-    else Vector(Reply(EthProxyCodec.error(id, error)))
+    val signal = Signal(AbuseSignal.Malformed)
+    if abuse >= settings.malformedLimit then signal +: close(id, error)
+    else Vector(signal, Reply(EthProxyCodec.error(id, error)))
+
+  // one more line: whether the token bucket is empty. An empty bucket counts one more second over in overRun at most
+  // once a second (elapsed, not a clock bucket), less one for each whole quiet second since the last: two seconds over
+  // and one quiet still adds up, so a flooder cannot reset it by pausing
+  private def overRate(): Boolean =
+    val t = nanoTime()
+    val rate = settings.maxRequestsPerSecond.toDouble
+    tokens = (tokens + (t - tokensAt).max(0L) * rate / 1e9).min(2 * rate)
+    tokensAt = t
+    if tokens >= 1 then
+      tokens -= 1
+      false
+    else
+      val elapsed = t - overCountedAt
+      if elapsed >= OneSecondNanos then
+        val quiet = (elapsed / OneSecondNanos - 1).min(Int.MaxValue.toLong).toInt
+        overRun = (overRun - quiet).max(0) + 1
+        overCountedAt = t
+      true
+
+  private def loginLeave(): Vector[Effect] = login.toVector.flatMap(l => Vector(Unwatch(l.address), Deauthorized(l)))
+
+  // a stale submit within staleGrace of a new head: a job lag or a reorg, not counted by the abuse policy
+  private def graced(outcome: SubmitOutcome): Boolean =
+    outcome == SubmitOutcome.Stale && nanoTime() - lastHeadAt < settings.staleGrace.toNanos
+
+  // throttled, and the last verified submit was less than throttleInterval ago
+  private def throttledTooSoon(): Boolean =
+    throttledNow && lastVerifiedAt.exists(at => nanoTime() - at < settings.throttleInterval.toNanos)
 
   private def close(id: JValue, error: StratumError): Vector[Effect] =
-    val leave = login.toVector.flatMap(l => Vector(Unwatch(l.address), Deauthorized(l)))
+    val leave = loginLeave()
     state = State.Closed
     pendingLogin = None
     Vector(Reply(EthProxyCodec.error(id, error))) ++ leave :+ Close(error.message)
@@ -302,7 +418,8 @@ final class Session(settings: Session.Settings, nanoTime: () => Long):
   // and never easier than the listener's min-share-difficulty floor where one is set (R-08: one unit for both)
   private def shareDifficultyOf(job: Job): BigInt =
     val networkDifficulty = job.template.block.header.difficulty.value
-    vardiff.difficulty.min(networkDifficulty).max(settings.minShareDifficulty).max(BigInt(1))
+    val raised = if throttledNow then vardiff.difficulty * settings.throttleDifficultyFactor else vardiff.difficulty
+    raised.min(networkDifficulty).max(settings.minShareDifficulty).max(BigInt(1))
 
 object Session:
 
@@ -331,6 +448,16 @@ object Session:
     *   the accepted or waiting shares the session may hold on one job; a submit past it is busy (26)
     * @param maxLoginChanges
     *   the login changes (a new address or a new worker) a session may make after its first login
+    * @param throttleDifficultyFactor
+    *   a throttled session's jobs are sent at this times its vardiff difficulty (`abuse.throttle.difficulty-factor`)
+    * @param throttleInterval
+    *   the least time between two verified submits of a throttled session (`abuse.throttle.submits-per-minute`)
+    * @param maxRequestsPerSecond
+    *   the request lines the session may send a second, with a burst of twice that (`abuse.max-requests-per-second`);
+    *   one more is answered -1 unread, and a session over it in [[Session.FloodSeconds]] seconds (less one a quiet
+    *   second) is closed
+    * @param staleGrace
+    *   a stale submit this soon after a new head's job is not counted by the abuse policy (still counted stale)
     */
   final case class Settings(
       dialects: Set[Dialect],
@@ -343,8 +470,27 @@ object Session:
       maxLoginChanges: Int = 3,
       minShareDifficulty: BigInt = BigInt(0),
       vardiff: Vardiff.Settings = Vardiff.Settings(),
-      maxSharesPerJob: Int = Session.MaxSharesPerJob
+      maxSharesPerJob: Int = Session.MaxSharesPerJob,
+      throttleDifficultyFactor: Int = 4,
+      throttleInterval: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration(1, "second"),
+      maxRequestsPerSecond: Int = 50,
+      staleGrace: scala.concurrent.duration.FiniteDuration = Session.StaleGrace
   )
+
+  /** The grace after a new head within which a stale submit is not counted by the abuse policy. */
+  val StaleGrace: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration(5, "seconds")
+
+  /** The seconds over `max-requests-per-second` (counted once a second, less one a quiet second) that close a session
+    * and strike its address.
+    */
+  val FloodSeconds: Int = 3
+
+  private val OneSecondNanos: Long = 1000000000L
+
+  /** Unknown methods since the last accepted share that close a session doing nothing else. Each is never malformed;
+    * the close is reported to the abuse policy once, as one malformed request.
+    */
+  val UnknownMethodLimit: Int = 100
 
   /** The accepted or waiting shares one session may hold on one job: a sixteenth of the validator's per-job bound
     * ([[share.ShareValidator.MaxSharesPerJob]]), far above the 18 or so a job's life gives at the 5 s interval.
@@ -389,6 +535,29 @@ object Session:
 
   /** A submit the session judged itself (a seal hash it does not keep is stale), for the metrics. */
   final case class Judged(outcome: SubmitOutcome) extends Effect
+
+  /** Every judged submit, by the session or the validator, with the difficulty it is credited at (0 where it is not
+    * accepted): for the worker statistics and the abuse policy (S6). `counted`: whether the abuse policy counts it; not
+    * a busy answer of the throttle's own rate cap (it would throttle the throttled), nor a stale submit within
+    * `staleGrace` of a new head.
+    */
+  final case class Scored(outcome: SubmitOutcome, difficulty: BigInt, counted: Boolean = true) extends Effect
+
+  /** What the abuse policy scores across connections (S6). */
+  enum AbuseSignal:
+    /** A malformed request: an unreadable line or a protocol violation (never an unknown method). */
+    case Malformed
+
+    /** A bad login, or a request before the login: error 24. */
+    case AuthorizeFailure
+
+    /** The session is closed for `invalid-share-limit` invalid submits in a row. */
+    case InvalidRun
+
+    /** The session is closed for being over `max-requests-per-second` in several seconds in a row. */
+    case Flood
+
+  final case class Signal(signal: AbuseSignal) extends Effect
 
   /** The vardiff moved the session's difficulty; the next job carries it. */
   final case class Retargeted(difficulty: BigInt) extends Effect

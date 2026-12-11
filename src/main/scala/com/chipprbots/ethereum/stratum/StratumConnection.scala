@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.stratum
 
+import java.net.InetSocketAddress
 import java.security.SecureRandom
 import java.util.concurrent.TimeoutException
 
@@ -49,6 +50,10 @@ import com.chipprbots.ethereum.stratum.job.JobManager
   *     counts, as the de-facto EthProxy servers count it; the trade-off is that a miner which vanished without closing
   *     its connection (half-open) keeps its slot while jobs are pushed, until TCP keepalive (on for every stratum
   *     socket) or a failed write finds it gone.
+  *
+  * The stage also carries out the [[AbusePolicy]] (S6): it registers the connection with it (a ban closes it), reports
+  * the session's signals and judged submits to it, and throttles, disconnects or closes the session as it answers. It
+  * keeps the [[WorkerStats]] and the opt-in per-login series of each judged submit.
   */
 object StratumConnection:
 
@@ -60,12 +65,21 @@ object StratumConnection:
     *   a change of the authorized sessions of a dialect: `app_stratum_sessions`, or a test's own count
     * @param judged
     *   a submit the session judged itself (stale), from a session of a dialect: `app_stratum_shares_total`
+    * @param abuse
+    *   the abuse policy across connections (S6): no default, so that no wiring can leave it out
+    * @param stats
+    *   the worker statistics (S6)
+    * @param perLogin
+    *   the opt-in per-login series (`metrics.per-login`)
     */
   final case class Deps(
       settings: Session.Settings,
       idleTimeout: FiniteDuration,
       jobs: ActorRef[JobManager.Command],
       submit: (Job, ByteString, ByteString, BigInt) => Future[SubmitOutcome],
+      abuse: AbusePolicy,
+      stats: WorkerStats,
+      perLogin: PerLoginMetrics = PerLoginMetrics.Off,
       loginWait: FiniteDuration = LoginWait,
       maxOutbound: Int = MaxOutbound,
       nanoTime: () => Long = () => System.nanoTime(),
@@ -102,8 +116,8 @@ object StratumConnection:
     random.nextBytes(bytes)
     Hex.toHexString(bytes)
 
-  /** The connection's flow, for a remote address shown as `remote` in the logs. */
-  def flow(deps: Deps, remote: String): Flow[ByteString, ByteString, NotUsed] =
+  /** The connection's flow, for a client at `remote`: its IP address is what the abuse policy scores. */
+  def flow(deps: Deps, remote: InetSocketAddress): Flow[ByteString, ByteString, NotUsed] =
     Flow[ByteString]
       .via(Framing.delimiter(ByteString("\n"), deps.settings.maxLineBytes, allowTruncation = true))
       .map(_.utf8String.stripSuffix("\r"))
@@ -114,7 +128,8 @@ object StratumConnection:
   * answers. One request at a time (the next line is pulled only once the last is answered), so the answers keep the
   * order of the requests; pushes go out between them.
   */
-final class SessionStage(deps: StratumConnection.Deps, remote: String) extends GraphStage[FlowShape[String, String]]:
+final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress)
+    extends GraphStage[FlowShape[String, String]]:
   private val in = Inlet[String]("SessionStage.in")
   private val out = Outlet[String]("SessionStage.out")
   override val shape: FlowShape[String, String] = FlowShape(in, out)
@@ -123,7 +138,19 @@ final class SessionStage(deps: StratumConnection.Deps, remote: String) extends G
     new TimerGraphStageLogic(shape) with InHandler with OutHandler:
       private val log = LoggerFactory.getLogger(classOf[SessionStage])
       private val id = StratumConnection.newSessionId()
-      private val session = new Session(deps.settings, deps.nanoTime)
+      private val ip = remote.getAddress
+      // a login is admitted against this connection's registration (made in preStart, before any line is read), which
+      // holds the address from the admission on
+      private val session = new Session(
+        deps.settings,
+        deps.nanoTime,
+        address => registration.fold(deps.abuse.admitLogin(ip, address))(l => deps.abuse.admitLogin(l, address))
+      )
+      // the login, as the abuse policy reads it from other threads (a ban by login)
+      @volatile private var loggedIn: Option[Address] = None
+      private var registration: Option[AbusePolicy.Live] = None
+      // the (login, worker) the worker statistics count this session under
+      private var statsKey: Option[(Address, String)] = None
       // lines to write, each with the head time of a push whose latency is counted when it is written
       private val outbound = mutable.Queue.empty[(String, Option[Long])]
       private var closing = false
@@ -150,13 +177,28 @@ final class SessionStage(deps: StratumConnection.Deps, remote: String) extends G
         perform(session.onSubmitted(requestId, result.toEither))
       }
 
+      // a ban (by the policy or the operator) that covers this connection closes it, once the replies already queued
+      // are written (a peer that does not read them meets the idle timeout)
+      private val kicked = getAsyncCallback[String] { reason =>
+        if !closing then
+          endReason = s"we closed it: $reason"
+          debug(endReason)
+          closing = true
+        completeIfDone()
+      }
+
       override def preStart(): Unit =
         val stageActor = getStageActor {
-          case (_, JobManager.JobIssued(job))     => perform(session.onJob(job))
+          case (_, JobManager.JobIssued(job)) =>
+            refreshThrottle()
+            perform(session.onJob(job))
           case (_, JobManager.Refused(_, reason)) => perform(session.onRefused(reason))
           case (_, _)                             => ()
         }
         watcher = Some(stageActor.ref.toTyped[JobManager.JobEvent])
+        registration = Some(deps.abuse.register(ip, () => loggedIn, reason => kicked.invoke(reason)))
+        // a ban between the server's accept check and this registration would miss this connection
+        deps.abuse.bannedIp(ip).foreach(entry => kicked.invoke(s"banned: ${entry.reason}"))
         debug(s"connection from $remote opened")
         scheduleOnce(FirstRequestTimer, deps.firstRequestTimeout)
         active()
@@ -168,6 +210,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: String) extends G
         if line.trim.nonEmpty then
           active()
           debug(s"< ${line.take(StratumConnection.LoggedLineChars)}")
+          refreshThrottle()
           perform(session.onLine(line))
         pullIfReady()
 
@@ -211,6 +254,10 @@ final class SessionStage(deps: StratumConnection.Deps, remote: String) extends G
         unwatch()
         authorized.foreach(dialect => deps.sessionCount(dialect, -1))
         authorized = None
+        registration.foreach(deps.abuse.unregister)
+        registration = None
+        statsKey.foreach(deps.stats.closed)
+        statsKey = None
 
       private def perform(effects: Vector[Session.Effect]): Unit =
         effects.foreach {
@@ -228,19 +275,39 @@ final class SessionStage(deps: StratumConnection.Deps, remote: String) extends G
               .onComplete(result => submitted.invoke((requestId, result)))(using ExecutionContext.parasitic)
           case Session.Judged(outcome) =>
             deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))
+          case Session.Scored(outcome, difficulty, counted) =>
+            statsKey.foreach(deps.stats.judged(_, outcome, difficulty))
+            loggedIn.foreach(login => deps.perLogin.judged(login.toString, outcome, difficulty))
+            if counted then act(deps.abuse.onShare(ip, outcome))
+          case Session.Signal(signal) =>
+            act(signal match
+              case Session.AbuseSignal.Malformed        => deps.abuse.onMalformed(ip)
+              case Session.AbuseSignal.AuthorizeFailure => deps.abuse.onAuthorizeFailure(ip)
+              case Session.AbuseSignal.InvalidRun       => deps.abuse.onInvalidRun(ip)
+              case Session.AbuseSignal.Flood            => deps.abuse.onFlood(ip)
+            )
           case Session.Retargeted(difficulty) =>
             // DEBUG: one line per session per retarget
             debug(s"share difficulty now $difficulty")
           case Session.Authorized(login, dialect) =>
             if authorized.isEmpty then deps.sessionCount(dialect.label, 1)
             authorized = Some(dialect.label)
+            loggedIn = Some(login.address)
+            statsKey.foreach(deps.stats.closed)
+            statsKey = deps.stats.opened(login.address, login.worker)
             cancelTimer(FirstRequestTimer)
+            // a ban of the login made while this session was logging in
+            deps.abuse.banOf(BanKey.Login(login.address)).foreach(_ => kicked.invoke("the login is banned"))
             // DEBUG: a client can log in (and change its worker) at will
             debug(s"logged in as ${login.address}.${login.worker} (${dialect.label})")
           case Session.Deauthorized(login) =>
             debug(s"logged out ${login.address}.${login.worker}")
             authorized.foreach(dialect => deps.sessionCount(dialect, -1))
             authorized = None
+            loggedIn = None
+            registration.foreach(deps.abuse.loggedOut(_, login.address))
+            statsKey.foreach(deps.stats.closed)
+            statsKey = None
           case Session.Close(reason) =>
             endReason = s"we closed it: $reason"
             debug(s"closing: $reason")
@@ -260,6 +327,20 @@ final class SessionStage(deps: StratumConnection.Deps, remote: String) extends G
           completeIfDone()
 
       private def enqueue(line: String, head: Option[Long]): Unit = outbound.enqueue(line -> head)
+
+      private def refreshThrottle(): Unit = session.throttle(deps.abuse.throttled(ip))
+
+      // the policy's answer to a strike: a throttle applies to the next job and submit; a disconnect closes this
+      // connection once the replies before it are written; a ban closes every connection of the address (this one too)
+      private def act(action: Option[AbuseAction]): Unit = action.foreach {
+        case AbuseAction.Throttle =>
+          debug("throttled by the abuse policy")
+          session.throttle(true)
+        case AbuseAction.Disconnect | AbuseAction.Ban =>
+          endReason = s"we closed it: abuse policy (${action.fold("")(_.label)})"
+          debug(endReason)
+          closing = true
+      }
 
       private def write(): Unit =
         val (line, head) = outbound.dequeue()

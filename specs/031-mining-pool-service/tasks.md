@@ -216,13 +216,13 @@ is the R1 release gate in S8).
 **Goal**: solo end to end for many outside addresses, abuse limits without root, per-worker statistics, ban admin
 RPC. **Independent test**: Q4, Q10. **Reviewers**: prism (security), conduit.
 
-- [ ] T058 [P] [US2] Write `T/stratum/AbusePolicySpec.scala`: invalid ratio over `check-after-shares`, malformed limit, busy count, per-IP connections and authorize failures throttle, then disconnect, then ban with expiry; whitelisted CIDRs are exempt from bans but not from verification
-- [ ] T059 [P] [US2] Write `IT/stratum/SoloTwoMinersSpec.scala` on a dev chain: two sessions with different logins each find a block; each block's coinbase is its finder's login, never the other's or the node's (Q4, FR-019); a third client sending invalid shares is throttled and banned while the first two keep mining
-- [ ] T060 [P] [US3] Write `T/stratum/WorkerStatsSpec.scala`: counts per (login, worker), hashrate estimate = Σ accepted difficulty over 10 min ÷ window, entries dropped `stats-retention` after the last session closes
-- [ ] T061 [US2] Implement `M/stratum/AbusePolicy.scala` (R-15) and wire it into `M/stratum/StratumServer.scala` and `M/stratum/Session.scala`; add `stratum_bans`, `stratum_abuse_actions_total`
-- [ ] T062 [US2] Implement `admin_stratumBan` / `admin_stratumUnban` in the admin service (`M/jsonrpc/`) per `contracts/pool-rpc.md`
-- [ ] T063 [US3] Implement `M/stratum/WorkerStats.scala` and the opt-in per-login metrics (`metrics.per-login`, `max-logins`, folding into `login="other"`)
-- [ ] T064 [US2] Enforce solo end to end: a session's jobs come from the (head, login) template; error 27 at the coinbase cap (R-03)
+- [x] T058 [P] [US2] Write `T/stratum/AbusePolicySpec.scala`: invalid ratio over `check-after-shares`, malformed limit, busy count, per-IP connections and authorize failures throttle, then disconnect, then ban with expiry; whitelisted CIDRs are exempt from bans but not from verification
+- [x] T059 [P] [US2] Write `IT/stratum/SoloTwoMinersSpec.scala` on a dev chain: two sessions with different logins each find a block; each block's coinbase is its finder's login, never the other's or the node's (Q4, FR-019); a third client sending invalid shares is throttled and banned while the first two keep mining
+- [x] T060 [P] [US3] Write `T/stratum/WorkerStatsSpec.scala`: counts per (login, worker), hashrate estimate = Σ accepted difficulty over 10 min ÷ window, entries dropped `stats-retention` after the last session closes
+- [x] T061 [US2] Implement `M/stratum/AbusePolicy.scala` (R-15) and wire it into `M/stratum/StratumServer.scala` and `M/stratum/Session.scala`; add `stratum_bans`, `stratum_abuse_actions_total`
+- [x] T062 [US2] Implement `admin_stratumBan` / `admin_stratumUnban` in the admin service (`M/jsonrpc/`) per `contracts/pool-rpc.md`
+- [x] T063 [US3] Implement `M/stratum/WorkerStats.scala` and the opt-in per-login metrics (`metrics.per-login`, `max-logins`, folding into `login="other"`)
+- [x] T064 [US2] Enforce solo end to end: a session's jobs come from the (head, login) template; error 27 at the coinbase cap (R-03)
 - [ ] T065 [US2] Run Q4 and Q10 on dev-node
 - [ ] T066 [US2] S6 live window, ≤ 30 min: the ASIC split across two workers / logins if the firmware allows two pools active (otherwise one ASIC login plus the scripted ES1 client with a second address the user controls). Pass: each found block pays its own login; worker counts in the node match the miner's within one interval; miner restored. prism and conduit reviews, PR
 
@@ -336,6 +336,7 @@ Setup (T001–T003)
 ```
 
 - R1 is a strict chain: each slice reuses the previous one's types and wiring.
+- S6 landed before S5 by user decision (2026-12-10): stratum enabled from staging is hardened against abuse by default.
 - R2 (S9–S12) can start once S7's contract fixture (T067) is merged, in parallel with S8.
 - Within a slice, test tasks marked [P] go first and in parallel; implementation follows; the live window and reviews
   close the slice.

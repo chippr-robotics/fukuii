@@ -244,6 +244,72 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
       Right(BigInt(200000000))
   }
 
+  it should "read the S6 abuse, statistics and per-login keys, with the policy on by default" taggedAs UnitTest in {
+    val defaults = StratumConfig.from(fukuii("")).fold(fail(_), identity)
+    defaults.abuse shouldBe AbuseSettings()
+    defaults.statsRetention shouldBe 1.hour
+    (defaults.perLogin, defaults.maxLogins) shouldBe (false, 200)
+    val config = StratumConfig
+      .from(
+        fukuii(
+          """fukuii.mining.stratum {
+            |  abuse {
+            |    invalid-ratio = 0.5, check-after-shares = 50, malformed-limit = 7, busy-limit = 300
+            |    authorize-failure-limit = 20, connection-refusal-limit = 50, max-coinbases-per-ip = 4
+            |    window = 5m, ban-duration = 2h, throttle { difficulty-factor = 8, submits-per-minute = 30 }
+            |    whitelist = ["198.51.100.0/24", "2001:db8::/32"], max-tracked = 5000
+            |    stale-ratio = 0.7, max-requests-per-second = 80
+            |  }
+            |  stats-retention = 2h
+            |  metrics { per-login = true, max-logins = 50 }
+            |}""".stripMargin
+        )
+      )
+      .fold(fail(_), identity)
+    val a = config.abuse
+    (a.invalidRatio, a.checkAfterShares, a.malformedLimit, a.busyLimit) shouldBe (0.5, 50, 7, 300)
+    (a.authorizeFailureLimit, a.connectionRefusalLimit, a.maxCoinbasesPerIp) shouldBe (20, 50, 4)
+    (a.window, a.banDuration, a.throttleDifficultyFactor, a.throttleSubmitsPerMinute) shouldBe
+      (5.minutes, 2.hours, 8, 30)
+    a.throttleInterval shouldBe 2.seconds
+    a.whitelist.map(_.toString) shouldBe Seq("198.51.100.0/24", "2001:db8:0:0:0:0:0:0/32")
+    a.maxTracked shouldBe 5000
+    (a.staleRatio, a.maxRequestsPerSecond) shouldBe (0.7, 80)
+    (config.statsRetention, config.perLogin, config.maxLogins) shouldBe (2.hours, true, 50)
+    config.malformedLimit shouldBe 7
+  }
+
+  it should "bound every S6 key, and refuse a whitelist entry that is not an address block" taggedAs UnitTest in {
+    Seq(
+      "abuse.invalid-ratio = 0" -> "abuse.invalid-ratio must be above 0 and at most 1",
+      "abuse.invalid-ratio = 1.5" -> "abuse.invalid-ratio must be above 0 and at most 1",
+      "abuse.stale-ratio = 0" -> "abuse.stale-ratio must be above 0 and at most 1",
+      "abuse.max-requests-per-second = 0" -> "abuse.max-requests-per-second must be within 1 and 100000",
+      "abuse.check-after-shares = 0" -> "abuse.check-after-shares must be within 1 and 100000",
+      "abuse.busy-limit = 0" -> "abuse.busy-limit must be within 1 and 1000000",
+      "abuse.authorize-failure-limit = 0" -> "abuse.authorize-failure-limit must be within 1 and 10000",
+      "abuse.connection-refusal-limit = 0" -> "abuse.connection-refusal-limit must be within 1 and 1000000",
+      "abuse.max-coinbases-per-ip = 0" -> "abuse.max-coinbases-per-ip must be within 1 and 4096",
+      "abuse.window = 0s" -> "abuse.window must be within 1s and 24h",
+      "abuse.ban-duration = 31d" -> "abuse.ban-duration must be within 1s and 30d",
+      "abuse.throttle.difficulty-factor = 0" -> "abuse.throttle.difficulty-factor must be within 1 and 1024",
+      "abuse.throttle.submits-per-minute = 0" -> "abuse.throttle.submits-per-minute must be within 1 and 60000",
+      "abuse.max-tracked = 10" -> "abuse.max-tracked must be within 1000 and 10000000",
+      "stats-retention = 10s" -> "stats-retention must be within 1m and 7d",
+      "metrics.max-logins = 0" -> "metrics.max-logins must be within 1 and 10000",
+      """abuse.whitelist = ["farm.example/24"]""" -> "abuse.whitelist: 'farm.example/24' is not an IP address",
+      """abuse.whitelist = ["198.51.100.0/40"]""" -> "the prefix must be within 0 and 32"
+    ).foreach { (setting, message) =>
+      withClue(setting) {
+        StratumConfig.from(fukuii(s"fukuii.mining.stratum.$setting")).left.toOption.get should include(message)
+      }
+    }
+    // the node's start validation reports them too
+    ConfigValidator
+      .stratumErrors(fukuii("fukuii.mining.stratum.abuse.window = 0s"), Some(NetworkType.ETC))
+      .exists(_.contains("abuse.window")) shouldBe true
+  }
+
   it should "warn of S2's retired hidden keys" taggedAs UnitTest in {
     val warnings = ConfigValidator.removedKeyWarnings(
       fukuii("fukuii.mining.stratum.internal { job-manager = true, max-coinbases = 8 }")

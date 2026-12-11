@@ -32,17 +32,23 @@ import com.chipprbots.ethereum.tls.TlsServerContext
 import com.chipprbots.ethereum.tls.TlsServerEngine
 
 /** The connections a node holds, over all its stratum listeners and from each remote IP address (`max-connections`,
-  * `max-connections-per-ip`). A connection is admitted with [[tryAcquire]] and let go with [[release]] once it ends.
+  * `max-connections-per-ip`). A connection is admitted with [[tryAcquire]] and let go with [[release]] once it ends. An
+  * address is counted as the abuse policy scores it ([[AbusePolicy.subject]]): an IPv6 address by its /64, so that a
+  * client cannot hold `max-connections-per-ip` from each address of its /64.
   */
 final class ConnectionLimits(maxConnections: Int, maxPerIp: Int):
   private val total = new AtomicInteger(0)
   private val perIp = new ConcurrentHashMap[InetAddress, AtomicInteger]()
 
   /** Admits a connection from `ip`, or refuses it where either limit is reached. */
-  def tryAcquire(ip: InetAddress): Boolean =
+  def tryAcquire(ip: InetAddress): Boolean = acquire(ip) == ConnectionLimits.Admission.Admitted
+
+  /** Admits a connection from `ip`, or says which limit refused it. */
+  def acquire(address: InetAddress): ConnectionLimits.Admission =
+    val ip = AbusePolicy.subject(address)
     if total.incrementAndGet() > maxConnections then
       total.decrementAndGet()
-      false
+      ConnectionLimits.Admission.NodeFull
     else
       var admitted = false
       perIp.compute(
@@ -56,23 +62,37 @@ final class ConnectionLimits(maxConnections: Int, maxPerIp: Int):
           if count.get() == 0 then null else count
       )
       if !admitted then total.decrementAndGet()
-      admitted
+      if admitted then ConnectionLimits.Admission.Admitted else ConnectionLimits.Admission.AddressFull
 
-  def release(ip: InetAddress): Unit =
-    perIp.computeIfPresent(ip, (_, count) => if count.decrementAndGet() <= 0 then null else count)
+  def release(address: InetAddress): Unit =
+    perIp.computeIfPresent(
+      AbusePolicy.subject(address),
+      (_, count) => if count.decrementAndGet() <= 0 then null else count
+    )
     total.decrementAndGet()
     ()
 
   def open: Int = total.get()
 
+object ConnectionLimits:
+  enum Admission:
+    case Admitted
+
+    /** `max-connections`: the node's capacity, never held against the address. */
+    case NodeFull
+
+    /** `max-connections-per-ip`: counted by the abuse policy. */
+    case AddressFull
+
 /** The stratum server (spec 031 S3, research R-06, R-14): each listener of `fukuii.mining.stratum.listeners` bound with
   * `Tcp().bind`, or with `Tcp().bindWithTls` and the listener's TLS context (whose material the node's reload loop
   * swaps), and each connection handled by [[StratumConnection.flow]].
   *
-  * A connection over `max-connections` or `max-connections-per-ip` is closed as it opens, and counted `refused_limit`.
-  * A TLS connection is counted `accepted` once its first bytes are decrypted, and `refused_tls` when it ends before
-  * that (its handshake failed, or the client left during it). A TLS failure is also reported as the node's other TLS
-  * listeners report one (FR-017).
+  * A connection from an address the abuse policy bans is closed as it opens, and counted `refused_ban` (S6). A
+  * connection over `max-connections` or `max-connections-per-ip` is closed as it opens, and counted `refused_limit`;
+  * one over `max-connections-per-ip` is also reported to the abuse policy. A TLS connection is counted `accepted` once
+  * its first bytes are decrypted, and `refused_tls` when it ends before that (its handshake failed, or the client left
+  * during it). A TLS failure is also reported as the node's other TLS listeners report one (FR-017).
   *
   * Every socket has TCP keepalive on, so a miner that vanished without closing (half-open) is found even while jobs are
   * pushed to it, which reset its idle timeout. [[stop]] unbinds the listeners and then ends every connection open.
@@ -169,12 +189,18 @@ final class StratumServer(
   private def accept(incoming: Tcp.IncomingConnection, l: StratumListener, tlsOn: Boolean): Unit =
     val remote = incoming.remoteAddress
     val ip = remote.getAddress
-    if !limits.tryAcquire(ip) then
-      StratumMetrics.connection(ConnectionOutcome.RefusedLimit)
-      log.debug(s"Stratum connection from $remote refused: a connection limit is reached")
+    def refuse(outcome: ConnectionOutcome, why: String): Unit =
+      StratumMetrics.connection(outcome)
+      log.debug(s"Stratum connection from $remote refused: $why")
       Try(incoming.handleWith(StratumServer.Refuse)).failed.foreach(e =>
         log.warn(s"Stratum connection from $remote could not be refused: ${e.getClass.getSimpleName}: ${e.getMessage}")
       )
+    // the policy's calls are lookups and counts under its lock: they do not throw
+    lazy val admission = limits.acquire(ip)
+    if connection.abuse.bannedIp(ip).isDefined then refuse(ConnectionOutcome.RefusedBan, "the address is banned")
+    else if admission != ConnectionLimits.Admission.Admitted then
+      if admission == ConnectionLimits.Admission.AddressFull then connection.abuse.onConnectionRefused(ip): Unit
+      refuse(ConnectionOutcome.RefusedLimit, "a connection limit is reached")
     else
       if !tlsOn then StratumMetrics.connection(ConnectionOutcome.Accepted)
       // a TLS connection's first decrypted bytes: its handshake succeeded
@@ -204,7 +230,7 @@ final class StratumServer(
     // the kill switch after the session: its shutdown cancels the session stage too, so a session blocked on a miner
     // that does not read ends at stop, not at its idle timeout
     counted
-      .via(StratumConnection.flow(deps, remote.toString))
+      .via(StratumConnection.flow(deps, remote))
       .via(connections.flow[ByteString])
       .watchTermination()((_, done) => done)
 
