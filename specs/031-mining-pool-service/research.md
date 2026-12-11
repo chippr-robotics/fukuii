@@ -129,7 +129,11 @@ Separate ports per dialect are allowed by config, but not required.
   unit ≈ 2³² hashes.
   - Shares are checked against the **integer** target the node derived and remembered for that session's job, never
     against a re-parsed double.
-  - Rounding is conservative: the node's target ≤ the miner's.
+  - Rounding is conservative: the node's target ≤ the miner's. **Amended in S5 (2026-12-10):** the opposite way. The
+    node judges shares against the integer target of the job's difficulty, and `D` is rounded **up** to the smallest
+    double whose target ⌊diff1Target / D⌋ is not easier than it, so the miner's target ≤ the node's and a miner never
+    finds a share the node rejects as low. The two differ by less than one unit in the last place of `D`; the node
+    credits the job's difficulty, never more.
 
 **Source.** NiceHash `EthereumStratum_NiceHash_v1.0.0.txt`. It gives diff1 and says "same way as with Bitcoin";
 the formula is the Bitcoin convention. Pinned by a property test against worked values.
