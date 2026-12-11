@@ -44,7 +44,12 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
   private val bob = Address("0x000000000000000000000000000000000000beef")
 
   // eventsOn: the config's events.enabled; events: whether the outbox is open and attached
-  private class Fixture(events: Boolean = true, retention: Long = 1_000_000L, eventsOn: Option[Boolean] = None):
+  private class Fixture(
+      events: Boolean = true,
+      retention: Long = 1_000_000L,
+      eventsOn: Option[Boolean] = None,
+      store: EphemDataSource = EphemDataSource()
+  ):
     val stats = new WorkerStats(1.hour, () => 1_796_000_000_000L, 1000, 1024)
     val abuse = new AbusePolicy(AbuseSettings())
     val pool = new StratumPool(
@@ -54,7 +59,7 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     )
     val outbox: Option[EventOutbox] =
       Option.when(events)(
-        EventOutbox.open(EphemDataSource(), "c0ffee", BigInt(63), OutboxSettings(retention, 7.days)).toOption.get
+        EventOutbox.open(store, "c0ffee", BigInt(63), OutboxSettings(retention, 7.days)).toOption.get
       )
     val tracker = new FoundBlockTracker(
       (body, found) => outbox.get.appendDurable(body, found),
@@ -233,6 +238,26 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     f.service.outbox shouldBe Left(EventsStopping)
     encode(run(f.service.status(PoolStatusRequest())).toOption.get) \ "outbox" shouldBe
       JObject("state" -> JString("stopping"))
+  }
+
+  it should "answer -32052 failed, and pool_status say so, once the event writer stopped on a fatal error" taggedAs UnitTest in {
+    val fatal = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val store = new EphemDataSource(Map()):
+      override def updateSync(updates: Seq[com.chipprbots.ethereum.db.dataSource.DataUpdate]): Unit =
+        if fatal.get() then throw new LinkageError("injected fatal error")
+        update(updates)
+    val f = new Fixture(store = store)
+    Await.result(f.outbox.get.appendDurable(blockFound(1)), 10.seconds) shouldBe Right(1L)
+    fatal.set(true)
+    Await.result(f.outbox.get.appendDurable(blockFound(2)), 10.seconds) shouldBe Left(OutboxError.Closed)
+    f.outbox.get.healthy shouldBe false
+    // still attached: neither open nor stopping, and not a passing state
+    f.service.outbox shouldBe Left(EventsFailed)
+    run(f.service.events(PoolEventsRequest(1L, 10))) shouldBe Left(EventsFailed)
+    EventsFailed.data shouldBe Some(JObject("reason" -> JString("failed")))
+    val outbox = encode(run(f.service.status(PoolStatusRequest())).toOption.get) \ "outbox"
+    outbox \ "state" shouldBe JString("failed")
+    outbox \ "healthy" shouldBe JBool(false)
   }
 
   "The pool namespace" should "be opt-in, sensitive, and grantable by identity rules" taggedAs UnitTest in {

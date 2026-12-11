@@ -2339,8 +2339,8 @@ Errors:
 - `-32051 lagging`, `data: { nextSeq }`: a live stream fell behind its buffer (`stratum.events.subscription-buffer`);
   the connection closes. Resume with `pool_events` from `nextSeq`.
 - `-32052`, `data: { reason }`: `disabled` (stratum is off) or `events-disabled` (`stratum.events.enabled = false`),
-  both configuration; or `starting` (the node has not opened the event store yet) or `stopping` (the node is
-  stopping), both transient: retry.
+  both configuration; `starting` (the node has not opened the event store yet) or `stopping` (the node is
+  stopping), both transient: retry; or `failed` (the event writer stopped on a fatal error), until a restart.
 - `-32005 limit exceeded`: a ninth `pool_subscribe` on one connection.
 - `-32603`: the event store failed a read; the cause is in the node's log.
 
@@ -2371,7 +2371,7 @@ Fukuii uses standard JSON-RPC error codes plus Ethereum-specific codes:
 ### Stratum (`pool` and `admin_stratum*`)
 - `-32050`: gap (`data.oldestSeq`)
 - `-32051`: lagging (`data.nextSeq`)
-- `-32052`: stratum or its events unavailable (`data.reason`: `disabled`, `events-disabled`, `starting`, `stopping`)
+- `-32052`: stratum or its events unavailable (`data.reason`: `disabled`, `events-disabled`, `starting`, `stopping`, `failed`)
 - `-32053`: ban table full
 
 ### Example Error Response

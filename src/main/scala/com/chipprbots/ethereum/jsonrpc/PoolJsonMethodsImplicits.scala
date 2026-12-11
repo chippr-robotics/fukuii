@@ -54,12 +54,11 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
             "soloCoinbases" -> JObject("used" -> JLong(s.soloCoinbases._1), "max" -> JLong(s.soloCoinbases._2)),
             // null where events are off by config; while the node opens or closes it, its state alone
             "outbox" -> s.outbox.fold[JValue](s.events match
-              case StratumPool.EventsState.Starting => JObject("state" -> JString("starting"))
-              case StratumPool.EventsState.Stopping => JObject("state" -> JString("stopping"))
-              case _                                => JNull
+              case StratumPool.EventsState.Disabled => JNull
+              case state                            => JObject("state" -> JString(state.label))
             ) { o =>
               JObject(
-                "state" -> JString("open"),
+                "state" -> JString(s.events.label),
                 "oldestSeq" -> dec(o.oldestSeq),
                 "nextSeq" -> dec(o.nextSeq),
                 "healthy" -> JBool(o.healthy),

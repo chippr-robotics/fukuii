@@ -715,13 +715,14 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "tell, in its events.dropped, every append refused by concurrent producers" taggedAs UnitTest in {
+    // ManualClock is two AtomicLongs: safe to read from the producers while the test thread advances it
     val f = new Fixture(settings = OutboxSettings(1_000_000L, 7.days, maxPending = 50))
     val refused = new AtomicLong(0L)
     val accepted = new AtomicLong(0L)
-    val producers = (0 until 4).map { p =>
+    def produce(phase: Int, each: Int): Vector[Thread] = (0 until 4).toVector.map { p =>
       val t = new Thread(() =>
-        (0 until 2000).foreach { i =>
-          f.outbox.append(opened(p * 10000 + i)) match
+        (0 until each).foreach { i =>
+          f.outbox.append(opened(phase * 1_000_000 + p * 10000 + i)) match
             case Right(())              => accepted.incrementAndGet(): Unit
             case Left(OutboxError.Full) => refused.incrementAndGet(): Unit
             case Left(other)            => throw new AssertionError(other.toString)
@@ -730,23 +731,30 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
       t.start()
       t
     }
-    // the writer catches up as they go, and after
-    while producers.exists(_.isAlive) do f.commitAll()
-    producers.foreach(_.join())
+    // phase 1, the writer not pumping: the 50 slots fill and every append past them is refused, whatever the timing
+    produce(1, 100).foreach(_.join())
+    accepted.get() shouldBe 50L
+    refused.get() shouldBe 350L
+    f.commitAll()
+    // phase 2, the writer catching up as they go: only the invariants hold here, not the split
+    val phase2 = produce(2, 2000)
+    while phase2.exists(_.isAlive) do f.commitAll()
+    phase2.foreach(_.join())
     f.commitAll()
     f.commitAll()
-    refused.get() should be > 0L
-    val events = f.outbox.read(1L, 1000).toOption.get.events ++
-      Iterator
-        .unfold(1001L)(from =>
-          val page = f.outbox.read(from, 1000).toOption.get
-          Option.when(page.events.nonEmpty)((page.events, page.events.last.seq + 1))
-        )
-        .flatten
+    val events = Iterator
+      .unfold(1L)(from =>
+        val page = f.outbox.read(from, 1000).toOption.get
+        Option.when(page.events.nonEmpty)((page.events, page.events.last.seq + 1))
+      )
+      .flatten
+      .toVector
+    events.map(_.seq) shouldBe (1L until f.outbox.nextSeq).toVector
     val bodies = events.map(e => PoolEventCodec.decode(e.json).toOption.get.body)
     bodies.collect { case d: EventsDropped => d.count }.sum shouldBe refused.get()
     bodies.count(_.isInstanceOf[SessionOpened]).toLong shouldBe accepted.get()
     f.outbox.dropped shouldBe refused.get()
+    accepted.get() + refused.get() shouldBe 4L * 100 + 4L * 2000
   }
 
   it should "retry an events.dropped the store refused under the same seq, with the drops since folded in" taggedAs UnitTest in {
@@ -796,6 +804,56 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     f.outbox.oldestSeq shouldBe 56L
     f.outbox.isGap(0L) shouldBe true
     f.outbox.read(0L, 10) shouldBe Left(OutboxError.Gap(56L))
+    // the subscription made before the prune: what it had read is sent, then it meets the prune as a gap
+    var polled = subscription.poll()
+    val got = Vector.newBuilder[Long]
+    while polled.exists(_.nonEmpty) do
+      got += polled.toOption.get.get.seq
+      polled = subscription.poll()
+    got.result() shouldBe (2L to 5L).toVector
+    polled shouldBe Left(OutboxError.Gap(56L))
+  }
+
+  it should "take back, and answer Closed, an append whose put lands as the close begins (B-804, the seam)" taggedAs UnitTest in {
+    // the writer is held in a write; the close is made between an append's put and its re-check of closed
+    def racing(append: EventOutbox => Unit): (EventOutbox, EphemDataSource) =
+      val release = new java.util.concurrent.CountDownLatch(1)
+      val blocked = new java.util.concurrent.CountDownLatch(1)
+      val armed = new AtomicBoolean(false)
+      val store = new EphemDataSource(Map()):
+        override def updateSync(updates: Seq[DataUpdate]): Unit =
+          if armed.get() && blocked.getCount > 0 then
+            blocked.countDown()
+            release.await()
+          update(updates)
+      val outbox = EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days)).toOption.get
+      outbox.closeWait = 10.seconds
+      armed.set(true)
+      outbox.appendDurable(found(1))
+      blocked.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+      val closer = new Thread(() => outbox.close())
+      outbox.afterPut = () =>
+        outbox.afterPut = () => ()
+        closer.start()
+        while !outbox.isClosed do Thread.onSpinWait()
+      append(outbox)
+      release.countDown()
+      closer.join()
+      (outbox, store)
+    def stored(store: EphemDataSource): Vector[PoolEventBody] =
+      val again =
+        EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days), startWriter = false).toOption.get
+      again.read(1L, 100).toOption.get.events.map(e => PoolEventCodec.decode(e.json).toOption.get.body)
+
+    var durable: Option[scala.concurrent.Future[Either[OutboxError, Long]]] = None
+    val (_, durableStore) = racing(o => durable = Some(o.appendDurable(found(2))))
+    Await.result(durable.get, 10.seconds) shouldBe Left(OutboxError.Closed)
+    stored(durableStore).collect { case b: BlockFound => b.height } shouldBe Vector(BigInt(1))
+
+    var share: Option[Either[OutboxError, Unit]] = None
+    val (_, shareStore) = racing(o => share = Some(o.append(opened(7))))
+    share shouldBe Some(Left(OutboxError.Closed))
+    stored(shareStore).collect { case s: SessionOpened => s } shouldBe empty
   }
 
   it should "close the store where a fatal error ends its last drain" taggedAs UnitTest in {

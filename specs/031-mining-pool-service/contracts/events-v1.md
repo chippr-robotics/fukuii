@@ -69,8 +69,9 @@ Served on the `pool` namespace (`contracts/pool-rpc.md`).
     - `-32050 gap`, `data: { oldestSeq }`: a prune overtook a replay; the connection stays open.
     - `-32052`, `data: { reason: "stopping" }`: the node is stopping.
   - `-32052` with `data.reason` `"starting"` (events are on, and the node has not opened the event store yet, in the
-    seconds after a start) or `"stopping"` is transient: retry with backoff. Only `"disabled"` and `"events-disabled"`
-    are configuration, and permanent until the operator changes it.
+    seconds after a start) or `"stopping"` is transient: retry with backoff. `"disabled"` and `"events-disabled"` are
+    configuration, and permanent until the operator changes it. `"failed"` (the event writer stopped on a fatal
+    error) is permanent until the node restarts; `pool_status`' `outbox.state` says `failed` then too.
   - A `fromSeq` whose events were pruned is answered `-32050 gap` at once, with no subscription; one below the first
     seq of a log never pruned replays from the beginning.
   - `pool_unsubscribe(id)` answers `true`, or `false` for an id the connection does not hold.

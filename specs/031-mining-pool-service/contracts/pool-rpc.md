@@ -24,7 +24,8 @@ epoch milliseconds; `currentJob` is `null` before the first job. `pool_foundBloc
 first checkpoint judges the block, then `canonical`, `uncle` or `orphaned`. `limit` defaults to 100 and is at most 1,000;
 a param of the wrong shape is `-32602`, its message naming the param. `login` takes `0x` and 40 hex digits.
 `outbox` is `null` where `stratum.events.enabled = false`; `{ state: "starting" }` before the node opened the store,
-`{ state: "stopping" }` once it let it go, and the full block, with `state: "open"`, in between.
+`{ state: "stopping" }` once it let it go, and the full block in between, with `state: "open"`, or `state: "failed"`
+(and `healthy: false`) once the writer stopped on a fatal error.
 `listeners[].addr` is `host:port`, an IPv6 literal as `[v6]:port`. `outbox.healthy` is `false` once the event writer
 stopped on a fatal error (nothing more is committed until a restart); `outbox.dropped` is a decimal string, the share and
 session events refused at `max-pending` since the node started (`events-v1.md` § Durability).
@@ -56,6 +57,8 @@ Errors:
   - `"starting"`, message `stratum events starting: try again`: events are on and the node has not opened the event
     store yet (the seconds after a start, while the RPC already answers). Transient: retry.
   - `"stopping"`: the event store is closed, as the node stops (also the error that ends a stream then). Transient.
+  - `"failed"`, message `stratum events failed: the event writer stopped; restart the node`: the writer stopped on a
+    fatal error. Nothing more is committed; permanent until the node restarts.
 - `-32005 limit exceeded`: a ninth `pool_subscribe` on one WebSocket connection.
 - `-32603`: the event store failed a read. The cause is logged at ERROR on the node; the caller gets the generic
   internal error.

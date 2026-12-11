@@ -29,20 +29,27 @@ final class StratumPool(val config: StratumConfig, val stats: WorkerStats, val a
   def attach(outbox: EventOutbox, tracker: FoundBlockTracker): Unit = events = Some(outbox -> tracker)
 
   def detach(): Unit =
+    // detached first: a reader that then sees no outbox says stopping, never starting
     eventsDetached = true
     events = None
 
   // the outbox was attached and let go: the node is stopping, not yet starting
   @volatile private var eventsDetached = false
 
-  /** Where the outbox is absent, why: [[EventsState.Disabled]] by config, [[EventsState.Starting]] before the node
-    * opened it, [[EventsState.Stopping]] once it let it go; [[EventsState.Open]] while attached.
+  /** The outbox and its state, from one read of the attached outbox (never an outbox read apart from its state):
+    *   - [[EventsState.Disabled]]: events are off by config; no outbox;
+    *   - [[EventsState.Starting]]: on, and the node has not attached it yet;
+    *   - [[EventsState.Open]]: attached, its writer running;
+    *   - [[EventsState.Failed]]: attached, its writer stopped on a fatal error (until a restart);
+    *   - [[EventsState.Stopping]]: let go at the stop.
     */
-  def eventsState: StratumPool.EventsState =
-    if events.isDefined then StratumPool.EventsState.Open
-    else if !config.events.enabled then StratumPool.EventsState.Disabled
-    else if eventsDetached then StratumPool.EventsState.Stopping
-    else StratumPool.EventsState.Starting
+  def eventsSnapshot: (Option[EventOutbox], StratumPool.EventsState) =
+    events match
+      case Some((outbox, _)) =>
+        (Some(outbox), if outbox.healthy then StratumPool.EventsState.Open else StratumPool.EventsState.Failed)
+      case None if !config.events.enabled => (None, StratumPool.EventsState.Disabled)
+      case None if eventsDetached         => (None, StratumPool.EventsState.Stopping)
+      case None                           => (None, StratumPool.EventsState.Starting)
 
   def outbox: Option[EventOutbox] = events.map(_._1)
 
@@ -106,4 +113,12 @@ object StratumPool:
 
   /** The event outbox's state, as `pool_status` and the `-32052` reasons tell it. */
   enum EventsState:
-    case Disabled, Starting, Open, Stopping
+    case Disabled, Starting, Open, Failed, Stopping
+
+    /** `pool_status`' `outbox.state` and the `-32052` reason. */
+    def label: String = this match
+      case Disabled => "events-disabled"
+      case Starting => "starting"
+      case Open     => "open"
+      case Failed   => "failed"
+      case Stopping => "stopping"

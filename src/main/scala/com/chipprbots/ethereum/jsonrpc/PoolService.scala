@@ -37,6 +37,7 @@ class PoolService(pool: Option[StratumPool]):
   def status(@unused req: PoolStatusRequest): ServiceResponse[PoolStatusResponse] = IO {
     Right(PoolStatusResponse(pool.map { p =>
       val (used, max) = StratumMetrics.soloCoinbasesNow
+      val (attached, state) = p.eventsSnapshot
       PoolStatus(
         listeners = p.config.listeners,
         sessions = p.sessions,
@@ -44,8 +45,8 @@ class PoolService(pool: Option[StratumPool]):
         sharesPerMin = p.shareRate.perMinute,
         currentJob = p.currentJob,
         soloCoinbases = (used, max),
-        outbox = p.outbox.map(o => OutboxStatus(o.oldestSeq, o.nextSeq, o.healthy, o.dropped)),
-        events = p.eventsState
+        outbox = attached.map(o => OutboxStatus(o.oldestSeq, o.nextSeq, o.healthy, o.dropped)),
+        events = state
       )
     }))
   }
@@ -71,13 +72,14 @@ class PoolService(pool: Option[StratumPool]):
     case None    => Left(StratumDisabled)
     case Some(p) => outboxOf(p)
 
-  // the outbox, or why there is none: disabled by config is permanent; starting and stopping pass
+  // the outbox, or why it cannot serve: disabled by config and failed are permanent; starting and stopping pass
   private def outboxOf(p: StratumPool): Either[JsonRpcError, EventOutbox] =
-    p.outbox.toRight(p.eventsState match
-      case StratumPool.EventsState.Disabled => EventsDisabled
-      case StratumPool.EventsState.Stopping => EventsStopping
-      case _                                => EventsStarting
-    )
+    p.eventsSnapshot match
+      case (Some(outbox), StratumPool.EventsState.Open) => Right(outbox)
+      case (_, StratumPool.EventsState.Disabled)        => Left(EventsDisabled)
+      case (_, StratumPool.EventsState.Failed)          => Left(EventsFailed)
+      case (_, StratumPool.EventsState.Stopping)        => Left(EventsStopping)
+      case _                                            => Left(EventsStarting)
 
   /** The events a live `pool_subscribe` stream holds (`stratum.events.subscription-buffer`). */
   def subscriptionBuffer: Int =
@@ -105,6 +107,16 @@ object PoolService:
     */
   val EventsStarting: JsonRpcError =
     JsonRpcError(-32052, "stratum events starting: try again", Some(JObject("reason" -> JString("starting"))))
+
+  /** `-32052`, `data.reason` `failed`: the outbox's writer stopped on a fatal error; nothing is committed until the
+    * node restarts. Permanent for this run.
+    */
+  val EventsFailed: JsonRpcError =
+    JsonRpcError(
+      -32052,
+      "stratum events failed: the event writer stopped; restart the node",
+      Some(JObject("reason" -> JString("failed")))
+    )
 
   /** `-32052`, `data.reason` `stopping`: the outbox is closed, as the node stops. */
   val EventsStopping: JsonRpcError =

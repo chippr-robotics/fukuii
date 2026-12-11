@@ -198,6 +198,7 @@ final class EventOutbox private (
     else
       val item = new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = true)
       inbox.put(item)
+      afterPut()
       // a close between the check and the put: the writer's last drain has it, or it is taken back here (B-804)
       if closed.get() && inbox.remove(item) then
         pendingRefusable.decrementAndGet()
@@ -214,10 +215,14 @@ final class EventOutbox private (
       val done = Promise[Either[OutboxError, Long]]()
       val item = new Item(body, clock.millis(), clock.nanos(), Some(done), found, refusable = false)
       inbox.put(item)
+      afterPut()
       // a close between the check and the put: the writer's last drain commits or fails it, or it is taken back here
       // and failed (B-804); either way the future completes
       if closed.get() && inbox.remove(item) then done.trySuccess(Left(OutboxError.Closed))
       done.future
+
+  // a test's seam: runs between an append's put and its re-check of closed (B-804)
+  private[events] var afterPut: () => Unit = () => ()
 
   private def droppedOne(ts: Long): Unit =
     dropLock.synchronized {
@@ -246,7 +251,9 @@ final class EventOutbox private (
     if closed.get() then Left(OutboxError.Closed)
     else
       val before = oldest.get()
-      // seqs start at FirstSeq: below it, and below an oldest nothing was ever pruned from, is "from the beginning"
+      // seqs start at FirstSeq: below it, and below an oldest nothing was ever pruned from, is "from the beginning".
+      // isGap's "never pruned" is oldest == FirstSeq, so this holds only while the first seq is FirstSeq (1): open
+      // writes m:next and m:oldest as FirstSeq for a new store, and a store's oldest is never below it
       val fromSeq = if isGap(asked, before) then asked else asked.max(before)
       if isGap(fromSeq, before) then gap(before)
       else
@@ -569,8 +576,14 @@ final class EventOutbox private (
             // the streams end: nothing more reaches them from a writer that is stuck
             publisher.closeAll()
         case None =>
-          // no writer (a test pumps), or one that died: the drain and the store's close are done here
-          if !halted.get() then finalDrain()
+          // no writer (a test pumps), or one that died: the drain and the store's close are done here. Never throws:
+          // a fatal error in the drain is logged and leaves the outbox failed (finalDrain closed the store anyway)
+          if !halted.get() then
+            try finalDrain()
+            catch
+              case fatal: Throwable =>
+                failure = Some(s"${fatal.getClass.getSimpleName}: ${fatal.getMessage}")
+                log.error("The stratum event outbox's last drain stopped on a fatal error", fatal)
 
   // how long close waits for the writer's last drain
   private[events] var closeWait: FiniteDuration = CloseWait
