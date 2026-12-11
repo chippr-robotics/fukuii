@@ -118,6 +118,14 @@ These are in the Ops view, through the existing `ActionRunner`:
 | `stratum drain` | Disrupt | Stops accepting new connections and lets current sessions finish their jobs. `stratum resume` reverses it. For a planned restart behind a failover pair |
 | `stratum kick <session>` | Disrupt | Closes one session |
 
+As built (S8): each runs the function of an admin method, in process: `admin_stratumBan`, `admin_stratumUnban`,
+`admin_stratumKick`, `admin_stratumDrain`, `admin_stratumResume` (`pool-rpc.md`). The dashboard has no "Change" class:
+a ban and an unban are Disrupt, as every action that closes, refuses or lets back connections is, and each asks for `y`
+over its preview. A drained service refuses new connections as `stratum_connections_total{outcome="refused_limit"}`.
+The Mining view's alerts read in-process figures, not `/metrics`: the `lagging` count is the node's own counter, not an
+exported series (the `gap` reads are `stratum_events_gap_total`). The found blocks' `Enter` (open in the explorer) is
+not built: `Enter` on the view opens the selected worker.
+
 ### Miner management (FR-068)
 
 Operator-registered miners only, in `fukuii.mining.stratum.managed-miners` (`[{ name, address, port = 4028,
