@@ -44,7 +44,8 @@ import com.chipprbots.ethereum.stratum.share.Vardiff
   *     the same address and a new worker name is a worker change, not a new login.
   *   - **Work.** Every job for the login is pushed (EthProxy: the push form, kept by its seal hash; ES1: notify, kept
   *     by its job id) and kept among the session's last [[Session.Settings.recentJobs]]; `eth_getWork` answers the
-  *     latest. The share difficulty sent is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but
+  *     latest. A job that comes while a submit waits for its judgement is pushed right after the submit's answer
+  *     (B-818). The share difficulty sent is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but
   *     never harder than the job's network difficulty (a miner always sends the solutions that are blocks), then raised
   *     to the `min-share-difficulty` floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each
   *     job, so a new difficulty applies to the next job only; EthProxy has no message that changes a sent job's target,
@@ -93,6 +94,8 @@ final class Session(
   private var pendingLogin: Option[JValue] = None
   // a submit whose answer waits for its judgement: its job's key, and the difficulty the job was sent with
   private var pendingSubmit: Option[(ByteString, BigInt, Job)] = None
+  // the job pushes that came while a submit waited for its judgement, sent right after its answer (B-818)
+  private val held = mutable.ArrayBuffer.empty[Effect]
   // per kept job (by its key: the seal hash for EthProxy, the job id for ES1): this session's submits that hold a mark
   // in the validator's shared set, accepted or waiting (forge's S4 review: a session cannot fill a job's set alone)
   private val marked = mutable.Map.empty[ByteString, Int]
@@ -251,6 +254,12 @@ final class Session(
           case Some(id) =>
             pendingLogin = None
             (retargeted :+ Reply(resultLine(id, JBool(true)))) ++ pushes
+          case None if pendingSubmit.isDefined =>
+            // a block's import publishes the next head before the block's submit is answered. A miner sent that job
+            // before the answer can drop it and idle until the head after (B-818, seen on an Etchash ASIC), so the
+            // push waits for the answer, as open-etc-pool and core-geth answer first
+            held ++= pushes
+            retargeted
           case None => retargeted ++ pushes
 
   /** The JobManager refused the login's coinbase: the cap of solo coinbases on this head is reached (research R-03). */
@@ -294,6 +303,8 @@ final class Session(
     val credited = pending.map(_._2)
     val job = pending.map(_._3)
     pendingSubmit = None
+    val release = held.toVector
+    held.clear()
     // only an accepted share keeps its mark in the validator
     if !outcome.exists(_.accepted) then
       pending.foreach((sealHash, _, _) => marked.get(sealHash).foreach(n => marked.update(sealHash, (n - 1).max(0))))
@@ -325,7 +336,7 @@ final class Session(
         state = State.Closed
         scored ++ Vector(Reply(reply), Signal(AbuseSignal.InvalidRun)) ++ leave :+
           Close(s"$invalidInARow invalid, low-difficulty or duplicate submits in a row")
-      else scored :+ Reply(reply)
+      else (scored :+ Reply(reply)) ++ release
 
   // ── EthProxy ───────────────────────────────────────────────────────────────
 

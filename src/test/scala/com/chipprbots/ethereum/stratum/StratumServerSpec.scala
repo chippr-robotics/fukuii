@@ -257,6 +257,50 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     )
   }
 
+  it should "answer a block before pushing the job of the head it made (B-818)" taggedAs UnitTest in {
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => 0L)
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    session
+      .onLine(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+          MixDigest
+        )}"]}""")
+      .collect { case s: Session.Submit => s.id } shouldBe Vector(JInt(5))
+    // the block's import published the next head while the submit waits: its job is held
+    val next = job(login, generation = 2L, extra = 1)
+    session.onJob(next).collect { case p: Session.Push => p } shouldBe empty
+    val lines = session.onSubmitted(JInt(5), Right(SubmitOutcome.Block)).collect {
+      case Session.Reply(line)   => parse(line)
+      case Session.Push(line, _) => parse(line)
+    }
+    lines.map(_ \ "id") shouldBe Vector(JInt(5), JInt(0))
+    work(lines(1)).head shouldBe hex(next.sealHash)
+    // and the next job, with no submit waiting, goes out at once
+    session.onJob(job(login, generation = 3L, extra = 2)).collect { case p: Session.Push => p } should have size 1
+  }
+
+  it should "write the submit's answer before a job that came while it was judged (B-818)" taggedAs UnitTest in {
+    val judged = Promise[SubmitOutcome]()
+    val asked = Promise[Unit]()
+    val c = new Connection(submit = (_, _, _, _, _) =>
+      asked.trySuccess(())
+      judged.future
+    )
+    val first = job(login)
+    val watch = c.loginWith(first)
+    c.next()
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    asked.future.futureValue
+    val next = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(next)
+    judged.success(SubmitOutcome.Block)
+    c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+    work(c.next()).head shouldBe hex(next.sealHash)
+  }
+
   it should "map each outcome to its answer, and call work for a seal hash never sent stale" taggedAs UnitTest in {
     val outcomes = Iterator(
       SubmitOutcome.Share,
