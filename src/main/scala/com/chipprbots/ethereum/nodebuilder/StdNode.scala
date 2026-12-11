@@ -571,6 +571,10 @@ abstract class BaseNode extends Node:
       com.chipprbots.ethereum.stratum.StratumConfig
         .chainRefusal(blockchainConfig.networkType, miningConfig.protocol)
         .foreach(message => throw StdNode.startupRefusal(message))
+    // FR-068: a managed-miners list off ETC refuses the start whether or not stratum is enabled, as ConfigValidator does
+    com.chipprbots.ethereum.stratum.StratumConfig
+      .managedMinersRefusal(blockchainConfig.networkType, stratum.managedMiners)
+      .foreach(message => throw StdNode.startupRefusal(message))
     stratumJobsConfig match
       case Left(message) => throw StdNode.startupRefusal(message)
       case Right(None)   => ()
