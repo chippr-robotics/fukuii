@@ -62,6 +62,25 @@ object Difficulty:
     val exact = BigDecimal(Diff1Target, Exact) / new BigDecimal(new java.math.BigDecimal(es1), Exact)
     exact.setScale(0, BigDecimal.RoundingMode.FLOOR).toBigInt.max(1).min(MaxTarget)
 
+  /** The NiceHash difficulty `mining.set_difficulty` sends for a job sent at difficulty `d` (spec 031 S5): the smallest
+    * double `D` whose target ([[targetOfEs1]], the exact quotient floored) is not easier than [[target]]`(d)`, the
+    * target the node judges the job's shares against. So every share a miner finds at the target it derives from `D`
+    * meets the node's, and the two differ by less than one unit of the double's last place.
+    *
+    * [[es1Of]] rounds to the nearest double, which may be below the exact quotient and give the miner a target easier
+    * than the node's; `D` is raised a unit of the last place at a time until it is not (once at most, in practice).
+    */
+  def es1Wire(d: BigInt): Double =
+    val t = target(d)
+    var es1 = es1Of(t)
+    while targetOfEs1(es1) > t do es1 = Math.nextUp(es1)
+    es1
+
+  /** The difficulty in expected hashes of NiceHash difficulty `es1` (above 0): that of its target, [[targetOfEs1]]. An
+    * authorize password's `d=` is read with it (spec 031 S5).
+    */
+  def fromEs1(es1: Double): BigInt = difficultyOf(targetOfEs1(es1))
+
   // enough digits for any 256-bit quotient to come out exact before it is floored
   private val Exact = new java.math.MathContext(200)
 

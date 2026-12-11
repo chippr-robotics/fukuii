@@ -55,7 +55,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
   /** One connection: the miner's side is `send` and `next`. */
   private class Connection(
       val jobs: TestProbe[JobManager.Command] = createTestProbe[JobManager.Command](),
-      submit: (Job, ByteString, ByteString, BigInt) => Future[SubmitOutcome] = (_, _, _, _) =>
+      submit: (Job, ByteString, Option[ByteString], BigInt, Dialect) => Future[SubmitOutcome] = (_, _, _, _, _) =>
         Future.successful(SubmitOutcome.Block),
       shareDifficulty: BigInt = BigInt(4000000000L),
       dialects: Set[Dialect] = Set(Dialect.EthProxy),
@@ -65,7 +65,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       minShareDifficulty: BigInt = BigInt(0),
       val sessionCount: AtomicLong = new AtomicLong(0L),
       val abuse: AbusePolicy = new AbusePolicy(AbuseSettings()),
-      val stats: WorkerStats = new WorkerStats(1.hour)
+      val stats: WorkerStats = new WorkerStats(1.hour),
+      val extranonces: ExtranonceAllocator = new ExtranonceAllocator(2)
   ):
     val deps: Deps = StratumConnection.Deps(
       Session.Settings(
@@ -81,6 +82,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       submit,
       abuse = abuse,
       stats = stats,
+      extranonces = extranonces,
       maxOutbound = maxOutbound,
       nanoTime = () => clock.get(),
       // this connection's own count, besides the global gauge, so a test can read it whatever runs alongside
@@ -206,9 +208,9 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
 
   "eth_submitWork" should "be judged for a job the session was sent, at its share difficulty, in request order" taggedAs UnitTest in {
     val judged = Promise[SubmitOutcome]()
-    val seen = new java.util.concurrent.atomic.AtomicReference[(Job, ByteString, ByteString, BigInt)]()
-    val c = new Connection(submit = (j, n, m, t) =>
-      seen.set((j, n, m, t))
+    val seen = new java.util.concurrent.atomic.AtomicReference[(Job, ByteString, Option[ByteString], BigInt, Dialect)]()
+    val c = new Connection(submit = (j, n, m, t, d) =>
+      seen.set((j, n, m, t, d))
       judged.future
     )
     val first = job(login)
@@ -222,13 +224,14 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     judged.success(SubmitOutcome.Block)
     c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
     (c.next() \ "id") shouldBe JInt(6)
-    val (j, n, m, t) = seen.get
+    val (j, n, m, t, d) = seen.get
     // the difficulty the job was sent with: the initial 4e9, below the fixture's network difficulty
-    (j.id, n, m, t) shouldBe (
+    (j.id, n, m, t, d) shouldBe (
       first.id,
       Nonce,
-      MixDigest,
-      BigInt(4000000000L).min(first.template.block.header.difficulty.value)
+      Some(MixDigest),
+      BigInt(4000000000L).min(first.template.block.header.difficulty.value),
+      Dialect.EthProxy
     )
   }
 
@@ -243,7 +246,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       SubmitOutcome.Invalid,
       SubmitOutcome.Busy
     )
-    val c = new Connection(submit = (_, _, _, _) => Future.successful(outcomes.next()))
+    val c = new Connection(submit = (_, _, _, _, _) => Future.successful(outcomes.next()))
     val first = job(login)
     c.loginWith(first)
     c.next()
@@ -279,7 +282,6 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
 
   "The first message" should "close the connection with error 20 when it selects no dialect the listener serves" taggedAs UnitTest in {
     Seq(
-      """{"id":1,"method":"mining.subscribe","params":["m/1","EthereumStratum/1.0.0"]}""",
       """{"id":1,"method":"mining.subscribe","params":["cgminer"]}""",
       """{"id":1,"method":"eth_submitWork","params":[]}"""
     ).foreach { line =>
@@ -287,10 +289,15 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       c.send(line)
       val error = c.next() \ "error"
       (error \ "code") shouldBe JInt(20)
-      // EthereumStratum's first message is told the dialect is not in this release, not that the listener omits it
-      if line.contains("EthereumStratum") then (error \ "message") shouldBe JString(Session.Es1Unavailable)
       c.closed()
     }
+    // EthereumStratum on a listener that lists ethproxy only: told so, in its own dialect's error form (S5)
+    val ethProxyOnly = new Connection()
+    ethProxyOnly.send("""{"id":1,"method":"mining.subscribe","params":["m/1","EthereumStratum/1.0.0"]}""")
+    ethProxyOnly.next() \ "error" shouldBe JArray(
+      List(JInt(20), JString("Dialect es1 is not served on this listener"), JNull)
+    )
+    ethProxyOnly.closed()
     // a listener that does not list ethproxy
     val es1Only = new Connection(dialects = Set(Dialect.Es1))
     es1Only.send(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
@@ -369,7 +376,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       SubmitOutcome.Invalid,
       SubmitOutcome.Duplicate
     )
-    val c = new Connection(submit = (_, _, _, _) => Future.successful(outcomes.next()), invalidShareLimit = 3)
+    val c = new Connection(submit = (_, _, _, _, _) => Future.successful(outcomes.next()), invalidShareLimit = 3)
     val first = job(login)
     val watcher = c.loginWith(first)
     c.next()
@@ -413,7 +420,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
   it should "close a session at 100 between accepted shares, and report that close as one malformed request" taggedAs UnitTest in {
     val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
     val c = new Connection(
-      submit = (_, _, _, _) => Future.successful(SubmitOutcome.Share),
+      submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share),
       // one malformed request strikes the address: the close's one signal shows
       abuse =
         new AbusePolicy(AbuseSettings(malformedLimit = 1), onAction = a => actions.synchronized(actions += a): Unit)
@@ -463,7 +470,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
   }
 
   it should "start again after an accepted share, so a long-lived miner is not closed for rare errors" taggedAs UnitTest in {
-    val c = new Connection(submit = (_, _, _, _) => Future.successful(SubmitOutcome.Share))
+    val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share))
     val first = job(login)
     c.loginWith(first)
     c.next()
@@ -610,7 +617,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     val submitted = new AtomicLong(0L)
     val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
     val c = new Connection(
-      submit = (_, _, _, _) =>
+      submit = (_, _, _, _, _) =>
         submitted.incrementAndGet()
         Future.successful(SubmitOutcome.Share)
       ,
@@ -642,6 +649,111 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.clock.addAndGet(1.second.toNanos)
     (submit(5, 3) \ "result") shouldBe JBool(true)
     submitted.get shouldBe 2L
+  }
+
+  "An EthereumStratum/1.0.0 connection" should "go through the validator, the statistics and the abuse policy as EthProxy does" taggedAs UnitTest in {
+    val seen = new java.util.concurrent.atomic.AtomicReference[(ByteString, Option[ByteString], Dialect)]()
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c = new Connection(
+      dialects = Set(Dialect.EthProxy, Dialect.Es1),
+      submit = (_, n, m, _, d) =>
+        seen.set((n, m, d))
+        Future.successful(SubmitOutcome.Share)
+      ,
+      abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit)
+    )
+    c.send("""{"id":1,"method":"mining.subscribe","params":["m/1","EthereumStratum/1.0.0"]}""")
+    val extranonce = (c.next() \ "result")(1) match
+      case JString(hex) => ByteString(org.bouncycastle.util.encoders.Hex.decode(hex))
+      case other        => fail(s"no extranonce: $other")
+    c.extranonces.inUse shouldBe 1
+    c.send("""{"id":2,"method":"mining.extranonce.subscribe","params":[]}""")
+    c.next() shouldBe parse("""{"id":2,"result":true,"error":null}""")
+    // a miner's probe: error 20, not malformed
+    c.send("""{"id":3,"method":"mining.configure","params":[]}""")
+    (c.next() \ "error")(0) shouldBe JInt(20)
+
+    // the login: admitted by the policy, watched, counted as an es1 session and a worker
+    c.send(s"""{"id":4,"method":"mining.authorize","params":["$loginHex.rig1","x"]}""")
+    val watch = c.jobs.expectMessageType[JobManager.Watch]
+    watch.coinbase shouldBe login
+    val first = job(login)
+    watch.replyTo ! JobManager.JobIssued(first)
+    c.next() shouldBe parse("""{"id":4,"result":true,"error":null}""")
+    (c.next() \ "method") shouldBe JString("mining.set_difficulty")
+    (c.next() \ "method") shouldBe JString("mining.notify")
+    c.sessionCount.get shouldBe 1L
+    c.stats.snapshot.map(w => (w.login, w.worker)) shouldBe Seq(login -> "rig1")
+
+    // a share: the full nonce, no mix digest, the es1 dialect to the validator; credited to the worker
+    val miner = ByteString(Array[Byte](1, 2, 3, 4, 5, 6))
+    c.send(
+      s"""{"id":5,"method":"mining.submit","params":["$loginHex.rig1","${first.id.hex}","010203040506"]}"""
+    )
+    c.next() shouldBe parse("""{"id":5,"result":true,"error":null}""")
+    seen.get shouldBe ((extranonce ++ miner, None, Dialect.Es1))
+    c.stats.snapshot.map(_.accepted) shouldBe Seq(1L)
+
+    // malformed submits (a miner nonce of the wrong length) are scored by the policy as EthProxy's are, and close the
+    // session at malformed-limit
+    (1 to 5).foreach { i =>
+      c.send(s"""{"id":${10 + i},"method":"mining.submit","params":["w","${first.id.hex}","01"]}""")
+      (c.next() \ "error")(0) shouldBe JInt(-1)
+    }
+    c.closed()
+    // the policy struck the address (malformed-limit over its connections): throttled
+    actions.synchronized(actions.toList) should contain(AbuseAction.Throttle)
+    // the session ended: its extranonce went back, its count and its login with it
+    eventually {
+      c.extranonces.inUse shouldBe 0
+      c.sessionCount.get shouldBe 0L
+    }
+  }
+
+  "A listener's own min-share-difficulty" should "be its sessions' floor; the node's allocator and policy stay shared" taggedAs UnitTest in {
+    val c = new Connection(minShareDifficulty = BigInt(7))
+    val own = StratumServer.listenerDeps(
+      c.deps,
+      StratumListener(
+        1,
+        "127.0.0.1",
+        8009,
+        Set(Dialect.Es1),
+        tls = false,
+        minShareDifficulty = Some(BigInt(10000000000L))
+      )
+    )
+    own.settings.minShareDifficulty shouldBe BigInt(10000000000L)
+    own.settings.dialects shouldBe Set(Dialect.Es1)
+    val inherited =
+      StratumServer.listenerDeps(c.deps, StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy), false))
+    inherited.settings.minShareDifficulty shouldBe BigInt(7)
+    own.extranonces shouldBe theSameInstanceAs(c.deps.extranonces)
+    own.abuse shouldBe theSameInstanceAs(c.deps.abuse)
+    // the floor reaches the job: an EthProxy session on the listener is sent the floor's target
+    val session = new Session(own.settings.copy(dialects = Set(Dialect.EthProxy)), () => 0L)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    val pushed = session.onJob(job(login)).collect { case Session.Push(line, _) => parse(line) }
+    // above the vardiff's 4e9, so the floor is the difficulty sent
+    work(pushed.head)(2) shouldBe hex(EthMiningService.workTarget(BigInt(10000000000L)))
+  }
+
+  "An ES1 session" should "be closed when an operator bans its login, as an EthProxy session is" taggedAs UnitTest in {
+    val c = new Connection(dialects = Set(Dialect.Es1))
+    c.send("""{"id":1,"method":"mining.subscribe","params":["m/1","EthereumStratum/1.0.0"]}""")
+    c.next()
+    c.abuse.ban(BanKey.Login(login), 1.hour, "spam")
+    c.send(s"""{"id":2,"method":"mining.authorize","params":["$loginHex","x"]}""")
+    c.next() \ "error" shouldBe JArray(List(JInt(24), JString("Login banned"), JNull))
+    c.abuse.unban(BanKey.Login(login))
+    c.send(s"""{"id":3,"method":"mining.authorize","params":["$loginHex","x"]}""")
+    c.jobs.expectMessageType[JobManager.Watch].replyTo ! JobManager.JobIssued(job(login))
+    c.next() shouldBe parse("""{"id":3,"result":true,"error":null}""")
+    c.next()
+    c.next()
+    c.abuse.ban(BanKey.Login(login), 1.hour, "spam")
+    c.closed()
+    eventually(c.extranonces.inUse shouldBe 0)
   }
 
   "A login" should "be refused with 24 while the operator bans it, and a ban by login close its sessions" taggedAs UnitTest in {

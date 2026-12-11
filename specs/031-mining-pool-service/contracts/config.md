@@ -11,6 +11,8 @@ fukuii.mining.stratum {
   listeners = [
     { interface = "127.0.0.1", port = 8008, dialects = ["ethproxy", "es1"],
       tls { enabled = false, profile = "default", client-auth = "none" } }
+    # S5: a listener may set its own min-share-difficulty, for its sessions only (0 to difficulty.max), e.g.
+    # { interface = "127.0.0.1", port = 8009, dialects = ["es1"], min-share-difficulty = 0 }
   ]
   allow-plaintext-public = false     # R-14: required for a non-loopback bind without TLS
   max-connections = 10000
@@ -18,7 +20,9 @@ fukuii.mining.stratum {
   idle-timeout = 120s
   max-line-bytes = 4096
 
-  extranonce-bytes = 2               # es1: 2 or 3
+  min-share-difficulty = 0           # S3: share difficulty floor, 0 = none; a listener's own replaces it (S5)
+  extranonce-bytes = 2               # es1: 2 or 3; unique among live ES1 sessions (65536 or 16777216 at once);
+                                     # with an es1 listener, max-connections must not exceed 2^(8·extranonce-bytes)
 
   difficulty {                       # expected hashes per share (R-08/R-10)
     initial-ethproxy = 4000000000
@@ -31,9 +35,10 @@ fukuii.mining.stratum {
   }
 
   verification {
-    mode = "light"                   # "light" | "full-dag" (R-04)
+    mode = "light"                   # "light" | "full-dag" (R-04); "full" is read as "full-dag"; metric label full_dag
     threads = 2                      # dedicated budget; never the import/sync pools
     queue = 4096                     # overflow → error 26 busy
+    sibling-rearm = 15s              # S5 (S4's constant made a key): 1s to 10m; see the one-block-per-parent rule
   }
 
   solo {
