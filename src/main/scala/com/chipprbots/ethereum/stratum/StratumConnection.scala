@@ -192,7 +192,6 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       // the login session.opened was told of, for the share and block events; None before the first login
       private var eventLogin: Option[Login] = None
       private var opened: Boolean = false
-      // the job of the submit waiting for its judgement, for its block.found
 
       // every logged text is sanitized: lines, worker names, close reasons and exception messages may carry the client's
       // control characters (a forged log line, a terminal escape)

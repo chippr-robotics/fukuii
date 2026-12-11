@@ -146,6 +146,8 @@ final class EventOutbox private (
   private var nextPruneAt: Long = clock.nanos() + settings.pruneEvery.toNanos
   // the count-triggered prune waits for this after a prune that failed, so one that keeps failing logs once a pruneEvery
   private var countPruneNotBefore: Long = Long.MinValue
+  // where a prune's range delete failed after its m:oldest write: deleted again at the next prune
+  private var undeletedFrom: Option[Long] = None
 
   // share and session events refused at max-pending since the last events.dropped: (count, first ts, last ts)
   private val dropLock = new Object
@@ -179,6 +181,10 @@ final class EventOutbox private (
 
   /** Appends a share or session event, to be group-committed. Never blocks; never throws. One refused at `max-pending`
     * is counted, and told to consumers by the next commit's `events.dropped`.
+    *
+    * Right means taken, not committed. An append that races the close may be put after the writer's last drain and
+    * failed by it before the check here sees it: it returns Right and is lost. That is the close's own loss window, as
+    * a crash loses up to `groupWindow`: never served, so no consumer sees a gap.
     */
   def append(body: PoolEventBody): Either[OutboxError, Unit] =
     if body.durable then
@@ -236,11 +242,13 @@ final class EventOutbox private (
     * `fromSeq`, skips a seq, or is empty below the head is the store's fault ([[OutboxError.Storage]]), never a silent
     * jump.
     */
-  def read(fromSeq: Long, limit: Int): Either[OutboxError, OutboxPage] =
+  def read(asked: Long, limit: Int): Either[OutboxError, OutboxPage] =
     if closed.get() then Left(OutboxError.Closed)
     else
       val before = oldest.get()
-      if fromSeq < before then gap(before)
+      // seqs start at FirstSeq: below it, and below an oldest nothing was ever pruned from, is "from the beginning"
+      val fromSeq = if isGap(asked, before) then asked else asked.max(before)
+      if isGap(fromSeq, before) then gap(before)
       else
         val head = committedHead.get()
         val want = (head - fromSeq).min(limit.max(1).toLong).max(0L)
@@ -270,6 +278,11 @@ final class EventOutbox private (
             val nextSeq = if events.nonEmpty then events.last.seq + 1 else fromSeq.max(head)
             Right(OutboxPage(events, nextSeq, after))
         }
+
+  /** Whether `fromSeq` asks for events that were pruned: below the oldest retained, once something has been pruned.
+    * Below the first seq of a log never pruned is no gap: nothing was ever lost there.
+    */
+  def isGap(fromSeq: Long, oldestSeq: Long = oldest.get()): Boolean = fromSeq < oldestSeq && oldestSeq > FirstSeq
 
   /** A stream from `fromSeq` (replayed from the store, then live) or, without it, live only: see [[Subscription]]. */
   def subscribe(fromSeq: Option[Long], buffer: Int): Subscription =
@@ -347,9 +360,7 @@ final class EventOutbox private (
     */
   private[events] def pump(): Unit =
     drainInbox()
-    takeDropped().foreach(body =>
-      pending += new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = false)
-    )
+    queueDropped()
     var progress = true
     while progress && pending.nonEmpty do
       val now = clock.nanos()
@@ -365,6 +376,21 @@ final class EventOutbox private (
       if now >= nextPruneAt || (overCount && now >= countPruneNotBefore) then
         nextPruneAt = now + settings.pruneEvery.toNanos
         countPruneNotBefore = if prune() then Long.MinValue else now + settings.pruneEvery.toNanos
+
+  // the drops since the last turn, into the events.dropped not yet committed where there is one (a store that keeps
+  // failing would otherwise queue one a turn), else a new one at the end
+  private def queueDropped(): Unit =
+    takeDropped().foreach { body =>
+      pending.indexWhere(_.body.isInstanceOf[PoolEventBody.EventsDropped]) match
+        case -1 => pending += new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = false)
+        case at =>
+          val held = pending(at)
+          val merged = held.body match
+            case PoolEventBody.EventsDropped(count, fromTs, toTs) =>
+              PoolEventBody.EventsDropped(count + body.count, fromTs.min(body.fromTs), toTs.max(body.toTs))
+            case _ => body
+          pending.update(at, new Item(merged, held.ts, held.atNanos, None, Nil, refusable = false))
+    }
 
   private def drainInbox(): Unit =
     val taken = new java.util.ArrayList[Item]()
@@ -461,12 +487,18 @@ final class EventOutbox private (
       val byCount = (head - settings.retentionCount).max(from)
       val byAge = firstYoungerThan(clock.millis() - settings.retentionAge.toMillis, byCount, head)
       val newOldest = byCount.max(byAge).min(floor).max(from)
+      // a delete that failed after its m:oldest write is done again from where it started, with this one
+      val deleteFrom = undeletedFrom.getOrElse(from)
       if newOldest > from then
         store.updateSync(Seq(DataSourceUpdateOptimized(Meta, Nil, Seq(MetaOldest -> longBytes(newOldest)))))
         oldest.set(newOldest)
-        store.deleteRange(Events, seqKey(from), seqKey(newOldest))
         StratumMetrics.eventsRange(head, newOldest)
-        log.debug(s"Stratum events below seq $newOldest pruned (were from $from)")
+      val upTo = oldest.get()
+      if upTo > deleteFrom then
+        undeletedFrom = Some(deleteFrom)
+        store.deleteRange(Events, seqKey(deleteFrom), seqKey(upTo))
+        undeletedFrom = None
+        log.debug(s"Stratum events below seq $upTo pruned (were from $deleteFrom)")
       true
     catch
       case _: RocksDbDataSourceClosedException => false
@@ -496,9 +528,7 @@ final class EventOutbox private (
     if drained.compareAndSet(false, true) then
       try
         drainInbox()
-        takeDropped().foreach(body =>
-          pending += new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = false)
-        )
+        queueDropped()
         while pending.nonEmpty do
           val take = pending.size.min(settings.maxBatch)
           if commit(pending.take(take).toVector) then pending.remove(0, take)
@@ -508,13 +538,17 @@ final class EventOutbox private (
             failAll(pending, OutboxError.Closed)
             pending.clear()
       catch case NonFatal(e) => log.error("The stratum event writer could not drain at the close", e)
-      failAll(pending, OutboxError.Closed)
-      pending.clear()
-      failInbox()
-      publisher.closeAll()
-      StratumMetrics.eventSubscribers(0)
-      try store.close()
-      catch case NonFatal(e) => log.error("The stratum event store did not close cleanly", e)
+      finally
+        // a fatal error in the drain still closes the store, then reaches the writer's end (died)
+        try
+          failAll(pending, OutboxError.Closed)
+          pending.clear()
+          failInbox()
+          publisher.closeAll()
+          StratumMetrics.eventSubscribers(0)
+        finally
+          try store.close()
+          catch case NonFatal(e) => log.error("The stratum event store did not close cleanly", e)
 
   /** Stops the outbox: appends are refused from here, the writer commits what was appended and closes the store, and
     * this waits for it. Once: a second call does nothing. Never throws. A writer that does not finish in time is logged
@@ -725,6 +759,8 @@ final class Subscription private[events] (outbox: EventOutbox, fromSeq: Option[L
   private var replayEnd: Long = 0L
   private var replay = Vector.empty[StoredEvent]
   private var sentUpTo: Long = 0L
+  // a test's seam: runs between the decision to listen again and the listening
+  private[events] var beforeResubscribe: () => Unit = () => ()
 
   private[events] val listener: PoolEventsPublisher.Listener = new PoolEventsPublisher.Listener:
     def onEvent(event: StoredEvent): Unit = Subscription.this.synchronized {
@@ -773,13 +809,19 @@ final class Subscription private[events] (outbox: EventOutbox, fromSeq: Option[L
         overflowed = false
         overflowedCatchingUp = false
       }
+      beforeResubscribe()
       outbox.resubscribe(this)
-      val head = outbox.nextSeq
-      synchronized {
-        replayFrom = sentUpTo
-        replayEnd = head
-      }
-      poll()
+      // cancelled or ended meanwhile: its end's unsubscribe may have run before this one registered, so let go here
+      if synchronized(ended || cancelled) then
+        outbox.unsubscribe(this)
+        poll()
+      else
+        val head = outbox.nextSeq
+        synchronized {
+          replayFrom = sentUpTo
+          replayEnd = head
+        }
+        poll()
     else if replaying then
       outbox.read(replayFrom, EventOutbox.ReadPage) match
         case Left(error) =>

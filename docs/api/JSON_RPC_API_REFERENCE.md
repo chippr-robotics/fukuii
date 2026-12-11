@@ -2334,7 +2334,8 @@ notification for a subscription id you do not hold. A connection holds at most 8
 
 Errors:
 
-- `-32050 gap`, `data: { oldestSeq }`: the events from `fromSeq` are no longer retained.
+- `-32050 gap`, `data: { oldestSeq }`: the events from `fromSeq` were pruned. Seqs start at 1, and `fromSeq` `"0"`
+  means from the beginning: on a log never pruned it is served from `oldestSeq`, not a gap.
 - `-32051 lagging`, `data: { nextSeq }`: a live stream fell behind its buffer (`stratum.events.subscription-buffer`);
   the connection closes. Resume with `pool_events` from `nextSeq`.
 - `-32052`, `data: { reason }`: `disabled` (stratum is off), `events-disabled` (`stratum.events.enabled = false`) or

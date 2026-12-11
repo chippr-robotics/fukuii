@@ -376,7 +376,7 @@ class JsonRpcWsServer(
                   )
                 )
               case (Right(o), Right(fromSeq)) =>
-                fromSeq.filter(_ < o.oldestSeq) match
+                fromSeq.filter(o.isGap(_)) match
                   case Some(_) => sendResponse(errorJson(id, PoolService.gap(o.oldestSeq)))
                   case None =>
                     val subscription = o.subscribe(fromSeq, buffer)

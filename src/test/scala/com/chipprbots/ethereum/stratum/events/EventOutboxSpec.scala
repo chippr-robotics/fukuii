@@ -460,24 +460,31 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
 
   // ── review fixes (vault H1, H2, M1, L1, L4, L5; B-804; conduit H1, M1) ─────────────────────────────
 
-  it should "commit once, and keep committing, where a listener throws after the write (vault H1)" taggedAs UnitTest in {
-    val f = new Fixture()
-    f.publisher.add(new PoolEventsPublisher.Listener:
-      def onEvent(event: StoredEvent): Unit = throw new RuntimeException("injected listener failure")
-      def onClose(): Unit = ()
-    )
-    val done = f.outbox.appendDurable(found(1))
-    f.outbox.pump()
+  it should "commit once, and keep committing, where a step after the write throws (vault H1)" taggedAs UnitTest in {
+    // the publish itself throws (a listener's throw is caught inside it): before the fix, the commit's catch took this
+    // for a failed write and wrote the batch again under the next seqs
+    val clock = new ManualClock
+    val failing = new PoolEventsPublisher:
+      override def publish(event: StoredEvent): Unit = throw new RuntimeException("injected publish failure")
+    val store = new FlakyStore
+    val outbox =
+      EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days), clock, failing, startWriter = false)
+        .toOption
+        .get
+    val done = outbox.appendDurable(found(1))
+    outbox.pump()
     Await.result(done, 1.second) shouldBe Right(1L)
-    f.outbox.nextSeq shouldBe 2L
-    append(f.outbox, 2)
-    f.commitAll()
-    f.outbox.pump()
-    // each committed once, under one seq: nothing written again after the listener's failure
-    f.flaky.writes.asScala.toVector.flatMap(_.collect { case DataSourceUpdateOptimized(EventOutbox.Events, _, puts) =>
-      puts.map(_._1.toSeq)
+    outbox.nextSeq shouldBe 2L
+    (0 until 2).foreach(i => outbox.append(opened(i)) shouldBe Right(()))
+    clock.advance(1.second)
+    outbox.pump()
+    clock.advance(1.second)
+    outbox.pump()
+    // each committed exactly once, under one seq
+    store.writes.asScala.toVector.flatMap(_.collect {
+      case DataSourceUpdateOptimized(EventOutbox.Events, _, puts) => puts.map(_._1.toSeq)
     }.flatten) shouldBe Vector(1L, 2L, 3L).map(EventOutbox.seqKey(_).toSeq)
-    f.seen.seqs shouldBe Vector(1L, 2L, 3L)
+    outbox.nextSeq shouldBe 4L
   }
 
   it should "survive a failing prune scan, and not retry the count-triggered prune every turn (vault L4)" taggedAs UnitTest in {
@@ -553,29 +560,74 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     closedBy.get() shouldBe "stratum-events-writer"
   }
 
-  it should "complete every durable future appended while it closes (B-804)" taggedAs UnitTest in {
-    (1 to 20).foreach { _ =>
-      val outbox = EventOutbox.open(EphemDataSource(), node, chain, OutboxSettings(1_000_000L, 7.days)).toOption.get
-      val futures = new ConcurrentLinkedQueue[scala.concurrent.Future[Either[OutboxError, Long]]]()
-      val go = new java.util.concurrent.CountDownLatch(1)
-      val appenders = (0 until 4).map { i =>
-        val t = new Thread(() =>
-          go.await()
-          (0 until 200).foreach { n =>
-            futures.add(outbox.appendDurable(found(i * 1000 + n)))
-            outbox.append(opened(n)): Unit
-          }
-        )
-        t.start()
-        t
-      }
-      go.countDown()
-      outbox.close()
-      appenders.foreach(_.join())
-      futures.asScala.foreach { future =>
-        Await.result(future, 10.seconds) should (be(Left(OutboxError.Closed)).or(matchPattern { case Right(_) => }))
-      }
+  it should "commit every append that was answered Right and none answered Closed, racing the close (B-804)" taggedAs UnitTest in {
+    // the writer is held in a write while appenders race the close, then let go: deterministic, not a timing hope
+    val release = new java.util.concurrent.CountDownLatch(1)
+    val blocked = new java.util.concurrent.CountDownLatch(1)
+    val armed = new AtomicBoolean(false)
+    val store = new EphemDataSource(Map()):
+      override def updateSync(updates: Seq[DataUpdate]): Unit =
+        if armed.get() && blocked.getCount > 0 then
+          blocked.countDown()
+          release.await()
+        update(updates)
+    val outbox = EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days)).toOption.get
+    armed.set(true)
+    def block(id: Int): BlockFound = found(1).copy(height = BigInt(id))
+    val first = outbox.appendDurable(block(0))
+    blocked.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    // id -> what its append answered
+    val durable = new java.util.concurrent.ConcurrentHashMap[Int, scala.concurrent.Future[Either[OutboxError, Long]]]()
+    val shares = new java.util.concurrent.ConcurrentHashMap[String, Either[OutboxError, Unit]]()
+    val ids = new java.util.concurrent.atomic.AtomicInteger(1)
+    // each appender has appended before the close starts: some are answered before it, some after
+    val started = new java.util.concurrent.CountDownLatch(4)
+    val appenders = (0 until 4).map { t =>
+      val thread = new Thread(() =>
+        // until the close is seen, and as many again after it
+        var after = 0
+        while after < 50 do
+          if outbox.isClosed then after += 1
+          val id = ids.getAndIncrement()
+          durable.put(id, outbox.appendDurable(block(id)))
+          shares.put(s"t$t-$id", outbox.append(SessionClosed(s"t$t-$id", CloseReason.Client)))
+          started.countDown()
+      )
+      thread.start()
+      thread
     }
+    started.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    val closer = new Thread(() => outbox.close())
+    closer.start()
+    appenders.foreach(_.join())
+    release.countDown()
+    closer.join()
+    Await.result(first, 10.seconds) shouldBe Right(1L)
+    // the store as a restart reads it: contiguous from 1
+    val again = EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days), startWriter = false).toOption.get
+    val committed = Iterator
+      .unfold(EventOutbox.FirstSeq)(from =>
+        val page = again.read(from, EventOutbox.ReadPage).toOption.get
+        Option.when(page.events.nonEmpty)((page.events, page.events.last.seq + 1))
+      )
+      .flatten
+      .toVector
+    committed.map(_.seq) shouldBe (EventOutbox.FirstSeq until again.nextSeq).toVector
+    val bodies = committed.map(e => PoolEventCodec.decode(e.json).toOption.get.body)
+    val heights = bodies.collect { case b: BlockFound => b.height.toInt }.toSet
+    val sessions = bodies.collect { case s: SessionClosed => s.sessionId }.toSet
+    durable.asScala.foreach { (id, future) =>
+      Await.result(future, 10.seconds) match
+        case Right(seq)                => withClue(s"block $id at seq $seq: ")(heights should contain(id))
+        case Left(OutboxError.Closed)  => withClue(s"block $id: ")(heights should not contain id)
+        case Left(other)               => fail(s"block $id: $other")
+    }
+    shares.asScala.foreach {
+      case (id, Left(_)) => withClue(s"share $id: ")(sessions should not contain id)
+      case _             => () // Right is taken, not committed: the close's loss window (append's scaladoc)
+    }
+    durable.asScala.values.count(f => Await.result(f, 1.second).isLeft) should be > 0
+    durable.asScala.values.count(f => Await.result(f, 1.second).isRight) should be > 0
   }
 
   it should "refuse appends and fail what it holds where the writer meets a fatal error, and say it (vault M1)" taggedAs UnitTest in {
@@ -641,4 +693,137 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     append(f.outbox, 1, from = 20)
     f.commitAll()
     subscription.poll().map(_.map(_.seq)) shouldBe Right(Some(16L))
+  }
+
+  // ── review round 2 (prism; the live window) ─────────────────────────────────────────────────────────────
+
+  it should "let go of a subscription cancelled while it starts to listen again" taggedAs UnitTest in {
+    val f = new Fixture()
+    append(f.outbox, 10)
+    f.commitAll()
+    val subscription = f.outbox.subscribe(Some(1L), buffer = 2)
+    subscription.poll().map(_.map(_.seq)) shouldBe Right(Some(1L))
+    append(f.outbox, 5, from = 10)
+    f.commitAll() // overflows while catching up: it will listen again once the replay is read
+    subscription.beforeResubscribe = () => subscription.cancel()
+    var polled = subscription.poll()
+    while polled.exists(_.nonEmpty) do polled = subscription.poll()
+    polled shouldBe Left(OutboxError.Closed)
+    f.outbox.publisher.count shouldBe 1 // the fixture's own listener only
+  }
+
+  it should "tell, in its events.dropped, every append refused by concurrent producers" taggedAs UnitTest in {
+    val f = new Fixture(settings = OutboxSettings(1_000_000L, 7.days, maxPending = 50))
+    val refused = new AtomicLong(0L)
+    val accepted = new AtomicLong(0L)
+    val producers = (0 until 4).map { p =>
+      val t = new Thread(() =>
+        (0 until 2000).foreach { i =>
+          f.outbox.append(opened(p * 10000 + i)) match
+            case Right(())               => accepted.incrementAndGet(): Unit
+            case Left(OutboxError.Full)  => refused.incrementAndGet(): Unit
+            case Left(other)             => throw new AssertionError(other.toString)
+        }
+      )
+      t.start()
+      t
+    }
+    // the writer catches up as they go, and after
+    while producers.exists(_.isAlive) do f.commitAll()
+    producers.foreach(_.join())
+    f.commitAll()
+    f.commitAll()
+    refused.get() should be > 0L
+    val events = f.outbox.read(1L, 1000).toOption.get.events ++
+      Iterator
+        .unfold(1001L)(from =>
+          val page = f.outbox.read(from, 1000).toOption.get
+          Option.when(page.events.nonEmpty)((page.events, page.events.last.seq + 1))
+        )
+        .flatten
+    val bodies = events.map(e => PoolEventCodec.decode(e.json).toOption.get.body)
+    bodies.collect { case d: EventsDropped => d.count }.sum shouldBe refused.get()
+    bodies.count(_.isInstanceOf[SessionOpened]).toLong shouldBe accepted.get()
+    f.outbox.dropped shouldBe refused.get()
+  }
+
+  it should "retry an events.dropped the store refused under the same seq, with the drops since folded in" taggedAs UnitTest in {
+    val f = new Fixture(settings = OutboxSettings(1_000_000L, 7.days, maxPending = 3))
+    append(f.outbox, 3)
+    f.outbox.append(opened(9)) shouldBe Left(OutboxError.Full)
+    f.flaky.failWrites.set(true)
+    f.commitAll()
+    f.outbox.nextSeq shouldBe 1L
+    // refused again while the store fails: one marker, not one a turn
+    f.outbox.append(opened(10)) shouldBe Left(OutboxError.Full)
+    f.clock.advance(1.second)
+    f.outbox.pump()
+    f.flaky.failWrites.set(false)
+    f.clock.advance(10.seconds)
+    f.outbox.pump()
+    f.outbox.nextSeq shouldBe 5L
+    val marker = PoolEventCodec.decode(f.outbox.read(4L, 1).toOption.get.events.head.json).toOption.get.body
+    marker should matchPattern { case EventsDropped(2L, _, _) => }
+  }
+
+  it should "delete again, at the next prune, a range whose delete failed after its m:oldest write" taggedAs UnitTest in {
+    val f = new Fixture(settings = OutboxSettings(retentionCount = 100L, retentionAge = 7.days, pruneEvery = 1.minute))
+    append(f.outbox, 100)
+    f.commitAll()
+    f.flaky.failDeletes.set(true)
+    append(f.outbox, 50, from = 100)
+    f.commitAll()
+    f.outbox.oldestSeq shouldBe 51L
+    f.store.scanRange(EventOutbox.Events, EventOutbox.seqKey(0L), EventOutbox.seqKey(51L)).size shouldBe 50
+    f.flaky.failDeletes.set(false)
+    f.clock.advance(61.seconds)
+    f.outbox.pump()
+    f.store.scanRange(EventOutbox.Events, EventOutbox.seqKey(0L), EventOutbox.seqKey(51L)).toVector shouldBe empty
+  }
+
+  it should "read fromSeq 0 from the beginning of a log never pruned, and as a gap once pruned" taggedAs UnitTest in {
+    val f = new Fixture(settings = OutboxSettings(retentionCount = 100L, retentionAge = 7.days))
+    append(f.outbox, 5)
+    f.commitAll()
+    f.outbox.isGap(0L) shouldBe false
+    f.outbox.read(0L, 10).toOption.get.events.map(_.seq) shouldBe (1L to 5L).toVector
+    val subscription = f.outbox.subscribe(Some(0L), buffer = 10)
+    subscription.poll().map(_.map(_.seq)) shouldBe Right(Some(1L))
+    append(f.outbox, 150, from = 5)
+    f.commitAll()
+    f.outbox.oldestSeq shouldBe 56L
+    f.outbox.isGap(0L) shouldBe true
+    f.outbox.read(0L, 10) shouldBe Left(OutboxError.Gap(56L))
+  }
+
+  it should "close the store where a fatal error ends its last drain" taggedAs UnitTest in {
+    val release = new java.util.concurrent.CountDownLatch(1)
+    val blocked = new java.util.concurrent.CountDownLatch(1)
+    val armed = new AtomicBoolean(false)
+    val fatal = new AtomicBoolean(false)
+    val closedStore = new AtomicBoolean(false)
+    val store = new EphemDataSource(Map()):
+      override def updateSync(updates: Seq[DataUpdate]): Unit =
+        if fatal.get() then throw new LinkageError("injected fatal error")
+        if armed.get() && blocked.getCount > 0 then
+          blocked.countDown()
+          release.await()
+        update(updates)
+      override def close(): Unit = closedStore.set(true)
+    val outbox = EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days)).toOption.get
+    armed.set(true)
+    val first = outbox.appendDurable(found(1))
+    blocked.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    // held in the inbox for the last drain, whose write meets the fatal error
+    val second = outbox.appendDurable(found(2))
+    fatal.set(true)
+    val closer = new Thread(() => outbox.close())
+    closer.start()
+    while !outbox.isClosed do Thread.onSpinWait()
+    release.countDown()
+    closer.join()
+    Await.result(first, 10.seconds) shouldBe Right(1L)
+    Await.result(second, 10.seconds) shouldBe Left(OutboxError.Closed)
+    closedStore.get() shouldBe true
+    outbox.healthy shouldBe false
   }

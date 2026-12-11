@@ -160,11 +160,20 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     first shouldBe page.page.events.head.json
   }
 
-  it should "answer -32050 gap with data.oldestSeq below the oldest retained" taggedAs UnitTest in {
+  it should "serve fromSeq 0 from the beginning of a log never pruned, and -32050 gap only once events were pruned" taggedAs UnitTest in {
     val f = new Fixture(retention = 1000L)
-    (1 to 2).foreach(n => Await.result(f.outbox.get.appendDurable(blockFound(n)), 10.seconds))
-    // a gap below oldest: here oldest is 1, so ask for 0
-    run(f.service.events(PoolEventsRequest(0L, 10))) shouldBe Left(PoolService.gap(1L))
+    val outbox = f.outbox.get
+    (1 to 2).foreach(n => Await.result(outbox.appendDurable(blockFound(n)), 10.seconds))
+    // seqs start at 1: nothing was ever lost below it
+    run(f.service.events(PoolEventsRequest(0L, 10))).map(_.page.events.map(_.seq)) shouldBe Right(Vector(1L, 2L))
+    // past retention-count x 1.1: the writer prunes to the last 1000
+    (1 to 1200).foreach(n => outbox.append(PoolEventBody.SessionClosed(s"s$n", CloseReason.Client)): Unit)
+    Await.result(outbox.appendDurable(blockFound(3)), 10.seconds)
+    val deadline = System.nanoTime() + 10.seconds.toNanos
+    while outbox.oldestSeq == 1L && System.nanoTime() < deadline do Thread.onSpinWait()
+    val oldest = outbox.oldestSeq
+    oldest should be > 1L
+    run(f.service.events(PoolEventsRequest(0L, 10))) shouldBe Left(PoolService.gap(oldest))
     PoolService.gap(7L).data shouldBe Some(JObject("oldestSeq" -> JString("7")))
   }
 

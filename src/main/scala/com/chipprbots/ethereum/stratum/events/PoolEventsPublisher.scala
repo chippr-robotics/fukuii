@@ -19,7 +19,8 @@ final case class StoredEvent(seq: Long, ts: Long, json: String)
   * A listener is called on the writer's thread and must not block: it copies into a bounded buffer of its own and marks
   * itself lagging where that is full.
   */
-final class PoolEventsPublisher:
+// open, not final: a test overrides publish to fail a step after the commit (spec 031 S7 review)
+class PoolEventsPublisher:
   private val listeners = ConcurrentHashMap.newKeySet[PoolEventsPublisher.Listener]()
 
   def add(listener: PoolEventsPublisher.Listener): Unit = listeners.add(listener): Unit

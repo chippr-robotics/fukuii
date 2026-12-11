@@ -44,7 +44,9 @@ Served on the `pool` namespace (`contracts/pool-rpc.md`).
 
 - `pool_events(fromSeq: string, limit?: number ≤ 1000, default 100)` → `{ "events": [...], "nextSeq": "<string>", "oldestSeq": "<string>" }`.
   - `fromSeq` is inclusive.
-  - If `fromSeq < oldestSeq`: error `-32050 gap` with `data: { oldestSeq }`.
+  - Seqs start at 1; `fromSeq` `"0"` (or any seq below the first) means from the beginning.
+  - `-32050 gap`, `data: { oldestSeq }`, means events were pruned: `fromSeq < oldestSeq` once retention has dropped
+    something. Below `oldestSeq` on a log never pruned is served from `oldestSeq`, never a gap.
   - `fromSeq` is a decimal string within 0 and 9223372036854775807; a JSON number, or a larger value, is `-32602`. So is
     a `limit` below 1 or above 1000.
 - `pool_subscribe("events", { fromSeq? })` over WebSocket streams the same envelopes.
@@ -66,7 +68,8 @@ Served on the `pool` namespace (`contracts/pool-rpc.md`).
       from the last seq recorded + 1 (`nextSeq` is the first not sent).
     - `-32050 gap`, `data: { oldestSeq }`: a prune overtook a replay; the connection stays open.
     - `-32052`, `data: { reason: "stopping" }`: the node is stopping.
-  - A `fromSeq` below `oldestSeq` is answered `-32050 gap` at once, with no subscription.
+  - A `fromSeq` whose events were pruned is answered `-32050 gap` at once, with no subscription; one below the first
+    seq of a log never pruned replays from the beginning.
   - `pool_unsubscribe(id)` answers `true`, or `false` for an id the connection does not hold.
 
 ## Durability

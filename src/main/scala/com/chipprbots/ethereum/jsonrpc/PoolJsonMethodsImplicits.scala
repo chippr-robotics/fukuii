@@ -130,7 +130,7 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
 
   /** A seq: a decimal string only, at most `Long.MaxValue` (a JSON number, or a larger value, is -32602). */
   def seqOf(value: JValue): Option[Long] = value match
-    case JString(s) if s.nonEmpty && s.length <= 19 && s.forall(_.isDigit) => s.toLongOption
+    case JString(s) if s.nonEmpty && s.length <= 19 && s.forall(c => c >= '0' && c <= '9') => s.toLongOption
     case _                                                                 => None
 
   private def worker(w: WorkerSnapshot): JValue =

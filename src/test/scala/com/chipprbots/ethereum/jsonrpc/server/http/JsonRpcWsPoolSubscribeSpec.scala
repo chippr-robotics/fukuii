@@ -54,11 +54,16 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
   private class PoolController(apis: Seq[String]) extends MockableJsonRpcController:
     override def enabledApis: Seq[String] = apis
 
-  private class Fixture(apis: Seq[String] = Seq("pool"), events: Boolean = true, buffer: Int = 4096):
+  private class Fixture(
+      apis: Seq[String] = Seq("pool"),
+      events: Boolean = true,
+      buffer: Int = 4096,
+      retention: Long = 1_000_000L
+  ):
     val subscriptions: TestProbe[SubscriptionManager.Command] =
       TestProbe[SubscriptionManager.Command]()(using system.toTyped)
     val outbox: Option[EventOutbox] = Option.when(events)(
-      EventOutbox.open(EphemDataSource(), "c0ffee", BigInt(63), OutboxSettings(1_000_000L, 7.days)).toOption.get
+      EventOutbox.open(EphemDataSource(), "c0ffee", BigInt(63), OutboxSettings(retention, 7.days)).toOption.get
     )
     private val pool = new StratumPool(
       StratumConfig.Defaults,
@@ -147,12 +152,22 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
     eventually(seqs shouldBe Vector(4L, 5L))
   )
 
-  it should "answer -32050 gap with data.oldestSeq below the oldest retained" taggedAs (UnitTest, RPCTest) in (
-    new Fixture():
+  it should "replay fromSeq 0 from the beginning of a log never pruned" taggedAs (UnitTest, RPCTest) in (new Fixture():
+    commit(3)
+    open(subscribe(Some("0")))
+    eventually(seqs shouldBe Vector(1L, 2L, 3L))
+    messages.head \ "result" shouldBe JString("0x1")
+  )
+
+  it should "answer -32050 gap with data.oldestSeq once the events asked for were pruned" taggedAs (UnitTest, RPCTest) in (
+    new Fixture(retention = 1000L):
+      // past retention-count x 1.1 in one batch: the writer prunes to the last 1000
+      commit(1200)
+      eventually(outbox.get.oldestSeq should be > 1L)
       open(subscribe(Some("0")))
       eventually(messages.size shouldBe 1)
       messages.head \ "error" \ "code" shouldBe JInt(-32050)
-      messages.head \ "error" \ "data" \ "oldestSeq" shouldBe JString("1")
+      messages.head \ "error" \ "data" \ "oldestSeq" shouldBe JString(outbox.get.oldestSeq.toString)
   )
 
   it should "tell a reader that overflows its buffer -32051 lagging, then disconnect it" taggedAs (

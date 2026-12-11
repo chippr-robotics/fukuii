@@ -550,11 +550,16 @@ abstract class BaseNode extends Node:
         ) ++
           // the TLS client-identity rules grant namespaces too (conduit L3); a rules file reloaded later is not
           // re-checked, and its pool there answers -32052, since stratum cannot run on this chain
+          // a rules file that does not parse is refused by checkTlsAtStart; here it is said, not passed over
           com.chipprbots.ethereum.tls.IdentityRules
             .parse(instanceConfig.config, availableApis)
-            .toOption
-            .toSeq
-            .flatMap(_.rules)
+            .fold[Seq[com.chipprbots.ethereum.tls.IdentityRule]](
+              { e =>
+                log.warn(s"The pool namespace check could not read the client-identity rules: ${e.message}")
+                Nil
+              },
+              _.rules
+            )
             .map(rule => s"the client-identity rule ${rule.name}" -> rule.apis)
       )
       .foreach(message => throw StdNode.startupRefusal(s"Refusing to start: $message"))
