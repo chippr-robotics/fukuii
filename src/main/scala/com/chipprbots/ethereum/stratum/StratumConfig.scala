@@ -19,8 +19,19 @@ import com.chipprbots.ethereum.utils.NetworkType
   *   its place in the list, for the messages (`listeners.0`) and the name it registers with the TLS reload loop
   * @param tls
   *   its `tls.enabled`; the profile and client-auth mode are read by `TlsConfig.stratum`
+  * @param minShareDifficulty
+  *   its own `min-share-difficulty`, where it sets one: the floor of its sessions' share difficulty in place of the
+  *   block's (spec 031 S5). An ASIC that will not work an easy target and a CPU client that cannot work a hard one can
+  *   then share a node, each on its own port
   */
-final case class StratumListener(index: Int, interface: String, port: Int, dialects: Set[Dialect], tls: Boolean):
+final case class StratumListener(
+    index: Int,
+    interface: String,
+    port: Int,
+    dialects: Set[Dialect],
+    tls: Boolean,
+    minShareDifficulty: Option[BigInt] = None
+):
   def path: String = s"${StratumConfig.Prefix}.listeners.$index"
 
   /** The name the listener's TLS context registers under with the reload loop: one per listener. */
@@ -41,6 +52,9 @@ final case class StratumDifficulty(
   /** The EthProxy session's difficulty, within [min, max]. */
   def ethproxy: BigInt = initialEthproxy.max(min).min(max)
 
+  /** The ES1 session's difficulty, within [min, max]. */
+  def es1: BigInt = initialEs1.max(min).min(max)
+
   /** A session's vardiff (research R-10), never below `floor` (`min-share-difficulty`). */
   def vardiff(floor: BigInt): Vardiff.Settings =
     Vardiff.Settings(targetShareInterval, retargetShares, retargetTime, min, max, floor)
@@ -56,12 +70,16 @@ final case class StratumDifficulty(
   *   blocks before an epoch boundary at which full-dag mode generates the next epoch's DAG
   * @param dagRetryBackoff
   *   the wait before a DAG whose generation failed is generated again, doubled at each failure in a row
+  * @param siblingRearm
+  *   the sibling safety valve (`verification.sibling-rearm`): where the chain has not moved past a parent this long
+  *   after a block on it was handed to import, the next verified block on the parent is handed over too
   */
 final case class StratumVerification(
     mode: VerificationMode = VerificationMode.Light,
     dagDir: Option[String] = None,
     dagLookahead: Long = 1000L,
-    dagRetryBackoff: FiniteDuration = 1.minute
+    dagRetryBackoff: FiniteDuration = 1.minute,
+    siblingRearm: FiniteDuration = 15.seconds
 ):
   /** The full-DAG directory, absolute: `dag-dir`, or `<datadir>/pool-dag`. Left where it is the miner's `ethash-dir`,
     * whose `EthashDAGManager` deletes the DAG files there that it does not use (B-784).
@@ -143,7 +161,7 @@ object StratumConfig:
   /** The defaults of `contracts/config.md` for the keys an operator's file may leave out. */
   val Defaults: StratumConfig = StratumConfig(
     enabled = false,
-    listeners = Seq(StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy), tls = false)),
+    listeners = Seq(StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy, Dialect.Es1), tls = false)),
     allowPlaintextPublic = false,
     maxConnections = 10000,
     maxConnectionsPerIp = 64,
@@ -208,6 +226,7 @@ object StratumConfig:
         dagDir <- read[Option[String]](block, "verification.dag-dir", None)((c, k) => Some(c.getString(k).trim))
         dagLookahead <- read(block, "verification.dag-lookahead", d.verification.dagLookahead)(_.getLong(_))
         dagBackoff <- read(block, "verification.dag-retry-backoff", d.verification.dagRetryBackoff)(duration)
+        siblingRearm <- read(block, "verification.sibling-rearm", d.verification.siblingRearm)(duration)
         coinbases <- read(block, "solo.max-coinbases", d.soloMaxCoinbases)(_.getInt(_))
         malformed <- read(block, "abuse.malformed-limit", d.malformedLimit)(_.getInt(_))
         invalidShares <- read(block, "abuse.invalid-share-limit", d.invalidShareLimit)(_.getInt(_))
@@ -232,7 +251,7 @@ object StratumConfig:
           coinbases,
           malformed,
           invalidShares,
-          StratumVerification(mode, dagDir, dagLookahead, dagBackoff),
+          StratumVerification(mode, dagDir, dagLookahead, dagBackoff, siblingRearm),
           abuse,
           statsRetention,
           perLogin,
@@ -256,6 +275,10 @@ object StratumConfig:
       (c.maxLineBytes >= MinLineBytes && c.maxLineBytes <= MaxLineBytes) ->
         s"$Prefix.max-line-bytes must be within $MinLineBytes and $MaxLineBytes",
       Set(2, 3).contains(c.extranonceBytes) -> s"$Prefix.extranonce-bytes must be 2 or 3",
+      // every ES1 session holds a distinct extranonce: the node must not admit more connections than there are values
+      (!c.listeners.exists(_.dialects(Dialect.Es1)) || c.maxConnections.toLong <= (1L << (8 * c.extranonceBytes))) ->
+        (s"$Prefix.max-connections (${c.maxConnections}) must not exceed ${1L << (8 * c.extranonceBytes)}, the " +
+          s"extranonces of extranonce-bytes = ${c.extranonceBytes}, while a listener serves es1: set extranonce-bytes = 3"),
       (d.min >= 1) -> s"$Prefix.difficulty.min must be at least 1",
       (d.min <= d.max) -> s"$Prefix.difficulty.min (${d.min}) must not exceed difficulty.max (${d.max})",
       (d.min <= d.initialEthproxy && d.initialEthproxy <= d.max) ->
@@ -264,6 +287,11 @@ object StratumConfig:
         s"$Prefix.difficulty.initial-es1 (${d.initialEs1}) must be within difficulty.min and difficulty.max",
       (c.minShareDifficulty >= 0 && c.minShareDifficulty <= d.max) ->
         s"$Prefix.min-share-difficulty (${c.minShareDifficulty}) must be within 0 and difficulty.max (${d.max})",
+      c.listeners.forall(_.minShareDifficulty.forall(m => m >= 0 && m <= d.max)) -> {
+        val l = c.listeners.find(_.minShareDifficulty.exists(m => m < 0 || m > d.max))
+        s"${l.fold(Prefix)(_.path)}.min-share-difficulty (${l.flatMap(_.minShareDifficulty).getOrElse("")}) must be " +
+          s"within 0 and difficulty.max (${d.max})"
+      },
       (c.verificationThreads >= 1 && c.verificationThreads <= 64) ->
         s"$Prefix.verification.threads must be within 1 and 64",
       (c.verificationQueue >= 1 && c.verificationQueue <= 1000000) ->
@@ -279,6 +307,8 @@ object StratumConfig:
         s"$Prefix.verification.dag-lookahead must be within 0 and 30000",
       (c.verification.dagRetryBackoff >= 1.second && c.verification.dagRetryBackoff <= 1.hour) ->
         s"$Prefix.verification.dag-retry-backoff must be within 1s and 1h",
+      (c.verification.siblingRearm >= 1.second && c.verification.siblingRearm <= 10.minutes) ->
+        s"$Prefix.verification.sibling-rearm must be within 1s and 10m",
       (c.soloMaxCoinbases >= 0 && c.soloMaxCoinbases <= 4096) ->
         s"$Prefix.solo.max-coinbases must be within 0 and 4096",
       (c.malformedLimit >= 1 && c.malformedLimit <= 1000) -> s"$Prefix.abuse.malformed-limit must be within 1 and 1000",
@@ -352,7 +382,12 @@ object StratumConfig:
       }
       _ <- Either.cond(dialects.nonEmpty, (), s"$path.dialects must name at least one dialect")
       tls <- guard(s"$path.tls.enabled")(entry.hasPath("tls.enabled") && entry.getBoolean("tls.enabled"))
-    yield StratumListener(index, interface, port, dialects, tls)
+      floor <- guard(s"$path.min-share-difficulty")(
+        Option.when(entry.hasPath("min-share-difficulty") && !entry.getIsNull("min-share-difficulty"))(
+          big(entry, "min-share-difficulty")
+        )
+      )
+    yield StratumListener(index, interface, port, dialects, tls, floor)
 
   // `abuse.*` beyond S3's two keys; `malformed-limit` is S3's, the per-IP count uses it too
   private def abuseOf(block: Config, malformedLimit: Int): Either[String, AbuseSettings] =

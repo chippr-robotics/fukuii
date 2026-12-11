@@ -993,7 +993,8 @@ trait StratumJobsBuilder:
       isKnown = hash => blockchainReader.getBlockHeaderByHash(hash).isDefined,
       currentWorkNumber = () => blockchainReader.getBestBlockNumber + 1,
       staleThreshold = ethash.config.generic.staleThreshold,
-      verification = verification
+      verification = verification,
+      siblingRearm = config.verification.siblingRearm
     )
     // S6: the one policy admin_stratumBan edits; a second instance here would split the bans in two, so none is made
     val abuse = stratumAbuse.getOrElse(
@@ -1011,16 +1012,19 @@ trait StratumJobsBuilder:
         vardiff = config.difficulty.vardiff(config.minShareDifficulty),
         throttleDifficultyFactor = config.abuse.throttleDifficultyFactor,
         throttleInterval = config.abuse.throttleInterval,
-        maxRequestsPerSecond = config.abuse.maxRequestsPerSecond
+        maxRequestsPerSecond = config.abuse.maxRequestsPerSecond,
+        es1ShareDifficulty = config.difficulty.es1
       ),
       config.idleTimeout,
       jobs,
-      (job, nonce, mix, difficulty) => validator.submit(job, nonce, mix, difficulty),
+      (job, nonce, mix, difficulty, dialect) => validator.submitWork(job, nonce, mix, difficulty, dialect.label),
       abuse = abuse,
       stats = stratumWorkerStats.getOrElse(
         throw new IllegalStateException("the stratum worker statistics are not built: stratum is not enabled")
       ),
       perLogin = new PerLoginMetrics(config.perLogin, config.maxLogins),
+      // one for the node: every listener's ES1 sessions draw from it
+      extranonces = new ExtranonceAllocator(config.extranonceBytes),
       firstRequestTimeout = config.firstRequestTimeout
     )
     val server = new StratumServer(config, tls, deps)(using classicSystem)

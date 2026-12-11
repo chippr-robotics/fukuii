@@ -44,20 +44,52 @@ Reference: NiceHash `EthereumStratum_NiceHash_v1.0.0.txt`.
 
 1. `mining.subscribe ["<agent>", "EthereumStratum/1.0.0"]` →
    `[["mining.notify", "<16-byte hex>", "EthereumStratum/1.0.0"], "<extranonce hex>"]`.
-   An unknown protocol version gets error 20 and the connection is closed.
+   An unknown protocol version gets error 20 and the connection is closed: `EthereumStratum/2.0.0` among them, so a
+   miner must be set to 1.0.0 (S5).
+   - The extranonce is `extranonce-bytes` (2 or 3) long, unique among the node's live ES1 sessions, and goes back to
+     the allocator when the session ends. With every value held, the subscribe gets error 20 and the connection is
+     closed (S5).
+   - The subscribe is the only first message that selects ES1, so every later ES1 request comes from a subscribed
+     session: error 25 does not arise in R1.
 2. `mining.extranonce.subscribe []` → `true`. This enables `mining.set_extranonce`.
 3. `mining.authorize ["<address>.<worker>", "<password>"]` → `true`.
-   - The password may carry options `d=<difficulty>` and `solo`; other text is ignored.
+   - The password may carry options `d=<difficulty>` and `solo`; other text is ignored. Tokens are split at commas,
+     semicolons and spaces.
+   - The worker is a label: an overlong or odd name is cut to 32 characters of `[A-Za-z0-9._-]` (others become `_`),
+     never refused; the address is checked strictly (S5, both dialects). Raw names that differ only past the 32nd
+     character or in replaced characters get one label, and per-worker statistics sum them as one worker.
+   - `d=` is in NiceHash units, as `mining.set_difficulty` sends them (a positive decimal, e.g. `d=0.5`). It sets the
+     session's initial share difficulty, which is then clamped to `[difficulty.min, difficulty.max]` and never below the
+     listener's `min-share-difficulty`; a `d=` that does not parse is ignored (S5).
+   - `solo` is accepted; every R1 session is solo.
    - A bad address gets error 24; the solo cap gets error 27.
 4. Server: `mining.set_difficulty [D]` before the first job and before any job whose difficulty changed.
-   - `D` = diff1Target / shareTarget as a double.
+   - `D` is written as a plain decimal, never with an exponent and never below the double; an integral D keeps its
+     decimal point (`2.0`).
+   - Some miners clamp D to a minimum of their own. On a devnet with a tiny share difficulty such a miner works to a
+     harder target than the node's, which is safe: its shares still meet the node's target, only fewer are found.
+   - `D` = diff1Target / shareTarget as a double, rounded up (S5): it is the smallest double whose target
+     ⌊diff1Target / D⌋ is not easier than the target the node judges the job's shares against. A miner that derives its
+     target exactly never finds a share the node rejects as low; the two targets differ by less than one unit in the
+     last place of the double.
    - diff1Target = `0x00000000ffff` followed by 52 zero hex digits (R-08).
 5. Server: `mining.notify ["<jobId>", "<seedHash>", "<headerHash>", <clean>]`. `headerHash` is the seal hash.
+   - The notify carries no height: the miner derives the epoch from `seedHash`. On ETC and Mordor that is the ECIP-1099
+     seed (60,000-block epochs), as `eth_getWork` gives it.
 6. `mining.submit ["<address>.<worker>", "<jobId>", "<minernonce hex>"]` → `true` / error.
-   - The miner nonce is exactly `8 − len(extranonce)` bytes.
-   - The full nonce is `extranonce ‖ minernonce`, with the extranonce high-order.
+   - The miner nonce is exactly `8 − len(extranonce)` bytes, or the full 8 bytes when they start with the session's
+     extranonce the job was sent with (the prefix is dropped; herald, S5). A job kept across a `set_extranonce` keeps
+     its own extranonce. Anything else, a full nonce with another prefix included, is -1 (malformed, counted
+     `outcome="malformed"`).
+   - The full nonce is `extranonce ‖ minernonce`, with the extranonce high-order. The extranonce is the one the job was
+     sent under.
+   - ES1 sends no mix digest: the node recomputes it, and a block is sealed with the recomputed one. The worker named is
+     not checked; the session's login is credited.
+   - `jobId` is the job's 16 hex digits.
 7. Server: `mining.set_extranonce ["<hex>"]`. This applies to the next jobs, and only to sessions that subscribed in
-   step 2.
+   step 2. Nothing moves a session's extranonce in R1.
+8. `eth_submitHashrate [rate, id]` and `mining.submit_hashrate` are accepted from ES1 sessions too, as EthProxy's (never used for accounting). Any
+   other method is error 20 and is never counted as malformed.
 
 ## Guarantees
 

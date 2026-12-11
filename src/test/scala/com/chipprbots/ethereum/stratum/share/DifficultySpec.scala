@@ -93,6 +93,22 @@ class DifficultySpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyCh
     Difficulty.es1Of(Difficulty.target(BigInt(8589934592L))) shouldBe 2.0 +- 0.0001
   }
 
+  it should "give the targets of the external convention for D = 1, 2 and 0.5" taggedAs UnitTest in {
+    // NiceHash's EthereumStratum_NiceHash_v1.0.0.txt ("diff1 target ... 0x00000000ffff0000000000000000000000000000000000000000000000000000")
+    // and ethminer's getTargetFromDiff (libpoolprotocols, base 0x00000000ffff0000...0000 divided by the difficulty):
+    // the target of difficulty D is that base / D, as 64 hex digits
+    def hex64(t: BigInt) = t.toString(16).reverse.padTo(64, '0').reverse
+    hex64(Difficulty.targetOfEs1(1.0)) shouldBe "00000000ffff" + "0" * 52
+    hex64(Difficulty.targetOfEs1(2.0)) shouldBe "000000007fff8" + "0" * 51
+    hex64(Difficulty.targetOfEs1(0.5)) shouldBe "00000001fffe" + "0" * 52
+    // and a job at those difficulties (in hashes) is sent a D whose target is not easier than the node's
+    Seq(1.0, 2.0, 0.5).foreach { d =>
+      val hashes = Difficulty.difficultyOf(Difficulty.targetOfEs1(d))
+      Difficulty.targetOfEs1(Difficulty.es1Wire(hashes)) should be <= Difficulty.target(hashes)
+      Difficulty.es1Wire(hashes) shouldBe d +- d * 1e-9
+    }
+  }
+
   it should "round-trip a NiceHash difficulty within one unit in the last place, the node's target never easier" taggedAs UnitTest in {
     val es1s = Gen.oneOf(
       Gen.choose(1e-6, 1.0),
@@ -109,6 +125,19 @@ class DifficultySpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyCh
       BigDecimal(t) should be <= exact
       math.abs(Difficulty.es1Of(t) - es1) should be <= math.ulp(es1)
     }
+  }
+
+  it should "send a NiceHash difficulty whose target is never easier than the node's (es1Wire, S5)" taggedAs UnitTest in {
+    forAll(difficulties, minSuccessful(3000)) { d =>
+      val es1 = Difficulty.es1Wire(d)
+      val minerTarget = Difficulty.targetOfEs1(es1)
+      minerTarget should be <= Difficulty.target(d)
+      // raised from the nearest double by a few units in the last place at most
+      math.abs(es1 - Difficulty.es1Of(Difficulty.target(d))) should be <= 4 * math.ulp(es1)
+    }
+    // d= in NiceHash units back to hashes: within the rounding of the target
+    Difficulty.fromEs1(1.0) shouldBe Difficulty.difficultyOf(Difficulty.Diff1Target)
+    Difficulty.fromEs1(Difficulty.es1Wire(BigInt(8589934592L))) shouldBe BigInt(8589934592L)
   }
 
   it should "round-trip an integer target through the double within one part in 2^50" taggedAs UnitTest in {

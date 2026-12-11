@@ -200,10 +200,10 @@ shares/s/thread recorded in the PR.
 **Reviewers**: conduit, herald (interop habits). **Exit**: Q2; the second half of SC-002 (a NiceHash rental, Q11,
 is the R1 release gate in S8).
 
-- [ ] T052 [P] [US1] Write `T/stratum/protocol/Es1CodecSpec.scala`: subscribe (unknown version → error 20 and close), extranonce.subscribe, authorize with `d=` and `solo` options, `set_difficulty` before the first `notify` and before any job whose difficulty changed, notify with the clean flag, submit with exactly `8 − len(extranonce)` nonce bytes (wrong length → -1)
-- [ ] T053 [P] [US1] Write `T/stratum/Es1SessionSpec.scala`: extranonces unique among live sessions (2 and 3 bytes), the full nonce is extranonce ‖ minernonce with the extranonce high-order, `set_extranonce` only to sessions that subscribed for it
-- [ ] T054 [US1] Implement `M/stratum/protocol/Es1Codec.scala` and the ES1 states in `M/stratum/Session.scala` (Connected → Subscribed → Authorized), with the extranonce allocator
-- [ ] T055 [US1] Add a scripted ES1 client for tests and live checks in `T/stratum/Es1TestClient.scala` (also runnable from the IntegrationTest dev chain in `IT/stratum/StratumDevChainSpec.scala`)
+- [x] T052 [P] [US1] Write `T/stratum/protocol/Es1CodecSpec.scala`: subscribe (unknown version → error 20 and close), extranonce.subscribe, authorize with `d=` and `solo` options, `set_difficulty` before the first `notify` and before any job whose difficulty changed, notify with the clean flag, submit with exactly `8 − len(extranonce)` nonce bytes (wrong length → -1)
+- [x] T053 [P] [US1] Write `T/stratum/Es1SessionSpec.scala`: extranonces unique among live sessions (2 and 3 bytes), the full nonce is extranonce ‖ minernonce with the extranonce high-order, `set_extranonce` only to sessions that subscribed for it
+- [x] T054 [US1] Implement `M/stratum/protocol/Es1Codec.scala` and the ES1 states in `M/stratum/Session.scala` (Connected → Subscribed → Authorized), with the extranonce allocator
+- [x] T055 [US1] Add a scripted ES1 client for tests and live checks in `T/stratum/Es1TestClient.scala` (also runnable from the IntegrationTest dev chain in `IT/stratum/StratumDevChainSpec.scala`)
 - [ ] T056 [US1] Run Q2 on dev-node with the scripted ES1 client and an EthProxy miner at once
 - [ ] T057 [US1] S5 live window, ≤ 30 min: if the ASIC firmware offers the NiceHash (ES1) protocol, point it at the S5 build in that mode; otherwise run it in EthProxy mode alongside the scripted ES1 client on Mordor. Pass: both dialects accepted in one window, blocks imported with the login coinbase; miner restored. conduit and herald reviews, PR
 
