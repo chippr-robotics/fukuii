@@ -4,9 +4,9 @@
 
 **Created**: 2026-10-30
 
-**Status**: Active (2026-12-10). Slice 1 (GT-1 golden capture, key tables, schema sync) and slice 2 (the registry loader behind `fukuii.blockchains.registry.enabled`, default off) merged in #2257; slice 3 (registry on by default, fail-fast startup validation, `fukuii chains list|validate`, any registry key as a launcher word) merged in #2259; slice 4 (DC-5: `mining.protocol` and the sync default derived from the chain, a contradicting profile refused) in review. Re-based on 0.14.0 by plan.md § "Amendment 2026-12-10" (B-788), which overrides the documents where they disagree: nine built-ins (Hoodi), ETC timestamp forks (spec 032), D-1 and D-2 closed; D-3 (drop the `storage-scheme` derivation, spec 018 path-live) and D-4 (Ephemery as a managed registry source) decided by the user 2026-12-10; no open decision, 020 PR 5 no longer gates slices 4–6.
+**Status**: Active (2026-12-10). Slice 1 (GT-1 golden capture, key tables, schema sync) and slice 2 (the registry loader behind `fukuii.blockchains.registry.enabled`, default off) merged in #2257; slice 3 (registry on by default, fail-fast startup validation, `fukuii chains list|validate`, any registry key as a launcher word) merged in #2259; slice 4 (DC-5: `mining.protocol` and the sync default derived from the chain, a contradicting profile refused) merged in #2261; slice 5 (DC-6: the datadir chain record) in review. Re-based on 0.14.0 by plan.md § "Amendment 2026-12-10" (B-788), which overrides the documents where they disagree: nine built-ins (Hoodi), ETC timestamp forks (spec 032), D-1 and D-2 closed; D-3 (drop the `storage-scheme` derivation, spec 018 path-live) and D-4 (Ephemery as a managed registry source) decided by the user 2026-12-10; no open decision, 020 PR 5 no longer gates slices 4–6.
 
-**In flight**: `ccr-d4e743c8-nxbjx1` (cloud session): slice 4 (B-794); slice 5 (DC-6 datadir record) next
+**In flight**: `ccr-d4e743c8-nxbjx1` (cloud session): slice 5 (B-797, DC-6 datadir record)
 
 **Input**: Spec 023 Goal 2 and the user decision D-6 (MESS off by default): adding a network whose consensus type fukuii
 already implements must be a registry entry and a genesis file, with no code change and no release.

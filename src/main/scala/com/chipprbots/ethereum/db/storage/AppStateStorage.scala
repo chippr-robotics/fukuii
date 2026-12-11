@@ -6,6 +6,9 @@ import org.apache.pekko.util.ByteString
 
 import scala.collection.immutable.ArraySeq
 
+import com.chipprbots.ethereum.chainspec.DatadirChainRecord
+import com.chipprbots.ethereum.chainspec.GenesisHash
+import com.chipprbots.ethereum.chainspec.StoredDatadirRecord
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.storage.AppStateStorage.*
@@ -737,6 +740,27 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
 
   def clearChainWeightSnapPending(): DataSourceBatchUpdate =
     remove(Keys.ChainWeightSnapPending)
+
+  /** The chain this datadir was made for and the fork schedule it was last opened with (spec 024 DC-6): all three keys,
+    * or none on a datadir from before spec 024. Kept across a state clear: the chain does not change with it.
+    */
+  def getDatadirChainRecord(): Option[StoredDatadirRecord] =
+    for
+      key <- get(Keys.ChainSpecChainKey)
+      genesis <- get(Keys.ChainSpecGenesisHash)
+      schedule <- get(Keys.ChainSpecForkSchedule)
+    yield StoredDatadirRecord(key, genesis, schedule)
+
+  /** The three keys in one batch; commit it with `commitSync`, so a crash cannot leave a record half written. */
+  def putDatadirChainRecord(r: DatadirChainRecord): DataSourceBatchUpdate =
+    update(
+      Nil,
+      Seq(
+        Keys.ChainSpecChainKey -> r.chainKey,
+        Keys.ChainSpecGenesisHash -> GenesisHash.render(r.genesisHash),
+        Keys.ChainSpecForkSchedule -> r.renderedSchedule
+      )
+    )
 
   /** `ChainWeightReconcile`'s saved place, in its own encoding (`ChainWeightReconcile.Progress`). */
   def getChainWeightReconcileProgress(): Option[String] =
@@ -1502,3 +1526,6 @@ object AppStateStorage:
     val ChainWeightInvariant = "chain.weight.invariant"
     val ChainWeightReconcileProgress = "chain.weight.reconcileProgress"
     val ChainWeightSnapPending = "chain.weight.snapPending"
+    val ChainSpecChainKey = "chain.spec.chainKey"
+    val ChainSpecGenesisHash = "chain.spec.genesisHash"
+    val ChainSpecForkSchedule = "chain.spec.forkSchedule"
