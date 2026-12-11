@@ -13,6 +13,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.App
 import com.chipprbots.ethereum.consensus.mining.Protocol
+import com.chipprbots.ethereum.network.discovery.DiscoveryConfig
 import com.chipprbots.ethereum.testing.Tags.*
 
 import ChainSpecFixtures.*
@@ -30,13 +31,18 @@ class OperatorEntrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
     dir = Files.createTempDirectory("chains-sc001")
     Seq("plataberget-chain.conf" -> "plataberget2-chain.conf", "plataberget-genesis.json" -> "plataberget-genesis.json")
       .foreach { (from, to) =>
-        Using.resource(getClass.getClassLoader.getResourceAsStream(s"conf/base/chains/$from")) { in =>
+        val resource = s"conf/base/chains/$from"
+        Using.resource(
+          Option(getClass.getClassLoader.getResourceAsStream(resource)).getOrElse(fail(s"$resource is not on the classpath"))
+        ) { in =>
           Files.copy(in, dir.resolve(to), StandardCopyOption.REPLACE_EXISTING)
         }
       }
 
   override def afterEach(): Unit =
-    Files.walk(dir).sorted(java.util.Comparator.reverseOrder[Path]()).forEach(p => Files.deleteIfExists(p))
+    Option(dir).foreach { d =>
+      Using.resource(Files.walk(d))(_.sorted(java.util.Comparator.reverseOrder[Path]()).forEach(Files.deleteIfExists(_)))
+    }
 
   private def registry: ChainRegistry =
     ChainRegistry.load(shippedBlockchains.set("custom-chains-dir", dir.toString)) match
@@ -64,6 +70,18 @@ class OperatorEntrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
     copy.forkTimestamps shouldBe shipped.forkTimestamps
     copy.terminalTotalDifficulty shouldBe shipped.terminalTotalDifficulty
     GenesisHash.of(copy) shouldBe GenesisHash.of(shipped)
+  }
+
+  it should "seed discovery with the same bootstrap nodes and DNS trees" taggedAs UnitTest in {
+    // herald, slice 6 review: the operator file reaches discovery through the same fromRawConfig fields
+    val node = ConfigFactory.load().getConfig("fukuii")
+    def discovery(key: String) =
+      val c = spec(key).blockchainConfig
+      DiscoveryConfig(node, c.bootstrapNodes, c.dnsDiscoveryDomains, useBootstrapNodes = true)
+    val (copy, shipped) = (discovery("plataberget2"), discovery("plataberget"))
+    copy.bootstrapNodes should not be empty
+    copy.bootstrapNodes shouldBe shipped.bootstrapNodes
+    copy.dnsTrees shouldBe shipped.dnsTrees
   }
 
   it should "derive the Engine API protocol for a profile that names none" taggedAs UnitTest in {

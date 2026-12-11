@@ -466,11 +466,16 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
             .find(conf.getString("fukuii.mining.protocol")) should not be empty
         }
     }
-    // B-398: the PoW miner's name is "pow" ("ethash" is refused at start). Since spec 024 DC-5 it is derived from the
-    // chain's consensus rather than written in conf/gorgoroth.conf.
-    com.chipprbots.ethereum.chainspec.ConsensusType.EthashPow.miningProtocol shouldBe "pow"
-    com.chipprbots.ethereum.consensus.mining.Protocol
-      .find(com.chipprbots.ethereum.chainspec.ConsensusType.EthashPow.miningProtocol) should not be empty
+    // B-398: gorgoroth's miner is "pow" ("ethash" is refused at start). Since spec 024 DC-5 conf/gorgoroth.conf
+    // names none and the protocol is derived from the chain, so the pin goes through the derivation.
+    import com.chipprbots.ethereum.chainspec.{ChainRegistry, ChainSpecFixtures, DeploymentDerivation}
+    val gorgoroth = ChainRegistry
+      .load(ChainSpecFixtures.shippedBlockchains)
+      .fold(e => fail(e.toList.map(_.render).mkString("\n")), _.toBlockchainsConfig("gorgoroth"))
+    val profile = ConfigFactory.parseResources("conf/gorgoroth.conf").withoutPath("fukuii.blockchains")
+    val derived = DeploymentDerivation.inject(profile.getConfig("fukuii"), gorgoroth).getString("mining.protocol")
+    derived shouldBe "pow"
+    com.chipprbots.ethereum.consensus.mining.Protocol.find(derived) should not be empty
   }
 
   "the enterprise network template" should "schedule no fork after Spiral and set no olympia-block-number" taggedAs (

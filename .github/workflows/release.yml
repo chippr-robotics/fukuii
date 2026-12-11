@@ -153,7 +153,8 @@ jobs:
 
           # The chain registry entry schema (spec 024 T068), versioned so operator tooling (Orbita) fetches the copy
           # this release validates against. ChainSpecSchemaSyncSpec keeps it in step with the loader; a missing file
-          # fails the release.
+          # fails the release, as does a manual dispatch for a tag cut before spec 024.
+          python3 -I -m json.tool specs/024-chain-registry/contracts/chainspec.schema.json > /dev/null
           cp specs/024-chain-registry/contracts/chainspec.schema.json "release-artifacts/fukuii-chainspec-schema-${VERSION}.json"
 
           # Copy SBOM (full releases only)

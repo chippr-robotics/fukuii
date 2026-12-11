@@ -7,7 +7,6 @@ import scala.util.Using
 
 import com.typesafe.config.Config as TypesafeConfig
 import com.typesafe.config.ConfigFactory
-import com.typesafe.config.ConfigResolveOptions
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -40,24 +39,34 @@ class ProfileCommentSpec extends AnyFlatSpec with Matchers:
   /** Profiles that may set `mining.protocol`: test mode runs the mocked miner on its own chain. */
   private val ProtocolAllowed = Set("testmode")
 
-  private val AllProfiles = NodeProfiles ++ Seq("ephemery", "testmode", "faucet", "multi-instance")
+  /** Not node profiles of one chain. `multi-instance` is left out: it includes `etc.conf` and `mordor.conf` per
+    * instance, which are checked as themselves.
+    */
+  private val NonNodeProfiles = Seq("ephemery", "testmode", "faucet")
+
+  private val AllProfiles = NodeProfiles ++ NonNodeProfiles
 
   private def text(profile: String): String =
     Using.resource(getClass.getClassLoader.getResourceAsStream(s"conf/$profile.conf")) { in =>
       new String(in.readAllBytes(), StandardCharsets.UTF_8)
     }
 
-  /** The profile's own settings: its `include` lines dropped, so nothing below it is read. */
+  /** The profile's own settings: its top-level `include` lines dropped, so nothing below it is read. An include
+    * nested in a block would be dropped silently, so one fails the read instead.
+    */
   private def own(profile: String): TypesafeConfig =
-    ConfigFactory.parseString(text(profile).linesIterator.filterNot(_.trim.startsWith("include ")).mkString("\n"))
+    val lines = text(profile).linesIterator.toList
+    val nested = lines.filter(l => l.trim.startsWith("include ") && !l.startsWith("include "))
+    withClue(s"conf/$profile.conf has an include inside a block, which this read would drop: ") {
+      nested shouldBe empty
+    }
+    ConfigFactory.parseString(lines.filterNot(_.startsWith("include ")).mkString("\n"))
 
   private lazy val base: TypesafeConfig = ConfigFactory.parseResources("conf/base/fukuii.conf")
 
+  /** As the launcher loads it, without the `-D` layer: the profile over the base, resolved strictly. */
   private def fukuii(profile: String): TypesafeConfig =
-    own(profile)
-      .withFallback(base)
-      .resolve(ConfigResolveOptions.defaults().setAllowUnresolved(true))
-      .getConfig("fukuii")
+    own(profile).withFallback(base).resolve().getConfig("fukuii")
 
   "every shipped profile" should "leave mining.protocol to the chain" taggedAs UnitTest in {
     AllProfiles.filterNot(ProtocolAllowed).foreach { p =>
