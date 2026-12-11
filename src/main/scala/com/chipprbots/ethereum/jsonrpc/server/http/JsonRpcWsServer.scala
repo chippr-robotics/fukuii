@@ -87,7 +87,8 @@ class JsonRpcWsServer(
     tlsCallers: Option[RpcCallers] = None,
     // spec 031 S7: the `pool` namespace pool_subscribe streams from; the controller's own by default
     poolService: Option[PoolService] = None,
-    poolBuffer: Int = JsonRpcWsServer.PoolSubscriptionBuffer
+    // the events a live stream holds; the pool's `stratum.events.subscription-buffer` by default
+    poolBuffer: Option[Int] = None
 )(implicit system: ActorSystem)
     extends Logger:
 
@@ -103,6 +104,8 @@ class JsonRpcWsServer(
     case c: JsonRpcController => Some(c.pool)
     case _                    => None
   )
+
+  private val buffer: Int = poolBuffer.orElse(poolRpc.map(_.subscriptionBuffer)).getOrElse(JsonRpcWsServer.PoolSubscriptionBuffer)
 
   private val originPolicy: WsOriginPolicy = WsOriginPolicy(config.allowedOrigins)
 
@@ -355,16 +358,24 @@ class JsonRpcWsServer(
                 o \ "fromSeq" match
                   case JNothing | JNull => Right(None)
                   case v =>
-                    PoolJsonMethodsImplicits.seqOf(v).map(Some(_)).toRight("fromSeq: not a seq (a decimal string)")
+                    PoolJsonMethodsImplicits.seqOf(v).map(Some(_)).toRight("fromSeq: a decimal string within 0 and 9223372036854775807")
               case _ => Left("pool_subscribe takes [\"events\", { fromSeq? }]")
             (outbox, from) match
               case (_, Left(why))   => sendResponse(errorResponse(id, -32602, s"Invalid params: $why"))
               case (Left(error), _) => sendResponse(errorJson(id, error))
+              case (Right(_), Right(_)) if pool.open >= JsonRpcWsServer.MaxPoolSubscriptions =>
+                sendResponse(
+                  errorResponse(
+                    id,
+                    JsonRpcWsServer.LimitExceededCode,
+                    s"limit exceeded: at most ${JsonRpcWsServer.MaxPoolSubscriptions} pool subscriptions per connection"
+                  )
+                )
               case (Right(o), Right(fromSeq)) =>
                 fromSeq.filter(_ < o.oldestSeq) match
                   case Some(_) => sendResponse(errorJson(id, PoolService.gap(o.oldestSeq)))
                   case None =>
-                    val subscription = o.subscribe(fromSeq, poolBuffer)
+                    val subscription = o.subscribe(fromSeq, buffer)
                     val subId = pool.start(subscription)
                     // the id is the stream's first element: no notification goes out before it, and it is never
                     // dropped by the shared queue
@@ -411,6 +422,9 @@ class JsonRpcWsServer(
     @volatile private var closed = false
     // the replay's store reads: off the stream's and the actors' threads
     private val blocking: ExecutionContext = system.dispatchers.lookup("pekko.actor.default-blocking-io-dispatcher")
+
+    /** The streams this connection holds open. */
+    def open: Int = streams.size
 
     def start(subscription: Subscription): String =
       val subId = "0x" + java.lang.Long.toHexString(ids.incrementAndGet())
@@ -493,6 +507,10 @@ object JsonRpcWsServer:
 
   /** The events a `pool_subscribe` stream holds for a reader behind it before it is `-32051 lagging`. */
   val PoolSubscriptionBuffer: Int = 4096
+
+  /** The `pool_subscribe` streams one connection may hold (`contracts/pool-rpc.md`); one more is -32005. */
+  val MaxPoolSubscriptions: Int = 8
+  val LimitExceededCode: Int = -32005
 
   /** A JSON-RPC error object, `data` where the error has one. */
   def errorObject(error: JsonRpcError): JValue =

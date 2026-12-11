@@ -1,6 +1,5 @@
 package com.chipprbots.ethereum.jsonrpc
 
-import scala.util.Try
 
 import org.json4s.JsonAST.*
 
@@ -36,7 +35,7 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
             "enabled" -> JBool(true),
             "listeners" -> JArray(s.listeners.toList.map { l =>
               JObject(
-                "addr" -> JString(s"${l.interface}:${l.port}"),
+                "addr" -> JString(listenerAddr(l.interface, l.port)),
                 "tls" -> JBool(l.tls),
                 "dialects" -> JArray(l.dialects.toList.map(_.label).sorted.map(JString(_)))
               )
@@ -53,8 +52,13 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
               )
             },
             "soloCoinbases" -> JObject("used" -> JLong(s.soloCoinbases._1), "max" -> JLong(s.soloCoinbases._2)),
-            "outbox" -> s.outbox.fold[JValue](JNull) { (oldest, next) =>
-              JObject("oldestSeq" -> dec(oldest), "nextSeq" -> dec(next))
+            "outbox" -> s.outbox.fold[JValue](JNull) { o =>
+              JObject(
+                "oldestSeq" -> dec(o.oldestSeq),
+                "nextSeq" -> dec(o.nextSeq),
+                "healthy" -> JBool(o.healthy),
+                "dropped" -> dec(o.dropped)
+              )
             }
           )
 
@@ -105,7 +109,7 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
       def decodeJson(params: Option[JArray]): Either[JsonRpcError, PoolEventsRequest] = params match
         case Some(JArray(from :: rest)) if rest.size <= 1 =>
           for
-            fromSeq <- seqOf(from).toRight(InvalidParams("fromSeq: not a seq (a decimal string)"))
+            fromSeq <- seqOf(from).toRight(InvalidParams("fromSeq: a decimal string within 0 and 9223372036854775807"))
             limit <- rest.headOption.filter(_ != JNull) match
               case None                                     => Right(DefaultLimit)
               case Some(JInt(n)) if n >= 1 && n <= MaxLimit => Right(n.toInt)
@@ -121,11 +125,14 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
           "oldestSeq" -> dec(t.page.oldestSeq)
         )
 
-  /** A seq: a decimal string (the contract's form), or a JSON number. */
+  /** `host:port`, an IPv6 literal as `[v6]:port`. */
+  def listenerAddr(interface: String, port: Int): String =
+    if interface.contains(':') && !interface.startsWith("[") then s"[$interface]:$port" else s"$interface:$port"
+
+  /** A seq: a decimal string only, at most `Long.MaxValue` (a JSON number, or a larger value, is -32602). */
   def seqOf(value: JValue): Option[Long] = value match
-    case JString(s) if s.nonEmpty && s.forall(_.isDigit) => Try(java.lang.Long.parseUnsignedLong(s)).toOption
-    case JInt(n) if n >= 0 && n.isValidLong              => Some(n.toLong)
-    case _                                               => None
+    case JString(s) if s.nonEmpty && s.length <= 19 && s.forall(_.isDigit) => s.toLongOption
+    case _                                                                => None
 
   private def worker(w: WorkerSnapshot): JValue =
     JObject(

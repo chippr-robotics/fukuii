@@ -10,6 +10,7 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.stratum.BanEntry
 import com.chipprbots.ethereum.stratum.FoundBlock
 import com.chipprbots.ethereum.stratum.StratumListener
+import com.chipprbots.ethereum.stratum.StratumEventsConfig
 import com.chipprbots.ethereum.stratum.StratumMetrics
 import com.chipprbots.ethereum.stratum.StratumPool
 import com.chipprbots.ethereum.stratum.WorkerSnapshot
@@ -43,7 +44,7 @@ class PoolService(pool: Option[StratumPool]):
         sharesPerMin = p.shareRate.perMinute,
         currentJob = p.currentJob,
         soloCoinbases = (used, max),
-        outbox = p.outbox.map(o => (o.oldestSeq, o.nextSeq))
+        outbox = p.outbox.map(o => OutboxStatus(o.oldestSeq, o.nextSeq, o.healthy, o.dropped))
       )
     }))
   }
@@ -71,6 +72,10 @@ class PoolService(pool: Option[StratumPool]):
     case None    => Left(StratumDisabled)
     case Some(p) => p.outbox.toRight(EventsDisabled)
 
+  /** The events a live `pool_subscribe` stream holds (`stratum.events.subscription-buffer`). */
+  def subscriptionBuffer: Int =
+    pool.fold(StratumEventsConfig().subscriptionBuffer)(_.config.events.subscriptionBuffer)
+
   // reads the store or the service's tables: off the caller's thread
   private def withPool[A](f: StratumPool => Either[JsonRpcError, A]): ServiceResponse[A] =
     pool match
@@ -82,8 +87,15 @@ object PoolService:
   /** `-32052 stratum disabled` (`contracts/pool-rpc.md`): the one `admin_stratumBan` answers. */
   val StratumDisabled: JsonRpcError = AdminService.StratumDisabled
 
-  /** `-32052`: stratum is on and its event outbox is off (`stratum.events.enabled = false`). */
-  val EventsDisabled: JsonRpcError = JsonRpcError(-32052, "stratum events disabled", None)
+  /** `-32052`, `data.reason` `events-disabled`: stratum is on and its event outbox is off
+    * (`stratum.events.enabled = false`).
+    */
+  val EventsDisabled: JsonRpcError =
+    JsonRpcError(-32052, "stratum events disabled", Some(JObject("reason" -> JString("events-disabled"))))
+
+  /** `-32052`, `data.reason` `stopping`: the outbox is closed, as the node stops. */
+  val EventsStopping: JsonRpcError =
+    JsonRpcError(-32052, "stratum events closed: the node is stopping", Some(JObject("reason" -> JString("stopping"))))
 
   val GapCode: Int = -32050
   val LaggingCode: Int = -32051
@@ -99,9 +111,14 @@ object PoolService:
   def errorOf(error: OutboxError): JsonRpcError = error match
     case OutboxError.Gap(oldest)     => gap(oldest)
     case OutboxError.Lagging(next)   => lagging(next)
-    case OutboxError.Closed          => JsonRpcError(-32052, "stratum events closed: the node is stopping", None)
-    case OutboxError.Full            => JsonRpcError.InternalError
-    case OutboxError.Storage(reason) => JsonRpcError(-32603, s"stratum event store: $reason", None)
+    case OutboxError.Closed => EventsStopping
+    case OutboxError.Full   => JsonRpcError.InternalError
+    case OutboxError.Storage(reason) =>
+      // the store's own words stay in the node's log: the caller gets the generic -32603
+      log.error(s"pool events: the stratum event store failed a read: $reason")
+      JsonRpcError.InternalError
+
+  private val log = org.slf4j.LoggerFactory.getLogger(classOf[PoolService])
 
   /** `pool_workers`' default and largest page. */
   val DefaultLimit: Int = 100
@@ -114,8 +131,13 @@ object PoolService:
       sharesPerMin: Long,
       currentJob: Option[Job],
       soloCoinbases: (Long, Long),
-      outbox: Option[(Long, Long)]
+      outbox: Option[OutboxStatus]
   )
+
+  /** `pool_status`' `outbox`: the retained range, whether the writer is running, and the share and session events
+    * refused at `max-pending` since the node started.
+    */
+  final case class OutboxStatus(oldestSeq: Long, nextSeq: Long, healthy: Boolean, dropped: Long)
 
   case class PoolStatusRequest()
   case class PoolStatusResponse(status: Option[PoolStatus])

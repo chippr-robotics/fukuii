@@ -90,7 +90,12 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     json \ "enabled" shouldBe JBool(true)
     (json \ "listeners").asInstanceOf[JArray].arr.size shouldBe StratumConfig.Defaults.listeners.size
     json \ "currentJob" shouldBe JNull
-    json \ "outbox" shouldBe JObject("oldestSeq" -> JString("1"), "nextSeq" -> JString("2"))
+    json \ "outbox" shouldBe JObject(
+      "oldestSeq" -> JString("1"),
+      "nextSeq" -> JString("2"),
+      "healthy" -> JBool(true),
+      "dropped" -> JString("0")
+    )
     (json \ "soloCoinbases" \ "max") shouldBe a[JLong]
   }
 
@@ -166,10 +171,30 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
   it should "check fromSeq and limit" taggedAs UnitTest in {
     decode[PoolEventsRequest](JString("1842")) shouldBe Right(PoolEventsRequest(1842L, DefaultLimit))
     decode[PoolEventsRequest](JString("1842"), JInt(5)) shouldBe Right(PoolEventsRequest(1842L, 5))
-    decode[PoolEventsRequest](JString("18446744073709551615"), JInt(5)) shouldBe Right(PoolEventsRequest(-1L, 5))
+    decode[PoolEventsRequest](JString("9223372036854775807"), JInt(5)) shouldBe Right(
+      PoolEventsRequest(Long.MaxValue, 5)
+    )
+    // conduit M3: a seq is a decimal string, at most Long.MaxValue; a JSON number or a larger value is -32602
+    decode[PoolEventsRequest](JString("9223372036854775808")).left.map(_.code) shouldBe Left(-32602)
+    decode[PoolEventsRequest](JString("18446744073709551615")).left.map(_.code) shouldBe Left(-32602)
+    decode[PoolEventsRequest](JInt(1842)).left.map(_.code) shouldBe Left(-32602)
+    decode[PoolEventsRequest](JString("")).left.map(_.code) shouldBe Left(-32602)
     decode[PoolEventsRequest](JString("0x10")).left.map(_.code) shouldBe Left(-32602)
     decode[PoolEventsRequest](JString("1"), JInt(1001)).left.map(_.code) shouldBe Left(-32602)
     decode[PoolEventsRequest]().left.map(_.code) shouldBe Left(-32602)
+  }
+
+  it should "say why in every -32052, and keep the store's own words out of -32603 (conduit H2, L2)" taggedAs UnitTest in {
+    PoolService.StratumDisabled.data shouldBe Some(JObject("reason" -> JString("disabled")))
+    EventsDisabled.data shouldBe Some(JObject("reason" -> JString("events-disabled")))
+    PoolService.errorOf(OutboxError.Closed).data shouldBe Some(JObject("reason" -> JString("stopping")))
+    PoolService.errorOf(OutboxError.Storage("/data/pool-events/000123.sst: corrupt")) shouldBe JsonRpcError.InternalError
+  }
+
+  it should "write an IPv6 listener's addr as [v6]:port (conduit L5)" taggedAs UnitTest in {
+    PoolJsonMethodsImplicits.listenerAddr("127.0.0.1", 8008) shouldBe "127.0.0.1:8008"
+    PoolJsonMethodsImplicits.listenerAddr("::1", 8008) shouldBe "[::1]:8008"
+    PoolJsonMethodsImplicits.listenerAddr("[::1]", 8008) shouldBe "[::1]:8008"
   }
 
   it should "answer -32052 naming the events where the outbox is off and stratum on" taggedAs UnitTest in {

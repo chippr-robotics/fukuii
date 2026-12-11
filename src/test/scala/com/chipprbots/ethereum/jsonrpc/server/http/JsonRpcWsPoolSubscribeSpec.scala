@@ -83,7 +83,7 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
       subscriptions.ref,
       wsConfig,
       poolService = Some(new PoolService(Some(pool))),
-      poolBuffer = buffer
+      poolBuffer = Some(buffer)
     )(using system)
     private val route: Route = Route.seal(server.route)
 
@@ -178,6 +178,26 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
     open(subscribe(None))
     eventually(messages.size shouldBe 1)
     messages.head \ "error" \ "code" shouldBe JInt(-32052)
+    messages.head \ "error" \ "data" \ "reason" shouldBe JString("events-disabled")
+  )
+
+  it should "hold at most 8 subscriptions on one connection, a ninth -32005 (conduit M2)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new Fixture():
+    open((1 to 9).map(i => s"""{"jsonrpc":"2.0","id":$i,"method":"pool_subscribe","params":["events"]}""")*)
+    eventually(messages.size shouldBe 9)
+    (1 to 8).foreach(i => messages.find(_ \ "id" == JInt(i)).map(_ \ "result") should matchPattern { case Some(JString(_)) => })
+    messages.find(_ \ "id" == JInt(9)).map(_ \ "error" \ "code") shouldBe Some(JInt(-32005))
+  )
+
+  it should "take fromSeq as a decimal string only (conduit M3)" taggedAs (UnitTest, RPCTest) in (new Fixture():
+    open(
+      """{"jsonrpc":"2.0","id":1,"method":"pool_subscribe","params":["events",{"fromSeq":1}]}""",
+      """{"jsonrpc":"2.0","id":2,"method":"pool_subscribe","params":["events",{"fromSeq":"9223372036854775808"}]}"""
+    )
+    eventually(messages.size shouldBe 2)
+    all(messages.map(_ \ "error" \ "code")) shouldBe JInt(-32602)
   )
 
   it should "refuse a malformed fromSeq as invalid params" taggedAs (UnitTest, RPCTest) in (new Fixture():

@@ -547,7 +547,15 @@ abstract class BaseNode extends Node:
           "network.rpc.http" -> jsonRpcConfig.httpApis,
           "network.rpc.ws" -> jsonRpcConfig.wsApis,
           "network.rpc.ipc" -> jsonRpcConfig.ipcApis
-        )
+        ) ++
+          // the TLS client-identity rules grant namespaces too (conduit L3); a rules file reloaded later is not
+          // re-checked, and its pool there answers -32052, since stratum cannot run on this chain
+          com.chipprbots.ethereum.tls.IdentityRules
+            .parse(instanceConfig.config, availableApis)
+            .toOption
+            .toSeq
+            .flatMap(_.rules)
+            .map(rule => s"the client-identity rule ${rule.name}" -> rule.apis)
       )
       .foreach(message => throw StdNode.startupRefusal(s"Refusing to start: $message"))
     if stratum.enabled then

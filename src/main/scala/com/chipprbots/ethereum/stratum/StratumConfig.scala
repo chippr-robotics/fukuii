@@ -163,13 +163,17 @@ final case class StratumConfig(
   *   `session.opened` carries the miner's `IP:port` (FR-027); off by default
   * @param statusFinalDepth
   *   a found block's status is followed until this depth
+  * @param subscriptionBuffer
+  *   the events a live `pool_subscribe` stream holds for a reader that is slower than the pool; past it the stream
+  *   ends with -32051 lagging
   */
 final case class StratumEventsConfig(
     enabled: Boolean = true,
     retentionCount: Long = 50000000L,
     retentionAge: FiniteDuration = 7.days,
     includeRemoteAddr: Boolean = false,
-    statusFinalDepth: Int = 128
+    statusFinalDepth: Int = 128,
+    subscriptionBuffer: Int = 4096
 )
 
 object StratumConfig:
@@ -261,6 +265,7 @@ object StratumConfig:
         retentionAge <- read(block, "events.retention-age", d.events.retentionAge)(duration)
         remoteAddr <- read(block, "events.include-remote-addr", d.events.includeRemoteAddr)(_.getBoolean(_))
         finalDepth <- read(block, "events.status-final-depth", d.events.statusFinalDepth)(_.getInt(_))
+        subscriptionBuffer <- read(block, "events.subscription-buffer", d.events.subscriptionBuffer)(_.getInt(_))
         config = StratumConfig(
           enabled,
           listeners,
@@ -283,7 +288,7 @@ object StratumConfig:
           statsRetention,
           perLogin,
           maxLogins,
-          StratumEventsConfig(eventsOn, retentionCount, retentionAge, remoteAddr, finalDepth)
+          StratumEventsConfig(eventsOn, retentionCount, retentionAge, remoteAddr, finalDepth, subscriptionBuffer)
         )
         _ <- bounds(config)
       yield config
@@ -371,7 +376,9 @@ object StratumConfig:
       (c.events.retentionAge >= 1.hour && c.events.retentionAge <= 365.days) ->
         s"$Prefix.events.retention-age must be within 1h and 365d",
       (c.events.statusFinalDepth >= 1 && c.events.statusFinalDepth <= 10000) ->
-        s"$Prefix.events.status-final-depth must be within 1 and 10000"
+        s"$Prefix.events.status-final-depth must be within 1 and 10000",
+      (c.events.subscriptionBuffer >= 16 && c.events.subscriptionBuffer <= 1000000) ->
+        s"$Prefix.events.subscription-buffer must be within 16 and 1000000"
     )
     checks.collectFirst { case (false, message) => message }.toLeft(())
 
