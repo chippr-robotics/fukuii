@@ -36,6 +36,12 @@ Difficulties and wei are decimal strings. Addresses and hashes are `0x`-lowercas
 
 `remoteAddr` is present only when `stratum.events.include-remote-addr = true` (FR-027).
 
+`session.closed`'s `reason` is a closed set in v1. `abuse` covers every close the node decides against the miner: the
+abuse policy's disconnect and ban, and the operator's `admin_stratumBan` and `admin_stratumKick` (and the TUI's
+`stratum ban` and `stratum kick`, which call them). A consumer cannot tell the two apart from the event; the node's log
+can. Planned for v2: a separate `operator` reason. v1 does not add it, because a consumer that reads the set as closed
+would refuse the new value.
+
 Deliberately absent: rounds, credits, balances, payouts (R2 concepts).
 
 ## Read API
