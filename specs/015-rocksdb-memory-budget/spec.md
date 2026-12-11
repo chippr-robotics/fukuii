@@ -48,6 +48,8 @@ Sepolia, v0.9.6, `-Xmx6g -XX:MaxDirectMemorySize=512M`, SNAP storage phase, 2026
   seconds. So it is off by default and meant only for memory-constrained hosts. The cache is not strict-capacity:
   with a strict limit a full cache fails the insert and RocksDB returns `MemoryLimit` to the read or memtable
   reservation that needed it.
+  *Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by
+  a static openLock. Within one database a write still blocks its reads.
 - **R3. Per-CF memtables.** About 21 column families × `write_buffer_size` 64 MiB × `max_write_buffer_number` 2 is
   about 2.7 GiB in theory. The WriteBufferManager caps the sum, so per-CF options stay unchanged.
 - **R4. Partitioned index and filters (opt-in for this release).** `partition-index-and-filters = true` applies to

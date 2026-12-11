@@ -679,6 +679,7 @@ class RocksDbDataSource(
     this.cfOptions = opened.cfOptions
     this.statistics = opened.statistics
     this.memory = opened.memory
+    this.closing = false
     this.isClosed = false
 
   def approximateKeyCount(namespace: Namespace): Long =
@@ -1003,13 +1004,8 @@ object RocksDbDataSource extends Logger:
           error
         )
 
-  /** Serialises opening a database across every instance in the JVM, the only step that needs it (B-776).
-    *
-    * Until B-776 this was `dbLock`, one read/write lock for the whole process: it moved here from the instance in 2018
-    * (99d9a9e337, no reason given) when the open in `createDB` started taking it, and every instance's reads, writes
-    * and `close()` then shared it. Nothing an instance's lock guards is shared between instances, so that lock is per
-    * instance now (the class's `dbLock`). This one keeps the open serialised as before. RocksDB's own LOCK file still
-    * refuses a second open of the same path.
+  /** Serialises opening a database across every instance in the JVM, the only step that needs it (B-776). Reads, writes
+    * and `close()` take their own instance's `dbLock`: nothing it guards is shared between instances.
     */
   private val openLock = new java.util.concurrent.locks.ReentrantLock()
 

@@ -690,6 +690,11 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
     DatabaseTest
   ) in withTempDir { pathA =>
     withTempDir { pathB =>
+      // Threads of the test's own: the holder and the queued read on A block, and on a small shared pool they would
+      // starve B's work and time it out whatever the lock design.
+      val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+      given ExecutionContext = ExecutionContext.fromExecutorService(pool)
+      def onOwnThread[A](body: => A): A = Await.result(Future(body), 30.seconds)
       val a = filled(pathA)
       try
         // Keys written once: `filled` writes key(i) for 0 <= i < 2000, and key(i) wraps at 256.
@@ -704,20 +709,20 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
             held.countDown()
             release.await()
           finally a.dbLock.writeLock().unlock()
-        }(using ExecutionContext.global)
+        }
         try
           held.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
           // A read on A waits for that write, as it always has.
-          val readingA = Future(a.get(Ns, key(253)))(using ExecutionContext.global)
+          val readingA = Future(a.get(Ns, key(253)))
           val deadline = System.nanoTime() + 30.seconds.toNanos
           while !a.dbLock.hasQueuedThreads && System.nanoTime() < deadline do Thread.onSpinWait()
           a.dbLock.hasQueuedThreads shouldBe true
           // B opens, reads, writes with fsync and reads back, all while A's write lock is held.
-          val b = onAnotherThread(filled(pathB))
+          val b = onOwnThread(filled(pathB))
           try
-            onAnotherThread(b.get(Ns, key(1))) should not be empty
-            onAnotherThread(b.updateSync(Seq(DataSourceUpdate(Ns, Nil, Seq(key(252) -> value(3))))))
-            onAnotherThread(b.get(Ns, key(252))) shouldBe Some(value(3))
+            onOwnThread(b.get(Ns, key(1))) should not be empty
+            onOwnThread(b.updateSync(Seq(DataSourceUpdate(Ns, Nil, Seq(key(252) -> value(3))))))
+            onOwnThread(b.get(Ns, key(252))) shouldBe Some(value(3))
             // A's write was held the whole time, and its read is still waiting.
             a.dbLock.isWriteLocked shouldBe true
             readingA.isCompleted shouldBe false
@@ -730,7 +735,9 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
         finally
           release.countDown()
           Await.result(holder, 30.seconds)
-      finally a.close()
+      finally
+        try a.close()
+        finally pool.shutdownNow()
       lockIsFree(a)
     }
   }

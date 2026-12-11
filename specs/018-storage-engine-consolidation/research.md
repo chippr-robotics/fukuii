@@ -35,6 +35,8 @@ background threads, paranoid checks and checksum verification on, statistics off
 the read lock. Spec 015 R2 states the consequence: a write stall inside RocksDB (memtable flush, L0 trigger, pending
 compaction bytes) is held under that lock, so "block import, SNAP serving, the Engine API and RPC all wait, possibly for
 tens of seconds". Spec 015's evidence has one flush at 30 s on the Sepolia SSD (`Flush lasted 30319062 microseconds`).
+*Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by a
+static openLock. Within one database a write still blocks its reads.
 
 Two conclusions follow:
 
@@ -159,6 +161,8 @@ These are the baseline numbers Phase 0 must reproduce and the new engine must be
 2. **Remove the process-wide lock on RocksDB.** RocksDB is internally thread-safe; `dbLock` exists to fence `close()`.
    A cheaper close-fence (an `AtomicBoolean` plus a reader count) would let reads proceed during a write stall. Cheap,
    measurable, and it isolates F1's immediate cause. It is a candidate for a standalone fix PR regardless of this spec.
+   *Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by
+   a static openLock. Within one database a write still blocks its reads.
 3. **LMDB via `lmdbjava`** (stable Maven artifact, same mmap/COW model). Lacks libmdbx's automatic DB-size management,
    dirty-page spilling for large txns and `MDBX_SAFE_NOSYNC` semantics; the same long-reader growth problem. Only if the
    FFM route to libmdbx fails.

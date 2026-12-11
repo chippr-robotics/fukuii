@@ -27,6 +27,8 @@
   memtables reach the budget, and a flush took 30 s on the soak SSD. `doWrite` holds the process-wide lock
   exclusively, so every reader, including the Engine API, freezes for that long. Default off, so the
   WriteBufferManager only triggers flushes.
+  *Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by
+  a static openLock. Within one database a write still blocks its reads.
 - **Metrics vs the write lock.** Metric reads try the read lock for at most 100 ms and otherwise keep the last
   sample.
 - **Blocks see less cache while memtables are full.** Capacity is the sum of the two old caps, so blocks never get
