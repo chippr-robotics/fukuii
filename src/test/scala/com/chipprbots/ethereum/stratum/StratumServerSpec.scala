@@ -474,7 +474,10 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     manualTime.timePasses(1.second)
     c.clock.addAndGet(2000000000L)
     manualTime.timePasses(1.second)
+    val resends = StratumMetrics.quietResendCount
     work(c.next()).head shouldBe hex(first.sealHash)
+    // counted once (B-830)
+    StratumMetrics.quietResendCount shouldBe resends + 1
     // once: the checks after it send nothing, and the next line written is the next job's
     c.clock.addAndGet(60000000000L)
     manualTime.timePasses(3.seconds)

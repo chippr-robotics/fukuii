@@ -471,6 +471,9 @@ object StratumMetrics extends MetricsContainer:
   /** The submits answered busy for a passed verification deadline, for the tests. */
   def verificationTimeoutCount: Double = verificationTimeouts.count()
 
+  /** The jobs sent again to quiet sessions, for the tests. */
+  def quietResendCount: Double = quietResends.count()
+
   /** A quiet session was sent its latest job again. */
   def quietResent(): Unit = quietResends.increment()
 

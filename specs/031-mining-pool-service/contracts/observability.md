@@ -27,6 +27,7 @@ Metrics are Micrometer, exported with the `app_` prefix (`metrics/Metrics.scala`
 | `stratum_verify_seconds` | histogram | `mode` (`light`\|`full_dag`) | |
 | `stratum_verify_queue` | gauge | — | Queue depth |
 | `stratum_verify_queue_capacity` | gauge | — | The queue's configured size (`verification-queue`): depth is plotted against it. 0 while stratum is stopped (S8) |
+| `stratum_quiet_resends_total` | counter | — | Jobs sent again to a session that shared and then went quiet for `quiet-resend` (B-818). Each is a miner that dropped a job; a steady rate means a firmware that needs it, a burst after a block is the ASIC bug it works around |
 | `stratum_verification_timeouts_total` | counter | — | Submits answered busy (error 26) because their verification passed `verification.deadline` (B-836). Above zero means a wedged verification thread or a very slow light-cache build |
 | `stratum_blocks_found_total` | counter | `result` (`submitted`\|`sibling`) | Verified shares meeting the network target: `submitted` to import, or a `sibling` on a parent already handed over (one block per parent, S4) |
 | `stratum_found_block_status` | gauge | `status` (`pending`\|`canonical`\|`uncle`\|`orphaned`) | Found blocks still tracked, by status: those not yet settled at `status-final-depth`, read at each scrape without the tracker's lock (S8). A block leaves the gauge when it settles, so it is no total and takes no `rate()`: totals come from `stratum_blocks_found_total` |

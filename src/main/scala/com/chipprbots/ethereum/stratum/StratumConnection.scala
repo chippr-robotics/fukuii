@@ -339,6 +339,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         else if timerKey == QuietTimer then
           val resent = session.onQuietCheck(deps.quietResend)
           if resent.nonEmpty then
+            StratumMetrics.quietResent()
             log.info(
               s"Stratum session $id: quiet for ${deps.quietResend}; its job was sent again" +
                 session.login.fold("")(l => s" (${StratumConnection.sanitize(l.worker)})")

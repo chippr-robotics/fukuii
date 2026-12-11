@@ -90,6 +90,7 @@ Guidance:
   job was sent again`. An Etchash ASIC (cgminer firmware, EthProxy) can ignore the job that follows a block it found and
   idle until the next head; on a chain it mines alone that head may not come. Sent again, the same job is taken. An
   occasional line is that; one every few minutes from one miner means the miner keeps dropping its work.
+  `app_stratum_quiet_resends_total` counts them across the node.
 
 ### Share difficulty
 
