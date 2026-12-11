@@ -1,10 +1,17 @@
 package com.chipprbots.ethereum.chainspec
 
+import java.nio.file.Path
+
 import cats.data.NonEmptyList
 
 import scala.util.Try
+import scala.util.control.NonFatal
 
+import com.chipprbots.ethereum.db.dataSource.RocksDbReadOnly
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.BlockHeadersStorage
+import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -75,20 +82,71 @@ object DatadirCompatibility:
       chainKey: String,
       config: BlockchainConfig
   ): Either[String, Option[DatadirChainRecord]] =
-    // On the unified layout the start-up reconcile may move the best block to the held state's block, after this check:
-    // the higher of the two is the head, so a change between them is not passed.
-    val number = appState.getBestBlockNumber().max(appState.getStateAnchor().fold(BigInt(0))(_.number))
-    // Before the start-up repairs: a best-block row whose hash names no header (what `fixDatabase` repairs) falls back to
-    // the header the number index names, so a repairable datadir is not refused as headless.
-    val head = DatadirHead(
-      number,
-      () => reader.getBestBlockHeader.orElse(reader.getBlockHeaderByNumber(number)).map(_.unixTimestamp.toLong)
+    val head = headOf(
+      appState,
+      () => reader.getBestBlockHeader,
+      number => reader.getBlockHeaderByNumber(number)
     )
     onOpen(appState.getDatadirChainRecord(), chainKey, config, head) match
       case Left(errors) => Left(errors.toList.map(_.render).mkString("\n"))
       case Right(rewritten) =>
         rewritten.foreach(r => appState.putDatadirChainRecord(r).commitSync())
         Right(rewritten)
+
+  /** The datadir's head as a node start reads it: shared by [[atStart]] and the read-only check, so the two cannot
+    * disagree about the head.
+    */
+  private def headOf(
+      appState: AppStateStorage,
+      bestHeader: () => Option[BlockHeader],
+      headerByNumber: BigInt => Option[BlockHeader]
+  ): DatadirHead =
+    // On the unified layout the start-up reconcile may move the best block to the held state's block, after this check:
+    // the higher of the two is the head, so a change between them is not passed.
+    val number = appState.getBestBlockNumber().max(appState.getStateAnchor().fold(BigInt(0))(_.number))
+    // Before the start-up repairs: a best-block row whose hash names no header (what `fixDatabase` repairs) falls back to
+    // the header the number index names, so a repairable datadir is not refused as headless.
+    DatadirHead(number, () => bestHeader().orElse(headerByNumber(number)).map(_.unixTimestamp.toLong))
+
+  /** What the read-only check found. */
+  enum ReadOnlyResult:
+    /** There is no database in the datadir: nothing was created. */
+    case NoDatabase(dir: Path)
+
+    /** The database could not be opened or read. */
+    case Unreadable(message: String)
+
+    /** The check ran. `stored` is the record the datadir holds; `outcome` what [[onOpen]] says of it: `Right(None)`
+      * nothing to change (or no record), `Right(Some(r))` the next start would rewrite the record as `r`, `Left` the
+      * start would refuse.
+      */
+    case Checked(stored: Option[StoredDatadirRecord], outcome: Outcome)
+
+  /** [[atStart]] on a datadir opened read-only (`<datadir>/rocksdb`), for `fukuii chains validate --datadir`: the same
+    * head, the same [[onOpen]], and nothing written, not even the rewrite a node start commits. Safe while a node has
+    * the database open ([[RocksDbReadOnly]]). Only AppState and the headers are read.
+    */
+  def readOnly(datadir: Path, chainKey: String, config: BlockchainConfig): ReadOnlyResult =
+    RocksDbReadOnly.open(datadir.resolve(DatabaseDir)) match
+      case Left(RocksDbReadOnly.Unavailable.NoDatabase(dir)) => ReadOnlyResult.NoDatabase(dir)
+      case Left(other)                                       => ReadOnlyResult.Unreadable(other.message)
+      case Right(db) =>
+        try
+          val appState = new AppStateStorage(db)
+          val headers = new BlockHeadersStorage(db)
+          val numbers = new BlockNumberMappingStorage(db)
+          val head = headOf(
+            appState,
+            () => headers.get(appState.getBestBlockInfo().hash),
+            number => numbers.get(number).flatMap(headers.get)
+          )
+          val stored = appState.getDatadirChainRecord()
+          ReadOnlyResult.Checked(stored, onOpen(stored, chainKey, config, head))
+        catch case NonFatal(e) => ReadOnlyResult.Unreadable(s"${e.getClass.getSimpleName}: ${e.getMessage}")
+        finally db.close()
+
+  /** The database directory under a datadir (`fukuii.db.rocksdb.path` is `<datadir>/rocksdb/`). */
+  val DatabaseDir = "rocksdb"
 
   /** Writes the record when the datadir has none and its genesis is stored: on a first start once the genesis is, and
     * once on a datadir from before spec 024, from the genesis it holds (which `GenesisDataLoader` has checked).
