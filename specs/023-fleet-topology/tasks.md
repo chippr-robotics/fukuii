@@ -8,6 +8,11 @@ description: "Task list for spec 023 fleet topology"
 **Input**: `specs/023-fleet-topology/` — spec.md (Clarified 2026-10-31), plan.md, research.md (§2 inventory,
 §"Phase 0 (plan) — decisions"), data-model.md, contracts/admin-api.md, contracts/role-matrix.md, quickstart.md.
 
+**Re-based 2026-12-11 (B-811)**: plan.md § "Amendment 2026-12-11" overrides this file where they disagree, and
+[citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md) §B gives every task's current line numbers. T001 is
+closed (spec 020 is past PR 5), T043 is superseded by spec 024's datadir record, and the release placement of S1 is
+the user's decision.
+
 **Prerequisites**: plan.md §Sequencing — Phase B tasks (T005–T018, T028–T052, T062–T075) open only after spec 022's
 release gates and in the spec 020 PR 5 window rules; Phase C (T019–T027, T057–T061, T076–T080) needs an image built
 from Phase B; US2 (T053–T058) is **blocked on spec 018 Track R slice R1**.
@@ -36,7 +41,7 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
 
 **Purpose**: establish the facts every later task compares against. No code change.
 
-- [ ] T001 Resolve the spec 020 PR 5 window: list the PR 5 rewrite set (`git diff --stat <pr5-base>..<pr5-head>` if the
+- [x] T001 (closed 2026-12-11 by plan.md § "Amendment 2026-12-11": PR 5, 6 and 7 have landed) Resolve the spec 020 PR 5 window: list the PR 5 rewrite set (`git diff --stat <pr5-base>..<pr5-head>` if the
       branch exists, else a one-off `sbt -Dscalac.source=3.7-migration compile-all` grepping implicit-`using` warnings)
       for these files under `src/main/scala/com/chipprbots/ethereum/`: `App.scala`, `utils/Config.scala`,
       `utils/InstanceConfig.scala`, `nodebuilder/NodeBuilder.scala`, `nodebuilder/StdNode.scala`,
