@@ -17,8 +17,8 @@ import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.utils.Config
 
 // scalastyle:off magic.number
 /** engine_getPayloadV{n} serves only payloads of its own fork window and answers -38005 for any other, in go-ethereum's
@@ -52,7 +52,7 @@ class EngineApiGetPayloadForkWindowSpec extends AnyWordSpec with Matchers:
   private val Bpo1Ts = 10000000001L
   private val AmsterdamTs = 10000000003L
 
-  private val testConfig = Config.blockchains.blockchainConfig
+  private val testConfig = EngineTestChain.config
   private val withBpo1AndAmsterdam = testConfig.copy(forkTimestamps =
     testConfig.forkTimestamps.copy(bpo1Timestamp = Some(Bpo1Ts), amsterdamTimestamp = Some(AmsterdamTs))
   )

@@ -27,9 +27,9 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostAmste
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.ledger.EestBlockchainReplay
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.utils.Config
 
 // scalastyle:off magic.number
 /** engine_forkchoiceUpdatedV4 (execution-apis amsterdam.md): `[ForkchoiceStateV1, PayloadAttributesV4|null,
@@ -53,7 +53,7 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
   // The Osaka sentinel of src/test/resources/application.conf, and Amsterdam declared on a copy.
   private val OsakaTs = 9999999999L
   private val AmsterdamTs = 10000000003L
-  private val testConfig = Config.blockchains.blockchainConfig
+  private val testConfig = EngineTestChain.config
   private val amsterdamConfig: BlockchainConfig =
     testConfig.copy(forkTimestamps = testConfig.forkTimestamps.copy(amsterdamTimestamp = Some(AmsterdamTs)))
 

@@ -22,6 +22,7 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.ledger.*
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -53,7 +54,8 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
   ) extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
-      initBlockchainConfig
+      EngineTestChain
+        .withEthForks(initBlockchainConfig)
         .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
         .withUpdatedForkBlocks(
           _.copy(
@@ -289,7 +291,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       val status = newPayloadStatus(block)
       withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
 
-    lazy val controller = new EngineApiController(engineApi)
+    lazy val controller = new EngineApiController(engineApi, None, blockchainConfig)
 
     /** forkchoiceUpdated(head, attrs) — the payloadId only; nothing is fetched. */
     def requestPayload(head: BlockHeader): ByteString =

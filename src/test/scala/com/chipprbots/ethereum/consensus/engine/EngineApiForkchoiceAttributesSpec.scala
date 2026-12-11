@@ -21,8 +21,8 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Withdrawal
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.utils.Config
 
 // scalastyle:off magic.number
 /** engine_forkchoiceUpdatedV1/V2/V3 payload-attribute validation, in go-ethereum's order (eth/catalyst/api.go
@@ -87,7 +87,7 @@ class EngineApiForkchoiceAttributesSpec extends AnyWordSpec with Matchers:
     )
     val request =
       JsonRpcRequest("2.0", s"engine_forkchoiceUpdatedV$version", Some(JArray(List(fcs, attrs))), Some(JInt(1)))
-    (new EngineApiController(service).handleRequest(request).unsafeRunSync(), service)
+    (new EngineApiController(service, None, EngineTestChain.config).handleRequest(request).unsafeRunSync(), service)
 
   /** go-ethereum's decision, transcribed from eth/catalyst/api.go for the forks the test config can express. `None`
     * means the attributes pass the version gate. V1 is fukuii's documented deviation (see
@@ -142,7 +142,7 @@ class EngineApiForkchoiceAttributesSpec extends AnyWordSpec with Matchers:
     }
 
     "refuse an Amsterdam timestamp with -38005 (Amsterdam needs V4)" taggedAs (UnitTest, ConsensusTest) in {
-      val base = Config.blockchains.blockchainConfig
+      val base = EngineTestChain.config
       val amsterdam = base.copy(forkTimestamps = base.forkTimestamps.copy(amsterdamTimestamp = Some(CancunTs)))
       val attrs = PayloadAttributes(
         timestamp = CancunTs,
@@ -196,7 +196,8 @@ class EngineApiForkchoiceAttributesSpec extends AnyWordSpec with Matchers:
         )
         val request =
           JsonRpcRequest("2.0", s"engine_forkchoiceUpdatedV$version", Some(JArray(List(fcs))), Some(JInt(1)))
-        val response = new EngineApiController(service).handleRequest(request).unsafeRunSync()
+        val response =
+          new EngineApiController(service, None, EngineTestChain.config).handleRequest(request).unsafeRunSync()
         withClue(s"V$version: ")(response.error shouldBe None)
     }
   }

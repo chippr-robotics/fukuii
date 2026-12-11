@@ -11,6 +11,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 
 // scalastyle:off magic.number
@@ -33,7 +34,7 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
   private val AmsterdamTs: Long = 10000000003L
 
   private val amsterdamConfig =
-    val base = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
+    val base = EngineTestChain.config
     base.copy(forkTimestamps = base.forkTimestamps.copy(amsterdamTimestamp = Some(AmsterdamTs)))
 
   private val zeroHash32 = "0x" + "00" * 32
@@ -87,7 +88,7 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
   "engine_newPayloadV4" should {
 
     "pass the Prague fork gate and reach the service for a Prague-era payload" taggedAs UnitTest in {
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(newPayloadV4Request(PragueTs)).unsafeRunSync()
 
       // Fork gate must not fire — error code -38005 must not be present.
@@ -96,7 +97,7 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
     }
 
     "reject a pre-Prague payload with -38005 UNSUPPORTED_FORK" taggedAs UnitTest in {
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(newPayloadV4Request(PrePragueTs)).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-38005)

@@ -256,7 +256,8 @@ named error values; nothing in the node's startup has changed yet.
 > - **The unit tests stay on the legacy loader** (`registry.enabled = false` in `src/test/resources/application.conf`):
 >   its `test` chain is an `ethash-pow` chain with ETH timestamp forks and a blob schedule, which ~20 Engine API specs
 >   read and the registry refuses (`TimestampForkOnBlockDispatchChain`). Splitting it is B-793, which must land
->   before the legacy loader is removed.
+>   before the legacy loader is removed. **Done (B-793, 2026-12-11):** the unit tests load through the registry; the
+>   `test` chain is proof-of-work only and `testing.EngineTestChain` adds Shanghai–Osaka and the blob schedule.
 > - **D-3**: `chains list` and its JSON have no `storageScheme` or `forkDispatch`; contracts/cli.md's columns are
 >   CHAIN, CHAIN-ID, FAMILY, CONSENSUS, FINALITY, SNAP, SOURCE (`--verbose` adds NETWORK-ID, GENESIS-HASH and the
 >   resource lines).
@@ -488,7 +489,8 @@ warning.
 > **Slice 6a as built (B-800).** Where the tasks above say otherwise, this holds:
 >
 > - **T065 deferred to B-801.** The flag is the opt-out shipped in 0.14.6–0.14.8, and the unit tests still need the
->   legacy loader until B-793 splits the hybrid `test` chain. Removing it is a breaking change, for 0.15.0, not a patch.
+>   legacy loader until B-793 splits the hybrid `test` chain (done 2026-12-11). Removing it is a breaking change, for
+>   0.15.0, not a patch.
 > - **T041**: SC-001 at the launcher level, as plan.md "Sequencing with spec 023" allows: `OperatorEntrySpec` copies
 >   Platåberget's entry and genesis byte for byte into an operator directory as `plataberget2`; the launcher accepts the
 >   key, the registry loads it as an operator source, the chain (ids, forks, TTD, genesis hash) equals the shipped one,
