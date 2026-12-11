@@ -35,6 +35,8 @@ Metrics are Micrometer, exported with the `app_` prefix (`metrics/Metrics.scala`
 | `stratum_events_commit_seconds` | histogram | — | Group-commit latency (R-11) |
 | `stratum_events_subscribers` | gauge | — | Live `pool_subscribe` streams |
 | `stratum_events_gap_total` | counter | — | Reads refused with `gap` |
+| `stratum_events_dropped_total` | counter | — | Share and session events not appended: the writer's queue was full |
+| `stratum_events_commit_failures_total` | counter | — | Commits the store refused; the same events are retried (S7) |
 
 Per-worker series are **off by default** because worker labels explode cardinality. With
 `fukuii.mining.stratum.metrics.per-login = true`, `stratum_login_share_difficulty_total{login}` and

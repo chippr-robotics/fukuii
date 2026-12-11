@@ -30,9 +30,12 @@ import org.json4s.JsonAST.JValue
 import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.stratum.events.CloseReason
 import com.chipprbots.ethereum.stratum.job.Job
 import com.chipprbots.ethereum.stratum.job.JobManager
 import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec.Login
+import com.chipprbots.ethereum.stratum.share.Judgement
 
 /** One stratum connection as a stream (spec 031 research R-06): bytes in, bytes out.
   *
@@ -55,6 +58,10 @@ import com.chipprbots.ethereum.stratum.protocol.Dialect
   * The stage also carries out the [[AbusePolicy]] (S6): it registers the connection with it (a ban closes it), reports
   * the session's signals and judged submits to it, and throttles, disconnects or closes the session as it answers. It
   * keeps the [[WorkerStats]] and the opt-in per-login series of each judged submit.
+  *
+  * It reports the session's mining events to the [[EventSink]] (S7): `session.opened` at each login, `share.*` for each
+  * judged submit, `block.found` for a block handed to import, and `session.closed`, with why, when a session that had
+  * logged in ends.
   */
 object StratumConnection:
 
@@ -76,12 +83,16 @@ object StratumConnection:
     *   the worker statistics (S6)
     * @param perLogin
     *   the opt-in per-login series (`metrics.per-login`)
+    * @param events
+    *   the mining events (S7): the outbox, or nowhere
+    * @param shuttingDown
+    *   whether the server is stopping: a session that ends then is closed for `shutdown`
     */
   final case class Deps(
       settings: Session.Settings,
       idleTimeout: FiniteDuration,
       jobs: ActorRef[JobManager.Command],
-      submit: (Job, ByteString, Option[ByteString], BigInt, Dialect) => Future[SubmitOutcome],
+      submit: (Job, ByteString, Option[ByteString], BigInt, Dialect) => Future[Judgement],
       abuse: AbusePolicy,
       stats: WorkerStats,
       extranonces: ExtranonceAllocator = new ExtranonceAllocator(2),
@@ -92,8 +103,17 @@ object StratumConnection:
       firstRequestTimeout: FiniteDuration = FirstRequestTimeout,
       sessionCount: (String, Int) => Unit =
         (dialect, delta) => StratumMetrics.sessionAuthorized(dialect, "solo", delta),
-      judged: (SubmitOutcome, String) => Unit = (outcome, dialect) => StratumMetrics.share(outcome, dialect, BigInt(0))
+      judged: (SubmitOutcome, String) => Unit = (outcome, dialect) => StratumMetrics.share(outcome, dialect, BigInt(0)),
+      events: EventSink = EventSink.Off,
+      shuttingDown: () => Boolean = () => false
   )
+
+  /** A `submit` that judges an outcome only (no sealed header): for the tests' fakes. */
+  def outcomeOnly(
+      submit: (Job, ByteString, Option[ByteString], BigInt, Dialect) => Future[SubmitOutcome]
+  ): (Job, ByteString, Option[ByteString], BigInt, Dialect) => Future[Judgement] =
+    (job, nonce, mix, difficulty, dialect) =>
+      submit(job, nonce, mix, difficulty, dialect).map(Judgement(_))(using ExecutionContext.parasitic)
 
   /** `first-request-timeout`'s default: a connection must log in this long after its accept. */
   val FirstRequestTimeout: FiniteDuration = scala.concurrent.duration.Duration(10, "seconds")
@@ -167,13 +187,19 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       private var authorized: Option[String] = None
       // why the session ended, for its last DEBUG line: the peer's EOF, our close, a timer, a failure
       private var endReason: String = "stopped"
+      // and for its session.closed event (S7)
+      private var closeReason: CloseReason = CloseReason.Client
+      // the login session.opened was told of, for the share and block events; None before the first login
+      private var eventLogin: Option[Login] = None
+      private var opened: Boolean = false
 
       // every logged text is sanitized: lines, worker names, close reasons and exception messages may carry the client's
       // control characters (a forged log line, a terminal escape)
       private def debug(message: => String): Unit =
         if log.isDebugEnabled then log.debug(s"stratum $id: ${StratumConnection.sanitize(message)}")
 
-      private val submitted = getAsyncCallback[(JValue, Try[SubmitOutcome])] { case (requestId, result) =>
+      // the job travels with its own submit's answer: block.found names the job that was sealed, whatever else is sent
+      private val submitted = getAsyncCallback[(JValue, Job, Try[Judgement])] { case (requestId, sealedJob, result) =>
         // no stack trace: a miner's submits reach this, and one line is enough to find the cause
         result.failed.foreach(e =>
           log.warn(
@@ -181,7 +207,13 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
               StratumConnection.sanitize(String.valueOf(e.getMessage).take(StratumConnection.LoggedLineChars))
           )
         )
-        perform(session.onSubmitted(requestId, result.toEither))
+        perform(session.onSubmitted(requestId, result.toEither.map(_.outcome)))
+        // after its share.accepted; the event is the stage's, never the validator's
+        for
+          judgement <- result.toOption
+          header <- judgement.block
+          login <- eventLogin
+        do deps.events.found(id, login, sealedJob, header)
       }
 
       // a ban (by the policy or the operator) that covers this connection closes it, once the replies already queued
@@ -189,6 +221,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       private val kicked = getAsyncCallback[String] { reason =>
         if !closing then
           endReason = s"we closed it: $reason"
+          closeReason = CloseReason.Abuse
           debug(endReason)
           closing = true
         completeIfDone()
@@ -223,6 +256,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
 
       override def onUpstreamFinish(): Unit =
         inputDone = true
+        if !closing then closeReason = CloseReason.Client
         endReason = "the peer closed its side (EOF)"
         debug(endReason)
         completeIfDone()
@@ -231,8 +265,10 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         ex match
           case _: Framing.FramingException =>
             inputDone = true
+            closeReason = CloseReason.Abuse
             perform(session.onLineTooLong())
           case other =>
+            closeReason = CloseReason.Error
             endReason = s"the read failed: ${other.getClass.getSimpleName}: " +
               String.valueOf(other.getMessage).take(StratumConnection.LoggedLineChars)
             failStage(other)
@@ -250,9 +286,11 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         if timerKey == LoginTimer then perform(session.onLoginWaitOver())
         else if timerKey == FirstRequestTimer then
           if session.login.isEmpty then
+            closeReason = CloseReason.Idle
             endReason = s"we closed it: no login within ${deps.firstRequestTimeout}"
             failStage(new TimeoutException(s"No stratum login within ${deps.firstRequestTimeout}"))
         else if timerKey == IdleTimer then
+          closeReason = CloseReason.Idle
           endReason = s"we closed it: idle for ${deps.idleTimeout}"
           failStage(new TimeoutException(s"No stratum traffic for ${deps.idleTimeout}"))
 
@@ -267,6 +305,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         statsKey = None
         // the ES1 extranonce goes back to the node's allocator
         session.end()
+        if opened then deps.events.closed(id, if deps.shuttingDown() then CloseReason.Shutdown else closeReason)
 
       private def perform(effects: Vector[Session.Effect]): Unit =
         effects.foreach {
@@ -281,10 +320,11 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           case Session.Submit(requestId, job, nonce, mix, difficulty) =>
             deps
               .submit(job, nonce, mix, difficulty, session.selectedDialect.getOrElse(Dialect.EthProxy))
-              .onComplete(result => submitted.invoke((requestId, result)))(using ExecutionContext.parasitic)
+              .onComplete(result => submitted.invoke((requestId, job, result)))(using ExecutionContext.parasitic)
           case Session.Judged(outcome) =>
             deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))
-          case Session.Scored(outcome, difficulty, counted) =>
+          case Session.Scored(outcome, difficulty, counted, job) =>
+            eventLogin.foreach(login => deps.events.judged(id, login, outcome, job, difficulty))
             statsKey.foreach(deps.stats.judged(_, outcome, difficulty))
             loggedIn.foreach(login => deps.perLogin.judged(login.toString, outcome, difficulty))
             if counted then act(deps.abuse.onShare(ip, outcome))
@@ -307,6 +347,9 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             cancelTimer(FirstRequestTimer)
             // a ban of the login made while this session was logging in
             deps.abuse.banOf(BanKey.Login(login.address)).foreach(_ => kicked.invoke("the login is banned"))
+            eventLogin = Some(login)
+            opened = true
+            deps.events.opened(id, dialect, login, remote)
             // DEBUG: a client can log in (and change its worker) at will
             debug(s"logged in as ${login.address}.${login.worker} (${dialect.label})")
           case Session.Deauthorized(login) =>
@@ -318,6 +361,10 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             statsKey.foreach(deps.stats.closed)
             statsKey = None
           case Session.Close(reason) =>
+            // a close the session's limits make (it reported a signal with it) is abuse; any other (a coinbase refused,
+            // a protocol version the node does not speak) an error
+            closeReason =
+              if effects.exists(_.isInstanceOf[Session.Signal]) then CloseReason.Abuse else CloseReason.Error
             endReason = s"we closed it: $reason"
             debug(s"closing: $reason")
             closing = true
@@ -346,6 +393,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           debug("throttled by the abuse policy")
           session.throttle(true)
         case AbuseAction.Disconnect | AbuseAction.Ban =>
+          closeReason = CloseReason.Abuse
           endReason = s"we closed it: abuse policy (${action.fold("")(_.label)})"
           debug(endReason)
           closing = true

@@ -147,7 +147,33 @@ final case class StratumConfig(
     abuse: AbuseSettings = AbuseSettings(),
     statsRetention: FiniteDuration = 1.hour,
     perLogin: Boolean = false,
-    maxLogins: Int = 200
+    maxLogins: Int = 200,
+    events: StratumEventsConfig = StratumEventsConfig()
+)
+
+/** `events` (spec 031 S7, FR-022, FR-026, FR-027; research R-11, R-13): the durable event outbox.
+  *
+  * @param enabled
+  *   the outbox is kept at `<datadir>/pool-events`; no consumer is required
+  * @param retentionCount
+  *   the events kept at most
+  * @param retentionAge
+  *   the oldest an event kept may be; at least twice the largest PPLNS window plus maturity at the expected share rate
+  * @param includeRemoteAddr
+  *   `session.opened` carries the miner's `IP:port` (FR-027); off by default
+  * @param statusFinalDepth
+  *   a found block's status is followed until this depth
+  * @param subscriptionBuffer
+  *   the events a live `pool_subscribe` stream holds for a reader that is slower than the pool; past it the stream ends
+  *   with -32051 lagging
+  */
+final case class StratumEventsConfig(
+    enabled: Boolean = true,
+    retentionCount: Long = 50000000L,
+    retentionAge: FiniteDuration = 7.days,
+    includeRemoteAddr: Boolean = false,
+    statusFinalDepth: Int = 128,
+    subscriptionBuffer: Int = 4096
 )
 
 object StratumConfig:
@@ -234,6 +260,12 @@ object StratumConfig:
         statsRetention <- read(block, "stats-retention", d.statsRetention)(duration)
         perLogin <- read(block, "metrics.per-login", d.perLogin)(_.getBoolean(_))
         maxLogins <- read(block, "metrics.max-logins", d.maxLogins)(_.getInt(_))
+        eventsOn <- read(block, "events.enabled", d.events.enabled)(_.getBoolean(_))
+        retentionCount <- read(block, "events.retention-count", d.events.retentionCount)(_.getLong(_))
+        retentionAge <- read(block, "events.retention-age", d.events.retentionAge)(duration)
+        remoteAddr <- read(block, "events.include-remote-addr", d.events.includeRemoteAddr)(_.getBoolean(_))
+        finalDepth <- read(block, "events.status-final-depth", d.events.statusFinalDepth)(_.getInt(_))
+        subscriptionBuffer <- read(block, "events.subscription-buffer", d.events.subscriptionBuffer)(_.getInt(_))
         config = StratumConfig(
           enabled,
           listeners,
@@ -255,7 +287,8 @@ object StratumConfig:
           abuse,
           statsRetention,
           perLogin,
-          maxLogins
+          maxLogins,
+          StratumEventsConfig(eventsOn, retentionCount, retentionAge, remoteAddr, finalDepth, subscriptionBuffer)
         )
         _ <- bounds(config)
       yield config
@@ -337,7 +370,15 @@ object StratumConfig:
       (a.maxTracked >= 1000 && a.maxTracked <= 10000000) -> s"$Prefix.abuse.max-tracked must be within 1000 and 10000000",
       (c.statsRetention >= 1.minute && c.statsRetention <= 7.days) ->
         s"$Prefix.stats-retention must be within 1m and 7d",
-      (c.maxLogins >= 1 && c.maxLogins <= 10000) -> s"$Prefix.metrics.max-logins must be within 1 and 10000"
+      (c.maxLogins >= 1 && c.maxLogins <= 10000) -> s"$Prefix.metrics.max-logins must be within 1 and 10000",
+      (c.events.retentionCount >= 1000 && c.events.retentionCount <= 10000000000L) ->
+        s"$Prefix.events.retention-count must be within 1000 and 10000000000",
+      (c.events.retentionAge >= 1.hour && c.events.retentionAge <= 365.days) ->
+        s"$Prefix.events.retention-age must be within 1h and 365d",
+      (c.events.statusFinalDepth >= 1 && c.events.statusFinalDepth <= 10000) ->
+        s"$Prefix.events.status-final-depth must be within 1 and 10000",
+      (c.events.subscriptionBuffer >= 16 && c.events.subscriptionBuffer <= 1000000) ->
+        s"$Prefix.events.subscription-buffer must be within 16 and 1000000"
     )
     checks.collectFirst { case (false, message) => message }.toLeft(())
 
@@ -353,6 +394,16 @@ object StratumConfig:
     else if protocol != Protocol.PoW then
       Some(s"$Prefix.enabled = true: stratum mining needs mining protocol pow, and this node runs $protocol")
     else None
+
+  /** `contracts/pool-rpc.md`, FR-013: the `pool` namespace is ETC proof-of-work's; on another chain, enabled on any
+    * transport, it refuses the start, naming the transports.
+    */
+  def poolApiRefusal(networkType: NetworkType, transports: Seq[(String, Seq[String])]): Option[String] =
+    val with_ = transports.collect { case (name, apis) if apis.contains("pool") => name }
+    Option.when(networkType != NetworkType.ETC && with_.nonEmpty)(
+      s"the pool JSON-RPC namespace is for Ethereum Classic proof-of-work chains only, and this chain is $networkType: " +
+        s"remove pool from the apis of ${with_.mkString(", ")}"
+    )
 
   private def listenersOf(block: Config): Either[String, Seq[StratumListener]] =
     if !block.hasPath("listeners") then Right(Defaults.listeners)

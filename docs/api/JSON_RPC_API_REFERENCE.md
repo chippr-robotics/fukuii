@@ -20,6 +20,7 @@ This document provides a comprehensive reference for all JSON-RPC endpoints supp
   - [QA Namespace](#qa-namespace-testing)
   - [TEST Namespace](#test-namespace-testing)
   - [RPC Namespace](#rpc-namespace)
+  - [POOL Namespace](#pool-namespace-stratum)
 - [Error Codes](#error-codes)
 - [Best Practices](#best-practices)
 
@@ -45,7 +46,7 @@ A method answers only when its namespace is enabled for the transport the reques
 
 The value is a comma-separated string (`"eth,net,web3"`). The `rpc` namespace (`rpc_modules`, which lists what the
 transport serves) is always on. Namespaces that are **opt-in** on HTTP and WebSocket: `personal`, `debug`, `admin`,
-`miner`, `qa`, `txpool`, `trace`, `test`, `testing` and `mcp`. A method's namespace is the prefix of its name
+`miner`, `qa`, `txpool`, `trace`, `test`, `testing`, `mcp` and `pool` (stratum, spec 031; ETC proof-of-work only). A method's namespace is the prefix of its name
 (`miner_start` needs `miner`), except `eth_setEtherbase`, a deprecated alias of `miner_setEtherbase` that is served only
 where `miner` is enabled. `eth_mining`, `eth_hashrate`, `eth_coinbase`, `eth_getWork`, `eth_submitWork` and
 `eth_submitHashrate` are in `eth`. `net` serves only `net_version`, `net_listening` and `net_peerCount`: the
@@ -2299,6 +2300,52 @@ curl -X POST http://localhost:8546 \
 }
 ```
 
+### POOL Namespace: Stratum
+
+The stratum service's view, and its mining event stream (spec 031). The full contracts are
+`specs/031-mining-pool-service/contracts/pool-rpc.md` and `events-v1.md`.
+
+**Namespace:** `pool`, opt-in: no transport serves it unless `pool` is listed in its `apis`, or a TLS client-identity
+rule grants it. It is a sensitive namespace (a non-loopback HTTP or WebSocket bind serving it logs a warning). Ethereum
+Classic proof of work only: on an ETH-family chain the node refuses to start with `pool` enabled.
+
+Seqs are decimal strings (they exceed JSON number precision). `nodeId` is lowercase hex with no `0x` prefix.
+
+| Method | Params | Result |
+|---|---|---|
+| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }`; `{ enabled: false }` while stratum is off |
+| `pool_workers` | `[{ login?, limit?, offset? }]` | the workers' statistics, a page at a time |
+| `pool_foundBlocks` | `[{ fromHeight?, limit? }]` | the found blocks, with `status` (`pending`, `canonical`, `uncle`, `orphaned`) and `depth` |
+| `pool_bans` | `[]` | the bans in force |
+| `pool_events` | `[fromSeq, limit?]` | `{ events, nextSeq, oldestSeq }`: up to `limit` (1 to 1000, default 100) event envelopes from `fromSeq`, inclusive |
+| `pool_subscribe` | `["events", { fromSeq? }]` | WebSocket only: a subscription id, then `pool_subscription` notifications |
+| `pool_unsubscribe` | `[id]` | WebSocket only: `true`, or `false` for an id the connection does not hold |
+
+`listeners[].addr` is `host:port`, an IPv6 literal as `[v6]:port`. `fromSeq` is a decimal string within 0 and
+9223372036854775807; a JSON number or a larger value is `-32602`.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"pool_events","params":["1842", 2]}
+```
+
+`pool_subscribe` with `fromSeq` replays the stored events and then goes live, with no gap and no duplicate. Without it
+the stream starts at about the subscribe point: dedupe by `(nodeId, seq)`. Match replies by `id`, and drop a
+notification for a subscription id you do not hold. A connection holds at most 8 subscriptions.
+
+Errors:
+
+- `-32050 gap`, `data: { oldestSeq }`: the events from `fromSeq` were pruned. Seqs start at 1, and `fromSeq` `"0"`
+  means from the beginning: on a log never pruned it is served from `oldestSeq`, not a gap.
+- `-32051 lagging`, `data: { nextSeq }`: a live stream fell behind its buffer (`stratum.events.subscription-buffer`);
+  the connection closes. Resume with `pool_events` from `nextSeq`.
+- `-32052`, `data: { reason }`: `disabled` (stratum is off) or `events-disabled` (`stratum.events.enabled = false`),
+  both configuration; `starting` (the node has not opened the event store yet) or `stopping` (the node is
+  stopping), both transient: retry; or `failed` (the event writer stopped on a fatal error), until a restart.
+- `-32005 limit exceeded`: a ninth `pool_subscribe` on one connection.
+- `-32603`: the event store failed a read; the cause is in the node's log.
+
+`admin_stratumBan` and `admin_stratumUnban` are in the `admin` namespace (`pool-rpc.md`).
+
 ---
 
 ## Error Codes
@@ -2320,6 +2367,12 @@ Fukuii uses standard JSON-RPC error codes plus Ethereum-specific codes:
 - `-32004`: Method not supported
 - `-32005`: Limit exceeded
 - `-32006`: JSON-RPC version not supported
+
+### Stratum (`pool` and `admin_stratum*`)
+- `-32050`: gap (`data.oldestSeq`)
+- `-32051`: lagging (`data.nextSeq`)
+- `-32052`: stratum or its events unavailable (`data.reason`: `disabled`, `events-disabled`, `starting`, `stopping`, `failed`)
+- `-32053`: ban table full
 
 ### Example Error Response
 ```json

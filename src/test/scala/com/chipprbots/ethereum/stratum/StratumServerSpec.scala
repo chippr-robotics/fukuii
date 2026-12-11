@@ -19,6 +19,7 @@ import org.apache.pekko.util.ByteString
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 import org.json4s.JsonAST.*
 import org.json4s.jvalue2monadic
@@ -30,9 +31,12 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.jsonrpc.EthMiningService
 import com.chipprbots.ethereum.stratum.StratumConnection.Deps
 import com.chipprbots.ethereum.stratum.StratumFixtures.*
+import com.chipprbots.ethereum.stratum.events.CloseReason
 import com.chipprbots.ethereum.stratum.job.Job
 import com.chipprbots.ethereum.stratum.job.JobManager
 import com.chipprbots.ethereum.stratum.protocol.Dialect
+import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec.Login
+import com.chipprbots.ethereum.stratum.share.Judgement
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Spec 031 S3 (T030): one stratum connection as a stream, driven by queues on both ends with no sleeps; its timers
@@ -52,6 +56,18 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
   private val Idle = 120.seconds
   private val Remote = InetAddress.getByName("192.0.2.1")
 
+  /** The events a connection told, in order (S7). */
+  private class RecordingSink extends EventSink:
+    val seen = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+    def opened(sessionId: String, dialect: Dialect, login: Login, remote: java.net.InetSocketAddress): Unit =
+      seen.add(s"opened ${dialect.label} ${login.address} ${login.worker} ${remote.getAddress.getHostAddress}"): Unit
+    def closed(sessionId: String, reason: CloseReason): Unit = seen.add(s"closed ${reason.label}"): Unit
+    def judged(sessionId: String, login: Login, outcome: SubmitOutcome, job: Option[Job], difficulty: BigInt): Unit =
+      seen.add(s"judged $outcome ${job.map(_.id.hex)} $difficulty"): Unit
+    def found(sessionId: String, login: Login, job: Job, header: com.chipprbots.ethereum.domain.BlockHeader): Unit =
+      seen.add(s"found ${job.id.hex} ${header.number.value}"): Unit
+    def all: Vector[String] = seen.asScala.toVector
+
   /** One connection: the miner's side is `send` and `next`. */
   private class Connection(
       val jobs: TestProbe[JobManager.Command] = createTestProbe[JobManager.Command](),
@@ -66,7 +82,10 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       val sessionCount: AtomicLong = new AtomicLong(0L),
       val abuse: AbusePolicy = new AbusePolicy(AbuseSettings()),
       val stats: WorkerStats = new WorkerStats(1.hour),
-      val extranonces: ExtranonceAllocator = new ExtranonceAllocator(2)
+      val extranonces: ExtranonceAllocator = new ExtranonceAllocator(2),
+      judge: Option[(Job, ByteString, Option[ByteString], BigInt, Dialect) => Future[Judgement]] = None,
+      val events: RecordingSink = new RecordingSink,
+      val shuttingDown: java.util.concurrent.atomic.AtomicBoolean = new java.util.concurrent.atomic.AtomicBoolean(false)
   ):
     val deps: Deps = StratumConnection.Deps(
       Session.Settings(
@@ -79,7 +98,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       ),
       Idle,
       jobs.ref,
-      submit,
+      judge.getOrElse(StratumConnection.outcomeOnly(submit)),
       abuse = abuse,
       stats = stats,
       extranonces = extranonces,
@@ -89,6 +108,9 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       sessionCount = (dialect, delta) =>
         sessionCount.addAndGet(delta.toLong)
         StratumMetrics.sessionAuthorized(dialect, "solo", delta)
+      ,
+      events = events,
+      shuttingDown = () => shuttingDown.get()
     )
     private val queues: (BoundedSourceQueue[ByteString], SinkQueueWithCancel[ByteString]) =
       Source
@@ -928,4 +950,96 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     limits.release(rotating(1))
     limits.tryAcquire(rotating(2)) shouldBe true
     limits.open shouldBe 3
+  }
+
+  "A session's events (S7)" should "be opened at login, judged per submit with its job, found for a block, closed by the client" taggedAs UnitTest in {
+    val c = new Connection(judge =
+      Some((_, _, _, _, _) => Future.successful(Judgement(SubmitOutcome.Block, Some(SealedHeader))))
+    )
+    val first = job(login)
+    c.loginWith(first, extra = ""","worker":"rig1"""")
+    c.next()
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    c.next() \ "result" shouldBe JBool(true)
+    // a seal hash the session was never sent: judged stale, with no job
+    c.send(s"""{"id":6,"method":"eth_submitWork","params":["${hex(Nonce)}","0x${"ab" * 32}","${hex(MixDigest)}"]}""")
+    c.next()
+    c.in.complete()
+    c.closed()
+    val difficulty = BigInt(4000000000L).min(first.template.block.header.difficulty.value)
+    c.events.all shouldBe Vector(
+      s"opened ethproxy $login rig1 192.0.2.1",
+      s"judged Block Some(${first.id.hex}) $difficulty",
+      s"found ${first.id.hex} ${SealedHeader.number.value}",
+      "judged Stale None 0",
+      "closed client"
+    )
+  }
+
+  it should "close for idle where the idle timeout ends it" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    val pulled = c.out.pull()
+    manualTime.timePasses(Idle + 1.second)
+    pulled.failed.futureValue shouldBe a[TimeoutException]
+    eventually(c.events.all.last shouldBe "closed idle")
+  }
+
+  it should "close for abuse at the malformed limit, and for shutdown while the server stops" taggedAs UnitTest in {
+    val abusive = new Connection()
+    abusive.loginWith(job(login))
+    abusive.next()
+    (1 to 5).foreach { _ =>
+      abusive.send("""{"id":1,"method":"eth_submitWork","params":["0x01","nothex","0x02"]}""")
+    }
+    Iterator.continually(abusive.out.pull().futureValue).takeWhile(_.isDefined).foreach(_ => ())
+    eventually(abusive.events.all.last shouldBe "closed abuse")
+    val stopping = new Connection()
+    stopping.loginWith(job(login))
+    stopping.next()
+    stopping.shuttingDown.set(true)
+    stopping.in.complete()
+    stopping.closed()
+    eventually(stopping.events.all.last shouldBe "closed shutdown")
+  }
+
+  it should "tell nothing of a connection that never logged in" taggedAs UnitTest in {
+    val c = new Connection()
+    c.send("""{"id":1,"method":"eth_getWork"}""")
+    c.next()
+    c.in.complete()
+    c.closed()
+    c.events.all shouldBe empty
+  }
+
+  it should "name, in block.found, the job of the submit that sealed the block, of two pipelined (forge W1)" taggedAs UnitTest in {
+    Seq(1, 2).foreach { winner =>
+      val first = job(login, counter = 1L, clean = true)
+      val second = job(login, counter = 2L, clean = false, extra = 1)
+      val sealedBy = if winner == 1 then first else second
+      // the answers come back out of order: the second submit's first
+      val answers = Map(first.id -> Promise[Judgement](), second.id -> Promise[Judgement]())
+      val c = new Connection(judge = Some((j, _, _, _, _) => answers(j.id).future))
+      val watcher = c.loginWith(first)
+      c.next()
+      watcher ! JobManager.JobIssued(second)
+      c.next()
+      def submit(id: Int, j: Job): Unit =
+        c.send(s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(j.sealHash)}","${hex(
+            MixDigest
+          )}"]}""")
+      submit(5, first)
+      submit(6, second)
+      def outcome(j: Job) =
+        if j eq sealedBy then Judgement(SubmitOutcome.Block, Some(SealedHeader)) else Judgement(SubmitOutcome.Share)
+      answers(second.id).success(outcome(second))
+      answers(first.id).success(outcome(first))
+      c.next(); c.next()
+      c.events.all.filter(_.startsWith("found")) shouldBe Vector(
+        s"found ${sealedBy.id.hex} ${SealedHeader.number.value}"
+      )
+    }
   }

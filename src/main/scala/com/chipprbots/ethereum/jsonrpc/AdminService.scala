@@ -101,8 +101,15 @@ object AdminService:
   case class AdminStratumUnbanRequest(key: String)
   case class AdminStratumUnbanResponse(success: Boolean)
 
-  /** `-32052 stratum disabled` (`contracts/pool-rpc.md`): a stratum method on a node whose stratum server is off. */
-  val StratumDisabled: JsonRpcError = JsonRpcError(-32052, "stratum disabled", None)
+  /** `-32052 stratum disabled` (`contracts/pool-rpc.md`): a stratum method on a node whose stratum server is off;
+    * `data.reason` is `disabled`.
+    */
+  val StratumDisabled: JsonRpcError =
+    JsonRpcError(
+      -32052,
+      "stratum disabled",
+      Some(org.json4s.JsonAST.JObject("reason" -> org.json4s.JsonAST.JString("disabled")))
+    )
 
   /** The operator's ban table is full (`AbusePolicy.MaxAdminBans` keys banned): a server-side limit, not a bad param.
     */

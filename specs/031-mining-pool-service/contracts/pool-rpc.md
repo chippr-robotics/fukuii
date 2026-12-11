@@ -6,16 +6,29 @@
 - is listed in `RpcExposureCheck.SensitiveNamespaces`, so a non-loopback HTTP/WS bind serving it logs a warning;
 - can be granted by TLS identity rules (`KnownApis`).
 
-**ETC/PoW only:** on an ETH-family chain, startup fails if `pool` is enabled (FR-013).
+**ETC/PoW only:** on an ETH-family chain, startup fails if `pool` is enabled on a transport or granted by a TLS
+client-identity rule (FR-013). A rules file reloaded later is not checked again; `pool` there answers `-32052`, since
+stratum cannot run on that chain.
 
 | Method | Params | Result |
 |---|---|---|
-| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob: {jobId, height, clean, issuedAt}, soloCoinbases: {used, max}, outbox: {oldestSeq, nextSeq} }` |
+| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob: {jobId, height, clean, issuedAt}, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }` |
 | `pool_workers` | `[{ login?, limit?, offset? }]` | `[{ login, worker, sessions, accepted, stale, invalid, lastShareAt, shareDifficulty, hashrateEstimate }]` |
 | `pool_foundBlocks` | `[{ fromHeight?, limit? }]` | `[{ blockHash, height, login, worker, status, depth, foundAt }]` |
 | `pool_bans` | `[]` | `[{ key ("ip:<addr>"\|"login:<addr>"), reason, until }]` |
 | `pool_events` | see `events-v1.md` | |
 | `pool_subscribe` / `pool_unsubscribe` | WebSocket only, see `events-v1.md` | subscription id / bool |
+
+Seqs, `shareDifficulty` and `hashrateEstimate` are decimal strings; `lastShareAt`, `foundAt`, `until` and `issuedAt` are
+epoch milliseconds; `currentJob` is `null` before the first job. `pool_foundBlocks`' `status` is `pending` until the
+first checkpoint judges the block, then `canonical`, `uncle` or `orphaned`. `limit` defaults to 100 and is at most 1,000;
+a param of the wrong shape is `-32602`, its message naming the param. `login` takes `0x` and 40 hex digits.
+`outbox` is `null` where `stratum.events.enabled = false`; `{ state: "starting" }` before the node opened the store,
+`{ state: "stopping" }` once it let it go, and the full block in between, with `state: "open"`, or `state: "failed"`
+(and `healthy: false`) once the writer stopped on a fatal error.
+`listeners[].addr` is `host:port`, an IPv6 literal as `[v6]:port`. `outbox.healthy` is `false` once the event writer
+stopped on a fatal error (nothing more is committed until a restart); `outbox.dropped` is a decimal string, the share and
+session events refused at `max-pending` since the node started (`events-v1.md` § Durability).
 
 `admin` additions:
 
@@ -36,7 +49,19 @@ addresses, never a login (S6).
 Errors:
 
 - `-32050 gap` and `-32051 lagging` (events).
-- `-32052 stratum disabled`: any `pool_*` call while stratum is off returns this, except `pool_status`, which reports
-  `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`.
+- `-32052` always carries `data: { reason }`:
+  - `"disabled"`, message `stratum disabled`: any `pool_*` call while stratum is off returns this, except `pool_status`,
+    which reports `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`.
+  - `"events-disabled"`, message `stratum events disabled`: with stratum on and `stratum.events.enabled = false`,
+    `pool_events` and `pool_subscribe` answer this, and `pool_status`' `outbox` is `null`.
+  - `"starting"`, message `stratum events starting: try again`: events are on and the node has not opened the event
+    store yet (the seconds after a start, while the RPC already answers). Transient: retry.
+  - `"stopping"`: the event store is closed, as the node stops (also the error that ends a stream then). Transient.
+  - `"failed"`, message `stratum events failed: the event writer stopped; restart the node`: the writer stopped on a
+    fatal error. Nothing more is committed; permanent until the node restarts. A stream open when the writer stops
+    ends with this error, not `"stopping"`.
+- `-32005 limit exceeded`: a ninth `pool_subscribe` on one WebSocket connection.
+- `-32603`: the event store failed a read. The cause is logged at ERROR on the node; the caller gets the generic
+  internal error.
 - `-32053 ban table full`: `admin_stratumBan` of a new key while 100,000 keys are banned by the operator (expired bans
   are purged first). A server-side limit, not a bad param: lift a ban with `admin_stratumUnban`, or wait for one to end.

@@ -19,7 +19,10 @@ import org.apache.pekko.stream.KillSwitches
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.OverflowStrategy
 import org.apache.pekko.stream.SharedKillSwitch
+import org.apache.pekko.stream.UniqueKillSwitch
 import org.apache.pekko.stream.scaladsl.Flow
+import org.apache.pekko.stream.scaladsl.Keep
+import org.apache.pekko.stream.scaladsl.MergeHub
 import org.apache.pekko.stream.scaladsl.Sink
 import org.apache.pekko.stream.scaladsl.Source
 import org.apache.pekko.util.Timeout
@@ -36,14 +39,19 @@ import org.json4s.*
 import org.json4s.native.JsonMethods.*
 import org.json4s.native.Serialization
 
+import com.chipprbots.ethereum.jsonrpc.JsonRpcController
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.jsonrpc.PoolJsonMethodsImplicits
+import com.chipprbots.ethereum.jsonrpc.PoolService
 import com.chipprbots.ethereum.jsonrpc.RpcCallStats
 import com.chipprbots.ethereum.jsonrpc.RpcNamespaceDenials
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.*
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
+import com.chipprbots.ethereum.stratum.events.OutboxError
+import com.chipprbots.ethereum.stratum.events.Subscription
 import com.chipprbots.ethereum.tls.ListenerId
 import com.chipprbots.ethereum.tls.TlsConfigError
 import com.chipprbots.ethereum.tls.TlsServerContext
@@ -60,8 +68,10 @@ import com.chipprbots.ethereum.utils.Logger
   * Besu uses Vert.x HTTP server + WebSocketHandler. We use Pekko HTTP's handleWebSocketMessages directive which maps
   * naturally to the same flow: incoming messages → route → outgoing messages.
   *
-  * eth_subscribe / eth_unsubscribe are routed directly to SubscriptionManager. All other JSON-RPC methods are forwarded
-  * to jsonRpcController.handleRequest().
+  * eth_subscribe / eth_unsubscribe are routed directly to SubscriptionManager. pool_subscribe / pool_unsubscribe (spec
+  * 031 S7) stream the stratum event outbox, each subscription through a back-pressured stream of its own merged into
+  * the connection's output: never through the shared queue, which drops its oldest message when full, so an event is
+  * never dropped silently. All other JSON-RPC methods are forwarded to jsonRpcController.handleRequest().
   *
   * Browser connections are accepted only from allowed origins: the `Origin` header is checked against
   * `fukuii.network.rpc.ws.allowed-origins` before the upgrade (see [[WsOriginPolicy]]). The key is optional; when it is
@@ -74,7 +84,11 @@ class JsonRpcWsServer(
     subscriptionManager: ActorRef[SubscriptionManager.Command],
     config: JsonRpcWsServer.JsonRpcWsServerConfig,
     tlsContext: () => Either[TlsConfigError, Option[TlsServerContext]] = () => Right(None),
-    tlsCallers: Option[RpcCallers] = None
+    tlsCallers: Option[RpcCallers] = None,
+    // spec 031 S7: the `pool` namespace pool_subscribe streams from; the controller's own by default
+    poolService: Option[PoolService] = None,
+    // the events a live stream holds; the pool's `stratum.events.subscription-buffer` by default
+    poolBuffer: Option[Int] = None
 )(implicit system: ActorSystem)
     extends Logger:
 
@@ -85,6 +99,14 @@ class JsonRpcWsServer(
   given runtime: IORuntime = IORuntime.global
   given formats: Formats = DefaultFormats + JsonSerializers.RpcErrorJsonSerializer
   given serialization: Serialization.type = org.json4s.native.Serialization
+
+  private val poolRpc: Option[PoolService] = poolService.orElse(jsonRpcController match
+    case c: JsonRpcController => Some(c.pool)
+    case _                    => None
+  )
+
+  private val buffer: Int =
+    poolBuffer.orElse(poolRpc.map(_.subscriptionBuffer)).getOrElse(JsonRpcWsServer.PoolSubscriptionBuffer)
 
   private val originPolicy: WsOriginPolicy = WsOriginPolicy(config.allowedOrigins)
 
@@ -183,6 +205,10 @@ class JsonRpcWsServer(
       .queue[String](256, OverflowStrategy.dropHead)
       .preMaterialize()
 
+    // the pool_subscribe streams, back-pressured by the socket; the connection ends with the queue (eagerComplete)
+    val (poolSink, poolSource) = MergeHub.source[String](16).preMaterialize()
+    val pool = new PoolStreams(poolSink, queue)
+
     // Counted where the connection is registered, before the manager hears of it, and uncounted once it ends: see the
     // `watchTermination` below.
     openCount.incrementAndGet()
@@ -191,13 +217,14 @@ class JsonRpcWsServer(
     // Inbound sink: parse JSON-RPC, route, push response to queue
     val inboundSink: Sink[Message, Any] = Sink.foreach[Message] {
       case TextMessage.Strict(text) =>
-        handleWsMessage(text, connId, queue, controller)
+        handleWsMessage(text, connId, queue, controller, pool)
       case TextMessage.Streamed(stream) =>
-        stream.runFold("")(_ + _).foreach(text => handleWsMessage(text, connId, queue, controller))
+        stream.runFold("")(_ + _).foreach(text => handleWsMessage(text, connId, queue, controller, pool))
       case _ => ()
     }
 
-    val outboundMessages = outboundSource.map(TextMessage.Strict(_))
+    val outboundMessages =
+      outboundSource.merge(poolSource, eagerComplete = true).map(pool.sent).map(TextMessage.Strict(_))
 
     // Shut down by `stop`: it completes the inbound side, which ends the coupled flow, which makes the server send the
     // close frame; `watchTermination` below then tells the manager.
@@ -210,6 +237,7 @@ class JsonRpcWsServer(
           // Before the message, so that whoever sees the connection closed sees it uncounted.
           openCount.decrementAndGet()
           subscriptionManager ! ConnectionClosed(connId)
+          pool.closeAll()
         }
         mat
       }
@@ -218,7 +246,8 @@ class JsonRpcWsServer(
       text: String,
       connId: String,
       queue: org.apache.pekko.stream.scaladsl.SourceQueueWithComplete[String],
-      controller: JsonRpcBaseController
+      controller: JsonRpcBaseController,
+      pool: PoolStreams
   ): Unit =
     def sendResponse(json: String): Unit = queue.offer(json)
 
@@ -229,6 +258,9 @@ class JsonRpcWsServer(
         "error" -> JObject("code" -> JInt(code), "message" -> JString(message))
       )
       compact(render(resp))
+
+    def errorJson(id: JValue, error: JsonRpcError): String =
+      compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "error" -> JsonRpcWsServer.errorObject(error))))
 
     val parsed =
       try Some(parse(text))
@@ -312,6 +344,58 @@ class JsonRpcWsServer(
                     )
                 }
 
+          case "pool_subscribe" | "pool_unsubscribe" if !controller.enabledApis.contains("pool") =>
+            controller.identityRule.foreach(rule => RpcNamespaceDenials.record(rule, "pool", method, "ws"))
+            sendResponse(errorResponse(id, JsonRpcError.MethodNotFound.code, JsonRpcError.MethodNotFound.message))
+
+          case "pool_subscribe" =>
+            val outbox = poolRpc.fold[Either[JsonRpcError, com.chipprbots.ethereum.stratum.events.EventOutbox]](
+              Left(PoolService.StratumDisabled)
+            )(_.outbox)
+            val from: Either[String, Option[Long]] = params match
+              case Some(JArray(JString("events") :: Nil)) | Some(JArray(JString("events") :: JNull :: Nil)) =>
+                Right(None)
+              case Some(JArray(JString("events") :: (o: JObject) :: Nil)) =>
+                o \ "fromSeq" match
+                  case JNothing | JNull => Right(None)
+                  case v =>
+                    PoolJsonMethodsImplicits
+                      .seqOf(v)
+                      .map(Some(_))
+                      .toRight("fromSeq: a decimal string within 0 and 9223372036854775807")
+              case _ => Left("pool_subscribe takes [\"events\", { fromSeq? }]")
+            (outbox, from) match
+              case (_, Left(why))   => sendResponse(errorResponse(id, -32602, s"Invalid params: $why"))
+              case (Left(error), _) => sendResponse(errorJson(id, error))
+              case (Right(_), Right(_)) if pool.open >= JsonRpcWsServer.MaxPoolSubscriptions =>
+                sendResponse(
+                  errorResponse(
+                    id,
+                    JsonRpcWsServer.LimitExceededCode,
+                    s"limit exceeded: at most ${JsonRpcWsServer.MaxPoolSubscriptions} pool subscriptions per connection"
+                  )
+                )
+              case (Right(o), Right(fromSeq)) =>
+                fromSeq.filter(o.isGap(_)) match
+                  case Some(_) => sendResponse(errorJson(id, PoolService.gap(o.oldestSeq)))
+                  case None =>
+                    val subscription = o.subscribe(fromSeq, buffer)
+                    val subId = pool.start(subscription)
+                    // the id is the stream's first element: no notification goes out before it, and it is never
+                    // dropped by the shared queue
+                    pool.run(
+                      subId,
+                      compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "result" -> JString(subId))))
+                    )
+
+          case "pool_unsubscribe" =>
+            params match
+              case Some(JArray(JString(subId) :: Nil)) =>
+                sendResponse(
+                  compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "result" -> JBool(pool.stop(subId)))))
+                )
+              case _ => sendResponse(errorResponse(id, -32602, "Invalid params: missing subscription id"))
+
           case "" =>
             sendResponse(errorResponse(id, -32600, "Invalid request"))
 
@@ -328,7 +412,118 @@ class JsonRpcWsServer(
                   sendResponse(Serialization.write(resp))
                 }
 
+  /** A connection's `pool_subscribe` streams (spec 031 S7). Each is a [[Subscription]] read into the connection's
+    * output through `hub`, so the socket's back-pressure reaches the subscription's own bounded buffer: a reader too
+    * slow for the events overflows it, and is then told `-32051 lagging` and disconnected (`contracts/events-v1.md`). A
+    * gap, or the node stopping, ends that subscription only, with its error.
+    */
+  final private class PoolStreams(
+      hub: Sink[String, org.apache.pekko.NotUsed],
+      queue: org.apache.pekko.stream.scaladsl.SourceQueueWithComplete[String]
+  ):
+    private val streams = new java.util.concurrent.ConcurrentHashMap[String, (Subscription, Option[UniqueKillSwitch])]()
+    private val ids = new java.util.concurrent.atomic.AtomicLong(0L)
+    @volatile private var closed = false
+    // the replay's store reads: off the stream's and the actors' threads
+    private val blocking: ExecutionContext = system.dispatchers.lookup("pekko.actor.default-blocking-io-dispatcher")
+
+    /** The streams this connection holds open. */
+    def open: Int = streams.size
+
+    def start(subscription: Subscription): String =
+      val subId = "0x" + java.lang.Long.toHexString(ids.incrementAndGet())
+      streams.put(subId, (subscription, None))
+      if closed then stop(subId): Unit
+      subId
+
+    /** Streams `subId`'s events, after `reply` (the answer to the `pool_subscribe` that made it). */
+    def run(subId: String, reply: String): Unit =
+      Option(streams.get(subId)).foreach { (subscription, _) =>
+        val switch = Source
+          .single(reply)
+          .concat(Source.unfoldAsync[Option[Subscription], String](Some(subscription)) {
+            case None => Future.successful(None)
+            case Some(s) =>
+              s.next()(using blocking).map {
+                case Right(event) => Some((Some(s), notification(subId, "result" -> parse(event.json))))
+                // ended by pool_unsubscribe: the stream ends, with no error, after what it already sent
+                case Left(_) if streams.remove(subId) == null => None
+                case Left(error) =>
+                  val note = notification(
+                    subId,
+                    "error" -> JsonRpcWsServer.errorObject(PoolService.errorOf(error, s.outboxHealthy))
+                  )
+                  // lagging: the connection closes once this, after every event before it, has gone out
+                  if error.isInstanceOf[OutboxError.Lagging] then closing.add(note): Unit
+                  Some((None, note))
+              }
+          })
+          .viaMat(KillSwitches.single)(Keep.right)
+          .to(hub)
+          .run()
+        // gone already: ended by its own error (the stream sends it and ends), or the connection closed between
+        // `start` and here (nothing can be sent: cut it)
+        if streams.replace(subId, (subscription, Some(switch))) == null && closed then
+          switch.shutdown()
+          subscription.cancel()
+      }
+
+    /** `pool_unsubscribe`: the subscription is cancelled, and its stream ends in order, after the elements already in
+      * it (its id among them, for a subscription stopped at once). Never the kill switch: it would drop them.
+      */
+    def stop(subId: String): Boolean =
+      Option(streams.remove(subId)).exists { (subscription, _) =>
+        subscription.cancel()
+        true
+      }
+
+    /** The connection ended: nothing more can be sent, so every stream is cut at once. */
+    def closeAll(): Unit =
+      closed = true
+      streams.keySet().asScala.toList.foreach { subId =>
+        Option(streams.remove(subId)).foreach { (subscription, switch) =>
+          switch.foreach(_.shutdown())
+          subscription.cancel()
+        }
+      }
+
+    // the lagging notifications, by identity: sent, they close the connection
+    private val closing = java.util.Collections.synchronizedSet(
+      java.util.Collections.newSetFromMap(new java.util.IdentityHashMap[String, java.lang.Boolean]())
+    )
+
+    /** Every message the connection sends passes here: a lagging notification, once out, completes the queue, which
+      * ends the output and so the connection (`-32051 lagging`: the reader is disconnected).
+      */
+    def sent(message: String): String =
+      if !closing.isEmpty && closing.remove(message) then queue.complete()
+      message
+
+    private def notification(subId: String, field: (String, JValue)): String =
+      compact(
+        render(
+          JObject(
+            "jsonrpc" -> JString("2.0"),
+            "method" -> JString("pool_subscription"),
+            "params" -> JObject("subscription" -> JString(subId), field)
+          )
+        )
+      )
+
 object JsonRpcWsServer:
+
+  /** The events a `pool_subscribe` stream holds for a reader behind it before it is `-32051 lagging`. */
+  val PoolSubscriptionBuffer: Int = 4096
+
+  /** The `pool_subscribe` streams one connection may hold (`contracts/pool-rpc.md`); one more is -32005. */
+  val MaxPoolSubscriptions: Int = 8
+  val LimitExceededCode: Int = -32005
+
+  /** A JSON-RPC error object, `data` where the error has one. */
+  def errorObject(error: JsonRpcError): JValue =
+    JObject(
+      List("code" -> JInt(error.code), "message" -> JString(error.message)) ++ error.data.map("data" -> _).toList
+    )
 
   trait JsonRpcWsServerConfig:
     val enabled: Boolean

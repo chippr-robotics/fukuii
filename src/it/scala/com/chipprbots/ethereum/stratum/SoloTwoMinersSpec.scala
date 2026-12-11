@@ -34,11 +34,13 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.consensus.pow.EthashUtils.EthashProofOfWork
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.jsonrpc.NewBlockImported
 import com.chipprbots.ethereum.jsonrpc.PoWPendingSource
 import com.chipprbots.ethereum.jsonrpc.SyncingProbe
+import com.chipprbots.ethereum.stratum.events.*
 import com.chipprbots.ethereum.stratum.job.*
 import com.chipprbots.ethereum.stratum.protocol.Dialect
 import com.chipprbots.ethereum.stratum.share.ShareValidator
@@ -158,6 +160,20 @@ class SoloTwoMinersSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike w
   private val abuse = new AbusePolicy(AbuseSettings(checkAfterShares = 4, invalidRatio = 0.3))
   private val stats = new WorkerStats(1.hour)
 
+  // S7: the sessions' events, into an outbox (in memory here) and its found-block tracker, as the node wires them
+  private val outbox = EventOutbox
+    .open(EphemDataSource(), "c0ffee", chain.blockchainConfig.chainId.value, OutboxSettings(1_000_000L, 7.days))
+    .fold(fail(_), identity)
+  private val tracker = new FoundBlockTracker(
+    (body, found) => outbox.appendDurable(body, found),
+    new FoundBlockTracker.Chain:
+      def canonicalHash(height: BigInt): Option[ByteString] =
+        chain.blockchainReader.getCanonicalHashByNumber(height).map(_.value)
+      def ommersOf(hash: ByteString) = Nil
+    ,
+    128
+  )
+
   private val deps = StratumConnection.Deps(
     Session.Settings(
       Set(Dialect.EthProxy),
@@ -169,10 +185,11 @@ class SoloTwoMinersSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike w
     ),
     2.minutes,
     jobs,
-    (job, nonce, mix, difficulty, dialect) => validator.submitWork(job, nonce, mix, difficulty, dialect.label),
+    (job, nonce, mix, difficulty, dialect) => validator.submitJudged(job, nonce, mix, difficulty, dialect.label),
     abuse = abuse,
     stats = stats,
-    nanoTime = () => nanoClock.get()
+    nanoTime = () => nanoClock.get(),
+    events = new OutboxEventSink(outbox, tracker, includeRemoteAddr = false)
   )
 
   /** One client connection from `remote`: lines in, lines out. */
@@ -314,4 +331,33 @@ class SoloTwoMinersSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike w
     byLogin(loginA).accepted shouldBe 1
     byLogin(loginB).accepted shouldBe 1
     byLogin(loginAbuser).invalid shouldBe 12
+
+    // the event stream (S7) told the same story: the sessions, the shares, one block.found per block imported with
+    // the hash import made canonical, and its status once the next block is on it
+    tracker.onHead(second.header.number.value)
+    def events: Vector[PoolEventBody] =
+      outbox
+        .read(1L, 1000)
+        .fold(e => fail(e.toString), _.events)
+        .map(e => PoolEventCodec.decode(e.json).fold(fail(_), _.body))
+    eventually {
+      events.collect { case f: PoolEventBody.BlockFound =>
+        (f.blockHash, f.height, f.login, f.coinbase)
+      } shouldBe Vector(
+        (first.hash.value, first.header.number.value, loginA, loginA),
+        (second.hash.value, second.header.number.value, loginB, loginB)
+      )
+      events.collect { case s: PoolEventBody.BlockStatus => (s.blockHash, s.status, s.depth) } shouldBe
+        Vector((first.hash.value, BlockState.Canonical, 1L))
+      events.collect { case o: PoolEventBody.SessionOpened => o.login } shouldBe
+        Vector(loginA, loginB, loginAbuser, loginAbuser)
+      events.collect { case a: PoolEventBody.ShareAccepted => (a.login, a.blockCandidate) } shouldBe
+        Vector((loginA, true), (loginB, true))
+      events.collect {
+        case r: PoolEventBody.ShareRejected if r.reason == RejectReason.Invalid => r.login
+      }.size shouldBe 12
+      events.collect { case c: PoolEventBody.SessionClosed => c.reason } shouldBe
+        Vector(CloseReason.Abuse, CloseReason.Abuse)
+    }
+    outbox.close()
   }

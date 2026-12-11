@@ -194,13 +194,14 @@ object JsonRpcBaseController:
     /** HTTP and WebSocket serve these namespaces until an operator sets `network.rpc.http.apis` / `network.rpc.ws.apis`
       * or `network.rpc.apis`: the standard chain namespaces and fukuii's own account-history method. `personal`,
       * `debug`, `admin` (which also carries the non-standard `net_` peer methods), `qa`, `txpool`, `trace`, `miner`,
-      * `test`, `testing` and `mcp` are opt-in, as in go-ethereum.
+      * `test`, `testing`, `mcp` and `pool` are opt-in, as in go-ethereum.
       */
     val DefaultHttpWsApis: Seq[String] = Seq("eth", "net", "web3", "fukuii")
 
     /** IPC serves every production namespace by default, as go-ethereum does: the socket is protected by file
       * permissions, not by the network. Left out: `qa` (qa_mineBlocks, a dev-network tool), `test` and `testing` (test
-      * mode and test harness tools), `mcp` (an opt-in feature), and `rpc`, which is always on.
+      * mode and test harness tools), `mcp` (an opt-in feature), `pool` (stratum's miners' addresses, spec 031), and
+      * `rpc`, which is always on.
       */
     val DefaultIpcApis: Seq[String] =
       Seq("eth", "net", "web3", "fukuii", "personal", "debug", "admin", "miner", "txpool", "trace")

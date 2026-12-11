@@ -55,6 +55,11 @@ object VerificationMode:
 /** A hashimoto of a job's seal hash and a nonce, and how it was computed. */
 final case class Verified(proof: EthashProofOfWork, mode: VerificationMode)
 
+/** What became of submitted work, and for a [[SubmitOutcome.Block]], the sealed header handed to import (spec 031 S7:
+  * the `block.found` event's hash, nonce and mix hash; ES1 sends no mix digest, so only the validator knows it).
+  */
+final case class Judgement(outcome: SubmitOutcome, block: Option[BlockHeader] = None)
+
 /** Where share outcomes and verification times go: the stratum metrics, or a test's own record. */
 trait ShareRecorder:
   /** A submit judged `outcome`, on a job sent at share difficulty `credited`. */
@@ -167,36 +172,46 @@ final class ShareValidator(
       mixDigest: Option[ByteString],
       shareDifficulty: BigInt,
       dialect: String
-  ): Future[SubmitOutcome] =
+  ): Future[SubmitOutcome] = submitJudged(job, nonce, mixDigest, shareDifficulty, dialect).map(_.outcome)
+
+  /** [[submitWork]], with the sealed header of a block handed to import (S7: the `block.found` event). */
+  def submitJudged(
+      job: Job,
+      nonce: ByteString,
+      mixDigest: Option[ByteString],
+      shareDifficulty: BigInt,
+      dialect: String
+  ): Future[Judgement] =
     lookup(job.id)
       .flatMap {
         case JobManager.Found(_) =>
           mark(job, nonce) match
-            case Some(refused) => Future.successful(refused)
+            case Some(refused) => Future.successful(Judgement(refused))
             case None          => verify(job, nonce, mixDigest, shareDifficulty)
         case _ =>
           // its marks stay until the height prune: another live job id may share its seal hash
-          Future.successful(SubmitOutcome.Stale)
+          Future.successful(Judgement(SubmitOutcome.Stale))
       }
-      .map { outcome =>
-        recorder.share(outcome, dialect, shareDifficulty)
-        outcome
+      .map { judgement =>
+        recorder.share(judgement.outcome, dialect, shareDifficulty)
+        judgement
       }
 
   /** The jobs whose nonces are held, for tests. */
   private[share] def heldJobs: Int = seen.size
 
   private def verify(job: Job, nonce: ByteString, mixDigest: Option[ByteString], shareDifficulty: BigInt) =
-    val promise = Promise[SubmitOutcome]()
+    val promise = Promise[Judgement]()
     try
       verification.execute { () =>
         try
-          val outcome = judge(job, nonce, mixDigest, shareDifficulty)
+          val judgement = judge(job, nonce, mixDigest, shareDifficulty)
+          val outcome = judgement.outcome
           // only work that was accepted keeps its mark: junk sent under another's login cannot fill the job's
           // bounded set and have the real miner answered busy (a repeat of junk is judged again, and counts toward
           // the session's invalid-share-limit)
           if outcome == SubmitOutcome.Invalid || outcome == SubmitOutcome.LowDifficulty then unmark(job, nonce)
-          promise.success(outcome)
+          promise.success(judgement)
         catch
           case fault: Throwable =>
             // a check that failed (a cache that could not be built) did not judge the nonce: the miner may send it
@@ -212,7 +227,7 @@ final class ShareValidator(
     catch
       case _: RejectedExecutionException =>
         unmark(job, nonce)
-        promise.success(SubmitOutcome.Busy)
+        promise.success(Judgement(SubmitOutcome.Busy))
     promise.future
 
   private def judge(
@@ -220,7 +235,7 @@ final class ShareValidator(
       nonce: ByteString,
       mixDigest: Option[ByteString],
       shareDifficulty: BigInt
-  ): SubmitOutcome =
+  ): Judgement =
     val started = System.nanoTime()
     val verified = pow(job, nonce)
     recorder.verified(verified.mode, System.nanoTime() - started)
@@ -230,9 +245,9 @@ final class ShareValidator(
     val shareTarget = Difficulty.target(shareDifficulty)
     // a dialect that sends no mix digest (ES1) has none to compare: the recomputed one seals the block below, and such a
     // block reaches import only through sealCheck, the import's own header check, which recomputes the mix again
-    if mixDigest.exists(_ != verified.proof.mixHash) then SubmitOutcome.Invalid
-    else if result > shareTarget.max(networkTarget) then SubmitOutcome.LowDifficulty
-    else if result > networkTarget then SubmitOutcome.Share
+    if mixDigest.exists(_ != verified.proof.mixHash) then Judgement(SubmitOutcome.Invalid)
+    else if result > shareTarget.max(networkTarget) then Judgement(SubmitOutcome.LowDifficulty)
+    else if result > networkTarget then Judgement(SubmitOutcome.Share)
     else
       val header = job.template.block.header.copy(nonce = nonce, mixHash = BlockHash(verified.proof.mixHash))
       sealCheck(header) match
@@ -243,7 +258,7 @@ final class ShareValidator(
             ByteStringUtils.hash2string(job.sealHash),
             error
           )
-          SubmitOutcome.Invalid
+          Judgement(SubmitOutcome.Invalid)
         case Right(()) =>
           val claimed = if isKnown(header.hash) then None else claim(job)
           if claimed.isEmpty then
@@ -253,7 +268,7 @@ final class ShareValidator(
               job.coinbase,
               ByteStringUtils.hash2string(job.sealHash)
             )
-            SubmitOutcome.Sibling
+            Judgement(SubmitOutcome.Sibling)
           else
             log.info(
               "Stratum block {} found for {} (sealhash {}): handed to import",
@@ -267,7 +282,8 @@ final class ShareValidator(
                 // not handed over: the parent is free again, so the next winning nonce is not taken for a sibling
                 claimed.foreach(own => taken.remove(job.parentHash, own))
                 throw fault
-            SubmitOutcome.Block
+            // the event is the caller's, once this returns: nothing here may fail a block already handed over
+            Judgement(SubmitOutcome.Block, Some(header))
 
   // the first verified block on a parent takes it; a later one only once the safety valve re-arms the parent: the
   // first was handed over `siblingRearm` ago, and the chain has not moved past the parent since

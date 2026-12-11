@@ -96,9 +96,12 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
       measure: Int = 0,
       supersededJobs: Int = SupersededJobs,
       best: Option[Block] = None,
-      failStart: Boolean = false
+      failStart: Boolean = false,
+      syncing: Boolean = false
   ):
+    // set before the actor is spawned: with `best`, the actor reads the source as it starts
     val source = new CountingSource
+    source.syncing = syncing
     // the node's best block, as the store has it
     val bestBlock = new AtomicReference[Option[Block]](best)
     // the next read of the pool coinbase throws: the actor fails
@@ -503,8 +506,9 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
   }
 
   it should "not follow the best block at each tick while the node syncs" taggedAs UnitTest in {
-    val setup = new Setup(best = Some(head(100)))
-    setup.source.syncing = true
+    // syncing from the spawn: the actor reads the best block's inputs as it starts, so a flag set after the spawn races
+    // that read, and a test thread descheduled for the read's length lost it (B-799)
+    val setup = new Setup(best = Some(head(100)), syncing = true)
     val pool = setup.watcher(Pool)
     pool.awaitAssert(setup.measurement.deferred shouldBe 1L)
     setup.bestBlock.set(Some(head(101)))

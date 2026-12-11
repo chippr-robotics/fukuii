@@ -166,6 +166,7 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
       "max-connections = 65537" -> "max-connections (65537) must not exceed 65536, the extranonces of extranonce-bytes = 2",
       "max-connections-per-ip = 0" -> "max-connections-per-ip must be at least 1",
       "max-line-bytes = 100" -> "max-line-bytes must be within 256 and",
+      "events.subscription-buffer = 15" -> "events.subscription-buffer must be within 16 and 1000000",
       "idle-timeout = 10ms" -> "idle-timeout must be within 1s and 1h",
       "solo.max-coinbases = -1" -> "solo.max-coinbases must be within 0 and",
       "abuse.malformed-limit = 0" -> "abuse.malformed-limit must be within 1 and",

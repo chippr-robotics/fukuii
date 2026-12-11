@@ -52,7 +52,8 @@ object TlsStartupCheck:
       "admin",
       "txpool",
       "trace",
-      "subscribe"
+      "subscribe",
+      "pool"
     )
 
   /** @param config

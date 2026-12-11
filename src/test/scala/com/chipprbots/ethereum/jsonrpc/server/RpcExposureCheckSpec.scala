@@ -62,7 +62,8 @@ class RpcExposureCheckSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     RPCTest
   ) in {
-    RpcExposureCheck.SensitiveNamespaces shouldBe Seq("personal", "debug", "admin", "qa", "miner", "test", "testing")
+    RpcExposureCheck.SensitiveNamespaces shouldBe
+      Seq("personal", "debug", "admin", "qa", "miner", "test", "testing", "pool")
     val warnings = RpcExposureCheck.warnings(Seq(http("0.0.0.0", ChainApis ++ Seq("testing", "test"))))
     warnings should have size 1
     warnings.head should include("test, testing")

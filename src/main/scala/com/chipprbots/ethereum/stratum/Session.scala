@@ -92,7 +92,7 @@ final class Session(
   // a login whose answer waits for its first job
   private var pendingLogin: Option[JValue] = None
   // a submit whose answer waits for its judgement: its job's key, and the difficulty the job was sent with
-  private var pendingSubmit: Option[(ByteString, BigInt)] = None
+  private var pendingSubmit: Option[(ByteString, BigInt, Job)] = None
   // per kept job (by its key: the seal hash for EthProxy, the job id for ES1): this session's submits that hold a mark
   // in the validator's shared set, accepted or waiting (forge's S4 review: a session cannot fill a job's set alone)
   private val marked = mutable.Map.empty[ByteString, Int]
@@ -292,10 +292,11 @@ final class Session(
   def onSubmitted(id: JValue, outcome: Either[Throwable, SubmitOutcome]): Vector[Effect] =
     val pending = pendingSubmit
     val credited = pending.map(_._2)
+    val job = pending.map(_._3)
     pendingSubmit = None
     // only an accepted share keeps its mark in the validator
     if !outcome.exists(_.accepted) then
-      pending.foreach((sealHash, _) => marked.get(sealHash).foreach(n => marked.update(sealHash, (n - 1).max(0))))
+      pending.foreach((sealHash, _, _) => marked.get(sealHash).foreach(n => marked.update(sealHash, (n - 1).max(0))))
     if isClosed then Vector.empty
     else
       outcome match
@@ -309,7 +310,7 @@ final class Session(
           credited.foreach(vardiff.onShare)
         case _ => ()
       val scored =
-        outcome.toOption.map(o => Scored(o, credited.getOrElse(BigInt(0)), counted = !graced(o))).toVector
+        outcome.toOption.map(o => Scored(o, credited.getOrElse(BigInt(0)), counted = !graced(o), job = job)).toVector
       val reply = outcome match
         case Right(SubmitOutcome.Block | SubmitOutcome.Sibling | SubmitOutcome.Share) => resultLine(id, JBool(true))
         case Right(SubmitOutcome.Stale)         => errorLine(id, StratumError.Stale)
@@ -433,12 +434,12 @@ final class Session(
           Scored(SubmitOutcome.Stale, BigInt(0), counted = !graced(SubmitOutcome.Stale)),
           Reply(errorLine(id, StratumError.Stale))
         )
-      case Some((_, None)) =>
+      case Some((sent, None)) =>
         // a full nonce whose prefix is not the extranonce this job was sent with: malformed, never verified, and not
         // counted against the job's share cap
-        Vector(Judged(SubmitOutcome.Malformed), Scored(SubmitOutcome.Malformed, BigInt(0))) ++
+        Vector(Judged(SubmitOutcome.Malformed), Scored(SubmitOutcome.Malformed, BigInt(0), job = Some(sent.job))) ++
           malformedRequest(id, "The full nonce must start with the job's extranonce")
-      case Some((_, Some(_))) if marked.getOrElse(key, 0) >= settings.maxSharesPerJob || throttledTooSoon() =>
+      case Some((sent, Some(_))) if marked.getOrElse(key, 0) >= settings.maxSharesPerJob || throttledTooSoon() =>
         // the session's share of the job's bounded nonce set is used up, or it is throttled and submits faster than
         // its cap: busy, never verified. The throttle's own busy is not the server's capacity, so the abuse policy does
         // not count it toward busy-limit; where the job's nonce cap and the throttle both apply, it is the nonce cap's
@@ -446,12 +447,12 @@ final class Session(
         val throttleOnly = marked.getOrElse(key, 0) < settings.maxSharesPerJob
         Vector(
           Judged(SubmitOutcome.Busy),
-          Scored(SubmitOutcome.Busy, BigInt(0), counted = !throttleOnly),
+          Scored(SubmitOutcome.Busy, BigInt(0), counted = !throttleOnly, job = Some(sent.job)),
           Reply(errorLine(id, StratumError.Busy))
         )
       case Some((sent, Some(nonce))) =>
         if throttledNow then lastVerifiedAt = Some(nanoTime())
-        pendingSubmit = Some(key -> sent.shareDifficulty)
+        pendingSubmit = Some((key, sent.shareDifficulty, sent.job))
         marked.update(key, marked.getOrElse(key, 0) + 1)
         Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareDifficulty))
 
@@ -706,9 +707,10 @@ object Session:
   /** Every judged submit, by the session or the validator, with the difficulty it is credited at (0 where it is not
     * accepted): for the worker statistics and the abuse policy (S6). `counted`: whether the abuse policy counts it; not
     * a busy answer of the throttle's own rate cap (it would throttle the throttled), nor a stale submit within
-    * `staleGrace` of a new head.
+    * `staleGrace` of a new head. `job`: the kept job it was for, where it named one (the `share.*` events, S7).
     */
-  final case class Scored(outcome: SubmitOutcome, difficulty: BigInt, counted: Boolean = true) extends Effect
+  final case class Scored(outcome: SubmitOutcome, difficulty: BigInt, counted: Boolean = true, job: Option[Job] = None)
+      extends Effect
 
   /** What the abuse policy scores across connections (S6). */
   enum AbuseSignal:
