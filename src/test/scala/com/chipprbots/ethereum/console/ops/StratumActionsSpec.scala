@@ -100,6 +100,8 @@ class StratumActionsSpec extends AnyFlatSpec with Matchers:
     f.preview(act("stratum ban 192.0.2.1 1h")).figures shouldBe Vector("0 sessions open would close")
     f.preview(act("stratum ban 2001:db8::1 1h")).figures shouldBe Vector("2 sessions open would close")
     f.preview(act("stratum ban 2001:db8:0:1::9 1h")).figures shouldBe Vector("1 session open would close")
+    // an IPv4-mapped IPv6 address is the IPv4 address
+    f.preview(act("stratum ban ::ffff:192.0.2.10 1h")).figures shouldBe Vector("1 session open would close")
     f.preview(act(s"stratum ban $Login 1h")).figures shouldBe Vector("1 session open would close")
   }
 

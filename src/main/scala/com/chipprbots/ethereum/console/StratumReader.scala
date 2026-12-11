@@ -20,10 +20,12 @@ import com.chipprbots.ethereum.stratum.StratumPool
   * [[StratumPool]] the `pool` namespace reads and the in-process figures of [[StratumMetrics]]. It calls no RPC and
   * changes nothing.
   *
-  * Each poll reads the counters, which are atomic or volatile reads. The lists that copy a table under a lock the
-  * sessions or the found-block tracker take (the workers, the sessions open, the bans, the found blocks) are read only
-  * while `want` says the Mining view is on screen, and at most once a second however often the probe polls; one
-  * worker's minutes, only while its detail is open, under the same gate. Off the view, nothing of them is kept.
+  * Each poll reads the counters, which are atomic or volatile reads. What copies a table under a lock the sessions, the
+  * abuse policy or the found-block tracker take (the workers, the sessions open, the bans and their counts, the found
+  * blocks) is read only while `want` says the Mining view is on screen, and about once a second (one probe period late
+  * at most) however often the probe polls; at once when the view opens, or a worker's detail opens or closes. One
+  * worker's minutes are read only while its detail is open, on their own once-a-second gate: moving to another worker
+  * reads its minutes alone. A clock that stepped back expires both. Off the view, nothing of them is kept.
   *
   * It keeps a point of the counters every five seconds for ten minutes (the share chart, the windowed alerts) and a
   * snapshot of each latency histogram as often, whose difference over the window gives the percentiles. A found block
@@ -40,7 +42,9 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
   private var latencies: Vector[(Instant, Latencies)] = Vector.empty
   private var orphanedSeen: Option[Long] = None
   private var orphans: Vector[StratumOrphan] = Vector.empty
-  private var lists: Option[(Instant, StratumWant, Lists)] = None
+  // when read, and whether for a worker's detail (its opening or closing reads them again)
+  private var lists: Option[(Instant, Boolean, Lists)] = None
+  private var minutes: Option[(Instant, (String, String), Option[(String, Vector[BigInt])])] = None
 
   def apply(): Option[StratumSample] =
     val now = clock.instant()
@@ -66,10 +70,17 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
         lists = None
         None
       case _ =>
-        // read again after a second, or at once when what is wanted changed (a worker's detail opened or closed)
-        if lists.forall((at, was, _) => was != wanted || Duration.between(at, now).compareTo(ListEvery) >= 0) then
-          lists = Some((now, wanted, readLists(wanted)))
+        val detail = wanted.isInstanceOf[StratumWant.Worker]
+        if lists.forall((at, was, _) => was != detail || expired(at, now)) then lists = Some((now, detail, readLists()))
         lists.map(_._3)
+    val workerMinutes = wanted match
+      case StratumWant.Worker(login, worker) =>
+        if minutes.forall((at, key, _) => key != (login, worker) || expired(at, now)) then
+          minutes = Some((now, (login, worker), readMinutes(login, worker)))
+        minutes.flatMap(_._3)
+      case _ =>
+        minutes = None
+        None
     val (outbox, state) = pool.eventsSnapshot
     val up = StratumMetrics.listenersUp
     val (used, max) = StratumMetrics.soloCoinbasesNow
@@ -114,7 +125,7 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
         listsRead = listed.isDefined,
         orphans = orphans,
         bans = listed.fold(Vector.empty[StratumBanRow])(_.bans),
-        banCounts = (pool.abuse.banCount("ip"), pool.abuse.banCount("login")),
+        banCounts = listed.fold((0, 0))(_.banCounts),
         abuseActions = AbuseAction.values.toSeq
           .map(a => a.label -> StratumMetrics.abuseActionCount(a).toLong)
           .toMap,
@@ -133,7 +144,7 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
             )
           )
         ).filter(_ => config.events.enabled),
-        workerMinutes = listed.flatMap(_.minutes)
+        workerMinutes = workerMinutes
       )
     )
 
@@ -143,16 +154,17 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
   private def observeOrphans(now: Instant): Unit =
     pool.tracker.foreach { tracker =>
       val (count, last) = tracker.orphaned
-      orphanedSeen.filter(count > _).foreach { _ =>
+      // several between two polls are one entry: how many, and the last block turned
+      orphanedSeen.filter(count > _).foreach { seen =>
         last.foreach((height, hash) =>
-          orphans :+= StratumOrphan(height.toLong, "0x" + Hex.toHexString(hash.toArray), now)
+          orphans :+= StratumOrphan(height.toLong, "0x" + Hex.toHexString(hash.toArray), now, (count - seen).toInt)
         )
       }
       orphanedSeen = Some(count)
     }
     orphans = orphans.filter(o => Duration.between(o.at, now).compareTo(StratumSample.Window) <= 0)
 
-  private def readLists(wanted: StratumWant): Lists =
+  private def readLists(): Lists =
     val all = pool.stats.snapshot
     val workers = all
       .sortBy(w => (-w.hashrateEstimate, w.login.toString, w.worker))
@@ -193,15 +205,15 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
         .take(StratumSample.MaxFound)
         .toVector
     )
-    val minutes = wanted match
-      case StratumWant.Worker(login, worker) =>
-        Try(Address(login)).toOption match
-          case Some(address) => Some(StratumWorkerRow.key(login, worker) -> pool.stats.minutes(address, worker))
-          case None =>
-            log.debug(s"Stratum worker detail: '$login' is not an address; its minutes are not read")
-            None
-      case _ => None
-    Lists(workers, all.size, sessions, bans.toVector, found, minutes)
+    val banCounts = (pool.abuse.banCount("ip"), pool.abuse.banCount("login"))
+    Lists(workers, all.size, sessions, bans.toVector, found, banCounts)
+
+  private def readMinutes(login: String, worker: String): Option[(String, Vector[BigInt])] =
+    Try(Address(login)).toOption match
+      case Some(address) => Some(StratumWorkerRow.key(login, worker) -> pool.stats.minutes(address, worker))
+      case None =>
+        log.debug(s"Stratum worker detail: '$login' is not an address; its minutes are not read")
+        None
 
 object StratumReader:
 
@@ -220,8 +232,12 @@ object StratumReader:
       sessions: Vector[StratumSessionRow],
       bans: Vector[StratumBanRow],
       found: Vector[StratumFoundRow],
-      minutes: Option[(String, Vector[BigInt])]
+      banCounts: (Int, Int)
   )
+
+  /** A copy read at `at` is read again from `at + ListEvery`, or at once if the clock is now before `at`. */
+  private[console] def expired(at: Instant, now: Instant): Boolean =
+    now.isBefore(at) || !now.isBefore(at.plus(ListEvery))
 
   private def foundRow(b: FoundBlock): StratumFoundRow =
     StratumFoundRow(

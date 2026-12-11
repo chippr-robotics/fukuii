@@ -49,12 +49,12 @@ are never dropped for room; a ban by the policy never replaces or shortens one, 
 policy's ban of the same key. An operator's ban applies to a whitelisted address too; the abuse policy bans only IP
 addresses, never a login (S6).
 
-`sessionId` is a session's id as `session.*` events carry it: 32 lowercase hex digits; anything else is `-32602`. A
-kick closes the session after its queued replies are written, and its `session.closed` says `abuse`; the miner may
-connect again at once (a ban keeps it out). A drain refuses new connections (counted
-`stratum_connections_total{outcome="refused_drain"}`, and no strike against the address) and leaves the sessions open to finish: for a planned restart
-behind a failover pair. It is held in memory: a restart, or `admin_stratumResume`, accepts connections again. `pool_status`' `draining`
-(a boolean, added in S8) is true while it is drained. The TUI's
+`sessionId` is a session's id as `session.*` events carry it: 32 lowercase hex digits; anything else is `-32602`. A kick
+closes the session after its queued replies are written, and its `session.closed` says `abuse`; the miner may connect
+again at once (a ban keeps it out). A drain refuses new connections (counted
+`stratum_connections_total{outcome="refused_drain"}`, and no strike against the address) and leaves the sessions open to
+finish: for a planned restart behind a failover pair. It is held in memory: a restart, or `admin_stratumResume`, accepts
+connections again. `pool_status`' `draining` (a boolean, added in S8) is true while it is drained. The TUI's
 `stratum ban|unban|kick|drain|resume` (S8) call these same functions in process.
 
 Errors:

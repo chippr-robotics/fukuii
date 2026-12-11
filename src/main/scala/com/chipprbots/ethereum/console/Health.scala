@@ -408,14 +408,23 @@ object Health:
         )
       )
       val orphaned = s.orphans.filter(o => Duration.between(o.at, state.now).compareTo(window) <= 0)
+      // an entry is the orphans seen at one poll: how many, and the last of them
+      val orphanCount = orphaned.map(_.count).sum
+      def orphanedText(o: StratumOrphan): String =
+        if orphanCount == 1 then s"block ${o.height} orphaned"
+        else s"$orphanCount found blocks orphaned, the last ${o.height},"
       val orphans = HealthCheck(
         Subsystem.Mining,
         "stratum found blocks",
-        orphaned.headOption.fold("none orphaned in 10 min")(o => s"block ${o.height} orphaned"),
+        orphaned.lastOption.fold("none orphaned in 10 min")(o => orphanedText(o).stripSuffix(",")),
         "warn for 10 min after a found block is orphaned",
         headroom = Some(if orphaned.isEmpty then 1.0 else 0.0),
-        alert = orphaned.headOption.map(o =>
-          Alert(Severity.Warn, s"found block ${o.height} orphaned ${short(Duration.between(o.at, state.now))} ago")
+        alert = orphaned.lastOption.map(o =>
+          Alert(
+            Severity.Warn,
+            (if orphanCount == 1 then s"found ${orphanedText(o)}" else orphanedText(o)) +
+              s" ${short(Duration.between(o.at, state.now))} ago"
+          )
         )
       )
       val (gaps, lagging) = s.eventTrouble

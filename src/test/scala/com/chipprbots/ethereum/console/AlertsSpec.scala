@@ -257,6 +257,15 @@ class AlertsSpec extends AnyFlatSpec with Matchers:
     texts(orphan(601)) shouldBe empty
   }
 
+  it should "say how many, and the last, when several were orphaned" taggedAs (UnitTest) in {
+    val s = stratum(
+      _.copy(orphans =
+        Vector(StratumOrphan(100L, "0x01", t0.minusSeconds(300)), StratumOrphan(102L, "0x02", t0.minusSeconds(60), 2))
+      )
+    )
+    texts(s) shouldBe Seq("3 found blocks orphaned, the last 102, 1m 0s ago")
+  }
+
   "A stratum gap read or a lagging subscriber" should "warn over ten minutes" taggedAs (UnitTest) in {
     val points = Vector(
       StratumPoint(t0.minusSeconds(600), Map.empty, 0.0, 0L, 0L),

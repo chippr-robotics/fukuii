@@ -126,9 +126,46 @@ class StratumReaderSpec extends AnyFlatSpec with Matchers:
     val s = f.reader().get
     s.workerMinutes.map(_._1) shouldBe Some(s"$Login/rig1")
     s.workerMinutes.map(_._2.last) shouldBe Some(BigInt(4_000_000_000L))
+    // half a second on, the same worker: the copy, though another share was credited
+    f.stats.judged(f.rig, SubmitOutcome.Share, BigInt(1_000_000_000L))
+    f.clock.advanceMillis(500)
+    f.reader().get.workerMinutes.map(_._2.last) shouldBe Some(BigInt(4_000_000_000L))
+    // a second on: read again
+    f.clock.advanceMillis(500)
+    f.reader().get.workerMinutes.map(_._2.last) shouldBe Some(BigInt(5_000_000_000L))
     // a login that is no address reads no minutes
     f.want = StratumWant.Worker("not-an-address", "rig1")
     f.reader().get.workerMinutes shouldBe None
+  }
+
+  it should "read only the minutes, not the lists, when the detail moves to another worker" taggedAs UnitTest in {
+    val f = new Fixture()
+    val rig2 = f.stats.opened(miner, "rig2").get
+    f.stats.judged(rig2, SubmitOutcome.Share, BigInt(2_000_000_000L))
+    f.want = StratumWant.Worker(Login, "rig1")
+    f.reader().get.workerCount shouldBe 2
+    f.stats.opened(miner, "rig3")
+    f.clock.advanceMillis(200)
+    f.want = StratumWant.Worker(Login, "rig2")
+    val s = f.reader().get
+    s.workerMinutes.map(_._1) shouldBe Some(s"$Login/rig2")
+    s.workerMinutes.map(_._2.last) shouldBe Some(BigInt(2_000_000_000L))
+    s.workerCount shouldBe 2 // the lists' copy of 200 ms ago
+    // closing the detail reads the lists at once
+    f.want = StratumWant.Lists
+    f.reader().get.workerCount shouldBe 3
+  }
+
+  it should "read the lists again when the clock stepped back" taggedAs UnitTest in {
+    val f = new Fixture()
+    f.want = StratumWant.Lists
+    f.reader().get.workerCount shouldBe 1
+    f.stats.opened(miner, "rig2")
+    f.clock.advanceMillis(-2_000)
+    f.reader().get.workerCount shouldBe 2
+    StratumReader.expired(Instant.EPOCH, Instant.EPOCH.plusMillis(999)) shouldBe false
+    StratumReader.expired(Instant.EPOCH, Instant.EPOCH.plusMillis(1_000)) shouldBe true
+    StratumReader.expired(Instant.EPOCH, Instant.EPOCH.minusMillis(1)) shouldBe true
   }
 
   it should "raise an orphan seen while it watched, for ten minutes, and none from before its first poll" taggedAs UnitTest in {
@@ -144,7 +181,14 @@ class StratumReaderSpec extends AnyFlatSpec with Matchers:
     f.canonical(BigInt(200)) = hash(8)
     f.tracker.onHead(BigInt(201))
     val s = f.reader().get
-    s.orphans.map(_.height) shouldBe Vector(200L)
+    s.orphans.map(o => (o.height, o.count)) shouldBe Vector((200L, 1))
+    // two between polls: one entry, the last block, and how many
+    f.found(300, 3)
+    f.found(301, 4)
+    f.canonical(BigInt(300)) = hash(7)
+    f.canonical(BigInt(301)) = hash(6)
+    f.tracker.onHead(BigInt(302))
+    f.reader().get.orphans.map(o => (o.height, o.count)) shouldBe Vector((200L, 1), (301L, 2))
     f.clock.advance(601)
     f.reader().get.orphans shouldBe empty
   }

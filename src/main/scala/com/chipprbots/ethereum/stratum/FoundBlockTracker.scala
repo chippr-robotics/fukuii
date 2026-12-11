@@ -81,7 +81,8 @@ final class FoundBlockTracker(
   )
   restored.foreach(b => blocks.update(b.height -> b.blockHash, b))
 
-  // Read without the lock (the gauge at each scrape, the TUI at each poll): written under it, by found and onHead.
+  // Read without the lock (the gauge at each scrape, the TUI at each poll): written under it, by found and onHead, in a
+  // finally, so they mirror `blocks` even when an append or a read of the chain throws.
   @volatile private var counts: Map[String, Int] = countFollowing()
   @volatile private var orphanings: (Long, Option[(BigInt, ByteString)]) = (0L, None)
   @volatile private var newestFound: Option[FoundBlock] = blocks.valuesIterator.maxByOption(_.foundAt)
@@ -94,14 +95,20 @@ final class FoundBlockTracker(
     val block =
       FoundBlock(event.blockHash, event.height, event.sessionId, event.login, event.worker, foundAt, None, 0L, false)
     blocks.update(block.height -> block.blockHash, block)
-    val appended = append(event, Seq(put(block)) ++ evictions())
-    counts = countFollowing()
-    newestFound = Some(block)
-    appended
+    try append(event, Seq(put(block)) ++ evictions())
+    finally
+      counts = countFollowing()
+      // the newest by foundAt, as at the start: a block handed in late does not displace a later one
+      newestFound = (newestFound.toSeq :+ block).maxByOption(_.foundAt)
   }
 
   /** The chain's head is now `head`. */
   def onHead(head: BigInt): Unit = synchronized {
+    try judgeAll(head)
+    finally counts = countFollowing()
+  }
+
+  private def judgeAll(head: BigInt): Unit =
     blocks.values.filter(!_.settled).toVector.foreach { block =>
       val depth = head - block.height
       checkpoints.filter(c => c <= depth && c > block.depth).lastOption.foreach { checkpoint =>
@@ -125,8 +132,6 @@ final class FoundBlockTracker(
         }(using ExecutionContext.parasitic)
       }
     }
-    counts = countFollowing()
-  }
 
   /** `pool_foundBlocks`: from `fromHeight` up, at most `limit`, lowest first. */
   def snapshot(fromHeight: Option[BigInt], limit: Int): Seq[FoundBlock] = synchronized {

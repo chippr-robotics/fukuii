@@ -90,7 +90,7 @@ final case class StratumOutboxRow(
 )
 
 /** A found block the probe saw turn `orphaned` while the dashboard watched. */
-final case class StratumOrphan(height: Long, hash: String, at: Instant)
+final case class StratumOrphan(height: Long, hash: String, at: Instant, count: Int = 1)
 
 /** The stratum service, as the probe read it (spec 031 S8): present only on an ETC node with stratum enabled, so its
   * presence is what puts the stratum rows, alerts and the Mining view's panels on screen. The lists (workers, sessions,
