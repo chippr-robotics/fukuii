@@ -45,7 +45,7 @@ A method answers only when its namespace is enabled for the transport the reques
 
 The value is a comma-separated string (`"eth,net,web3"`). The `rpc` namespace (`rpc_modules`, which lists what the
 transport serves) is always on. Namespaces that are **opt-in** on HTTP and WebSocket: `personal`, `debug`, `admin`,
-`miner`, `qa`, `txpool`, `trace`, `test`, `testing` and `mcp`. A method's namespace is the prefix of its name
+`miner`, `qa`, `txpool`, `trace`, `test`, `testing`, `mcp` and `pool` (stratum, spec 031; ETC proof-of-work only). A method's namespace is the prefix of its name
 (`miner_start` needs `miner`), except `eth_setEtherbase`, a deprecated alias of `miner_setEtherbase` that is served only
 where `miner` is enabled. `eth_mining`, `eth_hashrate`, `eth_coinbase`, `eth_getWork`, `eth_submitWork` and
 `eth_submitHashrate` are in `eth`. `net` serves only `net_version`, `net_listening` and `net_peerCount`: the
