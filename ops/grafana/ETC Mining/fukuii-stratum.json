@@ -670,7 +670,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Verify queue depth",
+      "title": "Verify queue depth vs capacity",
       "id": 17,
       "gridPos": {
         "h": 8,
@@ -686,10 +686,15 @@
         {
           "expr": "app_stratum_verify_queue{instance=~\"$instance\"}",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "depth {{instance}}"
+        },
+        {
+          "expr": "app_stratum_verify_queue_capacity{instance=~\"$instance\"}",
+          "refId": "B",
+          "legendFormat": "capacity {{instance}}"
         }
       ],
-      "description": "Checks waiting for a verification thread. The capacity is verification.queue (default 4096): a full queue answers busy (error 26).",
+      "description": "Checks waiting for a verification thread, against verification.queue (default 4096). A full queue answers busy (error 26).",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -823,8 +828,50 @@
     },
     {
       "type": "timeseries",
-      "title": "Blocks found per hour by result",
+      "title": "Found blocks followed, by status",
       "id": 21,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 53
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "max by (status) (app_stratum_found_block_status{instance=~\"$instance\"})",
+          "refId": "A",
+          "legendFormat": "{{status}}"
+        }
+      ],
+      "description": "Current counts of found blocks the tracker still follows: pending, canonical, uncle, orphaned. A block leaves the count when it settles at status-final-depth. No metric exposes an orphan or uncle rate over time: read pool_foundBlocks or the TUI Mining view.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          }
+        }
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Blocks found per hour by result",
+      "id": 22,
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -842,7 +889,7 @@
           "legendFormat": "{{result}}"
         }
       ],
-      "description": "submitted: handed to import. sibling: a second verified block on a parent already handed over (one block per parent). Found-block status (canonical, uncle, orphaned) is not exported as a metric: read pool_foundBlocks or the TUI Mining view.",
+      "description": "submitted: handed to import. sibling: a second verified block on a parent already handed over (one block per parent). The totals; status is in the panel beside.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -866,7 +913,7 @@
     {
       "type": "row",
       "title": "Abuse",
-      "id": 22,
+      "id": 23,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -879,7 +926,7 @@
     {
       "type": "timeseries",
       "title": "Bans by kind",
-      "id": 23,
+      "id": 24,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -919,7 +966,7 @@
     {
       "type": "timeseries",
       "title": "Abuse actions per minute by type",
-      "id": 24,
+      "id": 25,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -960,7 +1007,7 @@
     {
       "type": "timeseries",
       "title": "Connections refused by reason",
-      "id": 25,
+      "id": 26,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -978,7 +1025,7 @@
           "legendFormat": "{{outcome}}"
         }
       ],
-      "description": "refused_limit: max-connections or max-connections-per-ip. refused_ban: a banned address. refused_tls: a failed handshake.",
+      "description": "refused_limit: max-connections or max-connections-per-ip. refused_ban: a banned address. refused_tls: a failed handshake. refused_drain: the service is drained (admin_stratumDrain).",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -1002,7 +1049,7 @@
     {
       "type": "row",
       "title": "Event outbox",
-      "id": 26,
+      "id": 27,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -1015,7 +1062,7 @@
     {
       "type": "timeseries",
       "title": "Events held (next - oldest seq)",
-      "id": 27,
+      "id": 28,
       "gridPos": {
         "h": 8,
         "w": 6,
@@ -1056,7 +1103,7 @@
     {
       "type": "timeseries",
       "title": "Events written per second by type",
-      "id": 28,
+      "id": 29,
       "gridPos": {
         "h": 8,
         "w": 6,
@@ -1101,7 +1148,7 @@
     {
       "type": "timeseries",
       "title": "Group commit p99",
-      "id": 29,
+      "id": 30,
       "gridPos": {
         "h": 8,
         "w": 4,
@@ -1142,7 +1189,7 @@
     {
       "type": "timeseries",
       "title": "Subscribers",
-      "id": 30,
+      "id": 31,
       "gridPos": {
         "h": 8,
         "w": 4,
@@ -1182,7 +1229,7 @@
     {
       "type": "timeseries",
       "title": "Gap reads, drops and commit failures",
-      "id": 31,
+      "id": 32,
       "gridPos": {
         "h": 8,
         "w": 4,
@@ -1234,7 +1281,7 @@
     {
       "type": "row",
       "title": "Node impact",
-      "id": 32,
+      "id": 33,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -1247,7 +1294,7 @@
     {
       "type": "timeseries",
       "title": "Last import duration",
-      "id": 33,
+      "id": 34,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -1289,7 +1336,7 @@
     {
       "type": "timeseries",
       "title": "Head lag (best known - current)",
-      "id": 34,
+      "id": 35,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -1330,7 +1377,7 @@
     {
       "type": "timeseries",
       "title": "Share rate",
-      "id": 35,
+      "id": 36,
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -1371,7 +1418,7 @@
     {
       "type": "row",
       "title": "Per-login (collapsed)",
-      "id": 38,
+      "id": 39,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -1383,7 +1430,7 @@
         {
           "type": "timeseries",
           "title": "Hashrate by login (top 20)",
-          "id": 36,
+          "id": 37,
           "gridPos": {
             "h": 8,
             "w": 12,
@@ -1425,7 +1472,7 @@
         {
           "type": "timeseries",
           "title": "Stale % by login (top 20)",
-          "id": 37,
+          "id": 38,
           "gridPos": {
             "h": 8,
             "w": 12,
