@@ -1,8 +1,19 @@
 package com.chipprbots.ethereum.stratum.miners
 
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -17,11 +28,18 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   import FakeCgminer.*
 
   private val Login = "0x" + "0" * 35 + "c0ffe"
-  private val Fast = CgminerClient.Settings(connectTimeout = 1.second, callTimeout = 400.millis, maxReplyBytes = 4096)
 
-  private def withMiner[A](answer: Request => Answer)(body: (FakeCgminer, CgminerClient) => A): A =
+  /** What every test but the deadline's runs with: time enough on a loaded test host. */
+  private val Fast = CgminerClient.Settings(connectTimeout = 5.seconds, callTimeout = 10.seconds, maxReplyBytes = 4096)
+
+  /** The deadline's tests only: a miner that stalls or drips is given up on quickly. */
+  private val Stalling = Fast.copy(callTimeout = 400.millis)
+
+  private def withMiner[A](answer: Request => Answer, settings: CgminerClient.Settings = Fast)(
+      body: (FakeCgminer, CgminerClient) => A
+  ): A =
     val miner = new FakeCgminer(answer)
-    try body(miner, new CgminerClient("127.0.0.1", miner.port, Fast))
+    try body(miner, new CgminerClient("127.0.0.1", miner.port, settings))
     finally miner.close()
 
   private val asic: Request => Answer = r => Answer.Reply(recorded(r.command))
@@ -50,6 +68,22 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     (p.index, p.url, p.user, p.status, p.priority, p.stratumActive) shouldBe
       (0, "stratum+tcp://192.0.2.10:8008", s"$Login.rig1", "Dead", 0, true)
     CgPool.active(pools).map(_.index) shouldBe Some(0)
+  }
+
+  it should "take, of two pools with Stratum Active, the one of the best priority" taggedAs UnitTest in {
+    def pool(i: Int, priority: Int, active: Boolean, status: String = "Alive") =
+      CgPool(i, s"stratum+tcp://198.51.100.$i:4444", "u", status, priority, active, 0, 0, 0)
+    CgPool
+      .active(Seq(pool(0, 1, active = true), pool(1, 0, active = true), pool(2, 2, active = false)))
+      .map(
+        _.index
+      ) shouldBe Some(1)
+    // the same priority: the lower number
+    CgPool.active(Seq(pool(3, 0, active = true), pool(2, 0, active = true))).map(_.index) shouldBe Some(2)
+    // none active: the first Alive by priority
+    CgPool
+      .active(Seq(pool(0, 0, active = false, "Dead"), pool(1, 2, active = false), pool(2, 1, active = false)))
+      .map(_.index) shouldBe Some(2)
   }
 
   it should "read devs, a temperature of 0 as none reported" taggedAs UnitTest in withMiner(asic) { (_, c) =>
@@ -110,15 +144,25 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     c.version().isRight shouldBe true
   }
 
-  it should "give up at the deadline on a miner that never answers" taggedAs UnitTest in withMiner(_ => Answer.Stall) {
-    (_, c) =>
-      c.summary() shouldBe Left(CgminerFailure.TimedOut(Fast.callTimeout))
+  it should "give up at the deadline on a miner that never answers" taggedAs UnitTest in withMiner(
+    _ => Answer.Stall,
+    Stalling
+  ) { (_, c) =>
+    c.summary() shouldBe Left(CgminerFailure.TimedOut(Stalling.callTimeout))
   }
 
-  it should "give up at the deadline on a miner that answers a byte at a time" taggedAs UnitTest in withMiner(_ =>
-    Answer.Drip(recorded("summary"))
+  it should "give up at the deadline on a miner that answers a byte at a time" taggedAs UnitTest in withMiner(
+    _ => Answer.Drip(recorded("summary")),
+    Stalling
   ) { (_, c) =>
-    c.summary() shouldBe Left(CgminerFailure.TimedOut(Fast.callTimeout))
+    c.summary() shouldBe Left(CgminerFailure.TimedOut(Stalling.callTimeout))
+  }
+
+  it should "send nothing once the deadline its calls share has passed" taggedAs UnitTest in withMiner(asic) {
+    (miner, _) =>
+      val late = new CgminerClient("127.0.0.1", miner.port, Fast, until = Some(System.nanoTime() - 1L))
+      late.summary().left.toOption.get shouldBe a[CgminerFailure.NotSent]
+      miner.commands shouldBe empty
   }
 
   it should "stop reading a reply past the cap" taggedAs UnitTest in withMiner(_ =>
@@ -143,13 +187,23 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "refuse a reply nested deeper than it parses, without parsing it" taggedAs UnitTest in withMiner(_ =>
+    Answer.Reply("""{"STATUS":""" + "[" * 1000 + "]" * 1000 + "}")
+  ) { (_, c) =>
+    c.summary() shouldBe Left(CgminerFailure.Malformed(s"nested deeper than ${CgminerClient.MaxDepth}"))
+    // brackets inside a string are text, not nesting
+    CgminerClient.depth("""{"a":"[[[[{{{{\"[[["}""") shouldBe 1
+  }
+
   it should "say a miner that takes no connection is unreachable, and that nothing was sent" taggedAs UnitTest in {
-    val miner = new FakeCgminer(asic)
-    val port = miner.port
-    miner.close()
-    val result = new CgminerClient("127.0.0.1", port, Fast).summary()
-    result.left.toOption.get shouldBe a[CgminerFailure.Unreachable]
-    result.left.toOption.get.sent shouldBe false
+    // a port bound and not listening: refused, and no other listener can take it while the socket holds it
+    val holder = new Socket()
+    holder.bind(new InetSocketAddress(InetAddress.getLoopbackAddress, 0))
+    try
+      val result = new CgminerClient("127.0.0.1", holder.getLocalPort, Fast).summary()
+      result.left.toOption.get shouldBe a[CgminerFailure.Unreachable]
+      result.left.toOption.get.sent shouldBe false
+    finally holder.close()
   }
 
   // ---- writes ----------------------------------------------------------------------------------------------------
@@ -162,8 +216,8 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "never send a write again when its reply is lost" taggedAs UnitTest in {
-    for lost <- Seq(Answer.Stall, Answer.Close, Answer.Reply("not json")) do
-      withMiner(_ => lost) { (miner, c) =>
+    for lost <- Seq(Answer.Stall, Answer.Close, Answer.Reset, Answer.Reply("not json")) do
+      withMiner(_ => lost, Stalling) { (miner, c) =>
         val results = Seq(
           c.addPool("stratum+tcp://192.0.2.10:8008", "u", "p"),
           c.switchPool(0),
@@ -184,6 +238,19 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     miner.commands shouldBe Vector("restart")
   }
 
+  it should "take a restart whose connection is reset once the request is written as done" taggedAs UnitTest in
+    withMiner(_ => Answer.Reset) { (miner, c) =>
+      c.restart() shouldBe Right("restarting")
+      miner.commands shouldBe Vector("restart")
+    }
+
+  it should "send the request whole without closing its side, as cgminer reads it" taggedAs UnitTest in withMiner(
+    asic
+  ) { (miner, c) =>
+    c.version().isRight shouldBe true
+    miner.requests.map(_.raw) shouldBe Vector("""{"command":"version"}""")
+  }
+
   it should "keep a pool's password out of every message, even one the miner echoes" taggedAs UnitTest in {
     val secret = "hunter2-SECRET"
     withMiner(r => Answer.Reply(error(14, s"Invalid addpool parameter '${r.parameter.getOrElse("")}'"))) { (miner, c) =>
@@ -197,6 +264,26 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     }
     (MinerWrite.AddPool("u", "w", secret).toString should not).include(secret)
   }
+
+  it should "leave a message whole for a password too short to be a secret (point-here's x)" taggedAs UnitTest in
+    withMiner(r => Answer.Reply(success(55, s"Added pool 1: '${r.parameter.getOrElse("")}'"))) { (_, c) =>
+      c.addPool("stratum+tcp://192.0.2.10:8008", "0xabc.rig1", "x") shouldBe
+        Right("Added pool 1: 'stratum+tcp://192.0.2.10:8008,0xabc.rig1,x'")
+    }
+
+  it should "refuse a backslash in a pool's url, user or password before anything is sent" taggedAs UnitTest in
+    withMiner(asic) { (miner, c) =>
+      for (url, user, pass) <- Seq(
+          ("stratum+tcp://192.0.2.10:8008\\", "u", "p"),
+          ("stratum+tcp://192.0.2.10:8008", "u\\v", "p"),
+          ("stratum+tcp://192.0.2.10:8008", "u", "p\\")
+        )
+      do
+        val f = c.addPool(url, user, pass).left.toOption.get
+        f shouldBe a[CgminerFailure.NotSent]
+        f.message should include("backslash")
+      miner.commands shouldBe empty
+    }
 
   it should "refuse a comma in a pool's url, user or password before anything is sent" taggedAs UnitTest in withMiner(
     asic
@@ -232,7 +319,12 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       overrides: PartialFunction[Request, Answer] = PartialFunction.empty
   )(body: (FakeCgminer, ManagedMiners) => A): A =
     val miner = new FakeCgminer(pools.answer(overrides))
-    try body(miner, new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = write)), node, Fast))
+    try
+      val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = write)), node, Fast)
+      // a write needs a miner that answered its last poll; that poll is not what the tests check
+      m.pollOnce("rig1")
+      miner.forget()
+      body(miner, m)
     finally miner.close()
 
   /** The commands up to the poll that follows a write (it starts with summary). */
@@ -242,7 +334,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     UnitTest in {
       val pools = new Pools(Seq(Theirs -> TheirUser))
       managed(pools)() { (miner, m) =>
-        val said = m.pointHere("rig1", Ours, OurUser)
+        val said = m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser)
         said.isRight shouldBe true
         writes(miner) shouldBe Vector("pools", "addpool", "pools", "switchpool")
         miner.requests.find(_.command == "addpool").flatMap(_.parameter) shouldBe Some(s"$Ours,$OurUser,x")
@@ -260,7 +352,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
         pools.add(Ours, OurUser) // carried out, and the reply lost
         Answer.Close
     } { (miner, m) =>
-      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
       writes(miner) shouldBe Vector("pools", "addpool", "pools", "switchpool")
     }
   }
@@ -268,8 +360,8 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   it should "keep the record when switchpool fails, so restore removes the pool it added" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools) { case r if r.command == "switchpool" => Answer.Reply(error(45, "Access denied")) } { (miner, m) =>
-      val said = m.pointHere("rig1", Ours, OurUser)
-      said.left.toOption.get should include("restore removes it")
+      val said = m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser)
+      said.left.toOption.get should include("restore switches back")
       m.pointed("rig1").isDefined shouldBe true
       pools.active shouldBe 0
       val before = miner.commands.size
@@ -284,9 +376,9 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   it should "refuse a second point-here while one is recorded, sending nothing" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (miner, m) =>
-      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
       val before = miner.commands.size
-      m.pointHere("rig1", Ours, "0xother.rig1").left.toOption.get should include("restore first")
+      m.pointHere("rig1", Ours, "0xother.rig1", Theirs -> TheirUser).left.toOption.get should include("restore first")
       miner.commands.drop(before).filterNot(Set("summary", "version", "pools", "devs", "stats")) shouldBe empty
       m.pointed("rig1").map(_.beforeUrl) shouldBe Some(Theirs)
     }
@@ -295,16 +387,68 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   it should "refuse where the active pool is this node already" taggedAs UnitTest in {
     val pools = new Pools(Seq(Ours -> "0xsomeone.rig1"))
     managed(pools)() { (miner, m) =>
-      m.pointHere("rig1", Ours, OurUser).left.toOption.get should include("this node already")
+      m.pointHere("rig1", Ours, OurUser, Ours -> "0xsomeone.rig1").left.toOption.get should include("this node already")
       writes(miner) shouldBe Vector("pools")
       m.pointed("rig1") shouldBe None
     }
   }
 
+  it should "send nothing where the active pool is not the one confirmed" taggedAs UnitTest in {
+    val other = "stratum+tcp://198.51.100.8:4444" -> "0xdef.rig1"
+    val pools = new Pools(Seq(Theirs -> TheirUser, other))
+    managed(pools)() { (miner, m) =>
+      // the operator confirmed it works for Theirs; it moved to the other pool before the run
+      pools.switch(1): Unit
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.toOption.get should include("not the pool confirmed")
+      writes(miner) shouldBe Vector("pools")
+      m.pointed("rig1") shouldBe None
+    }
+  }
+
+  it should "switch to this node's pool where the miner lists it already, and restore leaves it listed" taggedAs
+    UnitTest in {
+      val pools = new Pools(Seq(Theirs -> TheirUser, Ours -> OurUser))
+      managed(pools)() { (miner, m) =>
+        m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
+        writes(miner) shouldBe Vector("pools", "switchpool")
+        m.pointed("rig1").map(_.added) shouldBe Some(false)
+        miner.forget()
+        m.restore("rig1").toOption.get should include("so it stays")
+        writes(miner) shouldBe Vector("pools", "switchpool", "pools")
+        pools.list shouldBe Vector(Theirs -> TheirUser, Ours -> OurUser)
+        pools.active shouldBe 0
+        m.pointed("rig1") shouldBe None
+      }
+    }
+
+  it should "never take a TLS pool at this node's place for the plaintext one" taggedAs UnitTest in {
+    val tls = "stratum+ssl://192.0.2.10:8008"
+    val pools = new Pools(Seq(Theirs -> TheirUser, tls -> OurUser))
+    managed(pools)() { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
+      writes(miner) shouldBe Vector("pools", "addpool", "pools", "switchpool")
+      pools.list.last shouldBe (Ours -> OurUser)
+      pools.active shouldBe 2
+      m.pointed("rig1").map(_.added) shouldBe Some(true)
+    }
+  }
+
+  it should "send nothing to a miner that has not answered a poll yet" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    val miner = new FakeCgminer(pools.answer())
+    try
+      val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = true)), node, Fast)
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser) shouldBe Left(ManagedMiners.NotPolled("rig1"))
+      m.command("rig1", MinerWrite.Restart) shouldBe Left(ManagedMiners.NotPolled("rig1"))
+      m.restore("rig1") shouldBe Left(ManagedMiners.NotPolled("rig1"))
+      miner.commands shouldBe empty
+    finally miner.close()
+  }
+
   it should "send nothing to a miner with write = false" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools, write = false)() { (miner, m) =>
-      m.pointHere("rig1", Ours, OurUser) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
       m.restore("rig1") shouldBe Left(ManagedMiners.ReadOnly("rig1"))
       m.command("rig1", MinerWrite.Restart) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
       miner.commands shouldBe empty
@@ -327,13 +471,17 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
         m.command("rig1", MinerWrite.RemovePool(1), Some(c)).isRight shouldBe true
         miner.commands.drop(before).takeWhile(_ != "summary") shouldBe Vector("pools", "removepool")
         pools.list shouldBe Vector(a)
+        // a number with no pool confirmed is not sent at all
+        miner.forget()
+        m.command("rig1", MinerWrite.SwitchPool(0)).left.toOption.get should include("nothing was sent")
+        writes(miner) shouldBe empty
       }
     }
 
   "restore" should "switch back to the pool before, then remove ours" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (miner, m) =>
-      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
       val before = miner.commands.size
       m.restore("rig1").toOption.get should include("removed this node's pool")
       miner.commands.drop(before).takeWhile(_ != "summary") shouldBe
@@ -354,7 +502,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   it should "keep the record where the pool before is gone" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (miner, m) =>
-      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
       pools.switch(1): Unit
       pools.remove(0): Unit
       val before = miner.commands.size
@@ -367,7 +515,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   it should "switch back and clear the record where our pool is gone already" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (_, m) =>
-      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
       pools.switch(0): Unit
       pools.remove(1): Unit
       m.restore("rig1").toOption.get should include("gone already")
@@ -375,10 +523,38 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "keep the record, and remove nothing, where the miner still works for this node after the switch" taggedAs
+    UnitTest in {
+      val pools = new Pools(Seq(Theirs -> TheirUser))
+      // switchpool answers, and the miner stays on this node's pool
+      managed(pools) { case r if r.command == "switchpool" && pools.active == 1 => Answer.Reply(success(27, "ok")) } {
+        (miner, m) =>
+          m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
+          pools.active shouldBe 1
+          miner.forget()
+          m.restore("rig1").left.toOption.get should include("still works for this node's pool")
+          writes(miner) shouldBe Vector("pools", "switchpool", "pools")
+          pools.list should have size 2
+          m.pointed("rig1").isDefined shouldBe true
+      }
+    }
+
+  it should "drop the record with forget, sending nothing" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools)() { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
+      miner.forget()
+      m.forget("rig1").toOption.get should include("nothing was sent")
+      miner.commands shouldBe empty
+      m.pointed("rig1") shouldBe None
+      m.forget("rig1").left.toOption.get should include("no point-here is recorded")
+    }
+  }
+
   it should "keep the record when removepool is refused" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools) { case r if r.command == "removepool" => Answer.Reply(error(45, "Access denied")) } { (_, m) =>
-      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
       m.restore("rig1").left.toOption.get should include("restore again removes it")
       pools.active shouldBe 0
       m.pointed("rig1").isDefined shouldBe true
@@ -403,7 +579,7 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
         up.summary.flatMap(_.hashrate5m).get shouldBe 138.9773e6 +- 1.0
         up.pools.map(_.url) shouldBe Vector("stratum+tcp://192.0.2.10:8008")
         m.isOurs(m.miners.head, up.pools.head.url) shouldBe true
-        miner.commands shouldBe Vector("summary", "version", "pools", "devs", "stats")
+        miner.commands shouldBe Vector("summary", "pools", "version", "devs", "stats")
         answering = false
         m.pollOnce("rig1")
         val down = m.status("rig1").get
@@ -412,4 +588,78 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
         // what was read last is kept, for the detail
         down.pools should have size 1
       finally miner.close()
+    }
+
+  it should "keep what the optional sections read last where one fails, and say which" taggedAs UnitTest in {
+    @volatile var statsFail = false
+    val miner =
+      new FakeCgminer(r => if statsFail && r.command == "stats" then Answer.Reply(error(14, "no stats")) else asic(r))
+    try
+      val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = false)), node, Fast)
+      m.pollOnce("rig1")
+      val first = m.status("rig1").get
+      statsFail = true
+      m.pollOnce("rig1")
+      val s = m.status("rig1").get
+      s.reachable shouldBe Some(true)
+      s.error.get should include("stats")
+      s.stats shouldBe first.stats
+      s.devices shouldBe first.devices
+      s.pools shouldBe first.pools
+    finally miner.close()
+  }
+
+  it should "give the whole poll one deadline, twice a call's" taggedAs UnitTest in {
+    // summary answers; everything after it stalls: without the poll's deadline, four calls would wait one each
+    val miner = new FakeCgminer(r => if r.command == "summary" then asic(r) else Answer.Stall)
+    try
+      val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = false)), node, Stalling)
+      val started = System.nanoTime()
+      m.pollOnce("rig1")
+      val took = (System.nanoTime() - started).nanos
+      took should be < (Stalling.callTimeout * 3)
+      val s = m.status("rig1").get
+      s.reachable shouldBe Some(true)
+      s.error.get should include("pools")
+      miner.commands.size should be <= 3
+    finally miner.close()
+  }
+
+  "The polling" should "run on at most four daemon threads, keep polling past a poll that throws, and stop" taggedAs
+    UnitTest in {
+      val count = 6
+      val polled = Vector.fill(count)(new CountDownLatch(2))
+      val fakes = Vector.tabulate(count)(i =>
+        new FakeCgminer(r =>
+          if r.command == "summary" then polled(i).countDown()
+          asic(r)
+        )
+      )
+      // the first poll to read the clock throws: that miner, and the others, are polled again all the same
+      val thrown = new AtomicBoolean(false)
+      val clock = new Clock:
+        def getZone: ZoneId = ZoneOffset.UTC
+        override def withZone(zone: ZoneId): Clock = this
+        def instant(): Instant =
+          if thrown.compareAndSet(false, true) then throw new IllegalStateException("a poll that throws")
+          else Instant.now()
+      val m = new ManagedMiners(
+        fakes.zipWithIndex.map((f, i) => ManagedMiner(s"rig$i", "127.0.0.1", f.port, write = false)),
+        node,
+        Fast,
+        clock,
+        interval = 20.millis
+      )
+      try
+        m.start()
+        all(polled.map(_.await(30, TimeUnit.SECONDS))) shouldBe true
+        thrown.get shouldBe true
+        m.pollingThreads should ((be > 0).and(be <= ManagedMiners.MaxThreads))
+        val threads = Thread.getAllStackTraces.keySet.asScala.filter(_.getName.startsWith("stratum-miners-"))
+        all(threads.map(_.isDaemon)) shouldBe true
+        m.stopAndWait(30.seconds) shouldBe true
+        m.pollingThreads shouldBe 0
+      finally
+        m.stop()
+        fakes.foreach(_.close())
     }

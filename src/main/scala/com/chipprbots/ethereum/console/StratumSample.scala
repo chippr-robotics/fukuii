@@ -121,7 +121,13 @@ final case class MinerDeviceRow(
 )
 
 /** What `point-here` recorded: the pool to go back to, and the pool it added. */
-final case class MinerPoint(beforeUrl: String, beforeUser: String, ourUrl: String, ourUser: String)
+final case class MinerPoint(
+    beforeUrl: String,
+    beforeUser: String,
+    ourUrl: String,
+    ourUser: String,
+    added: Boolean = true
+)
 
 /** One managed miner (spec 031 FR-068, `contracts/observability.md` § Miner management), as the node's poll last found
   * it. Its pool URLs, users and device names are the miner's own text.

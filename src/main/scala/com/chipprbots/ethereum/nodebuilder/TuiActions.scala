@@ -202,7 +202,8 @@ object TuiActions:
             ),
         write = managed.command,
         pointHere = managed.pointHere,
-        restore = managed.restore
+        restore = managed.restore,
+        forget = managed.forget
       )
     }
 

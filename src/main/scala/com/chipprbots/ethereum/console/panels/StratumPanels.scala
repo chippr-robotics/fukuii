@@ -477,7 +477,8 @@ private[console] object StratumPanels:
 
   /** A pool URL as a row shows it: its `host:port`, the miner's own text, cut to `cols`. */
   private def poolPlace(url: String, cols: Int, g: TuiGlyphs): String =
-    tail(url.trim.replaceFirst("^[A-Za-z0-9+.-]+://", ""), cols, g)
+    // the scheme is dropped, and any `user:password@` written into the URL is never shown
+    tail(url.trim.replaceFirst("^[A-Za-z0-9+.-]+://", "").replaceFirst("^[^/@]*@", ""), cols, g)
 
   private def minersPanel(c: Ctx, s: StratumSample, w: Int, n: Int): Seq[AttributedString] =
     val up = s.miners.count(_.reachable.contains(true))

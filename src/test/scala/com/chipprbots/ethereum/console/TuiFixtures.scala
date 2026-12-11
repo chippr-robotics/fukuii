@@ -1412,10 +1412,10 @@ object TuiFixtures:
   )
 
   /** [[stratumEtc]] with [[managedMiners]] registered. */
-  def stratumMinersEtc(glyphs: GlyphSet = GlyphSet.Emoji): TuiState =
+  def stratumMinersEtc(glyphs: GlyphSet = GlyphSet.Emoji, miners: Vector[MinerRow] = managedMiners): TuiState =
     withLocal(
       syncedEtc(glyphs),
-      _.copy(mining = Some(MiningSample()), stratum = Some(stratumOn.copy(miners = managedMiners)))
+      _.copy(mining = Some(MiningSample()), stratum = Some(stratumOn.copy(miners = miners)))
     ).withView(TuiView.Mining)
 
   /** [[syncedEtc]] with stratum off, on the Mining view. */

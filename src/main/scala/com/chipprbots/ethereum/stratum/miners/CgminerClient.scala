@@ -3,6 +3,7 @@ package com.chipprbots.ethereum.stratum.miners
 import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 
@@ -35,6 +36,9 @@ enum CgminerFailure(val message: String, val sent: Boolean):
 
   /** The reply is not a JSON object, or lacks what the command answers with. */
   case Malformed(why: String) extends CgminerFailure(s"malformed reply: $why", sent = true)
+
+  /** The connection dropped after the request was sent, before a whole reply: the command may have been carried out. */
+  case Dropped(why: String) extends CgminerFailure(s"the connection dropped after the request: $why", sent = true)
 
   /** The miner answered `STATUS` E or F: its code and message (e.g. 45, access denied). */
   case Refused(code: Int, msg: String) extends CgminerFailure(s"refused ($code): $msg", sent = true)
@@ -81,14 +85,14 @@ final case class CgPool(
 
 object CgPool:
 
-  /** The pool the miner works for: the one with `Stratum Active`, else the first by priority that is `Alive`; None
-    * where neither. A pool may be `Dead` and still active: cgminer keeps the stratum flag of the pool it last held (the
-    * lab ASIC's recorded reply shows it).
+  /** The pool the miner works for: of those with `Stratum Active`, the best by priority (the lowest, then the lowest
+    * number); else the first by priority that is `Alive`; None where neither. A pool may be `Dead` and still active:
+    * cgminer keeps the stratum flag of the pool it last held (the lab ASIC's recorded reply shows it). Firmware that
+    * flags more than one (a failover pool held open) works for the best of them.
     */
   def active(pools: Seq[CgPool]): Option[CgPool] =
-    pools
-      .find(_.stratumActive)
-      .orElse(pools.filter(_.status.equalsIgnoreCase("Alive")).sortBy(p => (p.priority, p.index)).headOption)
+    def best(ps: Seq[CgPool]): Option[CgPool] = ps.sortBy(p => (p.priority, p.index)).headOption
+    best(pools.filter(_.stratumActive)).orElse(best(pools.filter(_.status.equalsIgnoreCase("Alive"))))
 
 /** One device of `devs`. `temperature` is None where the miner reports none (0, or no field). */
 final case class CgDevice(
@@ -114,8 +118,17 @@ final case class CgStats(temperatures: Vector[Double], fans: Vector[Int])
   *
   * Nothing here logs: the caller says what it did, and a pool's password is never part of any message this returns.
   * Blocking; call it off any frame or probe thread.
+  *
+  * @param until
+  *   a deadline (`System.nanoTime`) shared by every call of this client, on top of each call's own: a poll's calls
+  *   together take no longer than it. A call begun after it sends nothing.
   */
-final class CgminerClient(val host: String, val port: Int, settings: CgminerClient.Settings = CgminerClient.Settings()):
+final class CgminerClient(
+    val host: String,
+    val port: Int,
+    settings: CgminerClient.Settings = CgminerClient.Settings(),
+    until: Option[Long] = None
+):
   import CgminerClient.*
 
   def version(): Either[CgminerFailure, CgVersion] =
@@ -195,12 +208,14 @@ final class CgminerClient(val host: String, val port: Int, settings: CgminerClie
 
   // ---- writes: each sent once ------------------------------------------------------------------------------------
 
-  /** Adds a pool. A comma in any of the three is refused before anything is sent: cgminer splits its parameter at
-    * commas. The password is in no message this returns.
+  /** Adds a pool. A comma or a backslash in any of the three is refused before anything is sent: cgminer splits its
+    * parameter at commas and reads a backslash as an escape. The password is in no message this returns.
     */
   def addPool(url: String, user: String, pass: String): Either[CgminerFailure, String] =
     if Seq(url, user, pass).exists(_.contains(',')) then
       Left(CgminerFailure.NotSent("a pool's url, user and password must not contain a comma"))
+    else if Seq(url, user, pass).exists(_.contains('\\')) then
+      Left(CgminerFailure.NotSent("a pool's url, user and password must not contain a backslash"))
     else if Seq(url, user, pass).exists(_.exists(_.isControl)) then
       Left(CgminerFailure.NotSent("a pool's url, user and password must not contain a control character"))
     else masked(pass)(write("addpool", Some(s"$url,$user,$pass")))
@@ -210,9 +225,12 @@ final class CgminerClient(val host: String, val port: Int, settings: CgminerClie
   def disablePool(index: Int): Either[CgminerFailure, String] = write("disablepool", Some(index.toString))
   def removePool(index: Int): Either[CgminerFailure, String] = write("removepool", Some(index.toString))
 
-  /** Restarts the miner software. cgminer may close the connection with no reply as it goes: that is success. */
+  /** Restarts the miner software. cgminer may close or reset the connection with no reply as it goes, once the request
+    * is written: that is success.
+    */
   def restart(): Either[CgminerFailure, String] =
     exchange("restart", None) match
+      case Left(CgminerFailure.Dropped(_))    => Right("restarting")
       case Right(reply) if reply.trim.isEmpty => Right("restarting")
       case Right(reply) =>
         parseObject(reply) match
@@ -243,25 +261,32 @@ final class CgminerClient(val host: String, val port: Int, settings: CgminerClie
   /** Connects, sends the request, and reads to the first NUL or the end of the stream, within the deadline and the cap.
     */
   private def exchange(command: String, parameter: Option[String]): Either[CgminerFailure, String] =
-    val socket = new Socket()
-    val deadline = System.nanoTime() + settings.callTimeout.toNanos
-    try
-      connect(socket).flatMap { _ =>
-        val out = socket.getOutputStream
-        out.write(request(command, parameter).getBytes(StandardCharsets.UTF_8))
-        out.flush()
-        // the request is whole: a miner that reads to the end of the stream sees it end
-        socket.shutdownOutput()
-        readReply(socket, deadline)
-      }
-    catch case NonFatal(e) => Left(CgminerFailure.Malformed(reason(e)))
-    finally Try(socket.close()): Unit
+    val deadline = until.foldLeft(System.nanoTime() + settings.callTimeout.toNanos)(_ min _)
+    val left = (deadline - System.nanoTime()) / 1_000_000L
+    if left <= 0 then Left(CgminerFailure.NotSent(s"no time is left for $command in this round of calls"))
+    else
+      val socket = new Socket()
+      // cgminer reads one request a connection and answers; the request is not followed by a half-close, which some
+      // firmware takes for the client going away
+      var written = false
+      try
+        connect(socket, left.min(settings.connectTimeout.toMillis)).flatMap { _ =>
+          val out = socket.getOutputStream
+          out.write(request(command, parameter).getBytes(StandardCharsets.UTF_8))
+          out.flush()
+          written = true
+          readReply(socket, deadline)
+        }
+      catch
+        case e: SocketException if written => Left(CgminerFailure.Dropped(reason(e)))
+        case NonFatal(e)                   => Left(CgminerFailure.Malformed(reason(e)))
+      finally Try(socket.close()): Unit
 
-  private def connect(socket: Socket): Either[CgminerFailure, Unit] =
-    try Right(socket.connect(new InetSocketAddress(host, port), settings.connectTimeout.toMillis.toInt.max(1)))
+  private def connect(socket: Socket, timeoutMillis: Long): Either[CgminerFailure, Unit] =
+    try Right(socket.connect(new InetSocketAddress(host, port), timeoutMillis.toInt.max(1)))
     catch
       case _: SocketTimeoutException =>
-        Left(CgminerFailure.Unreachable(s"no connection within ${settings.connectTimeout.toMillis} ms"))
+        Left(CgminerFailure.Unreachable(s"no connection within $timeoutMillis ms"))
       case NonFatal(e) => Left(CgminerFailure.Unreachable(reason(e)))
 
   /** The reply's bytes up to the first NUL, or to the end of the stream; each read waits only for what is left of the
@@ -322,11 +347,40 @@ object CgminerClient:
     val fields = Seq("command" -> JString(command)) ++ parameter.map(p => "parameter" -> JString(p))
     JsonMethods.compact(JsonMethods.render(JObject(fields.toList)))
 
+  /** The deepest nesting parsed: the parser recurses, and a reply of a few kilobytes of `[` would overflow its stack.
+    */
+  val MaxDepth: Int = 32
+
   private[miners] def parseObject(reply: String): Either[CgminerFailure, JObject] =
-    Try(JsonMethods.parse(reply.trim)).toOption match
-      case Some(o: JObject) => Right(o)
-      case Some(_)          => Left(CgminerFailure.Malformed("not a JSON object"))
-      case None             => Left(CgminerFailure.Malformed("not JSON"))
+    if depth(reply) > MaxDepth then Left(CgminerFailure.Malformed(s"nested deeper than $MaxDepth"))
+    else
+      // Try leaves a StackOverflowError alone; the depth above keeps the parser from one
+      Try(JsonMethods.parse(reply.trim)).toOption match
+        case Some(o: JObject) => Right(o)
+        case Some(_)          => Left(CgminerFailure.Malformed("not a JSON object"))
+        case None             => Left(CgminerFailure.Malformed("not JSON"))
+
+  /** The deepest nesting of `[` and `{` in `text`, outside its strings. */
+  private[miners] def depth(text: String): Int =
+    var deepest = 0
+    var level = 0
+    var inString = false
+    var escaped = false
+    text.foreach { c =>
+      if inString then
+        if escaped then escaped = false
+        else if c == '\\' then escaped = true
+        else if c == '"' then inString = false
+      else
+        c match
+          case '"' => inString = true
+          case '[' | '{' =>
+            level += 1
+            deepest = deepest.max(level)
+          case ']' | '}' => level = (level - 1).max(0)
+          case _         => ()
+    }
+    deepest
 
   /** The first STATUS entry: E or F is a refusal with its code and message. */
   private def status(o: JObject): Either[CgminerFailure, Unit] =
@@ -342,14 +396,20 @@ object CgminerClient:
 
   private def statusMessage(o: JObject): Option[String] = statusEntry(o).flatMap(str(_, "Msg"))
 
+  /** The shortest password searched for in a reply: a shorter one (point-here's `x`) is no secret, and replacing it
+    * everywhere would garble the message.
+    */
+  val MinMasked: Int = 4
+
   /** A result, its messages without `secret`: cgminer may echo addpool's parameter in what it answers. */
   private def masked(secret: String)(result: Either[CgminerFailure, String]): Either[CgminerFailure, String] =
-    def hide(text: String): String = if secret.isEmpty then text else text.replace(secret, "***")
+    def hide(text: String): String = if secret.length < MinMasked then text else text.replace(secret, "***")
     result match
       case Right(said)                             => Right(hide(said))
       case Left(CgminerFailure.Refused(code, msg)) => Left(CgminerFailure.Refused(code, hide(msg)))
       case Left(CgminerFailure.Malformed(why))     => Left(CgminerFailure.Malformed(hide(why)))
       case Left(CgminerFailure.Unreachable(why))   => Left(CgminerFailure.Unreachable(hide(why)))
+      case Left(CgminerFailure.Dropped(why))       => Left(CgminerFailure.Dropped(hide(why)))
       case Left(other)                             => Left(other)
 
   private def reason(e: Throwable): String = Option(e.getMessage).getOrElse(e.getClass.getSimpleName).take(MaxText)
@@ -398,3 +458,18 @@ object CgminerClient:
       )
       .nextOption()
       .filter(h => h >= 0 && !h.isNaN && !h.isInfinite)
+
+/** The writes of `miner <name> …`, each one cgminer command. */
+enum MinerWrite(val word: String):
+
+  /** Never the password: a write may be logged or shown. */
+  override def toString: String = this match
+    case MinerWrite.AddPool(url, user, _) => s"AddPool($url, $user, ***)"
+    case other                            => s"${other.word}"
+
+  case AddPool(url: String, user: String, pass: String) extends MinerWrite("addpool")
+  case SwitchPool(index: Int) extends MinerWrite("switchpool")
+  case EnablePool(index: Int) extends MinerWrite("enablepool")
+  case DisablePool(index: Int) extends MinerWrite("disablepool")
+  case RemovePool(index: Int) extends MinerWrite("removepool")
+  case Restart extends MinerWrite("restart")

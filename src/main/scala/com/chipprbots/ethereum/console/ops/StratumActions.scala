@@ -65,9 +65,41 @@ object StratumActions:
       pointUrl: String => Either[String, String],
       defaultUser: String => Either[String, String],
       write: (String, MinerWrite, Option[(String, String)]) => Either[String, String],
-      pointHere: (String, String, String) => Either[String, String],
-      restore: String => Either[String, String]
+      pointHere: (String, String, String, (String, String)) => Either[String, String],
+      restore: String => Either[String, String],
+      forget: String => Either[String, String]
   )
+
+  /** The parameters a `miner` request carries of what the operator saw when typing it: the URL and user of the pool a
+    * numbered write names, and the pool `point-here` will record. The run sends nothing where the miner's pools say
+    * otherwise by then.
+    */
+  val ExpectUrl: String = "expect-url"
+  val ExpectUser: String = "expect-user"
+
+  /** `request` with what the miner's pools showed when it was typed ([[ExpectUrl]], [[ExpectUser]]): the pool a
+    * numbered write names, or for `point-here` the pool it works for now. Unchanged where the miner or pool is not
+    * shown.
+    */
+  def pinMiner(request: ActionRequest, miners: Vector[MinerRow]): ActionRequest =
+    val shown = for
+      m <- miners.find(r => request.param("name").exists(_.equalsIgnoreCase(r.name)))
+      p <- request.param("verb") match
+        case Some("switchpool" | "enablepool" | "disablepool" | "removepool") =>
+          request.param("pool").flatMap(_.toIntOption).flatMap(n => m.pools.find(_.index == n))
+        case Some("point-here") => beforePool(m)
+        case _                  => None
+    yield p
+    shown.fold(request)(p =>
+      request.copy(params =
+        request.params.filterNot((k, _) => k == ExpectUrl || k == ExpectUser) ++
+          Vector(ExpectUrl -> p.url, ExpectUser -> p.user)
+      )
+    )
+
+  /** The pool `point-here` records to go back to: the one it works for, else its first by priority. */
+  private def beforePool(m: MinerRow): Option[MinerPoolRow] =
+    m.activePool.orElse(m.pools.sortBy(p => (p.priority, p.index)).headOption)
 
   /** The key the operator registers miners under. */
   val MinersKey: String = "fukuii.mining.stratum.managed-miners"
@@ -260,14 +292,25 @@ object StratumActions:
               else s"${m.name} lists no pool $n: its pools are ${m.pools.map(_.index).mkString(", ")}"
             )
     def named(p: MinerPoolRow): String = s"pool ${p.index} (${p.url} as ${p.user}, ${p.status})"
+    val expected = for url <- request.param(ExpectUrl); user <- request.param(ExpectUser) yield (url, user)
+    // the pool the operator saw when typing it, still where it was: else nothing is sent
+    def confirmed(m: MinerRow, p: MinerPoolRow, what: String): Either[String, (String, String)] =
+      expected match
+        case None => Left(s"${m.name}'s $what was not shown when this was typed: nothing is sent; type it again")
+        case Some((url, user)) if p.url == url && p.user == user => Right((url, user))
+        case Some((url, _)) =>
+          Left(
+            s"${m.name}'s $what is now ${p.url} as ${p.user}, not $url as it was when this was typed: nothing is " +
+              "sent; type it again"
+          )
     for
       m <- node.miner(name).toRight(s"no managed miner is named $name ($MinersKey)")
       _ <- Either.cond(m.write, (), ManagedMiners.ReadOnly(m.name))
-      _ <- Either.cond(
-        !m.reachable.contains(false),
-        (),
-        s"${m.name} did not answer its last poll (${m.error.getOrElse("no answer")}): nothing is sent to it"
-      )
+      _ <- m.reachable match
+        case Some(true) => Right(())
+        case None       => Left(ManagedMiners.NotPolled(m.name))
+        case Some(false) =>
+          Left(s"${m.name} did not answer its last poll (${m.error.getOrElse("no answer")}): nothing is sent to it")
       plan <- verb match
         case "addpool" =>
           (request.param("url"), request.param("user"), request.param("pass")) match
@@ -284,7 +327,7 @@ object StratumActions:
               )
             case _ => Left("addpool takes a url, a user and a password")
         case "switchpool" =>
-          pool(m).flatMap { p =>
+          pool(m).flatMap(p => confirmed(m, p, s"pool ${p.index}").map(p -> _)).flatMap { (p, e) =>
             if p.active then Left(s"${m.name} works for pool ${p.index} already")
             else
               Right(
@@ -295,33 +338,37 @@ object StratumActions:
                     ),
                     "Its hash rate moves to that pool at once; shares in flight to the other may be lost."
                   ) ++ Option.when(!p.status.equalsIgnoreCase("Alive"))(s"Pool ${p.index} is ${p.status} now."),
-                  MinerJob.Write(MinerWrite.SwitchPool(p.index), Some(p.url -> p.user))
+                  MinerJob.Write(MinerWrite.SwitchPool(p.index), Some(e))
                 )
               )
           }
         case "enablepool" =>
-          pool(m).map(p =>
-            (
-              Vector(s"Enables ${named(p)} on ${m.name}: it may be used again."),
-              MinerJob.Write(MinerWrite.EnablePool(p.index), Some(p.url -> p.user))
+          pool(m)
+            .flatMap(p => confirmed(m, p, s"pool ${p.index}").map(p -> _))
+            .map((p, e) =>
+              (
+                Vector(s"Enables ${named(p)} on ${m.name}: it may be used again."),
+                MinerJob.Write(MinerWrite.EnablePool(p.index), Some(e))
+              )
             )
-          )
         case "disablepool" =>
-          pool(m).map(p =>
-            (
-              Vector(s"Disables ${named(p)} on ${m.name}: it is not used until enablepool.") ++
-                Option.when(p.active)("It is the pool it works for: the miner moves to another."),
-              MinerJob.Write(MinerWrite.DisablePool(p.index), Some(p.url -> p.user))
+          pool(m)
+            .flatMap(p => confirmed(m, p, s"pool ${p.index}").map(p -> _))
+            .map((p, e) =>
+              (
+                Vector(s"Disables ${named(p)} on ${m.name}: it is not used until enablepool.") ++
+                  Option.when(p.active)("It is the pool it works for: the miner moves to another."),
+                MinerJob.Write(MinerWrite.DisablePool(p.index), Some(e))
+              )
             )
-          )
         case "removepool" =>
-          pool(m).flatMap { p =>
+          pool(m).flatMap(p => confirmed(m, p, s"pool ${p.index}").map(p -> _)).flatMap { (p, e) =>
             if p.active then Left(s"pool ${p.index} is the one ${m.name} works for: switchpool to another first")
             else
               Right(
                 (
                   Vector(s"Removes ${named(p)} from ${m.name}'s pools.", "The pools after it are numbered one lower."),
-                  MinerJob.Write(MinerWrite.RemovePool(p.index), Some(p.url -> p.user))
+                  MinerJob.Write(MinerWrite.RemovePool(p.index), Some(e))
                 )
               )
           }
@@ -340,19 +387,32 @@ object StratumActions:
             _ <- m.point.map(r => s"point-here is recorded already (back to ${r.beforeUrl}): restore first").toLeft(())
             url <- request.param("url").fold(node.pointUrl(m.name))(Right(_))
             user <- request.param("user").fold(node.defaultUser(m.name))(Right(_))
-            before <- m.activePool
-              .orElse(m.pools.sortBy(p => (p.priority, p.index)).headOption)
+            before <- beforePool(m)
               .toRight(s"${m.name} lists no pool: there would be nothing for restore to switch back to")
             _ <- Either.cond(!before.ours, (), s"${m.name} works for this node already (pool ${before.index})")
+            pinned <- confirmed(m, before, "active pool")
           yield (
             Vector(
               s"Adds this node's stratum, $url as $user, to ${m.name} and switches to it.",
               s"Records the pool it works for now, ${before.url} as ${before.user}: miner ${m.name} restore switches " +
                 "back to it and removes this node's pool.",
-              "The record is held in memory: a node restart forgets it. Nothing on the miner is saved."
+              "The record is written before the switch, and held in memory: a node restart forgets it. Nothing on " +
+                "the miner is saved."
             ),
-            MinerJob.PointHere(url, user)
+            MinerJob.PointHere(url, user, pinned)
           )
+        case "restore" if request.param("forget").isDefined =>
+          m.point
+            .toRight(s"no point-here is recorded for ${m.name}: there is nothing to forget")
+            .map(r =>
+              (
+                Vector(
+                  s"Drops the point-here record of ${m.name} (back to ${r.beforeUrl} as ${r.beforeUser}).",
+                  "Nothing is sent to the miner: it keeps the pools it has, this node's included."
+                ),
+                MinerJob.Forget
+              )
+            )
         case "restore" =>
           m.point
             .toRight(s"no point-here is recorded for ${m.name}: there is nothing to restore")
@@ -361,7 +421,9 @@ object StratumActions:
                 Vector(
                   s"Switches ${m.name} back to ${r.beforeUrl} as ${r.beforeUser}, the pool it worked for before " +
                     "point-here,",
-                  s"then removes this node's pool, ${r.ourUrl} as ${r.ourUser}."
+                  if r.added then
+                    s"then removes this node's pool, ${r.ourUrl} as ${r.ourUser}, once it works for the other."
+                  else s"and leaves this node's pool, ${r.ourUrl}, in its list: it was there before point-here."
                 ),
                 MinerJob.Restore
               )
@@ -385,15 +447,19 @@ object StratumActions:
     (request, _) =>
       minerPlan(node, request).flatMap { (m, _, job) =>
         job match
-          case MinerJob.Write(w, pool)       => node.write(m.name, w, pool)
-          case MinerJob.PointHere(url, user) => node.pointHere(m.name, url, user)
-          case MinerJob.Restore              => node.restore(m.name)
+          case MinerJob.Write(w, pool)               => node.write(m.name, w, pool)
+          case MinerJob.PointHere(url, user, before) => node.pointHere(m.name, url, user, before)
+          case MinerJob.Restore                      => node.restore(m.name)
+          case MinerJob.Forget                       => node.forget(m.name)
       }
   )
 
   /** What a `miner` action runs, once its preview's checks pass. */
   private enum MinerJob:
-    /** `pool`: the URL and user of the pool a numbered write names, as the preview showed it. */
+    /** `pool`: the URL and user of the pool a numbered write names, as the operator saw it when typing it. */
     case Write(write: MinerWrite, pool: Option[(String, String)] = None)
-    case PointHere(url: String, user: String)
+
+    /** `before`: the pool it works for, as the operator saw it, that the record keeps. */
+    case PointHere(url: String, user: String, before: (String, String))
     case Restore
+    case Forget

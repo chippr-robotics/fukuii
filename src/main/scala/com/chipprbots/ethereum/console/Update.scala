@@ -455,6 +455,10 @@ object Update:
           case Seq() => (s.copy(notice = Some(s"no connected peer's id starts with '$typed'")), Nil)
           case several =>
             (s.copy(notice = Some(s"${several.size} peers' ids start with '$typed': type more of it")), Nil)
+      case _ if request.action == ops.Actions.Miner.name =>
+        // what the operator sees of the miner's pools now goes with the request: the run sends nothing where it moved
+        val miners = s.snapshot.flatMap(_.local.stratum).fold(Vector.empty[MinerRow])(_.miners)
+        ask(s, ctx, ops.StratumActions.pinMiner(request, miners))
       case _ => ask(s, ctx, request)
 
   private def submit(s: TuiState, line: String, ctx: UpdateCtx): (TuiState, Seq[Effect]) =

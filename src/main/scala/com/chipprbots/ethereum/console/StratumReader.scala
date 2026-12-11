@@ -280,7 +280,7 @@ object StratumReader:
           d.hashrate5m.map(h => h.min(Long.MaxValue.toDouble).round)
         )
       ),
-      point = miners.pointed(m.name).map(r => MinerPoint(r.beforeUrl, r.beforeUser, r.ourUrl, r.ourUser))
+      point = miners.pointed(m.name).map(r => MinerPoint(r.beforeUrl, r.beforeUser, r.ourUrl, r.ourUser, r.added))
     )
 
   final private case class Lists(

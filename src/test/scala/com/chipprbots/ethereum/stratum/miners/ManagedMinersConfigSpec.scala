@@ -34,8 +34,8 @@ class ManagedMinersConfigSpec extends AnyFlatSpec with Matchers with org.scalate
   it should "read an entry with its defaults: port 4028, cgminer, read-only" taggedAs UnitTest in {
     miners("""[ { name = "rig1", address = "192.0.2.20" } ]""") shouldBe
       Right(Vector(ManagedMiner("rig1", "192.0.2.20", 4028, "cgminer", write = false)))
-    miners("""[ { name = "rig-2", address = "miner.example", port = 4029, api = "cgminer", write = true } ]""") shouldBe
-      Right(Vector(ManagedMiner("rig-2", "miner.example", 4029, "cgminer", write = true)))
+    miners("""[ { name = "rig-2", address = "192.0.2.21", port = 4029, api = "cgminer", write = true } ]""") shouldBe
+      Right(Vector(ManagedMiner("rig-2", "192.0.2.21", 4029, "cgminer", write = true)))
     miners("""[ { name = "v6", address = "2001:db8::20" } ]""").map(_.map(_.address)) shouldBe Right(
       Vector("2001:db8::20")
     )
@@ -54,12 +54,13 @@ class ManagedMinersConfigSpec extends AnyFlatSpec with Matchers with org.scalate
         include(".managed-miners.0.name")
   }
 
-  it should "refuse an address that is neither an IP address nor a host name, with no lookup" taggedAs UnitTest in {
-    for bad <- Seq("", "300.1.1.1", "192.0.2.20:4028", "http://192.0.2.20", "-bad.example", "a b") do
-      miners(s"""[ { name = "rig1", address = "$bad" } ]""").left.toOption.get should include(
-        ".managed-miners.0.address"
-      )
-  }
+  it should "refuse an address that is not an IP address written out, a host name included, with no lookup" taggedAs
+    UnitTest in {
+      for bad <- Seq("", "300.1.1.1", "192.0.2.20:4028", "http://192.0.2.20", "-bad.example", "a b", "miner.example") do
+        miners(s"""[ { name = "rig1", address = "$bad" } ]""").left.toOption.get should include(
+          ".managed-miners.0.address"
+        )
+    }
 
   it should "refuse a port out of range, an api not cgminer, and a missing field" taggedAs UnitTest in {
     miners("""[ { name = "rig1", address = "192.0.2.20", port = 0 } ]""").left.toOption.get should include("port")
@@ -123,7 +124,42 @@ class ManagedMinersConfigSpec extends AnyFlatSpec with Matchers with org.scalate
     e.isOurs("stratum+tcp://127.0.0.1:8008", "192.0.2.20") shouldBe false
   }
 
-  it should "never be this node by a host name, which is not looked up" taggedAs UnitTest in {
+  it should "be this node at this host's addresses where the listener is bound to :: (IPv4 and IPv6)" taggedAs
+    UnitTest in {
+      val v6 = InetAddress.getByName("2001:db8::10")
+      val e = StratumEndpoints(Seq(listener(0, "::", 8008)), None, Seq(lan, v6, lo))
+      e.isOurs("stratum+tcp://192.0.2.10:8008", "192.0.2.20") shouldBe true
+      e.isOurs("stratum+tcp://[2001:db8::10]:8008", "2001:db8::20") shouldBe true
+      e.isOurs("stratum+tcp://[2001:db8::11]:8008", "2001:db8::20") shouldBe false
+      e.isOurs("stratum+tcp://[::1]:8008", "192.0.2.20") shouldBe false
+    }
+
+  it should "take an IPv4-mapped IPv6 pool for its IPv4 address" taggedAs UnitTest in {
+    val e = StratumEndpoints(Seq(listener(0, "192.0.2.10", 8008)), None, Seq(lan))
+    e.isOurs("stratum+tcp://[::ffff:192.0.2.10]:8008", "192.0.2.20") shouldBe true
+    e.isOurs("stratum+tcp://[::ffff:192.0.2.11]:8008", "192.0.2.20") shouldBe false
+  }
+
+  it should "match a link-local pool against this host's link-local address, its scope left out" taggedAs UnitTest in {
+    val linkLocal = java.net.Inet6Address.getByAddress(
+      null,
+      InetAddress.getByName("fe80::10").getAddress,
+      1
+    )
+    linkLocal.getHostAddress should include("%")
+    val e = StratumEndpoints(Seq(listener(0, "::", 8008)), None, Seq(lan, linkLocal))
+    e.isOurs("stratum+tcp://[fe80::10]:8008", "fe80::20") shouldBe true
+    e.isOurs("stratum+tcp://[fe80::11]:8008", "fe80::20") shouldBe false
+  }
+
+  "Two pool URLs" should "be the same pool only with the same scheme, host:port alike" taggedAs UnitTest in {
+    StratumEndpoints.samePool("stratum+tcp://192.0.2.10:8008", "192.0.2.10:8008") shouldBe true
+    StratumEndpoints.samePool("stratum+tcp://192.0.2.10:8008", "STRATUM+TCP://192.0.2.10:8008") shouldBe true
+    StratumEndpoints.samePool("stratum+ssl://192.0.2.10:8008", "stratum+tcp://192.0.2.10:8008") shouldBe false
+    StratumEndpoints.samePool("stratum+tcp://192.0.2.10:8008", "stratum+tcp://192.0.2.10:8009") shouldBe false
+  }
+
+  "A pool" should "never be this node by a host name, which is not looked up" taggedAs UnitTest in {
     val e = StratumEndpoints(Seq(listener(0, "0.0.0.0", 8008)), None, Seq(lan))
     e.isOurs("stratum+tcp://node.example:8008", "192.0.2.20") shouldBe false
     e.isOurs("not a url", "192.0.2.20") shouldBe false

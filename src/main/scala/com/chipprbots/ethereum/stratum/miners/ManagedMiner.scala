@@ -13,7 +13,7 @@ import com.chipprbots.ethereum.network.BlockedIPRegistry
   * @param name
   *   what the Miners panel, the `miner` command and the metrics' `miner` label call it
   * @param address
-  *   an IP address written out, or a host name; nothing is looked up at the start
+  *   an IP address written out: a host name is refused, because a lookup can block a poll's thread past its deadline
   * @param api
   *   the management API: `cgminer` only
   * @param write
@@ -35,14 +35,11 @@ object ManagedMiner:
   /** A name is one word of the prompt and a metric label: letters, digits, `-` and `_`. */
   private val Name = """[A-Za-z0-9_-]{1,32}""".r
 
-  /** A host name as RFC 1123 writes it. */
-  private val HostName =
-    """(?i)(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*""".r
-
-  /** An IP address written out, or a host name: checked as text, nothing is looked up. */
-  def validAddress(address: String): Boolean =
-    BlockedIPRegistry.canonical(address).isDefined ||
-      (HostName.matches(address) && !address.forall(c => c.isDigit || c == '.'))
+  /** An IP address written out (IPv4, or IPv6 without brackets): checked as text, nothing is looked up. A host name is
+    * refused: resolving it would block the poll's thread for as long as the resolver takes, which no call deadline
+    * bounds.
+    */
+  def validAddress(address: String): Boolean = BlockedIPRegistry.canonical(address).isDefined
 
   /** The list under `stratum` (`block`, rooted at `fukuii.mining.stratum`); `prefix` names it in the messages. Left:
     * the first entry that is wrong, and why.
@@ -77,7 +74,7 @@ object ManagedMiner:
       _ <- Either.cond(
         validAddress(address),
         (),
-        s"$path.address: '$address' is not an IP address written out or a host name"
+        s"$path.address: '$address' is not an IP address written out (host names are not looked up)"
       )
       port <- if entry.hasPath("port") then guard(s"$path.port")(entry.getInt("port")) else Right(4028)
       _ <- Either.cond(port >= 1 && port <= 65535, (), s"$path.port must be within 1 and 65535")

@@ -201,14 +201,14 @@ object Commands:
 
   private val MinerUsage: String =
     "usage: miner <name> [addpool <url> <user> <pass> | switchpool <n> | enablepool <n> | disablepool <n> | " +
-      "removepool <n> | restart | point-here [<url>] [<user>] | restore]"
+      "removepool <n> | restart | point-here [<url>] [<user>] | restore [forget]]"
 
   /** `miner <name>` (its details) or `miner <name> <verb> …` (spec 031 FR-068): a managed miner. */
   private def miner(args: Seq[String]): Command =
     def act(params: (String, String)*): Command = Command.Act(ActionRequest(Actions.Miner.name, params.toVector))
     def pool(n: String): Option[String] =
       Option.when(n.nonEmpty && n.length <= 3 && n.forall(_.isDigit))(n.toInt.toString)
-    def plain(t: String): Boolean = !t.contains(',')
+    def plain(t: String): Boolean = !t.contains(',') && !t.contains('\\')
     args match
       case Seq(name) => Command.OpenMiner(name)
       case Seq(name, verb, rest*) =>
@@ -217,13 +217,16 @@ object Commands:
             act("name" -> name, "verb" -> "addpool", "url" -> url, "user" -> user, "pass" -> pass)
           case ("addpool", _) =>
             Command.Usage(
-              "usage: miner <name> addpool <url> <user> <pass>, none with a comma (cgminer splits at commas)"
+              "usage: miner <name> addpool <url> <user> <pass>, none with a comma or a backslash (cgminer splits at " +
+                "commas and escapes with a backslash)"
             )
           case (v @ ("switchpool" | "enablepool" | "disablepool" | "removepool"), Seq(n)) if pool(n).isDefined =>
             act("name" -> name, "verb" -> v, "pool" -> pool(n).get)
           case (v @ ("switchpool" | "enablepool" | "disablepool" | "removepool"), _) =>
             Command.Usage(s"usage: miner <name> $v <n>, the pool's number in its list")
-          case (v @ ("restart" | "restore"), Seq())                         => act("name" -> name, "verb" -> v)
+          case (v @ ("restart" | "restore"), Seq()) => act("name" -> name, "verb" -> v)
+          case ("restore", Seq(f)) if f.equalsIgnoreCase("forget") =>
+            act("name" -> name, "verb" -> "restore", "forget" -> "yes")
           case ("point-here", more) if more.size <= 2 && more.forall(plain) =>
             // a URL has "://"; what is not one is the user
             val (urls, users) = more.partition(_.contains("://"))
