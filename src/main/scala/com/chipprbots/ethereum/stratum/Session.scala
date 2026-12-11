@@ -90,11 +90,11 @@ final class Session(
   private var throttledNow: Boolean = false
   // when the last submit was handed to verification while throttled
   private var lastVerifiedAt: Option[Long] = None
-  // max-requests-per-second: a token bucket of twice the rate, full at the start; and the run of seconds in a row in
-  // which a line found it empty
+  // max-requests-per-second: a token bucket of twice the rate, full at the start; and the seconds over it, counted at
+  // most one a second of elapsed time and decaying by one a quiet second (overRun), with the time of the last counted
   private var tokens: Double = 2.0 * settings.maxRequestsPerSecond
   private var tokensAt: Long = nanoTime()
-  private var overSecond: Long = Long.MinValue / 2
+  private var overCountedAt: Long = Long.MinValue / 2
   private var overRun: Int = 0
   // when the last job of a new head came: a stale submit within staleGrace of it is not the miner's fault
   private var lastHeadAt: Long = Long.MinValue / 2
@@ -129,8 +129,8 @@ final class Session(
   def onLine(line: String): Vector[Effect] =
     if isClosed then Vector.empty
     else if overRate() then
-      // past max-requests-per-second: answered unread (id null). Over it in FloodSeconds seconds in a row: closed, and
-      // the address struck
+      // past max-requests-per-second: answered unread (id null). Over it in FloodSeconds seconds (see overRate):
+      // closed, and the address struck
       val error = StratumError.malformed("Too many requests")
       if overRun >= FloodSeconds then
         val leave = loginLeave()
@@ -286,7 +286,8 @@ final class Session(
         // an unknown method: miners probe (mining.extranonce.subscribe and the like on each connect), so it is not
         // malformed and the abuse policy never hears of it; only a session that does nothing else is closed
         unknownMethods += 1
-        if unknownMethods >= UnknownMethodLimit then close(id, error)
+        // a session that does nothing else is closed, and that close is scored once as malformed (a reconnect cycler)
+        if unknownMethods >= UnknownMethodLimit then Signal(AbuseSignal.Malformed) +: close(id, error)
         else Vector(Reply(EthProxyCodec.error(id, error)))
       case Left(EthProxyCodec.Refused(id, error))         => Vector(Reply(EthProxyCodec.error(id, error)))
       case Right(EthProxyCodec.SubmitLogin(id, newLogin)) => loginAs(id, newLogin)
@@ -312,10 +313,10 @@ final class Session(
                     // faster than its cap: busy, never verified. The throttle's own busy is not the server's capacity,
                     // so the abuse policy does not count it toward busy-limit
                     // where the job's nonce cap and the throttle both apply, it is the nonce cap's busy: counted
-                    val capped = marked.getOrElse(sealHash, 0) < settings.maxSharesPerJob
+                    val throttleOnly = marked.getOrElse(sealHash, 0) < settings.maxSharesPerJob
                     Vector(
                       Judged(SubmitOutcome.Busy),
-                      Scored(SubmitOutcome.Busy, BigInt(0), counted = !capped),
+                      Scored(SubmitOutcome.Busy, BigInt(0), counted = !throttleOnly),
                       Reply(EthProxyCodec.error(id, StratumError.Busy))
                     )
                   case Some(sent) =>
@@ -378,7 +379,9 @@ final class Session(
     if abuse >= settings.malformedLimit then signal +: close(id, error)
     else Vector(signal, Reply(EthProxyCodec.error(id, error)))
 
-  // one more line: whether the token bucket is empty; the seconds in a row in which it was are counted in overRun
+  // one more line: whether the token bucket is empty. An empty bucket counts one more second over in overRun at most
+  // once a second (elapsed, not a clock bucket), less one for each whole quiet second since the last: two seconds over
+  // and one quiet still adds up, so a flooder cannot reset it by pausing
   private def overRate(): Boolean =
     val t = nanoTime()
     val rate = settings.maxRequestsPerSecond.toDouble
@@ -388,10 +391,11 @@ final class Session(
       tokens -= 1
       false
     else
-      val second = Math.floorDiv(t, 1000000000L)
-      if second == overSecond + 1 then overRun += 1
-      else if second != overSecond then overRun = 1
-      overSecond = second
+      val elapsed = t - overCountedAt
+      if elapsed >= OneSecondNanos then
+        val quiet = (elapsed / OneSecondNanos - 1).min(Int.MaxValue.toLong).toInt
+        overRun = (overRun - quiet).max(0) + 1
+        overCountedAt = t
       true
 
   private def loginLeave(): Vector[Effect] = login.toVector.flatMap(l => Vector(Unwatch(l.address), Deauthorized(l)))
@@ -450,7 +454,8 @@ object Session:
     *   the least time between two verified submits of a throttled session (`abuse.throttle.submits-per-minute`)
     * @param maxRequestsPerSecond
     *   the request lines the session may send a second, with a burst of twice that (`abuse.max-requests-per-second`);
-    *   one more is answered -1 unread, and a session over it in [[Session.FloodSeconds]] seconds in a row is closed
+    *   one more is answered -1 unread, and a session over it in [[Session.FloodSeconds]] seconds (less one a quiet
+    *   second) is closed
     * @param staleGrace
     *   a stale submit this soon after a new head's job is not counted by the abuse policy (still counted stale)
     */
@@ -475,10 +480,16 @@ object Session:
   /** The grace after a new head within which a stale submit is not counted by the abuse policy. */
   val StaleGrace: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration(5, "seconds")
 
-  /** The seconds in a row over `max-requests-per-second` that close a session and strike its address. */
+  /** The seconds over `max-requests-per-second` (counted once a second, less one a quiet second) that close a session
+    * and strike its address.
+    */
   val FloodSeconds: Int = 3
 
-  /** Unknown methods since the last accepted share that close a session doing nothing else. Never malformed. */
+  private val OneSecondNanos: Long = 1000000000L
+
+  /** Unknown methods since the last accepted share that close a session doing nothing else. Each is never malformed;
+    * the close is reported to the abuse policy once, as one malformed request.
+    */
   val UnknownMethodLimit: Int = 100
 
   /** The accepted or waiting shares one session may hold on one job: a sixteenth of the validator's per-job bound

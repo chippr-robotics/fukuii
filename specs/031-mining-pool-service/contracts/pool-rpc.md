@@ -38,3 +38,5 @@ Errors:
 - `-32050 gap` and `-32051 lagging` (events).
 - `-32052 stratum disabled`: any `pool_*` call while stratum is off returns this, except `pool_status`, which reports
   `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`.
+- `-32053 ban table full`: `admin_stratumBan` of a new key while 100,000 keys are banned by the operator (expired bans
+  are purged first). A server-side limit, not a bad param: lift a ban with `admin_stratumUnban`, or wait for one to end.

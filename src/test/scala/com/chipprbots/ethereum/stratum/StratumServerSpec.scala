@@ -410,6 +410,43 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
   }
 
+  it should "close a session at 100 between accepted shares, and report that close as one malformed request" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c = new Connection(
+      submit = (_, _, _, _) => Future.successful(SubmitOutcome.Share),
+      // one malformed request strikes the address: the close's one signal shows
+      abuse =
+        new AbusePolicy(AbuseSettings(malformedLimit = 1), onAction = a => actions.synchronized(actions += a): Unit)
+    )
+    val first = job(login)
+    c.loginWith(first)
+    c.next()
+    // in batches under the token bucket
+    def unknown(n: Int) = (1 to n).foreach { i =>
+      if i % 40 == 0 then c.clock.addAndGet(1.second.toNanos)
+      c.send(s"""{"id":$i,"method":"mining.extranonce.subscribe","params":[]}""")
+      (c.next() \ "error" \ "code") shouldBe JInt(20)
+    }
+    unknown(99)
+    // an accepted share starts the count again
+    c.send(
+      s"""{"id":200,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+          MixDigest
+        )}"]}"""
+    )
+    (c.next() \ "result") shouldBe JBool(true)
+    unknown(99)
+    c.clock.addAndGet(1.second.toNanos)
+    c.send("""{"id":201,"method":"eth_getWork","params":[]}""")
+    (c.next() \ "id") shouldBe JInt(201)
+    actions.synchronized(actions.toList) shouldBe empty
+    // the 100th since the share closes it, and is scored once
+    c.send("""{"id":202,"method":"mining.extranonce.subscribe","params":[]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(20)
+    c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
   it should "not strike an address when a farm's rigs all reconnect and probe at once" taggedAs UnitTest in {
     val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
     val abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit)
@@ -680,6 +717,29 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
   }
 
+  "A session over the rate" should "not escape the flood close by pausing: two seconds over, one quiet, still add up" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
+    c.loginWith(job(login))
+    c.next()
+    served(c, 99) // an honest burst within twice the rate: all served
+    overRate(c) // over: 1
+    c.clock.addAndGet(1.second.toNanos)
+    served(c, 50)
+    overRate(c) // over: 2
+    c.clock.addAndGet(2.seconds.toNanos) // one quiet second: 2 - 1
+    served(c, 100)
+    overRate(c) // over: 2
+    actions.synchronized(actions.toList) shouldBe empty
+    c.clock.addAndGet(1.second.toNanos)
+    served(c, 50)
+    c.send("""{"id":99,"method":"eth_getWork","params":[]}""") // over: 3, within 5 s of the first
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
   "A stale submit soon after a new head" should "not be counted by the abuse policy: a job lag is not the miner's fault" taggedAs UnitTest in {
     val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
     val c = new Connection(abuse =
@@ -698,6 +758,32 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.stats.of(login).map(_.stale) shouldBe Seq(4L)
     // past it, four of four stale strike (stale-ratio 0.5)
     c.clock.addAndGet(6.seconds.toNanos)
+    (5 to 8).foreach(stale)
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
+  it should "be judged from each new head, not from a recommit of the same head" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c = new Connection(abuse =
+      new AbusePolicy(AbuseSettings(checkAfterShares = 4), onAction = a => actions.synchronized(actions += a): Unit)
+    )
+    val watcher = c.loginWith(job(login))
+    c.next()
+    def stale(id: Int) =
+      c.send(
+        s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","0x${"cd" * 32}","${hex(MixDigest)}"]}"""
+      )
+      (c.next() \ "error" \ "code") shouldBe JInt(21)
+    // a second head 6 s on: its grace starts again
+    c.clock.addAndGet(6.seconds.toNanos)
+    watcher ! JobManager.JobIssued(job(login, generation = 2L, extra = 2))
+    c.next()
+    (1 to 4).foreach(stale)
+    actions.synchronized(actions.toList) shouldBe empty
+    // a recommit 6 s on is not a new head: no grace
+    c.clock.addAndGet(6.seconds.toNanos)
+    watcher ! JobManager.JobIssued(job(login, generation = 2L, counter = 2L, clean = false, extra = 3))
+    c.next()
     (5 to 8).foreach(stale)
     actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
   }

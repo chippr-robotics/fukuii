@@ -104,6 +104,10 @@ object AdminService:
   /** `-32052 stratum disabled` (`contracts/pool-rpc.md`): a stratum method on a node whose stratum server is off. */
   val StratumDisabled: JsonRpcError = JsonRpcError(-32052, "stratum disabled", None)
 
+  /** The operator's ban table is full (`AbusePolicy.MaxAdminBans` keys banned): a server-side limit, not a bad param.
+    */
+  val StratumBanTableFull: Int = -32053
+
   /** The longest operator ban, in seconds: 30 days. */
   val MaxStratumBanSeconds: Long = 30L * 24 * 3600
 
@@ -601,12 +605,12 @@ class AdminService(
             IO.pure(Left(JsonRpcError.InvalidParams(s"durationSeconds must be within 1 and $MaxStratumBanSeconds")))
           case Right(key) =>
             val reason = loggable(req.reason.getOrElse("operator"))
-            // the policy logs the ban; past its cap of operator bans the call is refused, naming why
+            // the policy logs the ban; past its cap of operator bans the call is refused with -32053, naming why
             IO {
               policy
                 .tryBan(key, scala.concurrent.duration.Duration(req.durationSeconds.toLong, "seconds"), reason)
                 .left
-                .map(why => JsonRpcError.InvalidParams(why))
+                .map(why => JsonRpcError(StratumBanTableFull, why, None))
                 .map(_ => AdminStratumBanResponse(true))
             }
 

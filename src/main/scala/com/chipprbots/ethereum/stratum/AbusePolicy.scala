@@ -245,7 +245,8 @@ final class AbusePolicy(
     val k = normalized(key)
     val made = synchronized {
       val t = now()
-      adminBans.filterInPlace((_, e) => e.until > t)
+      // expired bans are purged only when the table is full: the cap counts bans in force
+      if adminBans.size >= maxAdminBans then adminBans.filterInPlace((_, e) => e.until > t)
       if adminBans.size >= maxAdminBans && !adminBans.contains(k) then
         Left(s"$maxAdminBans keys are banned by the operator already: lift one first")
       else
@@ -289,7 +290,6 @@ final class AbusePolicy(
   /** The keys of `kind` (`ip`, `login`) banned now: the `stratum_bans` gauge, counted without a sort. */
   def banCount(kind: String): Int = synchronized {
     val t = now()
-    adminBans.filterInPlace((_, e) => e.until > t)
     val admin = adminBans.valuesIterator.filter(e => e.until > t && e.key.kind == kind).map(_.key).toSet
     admin.size + banned.values.count(e => e.until > t && e.key.kind == kind && !admin(e.key))
   }
@@ -418,23 +418,33 @@ final class AbusePolicy(
   }
 
   // the two ratios, each judged once check-after-shares of its submits are counted, its counts then starting again:
-  // invalid to verified submits, and stale to all submits. At most one strike a window comes from them
+  // invalid to verified submits, and stale to all submits. One strike a window comes from them, so a reorg burst only
+  // throttles; a further one only for an address still throttled whose every judgement has been over since the last
+  // ratio strike, at least half a window ago (persistent abuse escalates: throttle, disconnect, ban within a window)
   private def ratio(s: Score, verified: Boolean, invalid: Boolean, stale: Boolean): Signal =
     s.shares += 1
     if stale then s.stale += 1
     if verified then s.verified += 1
     if invalid then s.invalid += 1
     var over = false
+    var judged = false
     if s.verified >= settings.checkAfterShares then
+      judged = true
       over = s.invalid.toDouble / s.verified > settings.invalidRatio
       s.verified = 0
       s.invalid = 0
     if s.shares >= settings.checkAfterShares then
+      judged = true
       over = over || s.stale.toDouble / s.shares > settings.staleRatio
       s.shares = 0
       s.stale = 0
-    if over && s.seenAt - s.lastRatioStrikeAt >= windowMillis then
+    if judged && !over then s.overSinceRatioStrike = false
+    val sinceStrike = s.seenAt - s.lastRatioStrikeAt
+    val persistent =
+      s.overSinceRatioStrike && s.throttledUntil > s.seenAt && sinceStrike >= windowMillis / 2
+    if over && (sinceStrike >= windowMillis || persistent) then
       s.lastRatioStrikeAt = s.seenAt
+      s.overSinceRatioStrike = true
       Signal.Strike
     else Signal.Nothing
 
@@ -507,6 +517,8 @@ object AbusePolicy:
     var stale: Int = 0
     var seenAt: Long = windowStart
     var lastRatioStrikeAt: Long = Long.MinValue / 2
+    // every ratio judgement since the last ratio strike was over
+    var overSinceRatioStrike: Boolean = false
     var malformed: Int = 0
     var authFailures: Int = 0
     var busy: Int = 0

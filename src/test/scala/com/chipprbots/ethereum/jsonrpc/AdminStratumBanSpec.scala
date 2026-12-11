@@ -80,6 +80,15 @@ class AdminStratumBanSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     admin.stratumUnban(AdminStratumUnbanRequest("peer:x")).unsafeRunSync().left.map(_.code) shouldBe Left(-32602)
   }
 
+  it should "answer -32053, a server-side limit, while the operator's ban table is full" taggedAs UnitTest in {
+    val admin = service(Some(new AbusePolicy(AbuseSettings(), maxAdminBans = 1)))
+    admin.stratumBan(AdminStratumBanRequest("ip:192.0.2.10", 60, None)).unsafeRunSync() shouldBe
+      Right(AdminStratumBanResponse(true))
+    val full = admin.stratumBan(AdminStratumBanRequest("ip:192.0.2.11", 60, None)).unsafeRunSync()
+    full.left.map(_.code) shouldBe Left(StratumBanTableFull)
+    StratumBanTableFull shouldBe -32053
+  }
+
   it should "answer -32052 stratum disabled on a node whose stratum is off" taggedAs UnitTest in {
     val admin = service(None)
     admin.stratumBan(AdminStratumBanRequest("ip:192.0.2.10", 60, None)).unsafeRunSync() shouldBe Left(StratumDisabled)

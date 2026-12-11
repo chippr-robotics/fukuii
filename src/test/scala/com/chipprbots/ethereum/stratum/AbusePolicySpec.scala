@@ -88,6 +88,28 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
     f.policy.bannedIp(farm) shouldBe None
   }
 
+  it should "strike again an address still throttled and over at every judgement for half a window" taggedAs UnitTest in {
+    val f = new Fixture()
+    // a persistent abuser: 90 % invalid, some valid shares among them, all the time
+    f.shares(miner, 30, 27) shouldBe Seq(AbuseAction.Throttle)
+    f.advance(4.minutes)
+    f.shares(miner, 30, 27) shouldBe empty // under half a window since the ratio strike
+    f.advance(1.minute)
+    f.shares(miner, 30, 27) shouldBe Seq(AbuseAction.Disconnect)
+    f.advance(5.minutes)
+    f.shares(miner, 30, 27) shouldBe Seq(AbuseAction.Ban)
+  }
+
+  it should "not strike again an address whose ratio was over once and then under: a one-off burst" taggedAs UnitTest in {
+    val f = new Fixture()
+    f.shares(farm, 30, 30) shouldBe Seq(AbuseAction.Throttle)
+    f.shares(farm, 30, 0) shouldBe empty // the farm is back to normal
+    f.advance(5.minutes)
+    f.policy.throttled(farm) shouldBe true
+    f.shares(farm, 30, 30) shouldBe empty // over again, but not at every judgement since the strike
+    f.policy.bannedIp(farm) shouldBe None
+  }
+
   it should "judge invalid submits against verified ones only, so stale submits cannot dilute it" taggedAs UnitTest in {
     val f = new Fixture(AbuseSettings(checkAfterShares = 4, invalidRatio = 0.5, staleRatio = 1.0))
     // many stale submits, then 3 invalid of 4 verified: struck though stale ones are most of the submits

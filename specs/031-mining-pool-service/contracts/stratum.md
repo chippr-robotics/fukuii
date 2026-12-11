@@ -11,7 +11,7 @@ Errors are returned as `"error": [code, "message", null]` (ES1) or `"error": {"c
 
 | Code | Meaning | Session effect |
 |---|---|---|
-| 20 | Other / internal; an unknown method (never malformed, S6: miners probe) | none; a session sending 100 unknown methods between shares is closed |
+| 20 | Other / internal; an unknown method (never malformed, S6: miners probe) | none; a session sending 100 unknown methods between shares is closed, scored as one malformed request |
 | 21 | Job not found / stale | counted stale |
 | 22 | Duplicate share | counted, abuse score |
 | 23 | Low difficulty share | counted invalid, abuse score |
@@ -19,7 +19,7 @@ Errors are returned as `"error": [code, "message", null]` (ES1) or `"error": {"c
 | 25 | Not subscribed | close after 3 |
 | 26 | Busy (verification queue full; a throttled session's submit past its per-minute cap, S6) | throttle (R-04); the throttle's own busy answers do not count toward `busy-limit` |
 | 27 | Solo coinbase limit reached, or `abuse.max-coinbases-per-ip` logins from one address (S6) | refuse authorize (R-03) |
-| -1 | Malformed request; a line past the session's token bucket (`abuse.max-requests-per-second`, burst twice it; S6: message `Too many requests`, id null, unread) | malformed: abuse score, close past the limit; over the rate in 3 s in a row: close and an abuse strike |
+| -1 | Malformed request; a line past the session's token bucket (`abuse.max-requests-per-second`, burst twice it; S6: message `Too many requests`, id null, unread) | malformed: abuse score, close past the limit; over the rate in 3 s, less one a quiet second: close and an abuse strike |
 
 ## EthProxy dialect
 
