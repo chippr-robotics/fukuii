@@ -95,6 +95,9 @@ object StratumMetrics extends MetricsContainer:
     soloUsed.set(used.toLong)
     soloMax.set(max.toLong)
 
+  /** The solo coinbases served on the current head, and the cap (`pool_status`' `soloCoinbases`). */
+  def soloCoinbasesNow: (Long, Long) = (soloUsed.get(), soloMax.get())
+
   // ── S3: the server ──────────────────────────────────────────────────────────
 
   private val listeners = new ConcurrentHashMap[String, AtomicLong]()
@@ -314,6 +317,92 @@ object StratumMetrics extends MetricsContainer:
   /** The submits counted for `login` under `outcome`, for tests. */
   def loginShareCount(login: String, outcome: String): Double =
     Option(loginShares.get((login, outcome))).fold(0.0)(_.count())
+
+  // ── S7: the event outbox ────────────────────────────────────────────────────
+
+  private val eventsNext = new AtomicLong(0L)
+  private val eventsOldest = new AtomicLong(0L)
+  private val eventSubscriberCount = new AtomicLong(0L)
+
+  val eventsNextGauge: Gauge =
+    Gauge
+      .builder(name("events.next.seq"), eventsNext, (v: AtomicLong) => v.get().toDouble)
+      .description("The seq the next stratum event gets: the outbox's head (spec 031 R-11)")
+      .register(metrics.registry)
+
+  val eventsOldestGauge: Gauge =
+    Gauge
+      .builder(name("events.oldest.seq"), eventsOldest, (v: AtomicLong) => v.get().toDouble)
+      .description("The oldest stratum event seq retained: the outbox's tail (spec 031 R-11)")
+      .register(metrics.registry)
+
+  val eventSubscribersGauge: Gauge =
+    Gauge
+      .builder(name("events.subscribers"), eventSubscriberCount, (v: AtomicLong) => v.get().toDouble)
+      .description("Live pool_subscribe event streams (spec 031 R-12)")
+      .register(metrics.registry)
+
+  /** The event types of `contracts/events-v1.md`, each with its counter from the start. */
+  val EventTypes: Seq[String] =
+    Seq("session.opened", "session.closed", "share.accepted", "share.rejected", "block.found", "block.status")
+
+  private val eventsWritten: Map[String, Counter] =
+    EventTypes
+      .map(kind =>
+        kind -> Counter
+          .builder(name("events.written"))
+          .description("Stratum events committed to the outbox, by type (spec 031 R-11)")
+          .tag("type", kind)
+          .register(metrics.registry)
+      )
+      .toMap
+
+  private val eventsCommit: Timer =
+    Timer
+      .builder(name("events.commit"))
+      .description("One group commit of the stratum event outbox, an fsync included (spec 031 R-11)")
+      .publishPercentileHistogram()
+      .register(metrics.registry)
+
+  private val eventGaps: Counter =
+    Counter
+      .builder(name("events.gap"))
+      .description("Stratum event reads refused with -32050 gap: below the oldest seq retained (spec 031)")
+      .register(metrics.registry)
+
+  private val eventsDropped: Counter =
+    Counter
+      .builder(name("events.dropped"))
+      .description("Stratum share and session events not appended: the outbox's writer queue was full (spec 031)")
+      .register(metrics.registry)
+
+  private val eventCommitFailures: Counter =
+    Counter
+      .builder(name("events.commit.failures"))
+      .description("Stratum event commits the store refused; the same events are tried again (spec 031 R-11)")
+      .register(metrics.registry)
+
+  /** A commit of events of `kinds` took `nanos`; the outbox now holds [oldest, next). */
+  def eventsCommitted(kinds: Iterable[String], nanos: Long, next: Long, oldest: Long): Unit =
+    kinds.foreach(kind => eventsWritten.get(kind).foreach(_.increment()))
+    eventsCommit.record(nanos.max(0L), TimeUnit.NANOSECONDS)
+    eventsRange(next, oldest)
+
+  /** The outbox holds [oldest, next). */
+  def eventsRange(next: Long, oldest: Long): Unit =
+    eventsNext.set(next)
+    eventsOldest.set(oldest)
+
+  def eventSubscribers(count: Int): Unit = eventSubscriberCount.set(count.toLong)
+
+  def eventGap(): Unit = eventGaps.increment()
+
+  def eventDropped(): Unit = eventsDropped.increment()
+
+  def eventCommitFailed(): Unit = eventCommitFailures.increment()
+
+  /** The events of `kind` committed, for tests. */
+  def eventsWrittenCount(kind: String): Double = eventsWritten.get(kind).fold(0.0)(_.count())
 
 /** The opt-in per-login series (`metrics.per-login`, `contracts/observability.md`): the first `maxLogins` logins with
   * an accepted share get a label of their own, kept for the life of the node; every other login is `other`. A slot is
