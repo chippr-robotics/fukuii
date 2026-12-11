@@ -102,6 +102,7 @@ object StratumConnection:
       perLogin: PerLoginMetrics = PerLoginMetrics.Off,
       loginWait: FiniteDuration = LoginWait,
       pushHold: FiniteDuration = PushHold,
+      // off here, for the tests; the node passes stratum's quiet-resend (15s by default)
       quietResend: FiniteDuration = scala.concurrent.duration.Duration.Zero,
       maxOutbound: Int = MaxOutbound,
       nanoTime: () => Long = () => System.nanoTime(),
@@ -307,7 +308,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           val resent = session.onQuietCheck(deps.quietResend)
           if resent.nonEmpty then
             log.info(
-              s"Stratum session $id: no share for ${deps.quietResend}; its job was sent again" +
+              s"Stratum session $id: quiet for ${deps.quietResend}; its job was sent again" +
                 session.login.fold("")(l => s" (${StratumConnection.sanitize(l.worker)})")
             )
           perform(resent)

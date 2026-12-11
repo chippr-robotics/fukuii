@@ -326,6 +326,25 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
     methods.indexOf("mining.notify") should be > 0
   }
 
+  "A quiet ES1 login" should "be sent its latest job again as it was sent, its clean flag kept (B-818)" taggedAs UnitTest in {
+    val session = es1Session(new ExtranonceAllocator(2))
+    subscribe(session)
+    authorize(session, login)
+    session.onJob(job(login))
+    // a job that does not replace the ones before it: sent again, it must not tell the miner to drop them
+    val kept = job(login, counter = 2L, clean = false, extra = 2)
+    session.onJob(kept)
+    submit(session, kept, session.heldExtranonce.get ++ ByteString(Array[Byte](1, 2, 3, 4, 5, 6)))
+    session.onSubmitted(JInt(4), Right(SubmitOutcome.Share))
+    // the clock of this spec stands still: a quiet time of 0 is reached at once
+    val resent = lines(session.onQuietCheck(scala.concurrent.duration.Duration.Zero))
+    resent.map(_ \ "method") shouldBe Vector(JString("mining.notify"))
+    val params = (resent.head \ "params").asInstanceOf[JArray].arr
+    params.head shouldBe JString(kept.id.hex)
+    params.last shouldBe JBool(false)
+    session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe empty
+  }
+
   "A submit before the subscribe or the authorize" should "be refused by the state guard, never verified" taggedAs UnitTest in {
     val unsubscribed = es1Session(new ExtranonceAllocator(2))
     val subscribedOnly = es1Session(new ExtranonceAllocator(2))

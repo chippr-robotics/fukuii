@@ -45,12 +45,15 @@ import com.chipprbots.ethereum.stratum.share.Vardiff
   *   - **Work.** Every job for the login is pushed (EthProxy: the push form, kept by its seal hash; ES1: notify, kept
   *     by its job id) and kept among the session's last [[Session.Settings.recentJobs]]; `eth_getWork` answers the
   *     latest. A job that comes while a submit waits for its judgement is pushed right after the submit's answer, or
-  *     after the connection's push hold where the judgement is slower (B-818). The share difficulty sent is the
-  *     session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder than the job's network
-  *     difficulty (a miner always sends the solutions that are blocks), then raised to the `min-share-difficulty`
-  *     floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so a new difficulty
-  *     applies to the next job only; EthProxy has no message that changes a sent job's target, so the job is not sent
-  *     again. A job sent twice under one seal hash is judged and credited at the easier of its difficulties.
+  *     after the connection's push hold where the judgement is slower (B-818); a login that submitted shares and then
+  *     went quiet (no share submitted, no job sent) for the connection's `quiet-resend` is sent its latest job again,
+  *     once per job (B-818: an Etchash ASIC can ignore the job after a block it found, and takes it sent again). The
+  *     share difficulty sent is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder
+  *     than the job's network difficulty (a miner always sends the solutions that are blocks), then raised to the
+  *     `min-share-difficulty` floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so
+  *     a new difficulty applies to the next job only; EthProxy has no message that changes a sent job's target, so the
+  *     job is not sent again. A job sent twice under one seal hash is judged and credited at the easier of its
+  *     difficulties.
   *   - **Submit.** Work for a seal hash the session was not sent, or no longer keeps, is stale (21); work for a kept
   *     job is judged by the stage's share validator, at the difficulty the job was sent with. An accepted share (a
   *     block, a sibling or a share) is credited to the vardiff at that difficulty.
@@ -305,11 +308,11 @@ final class Session(
         Vector(Reply(resultLine(id, JBool(true))))
       case None => Vector.empty
 
-  /** A login that has shared has sent nothing and been sent nothing for `quiet`: its latest job is sent again, once, as
-    * it was sent (B-818). An Etchash ASIC (cgminer, EthProxy) can drop the job that follows a block it found and idle
-    * until the next head; on a chain it mines alone the next head never comes. A job sent again is one the miner can
-    * take, and a share on it is judged as on the first send. A session that never shared (a login without hardware, a
-    * slow miner at the floor difficulty before its first share) is not sent anything.
+  /** A login that has submitted shares has submitted none and been sent no job for `quiet`: its latest job is sent
+    * again, once, as it was sent (B-818). An Etchash ASIC (cgminer, EthProxy) can drop the job that follows a block it
+    * found and idle until the next head; on a chain it mines alone the next head never comes. A job sent again is one
+    * the miner can take, and a share on it is judged as on the first send. A session that never shared (a login without
+    * hardware, a slow miner at the floor difficulty before its first share) is not sent anything.
     */
   def onQuietCheck(quiet: scala.concurrent.duration.FiniteDuration): Vector[Effect] =
     if isClosed || busy || !sharing || quietResent || login.isEmpty then Vector.empty
@@ -320,7 +323,8 @@ final class Session(
         case Some(sent) =>
           quietResent = true
           lastActivityAt = nanoTime()
-          if isEs1 then Vector(Push(Es1Codec.notify(sent.job.id.hex, sent.job.seedHash, sent.job.sealHash, true), None))
+          if isEs1 then
+            Vector(Push(Es1Codec.notify(sent.job.id.hex, sent.job.seedHash, sent.job.sealHash, sent.job.clean), None))
           else Vector(Push(EthProxyCodec.push(sent.work), None))
 
   /** Job pushes wait for a pending submit's answer (B-818). */

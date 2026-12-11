@@ -375,20 +375,42 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     session.onJob(next)
     now += 16 * second
     resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(next.sealHash))
+    // a submit sets it again, and a pending one holds it
+    session.onLine(s"""{"id":6,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(next.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    now += 16 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    session.onSubmitted(JInt(6), Right(SubmitOutcome.Share))
+    resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(next.sealHash))
+    // a new login has not shared: nothing until it does
+    session.onLine("""{"id":7,"method":"eth_submitLogin","params":["0x00000000000000000000000000000000000beef0"]}""")
+    session.onJob(job(Address("0x00000000000000000000000000000000000beef0"), generation = 3L, extra = 2))
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe empty
   }
 
   it should "write a quiet session's job again on the connection's quiet check (B-818)" taggedAs UnitTest in {
     val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share), quietResend = 3.seconds)
     val first = job(login)
-    c.loginWith(first)
+    val watch = c.loginWith(first)
     work(c.next()).head shouldBe hex(first.sealHash)
     c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
         MixDigest
       )}"]}""")
     c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
-    c.clock.addAndGet(4000000000L)
+    // not before the quiet time: the check (every second, the floor of quiet-resend / 3) finds nothing to send
+    c.clock.addAndGet(2000000000L)
+    manualTime.timePasses(1.second)
+    c.clock.addAndGet(2000000000L)
     manualTime.timePasses(1.second)
     work(c.next()).head shouldBe hex(first.sealHash)
+    // once: the checks after it send nothing, and the next line written is the next job's
+    c.clock.addAndGet(60000000000L)
+    manualTime.timePasses(3.seconds)
+    val next = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(next)
+    work(c.next()).head shouldBe hex(next.sealHash)
   }
 
   it should "map each outcome to its answer, and call work for a seal hash never sent stale" taggedAs UnitTest in {

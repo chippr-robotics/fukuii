@@ -259,6 +259,14 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     ConfigValidator.validate(clash, Some(NetworkType.ETC)).exists(_.contains("stratum listener 0")) shouldBe true
   }
 
+  it should "send a quiet session its job again after 15s by default, and take 0 for off (B-818)" taggedAs UnitTest in {
+    StratumConfig.Defaults.quietResend shouldBe 15.seconds
+    StratumConfig.from(fukuii("fukuii.mining.stratum.quiet-resend = 0s")).map(_.quietResend) shouldBe Right(
+      Duration.Zero
+    )
+    StratumConfig.from(fukuii("fukuii.mining.stratum.quiet-resend = 30s")).map(_.quietResend) shouldBe Right(30.seconds)
+  }
+
   it should "bound every numeric key, refuse port 0, and keep first-request-timeout within idle-timeout" taggedAs UnitTest in {
     Seq(
       "max-line-bytes = 65537" -> "max-line-bytes must be within 256 and 65536",
@@ -266,6 +274,9 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
       "idle-timeout = 2h" -> "idle-timeout must be within 1s and 1h",
       "first-request-timeout = 0s" -> "first-request-timeout must be at least 1s",
       "first-request-timeout = 200s" -> "first-request-timeout must be at least 1s and not exceed idle-timeout",
+      "quiet-resend = 500ms" -> "quiet-resend must be 0 (off) or at least 1s and below idle-timeout",
+      "quiet-resend = 120s" -> "quiet-resend must be 0 (off) or at least 1s and below idle-timeout",
+      "quiet-resend = -1s" -> "quiet-resend must be 0 (off) or at least 1s and below idle-timeout",
       "verification.threads = 65" -> "verification.threads must be within 1 and 64",
       "verification.queue = 1000001" -> "verification.queue must be within",
       "solo.max-coinbases = 5000" -> "solo.max-coinbases must be within 0 and 4096",

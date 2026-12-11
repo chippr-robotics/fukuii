@@ -85,6 +85,11 @@ Guidance:
   closed. Set `extranonce-bytes = 3` for more than 65536 ES1 sessions.
 - `idle-timeout` (default 120s) closes a connection that reads and writes nothing; `first-request-timeout` (10s) closes
   one that does not log in.
+- `quiet-resend` (default 15s, `0` turns it off): a session that has submitted shares, and then has submitted none and
+  been sent no job for this long, is sent its latest job again, once per job, and the node logs `quiet for 15s; its
+  job was sent again`. An Etchash ASIC (cgminer firmware, EthProxy) can ignore the job that follows a block it found and
+  idle until the next head; on a chain it mines alone that head may not come. Sent again, the same job is taken. An
+  occasional line is that; one every few minutes from one miner means the miner keeps dropping its work.
 
 ### Share difficulty
 
