@@ -54,3 +54,11 @@ gates; reopen StateRecovery; `Resume` (acts as `Start` on a fenced start); `onUn
 **Decided 2026-12-11 (user): fail closed.** Any failure after step 1 leaves the node Fenced in memory, writes no marker,
 and answers 500 (`hook_failed`) or 504 (`timeout`); the operator retries `fence` or calls `unfence`. admin-api.md's
 "state returns to the previous one" is amended with S5b.
+
+## Carried from S5a (B-823)
+
+- `LifecycleController.accepting` is true in `Fenced` (reads are served), so a SIGTERM drain of a fenced node waits for
+  an in-flight count that new reads keep above zero, up to its bound. S5b decides whether `drain` from `Fenced` refuses
+  new reads, or the drain step skips the wait when fenced.
+- `LifecycleController.next` already holds the fence and unfence rows; S5b adds the methods, and its failure rule is
+  fail-closed (above), unlike a failed drain hook, which leaves `Draining`.

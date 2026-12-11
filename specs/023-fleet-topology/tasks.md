@@ -87,14 +87,14 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
 - [ ] T010 [P] Extend `src/test/scala/com/chipprbots/ethereum/ConfigValidatorSpec.scala` with one case per T009 rule
       (admin/RPC port clash, bad role, non-loopback admin WARN present in `removedKeyWarnings`-style output, mining on a
       replica is fatal).
-- [ ] T011 Create `src/main/scala/com/chipprbots/ethereum/admin/LifecycleController.scala`: `enum LifecycleState {
+- [x] T011 (B-823; fence/unfence methods with B-824) Create `src/main/scala/com/chipprbots/ethereum/admin/LifecycleController.scala`: `enum LifecycleState {
       Running, Draining, Fenced, Stopping }`; `final class LifecycleController(role: Role, clock: () => Long)` holding
       an `AtomicReference[LifecycleState]`; `drain(timeout): IO[LifecycleState]`, `fence(): IO[Either[LifecycleError,
       Unit]]`, `unfence()`, `stop()`; `registerFenceable(hook: Fenceable)` and `registerDrainable(hook: Drainable)`
       (traits with `onFence/onUnfence: IO[Unit]`, `onDrain: IO[Unit]`); `LifecycleError = NotSupportedByRole |
       InvalidTransition(from, signal) | HookFailed(name, cause) | Timeout`. Transition table = data-model.md §2.
       Persistence and subsystem hooks are injected (T063), not referenced here.
-- [ ] T012 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/LifecycleControllerSpec.scala`: every allowed and
+- [x] T012 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/LifecycleControllerSpec.scala`: every allowed and
       refused transition of data-model.md §2; `fence` on `Role.Replica` → `NotSupportedByRole`; hook order is
       registration order; a failing hook restores the previous state and runs no later hook; uses a fake clock and
       `IO` run with `unsafeRunSync()` (no sleeps; timeouts via `TestControl.executeEmbed`).
@@ -465,7 +465,7 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       `isFenced: () => Boolean` before admission and answer `JsonRpcError.IngestFenced`; add cases to
       `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcControllerEthSpec.scala` (fenced → -32021; not fenced →
       unchanged) and to the `TxAdmission` spec.
-- [ ] T067 [US4] Drain: `LifecycleController.drain` sets `Draining`, sends `Pause` on `Ingest`, runs drainable hooks,
+- [x] T067 (B-823; the Pause half with B-824) [US4] Drain: `LifecycleController.drain` sets `Draining`, sends `Pause` on `Ingest`, runs drainable hooks,
       and completes when in-flight RPC counts reach zero or the timeout elapses; in
       `src/main/scala/com/chipprbots/ethereum/jsonrpc/server/http/JsonRpcHttpServer.scala` wrap the `route` (line 78)
       in a directive that answers HTTP 503 with `{"jsonrpc":"2.0","error":{"code":-32000,"message":"node is
@@ -474,7 +474,7 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       handling. Extend `src/test/scala/com/chipprbots/ethereum/admin/AdminHttpServerSpec.scala` and add
       `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcHttpServerHealthRoutesSpec.scala` case: RPC `POST /`
       returns 503 while draining, `GET /healthcheck` still 200.
-- [ ] T068 [US4] SIGTERM mapping: `nodebuilder/StdNode.scala` `shutdown` (line 319) begins with
+- [x] T068 [US4] SIGTERM mapping: `nodebuilder/StdNode.scala` `shutdown` (line 319) begins with
       `lifecycleController.drainAndAwait(instanceConfig.Admin.drainTimeout)` (no-op if already `Draining`/`Stopping`),
       then the existing sequence; `POST /lifecycle/stop` calls `shutdown()` on a separate thread and then
       `sys.exit(0)`. Document the relation to `shutdown-timeout` (15 s) in `docs/runbooks/fleet-fencing.md` (T071).

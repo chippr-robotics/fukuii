@@ -5,8 +5,8 @@ health probe, a monitoring agent. It answers one question the same way on every 
 ready to be used?**
 
 This is the operator's copy of the admin contract of spec 023 (`specs/023-fleet-topology/contracts/admin-api.md`).
-This release serves the two read-only paths below. The lifecycle paths (drain, fence, unfence, stop) are not served
-yet; they answer `404 not_found` and arrive in a later release.
+This release serves the two read-only paths below and two lifecycle signals, `drain` and `stop`. `fence` and
+`unfence` are not served yet; they answer `404 not_found` and arrive in a later release.
 
 The admin API is separate from the [JSON-RPC API](./JSON_RPC_API_REFERENCE.md). It never serves chain JSON-RPC: a
 `POST /` with a JSON-RPC body answers `404`. It does not serve `/metrics` (that stays on the metrics port) or GraphQL.
@@ -20,6 +20,7 @@ The admin API is separate from the [JSON-RPC API](./JSON_RPC_API_REFERENCE.md). 
 | `fukuii.admin.port` | `8560` | Its port; it must differ from the P2P, JSON-RPC, Engine API, metrics and stratum ports. |
 | `fukuii.admin.allow-insecure-bind` | `false` | Accept plaintext, unauthenticated requests on a non-loopback interface. |
 | `fukuii.admin.ready-lag-blocks` | `64` | The most a node may be behind its source and still be ready. |
+| `fukuii.admin.drain-timeout` | `30.seconds` | How long a drain waits for JSON-RPC requests in flight (see [Drain and stop](#drain-and-stop)). Must be longer than zero. |
 
 Plain HTTP, one listener per process, started before the P2P and JSON-RPC listeners and closed last when the process
 stops, so a node that is starting or stopping can still be observed.
@@ -31,12 +32,15 @@ If the port cannot be bound, the node refuses to start with `Refusing to start: 
 Every response body is `application/json; charset=UTF-8`. An error has one shape:
 
 ```json
-{ "error": { "code": "not_found", "message": "this admin surface serves GET /health and GET /ready only" } }
+{ "error": { "code": "not_found", "message": "this admin surface serves GET /health, GET /ready, POST /lifecycle/drain and POST /lifecycle/stop only" } }
 ```
 
 | Code | HTTP | When |
 |------|------|------|
-| `not_found` | 404 | An unknown path or method, including every `POST`. |
+| `invalid_request` | 400 | A lifecycle body that is not empty or a JSON object, or whose `timeoutSeconds` is not an integer from 1 to 3600. |
+| `invalid_transition` | 409 | The signal is not allowed from the current lifecycle state (`drain` while `stopping`). |
+| `payload_too_large` | 413 | A lifecycle body over 1024 bytes. |
+| `not_found` | 404 | An unknown path or method, including `POST /` and `POST /lifecycle/fence` and `/unfence`. |
 | `internal_error` | 500 | The health snapshot could not be read (a fault in the node, not a state of the chain). |
 
 ## `GET /health`
@@ -70,7 +74,7 @@ curl -s localhost:8560/health
 | `sourceLag` | integer or `null` | all | Blocks behind the source. On `ingest`: the best known peer height minus the head while syncing, `0` once synced, `null` when the node cannot tell. |
 | `ready` | boolean | all | Readiness (below). |
 | `fenced` | boolean | all | `true` only in the `fenced` lifecycle state. |
-| `lifecycle` | `running`, `draining`, `fenced`, `stopping` | all | This release reports `running`, and `stopping` once the process has begun to stop. |
+| `lifecycle` | `running`, `draining`, `fenced`, `stopping` | all | `running`; `draining` after a drain; `stopping` once the process has begun to stop. `fenced` is not reachable yet. |
 | `exportLag`, `exportQueueDepth`, `exportBufferBytes` | integer or `null` | `ingest` only | The record exporter's figures; `null` until an exporter is installed. |
 | `exportLastError` | string or `null` | `ingest` only | The exporter's last error. |
 | `exportState` | `0` running, `1` halted, `2` fenced, or `null` | `ingest` only | The exporter's state. |
@@ -103,8 +107,48 @@ The same figures are exported as Prometheus gauges tagged with `role` and `chain
 
 ## Lifecycle paths
 
-`POST /lifecycle/drain`, `/lifecycle/fence`, `/lifecycle/unfence` and `/lifecycle/stop` are coming in a later release.
-Until then they answer `404 not_found`, as every other path does.
+`POST /lifecycle/fence` and `/lifecycle/unfence` are coming in a later release. Until then they answer `404 not_found`,
+as every other path does.
+
+### Drain and stop
+
+`POST /lifecycle/drain` and `POST /lifecycle/stop` take no body, or a JSON object. `{"timeoutSeconds": 20}` sets the
+drain bound for this signal in place of `fukuii.admin.drain-timeout` (an integer from 1 to 3600); other fields are
+ignored. A body over 1024 bytes is refused with `413`, and one that is not a JSON object with `400 invalid_request`.
+
+```
+curl -s -X POST localhost:8560/lifecycle/drain -d '{"timeoutSeconds": 20}'
+```
+
+**`drain`** answers `202` at once with the health body (`"lifecycle": "draining"`, `"ready": false`). From that moment:
+
+- the JSON-RPC HTTP server answers `POST` requests (single and batch) and GraphQL with HTTP `503` and
+  `{"jsonrpc":"2.0","error":{"code":-32000,"message":"node is draining"},"id":null}`;
+- the JSON-RPC WebSocket server answers each new request and each `eth_subscribe` / `pool_subscribe` on an open
+  connection with the same `-32000` error (in the frame, with the request's `id`); `eth_unsubscribe` and
+  `pool_unsubscribe` still work;
+- the IPC server answers each new request with the same error, and keeps the connection open;
+- requests already in flight are answered, and the drain ends when none is left or after the bound, whichever comes
+  first (a timeout is logged; nothing is cut);
+- `/health`, `/readiness`, `/healthcheck` and `/buildinfo` on the JSON-RPC port, and the whole admin listener, keep
+  answering.
+
+A second `drain` answers `202` again. `drain` while `stopping` answers `409 invalid_transition`. A drain is not
+undone: only `stop` follows it. **In this release a drain does not pause block import**; that comes with `fence`
+(the block under way is finished and none starts) in a later release.
+
+**`stop`** is the same as SIGTERM, with the drain bound of the signal: it answers `202` at once with the health body
+(`"lifecycle": "stopping"`), then, on a thread of its own, waits for the requests in flight (bounded as above), runs the
+node's stop (the same steps as SIGTERM, each logged as `[SHUTDOWN]`) and exits the process, with status 0 when the
+database closed and 1 when it did not. The connection may close before a client polls again. A second `stop` answers
+`202` and starts nothing.
+
+**SIGTERM** does the same drain first, then the stop. Its drain is bounded by `fukuii.admin.drain-timeout` but at most
+half of `fukuii.shutdown-timeout` (15 s by default, so 7.5 s): each step of the stop is bounded by `shutdown-timeout`
+and the orchestrator's grace period is sized for them, so the drain, the first of the steps, may not take a whole step's
+budget. A node with no request in flight pays nothing. To give SIGTERM a longer drain, raise `shutdown-timeout` with
+it; to drain longer than that, `drain` (or `stop` with `timeoutSeconds`) before the signal. Keep the grace period of
+the orchestrator (`docker stop -t`, `TimeoutStopSec`) above the drain bound plus the stop.
 
 ## Security
 

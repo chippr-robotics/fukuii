@@ -27,6 +27,7 @@ import org.json4s.jvalue2extractable
 import org.json4s.native
 import org.json4s.native.Serialization
 
+import com.chipprbots.ethereum.admin.RpcGate
 import com.chipprbots.ethereum.faucet.jsonrpc.FaucetJsonRpcController
 import com.chipprbots.ethereum.healthcheck.HealthcheckResponse
 import com.chipprbots.ethereum.healthcheck.HealthcheckResult
@@ -50,6 +51,12 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
   /** Optional GraphQL endpoint, mounted at `POST /graphql` when defined. */
   val graphQLService: Option[GraphQLService] = None
 
+  /** Whether this listener takes new JSON-RPC and GraphQL requests, and the count of those in flight a drain waits on
+    * (spec 023 S5a, T067). Open by default; the node's is its lifecycle controller. The legacy `/health`, `/readiness`,
+    * `/healthcheck` and `/buildinfo` are not gated: an orchestrator watches a draining node through them.
+    */
+  def rpcGate: RpcGate = RpcGate.Open
+
   /** Who is served by which controller (spec 030 FR-020–FR-028). By default every request is served by
     * [[jsonRpcController]]; a listener that asks for client certificates resolves each caller from its TLS session.
     */
@@ -58,6 +65,35 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
   /** The caller of this request, from the TLS session Pekko puts on it (`ssl-session-attribute`, research D-2). */
   private def caller: Directive1[RpcCaller] =
     optionalAttribute(AttributeKeys.sslSession).map(info => callers.forSession(info.map(_.session)))
+
+  private val rpcDraining: HttpResponse =
+    HttpResponse(
+      status = StatusCodes.ServiceUnavailable,
+      entity = HttpEntity(ContentTypes.`application/json`, RpcGate.DrainingBody)
+    )
+
+  private val graphQlDraining: HttpResponse =
+    HttpResponse(
+      status = StatusCodes.ServiceUnavailable,
+      entity = HttpEntity(
+        ContentTypes.`application/json`,
+        s"""{"errors":[{"message":"${RpcGate.DrainingMessage}"}]}"""
+      )
+    )
+
+  /** `inner` for a request the node takes: it is counted as in flight until its answer is complete, so a drain waits
+    * for it. A request the node does not take (draining or stopping) is answered `refusal`, a 503, and counted nothing.
+    */
+  private def gated(refusal: HttpResponse)(inner: Route): Route = ctx =>
+    if rpcGate.enter() then
+      val result =
+        try inner(ctx)
+        catch
+          case e: Throwable =>
+            rpcGate.exit()
+            throw e
+      result.andThen { case _ => rpcGate.exit() }(using ctx.executionContext)
+    else ctx.complete(refusal)
 
   private val graphQlDisabled: HttpResponse =
     HttpResponse(
@@ -105,9 +141,11 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
         (post & caller) { who =>
           graphQLService match
             case Some(svc) if who.graphQl =>
-              extractStrictEntity(5.seconds) { entity =>
-                val body = entity.data.utf8String
-                handleGraphQL(svc, body)
+              gated(graphQlDraining) {
+                extractStrictEntity(5.seconds) { entity =>
+                  val body = entity.data.utf8String
+                  handleGraphQL(svc, body)
+                }
               }
             case Some(_) =>
               // A caller whose rule does not list graphql gets what a node without GraphQL answers (FR-028).
@@ -123,30 +161,32 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
         // as a list; that needed the entity buffered to be read twice (toStrictEntity), since a streamed entity is a
         // one-shot source and a batch then failed with -32700 depending on TCP timing (hive engine-withdrawals). One
         // read needs neither. A body that is not JSON, or not requests, is still the -32700 of myRejectionHandler.
-        entity(as[JValue]) {
-          case JArray(items) =>
-            asRequests(items) match
-              case Left(rejection) => reject(rejection)
-              case Right(_) if config.rateLimit.enabled =>
-                complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
-              case Right(reqSeq) =>
-                // each element is answered on its own, by the caller's controller (US3 scenario 3)
-                complete {
-                  reqSeq
-                    .traverse(request => controller.handleRequest(request))
-                    .unsafeToFuture()
-                }
-          case single =>
-            asRequests(List(single)) match
-              case Left(rejection) => reject(rejection)
-              case Right(statusReq :: Nil) if statusReq.method == FaucetJsonRpcController.Status =>
-                handleRequest(controller, statusReq)
-              case Right(jsonReq :: Nil) =>
-                rateLimit {
-                  handleRequest(controller, jsonReq)
-                }
-              case Right(_) =>
-                reject(MalformedRequestContentRejection("not one JSON-RPC request", new IllegalStateException))
+        gated(rpcDraining) {
+          entity(as[JValue]) {
+            case JArray(items) =>
+              asRequests(items) match
+                case Left(rejection) => reject(rejection)
+                case Right(_) if config.rateLimit.enabled =>
+                  complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
+                case Right(reqSeq) =>
+                  // each element is answered on its own, by the caller's controller (US3 scenario 3)
+                  complete {
+                    reqSeq
+                      .traverse(request => controller.handleRequest(request))
+                      .unsafeToFuture()
+                  }
+            case single =>
+              asRequests(List(single)) match
+                case Left(rejection) => reject(rejection)
+                case Right(statusReq :: Nil) if statusReq.method == FaucetJsonRpcController.Status =>
+                  handleRequest(controller, statusReq)
+                case Right(jsonReq :: Nil) =>
+                  rateLimit {
+                    handleRequest(controller, jsonReq)
+                  }
+                case Right(_) =>
+                  reject(MalformedRequestContentRejection("not one JSON-RPC request", new IllegalStateException))
+          }
         }
       }
     }
@@ -295,7 +335,8 @@ object JsonRpcHttpServer extends Logger:
       config: JsonRpcHttpServerConfig,
       fTlsContext: () => Either[TlsConfigError, TlsServerContext],
       graphQLService: Option[GraphQLService] = None,
-      tlsCallers: Option[RpcCallers] = None
+      tlsCallers: Option[RpcCallers] = None,
+      rpcGate: RpcGate = RpcGate.Open
   )(implicit actorSystem: ActorSystem): Either[String, JsonRpcHttpServer] =
     config.mode match
       // `tls { enabled = true }` makes the server secure under either mode value; `mode = "https"` is the deprecated
@@ -308,12 +349,13 @@ object JsonRpcHttpServer extends Logger:
             config,
             fTlsContext,
             graphQLService,
-            tlsCallers
+            tlsCallers,
+            rpcGate
           )(using actorSystem)
         )
       case "http" =>
         Right(
-          new InsecureJsonRpcHttpServer(jsonRpcController, jsonRpcHealthchecker, config, graphQLService)(using
+          new InsecureJsonRpcHttpServer(jsonRpcController, jsonRpcHealthchecker, config, graphQLService, rpcGate)(using
             actorSystem
           )
         )

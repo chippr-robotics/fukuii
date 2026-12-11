@@ -15,6 +15,7 @@ import scala.util.Try
 
 import com.chipprbots.ethereum.admin.AdminHttpServer
 import com.chipprbots.ethereum.admin.FleetMetrics
+import com.chipprbots.ethereum.admin.LifecycleError
 import com.chipprbots.ethereum.admin.LifecycleState
 import com.chipprbots.ethereum.blockchain.sync.BackgroundAudit
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyCheck
@@ -1044,6 +1045,35 @@ abstract class BaseNode extends Node:
       StopSignal.stopThenExitAside("the store failed", () => stopForExit(), code => sys.exit(code))
     _ => stop()
 
+  /** The drain half of a stop: [[LifecycleController.drain]] within `bound`, from `Running` or `Draining`. From
+    * `Stopping` (the admin API's stop waited already, or this stop is a second look) nothing is waited for. A drain
+    * that ends in a timeout is logged, not thrown: the stop goes on with requests still in flight, as it always did.
+    */
+  private def drainBeforeStop(bound: FiniteDuration): Unit =
+    if lifecycleController.state != LifecycleState.Stopping then
+      import cats.effect.unsafe.IORuntime
+      lifecycleController.drain(bound).unsafeRunSync()(using IORuntime.global) match
+        case Right(_) => log.info("[SHUTDOWN] drained: no request in flight")
+        case Left(LifecycleError.Timeout) =>
+          log.warn(
+            s"[SHUTDOWN] the drain gave up after $bound with ${lifecycleController.inFlight} request(s) in flight"
+          )
+        case Left(other) => log.warn(s"[SHUTDOWN] the drain ended with $other")
+
+  /** `POST /lifecycle/stop`, on the admin stop thread: waits for the requests in flight (at most `drainBound`; the
+    * state is `Stopping`, so new ones are refused already), then the same stop as SIGTERM's, then exits the process
+    * with the stop's status (0 when the database closed).
+    */
+  override protected def stopFromAdmin(drainBound: FiniteDuration): Unit =
+    import cats.effect.unsafe.IORuntime
+    lifecycleController.awaitDrained(drainBound).unsafeRunSync()(using IORuntime.global) match
+      case Right(_) => log.info("[SHUTDOWN] drained: no request in flight")
+      case Left(error) =>
+        log.warn(
+          s"[SHUTDOWN] the drain before the stop ended with $error; requests in flight: ${lifecycleController.inFlight}"
+        )
+    StopSignal.stopThenExit("admin stop", () => stopForExit(), code => sys.exit(code))
+
   private def shutDownOnce(): ShutdownSequence.Outcome =
     import ShutdownSequence.Budget
     import ShutdownSequence.Step
@@ -1051,13 +1081,14 @@ abstract class BaseNode extends Node:
     // A step that bounds its own wait by `shutdown-timeout` is given that much and a little more, so its own wait, not
     // the sequence's, is what ends it.
     val ownWait: Budget = Budget.upTo(shutdownTimeoutDuration + StdNode.OwnWaitMargin)
+    val drainBound = StdNode.sigtermDrainBound(adminConfig.drainTimeout, shutdownTimeoutDuration)
     val steps = Seq(
+      // New JSON-RPC work is refused (HTTP 503) and the requests in flight are waited for, at most `sigtermDrainBound`
+      // (spec 023 T068). It is the first step: nothing is stopped while a request still uses it. No-op once a drain or a
+      // stop through the admin API has already waited.
+      Step("drain", Budget.Bounded(drainBound + StdNode.OwnWaitMargin), () => drainBeforeStop(drainBound)),
       // the admin surface reports `stopping` from here, and reads no more of the store than it already has (spec 023)
-      Step(
-        "admin lifecycle",
-        quick,
-        () => Option(adminServerStarted).flatten.foreach(_ => lifecycleState.set(LifecycleState.Stopping))
-      ),
+      Step("admin lifecycle", quick, () => lifecycleController.stop(): Unit),
       Step("TLS reloader", quick, () => tlsReloader.shutdown()),
       // the stratum listeners stop taking connections first (spec 031 S3); the sessions open end with the actor system
       Step("stratum server", quick, () => stopStratumServer(StdNode.QuickStepBudget)),
@@ -1356,6 +1387,18 @@ object StdNode:
 
   /** The budget of a stop step that only signals or closes something in memory (B-426): milliseconds when it works. */
   val QuickStepBudget: FiniteDuration = 5.seconds
+
+  /** How long a SIGTERM waits for the requests in flight (spec 023 T068): the configured `admin.drain-timeout`, but at
+    * most half of `shutdown-timeout`. The stop's steps are each bounded by `shutdown-timeout` and the supervisor's
+    * grace period is sized for them, so the drain, the first of fifteen, may not take as much as a step of its own. Its
+    * usual cost is nothing (no request in flight); half is what a long `eth_call` gets. With `shutdown-timeout = Inf`
+    * it is `admin.drain-timeout` alone. `POST /lifecycle/stop` is not capped: it drains before the stop begins, bounded
+    * by `admin.drain-timeout` or its own `timeoutSeconds`.
+    */
+  def sigtermDrainBound(drainTimeout: FiniteDuration, shutdownTimeout: Duration): FiniteDuration =
+    shutdownTimeout match
+      case finite: FiniteDuration => drainTimeout.min(finite / 2)
+      case _                      => drainTimeout
 
   /** What a step that bounds its own wait is given on top of it, so its own wait ends it (B-426). */
   val OwnWaitMargin: FiniteDuration = 2.seconds

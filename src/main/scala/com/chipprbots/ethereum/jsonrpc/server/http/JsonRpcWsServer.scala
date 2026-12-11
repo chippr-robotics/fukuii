@@ -39,6 +39,7 @@ import org.json4s.*
 import org.json4s.native.JsonMethods.*
 import org.json4s.native.Serialization
 
+import com.chipprbots.ethereum.admin.RpcGate
 import com.chipprbots.ethereum.jsonrpc.JsonRpcController
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
@@ -89,7 +90,9 @@ class JsonRpcWsServer(
     // spec 031 S7: the `pool` namespace pool_subscribe streams from; the controller's own by default
     poolService: Option[PoolService] = None,
     // the events a live stream holds; the pool's `stratum.events.subscription-buffer` by default
-    poolBuffer: Option[Int] = None
+    poolBuffer: Option[Int] = None,
+    // spec 023 S5a: whether the node takes new requests and subscriptions, and the requests in flight a drain waits on
+    rpcGate: RpcGate = RpcGate.Open
 )(implicit system: ActorSystem)
     extends Logger:
 
@@ -278,6 +281,12 @@ class JsonRpcWsServer(
         val params = (json \ "params").toOption
 
         method match
+          // A draining or stopping node takes no new request or subscription on a connection that is open (spec 023
+          // T067); it answers like the HTTP listener, in the JSON-RPC error form since a frame has no status. A
+          // connection ends with the node's stop. Unsubscribing stays allowed: it releases something.
+          case m if m != "" && !m.endsWith("_unsubscribe") && !rpcGate.accepting =>
+            sendResponse(errorResponse(id, RpcGate.DrainingCode, RpcGate.DrainingMessage))
+
           // the subscriptions are answered here, not by the controller, so the role is asked here too (spec 023 S3), as
           // the controller asks it: after a denied namespace of a client identity, before a namespace not configured
           case "eth_subscribe" | "eth_unsubscribe" | "pool_subscribe" | "pool_unsubscribe"
@@ -418,9 +427,15 @@ class JsonRpcWsServer(
               case None =>
                 sendResponse(errorResponse(id, -32600, "Invalid request"))
               case Some(req) =>
-                controller.handleRequest(req).unsafeToFuture().foreach { resp =>
-                  sendResponse(Serialization.write(resp))
-                }
+                // counted in flight until answered, so that a drain waits for it; refused if the drain began since
+                // the check above
+                if rpcGate.enter() then
+                  controller
+                    .handleRequest(req)
+                    .unsafeToFuture()
+                    .andThen { case _ => rpcGate.exit() }
+                    .foreach(resp => sendResponse(Serialization.write(resp)))
+                else sendResponse(errorResponse(id, RpcGate.DrainingCode, RpcGate.DrainingMessage))
 
   /** A connection's `pool_subscribe` streams (spec 031 S7). Each is a [[Subscription]] read into the connection's
     * output through `hub`, so the socket's back-pressure reaches the subscription's own bounded buffer: a reader too

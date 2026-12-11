@@ -566,7 +566,8 @@ class FakeJsonRpcHttpServer(
     val jsonRpcController: JsonRpcBaseController,
     val jsonRpcHealthChecker: JsonRpcHealthChecker,
     val config: JsonRpcHttpServerConfig,
-    val cors: HttpOriginMatcher
+    val cors: HttpOriginMatcher,
+    override val rpcGate: com.chipprbots.ethereum.admin.RpcGate = com.chipprbots.ethereum.admin.RpcGate.Open
 )(implicit val actorSystem: ActorSystem)
     extends JsonRpcHttpServer
     with Logger:
