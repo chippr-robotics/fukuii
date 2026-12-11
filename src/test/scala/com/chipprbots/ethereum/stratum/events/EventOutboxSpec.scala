@@ -468,7 +468,8 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
       override def publish(event: StoredEvent): Unit = throw new RuntimeException("injected publish failure")
     val store = new FlakyStore
     val outbox =
-      EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days), clock, failing, startWriter = false)
+      EventOutbox
+        .open(store, node, chain, OutboxSettings(1_000_000L, 7.days), clock, failing, startWriter = false)
         .toOption
         .get
     val done = outbox.appendDurable(found(1))
@@ -481,8 +482,8 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     clock.advance(1.second)
     outbox.pump()
     // each committed exactly once, under one seq
-    store.writes.asScala.toVector.flatMap(_.collect {
-      case DataSourceUpdateOptimized(EventOutbox.Events, _, puts) => puts.map(_._1.toSeq)
+    store.writes.asScala.toVector.flatMap(_.collect { case DataSourceUpdateOptimized(EventOutbox.Events, _, puts) =>
+      puts.map(_._1.toSeq)
     }.flatten) shouldBe Vector(1L, 2L, 3L).map(EventOutbox.seqKey(_).toSeq)
     outbox.nextSeq shouldBe 4L
   }
@@ -604,7 +605,8 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     closer.join()
     Await.result(first, 10.seconds) shouldBe Right(1L)
     // the store as a restart reads it: contiguous from 1
-    val again = EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days), startWriter = false).toOption.get
+    val again =
+      EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days), startWriter = false).toOption.get
     val committed = Iterator
       .unfold(EventOutbox.FirstSeq)(from =>
         val page = again.read(from, EventOutbox.ReadPage).toOption.get
@@ -618,9 +620,9 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     val sessions = bodies.collect { case s: SessionClosed => s.sessionId }.toSet
     durable.asScala.foreach { (id, future) =>
       Await.result(future, 10.seconds) match
-        case Right(seq)                => withClue(s"block $id at seq $seq: ")(heights should contain(id))
-        case Left(OutboxError.Closed)  => withClue(s"block $id: ")(heights should not contain id)
-        case Left(other)               => fail(s"block $id: $other")
+        case Right(seq)               => withClue(s"block $id at seq $seq: ")(heights should contain(id))
+        case Left(OutboxError.Closed) => withClue(s"block $id: ")(heights should not contain id)
+        case Left(other)              => fail(s"block $id: $other")
     }
     shares.asScala.foreach {
       case (id, Left(_)) => withClue(s"share $id: ")(sessions should not contain id)
@@ -720,9 +722,9 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
       val t = new Thread(() =>
         (0 until 2000).foreach { i =>
           f.outbox.append(opened(p * 10000 + i)) match
-            case Right(())               => accepted.incrementAndGet(): Unit
-            case Left(OutboxError.Full)  => refused.incrementAndGet(): Unit
-            case Left(other)             => throw new AssertionError(other.toString)
+            case Right(())              => accepted.incrementAndGet(): Unit
+            case Left(OutboxError.Full) => refused.incrementAndGet(): Unit
+            case Left(other)            => throw new AssertionError(other.toString)
         }
       )
       t.start()

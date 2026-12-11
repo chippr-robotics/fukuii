@@ -2313,7 +2313,7 @@ Seqs are decimal strings (they exceed JSON number precision). `nodeId` is lowerc
 
 | Method | Params | Result |
 |---|---|---|
-| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob, soloCoinbases: {used, max}, outbox: {oldestSeq, nextSeq, healthy, dropped} }`; `{ enabled: false }` while stratum is off |
+| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }`; `{ enabled: false }` while stratum is off |
 | `pool_workers` | `[{ login?, limit?, offset? }]` | the workers' statistics, a page at a time |
 | `pool_foundBlocks` | `[{ fromHeight?, limit? }]` | the found blocks, with `status` (`pending`, `canonical`, `uncle`, `orphaned`) and `depth` |
 | `pool_bans` | `[]` | the bans in force |
@@ -2338,8 +2338,9 @@ Errors:
   means from the beginning: on a log never pruned it is served from `oldestSeq`, not a gap.
 - `-32051 lagging`, `data: { nextSeq }`: a live stream fell behind its buffer (`stratum.events.subscription-buffer`);
   the connection closes. Resume with `pool_events` from `nextSeq`.
-- `-32052`, `data: { reason }`: `disabled` (stratum is off), `events-disabled` (`stratum.events.enabled = false`) or
-  `stopping` (the node is stopping).
+- `-32052`, `data: { reason }`: `disabled` (stratum is off) or `events-disabled` (`stratum.events.enabled = false`),
+  both configuration; or `starting` (the node has not opened the event store yet) or `stopping` (the node is
+  stopping), both transient: retry.
 - `-32005 limit exceeded`: a ninth `pool_subscribe` on one connection.
 - `-32603`: the event store failed a read; the cause is in the node's log.
 
@@ -2370,7 +2371,7 @@ Fukuii uses standard JSON-RPC error codes plus Ethereum-specific codes:
 ### Stratum (`pool` and `admin_stratum*`)
 - `-32050`: gap (`data.oldestSeq`)
 - `-32051`: lagging (`data.nextSeq`)
-- `-32052`: stratum or its events unavailable (`data.reason`: `disabled`, `events-disabled`, `stopping`)
+- `-32052`: stratum or its events unavailable (`data.reason`: `disabled`, `events-disabled`, `starting`, `stopping`)
 - `-32053`: ban table full
 
 ### Example Error Response

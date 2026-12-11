@@ -12,7 +12,7 @@ stratum cannot run on that chain.
 
 | Method | Params | Result |
 |---|---|---|
-| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob: {jobId, height, clean, issuedAt}, soloCoinbases: {used, max}, outbox: {oldestSeq, nextSeq, healthy, dropped} }` |
+| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob: {jobId, height, clean, issuedAt}, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }` |
 | `pool_workers` | `[{ login?, limit?, offset? }]` | `[{ login, worker, sessions, accepted, stale, invalid, lastShareAt, shareDifficulty, hashrateEstimate }]` |
 | `pool_foundBlocks` | `[{ fromHeight?, limit? }]` | `[{ blockHash, height, login, worker, status, depth, foundAt }]` |
 | `pool_bans` | `[]` | `[{ key ("ip:<addr>"\|"login:<addr>"), reason, until }]` |
@@ -23,6 +23,8 @@ Seqs, `shareDifficulty` and `hashrateEstimate` are decimal strings; `lastShareAt
 epoch milliseconds; `currentJob` is `null` before the first job. `pool_foundBlocks`' `status` is `pending` until the
 first checkpoint judges the block, then `canonical`, `uncle` or `orphaned`. `limit` defaults to 100 and is at most 1,000;
 a param of the wrong shape is `-32602`, its message naming the param. `login` takes `0x` and 40 hex digits.
+`outbox` is `null` where `stratum.events.enabled = false`; `{ state: "starting" }` before the node opened the store,
+`{ state: "stopping" }` once it let it go, and the full block, with `state: "open"`, in between.
 `listeners[].addr` is `host:port`, an IPv6 literal as `[v6]:port`. `outbox.healthy` is `false` once the event writer
 stopped on a fatal error (nothing more is committed until a restart); `outbox.dropped` is a decimal string, the share and
 session events refused at `max-pending` since the node started (`events-v1.md` § Durability).
@@ -51,7 +53,9 @@ Errors:
     which reports `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`.
   - `"events-disabled"`, message `stratum events disabled`: with stratum on and `stratum.events.enabled = false`,
     `pool_events` and `pool_subscribe` answer this, and `pool_status`' `outbox` is `null`.
-  - `"stopping"`: the event store is closed, as the node stops (also the error that ends a stream then).
+  - `"starting"`, message `stratum events starting: try again`: events are on and the node has not opened the event
+    store yet (the seconds after a start, while the RPC already answers). Transient: retry.
+  - `"stopping"`: the event store is closed, as the node stops (also the error that ends a stream then). Transient.
 - `-32005 limit exceeded`: a ninth `pool_subscribe` on one WebSocket connection.
 - `-32603`: the event store failed a read. The cause is logged at ERROR on the node; the caller gets the generic
   internal error.

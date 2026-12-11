@@ -28,7 +28,21 @@ final class StratumPool(val config: StratumConfig, val stats: WorkerStats, val a
 
   def attach(outbox: EventOutbox, tracker: FoundBlockTracker): Unit = events = Some(outbox -> tracker)
 
-  def detach(): Unit = events = None
+  def detach(): Unit =
+    eventsDetached = true
+    events = None
+
+  // the outbox was attached and let go: the node is stopping, not yet starting
+  @volatile private var eventsDetached = false
+
+  /** Where the outbox is absent, why: [[EventsState.Disabled]] by config, [[EventsState.Starting]] before the node
+    * opened it, [[EventsState.Stopping]] once it let it go; [[EventsState.Open]] while attached.
+    */
+  def eventsState: StratumPool.EventsState =
+    if events.isDefined then StratumPool.EventsState.Open
+    else if !config.events.enabled then StratumPool.EventsState.Disabled
+    else if eventsDetached then StratumPool.EventsState.Stopping
+    else StratumPool.EventsState.Starting
 
   def outbox: Option[EventOutbox] = events.map(_._1)
 
@@ -87,3 +101,9 @@ final class CountingEventSink(inner: EventSink, rate: ShareRate) extends EventSi
       job: Job,
       header: com.chipprbots.ethereum.domain.BlockHeader
   ): Unit = inner.found(sessionId, login, job, header)
+
+object StratumPool:
+
+  /** The event outbox's state, as `pool_status` and the `-32052` reasons tell it. */
+  enum EventsState:
+    case Disabled, Starting, Open, Stopping

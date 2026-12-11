@@ -58,7 +58,9 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
       apis: Seq[String] = Seq("pool"),
       events: Boolean = true,
       buffer: Int = 4096,
-      retention: Long = 1_000_000L
+      retention: Long = 1_000_000L,
+      // the config's events.enabled where it differs from events (the outbox open): on and not yet open is starting
+      eventsOn: Option[Boolean] = None
   ):
     val subscriptions: TestProbe[SubscriptionManager.Command] =
       TestProbe[SubscriptionManager.Command]()(using system.toTyped)
@@ -66,7 +68,7 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
       EventOutbox.open(EphemDataSource(), "c0ffee", BigInt(63), OutboxSettings(retention, 7.days)).toOption.get
     )
     private val pool = new StratumPool(
-      StratumConfig.Defaults,
+      StratumConfig.Defaults.copy(events = StratumConfig.Defaults.events.copy(enabled = eventsOn.getOrElse(events))),
       new WorkerStats(1.hour, () => 0L, 1000, 1024),
       new AbusePolicy(AbuseSettings())
     )
@@ -159,7 +161,10 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
     messages.head \ "result" shouldBe JString("0x1")
   )
 
-  it should "answer -32050 gap with data.oldestSeq once the events asked for were pruned" taggedAs (UnitTest, RPCTest) in (
+  it should "answer -32050 gap with data.oldestSeq once the events asked for were pruned" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (
     new Fixture(retention = 1000L):
       // past retention-count x 1.1 in one batch: the writer prunes to the last 1000
       commit(1200)
@@ -194,6 +199,16 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
     eventually(messages.size shouldBe 1)
     messages.head \ "error" \ "code" shouldBe JInt(-32052)
     messages.head \ "error" \ "data" \ "reason" shouldBe JString("events-disabled")
+  )
+
+  it should "answer -32052 starting, not disabled, while the node has not yet opened the outbox" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new Fixture(events = false, eventsOn = Some(true)):
+    open(subscribe(None))
+    eventually(messages.size shouldBe 1)
+    messages.head \ "error" \ "code" shouldBe JInt(-32052)
+    messages.head \ "error" \ "data" \ "reason" shouldBe JString("starting")
   )
 
   it should "hold at most 8 subscriptions on one connection, a ninth -32005 (conduit M2)" taggedAs (

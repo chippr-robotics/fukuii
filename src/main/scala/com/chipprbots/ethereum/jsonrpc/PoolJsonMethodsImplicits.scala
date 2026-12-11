@@ -9,6 +9,7 @@ import com.chipprbots.ethereum.jsonrpc.serialization.JsonEncoder
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder.NoParamsMethodDecoder
 import com.chipprbots.ethereum.stratum.FoundBlock
+import com.chipprbots.ethereum.stratum.StratumPool
 import com.chipprbots.ethereum.stratum.WorkerSnapshot
 import com.chipprbots.ethereum.stratum.events.PoolEventCodec
 
@@ -51,8 +52,14 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
               )
             },
             "soloCoinbases" -> JObject("used" -> JLong(s.soloCoinbases._1), "max" -> JLong(s.soloCoinbases._2)),
-            "outbox" -> s.outbox.fold[JValue](JNull) { o =>
+            // null where events are off by config; while the node opens or closes it, its state alone
+            "outbox" -> s.outbox.fold[JValue](s.events match
+              case StratumPool.EventsState.Starting => JObject("state" -> JString("starting"))
+              case StratumPool.EventsState.Stopping => JObject("state" -> JString("stopping"))
+              case _                                => JNull
+            ) { o =>
               JObject(
+                "state" -> JString("open"),
                 "oldestSeq" -> dec(o.oldestSeq),
                 "nextSeq" -> dec(o.nextSeq),
                 "healthy" -> JBool(o.healthy),
@@ -131,7 +138,7 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
   /** A seq: a decimal string only, at most `Long.MaxValue` (a JSON number, or a larger value, is -32602). */
   def seqOf(value: JValue): Option[Long] = value match
     case JString(s) if s.nonEmpty && s.length <= 19 && s.forall(c => c >= '0' && c <= '9') => s.toLongOption
-    case _                                                                 => None
+    case _                                                                                 => None
 
   private def worker(w: WorkerSnapshot): JValue =
     JObject(

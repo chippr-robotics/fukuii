@@ -44,7 +44,8 @@ class PoolService(pool: Option[StratumPool]):
         sharesPerMin = p.shareRate.perMinute,
         currentJob = p.currentJob,
         soloCoinbases = (used, max),
-        outbox = p.outbox.map(o => OutboxStatus(o.oldestSeq, o.nextSeq, o.healthy, o.dropped))
+        outbox = p.outbox.map(o => OutboxStatus(o.oldestSeq, o.nextSeq, o.healthy, o.dropped)),
+        events = p.eventsState
       )
     }))
   }
@@ -62,15 +63,21 @@ class PoolService(pool: Option[StratumPool]):
     withPool(p => Right(PoolBansResponse(p.abuse.bans)))
 
   def events(req: PoolEventsRequest): ServiceResponse[PoolEventsResponse] = withPool { p =>
-    p.outbox match
-      case None         => Left(EventsDisabled)
-      case Some(outbox) => outbox.read(req.fromSeq, req.limit).left.map(errorOf).map(PoolEventsResponse(_))
+    outboxOf(p).flatMap(_.read(req.fromSeq, req.limit).left.map(errorOf).map(PoolEventsResponse(_)))
   }
 
   /** The outbox `pool_subscribe` streams from: Left, the error it is answered with. */
   def outbox: Either[JsonRpcError, EventOutbox] = pool match
     case None    => Left(StratumDisabled)
-    case Some(p) => p.outbox.toRight(EventsDisabled)
+    case Some(p) => outboxOf(p)
+
+  // the outbox, or why there is none: disabled by config is permanent; starting and stopping pass
+  private def outboxOf(p: StratumPool): Either[JsonRpcError, EventOutbox] =
+    p.outbox.toRight(p.eventsState match
+      case StratumPool.EventsState.Disabled => EventsDisabled
+      case StratumPool.EventsState.Stopping => EventsStopping
+      case _                                => EventsStarting
+    )
 
   /** The events a live `pool_subscribe` stream holds (`stratum.events.subscription-buffer`). */
   def subscriptionBuffer: Int =
@@ -92,6 +99,12 @@ object PoolService:
     */
   val EventsDisabled: JsonRpcError =
     JsonRpcError(-32052, "stratum events disabled", Some(JObject("reason" -> JString("events-disabled"))))
+
+  /** `-32052`, `data.reason` `starting`: events are on, and the node has not opened the outbox yet. Transient: try
+    * again.
+    */
+  val EventsStarting: JsonRpcError =
+    JsonRpcError(-32052, "stratum events starting: try again", Some(JObject("reason" -> JString("starting"))))
 
   /** `-32052`, `data.reason` `stopping`: the outbox is closed, as the node stops. */
   val EventsStopping: JsonRpcError =
@@ -131,7 +144,8 @@ object PoolService:
       sharesPerMin: Long,
       currentJob: Option[Job],
       soloCoinbases: (Long, Long),
-      outbox: Option[OutboxStatus]
+      outbox: Option[OutboxStatus],
+      events: StratumPool.EventsState = StratumPool.EventsState.Open
   )
 
   /** `pool_status`' `outbox`: the retained range, whether the writer is running, and the share and session events

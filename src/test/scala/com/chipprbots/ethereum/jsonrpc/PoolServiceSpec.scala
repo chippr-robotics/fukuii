@@ -43,10 +43,15 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
   private val alice = Address("0x00000000000000000000000000000000000c0ffe")
   private val bob = Address("0x000000000000000000000000000000000000beef")
 
-  private class Fixture(events: Boolean = true, retention: Long = 1_000_000L):
+  // eventsOn: the config's events.enabled; events: whether the outbox is open and attached
+  private class Fixture(events: Boolean = true, retention: Long = 1_000_000L, eventsOn: Option[Boolean] = None):
     val stats = new WorkerStats(1.hour, () => 1_796_000_000_000L, 1000, 1024)
     val abuse = new AbusePolicy(AbuseSettings())
-    val pool = new StratumPool(StratumConfig.Defaults, stats, abuse)
+    val pool = new StratumPool(
+      StratumConfig.Defaults.copy(events = StratumConfig.Defaults.events.copy(enabled = eventsOn.getOrElse(events))),
+      stats,
+      abuse
+    )
     val outbox: Option[EventOutbox] =
       Option.when(events)(
         EventOutbox.open(EphemDataSource(), "c0ffee", BigInt(63), OutboxSettings(retention, 7.days)).toOption.get
@@ -91,6 +96,7 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     (json \ "listeners").asInstanceOf[JArray].arr.size shouldBe StratumConfig.Defaults.listeners.size
     json \ "currentJob" shouldBe JNull
     json \ "outbox" shouldBe JObject(
+      "state" -> JString("open"),
       "oldestSeq" -> JString("1"),
       "nextSeq" -> JString("2"),
       "healthy" -> JBool(true),
@@ -213,6 +219,20 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     run(f.service.events(PoolEventsRequest(1L, 10))) shouldBe Left(EventsDisabled)
     f.service.outbox shouldBe Left(EventsDisabled)
     encode(run(f.service.status(PoolStatusRequest())).toOption.get) \ "outbox" shouldBe JNull
+  }
+
+  it should "answer -32052 starting, a passing state, while events are on and the outbox not yet open" taggedAs UnitTest in {
+    val f = new Fixture(events = false, eventsOn = Some(true))
+    run(f.service.events(PoolEventsRequest(1L, 10))) shouldBe Left(EventsStarting)
+    f.service.outbox shouldBe Left(EventsStarting)
+    EventsStarting.data shouldBe Some(JObject("reason" -> JString("starting")))
+    encode(run(f.service.status(PoolStatusRequest())).toOption.get) \ "outbox" shouldBe
+      JObject("state" -> JString("starting"))
+    // once let go at the stop: stopping, never starting again
+    f.pool.detach()
+    f.service.outbox shouldBe Left(EventsStopping)
+    encode(run(f.service.status(PoolStatusRequest())).toOption.get) \ "outbox" shouldBe
+      JObject("state" -> JString("stopping"))
   }
 
   "The pool namespace" should "be opt-in, sensitive, and grantable by identity rules" taggedAs UnitTest in {
