@@ -1,0 +1,385 @@
+package com.chipprbots.ethereum.stratum.miners
+
+import java.nio.charset.StandardCharsets
+
+import scala.concurrent.duration.*
+
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.testing.Tags.*
+
+/** The cgminer API client (spec 031 FR-068, T081a) against a fake miner on loopback: the typed reads of the lab ASIC's
+  * recorded replies, the NUL that ends a reply, the deadline, the size cap, malformed replies, a write sent once
+  * whatever happens to its reply, and `point-here` and `restore` in order.
+  */
+class CgminerClientSpec extends AnyFlatSpec with Matchers:
+  import FakeCgminer.*
+
+  private val Login = "0x" + "0" * 35 + "c0ffe"
+  private val Fast = CgminerClient.Settings(connectTimeout = 1.second, callTimeout = 400.millis, maxReplyBytes = 4096)
+
+  private def withMiner[A](answer: Request => Answer)(body: (FakeCgminer, CgminerClient) => A): A =
+    val miner = new FakeCgminer(answer)
+    try body(miner, new CgminerClient("127.0.0.1", miner.port, Fast))
+    finally miner.close()
+
+  private val asic: Request => Answer = r => Answer.Reply(recorded(r.command))
+
+  // ---- the typed reads, from the lab ASIC's replies --------------------------------------------------------------
+
+  "The client" should "read version" taggedAs UnitTest in withMiner(asic) { (_, c) =>
+    c.version() shouldBe Right(CgVersion("4.11.1", "3.7"))
+  }
+
+  it should "read summary, a hash rate written as a string with its unit" taggedAs UnitTest in withMiner(asic) {
+    (_, c) =>
+      val s = c.summary().toOption.get
+      s.elapsedSeconds shouldBe 54819L
+      s.hashrate5m.get shouldBe 138.9773e6 +- 1.0
+      s.hashrateAverage.get shouldBe 139.9073e6 +- 1.0
+      (s.accepted, s.rejected, s.stale, s.hardwareErrors, s.foundBlocks) shouldBe (4168L, 6L, 5171L, 483L, 0L)
+  }
+
+  it should "read pools, and take a Dead pool with Stratum Active as the active one" taggedAs UnitTest in withMiner(
+    asic
+  ) { (_, c) =>
+    val pools = c.pools().toOption.get
+    pools should have size 1
+    val p = pools.head
+    (p.index, p.url, p.user, p.status, p.priority, p.stratumActive) shouldBe
+      (0, "stratum+tcp://192.0.2.10:8008", s"$Login.rig1", "Dead", 0, true)
+    CgPool.active(pools).map(_.index) shouldBe Some(0)
+  }
+
+  it should "read devs, a temperature of 0 as none reported" taggedAs UnitTest in withMiner(asic) { (_, c) =>
+    val d = c.devs().toOption.get
+    d should have size 1
+    (d.head.index, d.head.name, d.head.enabled, d.head.status, d.head.temperature) shouldBe
+      (0, "ASC VX", true, "Alive", None)
+    d.head.hashrate5m.get shouldBe 70.2161e6 +- 1.0
+  }
+
+  it should "read stats, with no temperature or fan where the firmware writes none" taggedAs UnitTest in withMiner(
+    asic
+  ) { (_, c) =>
+    c.stats() shouldBe Right(CgStats(Vector.empty, Vector.empty))
+  }
+
+  it should "read temperatures and fans from stats where the firmware writes them" taggedAs UnitTest in withMiner(_ =>
+    Answer.Reply(
+      """{"STATUS":[{"STATUS":"S","Code":70,"Msg":"CGMiner stats"}],"STATS":[{"STATS":0,"ID":"BC50",""" +
+        """"fan1":3600,"fan2":0,"temp1":61,"temp2_1":70,"temp_chip1":"72.5"}],"id":1}"""
+    )
+  ) { (_, c) =>
+    val s = c.stats().toOption.get
+    s.fans shouldBe Vector(3600)
+    (s.temperatures should contain).allOf(61.0, 72.5)
+  }
+
+  it should "read a hash rate given as a number in the key's unit" taggedAs UnitTest in withMiner(_ =>
+    Answer.Reply("""{"STATUS":[{"STATUS":"S"}],"SUMMARY":[{"Elapsed":5,"GHS 5m":1.5,"Accepted":1}],"id":1}""")
+  ) { (_, c) =>
+    c.summary().toOption.get.hashrate5m shouldBe Some(1.5e9)
+  }
+
+  it should "send the command as JSON, its parameter escaped" taggedAs UnitTest in {
+    CgminerClient.request("addpool", Some("""a"b,c\d""")) shouldBe
+      """{"command":"addpool","parameter":"a\"b,c\\d"}"""
+  }
+
+  // ---- the end of a reply, the deadline, the cap, what is not JSON -----------------------------------------------
+
+  it should "end a reply at its NUL, whatever follows it" taggedAs UnitTest in withMiner(_ =>
+    Answer.Raw((recorded("version") + "\u0000GARBAGE AFTER THE NUL").getBytes(StandardCharsets.UTF_8))
+  ) { (_, c) =>
+    c.version() shouldBe Right(CgVersion("4.11.1", "3.7"))
+  }
+
+  it should "take a reply that ends with the connection and no NUL" taggedAs UnitTest in withMiner(_ =>
+    Answer.Raw(recorded("version").getBytes(StandardCharsets.UTF_8))
+  ) { (_, c) =>
+    c.version().isRight shouldBe true
+  }
+
+  it should "give up at the deadline on a miner that never answers" taggedAs UnitTest in withMiner(_ => Answer.Stall) {
+    (_, c) =>
+      c.summary() shouldBe Left(CgminerFailure.TimedOut(Fast.callTimeout))
+  }
+
+  it should "give up at the deadline on a miner that answers a byte at a time" taggedAs UnitTest in withMiner(_ =>
+    Answer.Drip(recorded("summary"))
+  ) { (_, c) =>
+    c.summary() shouldBe Left(CgminerFailure.TimedOut(Fast.callTimeout))
+  }
+
+  it should "stop reading a reply past the cap" taggedAs UnitTest in withMiner(_ =>
+    Answer.Reply("""{"STATUS":[{"STATUS":"S"}],"STATS":[{"x":"""" + "y" * 10000 + """"}]}""")
+  ) { (_, c) =>
+    c.stats() shouldBe Left(CgminerFailure.Oversize(Fast.maxReplyBytes))
+  }
+
+  it should "refuse a reply that is not JSON, or lacks its section" taggedAs UnitTest in {
+    withMiner(_ => Answer.Reply("""{"STATUS":[{"STATUS":"S"}],"SUMMARY":[{"Elapsed":""")) { (_, c) =>
+      // truncated: whatever the parser makes of it, it is not a reply
+      c.summary().left.toOption.get shouldBe a[CgminerFailure.Malformed]
+    }
+    withMiner(_ => Answer.Reply("""[1,2,3]""")) { (_, c) =>
+      c.summary() shouldBe Left(CgminerFailure.Malformed("not a JSON object"))
+    }
+    withMiner(_ => Answer.Reply("""{"STATUS":[{"STATUS":"S"}],"id":1}""")) { (_, c) =>
+      c.pools() shouldBe Left(CgminerFailure.Malformed("no POOLS in the reply to pools"))
+    }
+    withMiner(_ => Answer.Close) { (_, c) =>
+      c.version() shouldBe Left(CgminerFailure.Malformed("an empty reply to version"))
+    }
+  }
+
+  it should "say a miner that takes no connection is unreachable, and that nothing was sent" taggedAs UnitTest in {
+    val miner = new FakeCgminer(asic)
+    val port = miner.port
+    miner.close()
+    val result = new CgminerClient("127.0.0.1", port, Fast).summary()
+    result.left.toOption.get shouldBe a[CgminerFailure.Unreachable]
+    result.left.toOption.get.sent shouldBe false
+  }
+
+  // ---- writes ----------------------------------------------------------------------------------------------------
+
+  it should "send each write once, and take STATUS E as a refusal" taggedAs UnitTest in withMiner(_ =>
+    Answer.Reply(error(45, "Access denied to 'switchpool' command"))
+  ) { (miner, c) =>
+    c.switchPool(1) shouldBe Left(CgminerFailure.Refused(45, "Access denied to 'switchpool' command"))
+    miner.requests shouldBe Vector(Request("switchpool", Some("1"), """{"command":"switchpool","parameter":"1"}"""))
+  }
+
+  it should "never send a write again when its reply is lost" taggedAs UnitTest in {
+    for lost <- Seq(Answer.Stall, Answer.Close, Answer.Reply("not json")) do
+      withMiner(_ => lost) { (miner, c) =>
+        val results = Seq(
+          c.addPool("stratum+tcp://192.0.2.10:8008", "u", "p"),
+          c.switchPool(0),
+          c.enablePool(0),
+          c.disablePool(0),
+          c.removePool(0)
+        )
+        all(results.map(_.isLeft)) shouldBe true
+        all(results.map(_.left.toOption.get.sent)) shouldBe true
+        miner.commands shouldBe Vector("addpool", "switchpool", "enablepool", "disablepool", "removepool")
+      }
+  }
+
+  it should "take a restart that closes the connection without a word as done" taggedAs UnitTest in withMiner(_ =>
+    Answer.Close
+  ) { (miner, c) =>
+    c.restart() shouldBe Right("restarting")
+    miner.commands shouldBe Vector("restart")
+  }
+
+  it should "keep a pool's password out of every message, even one the miner echoes" taggedAs UnitTest in {
+    val secret = "hunter2-SECRET"
+    withMiner(r => Answer.Reply(error(14, s"Invalid addpool parameter '${r.parameter.getOrElse("")}'"))) { (miner, c) =>
+      val result = c.addPool("stratum+tcp://192.0.2.10:8008", "u", secret)
+      (result.left.toOption.get.message should not).include(secret)
+      result.left.toOption.get.message should include("***")
+      miner.requests.head.parameter shouldBe Some(s"stratum+tcp://192.0.2.10:8008,u,$secret")
+    }
+    withMiner(r => Answer.Reply(success(55, s"Added pool 1: '${r.parameter.getOrElse("")}'"))) { (_, c) =>
+      (c.addPool("stratum+tcp://192.0.2.10:8008", "u", secret).toOption.get should not).include(secret)
+    }
+    (MinerWrite.AddPool("u", "w", secret).toString should not).include(secret)
+  }
+
+  it should "refuse a comma in a pool's url, user or password before anything is sent" taggedAs UnitTest in withMiner(
+    asic
+  ) { (miner, c) =>
+    c.addPool("stratum+tcp://192.0.2.10:8008", "u,v", "x").isLeft shouldBe true
+    c.addPool("stratum+tcp://192.0.2.10:8008", "u", "a,b").left.toOption.get.sent shouldBe false
+    miner.commands shouldBe empty
+  }
+
+  // ---- point-here and restore, in order --------------------------------------------------------------------------
+
+  private val Theirs = "stratum+tcp://198.51.100.7:4444"
+  private val TheirUser = "0xabc.rig1"
+  private val Ours = "stratum+tcp://192.0.2.10:8008"
+  private val OurUser = s"$Login.rig1"
+
+  /** This node: one listener on 192.0.2.10:8008. */
+  private val node = StratumEndpoints(
+    Seq(
+      com.chipprbots.ethereum.stratum.StratumListener(
+        0,
+        "192.0.2.10",
+        8008,
+        Set(com.chipprbots.ethereum.stratum.protocol.Dialect.EthProxy),
+        tls = false
+      )
+    ),
+    advertised = None,
+    local = Nil
+  )
+
+  private def managed[A](pools: Pools, write: Boolean = true)(
+      overrides: PartialFunction[Request, Answer] = PartialFunction.empty
+  )(body: (FakeCgminer, ManagedMiners) => A): A =
+    val miner = new FakeCgminer(pools.answer(overrides))
+    try body(miner, new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = write)), node, Fast))
+    finally miner.close()
+
+  /** The commands up to the poll that follows a write (it starts with summary). */
+  private def writes(miner: FakeCgminer): Vector[String] = miner.commands.takeWhile(_ != "summary")
+
+  "point-here" should "add this node's pool, read the pools again, switch to it, and record the pool before" taggedAs
+    UnitTest in {
+      val pools = new Pools(Seq(Theirs -> TheirUser))
+      managed(pools)() { (miner, m) =>
+        val said = m.pointHere("rig1", Ours, OurUser)
+        said.isRight shouldBe true
+        writes(miner) shouldBe Vector("pools", "addpool", "pools", "switchpool")
+        miner.requests.find(_.command == "addpool").flatMap(_.parameter) shouldBe Some(s"$Ours,$OurUser,x")
+        pools.active shouldBe 1
+        m.pointed("rig1").map(r => (r.beforeUrl, r.beforeUser, r.ourUrl, r.ourUser)) shouldBe
+          Some((Theirs, TheirUser, Ours, OurUser))
+        m.status("rig1").get.pools.map(p => m.isOurs(m.miners.head, p.url)) shouldBe Vector(false, true)
+      }
+    }
+
+  it should "read the pools, never add again, when addpool's reply is lost" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools) {
+      case r if r.command == "addpool" =>
+        pools.add(Ours, OurUser) // carried out, and the reply lost
+        Answer.Close
+    } { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      writes(miner) shouldBe Vector("pools", "addpool", "pools", "switchpool")
+    }
+  }
+
+  it should "keep the record when switchpool fails, so restore removes the pool it added" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools) { case r if r.command == "switchpool" => Answer.Reply(error(45, "Access denied")) } { (miner, m) =>
+      val said = m.pointHere("rig1", Ours, OurUser)
+      said.left.toOption.get should include("restore removes it")
+      m.pointed("rig1").isDefined shouldBe true
+      pools.active shouldBe 0
+      val before = miner.commands.size
+      // the pool before is still active: restore only removes ours
+      m.restore("rig1").isRight shouldBe true
+      miner.commands.drop(before).takeWhile(_ != "summary") shouldBe Vector("pools", "pools", "removepool")
+      pools.list shouldBe Vector(Theirs -> TheirUser)
+      m.pointed("rig1") shouldBe None
+    }
+  }
+
+  it should "refuse a second point-here while one is recorded, sending nothing" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools)() { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      val before = miner.commands.size
+      m.pointHere("rig1", Ours, "0xother.rig1").left.toOption.get should include("restore first")
+      miner.commands.drop(before).filterNot(Set("summary", "version", "pools", "devs", "stats")) shouldBe empty
+      m.pointed("rig1").map(_.beforeUrl) shouldBe Some(Theirs)
+    }
+  }
+
+  it should "refuse where the active pool is this node already" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Ours -> "0xsomeone.rig1"))
+    managed(pools)() { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser).left.toOption.get should include("this node already")
+      writes(miner) shouldBe Vector("pools")
+      m.pointed("rig1") shouldBe None
+    }
+  }
+
+  it should "send nothing to a miner with write = false" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools, write = false)() { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
+      m.restore("rig1") shouldBe Left(ManagedMiners.ReadOnly("rig1"))
+      m.command("rig1", MinerWrite.Restart) shouldBe Left(ManagedMiners.ReadOnly("rig1"))
+      miner.commands shouldBe empty
+    }
+  }
+
+  "restore" should "switch back to the pool before, then remove ours" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools)() { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      val before = miner.commands.size
+      m.restore("rig1").toOption.get should include("removed this node's pool")
+      miner.commands.drop(before).takeWhile(_ != "summary") shouldBe
+        Vector("pools", "switchpool", "pools", "removepool")
+      pools.list shouldBe Vector(Theirs -> TheirUser)
+      pools.active shouldBe 0
+      m.pointed("rig1") shouldBe None
+    }
+  }
+
+  it should "refuse with no point-here recorded, sending nothing" taggedAs UnitTest in {
+    managed(new Pools(Seq(Theirs -> TheirUser)))() { (miner, m) =>
+      m.restore("rig1").left.toOption.get should include("nothing to restore")
+      writes(miner) shouldBe empty
+    }
+  }
+
+  it should "keep the record where the pool before is gone" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools)() { (miner, m) =>
+      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      pools.switch(1): Unit
+      pools.remove(0): Unit
+      val before = miner.commands.size
+      m.restore("rig1").left.toOption.get should include("no longer in its list")
+      miner.commands.drop(before).takeWhile(_ != "summary") shouldBe Vector("pools")
+      m.pointed("rig1").isDefined shouldBe true
+    }
+  }
+
+  it should "switch back and clear the record where our pool is gone already" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools)() { (_, m) =>
+      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      pools.switch(0): Unit
+      pools.remove(1): Unit
+      m.restore("rig1").toOption.get should include("gone already")
+      m.pointed("rig1") shouldBe None
+    }
+  }
+
+  it should "keep the record when removepool is refused" taggedAs UnitTest in {
+    val pools = new Pools(Seq(Theirs -> TheirUser))
+    managed(pools) { case r if r.command == "removepool" => Answer.Reply(error(45, "Access denied")) } { (_, m) =>
+      m.pointHere("rig1", Ours, OurUser).isRight shouldBe true
+      m.restore("rig1").left.toOption.get should include("restore again removes it")
+      pools.active shouldBe 0
+      m.pointed("rig1").isDefined shouldBe true
+    }
+  }
+
+  // ---- the poll ----------------------------------------------------------------------------------------------------
+
+  "The poll" should "keep the latest answer, and say a miner that stops answering is unreachable" taggedAs
+    UnitTest in {
+      val miner = new FakeCgminer(asic)
+      val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = false)), node, Fast)
+      try
+        m.status("rig1").get.reachable shouldBe None
+        m.pollOnce("rig1")
+        val up = m.status("rig1").get
+        up.reachable shouldBe Some(true)
+        up.version shouldBe Some(CgVersion("4.11.1", "3.7"))
+        up.summary.flatMap(_.hashrate5m).get shouldBe 138.9773e6 +- 1.0
+        up.pools.map(_.url) shouldBe Vector("stratum+tcp://192.0.2.10:8008")
+        m.isOurs(m.miners.head, up.pools.head.url) shouldBe true
+        miner.commands shouldBe Vector("summary", "version", "pools", "devs", "stats")
+        miner.close()
+        m.pollOnce("rig1")
+        val down = m.status("rig1").get
+        down.reachable shouldBe Some(false)
+        down.error.get should include("unreachable")
+        // what was read last is kept, for the detail
+        down.pools should have size 1
+      finally miner.close()
+    }

@@ -48,6 +48,10 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   *   - `app_stratum_found_block_status{status}`: found blocks the tracker still follows, by status;
   *   - `app_stratum_verify_queue_capacity`: the verification queue's configured size.
   *
+  * S8c (B-777, FR-068) adds the managed miners', one series each of `managed-miners`:
+  *   - `app_stratum_managed_miner_up{miner}`: 1 while the miner answers its API;
+  *   - `app_stratum_managed_miner_hashrate{miner}`: its five-minute hash rate as it reports it, in H/s.
+  *
   * The meters are made on first touch of the object, so a node that never starts the JobManager exposes none of them.
   * The object is touched in `StdNode` before the JobManager starts (TL3), and every record is an atomic write.
   */
@@ -125,6 +129,36 @@ object StratumMetrics extends MetricsContainer:
           holder
       )
       .set(if up then 1L else 0L)
+
+  // ── S8c: the managed miners (FR-068) ────────────────────────────────────────
+
+  private val managedMiners = new ConcurrentHashMap[String, (AtomicLong, AtomicReference[Double])]()
+
+  /** Managed miner `miner` (the operator's name for it, from `managed-miners`) answered its last poll (`up`), and its
+    * five-minute hash rate in hashes a second (0 while it does not answer). The label set is the configured list.
+    */
+  def managedMiner(miner: String, up: Boolean, hashrate: Double): Unit =
+    val (upHolder, rateHolder) = managedMiners.computeIfAbsent(
+      miner,
+      _ =>
+        val upNow = new AtomicLong(0L)
+        val rateNow = new AtomicReference[Double](0.0)
+        Gauge
+          .builder(name("managed.miner.up"), upNow, (h: AtomicLong) => h.get().toDouble)
+          .description("1 while the managed miner answers its API (spec 031 FR-068)")
+          .tag("miner", miner)
+          .strongReference(true)
+          .register(metrics.registry)
+        Gauge
+          .builder(name("managed.miner.hashrate"), rateNow, (h: AtomicReference[Double]) => h.get())
+          .description("The managed miner's five-minute hash rate as it reports it, in H/s (spec 031 FR-068)")
+          .tag("miner", miner)
+          .strongReference(true)
+          .register(metrics.registry)
+        (upNow, rateNow)
+    )
+    upHolder.set(if up then 1L else 0L)
+    rateHolder.set(hashrate.max(0.0))
 
   private val sessionCounts: Map[(String, String), AtomicLong] =
     (for

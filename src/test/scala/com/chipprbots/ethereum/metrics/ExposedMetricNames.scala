@@ -161,6 +161,7 @@ object ExposedMetricNames:
     // the share counters are made per (outcome, dialect), and the per-login series only when `metrics.per-login` is on
     StratumMetrics.share(SubmitOutcome.Share, "ethproxy", BigInt(1))
     new PerLoginMetrics(enabled = true, maxLogins = 1).judged(Probe, SubmitOutcome.Share, BigInt(1))
+    StratumMetrics.managedMiner(Probe, up = false, hashrate = 0.0)
     withPeer(PeerTelemetry.registerPeer)
     withRocksDb(RocksDbCacheMetrics.register)
 
