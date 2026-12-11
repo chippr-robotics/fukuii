@@ -36,6 +36,10 @@ Difficulties and wei are decimal strings. Addresses and hashes are `0x`-lowercas
 
 `remoteAddr` is present only when `stratum.events.include-remote-addr = true` (FR-027).
 
+`session.*` and `share.*` events are written only when `stratum.events.shares = true` (B-845; default `false`). A
+payout consumer turns it on: without it the store holds `block.*` events only, a few a day, which the found-block
+tracker needs. A store switched on later starts its shares from that moment; there is no backfill.
+
 `session.closed`'s `reason` is a closed set in v1. `abuse` covers every close the node decides against the miner: the
 abuse policy's disconnect and ban, and the operator's `admin_stratumBan` and `admin_stratumKick` (and the TUI's
 `stratum ban` and `stratum kick`, which call them). A consumer cannot tell the two apart from the event; the node's log

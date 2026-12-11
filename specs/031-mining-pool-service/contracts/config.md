@@ -73,6 +73,7 @@ fukuii.mining.stratum {
     retention-age = 7d               # FR-026: ≥ 2× the largest PPLNS window + maturity at expected share rates
     include-remote-addr = false      # FR-027 (R-22)
     status-final-depth = 128
+    shares = false                   # B-845: share.* and session.* events; on once a payout consumer reads them
   }
 }
 ```

@@ -1229,7 +1229,12 @@ trait StratumJobsBuilder:
       // S7: the mining events, into the outbox where it is open; the share rate of pool_status either way
       events =
         val sink = stratumEventsOpen.fold[EventSink](EventSink.Off) { (outbox, tracker, _) =>
-          new com.chipprbots.ethereum.stratum.events.OutboxEventSink(outbox, tracker, config.events.includeRemoteAddr)
+          new com.chipprbots.ethereum.stratum.events.OutboxEventSink(
+            outbox,
+            tracker,
+            config.events.includeRemoteAddr,
+            shares = config.events.shares
+          )
         }
         stratumPool.fold(sink)(pool => new CountingEventSink(sink, pool.shareRate))
       ,
