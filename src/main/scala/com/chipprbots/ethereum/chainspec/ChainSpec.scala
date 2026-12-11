@@ -60,7 +60,7 @@ final case class ResourceProfile(
   * @param defaultSnapSync
   *   `sync.do-snap-sync`, the chain's default sync mode: the profile's value when it sets none (DC-5)
   * @param resourceProfiles
-  *   keyed by role name until spec 023 brings a `Role` type
+  *   keyed by a [[com.chipprbots.ethereum.utils.Role]] key
   * @param blockchainConfig
   *   `BlockchainConfig.fromRawConfig` of the entry, unchanged: the value every consensus path reads
   */

@@ -32,6 +32,17 @@ class InstanceConfig(rawConfig: TypesafeConfig) extends LazyLogger:
     */
   val config: TypesafeConfig = DeploymentDerivation.inject(rawConfig, blockchains)
 
+  /** The chain this process serves (spec 023 DC-1): the registry key `fukuii.blockchains.network` selects. */
+  val chainKey: String = blockchains.network
+
+  /** What this process does for its chain (spec 023): `fukuii.role`, `ingest` unless set. `ConfigValidator` refuses an
+    * unknown role before any `InstanceConfig` is built; one built from an unchecked config throws here.
+    */
+  val role: Role =
+    Role
+      .fromString(config.getString("role"))
+      .fold(m => throw new IllegalArgumentException(s"fukuii.role: $m"), identity)
+
   val testmode: Boolean = config.getBoolean("testmode")
 
   val clientId: String =
@@ -68,7 +79,6 @@ class InstanceConfig(rawConfig: TypesafeConfig) extends LazyLogger:
   // Startup validation — runs at construction; warns on misconfigured combinations but does not abort.
   locally {
     val p = networkProtocols
-    val networkName = config.getString("blockchains.network")
     if !p.eth68 then log.warn("[InstanceConfig] eth68 disabled; this node cannot communicate with legacy peers")
     if p.eth70 && !p.eth69 then log.warn("[InstanceConfig] eth70 requires eth69; both should be enabled")
     if p.eth71 && !p.eth70 then log.warn("[InstanceConfig] eth71 requires eth70; both should be enabled")
@@ -83,7 +93,7 @@ class InstanceConfig(rawConfig: TypesafeConfig) extends LazyLogger:
     val disabledNote = if disabled.nonEmpty then s"; ${disabled.mkString("/")} disabled by config" else ""
     log.info(
       s"[InstanceConfig] Protocol capabilities: [${supportedCapabilities.mkString(", ")}]" +
-        s" (network=$networkName$disabledNote)"
+        s" (chain=$chainKey role=${role.key}$disabledNote)"
     )
   }
 

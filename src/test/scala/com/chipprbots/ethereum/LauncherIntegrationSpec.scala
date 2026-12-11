@@ -8,6 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.Role
 
 /** Integration tests for launcher configurations.
   *
@@ -163,6 +164,41 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
     exits shouldBe List(2)
     App.RuntimeRemovedMessage should include("one process per chain")
     App.commands should contain("runtime")
+  }
+
+  it should "read --chain as the positional chain key and --role as the role (spec 023)" taggedAs UnitTest in {
+    def read(args: String*) = App.fleetArgs(args.toArray).map(f => (f.role, f.args.toList))
+    read("sepolia") shouldBe Right((None, List("sepolia")))
+    read("--chain", "mordor", "--role", "replica") shouldBe Right((Some(Role.Replica), List("mordor")))
+    read("--chain=mordor", "--role=SIM", "--tui") shouldBe Right((Some(Role.Sim), List("mordor", "--tui")))
+    read("public", "--chain", "mordor") shouldBe Right((None, List("mordor", "public")))
+    read("mordor", "--chain", "mordor") shouldBe Right((None, List("mordor")))
+    read("--chain-registry-allow-shadow", "mordor") shouldBe Right(
+      (None, List("--chain-registry-allow-shadow", "mordor"))
+    )
+    // `chains` takes its own arguments
+    read("chains", "validate", "--role", "x") shouldBe Right((None, List("chains", "validate", "--role", "x")))
+  }
+
+  it should "refuse a bad role, a disagreeing or missing chain, and a repeated flag" taggedAs UnitTest in {
+    def refused(args: String*) = App.fleetArgs(args.toArray).swap.getOrElse(fail(s"accepted: ${args.mkString(" ")}"))
+    refused("--role", "bogus") should include("unknown role 'bogus'")
+    refused("etc", "--chain", "mordor") should include("disagree")
+    refused("--chain") should include("needs a value")
+    refused("--role", "ingest", "--role=sim") should include("more than once")
+    refused("--chain", "Not_A_Key") should include("not a chain key")
+  }
+
+  it should "exit 2 on a bad role, starting no node" taggedAs UnitTest in {
+    var exits = List.empty[Int]
+    val deps = com.chipprbots.ethereum.ephemery.StartupDeps(
+      java.time.Clock.systemUTC(),
+      (_: com.chipprbots.ethereum.ephemery.SourcePolicy) => Left("no network in this test"),
+      code => exits = exits :+ code,
+      com.chipprbots.ethereum.ephemery.Sleeper.real
+    )
+    App.run(Array("--role", "bogus"), deps)
+    exits shouldBe List(2)
   }
 
   it should "reserve every launcher command and modifier as a chain key" taggedAs (UnitTest) in {

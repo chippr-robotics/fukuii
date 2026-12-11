@@ -64,11 +64,11 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
 
 ### 2A — code foundations (phase B; needed by every story)
 
-- [ ] T005 Create `src/main/scala/com/chipprbots/ethereum/utils/Role.scala`: `enum Role(val key: String, val isFollower:
+- [x] T005 (B-813) Create `src/main/scala/com/chipprbots/ethereum/utils/Role.scala`: `enum Role(val key: String, val isFollower:
       Boolean)`
       with `Ingest/Replica/Archive/Sim` and `object Role { def fromString(s: String): Either[String, Role] }` exactly
       as data-model.md §1.
-- [ ] T006 [P] Create `src/test/scala/com/chipprbots/ethereum/utils/RoleSpec.scala`: `fromString` accepts the four
+- [x] T006 [P] (B-813) Create `src/test/scala/com/chipprbots/ethereum/utils/RoleSpec.scala`: `fromString` accepts the four
       keys case-insensitively with surrounding whitespace, rejects `"relay"` and `""` with the message listing the
       keys, `values.map(_.key)` are distinct, `isFollower` true only for Replica/Archive.
 - [ ] T007 Add config keys to `src/main/resources/conf/base/fukuii.conf` per data-model.md §5: `chain =
@@ -249,7 +249,7 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
 
 ### Slice S2 — `--chain` / `--role`, datadir, first-start identity
 
-- [ ] T039 [US1] `src/main/scala/com/chipprbots/ethereum/App.scala`: add `private def extractFleetFlags(args):
+- [x] T039 [US1] (B-813) `src/main/scala/com/chipprbots/ethereum/App.scala`: add `private def extractFleetFlags(args):
       (Option[String] chain, Option[String] role, remaining)` accepting `--chain X`, `--chain=X`, `--role Y`,
       `--role=Y`;
       in `main` (line 233) call it first; `Role.fromString(role)` failure → `log.error(...)`, `sys.exit(2)` before
@@ -257,7 +257,7 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
       System.setProperty("fukuii.chain",
       c); setNetworkConfig(c) }`; a positional network also sets `fukuii.chain`; update `showHelp()` (lines 139-231)
       with the two flags, the role list, and `fukuii <network>` ≡ `--chain <network> --role ingest`.
-- [ ] T040 [P] [US1] Extend `src/test/scala/com/chipprbots/ethereum/AppSpec.scala` (reflection pattern of lines 46-71)
+- [x] T040 [P] [US1] (B-813; the cases are in LauncherIntegrationSpec over `App.fleetArgs`) Extend `src/test/scala/com/chipprbots/ethereum/AppSpec.scala` (reflection pattern of lines 46-71)
       and `src/test/scala/com/chipprbots/ethereum/LauncherIntegrationSpec.scala`: `fukuii sepolia` sets
       `fukuii.chain=sepolia`, `fukuii.role=ingest`; `--chain=mordor --role replica` sets both; `--role bogus` is
       rejected (assert on the parsed `Either`, not on `sys.exit`); modifiers still work with the flags.
@@ -278,7 +278,7 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
       `Files.createTempDirectory` fixtures covering: ingest with legacy only → `AdoptedLegacy`; ingest with the role
       path present → `Configured`; explicit non-default datadir → `Configured`; replica, archive and sim with legacy
       only → `Left(LegacyDatadirLayout)` (a follower never adopts an ingest store).
-- [ ] T043 [US1] `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: add `Keys.FleetChainKey =
+- [x] T043 [US1] (B-813, reduced by the 2026-12-11 amendment: `fleet.role` only, beside 024's record, via `DatadirCompatibility.roleAtStart`/`recordRoleIfAbsent`) `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: add `Keys.FleetChainKey =
       "fleet.chainKey"`, `Keys.FleetRole = "fleet.role"`, `fleetIdentity()`, `recordFleetIdentity(chainKey, roleKey)`
       (one `update` batch; this is the one write path for first-start identity, which spec 024 extends with the genesis
       hash and fork-schedule digest in the same synced batch; the read path is shared); in `nodebuilder/StdNode.scala`

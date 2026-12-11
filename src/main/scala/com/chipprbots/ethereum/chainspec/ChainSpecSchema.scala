@@ -97,8 +97,8 @@ object ChainSpecSchema:
     "dao.include-on-fork-id-list"
   )
 
-  /** The roles of spec 023 (`ingest | replica | archive | sim`), by name until 023 brings a `Role` type. */
-  val Roles: Seq[String] = Seq("ingest", "replica", "archive", "sim")
+  /** The keys of spec 023's [[com.chipprbots.ethereum.utils.Role]]: a resource profile is keyed by one. */
+  val Roles: Seq[String] = com.chipprbots.ethereum.utils.Role.keys
 
   /** Object keys an entry may set to `null` to mean "none": `dao = null` on a chain without the DAO fork. */
   val NullableObjects: Set[String] = Set("dao")

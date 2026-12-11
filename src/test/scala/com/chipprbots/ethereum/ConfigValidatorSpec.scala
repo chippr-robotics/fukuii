@@ -264,6 +264,29 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
     ConfigValidator.stateGuardErrors(ConfigFactory.load().getConfig("fukuii")) shouldBe empty
   }
 
+  "fukuii.role" should "be refused when it is not a role, and accepted for each role" taggedAs UnitTest in {
+    ConfigValidator.roleErrors(cfg("role = relay")).head should (include("fukuii.role").and(include("ingest, replica")))
+    ConfigValidator.roleErrors(cfg("role = ingest")) shouldBe empty
+    // until spec 023 S3 gates the start on the role, every other role is refused with that reason
+    List("replica", "archive", "sim").foreach { r =>
+      ConfigValidator.roleErrors(cfg(s"role = $r")) shouldBe List(
+        s"fukuii.role = $r: only ingest starts in this release; the $r role's start plan (spec 023 S3) and its work " +
+          "(spec 026) are not in it yet"
+      )
+    }
+    ConfigValidator.validate(cfg("role = relay")).exists(_.contains("fukuii.role")) shouldBe true
+  }
+
+  it should "refuse a miner or a stratum server on any role but ingest" taggedAs UnitTest in {
+    ConfigValidator
+      .roleErrors(cfg("role = replica\nmining.mining-enabled = true"))
+      .exists(_.contains("mining-enabled")) shouldBe true
+    ConfigValidator
+      .roleErrors(cfg("role = sim\nmining.stratum.enabled = true"))
+      .exists(_.contains("stratum.enabled")) shouldBe true
+    ConfigValidator.roleErrors(cfg("role = ingest\nmining.mining-enabled = true")) shouldBe empty
+  }
+
   "a fukuii-runtime block" should "be refused, naming the removed runtime" taggedAs UnitTest in {
     val root = ConfigFactory.empty().withValue("fukuii-runtime.instances.etc.fukuii", cfg("").root())
     val errors = ConfigValidator.validateRoot(root)

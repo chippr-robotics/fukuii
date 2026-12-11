@@ -408,6 +408,11 @@ abstract class BaseNode extends Node:
             s"[DatadirChainRecord] fork schedule changed ahead of the head; recorded ${changed.renderedSchedule}"
           )
         case Right(None) => ()
+      // spec 023 data-model §4: a datadir made for one role is not opened by a process of another
+      DatadirCompatibility
+        .roleAtStart(storagesInstance.storages.appStateStorage, instanceConfig.role)
+        .swap
+        .foreach(message => throw StdNode.startupRefusal(message))
 
   /** The record, written once the genesis is stored (spec 024 DC-6): a first start, or a datadir from before 024. */
   private def recordDatadirChain(): Unit =
@@ -429,6 +434,9 @@ abstract class BaseNode extends Node:
                 "fork schedule: a schedule an older release synced it under is not checked"
             )
         }
+      // The role beside it (spec 023 data-model §4).
+      if DatadirCompatibility.recordRoleIfAbsent(storagesInstance.storages.appStateStorage, instanceConfig.role) then
+        log.info(s"[DatadirChainRecord] recorded role '${instanceConfig.role.key}' for this datadir")
 
   private def importChainData(): Unit =
     val chainFile = scala.util.Try(instanceConfig.config.getString("import-chain-file")).toOption
