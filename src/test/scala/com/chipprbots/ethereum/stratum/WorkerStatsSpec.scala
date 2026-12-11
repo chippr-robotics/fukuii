@@ -113,6 +113,28 @@ class WorkerStatsSpec extends AnyFlatSpec with Matchers:
     f.stats.snapshot.map(_.worker) shouldBe Seq("c", "b")
   }
 
+  it should "forget the first closed entry first, and give a login its worker slots back as its entries go" taggedAs UnitTest in {
+    val f = new Fixture(maxEntries = 3, perLogin = 2, retention = 1.hour)
+    val a = f.stats.opened(alice, "a").get
+    val b = f.stats.opened(alice, "b").get
+    val c = f.stats.opened(bob, "c").get
+    // closed in the order b, a, c
+    f.stats.closed(b)
+    f.advance(1.minute)
+    f.stats.closed(a)
+    f.advance(1.minute)
+    f.stats.closed(c)
+    // room for one: b, the first closed, goes
+    f.stats.opened(bob, "d").map(_._2) shouldBe Some("d")
+    f.stats.snapshot.map(_.worker) shouldBe Seq("c", "d", "a") // bob's address sorts first
+    // alice holds one entry now: a new worker of hers has its own slot (a is forgotten for it), not `other`
+    f.stats.opened(alice, "e").map(_._2) shouldBe Some("e")
+    f.stats.of(alice).map(_.worker) shouldBe Seq("e")
+    // c expires at its retention, d (open) stays
+    f.advance(1.hour)
+    f.stats.snapshot.map(_.worker) shouldBe Seq("d", "e")
+  }
+
   "The per-login series" should "be off by default, and label at most max-logins logins, the rest 'other'" taggedAs UnitTest in {
     val loginA = "0x00000000000000000000000000000000000a11ce"
     val loginB = "0x0000000000000000000000000000000000000b0b"

@@ -550,12 +550,15 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
 
   "A throttled session" should "get its jobs at the throttle's difficulty, and submits past its rate cap answered busy" taggedAs UnitTest in {
     val submitted = new AtomicLong(0L)
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
     val c = new Connection(
       submit = (_, _, _, _) =>
         submitted.incrementAndGet()
         Future.successful(SubmitOutcome.Share)
       ,
-      shareDifficulty = BigInt(1000)
+      shareDifficulty = BigInt(1000),
+      // one busy answer counted toward busy-limit would throttle again: the throttle's own are not counted
+      abuse = new AbusePolicy(AbuseSettings(busyLimit = 1), onAction = a => actions.synchronized(actions += a): Unit)
     )
     val watcher = c.loginWith(job(login))
     work(c.next())(2) shouldBe hex(EthMiningService.workTarget(BigInt(1000)))
@@ -577,6 +580,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     // sooner than a second (submits-per-minute = 60) after the last verified one: busy, never verified
     (submit(4, 2) \ "error" \ "code") shouldBe JInt(26)
     submitted.get shouldBe 1L
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
     c.clock.addAndGet(1.second.toNanos)
     (submit(5, 3) \ "result") shouldBe JBool(true)
     submitted.get shouldBe 2L
@@ -606,6 +610,23 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     b.loginWith(job(login))
   }
 
+  "A session" should "answer lines past max-requests-per-second -1 unserved, and serve again the next second" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    // the login was the first line of this second: 49 more are served
+    (1 to 49).foreach { i =>
+      c.send(s"""{"id":${i + 1},"method":"eth_getWork","params":[]}""")
+      (c.next() \ "result") shouldBe a[JArray]
+    }
+    c.send("""{"id":99,"method":"eth_getWork","params":[]}""")
+    val refused = c.next()
+    (refused \ "id", refused \ "error" \ "code") shouldBe (JInt(99), JInt(-1))
+    c.clock.addAndGet(1.second.toNanos)
+    c.send("""{"id":100,"method":"eth_getWork","params":[]}""")
+    (c.next() \ "result") shouldBe a[JArray]
+  }
+
   "The connection limits" should "hold the node's and each address's bound, and free a slot on release" taggedAs UnitTest in {
     val limits = new ConnectionLimits(maxConnections = 3, maxPerIp = 2)
     val a = InetAddress.getByName("192.0.2.1")
@@ -618,5 +639,20 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     limits.open shouldBe 3
     limits.release(a)
     limits.tryAcquire(b) shouldBe true
+    limits.open shouldBe 3
+  }
+
+  it should "count an IPv6 client by its /64, so it cannot rotate addresses within it past the per-address bound" taggedAs UnitTest in {
+    val limits = new ConnectionLimits(maxConnections = 10, maxPerIp = 2)
+    val rotating = Seq("2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2:ffff::3").map(InetAddress.getByName)
+    rotating.map(limits.acquire) shouldBe Seq(
+      ConnectionLimits.Admission.Admitted,
+      ConnectionLimits.Admission.Admitted,
+      ConnectionLimits.Admission.AddressFull
+    )
+    limits.tryAcquire(InetAddress.getByName("2001:db8:1:3::1")) shouldBe true // another /64
+    // a release from any address of the /64 frees its slot
+    limits.release(rotating(1))
+    limits.tryAcquire(rotating(2)) shouldBe true
     limits.open shouldBe 3
   }

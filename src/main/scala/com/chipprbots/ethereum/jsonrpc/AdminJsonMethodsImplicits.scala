@@ -133,16 +133,28 @@ object AdminJsonMethodsImplicits extends JsonMethodsImplicits:
       override def encodeJson(t: AdminUnblockIPResponse): JValue = JBool(t.success)
 
   // Spec 031 S6 (contracts/pool-rpc.md): `[key, durationSeconds, reason?]` and `[key]`
+  // the key of admin_stratumBan and admin_stratumUnban: a string, read by the service (BanKey.parse)
+  private def stratumBanKey(key: JValue): Either[JsonRpcError, String] = key match
+    case JString(k) => Right(k)
+    case _          => Left(InvalidParams("key must be a string: ip:<address> or login:<0x address>"))
+
   given admin_stratumBan: (JsonMethodDecoder[AdminStratumBanRequest] & JsonEncoder[AdminStratumBanResponse]) =
     new JsonMethodDecoder[AdminStratumBanRequest] with JsonEncoder[AdminStratumBanResponse]:
       override def decodeJson(params: Option[JsonAST.JArray]): Either[JsonRpcError, AdminStratumBanRequest] =
         params match
-          case Some(JArray(JString(key) :: JInt(seconds) :: Nil)) => Right(AdminStratumBanRequest(key, seconds, None))
-          case Some(JArray(JString(key) :: JInt(seconds) :: JNull :: Nil)) =>
-            Right(AdminStratumBanRequest(key, seconds, None))
-          case Some(JArray(JString(key) :: JInt(seconds) :: JString(reason) :: Nil)) =>
-            Right(AdminStratumBanRequest(key, seconds, Some(reason)))
-          case _ => Left(InvalidParams("Expected [key, durationSeconds, reason?]"))
+          case Some(JArray(key :: seconds :: rest)) if rest.sizeIs <= 1 =>
+            for
+              k <- stratumBanKey(key)
+              // a number, or a 0x hex quantity as the eth_ methods take one; its range is the service's
+              d <- extractQuantity(seconds).left.map(_ =>
+                InvalidParams("durationSeconds must be a whole number of seconds, or a 0x hex quantity")
+              )
+              r <- rest match
+                case Nil | List(JNull) => Right(None)
+                case List(JString(r))  => Right(Some(r))
+                case _                 => Left(InvalidParams("reason must be a string or null"))
+            yield AdminStratumBanRequest(k, d, r)
+          case _ => Left(InvalidParams("Expected [key, durationSeconds, reason?]: two or three params"))
 
       override def encodeJson(t: AdminStratumBanResponse): JValue = JBool(t.success)
 
@@ -150,8 +162,8 @@ object AdminJsonMethodsImplicits extends JsonMethodsImplicits:
     new JsonMethodDecoder[AdminStratumUnbanRequest] with JsonEncoder[AdminStratumUnbanResponse]:
       override def decodeJson(params: Option[JsonAST.JArray]): Either[JsonRpcError, AdminStratumUnbanRequest] =
         params match
-          case Some(JArray(JString(key) :: Nil)) => Right(AdminStratumUnbanRequest(key))
-          case _                                 => Left(InvalidParams("Expected [key]"))
+          case Some(JArray(key :: Nil)) => stratumBanKey(key).map(AdminStratumUnbanRequest(_))
+          case _                        => Left(InvalidParams("Expected [key]: one param"))
 
       override def encodeJson(t: AdminStratumUnbanResponse): JValue = JBool(t.success)
 

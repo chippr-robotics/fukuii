@@ -32,7 +32,9 @@ import com.chipprbots.ethereum.tls.TlsServerContext
 import com.chipprbots.ethereum.tls.TlsServerEngine
 
 /** The connections a node holds, over all its stratum listeners and from each remote IP address (`max-connections`,
-  * `max-connections-per-ip`). A connection is admitted with [[tryAcquire]] and let go with [[release]] once it ends.
+  * `max-connections-per-ip`). A connection is admitted with [[tryAcquire]] and let go with [[release]] once it ends. An
+  * address is counted as the abuse policy scores it ([[AbusePolicy.subject]]): an IPv6 address by its /64, so that a
+  * client cannot hold `max-connections-per-ip` from each address of its /64.
   */
 final class ConnectionLimits(maxConnections: Int, maxPerIp: Int):
   private val total = new AtomicInteger(0)
@@ -42,7 +44,8 @@ final class ConnectionLimits(maxConnections: Int, maxPerIp: Int):
   def tryAcquire(ip: InetAddress): Boolean = acquire(ip) == ConnectionLimits.Admission.Admitted
 
   /** Admits a connection from `ip`, or says which limit refused it. */
-  def acquire(ip: InetAddress): ConnectionLimits.Admission =
+  def acquire(address: InetAddress): ConnectionLimits.Admission =
+    val ip = AbusePolicy.subject(address)
     if total.incrementAndGet() > maxConnections then
       total.decrementAndGet()
       ConnectionLimits.Admission.NodeFull
@@ -61,8 +64,11 @@ final class ConnectionLimits(maxConnections: Int, maxPerIp: Int):
       if !admitted then total.decrementAndGet()
       if admitted then ConnectionLimits.Admission.Admitted else ConnectionLimits.Admission.AddressFull
 
-  def release(ip: InetAddress): Unit =
-    perIp.computeIfPresent(ip, (_, count) => if count.decrementAndGet() <= 0 then null else count)
+  def release(address: InetAddress): Unit =
+    perIp.computeIfPresent(
+      AbusePolicy.subject(address),
+      (_, count) => if count.decrementAndGet() <= 0 then null else count
+    )
     total.decrementAndGet()
     ()
 

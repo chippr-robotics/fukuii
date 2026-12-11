@@ -90,6 +90,9 @@ final class Session(
   private var throttledNow: Boolean = false
   // when the last submit was handed to verification while throttled
   private var lastVerifiedAt: Option[Long] = None
+  // max-requests-per-second: the lines of the current second, and when it began
+  private var rateWindowStart: Long = Long.MinValue / 2
+  private var linesInWindow: Int = 0
 
   /** The miner's last reported hashrate (`eth_submitHashrate`); never used for accounting. */
   var reportedHashrate: Option[BigInt] = None
@@ -118,6 +121,10 @@ final class Session(
   /** One request line, without its newline. */
   def onLine(line: String): Vector[Effect] =
     if isClosed then Vector.empty
+    else if overRate() then
+      // past max-requests-per-second: not served, and counted as malformed (closed at malformed-limit)
+      val id = Try(StratumRequest.parse(line)).toOption.fold(JNull: JValue)(_.fold(_.id, _.id))
+      abusive(id, StratumError.malformed("Too many requests"))
     else
       // no exception of the parser or the codec leaves the session: whatever cannot be read is malformed (-1)
       Try(StratumRequest.parse(line)).toEither.left
@@ -281,10 +288,12 @@ final class Session(
                     )
                   case Some(_) if marked.getOrElse(sealHash, 0) >= settings.maxSharesPerJob || throttledTooSoon() =>
                     // the session's share of the job's bounded nonce set is used up, or it is throttled and submits
-                    // faster than its cap: busy, never verified
+                    // faster than its cap: busy, never verified. The throttle's own busy is not the server's capacity,
+                    // so the abuse policy does not count it toward busy-limit
+                    val capped = marked.getOrElse(sealHash, 0) < settings.maxSharesPerJob
                     Vector(
                       Judged(SubmitOutcome.Busy),
-                      Scored(SubmitOutcome.Busy, BigInt(0)),
+                      Scored(SubmitOutcome.Busy, BigInt(0), throttleCap = capped),
                       Reply(EthProxyCodec.error(id, StratumError.Busy))
                     )
                   case Some(sent) =>
@@ -347,6 +356,15 @@ final class Session(
     if abuse >= settings.malformedLimit then signal +: close(id, error)
     else Vector(signal, Reply(EthProxyCodec.error(id, error)))
 
+  // one more line in this second; whether it is past max-requests-per-second
+  private def overRate(): Boolean =
+    val t = nanoTime()
+    if t - rateWindowStart >= 1000000000L then
+      rateWindowStart = t
+      linesInWindow = 0
+    linesInWindow += 1
+    linesInWindow > settings.maxRequestsPerSecond
+
   // throttled, and the last verified submit was less than throttleInterval ago
   private def throttledTooSoon(): Boolean =
     throttledNow && lastVerifiedAt.exists(at => nanoTime() - at < settings.throttleInterval.toNanos)
@@ -395,6 +413,9 @@ object Session:
     *   a throttled session's jobs are sent at this times its vardiff difficulty (`abuse.throttle.difficulty-factor`)
     * @param throttleInterval
     *   the least time between two verified submits of a throttled session (`abuse.throttle.submits-per-minute`)
+    * @param maxRequestsPerSecond
+    *   the request lines the session may send in a second (`abuse.max-requests-per-second`); one more is answered -1
+    *   unserved and counted as malformed
     */
   final case class Settings(
       dialects: Set[Dialect],
@@ -409,7 +430,8 @@ object Session:
       vardiff: Vardiff.Settings = Vardiff.Settings(),
       maxSharesPerJob: Int = Session.MaxSharesPerJob,
       throttleDifficultyFactor: Int = 4,
-      throttleInterval: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration(1, "second")
+      throttleInterval: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration(1, "second"),
+      maxRequestsPerSecond: Int = 50
   )
 
   /** The accepted or waiting shares one session may hold on one job: a sixteenth of the validator's per-job bound
@@ -457,9 +479,10 @@ object Session:
   final case class Judged(outcome: SubmitOutcome) extends Effect
 
   /** Every judged submit, by the session or the validator, with the difficulty it is credited at (0 where it is not
-    * accepted): for the worker statistics and the abuse policy (S6).
+    * accepted): for the worker statistics and the abuse policy (S6). `throttleCap`: a busy answer of the throttle's own
+    * rate cap, which the policy does not count toward `busy-limit`.
     */
-  final case class Scored(outcome: SubmitOutcome, difficulty: BigInt) extends Effect
+  final case class Scored(outcome: SubmitOutcome, difficulty: BigInt, throttleCap: Boolean = false) extends Effect
 
   /** What the abuse policy scores across connections (S6). */
   enum AbuseSignal:

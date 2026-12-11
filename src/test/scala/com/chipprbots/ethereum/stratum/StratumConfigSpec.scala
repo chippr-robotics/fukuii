@@ -258,6 +258,7 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
             |    authorize-failure-limit = 20, connection-refusal-limit = 50, max-coinbases-per-ip = 4
             |    window = 5m, ban-duration = 2h, throttle { difficulty-factor = 8, submits-per-minute = 30 }
             |    whitelist = ["198.51.100.0/24", "2001:db8::/32"], max-tracked = 5000
+            |    stale-ratio = 0.7, max-requests-per-second = 80
             |  }
             |  stats-retention = 2h
             |  metrics { per-login = true, max-logins = 50 }
@@ -273,6 +274,7 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     a.throttleInterval shouldBe 2.seconds
     a.whitelist.map(_.toString) shouldBe Seq("198.51.100.0/24", "2001:db8:0:0:0:0:0:0/32")
     a.maxTracked shouldBe 5000
+    (a.staleRatio, a.maxRequestsPerSecond) shouldBe (0.7, 80)
     (config.statsRetention, config.perLogin, config.maxLogins) shouldBe (2.hours, true, 50)
     config.malformedLimit shouldBe 7
   }
@@ -281,6 +283,8 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     Seq(
       "abuse.invalid-ratio = 0" -> "abuse.invalid-ratio must be above 0 and at most 1",
       "abuse.invalid-ratio = 1.5" -> "abuse.invalid-ratio must be above 0 and at most 1",
+      "abuse.stale-ratio = 0" -> "abuse.stale-ratio must be above 0 and at most 1",
+      "abuse.max-requests-per-second = 0" -> "abuse.max-requests-per-second must be within 1 and 100000",
       "abuse.check-after-shares = 0" -> "abuse.check-after-shares must be within 1 and 100000",
       "abuse.busy-limit = 0" -> "abuse.busy-limit must be within 1 and 1000000",
       "abuse.authorize-failure-limit = 0" -> "abuse.authorize-failure-limit must be within 1 and 10000",

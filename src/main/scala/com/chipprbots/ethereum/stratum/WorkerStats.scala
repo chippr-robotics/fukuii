@@ -33,7 +33,8 @@ final case class WorkerSnapshot(
   *
   * Worker names are the client's, so the table is bounded: at most `maxEntries` entries and `maxWorkersPerLogin` per
   * login. A session whose (login, worker) has no room is counted under worker `other` of its login, or not at all where
-  * the table is full of entries with sessions open (the connection caps bound those).
+  * the table is full of entries with sessions open (the connection caps bound those). The entries closed are kept in
+  * the order they closed, so expiry and eviction take the first closed without a scan.
   *
   * Expiry is computed against `now` on each call, so no timer runs and a test's clock drives it. Thread-safe.
   *
@@ -48,25 +49,29 @@ final class WorkerStats(
 ):
   import WorkerStats.*
 
-  private val entries = scala.collection.mutable.LinkedHashMap.empty[(Address, String), Entry]
+  private val entries = scala.collection.mutable.HashMap.empty[(Address, String), Entry]
+  // the entries of each login, for maxWorkersPerLogin without a scan
+  private val perLogin = scala.collection.mutable.HashMap.empty[Address, Int]
+  // the entries with no session open, the first closed first: expiry and eviction take from the head
+  private val closedOrder = scala.collection.mutable.LinkedHashMap.empty[(Address, String), Long]
 
   /** A session logged in as (login, worker). Returns the key it is counted under, for its later calls. */
   def opened(login: Address, worker: String): Option[(Address, String)] = synchronized {
     val t = now()
     expire(t)
     keyFor(login, worker).map { key =>
-      val entry = entries.getOrElseUpdate(key, new Entry)
+      val entry = entries.getOrElse(key, add(key))
       entry.sessions += 1
-      entry.closedAt = None
+      closedOrder.remove(key)
       key
     }
   }
 
   /** A session counted under `key` logged out or closed. */
   def closed(key: (Address, String)): Unit = synchronized {
-    entries.get(key).foreach { entry =>
-      entry.sessions = (entry.sessions - 1).max(0)
-      if entry.sessions == 0 then entry.closedAt = Some(now())
+    entries.get(key).filter(_.sessions > 0).foreach { entry =>
+      entry.sessions -= 1
+      if entry.sessions == 0 then closedOrder.update(key, now())
     }
   }
 
@@ -87,52 +92,56 @@ final class WorkerStats(
     }
   }
 
-  /** Every worker, by login then worker name. */
-  def snapshot: Seq[WorkerSnapshot] = synchronized {
+  /** Every worker, by login then worker name. Copied under the lock, sorted outside it. */
+  def snapshot: Seq[WorkerSnapshot] = sorted(synchronized {
     val t = now()
     expire(t)
-    entries.toSeq
-      .map { case ((login, worker), e) =>
-        WorkerSnapshot(
-          login,
-          worker,
-          e.sessions,
-          e.accepted,
-          e.stale,
-          e.invalid,
-          e.lastShareAt,
-          e.shareDifficulty,
-          e.hashrate(t)
-        )
-      }
-      .sortBy(w => (w.login.toString, w.worker))
-  }
+    entries.iterator.map { case (key, e) => e.snapshot(key, t) }.toVector
+  })
 
   /** The workers of `login`. */
-  def of(login: Address): Seq[WorkerSnapshot] = snapshot.filter(_.login == login)
+  def of(login: Address): Seq[WorkerSnapshot] = sorted(synchronized {
+    val t = now()
+    expire(t)
+    entries.iterator.collect { case (key, e) if key._1 == login => e.snapshot(key, t) }.toVector
+  })
 
   /** The entries held, open or within retention. */
   def size: Int = synchronized { expire(now()); entries.size }
+
+  private def sorted(workers: Vector[WorkerSnapshot]): Seq[WorkerSnapshot] =
+    workers.sortBy(w => (w.login.toString, w.worker))
+
+  private def add(key: (Address, String)): Entry =
+    val entry = new Entry
+    entries.update(key, entry)
+    perLogin.update(key._1, perLogin.getOrElse(key._1, 0) + 1)
+    entry
+
+  private def remove(key: (Address, String)): Unit =
+    entries.remove(key).foreach { _ =>
+      closedOrder.remove(key)
+      perLogin.updateWith(key._1)(_.map(_ - 1).filter(_ > 0)): Unit
+    }
 
   // the key a new session is counted under: its own, its login's `other`, or none where the table is full
   private def keyFor(login: Address, worker: String): Option[(Address, String)] =
     val own = (login, worker)
     if entries.contains(own) then Some(own)
     else
-      val ofLogin = entries.keysIterator.count(_._1 == login)
-      val key = if ofLogin >= maxWorkersPerLogin then (login, Other) else own
-      if entries.contains(key) then Some(key)
-      else if entries.size < maxEntries then Some(key)
+      val key = if perLogin.getOrElse(login, 0) >= maxWorkersPerLogin then (login, Other) else own
+      if entries.contains(key) || entries.size < maxEntries then Some(key)
       else
-        // forget the oldest closed entry to make room; none closed: not counted
-        entries.collectFirst { case (k, e) if e.sessions == 0 => k }.map { oldest =>
-          entries.remove(oldest)
+        // forget the first closed entry to make room; none closed: not counted
+        closedOrder.headOption.map { (oldest, _) =>
+          remove(oldest)
           key
         }
 
+  // the closed entries past retention, from the head of closedOrder (closed in time order)
   private def expire(t: Long): Unit =
-    val gone = entries.collect { case (k, e) if e.closedAt.exists(t - _ >= retention.toMillis) => k }.toList
-    gone.foreach(entries.remove)
+    val retentionMillis = retention.toMillis
+    while closedOrder.headOption.exists((_, closedAt) => t - closedAt >= retentionMillis) do remove(closedOrder.head._1)
 
 object WorkerStats:
 
@@ -155,7 +164,6 @@ object WorkerStats:
     var invalid: Long = 0L
     var lastShareAt: Option[Long] = None
     var shareDifficulty: BigInt = BigInt(0)
-    var closedAt: Option[Long] = None
     // the difficulty credited per minute, by minute number, for the last Buckets minutes
     private val minutes = new Array[Long](Buckets)
     private val sums = Array.fill[BigInt](Buckets)(BigInt(0))
@@ -167,6 +175,9 @@ object WorkerStats:
         minutes(i) = minute
         sums(i) = BigInt(0)
       sums(i) += difficulty
+
+    def snapshot(key: (Address, String), t: Long): WorkerSnapshot =
+      WorkerSnapshot(key._1, key._2, sessions, accepted, stale, invalid, lastShareAt, shareDifficulty, hashrate(t))
 
     def hashrate(t: Long): BigInt =
       val minute = t / BucketMillis

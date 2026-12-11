@@ -286,6 +286,9 @@ object StratumConfig:
         s"$Prefix.abuse.invalid-share-limit must be within 1 and 100000",
       (!c.enabled || c.listeners.nonEmpty) -> s"$Prefix.listeners: enabled = true needs at least one listener",
       (a.invalidRatio > 0 && a.invalidRatio <= 1) -> s"$Prefix.abuse.invalid-ratio must be above 0 and at most 1",
+      (a.staleRatio > 0 && a.staleRatio <= 1) -> s"$Prefix.abuse.stale-ratio must be above 0 and at most 1",
+      (a.maxRequestsPerSecond >= 1 && a.maxRequestsPerSecond <= 100000) ->
+        s"$Prefix.abuse.max-requests-per-second must be within 1 and 100000",
       (a.checkAfterShares >= 1 && a.checkAfterShares <= 100000) ->
         s"$Prefix.abuse.check-after-shares must be within 1 and 100000",
       (a.busyLimit >= 1 && a.busyLimit <= 1000000) -> s"$Prefix.abuse.busy-limit must be within 1 and 1000000",
@@ -356,6 +359,8 @@ object StratumConfig:
     val d = AbuseSettings()
     for
       ratio <- read(block, "abuse.invalid-ratio", d.invalidRatio)(_.getDouble(_))
+      staleRatio <- read(block, "abuse.stale-ratio", d.staleRatio)(_.getDouble(_))
+      perSecond <- read(block, "abuse.max-requests-per-second", d.maxRequestsPerSecond)(_.getInt(_))
       checkAfter <- read(block, "abuse.check-after-shares", d.checkAfterShares)(_.getInt(_))
       busy <- read(block, "abuse.busy-limit", d.busyLimit)(_.getInt(_))
       authorize <- read(block, "abuse.authorize-failure-limit", d.authorizeFailureLimit)(_.getInt(_))
@@ -371,19 +376,21 @@ object StratumConfig:
         acc.flatMap(done => Cidr.parse(entry).map(done :+ _).left.map(why => s"$Prefix.abuse.whitelist: $why"))
       }
     yield AbuseSettings(
-      ratio,
-      checkAfter,
-      malformedLimit,
-      busy,
-      authorize,
-      refusals,
-      perIp,
-      window,
-      ban,
-      factor,
-      perMinute,
-      whitelist,
-      tracked
+      invalidRatio = ratio,
+      staleRatio = staleRatio,
+      checkAfterShares = checkAfter,
+      malformedLimit = malformedLimit,
+      busyLimit = busy,
+      authorizeFailureLimit = authorize,
+      connectionRefusalLimit = refusals,
+      maxCoinbasesPerIp = perIp,
+      window = window,
+      banDuration = ban,
+      throttleDifficultyFactor = factor,
+      throttleSubmitsPerMinute = perMinute,
+      maxRequestsPerSecond = perSecond,
+      whitelist = whitelist,
+      maxTracked = tracked
     )
 
   private def read[A](block: Config, key: String, default: A)(get: (Config, String) => A): Either[String, A] =

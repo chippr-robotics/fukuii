@@ -48,10 +48,15 @@ object Cidr:
   * @param invalidRatio
   *   the share of invalid, low-difficulty and duplicate submits above which an IP address is struck, judged every
   *   `checkAfterShares` judged submits from it
+  * @param staleRatio
+  *   the share of stale submits above which an IP address is struck, judged every `checkAfterShares` submits from it,
+  *   stale ones included: a stale submit costs the server a lookup only, but a client that sends nothing else is not
+  *   mining the jobs it is sent
   * @param malformedLimit
   *   malformed requests and unknown methods from one IP address in `window`, over all its connections, that strike it
   * @param busyLimit
-  *   busy answers (error 26) to one IP address in `window` that throttle it: the server's capacity, so it never bans
+  *   busy answers (error 26) to one IP address in `window` that throttle it: the server's capacity, so it never bans.
+  *   The busy answers of the throttle's own rate cap are not counted
   * @param authorizeFailureLimit
   *   bad logins (error 24) from one IP address in `window` that strike it
   * @param connectionRefusalLimit
@@ -66,7 +71,11 @@ object Cidr:
   * @param throttleDifficultyFactor
   *   a throttled session's share difficulty is raised by this factor (still capped at the network difficulty)
   * @param throttleSubmitsPerMinute
-  *   the submits a throttled session may have verified per minute; one sooner is answered busy, unverified
+  *   the submits a throttled session may have verified per minute; one sooner is answered busy, unverified. A cap per
+  *   session, not per address
+  * @param maxRequestsPerSecond
+  *   the request lines one session may send in a second; one more is answered -1 and counted as malformed (per session,
+  *   and against its address's `malformedLimit`)
   * @param whitelist
   *   address blocks never banned automatically (strikes stop at a disconnect), nor held to `maxCoinbasesPerIp`. Their
   *   shares are verified like any other
@@ -75,6 +84,7 @@ object Cidr:
   */
 final case class AbuseSettings(
     invalidRatio: Double = 0.3,
+    staleRatio: Double = 0.5,
     checkAfterShares: Int = 30,
     malformedLimit: Int = 5,
     busyLimit: Int = 200,
@@ -85,6 +95,7 @@ final case class AbuseSettings(
     banDuration: FiniteDuration = 30.minutes,
     throttleDifficultyFactor: Int = 4,
     throttleSubmitsPerMinute: Int = 60,
+    maxRequestsPerSecond: Int = 50,
     whitelist: Seq[Cidr] = Nil,
     maxTracked: Int = 100000
 ):
@@ -132,22 +143,26 @@ object BanKey:
       case Array("login", _) => Left("a login: key takes a 0x address of 40 hex digits")
       case _                 => Left("a key is ip:<address> or login:<0x address>")
 
-/** A ban: its key, why, and until when (epoch millis). An admin ban is never lifted by the policy before `until`. */
+/** A ban: its key, why, and until when (epoch millis). An admin ban is never lifted, replaced or shortened by the
+  * policy: it is held apart from the automatic ones, and never forgotten for room.
+  */
 final case class BanEntry(key: BanKey, reason: String, until: Long, admin: Boolean)
 
 /** The abuse policy of the stratum server (spec 031 S6, research R-15): the memory across connections that S3's
   * per-connection limits lack (a client that reconnects starts S3's counts again, and this policy's not).
   *
   * **Scores, per remote IP address**, counted within `window`:
-  *   - the ratio of invalid, low-difficulty and duplicate submits, judged every `check-after-shares` judged submits;
+  *   - the ratio of invalid, low-difficulty and duplicate submits, and the ratio of stale ones, judged every
+  *     `check-after-shares` submits;
   *   - malformed requests and unknown methods (`malformed-limit`), over all the address's connections;
   *   - bad logins, error 24 (`authorize-failure-limit`);
   *   - connections refused at `max-connections-per-ip` (`connection-refusal-limit`);
   *   - a session closed for `invalid-share-limit` invalid submits in a row;
   *   - busy answers, error 26 (`busy-limit`): the server's capacity, not the client's fault, so it throttles and never
-  *     strikes.
+  *     strikes. The busy answers of the throttle's own rate cap are not counted: they would throttle the throttled.
   *
-  * An accepted share clears the address's malformed and bad-login counts, as it clears a session's (S3).
+  * An accepted share clears a session's error budgets (S3), never the address's counts: those end with `window`, or a
+  * client could clear them with one share between bursts of junk on other connections.
   *
   * **Escalation.** Each strike within `window` of the last goes one step further: throttle, then disconnect, then a ban
   * of `ban-duration`. A whitelisted address is never banned: its strikes stop at a disconnect.
@@ -162,9 +177,13 @@ final case class BanEntry(key: BanKey, reason: String, until: Long, admin: Boole
   * **IPv6.** An IPv6 address is scored, banned and counted by its /64 ([[AbusePolicy.subject]]): one client is
   * routinely given a whole /64, and per-address keys would let it start afresh from each address in it.
   *
-  * Every table is bounded by `max-tracked`, the least recently seen entry forgotten first; expiry is computed on read
-  * against `now`, so no timer runs and a test's clock drives it all. Thread-safe: every method holds the policy's lock
-  * briefly, and no callback is run under it.
+  * **Collateral.** An address is what is scored and banned, so every client behind one NAT, or in one IPv6 /64, shares
+  * the throttle and the ban that one of them earns. A TCP load balancer in front of the node makes every client one
+  * address: no proxy protocol is read, and whitelisting the balancer turns automatic bans off for all of them.
+  *
+  * The automatic tables are bounded by `max-tracked`, the least recently seen entry forgotten first; the operator's
+  * bans are never forgotten for room. Expiry is computed on read against `now`, so no timer runs and a test's clock
+  * drives it all. Thread-safe: every method holds the policy's lock briefly, and no callback is run under it.
   *
   * @param now
   *   the clock, epoch milliseconds
@@ -181,7 +200,10 @@ final class AbusePolicy(
   private val windowMillis = settings.window.toMillis
 
   private val scores = new BoundedMap[InetAddress, Score](settings.maxTracked)
+  // the policy's own bans, forgotten for room; the operator's, held apart and never forgotten (an auto ban never
+  // replaces or shortens one)
   private val banned = new BoundedMap[BanKey, BanEntry](settings.maxTracked)
+  private val adminBans = scala.collection.mutable.HashMap.empty[BanKey, BanEntry]
   private val live = ConcurrentHashMap.newKeySet[Live]()
 
   /** Whether `ip` is in `abuse.whitelist`. */
@@ -192,26 +214,32 @@ final class AbusePolicy(
   /** The ban of `key` in force, if any. */
   def banOf(key: BanKey): Option[BanEntry] = synchronized {
     val k = normalized(key)
-    banned.get(k).flatMap { entry =>
-      if entry.until > now() then Some(entry)
-      else
-        banned.remove(k)
-        None
-    }
+    val t = now()
+    val admin = adminBans.get(k).filter(_.until > t)
+    if admin.isEmpty then adminBans.remove(k): Unit
+    val auto = banned.get(k).filter(_.until > t)
+    if auto.isEmpty then banned.remove(k)
+    // the one that ends last; the operator's where both end together
+    (admin ++ auto).maxByOption(e => (e.until, e.admin))
   }
 
   /** Whether a connection from `ip` is refused at its accept. */
   def bannedIp(ip: InetAddress): Option[BanEntry] = banOf(BanKey.Ip(ip))
 
-  /** Bans `key` for `duration`, and closes every connection open that it covers. An operator's ban. */
+  /** Bans `key` for `duration`, and closes every connection open that it covers. An operator's ban: it replaces the
+    * operator's earlier ban of `key`, and the policy's own ban of it (so that the operator's duration is the one that
+    * holds).
+    */
   def ban(key: BanKey, duration: FiniteDuration, reason: String): BanEntry =
     val k = normalized(key)
     val entry = synchronized {
       val e = BanEntry(k, reason, now() + duration.toMillis, admin = true)
-      banned.put(k, e)
+      adminBans.put(k, e)
+      banned.remove(k)
       e
     }
-    kick(k, s"banned: $reason")
+    log.info(s"Stratum: $k banned by the operator until ${java.time.Instant.ofEpochMilli(entry.until)}: $reason")
+    kick(k, "banned by the operator")
     entry
 
   /** Lifts the ban of `key`; whether there was one in force. Its scores start again. */
@@ -219,6 +247,7 @@ final class AbusePolicy(
     val k = normalized(key)
     val was = banOf(k).isDefined
     banned.remove(k)
+    adminBans.remove(k)
     k match
       case BanKey.Ip(ip) => scores.remove(ip)
       case _             => ()
@@ -226,13 +255,26 @@ final class AbusePolicy(
   }
 
   /** The bans in force, the soonest to end first. */
-  def bans: Seq[BanEntry] = synchronized {
-    val t = now()
-    banned.values.filter(_.until > t).toSeq.sortBy(_.until)
-  }
+  def bans: Seq[BanEntry] =
+    val held = synchronized {
+      val t = now()
+      // a key banned by both: the one that ends last, as banOf answers
+      (adminBans.values ++ banned.values)
+        .filter(_.until > t)
+        .groupBy(_.key)
+        .values
+        .map(_.maxBy(e => (e.until, e.admin)))
+        .toVector
+    }
+    held.sortBy(_.until)
 
-  /** The bans in force of `kind` (`ip`, `login`): the `stratum_bans` gauge. */
-  def banCount(kind: String): Int = bans.count(_.key.kind == kind)
+  /** The keys of `kind` (`ip`, `login`) banned now: the `stratum_bans` gauge, counted without a sort. */
+  def banCount(kind: String): Int = synchronized {
+    val t = now()
+    adminBans.filterInPlace((_, e) => e.until > t)
+    val admin = adminBans.valuesIterator.filter(e => e.until > t && e.key.kind == kind).map(_.key).toSet
+    admin.size + banned.values.count(e => e.until > t && e.key.kind == kind && !admin(e.key))
+  }
 
   // ── the connections open ──────────────────────────────────────────────────
 
@@ -249,22 +291,46 @@ final class AbusePolicy(
       .filter(l =>
         key match
           case BanKey.Ip(ip)       => subject(l.ip) == ip
-          case BanKey.Login(login) => l.login().contains(login)
+          case BanKey.Login(login) => l.login().contains(login) || l.reserved.contains(login)
       )
       .foreach(_.kick(reason))
 
   // ── logins ────────────────────────────────────────────────────────────────
 
   /** Whether a connection from `ip` may log in as `address`: refused with error 24 where the login is banned, and with
-    * error 27 where `ip` already has `max-coinbases-per-ip` other addresses logged in (not for the whitelist).
+    * error 27 where `ip` already has `max-coinbases-per-ip` other addresses logged in (not for the whitelist). A check
+    * only: a session logs in with `admitLogin(live, address)`, which holds its place.
     */
-  def admitLogin(ip: InetAddress, address: Address): Option[StratumError] =
+  def admitLogin(ip: InetAddress, address: Address): Option[StratumError] = synchronized(check(ip, address, None))
+
+  /** `admitLogin(ip, address)` for the connection `l`, which on admission holds `address` as its login from now on: the
+    * check and the hold are one step under the policy's lock, so two logins at once from one address cannot both take
+    * its last place, and a ban of the login made from now on finds it before its session reports it.
+    */
+  def admitLogin(l: Live, address: Address): Option[StratumError] = synchronized {
+    val refused = check(l.ip, address, Some(l))
+    if refused.isEmpty then l.reserved = Some(address)
+    refused
+  }
+
+  /** The connection `l` logged out of `address`: it no longer holds its place (a later login holds its own). */
+  def loggedOut(l: Live, address: Address): Unit = synchronized {
+    if l.reserved.contains(address) then l.reserved = None
+  }
+
+  private def check(ip: InetAddress, address: Address, self: Option[Live]): Option[StratumError] =
     banOf(BanKey.Login(address)) match
-      case Some(entry)             => Some(StratumError.unauthorized(s"Login banned: ${entry.reason}"))
+      case Some(entry) =>
+        // the operator's reason stays in the log: the miner is told only that it is banned
+        log.debug(s"Stratum login $address from ${ip.getHostAddress} refused: banned (${entry.reason})")
+        Some(StratumError.unauthorized(LoginBanned))
       case None if whitelisted(ip) => None
       case None =>
         val s = subject(ip)
-        val others = live.asScala.iterator.filter(l => subject(l.ip) == s).flatMap(_.login()).toSet - address
+        val others = live.asScala.iterator
+          .filter(l => subject(l.ip) == s && !self.contains(l))
+          .flatMap(l => l.reserved.orElse(l.login()))
+          .toSet - address
         Option.when(others.size >= settings.maxCoinbasesPerIp)(
           StratumError.soloLimit(
             s"At most ${settings.maxCoinbasesPerIp} login addresses at once from one IP address on this node"
@@ -273,18 +339,17 @@ final class AbusePolicy(
 
   // ── scores ────────────────────────────────────────────────────────────────
 
-  /** A submit from `ip` judged `outcome`. */
+  /** A submit from `ip` judged `outcome`. A busy answer of the throttle's own rate cap is not reported here. */
   def onShare(ip: InetAddress, outcome: SubmitOutcome): Option[AbuseAction] =
     score(ip) { s =>
       outcome match
-        case o if o.accepted =>
-          s.shares += 1
-          s.malformed = 0
-          s.authFailures = 0
-          ratio(s)
+        // the address's malformed and bad-login counts are not cleared: they end with the window
+        case o if o.accepted => ratio(s)
         case SubmitOutcome.Invalid | SubmitOutcome.LowDifficulty | SubmitOutcome.Duplicate =>
-          s.shares += 1
           s.invalid += 1
+          ratio(s)
+        case SubmitOutcome.Stale =>
+          s.stale += 1
           ratio(s)
         case SubmitOutcome.Busy =>
           s.busy += 1
@@ -292,7 +357,7 @@ final class AbusePolicy(
             s.busy = 0
             Signal.Capacity
           else Signal.Nothing
-        // stale is the network's pace, not the miner's fault; malformed is counted by onMalformed
+        // malformed is counted by onMalformed
         case _ => Signal.Nothing
     }
 
@@ -334,13 +399,16 @@ final class AbusePolicy(
     scores.get(subject(ip)).exists(_.throttledUntil > now())
   }
 
-  // the ratio, judged once check-after-shares submits are counted; the count then starts again
+  // the ratios, judged once check-after-shares submits (stale ones too) are counted; the counts then start again
   private def ratio(s: Score): Signal =
+    s.shares += 1
     if s.shares < settings.checkAfterShares then Signal.Nothing
     else
-      val over = s.invalid.toDouble / s.shares > settings.invalidRatio
+      val over =
+        s.invalid.toDouble / s.shares > settings.invalidRatio || s.stale.toDouble / s.shares > settings.staleRatio
       s.shares = 0
       s.invalid = 0
+      s.stale = 0
       if over then Signal.Strike else Signal.Nothing
 
   private def score(address: InetAddress)(update: Score => Signal): Option[AbuseAction] =
@@ -387,8 +455,16 @@ object AbusePolicy:
     case BanKey.Ip(ip) => BanKey.Ip(subject(ip))
     case login         => login
 
-  /** A connection open: see [[AbusePolicy.register]]. Compared by identity. */
-  final class Live(val ip: InetAddress, val login: () => Option[Address], val kick: String => Unit)
+  /** The error-24 message to a banned login; the operator's reason is logged, never sent. */
+  val LoginBanned: String = "Login banned"
+
+  private val log = org.slf4j.LoggerFactory.getLogger(classOf[AbusePolicy])
+
+  /** A connection open: see [[AbusePolicy.register]]. Compared by identity. `reserved` is the last login the policy
+    * admitted for it (`AbusePolicy.admitLogin(live, address)`), held from the admission on.
+    */
+  final class Live(val ip: InetAddress, val login: () => Option[Address], val kick: String => Unit):
+    @volatile private[AbusePolicy] var reserved: Option[Address] = None
 
   private enum Signal:
     case Nothing, Capacity, Strike
@@ -396,6 +472,7 @@ object AbusePolicy:
   final private class Score(var windowStart: Long):
     var shares: Int = 0
     var invalid: Int = 0
+    var stale: Int = 0
     var malformed: Int = 0
     var authFailures: Int = 0
     var busy: Int = 0
@@ -408,6 +485,7 @@ object AbusePolicy:
       windowStart = t
       shares = 0
       invalid = 0
+      stale = 0
       malformed = 0
       authFailures = 0
       busy = 0

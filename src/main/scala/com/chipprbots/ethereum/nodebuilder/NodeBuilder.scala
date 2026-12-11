@@ -875,11 +875,6 @@ trait PendingSourceBuilder:
           extraData = miningConfig.headerExtraData
         )
 
-/** The stratum service's JobManager (spec 031 S2, B-771): dark. It runs only where `fukuii.mining.stratum.internal`
-  * turns it on ([[com.chipprbots.ethereum.stratum.job.JobManagerConfig]]); `StdNode` calls [[spawnStratumJobManager]]
-  * only then, so a node without those keys makes none of it. It never touches the node's block generator, pending block
-  * or sync probe: `eth_getWork` and `eth_submitWork` answer as they do without it.
-  */
 /** The stratum server's abuse policy and worker statistics (spec 031 S6), made where `fukuii.mining.stratum.enabled` is
   * true: the policy is always on with stratum (the operator's opt-out is `abuse.whitelist`), and `admin_stratumBan`
   * edits the same instance the server enforces.
@@ -896,6 +891,11 @@ trait StratumAbuseBuilder:
   lazy val stratumWorkerStats: Option[com.chipprbots.ethereum.stratum.WorkerStats] =
     enabledStratum.map(c => new com.chipprbots.ethereum.stratum.WorkerStats(c.statsRetention))
 
+/** The stratum service's JobManager (spec 031 S2, B-771): dark. It runs only where `fukuii.mining.stratum.internal`
+  * turns it on ([[com.chipprbots.ethereum.stratum.job.JobManagerConfig]]); `StdNode` calls [[spawnStratumJobManager]]
+  * only then, so a node without those keys makes none of it. It never touches the node's block generator, pending block
+  * or sync probe: `eth_getWork` and `eth_submitWork` answer as they do without it.
+  */
 trait StratumJobsBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
     PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EventTopicsBuilder &
@@ -994,8 +994,10 @@ trait StratumJobsBuilder:
       staleThreshold = ethash.config.generic.staleThreshold,
       verification = verification
     )
-    // S6: the policy and the statistics admin_stratumBan sees; made here too where the builder's config is not on
-    val abuse = stratumAbuse.getOrElse(new AbusePolicy(config.abuse))
+    // S6: the one policy admin_stratumBan edits; a second instance here would split the bans in two, so none is made
+    val abuse = stratumAbuse.getOrElse(
+      throw new IllegalStateException("the stratum abuse policy is not built: fukuii.mining.stratum.enabled is false")
+    )
     StratumMetrics.bans(abuse.banCount)
     val deps = StratumConnection.Deps(
       Session.Settings(
@@ -1007,13 +1009,16 @@ trait StratumJobsBuilder:
         minShareDifficulty = config.minShareDifficulty,
         vardiff = config.difficulty.vardiff(config.minShareDifficulty),
         throttleDifficultyFactor = config.abuse.throttleDifficultyFactor,
-        throttleInterval = config.abuse.throttleInterval
+        throttleInterval = config.abuse.throttleInterval,
+        maxRequestsPerSecond = config.abuse.maxRequestsPerSecond
       ),
       config.idleTimeout,
       jobs,
       (job, nonce, mix, difficulty) => validator.submit(job, nonce, mix, difficulty),
       abuse = abuse,
-      stats = stratumWorkerStats.getOrElse(new WorkerStats(config.statsRetention)),
+      stats = stratumWorkerStats.getOrElse(
+        throw new IllegalStateException("the stratum worker statistics are not built: stratum is not enabled")
+      ),
       perLogin = new PerLoginMetrics(config.perLogin, config.maxLogins),
       firstRequestTimeout = config.firstRequestTimeout
     )

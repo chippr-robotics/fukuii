@@ -139,7 +139,13 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       private val log = LoggerFactory.getLogger(classOf[SessionStage])
       private val id = StratumConnection.newSessionId()
       private val ip = remote.getAddress
-      private val session = new Session(deps.settings, deps.nanoTime, address => deps.abuse.admitLogin(ip, address))
+      // a login is admitted against this connection's registration (made in preStart, before any line is read), which
+      // holds the address from the admission on
+      private val session = new Session(
+        deps.settings,
+        deps.nanoTime,
+        address => registration.fold(deps.abuse.admitLogin(ip, address))(l => deps.abuse.admitLogin(l, address))
+      )
       // the login, as the abuse policy reads it from other threads (a ban by login)
       @volatile private var loggedIn: Option[Address] = None
       private var registration: Option[AbusePolicy.Live] = None
@@ -269,10 +275,10 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
               .onComplete(result => submitted.invoke((requestId, result)))(using ExecutionContext.parasitic)
           case Session.Judged(outcome) =>
             deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))
-          case Session.Scored(outcome, difficulty) =>
+          case Session.Scored(outcome, difficulty, throttleCap) =>
             statsKey.foreach(deps.stats.judged(_, outcome, difficulty))
             loggedIn.foreach(login => deps.perLogin.judged(login.toString, outcome, difficulty))
-            act(deps.abuse.onShare(ip, outcome))
+            if !throttleCap then act(deps.abuse.onShare(ip, outcome))
           case Session.Signal(signal) =>
             act(signal match
               case Session.AbuseSignal.Malformed        => deps.abuse.onMalformed(ip)
@@ -289,6 +295,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             statsKey.foreach(deps.stats.closed)
             statsKey = deps.stats.opened(login.address, login.worker)
             cancelTimer(FirstRequestTimer)
+            // a ban of the login made while this session was logging in
+            deps.abuse.banOf(BanKey.Login(login.address)).foreach(_ => kicked.invoke("the login is banned"))
             // DEBUG: a client can log in (and change its worker) at will
             debug(s"logged in as ${login.address}.${login.worker} (${dialect.label})")
           case Session.Deauthorized(login) =>
@@ -296,6 +304,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             authorized.foreach(dialect => deps.sessionCount(dialect, -1))
             authorized = None
             loggedIn = None
+            registration.foreach(deps.abuse.loggedOut(_, login.address))
             statsKey.foreach(deps.stats.closed)
             statsKey = None
           case Session.Close(reason) =>

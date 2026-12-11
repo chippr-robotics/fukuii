@@ -177,6 +177,32 @@ class JsonRpcControllerSpec
       controller.forApis(Seq("eth", "net", "web3", "miner")).handleRequest(request).unsafeRunSync() should
         haveError(JsonRpcError.MethodNotFound)
     }
+    // a 0x hex quantity as the duration; a param of the wrong type is -32602 naming it
+    val hexBan: JsonRpcRequest =
+      newJsonRpcRequest("admin_stratumBan", List(org.json4s.JString("ip:192.0.2.10"), org.json4s.JString("0x3c")))
+    controller.forApis(Seq("admin")).handleRequest(hexBan).unsafeRunSync().result shouldBe Some(org.json4s.JBool(true))
+    val doubleBan: JsonRpcRequest =
+      newJsonRpcRequest("admin_stratumBan", List(org.json4s.JString("ip:192.0.2.10"), org.json4s.JDouble(1.5)))
+    val refused: Option[JsonRpcError] = controller.forApis(Seq("admin")).handleRequest(doubleBan).unsafeRunSync().error
+    refused.map(_.code) shouldBe Some(-32602)
+    refused.map(_.message).getOrElse("") should include("durationSeconds")
+    // stratum off: -32052 through the controller
+    val off: JsonRpcController = jsonRpcController.copy(adminService =
+      new AdminService(
+        new java.util.concurrent.atomic.AtomicReference(null),
+        null,
+        null,
+        com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig,
+        5.seconds,
+        "/tmp",
+        new com.chipprbots.ethereum.network.BlockedIPRegistry(Set.empty),
+        null,
+        () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
+      )(using system.scheduler)
+    )
+    Seq(ban, unban).foreach { request =>
+      off.forApis(Seq("admin")).handleRequest(request).unsafeRunSync() should haveError(AdminService.StratumDisabled)
+    }
 
   it should "serve the allowlist methods where admin is granted, and only there (spec 030 FR-059)" taggedAs (
     UnitTest,

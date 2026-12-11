@@ -99,3 +99,32 @@ class AdminStratumBanSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
       Right(AdminStratumUnbanRequest("ip:192.0.2.10"))
     decoder.encodeJson(AdminStratumBanResponse(true)) shouldBe JBool(true)
   }
+
+  it should "take a 0x hex duration and a null reason, and name the bad param in each -32602" taggedAs UnitTest in {
+    val decoder = admin_stratumBan
+    val key = JString("ip:192.0.2.10")
+    decoder.decodeJson(Some(JArray(List(key, JString("0x3c"), JNull)))) shouldBe
+      Right(AdminStratumBanRequest("ip:192.0.2.10", 60, None))
+    def refused(params: List[JValue]): (Int, String) =
+      decoder.decodeJson(Some(JArray(params))).left.map(e => (e.code, e.message)).swap.getOrElse(fail("decoded"))
+    refused(List(key, JDouble(1.5))) should matchPattern {
+      case (-32602, m: String) if m.contains("durationSeconds") =>
+    }
+    refused(List(key, JString("60"))) should matchPattern {
+      case (-32602, m: String) if m.contains("durationSeconds") =>
+    }
+    refused(List(JInt(1), JInt(60))) should matchPattern { case (-32602, m: String) if m.contains("key") => }
+    refused(List(key, JInt(60), JInt(7))) should matchPattern { case (-32602, m: String) if m.contains("reason") => }
+    refused(List(key, JInt(60), JNull, JString("extra"))) should matchPattern {
+      case (-32602, m: String) if m.contains("two or three") =>
+    }
+    admin_stratumUnban.decodeJson(Some(JArray(List(JInt(1))))).left.map(_.message).swap.getOrElse("") should
+      include("key")
+  }
+
+  it should "pass a negative duration on, for the service to refuse naming durationSeconds" taggedAs UnitTest in {
+    val request = admin_stratumBan.decodeJson(Some(JArray(List(JString("ip:192.0.2.10"), JInt(-5))))).toOption.get
+    val answer = service(Some(new AbusePolicy(AbuseSettings()))).stratumBan(request).unsafeRunSync()
+    answer.left.map(_.code) shouldBe Left(-32602)
+    answer.left.map(_.message).swap.getOrElse("") should include("durationSeconds")
+  }
