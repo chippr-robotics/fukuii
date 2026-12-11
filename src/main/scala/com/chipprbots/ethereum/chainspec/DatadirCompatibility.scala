@@ -172,11 +172,13 @@ object DatadirCompatibility:
   def roleAtStart(appState: AppStateStorage, role: Role): Either[String, Unit] =
     appState.getFleetRole().filter(_ != role.key).map(Role.datadirOwnedByOtherRole(_, role)).toLeft(())
 
-  /** Records `role` when the datadir has none; whether it did. Its own synced write, after the chain record: a crash
-    * between the two leaves no role, which the next start records from its configuration.
+  /** Records `role` when the datadir has a chain record and no role; whether it did (a role implies a chain record).
+    * Its own synced write, after the chain record: a crash between the two leaves no role, which the next start records
+    * from its configuration, as for a datadir from before spec 023 S2. In that one crash window a restart under another
+    * role is recorded as that role (vault, accepted: the role is the operator's choice).
     */
   def recordRoleIfAbsent(appState: AppStateStorage, role: Role): Boolean =
-    appState.getFleetRole().isEmpty && {
+    appState.getDatadirChainRecord().isDefined && appState.getFleetRole().isEmpty && {
       appState.putFleetRole(role.key).commitSync()
       true
     }

@@ -112,6 +112,9 @@ class DatadirCompatibilityNodeSpec extends AnyFlatSpec with Matchers:
     DatabaseTest
   ) in (new Datadir:
     DatadirCompatibility.roleAtStart(appState, Role.Replica) shouldBe Right(()) // no role yet: a first start
+    DatadirCompatibility.recordRoleIfAbsent(appState, Role.Ingest) shouldBe false // no chain record yet
+    storeGenesis()
+    recordIfAbsent()
     DatadirCompatibility.recordRoleIfAbsent(appState, Role.Ingest) shouldBe true
     DatadirCompatibility.recordRoleIfAbsent(appState, Role.Replica) shouldBe false
     appState.getFleetRole() shouldBe Some("ingest")
