@@ -184,6 +184,83 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
     recorded.last shouldBe (SubmitOutcome.LowDifficulty -> "es1")
   }
 
+  it should "seal and hash the exact 8 bytes extranonce 0x0102 then miner nonce 0xa0b1c2d3e4f5 (forge's vector)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val allocator = new ExtranonceAllocator(2)
+    (0 until 0x0102).foreach(_ => allocator.allocate())
+    val session = es1Session(allocator)
+    subscribe(session)
+    session.heldExtranonce shouldBe Some(ByteString(Hex.decode("0102")))
+    val job = sealedJob
+    authorize(session, job.coinbase)
+    session.onJob(job)
+    val sent = submit(session, job, ByteString(Hex.decode("a0b1c2d3e4f5")))
+      .collectFirst { case s: Session.Submit => s }
+      .getOrElse(fail("not submitted"))
+    val expected = ByteString(Hex.decode("0102a0b1c2d3e4f5"))
+    sent.nonce shouldBe expected
+
+    // the hashimoto sees exactly those bytes; its result meets the network target, so the block is sealed with them
+    val hashed = mutable.Buffer.empty[ByteString]
+    val mix = ByteString(Array.fill[Byte](32)(0x5a))
+    val handed = mutable.Buffer.empty[com.chipprbots.ethereum.domain.Block]
+    val validator = new ShareValidator(
+      _ => Future.successful(JobManager.Found(job)),
+      (_, nonce) =>
+        hashed.synchronized(hashed += nonce)
+        com.chipprbots.ethereum.stratum.share.Verified(
+          com.chipprbots.ethereum.consensus.pow.EthashUtils
+            .EthashProofOfWork(mix, ByteString(new Array[Byte](31) :+ 1.toByte)),
+          VerificationMode.Light
+        )
+      ,
+      _ => Right(()),
+      block => handed.synchronized(handed += block),
+      _ => false,
+      () => SealedHeader.number.value,
+      staleThreshold = 7,
+      pool
+    )
+    validator
+      .submitWork(sent.job, sent.nonce, sent.mixDigest, sent.shareDifficulty, Dialect.Es1.label)
+      .futureValue shouldBe SubmitOutcome.Block
+    hashed shouldBe Seq(expected)
+    handed.map(_.header.nonce) shouldBe Seq(expected)
+    Hex.toHexString(handed.head.header.nonce.toArray) shouldBe "0102a0b1c2d3e4f5"
+    // the mix sealed is the recomputed one: ES1 sent none
+    handed.map(_.header.mixHash.value) shouldBe Seq(mix)
+  }
+
+  "A notify on a post-ECIP-1099 Mordor height" should "carry the ECIP-1099 seed (60,000-block epochs)" taggedAs UnitTest in {
+    val activation = 2520000L // Mordor's ECIP-1099 block
+    val height = 13000000L
+    val template = sealedJob.template
+    val header = template.block.header.copy(number = com.chipprbots.ethereum.domain.BlockNumber(height))
+    val mordorJob = Job.of(
+      sealedJob.id,
+      sealedJob.parentHash,
+      template.copy(block = template.block.copy(header = header)),
+      activation,
+      java.time.Instant.EPOCH,
+      clean = true
+    )
+    val ecipSeed = com.chipprbots.ethereum.consensus.pow.EthashUtils.seed(height, activation)
+    mordorJob.seedHash shouldBe ecipSeed
+    // not the 30,000-block seed of the same height
+    mordorJob.seedHash should not be com.chipprbots.ethereum.consensus.pow.EthashUtils.seed(height, Long.MaxValue)
+    // what the session sends, and the epoch a miner derives from it
+    val session = es1Session(new ExtranonceAllocator(2))
+    subscribe(session)
+    authorize(session, mordorJob.coinbase)
+    val notify = lines(session.onJob(mordorJob)).last
+    (notify \ "params")(1) shouldBe JString(Hex.toHexString(ecipSeed.toArray))
+    Es1TestClient.epochOfSeed(ecipSeed, etchash = true) shouldBe Some(height / 60000)
+    Es1TestClient.epochOfSeed(ecipSeed, etchash = true) shouldBe
+      Some(com.chipprbots.ethereum.consensus.pow.EthashUtils.epoch(height, activation))
+  }
+
   "mining.set_extranonce" should "go only to a session that subscribed for it, and apply to the jobs after it" taggedAs UnitTest in {
     val allocator = new ExtranonceAllocator(2)
     val subscribed = es1Session(allocator)

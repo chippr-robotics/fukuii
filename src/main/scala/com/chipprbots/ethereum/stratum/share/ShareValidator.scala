@@ -228,7 +228,8 @@ final class ShareValidator(
     // from the template's difficulty, not the job's 32-byte networkTarget: that is eth_getWork's, cropped to 0 at d = 1
     val networkTarget = Difficulty.target(job.template.block.header.difficulty.value)
     val shareTarget = Difficulty.target(shareDifficulty)
-    // a dialect that sends no mix digest (ES1) has none to compare: the recomputed one seals the block below
+    // a dialect that sends no mix digest (ES1) has none to compare: the recomputed one seals the block below, and such a
+    // block reaches import only through sealCheck, the import's own header check, which recomputes the mix again
     if mixDigest.exists(_ != verified.proof.mixHash) then SubmitOutcome.Invalid
     else if result > shareTarget.max(networkTarget) then SubmitOutcome.LowDifficulty
     else if result > networkTarget then SubmitOutcome.Share

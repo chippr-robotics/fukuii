@@ -125,8 +125,8 @@ Separate ports per dialect are allowed by config, but not required.
   the same unit as block difficulty, so the network target and the share target compare directly.
 - **EthProxy:** the job's third element is the share target as 32-byte hex.
 - **ES/1.0.0:** `mining.set_difficulty` sends `D = diff1Target / shareTarget` as a double, where the spec's
-  `diff1Target = 0x00000000ffff0000…0000` (64 hex chars). Since diff1Target ≈ 2²²⁴·0xffff, one NiceHash difficulty
-  unit ≈ 2³² hashes.
+  `diff1Target = 0x00000000ffff0000…0000` (64 hex chars). Since diff1Target = 0xffff·2²⁰⁸ ≈ 2²²⁴, one NiceHash
+  difficulty unit ≈ 2³² hashes.
   - Shares are checked against the **integer** target the node derived and remembered for that session's job, never
     against a re-parsed double.
   - Rounding is conservative: the node's target ≤ the miner's. **Amended in S5 (2026-12-10):** the opposite way. The

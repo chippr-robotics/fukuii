@@ -93,6 +93,22 @@ class DifficultySpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyCh
     Difficulty.es1Of(Difficulty.target(BigInt(8589934592L))) shouldBe 2.0 +- 0.0001
   }
 
+  it should "give the targets of the external convention for D = 1, 2 and 0.5" taggedAs UnitTest in {
+    // NiceHash's EthereumStratum_NiceHash_v1.0.0.txt ("diff1 target ... 0x00000000ffff0000000000000000000000000000000000000000000000000000")
+    // and ethminer's getTargetFromDiff (libpoolprotocols, base 0x00000000ffff0000...0000 divided by the difficulty):
+    // the target of difficulty D is that base / D, as 64 hex digits
+    def hex64(t: BigInt) = t.toString(16).reverse.padTo(64, '0').reverse
+    hex64(Difficulty.targetOfEs1(1.0)) shouldBe "00000000ffff" + "0" * 52
+    hex64(Difficulty.targetOfEs1(2.0)) shouldBe "000000007fff8" + "0" * 51
+    hex64(Difficulty.targetOfEs1(0.5)) shouldBe "00000001fffe" + "0" * 52
+    // and a job at those difficulties (in hashes) is sent a D whose target is not easier than the node's
+    Seq(1.0, 2.0, 0.5).foreach { d =>
+      val hashes = Difficulty.difficultyOf(Difficulty.targetOfEs1(d))
+      Difficulty.targetOfEs1(Difficulty.es1Wire(hashes)) should be <= Difficulty.target(hashes)
+      Difficulty.es1Wire(hashes) shouldBe d +- d * 1e-9
+    }
+  }
+
   it should "round-trip a NiceHash difficulty within one unit in the last place, the node's target never easier" taggedAs UnitTest in {
     val es1s = Gen.oneOf(
       Gen.choose(1e-6, 1.0),
