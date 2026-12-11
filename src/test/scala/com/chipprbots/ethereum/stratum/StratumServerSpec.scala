@@ -387,21 +387,42 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.jobs.expectMessage(JobManager.Unwatch(login, watcher))
   }
 
-  "Unknown methods" should "count with malformed requests toward one malformed-limit" taggedAs UnitTest in {
-    val c = new Connection()
+  "Unknown methods" should "be answered 20 and never counted with malformed requests: miners probe" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
     c.loginWith(job(login))
     c.next()
-    (1 to 2).foreach { i =>
+    (1 to 10).foreach { i =>
       c.send(s"""{"id":$i,"method":"eth_nonsense$i"}""")
       (c.next() \ "error" \ "code") shouldBe JInt(20)
     }
-    (1 to 2).foreach { _ =>
+    (1 to 4).foreach { _ =>
       c.send("{not json")
       (c.next() \ "error" \ "code") shouldBe JInt(-1)
     }
     c.send("""{"id":5,"method":"mining.notify"}""")
     (c.next() \ "error" \ "code") shouldBe JInt(20)
+    // the fifth malformed request closes it, and strikes its address (malformed-limit = 5)
+    c.send("{not json")
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
     c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
+  it should "not strike an address when a farm's rigs all reconnect and probe at once" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit)
+    // 20 rigs behind one address, after a node restart: each logs in and sends a probe
+    (1 to 20).foreach { _ =>
+      val rig = new Connection(abuse = abuse)
+      rig.loginWith(job(login))
+      rig.next()
+      rig.send("""{"id":2,"method":"mining.extranonce.subscribe","params":[]}""")
+      (rig.next() \ "error" \ "code") shouldBe JInt(20)
+    }
+    actions.synchronized(actions.toList) shouldBe empty
+    abuse.throttled(Remote) shouldBe false
   }
 
   it should "start again after an accepted share, so a long-lived miner is not closed for rare errors" taggedAs UnitTest in {
@@ -409,16 +430,16 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     val first = job(login)
     c.loginWith(first)
     c.next()
-    def unknown(n: Int) = (1 to n).foreach { i =>
-      c.send(s"""{"id":$i,"method":"eth_nonsense"}""")
-      (c.next() \ "error" \ "code") shouldBe JInt(20)
+    def malformed(n: Int) = (1 to n).foreach { _ =>
+      c.send("{not json")
+      (c.next() \ "error" \ "code") shouldBe JInt(-1)
     }
-    unknown(4)
+    malformed(4)
     c.send(
       s"""{"id":9,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(MixDigest)}"]}"""
     )
     (c.next() \ "result") shouldBe JBool(true)
-    unknown(4) // eight in all, five allowed between shares: still open
+    malformed(4) // eight in all, five allowed between shares: still open
     c.send("""{"id":10,"method":"eth_getWork"}""")
     (c.next() \ "id") shouldBe JInt(10)
   }
@@ -610,21 +631,75 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     b.loginWith(job(login))
   }
 
-  "A session" should "answer lines past max-requests-per-second -1 unserved, and serve again the next second" taggedAs UnitTest in {
-    val c = new Connection()
-    c.loginWith(job(login))
-    c.next()
-    // the login was the first line of this second: 49 more are served
-    (1 to 49).foreach { i =>
-      c.send(s"""{"id":${i + 1},"method":"eth_getWork","params":[]}""")
-      (c.next() \ "result") shouldBe a[JArray]
-    }
+  private def served(c: Connection, n: Int): Unit = (1 to n).foreach { i =>
+    c.send(s"""{"id":$i,"method":"eth_getWork","params":[]}""")
+    (c.next() \ "result") shouldBe a[JArray]
+  }
+
+  private def overRate(c: Connection): Unit =
     c.send("""{"id":99,"method":"eth_getWork","params":[]}""")
     val refused = c.next()
-    (refused \ "id", refused \ "error" \ "code") shouldBe (JInt(99), JInt(-1))
+    // answered unread: id null
+    (refused \ "id", refused \ "error" \ "code") shouldBe (JNull, JInt(-1))
+
+  "A session" should "answer lines past its token bucket -1 unread, and serve again as the bucket fills" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
+    c.loginWith(job(login))
+    c.next()
+    // a burst of twice max-requests-per-second (50): the login and 99 more
+    served(c, 99)
+    overRate(c)
+    // a second later, a second's worth is served
     c.clock.addAndGet(1.second.toNanos)
-    c.send("""{"id":100,"method":"eth_getWork","params":[]}""")
-    (c.next() \ "result") shouldBe a[JArray]
+    served(c, 50)
+    overRate(c)
+    // two seconds over in a row: not malformed, not struck, still open
+    actions.synchronized(actions.toList) shouldBe empty
+    c.clock.addAndGet(2.seconds.toNanos)
+    served(c, 1)
+  }
+
+  it should "be closed, and its address struck, over the rate in three seconds in a row" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
+    c.loginWith(job(login))
+    c.next()
+    served(c, 99)
+    overRate(c)
+    (1 to 2).foreach { second =>
+      c.clock.addAndGet(1.second.toNanos)
+      served(c, 50)
+      if second == 1 then overRate(c)
+    }
+    c.send("""{"id":99,"method":"eth_getWork","params":[]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
+  "A stale submit soon after a new head" should "not be counted by the abuse policy: a job lag is not the miner's fault" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c = new Connection(abuse =
+      new AbusePolicy(AbuseSettings(checkAfterShares = 4), onAction = a => actions.synchronized(actions += a): Unit)
+    )
+    c.loginWith(job(login)) // a new head's job, at the session's clock
+    c.next()
+    def stale(id: Int) =
+      c.send(
+        s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","0x${"ab" * 32}","${hex(MixDigest)}"]}"""
+      )
+      (c.next() \ "error" \ "code") shouldBe JInt(21)
+    // within Session.StaleGrace (5 s) of the head: four stale, none counted
+    (1 to 4).foreach(stale)
+    actions.synchronized(actions.toList) shouldBe empty
+    c.stats.of(login).map(_.stale) shouldBe Seq(4L)
+    // past it, four of four stale strike (stale-ratio 0.5)
+    c.clock.addAndGet(6.seconds.toNanos)
+    (5 to 8).foreach(stale)
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
   }
 
   "The connection limits" should "hold the node's and each address's bound, and free a slot on release" taggedAs UnitTest in {

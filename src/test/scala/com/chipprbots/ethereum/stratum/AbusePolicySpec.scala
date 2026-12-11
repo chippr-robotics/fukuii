@@ -71,9 +71,35 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
       .flatMap(f.policy.onShare(miner, _)) shouldBe Seq(AbuseAction.Throttle)
   }
 
+  it should "strike at most once a window, so a farm a job lag or a reorg hits is throttled and never banned" taggedAs UnitTest in {
+    val f = new Fixture()
+    // a fast farm behind one address: a reorg burst of mostly stale rounds, and rounds of invalid ones, in seconds
+    val burst = (1 to 50).flatMap { _ =>
+      val stale = (1 to 20).flatMap(_ => f.policy.onShare(farm, SubmitOutcome.Stale)) ++
+        (1 to 10).flatMap(_ => f.policy.onShare(farm, SubmitOutcome.Share))
+      f.advance(100.millis)
+      stale ++ f.shares(farm, 30, 30)
+    }
+    burst shouldBe Seq(AbuseAction.Throttle)
+    f.policy.bannedIp(farm) shouldBe None
+    // a window on, the ratios may strike again: a throttle again, the strikes having lapsed
+    f.advance(10.minutes)
+    f.shares(farm, 30, 30) shouldBe Seq(AbuseAction.Throttle)
+    f.policy.bannedIp(farm) shouldBe None
+  }
+
+  it should "judge invalid submits against verified ones only, so stale submits cannot dilute it" taggedAs UnitTest in {
+    val f = new Fixture(AbuseSettings(checkAfterShares = 4, invalidRatio = 0.5, staleRatio = 1.0))
+    // many stale submits, then 3 invalid of 4 verified: struck though stale ones are most of the submits
+    (1 to 100).flatMap(_ => f.policy.onShare(miner, SubmitOutcome.Stale)) shouldBe empty
+    Seq(SubmitOutcome.Invalid, SubmitOutcome.Invalid, SubmitOutcome.Share, SubmitOutcome.Invalid)
+      .flatMap(f.policy.onShare(miner, _)) shouldBe Seq(AbuseAction.Throttle)
+  }
+
   "Strikes" should "escalate throttle, disconnect, ban, and the ban expire after ban-duration" taggedAs UnitTest in {
     val f = new Fixture()
-    val strikes = (1 to 3).map(_ => f.shares(miner, 30, 30))
+    // a ratio strike, then two sessions closed for invalid submits in a row
+    val strikes = Seq(f.shares(miner, 30, 30), f.policy.onInvalidRun(miner).toSeq, f.policy.onInvalidRun(miner).toSeq)
     strikes shouldBe Seq(Seq(AbuseAction.Throttle), Seq(AbuseAction.Disconnect), Seq(AbuseAction.Ban))
     f.actions shouldBe Seq(AbuseAction.Throttle, AbuseAction.Disconnect, AbuseAction.Ban)
     val ban = f.policy.bannedIp(miner).getOrElse(fail("not banned"))
@@ -99,7 +125,7 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
 
   it should "be kept per address: another address is not touched" taggedAs UnitTest in {
     val f = new Fixture()
-    (1 to 3).foreach(_ => f.shares(miner, 30, 30))
+    (1 to 3).foreach(_ => f.policy.onInvalidRun(miner))
     f.policy.bannedIp(miner) shouldBe defined
     f.policy.bannedIp(farm) shouldBe None
     f.policy.throttled(farm) shouldBe false
@@ -151,6 +177,12 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
     f.policy.onInvalidRun(miner) shouldBe Some(AbuseAction.Ban)
   }
 
+  "A flood" should "strike an address at once, as an invalid run does" taggedAs UnitTest in {
+    val f = new Fixture()
+    f.policy.onFlood(miner) shouldBe Some(AbuseAction.Throttle)
+    f.policy.onFlood(miner) shouldBe Some(AbuseAction.Disconnect)
+  }
+
   "Busy answers" should "throttle at busy-limit and never disconnect or ban: they are the server's capacity" taggedAs UnitTest in {
     val f = new Fixture(AbuseSettings(busyLimit = 3))
     val actions = (1 to 30).flatMap(_ => f.policy.onShare(miner, SubmitOutcome.Busy))
@@ -164,7 +196,7 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
     val whitelist = Seq(Cidr.parse("198.51.100.0/24").fold(fail(_), identity))
     val f = new Fixture(AbuseSettings(whitelist = whitelist))
     f.policy.whitelisted(farm) shouldBe true
-    val strikes = (1 to 5).map(_ => f.shares(farm, 30, 30))
+    val strikes = (1 to 5).map(_ => f.policy.onInvalidRun(farm).toSeq)
     strikes shouldBe Seq(Seq(AbuseAction.Throttle)) ++ Seq.fill(4)(Seq(AbuseAction.Disconnect))
     f.policy.bannedIp(farm) shouldBe None
     f.actions should not contain AbuseAction.Ban
@@ -187,7 +219,7 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
 
   "A login" should "never be banned automatically, and be refused at login while the operator bans it" taggedAs UnitTest in {
     val f = new Fixture()
-    (1 to 3).foreach(_ => f.shares(miner, 30, 30))
+    (1 to 3).foreach(_ => f.policy.onInvalidRun(miner))
     f.policy.banCount("login") shouldBe 0
     f.policy.admitLogin(farm, login) shouldBe None
     f.policy.ban(BanKey.Login(login), 10.minutes, "spam")
@@ -208,7 +240,7 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
     f.policy.ban(BanKey.Login(login), 1.minute, "x")
     kicked shouldBe Seq("farm")
     f.policy.unregister(other)
-    (1 to 3).foreach(_ => f.shares(miner, 30, 30)) // an automatic ban
+    (1 to 3).foreach(_ => f.policy.onInvalidRun(miner)) // an automatic ban
     kicked shouldBe Seq("farm", "miner")
   }
 
@@ -260,7 +292,7 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
   "An operator's ban" should "never be replaced or shortened by an automatic ban of the same address" taggedAs UnitTest in {
     val f = new Fixture()
     f.policy.ban(BanKey.Ip(miner), 2.hours, "operator")
-    (1 to 3).foreach(_ => f.shares(miner, 30, 30)) // an automatic ban of 30 minutes
+    (1 to 3).foreach(_ => f.policy.onInvalidRun(miner)) // an automatic ban of 30 minutes
     f.policy.bannedIp(miner).map(e => (e.admin, e.reason)) shouldBe Some((true, "operator"))
     f.advance(1.hour)
     f.policy.bannedIp(miner).map(_.admin) shouldBe Some(true)
@@ -282,9 +314,21 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
     f.policy.banCount("ip") shouldBe 3
   }
 
+  it should "be refused past max-admin-bans keys, expired bans purged first" taggedAs UnitTest in {
+    val f = new Fixture()
+    val policy = new AbusePolicy(AbuseSettings(), () => f.clock.get(), _ => (), maxAdminBans = 3)
+    AbusePolicy.MaxAdminBans shouldBe 100000
+    (1 to 3).foreach(i => policy.ban(BanKey.Login(Address(i)), 1.minute, "x"))
+    policy.tryBan(BanKey.Ip(miner), 1.hour, "one more") shouldBe a[Left[?, ?]]
+    // the same key again is a replacement, not one more
+    policy.tryBan(BanKey.Login(Address(1)), 1.hour, "again") shouldBe a[Right[?, ?]]
+    f.advance(1.minute)
+    policy.tryBan(BanKey.Ip(miner), 1.hour, "now room") shouldBe a[Right[?, ?]]
+  }
+
   it should "replace the policy's ban of the same address: the operator's duration holds" taggedAs UnitTest in {
     val f = new Fixture()
-    (1 to 3).foreach(_ => f.shares(miner, 30, 30)) // banned for 30 minutes
+    (1 to 3).foreach(_ => f.policy.onInvalidRun(miner)) // banned for 30 minutes
     f.policy.ban(BanKey.Ip(miner), 1.minute, "lifted early")
     f.advance(1.minute)
     f.policy.bannedIp(miner) shouldBe None
@@ -306,8 +350,8 @@ class AbusePolicySpec extends AnyFlatSpec with Matchers:
     val elsewhere = InetAddress.getByName("2001:db8:1:3::10")
     f.shares(one, 30, 30) shouldBe Seq(AbuseAction.Throttle)
     f.policy.throttled(other) shouldBe true
-    f.shares(other, 30, 30) shouldBe Seq(AbuseAction.Disconnect)
-    f.shares(one, 30, 30) shouldBe Seq(AbuseAction.Ban)
+    f.policy.onInvalidRun(other) shouldBe Some(AbuseAction.Disconnect)
+    f.policy.onInvalidRun(one) shouldBe Some(AbuseAction.Ban)
     f.policy.bannedIp(other) shouldBe defined
     f.policy.bannedIp(elsewhere) shouldBe None
     // an operator's ban of one address bans its /64 too, and its unban lifts it

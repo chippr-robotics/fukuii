@@ -164,7 +164,8 @@ class SoloTwoMinersSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike w
       BigInt(4000000000L),
       maxLineBytes = 4096,
       malformedLimit = 5,
-      invalidShareLimit = 100
+      // six invalid submits in a row close a session (a strike); the ratio strikes once a window only
+      invalidShareLimit = 6
     ),
     2.minutes,
     jobs,
@@ -278,14 +279,15 @@ class SoloTwoMinersSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike w
     invalid(c1, 5)
     // a throttled session submitting faster than its cap is answered busy, unverified
     (c1.submit(nonce(6), c1.latestSealHash, bad) \ "error" \ "code") shouldBe JInt(26)
-    // strike 2 (four more invalid): disconnected
-    (7 to 9).foreach(invalid(c1, _))
+    // strike 2 (six invalid in a row, invalid-share-limit; the busy one is not invalid): disconnected
+    invalid(c1, 7)
     c1.closed()
-    // it comes back (the server's accept would let it in: not banned yet), and strike 3 bans it
+    // it comes back (the server's accept would let it in: not banned yet), and strike 3 bans it; its ratio is over
+    // again on the way, but the ratio strikes once a window
     abuse.bannedIp(abuser.getAddress) shouldBe None
     val c2 = new Client(abuser)
     c2.login(loginAbuser, "x")
-    (10 to 13).foreach(invalid(c2, _))
+    (8 to 13).foreach(invalid(c2, _))
     c2.closed()
     abuse.bannedIp(abuser.getAddress).map(_.key) shouldBe Some(BanKey.Ip(abuser.getAddress))
     StratumMetrics.abuseActionCount(AbuseAction.Ban) shouldBe actionsBefore(AbuseAction.Ban) + 1

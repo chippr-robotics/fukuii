@@ -275,15 +275,16 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
               .onComplete(result => submitted.invoke((requestId, result)))(using ExecutionContext.parasitic)
           case Session.Judged(outcome) =>
             deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))
-          case Session.Scored(outcome, difficulty, throttleCap) =>
+          case Session.Scored(outcome, difficulty, counted) =>
             statsKey.foreach(deps.stats.judged(_, outcome, difficulty))
             loggedIn.foreach(login => deps.perLogin.judged(login.toString, outcome, difficulty))
-            if !throttleCap then act(deps.abuse.onShare(ip, outcome))
+            if counted then act(deps.abuse.onShare(ip, outcome))
           case Session.Signal(signal) =>
             act(signal match
               case Session.AbuseSignal.Malformed        => deps.abuse.onMalformed(ip)
               case Session.AbuseSignal.AuthorizeFailure => deps.abuse.onAuthorizeFailure(ip)
               case Session.AbuseSignal.InvalidRun       => deps.abuse.onInvalidRun(ip)
+              case Session.AbuseSignal.Flood            => deps.abuse.onFlood(ip)
             )
           case Session.Retargeted(difficulty) =>
             // DEBUG: one line per session per retarget

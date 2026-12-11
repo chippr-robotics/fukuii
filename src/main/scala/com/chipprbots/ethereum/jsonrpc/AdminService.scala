@@ -601,10 +601,13 @@ class AdminService(
             IO.pure(Left(JsonRpcError.InvalidParams(s"durationSeconds must be within 1 and $MaxStratumBanSeconds")))
           case Right(key) =>
             val reason = loggable(req.reason.getOrElse("operator"))
+            // the policy logs the ban; past its cap of operator bans the call is refused, naming why
             IO {
-              policy.ban(key, scala.concurrent.duration.Duration(req.durationSeconds.toLong, "seconds"), reason)
-              log.info(s"Stratum ban: $key for ${req.durationSeconds}s ($reason)")
-              Right(AdminStratumBanResponse(true))
+              policy
+                .tryBan(key, scala.concurrent.duration.Duration(req.durationSeconds.toLong, "seconds"), reason)
+                .left
+                .map(why => JsonRpcError.InvalidParams(why))
+                .map(_ => AdminStratumBanResponse(true))
             }
 
   /** Lifts a stratum ban (spec 031 S6); `true` where the key was banned, `false` where it was not. */

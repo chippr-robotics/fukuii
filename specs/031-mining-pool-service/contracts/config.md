@@ -43,9 +43,9 @@ fukuii.mining.stratum {
 
   abuse {                            # R-15; on whenever stratum is (S6)
     invalid-ratio = 0.3
-    stale-ratio = 0.5                # S6: stale share of check-after-shares submits that strikes an address
+    stale-ratio = 0.5                # S6: stale share of all submits; invalid-ratio is of verified submits only
     check-after-shares = 30
-    max-requests-per-second = 50     # S6: per session; one more line is -1, counted as malformed
+    max-requests-per-second = 50     # S6: per session, burst 2x; over it 3 s in a row closes and strikes
     malformed-limit = 5
     invalid-share-limit = 10         # S3: invalid submits in a row that close a session
     busy-limit = 200                 # S6: busy answers that throttle (never strike)
@@ -78,7 +78,14 @@ The `pool` namespace is enabled through the existing `fukuii.network.rpc.{http,w
 counts too). Every client behind one NAT, or in one /64, shares the throttle and the ban that one of them earns. A TCP
 load balancer in front of the node makes every client one address: no proxy protocol is read, so the policy throttles
 and bans them all together, and whitelisting the balancer turns automatic bans off for all of them. The throttle's
-`submits-per-minute` and `max-requests-per-second` are caps per session, not per address.
+`submits-per-minute` and `max-requests-per-second` are caps per session, not per address. A whitelisted address is still
+held to `max-connections-per-ip`, an IPv6 one by its /64.
+
+**Honest farms (S6).** The invalid and stale ratios strike an address at most once a `window`, so a farm behind one
+address hit by a job lag or a reorg is throttled, never banned, by them; a stale submit within 5 s of a new head is not
+counted. An unknown method (error 20) is never counted as malformed: miners probe for methods on each connect. Where a
+job's nonce cap and the throttle both refuse a submit, the busy answer is the nonce cap's and counts toward
+`busy-limit`; the throttle's own busy answers never do.
 
 **Worker statistics are unauthenticated.** A login is an address anyone may type, and a worker name is the client's, so
 the per-login statistics (`pool_workers`, the opt-in per-login metrics) count whatever any client submits under that

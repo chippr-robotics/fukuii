@@ -99,7 +99,7 @@ final class WorkerStats(
     entries.iterator.map { case (key, e) => e.snapshot(key, t) }.toVector
   })
 
-  /** The workers of `login`. */
+  /** The workers of `login`. A scan of every entry: for the read side (`pool_workers`) only, never a session's path. */
   def of(login: Address): Seq[WorkerSnapshot] = sorted(synchronized {
     val t = now()
     expire(t)
