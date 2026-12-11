@@ -86,7 +86,8 @@ object ShareRecorder:
   *   1. on the verification threads (apart from import, sync and DAG generation, FR-017), the hashimoto of the job's
   *      own seal hash and the nonce, with the epoch and seed of the job's height (never the head's: a job issued before
   *      an epoch boundary is verified with its own epoch until it is stale);
-  *   1. the recomputed mix digest must be the miner's; else invalid (23);
+  *   1. the recomputed mix digest must be the miner's, where the dialect sends one (EthProxy; EthereumStratum/1.0.0
+  *      sends none); else invalid (23);
   *   1. the result must meet the share target the job was sent with, or the network target; else low difficulty (23). A
   *      floor (`min-share-difficulty`) above the network difficulty makes the share target the harder one, and a result
   *      between the two is still a block;
@@ -154,6 +155,18 @@ final class ShareValidator(
       mixDigest: ByteString,
       shareDifficulty: BigInt,
       dialect: String = "ethproxy"
+  ): Future[SubmitOutcome] = submitWork(job, nonce, Some(mixDigest), shareDifficulty, dialect)
+
+  /** Judges `nonce` for `job` as [[submit]] does. `mixDigest` is the miner's, where its dialect sends one (EthProxy);
+    * None where it sends none (EthereumStratum/1.0.0, spec 031 S5, research R-04): there is then no mix digest to
+    * compare, and the recomputed one seals a block. Every other check is the same.
+    */
+  def submitWork(
+      job: Job,
+      nonce: ByteString,
+      mixDigest: Option[ByteString],
+      shareDifficulty: BigInt,
+      dialect: String
   ): Future[SubmitOutcome] =
     lookup(job.id)
       .flatMap {
@@ -173,7 +186,7 @@ final class ShareValidator(
   /** The jobs whose nonces are held, for tests. */
   private[share] def heldJobs: Int = seen.size
 
-  private def verify(job: Job, nonce: ByteString, mixDigest: ByteString, shareDifficulty: BigInt) =
+  private def verify(job: Job, nonce: ByteString, mixDigest: Option[ByteString], shareDifficulty: BigInt) =
     val promise = Promise[SubmitOutcome]()
     try
       verification.execute { () =>
@@ -202,7 +215,12 @@ final class ShareValidator(
         promise.success(SubmitOutcome.Busy)
     promise.future
 
-  private def judge(job: Job, nonce: ByteString, mixDigest: ByteString, shareDifficulty: BigInt): SubmitOutcome =
+  private def judge(
+      job: Job,
+      nonce: ByteString,
+      mixDigest: Option[ByteString],
+      shareDifficulty: BigInt
+  ): SubmitOutcome =
     val started = System.nanoTime()
     val verified = pow(job, nonce)
     recorder.verified(verified.mode, System.nanoTime() - started)
@@ -210,7 +228,8 @@ final class ShareValidator(
     // from the template's difficulty, not the job's 32-byte networkTarget: that is eth_getWork's, cropped to 0 at d = 1
     val networkTarget = Difficulty.target(job.template.block.header.difficulty.value)
     val shareTarget = Difficulty.target(shareDifficulty)
-    if verified.proof.mixHash != mixDigest then SubmitOutcome.Invalid
+    // a dialect that sends no mix digest (ES1) has none to compare: the recomputed one seals the block below
+    if mixDigest.exists(_ != verified.proof.mixHash) then SubmitOutcome.Invalid
     else if result > shareTarget.max(networkTarget) then SubmitOutcome.LowDifficulty
     else if result > networkTarget then SubmitOutcome.Share
     else

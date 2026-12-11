@@ -111,6 +111,19 @@ class DifficultySpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyCh
     }
   }
 
+  it should "send a NiceHash difficulty whose target is never easier than the node's (es1Wire, S5)" taggedAs UnitTest in {
+    forAll(difficulties, minSuccessful(3000)) { d =>
+      val es1 = Difficulty.es1Wire(d)
+      val minerTarget = Difficulty.targetOfEs1(es1)
+      minerTarget should be <= Difficulty.target(d)
+      // raised from the nearest double by a few units in the last place at most
+      math.abs(es1 - Difficulty.es1Of(Difficulty.target(d))) should be <= 4 * math.ulp(es1)
+    }
+    // d= in NiceHash units back to hashes: within the rounding of the target
+    Difficulty.fromEs1(1.0) shouldBe Difficulty.difficultyOf(Difficulty.Diff1Target)
+    Difficulty.fromEs1(Difficulty.es1Wire(BigInt(8589934592L))) shouldBe BigInt(8589934592L)
+  }
+
   it should "round-trip an integer target through the double within one part in 2^50" taggedAs UnitTest in {
     forAll(difficulties.suchThat(d => d >= (BigInt(1) << 20) && d <= (BigInt(1) << 200)), minSuccessful(2000)) { d =>
       val t = Difficulty.target(d)
