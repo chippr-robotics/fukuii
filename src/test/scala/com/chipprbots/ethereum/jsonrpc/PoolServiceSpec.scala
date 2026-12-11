@@ -268,6 +268,8 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     val outbox = encode(run(f.service.status(PoolStatusRequest())).toOption.get) \ "outbox"
     outbox \ "state" shouldBe JString("failed")
     outbox \ "healthy" shouldBe JBool(false)
+    // B-837: the gauge agrees with outbox.healthy
+    com.chipprbots.ethereum.stratum.StratumMetrics.eventsWriterUpNow shouldBe 0L
   }
 
   "The pool namespace" should "be opt-in, sensitive, and grantable by identity rules" taggedAs UnitTest in {

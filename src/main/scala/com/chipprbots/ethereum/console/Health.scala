@@ -441,7 +441,18 @@ object Health:
           )
         )
       )
-      Seq(listeners, latency, badShares, busy, orphans) ++ events
+      // a writer that died: shares are still credited while the consumer's feed has stopped (spec 031 B-837)
+      val writer = s.outbox.filter(_.state == "failed").map { _ =>
+        HealthCheck(
+          Subsystem.Mining,
+          "stratum event writer",
+          "down: no events are committed until the node restarts",
+          "error while the event writer is down",
+          headroom = Some(0.0),
+          alert = Some(Alert(Severity.Error, "stratum events: writer down, restart the node"))
+        )
+      }
+      Seq(listeners, latency, badShares, busy, orphans) ++ events ++ writer
     }
 
   /** ETC (spec 027 T111). The clock starts when the DAG is loaded (`TuiState.hashrateZeroSince`), and it is the

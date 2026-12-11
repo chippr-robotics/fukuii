@@ -335,8 +335,10 @@ private[console] object StratumPanels:
   private def outbox(c: Ctx, s: StratumSample, w: Int): AttributedString =
     val value = s.outbox match
       case None => text("off (stratum.events.enabled = false)", c.t.muted)
+      case Some(o) if o.state == "failed" =>
+        text("events: writer down (no events are committed; restart the node)", c.t.error)
       case Some(o) if o.state != "open" =>
-        text(o.state, if o.state == "failed" then c.t.error else c.t.warn)
+        text(o.state, c.t.warn)
       case Some(o) =>
         val held = (o.nextSeq - o.oldestSeq).max(0L)
         val used =
