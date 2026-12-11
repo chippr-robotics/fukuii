@@ -10,6 +10,9 @@ enum Screen:
   /** One stratum worker, opened from the Mining view's workers (spec 031 S8): its key, `login/worker`. */
   case WorkerDetail(key: String)
 
+  /** One managed miner (spec 031 FR-068), opened with `miner <name>`: its pools, devices and uptime. */
+  case MinerDetail(name: String)
+
   /** What a lookup found (spec 029 FR-028): a block, a transaction, a receipt, an account. `selected` is the row of the
     * screen that Enter opens.
     */

@@ -141,6 +141,82 @@ client (timeouts, no retries on writes). A miner with `write = false` is read-on
 Metrics: `stratum_managed_miner_up{miner}` (gauge) and `stratum_managed_miner_hashrate{miner}` (gauge, H/s); the
 label is the operator's miner name, capped by the config list.
 
+As built (S8c, T081a; review fixes after prism and conduit):
+- **Client.** `stratum/miners/CgminerClient`: one TCP connection per call, the request JSON with its parameter
+  escaped and not followed by a half-close (cgminer reads one request a connection), the reply read to its NUL (or the
+  connection's end) within a 5 s deadline for the whole call (2 s to connect) and at most 256 KiB. A reply nested
+  deeper than 32 is refused before it is parsed, so a hostile reply cannot overflow the parser's stack. A write is sent
+  once. A write whose reply is lost, late or not JSON, or whose connection drops after the request, has an unknown
+  outcome: the next call reads `pools`, never the write again. `restart` takes a connection closed or reset after the
+  request as done. `STATUS` E or F is a refusal, with its code and message (45: the miner's API does not allow writes
+  from this host).
+- **Addresses.** A miner's `address` is an IP address written out; a host name is refused at the start, because a
+  lookup would block a poll's thread past any deadline.
+- **Readings.** Hash rate and hardware errors come from `summary`: `MHS 5m`, or `GHS 5m`, as a number in the key's
+  unit or as a string with its own unit (`"138.9773M"`, as the lab ASIC writes it). Temperatures come from `devs`'
+  `Temperature`, where it is above 0, and from the `temp*` fields of `stats`. Fans come from the `fan*` fields of
+  `stats`. Where none is reported (the lab ASIC reports `Temperature: 0.00` and no `stats` fields), the view says
+  "not reported" (`n/r` in the panel), never 0.
+- **Active pool.** Of the pools with `Stratum Active` (even a `Dead` one: cgminer keeps the flag of the pool it last
+  held), the best by priority, then by number. Without that flag, the first `Alive` pool by priority.
+- **Polling.** On ETC with stratum enabled, a `managed-miners` list is polled from the start of the stratum server,
+  each miner every 10 s on threads of its own (at most four, daemon, never the TUI's probe thread). A cycle has one
+  deadline for all its calls, twice a call's (10 s), and sends `summary` and `pools`, then `devs`, `stats` and
+  `version` while it is unknown. A miner whose `summary` or `pools` fails is `down`, and is not written to. Where
+  another section fails, what it read last is kept and the detail says which failed. A miner that does not answer keeps what was read last for its detail.
+  A failed poll is logged with its exception. With stratum off the list is ignored, with a warning at the start. A
+  list on any chain but ETC refuses the start, whether or not stratum is enabled (`ConfigValidator` and the node's
+  own start both check it).
+- **This node.** A pool is this node where its `host:port` names one of its listeners at:
+  - the listener's own address;
+  - any address of this host's interfaces, for a listener bound to `0.0.0.0` or `::`; a link-local address matches
+    without its `%scope`;
+  - the configured public address (`fukuii.network.server-address.advertised-address`), at any listener's port;
+  - loopback or `localhost`, only for a miner whose own address is loopback.
+
+  An IPv4-mapped IPv6 address is its IPv4 one. A host name is never looked up, so a pool named by one is never this
+  node. The detail never shows a `user:password@` written into a pool's URL.
+- **Actions.** All the actions are one `miner` action in the registry, its verb a parameter. Each is a Disrupt with a
+  preview and `y`, refused for a miner with `write = false`, one that did not answer its last poll, or one that has
+  not answered a poll yet; `ManagedMiners` refuses these too, not only the TUI. A request carries what the operator
+  saw when typing it: for `switchpool`, `enablepool`, `disablepool` and `removepool`, the URL and user of the pool
+  that number named (`expect-url`, `expect-user`); for `point-here`, the pool it worked for. The preview and the run
+  refuse it where the miner's pools say otherwise by then, and the run reads `pools` again, under the miner's lock,
+  and sends nothing where that number is no longer that pool, or where `removepool` or `disablepool` would now hit
+  the pool it works for. A poll takes the same lock. A pool's password
+  (`addpool`) is shown and logged as `***` in the dialog, the Ops view, the audit line and the prompt's history, and is
+  in no message; a password shorter than 4 characters (point-here's `x`) is not searched for in the miner's answers.
+  A comma or a backslash in `addpool`'s words is refused, because cgminer splits its parameter at commas and reads a
+  backslash as an escape.
+- **point-here.** Its URL is the first plaintext listener that serves `ethproxy`, at an address the miner reaches: the
+  listener's own, or for one bound to all, the public address, else this host's first private IPv4 address. Its user
+  is `<coinbase>.<miner name>`, the coinbase an operator chose as the login address (`stratum.md`: the address is
+  the coinbase of the blocks the session finds): configured, or set by `miner_setEtherbase`, never the shipped default
+  or zero, as `CoinbaseProvider.workEtherbase`. With none chosen, the user must be given.
+  `miner <name> point-here [<url>] [<user>]` takes either. The password is `x`. Its run:
+  1. reads `pools`, and sends nothing where the active pool is not the one the operator saw;
+  2. records the pool active before, by URL and user, and whether it will add ours, in memory;
+  3. adds ours unless the miner lists it already (the same scheme, `host:port` and user: a `stratum+ssl` pool at the
+     same place is not ours);
+  4. reads `pools` again;
+  5. switches to ours.
+
+  The record is written before addpool and the switch, so a pool added, or a switch, whose reply is lost (or whose
+  next `pools` read fails) is never left without a record: `restore` removes ours where it is listed and copes where
+  it is gone. It is refused while
+  a record is held, or where the active pool is this node already.
+- **restore.** It switches back to the recorded pool, reads `pools` again, and then removes ours, only where
+  point-here added it and the miner no longer works for it. A pool the miner listed before point-here stays listed.
+  Where the miner still works for ours after the switch, nothing is removed and the record is kept, whether or not
+  point-here added it. The record is
+  cleared only when it is done, so a restore that stopped half-way (a switch or a remove refused) can be run again.
+  Where the recorded pool is no longer listed, it is refused and the record kept. `miner <name> restore forget`
+  drops a record that cannot be restored (a Disrupt, logged like the others) and sends the miner nothing, so it is
+  allowed for a miner that does not answer. A node
+  restart forgets the record, and nothing on the miner is saved.
+- **Opening a miner.** The detail opens with `miner <name>`, not with `Enter`. The workers' list keeps `Up`/`Down` and
+  `Enter`, and the view has one selection.
+
 ## Grafana
 
 Dashboards live under `ops/grafana/ETC Mining/` and are mirrored in `ops/barad-dur/grafana/dashboards/ETC Mining/`

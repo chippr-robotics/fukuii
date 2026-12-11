@@ -7,7 +7,7 @@
                   │ Mode    actions allowed · each is confirmed in its dialog                                           
        ETH        │ Running nothing                                                                                     
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────
-                  │ Actions 31, by what they can break · Up and Down select · Enter or a types one at the prompt        
+                  │ Actions 32, by what they can break · Up and Down select · Enter or a types one at the prompt        
                   │   Observe  config          the effective configuration, secrets hidden                              
  sepolia          │   Observe  tunables        what changes without a restart, as it is now                             
  PoS              │   Observe  deps            each subsystem, what it needs, its health                                
@@ -31,10 +31,10 @@
                   │   Disrupt  stratum kick    one stratum session is closed (ETC)                                      
                   │   Disrupt  stratum drain   new stratum connections are refused (ETC)                                
                   │   Disrupt  stratum resume  stratum accepts connections again (ETC)                                  
+                  │   Disrupt  miner           a managed miner's pools change, or it restarts                           
                   │   Disrupt  rpc stop        a JSON-RPC server stops; its connections drop                            
                   │   Disrupt  rpc start       a server that was stopped here listens again                             
-                  │   Disrupt  dbcheck         the start's database check, run now; it reports                          
-                  │ … 5 more actions on other pages (1 to 26 of 31 shown)                                               
+                  │ … 6 more actions on other pages (1 to 26 of 32 shown)                                               
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────
                   │ Last    no action has been attempted in this session                                                
  1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        

@@ -83,17 +83,27 @@ class TuiViewGoldenSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
         )
     ),
     ("overview", "stratum", (g: GlyphSet) => TuiFixtures.stratumEtc(g).withView(TuiView.Overview)),
+    // Spec 031 S8c (FR-068): the Miners panel (M and up), and a miner's detail opened with `miner <name>`.
+    ("stratum", "miners", g => TuiFixtures.stratumMinersEtc(g)),
+    (
+      "miner",
+      "detail",
+      (g: GlyphSet) =>
+        ((Key.Char(':') +: typed("miner ipollo")) :+ Key.Enter).foldLeft(TuiFixtures.stratumMinersEtc(g))((s, k) =>
+          Update(s, k, UpdateCtx(page = 10, configuredMotion = Motion.Reduced))._1
+        )
+    ),
     ("overview", "alert-stratum", g => TuiFixtures.stratumTroubleEtc(g))
   ) ++ TuiFixtures.alerts.map((name, fixture) => ("overview", s"alert-$name", fixture))
 
   private def fileName(prefix: String, width: Int, height: Int, state: String, set: GlyphSet): String =
     s"$prefix-${Tier.of(width, height).toString.toLowerCase}-$state-${set.toString.toLowerCase}.txt"
 
-  "The view goldens" should "cover thirty-one screens and five alert fixtures, three tiers, two glyph sets: 216 files" taggedAs (
+  "The view goldens" should "cover thirty-three screens and five alert fixtures, three tiers, two glyph sets: 228 files" taggedAs (
     UnitTest
   ) in {
     val names = for (p, s, _) <- goldens; (w, h) <- sizes; set <- GlyphSet.values.toSeq yield fileName(p, w, h, s, set)
-    names.distinct should have size 216
+    names.distinct should have size 228
   }
 
   for (prefix, stateName, fixture) <- goldens; (width, height) <- sizes; set <- GlyphSet.values do
@@ -298,6 +308,35 @@ class TuiViewGoldenSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     for (w, h) <- Seq(80 -> 24, 120 -> 40, 160 -> 50) do
       withClue(s"${w}x$h: ") {
         val rows = renderer.render(still(hostile), w, h).map(_.toString)
+        rows.foreach { row =>
+          row.exists(ch =>
+            ch == '\u001b' || ch == '\u0007' || ch == '\u0000' || ch == '\u009b' || ch == '\n'
+          ) shouldBe false
+        }
+        rows.size shouldBe h
+      }
+  }
+
+  it should "draw a managed miner's pool URLs, users and device names with escapes as inert text" taggedAs UnitTest in {
+    val evil = "x\u001b[2J\u001b]0;pwned\u0007\ny\u0000\u009b"
+    val miners = TuiFixtures.managedMiners.map(m =>
+      m.copy(
+        version = Some(evil),
+        error = Some(evil),
+        pools = m.pools.map(p => p.copy(url = s"stratum+tcp://$evil:1", user = evil, status = evil)),
+        devices = m.devices.map(_.copy(name = evil, status = evil)),
+        point = m.point.map(_.copy(beforeUrl = evil))
+      )
+    )
+    val base = TuiFixtures.withLocal(
+      TuiFixtures.stratumMinersEtc(),
+      l => l.copy(stratum = l.stratum.map(_.copy(miners = miners)))
+    )
+    val ctx = UpdateCtx(page = 10, configuredMotion = Motion.Reduced)
+    val detail = ((Key.Char(':') +: typed("miner ipollo")) :+ Key.Enter).foldLeft(base)((s, k) => Update(s, k, ctx)._1)
+    for state <- Seq(base, detail); (w, h) <- Seq(80 -> 24, 120 -> 40, 160 -> 50) do
+      withClue(s"${w}x$h: ") {
+        val rows = renderer.render(still(state), w, h).map(_.toString)
         rows.foreach { row =>
           row.exists(ch =>
             ch == '\u001b' || ch == '\u0007' || ch == '\u0000' || ch == '\u009b' || ch == '\n'

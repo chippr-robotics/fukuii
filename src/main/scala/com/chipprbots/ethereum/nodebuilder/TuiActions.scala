@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
 import com.chipprbots.ethereum.console.AlertThresholds
 import com.chipprbots.ethereum.console.BundleInputs
 import com.chipprbots.ethereum.console.StorageReader
+import com.chipprbots.ethereum.console.StratumReader
 import com.chipprbots.ethereum.console.TuiState
 import com.chipprbots.ethereum.console.ops.ActionHandler
 import com.chipprbots.ethereum.console.ops.Actions
@@ -38,6 +39,7 @@ import com.chipprbots.ethereum.network.DetectionMode
 import com.chipprbots.ethereum.network.ExternalIPDetector
 import com.chipprbots.ethereum.network.IpSource
 import com.chipprbots.ethereum.nodebuilder.tooling.StorageConsistencyChecker
+import com.chipprbots.ethereum.stratum.miners.ManagedMiners
 import com.chipprbots.ethereum.utils.BuildInfo
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.utils.ServerStatus
@@ -179,6 +181,31 @@ object TuiActions:
     }
     val stratumActions =
       Seq(Actions.StratumBan, Actions.StratumUnban, Actions.StratumKick, Actions.StratumDrain, Actions.StratumResume)
+
+    // ---- the managed miners (spec 031 FR-068: ETC, stratum enabled, a managed-miners list) --------------------------
+    val miners = node.stratumMiners.filter(_ => etc).map { managed =>
+      StratumActions.Miners(
+        miner = name => managed.status(name).map(StratumReader.minerRow(managed, _)),
+        pointUrl = name =>
+          managed
+            .find(name)
+            .toRight(s"no managed miner is named $name")
+            .flatMap(m => managed.endpoints.pointUrl(m.address)),
+        // the coinbase an operator chose (configured, or miner_setEtherbase), never the shipped default or zero: the
+        // login address is the coinbase of the blocks the miner finds
+        defaultUser = name =>
+          node.coinbaseProvider.workEtherbase
+            .map(coinbase => ManagedMiners.defaultUser(coinbase.toString, name))
+            .toRight(
+              "the node's coinbase is not chosen (fukuii.mining.coinbase is the shipped default): give the user, " +
+                s"miner $name point-here <url> <0x address>.<worker>"
+            ),
+        write = managed.command,
+        pointHere = managed.pointHere,
+        restore = managed.restore,
+        forget = managed.forget
+      )
+    }
 
     // ---- the HTTP and WebSocket servers, where they were enabled at the start ------------------------------------
     val http = node.jsonRpcConfig.httpServerConfig
@@ -432,6 +459,13 @@ object TuiActions:
              .map(_.name -> (if etc then StratumActions.StratumOff else StratumActions.NotEtc))
              .toMap
         ) ++
+        Option.when(miners.isEmpty)(
+          Actions.Miner.name -> (
+            if !etc then StratumActions.NotEtc
+            else if stratum.isEmpty then StratumActions.StratumOff
+            else StratumActions.NoMiners
+          )
+        ) ++
         Option.when(compaction.isEmpty)(Actions.Compact.name -> "this node's database is not RocksDB") ++
         Option.when(dataDir.isEmpty)(Actions.Bundle.name -> "this node has no data directory to write under")
 
@@ -440,6 +474,7 @@ object TuiActions:
         Map(Actions.LogLevel.name -> LogLevelAction.handler(logLevels)) ++
         mining.fold(Map.empty[String, ActionHandler])(MiningActions.handlers) ++
         stratum.fold(Map.empty[String, ActionHandler])(StratumActions.handlers) ++
+        miners.fold(Map.empty[String, ActionHandler])(m => Map(Actions.Miner.name -> StratumActions.minerHandler(m))) ++
         RpcServerActions.handlers(servers, serversNotMade) ++
         DatabaseActions.handlers(database) ++
         compaction.fold(Map.empty[String, ActionHandler])(DatabaseActions.compactHandlers) ++

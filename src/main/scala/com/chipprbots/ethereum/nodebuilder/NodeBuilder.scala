@@ -902,6 +902,23 @@ trait StratumAbuseBuilder:
       stats <- stratumWorkerStats
     yield new com.chipprbots.ethereum.stratum.StratumPool(config, stats, abuse)
 
+  /** The operator's managed miners (spec 031 S8c, FR-068), with stratum enabled and a `managed-miners` list: polled
+    * from the start of the stratum server (`StdNode`), on threads of their own. Whether a miner's pool is this node is
+    * decided against the listeners, the configured public address and this host's own addresses, read once here.
+    */
+  lazy val stratumMiners: Option[com.chipprbots.ethereum.stratum.miners.ManagedMiners] =
+    enabledStratum.filter(_.managedMiners.nonEmpty).map { config =>
+      import com.chipprbots.ethereum.stratum.miners.StratumEndpoints
+      new com.chipprbots.ethereum.stratum.miners.ManagedMiners(
+        config.managedMiners,
+        StratumEndpoints(
+          config.listeners,
+          instanceConfig.Network.Server.advertisedAddress,
+          StratumEndpoints.localAddresses()
+        )
+      )
+    }
+
 /** The `pool` JSON-RPC namespace (spec 031 S7, research R-12). */
 trait PoolServiceBuilder:
   self: StratumAbuseBuilder =>

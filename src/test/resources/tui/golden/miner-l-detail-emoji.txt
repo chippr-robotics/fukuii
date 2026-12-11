@@ -1,0 +1,48 @@
+ ◆ FUKUII  etc (61) · PoW · head 21,884,102 · 41/50 peers · up 12d 7h · v0.11.0                                                                           Miner 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ✓ no alerts                                                                                                                                                    
+                  │ Peers   41/50 ◆◆◆◆◆◆◆◆◆◆  Block  21,884,102 (at head)                    Txpool  142             Disk  388G free     JVM  3.4G / 8.0G heap  
+                  │ Sync    ✓ at head                                                                                                                           
+                  │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                  │ Miner   Esc returns to the view                                                                                                             
+       ETC        │ Name    ipollo · 192.0.2.20:4028 · cgminer 4.11.1, API 3.7                                                                                  
+                  │ Access  writes allowed (write = true): the miner actions may change it                                                                      
+                  │ State   ✓ answers · polled 4s ago                                                                                                           
+                  │ Uptime  15h 13m                                                                                                                             
+ etc              │ Rate    139.0 MH/s (5 min, as it reports it)                                                                                                
+ PoW · id 61      │ Shares  accepted 4,168 · rejected 6 · stale 5,171 · hardware errors 483                                                                     
+ main network     │ Temps   not reported                                                                                                                        
+                  │ Fans    not reported                                                                                                                        
+ [1] Overview     │ Here    point-here recorded: restore goes back to 198.51.100.7:4444                                                                         
+ [2] Chain        │ Pools   2 · ▶ the one it works for                                                                                                          
+ [3] Peers        │ ▶ 0   192.0.2.10:8008                 …0000000000000c0ffe.ipollo  Alive     prio 0   ✓ this node                                            
+ [4] Mempool      │   1   198.51.100.7:4444               …000000000000c0ffe2.backup  Alive     prio 1                                                          
+ [5] RPC          │ Devices 1                                                                                                                                   
+ [6] Storage      │   0   ASC VX            Alive       temp not reported   70.2 MH/s                                                                           
+ [7] System       │                                                                                                                                             
+ [8] Logs         │                                                                                                                                             
+ [9] Ops          │                                                                                                                                             
+ [0] Mining       │                                                                                                                                             
+                  │                                                                                                                                             
+ graphics text    │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+                  │                                                                                                                                             
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

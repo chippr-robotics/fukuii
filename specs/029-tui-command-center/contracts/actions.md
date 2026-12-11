@@ -13,8 +13,9 @@ Rules that hold for all of them:
 - Every attempt writes one INFO line from the logger `fukuii.tui.ops`:
   `action=<name> params=<…> outcome=<confirmed|cancelled|refused: reason|failed: reason> by=tui` (spec FR-051). An
   action that runs for long (`dbcheck`, `compact`, `detect-ip`, `bundle`) also writes `outcome=started` when it is confirmed, so
-  that a node that ends while it runs leaves a record that it began. A parameter that is a secret is never a parameter
-  of any action here.
+  that a node that ends while it runs leaves a record that it began. One parameter is a secret, `miner … addpool`'s
+  pool password (spec 031 FR-068): its value is written `***` in the dialog, the Ops view, the audit line and the
+  prompt's history. No other parameter of any action is a secret.
 - With `fukuii.tui.read-only = true` only the Observe rows run (spec FR-053).
 - "New" in the last column means code this spec adds outside `console/`; the owner is in the plan.
 - Each row's first cell is the action's name in the registry (`console/ops/Actions.scala`). `ActionsContractSpec`
@@ -57,6 +58,7 @@ Rules that hold for all of them:
 | `stratum kick` | The session, named by six or more hex digits of its id: its login, worker and address; that the miner may connect again at once | `AdminService.stratumKick`, as `admin_stratumKick` (spec 031 S8) | The miner reconnects by itself |
 | `stratum drain` | That new stratum connections are refused until `stratum resume`, the sessions open keep working, and a restart undoes it; the connections open | `AdminService.stratumDrain`, as `admin_stratumDrain` (spec 031 S8) | `stratum resume` |
 | `stratum resume` | That new stratum connections are accepted again; refused where stratum is not drained | `AdminService.stratumResume`, as `admin_stratumResume` (spec 031 S8) | `stratum drain` |
+| `miner` | `miner <name> addpool\|switchpool\|enablepool\|disablepool\|removepool\|restart\|point-here\|restore`: the pool added (password `***`), switched to, enabled, disabled or removed, with the pool it works for now; that a restart comes back with the miner's saved configuration; for `point-here` this node's URL and user and the pool `restore` returns to; for `restore` that pool and ours, removed. Refused for a miner with `write = false`, one that did not answer its last poll, or no `point-here` recorded. Spec 031 FR-068; ETC with stratum on and `managed-miners` listed | New: `stratum/miners/ManagedMiners` over `CgminerClient`, each cgminer command sent once | The opposite command; `point-here`'s is `restore` |
 | `rpc stop` | The address and port; the namespaces served; the open connections that drop; that readiness probes on that port will fail | New: `ServerLifecycle.stop` on the HTTP and WebSocket servers (`jsonrpc/server/http/`) | `rpc start` |
 | `rpc start` | The address and port it will bind; the namespaces; a warning if a sensitive namespace would be reachable from another host. Refused for a transport that was not enabled at the start | New: `ServerLifecycle.start` | `rpc stop` |
 | `dbcheck` | What it reads; that it is the check run at start; that on finding an inconsistency it reports it and stops nothing; that it says nothing on a node that took its state by SNAP or takes its blocks from a consensus client | New: `StorageConsistencyChecker.scan`, which returns its result instead of ending the node | Nothing to undo |

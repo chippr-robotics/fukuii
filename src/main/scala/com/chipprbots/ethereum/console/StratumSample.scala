@@ -92,6 +92,79 @@ final case class StratumOutboxRow(
 /** A found block the probe saw turn `orphaned` while the dashboard watched. */
 final case class StratumOrphan(height: Long, hash: String, at: Instant, count: Int = 1)
 
+/** One pool of a managed miner (spec 031 FR-068), as its last poll listed it.
+  *
+  * @param active
+  *   the pool it works for ([[com.chipprbots.ethereum.stratum.miners.CgPool.active]])
+  * @param ours
+  *   its `host:port` is this node's stratum
+  */
+final case class MinerPoolRow(
+    index: Int,
+    url: String,
+    user: String,
+    status: String,
+    priority: Int,
+    active: Boolean,
+    ours: Boolean,
+    accepted: Long,
+    rejected: Long
+)
+
+/** One device of a managed miner. `temperature` is None where it reports none. */
+final case class MinerDeviceRow(
+    index: Int,
+    name: String,
+    status: String,
+    temperature: Option[Double],
+    hashrate: Option[Long]
+)
+
+/** What `point-here` recorded: the pool to go back to, and the pool it added. */
+final case class MinerPoint(
+    beforeUrl: String,
+    beforeUser: String,
+    ourUrl: String,
+    ourUser: String,
+    added: Boolean = true
+)
+
+/** One managed miner (spec 031 FR-068, `contracts/observability.md` § Miner management), as the node's poll last found
+  * it. Its pool URLs, users and device names are the miner's own text.
+  *
+  * @param reachable
+  *   None until its first poll; then whether it answered
+  * @param hashrate
+  *   its five-minute hash rate, hashes a second, as it reports it
+  * @param temperatures
+  *   every temperature it reports, devices' and `stats`'; empty where it reports none
+  * @param fans
+  *   its fans' speeds, rpm; empty where it reports none
+  */
+final case class MinerRow(
+    name: String,
+    address: String,
+    api: String,
+    write: Boolean,
+    reachable: Option[Boolean] = None,
+    error: Option[String] = None,
+    changedAt: Option[Instant] = None,
+    polledAt: Option[Instant] = None,
+    version: Option[String] = None,
+    hashrate: Option[Long] = None,
+    accepted: Long = 0L,
+    rejected: Long = 0L,
+    stale: Long = 0L,
+    hardwareErrors: Long = 0L,
+    temperatures: Vector[Double] = Vector.empty,
+    fans: Vector[Int] = Vector.empty,
+    uptimeSeconds: Option[Long] = None,
+    pools: Vector[MinerPoolRow] = Vector.empty,
+    devices: Vector[MinerDeviceRow] = Vector.empty,
+    point: Option[MinerPoint] = None
+):
+  def activePool: Option[MinerPoolRow] = pools.find(_.active)
+
 /** The stratum service, as the probe read it (spec 031 S8): present only on an ETC node with stratum enabled, so its
   * presence is what puts the stratum rows, alerts and the Mining view's panels on screen. The lists (workers, sessions,
   * bans) are read only while the Mining view is on screen ([[TuiState.stratumWant]]); the counters always are.
@@ -107,6 +180,9 @@ final case class StratumOrphan(height: Long, hash: String, at: Instant, count: I
   * @param listsRead
   *   whether the lists (workers, sessions, bans, found blocks) were read for this sample: false until the Mining view
   *   has been on screen for one poll, and drawn as being read, never as empty
+  * @param miners
+  *   the managed miners (S8c, FR-068), as their own poll last found them: read every poll, a copy of what the poller
+  *   holds; empty where none is registered
   */
 final case class StratumSample(
     listeners: Seq[StratumListenerRow] = Nil,
@@ -140,7 +216,8 @@ final case class StratumSample(
     outbox: Option[StratumOutboxRow] = None,
     workerMinutes: Option[(String, Vector[BigInt])] = None,
     newestFound: Option[StratumFoundRow] = None,
-    listsRead: Boolean = false
+    listsRead: Boolean = false,
+    miners: Vector[MinerRow] = Vector.empty
 ):
   import StratumSample.*
 

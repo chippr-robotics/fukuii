@@ -7,7 +7,7 @@
                   │ Mode    actions allowed · each is confirmed in its dialog · every attempt is logged by fukuii.tui.ops                                       
        ETC        │ Running dbcheck · 42s · checked 12,000 of 21,480 sample points                                                                              
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-                  │ Actions 31, by what they can break · Up and Down select · Enter or a types one at the prompt                                                
+                  │ Actions 32, by what they can break · Up and Down select · Enter or a types one at the prompt                                                
                   │   Observe  config          the effective configuration, secrets hidden                                                                      
  etc              │   Observe  tunables        what changes without a restart, as it is now                                                                     
  PoW · id 61      │   Observe  deps            each subsystem, what it needs, its health                                                                        
@@ -31,6 +31,7 @@
                   │   Disrupt  stratum kick    one stratum session is closed (ETC)                                                                              
                   │   Disrupt  stratum drain   new stratum connections are refused (ETC)                                                                        
                   │   Disrupt  stratum resume  stratum accepts connections again (ETC)                                                                          
+                  │   Disrupt  miner           a managed miner's pools change, or it restarts                                                                   
                   │   Disrupt  rpc stop        a JSON-RPC server stops; its connections drop                                                                    
                   │   Disrupt  rpc start       a server that was stopped here listens again                                                                     
                   │   Disrupt  dbcheck         the start's database check, run now; it reports                                                                  
@@ -43,6 +44,5 @@
                   │ Last    4 attempts in this session, the newest first                                                                                        
                   │   11:58:00Z  peer add enode=enode://ab12@203.0.113.7:30303  FAILED: the peer manager refused the enode                                      
                   │   11:55:00Z  mining start  refused: this node was started with mining off: there is no miner to start; set fukuii.mining.mining-enabled = … 
-                  │   11:50:00Z  rpc stop transport=http  cancelled                                                                                             
-                  │   11:45:00Z  loglevel level=DEBUG  done: ROOT logs at DEBUG                                                                                 
+                  │   … 2 older attempts not shown at this height                                                                                               
  1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

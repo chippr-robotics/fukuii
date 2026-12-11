@@ -132,20 +132,23 @@ object ConfigValidator extends Logger:
           .map(_.family.networkType)
 
   /** `fukuii.mining.stratum` (spec 031 S3): its bounds, and, where it is enabled and the chain is known, the refusal of
-    * every chain but Ethereum Classic proof of work (FR-013). The node's own start checks the chain again before any
-    * listener binds, for the launchers that do not call [[validate]].
+    * every chain but Ethereum Classic proof of work (FR-013). A `managed-miners` list (S8c, FR-068: unique names, valid
+    * addresses and ports, `api = "cgminer"`) is refused on any chain but ETC whether or not stratum is enabled. The
+    * node's own start checks the chain again before any listener binds, for the launchers that do not call
+    * [[validate]].
     */
   def stratumErrors(config: TypesafeConfig, networkType: Option[NetworkType]): List[String] =
     StratumConfig.from(config) match
       case Left(error) => List(error)
-      case Right(stratum) if stratum.enabled =>
+      case Right(stratum) =>
+        lazy val network = networkType.orElse(registryNetworkType(config))
         val protocol =
           Protocol.find(if config.hasPath("mining.protocol") then config.getString("mining.protocol") else "pow")
-        networkType
-          .orElse(registryNetworkType(config))
-          .flatMap(network => protocol.flatMap(StratumConfig.chainRefusal(network, _)))
-          .toList
-      case Right(_) => Nil
+        val chain =
+          if stratum.enabled then network.flatMap(n => protocol.flatMap(StratumConfig.chainRefusal(n, _))) else None
+        // FR-068: a managed-miners list is refused off ETC whether or not stratum is enabled
+        val miners = network.flatMap(StratumConfig.managedMinersRefusal(_, stratum.managedMiners))
+        (chain.toList ++ miners.toList).distinct
 
   /** The bounds of `ephemery.refresh-timeout` (spec 028 SC-002): 10 s to 300 s. Fatal, like any configuration error. */
   def ephemeryErrors(config: TypesafeConfig): List[String] =

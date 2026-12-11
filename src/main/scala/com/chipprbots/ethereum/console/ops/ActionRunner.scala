@@ -254,7 +254,7 @@ object ActionRunner:
         "\"" + clean.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
       else clean
     val params =
-      if request.params.isEmpty then "-" else request.params.map((k, v) => s"$k=${written(v)}").mkString(",")
+      if request.params.isEmpty then "-" else request.shown.map((k, v) => s"$k=${written(v)}").mkString(",")
     s"action=${request.action} params=$params outcome=${Sanitize.line(outcome)} by=tui"
 
   private def reason(e: Throwable): String = Sanitize.line(Option(e.getMessage).getOrElse(e.toString))

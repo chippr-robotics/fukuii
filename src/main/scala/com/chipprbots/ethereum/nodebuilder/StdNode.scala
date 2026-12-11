@@ -30,6 +30,7 @@ import com.chipprbots.ethereum.console.ChainFacts
 import com.chipprbots.ethereum.console.ChainLookups
 import com.chipprbots.ethereum.console.ChainReads
 import com.chipprbots.ethereum.console.ForkChoiceHashes
+import com.chipprbots.ethereum.console.MinerRow
 import com.chipprbots.ethereum.console.NodeSettings
 import com.chipprbots.ethereum.console.NodeStatusSnapshot
 import com.chipprbots.ethereum.console.StartupPhase
@@ -570,6 +571,10 @@ abstract class BaseNode extends Node:
       com.chipprbots.ethereum.stratum.StratumConfig
         .chainRefusal(blockchainConfig.networkType, miningConfig.protocol)
         .foreach(message => throw StdNode.startupRefusal(message))
+    // FR-068: a managed-miners list off ETC refuses the start whether or not stratum is enabled, as ConfigValidator does
+    com.chipprbots.ethereum.stratum.StratumConfig
+      .managedMinersRefusal(blockchainConfig.networkType, stratum.managedMiners)
+      .foreach(message => throw StdNode.startupRefusal(message))
     stratumJobsConfig match
       case Left(message) => throw StdNode.startupRefusal(message)
       case Right(None)   => ()
@@ -582,6 +587,14 @@ abstract class BaseNode extends Node:
     * listener that cannot bind refuses the start.
     */
   private def startStratumJobs(): Unit =
+    stratumConfig.toOption
+      .filter(c => !c.enabled && c.managedMiners.nonEmpty)
+      .foreach(_ =>
+        log.warn(
+          "fukuii.mining.stratum.managed-miners is ignored: the managed miners are polled only while stratum is " +
+            "enabled (fukuii.mining.stratum.enabled = true)"
+        )
+      )
     stratumJobsConfig.toOption.flatten.foreach { config =>
       val _ = com.chipprbots.ethereum.stratum.StratumMetrics
       spawnStratumJobManager(config) match
@@ -604,6 +617,8 @@ abstract class BaseNode extends Node:
                   s"Refusing to start: the stratum server cannot start (${e.getClass.getSimpleName}: " +
                     s"${e.getMessage}). Fix fukuii.mining.stratum.listeners, or set fukuii.mining.stratum.enabled = false."
                 )
+            // S8c (FR-068): the operator's managed miners, polled on threads of their own
+            stratumMiners.foreach(_.start())
           }
     }
 
@@ -871,7 +886,14 @@ abstract class BaseNode extends Node:
         // while the view is on screen.
         stratum = stratumPool
           .filter(_ => TuiView.miningOn(blockchainConfig.networkType))
-          .fold(() => Option.empty[StratumSample])(pool => new StratumReader(pool, () => tui.stratumWant)),
+          .fold(() => Option.empty[StratumSample])(pool =>
+            new StratumReader(
+              pool,
+              () => tui.stratumWant,
+              // S8c: the managed miners, as their own poller last found them
+              miners = stratumMiners.fold(() => Vector.empty[MinerRow])(m => () => StratumReader.minerRows(m))
+            )
+          ),
         // The fork id the handshake tells a peer (EIP-2124, EIP-6122), computed the same way, for display.
         forkId = () =>
           blockchainReader.getBestBlockHeader.map { head =>
@@ -994,6 +1016,8 @@ abstract class BaseNode extends Node:
       Step("TLS reloader", quick, () => tlsReloader.shutdown()),
       // the stratum listeners stop taking connections first (spec 031 S3); the sessions open end with the actor system
       Step("stratum server", quick, () => stopStratumServer(StdNode.QuickStepBudget)),
+      // S8c: the managed miners' polling threads; Option(...).flatten as below (B-399)
+      Step("stratum miners", quick, () => Option(stratumMiners).flatten.foreach(_.stop())),
       // Option(...).flatten: a start refused while a parent trait initialises runs this stop before BaseNode's
       // constructor has set these fields, so they are still null, not None (B-399).
       Step("TUI probe", quick, () => Option(tuiProbe).flatten.foreach(_.stop())),
