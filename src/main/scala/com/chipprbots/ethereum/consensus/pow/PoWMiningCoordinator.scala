@@ -102,8 +102,10 @@ object PoWMiningCoordinator:
   /** A round ended with no template to seal (B-626): the next turn is asked for after the retry delay. */
   final private case class RoundFoundNoTemplate(why: String) extends CoordinatorProtocol
 
-  /** A round failed (B-428): the next turn is asked for after the error backoff. */
-  final private case class RoundFailed(why: String) extends CoordinatorProtocol
+  /** A round failed (B-428): the next turn is asked for after the error backoff. `cause`: the throwable the round's
+    * future failed with, if it did, logged with its stack trace.
+    */
+  final private case class RoundFailed(why: String, cause: Option[Throwable]) extends CoordinatorProtocol
 
   /** The key of the timer that asks for a turn again, while the miner cannot mine or after a failed round (B-428): one
     * at a time.
@@ -204,7 +206,8 @@ class PoWMiningCoordinator private (
   private var roundInFlight: Boolean = false
 
   // Rounds that failed in a row (B-428): the wait before the next one grows with it. A round that ends any other way
-  // (a block found, a search that found none, no template) and a stop set it back to 0.
+  // (a block found, a search that found none, no template), a wait while the miner cannot mine, a start and a stop set
+  // it back to 0.
   private var failuresInARow: Int = 0
 
   override def onMessage(msg: CoordinatorProtocol): Behavior[CoordinatorProtocol] = msg match
@@ -249,15 +252,17 @@ class PoWMiningCoordinator private (
 
       case RoundFoundNoTemplate(why) =>
         roundInFlight = false
-        failuresInARow = 0
-        waitForTurn(why)
+        waitForTurn(why) // sets the failures in a row back to 0
         Behaviors.same
 
-      case RoundFailed(why) =>
+      case RoundFailed(why, cause) =>
         roundInFlight = false
         failuresInARow += 1
         val delay = PoWMiningCoordinator.errorRetryDelay(failuresInARow, errorRetryDelayBase, maxErrorRetryDelay)
-        log.warn("Mining round failed ({} in a row): {}. Next round in {}", failuresInARow, why, delay)
+        cause match
+          case Some(ex) =>
+            log.warn("Mining round failed ({} in a row): {}. Next round in {}", failuresInARow, why, delay, ex)
+          case None => log.warn("Mining round failed ({} in a row): {}. Next round in {}", failuresInARow, why, delay)
         timers.startSingleTimer(NotReadyRetryKey, MineNext, delay)
         Behaviors.same
 
@@ -297,22 +302,33 @@ class PoWMiningCoordinator private (
       case SetMiningMode(mode) =>
         log.info("Received message {}", SetMiningMode(mode))
         switchMiningMode(mode)
-      case RoundDone | RoundFoundNoTemplate(_) | RoundFailed(_) =>
+      case RoundDone | RoundFoundNoTemplate(_) | RoundFailed(_, _) =>
         // the round that ran across the stop has ended; a start from here begins one at once
         roundInFlight = false
         Behaviors.same
       case _ => Behaviors.same
     })
 
+  /** On-demand mining (tests only): nothing is mined by itself. A round that ran across the switch from recurrent
+    * mining still ends here, and a turn or a sync status asked for before it may still come: they were a MatchError,
+    * which stopped the coordinator (forge, B-428).
+    */
   private def handleMiningOnDemand(): Behavior[CoordinatorProtocol] =
-    recordStoppedOnPostStop(Behaviors.receiveMessage[CoordinatorProtocol] { case SetMiningMode(mode) =>
-      log.info("Received message {}", SetMiningMode(mode))
-      switchMiningMode(mode)
+    recordStoppedOnPostStop(Behaviors.receiveMessage[CoordinatorProtocol] {
+      case SetMiningMode(mode) =>
+        log.info("Received message {}", SetMiningMode(mode))
+        switchMiningMode(mode)
+      case RoundDone | RoundFoundNoTemplate(_) | RoundFailed(_, _) =>
+        // the round that ran across the switch has ended; a switch back to recurrent mining begins one at once
+        roundInFlight = false
+        Behaviors.same
+      case MineNext | SyncStatusReply(_) => Behaviors.same // asked for before the switch
     })
 
   private def switchMiningMode(mode: MiningMode): Behavior[CoordinatorProtocol] = mode match
     case RecurrentMining =>
       recordRunning(true)
+      failuresInARow = 0 // a start, or a start again, is not one more failure in a row (forge, B-428)
       context.self ! MineNext
       handleMiningRecurrent()
     case OnDemandMining =>
@@ -343,6 +359,8 @@ class PoWMiningCoordinator private (
         mineWithEthash(block)
 
   private def waitForTurn(why: String): Unit =
+    // the miner cannot mine now: whatever failed before is not in a row with what fails once it can (forge, B-428)
+    failuresInARow = 0
     if !waitingFor.contains(why) then
       log.info("Mining waits: {}. Asked again every {}", why, notReadyRetryDelay)
       waitingFor = Some(why)
@@ -363,8 +381,8 @@ class PoWMiningCoordinator private (
       .processMining(bestBlock)
       .onComplete {
         case Success(NoTemplate(why))   => context.self ! RoundFoundNoTemplate(why)
-        case Success(MiningFailed(why)) => context.self ! RoundFailed(why)
-        // B-428: a round whose future failed is a failed round too, not one that found no nonce
-        case Failure(ex) => context.self ! RoundFailed(s"the round failed: $ex")
+        case Success(MiningFailed(why)) => context.self ! RoundFailed(why, None)
+        // B-428: a round whose future failed is a failed round too, not one that found no nonce; logged with its trace
+        case Failure(ex) => context.self ! RoundFailed("the round's future failed", Some(ex))
         case Success(_)  => context.self ! RoundDone
       }(using context.executionContext)
