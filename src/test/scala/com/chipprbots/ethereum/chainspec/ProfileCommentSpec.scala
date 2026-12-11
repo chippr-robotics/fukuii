@@ -64,9 +64,15 @@ class ProfileCommentSpec extends AnyFlatSpec with Matchers:
 
   private lazy val base: TypesafeConfig = ConfigFactory.parseResources("conf/base/fukuii.conf")
 
-  /** As the launcher loads it, without the `-D` layer: the profile over the base, resolved strictly. */
+  /** As the launcher loads it, without the `-D` layer: the profile over the base, resolved strictly. The one system
+    * property the base reads, `user.home`, is supplied alone, so the test JVM's other properties do not leak in.
+    */
   private def fukuii(profile: String): TypesafeConfig =
-    own(profile).withFallback(base).resolve().getConfig("fukuii")
+    own(profile)
+      .withFallback(base)
+      .withFallback(ConfigFactory.parseMap(java.util.Map.of("user.home", System.getProperty("user.home"))))
+      .resolve()
+      .getConfig("fukuii")
 
   "every shipped profile" should "leave mining.protocol to the chain" taggedAs UnitTest in {
     AllProfiles.filterNot(ProtocolAllowed).foreach { p =>
