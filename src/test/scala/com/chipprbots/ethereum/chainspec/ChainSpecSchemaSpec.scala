@@ -70,7 +70,8 @@ class ChainSpecSchemaSpec extends AnyFlatSpec with Matchers:
   it should "know the ETC fork keys of spec 032 and none of the retired ones" taggedAs UnitTest in {
     EtcForkSchedule.ForkKeys.foreach { fork =>
       ChainSpecSchema.isKnown(s"$fork-block-number") shouldBe true
-      ChainSpecSchema.isKnown(s"$fork-timestamp") shouldBe true
+      // Elysium activates by block number only; its loader refuses a timestamp, so the schema must not offer one.
+      ChainSpecSchema.isKnown(s"$fork-timestamp") shouldBe (fork != EtcForkSchedule.ElysiumKey)
     }
     ChainSpecSchema.RetiredKeys.keys.foreach(k => withClue(s"$k: ")(ChainSpecSchema.isKnown(k) shouldBe false))
     EtcForkSchedule.RetiredForkKeys.foreach { (old, _) =>
