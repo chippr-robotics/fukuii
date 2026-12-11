@@ -94,7 +94,10 @@ private[peergroup] object DynamicTLSPeerGroupInternals:
     )
 
   extension (channel: io.netty.channel.Channel)
-    def sendMessage[M](m: M)(implicit codec: Codec[M]): IO[Unit] =
+    /** Encodes `m` and writes it to the netty channel. Not named `sendMessage` (B-087): DynamicTlsChannel's own
+      * `sendMessage` shadowed it inside that class.
+      */
+    def writeMessage[M](m: M)(using codec: Codec[M]): IO[Unit] =
       for
         enc <- IO.fromTry(codec.encode(m).toTry)
         _ <- toTask(channel.writeAndFlush(Unpooled.wrappedBuffer(enc.toByteBuffer)))
@@ -371,7 +374,7 @@ private[peergroup] object DynamicTLSPeerGroupInternals:
 
     override def sendMessage(message: M): IO[Unit] =
       logger.debug("Sending message to peer {} via {}", nettyChannel.localAddress(), channelType)
-      nettyChannel.sendMessage(message)(using codec).handleErrorWith { case e: IOException =>
+      nettyChannel.writeMessage(message).handleErrorWith { case e: IOException =>
         logger.debug("Sending message to {} failed due to {}", message, e)
         IO.raiseError(new ChannelBrokenException[PeerInfo](to, e))
       }
