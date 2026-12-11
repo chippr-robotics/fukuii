@@ -167,7 +167,7 @@ Collateral to know about:
 
 Manual control: `admin_stratumBan` with `[key, durationSeconds, reason?]`, where `key` is `ip:<address>` or
 `login:<address>`, and `admin_stratumUnban` with `[key]`. Bans last until they end or the node restarts. `pool_bans`
-lists them.
+lists them. `admin_stratumKick` closes one session (see Farm failover and drain).
 
 ## Things miners and operators trip over
 
@@ -216,28 +216,36 @@ Numbers to watch:
 | Pool hashrate | `rate(app_stratum_share_difficulty_total[5m])` | near your miners' real rate (noisy at low share rates) |
 | Event outbox | `app_stratum_events_dropped_total`, `_commit_failures_total`, `_gap_total` | not moving |
 
-A found block's status (canonical, uncle, orphaned) is read from `pool_foundBlocks` and the Mining view. It is not
-exported as a metric.
+Found blocks still being followed are counted by status (pending, canonical, uncle, orphaned) in
+`app_stratum_found_block_status`; a block leaves it when it settles. History is in `pool_foundBlocks` and the Mining view.
 
 ## Farm failover and drain
 
 Run two nodes, each with its own stratum listener, and list both in the miners' pool settings, the closer one first.
 The miners fall to the second when the first stops answering.
 
-For a planned restart of the primary, drain it first so no miner is cut mid-job:
+For a planned restart of the primary, drain it first so no new miner connects to a node that is about to stop:
 
 1. Confirm the secondary is up, synced and has its listener bound (`app_stratum_listener_up` is 1), and that your
    miners list it.
-2. Drain the primary from the terminal dashboard's Ops view: `stratum drain` stops accepting new connections and lets
-   current sessions finish their jobs. `stratum resume` reverses it. Miners reconnecting to a draining node are
-   refused and move to their next pool.
-3. Watch the primary's `app_stratum_sessions` fall to 0 and the secondary's rise to the farm's size.
-4. Restart or upgrade the primary. On start, check its listener is up and its head matches the secondary's.
-5. Let miners come back (or switch them back), then confirm the shares per second are what they were.
+2. Drain the primary: `admin_stratumDrain` over RPC (the `admin` namespace), or `stratum drain` in the terminal
+   dashboard's Ops view. A drained node refuses new connections, counted as
+   `app_stratum_connections_total{outcome="refused_drain"}`, and `pool_status` reports `draining: true`. Sessions
+   already open stay open and keep working, so drain alone moves no one. Miners that reconnect are refused and fall to
+   their next pool.
+3. Let the open sessions leave: they end when the miner reconnects elsewhere, or close one with `admin_stratumKick
+   [sessionId]` (Ops: `stratum kick <session>`). A kicked session's `session.closed` event carries `reason: "abuse"`:
+   events v1 has no separate operator reason (it is planned for v2), so a consumer cannot tell a kick from an abuse
+   close.
+4. Watch the primary's `app_stratum_sessions` fall to 0 and the secondary's rise to the farm's size.
+5. Restart or upgrade the primary. Drain is held in memory and does not survive a restart: the node comes back
+   accepting connections. If you want it to stay out, drain it again, or keep miners pointed away.
+6. Undo with `admin_stratumResume` (Ops: `stratum resume`) if you drained and are not restarting. Then check
+   `app_stratum_listener_up` is 1 and the head matches the secondary's, and confirm shares per second are what they
+   were.
 
-`stratum drain` is one of the Ops actions of the terminal dashboard's Mining work (spec 031 slice S8). A build without it
-has no drain: take the node out by removing its listener from the configuration and restarting, which closes every
-session at once, so do it only when the secondary is carrying the farm.
+Builds before spec 031 S8b (before 0.14.16) have no drain or kick: take the node out by removing its listener from the
+configuration and restarting, which closes every session at once.
 
 Both nodes find blocks on the same chain, and one block per parent is handed to import on each node; the two nodes
 do not coordinate, so a block found on one is a normal import to the other.
