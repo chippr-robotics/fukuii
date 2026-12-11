@@ -33,8 +33,9 @@ rules (`BlockRewardCalculator`) exist in the node and must not be copied.
 - shares are verified on a dedicated thread budget, and a verified block goes to import in the same process;
 - the abuse policy, per-worker statistics and the TLS listener (spec 030) are the node's own.
 
-A stratum proxy in front of the node would add a hop to every job and a second copy of the template, and Phase 0 of the
-spec measured what the polling path costs.
+A stratum proxy in front of the node would add a hop to every job and a second copy of the template. Phase 0 of the
+spec measured the polling path a proxy needs (P0-5 in `specs/031-mining-pool-service/phase0-report.md`): 50
+`eth_getWork` calls per second cost the node 2.9 ms of CPU per call, p99 5.5 ms, with the shared template.
 
 ### The node writes facts; it does not pay
 
