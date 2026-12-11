@@ -37,7 +37,7 @@ class ENRCodecsSpec extends AnyFlatSpec with Matchers:
 
   behavior.of("RLPCodecs with ENR")
 
-  // https://github.com/ethereum/devp2p/blob/master/enr.md#test-vectors
+  // https://github.com/ethereum/network-specs/blob/master/discovery/enr.md#test-vectors
   val nodeId: Hash.Tagged = Hash(hex"a448f24c6d18e575453db13171562b71999873db5b286df957af199ec94617f7".toBitVector)
   val privateKey: PrivateKey.Tagged = PrivateKey(
     hex"b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291".toBitVector
@@ -60,7 +60,7 @@ class ENRCodecsSpec extends AnyFlatSpec with Matchers:
   )
 
   it should "encode the test ENR RLP to the expected bytes" taggedAs (UnitTest, NetworkTest) in {
-    // https://github.com/ethereum/devp2p/blob/master/enr.md#text-encoding
+    // https://github.com/ethereum/network-specs/blob/master/discovery/enr.md#text-encoding
     val enrBytes = ByteVector.fromBase64(enrString.stripPrefix("enr:"), scodec.bits.Bases.Alphabets.Base64Url).get
     // Check that the RLP really serializes to that string representation.
     ByteVector(rlp.encode(enrRLP)) shouldBe enrBytes

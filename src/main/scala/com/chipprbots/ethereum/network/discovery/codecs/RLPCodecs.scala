@@ -28,7 +28,7 @@ import com.chipprbots.ethereum.rlp.RLPImplicits.given
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
 
-/** RLP codecs based on https://github.com/ethereum/devp2p/blob/master/discv4.md */
+/** RLP codecs based on https://github.com/ethereum/network-specs/blob/master/discovery/discv4/discv4.md */
 object RLPCodecs extends ContentCodecs with PayloadCodecs:
   given codecFromRLPCodec[T: RLPCodec]: Codec[T] =
     Codec[T](
@@ -95,7 +95,7 @@ trait ContentCodecs:
       }
     )
 
-  // https://github.com/ethereum/devp2p/blob/master/enr.md#rlp-encoding
+  // https://github.com/ethereum/network-specs/blob/master/discovery/enr.md#rlp-encoding
   // content = [seq, k, v, ...]
   implicit val enrContentRLPCodec: RLPCodec[EthereumNodeRecord.Content] =
     // Differentiating by predefined keys is a workaround for the situation that

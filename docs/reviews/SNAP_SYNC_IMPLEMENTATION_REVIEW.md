@@ -524,7 +524,7 @@ val storageTrie = storageTrieCache.getOrElseUpdate(
 
 ### 6.1 SNAP/1 Specification Compliance
 
-**Reference:** https://github.com/ethereum/devp2p/blob/master/caps/snap.md
+**Reference:** https://github.com/ethereum/network-specs/blob/master/execution/snap.md
 
 ✅ **FULL COMPLIANCE** - All 8 SNAP/1 messages correctly implemented
 

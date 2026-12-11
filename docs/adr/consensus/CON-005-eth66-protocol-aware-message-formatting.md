@@ -374,8 +374,8 @@ implicit def eth62ToEth66(msg: ETH62.GetBlockHeaders): ETH66.GetBlockHeaders = ?
 ## References
 
 ### Specifications
-1. [Ethereum Wire Protocol (ETH)](https://github.com/ethereum/devp2p/blob/master/caps/eth.md)
-2. [ETH/66 Change Log](https://github.com/ethereum/devp2p/blob/master/caps/eth.md#change-log)
+1. [Ethereum Wire Protocol (ETH)](https://github.com/ethereum/network-specs/blob/master/execution/eth.md)
+2. [ETH/66 Change Log](https://github.com/ethereum/network-specs/blob/master/execution/eth.md#change-log)
 3. [Ethereum Execution Specs](https://github.com/ethereum/execution-specs)
 
 ### Implementation References

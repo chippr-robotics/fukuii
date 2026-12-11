@@ -16,7 +16,7 @@ import com.chipprbots.ethereum.utils.ByteUtils
   * The SNAP protocol is a dependent satellite protocol of ETH that enables efficient state synchronization by
   * downloading account and storage ranges without intermediate Merkle trie nodes.
   *
-  * See: https://github.com/ethereum/devp2p/blob/master/caps/snap.md
+  * See: https://github.com/ethereum/network-specs/blob/master/execution/snap.md
   *
   * Message codes: SNAP defines relative codes 0x00-0x07 per the spec. On the wire, each capability occupies a
   * contiguous block allocated by Hello capability order. For ETH+SNAP peers, SNAP starts right after ETH's code range.

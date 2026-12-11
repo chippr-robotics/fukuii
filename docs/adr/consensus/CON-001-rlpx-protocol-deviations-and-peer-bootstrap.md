@@ -25,7 +25,7 @@ Through systematic debugging and packet-level analysis, we discovered FOUR disti
 
 **Deviation 1: Wire Protocol Message Compression**
 - **Observed**: CoreGeth clients compressing Wire Protocol messages (Hello, Disconnect, Ping, Pong - codes 0x00-0x03)
-- **Specification**: Per [RLPx v5 specification](https://github.com/ethereum/devp2p/blob/master/rlpx.md#framing), wire protocol messages (0x00-0x03) MUST NEVER be compressed regardless of p2pVersion
+- **Specification**: Per [RLPx v5 specification](https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md#framing), wire protocol messages (0x00-0x03) MUST NEVER be compressed regardless of p2pVersion
 - **Impact**: Snappy decompression failing on received wire protocol frames
 
 **Deviation 2: Uncompressed Capability Messages**
@@ -289,9 +289,9 @@ grep -E "Handshaked" /tmp/fukuii_test.log
 ## References
 
 ### Specifications
-1. [RLPx Protocol v5](https://github.com/ethereum/devp2p/blob/master/rlpx.md)
-2. [Ethereum devp2p Specifications](https://github.com/ethereum/devp2p)
-3. [Ethereum Wire Protocol (ETH)](https://github.com/ethereum/devp2p/blob/master/caps/eth.md)
+1. [RLPx Protocol v5](https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md)
+2. [Ethereum devp2p Specifications](https://github.com/ethereum/network-specs)
+3. [Ethereum Wire Protocol (ETH)](https://github.com/ethereum/network-specs/blob/master/execution/eth.md)
 4. [Snappy Compression Format](https://github.com/google/snappy/blob/main/format_description.txt)
 
 ### Implementation References

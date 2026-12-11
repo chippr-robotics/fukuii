@@ -361,7 +361,7 @@ try {
 
 ## References
 
-- [SNAP Protocol Specification](https://github.com/ethereum/devp2p/blob/master/caps/snap.md)
+- [SNAP Protocol Specification](https://github.com/ethereum/network-specs/blob/master/execution/snap.md)
 - [EIP-170: Contract Code Size Limit](https://eips.ethereum.org/EIPS/eip-170)
 - Core-Geth SNAP Implementation: `eth/protocols/snap/sync.go`
 
