@@ -11,9 +11,13 @@ previous version for one release (FR-024). A contract fixture test in R1 pins th
 
 - `seq` and `chainId` are decimal strings, because uint64 values exceed JSON number precision. `ts` is ms since
   epoch, as a number.
-- `(nodeId, seq)` is the idempotency key. `seq` is strictly increasing per node and never reused across restarts. It is
-  not guaranteed contiguous: a consumer resumes from the last seq it recorded + 1 and takes the next one served, never
-  waiting for a seq that may not exist.
+- `nodeId` is the node's P2P id, lowercase hex with no `0x` prefix.
+- `(nodeId, seq)` is the idempotency key. `seq` is strictly increasing per node and never reused across restarts. Within
+  one node's store, seqs are contiguous: the outbox gives each event committed the next seq, and nothing skips one. A
+  store restarted from empty (moved aside) starts again from 1 under the same `nodeId`, so a consumer that sees `seq`
+  go down for a `nodeId` must treat it as a new log. A gap a consumer can see is a prune (`-32050 gap`), never a hole.
+- A page from `pool_events` that would skip a seq, or come back empty below the head, is the store's fault and is
+  answered `-32603`, never served.
 - Across nodes there is no total order. Consumers order by `(body.height, ts)` where a cross-node order is needed.
 
 ## Bodies
@@ -28,6 +32,7 @@ Difficulties and wei are decimal strings. Addresses and hashes are `0x`-lowercas
 | `share.rejected` | `sessionId, login, worker, jobId?, height?, reason ("stale"\|"duplicate"\|"low-difficulty"\|"invalid"\|"malformed"\|"busy")` (`jobId` and `height` absent where the submit names no job the session keeps) |
 | `block.found` | `blockHash, height, sealHash, nonce, mixHash, coinbase, sessionId, login, worker` |
 | `block.status` | `blockHash, height, status ("canonical"\|"uncle"\|"orphaned"), depth, includedIn?` (`includedIn` = the nephew's hash when `uncle`) |
+| `events.dropped` | `count, fromTs, toTs` (numbers: how many share and session events were refused, and the `ts` range they were made in) |
 
 `remoteAddr` is present only when `stratum.events.include-remote-addr = true` (FR-027).
 
@@ -40,18 +45,27 @@ Served on the `pool` namespace (`contracts/pool-rpc.md`).
 - `pool_events(fromSeq: string, limit?: number ≤ 1000, default 100)` → `{ "events": [...], "nextSeq": "<string>", "oldestSeq": "<string>" }`.
   - `fromSeq` is inclusive.
   - If `fromSeq < oldestSeq`: error `-32050 gap` with `data: { oldestSeq }`.
+  - `fromSeq` is a decimal string within 0 and 9223372036854775807; a JSON number, or a larger value, is `-32602`. So is
+    a `limit` below 1 or above 1000.
 - `pool_subscribe("events", { fromSeq? })` over WebSocket streams the same envelopes.
-  - With `fromSeq`, the server replays and then switches to live, with no gap and no duplicate at the switch.
-  - Without `fromSeq`, it streams live only.
-  - A consumer that falls behind the server's send buffer is disconnected with `-32051 lagging`, and resumes with
-    `pool_events`.
+  - With `fromSeq`, the server replays and then switches to live, with no gap and no duplicate at the switch. A reader
+    that falls behind while it is still catching up reads the store again from where it is; it is never told lagging
+    before it is live.
+  - Without `fromSeq`, it streams live only, from about the subscribe point: an event committed as the subscription
+    starts may or may not be sent. Dedupe by `(nodeId, seq)`.
+  - A live consumer that falls behind the server's send buffer (`stratum.events.subscription-buffer`, 4096 events by
+    default) is disconnected with `-32051 lagging`, and resumes with `pool_events`.
+  - A connection holds at most 8 pool subscriptions; one more is answered `-32005 limit exceeded`, with no
+    subscription.
+  - Match the replies to requests by `id`. Drop a notification for a subscription id the consumer does not hold (one
+    may arrive after `pool_unsubscribe` is sent).
   - The reply is the subscription id (`"0x1"`); each event is then a notification, the envelope as `result`:
     `{"jsonrpc":"2.0","method":"pool_subscription","params":{"subscription":"0x1","result":{ envelope }}}`. An error
     that ends the stream is a notification with `error` in place of `result`:
     - `-32051 lagging`, `data: { nextSeq }`: the events before it were all sent; the connection then closes. Resume
       from the last seq recorded + 1 (`nextSeq` is the first not sent).
     - `-32050 gap`, `data: { oldestSeq }`: a prune overtook a replay; the connection stays open.
-    - `-32052`: the node is stopping.
+    - `-32052`, `data: { reason: "stopping" }`: the node is stopping.
   - A `fromSeq` below `oldestSeq` is answered `-32050 gap` at once, with no subscription.
   - `pool_unsubscribe(id)` answers `true`, or `false` for an id the connection does not hold.
 
@@ -60,3 +74,10 @@ Served on the `pool` namespace (`contracts/pool-rpc.md`).
 - `block.found` and `block.status` are committed before they are published.
 - Other events are group-committed (≤ 50 ms). An event is never served before it is committed, so a crash never
   creates a gap a consumer has seen (R-11).
+- `share.*` and `session.*` events are at most once under overload: past `max-pending` events waiting for their commit
+  (100,000), a new one is refused, not queued. The refused ones are counted, and the next commit carries an
+  `events.dropped` with how many and when, under its own seq; `pool_status`' `outbox.dropped` is the total since the
+  node started. A consumer that credits shares must treat an `events.dropped` as shares it cannot see.
+- `block.found` and `block.status` are never refused or dropped.
+- A node killed between a block's import and its `block.found` commit loses that event; a restart does not yet
+  reconcile it from the chain (B-806).
