@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-30
 
-**Status**: Planned (2026-11-03). Clarified 2026-10-31; plan, data model, contracts, quickstart and 84 tasks written; cross-spec analysis `analysis-2026-10-31.md` applied. Re-based on 0.14.20 on 2026-12-11 (B-811, plan.md § "Amendment 2026-12-11"): the spec 020 and 022 gates are cleared, spec 024's datadir record replaces `fleet.chainKey`, and Phase B may start; the release placement of S1 (runtime retirement, breaking) is the user's decision.
+**Status**: Planned (2026-11-03). Clarified 2026-10-31; plan, data model, contracts, quickstart and 84 tasks written; cross-spec analysis `analysis-2026-10-31.md` applied. Re-based on 0.14.20 on 2026-12-11 (B-811, plan.md § "Amendment 2026-12-11"): the spec 020 and 022 gates are cleared, spec 024's datadir record replaces `fleet.chainKey`, and Phase B may start, S1 (runtime retirement) first, in 0.14.x (user, 2026-12-11: the multi-instance mode has no users).
 
 **Input**: User direction, 2026-10-30: "the eventual goal will be to have a scalable fukuii 'cluster' running that is
 capable of syncing and managing multiple EVM networks", feeding a larger pipeline for **analytics and transactional

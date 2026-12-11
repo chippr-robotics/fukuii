@@ -76,18 +76,12 @@ SC-001 grep also matches "fukuii runtime", "Bug 29" and "multi-network". Full ro
 
 **Release placement (replaces §Sequencing's version column)**
 
-S1 is a breaking removal: `fukuii runtime` and `conf/multi-instance.conf` stop working, and an operator using them
-must move to one process per chain. Spec 024's breaking removal (B-801, `registry.enabled`) is held for 0.15.0 for
-the same reason. Recommended order, pending the user's decision:
-
-1. **0.14.x, additive**: S2 without the datadir default change (`Role`, `--chain`/`--role`, `fleet.role`; every
-   existing invocation is `--role ingest`), S4 (admin `/health`, `/ready`), S3 (role gating; `ingest` unchanged), S5.
-2. **0.15.0, breaking**: S1 (runtime retirement) and D-4's role-path datadir default, together with B-801, one
-   upgrade note for all three.
-3. Phase C (S6–S8) after an image with S2–S5; S9 when 018 R1 lands.
-
-The S1-first order of tasks.md Phase 3 still works if the user prefers to ship S1 in 0.14.x; nothing in S2–S5 needs
-S1 except T031 (dropping `instanceId`), which then moves into S1.
+S1 removes `fukuii runtime` and `conf/multi-instance.conf`, which is a breaking change for anyone who runs them. **The
+user decided on 2026-12-11 that S1 ships now, in 0.14.x: the multi-instance mode has no users.** Nothing waits for
+0.15.0. B-801 (`registry.enabled`) is a separate decision and stays at 0.15.0. The order is that of tasks.md
+Phase 3: S1, S2 (with D-4's role-path datadir default; Docker images are unaffected because `FUKUII_DATADIR` is an
+explicit datadir, and an existing `ingest` store is adopted), S3, S4, S5; Phase C (S6–S8) after an image with S2–S5;
+S9 when 018 R1 lands. S1 still ships the rewritten `ops/barad-dur/multi-etc-mordor` compose and its upgrade note.
 
 ## Summary
 

@@ -10,8 +10,8 @@ description: "Task list for spec 023 fleet topology"
 
 **Re-based 2026-12-11 (B-811)**: plan.md § "Amendment 2026-12-11" overrides this file where they disagree, and
 [citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md) §B gives every task's current line numbers. T001 is
-closed (spec 020 is past PR 5), T043 is superseded by spec 024's datadir record, and the release placement of S1 is
-the user's decision.
+closed (spec 020 is past PR 5), T043 is superseded by spec 024's datadir record, and S1 ships in 0.14.x (user, 2026-12-11: the
+multi-instance mode has no users).
 
 **Prerequisites**: plan.md §Sequencing — Phase B tasks (T005–T018, T028–T052, T062–T075) open only after spec 022's
 release gates and in the spec 020 PR 5 window rules; Phase C (T019–T027, T057–T061, T076–T080) needs an image built
