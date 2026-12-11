@@ -43,7 +43,9 @@ import com.chipprbots.ethereum.network.PeerActor
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerTelemetry
 import com.chipprbots.ethereum.network.p2p.messages.Capability
+import com.chipprbots.ethereum.stratum.PerLoginMetrics
 import com.chipprbots.ethereum.stratum.StratumMetrics
+import com.chipprbots.ethereum.stratum.SubmitOutcome
 import com.chipprbots.ethereum.tls.HandshakeFailureReason
 import com.chipprbots.ethereum.tls.ListenerId
 import com.chipprbots.ethereum.tls.TlsHandshakeMetrics
@@ -156,6 +158,9 @@ object ExposedMetricNames:
     val _ = TlsReloadMetrics.failures(Probe)
     TlsReloadMetrics.certificate(Probe, "server", java.time.Instant.EPOCH)
     StratumMetrics.listenerUp(Probe, up = false)
+    // the share counters are made per (outcome, dialect), and the per-login series only when `metrics.per-login` is on
+    StratumMetrics.share(SubmitOutcome.Share, "ethproxy", BigInt(1))
+    new PerLoginMetrics(enabled = true, maxLogins = 1).judged(Probe, SubmitOutcome.Share, BigInt(1))
     withPeer(PeerTelemetry.registerPeer)
     withRocksDb(RocksDbCacheMetrics.register)
 

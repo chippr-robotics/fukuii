@@ -152,6 +152,7 @@ nav:
     - Disk Management: runbooks/disk-management.md
     - Backup & Restore: runbooks/backup-restore.md
     - TLS Operations: runbooks/tls-operations.md
+    - Stratum: runbooks/stratum.md
     - Troubleshooting: runbooks/known-issues.md
   
   - For Operators/SRE:
@@ -242,6 +243,7 @@ nav:
         - Logging Levels: adr/operations/OPS-002-logging-level-categorization.md
         - TUI Operator Actions: adr/operations/OPS-004-tui-operator-actions.md
         - Zero-Trust Listeners: adr/operations/OPS-005-zero-trust-listeners.md
+        - Stratum in the Node: adr/operations/OPS-006-stratum-in-node-rewards-out.md
       - Protocols:
         - SNAP Protocol Infra: adr/protocols/ADR-SNAP-001-protocol-infrastructure.md
         - SNAP Integration: adr/protocols/ADR-SNAP-002-integration-architecture.md

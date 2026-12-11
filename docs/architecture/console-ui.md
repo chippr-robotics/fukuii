@@ -266,6 +266,33 @@ New series, read by the panel and exported on `/metrics` beside the ones that we
 `app_engine_auth_failures_total` (counters since B-200, as are the other Engine API counts), and `app_pow_dag_epoch` (`-1` before the first build), `app_pow_dag_phase` (0 not yet known,
 1 loading, 2 generating), `app_pow_dag_progress` and `app_pow_dag_loaded`. None of them has a tag.
 
+### Mining view (stratum)
+
+Key `0`, ETC and Mordor only; its design is `specs/031-mining-pool-service/contracts/observability.md` and the operator's
+side is the [Stratum runbook](../runbooks/stratum.md). Each panel is read in-process, as the other views are, and the same metrics feed the Grafana dashboard
+`fukuii-stratum`.
+
+| Panel | Contents | Tier |
+|---|---|---|
+| Listeners | Each listener: address, TLS or plaintext (and the `allow-plaintext-public` warning), dialects, connections against the limit | S |
+| Job | Current job height, age, clean flag; head-to-notify p50 and p99 over 10 minutes; template build p99 by kind; solo coinbases used and the cap | S |
+| Shares | The last 10 minutes: accepted, stale, duplicate, low-difficulty, invalid, malformed and busy a minute as a chart, and the pool hashrate from the sum of accepted difficulty | S |
+| Verification | Mode, threads, queue depth against its capacity, p99 verify time | M |
+| Workers | Top workers by hashrate estimate: login (shortened), worker, sessions, hashrate, accepted, stale and invalid, difficulty, last share age. `Up`/`Down` select, `Enter` opens the worker detail | S (5 rows), M (12), L (all that fit) |
+| Found blocks | Newest first: height, hash (short), finder, status, depth. Opening one in the explorer is not built: `Enter` on the view opens the selected worker | M |
+| Abuse | Bans by kind with expiry, the last abuse actions | M |
+| Event outbox | Next and oldest seq, retention used, commit p99, subscribers, gaps refused | L |
+
+The **worker detail** overlay shows the worker's sessions (dialect, remote address, connected for, difficulty), its
+share chart for the last 10 minutes and its found blocks; `a` types a ban of its login. The Overview's mining panel gains one stratum row: sessions,
+pool hashrate, shares a minute, stale share and the last found block. The view has a golden frame at each tier in both
+glyph sets.
+
+The alerts are listed in `contracts/observability.md`: a listener not bound while stratum is enabled, head-to-notify
+p99 above `stratum-job-latency-warn` (1 s), stale plus invalid above `stratum-bad-share-warn` (10 %, with at least 100
+shares in ten minutes), any busy refusal in the last minute, a found block that turned orphaned, and an event
+subscriber dropped as lagging or a gap read.
+
 ### Log tail and Recent strips
 
 The Logs view and the Recent strips read an appender of the TUI's own, `TUI-LOG-RING`, on the root logger: a
