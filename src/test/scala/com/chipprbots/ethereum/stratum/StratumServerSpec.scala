@@ -1014,3 +1014,30 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.closed()
     c.events.all shouldBe empty
   }
+
+  it should "name, in block.found, the job of the submit that sealed the block, of two pipelined (forge W1)" taggedAs UnitTest in {
+    Seq(1, 2).foreach { winner =>
+      val first = job(login, counter = 1L, clean = true)
+      val second = job(login, counter = 2L, clean = false, extra = 1)
+      val sealedBy = if winner == 1 then first else second
+      // the answers come back out of order: the second submit's first
+      val answers = Map(first.id -> Promise[Judgement](), second.id -> Promise[Judgement]())
+      val c = new Connection(judge = Some((j, _, _, _, _) => answers(j.id).future))
+      val watcher = c.loginWith(first)
+      c.next()
+      watcher ! JobManager.JobIssued(second)
+      c.next()
+      def submit(id: Int, j: Job): Unit =
+        c.send(s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(j.sealHash)}","${hex(
+            MixDigest
+          )}"]}""")
+      submit(5, first)
+      submit(6, second)
+      def outcome(j: Job) =
+        if j eq sealedBy then Judgement(SubmitOutcome.Block, Some(SealedHeader)) else Judgement(SubmitOutcome.Share)
+      answers(second.id).success(outcome(second))
+      answers(first.id).success(outcome(first))
+      c.next(); c.next()
+      c.events.all.filter(_.startsWith("found")) shouldBe Vector(s"found ${sealedBy.id.hex} ${SealedHeader.number.value}")
+    }
+  }

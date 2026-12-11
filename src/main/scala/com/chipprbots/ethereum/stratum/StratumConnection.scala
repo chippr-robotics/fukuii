@@ -193,14 +193,14 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       private var eventLogin: Option[Login] = None
       private var opened: Boolean = false
       // the job of the submit waiting for its judgement, for its block.found
-      private var submittedJob: Option[Job] = None
 
       // every logged text is sanitized: lines, worker names, close reasons and exception messages may carry the client's
       // control characters (a forged log line, a terminal escape)
       private def debug(message: => String): Unit =
         if log.isDebugEnabled then log.debug(s"stratum $id: ${StratumConnection.sanitize(message)}")
 
-      private val submitted = getAsyncCallback[(JValue, Try[Judgement])] { case (requestId, result) =>
+      // the job travels with its own submit's answer: block.found names the job that was sealed, whatever else is sent
+      private val submitted = getAsyncCallback[(JValue, Job, Try[Judgement])] { case (requestId, sealedJob, result) =>
         // no stack trace: a miner's submits reach this, and one line is enough to find the cause
         result.failed.foreach(e =>
           log.warn(
@@ -208,14 +208,11 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
               StratumConnection.sanitize(String.valueOf(e.getMessage).take(StratumConnection.LoggedLineChars))
           )
         )
-        val job = submittedJob
-        submittedJob = None
         perform(session.onSubmitted(requestId, result.toEither.map(_.outcome)))
         // after its share.accepted; the event is the stage's, never the validator's
         for
           judgement <- result.toOption
           header <- judgement.block
-          sealedJob <- job
           login <- eventLogin
         do deps.events.found(id, login, sealedJob, header)
       }
@@ -322,10 +319,9 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           case Session.Unwatch(_) => unwatch()
           case Session.AwaitLogin => scheduleOnce(LoginTimer, deps.loginWait)
           case Session.Submit(requestId, job, nonce, mix, difficulty) =>
-            submittedJob = Some(job)
             deps
               .submit(job, nonce, mix, difficulty, session.selectedDialect.getOrElse(Dialect.EthProxy))
-              .onComplete(result => submitted.invoke((requestId, result)))(using ExecutionContext.parasitic)
+              .onComplete(result => submitted.invoke((requestId, job, result)))(using ExecutionContext.parasitic)
           case Session.Judged(outcome) =>
             deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))
           case Session.Scored(outcome, difficulty, counted, job) =>
