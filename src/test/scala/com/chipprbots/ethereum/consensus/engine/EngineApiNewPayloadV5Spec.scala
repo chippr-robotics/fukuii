@@ -32,9 +32,9 @@ import com.chipprbots.ethereum.ledger.EestBlockchainReplay
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.utils.Config
 
 // scalastyle:off magic.number
 /** engine_newPayloadV5 (execution-apis amsterdam.md) and the ExecutionPayloadV4 codec.
@@ -57,7 +57,7 @@ class EngineApiNewPayloadV5Spec extends AnyWordSpec with Matchers:
   private val PragueTs = 9999999998L
   private val OsakaTs = 9999999999L
   private val AmsterdamTs = 10000000003L
-  private val testConfig = Config.blockchains.blockchainConfig
+  private val testConfig = EngineTestChain.config
   private val amsterdamConfig: BlockchainConfig =
     testConfig.copy(forkTimestamps = testConfig.forkTimestamps.copy(amsterdamTimestamp = Some(AmsterdamTs)))
 

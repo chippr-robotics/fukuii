@@ -46,8 +46,8 @@ wrong chain.
 8. **D-3: no storage-scheme derivation.** Spec 018 made the path scheme live on every network, so the registry neither
    derives nor reports `storage-scheme`, and `chains list` has no such column.
 9. **The registry is the default from slice 3.** `fukuii.blockchains.registry.enabled = false` keeps the legacy loader
-   for one release; then it is removed. The unit-test configuration uses that opt-out until its hybrid `test` chain is
-   split (B-793).
+   for one release; then it is removed (B-801, 0.15.0). The unit tests load through the registry too: their `test`
+   chain is proof-of-work only, and the Engine API specs add the ETH timestamp forks in code (B-793).
 
 ## Consequences
 

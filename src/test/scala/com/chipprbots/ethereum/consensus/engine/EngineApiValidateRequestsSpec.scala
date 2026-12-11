@@ -11,6 +11,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 
 // scalastyle:off magic.number
@@ -81,7 +82,7 @@ class EngineApiValidateRequestsSpec extends AnyWordSpec with Matchers:
 
     "return -32602 for an empty entry (0 bytes — no type prefix)" taggedAs UnitTest in {
       // "0x" decodes to an empty ByteString (length 0), which is < 2 bytes
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(newPayloadV4Request(List("0x"))).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-32602)
@@ -91,7 +92,7 @@ class EngineApiValidateRequestsSpec extends AnyWordSpec with Matchers:
 
     "return -32602 for duplicate type bytes (non-strictly-ascending order)" taggedAs UnitTest in {
       // 0x00aa and 0x00bb: both have type byte 0x00 → duplicate type, not strictly ascending
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(newPayloadV4Request(List("0x00aa", "0x00bb"))).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-32602)
@@ -101,7 +102,7 @@ class EngineApiValidateRequestsSpec extends AnyWordSpec with Matchers:
 
     "return -32602 for out-of-order type bytes (descending instead of ascending)" taggedAs UnitTest in {
       // type bytes 0x01 then 0x00 → out of order
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(newPayloadV4Request(List("0x01aa", "0x00bb"))).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-32602)
@@ -110,7 +111,7 @@ class EngineApiValidateRequestsSpec extends AnyWordSpec with Matchers:
 
     "pass through to service for correctly ascending type bytes" taggedAs UnitTest in {
       // type bytes 0x00, 0x01, 0x02 — strictly ascending with data bytes present
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(newPayloadV4Request(List("0x00aa", "0x01bb", "0x02cc"))).unsafeRunSync()
 
       // No RPC-level error — validateRequests passes, control reaches the stub service
@@ -119,7 +120,7 @@ class EngineApiValidateRequestsSpec extends AnyWordSpec with Matchers:
     }
 
     "pass through for empty executionRequests list (no entries to validate)" taggedAs UnitTest in {
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(newPayloadV4Request(Nil)).unsafeRunSync()
 
       response.error shouldBe None
@@ -162,7 +163,7 @@ class EngineApiValidateRequestsSpec extends AnyWordSpec with Matchers:
         ),
         Some(JInt(1))
       )
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(request).unsafeRunSync()
 
       // Must be the fork gate error (-38005), not the validateRequests error (-32602)

@@ -221,8 +221,7 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     // off by default: nothing to refuse, on any chain
     ConfigValidator.stratumErrors(fukuii(""), Some(NetworkType.ETH)) shouldBe Nil
     ConfigValidator.validate(on, Some(NetworkType.ETH)).exists(_.contains("stratum")) shouldBe true
-    // as the launcher calls it, before the chain config is read: the family comes from the chain registry (which the
-    // test config turns off, B-793, and whose test-chain entry it refuses; neither is the selected chain here)
+    // as the launcher calls it, before the chain config is read: the family comes from the chain registry
     def chain(network: String) = fukuii(
       s"fukuii.mining.stratum.enabled = true\nfukuii.blockchains.network = $network\nfukuii.blockchains.registry.enabled = true"
     )
