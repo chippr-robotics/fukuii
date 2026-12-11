@@ -428,8 +428,9 @@ class JsonRpcWsServer(
             case Some(s) =>
               s.next()(using blocking).map {
                 case Right(event) => Some((Some(s), notification(subId, "result" -> parse(event.json))))
+                // ended by pool_unsubscribe: the stream ends, with no error, after what it already sent
+                case Left(_) if streams.remove(subId) == null => None
                 case Left(error) =>
-                  streams.remove(subId)
                   val note = notification(subId, "error" -> JsonRpcWsServer.errorObject(PoolService.errorOf(error)))
                   // lagging: the connection closes once this, after every event before it, has gone out
                   if error.isInstanceOf[OutboxError.Lagging] then closing.add(note): Unit
@@ -439,22 +440,31 @@ class JsonRpcWsServer(
           .viaMat(KillSwitches.single)(Keep.right)
           .to(hub)
           .run()
-        // a stop between `start` and here: the stream is let go at once
-        if streams.replace(subId, (subscription, Some(switch))) == null then
+        // gone already: ended by its own error (the stream sends it and ends), or the connection closed between
+        // `start` and here (nothing can be sent: cut it)
+        if streams.replace(subId, (subscription, Some(switch))) == null && closed then
           switch.shutdown()
           subscription.cancel()
       }
 
+    /** `pool_unsubscribe`: the subscription is cancelled, and its stream ends in order, after the elements already in
+      * it (its id among them, for a subscription stopped at once). Never the kill switch: it would drop them.
+      */
     def stop(subId: String): Boolean =
-      Option(streams.remove(subId)).exists { (subscription, switch) =>
-        switch.foreach(_.shutdown())
+      Option(streams.remove(subId)).exists { (subscription, _) =>
         subscription.cancel()
         true
       }
 
+    /** The connection ended: nothing more can be sent, so every stream is cut at once. */
     def closeAll(): Unit =
       closed = true
-      streams.keySet().asScala.toList.foreach(stop(_): Unit)
+      streams.keySet().asScala.toList.foreach { subId =>
+        Option(streams.remove(subId)).foreach { (subscription, switch) =>
+          switch.foreach(_.shutdown())
+          subscription.cancel()
+        }
+      }
 
     // the lagging notifications, by identity: sent, they close the connection
     private val closing = java.util.Collections.synchronizedSet(
