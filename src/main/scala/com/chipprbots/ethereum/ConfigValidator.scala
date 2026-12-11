@@ -75,11 +75,15 @@ object ConfigValidator extends Logger:
               s"fukuii.mining.stratum.enabled = true needs role ingest, the only role that imports blocks; this " +
                 s"process runs role ${role.key}"
             )
-          ).flatten :+
-            // Until spec 023 S3 gates the start on the role, a non-ingest process would start everything an ingest
-            // does (P2P, sync, import) under another name, and record that name in its datadir.
-            (s"fukuii.role = ${role.key}: only ingest starts in this release; the ${role.key} role's start plan " +
-              "(spec 023 S3) and its work (spec 026) are not in it yet")
+          ).flatten ++
+            // sim holds no store: it reads a follower's state at a pinned block, on spec 018 Track R's bounded
+            // executors (spec 023 S9), neither of which this release has. Started, it would serve nothing.
+            Option
+              .when(role == Role.Sim)(
+                "fukuii.role = sim: the sim role reads a follower's state on spec 018 Track R's executors (spec 023 S9), " +
+                  "which this release does not have; run replica, archive or ingest"
+              )
+              .toList
 
   /** Errors of the root configuration, outside `fukuii`: a `fukuii-runtime.instances` block, which configured the
     * multi-instance runtime that spec 023 removed (FR-006). Refused rather than ignored, so an operator who reuses that

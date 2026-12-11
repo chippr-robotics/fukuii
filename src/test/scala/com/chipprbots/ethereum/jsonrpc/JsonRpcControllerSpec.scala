@@ -204,6 +204,34 @@ class JsonRpcControllerSpec
       off.forApis(Seq("admin")).handleRequest(request).unsafeRunSync() should haveError(AdminService.StratumDisabled)
     }
 
+  it should "answer -32020 for a method its role does not serve, before the namespace check (spec 023 S3)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    import com.chipprbots.ethereum.utils.Role
+    val replica: JsonRpcController = jsonRpcController.copy(role = Role.Replica).forApis(Seq("admin", "web3", "net"))
+    val refused: JsonRpcResponse = replica.handleRequest(newJsonRpcRequest("admin_addPeer")).unsafeRunSync()
+    refused should haveError(JsonRpcError.NotServedByRole(Role.Replica, "admin_addPeer"))
+    refused.error.map(_.code) shouldBe Some(-32020)
+    refused.error.flatMap(_.data) shouldBe Some(
+      JObject("role" -> JString("replica"), "method" -> JString("admin_addPeer"))
+    )
+    // not configured and not served: the role's answer, which says why
+    replica.handleRequest(newJsonRpcRequest("txpool_status")).unsafeRunSync() should
+      haveError(JsonRpcError.NotServedByRole(Role.Replica, "txpool_status"))
+    // served and not configured: as before
+    replica.handleRequest(newJsonRpcRequest("eth_protocolVersion")).unsafeRunSync() should
+      haveError(JsonRpcError.MethodNotFound)
+    // served and configured: as before
+    replica.handleRequest(newJsonRpcRequest("web3_clientVersion")).unsafeRunSync() should haveStringResult(version)
+    // ingest, the default, answers as it did: a namespace that is not configured does not exist for the caller
+    jsonRpcController.role shouldBe Role.Ingest
+    jsonRpcController
+      .forApis(Seq("admin", "web3", "net"))
+      .handleRequest(newJsonRpcRequest("txpool_status"))
+      .unsafeRunSync() should
+      haveError(JsonRpcError.MethodNotFound)
+
   it should "serve the allowlist methods where admin is granted, and only there (spec 030 FR-059)" taggedAs (
     UnitTest,
     RPCTest

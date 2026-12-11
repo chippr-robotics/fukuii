@@ -6,6 +6,7 @@ import com.typesafe.config.ConfigValueFactory
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.utils.BlockchainsConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.Role
 
 /** The profile keys that follow from the selected chain (spec 024 DC-5, FR-004): an operator who does not set them gets
   * the chain's values, and one who sets a value that contradicts the chain is refused before anything starts.
@@ -24,6 +25,7 @@ object DeploymentDerivation extends Logger:
   val ProtocolKey = "mining.protocol"
   val SnapSyncKey = "sync.do-snap-sync"
   val EngineApiEnabledKey = "network.engine-api.enabled"
+  val RoleKey = "role"
 
   /** What the base configuration said before slice 4, for a chain whose consensus the legacy loader cannot see (an
     * entry from a directory, or one without a `consensus` key).
@@ -69,7 +71,8 @@ object DeploymentDerivation extends Logger:
     *
     * @param offline
     *   a tool that opens the database with the node stopped (`export`, `import`, `checkpoint`): it needs no consensus
-    *   client, so [[ChainSpecError.EngineApiNotConfigured]] does not apply
+    *   client, so [[ChainSpecError.EngineApiNotConfigured]] does not apply; nor does it on a role other than `ingest`
+    *   (spec 023 S3), which binds no Engine API
     */
   def errors(fukuii: TypesafeConfig, chains: BlockchainsConfig, offline: Boolean): List[ChainSpecError] =
     chains.consensus.filter(_ => chains.fromRegistry) match
@@ -88,9 +91,12 @@ object DeploymentDerivation extends Logger:
               ChainSpecError.ProfileConsensusMismatch(chain, consensus, protocol, accepted, origin)
           }
         val engineApiOn = fukuii.hasPath(EngineApiEnabledKey) && fukuii.getBoolean(EngineApiEnabledKey)
-        val engineApiError = Option.when(consensus == ConsensusType.EngineApi && merged && !offline && !engineApiOn)(
-          ChainSpecError.EngineApiNotConfigured(chain)
-        )
+        // only ingest follows a consensus client (spec 023 S3): a follower binds no Engine API, configured or not
+        val ingest = !fukuii.hasPath(RoleKey) || fukuii.getString(RoleKey) == Role.Ingest.key
+        val engineApiError =
+          Option.when(consensus == ConsensusType.EngineApi && merged && !offline && ingest && !engineApiOn)(
+            ChainSpecError.EngineApiNotConfigured(chain)
+          )
         val restrictedError = Option
           .when(fukuii.hasPath(ProtocolKey))(fukuii.getValue(ProtocolKey))
           .filter(v => String.valueOf(v.unwrapped()) == Protocol.RestrictedPoW.name)

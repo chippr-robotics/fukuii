@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.JsonRpcConfig
 import com.chipprbots.ethereum.nodebuilder.ApisBuilder
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.Role
 
 case class JsonRpcController(
     web3Service: Web3Service,
@@ -72,7 +73,10 @@ case class JsonRpcController(
     // The client-certificate identity this instance serves (see `forCaller`); None: not an identity's controller.
     callerIdentity: Option[String] = None,
     // spec 031 S7: the `pool` namespace; a node without stratum answers -32052 (pool_status: enabled false)
-    poolService: PoolService = new PoolService(None)
+    poolService: PoolService = new PoolService(None),
+    // spec 023 S3: the process's role; a method it does not serve answers -32020 (RoleMethodPolicy). Every copy
+    // (`forApis`, `forCaller`, `onTransport`) keeps it.
+    override val role: Role = Role.Ingest
 ) extends ApisBuilder
     with Logger
     with JsonRpcBaseController:

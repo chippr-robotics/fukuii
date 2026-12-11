@@ -197,6 +197,14 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
     errorNames(EngineApiOff, chains("mordor")) shouldBe empty
   }
 
+  it should "not ask a role other than ingest for the Engine API, which only ingest binds (spec 023 S3)" taggedAs UnitTest in {
+    List("replica", "archive").foreach(r =>
+      errorNames(profile(s"role = $r").withFallback(EngineApiOff), chains("sepolia")) shouldBe empty
+    )
+    errorNames(profile("role = ingest").withFallback(EngineApiOff), chains("sepolia")) shouldBe
+      List("EngineApiNotConfigured")
+  }
+
   it should "refuse nothing on the legacy loader, which only derives" taggedAs UnitTest in {
     val legacy = chains("sepolia").copy(fromRegistry = false)
     errorNames(profile("""mining.protocol = "pow"""").withFallback(EngineApiOff), legacy) shouldBe empty

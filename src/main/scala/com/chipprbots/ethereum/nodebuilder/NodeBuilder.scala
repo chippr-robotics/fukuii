@@ -1636,11 +1636,11 @@ trait JSONRpcConfigBuilder:
   lazy val jsonRpcConfig: JsonRpcConfig = JsonRpcConfig(instanceConfig.config, availableApis)
 
 trait JSONRpcControllerBuilder:
-  this: Web3ServiceBuilder & EthInfoServiceBuilder & EthProofServiceBuilder & EthSimulateServiceBuilder &
-    EthMiningServiceBuilder & EthBlocksServiceBuilder & EthTxServiceBuilder & EthUserServiceBuilder &
-    EthFilterServiceBuilder & NetServiceBuilder & PersonalServiceBuilder & DebugServiceBuilder & JSONRpcConfigBuilder &
-    QaServiceBuilder & FukuiiServiceBuilder & McpServiceBuilder & AdminServiceBuilder & TxPoolServiceBuilder &
-    PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder =>
+  this: InstanceConfigProvider & Web3ServiceBuilder & EthInfoServiceBuilder & EthProofServiceBuilder &
+    EthSimulateServiceBuilder & EthMiningServiceBuilder & EthBlocksServiceBuilder & EthTxServiceBuilder &
+    EthUserServiceBuilder & EthFilterServiceBuilder & NetServiceBuilder & PersonalServiceBuilder & DebugServiceBuilder &
+    JSONRpcConfigBuilder & QaServiceBuilder & FukuiiServiceBuilder & McpServiceBuilder & AdminServiceBuilder &
+    TxPoolServiceBuilder & PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder =>
 
   protected def testService: Option[TestService] = None
 
@@ -1675,7 +1675,9 @@ trait JSONRpcControllerBuilder:
       traceService,
       jsonRpcConfig,
       classicSystem,
-      poolService = poolService
+      poolService = poolService,
+      // spec 023 S3: a method this role does not serve answers -32020 (RoleMethodPolicy)
+      role = instanceConfig.role
     )
 
   // One controller per transport, each answering only the namespaces enabled for that transport
@@ -1706,10 +1708,18 @@ trait EngineApiBuilder extends Logger:
 
   import com.chipprbots.ethereum.consensus.engine.*
 
+  /** The Engine API's settings. Only `ingest` binds it (spec 023 S3): on any other role a configured Engine API is off,
+    * and so are its consumers on the import path (`bindInvalidChainReporter`, `bindDesignatedHead`,
+    * `bindBranchHandOff`), the JWT secret and the server, which all read `enabled`.
+    */
   lazy val engineApiConfig: EngineApiHttpServer.Config =
     val engineConf = scala.util.Try(instanceConfig.config.getConfig("network.engine-api")).toOption
+    val configured = engineConf.flatMap(c => scala.util.Try(c.getBoolean("enabled")).toOption).getOrElse(false)
+    val byRole = RoleProfile.of(instanceConfig.role).bindsEngineApi
+    if configured && !byRole then
+      log.info(s"[Role] network.engine-api.enabled is set, but the ${instanceConfig.role.key} role binds no Engine API")
     EngineApiHttpServer.Config(
-      enabled = engineConf.flatMap(c => scala.util.Try(c.getBoolean("enabled")).toOption).getOrElse(false),
+      enabled = configured && byRole,
       interface = engineConf.flatMap(c => scala.util.Try(c.getString("interface")).toOption).getOrElse("localhost"),
       port = engineConf.flatMap(c => scala.util.Try(c.getInt("port")).toOption).getOrElse(8551),
       jwtSecretPath = engineConf.flatMap(c => scala.util.Try(c.getString("jwt-secret-path")).toOption)

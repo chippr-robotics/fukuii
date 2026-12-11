@@ -93,123 +93,124 @@ abstract class BaseNode extends Node:
   // Retained so shutdown() can terminate it — otherwise its dispatcher threads outlive node death.
   private var periodicConsistencyCheckSystem: Option[ActorSystem[?]] = None
 
+  /** What this process's role binds and starts (spec 023 S3, `contracts/role-matrix.md`). */
+  private lazy val roleProfile: RoleProfile = RoleProfile.of(instanceConfig.role)
+
+  /** The start: [[StartPlan.steps]] for this role, executed in order. On `ingest` it is the start as it was before
+    * roles; why each step is where it is, is said at its case in [[execute]] and in [[StartPlan.steps]].
+    */
   def start(): Unit =
-    // Phase -1 (B-246): the Engine API's JWT secret is resolved before anything starts. A refused file is an
+    if instanceConfig.role != com.chipprbots.ethereum.utils.Role.Ingest then
+      log.warn(
+        s"[Role] ${instanceConfig.role.key}: no P2P, discovery, Engine API, sync or mining is started. This release has " +
+          "no follower apply loop (spec 026): the store is served as it is, and its head does not move"
+      )
+    StartPlan
+      .steps(roleProfile, StdNode.engineApiBindsLast(readinessPort, engineApiConfig.port))
+      .foreach(execute)
+
+  private def execute(step: StartStep): Unit = step match
+    // B-246: the Engine API's JWT secret is resolved before anything starts. A refused file is an
     // EngineApiStartupRefusal here, which the caller turns into one clear line and exit 1, not a stack trace from
     // phase 3 with P2P and discovery already up.
-    StdNode.failIfRefused(engineApiJwtAuthenticator)
+    case StartStep.CheckEngineApiSecret => StdNode.failIfRefused(engineApiJwtAuthenticator)
     // A static node or bootnode that is not on the enabled node allowlist refuses the start too (spec 030 FR-053),
     // before any listener or the P2P server starts.
-    StdNode.failIfRefused(nodeAllowlistStore)
+    case StartStep.CheckNodeAllowlist => StdNode.failIfRefused(nodeAllowlistStore)
     // spec 024 DC-6: a datadir made for another chain, or one whose recorded fork schedule moved an activation the head
     // has passed, refuses the start here, before any repair or store writer touches it.
-    checkDatadirChainRecord()
+    case StartStep.CheckDatadirChainRecord => checkDatadirChainRecord()
     // The history policy (spec 018 C9 decision 3, Bc-B1): a refused policy, or one this datadir cannot keep, refuses the
     // start here, before the metrics listener, any start-up repair or store writer, P2P and the RPC servers. Only the
     // datadir's open and AppState reads have happened. On a start, the cutoff is recorded here, before the stored-body
     // repair and the chain import, which read the floor.
-    checkHistoryAtStart()
-
-    // Phase -1 (spec 030 FR-010): every TLS listener's material is validated before the first port binds. The first
-    // failure is the refusal, so a listener never comes up half-configured next to one that did.
-    checkTlsAtStart()
+    case StartStep.CheckHistory => checkHistoryAtStart()
+    // spec 030 FR-010: every TLS listener's material is validated before the first port binds. The first failure is the
+    // refusal, so a listener never comes up half-configured next to one that did.
+    case StartStep.CheckTls => checkTlsAtStart()
     // spec 031 S2 (B-771): the dark stratum JobManager's keys, and the chain it may run on, before anything binds
-    checkStratumJobsAtStart()
+    case StartStep.CheckStratumJobs => checkStratumJobsAtStart()
     // the identity-rules file reloads from here on (spec 030 FR-033); each TLS listener registers itself as it binds
-    startIdentityReload()
-
+    case StartStep.StartIdentityReload => startIdentityReload()
     // Phase 0: the TUI's frames, so its splash and "starting node" move while the node starts. The probe that feeds it
     // starts in phase 6, once the actors it asks exist.
-    startTuiFrames()
-
-    // Phase 1: Essential initialization (must complete before anything else)
-    startMetricsClient()
+    case StartStep.StartTuiFrames => startTuiFrames()
+    // Phase 1: essential initialization (must complete before anything else)
+    case StartStep.StartMetricsClient => startMetricsClient()
     // On the unified state layout the best block and the index are the held block's, made so before anything reads
     // them (spec 018 C4b part 4): the hash layout's two repairs trust the best block or the index, and would undo it.
-    StdNode.repairsAtStart(blockchainReader.holdsStateInPlace)(
-      onUnified = () =>
-        // a clear of the state that a kill interrupted is finished first: its rows are deleted before the state is
-        // looked at (spec 018 C5a part 3). It refuses a datadir that has the mark of one and a state.
-        refuseSnapRepairOnTheGuard()
-        finishPendingStateClear()
-        forgetGivenUpBranchesIfAsked()
-        reconcileState()
-      ,
-      onHash = () =>
-        fixDatabase()
-        repairBestBlockMapping() // before any server binds, so no newPayload/FCU races the read-then-write
-    )
-    loadGenesisData()
-    recordDatadirChain() // after the genesis is stored: a first start, or a datadir from before spec 024
-    repairStoredBodies() // after genesis is loaded, before the sync controller reads the backfill cursors
-    deriveHistoryRange() // after the body repair (it may lower the body cursor), before P2P and RPC read the range
-    importChainData() // Must complete before APIs so queries return chain data
-    refuseRegularSyncWithNoStateOnTheGuard() // after the genesis and a chain file: what they leave is what syncs
-    tuiStarted(StartupPhase.Storage)
-
-    // Phase 2: P2P networking — bind discovery + TCP server BEFORE the user-facing
-    // APIs come up. Hive's client readiness check is on the RPC port (8545); if we
-    // bring up RPC first, hive starts probing UDP 30303 (discovery) before our
-    // discovery service has bound. Race is small but real and shows up as
-    // i/o-timeout failures in the discv4 hive suite.
-    startAllowlistReload()
-    startServer()
-    loadStaticNodes()
-    startPortForwarding()
-    startPeerManager()
-    startDiscoveryManager()
-    tuiStarted(StartupPhase.Network)
-
+    case StartStep.RepairsAtStart =>
+      StdNode.repairsAtStart(blockchainReader.holdsStateInPlace)(
+        onUnified = () =>
+          // a clear of the state that a kill interrupted is finished first: its rows are deleted before the state is
+          // looked at (spec 018 C5a part 3). It refuses a datadir that has the mark of one and a state.
+          refuseSnapRepairOnTheGuard()
+          finishPendingStateClear()
+          forgetGivenUpBranchesIfAsked()
+          reconcileState()
+        ,
+        onHash = () =>
+          fixDatabase()
+          repairBestBlockMapping() // before any server binds, so no newPayload/FCU races the read-then-write
+      )
+    case StartStep.LoadGenesisData => loadGenesisData()
+    // after the genesis is stored: a first start, or a datadir from before spec 024
+    case StartStep.RecordDatadirChain => recordDatadirChain()
+    // after genesis is loaded, before the sync controller reads the backfill cursors
+    case StartStep.RepairStoredBodies => repairStoredBodies()
+    // after the body repair (it may lower the body cursor), before P2P and RPC read the range
+    case StartStep.DeriveHistoryRange => deriveHistoryRange()
+    // must complete before APIs so queries return chain data
+    case StartStep.ImportChainData => importChainData()
+    // after the genesis and a chain file: what they leave is what syncs
+    case StartStep.RefuseRegularSyncWithNoState => refuseRegularSyncWithNoStateOnTheGuard()
+    // Phase 2: P2P networking — bind discovery + TCP server BEFORE the user-facing APIs come up. Hive's client
+    // readiness check is on the RPC port (8545); if we bring up RPC first, hive starts probing UDP 30303 (discovery)
+    // before our discovery service has bound. Race is small but real and shows up as i/o-timeout failures in the discv4
+    // hive suite.
+    case StartStep.StartAllowlistReload  => startAllowlistReload()
+    case StartStep.StartServer           => startServer()
+    case StartStep.LoadStaticNodes       => loadStaticNodes()
+    case StartStep.StartPortForwarding   => startPortForwarding(): Unit
+    case StartStep.StartPeerManager      => startPeerManager()
+    case StartStep.StartDiscoveryManager => startDiscoveryManager()
     // Phase 3: API servers (user-facing, ready as early as possible).
-    // The Engine API (8551) and ETH JSON-RPC (8545) both bind here, each awaited, in the order chosen further
-    // down. The history matters because this ordering was flipped twice, each flip fixing one hive simulator and
-    // breaking another:
+    //
+    // Bind the p2p import path's invalid-chain channel first. It must be live before startSyncController(), or a
+    // consensus-invalid block imported in the first moments of sync would be rejected with no way to tell the CL. A
+    // no-op when the Engine API is disabled, and for the same reason: see EngineApiBuilder.bindInvalidChainReporter.
+    case StartStep.BindInvalidChainReporter => bindInvalidChainReporter()
+    // And the read side, for the same reason and with the same timing constraint: branch resolution must already know
+    // to follow the CL's head before the first peer branch arrives. Also a no-op off a post-merge chain with a live
+    // Engine API — see EngineApiBuilder.bindDesignatedHead.
+    case StartStep.BindDesignatedHead => bindDesignatedHead()
+    // the consensus layer's branch the import path does not adopt goes to the fork choice's recovery (B-297)
+    case StartStep.BindBranchHandOff       => bindBranchHandOff()
+    case StartStep.WarnOnExposedNamespaces => warnOnExposedNamespaces()
+    // The Engine API (8551) and ETH JSON-RPC (8545) both bind in phase 3, each awaited, and whichever port the
+    // supervisor probes for readiness binds LAST, so that "that port accepts a connection" implies the other one already
+    // does (StartPlan orders the two by StdNode.engineApiBindsLast). The history matters because this ordering was
+    // flipped twice, each flip fixing one hive simulator and breaking another:
     //   * 8545 probed, 8551 bound after it: the sim's engine_newPayloadV3 hit 8551 before it had bound (2026-06-01);
     //   * 8551 bound first, 8545 fire-and-forget: the harness's first eth_getBlockByNumber raced the 8545 bind;
     //   * 8551 then 8545, both awaited: correct for every simulator that probes 8545, wrong for `ethereum/sync`,
     //     whose sink node is probed on 8551 (hive sync.go:97). hive/fukuii/Dockerfile's HIVE_CHECK_LIVE_PORT was
     //     believed to pin the probe to 8545; it does not — libhive reads the port from the simulator's per-client
     //     parameters only (internal/libhive/api.go), defaulting to 8545.
-    //
-    // No-op when the Engine API is disabled (e.g. ETC mainnet).
-    //
-    // Bind the p2p import path's invalid-chain channel first. It must be live before
-    // startSyncController() below, or a consensus-invalid block imported in the first moments of
-    // sync would be rejected with no way to tell the CL. Also a no-op when the Engine API is
-    // disabled, and for the same reason: see EngineApiBuilder.bindInvalidChainReporter.
-    bindInvalidChainReporter()
-    // And the read side, for the same reason and with the same timing constraint: branch resolution must already know
-    // to follow the CL's head before the first peer branch arrives. Also a no-op off a post-merge chain with a live
-    // Engine API — see EngineApiBuilder.bindDesignatedHead.
-    bindDesignatedHead()
-    // the consensus layer's branch the import path does not adopt goes to the fork choice's recovery (B-297)
-    bindBranchHandOff()
-    warnOnExposedNamespaces()
-    // Whichever port the supervisor probes for readiness must bind LAST, so that "that port accepts a connection"
-    // implies the other one already does. hive decides per simulator which port it probes (libhive defaults to 8545;
-    // the `ethereum/sync` sink node overrides it to 8551), so a fixed order is always wrong for one of them — see
-    // StdNode.engineApiBindsLast. Both starts Await their binding, which is what makes the order a guarantee.
-    if StdNode.engineApiBindsLast(readinessPort, engineApiConfig.port) then
-      startJsonRpcHttpServer()
-      startEngineApiServer()
-    else
-      startEngineApiServer()
-      startJsonRpcHttpServer()
-    startJsonRpcWsServer()
-    startJsonRpcIpcServer()
-    tuiStarted(StartupPhase.Api)
-
-    // Phase 5: Background work
-    startSyncController()
-    startMining()
-    startStratumJobs()
-    tuiStarted(StartupPhase.Sync)
-
-    // Phase 6: Non-critical maintenance
-    runDBConsistencyCheck()
-    startPeriodicDBConsistencyCheck()
-    startTuiUpdater()
-    tuiStarted(StartupPhase.Checks)
+    // The Engine API server is a no-op when the Engine API is disabled (e.g. ETC mainnet).
+    case StartStep.StartJsonRpcHttpServer => startJsonRpcHttpServer()
+    case StartStep.StartEngineApiServer   => startEngineApiServer()
+    case StartStep.StartJsonRpcWsServer   => startJsonRpcWsServer()
+    case StartStep.StartJsonRpcIpcServer  => startJsonRpcIpcServer()
+    // Phase 5: background work
+    case StartStep.StartSyncController => startSyncController()
+    case StartStep.StartMining         => startMining()
+    case StartStep.StartStratumJobs    => startStratumJobs()
+    // Phase 6: non-critical maintenance
+    case StartStep.RunDBConsistencyCheck           => runDBConsistencyCheck()
+    case StartStep.StartPeriodicDBConsistencyCheck => startPeriodicDBConsistencyCheck()
+    case StartStep.StartTuiUpdater                 => startTuiUpdater()
+    case StartStep.TuiStarted(phase)               => tuiStarted(phase)
 
   /** The Storage view's reader (spec 029 FR-043), on a node whose database is RocksDB; none on any other.
     *
@@ -1031,8 +1032,13 @@ abstract class BaseNode extends Node:
       Step("TUI probe", quick, () => Option(tuiProbe).flatten.foreach(_.stop())),
       Step("TUI updater", quick, () => Option(tuiUpdater).flatten.foreach(_.stop())),
       Step("TUI", quick, () => Tui.current.foreach(_.shutdown())),
-      Step("discovery stop", quick, () => peerDiscoveryManagerTyped ! PeerDiscoveryManager.Stop),
-      Step("miner", quick, () => mining.stopProtocol()),
+      // a role that never started discovery or the miner does not build them to stop them (spec 023 S3)
+      Step(
+        "discovery stop",
+        quick,
+        () => if roleProfile.bindsDiscovery then peerDiscoveryManagerTyped ! PeerDiscoveryManager.Stop
+      ),
+      Step("miner", quick, () => if roleProfile.mayMine then mining.stopProtocol()),
       // Stop the Engine API server first: it owns its own Http() binding (port 8551) on a dedicated ActorSystem +
       // IORuntime. Terminate them before the main ActorSystem so the port is released and its dispatcher/compute pools
       // don't outlive node death. It is also the one writer from outside: no newPayload executes a block after it.

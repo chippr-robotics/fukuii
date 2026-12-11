@@ -8,6 +8,7 @@ import org.json4s.JValue
 
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonEncoder
+import com.chipprbots.ethereum.utils.Role
 
 case class JsonRpcError(code: Int, message: String, data: Option[JValue])
 
@@ -28,6 +29,18 @@ object JsonRpcError extends JsonMethodsImplicits:
       List("code" -> JsonEncoder.encode(err.code), "message" -> JsonEncoder.encode(err.message)) ++
         err.data.map("data" -> _)
     )
+
+  /** The method and the role of [[NotServedByRole]]'s `data` (spec 023 data-model §6). */
+  case class RoleMethod(role: String, method: String)
+
+  given roleMethod: JsonEncoder[RoleMethod] = (rm: RoleMethod) =>
+    JObject("role" -> JString(rm.role), "method" -> JString(rm.method))
+
+  /** -32020 (spec 023, the fleet registry of data-model §6): this process's role does not serve the method
+    * (`RoleMethodPolicy`). A structural answer, not -32601: the method exists, on another role.
+    */
+  def NotServedByRole(role: Role, method: String): JsonRpcError =
+    JsonRpcError(-32020, s"method $method is not served by role ${role.key}", RoleMethod(role.key, method))
 
   case class RateLimitInformation(backoffSeconds: Long)
   def RateLimitError(backoffSeconds: Long): JsonRpcError =
