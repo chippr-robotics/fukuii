@@ -138,6 +138,23 @@ task, are in [citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md), whi
   10 s request timeout, and a refused bind closes it before the start fails.
 - Not in S4: T076/T077 (`sc005` and the health schema in the fleet harness) are Phase C, S8.
 
+**S5a as built (B-823, 2026-12-11)**
+
+- **`admin/LifecycleController`** owns the state (`AtomicReference`) and the in-flight count (`AtomicInteger`, it is the
+  `RpcGate` of every JSON-RPC listener); `LifecycleController.next` is the whole data-model §2 table including the
+  `fence`/`unfence` rows and `NotSupportedByRole`, but only `drain` and `stop` have methods: the fence, its marker, the
+  Engine API rebind, `SyncProtocol.Pause`/`Resume` and `-32021` are S5b (B-824). A drain here refuses new RPC work and
+  waits for the requests in flight; it does not pause import.
+- **`POST /lifecycle/drain|stop`** on the admin listener (bodies capped at 1 KiB; `invalid_request` 400 and
+  `payload_too_large` 413 are added to the contract's error table). `fence`/`unfence` stay `404`.
+- **Refusal**: HTTP `503` + `-32000 "node is draining"` on `POST /` (single, batch) and GraphQL; the same error inside
+  the frame on WS (new requests and subscriptions; unsubscribes still work) and IPC. The legacy health routes are not
+  gated. The listeners take the gate as a defaulted constructor parameter (`RpcGate.Open` for tests and the faucet).
+- **SIGTERM**: `StdNode.shutDownOnce` starts with a `drain` step, bounded by `min(admin.drain-timeout, shutdown-timeout / 2)`
+  (7.5 s with the defaults) and given that plus the own-wait margin as its step budget; a no-op once `Stopping`.
+  `POST /lifecycle/stop` is not capped: it sets `Stopping`, answers, then on a non-daemon thread waits up to
+  `admin.drain-timeout` (or `timeoutSeconds`), runs `StopSignal.stopThenExit` (the SIGTERM path) and exits.
+
 **S1 grew after the inventory**
 
 The runtime was fixed, not frozen, after research §2 was written (B-339, B-794, B-796), so S1 also removes:

@@ -19,8 +19,11 @@ import org.json4s.native.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.admin.LifecycleController
+import com.chipprbots.ethereum.admin.RpcGate
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager
+import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.Unsubscribe
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer.JsonRpcWsServerConfig
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Role
@@ -40,11 +43,13 @@ class JsonRpcWsServerNamespaceSpec extends AnyFlatSpec with Matchers with Scalat
   private class NamespaceController(apis: Seq[String], override val role: Role) extends MockableJsonRpcController:
     override def enabledApis: Seq[String] = apis
 
-  private class Fixture(apis: Seq[String], role: Role = Role.Ingest):
+  private class Fixture(apis: Seq[String], role: Role = Role.Ingest, gate: RpcGate = RpcGate.Open):
     val subscriptions: TestProbe[SubscriptionManager.Command] =
       TestProbe[SubscriptionManager.Command]()(using system.toTyped)
     private val server =
-      new JsonRpcWsServer(new NamespaceController(apis, role), subscriptions.ref, wsConfig)(using system)
+      new JsonRpcWsServer(new NamespaceController(apis, role), subscriptions.ref, wsConfig, rpcGate = gate)(using
+        system
+      )
     private val route: Route = Route.seal(server.route)
 
     /** Opens a WebSocket, sends `text`, and returns the future of the first reply. The connection stays open. */
@@ -133,3 +138,31 @@ class JsonRpcWsServerNamespaceSpec extends AnyFlatSpec with Matchers with Scalat
     val json: JValue = await(reply)
     json \ "result" shouldBe JBool(true)
     json \ "error" shouldBe JNothing
+
+  private def draining: LifecycleController =
+    val lifecycle = new LifecycleController(Role.Ingest)
+    lifecycle.beginDrain()
+    lifecycle
+
+  "JsonRpcWsServer on a draining node (spec 023 T067)" should "refuse a subscription and any other request with -32000" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Fixture(Seq("eth", "net", "rpc"), gate = draining):
+    val refused: JValue = await(send(subscribe))
+    refused \ "error" \ "code" shouldBe JInt(-32000)
+    refused \ "error" \ "message" shouldBe JString("node is draining")
+    refused \ "id" shouldBe JInt(1)
+    subscriptions.expectNoMessage(100.millis)
+    val other: JValue = await(send("""{"jsonrpc":"2.0","id":4,"method":"net_version","params":[]}"""))
+    other \ "error" \ "code" shouldBe JInt(-32000)
+    other \ "id" shouldBe JInt(4)
+
+  it should "still let a subscription be released" taggedAs (UnitTest, RPCTest) in new Fixture(
+    Seq("eth", "rpc"),
+    gate = draining
+  ):
+    val reply: Promise[String] = send(unsubscribe)
+    val request: Unsubscribe = subscriptions.expectMessageType[SubscriptionManager.Unsubscribe]
+    request.subId shouldBe 7L
+    request.replyTo ! SubscriptionManager.UnsubscribeResponse(true)
+    await(reply) \ "result" shouldBe JBool(true)

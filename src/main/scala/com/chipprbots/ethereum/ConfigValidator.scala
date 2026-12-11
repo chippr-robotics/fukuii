@@ -89,6 +89,17 @@ object ConfigValidator extends Logger:
                 "node's peer, sync and transaction queries without them (B-816); run ingest"
           )
 
+  /** Errors of `fukuii.admin` (spec 023 S5a): a `drain-timeout` that is not positive, which would make every drain give
+    * up before it began. A value that is not a duration is a read failure of the configuration itself.
+    */
+  def adminErrors(config: TypesafeConfig): List[String] =
+    if !config.hasPath("admin.drain-timeout") then Nil
+    else
+      val drain = config.getDuration("admin.drain-timeout")
+      if drain.isZero || drain.isNegative then
+        List(s"fukuii.admin.drain-timeout = ${config.getString("admin.drain-timeout")}: it must be longer than zero")
+      else Nil
+
   /** Errors of the root configuration, outside `fukuii`: a `fukuii-runtime.instances` block, which configured the
     * multi-instance runtime that spec 023 removed (FR-006). Refused rather than ignored, so an operator who reuses that
     * file is not left guessing which instance's settings the node read.
@@ -126,6 +137,7 @@ object ConfigValidator extends Logger:
     errors ++= ephemeryErrors(derived)
     errors ++= stratumErrors(derived, networkType)
     errors ++= roleErrors(derived)
+    errors ++= adminErrors(derived)
     errors.result()
 
   /** The chain registry (spec 024): every entry valid, no key defined twice, the selected network one of its keys, and

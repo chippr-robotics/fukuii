@@ -1,12 +1,15 @@
 package com.chipprbots.ethereum.admin
 
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.actor.Cancellable
 import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.*
+import org.apache.pekko.http.scaladsl.model.EntityStreamSizeException
 import org.apache.pekko.http.scaladsl.server.Directives.*
+import org.apache.pekko.http.scaladsl.server.ExceptionHandler
 import org.apache.pekko.http.scaladsl.server.Route
 
 import cats.effect.IO
@@ -27,13 +30,20 @@ import org.json4s.native.JsonMethods
 
 import com.chipprbots.ethereum.utils.Logger
 
-/** The admin listener (spec 023 contracts/admin-api.md): `GET /health` and `GET /ready`, the same on every role.
+/** The admin listener (spec 023 contracts/admin-api.md): `GET /health` and `GET /ready`, the same on every role, and
+  * `POST /lifecycle/drain` and `POST /lifecycle/stop`.
   *
   * It never serves chain JSON-RPC (FR-009): a `POST /` with a JSON-RPC body is a `404` like every other path this class
-  * does not know. The lifecycle paths (`/lifecycle/...`) are not here yet; until they are they are `404` too.
+  * does not know. `/lifecycle/fence` and `/lifecycle/unfence` are `404` too until S5b (B-824) serves them.
   *
   * @param snapshot
   *   the health body, read fresh on each request and on each tick of [[refreshEvery]]; it must not fail
+  * @param lifecycle
+  *   the process's lifecycle state and the signals that change it
+  * @param stopProcess
+  *   what `POST /lifecycle/stop` does once it has answered, on a thread of its own: given the drain bound, it waits for
+  *   the requests in flight, runs the node's stop and exits the process. Injected so that a test never exits the JVM.
+  *   Called at most once.
   * @param terminateSystemOnStop
   *   the server owns `actorSystem`: `stop` terminates it after the socket is closed, so a process that is stopping can
   *   still be observed until its last step
@@ -46,6 +56,8 @@ import com.chipprbots.ethereum.utils.Logger
 class AdminHttpServer(
     val config: AdminConfig,
     snapshot: IO[HealthSnapshot],
+    val lifecycle: LifecycleController,
+    stopProcess: FiniteDuration => Unit,
     terminateSystemOnStop: Boolean = false,
     refreshEvery: FiniteDuration = 5.seconds,
     maxAge: FiniteDuration = 1.second
@@ -57,6 +69,7 @@ class AdminHttpServer(
 
   private val binding = new AtomicReference[Option[Http.ServerBinding]](None)
   private val ticker = new AtomicReference[Option[Cancellable]](None)
+  private val stopRequested = new AtomicBoolean(false)
 
   // the read in flight or last finished, with when it began (System.nanoTime)
   private val latest = new AtomicReference[Option[(Long, Future[HealthSnapshot])]](None)
@@ -90,6 +103,90 @@ class AdminHttpServer(
         complete(error(StatusCodes.InternalServerError, "internal_error", "the health snapshot could not be read"))
     }
 
+  /** What a lifecycle signal answers once it took effect: `202` and a body read after it, not the one cached before. */
+  private def accepted: Route =
+    latest.set(None)
+    health(s => json(StatusCodes.Accepted, HealthReporter.toJson(s)))
+
+  private def refused(failure: LifecycleError): HttpResponse = failure match
+    case LifecycleError.InvalidTransition(from, signal) =>
+      error(
+        StatusCodes.Conflict,
+        "invalid_transition",
+        s"${signal.toString.toLowerCase} is not allowed while the node is ${from.key}"
+      )
+    case LifecycleError.NotSupportedByRole(role, signal) =>
+      error(
+        StatusCodes.BadRequest,
+        "not_supported_by_role",
+        s"${signal.toString.toLowerCase} is not supported by the ${role.key} role"
+      )
+    case LifecycleError.HookFailed(name, cause) =>
+      log.error(s"The lifecycle hook $name failed", cause)
+      error(StatusCodes.InternalServerError, "internal_error", s"the lifecycle hook $name failed")
+    case LifecycleError.Timeout =>
+      error(StatusCodes.GatewayTimeout, "timeout", "the signal did not complete within its bound")
+
+  private val bodyErrors: ExceptionHandler = ExceptionHandler { case _: EntityStreamSizeException =>
+    complete(
+      error(
+        StatusCodes.ContentTooLarge,
+        "payload_too_large",
+        s"the request body is larger than ${AdminHttpServer.MaxBodyBytes} bytes"
+      )
+    )
+  }
+
+  /** A lifecycle POST's body, bounded and read whole: empty, or a JSON object whose `timeoutSeconds`, if present, is
+    * the drain bound for this signal. Other fields are ignored.
+    */
+  private def signalBody(inner: Option[FiniteDuration] => Route): Route =
+    notFromABrowser {
+      handleExceptions(bodyErrors) {
+        withSizeLimit(AdminHttpServer.MaxBodyBytes) {
+          extractStrictEntity(AdminHttpServer.BodyTimeout) { entity =>
+            AdminHttpServer.parseSignalBody(entity.data.utf8String) match
+              case Left(message) => complete(error(StatusCodes.BadRequest, "invalid_request", message))
+              case Right(bound)  => inner(bound)
+          }
+        }
+      }
+    }
+
+  /** A lifecycle signal is refused when a browser could have sent it: a web page open on the node's host can POST to
+    * `127.0.0.1:8560` without a CORS preflight (a "simple" request), and DNS rebinding reaches it under another name. A
+    * browser sends `Origin` on every POST, so a request that carries one is refused (`403 cross_origin`); a body that
+    * is not empty must say `application/json` (`415 unsupported_media_type`), which a simple request cannot.
+    */
+  private def notFromABrowser(inner: Route): Route =
+    optionalHeaderValueByName("Origin") {
+      case Some(_) =>
+        complete(error(StatusCodes.Forbidden, "cross_origin", "a lifecycle signal is not taken from a browser origin"))
+      case None =>
+        extractRequestEntity { entity =>
+          val empty = entity.isKnownEmpty || entity.contentLengthOption.contains(0L)
+          if empty || entity.contentType.mediaType == MediaTypes.`application/json` then inner
+          else
+            complete(
+              error(
+                StatusCodes.UnsupportedMediaType,
+                "unsupported_media_type",
+                "a lifecycle signal's body is application/json"
+              )
+            )
+        }
+    }
+
+  private def startStop(drainBound: FiniteDuration): Unit =
+    if stopRequested.compareAndSet(false, true) then
+      val worker: Runnable = () =>
+        try stopProcess(drainBound)
+        catch case NonFatal(e) => log.error("The stop asked for through the admin API failed", e)
+      // not a daemon: the stop is what the process is left doing
+      val thread = new Thread(worker, "admin-stop")
+      thread.setDaemon(false)
+      thread.start()
+
   val route: Route =
     (get & path("health")) {
       health(s => json(StatusCodes.OK, HealthReporter.toJson(s)))
@@ -98,7 +195,25 @@ class AdminHttpServer(
         if s.ready then json(StatusCodes.OK, JObject("ready" -> JBool(true)))
         else json(StatusCodes.ServiceUnavailable, HealthReporter.toJson(s))
       }
-    } ~ complete(error(StatusCodes.NotFound, "not_found", "this admin surface serves GET /health and GET /ready only"))
+    } ~ (post & path("lifecycle" / "drain")) {
+      signalBody { bound =>
+        lifecycle.startDrain(bound.getOrElse(config.drainTimeout)) match
+          case Right(_)      => accepted
+          case Left(failure) => complete(refused(failure))
+      }
+    } ~ (post & path("lifecycle" / "stop")) {
+      signalBody { bound =>
+        lifecycle.stop()
+        startStop(bound.getOrElse(config.drainTimeout))
+        accepted
+      }
+    } ~ complete(
+      error(
+        StatusCodes.NotFound,
+        "not_found",
+        "this admin surface serves GET /health, GET /ready, POST /lifecycle/drain and POST /lifecycle/stop only"
+      )
+    )
 
   /** Binds the listener. A failed bind is the caller's to refuse the start with. */
   def run(): Future[Http.ServerBinding] =
@@ -146,3 +261,28 @@ object AdminHttpServer:
 
   /** What requests in flight are given on `stop`. */
   val StopDeadline: FiniteDuration = 2.seconds
+
+  /** The largest body a lifecycle signal reads; `{"timeoutSeconds": n}` is a few bytes. */
+  val MaxBodyBytes: Long = 1024L
+
+  /** How long a lifecycle signal waits for its (tiny) body to arrive. */
+  val BodyTimeout: FiniteDuration = 2.seconds
+
+  /** The largest `timeoutSeconds` taken: an hour, far past any orchestrator's grace period. */
+  val MaxTimeoutSeconds: Long = 3600L
+
+  /** The drain bound in a signal's body: none for an empty body, or a JSON object with no `timeoutSeconds` (or a `null`
+    * one); an integer from 1 to [[MaxTimeoutSeconds]] otherwise. Unknown fields are ignored; anything else is the
+    * message of a `400 invalid_request`.
+    */
+  def parseSignalBody(body: String): Either[String, Option[FiniteDuration]] =
+    if body.trim.isEmpty then Right(None)
+    else
+      JsonMethods.parseOpt(body) match
+        case Some(JObject(fields)) =>
+          fields.collectFirst { case ("timeoutSeconds", value) => value } match
+            case None | Some(JNull) | Some(JNothing)                       => Right(None)
+            case Some(JInt(n)) if n >= 1 && n <= BigInt(MaxTimeoutSeconds) => Right(Some(n.toLong.seconds))
+            case Some(_) => Left(s"timeoutSeconds must be an integer from 1 to $MaxTimeoutSeconds")
+        case Some(_) => Left("the body must be a JSON object, e.g. {\"timeoutSeconds\": 20}, or empty")
+        case None    => Left("the body is not valid JSON")

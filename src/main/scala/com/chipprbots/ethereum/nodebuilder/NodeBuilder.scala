@@ -1979,9 +1979,19 @@ trait RpcIdentityBuilder:
         )
     }
 
+/** The node's lifecycle state and signals (spec 023 S5a), shared by the JSON-RPC listeners, which refuse new work while
+  * it drains, and the admin listener, which signals it.
+  */
+trait LifecycleControllerBuilder:
+  self: InstanceConfigProvider =>
+
+  lazy val lifecycleController: com.chipprbots.ethereum.admin.LifecycleController =
+    new com.chipprbots.ethereum.admin.LifecycleController(instanceConfig.role)
+
 trait JSONRpcHttpServerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & JSONRpcControllerBuilder & JSONRpcHealthcheckerBuilder &
-    SecureRandomBuilder & JSONRpcConfigBuilder & GraphQLServiceBuilder & InstanceConfigProvider & RpcIdentityBuilder =>
+    SecureRandomBuilder & JSONRpcConfigBuilder & GraphQLServiceBuilder & InstanceConfigProvider & RpcIdentityBuilder &
+    LifecycleControllerBuilder =>
 
   lazy val maybeJsonRpcHttpServer: Either[String, JsonRpcHttpServer] =
     given org.apache.pekko.actor.ActorSystem = classicSystem
@@ -1995,13 +2005,15 @@ trait JSONRpcHttpServerBuilder:
           com.chipprbots.ethereum.tls.TlsServerEngine.rpcHttp(instanceConfig.config, secureRandom)
         ),
       maybeGraphQLService,
-      rpcHttpCallers
+      rpcHttpCallers,
+      lifecycleController
     )
 
 trait JSONRpcIpcServerBuilder:
-  self: ActorSystemBuilder & JSONRpcControllerBuilder & JSONRpcConfigBuilder =>
+  self: ActorSystemBuilder & JSONRpcControllerBuilder & JSONRpcConfigBuilder & LifecycleControllerBuilder =>
 
-  lazy val jsonRpcIpcServer = new JsonRpcIpcServer(jsonRpcIpcController, jsonRpcConfig.ipcServerConfig)
+  lazy val jsonRpcIpcServer =
+    new JsonRpcIpcServer(jsonRpcIpcController, jsonRpcConfig.ipcServerConfig, lifecycleController)
 
 trait SubscriptionManagerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & EventTopicsBuilder =>
@@ -2020,7 +2032,7 @@ trait SubscriptionManagerBuilder:
 
 trait JSONRpcWsServerBuilder:
   self: ActorSystemBuilder & JSONRpcControllerBuilder & JSONRpcConfigBuilder & SubscriptionManagerBuilder &
-    SecureRandomBuilder & InstanceConfigProvider & RpcIdentityBuilder =>
+    SecureRandomBuilder & InstanceConfigProvider & RpcIdentityBuilder & LifecycleControllerBuilder =>
 
   lazy val jsonRpcWsServer: com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer =
     new com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer(
@@ -2034,7 +2046,8 @@ trait JSONRpcWsServerBuilder:
             tlsReloader.register(com.chipprbots.ethereum.tls.ListenerId.RpcWs.label, ctx)
             ctx
           }),
-      rpcWsCallers
+      rpcWsCallers,
+      rpcGate = lifecycleController
     )(using classicSystem)
 
 trait OmmersPoolBuilder:
@@ -2409,11 +2422,14 @@ trait GenesisDataLoaderBuilder:
   *
   * The server has an actor system of its own, as the Engine API server has, so that it is the last thing the stop
   * closes (`StdNode`'s "admin server" step, after the database) and a process that is stopping can still be observed.
-  * Spec 025 and 026 register the exporter, retention and fault sources the health body leaves `null` until then.
+  * Spec 025 and 026 register the exporter, retention and fault sources the health body leaves `null` until then. It
+  * also serves `POST /lifecycle/drain` and `/lifecycle/stop` (spec 023 S5a) over the [[LifecycleControllerBuilder]]'s
+  * controller.
   */
 trait AdminServerBuilder:
   self: InstanceConfigProvider & ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder &
-    SyncControllerBuilder & NetServiceBuilder & EngineApiBuilder & JSONRpcConfigBuilder & AsyncConfigBuilder =>
+    SyncControllerBuilder & NetServiceBuilder & EngineApiBuilder & JSONRpcConfigBuilder & AsyncConfigBuilder &
+    LifecycleControllerBuilder =>
 
   import com.chipprbots.ethereum.admin.AdminConfig
   import com.chipprbots.ethereum.admin.AdminHttpServer
@@ -2428,8 +2444,10 @@ trait AdminServerBuilder:
 
   lazy val adminConfig: AdminConfig = AdminConfig(instanceConfig.config)
 
-  /** The lifecycle state. S4 starts it `Running` and the stop sets `Stopping`; S5's controller owns the transitions. */
-  val lifecycleState: AtomicReference[LifecycleState] = new AtomicReference(LifecycleState.Running)
+  /** What `POST /lifecycle/stop` runs on a thread of its own, once it has answered: given the drain bound, wait for the
+    * requests in flight, stop the node and exit the process. A node that can stop itself (`BaseNode`) overrides it.
+    */
+  protected def stopFromAdmin(drainBound: scala.concurrent.duration.FiniteDuration): Unit = ()
 
   // What 025 and 026 register; none does yet, so the health body carries these as null
   private val exporterSource = new AtomicReference[Option[ExporterHealthSource]](None)
@@ -2445,7 +2463,7 @@ trait AdminServerBuilder:
   private val lastHead = new AtomicReference[Option[BlockRef]](None)
   private val lastFinalized = new AtomicReference[Option[BlockRef]](None)
   private val lastGenesis = new AtomicReference[Option[BlockRef]](None)
-  private def stopping: Boolean = lifecycleState.get() == LifecycleState.Stopping
+  private def stopping: Boolean = lifecycleController.state == LifecycleState.Stopping
 
   lazy val healthSources: HealthSources = new HealthSources:
     private val typedScheduler = classicSystem.toTyped.scheduler
@@ -2491,7 +2509,7 @@ trait AdminServerBuilder:
     def engineApiEnabled: Boolean = engineApiConfig.enabled
     // a `forkchoiceUpdated` the fork choice applied; EngineApiMetrics is not read here, it may not be started yet
     def forkchoiceSeen: () => Boolean = () => forkChoiceManager.isActive
-    def lifecycle: () => LifecycleState = () => lifecycleState.get()
+    def lifecycle: () => LifecycleState = () => lifecycleController.state
     val headAdvance: HeadAdvanceTracker = new HeadAdvanceTracker(jsonRpcConfig.healthConfig.noUpdateDurationThreshold)
     override def exporter: Option[ExporterHealthSource] = exporterSource.get()
     override def retention: Option[RetentionWindowSource] = retentionSource.get()
@@ -2506,7 +2524,9 @@ trait AdminServerBuilder:
       )
       // each read of the body, by a request or by the tick, refreshes the gauges
       val snapshot = HealthReporter.snapshot(healthSources, adminConfig).flatTap(s => IO(FleetMetrics.update(s)))
-      new AdminHttpServer(adminConfig, snapshot, terminateSystemOnStop = true)(using system)
+      new AdminHttpServer(adminConfig, snapshot, lifecycleController, stopFromAdmin(_), terminateSystemOnStop = true)(
+        using system
+      )
     }
 
 /** Provides the basic functionality of a Node, except the mining algorithm. The latter is loaded dynamically based on
@@ -2601,6 +2621,7 @@ trait Node
     with AsyncConfigBuilder
     with TransactionHistoryServiceBuilder.Default
     with PortForwardingBuilder
+    with LifecycleControllerBuilder
     with AdminServerBuilder
     with BlacklistBuilder:
   // The node's own `secure-random-algo`, not the process's (B-339).

@@ -26,6 +26,7 @@ import org.json4s.native.JsonMethods.*
 import org.json4s.native.Serialization
 import org.scalasbt.ipcsocket.UnixDomainServerSocket
 
+import com.chipprbots.ethereum.admin.RpcGate
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
@@ -35,7 +36,12 @@ import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.ipc.JsonRpcIpcServer.JsonRpcIpcServerConfig
 import com.chipprbots.ethereum.utils.Logger
 
-class JsonRpcIpcServer(jsonRpcController: JsonRpcBaseController, config: JsonRpcIpcServerConfig) extends Logger:
+class JsonRpcIpcServer(
+    jsonRpcController: JsonRpcBaseController,
+    config: JsonRpcIpcServerConfig,
+    // spec 023 S5a: whether the node takes new requests, and the requests in flight a drain waits on
+    rpcGate: RpcGate = RpcGate.Open
+) extends Logger:
 
   given runtime: IORuntime = IORuntime.global
 
@@ -107,24 +113,40 @@ class JsonRpcIpcServer(jsonRpcController: JsonRpcBaseController, config: JsonRpc
       readNextMessage() match
         case Some(nextMsgJson) =>
           val request = JsonRpcIpcServer.toRequest(nextMsgJson)
-          val responseF = jsonRpcController.handleRequest(request)
-          try
-            val response = responseF.timeout(awaitTimeout).unsafeRunSync()
-            out.write((Serialization.write(response) + '\n').getBytes())
+          // A draining or stopping node answers the JSON-RPC error of the HTTP listener's 503 body; the connection stays
+          // open and ends with the node's stop.
+          if !rpcGate.enter() then
+            val refusal = JsonRpcResponse(
+              "2.0",
+              None,
+              Some(JsonRpcError(RpcGate.DrainingCode, RpcGate.DrainingMessage, None)),
+              request.id.getOrElse(JNull)
+            )
+            out.write((Serialization.write(refusal) + '\n').getBytes())
             out.flush()
-          catch
-            case _: TimeoutException =>
-              // Send JSON-RPC error response for timeout
-              val errorResponse = JsonRpcResponse(
-                "2.0",
-                None,
-                Some(JsonRpcError(-32000, "Request timed out", None)),
-                request.id.getOrElse(JNull)
-              )
-              out.write((Serialization.write(errorResponse) + '\n').getBytes())
-              out.flush()
+          else
+            try answer(request)
+            finally rpcGate.exit()
         case None =>
           running = false
+
+    private def answer(request: JsonRpcRequest): Unit =
+      val responseF = jsonRpcController.handleRequest(request)
+      try
+        val response = responseF.timeout(awaitTimeout).unsafeRunSync()
+        out.write((Serialization.write(response) + '\n').getBytes())
+        out.flush()
+      catch
+        case _: TimeoutException =>
+          // Send JSON-RPC error response for timeout
+          val errorResponse = JsonRpcResponse(
+            "2.0",
+            None,
+            Some(JsonRpcError(-32000, "Request timed out", None)),
+            request.id.getOrElse(JNull)
+          )
+          out.write((Serialization.write(errorResponse) + '\n').getBytes())
+          out.flush()
 
 object JsonRpcIpcServer extends Logger:
 

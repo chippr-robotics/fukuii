@@ -322,6 +322,18 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
     ConfigValidator.roleErrors(cfg("role = ingest\nmining.mining-enabled = true")) shouldBe empty
   }
 
+  "fukuii.admin.drain-timeout" should "be accepted when positive, absent, and as shipped, and refused otherwise" taggedAs
+    UnitTest in {
+      ConfigValidator.adminErrors(cfg("admin.drain-timeout = 30s")) shouldBe empty
+      ConfigValidator.adminErrors(cfg("admin.drain-timeout = 1ms")) shouldBe empty
+      ConfigValidator.adminErrors(cfg("")) shouldBe empty
+      ConfigValidator.adminErrors(ConfigFactory.load().getConfig("fukuii")) shouldBe empty
+      List("0s", "0", "-5s").foreach { t =>
+        ConfigValidator.validate(cfg(s"admin.drain-timeout = $t")).loneElement should
+          (include("fukuii.admin.drain-timeout").and(include("longer than zero")))
+      }
+    }
+
   "a fukuii-runtime block" should "be refused, naming the removed runtime" taggedAs UnitTest in {
     val root = ConfigFactory.empty().withValue("fukuii-runtime.instances.etc.fukuii", cfg("").root())
     val errors = ConfigValidator.validateRoot(root)

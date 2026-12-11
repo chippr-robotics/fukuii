@@ -46,8 +46,15 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
       timestamp = 1L
     )
 
-  private def server(s: HealthSnapshot, system: org.apache.pekko.actor.ActorSystem = system): AdminHttpServer =
-    new AdminHttpServer(config, IO.pure(s))(using system)
+  private def server(
+      s: HealthSnapshot,
+      system: org.apache.pekko.actor.ActorSystem = system,
+      lifecycle: LifecycleController = new LifecycleController(Role.Ingest),
+      stop: FiniteDuration => Unit = _ => ()
+  ): AdminHttpServer =
+    new AdminHttpServer(config, IO.pure(s), lifecycle, stop)(using system)
+
+  private def idle: LifecycleController = new LifecycleController(Role.Ingest)
 
   private val jsonUtf8 = "application/json; charset=UTF-8"
   private def get(path: String) = HttpRequest(HttpMethods.GET, uri = path)
@@ -100,10 +107,11 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
       val route = server(snapshot(ready = true)).route
       val rpc = """{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}"""
       post("/", rpc) ~> route ~> check(isNotFound())
-      post("/lifecycle/drain", "{}") ~> route ~> check(isNotFound())
       post("/lifecycle/fence", "") ~> route ~> check(isNotFound())
       post("/lifecycle/unfence", "") ~> route ~> check(isNotFound())
-      post("/lifecycle/stop", "") ~> route ~> check(isNotFound())
+      get("/lifecycle/drain") ~> route ~> check(isNotFound())
+      get("/lifecycle/stop") ~> route ~> check(isNotFound())
+      post("/lifecycle/nope", "") ~> route ~> check(isNotFound())
       get("/") ~> route ~> check(isNotFound())
       get("/metrics") ~> route ~> check(isNotFound())
       get("/graphql") ~> route ~> check(isNotFound())
@@ -115,7 +123,9 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
   "the snapshot" should "be read afresh by each request once it is older than maxAge" taggedAs (UnitTest, RPCTest) in {
     var reads = 0
     val counting =
-      new AdminHttpServer(config, IO { reads += 1; snapshot(ready = true) }, maxAge = Duration.Zero)(using system)
+      new AdminHttpServer(config, IO { reads += 1; snapshot(ready = true) }, idle, _ => (), maxAge = Duration.Zero)(
+        using system
+      )
     get("/health") ~> counting.route ~> check(status shouldBe StatusCodes.OK)
     get("/ready") ~> counting.route ~> check(status shouldBe StatusCodes.OK)
     reads shouldBe 2
@@ -123,10 +133,195 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
 
   it should "answer a burst of requests within maxAge from one read" taggedAs (UnitTest, RPCTest) in {
     var reads = 0
-    val memo = new AdminHttpServer(config, IO { reads += 1; snapshot(ready = true) }, maxAge = 1.hour)(using system)
+    val memo =
+      new AdminHttpServer(config, IO { reads += 1; snapshot(ready = true) }, idle, _ => (), maxAge = 1.hour)(using
+        system
+      )
     (1 to 5).foreach(_ => get("/health") ~> memo.route ~> check(status shouldBe StatusCodes.OK))
     get("/ready") ~> memo.route ~> check(status shouldBe StatusCodes.OK)
     reads shouldBe 1
+  }
+
+  // the health body as the controller's state would make it: what a probe sees after the signal
+  private def following(lifecycle: LifecycleController): IO[HealthSnapshot] =
+    IO {
+      val state = lifecycle.state
+      snapshot(ready = state == LifecycleState.Running).copy(lifecycle = state, fenced = state == LifecycleState.Fenced)
+    }
+
+  private def signalServer(
+      lifecycle: LifecycleController,
+      stop: FiniteDuration => Unit = _ => ()
+  ): AdminHttpServer =
+    // maxAge zero: every read is fresh, as the signal paths make theirs
+    new AdminHttpServer(config, following(lifecycle), lifecycle, stop, maxAge = Duration.Zero)(using system)
+
+  private def lifecycleOf(): JValue = parse(responseAs[String]) \ "lifecycle"
+
+  "POST /lifecycle/drain" should "answer 202 with the health body in the draining state" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val lifecycle = idle
+    val route = signalServer(lifecycle).route
+    post("/lifecycle/drain", "") ~> route ~> check {
+      status shouldBe StatusCodes.Accepted
+      contentType.toString shouldBe jsonUtf8
+      lifecycleOf() shouldBe JString("draining")
+      (parse(responseAs[String]) \ "ready") shouldBe JBool(false)
+    }
+    lifecycle.state shouldBe LifecycleState.Draining
+  }
+
+  it should "answer 202 again from Draining, and run the drainable hooks once" taggedAs (UnitTest, RPCTest) in {
+    val lifecycle = idle
+    val ran = new java.util.concurrent.atomic.AtomicInteger(0)
+    val done = scala.concurrent.Promise[Unit]()
+    lifecycle.registerDrainable(new Drainable:
+      def name = "probe"
+      def onDrain: IO[Unit] = IO { ran.incrementAndGet(); done.trySuccess(()): Unit }
+    )
+    val route = signalServer(lifecycle).route
+    post("/lifecycle/drain", "{}") ~> route ~> check(status shouldBe StatusCodes.Accepted)
+    post("/lifecycle/drain", "{}") ~> route ~> check {
+      status shouldBe StatusCodes.Accepted
+      lifecycleOf() shouldBe JString("draining")
+    }
+    Await.result(done.future, 10.seconds)
+    ran.get() shouldBe 1
+  }
+
+  it should "answer 409 invalid_transition from Stopping" taggedAs (UnitTest, RPCTest) in {
+    val lifecycle = idle
+    lifecycle.stop()
+    post("/lifecycle/drain", "") ~> signalServer(lifecycle).route ~> check {
+      status shouldBe StatusCodes.Conflict
+      contentType.toString shouldBe jsonUtf8
+      (parse(responseAs[String]) \ "error" \ "code") shouldBe JString("invalid_transition")
+    }
+  }
+
+  it should "take timeoutSeconds, and ignore unknown fields" taggedAs (UnitTest, RPCTest) in {
+    val route = signalServer(idle).route
+    post("/lifecycle/drain", """{"timeoutSeconds": 20, "reason": "deploy", "nested": {"a": [1]}}""") ~> route ~> check(
+      status shouldBe StatusCodes.Accepted
+    )
+    post("/lifecycle/drain", """{"timeoutSeconds": null}""") ~> route ~> check(status shouldBe StatusCodes.Accepted)
+  }
+
+  it should "answer 400 invalid_request for a body it cannot read" taggedAs (UnitTest, RPCTest) in {
+    val lifecycle = idle
+    val route = signalServer(lifecycle).route
+    val bad = Seq(
+      "not json",
+      "[1,2]",
+      "42",
+      """{"timeoutSeconds": "20"}""",
+      """{"timeoutSeconds": 0}""",
+      """{"timeoutSeconds": -5}""",
+      """{"timeoutSeconds": 1.5}""",
+      s"""{"timeoutSeconds": ${AdminHttpServer.MaxTimeoutSeconds + 1}}"""
+    )
+    bad.foreach { body =>
+      post("/lifecycle/drain", body) ~> route ~> check {
+        withClue(body)(status shouldBe StatusCodes.BadRequest)
+        contentType.toString shouldBe jsonUtf8
+        (parse(responseAs[String]) \ "error" \ "code") shouldBe JString("invalid_request")
+      }
+    }
+    // a refused body signals nothing
+    lifecycle.state shouldBe LifecycleState.Running
+  }
+
+  it should "refuse a body over the limit with 413" taggedAs (UnitTest, RPCTest) in {
+    val lifecycle = idle
+    val big = """{"timeoutSeconds": 20, "pad": """" + ("x" * (AdminHttpServer.MaxBodyBytes.toInt + 1)) + """"}"""
+    post("/lifecycle/drain", big) ~> signalServer(lifecycle).route ~> check {
+      status shouldBe StatusCodes.ContentTooLarge
+      contentType.toString shouldBe jsonUtf8
+      (parse(responseAs[String]) \ "error" \ "code") shouldBe JString("payload_too_large")
+    }
+    lifecycle.state shouldBe LifecycleState.Running
+  }
+
+  it should "refuse a request a browser sent (Origin) with 403, and a non-JSON body with 415" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val lifecycle = idle
+    val calls = new java.util.concurrent.atomic.AtomicInteger(0)
+    val route = signalServer(lifecycle, stop = _ => calls.incrementAndGet(): Unit).route
+    // what `fetch(..., {method: "POST", mode: "no-cors"})` from a page on the node's host looks like
+    val fromPage = HttpRequest(
+      HttpMethods.POST,
+      uri = "/lifecycle/stop",
+      headers = List(org.apache.pekko.http.scaladsl.model.headers.RawHeader("Origin", "https://example.org")),
+      entity = HttpEntity(ContentTypes.`text/plain(UTF-8)`, "")
+    )
+    fromPage ~> route ~> check {
+      status shouldBe StatusCodes.Forbidden
+      (parse(responseAs[String]) \ "error" \ "code") shouldBe JString("cross_origin")
+    }
+    post("/lifecycle/drain", "{}").withHeaders(
+      org.apache.pekko.http.scaladsl.model.headers.RawHeader("Origin", "null")
+    ) ~> route ~> check(
+      status shouldBe StatusCodes.Forbidden
+    )
+    HttpRequest(
+      HttpMethods.POST,
+      uri = "/lifecycle/drain",
+      entity = HttpEntity(ContentTypes.`text/plain(UTF-8)`, """{"timeoutSeconds": 5}""")
+    ) ~> route ~> check {
+      status shouldBe StatusCodes.UnsupportedMediaType
+      (parse(responseAs[String]) \ "error" \ "code") shouldBe JString("unsupported_media_type")
+    }
+    // an empty body needs no content type (curl -X POST)
+    HttpRequest(HttpMethods.POST, uri = "/lifecycle/drain") ~> route ~> check(status shouldBe StatusCodes.Accepted)
+    lifecycle.state shouldBe LifecycleState.Draining
+    calls.get() shouldBe 0
+  }
+
+  "POST /lifecycle/stop" should "answer 202 stopping and call the injected stop once, however often it is asked" taggedAs
+    (UnitTest, RPCTest) in {
+      val lifecycle = idle
+      val calls = new java.util.concurrent.atomic.AtomicInteger(0)
+      val bound = scala.concurrent.Promise[FiniteDuration]()
+      val route = signalServer(
+        lifecycle,
+        stop = t =>
+          calls.incrementAndGet()
+          bound.trySuccess(t): Unit
+      ).route
+      post("/lifecycle/stop", """{"timeoutSeconds": 7}""") ~> route ~> check {
+        status shouldBe StatusCodes.Accepted
+        contentType.toString shouldBe jsonUtf8
+        lifecycleOf() shouldBe JString("stopping")
+      }
+      Await.result(bound.future, 10.seconds) shouldBe 7.seconds
+      post("/lifecycle/stop", "") ~> route ~> check {
+        status shouldBe StatusCodes.Accepted
+        lifecycleOf() shouldBe JString("stopping")
+      }
+      lifecycle.state shouldBe LifecycleState.Stopping
+      calls.get() shouldBe 1
+    }
+
+  it should "use admin.drain-timeout when the body names none, and stop from Draining" taggedAs (UnitTest, RPCTest) in {
+    val lifecycle = idle
+    lifecycle.beginDrain()
+    val bound = scala.concurrent.Promise[FiniteDuration]()
+    val route = signalServer(lifecycle, stop = t => bound.trySuccess(t): Unit).route
+    post("/lifecycle/stop", "") ~> route ~> check(status shouldBe StatusCodes.Accepted)
+    Await.result(bound.future, 10.seconds) shouldBe config.drainTimeout
+  }
+
+  it should "not stop on a malformed body" taggedAs (UnitTest, RPCTest) in {
+    val lifecycle = idle
+    val calls = new java.util.concurrent.atomic.AtomicInteger(0)
+    val route = signalServer(lifecycle, stop = _ => calls.incrementAndGet(): Unit).route
+    post("/lifecycle/stop", "{") ~> route ~> check(status shouldBe StatusCodes.BadRequest)
+    lifecycle.state shouldBe LifecycleState.Running
+    calls.get() shouldBe 0
   }
 
   "run" should "bind the listener, answer over a socket, and stop" taggedAs (UnitTest, RPCTest) in {
@@ -155,9 +350,12 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
   it should "fail the bind when the port is taken" taggedAs (UnitTest, RPCTest) in {
     val first = server(snapshot(ready = true))
     val binding = Await.result(first.run(), 10.seconds)
-    val taken = new AdminHttpServer(config.copy(port = binding.localAddress.getPort), IO.pure(snapshot(ready = true)))(
-      using system
-    )
+    val taken = new AdminHttpServer(
+      config.copy(port = binding.localAddress.getPort),
+      IO.pure(snapshot(ready = true)),
+      idle,
+      _ => ()
+    )(using system)
     a[Exception] should be thrownBy Await.result(taken.run(), 10.seconds)
     Await.result(first.stop(), 10.seconds) shouldBe (())
   }
