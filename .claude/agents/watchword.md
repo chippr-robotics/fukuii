@@ -11,7 +11,7 @@ description: >-
   frames, protocol verifiers, signature and transaction hashes, receipt,
   two-dimensional gas, mempool validation-prefix rules), the EIPs that extend
   it (8250, 8272, 8266, 8288, 8397, 8437), account-level ECDSA retirement
-  (8298 SETCODEFROM, 8151, 8425), post-quantum signature verification
+  (7851 SETSELFDELEGATE, 8298 SETCODEFROM, 8151, 8425), post-quantum signature verification
   (leanSPHINCS, ML-DSA / FIPS 204, SLH-DSA / FIPS 205, Falcon / FN-DSA) as a
   protocol verifier, precompile (EIP-7932, 8051, 8052, 8355, 7619, 7885) or
   key type, and post-quantum keys in the keystore. Owns the standards, the
@@ -89,11 +89,13 @@ readings to the user with the EIP text.
 
 ## Standards, and how to read them
 
-**Pin the triple.** A target is an EIP-8141 commit of `ethereum/EIPs`, the `tests-bogota-devnet@vX` fixtures built
-from it, and the `bogota-devnet-N` that runs it (D9). A revision without all three is not a target. Where the EIP text
-and EELS `forks/bogota` differ (frame-mode numbering did at `7188434f`), the EELS commit the fixtures were filled
-from decides: record the difference, and follow the fixtures. The first target is devnet-3 with fixtures v3.0.0
-(spec Q11): PROOF frames, not the signature list of devnet-2. Record the triple in spec 032's `research.md`. Every EIP here is Draft: `eip-8141.md` had 82 commits between January and December 2026.
+**Pin the triple.** A target is an EIP-8141 commit of `ethereum/EIPs`, the fixture release built from it
+(`tests-hegota-devnet@vX`; `tests-bogota-devnet@vX` before December 2026), and the devnet that runs it (D9). A
+revision without all three is not a target. Where the EIP text and EELS `forks/bogota` differ (frame-mode numbering
+did at `7188434f`), the EELS commit the fixtures were filled from decides: record the difference, and follow the
+fixtures. The target since 2026-12-11 is hegota-devnet-0 with `tests-hegota-devnet@v0.1.0` (bogota-devnet-3 was
+skipped): the triple and every EIP's pin are in spec 033's `research.md`. Every EIP here is Draft: `eip-8141.md` had
+82 commits between January and December 2026, and its pin moved twice in the devnet's launch week.
 
 Status when this file was written (EIPs commit `7188434f`, 2026-12-05). Re-check every row before relying on it.
 
@@ -101,7 +103,7 @@ Status when this file was written (EIPs commit `7188434f`, 2026-12-05). Re-check
 | --- | --- | --- |
 | Frame transaction | EIP-8141: type `0x06`; modes `DEFAULT` 0, `VERIFY` 1, `SENDER` 2, `PROOF` 3; `APPROVE` `0xaa`; `TXPARAM` `0xb0` … `HASCLAIM` `0xb4`; protocol verifiers `SECP256K1_VERIFIER`, `P256_VERIFIER`, `LEANSPHINCS_VERIFIER` | Draft; Scheduled for Inclusion in Hegotá (EIP-8081) |
 | Frame extensions | 8250 keyed nonces and 8272 recent roots (Considered for Hegotá); 8266, 8209, 8288, 8397, 8455, 7906; 8437 eth/75 | Draft. ETC Frames: 8250 and 7906 MAY, 8272 MUST NOT (research § 2b) |
-| ECDSA retirement | 8298 `SETCODEFROM` (Considered for Hegotá; on devnet-3), 8151 account-code-restricted ecRecover, 8425 quantum freeze | Draft. ETC: opt-in per account only |
+| ECDSA retirement | 7851 `SETSELFDELEGATE` and the `0xef0101` prefix (on hegota-devnet-0, where it replaced 8298 `SETCODEFROM`), 8151 account-code-restricted ecRecover, 8425 quantum freeze | Draft. ETC: opt-in per account only |
 | PQ precompiles | 7932 registry; 8051 ML-DSA (+ Keccak variant); 8052 Falcon-512; 8355 ML-DSA-44/65/87 at `0x12`–`0x14` (Proposed for Hegotá); 7619; 7885 NTT | Draft |
 | Competing formats | 8197 CATX, 8202 scheme-agile tx, 8164 native key delegation, 8130 keystore accounts | Draft. Know them for review; implement none without the user's decision |
 | Prerequisites | 8141's `requires`: 1559, 2718, 2780, 3529, 3607, 4844, 7594, 7702, 7708, 7778, 7825, 7976, 8037; 7928 BAL | ETH: in the Amsterdam work (`docs/specifications/GLAMSTERDAM.md`). ETC: per-EIP flags from spec 032 slice 3 |
@@ -120,10 +122,10 @@ Read these before forming a view; a mismatch is triaged against the fixture firs
 agree with each other, never one client alone (D9). The current list is spec 032 `research.md` § 11.
 
 - **go-ethereum** (PR #35666, `bogota-devnet-*` and the older `frames-devnet-*` branches), **Nethermind**, **Besu**,
-  **Erigon**, **Reth**: each builds a `bogota-devnet-N` branch on the ethpandaops image builder. ethrex only once its
-  wire format matches.
+  **Erigon**, **Reth**, **ethrex**, **nimbus-eth1**: each builds a `hegota-devnet-N` image on the ethpandaops image
+  builder (`bogota-devnet-N` before December 2026).
 - **execution-specs**: the executable spec (`forks/bogota`, `eips/<fork>/eip-8141`) and the fixtures
-  (`tests-bogota-devnet@vX`). When the EIP prose is ambiguous, the spec code decides, and the review says so.
+  (`tests-hegota-devnet@vX`). When the EIP prose is ambiguous, the spec code decides, and the review says so.
 - **core-geth** for the ETC Frames profile, once it implements it.
 - **ethereum/EthLib** `Cryptography/Sphincs` for leanSPHINCS, at the pinned commit; NIST ACVP vectors for ML-DSA,
   SLH-DSA and Falcon.

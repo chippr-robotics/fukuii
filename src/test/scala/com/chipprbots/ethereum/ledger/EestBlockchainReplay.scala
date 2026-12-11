@@ -44,7 +44,7 @@ object EestBlockchainReplay:
   /** Each timestamp fork's parent in execution-specs' fork tree. A fixture network is a fork with all its ancestors
     * active at genesis, or an `XToYAtTime15k` transition from a fork to its child, the child activating at timestamp
     * 15,000. BPO2 has two children: Amsterdam, and the BPO3 -> BPO4 line (tests@v21.0.0 `BPO2ToBPO3AtTime15k`,
-    * `BPO3ToBPO4AtTime15k`), which has no Amsterdam.
+    * `BPO3ToBPO4AtTime15k`), which has no Amsterdam. Bogota is Amsterdam's child (tests-hegota-devnet, spec 033).
     */
   private val Parent: Map[String, String] = Map(
     "Shanghai" -> "Paris",
@@ -54,6 +54,7 @@ object EestBlockchainReplay:
     "BPO1" -> "Osaka",
     "BPO2" -> "BPO1",
     "Amsterdam" -> "BPO2",
+    "Bogota" -> "Amsterdam",
     "BPO3" -> "BPO2",
     "BPO4" -> "BPO3"
   )
@@ -71,6 +72,7 @@ object EestBlockchainReplay:
       pragueTimestamp = active.get("Prague"),
       osakaTimestamp = active.get("Osaka"),
       amsterdamTimestamp = active.get("Amsterdam"),
+      bogotaTimestamp = active.get("Bogota"),
       bpo1Timestamp = active.get("BPO1"),
       bpo2Timestamp = active.get("BPO2"),
       bpo3Timestamp = active.get("BPO3"),
