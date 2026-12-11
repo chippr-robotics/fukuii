@@ -101,6 +101,9 @@ object StratumConnection:
       extranonces: ExtranonceAllocator = new ExtranonceAllocator(2),
       perLogin: PerLoginMetrics = PerLoginMetrics.Off,
       loginWait: FiniteDuration = LoginWait,
+      pushHold: FiniteDuration = PushHold,
+      // off here, for the tests; the node passes stratum's quiet-resend (15s by default)
+      quietResend: FiniteDuration = scala.concurrent.duration.Duration.Zero,
       maxOutbound: Int = MaxOutbound,
       nanoTime: () => Long = () => System.nanoTime(),
       firstRequestTimeout: FiniteDuration = FirstRequestTimeout,
@@ -124,6 +127,12 @@ object StratumConnection:
 
   /** How long a login's answer waits for its first job before it is answered `true` anyway. */
   val LoginWait: FiniteDuration = scala.concurrent.duration.Duration(3, "seconds")
+
+  /** How long job pushes wait for a pending submit's answer (B-818) before they are written anyway: far above a share's
+    * verification (p99 tens of milliseconds), so only a stuck or very slow judgement reaches it, and a miner is never
+    * left without the head's work for longer.
+    */
+  val PushHold: FiniteDuration = scala.concurrent.duration.Duration(2, "seconds")
 
   /** The lines a connection may have waiting to be written; one more closes it (a miner that does not read). The stage
     * reads no request while this many wait, so only pushes can pass it.
@@ -212,6 +221,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           )
         )
         perform(session.onSubmitted(requestId, result.toEither.map(_.outcome)))
+        // the pushes it held went out after its answer
+        cancelTimer(HoldTimer)
         // after its share.accepted; the event is the stage's, never the validator's
         for
           judgement <- result.toOption
@@ -245,6 +256,10 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         deps.abuse.bannedIp(ip).foreach(entry => kicked.invoke(s"banned: ${entry.reason}"))
         debug(s"connection from $remote opened")
         scheduleOnce(FirstRequestTimer, deps.firstRequestTimeout)
+        // B-818: a session that shared and went quiet is sent its job again; checked a third of the quiet time apart
+        if deps.quietResend > scala.concurrent.duration.Duration.Zero then
+          val tick = (deps.quietResend / 3).max(scala.concurrent.duration.Duration(1, "second"))
+          scheduleWithFixedDelay(QuietTimer, tick, tick)
         active()
         pull(in)
 
@@ -288,6 +303,15 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
 
       override protected def onTimer(timerKey: Any): Unit =
         if timerKey == LoginTimer then perform(session.onLoginWaitOver())
+        else if timerKey == HoldTimer then perform(session.onHoldOver())
+        else if timerKey == QuietTimer then
+          val resent = session.onQuietCheck(deps.quietResend)
+          if resent.nonEmpty then
+            log.info(
+              s"Stratum session $id: quiet for ${deps.quietResend}; its job was sent again" +
+                session.login.fold("")(l => s" (${StratumConnection.sanitize(l.worker)})")
+            )
+          perform(resent)
         else if timerKey == FirstRequestTimer then
           if session.login.isEmpty then
             closeReason = CloseReason.Idle
@@ -312,6 +336,11 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         if opened then deps.events.closed(id, if deps.shuttingDown() then CloseReason.Shutdown else closeReason)
 
       private def perform(effects: Vector[Session.Effect]): Unit =
+        performAll(effects)
+        // a push held for a pending submit's answer waits at most pushHold (B-818)
+        if session.holding && !session.isClosed && !isTimerActive(HoldTimer) then scheduleOnce(HoldTimer, deps.pushHold)
+
+      private def performAll(effects: Vector[Session.Effect]): Unit =
         effects.foreach {
           case Session.Reply(line)      => enqueue(line, None)
           case Session.Push(line, head) => enqueue(line, head)
@@ -441,4 +470,6 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
 
   private val LoginTimer = "login-wait"
   private val IdleTimer = "idle"
+  private val HoldTimer = "push-hold"
+  private val QuietTimer = "quiet-resend"
   private val FirstRequestTimer = "first-request"

@@ -44,11 +44,15 @@ import com.chipprbots.ethereum.stratum.share.Vardiff
   *     the same address and a new worker name is a worker change, not a new login.
   *   - **Work.** Every job for the login is pushed (EthProxy: the push form, kept by its seal hash; ES1: notify, kept
   *     by its job id) and kept among the session's last [[Session.Settings.recentJobs]]; `eth_getWork` answers the
-  *     latest. The share difficulty sent is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but
-  *     never harder than the job's network difficulty (a miner always sends the solutions that are blocks), then raised
-  *     to the `min-share-difficulty` floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each
-  *     job, so a new difficulty applies to the next job only; EthProxy has no message that changes a sent job's target,
-  *     so the job is not sent again. A job sent twice under one seal hash is judged and credited at the easier of its
+  *     latest. A job that comes while a submit waits for its judgement is pushed right after the submit's answer, or
+  *     after the connection's push hold where the judgement is slower (B-818); a login that submitted shares and then
+  *     went quiet (no share submitted, no job sent) for the connection's `quiet-resend` is sent its latest job again,
+  *     once per job (B-818: an Etchash ASIC can ignore the job after a block it found, and takes it sent again). The
+  *     share difficulty sent is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder
+  *     than the job's network difficulty (a miner always sends the solutions that are blocks), then raised to the
+  *     `min-share-difficulty` floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so
+  *     a new difficulty applies to the next job only; EthProxy has no message that changes a sent job's target, so the
+  *     job is not sent again. A job sent twice under one seal hash is judged and credited at the easier of its
   *     difficulties.
   *   - **Submit.** Work for a seal hash the session was not sent, or no longer keeps, is stale (21); work for a kept
   *     job is judged by the stage's share validator, at the difficulty the job was sent with. An accepted share (a
@@ -93,6 +97,13 @@ final class Session(
   private var pendingLogin: Option[JValue] = None
   // a submit whose answer waits for its judgement: its job's key, and the difficulty the job was sent with
   private var pendingSubmit: Option[(ByteString, BigInt, Job)] = None
+  // the job pushes that came while a submit waited for its judgement, sent right after its answer (B-818)
+  private val held = mutable.ArrayBuffer.empty[Effect]
+  // the quiet re-send (B-818): whether the login has sent a share, when it last sent one or was last sent work, and
+  // whether its latest job was already sent again
+  private var sharing: Boolean = false
+  private var lastActivityAt: Long = nanoTime()
+  private var quietResent: Boolean = false
   // per kept job (by its key: the seal hash for EthProxy, the job id for ES1): this session's submits that hold a mark
   // in the validator's shared set, accepted or waiting (forge's S4 review: a session cannot fill a job's set alone)
   private val marked = mutable.Map.empty[ByteString, Int]
@@ -235,6 +246,8 @@ final class Session(
           recent.remove(evicted)
           marked.remove(evicted)
         latest = Some(sent)
+        lastActivityAt = nanoTime()
+        quietResent = false
         if job.clean then lastHeadAt = nanoTime()
         // the latency of a head's first job, for a session that was authorized before the head came (SC-003)
         val measured = Option.when(job.clean && job.headSeenNanos > authorizedAt)(job.headSeenNanos)
@@ -251,6 +264,12 @@ final class Session(
           case Some(id) =>
             pendingLogin = None
             (retargeted :+ Reply(resultLine(id, JBool(true)))) ++ pushes
+          case None if pendingSubmit.isDefined =>
+            // a block's import publishes the next head before the block's submit is answered. A miner sent that job
+            // before the answer can drop it and idle until the head after (B-818, seen on an Etchash ASIC), so the
+            // push waits for the answer, as open-etc-pool and core-geth answer first
+            held ++= pushes
+            retargeted
           case None => retargeted ++ pushes
 
   /** The JobManager refused the login's coinbase: the cap of solo coinbases on this head is reached (research R-03). */
@@ -263,6 +282,7 @@ final class Session(
         recent.clear()
         marked.clear()
         latest = None
+        sharing = false
         es1Difficulty = None
         pendingLogin match
           case Some(id) =>
@@ -288,12 +308,44 @@ final class Session(
         Vector(Reply(resultLine(id, JBool(true))))
       case None => Vector.empty
 
+  /** A login that has submitted shares has submitted none and been sent no job for `quiet`: its latest job is sent
+    * again, once, as it was sent (B-818). An Etchash ASIC (cgminer, EthProxy) can drop the job that follows a block it
+    * found and idle until the next head; on a chain it mines alone the next head never comes. A job sent again is one
+    * the miner can take, and a share on it is judged as on the first send. A session that never shared (a login without
+    * hardware, a slow miner at the floor difficulty before its first share) is not sent anything.
+    */
+  def onQuietCheck(quiet: scala.concurrent.duration.FiniteDuration): Vector[Effect] =
+    if isClosed || busy || !sharing || quietResent || login.isEmpty then Vector.empty
+    else if nanoTime() - lastActivityAt < quiet.toNanos then Vector.empty
+    else
+      latest match
+        case None => Vector.empty
+        case Some(sent) =>
+          quietResent = true
+          lastActivityAt = nanoTime()
+          if isEs1 then
+            Vector(Push(Es1Codec.notify(sent.job.id.hex, sent.job.seedHash, sent.job.sealHash, sent.job.clean), None))
+          else Vector(Push(EthProxyCodec.push(sent.work), None))
+
+  /** Job pushes wait for a pending submit's answer (B-818). */
+  def holding: Boolean = held.nonEmpty
+
+  /** The submit's judgement is slower than the connection's hold: the held pushes go out now, before its answer, so the
+    * miner is not left without the head's work.
+    */
+  def onHoldOver(): Vector[Effect] =
+    val release = held.toVector
+    held.clear()
+    if isClosed then Vector.empty else release
+
   /** The judgement of the submit `id`. */
   def onSubmitted(id: JValue, outcome: Either[Throwable, SubmitOutcome]): Vector[Effect] =
     val pending = pendingSubmit
     val credited = pending.map(_._2)
     val job = pending.map(_._3)
     pendingSubmit = None
+    val release = held.toVector
+    held.clear()
     // only an accepted share keeps its mark in the validator
     if !outcome.exists(_.accepted) then
       pending.foreach((sealHash, _, _) => marked.get(sealHash).foreach(n => marked.update(sealHash, (n - 1).max(0))))
@@ -325,7 +377,7 @@ final class Session(
         state = State.Closed
         scored ++ Vector(Reply(reply), Signal(AbuseSignal.InvalidRun)) ++ leave :+
           Close(s"$invalidInARow invalid, low-difficulty or duplicate submits in a row")
-      else scored :+ Reply(reply)
+      else (scored :+ Reply(reply)) ++ release
 
   // ── EthProxy ───────────────────────────────────────────────────────────────
 
@@ -427,6 +479,9 @@ final class Session(
       nonceOf: Sent => Option[ByteString],
       mixDigest: Option[ByteString]
   ): Vector[Effect] =
+    sharing = true
+    lastActivityAt = nanoTime()
+    quietResent = false
     recent.get(key).map(sent => sent -> nonceOf(sent)) match
       case None =>
         Vector(
@@ -486,6 +541,7 @@ final class Session(
             recent.clear()
             marked.clear()
             latest = None
+            sharing = false
             es1Difficulty = None
             state = State.Authorized(next)
             authorizedAt = nanoTime()

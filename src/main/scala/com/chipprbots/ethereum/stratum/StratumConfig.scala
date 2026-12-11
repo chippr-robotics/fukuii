@@ -152,7 +152,8 @@ final case class StratumConfig(
     perLogin: Boolean = false,
     maxLogins: Int = 200,
     events: StratumEventsConfig = StratumEventsConfig(),
-    managedMiners: Vector[ManagedMiner] = Vector.empty
+    managedMiners: Vector[ManagedMiner] = Vector.empty,
+    quietResend: FiniteDuration = 15.seconds
 )
 
 /** `events` (spec 031 S7, FR-022, FR-026, FR-027; research R-11, R-13): the durable event outbox.
@@ -271,6 +272,7 @@ object StratumConfig:
         finalDepth <- read(block, "events.status-final-depth", d.events.statusFinalDepth)(_.getInt(_))
         subscriptionBuffer <- read(block, "events.subscription-buffer", d.events.subscriptionBuffer)(_.getInt(_))
         managedMiners <- ManagedMiner.listOf(block, Prefix)
+        quiet <- read(block, "quiet-resend", d.quietResend)((c, k) => c.getDuration(k).toMillis.millis)
         config = StratumConfig(
           enabled,
           listeners,
@@ -294,7 +296,8 @@ object StratumConfig:
           perLogin,
           maxLogins,
           StratumEventsConfig(eventsOn, retentionCount, retentionAge, remoteAddr, finalDepth, subscriptionBuffer),
-          managedMiners
+          managedMiners,
+          quiet
         )
         _ <- bounds(config)
       yield config
@@ -309,6 +312,8 @@ object StratumConfig:
       (c.maxConnectionsPerIp <= c.maxConnections) ->
         s"$Prefix.max-connections-per-ip (${c.maxConnectionsPerIp}) must not exceed max-connections (${c.maxConnections})",
       (c.idleTimeout >= 1.second && c.idleTimeout <= 1.hour) -> s"$Prefix.idle-timeout must be within 1s and 1h",
+      (c.quietResend == Duration.Zero || (c.quietResend >= 1.second && c.quietResend < c.idleTimeout)) ->
+        s"$Prefix.quiet-resend must be 0 (off) or at least 1s and below idle-timeout (${c.idleTimeout})",
       (c.firstRequestTimeout >= 1.second && c.firstRequestTimeout <= c.idleTimeout) ->
         s"$Prefix.first-request-timeout must be at least 1s and not exceed idle-timeout (${c.idleTimeout})",
       (c.maxLineBytes >= MinLineBytes && c.maxLineBytes <= MaxLineBytes) ->

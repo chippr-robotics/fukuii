@@ -305,6 +305,46 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
     nonceOf(submit(subscribed, after, newValue ++ miner2)) shouldBe Some(newValue ++ miner2)
   }
 
+  "A job that comes while a submit is judged" should "follow the submit's answer, set_difficulty before notify (B-818)" taggedAs UnitTest in {
+    val session = es1Session(new ExtranonceAllocator(2))
+    subscribe(session)
+    authorize(session, login)
+    val before = job(login)
+    session.onJob(before)
+    val submitted = submit(session, before, session.heldExtranonce.get ++ ByteString(Array[Byte](1, 2, 3, 4, 5, 6)))
+    submitted.collect { case s: Session.Submit => s } should have size 1
+    // held until the answer; a set_difficulty, where the difficulty changed, goes before its notify
+    val after = job(login, counter = 2L, extra = 2)
+    session.onJob(after).collect { case p: Session.Push => p } shouldBe empty
+    val methods = lines(session.onSubmitted(JInt(4), Right(SubmitOutcome.Block))).map { line =>
+      (line \ "method") match
+        case JString(m) => m
+        case _          => "answer"
+    }
+    methods.head shouldBe "answer"
+    methods.last shouldBe "mining.notify"
+    methods.indexOf("mining.notify") should be > 0
+  }
+
+  "A quiet ES1 login" should "be sent its latest job again as it was sent, its clean flag kept (B-818)" taggedAs UnitTest in {
+    val session = es1Session(new ExtranonceAllocator(2))
+    subscribe(session)
+    authorize(session, login)
+    session.onJob(job(login))
+    // a job that does not replace the ones before it: sent again, it must not tell the miner to drop them
+    val kept = job(login, counter = 2L, clean = false, extra = 2)
+    session.onJob(kept)
+    submit(session, kept, session.heldExtranonce.get ++ ByteString(Array[Byte](1, 2, 3, 4, 5, 6)))
+    session.onSubmitted(JInt(4), Right(SubmitOutcome.Share))
+    // the clock of this spec stands still: a quiet time of 0 is reached at once
+    val resent = lines(session.onQuietCheck(scala.concurrent.duration.Duration.Zero))
+    resent.map(_ \ "method") shouldBe Vector(JString("mining.notify"))
+    val params = (resent.head \ "params").asInstanceOf[JArray].arr
+    params.head shouldBe JString(kept.id.hex)
+    params.last shouldBe JBool(false)
+    session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe empty
+  }
+
   "A submit before the subscribe or the authorize" should "be refused by the state guard, never verified" taggedAs UnitTest in {
     val unsubscribed = es1Session(new ExtranonceAllocator(2))
     val subscribedOnly = es1Session(new ExtranonceAllocator(2))
