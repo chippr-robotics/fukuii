@@ -220,7 +220,7 @@ private[actors] class ByteCodeCoordinatorImpl(
         val record = excludedRecorder.recordNow
         val selfRef = context.self
         val ec = context.system.dispatchers.lookup(org.apache.pekko.actor.typed.DispatcherSelector.blocking())
-        val token = codeFileSweep.start(ec)(work =>
+        val token = codeFileSweep.start(ec, stateIngest.writes)(work =>
           ExcludedTaskFile.recordMissingCode(
             file,
             Some(expected),

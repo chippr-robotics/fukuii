@@ -241,7 +241,215 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
       setup.cleanup()
   }
 
+  // ---- review fixes (forge, vault, beacon) ---------------------------------------------------------------------------
+
+  "The import lock" should "refuse, once the pause has closed it, an import that asked for it before the pause" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withSetup() { setup =>
+    import setup.*
+    // not started: no importer of the controller's own asks for the lock, so the test's are the only ones
+    val importEnds = Promise[Unit]()
+    holdImportLock(importEnds)
+    // an import started before the pause's barrier, queued for the lock and not holding it yet
+    val ran = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val queued = importLock.guard(IO(ran.set(true))).unsafeToFuture()(using IORuntime.global)
+    eventually(importLock.waiting shouldBe 1)
+
+    val pauser = TestProbe()
+    syncController ! wrap(SyncProtocol.Pause(pauser.ref.toTyped))
+    importLock.isClosed shouldBe true
+    pauser.expectNoMessage(300.millis)
+    importEnds.success(())
+    pauser.expectMsg(SyncProtocol.Paused)
+
+    withClue("the queued import ran nothing: ")(ran.get() shouldBe false)
+    Await.ready(queued, 10.seconds).value.flatMap(_.failed.toOption) match
+      case Some(_: ImportLock.Closed) => ()
+      case other                      => fail(s"the queued import was not refused as closed: $other")
+
+    resume()
+    importLock.isClosed shouldBe false
+    regularSyncChild()
+  }
+
+  "A mined block while paused" should "not be imported, and be counted as dropped for the pause" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withSetup() { setup =>
+    import setup.*
+    import com.chipprbots.ethereum.blockchain.sync.regular.RegularSyncMetrics
+    startRegularSync()
+    pause()
+    val droppedBefore = RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedPaused)
+    val bestBefore = appState.getBestBlockNumber()
+    val block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)
+    syncController ! wrap(SyncProtocol.MinedBlock(block))
+    (1 to 2).foreach(_ => someTimePasses())
+    RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedPaused) shouldBe droppedBefore + 1
+    appState.getBestBlockNumber() shouldBe bestBefore
+    blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe None
+    syncController.children shouldBe empty
+  }
+
+  "A bulk code recovery asked for while paused" should "be handed to the sync the resume starts" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withSetup() { setup =>
+    import setup.*
+    startRegularSync()
+    pause()
+    syncController ! wrap(SyncProtocol.MissingCodeNeedsBulkRecovery(BigInt(500), ByteString(Array.fill[Byte](32)(3))))
+    someTimePasses()
+    val warnings = logsDuring(ch.qos.logback.classic.Level.WARN) {
+      resume()
+      regularSyncChild()
+    }
+    // the regular sync the resume started decided it, as it decides any (here: no SNAP was done, so it is refused)
+    withClue(warnings.mkString("\n")) {
+      warnings.exists(_.contains("Ignoring a bulk bytecode recovery request for block 500")) shouldBe true
+    }
+  }
+
+  "A resume while the pause is under way" should "proceed once the stopped sync has terminated, without the quiet" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withSetup() { setup =>
+    import setup.*
+    val first = startRegularSync()
+    val release = new java.util.concurrent.CountDownLatch(1)
+    try
+      holdOffActorWrite(release)
+      val pauser = TestProbe()
+      syncController ! wrap(SyncProtocol.Pause(pauser.ref.toTyped))
+      eventually {
+        someTimePasses()
+        syncController.children shouldBe empty
+      }
+      val errors = logsDuring(ch.qos.logback.classic.Level.ERROR)(resume())
+      withClue(errors.mkString("\n")) {
+        errors.exists(l =>
+          l.contains("Resumed before the stopped sync was quiet") && l.contains("in flight: 1")
+        ) shouldBe true
+      }
+      regularSyncChild() should not be first
+      release.countDown()
+      pauser.expectNoMessage(500.millis)
+    finally release.countDown()
+  }
+
+  "A pause that does not go quiet within its bound" should "answer nothing, and a later pause waits again" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withSetup(quiesceTimeout = 60.seconds) { setup =>
+    import setup.*
+    startRegularSync()
+    val release = new java.util.concurrent.CountDownLatch(1)
+    try
+      val write = holdOffActorWrite(release)
+      val first = TestProbe()
+      syncController ! wrap(SyncProtocol.Pause(first.ref.toTyped))
+      eventually {
+        someTimePasses()
+        syncController.children shouldBe empty
+      }
+      val errors = logsDuring(ch.qos.logback.classic.Level.ERROR)(timePasses(61.seconds))
+      withClue(errors.mkString("\n")) {
+        errors.exists(l => l.contains("did not go quiet") && l.contains("in flight: 1")) shouldBe true
+      }
+      first.expectNoMessage(300.millis)
+      expectSyncing()
+
+      // the write ends: the wait that timed out is stale, and answers nobody
+      release.countDown()
+      Await.result(write, 10.seconds) shouldBe true
+      first.expectNoMessage(500.millis)
+
+      // a later pause waits again, and is answered once the sync is quiet; the first ask stays unanswered
+      pause()
+      first.expectNoMessage(300.millis)
+      // quiet now: answered at once
+      pause()
+    finally release.countDown()
+  }
+
+  "A pause on a chain that follows a consensus client" should "not prime the resumed SNAP sync with a head buffered before it" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withSetup(doSnapSync = true, pos = true) { setup =>
+    import setup.*
+    syncController ! wrap(SyncProtocol.Start)
+    awaitSnapStarted()
+    val before = beaconHead(0x41)
+    tellBeaconHead(before)
+    pause()
+    val lines = logsDuring(ch.qos.logback.classic.Level.INFO) {
+      resume()
+      awaitSnapStarted()
+    }
+    val hex = com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(before.headHash)
+    withClue(lines.mkString("\n")) {
+      lines.exists(l => l.contains("Priming SNAP sync with buffered CL beacon head") && l.contains(hex)) shouldBe false
+    }
+  }
+
+  it should "prime the resumed SNAP sync with a head that came while paused" taggedAs (UnitTest, SyncTest) in withSetup(
+    doSnapSync = true,
+    pos = true
+  ) { setup =>
+    import setup.*
+    syncController ! wrap(SyncProtocol.Start)
+    awaitSnapStarted()
+    pause()
+    val during = beaconHead(0x42)
+    tellBeaconHead(during)
+    val lines = logsDuring(ch.qos.logback.classic.Level.INFO) {
+      resume()
+      awaitSnapStarted()
+    }
+    val hex = com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(during.headHash)
+    withClue(lines.mkString("\n")) {
+      lines.exists(l => l.contains("Priming SNAP sync with buffered CL beacon head") && l.contains(hex)) shouldBe true
+    }
+  }
+
+  it should "announce the first fork choice after the resume as a new head" taggedAs (UnitTest, SyncTest) in withSetup(
+    pos = true
+  ) { setup =>
+    import setup.*
+    startRegularSync()
+    val head = beaconHead(0x43)
+    val hex = com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(head.headHash)
+    def announced(lines: List[String]): Boolean =
+      lines.exists(l => l.contains("Received CL-driven beacon head") && l.contains(hex))
+    announced(logsDuring(ch.qos.logback.classic.Level.INFO)(tellBeaconHead(head))) shouldBe true
+    withClue("the same head again, before the pause, is not new: ") {
+      announced(logsDuring(ch.qos.logback.classic.Level.INFO)(tellBeaconHead(head))) shouldBe false
+    }
+    pause()
+    resume()
+    regularSyncChild()
+    announced(logsDuring(ch.qos.logback.classic.Level.INFO)(tellBeaconHead(head))) shouldBe true
+  }
+
   // ---- fixture -----------------------------------------------------------------------------------------------------
+
+  /** SyncController's log lines at `level` or above while `f` runs (TestActorRef: handled on the calling thread). */
+  private def logsDuring(level: ch.qos.logback.classic.Level)(f: => Unit): List[String] =
+    val logger = org.slf4j.LoggerFactory
+      .getLogger("com.chipprbots.ethereum.blockchain.sync.SyncController$Impl")
+      .asInstanceOf[ch.qos.logback.classic.Logger]
+    val appender = new ch.qos.logback.core.read.ListAppender[ch.qos.logback.classic.spi.ILoggingEvent]
+    appender.start()
+    logger.addAppender(appender)
+    val levelBefore = logger.getLevel
+    logger.setLevel(level)
+    try f
+    finally
+      logger.setLevel(levelBefore)
+      logger.detachAppender(appender)
+    import scala.jdk.CollectionConverters.*
+    appender.list.asScala.toList.filter(_.getLevel.isGreaterOrEqual(level)).map(_.getFormattedMessage)
 
   private def wrap(m: SyncProtocol.SyncProtocolMsg): SyncController.WrappedSyncProtocol =
     SyncController.WrappedSyncProtocol(m)
@@ -273,8 +481,12 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
       branchRetryClears.incrementAndGet()
       true
 
-  class Setup(doSnapSync: Boolean = false, checkpointUrl: Option[String] = None)
-      extends EphemBlockchainTestSetup
+  class Setup(
+      doSnapSync: Boolean = false,
+      checkpointUrl: Option[String] = None,
+      pos: Boolean = false,
+      quiesceTimeout: FiniteDuration = SyncController.PauseQuiesceTimeout
+  ) extends EphemBlockchainTestSetup
       with TestSyncPeers
       with TestSyncConfig:
 
@@ -297,6 +509,16 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
       blacklistDuration = 1.second,
       peerResponseTimeout = 2.seconds
     )
+
+    /** With `pos`: a chain with a terminal total difficulty, followed by a consensus client (clPivotEnabled). */
+    lazy val forkChoiceManager: com.chipprbots.ethereum.consensus.engine.ForkChoiceManager =
+      new com.chipprbots.ethereum.consensus.engine.ForkChoiceManager(blockchainReader, blockchainWriter)
+    private val baseChainConfig: com.chipprbots.ethereum.utils.BlockchainConfig = blockchainConfig
+    private lazy val posConfigBuilder: com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder =
+      new com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
+        with com.chipprbots.ethereum.TestInstanceConfigProvider:
+        implicit override def blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig =
+          baseChainConfig.copy(terminalTotalDifficulty = Some(BigInt(0)))
 
     val networkPeerManager: TestProbe = TestProbe()
     val peerMessageBus: TypedActorRef[PeerEventBusActor.Command] =
@@ -344,14 +566,16 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
           networkPeerManager.ref,
           blacklist,
           syncConfig,
-          this,
+          if pos then posConfigBuilder else this,
+          forkChoiceManagerOpt = Option.when(pos)(forkChoiceManager),
           externalSchedulerOpt = Some(system.scheduler),
           backgroundAuditEnabled = false,
           chainWeightReconcileOn = false,
           stateEscalation = stateEscalation,
           checkpointHttpClient = checkpointHttpClient,
           importLock = importLock,
-          offActorWrites = offActorWrites
+          offActorWrites = offActorWrites,
+          pauseQuiesceTimeout = quiesceTimeout
         )
       )
     )
@@ -363,6 +587,25 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
     private def testScheduler = system.scheduler.asInstanceOf[ExplicitlyTriggeredScheduler]
 
     def someTimePasses(): Unit = testScheduler.timePasses(3000.millis)
+
+    def timePasses(duration: FiniteDuration): Unit = testScheduler.timePasses(duration)
+
+    /** A write off an actor's thread, counted, that runs until `release` is counted down; returns once it runs. */
+    def holdOffActorWrite(release: java.util.concurrent.CountDownLatch): scala.concurrent.Future[Boolean] =
+      val runs = new java.util.concurrent.CountDownLatch(1)
+      val write = offActorWrites.run {
+        runs.countDown()
+        release.await(60, java.util.concurrent.TimeUnit.SECONDS)
+      }(using scala.concurrent.ExecutionContext.global)
+      runs.await()
+      write
+
+    def beaconHead(byte: Int): com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.BeaconHead =
+      com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
+        .BeaconHead(ByteString(Array.fill[Byte](32)(byte.toByte)), None)
+
+    def tellBeaconHead(head: com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.BeaconHead): Unit =
+      syncController ! SyncController.WrappedExternal(head)
 
     def regularSyncChildren: Set[String] =
       syncController.children.map(_.path.name).filter(_.startsWith("regular-sync-")).toSet
@@ -418,7 +661,11 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
     def cleanup(): Unit =
       Await.result(system.terminate(), 10.seconds): Unit
 
-  private def withSetup(doSnapSync: Boolean = false)(test: Setup => Any): Unit =
-    val setup = new Setup(doSnapSync)
+  private def withSetup(
+      doSnapSync: Boolean = false,
+      pos: Boolean = false,
+      quiesceTimeout: FiniteDuration = SyncController.PauseQuiesceTimeout
+  )(test: Setup => Any): Unit =
+    val setup = new Setup(doSnapSync, pos = pos, quiesceTimeout = quiesceTimeout)
     try test(setup)
     finally setup.cleanup()

@@ -21,15 +21,22 @@ final class OffActorWrites:
   private var waiters: List[Promise[Unit]] = Nil
 
   /** `body` on `ec`, counted from now until it has returned or thrown. An executor that refuses the body (it is
-    * shutting down) runs none of it, and the write stays counted: a [[drained]] asked then never completes, and the
-    * pause that waits on it times out rather than say a write ended that never ran.
+    * shutting down) runs none of it: the count drops at once, since no write was made, and the Future fails with the
+    * executor's refusal.
     */
   def run[A](body: => A)(using ec: ExecutionContext): Future[A] =
     begin()
-    Future {
-      try body
-      finally end()
-    }
+    val result = Promise[A]()
+    try
+      ec.execute { () =>
+        try result.complete(scala.util.Try(body))
+        finally end()
+      }
+    catch
+      case scala.util.control.NonFatal(refused) =>
+        end()
+        result.failure(refused)
+    result.future
 
   /** How many counted writes run now. */
   def inFlight: Int = synchronized(running)
