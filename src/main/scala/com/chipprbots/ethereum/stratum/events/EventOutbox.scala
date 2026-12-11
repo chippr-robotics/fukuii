@@ -333,19 +333,20 @@ final class EventOutbox private (
   private def prune(): Unit =
     val head = committedHead.get()
     val from = oldest.get()
-    val byCount = (head - settings.retentionCount).max(from)
-    val byAge = firstYoungerThan(clock.millis() - settings.retentionAge.toMillis, byCount, head)
-    val newOldest = byCount.max(byAge)
-    if newOldest > from then
-      try
+    // the age scan reads the store too: a failure there is logged like the prune's, never the writer's end
+    try
+      val byCount = (head - settings.retentionCount).max(from)
+      val byAge = firstYoungerThan(clock.millis() - settings.retentionAge.toMillis, byCount, head)
+      val newOldest = byCount.max(byAge)
+      if newOldest > from then
         store.updateSync(Seq(DataSourceUpdateOptimized(Meta, Nil, Seq(MetaOldest -> longBytes(newOldest)))))
         oldest.set(newOldest)
         store.deleteRange(Events, seqKey(from), seqKey(newOldest))
         StratumMetrics.eventsRange(head, newOldest)
         log.debug(s"Stratum events below seq $newOldest pruned (were from $from)")
-      catch
-        case _: RocksDbDataSourceClosedException => ()
-        case NonFatal(e) => log.error("The stratum event store could not prune its retention", e)
+    catch
+      case _: RocksDbDataSourceClosedException => ()
+      case NonFatal(e)                         => log.error("The stratum event store could not prune its retention", e)
 
   // the first seq in [from, head) whose ts is at or after cutoff; head where every one is older. At most PruneScanPages
   // pages a turn: the rest is pruned at the next turn

@@ -263,7 +263,10 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     }
     producers.take(2).foreach(_.start())
     // some committed before the subscription, the rest while it replays and after
-    while outbox.nextSeq < 500L do Thread.onSpinWait()
+    val deadline = System.nanoTime() + 30.seconds.toNanos
+    while outbox.nextSeq < 500L do
+      if System.nanoTime() > deadline then fail("the writer committed nothing in 30 s")
+      Thread.onSpinWait()
     val subscription = outbox.subscribe(Some(1L), buffer = total)
     producers.drop(2).foreach(_.start())
     given ExecutionContext = ExecutionContext.global
