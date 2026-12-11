@@ -1046,7 +1046,7 @@ trait StratumJobsBuilder:
     stratumPool.foreach(_.attach(outbox, tracker))
     log.info(
       s"Stratum event outbox open at $dir (node $nodeId): seqs ${outbox.oldestSeq} to ${outbox.nextSeq - 1} " +
-        s"held, ${tracker.following} found blocks followed"
+        s"held, ${tracker.following} found blocks following (unsettled, not yet at the final depth)"
     )
     Right(())
 
