@@ -17,6 +17,10 @@ import com.chipprbots.ethereum.console.panels.Rows.*
   *   - M: and the verification, twelve workers, the found blocks and the abuse policy;
   *   - L: and the event outbox, and as many workers as fit.
   *
+  * At M and up, where `managed-miners` lists any (S8c, FR-068), a Miners panel: each miner's state, hash rate, shares,
+  * temperatures and fans, and its active pool, marked where it is this node. `miner <name>` opens one
+  * ([[minerDetail]]).
+  *
   * The workers' list takes `Up`/`Down`, and `Enter` opens a worker's detail ([[detail]]). Worker names, logins and ban
   * reasons are the miners' and the operator's text: drawn through [[TuiText.external]]. It reads the snapshot alone.
   */
@@ -55,6 +59,10 @@ private[console] object StratumPanels:
               separated = true,
               fill = tier == Tier.L
             )
+          ) ++
+          // S8c (FR-068): the managed miners, where any is registered, M and up
+          Option.when(m && s.miners.nonEmpty)(
+            Panel(2, 2 + s.miners.size.min(MinerRows), 4, (w, n) => minersPanel(c, s, w, n), separated = true)
           ) ++
           Option.when(m)(Panel(1, 1 + s.found.size.min(5).max(1), 4, (w, _) => found(c, s, w), separated = true)) ++
           Option.when(m)(Panel(1, 1 + s.bans.size.min(3), 5, (w, _) => abuse(c, s, w), separated = true)) ++
@@ -435,3 +443,196 @@ private[console] object StratumPanels:
             )
           }
         ((title +: ident) ++ figures ++ Seq(chart) ++ sessionRows ++ foundRows).take(n)
+
+  // ---- the managed miners (S8c, FR-068) ---------------------------------------------------------------------------
+
+  /** The most miners the panel lists; `miner <name>` opens any. */
+  val MinerRows: Int = 8
+
+  /** A miner's state: up, down, or not yet polled. */
+  private def minerState(c: Ctx, m: MinerRow): AttributedString = m.reachable match
+    case Some(true)  => text(s"${c.g.check.text} up", c.t.healthy)
+    case Some(false) => text("down", c.t.error)
+    case None        => text(s"polling${c.g.ellipsis.text}", c.t.muted)
+
+  /** `61-70C`, the hottest and coolest reported; `n/r` where none is. */
+  private def temps(m: MinerRow): String =
+    if m.temperatures.isEmpty then "n/r"
+    else
+      val lo = m.temperatures.min.round
+      val hi = m.temperatures.max.round
+      if lo == hi then s"${hi}C" else s"$lo-${hi}C"
+
+  private def fanText(m: MinerRow): String =
+    if m.fans.isEmpty then "n/r" else s"${m.fans.max}rpm"
+
+  /** The miner's own text, cut to `cols` from the left: the ellipsis leads, so the end (a port, a worker) is kept and
+    * no figure is shown cut.
+    */
+  private def tail(text: String, cols: Int, g: TuiGlyphs): String =
+    val clean = TuiText.external(text, g)
+    val n = clean.codePointCount(0, clean.length)
+    if n <= cols then clean
+    else g.ellipsis.text + clean.substring(clean.offsetByCodePoints(0, n - (cols - g.ellipsis.text.length).max(0)))
+
+  /** A pool URL as a row shows it: its `host:port`, the miner's own text, cut to `cols`. */
+  private def poolPlace(url: String, cols: Int, g: TuiGlyphs): String =
+    tail(url.trim.replaceFirst("^[A-Za-z0-9+.-]+://", ""), cols, g)
+
+  private def minersPanel(c: Ctx, s: StratumSample, w: Int, n: Int): Seq[AttributedString] =
+    val up = s.miners.count(_.reachable.contains(true))
+    val title = fit(
+      field(
+        "Miners",
+        text(
+          s"${s.miners.size} registered${dot(c)}$up up${dot(c)}miner <name> opens one${dot(c)}n/r: not reported",
+          c.t.value
+        ),
+        c.t
+      ),
+      w,
+      c.g
+    )
+    val header = strip(
+      w,
+      Seq(3 -> "Name", 15 -> "State", 26 -> "Hashrate 5m", 39 -> "Acc/Rej/HW", 55 -> "Temp", 63 -> "Fan", 71 -> "Pool")
+        .map((at, label) => at -> text(label, c.t.label)),
+      c.g
+    )
+    val rows = s.miners.take((n - 2).max(0).min(MinerRows)).map { m =>
+      val pool = m.activePool match
+        case None => text(if m.pools.isEmpty then "no pool" else "no active pool", c.t.muted)
+        case Some(p) =>
+          concat(
+            text(poolPlace(p.url, 17, c.g), c.t.value),
+            if p.ours then text(s" ${c.g.check.text} this node", c.t.healthy) else blank
+          )
+      strip(
+        w,
+        Seq(
+          3 -> text(workerName(m.name, 11, c.g), c.t.value),
+          15 -> minerState(c, m),
+          26 -> text(m.hashrate.fold("-")(formatHashrate), c.t.value),
+          39 -> text(
+            s"${formatNumber(m.accepted)}/${formatNumber(m.rejected)}/${formatNumber(m.hardwareErrors)}",
+            if m.hardwareErrors > 0 then c.t.warn else c.t.value
+          ),
+          55 -> text(temps(m), c.t.value),
+          63 -> text(fanText(m), c.t.value),
+          71 -> pool
+        ),
+        c.g
+      )
+    }
+    title +: header +: rows
+
+  /** One managed miner, opened with `miner <name>`: what it is, its state, its pools with which is active and which is
+    * this node, its devices, and what `point-here` recorded.
+    */
+  def minerDetail(c: Ctx, name: String): Seq[Panel] =
+    Seq(
+      vitalsPanel(c, withSummary = true),
+      Panel(2, 30, 2, (w, n) => minerDetailRows(c, name, w, n), separated = true),
+      fillPanel
+    )
+
+  private def minerDetailRows(c: Ctx, name: String, w: Int, n: Int): Seq[AttributedString] =
+    val title = fit(text(" Miner   Esc returns to the view", c.t.healthy.bold()), w, c.g)
+    val miner = c.state.snapshot.flatMap(_.local.stratum).flatMap(_.miners.find(_.name == name))
+    def row(label: String, value: AttributedString): AttributedString = fit(field(label, value, c.t), w, c.g)
+    miner match
+      case None =>
+        Seq(
+          title,
+          row("Name", text(TuiText.external(name, c.g), c.t.value)),
+          row("State", text("not listed", c.t.warn))
+        )
+      case Some(m) =>
+        val ident = row(
+          "Name",
+          text(
+            s"${TuiText.external(m.name, c.g)}${dot(c)}${m.address}${dot(c)}" +
+              m.version.fold(m.api)(v => TuiText.external(v, c.g)),
+            c.t.value
+          )
+        )
+        val access = row(
+          "Access",
+          if m.write then text("writes allowed (write = true): the miner actions may change it", c.t.warn)
+          else text("read-only (write = false)", c.t.value)
+        )
+        val polled = m.polledAt.fold("")(at => s"${dot(c)}polled ${ago(c, at)} ago")
+        val state = row(
+          "State",
+          m.reachable match
+            case None => text(s"not polled yet${c.g.ellipsis.text}", c.t.muted)
+            case Some(true) =>
+              concat(
+                text(s"${c.g.check.text} answers$polled", c.t.healthy),
+                m.error.fold(blank)(e => text(s"${dot(c)}${TuiText.external(e, c.g)}", c.t.warn))
+              )
+            case Some(false) =>
+              val since = m.changedAt.fold("")(at => s" for ${ago(c, at)}")
+              text(s"not reachable$since$polled: ${TuiText.external(m.error.getOrElse("?"), c.g)}", c.t.error)
+        )
+        val figures = Seq(
+          "Uptime" -> m.uptimeSeconds.fold("not reported")(formatShort),
+          "Rate" -> m.hashrate.fold("not reported")(h => s"${formatHashrate(h)} (5 min, as it reports it)"),
+          "Shares" -> (s"accepted ${formatNumber(m.accepted)}${dot(c)}rejected ${formatNumber(m.rejected)}${dot(c)}" +
+            s"stale ${formatNumber(m.stale)}${dot(c)}hardware errors ${formatNumber(m.hardwareErrors)}"),
+          "Temps" -> (if m.temperatures.isEmpty then "not reported"
+                      else m.temperatures.map(t => s"${t.round}C").mkString(", ")),
+          "Fans" -> (if m.fans.isEmpty then "not reported" else m.fans.map(f => s"$f rpm").mkString(", "))
+        ).map((l, v) => row(l, text(v, c.t.value)))
+        val point = m.point.map(r =>
+          row(
+            "Here",
+            text(
+              s"point-here recorded: restore goes back to ${poolPlace(r.beforeUrl, 28, c.g)}",
+              c.t.accent
+            )
+          )
+        )
+        val poolsHead = row(
+          "Pools",
+          text(
+            if m.pools.isEmpty then "none listed"
+            else s"${m.pools.size}${dot(c)}${c.g.arrow.text} the one it works for",
+            c.t.value
+          )
+        )
+        val poolRows = m.pools.map { p =>
+          strip(
+            w,
+            Seq(
+              1 -> text(if p.active then c.g.arrow.text else " ", c.t.accent),
+              3 -> text(p.index.toString, c.t.value),
+              7 -> text(poolPlace(p.url, 30, c.g), if p.active then c.t.accent else c.t.value),
+              39 -> text(tail(p.user, 26, c.g), c.t.value),
+              67 -> text(
+                workerName(p.status, 8, c.g),
+                if p.status.equalsIgnoreCase("Alive") then c.t.healthy else c.t.warn
+              ),
+              77 -> text(s"prio ${p.priority}", c.t.value),
+              86 -> (if p.ours then text(s"${c.g.check.text} this node", c.t.healthy) else blank)
+            ),
+            c.g
+          )
+        }
+        val devHead =
+          row("Devices", text(if m.devices.isEmpty then "none listed" else m.devices.size.toString, c.t.value))
+        val devRows = m.devices.map { d =>
+          strip(
+            w,
+            Seq(
+              3 -> text(d.index.toString, c.t.value),
+              7 -> text(workerName(d.name, 16, c.g), c.t.value),
+              25 -> text(workerName(d.status, 10, c.g), c.t.value),
+              37 -> text(d.temperature.fold("temp not reported")(t => s"${t.round}C"), c.t.value),
+              57 -> text(d.hashrate.fold("-")(formatHashrate), c.t.value)
+            ),
+            c.g
+          )
+        }
+        ((Seq(title, ident, access, state) ++ figures ++ point.toSeq :+ poolsHead) ++ poolRows ++ (devHead +: devRows))
+          .take(n)

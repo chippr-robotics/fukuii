@@ -7,7 +7,7 @@
                   | Mode    actions allowed . each is confirmed in its dialog . every attempt is logged by fukuii.tui.ops                                       
        ETH        | Running nothing                                                                                                                             
                   |---------------------------------------------------------------------------------------------------------------------------------------------
-                  | Actions 31, by what they can break . Up and Down select . Enter or a types one at the prompt                                                
+                  | Actions 32, by what they can break . Up and Down select . Enter or a types one at the prompt                                                
                   |   Observe  config          the effective configuration, secrets hidden                                                                      
  sepolia          |   Observe  tunables        what changes without a restart, as it is now                                                                     
  PoS              |   Observe  deps            each subsystem, what it needs, its health                                                                        
@@ -31,6 +31,7 @@
                   |   Disrupt  stratum kick    one stratum session is closed (ETC)                                                                              
                   |   Disrupt  stratum drain   new stratum connections are refused (ETC)                                                                        
                   |   Disrupt  stratum resume  stratum accepts connections again (ETC)                                                                          
+                  |   Disrupt  miner           a managed miner's pools change, or it restarts                                                                   
                   |   Disrupt  rpc stop        a JSON-RPC server stops; its connections drop                                                                    
                   |   Disrupt  rpc start       a server that was stopped here listens again                                                                     
                   |   Disrupt  dbcheck         the start's database check, run now; it reports                                                                  
@@ -44,5 +45,4 @@
                   |---------------------------------------------------------------------------------------------------------------------------------------------
                   | Not offered, and why                                                                                                                        
                   | Start the node, restart the node: the dashboard runs inside the node's process                                                              
-                  | Restart the Engine API server, peer discovery or sync: none can be stopped and started again without ending the process                     
  1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     

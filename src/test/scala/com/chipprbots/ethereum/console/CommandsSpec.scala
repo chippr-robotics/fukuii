@@ -118,6 +118,7 @@ class CommandsSpec extends AnyFlatSpec with Matchers:
     "stratum kick 0A1B2C" -> act(Actions.StratumKick, "session" -> "0a1b2c"),
     "stratum drain" -> act(Actions.StratumDrain),
     "Stratum Resume" -> act(Actions.StratumResume),
+    "miner rig1 removepool 2" -> act(Actions.Miner, "name" -> "rig1", "verb" -> "removepool", "pool" -> "2"),
     "rpc stop http" -> act(Actions.RpcStop, "transport" -> "http"),
     "rpc stop ws" -> act(Actions.RpcStop, "transport" -> "ws"),
     "rpc start http" -> act(Actions.RpcStart, "transport" -> "http"),

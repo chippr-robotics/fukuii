@@ -8,6 +8,9 @@ enum Command:
 
   /** `peer <id prefix>`: the details of the peer whose id starts so. */
   case OpenPeer(prefix: String)
+
+  /** `miner <name>`: a managed miner's details (spec 031 FR-068), over the Mining view. */
+  case OpenMiner(name: String)
   case Detach
   case Help
   case Glyphs(set: GlyphSet)
@@ -41,12 +44,12 @@ object Commands:
   private val Fixed: Seq[String] =
     Seq("peer", "block", "tx", "receipt", "account", "glyphs", "graphics", "art", "help", "detach", "quit") ++
       Seq("config", "tunables", "deps", "test-rpc", "net", "loglevel", "maxpeers", "threshold", "mining") ++
-      Seq("coinbase", "dbcheck", "compact", "detect-ip", "bundle", "stratum")
+      Seq("coinbase", "dbcheck", "compact", "detect-ip", "bundle", "stratum", "miner")
 
   /** The commands that take an argument: completing one leaves a space after it. */
   private val WithArgument: Set[String] =
     Set("peer", "block", "tx", "receipt", "account", "glyphs", "graphics") ++
-      Set("loglevel", "maxpeers", "threshold", "mining", "coinbase", "stratum")
+      Set("loglevel", "maxpeers", "threshold", "mining", "coinbase", "stratum", "miner")
 
   import ops.ActionRequest
   import ops.Actions
@@ -146,6 +149,7 @@ object Commands:
           case _    => Command.Usage("usage: mining start | mining stop | mining (the view)")
         )
       case "stratum" => Some(stratum(args))
+      case "miner"   => Some(miner(args))
       case "coinbase" =>
         Some(
           args.headOption.filter(a => args.size == 1 && a.startsWith("0x") && isHex(a, 40)) match
@@ -190,6 +194,53 @@ object Commands:
       case Some("drain") if args.size == 1  => Command.Act(ActionRequest(Actions.StratumDrain.name))
       case Some("resume") if args.size == 1 => Command.Act(ActionRequest(Actions.StratumResume.name))
       case _                                => Command.Usage("usage: stratum ban | unban | kick | drain | resume")
+
+  /** The verbs of `miner <name> <verb>`, each a cgminer command but `point-here` and `restore`. */
+  val MinerVerbs: Seq[String] =
+    Seq("addpool", "switchpool", "enablepool", "disablepool", "removepool", "restart", "point-here", "restore")
+
+  private val MinerUsage: String =
+    "usage: miner <name> [addpool <url> <user> <pass> | switchpool <n> | enablepool <n> | disablepool <n> | " +
+      "removepool <n> | restart | point-here [<url>] [<user>] | restore]"
+
+  /** `miner <name>` (its details) or `miner <name> <verb> …` (spec 031 FR-068): a managed miner. */
+  private def miner(args: Seq[String]): Command =
+    def act(params: (String, String)*): Command = Command.Act(ActionRequest(Actions.Miner.name, params.toVector))
+    def pool(n: String): Option[String] =
+      Option.when(n.nonEmpty && n.length <= 3 && n.forall(_.isDigit))(n.toInt.toString)
+    def plain(t: String): Boolean = !t.contains(',')
+    args match
+      case Seq(name) => Command.OpenMiner(name)
+      case Seq(name, verb, rest*) =>
+        (verb.toLowerCase(Locale.ROOT), rest) match
+          case ("addpool", Seq(url, user, pass)) if Seq(url, user, pass).forall(plain) =>
+            act("name" -> name, "verb" -> "addpool", "url" -> url, "user" -> user, "pass" -> pass)
+          case ("addpool", _) =>
+            Command.Usage(
+              "usage: miner <name> addpool <url> <user> <pass>, none with a comma (cgminer splits at commas)"
+            )
+          case (v @ ("switchpool" | "enablepool" | "disablepool" | "removepool"), Seq(n)) if pool(n).isDefined =>
+            act("name" -> name, "verb" -> v, "pool" -> pool(n).get)
+          case (v @ ("switchpool" | "enablepool" | "disablepool" | "removepool"), _) =>
+            Command.Usage(s"usage: miner <name> $v <n>, the pool's number in its list")
+          case (v @ ("restart" | "restore"), Seq())                         => act("name" -> name, "verb" -> v)
+          case ("point-here", more) if more.size <= 2 && more.forall(plain) =>
+            // a URL has "://"; what is not one is the user
+            val (urls, users) = more.partition(_.contains("://"))
+            if urls.size > 1 || users.size > 1 then Command.Usage("usage: miner <name> point-here [<url>] [<user>]")
+            else
+              act(
+                (Seq("name" -> name, "verb" -> "point-here") ++ urls.map("url" -> _) ++ users.map("user" -> _))*
+              )
+          case _ => Command.Usage(MinerUsage)
+      case _ => Command.Usage(MinerUsage)
+
+  /** `line` as the prompt's history keeps it: a `miner … addpool` password replaced by `***`. */
+  def forHistory(line: String): String =
+    val words = line.trim.split("\\s+").toSeq
+    if words.size >= 6 && words.head.equalsIgnoreCase("miner") && words(2).equalsIgnoreCase("addpool") then
+      (words.take(5) :+ ops.ActionRequest.Masked).mkString(" ")
+    else line
 
   private def isHex(text: String, digits: Int): Boolean =
     val body = if text.startsWith("0x") || text.startsWith("0X") then text.drop(2) else text

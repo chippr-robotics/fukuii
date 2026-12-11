@@ -63,7 +63,7 @@ class ReadOnlySpec extends AnyFlatSpec with Matchers with OptionValues:
   ) in {
     observe.map(_.name) shouldBe Vector("config", "tunables", "deps", "test-rpc", "net", "art", "lookup")
     above.map(_.risk).toSet shouldBe Set(RiskClass.Adjust, RiskClass.Disrupt, RiskClass.Halt)
-    above should have size 24
+    above should have size 25
   }
 
   "A read-only runner" should "refuse every action above Observe with the one reason, and run none" taggedAs (UnitTest) in {
@@ -185,6 +185,7 @@ class ReadOnlySpec extends AnyFlatSpec with Matchers with OptionValues:
     "stratum kick 0a1b2c3d" -> request(Actions.StratumKick, "session" -> "0a1b2c3d"),
     "stratum drain" -> request(Actions.StratumDrain),
     "stratum resume" -> request(Actions.StratumResume),
+    "miner rig1 restart" -> request(Actions.Miner, "name" -> "rig1", "verb" -> "restart"),
     "rpc stop http" -> request(Actions.RpcStop, "transport" -> "http"),
     "rpc start ws" -> request(Actions.RpcStart, "transport" -> "ws"),
     "dbcheck" -> request(Actions.DbCheck),

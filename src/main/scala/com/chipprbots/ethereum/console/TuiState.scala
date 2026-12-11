@@ -537,6 +537,7 @@ case class TuiState(
         case Some(Screen.Deps)            => "Deps"
         case Some(Screen.TestRpc)         => "Test RPC"
         case Some(Screen.WorkerDetail(_)) => "Worker"
+        case Some(Screen.MinerDetail(_))  => "Miner"
         case Some(Screen.Net)             => "Net"
         case Some(Screen.Art(_))          => "Art"
         case Some(Screen.Explore(q, _))   => q.title

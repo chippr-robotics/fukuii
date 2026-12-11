@@ -15,6 +15,9 @@ import com.chipprbots.ethereum.stratum.AbuseAction
 import com.chipprbots.ethereum.stratum.FoundBlock
 import com.chipprbots.ethereum.stratum.StratumMetrics
 import com.chipprbots.ethereum.stratum.StratumPool
+import com.chipprbots.ethereum.stratum.miners.CgPool
+import com.chipprbots.ethereum.stratum.miners.ManagedMiners
+import com.chipprbots.ethereum.stratum.miners.MinerStatus
 
 /** The stratum service as the TUI reads it (spec 031 S8), on the probe's thread, from the node's own objects: the
   * [[StratumPool]] the `pool` namespace reads and the in-process figures of [[StratumMetrics]]. It calls no RPC and
@@ -34,8 +37,12 @@ import com.chipprbots.ethereum.stratum.StratumPool
   *
   * Not thread-safe: only the probe thread calls it.
   */
-final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clock = Clock.systemUTC())
-    extends (() => Option[StratumSample]):
+final class StratumReader(
+    pool: StratumPool,
+    want: () => StratumWant,
+    clock: Clock = Clock.systemUTC(),
+    miners: () => Vector[MinerRow] = () => Vector.empty
+) extends (() => Option[StratumSample]):
   import StratumReader.*
 
   private var points: Vector[StratumPoint] = Vector.empty
@@ -144,7 +151,8 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
             )
           )
         ).filter(_ => config.events.enabled),
-        workerMinutes = workerMinutes
+        workerMinutes = workerMinutes,
+        miners = miners()
       )
     )
 
@@ -225,6 +233,55 @@ object StratumReader:
   val ListEvery: Duration = Duration.ofSeconds(1)
 
   private val log = org.slf4j.LoggerFactory.getLogger(classOf[StratumReader])
+
+  /** The managed miners as the poller last found them (S8c, FR-068): its copy, read without waiting on a miner. */
+  def minerRows(miners: ManagedMiners): Vector[MinerRow] = miners.status.map(minerRow(miners, _))
+
+  def minerRow(miners: ManagedMiners, s: MinerStatus): MinerRow =
+    val m = s.miner
+    val active = CgPool.active(s.pools).map(_.index)
+    MinerRow(
+      name = m.name,
+      address = s"${m.address}:${m.port}",
+      api = m.api,
+      write = m.write,
+      reachable = s.reachable,
+      error = s.error,
+      changedAt = s.changedAt,
+      polledAt = s.polledAt,
+      version = s.version.map(v => s"cgminer ${v.miner}, API ${v.api}"),
+      hashrate = s.summary.flatMap(_.hashrate5m).map(h => h.min(Long.MaxValue.toDouble).round),
+      accepted = s.summary.fold(0L)(_.accepted),
+      rejected = s.summary.fold(0L)(_.rejected),
+      stale = s.summary.fold(0L)(_.stale),
+      hardwareErrors = s.summary.fold(0L)(_.hardwareErrors),
+      temperatures = s.devices.flatMap(_.temperature) ++ s.stats.fold(Vector.empty[Double])(_.temperatures),
+      fans = s.stats.fold(Vector.empty[Int])(_.fans),
+      uptimeSeconds = s.summary.map(_.elapsedSeconds),
+      pools = s.pools.map(p =>
+        MinerPoolRow(
+          p.index,
+          p.url,
+          p.user,
+          p.status,
+          p.priority,
+          active.contains(p.index),
+          miners.isOurs(m, p.url),
+          p.accepted,
+          p.rejected
+        )
+      ),
+      devices = s.devices.map(d =>
+        MinerDeviceRow(
+          d.index,
+          d.name,
+          d.status,
+          d.temperature,
+          d.hashrate5m.map(h => h.min(Long.MaxValue.toDouble).round)
+        )
+      ),
+      point = miners.pointed(m.name).map(r => MinerPoint(r.beforeUrl, r.beforeUser, r.ourUrl, r.ourUser))
+    )
 
   final private case class Lists(
       workers: Vector[StratumWorkerRow],

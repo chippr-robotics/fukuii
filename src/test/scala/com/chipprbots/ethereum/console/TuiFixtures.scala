@@ -1357,6 +1357,67 @@ object TuiFixtures:
       )
     )
 
+  /** Three managed miners (spec 031 FR-068, S8c): the lab ASIC as it answered (its pool this node, a temperature and
+    * fans not reported, `point-here` recorded), a read-only miner that stopped answering, and one not polled yet.
+    */
+  val managedMiners: Vector[MinerRow] = Vector(
+    MinerRow(
+      name = "ipollo",
+      address = "192.0.2.20:4028",
+      api = "cgminer",
+      write = true,
+      reachable = Some(true),
+      changedAt = Some(Now.minusSeconds(3_600L)),
+      polledAt = Some(Now.minusSeconds(4L)),
+      version = Some("cgminer 4.11.1, API 3.7"),
+      hashrate = Some(138_977_300L),
+      accepted = 4_168L,
+      rejected = 6L,
+      stale = 5_171L,
+      hardwareErrors = 483L,
+      uptimeSeconds = Some(54_819L),
+      pools = Vector(
+        MinerPoolRow(0, "stratum+tcp://192.0.2.10:8008", s"$StratumLogin.ipollo", "Alive", 0, true, true, 4_168L, 6L),
+        MinerPoolRow(1, "stratum+tcp://198.51.100.7:4444", s"$StratumLogin2.backup", "Alive", 1, false, false, 0L, 0L)
+      ),
+      devices = Vector(MinerDeviceRow(0, "ASC VX", "Alive", None, Some(70_216_100L))),
+      point = Some(
+        MinerPoint(
+          "stratum+tcp://198.51.100.7:4444",
+          s"$StratumLogin2.backup",
+          "stratum+tcp://192.0.2.10:8008",
+          s"$StratumLogin.ipollo"
+        )
+      )
+    ),
+    MinerRow(
+      name = "antminer",
+      address = "192.0.2.21:4028",
+      api = "cgminer",
+      write = false,
+      reachable = Some(false),
+      error = Some("unreachable: Connection refused"),
+      changedAt = Some(Now.minusSeconds(300L)),
+      polledAt = Some(Now.minusSeconds(6L)),
+      hashrate = Some(1_500_000_000L),
+      accepted = 9_120L,
+      rejected = 14L,
+      temperatures = Vector(61.0, 70.0),
+      fans = Vector(3_600, 3_550),
+      pools = Vector(
+        MinerPoolRow(0, "stratum+tcp://198.51.100.7:4444", s"$StratumLogin2.ant", "Alive", 0, true, false, 9_120L, 14L)
+      )
+    ),
+    MinerRow(name = "rig3", address = "192.0.2.22:4028", api = "cgminer", write = false)
+  )
+
+  /** [[stratumEtc]] with [[managedMiners]] registered. */
+  def stratumMinersEtc(glyphs: GlyphSet = GlyphSet.Emoji): TuiState =
+    withLocal(
+      syncedEtc(glyphs),
+      _.copy(mining = Some(MiningSample()), stratum = Some(stratumOn.copy(miners = managedMiners)))
+    ).withView(TuiView.Mining)
+
   /** [[syncedEtc]] with stratum off, on the Mining view. */
   def stratumOffEtc(glyphs: GlyphSet = GlyphSet.Emoji): TuiState = syncedEtc(glyphs).withView(TuiView.Mining)
 

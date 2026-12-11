@@ -180,6 +180,17 @@ object Actions:
     Disrupt,
     "stratum drain"
   )
+
+  /** Spec 031 FR-068 (S8c): a managed miner's pools and its restart, through its cgminer API, and `point-here` and
+    * `restore`. One action, its verb a parameter; every verb a Disrupt (the miner's work moves, or stops a moment).
+    */
+  val Miner: ActionSpec = ActionSpec(
+    "miner",
+    "miner <name> addpool|switchpool|enablepool|disablepool|removepool|restart|point-here|restore …",
+    "a managed miner's pools change, or it restarts",
+    Disrupt,
+    "the opposite command; point-here's is restore"
+  )
   val RpcStop: ActionSpec = ActionSpec(
     "rpc stop",
     "rpc stop <http | ws>",
@@ -259,6 +270,7 @@ object Actions:
     StratumKick,
     StratumDrain,
     StratumResume,
+    Miner,
     RpcStop,
     RpcStart,
     DbCheck,
