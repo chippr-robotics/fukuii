@@ -167,7 +167,7 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
       Await.result(closed.future, 10.seconds)
       val last = messages.last
       last \ "params" \ "error" \ "code" shouldBe JInt(-32051)
-      val resumeAt = (last \ "params" \ "error" \ "data" \ "nextSeq") match
+      val resumeAt: Long = (last \ "params" \ "error" \ "data" \ "nextSeq") match
         case JString(s) => s.toLong
         case other      => fail(s"nextSeq: $other")
       // every event sent before it is in order, and the reader resumes right after the last it got

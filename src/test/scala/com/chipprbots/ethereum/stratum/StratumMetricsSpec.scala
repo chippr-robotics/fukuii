@@ -105,3 +105,27 @@ class StratumMetricsSpec extends AnyFlatSpec with Matchers:
     )
     StratumMetrics.bans(_ => 0)
   }
+
+  "The stratum metrics of S7" should "be exported under the contract's names, with its labels" taggedAs UnitTest in {
+    (exposition.names should contain).allOf(
+      "app_stratum_events_next_seq",
+      "app_stratum_events_oldest_seq",
+      "app_stratum_events_written_total",
+      "app_stratum_events_commit_seconds_bucket",
+      "app_stratum_events_subscribers",
+      "app_stratum_events_gap_total",
+      "app_stratum_events_dropped_total",
+      "app_stratum_events_commit_failures_total"
+    )
+    (exposition.monotonic should contain).allOf(
+      "app_stratum_events_written_total",
+      "app_stratum_events_gap_total",
+      "app_stratum_events_dropped_total",
+      "app_stratum_events_commit_failures_total"
+    )
+    exposition.monotonic should not contain "app_stratum_events_next_seq"
+    val lines = exposition.text.linesIterator.filter(_.startsWith("app_stratum_events_written_total")).toSeq
+    StratumMetrics.EventTypes.foreach { kind =>
+      lines.exists(_.startsWith(s"""app_stratum_events_written_total{type="$kind"}""")) shouldBe true
+    }
+  }

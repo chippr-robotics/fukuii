@@ -31,10 +31,12 @@ class FoundBlockTrackerSpec extends AnyFlatSpec with Matchers:
     PoolEventBody.BlockFound(h, BigInt(height), h, ByteString(Array.fill[Byte](8)(1)), h, miner, "s1", miner, "rig")
 
   private class Fixture(finalDepth: Int = 128, maxKept: Int = 1000, restored: Seq[FoundBlock] = Nil):
-    val canonical = mutable.Map.empty[BigInt, ByteString]
-    val ommers = mutable.Map.empty[ByteString, Seq[ByteString]]
-    val appended = mutable.ArrayBuffer.empty[(PoolEventBody, Seq[FoundChange])]
-    val chain = new FoundBlockTracker.Chain:
+    val canonical: mutable.Map[BigInt, ByteString] = mutable.Map.empty[BigInt, ByteString]
+    val ommers: mutable.Map[ByteString, Seq[ByteString]] =
+      mutable.Map.empty[ByteString, Seq[ByteString]]
+    val appended: mutable.ArrayBuffer[(PoolEventBody, Seq[FoundChange])] =
+      mutable.ArrayBuffer.empty[(PoolEventBody, Seq[FoundChange])]
+    val chain: FoundBlockTracker.Chain = new FoundBlockTracker.Chain:
       def canonicalHash(height: BigInt): Option[ByteString] = canonical.get(height)
       def ommersOf(h: ByteString): Seq[ByteString] = ommers.getOrElse(h, Nil)
     val tracker = new FoundBlockTracker(
