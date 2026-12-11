@@ -124,6 +124,10 @@ class PoWMiningSpec
     powMining.startProtocol(new TestMiningNode())
     powMining.mockedMinerRef shouldBe None
     powMining.minerCoordinatorRef.isDefined shouldBe true
+    // B-583: the coordinator it spawned records on this instance whether it mines (eth_mining reads it)
+    eventually(powMining.isMinerRunning shouldBe true)
+    powMining.stopProtocol()
+    eventually(powMining.isMinerRunning shouldBe false)
 
   it should "start only the normal miner when miner protocol is RestrictedPoW" taggedAs (
     UnitTest,

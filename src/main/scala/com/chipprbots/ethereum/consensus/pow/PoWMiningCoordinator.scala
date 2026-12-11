@@ -123,6 +123,9 @@ object PoWMiningCoordinator:
     *   the node's template to seal (B-626): the pending source's `work`, the block `eth_getWork` serves
     * @param etherbase
     *   the etherbase an operator chose, if any (B-648): with none the miner does not mine
+    * @param recordRunning
+    *   told whether the coordinator mines (recurrent mode) or not, on its own thread and in its PostStop handler, so an
+    *   atomic set only (B-583): PoWMining keeps it per instance, for `eth_mining`, and writes `pow_miner_running`
     */
   def apply(
       syncController: TypedActorRef[com.chipprbots.ethereum.blockchain.sync.SyncController.Command],
@@ -136,7 +139,8 @@ object PoWMiningCoordinator:
       work: () => IO[Either[String, PendingBlockAndState]],
       etherbase: () => Option[Address],
       errorRetryDelay: FiniteDuration = ErrorRetryDelay,
-      maxErrorRetryDelay: FiniteDuration = MaxErrorRetryDelay
+      maxErrorRetryDelay: FiniteDuration = MaxErrorRetryDelay,
+      recordRunning: Boolean => Unit = PoWMiningMetrics.recordMinerRunning
   ): Behavior[CoordinatorProtocol] =
     Behaviors
       .setup[CoordinatorProtocol](context =>
@@ -155,7 +159,8 @@ object PoWMiningCoordinator:
             work,
             etherbase,
             errorRetryDelay,
-            maxErrorRetryDelay
+            maxErrorRetryDelay,
+            recordRunning
           )
         )
       )
@@ -174,7 +179,8 @@ class PoWMiningCoordinator private (
     work: () => IO[Either[String, PendingBlockAndState]],
     etherbase: () => Option[Address],
     errorRetryDelayBase: FiniteDuration,
-    maxErrorRetryDelay: FiniteDuration
+    maxErrorRetryDelay: FiniteDuration,
+    recordRunning: Boolean => Unit
 ) extends AbstractBehavior[CoordinatorProtocol](context):
 
   import configBuilder.*
@@ -210,7 +216,7 @@ class PoWMiningCoordinator private (
   // gauge reads 0 afterwards. Pekko delivers PostStop to the behaviour current when the actor stopped, so each of the
   // three behaviours carries the handler: this one before the first SetMiningMode, and the two below.
   override def onSignal: PartialFunction[Signal, Behavior[CoordinatorProtocol]] = { case PostStop =>
-    PoWMiningMetrics.recordMinerRunning(false)
+    recordRunning(false)
     this
   }
 
@@ -218,7 +224,7 @@ class PoWMiningCoordinator private (
       behavior: Behaviors.Receive[CoordinatorProtocol]
   ): Behavior[CoordinatorProtocol] =
     behavior.receiveSignal { case (_, PostStop) =>
-      PoWMiningMetrics.recordMinerRunning(false)
+      recordRunning(false)
       Behaviors.same
     }
 
@@ -279,7 +285,7 @@ class PoWMiningCoordinator private (
         timers.cancel(NotReadyRetryKey)
         waitingFor = None
         failuresInARow = 0
-        PoWMiningMetrics.recordMinerRunning(false)
+        recordRunning(false)
         paused()
     })
 
@@ -306,12 +312,12 @@ class PoWMiningCoordinator private (
 
   private def switchMiningMode(mode: MiningMode): Behavior[CoordinatorProtocol] = mode match
     case RecurrentMining =>
-      PoWMiningMetrics.recordMinerRunning(true)
+      recordRunning(true)
       context.self ! MineNext
       handleMiningRecurrent()
     case OnDemandMining =>
       // On-demand mining (tests only) mines nothing by itself: not "running", also after a switch from recurrent.
-      PoWMiningMetrics.recordMinerRunning(false)
+      recordRunning(false)
       timers.cancel(NotReadyRetryKey)
       handleMiningOnDemand()
 

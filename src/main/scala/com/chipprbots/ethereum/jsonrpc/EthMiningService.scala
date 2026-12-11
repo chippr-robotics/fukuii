@@ -165,8 +165,8 @@ class EthMiningService(
         }
       }.isDefined
       // B-279: the built-in miner's own state, at once, not only "an external miner asked for work recently", which
-      // lagged a start or a stop by minerActiveTimeout.
-      IO.pure(Right(GetMiningResponse(externalActive || (ethash.hasInternalMiner && PoWMiningMetrics.isMinerRunning))))
+      // lagged a start or a stop by minerActiveTimeout. B-583: this node's miner, not a JVM-wide flag.
+      IO.pure(Right(GetMiningResponse(externalActive || (ethash.hasInternalMiner && ethash.isMinerRunning))))
     }(IO.pure(Left(JsonRpcError.MiningIsNotEthash)))
 
   def getWork(req: GetWorkRequest): ServiceResponse[GetWorkResponse] = workFor(req)
