@@ -6,6 +6,7 @@ import scala.collection.mutable
 import scala.concurrent.ExecutionContext
 import scala.concurrent.blocking
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.ActiveRequest
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FlushComplete
@@ -31,6 +32,9 @@ private[actors] trait FrontierPersistenceState:
   var flushInFlight: Option[FlushTicket]
   def totalNodesHealed: Int
   def healingWriterEc: ExecutionContext
+
+  /** Spec 023 S5b-1: the count the asynchronous flush runs under, so that a pause waits for it to end. */
+  def offActorWrites: OffActorWrites = OffActorWrites.Unwatched
 
 /** What the frontier-rebuild walk (C-H2) calls in `FrontierPersistence`: the backpressure wait before each emitted
   * batch. A separate trait, so the C-H1 interfaces stay as recorded.
@@ -186,26 +190,30 @@ private[actors] trait FrontierPersistence
       val ticket = FlushTicket(rawNodeBuffer.firstEntries(FlushBuffer.MaxFlushNodes))
       flushInFlight = Some(ticket)
       val nodes = ticket.snapshot
-      import scala.concurrent.{Future, blocking}
+      import scala.concurrent.blocking
       val selfRef = self
       val ec = healingWriterEc
       val store = mptStorage
-      Future {
-        blocking {
-          store.synchronized {
-            if ticket.superseded then false
-            else
-              store.storeRawNodes(nodes)
-              store.persist()
-              ticket.markWritten()
-              true
+      // Spec 023 S5b-1: counted from here, queued or running, so that a pause waits for it: stopping the coordinator
+      // does not stop the write
+      offActorWrites
+        .run {
+          blocking {
+            store.synchronized {
+              if ticket.superseded then false
+              else
+                store.storeRawNodes(nodes)
+                store.persist()
+                ticket.markWritten()
+                true
+            }
           }
-        }
-      }(using ec).onComplete {
-        case scala.util.Success(true)  => selfRef ! FlushComplete(ticket.token, nodes.size)
-        case scala.util.Success(false) => () // superseded: the synchronous flush that took it over wrote these nodes
-        case scala.util.Failure(e)     => selfRef ! FlushFailed(ticket.token, e)
-      }(using ec)
+        }(using ec)
+        .onComplete {
+          case scala.util.Success(true)  => selfRef ! FlushComplete(ticket.token, nodes.size)
+          case scala.util.Success(false) => () // superseded: the synchronous flush that took it over wrote these nodes
+          case scala.util.Failure(e)     => selfRef ! FlushFailed(ticket.token, e)
+        }(using ec)
 
   /** The asynchronous flush `token` wrote its snapshot: release those nodes. Only the flush in flight counts. A
     * completion of any other (one a synchronous flush took over, or one a previous incarnation of this coordinator

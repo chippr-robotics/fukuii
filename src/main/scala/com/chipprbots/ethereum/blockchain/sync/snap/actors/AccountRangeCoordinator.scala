@@ -17,7 +17,6 @@ import scala.collection.mutable.ArrayBuffer
 import scala.collection.mutable.LinkedHashSet
 import scala.collection.mutable.PriorityQueue
 import scala.concurrent.ExecutionContext
-import scala.concurrent.Future
 import scala.concurrent.blocking
 import scala.concurrent.duration.*
 import scala.util.Failure
@@ -836,9 +835,11 @@ private[actors] class AccountRangeCoordinatorImpl(
             finalizationStarted = true
             val gen = trieFlushGeneration
             val selfRef = ctx.self
-            Future {
-              blocking(finalizeTrie())
-            }(using accountTrieEc)
+            // Spec 023 S5b-1: counted, so that a pause waits for the trie's write (stopping the coordinator does not)
+            stateIngest.writes
+              .run {
+                blocking(finalizeTrie())
+              }(using accountTrieEc)
               .onComplete {
                 case Success(result) => selfRef ! TrieFlushComplete(gen, result)
                 // `Status.Failure` is Classic ask protocol with no Typed equivalent — route the

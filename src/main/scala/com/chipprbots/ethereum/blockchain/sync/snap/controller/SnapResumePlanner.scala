@@ -132,8 +132,9 @@ private[snap] trait SnapResumePlanner
   def clearStorageDoneMarkers(reason: String): Unit =
     storageDoneStorage.clear()
     ctx.log.info(s"Cleared storage-task completion markers ($reason); compacting their key range in the background")
-    scala.concurrent
-      .Future(scala.concurrent.blocking(storageDoneStorage.compact()))(using snapValidationEc)
+    // spec 023 S5b-1 (vault F2): counted, so that a pause waits for the compaction to return
+    stateIngest.writes
+      .run(scala.concurrent.blocking(storageDoneStorage.compact()))(using snapValidationEc)
       .failed
       .foreach(e => asyncLog.warn(s"Compacting cleared storage-task completion markers failed: ${e.getMessage}"))(using
         snapValidationEc

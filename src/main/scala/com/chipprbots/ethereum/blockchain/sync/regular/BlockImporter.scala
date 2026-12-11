@@ -774,7 +774,7 @@ final private class BlockImporterLogic(
       case MinedBlock(block) =>
         // forge (B-293): a block sealed while an import runs is dropped, as before; said, so that it is seen
         log.warning("Mined block {} is dropped: an import is under way", block.idTag)
-        RegularSyncMetrics.incrementMinedBlocksDropped()
+        RegularSyncMetrics.incrementMinedBlocksDropped(RegularSyncMetrics.MinedDroppedImportUnderWay)
         Behaviors.same
 
       // On the unified state layout a fork recovery moves nothing: the branch is fetched whole, from the common block,

@@ -105,6 +105,10 @@ object SyncController:
     val owner = replyTo.parent
     owner.parent == controller && owner.name.startsWith(SnapSyncChildPrefix) && !liveSnap.contains(owner)
 
+  /** Where a controller is in the fence's pause (spec 023 S5b-1). */
+  private enum PausePhase:
+    case Running, Pausing, Paused
+
   /** How many messages wait while a state that is given up is cleared. */
   private val ClearingStashSize = 256
 
@@ -377,6 +381,16 @@ object SyncController:
       cleared: scala.util.Try[Boolean]
   ) extends Command
   private case class ResumerTerminated(ref: TypedActorRef[ChainDownloader.Command]) extends Command
+  // spec 023 S5b-1: a child the pause stopped has terminated; and the waits after the children (the import lock, the
+  // writes they ran off their threads, the background passes) are over
+  private case class PauseChildStopped(path: ActorPath) extends Command
+  private case class PauseQuiet(generation: Int, outcome: scala.util.Try[Unit]) extends Command
+  // the bound on a pause's wait for the quiet (`pauseQuiesceTimeout`) has passed
+  private case class PauseQuiesceTimedOut(generation: Int) extends Command
+  private val PauseQuiesceKey = "PauseQuiesce"
+
+  /** How long a pause waits for the stopped sync to go quiet before it gives up, answering nothing (spec 023 S5b-1). */
+  val PauseQuiesceTimeout: FiniteDuration = FiniteDuration(5, java.util.concurrent.TimeUnit.MINUTES)
   private case class BytecodeRecoveryTerminated(ref: TypedActorRef[BytecodeRecoveryActor.Command]) extends Command
   private case class StorageRecoveryTerminated(ref: TypedActorRef[StorageRecoveryActor.Command]) extends Command
 
@@ -499,7 +513,15 @@ object SyncController:
       // production) spawns the real `ChainDownloader`.
       resumerBehavior: Option[
         TypedActorRef[snap.ChainDownloader.Done.type] => Behavior[snap.ChainDownloader.Command]
-      ] = None
+      ] = None,
+      // Regular sync's import lock, ONE per node (#1705): this controller's own, made here. A parameter only so that a
+      // test can hold it as an import under way would (spec 023 S5b-1).
+      importLock: ImportLock = ImportLock(),
+      // Spec 023 S5b-1: the writes the sync's actors run off their threads, counted, which a pause waits for. This
+      // controller's own, made here; a parameter only so that a test can hold one.
+      offActorWrites: OffActorWrites = new OffActorWrites,
+      // Spec 023 S5b-1: how long a pause waits for the stopped sync to go quiet before it answers nothing.
+      pauseQuiesceTimeout: FiniteDuration = PauseQuiesceTimeout
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -539,7 +561,10 @@ object SyncController:
           txPoolHead,
           historyStores,
           historySettings,
-          resumerBehavior
+          resumerBehavior,
+          importLock,
+          offActorWrites,
+          pauseQuiesceTimeout
         )
         impl.setup()
         impl.withPostStop(impl.idle())
@@ -591,7 +616,13 @@ object SyncController:
       txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead,
       historyStores: Option[com.chipprbots.ethereum.db.storage.history.HistoryStores],
       historySettings: com.chipprbots.ethereum.db.storage.history.HistorySettings,
-      resumerBehavior: Option[TypedActorRef[snap.ChainDownloader.Done.type] => Behavior[snap.ChainDownloader.Command]]
+      resumerBehavior: Option[TypedActorRef[snap.ChainDownloader.Done.type] => Behavior[snap.ChainDownloader.Command]],
+      // #1705: regular sync's import lock, ONE for the node's life. Every RegularSync started here and every importer it
+      // spawns take this same one, so an import that a stopped importer, or a stopped RegularSync (`ctx.stop` stops
+      // neither's running import), left running ends before a new importer reads its start block or imports.
+      importLock: ImportLock,
+      offActorWrites: OffActorWrites,
+      pauseQuiesceTimeout: FiniteDuration
   ):
     // scalastyle:on parameter.number
 
@@ -611,11 +642,6 @@ object SyncController:
     // generation, and nothing stopped it with its regular sync: one leaked per restart, each subscribed to the peer
     // event bus, and every re-SNAP, bulk recovery or unexpected stop of RegularSync is a restart.
     private var regularSyncPeersClient: Option[TypedActorRef[PeersClient.Command]] = None
-
-    // #1705: regular sync's import lock, ONE for the node's life. Every RegularSync started here and every importer it
-    // spawns take this same one, so an import that a stopped importer, or a stopped RegularSync (`ctx.stop` stops
-    // neither's running import), left running ends before a new importer reads its start block or imports.
-    private val importLock: ImportLock = ImportLock()
 
     // #1654: the one-time chain-weight pass (ChainWeightReconcile), a fiber off the critical path. `chainWeightEpoch` is
     // superseded by everything that must win over a running pass (a SNAP start, a seed, a calibration write, this
@@ -733,6 +759,36 @@ object SyncController:
     @annotation.unused
     private var networkBestTD: BigInt = BigInt(0) // last peerTD pushed by NPA
 
+    // ---- spec 023 S5b-1: the fence's pause ------------------------------------------------------------------------
+    // Where the controller is in a pause, the asks it answers when it gets there, what it keeps for the resume, and the
+    // work it pipes back to itself from off its thread that a pause waits for (`offActorWork`).
+    private var pausePhase: PausePhase = PausePhase.Running
+    // While Running, a pause held until `offActorWork` ends; while Pausing, the asks to answer once paused.
+    private var pauseWaiters: Vector[TypedActorRef[SyncProtocol.Paused.type]] = Vector.empty
+    // Resumes asked while the pause was under way, answered once it is done and the sync is started again.
+    private var resumeWaiters: Vector[TypedActorRef[SyncProtocol.Resumed.type]] = Vector.empty
+    // What arrived while paused that is handed to the sync the resume starts.
+    private var heldForResume: Vector[Command] = Vector.empty
+    // The checkpoint import, a clear of the state, the check before SNAP and the recovery scan: work this controller
+    // started off its thread whose end comes back as a message. It cannot be stopped part-way, so a pause waits for it.
+    private var offActorWork: Int = 0
+    // Set only by a wait for the quiet that ended well: a paused controller that is not quiesced answers no pause.
+    private var quiesced: Boolean = false
+    // The children the pause stopped that have not terminated yet.
+    private var pauseStopping: Set[ActorPath] = Set.empty
+    // The prune's and the chain-weight pass's ends, and the import lock's barrier, of the pause under way.
+    private var pausePasses: scala.concurrent.Future[Unit] = scala.concurrent.Future.unit
+    private var pauseImportsEnded: Option[scala.concurrent.Future[Unit]] = None
+    // Which wait for the quiet is current: an answer or a bound of an older one is stale.
+    private var quietGeneration: Int = 0
+    private var quietWaitRunning: Boolean = false
+    // One-shot parts of `start()` that a resume does not do again (S5b-1, forge): the process's first start does them.
+    private var everStarted: Boolean = false
+    private var checkpointAttempted: Boolean = false
+    private var clearDoneOnStartConsidered: Boolean = false
+    // Why the sync stopped for good (`stoppedFor`), so that a resume does not start it again
+    private var stoppedReason: Option[String] = None
+
     /** Construction-time side effects (former `preStart`). */
     def setup(): Unit =
       if clPivotEnabled then
@@ -768,10 +824,31 @@ object SyncController:
               target: org.apache.pekko.actor.typed.BehaviorInterceptor.ReceiveTarget[Command]
           ): Behavior[Command] =
             unwrap(msg) match
+              // forge N3: nothing of a sync that is pausing or paused writes an intent; its downloader is stopped
+              case SyncProtocol.RecordHistoryCutoff(cutoff, _) if pausePhase != PausePhase.Running =>
+                log.warn(
+                  "[SYNC-PAUSE] dropped the intent to record the history cutoff {}: sync is paused, and it is not written",
+                  cutoff.describe
+                )
+                Behaviors.same
               case SyncProtocol.RecordHistoryCutoff(cutoff, replyTo) =>
                 routeHistoryIntent(cutoff, replyTo)
                 Behaviors.same
-              case _ => target(c, msg)
+              // spec 023 S5b-1: the pause and the resume are the controller's, whatever state it is in
+              case SyncProtocol.Pause(replyTo)  => pause(replyTo)
+              case SyncProtocol.Resume(replyTo) => resume(replyTo)
+              // a pause's own message, left over once a resume has ended it
+              case _: PauseChildStopped | _: PauseQuiet | _: PauseQuiesceTimedOut if pausePhase == PausePhase.Running =>
+                Behaviors.same
+              case m =>
+                if endsOffActorWork(m) then offActorWorkEnded(m)
+                val next = target(c, msg)
+                // A pause held for work off this thread: once that work has ended and its end is handled, the pause
+                // begins, and stops whatever that end started.
+                if pausePhase == PausePhase.Running && pauseWaiters.nonEmpty && offActorWork == 0 &&
+                  org.apache.pekko.actor.typed.Behavior.isAlive(next)
+                then beginPause()
+                else next
           override def aroundSignal(
               c: org.apache.pekko.actor.typed.TypedActorContext[Command],
               signal: org.apache.pekko.actor.typed.Signal,
@@ -943,6 +1020,306 @@ object SyncController:
         .map(d => StorageTaskFile.dirUnder(java.nio.file.Paths.get(d)))
       config.copy(taskFileDir = taskFileDir, storageScheme = scheme)
 
+    // ---- spec 023 S5b-1: the fence's pause and the unfence's resume -------------------------------------------------
+    //
+    // The gate is the controller's: `withPostStop`'s interceptor takes `Pause` and `Resume` in every state, and a
+    // pausing or paused controller is in `pauseState`, which starts nothing. A pause closes the import lock, so that no
+    // import or other guarded writer starts, queued ones included, then stops every child (a SNAP or heal sync, regular
+    // sync and its importers, the bootstraps, the recoveries, the backfill, the audit) and the passes beside them (the
+    // history prune first, then the chain-weight pass), and answers once
+    //   - every stopped child has terminated (its death-watch),
+    //   - the writes they ran off their threads have returned (`offActorWrites.drained`: the healed-node flush, the
+    //     frontier walk, the account trie, the storage batches, the excluded-set sweeps, the Path publish, the done
+    //     markers' compaction, the audit's repairs),
+    //   - the holder of the import lock has ended (`ImportLock.barrier`: the mutex is FIFO), and
+    //   - the chain-weight pass and the prune have ended (their cancels complete when their step under way has).
+    // The wait is bounded (`pauseQuiesceTimeout`): at the bound it is given up, said at ERROR, and no `Paused` is
+    // answered (fail closed). Only a wait that ended well sets `quiesced`, and a pause asked of a paused controller that
+    // is not quiesced waits again. A resume never waits for the quiet: it proceeds once every child has terminated.
+    // Stopping a SNAP or heal sync is what a crash does, which spec 022 makes safe: complete chains only, in atomic
+    // batches, the invariant checked at every start. A resume starts from idle, as a node restart would.
+
+    /** Whether `msg` is the end of work this controller started off its thread ([[offActorWork]]). */
+    private def endsOffActorWork(msg: Any): Boolean = msg match // Any: unwrapped Classic msg
+      case _: CheckpointSyncEnded                            => true
+      case _: StateClearEnded                                => true
+      case _: BranchRetryCleared                             => true
+      case _: SnapStartChecked                               => true
+      case _: CombinedRecoveryScanActor.CombinedScanComplete => true
+      case _                                                 => false
+
+    /** One end of off-thread work: the count goes down, never below nought. An end with nothing counted is a message
+      * this controller did not expect (a second end of one piece of work): said, and not counted.
+      */
+    private def offActorWorkEnded(msg: Any): Unit = // Any: unwrapped Classic msg
+      if offActorWork > 0 then offActorWork -= 1
+      else
+        log.error(
+          "[SYNC-PAUSE] {} ended work off this thread that was not counted as running: the count stays at nought",
+          msg.getClass.getSimpleName
+        )
+
+    /** `work`, run on the blocking dispatcher, its end piped back as `ended`: counted in [[offActorWork]] until then.
+      */
+    private def pipeOffActor[A](work: => A)(ended: scala.util.Try[A] => Command): Unit =
+      val blocking = ctx.system.dispatchers.lookup(DispatcherSelector.blocking())
+      offActorWork += 1
+      ctx.pipeToSelf(scala.concurrent.Future(work)(using blocking))(ended)
+
+    /** What a pause still waits for, for the logs. */
+    private def stuckWaits: String =
+      val children =
+        if pauseStopping.isEmpty then "none"
+        else pauseStopping.map(_.name).toSeq.sorted.mkString(", ")
+      s"sync actors not terminated: $children; writes off their threads in flight: ${offActorWrites.inFlight}; " +
+        s"import lock held by ${importLock.heldBy.getOrElse("an import or nothing")}, ${importLock.waiting} waiting, " +
+        s"its holder ended: ${pauseImportsEnded.exists(_.isCompleted)}; " +
+        s"prune and chain-weight pass ended: ${pausePasses.isCompleted}"
+
+    private def pause(replyTo: TypedActorRef[SyncProtocol.Paused.type]): Behavior[Command] =
+      pausePhase match
+        case PausePhase.Paused if quiesced =>
+          replyTo ! SyncProtocol.Paused
+          Behaviors.same
+        case PausePhase.Paused =>
+          // A wait that failed or timed out answered nothing; this ask waits again, as long as the first one may.
+          pauseWaiters :+= replyTo
+          if !quietWaitRunning then
+            log.warn(s"[SYNC-PAUSE] Pause asked of a sync paused but not quiet: waiting again ($stuckWaits)")
+            armQuiesceBound()
+            if pauseStopping.isEmpty then startQuietWait()
+          Behaviors.same
+        case PausePhase.Pausing =>
+          pauseWaiters :+= replyTo
+          Behaviors.same
+        case PausePhase.Running =>
+          pauseWaiters :+= replyTo
+          if offActorWork > 0 then
+            log.warn(
+              "[SYNC-PAUSE] Pause asked while work off this thread runs that cannot be stopped part-way (a checkpoint " +
+                "import, a clear of the state, the check before SNAP or a recovery scan): it is answered once that " +
+                "work has ended"
+            )
+            Behaviors.same
+          else beginPause()
+
+    private def resume(replyTo: TypedActorRef[SyncProtocol.Resumed.type]): Behavior[Command] =
+      pausePhase match
+        case PausePhase.Pausing | PausePhase.Paused if pauseStopping.nonEmpty =>
+          // Nothing of the stopped sync may run beside the one the resume starts: the resume waits for their ends.
+          log.warn(s"[SYNC-PAUSE] Resume waits for the stopped sync actors to terminate ($stuckWaits)")
+          resumeWaiters :+= replyTo
+          Behaviors.same
+        case PausePhase.Pausing | PausePhase.Paused =>
+          resumeNow(resumeWaiters :+ replyTo)
+        case PausePhase.Running =>
+          if pauseWaiters.nonEmpty then
+            log.warn(
+              s"[SYNC-PAUSE] Resume withdraws the pause held for work off this thread; its ${pauseWaiters.size} " +
+                "ask(s) are not answered"
+            )
+            pauseWaiters = Vector.empty
+          // A fenced start sends no Start: the resume is the start.
+          val next =
+            if everStarted then Behaviors.same[Command]
+            else
+              log.warn("[SYNC-PAUSE] Resume of a sync that was never started: it starts now")
+              start()
+          replyTo ! SyncProtocol.Resumed
+          next
+
+    /** Begins the pause: everything this controller runs is stopped, and the controller waits in [[pauseState]]. */
+    private def beginPause(): Behavior[Command] =
+      pausePhase = PausePhase.Pausing
+      quiesced = false
+      // First: from here no import, rewind, discard or other guarded write starts, the ones queued for the lock included
+      // (they are refused once they hold it). The resume's start opens it again.
+      importLock.close("the sync controller is paused")
+      // Every timer is of the state the controller leaves: a re-SNAP waiting out its back-off is forgotten, as a restart
+      // forgets it (`startRegularSync`), and the start after the resume arms what it needs again.
+      timers.cancelAll()
+      pendingResnap = None
+      pendingResnapBranch = None
+      // The bootstraps these slots name are children, stopped below with the rest; their requesters are stopped too.
+      healingServeRootRequester = None
+      healingServeRootBootstrap = None
+      recentRootRequester = None
+      recentRootBootstrap = None
+      regularSyncPeersClient = None
+      // beacon W2: a head buffered before the pause is of the sync that stopped. Only one that comes after primes the
+      // sync the resume starts, and the first fork choice after the resume is announced as new.
+      latestBeaconHead = None
+      stopBackgroundAudit()
+      // vault F6: the prune stops before its downloader's acknowledgement is ended, so that it cannot read an ended
+      // acknowledgement as one given; then the downloader (a child) is stopped with the rest.
+      val historyEnded = stopHistoryMaintenanceAwaited()
+      historyAck.ended()
+      pausePasses = stopChainWeightReconcileAwaited()
+        .zip(historyEnded)
+        .map(_ => ())(using scala.concurrent.ExecutionContext.parasitic)
+      pauseImportsEnded = None
+      pauseStopping = ctx.children.map { child =>
+        ctx.unwatch(child)
+        ctx.watchWith(child, PauseChildStopped(child.path))
+        ctx.stop(child)
+        child.path
+      }.toSet
+      log.warn(
+        s"[SYNC-PAUSE] Pausing: ${pauseStopping.size} sync actor(s) stopped; the pause is answered once they have " +
+          "terminated, the writes they ran off their threads have returned and the import under way has ended"
+      )
+      armQuiesceBound()
+      if pauseStopping.isEmpty then startQuietWait()
+      pauseState()
+
+    /** A new wait for the quiet: an older one's answer or bound is stale from here. */
+    private def armQuiesceBound(): Unit =
+      quietGeneration += 1
+      timers.startSingleTimer(PauseQuiesceKey, PauseQuiesceTimedOut(quietGeneration), pauseQuiesceTimeout)
+
+    /** Every child has terminated: no actor of this sync can start a write or an import any more, so what is left is
+      * waited for: the writes off their threads, the holder of the import lock, the passes.
+      */
+    private def startQuietWait(): Unit =
+      given scala.concurrent.ExecutionContext = scala.concurrent.ExecutionContext.parasitic
+      quietWaitRunning = true
+      val importsEnded =
+        importLock.barrier("the sync controller's pause").unsafeToFuture()(using IORuntime.global)
+      pauseImportsEnded = Some(importsEnded)
+      val quiet =
+        for
+          _ <- pausePasses
+          _ <- offActorWrites.drained()
+          _ <- importsEnded
+        yield ()
+      val generation = quietGeneration
+      ctx.pipeToSelf(quiet)(PauseQuiet(generation, _))
+
+    /** Pausing, or paused: nothing starts. The pause's own messages are acted on; everything else is [[whilePaused]].
+      */
+    private def pauseState(): Behavior[Command] = Behaviors.receive { (_, cmd) =>
+      unwrap(cmd) match
+        case PauseChildStopped(path) if pauseStopping.contains(path) =>
+          pauseStopping -= path
+          if pauseStopping.isEmpty then
+            if resumeWaiters.nonEmpty then
+              val resumes = resumeWaiters
+              resumeNow(resumes)
+            else
+              if (pausePhase == PausePhase.Pausing || pauseWaiters.nonEmpty) && !quietWaitRunning then startQuietWait()
+              Behaviors.same
+          else Behaviors.same
+        case PauseQuiet(generation, outcome) if generation == quietGeneration && quietWaitRunning =>
+          quietWaitRunning = false
+          timers.cancel(PauseQuiesceKey)
+          outcome match
+            case scala.util.Success(_) =>
+              quiesced = true
+              log.warn(
+                "[SYNC-PAUSE] Paused: nothing the sync controller imports runs until a resume " +
+                  s"(${pauseWaiters.size} ask(s) answered)"
+              )
+              pauseWaiters.foreach(_ ! SyncProtocol.Paused)
+            case scala.util.Failure(failed) =>
+              // Not answered: the fence that asked times out and stays fenced (fail closed). The sync stays stopped.
+              log.error(
+                "[SYNC-PAUSE] The wait for the stopped sync's last writes failed: the pause is not answered, and the " +
+                  "sync stays stopped until a resume",
+                failed
+              )
+          pauseWaiters = Vector.empty
+          pausePhase = PausePhase.Paused
+          Behaviors.same
+        case PauseQuiesceTimedOut(generation) if generation == quietGeneration =>
+          // The wait under way, if any, is stale from here: what it answers later is not taken for a quiet sync.
+          quietGeneration += 1
+          quietWaitRunning = false
+          log.error(
+            s"[SYNC-PAUSE] The sync did not go quiet within $pauseQuiesceTimeout: ${pauseWaiters.size} pause ask(s) " +
+              s"not answered, and the sync stays stopped, not quiesced, until a resume ($stuckWaits)"
+          )
+          pauseWaiters = Vector.empty
+          pausePhase = PausePhase.Paused
+          Behaviors.same
+        case _: PauseChildStopped | _: PauseQuiet | _: PauseQuiesceTimedOut =>
+          Behaviors.same // of a wait or a child this pause no longer waits for
+        case other =>
+          whilePaused(other)
+          Behaviors.same
+    }
+
+    /** What a pausing or paused controller does with `msg`. */
+    private def whilePaused(msg: Any): Unit = msg match // Any: unwrapped Classic msg
+      // Answered as syncing from the stored progress, as by every state that runs no sync of its own: never
+      // NotSyncing, on which a lone miner mines, and never Stopped, on which the PoW coordinator stops mining and waits
+      // with "restart the node" as its reason.
+      case m: SyncProtocol.GetStatus =>
+        stoppedReason match
+          case Some(reason) => m.replyTo ! SyncProtocol.Status.Stopped(reason) // it had stopped for good before
+          case None         => replySyncing(m.replyTo)
+      // Kept, memory only, for the pivot of a SNAP sync the resume may start.
+      case bh: ForkChoiceManager.BeaconHead => handleBeaconHead(bh, snapSyncOpt = None)
+      case SyncProtocol.Start =>
+        log.info("[SYNC-PAUSE] Start while paused: the sync starts at the resume")
+      // Not stashed (forge): a sealed block is the miner's to keep or drop, and the fence stops the miner first. Said,
+      // and counted.
+      case SyncProtocol.MinedBlock(block) =>
+        RegularSyncMetrics.incrementMinedBlocksDropped(RegularSyncMetrics.MinedDroppedPaused)
+        log.warn(
+          s"[SYNC-PAUSE] A mined block was dropped while sync is paused: block ${block.header.number} " +
+            s"(${block.header.hashAsHexString}); nothing is imported until a resume"
+        )
+      // Kept for the resume: an importer asks for it once per process (`BlockImporter.claimBulkCodeRecovery`), so a
+      // dropped ask is not made again. The resume hands it to the sync it starts, which decides it as it always does.
+      case m: SyncProtocol.MissingCodeNeedsBulkRecovery =>
+        log.info(
+          s"[SYNC-PAUSE] A bulk bytecode recovery asked for at block ${m.blockNumber} is kept for the resume"
+        )
+        heldForResume = heldForResume.filterNot {
+          case WrappedSyncProtocol(_: SyncProtocol.MissingCodeNeedsBulkRecovery) => true
+          case _                                                                 => false
+        } :+ WrappedSyncProtocol(m)
+      // Dropped: a state is never given up while paused, and the watch tells the verdict again each time a fork choice
+      // or a branch is refused, so the sync after the resume hears it again if it still holds.
+      case _: SyncProtocol.StateEscalationRequested | _: StateEscalationDue =>
+        log.info("[SYNC-PAUSE] A verdict to give the state up was dropped while paused: told again if it still holds")
+      // Dropped: a re-SNAP clears the done flags, which never happens while paused; the importer reports it again.
+      case m: SyncProtocol.RegularSyncStuck =>
+        log.info(s"[SYNC-PAUSE] Regular sync's stuck report at block ${m.blockNumber} was dropped while paused")
+      // Dropped: it comes again with the next handshake, and the regular sync the resume starts asks for it in 30 s.
+      case _: SyncProtocol.CalibrateChainWeightFromPeer =>
+        log.debug("[SYNC-PAUSE] A chain-weight calibration was dropped while paused")
+      // Everything else is of a sync that was stopped (its children's reports, their timers, their death-watch marks).
+      case other =>
+        log.debug("[SYNC-PAUSE] Dropped while paused: {}", other.getClass.getSimpleName)
+
+    /** The resume: the sync starts again from idle ([[start]] skips the first start's one-shot overrides and opens the
+      * import lock), what was kept is handed to it, and the asks are answered. A sync that had stopped for good stays
+      * stopped. Every stopped child has terminated; the quiet is not waited for, and a resume before it is said at
+      * ERROR.
+      */
+    private def resumeNow(waiters: Vector[TypedActorRef[SyncProtocol.Resumed.type]]): Behavior[Command] =
+      if !quiesced then
+        log.error(
+          s"[SYNC-PAUSE] Resumed before the stopped sync was quiet: what still runs of it runs beside the new one " +
+            s"($stuckWaits)"
+        )
+      if pauseWaiters.nonEmpty then
+        log.warn(s"[SYNC-PAUSE] Resume ends the pause: its ${pauseWaiters.size} ask(s) are not answered")
+      quietGeneration += 1
+      quietWaitRunning = false
+      timers.cancel(PauseQuiesceKey)
+      pauseWaiters = Vector.empty
+      resumeWaiters = Vector.empty
+      pausePhase = PausePhase.Running
+      quiesced = false
+      log.warn("[SYNC-PAUSE] Resumed: the sync starts again")
+      val next = stoppedReason.fold(start())(stoppedForGood)
+      heldForResume.foreach(ctx.self ! _)
+      heldForResume = Vector.empty
+      waiters.foreach(_ ! SyncProtocol.Resumed)
+      next
+
     def idle(): Behavior[Command] = Behaviors.receive { (_, cmd) =>
       val msg = unwrap(cmd)
       msg match
@@ -966,7 +1343,11 @@ object SyncController:
       * the sync with why, so that `eth_syncing`, the admin and MCP status calls say so rather than time out. Everything
       * else is dropped: nothing is synced until the node is started again.
       */
-    def stoppedFor(reason: String): Behavior[Command] = Behaviors.receive { (_, cmd) =>
+    def stoppedFor(reason: String): Behavior[Command] =
+      stoppedReason = Some(reason)
+      stoppedForGood(reason)
+
+    private def stoppedForGood(reason: String): Behavior[Command] = Behaviors.receive { (_, cmd) =>
       unwrap(cmd) match
         case msg: SyncProtocol.GetStatus =>
           msg.replyTo ! SyncProtocol.Status.Stopped(reason)
@@ -1550,10 +1931,7 @@ object SyncController:
               )
               // The clear takes the state's locks, behind any import under way, then deletes the rows and writes
               // synced twice: off this thread (forge), so that the controller answers meanwhile.
-              val blocking = ctx.system.dispatchers.lookup(DispatcherSelector.blocking())
-              ctx.pipeToSelf(scala.concurrent.Future(port.clear(record, givenUpFor))(using blocking))(
-                StateClearEnded(record, givenUpFor, _)
-              )
+              pipeOffActor(port.clear(record, givenUpFor))(StateClearEnded(record, givenUpFor, _))
               clearingState(regularSync, port)
         case SyncProtocol.RegularSyncStuck(blockNumber, missingHash, _) if onTheGuard =>
           // spec 018 C5a part 10 (forge): a re-SNAP would start over the state this node holds. A state it cannot
@@ -1847,8 +2225,7 @@ object SyncController:
       Behaviors.receive { (_, cmd) =>
         unwrap(cmd) match
           case SnapStoppedForBranchRetry | BranchRetryClearAgain =>
-            val blocking = ctx.system.dispatchers.lookup(DispatcherSelector.blocking())
-            ctx.pipeToSelf(scala.concurrent.Future(port.clearForBranchRetry())(using blocking))(BranchRetryCleared(_))
+            pipeOffActor(port.clearForBranchRetry())(BranchRetryCleared(_))
             clearingForBranchRetry(port, asked + 1)
           case BranchRetryCleared(scala.util.Success(false)) if asked < SyncController.BranchRetryClearAsks =>
             val again = port.branchRetryClearAgainAfter
@@ -2402,6 +2779,9 @@ object SyncController:
             )
 
     def start(): Behavior[Command] =
+      everStarted = true
+      // spec 023 S5b-1: a pause closed it; nothing of this start's sync is spawned before it is open again
+      importLock.reopen()
       val startMode = SyncController.selectSyncMode(syncConfig)
 
       val floorSetThisStart = adoptLeftoverFastSyncRecord()
@@ -2545,12 +2925,16 @@ object SyncController:
 
       val checkpointDue = appStateStorage.getBestBlockNumber() == 0 && !appStateStorage.isSnapSyncDone()
       val checkpointConfigured = syncConfig.checkpointSyncFile.isDefined || syncConfig.checkpointSyncUrl.isDefined
-      if checkpointDue && checkpointConfigured then
-        val blocking = ctx.system.dispatchers.lookup(DispatcherSelector.blocking())
-        ctx.pipeToSelf(scala.concurrent.Future(runCheckpointSync())(using blocking))(CheckpointSyncEnded(_))
+      if checkpointDue && checkpointConfigured && !checkpointAttempted then
+        checkpointAttempted = true
+        pipeOffActor(runCheckpointSync())(CheckpointSyncEnded(_))
         importingCheckpoint(startMode, floorSetThisStart)
       else
-        if checkpointConfigured then
+        if checkpointDue && checkpointConfigured then
+          // spec 023 S5b-1: a resume is no new start of the process; the archive and its one-start retry flag were
+          // tried at the first, and their outcome is recorded (a refused archive) or on disk (an imported one)
+          log.info("Checkpoint import not attempted again at a resume: it was attempted at this process's first start")
+        else if checkpointConfigured then
           log.info(
             "Checkpoint sync configured but DB already initialized (bestBlock={}, snapDone={}); skipping import",
             appStateStorage.getBestBlockNumber(),
@@ -2586,12 +2970,24 @@ object SyncController:
       }
 
     private def continueStart(startMode: SyncMode, floorSetThisStart: Option[BigInt]): Behavior[Command] =
+      // spec 023 S5b-1: a pause asked during the checkpoint import is honoured as it ends: no sync is started
+      if pausePhase == PausePhase.Running && pauseWaiters.nonEmpty then beginPause()
+      else continueStartUnpaused(startMode, floorSetThisStart)
+
+    private def continueStartUnpaused(startMode: SyncMode, floorSetThisStart: Option[BigInt]): Behavior[Command] =
       // Recovery flag: -Dfukuii.snap.clearDoneOnStart=true clears SnapSyncDone to re-enter healing.
       // Use when healing completed prematurely (BUG-006: root mismatch) to resume without a full re-sync.
       // spec 022 D7: this also takes the invariant marker, done or not, so the next SNAP run is a repair pass.
-      if syncConfig.doSnapSync && System.getProperty("fukuii.snap.clearDoneOnStart", "false").toBoolean then
+      // spec 023 S5b-1 (forge, critical): once per process, at its first start. A resume after an unfence is no new
+      // start: applied again, it would send a synced node back into SNAP and a 16-20 h repair walk.
+      val clearDoneAsked =
+        syncConfig.doSnapSync && System.getProperty("fukuii.snap.clearDoneOnStart", "false").toBoolean
+      if clearDoneAsked && clearDoneOnStartConsidered then
+        log.info("fukuii.snap.clearDoneOnStart is for the process's first start: not applied again at a resume")
+      else if clearDoneAsked then
         if HealInvariant.clearDoneOnStart(appStateStorage) then
           log.warn("fukuii.snap.clearDoneOnStart=true: clearing SnapSyncDone to re-enter SNAP healing")
+      clearDoneOnStartConsidered = true
 
       // B-523: a SNAP that was killed between its done marker and the task-file clean-up left the files (about 4.4 GB on
       // ETC mainnet) and their paths. Nothing reads them once done; finish the job. A no-op unless SnapSyncDone is set.
@@ -2739,8 +3135,7 @@ object SyncController:
       )
 
     private def askBeforeSnap(port: PathLiveSyncPort, minPivotBlock: Option[BigInt]): Unit =
-      val blocking = ctx.system.dispatchers.lookup(DispatcherSelector.blocking())
-      ctx.pipeToSelf(scala.concurrent.Future(port.beforeSnap())(using blocking))(SnapStartChecked(minPivotBlock, _))
+      pipeOffActor(port.beforeSnap())(SnapStartChecked(minPivotBlock, _))
 
     /** While the port says whether a SNAP sync may begin (spec 018 C5a part 10). A head the consensus client names is
       * kept for the pivot; everything else waits for the sync that follows, which is SNAP or regular sync.
@@ -2955,7 +3350,8 @@ object SyncController:
             failedFinalizationPivot = snapPivotFailedFinalization,
             headerChainCheck = snapHeaderChainCheck,
             peerScoringManager = peerScoringManager,
-            handoff = pathLiveSync.map(_.handoff)
+            handoff = pathLiveSync.map(_.handoff),
+            offActorWrites = offActorWrites
           ),
           s"${SyncController.SnapSyncChildPrefix}$syncGeneration",
           DispatcherSelector.fromConfig("sync-dispatcher")
@@ -3191,7 +3587,8 @@ object SyncController:
                     networkPeerManager,
                     peerEventBus,
                     syncConfig,
-                    positions = if onTheGuard then blockchainWriter.positionRepairs else None
+                    positions = if onTheGuard then blockchainWriter.positionRepairs else None,
+                    writes = offActorWrites
                   )
                 )
                 .onFailure[Exception](
@@ -3259,9 +3656,15 @@ object SyncController:
 
     /** Supersede the running pass: it writes nothing more, and ends at its next step. */
     private def stopChainWeightReconcile(): Unit =
+      val _ = stopChainWeightReconcileAwaited()
+
+    /** [[stopChainWeightReconcile]], completing once the pass has ended (spec 023 S5b-1): its step under way included.
+      */
+    private def stopChainWeightReconcileAwaited(): scala.concurrent.Future[Unit] =
       chainWeightEpoch.supersede(())
-      chainWeightPass.foreach { case (cancel, _) => cancel() }
+      val ended = chainWeightPass.fold(scala.concurrent.Future.unit) { case (cancel, _) => cancel() }
       chainWeightPass = None
+      ended
 
     /** A SNAP start: the marker goes, and whether the hand-off may set it again is recorded with it
       * ([[ChainWeightReconcile.atSnapStart]]). Atomic against a pass's final batch, with no lock on this thread.
@@ -3382,8 +3785,13 @@ object SyncController:
       }
 
     private def stopHistoryMaintenance(): Unit =
-      historyRunner.foreach(_.stop())
+      val _ = stopHistoryMaintenanceAwaited()
+
+    /** [[stopHistoryMaintenance]], completing once the run has ended (spec 023 S5b-1): its batch under way included. */
+    private def stopHistoryMaintenanceAwaited(): scala.concurrent.Future[Unit] =
+      val ended = historyRunner.fold(scala.concurrent.Future.unit)(_.stopAwaited())
       historyRunner = None
+      ended
 
     /** Spawn a standalone `ChainDownloader` to resume background chain backfill from persisted cursors. Returns
       * `Some(runningRegularSyncWithStandaloneBackfill)` when a resumer is spawned; `None` when SNAP has not completed,
@@ -3589,7 +3997,8 @@ object SyncController:
             StateIngest.Durability.Default,
             snapProgressStorage,
             storageDoneStorage,
-            bfsQueueStorageOpt
+            bfsQueueStorageOpt,
+            offActorWrites
           )
 
           // ONE parallel, resumable single-pass scan finds both gap sets; downloads start once it reports (in
@@ -3604,6 +4013,9 @@ object SyncController:
           RecoveryMetrics.setStoragePhase(
             if needStorage then RecoveryMetrics.PhaseScanning else RecoveryMetrics.PhaseComplete
           )
+          // spec 023 S5b-1: the scan runs off its actor's thread and cannot be stopped part-way (stopping the actor does
+          // not stop it): a pause waits for its `CombinedScanComplete`
+          offActorWork += 1
           ctx.spawn(
             Behaviors
               .supervise(

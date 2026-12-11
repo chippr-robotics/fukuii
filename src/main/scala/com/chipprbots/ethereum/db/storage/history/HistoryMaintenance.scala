@@ -54,7 +54,7 @@ final class HistoryMaintenance(
   private var began = false
   private var noPrune = false
   private var refused: Option[String] = None
-  private var stopped = false
+  @volatile private var stopped = false
 
   /** The downloader acknowledged the intent: the prune may delete. */
   def acknowledged(): Unit = pruner.acknowledged()

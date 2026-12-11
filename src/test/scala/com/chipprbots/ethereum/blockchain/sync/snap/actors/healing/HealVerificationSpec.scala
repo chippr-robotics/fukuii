@@ -9,6 +9,7 @@ import scala.collection.mutable
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
@@ -91,6 +92,7 @@ private class StubHealVerificationState(
     def snapProgress: SnapSyncProgressStorage = notReached("snapProgress")
     def storageDone: SnapStorageDoneStorage = notReached("storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
+    def writes: OffActorWrites = OffActorWrites.Unwatched
 
   // FrontierRebuildApi: record each launch, set the running flag as the real launcher does when a walk starts, and keep
   // its completion callback (called with a walk token and the missing count)

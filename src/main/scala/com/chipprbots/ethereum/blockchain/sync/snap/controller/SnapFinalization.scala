@@ -1329,7 +1329,8 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     pathPublish = Some((pivot, pivotRoot))
     val started = System.currentTimeMillis()
     var lastLogged = 0L
-    val work = scala.concurrent.Future {
+    // Spec 023 S5b-1: counted, so that a pause waits for the publish's writes to end (stopping SNAP does not stop it)
+    val work = stateIngest.writes.run {
       PathToHashExporter.publish(
         pns,
         target,

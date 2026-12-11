@@ -80,9 +80,11 @@ class ExcludedTaskFileSpec extends AnyFlatSpec with Matchers:
   "A sweep" should "report through its token, and only the one running matches" taggedAs UnitTest in {
     val sweep = new ExcludedSweep
     var reported = Seq.empty[(Long, ExcludedTaskFile.Outcome)]
-    val first = sweep.start(scala.concurrent.ExecutionContext.parasitic)(_ => ExcludedTaskFile.Outcome.Recorded(1L)) {
-      (t, o) =>
-        reported = reported :+ (t, o)
+    val first = sweep.start(
+      scala.concurrent.ExecutionContext.parasitic,
+      com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched
+    )(_ => ExcludedTaskFile.Outcome.Recorded(1L)) { (t, o) =>
+      reported = reported :+ (t, o)
     }
     reported shouldBe Seq((first, ExcludedTaskFile.Outcome.Recorded(1L)))
     sweep.running shouldBe true
@@ -96,7 +98,10 @@ class ExcludedTaskFileSpec extends AnyFlatSpec with Matchers:
   it should "tell its work to stop, when finished or cancelled" taggedAs UnitTest in {
     val sweep = new ExcludedSweep
     var flag: () => Boolean = () => false
-    val token = sweep.start(scala.concurrent.ExecutionContext.parasitic) { work =>
+    val token = sweep.start(
+      scala.concurrent.ExecutionContext.parasitic,
+      com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched
+    ) { work =>
       flag = work.cancelled
       ExcludedTaskFile.Outcome.Cancelled
     }((_, _) => ())
@@ -110,7 +115,10 @@ class ExcludedTaskFileSpec extends AnyFlatSpec with Matchers:
   it should "say whether a chunk finished since the watchdog last looked, and nothing of a sweep not running" taggedAs UnitTest in {
     val sweep = new ExcludedSweep
     var handle: Option[ExcludedSweep.Work] = None
-    val token = sweep.start(scala.concurrent.ExecutionContext.parasitic) { work =>
+    val token = sweep.start(
+      scala.concurrent.ExecutionContext.parasitic,
+      com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched
+    ) { work =>
       handle = Some(work)
       ExcludedTaskFile.Outcome.Cancelled
     }((_, _) => ())
@@ -134,7 +142,7 @@ class ExcludedTaskFileSpec extends AnyFlatSpec with Matchers:
     val ec = new com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.ManualExecutionContext
     val sweep = new ExcludedSweep
     var handle: Option[ExcludedSweep.Work] = None
-    val token = sweep.start(ec) { work =>
+    val token = sweep.start(ec, com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched) { work =>
       handle = Some(work)
       ExcludedTaskFile.Outcome.Cancelled
     }((_, _) => ())
@@ -153,7 +161,9 @@ class ExcludedTaskFileSpec extends AnyFlatSpec with Matchers:
   it should "report how long the work ran, not how long it waited, and say so when it never began" taggedAs UnitTest in {
     val ec = new com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.ManualExecutionContext
     val sweep = new ExcludedSweep
-    val token = sweep.start(ec)(_ => ExcludedTaskFile.Outcome.Cancelled)((_, _) => ())
+    val token = sweep.start(ec, com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched)(_ =>
+      ExcludedTaskFile.Outcome.Cancelled
+    )((_, _) => ())
     sweep.finish(token) shouldBe true
     sweep.lastRun should include("did not begin")
   }
@@ -188,6 +198,8 @@ class ExcludedTaskFileSpec extends AnyFlatSpec with Matchers:
       def reportFailure(cause: Throwable): Unit = ()
     val sweep = new ExcludedSweep
     var reported: Option[ExcludedTaskFile.Outcome] = None
-    sweep.start(refusing)(_ => ExcludedTaskFile.Outcome.Recorded(0L))((_, o) => reported = Some(o))
+    sweep.start(refusing, com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched)(_ =>
+      ExcludedTaskFile.Outcome.Recorded(0L)
+    )((_, o) => reported = Some(o))
     reported.get shouldBe a[ExcludedTaskFile.Outcome.StoreFailed]
   }
