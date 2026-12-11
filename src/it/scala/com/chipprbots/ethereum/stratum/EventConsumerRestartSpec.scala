@@ -60,7 +60,7 @@ class EventConsumerRestartSpec extends AnyFlatSpec with Matchers:
   private val ReadTimeout = 2.minutes
 
   /** The child's stdout, a line at a time, each read bounded by [[ReadTimeout]]; None at its end. */
-  private final class Lines(p: Process):
+  final private class Lines(p: Process):
     private val queue = new LinkedBlockingQueue[Option[String]]()
     private val reader = new Thread(() =>
       val in = new BufferedReader(new InputStreamReader(p.getInputStream))

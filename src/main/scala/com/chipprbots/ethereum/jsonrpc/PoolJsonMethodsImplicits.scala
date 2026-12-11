@@ -1,6 +1,5 @@
 package com.chipprbots.ethereum.jsonrpc
 
-
 import org.json4s.JsonAST.*
 
 import com.chipprbots.ethereum.domain.Address
@@ -132,7 +131,7 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
   /** A seq: a decimal string only, at most `Long.MaxValue` (a JSON number, or a larger value, is -32602). */
   def seqOf(value: JValue): Option[Long] = value match
     case JString(s) if s.nonEmpty && s.length <= 19 && s.forall(_.isDigit) => s.toLongOption
-    case _                                                                => None
+    case _                                                                 => None
 
   private def worker(w: WorkerSnapshot): JValue =
     JObject(

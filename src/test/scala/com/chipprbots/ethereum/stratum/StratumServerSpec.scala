@@ -1038,6 +1038,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       answers(second.id).success(outcome(second))
       answers(first.id).success(outcome(first))
       c.next(); c.next()
-      c.events.all.filter(_.startsWith("found")) shouldBe Vector(s"found ${sealedBy.id.hex} ${SealedHeader.number.value}")
+      c.events.all.filter(_.startsWith("found")) shouldBe Vector(
+        s"found ${sealedBy.id.hex} ${SealedHeader.number.value}"
+      )
     }
   }

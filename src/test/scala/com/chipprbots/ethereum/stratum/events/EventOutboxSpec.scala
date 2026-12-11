@@ -356,9 +356,8 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "prune by age on its timer" taggedAs UnitTest in {
-    val f = new Fixture(settings =
-      OutboxSettings(1_000_000L, retentionAge = 1.hour, pruneEvery = 1.minute, minKept = 5)
-    )
+    val f =
+      new Fixture(settings = OutboxSettings(1_000_000L, retentionAge = 1.hour, pruneEvery = 1.minute, minKept = 5))
     append(f.outbox, 10)
     f.commitAll()
     f.clock.advance(2.hours)
@@ -475,8 +474,8 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     f.commitAll()
     f.outbox.pump()
     // each committed once, under one seq: nothing written again after the listener's failure
-    f.flaky.writes.asScala.toVector.flatMap(_.collect {
-      case DataSourceUpdateOptimized(EventOutbox.Events, _, puts) => puts.map(_._1.toSeq)
+    f.flaky.writes.asScala.toVector.flatMap(_.collect { case DataSourceUpdateOptimized(EventOutbox.Events, _, puts) =>
+      puts.map(_._1.toSeq)
     }.flatten) shouldBe Vector(1L, 2L, 3L).map(EventOutbox.seqKey(_).toSeq)
     f.seen.seqs shouldBe Vector(1L, 2L, 3L)
   }
@@ -574,7 +573,7 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
       outbox.close()
       appenders.foreach(_.join())
       futures.asScala.foreach { future =>
-        Await.result(future, 10.seconds) should (be(Left(OutboxError.Closed)) or matchPattern { case Right(_) => })
+        Await.result(future, 10.seconds) should (be(Left(OutboxError.Closed)).or(matchPattern { case Right(_) => }))
       }
     }
   }
@@ -598,9 +597,8 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "keep the most recent events where the clock jumps forward past the retention age (vault L1)" taggedAs UnitTest in {
-    val f = new Fixture(settings =
-      OutboxSettings(1_000_000L, retentionAge = 1.hour, pruneEvery = 1.minute, minKept = 5)
-    )
+    val f =
+      new Fixture(settings = OutboxSettings(1_000_000L, retentionAge = 1.hour, pruneEvery = 1.minute, minKept = 5))
     append(f.outbox, 10)
     f.commitAll()
     f.clock.advance(30.days)

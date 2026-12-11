@@ -105,7 +105,8 @@ class JsonRpcWsServer(
     case _                    => None
   )
 
-  private val buffer: Int = poolBuffer.orElse(poolRpc.map(_.subscriptionBuffer)).getOrElse(JsonRpcWsServer.PoolSubscriptionBuffer)
+  private val buffer: Int =
+    poolBuffer.orElse(poolRpc.map(_.subscriptionBuffer)).getOrElse(JsonRpcWsServer.PoolSubscriptionBuffer)
 
   private val originPolicy: WsOriginPolicy = WsOriginPolicy(config.allowedOrigins)
 
@@ -358,7 +359,10 @@ class JsonRpcWsServer(
                 o \ "fromSeq" match
                   case JNothing | JNull => Right(None)
                   case v =>
-                    PoolJsonMethodsImplicits.seqOf(v).map(Some(_)).toRight("fromSeq: a decimal string within 0 and 9223372036854775807")
+                    PoolJsonMethodsImplicits
+                      .seqOf(v)
+                      .map(Some(_))
+                      .toRight("fromSeq: a decimal string within 0 and 9223372036854775807")
               case _ => Left("pool_subscribe takes [\"events\", { fromSeq? }]")
             (outbox, from) match
               case (_, Left(why))   => sendResponse(errorResponse(id, -32602, s"Invalid params: $why"))

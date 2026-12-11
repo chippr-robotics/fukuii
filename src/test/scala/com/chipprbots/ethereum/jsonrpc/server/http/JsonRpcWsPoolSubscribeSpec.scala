@@ -187,7 +187,9 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
   ) in (new Fixture():
     open((1 to 9).map(i => s"""{"jsonrpc":"2.0","id":$i,"method":"pool_subscribe","params":["events"]}""")*)
     eventually(messages.size shouldBe 9)
-    (1 to 8).foreach(i => messages.find(_ \ "id" == JInt(i)).map(_ \ "result") should matchPattern { case Some(JString(_)) => })
+    (1 to 8).foreach(i =>
+      messages.find(_ \ "id" == JInt(i)).map(_ \ "result") should matchPattern { case Some(JString(_)) => }
+    )
     messages.find(_ \ "id" == JInt(9)).map(_ \ "error" \ "code") shouldBe Some(JInt(-32005))
   )
 

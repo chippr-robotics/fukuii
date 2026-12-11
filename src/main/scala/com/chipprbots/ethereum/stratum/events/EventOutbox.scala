@@ -170,7 +170,8 @@ final class EventOutbox private (
 
   def isClosed: Boolean = closed.get()
 
-  /** False once the writer has stopped on a fatal error: nothing more is committed (`pool_status`' `outbox.healthy`). */
+  /** False once the writer has stopped on a fatal error: nothing more is committed (`pool_status`' `outbox.healthy`).
+    */
   def healthy: Boolean = failure.isEmpty
 
   /** Share and session events refused at `max-pending` since the outbox opened (`pool_status`' `outbox.dropped`). */
@@ -231,9 +232,9 @@ final class EventOutbox private (
       }
     }
 
-  /** `pool_events`: up to `limit` events from `fromSeq` (inclusive). Seqs are contiguous: a page that does not start
-    * at `fromSeq`, skips a seq, or is empty below the head is the store's fault ([[OutboxError.Storage]]), never a
-    * silent jump.
+  /** `pool_events`: up to `limit` events from `fromSeq` (inclusive). Seqs are contiguous: a page that does not start at
+    * `fromSeq`, skips a seq, or is empty below the head is the store's fault ([[OutboxError.Storage]]), never a silent
+    * jump.
     */
   def read(fromSeq: Long, limit: Int): Either[OutboxError, OutboxPage] =
     if closed.get() then Left(OutboxError.Closed)
@@ -346,7 +347,9 @@ final class EventOutbox private (
     */
   private[events] def pump(): Unit =
     drainInbox()
-    takeDropped().foreach(body => pending += new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = false))
+    takeDropped().foreach(body =>
+      pending += new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = false)
+    )
     var progress = true
     while progress && pending.nonEmpty do
       val now = clock.nanos()
@@ -407,7 +410,7 @@ final class EventOutbox private (
         Write.Done
       catch
         case _: RocksDbDataSourceClosedException => Write.StoreClosed
-        case NonFatal(e) =>
+        case NonFatal(e)                         =>
           // nothing advanced, nothing published: the same events, with the same seqs, are tried again
           log.error(
             s"The stratum event store refused a commit of ${batch.size} events from seq $first; trying again in $backoff",
@@ -514,8 +517,8 @@ final class EventOutbox private (
       catch case NonFatal(e) => log.error("The stratum event store did not close cleanly", e)
 
   /** Stops the outbox: appends are refused from here, the writer commits what was appended and closes the store, and
-    * this waits for it. Once: a second call does nothing. Never throws. A writer that does not finish in time is
-    * logged at ERROR and left to it: the store is not closed under it, and nothing it holds is touched.
+    * this waits for it. Once: a second call does nothing. Never throws. A writer that does not finish in time is logged
+    * at ERROR and left to it: the store is not closed under it, and nothing it holds is touched.
     */
   def close(): Unit =
     if closing.compareAndSet(false, true) then

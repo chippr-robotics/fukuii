@@ -105,7 +105,11 @@ object AdminService:
     * `data.reason` is `disabled`.
     */
   val StratumDisabled: JsonRpcError =
-    JsonRpcError(-32052, "stratum disabled", Some(org.json4s.JsonAST.JObject("reason" -> org.json4s.JsonAST.JString("disabled"))))
+    JsonRpcError(
+      -32052,
+      "stratum disabled",
+      Some(org.json4s.JsonAST.JObject("reason" -> org.json4s.JsonAST.JString("disabled")))
+    )
 
   /** The operator's ban table is full (`AbusePolicy.MaxAdminBans` keys banned): a server-side limit, not a bad param.
     */

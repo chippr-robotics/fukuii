@@ -188,7 +188,9 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     PoolService.StratumDisabled.data shouldBe Some(JObject("reason" -> JString("disabled")))
     EventsDisabled.data shouldBe Some(JObject("reason" -> JString("events-disabled")))
     PoolService.errorOf(OutboxError.Closed).data shouldBe Some(JObject("reason" -> JString("stopping")))
-    PoolService.errorOf(OutboxError.Storage("/data/pool-events/000123.sst: corrupt")) shouldBe JsonRpcError.InternalError
+    PoolService.errorOf(
+      OutboxError.Storage("/data/pool-events/000123.sst: corrupt")
+    ) shouldBe JsonRpcError.InternalError
   }
 
   it should "write an IPv6 listener's addr as [v6]:port (conduit L5)" taggedAs UnitTest in {

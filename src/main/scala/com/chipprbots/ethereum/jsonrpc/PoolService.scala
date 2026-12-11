@@ -9,8 +9,8 @@ import org.json4s.JsonAST.*
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.stratum.BanEntry
 import com.chipprbots.ethereum.stratum.FoundBlock
-import com.chipprbots.ethereum.stratum.StratumListener
 import com.chipprbots.ethereum.stratum.StratumEventsConfig
+import com.chipprbots.ethereum.stratum.StratumListener
 import com.chipprbots.ethereum.stratum.StratumMetrics
 import com.chipprbots.ethereum.stratum.StratumPool
 import com.chipprbots.ethereum.stratum.WorkerSnapshot
@@ -87,8 +87,8 @@ object PoolService:
   /** `-32052 stratum disabled` (`contracts/pool-rpc.md`): the one `admin_stratumBan` answers. */
   val StratumDisabled: JsonRpcError = AdminService.StratumDisabled
 
-  /** `-32052`, `data.reason` `events-disabled`: stratum is on and its event outbox is off
-    * (`stratum.events.enabled = false`).
+  /** `-32052`, `data.reason` `events-disabled`: stratum is on and its event outbox is off (`stratum.events.enabled =
+    * false`).
     */
   val EventsDisabled: JsonRpcError =
     JsonRpcError(-32052, "stratum events disabled", Some(JObject("reason" -> JString("events-disabled"))))
@@ -111,8 +111,8 @@ object PoolService:
   def errorOf(error: OutboxError): JsonRpcError = error match
     case OutboxError.Gap(oldest)     => gap(oldest)
     case OutboxError.Lagging(next)   => lagging(next)
-    case OutboxError.Closed => EventsStopping
-    case OutboxError.Full   => JsonRpcError.InternalError
+    case OutboxError.Closed          => EventsStopping
+    case OutboxError.Full            => JsonRpcError.InternalError
     case OutboxError.Storage(reason) =>
       // the store's own words stay in the node's log: the caller gets the generic -32603
       log.error(s"pool events: the stratum event store failed a read: $reason")

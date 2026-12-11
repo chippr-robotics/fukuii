@@ -164,8 +164,8 @@ final case class StratumConfig(
   * @param statusFinalDepth
   *   a found block's status is followed until this depth
   * @param subscriptionBuffer
-  *   the events a live `pool_subscribe` stream holds for a reader that is slower than the pool; past it the stream
-  *   ends with -32051 lagging
+  *   the events a live `pool_subscribe` stream holds for a reader that is slower than the pool; past it the stream ends
+  *   with -32051 lagging
   */
 final case class StratumEventsConfig(
     enabled: Boolean = true,
