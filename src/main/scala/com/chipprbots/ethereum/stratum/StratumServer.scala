@@ -26,7 +26,6 @@ import scala.util.Try
 import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.stratum.StratumMetrics.ConnectionOutcome
-import com.chipprbots.ethereum.stratum.protocol.Dialect
 import com.chipprbots.ethereum.tls.ListenerId
 import com.chipprbots.ethereum.tls.TlsServerContext
 import com.chipprbots.ethereum.tls.TlsServerEngine
@@ -123,12 +122,6 @@ final class StratumServer(
     if !started.compareAndSet(false, true) then
       Future.failed(new IllegalStateException("The stratum server is already started"))
     else
-      config.listeners.filter(_.dialects(Dialect.Es1)).foreach { l =>
-        log.warn(
-          s"${l.path}.dialects lists es1: EthereumStratum/1.0.0 is not available in this release, and a miner that " +
-            "speaks it is answered with error 20 and closed"
-        )
-      }
       val attempts = config.listeners.map(bind)
       Future.sequence(attempts.map(_.transform(Success(_)))).flatMap { results =>
         val bound = results.collect { case Success(binding) => binding }
@@ -221,8 +214,14 @@ final class StratumServer(
       l: StratumListener,
       decrypted: java.util.concurrent.atomic.AtomicBoolean
   ): Flow[ByteString, ByteString, Future[Done]] =
-    // the dialects are the listener's own
-    val deps = connection.copy(settings = connection.settings.copy(dialects = l.dialects))
+    // the dialects, and the share difficulty floor where it sets one, are the listener's own; the extranonce allocator
+    // is copied by reference, so every listener's sessions share it
+    val deps = connection.copy(settings =
+      connection.settings.copy(
+        dialects = l.dialects,
+        minShareDifficulty = l.minShareDifficulty.getOrElse(connection.settings.minShareDifficulty)
+      )
+    )
     val counted = Flow[ByteString].map { bytes =>
       if !decrypted.getAndSet(true) then StratumMetrics.connection(ConnectionOutcome.Accepted)
       bytes

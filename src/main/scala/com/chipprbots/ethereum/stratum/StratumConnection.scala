@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.stratum.job.Job
 import com.chipprbots.ethereum.stratum.job.JobManager
+import com.chipprbots.ethereum.stratum.protocol.Dialect
 
 /** One stratum connection as a stream (spec 031 research R-06): bytes in, bytes out.
   *
@@ -60,7 +61,11 @@ object StratumConnection:
   /** What a connection needs from the server.
     *
     * @param submit
-    *   judges a job's work (nonce, mix digest) at the share difficulty the job was sent with: the share validator
+    *   judges a job's work (the full nonce, the miner's mix digest where its dialect sends one) at the share difficulty
+    *   the job was sent with, from a session of the dialect: the share validator
+    * @param extranonces
+    *   the node's ES1 extranonces (`extranonce-bytes`): one allocator for every listener's connections, so that no two
+    *   live sessions hold the same
     * @param sessionCount
     *   a change of the authorized sessions of a dialect: `app_stratum_sessions`, or a test's own count
     * @param judged
@@ -76,9 +81,10 @@ object StratumConnection:
       settings: Session.Settings,
       idleTimeout: FiniteDuration,
       jobs: ActorRef[JobManager.Command],
-      submit: (Job, ByteString, ByteString, BigInt) => Future[SubmitOutcome],
+      submit: (Job, ByteString, Option[ByteString], BigInt, Dialect) => Future[SubmitOutcome],
       abuse: AbusePolicy,
       stats: WorkerStats,
+      extranonces: ExtranonceAllocator = new ExtranonceAllocator(2),
       perLogin: PerLoginMetrics = PerLoginMetrics.Off,
       loginWait: FiniteDuration = LoginWait,
       maxOutbound: Int = MaxOutbound,
@@ -144,7 +150,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       private val session = new Session(
         deps.settings,
         deps.nanoTime,
-        address => registration.fold(deps.abuse.admitLogin(ip, address))(l => deps.abuse.admitLogin(l, address))
+        address => registration.fold(deps.abuse.admitLogin(ip, address))(l => deps.abuse.admitLogin(l, address)),
+        deps.extranonces
       )
       // the login, as the abuse policy reads it from other threads (a ban by login)
       @volatile private var loggedIn: Option[Address] = None
@@ -258,6 +265,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         registration = None
         statsKey.foreach(deps.stats.closed)
         statsKey = None
+        // the ES1 extranonce goes back to the node's allocator
+        session.end()
 
       private def perform(effects: Vector[Session.Effect]): Unit =
         effects.foreach {
@@ -271,7 +280,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           case Session.AwaitLogin => scheduleOnce(LoginTimer, deps.loginWait)
           case Session.Submit(requestId, job, nonce, mix, difficulty) =>
             deps
-              .submit(job, nonce, mix, difficulty)
+              .submit(job, nonce, mix, difficulty, session.selectedDialect.getOrElse(Dialect.EthProxy))
               .onComplete(result => submitted.invoke((requestId, result)))(using ExecutionContext.parasitic)
           case Session.Judged(outcome) =>
             deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))

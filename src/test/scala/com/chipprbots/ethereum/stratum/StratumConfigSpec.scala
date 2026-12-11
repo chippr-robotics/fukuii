@@ -27,7 +27,9 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     val config = StratumConfig.from(fukuii("")).fold(fail(_), identity)
     config shouldBe StratumConfig.Defaults
     config.enabled shouldBe false
-    config.listeners shouldBe Seq(StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy), tls = false))
+    config.listeners shouldBe Seq(
+      StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy, Dialect.Es1), tls = false)
+    )
     config.idleTimeout shouldBe 120.seconds
     config.maxLineBytes shouldBe 4096
     config.difficulty.ethproxy shouldBe BigInt(4000000000L)
@@ -97,6 +99,34 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     StratumConfig.Defaults.verification.mode shouldBe com.chipprbots.ethereum.stratum.share.VerificationMode.Light
   }
 
+  it should "read the S5 keys: initial-es1, extranonce-bytes, a listener's own floor, sibling-rearm" taggedAs UnitTest in {
+    val config = StratumConfig
+      .from(
+        fukuii(
+          """fukuii.mining.stratum {
+            |  listeners = [
+            |    { interface = "127.0.0.1", port = 8008, dialects = ["ethproxy"], min-share-difficulty = 200000000 },
+            |    { interface = "127.0.0.1", port = 8009, dialects = ["es1"] }
+            |  ]
+            |  min-share-difficulty = 0
+            |  extranonce-bytes = 3
+            |  difficulty { min = 1000, initial-es1 = 4000 }
+            |  verification.sibling-rearm = 30s
+            |}""".stripMargin
+        )
+      )
+      .fold(fail(_), identity)
+    config.listeners.map(_.minShareDifficulty) shouldBe Seq(Some(BigInt(200000000)), None)
+    config.listeners.map(_.dialects) shouldBe Seq(Set(Dialect.EthProxy), Set(Dialect.Es1))
+    config.extranonceBytes shouldBe 3
+    config.difficulty.es1 shouldBe BigInt(4000)
+    config.verification.siblingRearm shouldBe 30.seconds
+    StratumConfig.Defaults.verification.siblingRearm shouldBe 15.seconds
+    // "full" is read as "full-dag"
+    com.chipprbots.ethereum.stratum.share.VerificationMode.parse("full") shouldBe
+      Some(com.chipprbots.ethereum.stratum.share.VerificationMode.FullDag)
+  }
+
   it should "put full-dag DAGs in <datadir>/pool-dag by default, and refuse the miner's ethash-dir (B-784)" taggedAs UnitTest in {
     val default = StratumVerification()
     default.dagDirectory("/srv/fukuii", "/srv/ethash") shouldBe Right(java.nio.file.Paths.get("/srv/fukuii/pool-dag"))
@@ -122,6 +152,12 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
       """verification.dag-dir = " """" -> "verification.dag-dir must not be empty",
       "verification.dag-lookahead = -1" -> "verification.dag-lookahead must be within 0 and 30000",
       "verification.dag-retry-backoff = 10ms" -> "verification.dag-retry-backoff must be within 1s and 1h",
+      "verification.sibling-rearm = 500ms" -> "verification.sibling-rearm must be within 1s and 10m",
+      "verification.sibling-rearm = 11m" -> "verification.sibling-rearm must be within 1s and 10m",
+      """listeners = [ { interface = "127.0.0.1", port = 8008, min-share-difficulty = -1 } ]""" ->
+        "listeners.0.min-share-difficulty (-1) must be within 0 and difficulty.max",
+      """listeners = [ { interface = "127.0.0.1", port = 8008, min-share-difficulty = "lots" } ]""" ->
+        "listeners.0.min-share-difficulty",
       "difficulty.target-share-interval = 10ms" -> "difficulty.target-share-interval must be within 100ms and 10m",
       "difficulty.retarget-shares = 0" -> "difficulty.retarget-shares must be within 1 and 10000",
       "difficulty.retarget-time = 2h" -> "difficulty.retarget-time must be within 1s and 1h",
