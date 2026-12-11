@@ -23,10 +23,8 @@ import com.chipprbots.ethereum.utils.VmConfig.VmMode
 
 import ConfigUtils.*
 
-/** Singleton Config for backward compatibility. All existing code that references `Config.xxx` continues to work
-  * unchanged. For multi-instance mode, create new `InstanceConfig` instances instead.
-  */
-object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii"), "default"):
+/** The node's configuration as a singleton: `InstanceConfig` over `ConfigFactory.load().getConfig("fukuii")`. */
+object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
 
   case class SyncConfig(
       doSnapSync: Boolean,

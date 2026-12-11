@@ -14,26 +14,21 @@ import com.chipprbots.ethereum.network.PeerManagerActor.FastSyncHostConfiguratio
 import com.chipprbots.ethereum.network.PeerManagerActor.PeerConfiguration
 import com.chipprbots.ethereum.network.rlpx.RLPxConnectionHandler.RLPxConfiguration
 
-/** Per-instance configuration for a Fukuii chain instance.
+/** The configuration of one node: every field of the `object Config` singleton, as an instance a component can be
+  * given.
   *
-  * This class mirrors every field from the legacy `object Config` singleton, but is instantiable per-chain-instance for
-  * multi-network support.
-  *
-  * For backward compatibility, `object Config` extends `InstanceConfig` with the default
-  * `ConfigFactory.load().getConfig("fukuii")` configuration.
+  * `object Config` extends it with `ConfigFactory.load().getConfig("fukuii")`. A test, or a component that must not
+  * read the global singleton, builds its own from any config.
   *
   * @param rawConfig
   *   the "fukuii" section of the HOCON configuration, as loaded
-  * @param instanceId
-  *   optional instance identifier for multi-instance mode (e.g., "etc", "mordor", "sepolia")
   */
-class InstanceConfig(rawConfig: TypesafeConfig, val instanceId: String = "default") extends LazyLogger:
+class InstanceConfig(rawConfig: TypesafeConfig) extends LazyLogger:
 
   val blockchains: BlockchainsConfig = BlockchainsConfig(rawConfig.getConfig("blockchains"))
 
   /** The configuration every reader of this instance sees: `rawConfig` with `mining.protocol` and `sync.do-snap-sync`
-    * derived from the selected chain where the profile leaves them unset (spec 024 DC-5). Derived per instance, so each
-    * chain of a `fukuii runtime` gets its own.
+    * derived from the selected chain where the profile leaves them unset (spec 024 DC-5).
     */
   val config: TypesafeConfig = DeploymentDerivation.inject(rawConfig, blockchains)
 
@@ -73,8 +68,7 @@ class InstanceConfig(rawConfig: TypesafeConfig, val instanceId: String = "defaul
   // Startup validation — runs at construction; warns on misconfigured combinations but does not abort.
   locally {
     val p = networkProtocols
-    val networkName =
-      if config.hasPath("blockchains.network") then config.getString("blockchains.network") else instanceId
+    val networkName = config.getString("blockchains.network")
     if !p.eth68 then log.warn("[InstanceConfig] eth68 disabled; this node cannot communicate with legacy peers")
     if p.eth70 && !p.eth69 then log.warn("[InstanceConfig] eth70 requires eth69; both should be enabled")
     if p.eth71 && !p.eth70 then log.warn("[InstanceConfig] eth71 requires eth70; both should be enabled")
@@ -221,8 +215,8 @@ trait NodeCacheConfig:
   val maxSize: Long
   val maxHoldTime: scala.concurrent.duration.FiniteDuration
 
-/** Trait that provides access to an InstanceConfig. Mix this into cake pattern traits that need per-instance
-  * configuration.
+/** Trait that provides access to an InstanceConfig. Mix this into cake pattern traits that read the node's
+  * configuration through the instance they are given rather than the `Config` singleton.
   */
 trait InstanceConfigProvider:
   def instanceConfig: InstanceConfig

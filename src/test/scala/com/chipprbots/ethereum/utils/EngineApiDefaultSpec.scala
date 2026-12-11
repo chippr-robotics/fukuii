@@ -38,7 +38,7 @@ class EngineApiDefaultSpec extends AnyFlatSpec with Matchers:
       else
         val dir = new java.io.File(getClass.getResource("/ephemery/ephemery-165/ephemery-chain.conf").toURI).getParent
         fukuii.withValue("blockchains.managed-chains-dir", com.typesafe.config.ConfigValueFactory.fromAnyRef(dir))
-    new InstanceConfig(withChain, s"engine-api-default-$name").config.getString("mining.protocol")
+    new InstanceConfig(withChain).config.getString("mining.protocol")
 
   it should "be exactly the confs whose chain derives the engine-api mining protocol" taggedAs UnitTest in {
     val all = NeedConsensusClient ++ NoConsensusClient

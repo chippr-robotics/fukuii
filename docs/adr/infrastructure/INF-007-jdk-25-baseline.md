@@ -47,8 +47,8 @@ anything is not acceptable on any path that computes state roots, hashes, gas or
    `JDK_JAVA_OPTIONS` was chosen over `JAVA_TOOL_OPTIONS` because ops compose files already use `JAVA_TOOL_OPTIONS` for
    heap tuning; a second variable cannot be clobbered by them. It is read only by the `java` launcher, which is the only
    way these images start a JVM.
-3. **A startup guard refuses unsafe JVMs.** `JvmFlagGuard` (called from `Fukuii.main`, the `runtime` launcher and the
-   checkpoint exporter) reads the live JVM through `HotSpotDiagnosticMXBean`. On JDK 23+ with the optimisation on, it
+3. **A startup guard refuses unsafe JVMs.** `JvmFlagGuard` (called from `Fukuii.main` and the checkpoint exporter; the
+   `runtime` launcher called it too until spec 023 removed it) reads the live JVM through `HotSpotDiagnosticMXBean`. On JDK 23+ with the optimisation on, it
    logs an ERROR naming the bug and the flags and exits with status 78 (EX_CONFIG). Because the option is diagnostic,
    HotSpot hides it unless diagnostics are unlocked, so "option hidden and `UnlockDiagnosticVMOptions=false`" counts as
    on. On a non-HotSpot JVM, or one without the flag, it stays quiet. Escape hatch (maintainer decision 2026-10-19), for

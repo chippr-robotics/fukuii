@@ -220,8 +220,8 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
       "engine-api"
   }
 
-  // beacon's finding: under `fukuii runtime` each instance must derive from its own chain, not the default network's.
-  "InstanceConfig" should "derive each instance's protocol and sync mode from its own chain" taggedAs (
+  // beacon's finding: an InstanceConfig derives from its own chain, not the default network's.
+  "InstanceConfig" should "derive its protocol and sync mode from its own chain" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -230,8 +230,7 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
         ConfigFactory
           .parseString(s"blockchains.network = $network")
           .withFallback(ConfigFactory.load().getConfig("fukuii").withoutPath("mining.protocol"))
-          .withoutPath("sync.do-snap-sync"),
-        s"derivation-$network"
+          .withoutPath("sync.do-snap-sync")
       )
     val sepolia = instance("sepolia")
     val mordor = instance("mordor")

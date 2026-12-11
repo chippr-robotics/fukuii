@@ -20,7 +20,7 @@ import com.chipprbots.ethereum.utils.BlockchainsConfig
 class ProfileCommentSpec extends AnyFlatSpec with Matchers:
 
   /** Profiles that select a chain the registry resolves on its own. `ephemery` needs its managed release directory,
-    * `faucet` and `multi-instance` are not node profiles.
+    * `faucet` is not a node profile.
     */
   private val NodeProfiles =
     Seq(
@@ -39,9 +39,7 @@ class ProfileCommentSpec extends AnyFlatSpec with Matchers:
   /** Profiles that may set `mining.protocol`: test mode runs the mocked miner on its own chain. */
   private val ProtocolAllowed = Set("testmode")
 
-  /** Not node profiles of one chain. `multi-instance` is left out: it includes `etc.conf` and `mordor.conf` per
-    * instance, which are checked as themselves.
-    */
+  /** Not node profiles of one chain. */
   private val NonNodeProfiles = Seq("ephemery", "testmode", "faucet")
 
   private val AllProfiles = NodeProfiles ++ NonNodeProfiles

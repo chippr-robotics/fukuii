@@ -196,30 +196,30 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
 
 ### Slice S1 — runtime retirement (research §2, exactly)
 
-- [ ] T028 [US1] `git rm src/main/scala/com/chipprbots/ethereum/runtime/FukuiiRuntime.scala
+- [x] T028 [US1] (B-812) `git rm src/main/scala/com/chipprbots/ethereum/runtime/FukuiiRuntime.scala
       src/main/scala/com/chipprbots/ethereum/runtime/ChainInstance.scala` (research §2.1 rows 1-2; `isMultiInstance`
       has no other caller — re-grep first).
-- [ ] T029 [US1] In `src/main/scala/com/chipprbots/ethereum/App.scala` replace lines 264-271 (`case Some("runtime")`)
+- [x] T029 [US1] (B-812) In `src/main/scala/com/chipprbots/ethereum/App.scala` replace lines 264-271 (`case Some("runtime")`)
       with `case Some("runtime") => log.error("fukuii runtime was removed: run one process per chain and role
       (fukuii <network> is --chain <network> --role ingest); see docs/runbooks/operating-modes.md"); sys.exit(2)`.
-- [ ] T030 [US1] Add `ConfigValidator.validateRoot(root: TypesafeConfig): List[String]` in
+- [x] T030 [US1] (B-812) Add `ConfigValidator.validateRoot(root: TypesafeConfig): List[String]` in
       `src/main/scala/com/chipprbots/ethereum/ConfigValidator.scala` returning the fatal message of data-model.md §5
       when `root.hasPath("fukuii-runtime.instances")`; call it from
       `src/main/scala/com/chipprbots/ethereum/Fukuii.scala`
       next to `ConfigValidator.validate(Config.config)` (line ~55) with `ConfigFactory.load()`; exit 1 on errors.
       Add the case to `src/test/scala/com/chipprbots/ethereum/ConfigValidatorSpec.scala`.
-- [ ] T031 [US1] `src/main/scala/com/chipprbots/ethereum/utils/InstanceConfig.scala`: remove the `instanceId`
+- [x] T031 [US1] (B-812) `src/main/scala/com/chipprbots/ethereum/utils/InstanceConfig.scala`: remove the `instanceId`
       constructor parameter (line 29) and its doc lines (26-27); line 67 becomes
       `config.getString("blockchains.network")`
       (no fallback). `src/main/scala/com/chipprbots/ethereum/utils/Config.scala:27` → `extends
       InstanceConfig(ConfigFactory.load().getConfig("fukuii"))`; delete the sentence "For multi-instance mode, create
       new `InstanceConfig` instances instead." (lines 25-26). Fix every test constructing `new InstanceConfig(_, _)`
       (`grep -rn "new InstanceConfig(" src/test src/it`).
-- [ ] T032 [US1] Rewire: `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala:112` →
+- [x] T032 [US1] (B-812) Rewire: `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala:112` →
       `ActorSystem(s"fukuii_${instanceConfig.chainKey}", ConfigFactory.load())`;
       `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala:121` → `Metrics.configure(metricsConfig)`;
       `StdNode.scala:284` → `"PeriodicDBConsistencyCheck"`.
-- [ ] T033 [US1] `src/main/scala/com/chipprbots/ethereum/metrics/Metrics.scala`: delete lines 79-142's registry
+- [x] T033 [US1] (B-812) `src/main/scala/com/chipprbots/ethereum/metrics/Metrics.scala`: delete lines 79-142's registry
       (`instances`, `forInstance`, the Bug 29 WARN, `closeInstance`); keep `get()`, a `configure(config: MetricsConfig):
       Try[Unit]` that builds and starts one `Metrics` and sets `defaultRef` (second call: close the new one, no-op), and
       `close`. Delete the comment block `src/main/scala/com/chipprbots/ethereum/metrics/MetricsContainer.scala:6-11`.
@@ -227,19 +227,19 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
       "Address already in use" reason as "when another exporter already holds 9095"). Reword
       `src/main/scala/com/chipprbots/ethereum/jsonrpc/EthTxService.scala:89-94` to "taken as an implicit constructor
       parameter so callers supply the chain's config explicitly rather than reading the global singleton".
-- [ ] T034 [US1] `git rm src/test/scala/com/chipprbots/ethereum/metrics/MetricsMultiInstanceSpec.scala`.
-- [ ] T035 [US1] `git rm src/main/resources/conf/multi-instance.conf
+- [x] T034 [US1] (B-812) `git rm src/test/scala/com/chipprbots/ethereum/metrics/MetricsMultiInstanceSpec.scala`.
+- [x] T035 [US1] (B-812) `git rm src/main/resources/conf/multi-instance.conf
       ops/barad-dur/sepolia/fukuii-conf/multi-network.conf
       ops/barad-dur/sepolia/docker-compose-multi.yml ops/barad-dur/multi-etc-mordor/conf/multi-network.conf`; rewrite
       `ops/barad-dur/multi-etc-mordor/docker-compose.yml` as two services `fukuii-etc` (`etc`, ports 8545/30303/9095,
       `-Xmx4g`) and `fukuii-mordor` (`mordor`, ports 8547/30304/9096, `-Xmx3g`) each with its own data mount and
       `command: ["<network>"]`; reword `ops/barad-dur/sepolia/docker-compose.yml:19` ("the runtime image" → "the
       fukuii image").
-- [ ] T036 [US1] Verify the banner at the top of `docs/architecture/pluggable-consensus-vision.md` (lines 7-14) is
+- [x] T036 [US1] (B-812) Verify the banner at the top of `docs/architecture/pluggable-consensus-vision.md` (lines 7-14) is
       present (it is on this tree) and add a changelog.d fragment (`changelog.d/<id>.removed.md`; see
       `changelog.d/README.md`): "Removed: `fukuii runtime`, `conf/multi-instance.conf`, the in-process multi-instance
       runtime (spec 023 FR-006, D-1)".
-- [ ] T037 [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/utils/ProfileLoadSpec.scala`: for every
+- [ ] T037 [P] [US1] (moved to S2, B-812: it asserts `role == Role.Ingest`, which needs T005; extend `chainspec/ProfileCommentSpec` per the citation audit rather than adding a spec) Create `src/test/scala/com/chipprbots/ethereum/utils/ProfileLoadSpec.scala`: for every
       `src/main/resources/conf/*.conf` except `faucet.conf`, `testmode.conf`, `enterprise-template.conf`:
       `ConfigFactory.parseResources("conf/<name>.conf").withFallback(ConfigFactory.load()).resolve()`
       `.getConfig("fukuii")` constructs an `InstanceConfig` without throwing and `role == Role.Ingest`,

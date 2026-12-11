@@ -27,10 +27,6 @@ All application metrics carry the `app_` prefix. Conventions to know when readin
 - **Gauges** are point-in-time values set by the emitting subsystem.
 - JVM and process metrics (`jvm_*`, `process_*`) are auto-registered alongside the app metrics.
 
-> **Multi-instance caveat (Bug 29):** all instances of a multi-chain process write into one
-> shared registry, so every `/metrics` endpoint serves identical content. Run one container
-> per chain for per-chain observability.
-
 **Dashboards referenced below** ("Surfaced in" column):
 
 - **SNAP Sync** — `ops/grafana/Sync/fukuii-snap-sync.json` (rows: Phase & Pivot, Backpressure,

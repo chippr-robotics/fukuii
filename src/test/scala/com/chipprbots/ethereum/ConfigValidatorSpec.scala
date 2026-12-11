@@ -264,11 +264,12 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
     ConfigValidator.stateGuardErrors(ConfigFactory.load().getConfig("fukuii")) shouldBe empty
   }
 
-  it should "refuse it for an instance of a multi-instance run too" taggedAs UnitTest in {
-    val instance = cfg("state.path-live = true\nsync.snap-sync.storage-scheme = \"hash\"")
-    val root = ConfigFactory.empty().withValue("fukuii-runtime.instances.guarded.fukuii", instance.root())
-    val refused = the[IllegalArgumentException] thrownBy com.chipprbots.ethereum.runtime.FukuiiRuntime.fromConfig(root)
-    refused.getMessage should (include("Instance guarded").and(include("fukuii.state.path-live")))
+  "a fukuii-runtime block" should "be refused, naming the removed runtime" taggedAs UnitTest in {
+    val root = ConfigFactory.empty().withValue("fukuii-runtime.instances.etc.fukuii", cfg("").root())
+    val errors = ConfigValidator.validateRoot(root)
+    errors should have size 1
+    errors.head should (include("fukuii-runtime.instances").and(include("one process per chain")))
+    ConfigValidator.validateRoot(ConfigFactory.load()) shouldBe empty
   }
 
   "the Ephemery refresh-timeout" should "be accepted from 10 s to 300 s, and refused outside" taggedAs UnitTest in {

@@ -111,7 +111,7 @@ trait ActorSystemBuilder:
   // Physical Classic ActorSystem. Not implicit — callers use classicSystem directly.
   // Test builders inherit this without getting a Typed system: ActorSystem[Nothing] collision.
   lazy val classicSystem: org.apache.pekko.actor.ActorSystem =
-    org.apache.pekko.actor.ActorSystem(s"fukuii_${instanceConfig.instanceId}", ConfigFactory.load())
+    org.apache.pekko.actor.ActorSystem(s"fukuii_${instanceConfig.blockchains.network}", ConfigFactory.load())
 
 // Mixed into production Node only. Wraps the Classic system as the Typed surface used by builders.
 trait TypedActorSystemProvider:
@@ -167,8 +167,8 @@ trait StorageBuilder:
           with Storages.DefaultStorages
           with InstanceConfigProvider:
           override def instanceConfig: InstanceConfig = self.instanceConfig
-          // The guard as this instance's configuration has it, the value its capabilities are made from: the default
-          // reads the process-wide configuration, which another instance of a multi-instance run does not share.
+          // The guard as the node's configuration has it, the value its capabilities are made from, not the
+          // process-wide `Config` the default reads (a node built from another config, as in tests, differs).
           override protected def statePathLive: Boolean = self.instanceConfig.statePathLive
           override protected def stateMayBeDestroyed: Boolean = self.instanceConfig.testmode
           override protected def stateConfig: com.chipprbots.ethereum.db.storage.pathstate.StateConfig =
@@ -1770,7 +1770,7 @@ trait EngineApiBuilder extends Logger:
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which
-  // a ChainInstance with its own InstanceConfig does not share).
+  // a node built from its own InstanceConfig does not share).
   lazy val engineApiController: EngineApiController =
     // The pass-through's calls are counted as the Engine port's, for the dashboard (spec 029 FR-038).
     new EngineApiController(
@@ -1868,7 +1868,7 @@ trait GraphQLServiceBuilder:
     EthTxServiceBuilder & EthInfoServiceBuilder & EthUserServiceBuilder & EthFilterServiceBuilder & ActorSystemBuilder &
     InstanceConfigProvider =>
 
-  // B-796: this instance's network.rpc.graphql, not the process's
+  // B-796: the node's own network.rpc.graphql, not the process-global `Config`'s
   private lazy val graphQLConfig: com.chipprbots.ethereum.utils.GraphQLConfig =
     com.chipprbots.ethereum.utils.GraphQLConfig(instanceConfig.config)
 
@@ -2264,7 +2264,7 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
               .left
               .map(_.message),
           txPoolHead = txPoolHead,
-          // B-796: SNAP's settings and the background audit's switch from this instance's configuration
+          // B-796: SNAP's settings and the background audit's switch from the node's own configuration
           backgroundAuditEnabled =
             com.chipprbots.ethereum.blockchain.sync.BackgroundAudit.enabledIn(instanceConfig.config.getConfig("sync")),
           nodeConfig = instanceConfig.config,
@@ -2489,8 +2489,7 @@ trait Node
     with BlacklistBuilder:
   // The node's own `secure-random-algo`, not the process's (B-339).
   override protected def secureRandomAlgo: Option[String] = instanceConfig.secureRandomAlgo
-  // The node's own mining protocol, not the process's: under `fukuii runtime` each instance derives it from its own
-  // chain (spec 024 DC-5), and the process's is the default network's.
+  // The node's own mining protocol, derived from its own chain (spec 024 DC-5), not the process-global `Config`'s.
   override protected def buildMiningConfig(): MiningConfig = MiningConfig(instanceConfig.config)
 
   // Resolve conflicting ioRuntime from PeerDiscoveryManagerBuilder and PortForwardingBuilder

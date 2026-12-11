@@ -59,14 +59,6 @@ object NodeStartup extends Logger:
         onFailure.exit(FailedExitCode)
         false
 
-  /** Runs `start`; if it throws, logs the error at ERROR and runs `shutdown` within `bound`. The error, if any. The
-    * multi-instance runtime uses this for each instance, so one that fails to start is not left half-running.
-    */
-  def startOrShutDown(start: () => Unit, shutdown: () => Unit, bound: FiniteDuration): Option[Throwable] =
-    val failure = attemptStart(start)
-    if failure.isDefined then shutDownBounded(shutdown, bound)
-    failure
-
   /** Runs `start`; the error it threw, logged at ERROR, if it threw. */
   private def attemptStart(start: () => Unit): Option[Throwable] =
     try

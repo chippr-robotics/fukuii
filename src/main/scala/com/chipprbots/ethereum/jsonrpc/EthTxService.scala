@@ -93,12 +93,9 @@ class EthTxService(
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
   import EthTxService.*
-  // blockchainConfig is taken as an implicit constructor parameter so multi-instance
-  // runtime callers (NodeBuilder) automatically supply the per-instance config in scope
-  // (see NodeBuilder line 72), instead of every service silently shadowing it with the
-  // global Config.blockchains.blockchainConfig singleton — which yields the FIRST chain's
-  // config and breaks EIP-155 sender recovery for non-default chains (chainId mismatch
-  // → InvalidRequest -32600 on legacy txs).
+  // blockchainConfig is taken as an implicit constructor parameter so callers (NodeBuilder) supply the chain's config
+  // explicitly rather than every service reading the global Config.blockchains.blockchainConfig singleton; a test that
+  // builds the service for another chain then gets that chain's EIP-155 sender recovery.
 
   /** Implements the eth_getRawTransactionByHash - fetch raw transaction data of a transaction with the given hash.
     *

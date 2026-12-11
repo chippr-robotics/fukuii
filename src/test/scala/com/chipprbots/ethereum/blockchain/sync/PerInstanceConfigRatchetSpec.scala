@@ -12,10 +12,11 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** B-796: under `fukuii runtime` several nodes share one JVM, so sync and node wiring read each node's own
-  * configuration (`instanceConfig.config`), never the process's `Config.config`. Before, SNAP's settings, the
-  * background audit's switch and the SNAP task-file directory came from the process: two instances shared one task
-  * directory, and one's clean-up could delete the other's files. The two reads left are fallbacks for unit fixtures.
+/** B-796: sync and node wiring read the configuration the node was built with (`instanceConfig.config`), never the
+  * process's `Config.config`, so a node built from its own config (every test that builds one) gets its own SNAP
+  * settings, background-audit switch and task-file directory. It was written for the multi-instance runtime, where two
+  * instances shared one task directory; spec 023 removed that runtime, and the rule stays. The two reads left are
+  * fallbacks for unit fixtures.
   */
 class PerInstanceConfigRatchetSpec extends AnyFlatSpec with Matchers:
 
