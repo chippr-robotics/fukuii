@@ -1332,7 +1332,8 @@ object TuiFixtures:
       StratumWorkerRow.key(StratumLogin, "rig1") -> Vector.tabulate(10)(i =>
         BigInt(40_000_000_000L + i * 1_000_000_000L)
       )
-    )
+    ),
+    listsRead = true
   )
 
   /** [[syncedEtc]] with stratum on, on the Mining view. */

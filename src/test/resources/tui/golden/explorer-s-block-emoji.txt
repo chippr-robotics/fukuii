@@ -21,4 +21,4 @@
    tx 3      0x067bd4b1a9d37ff932473212856262d59f999935a4a357faf71b1d7e276b762b 
                                                                                 
                                                                                 
- 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit      
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

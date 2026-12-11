@@ -77,7 +77,7 @@ private[console] object StratumPanels:
   /** A latency as the view says it: `480 ms`, `1.2 s`; `none yet` with nothing recorded in the window. */
   def latency(d: Option[Duration]): String = d.fold("none yet") { d =>
     val ms = d.toNanos / 1_000_000.0
-    if ms < 1.0 then "under 1 ms"
+    if ms < 1.0 then "<1 ms"
     else if ms < 1000.0 then s"${ms.round} ms"
     else String.format(java.util.Locale.ROOT, "%.1f s", ms / 1000.0)
   }
@@ -223,7 +223,8 @@ private[console] object StratumPanels:
       field(
         "Workers",
         text(
-          if s.workerCount == 0 then "none logged in"
+          if !s.listsRead then s"being read${c.g.ellipsis.text}"
+          else if s.workerCount == 0 then "none logged in"
           else s"${formatNumber(s.workerCount.toLong)} by hashrate${dot(c)}Up/Down select${dot(c)}Enter opens one",
           c.t.value
         ),
@@ -265,7 +266,8 @@ private[console] object StratumPanels:
       field(
         "Found",
         text(
-          if s.found.isEmpty then "no block found yet"
+          if !s.listsRead then s"being read${c.g.ellipsis.text}"
+          else if s.found.isEmpty then "no block found yet"
           else s"${formatNumber(s.found.size.toLong)} newest first${dot(c)}pending until the first checkpoint",
           c.t.value
         ),
@@ -368,7 +370,11 @@ private[console] object StratumPanels:
       fit(field("Worker", text(TuiText.external(name, c.g), c.t.value), c.t), w, c.g)
     )
     worker match
-      case None => (title +: ident) :+ fit(field("State", text("no longer listed", c.t.warn), c.t), w, c.g)
+      case None =>
+        val state =
+          if !sample.exists(_.listsRead) then text(s"being read${c.g.ellipsis.text}", c.t.muted)
+          else text("no longer listed", c.t.warn)
+        (title +: ident) :+ fit(field("State", state, c.t), w, c.g)
       case Some(wk) =>
         val figures = Seq(
           "Rate" -> s"${formatHashrate(wk.hashrate)} (10 min estimate)",

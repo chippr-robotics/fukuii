@@ -59,6 +59,22 @@ class BundleInputsSpec extends AnyFlatSpec with Matchers with OptionValues:
       }
   }
 
+  it should "draw the Mining view's lists as being read, not as empty, when the probe has not read them (spec 031 S8)" taggedAs (
+    UnitTest
+  ) in {
+    val unread = TuiFixtures.withLocal(
+      TuiFixtures.stratumEtc(),
+      l =>
+        l.copy(stratum =
+          l.stratum.map(_.copy(workers = Vector.empty, workerCount = 0, found = Vector.empty, listsRead = false))
+        )
+    )
+    val text = BundleInputs.view(renderer, unread, TuiView.Mining).mkString("\n")
+    text should include("being read")
+    (text should not).include("none logged in")
+    (text should not).include("no block found yet")
+  }
+
   it should "be each view itself: no Help, no screen opened over it, no dialog, no splash" taggedAs (UnitTest) in {
     val plain = TuiFixtures.syncedEtc()
     val covered = Seq(

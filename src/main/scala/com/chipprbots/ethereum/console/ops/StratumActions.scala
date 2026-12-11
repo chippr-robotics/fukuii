@@ -11,10 +11,17 @@ package com.chipprbots.ethereum.console.ops
   */
 object StratumActions:
 
+  import com.chipprbots.ethereum.stratum.AbusePolicy
   import com.chipprbots.ethereum.stratum.BanKey
 
   /** A session open, as the previews name it. */
-  final case class Session(id: String, login: Option[String], worker: Option[String], remote: String)
+  final case class Session(
+      id: String,
+      login: Option[String],
+      worker: Option[String],
+      remote: String,
+      ip: java.net.InetAddress
+  )
 
   /** What the actions need of the node.
     *
@@ -94,6 +101,9 @@ object StratumActions:
         case Seq()    => Left(s"no session open has an id starting $prefix")
         case several  => Left(s"${several.size} sessions' ids start $prefix: type more of it")
 
+  /** A session as a preview names it. The worker name is the miner's own text: it is not cleaned here, because the
+    * dialog draws every preview line through `TuiText.external` (`widgets/DialogBox`), as it does every action's.
+    */
   private def named(s: Session): String =
     val who = (s.login, s.worker) match
       case (Some(l), Some(w)) => s"$l.$w"
@@ -105,14 +115,19 @@ object StratumActions:
     Actions.StratumBan.name -> ActionHandler(
       request =>
         (request.param("key").flatMap(key), request.param("seconds").flatMap(seconds)) match
-          case (None, _) => refused("a ban key is ip:<address> or login:<0x and 40 hex digits>")
-          case (_, None) => refused(s"a ban lasts from 1 s to ${duration(MaxBanSeconds)}: 90s, 30m, 12h, 7d")
+          case (None, _)          => refused("a ban key is ip:<address> or login:<0x and 40 hex digits>")
+          case (_, None)          => refused(s"a ban lasts from 1 s to ${duration(MaxBanSeconds)}: 90s, 30m, 12h, 7d")
           case (Some(k), Some(s)) =>
+            // as the policy matches a ban: a login by its address, an address by its subject (an IPv6 one's /64)
+            val parsed = BanKey.parse(k).toOption
             val covered = node
               .sessions()
               .count(sess =>
-                if k.startsWith("login:") then sess.login.exists(l => s"login:${l.toLowerCase}" == k)
-                else sess.remote.startsWith(k.drop(3) + ":") || sess.remote == k.drop(3)
+                parsed match
+                  case Some(BanKey.Login(login)) =>
+                    sess.login.exists(l => BanKey.parse(s"login:$l").contains(BanKey.Login(login)))
+                  case Some(BanKey.Ip(ip)) => AbusePolicy.subject(sess.ip) == AbusePolicy.subject(ip)
+                  case None                => false
               )
             val already = node.bans().find(_._1 == k)
             Preview(

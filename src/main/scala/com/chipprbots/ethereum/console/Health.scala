@@ -376,7 +376,7 @@ object Health:
       val latency = HealthCheck(
         Subsystem.Mining,
         "stratum job latency",
-        p99.fold("no job pushed in 10 min")(d => s"p99 ${d.toMillis} ms over 10 min"),
+        p99.fold("no job pushed in 10 min")(d => s"p99 ${panels.StratumPanels.latency(Some(d))} over 10 min"),
         s"warn above ${limit.toMillis} ms",
         headroom = Some(p99.fold(1.0)(left(_, limit))),
         alert = p99

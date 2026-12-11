@@ -24,6 +24,18 @@ enum TuiView(val key: Char, val title: String, val short: String):
   case Mining extends TuiView('0', "Mining", "Mine")
 
 object TuiView:
+
+  /** The one rule for where the Mining view, its reads and its actions exist (spec 031 S8): a proof-of-work chain,
+    * which is ETC's family. The TUI's state asks it of the chain's facts, the node of its configured network type.
+    */
+  def miningOn(family: ChainFamily): Boolean = family == ChainFamily.PoW
+
+  def miningOn(networkType: com.chipprbots.ethereum.utils.NetworkType): Boolean =
+    miningOn(networkType match
+      case com.chipprbots.ethereum.utils.NetworkType.ETC => ChainFamily.PoW
+      case com.chipprbots.ethereum.utils.NetworkType.ETH => ChainFamily.PoS
+    )
+
   /** The view a number key opens. */
   def forKey(key: Char): Option[TuiView] = values.find(_.key == key)
 

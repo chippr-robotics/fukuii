@@ -45,4 +45,4 @@
                   │   11:55:00Z  mining start  refused: this node was started with mining off: there is no miner to start; set fukuii.mining.mining-enabled = … 
                   │   11:50:00Z  rpc stop transport=http  cancelled                                                                                             
                   │   11:45:00Z  loglevel level=DEBUG  done: ROOT logs at DEBUG                                                                                 
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

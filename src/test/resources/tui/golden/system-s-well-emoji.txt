@@ -21,4 +21,4 @@
  GC      ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁  now 1% of the time · highest 1% in 10m 0s        
  Threads ████████████████████  now 148 · peak 171 since the start               
  … 4 more meters not shown at this height                                       
- 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit      
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

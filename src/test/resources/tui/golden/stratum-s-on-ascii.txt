@@ -21,4 +21,4 @@
    ..0000c0ffe2   nicehash     1     100.0 MH/s   512/2/0          21s ago      
                                                                                 
                                                                                 
- 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit      
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

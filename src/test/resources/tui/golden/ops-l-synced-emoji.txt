@@ -45,4 +45,4 @@
                   │ Not offered, and why                                                                                                                        
                   │ Start the node, restart the node: the dashboard runs inside the node's process                                                              
                   │ Restart the Engine API server, peer discovery or sync: none can be stopped and started again without ending the process                     
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

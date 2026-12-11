@@ -45,4 +45,4 @@
                   |   0xea34..0054  0x971b..000f       43  3.45 gwei      3m 14s                                                                                
                   |   0xe163..0047  0x8e50..0002       43  3.40 gwei         25s                                                                                
                   |   0x49e8..008a  0x51e2..0000       46  3.35 gwei     14m 56s                                                                                
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

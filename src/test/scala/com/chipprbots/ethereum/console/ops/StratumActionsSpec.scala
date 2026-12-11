@@ -18,6 +18,11 @@ class StratumActionsSpec extends AnyFlatSpec with Matchers:
   private val Login = "0x00000000000000000000000000000000000c0ffe"
   private val SessionA = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
   private val SessionB = "0a1b2c3d99999999999999999999999f"
+  private val SessionC = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+  private val SessionD = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
+  private val SessionE = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+
+  private def ip(text: String): java.net.InetAddress = java.net.InetAddress.getByName(text)
 
   private class Fake(draining: Boolean = false, banned: Seq[(String, Long)] = Nil):
     val calls: mutable.Buffer[String] = mutable.Buffer.empty
@@ -25,8 +30,12 @@ class StratumActionsSpec extends AnyFlatSpec with Matchers:
       StratumActions.Node(
         sessions = () =>
           Seq(
-            StratumActions.Session(SessionA, Some(Login), Some("rig1"), "192.0.2.10:40000"),
-            StratumActions.Session(SessionB, None, None, "192.0.2.11:40001")
+            StratumActions.Session(SessionA, Some(Login), Some("rig1"), "192.0.2.10:40000", ip("192.0.2.10")),
+            StratumActions.Session(SessionB, None, None, "192.0.2.11:40001", ip("192.0.2.11")),
+            // two IPv6 sessions in one /64, and one in another
+            StratumActions.Session(SessionC, None, None, "[2001:db8::1]:40002", ip("2001:db8::1")),
+            StratumActions.Session(SessionD, None, None, "[2001:db8::ffff:2]:40003", ip("2001:db8::ffff:2")),
+            StratumActions.Session(SessionE, None, None, "[2001:db8:0:1::1]:40004", ip("2001:db8:0:1::1"))
           ),
         bans = () => banned,
         draining = () => draining,
@@ -83,6 +92,15 @@ class StratumActionsSpec extends AnyFlatSpec with Matchers:
     preview.figures shouldBe Vector("1 session open would close")
     f.run(ban) shouldBe Right("ip:192.0.2.10 banned for 1m 30s")
     f.calls shouldBe mutable.Buffer(s"ban ip:192.0.2.10 90 ${StratumActions.Reason}")
+  }
+
+  it should "count the sessions an IPv6 ban would close by the address's /64, as the policy bans, not by its text" taggedAs UnitTest in {
+    val f = new Fake()
+    // 192.0.2.1 is no prefix match of 192.0.2.10 or .11
+    f.preview(act("stratum ban 192.0.2.1 1h")).figures shouldBe Vector("0 sessions open would close")
+    f.preview(act("stratum ban 2001:db8::1 1h")).figures shouldBe Vector("2 sessions open would close")
+    f.preview(act("stratum ban 2001:db8:0:1::9 1h")).figures shouldBe Vector("1 session open would close")
+    f.preview(act(s"stratum ban $Login 1h")).figures shouldBe Vector("1 session open would close")
   }
 
   it should "say how it is used for a key that is neither, or a length out of 1 s to 30 days" taggedAs UnitTest in {

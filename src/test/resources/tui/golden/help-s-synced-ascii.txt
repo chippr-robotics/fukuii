@@ -21,4 +21,4 @@
 --------------------------------------------------------------------------------
  Glyphs (ascii, g switches)                                                     
    ~o worm (progress)   @@ brain (done)   z  stalled   + done / active   # peer 
- 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit      
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

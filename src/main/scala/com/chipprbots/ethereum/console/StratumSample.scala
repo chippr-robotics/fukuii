@@ -102,6 +102,11 @@ final case class StratumOrphan(height: Long, hash: String, at: Instant)
   *   the workers by hashrate, highest first, at most [[StratumSample.MaxWorkers]]; `workerCount` is how many there are
   * @param workerMinutes
   *   the difficulty credited each minute to the worker whose detail is open, oldest first
+  * @param newestFound
+  *   the block found last, as it was found: the Overview's row, read whatever is on screen
+  * @param listsRead
+  *   whether the lists (workers, sessions, bans, found blocks) were read for this sample: false until the Mining view
+  *   has been on screen for one poll, and drawn as being read, never as empty
   */
 final case class StratumSample(
     listeners: Seq[StratumListenerRow] = Nil,
@@ -133,7 +138,9 @@ final case class StratumSample(
     banCounts: (Int, Int) = (0, 0),
     abuseActions: Map[String, Long] = Map.empty,
     outbox: Option[StratumOutboxRow] = None,
-    workerMinutes: Option[(String, Vector[BigInt])] = None
+    workerMinutes: Option[(String, Vector[BigInt])] = None,
+    newestFound: Option[StratumFoundRow] = None,
+    listsRead: Boolean = false
 ):
   import StratumSample.*
 
@@ -180,8 +187,8 @@ final case class StratumSample(
       ((last.gaps - first.gaps).max(0L), (last.lagging - first.lagging).max(0L))
     )
 
-  /** The newest found block. */
-  def lastFound: Option[StratumFoundRow] = found.headOption
+  /** The newest found block: from the list while it is read, else the tracker's last (read without its lock). */
+  def lastFound: Option[StratumFoundRow] = found.headOption.orElse(newestFound)
 
 object StratumSample:
 

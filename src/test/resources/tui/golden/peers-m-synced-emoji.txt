@@ -37,4 +37,4 @@
                   │   0x6a99…ed   in   203.0.113.22:30303      Geth/v1.13.5          21,884,102  0.710  3h 2m           
                   │   0x736b…ea   out  203.0.113.35:30303      CoreGeth/v1.12.19     21,884,101  0.700  1h 49m          
                   │   + 25 more                                                                                         
- 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        
+ 1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                     

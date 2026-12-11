@@ -45,4 +45,4 @@
                   │   0x81af…62   out  203.0.113.27:30303      Geth/v1.13.5          21,884,100  0.660  ↓      2h 34m                                           
                   │   0x8a80…5f   in   203.0.113.40:30303      CoreGeth/v1.12.19     21,884,102  0.650  ↑      1h 21m                                           
                   │   + 21 more                                                                                                                                 
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

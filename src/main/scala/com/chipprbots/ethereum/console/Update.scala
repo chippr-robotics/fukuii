@@ -465,7 +465,8 @@ object Update:
     else
       Commands.parse(text) match
         case Command.OpenView(view) if !closed.offers(view) =>
-          (closed.copy(notice = Some(s"no ${view.title} view here: ${ops.StratumActions.NotEtc}")), Nil)
+          val why = if closed.chain.isEmpty then "the chain is not known yet" else ops.StratumActions.NotEtc
+          (closed.copy(notice = Some(s"no ${view.title} view here: $why")), Nil)
         case Command.OpenView(view) => (closed.withView(view), Nil)
         case Command.OpenPeer(prefix) =>
           val all = closed.copy(filters = closed.filters - TuiView.Peers).orderedPeers

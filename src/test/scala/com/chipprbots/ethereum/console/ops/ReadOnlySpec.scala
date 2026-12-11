@@ -87,6 +87,21 @@ class ReadOnlySpec extends AnyFlatSpec with Matchers with OptionValues:
     ActionRunner.ReadOnly shouldBe "the dashboard is read-only (fukuii.tui.read-only)"
   }
 
+  it should "refuse each of the stratum actions (spec 031 S8), and run none" taggedAs (UnitTest) in {
+    val s = new Setup(readOnly = true)
+    val stratum =
+      Seq(Actions.StratumBan, Actions.StratumUnban, Actions.StratumKick, Actions.StratumDrain, Actions.StratumResume)
+    for spec <- stratum do
+      withClue(s"${spec.name}: ") {
+        above should contain(spec)
+        s.runner.refusal(spec.name) shouldBe Some(ActionRunner.ReadOnly)
+        s.runner.confirmed(ActionRequest(spec.name))
+        s.runner.view.history.last.outcome shouldBe ActionOutcome.Refused(ActionRunner.ReadOnly)
+      }
+    s.ran shouldBe empty
+    s.previewed shouldBe empty
+  }
+
   it should "audit the parameters of the attempt it refused" taggedAs (UnitTest) in {
     val s = new Setup(readOnly = true)
     s.runner.confirmed(ActionRequest(Actions.PeerBlock.name, Vector("address" -> "203.0.113.9")))

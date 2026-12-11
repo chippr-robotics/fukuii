@@ -37,4 +37,4 @@
                   |   ~o worm (progress)   @@ brain (done)   z  stalled   + done / active   # peer   ! warning          
                   |   x error   > next fork   . to come   [S] SNAP phase   ^ v - score trend   - no score yet           
                   |                                                                                                     
- 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        
+ 1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                     

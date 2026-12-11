@@ -152,7 +152,7 @@ object TuiActions:
 
     // ---- the stratum service (spec 031 S8: ETC, with stratum enabled) ----------------------------------------------
     // Each action runs the function its admin method runs: the same checks, the same log line, the same effect.
-    val etc = node.blockchainConfig.networkType == NetworkType.ETC
+    val etc = com.chipprbots.ethereum.console.TuiView.miningOn(node.blockchainConfig.networkType)
     val stratum = node.stratumPool.filter(_ => etc).map { pool =>
       StratumActions.Node(
         sessions = () =>
@@ -161,7 +161,8 @@ object TuiActions:
               l.id,
               l.login().map(_.toString),
               l.worker,
-              l.remote.fold(l.ip.getHostAddress)(r => s"${r.getAddress.getHostAddress}:${r.getPort}")
+              l.remote.fold(l.ip.getHostAddress)(r => s"${r.getAddress.getHostAddress}:${r.getPort}"),
+              l.ip
             )
           ),
         bans = () => pool.abuse.bans.map(b => b.key.toString -> b.until),

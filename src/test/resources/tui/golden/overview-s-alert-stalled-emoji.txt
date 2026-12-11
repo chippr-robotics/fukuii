@@ -21,4 +21,4 @@
  12:00:00 INFO  RegularSync: at head, block 21884102                            
                                                                                 
                                                                                 
- 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit      
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

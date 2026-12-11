@@ -262,6 +262,51 @@ class TuiViewGoldenSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     (normal should not).include("root logger")
   }
 
+  "The Mining view" should "draw its lists as being read in its first frame, before the probe has read them" taggedAs (
+    UnitTest
+  ) in {
+    val first = TuiFixtures.withLocal(
+      TuiFixtures.stratumEtc(),
+      l =>
+        l.copy(stratum =
+          l.stratum.map(_.copy(workers = Vector.empty, workerCount = 0, found = Vector.empty, listsRead = false))
+        )
+    )
+    val screen = renderer.render(still(first), 120, 40).map(_.toString).mkString("\n")
+    screen should include("being read")
+    (screen should not).include("none logged in")
+    (screen should not).include("no block found yet")
+  }
+
+  it should "draw a worker name, a login and a ban reason with escapes and control characters as inert text" taggedAs (
+    UnitTest
+  ) in {
+    val evil = "rig\u001b[2J\u001b]0;pwned\u0007\nx\u0000\u009b"
+    val base = TuiFixtures.stratumEtc()
+    val hostile = TuiFixtures.withLocal(
+      base,
+      l =>
+        l.copy(stratum = l.stratum.map { s =>
+          s.copy(
+            workers = s.workers.map(_.copy(login = "0xc0ffe\u001b[31m", worker = evil)),
+            found = s.found.map(_.copy(worker = evil)),
+            bans =
+              Vector(StratumBanRow("ip:192.0.2.66", s"flood $evil", TuiFixtures.Now.plusSeconds(60L), admin = true))
+          )
+        })
+    )
+    for (w, h) <- Seq(80 -> 24, 120 -> 40, 160 -> 50) do
+      withClue(s"${w}x$h: ") {
+        val rows = renderer.render(still(hostile), w, h).map(_.toString)
+        rows.foreach { row =>
+          row.exists(ch =>
+            ch == '\u001b' || ch == '\u0007' || ch == '\u0000' || ch == '\u009b' || ch == '\n'
+          ) shouldBe false
+        }
+        rows.size shouldBe h
+      }
+  }
+
   "The Mining view's workers" should "keep the selected worker on screen when there are more than the tier lists" taggedAs (
     UnitTest
   ) in {

@@ -162,7 +162,7 @@ case class TuiState(
   /** Whether this node offers `v`: every view but Mining, which is offered on a proof-of-work (ETC) chain alone (spec
     * 031 S8). Before the chain is known, it is not offered.
     */
-  def offers(v: TuiView): Boolean = v != TuiView.Mining || chain.exists(_.family == ChainFamily.PoW)
+  def offers(v: TuiView): Boolean = v != TuiView.Mining || chain.exists(c => TuiView.miningOn(c.family))
 
   /** The views this node offers, in key order: those the sidebar, Help, `[` and `]` go through. */
   def views: Seq[TuiView] = TuiView.values.toSeq.filter(offers)

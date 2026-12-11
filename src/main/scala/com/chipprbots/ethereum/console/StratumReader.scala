@@ -4,7 +4,15 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 
+import scala.util.Try
+
+import org.bouncycastle.util.encoders.Hex
+
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.jsonrpc.server.RpcExposureCheck
 import com.chipprbots.ethereum.metrics.LatencyHistogram
+import com.chipprbots.ethereum.stratum.AbuseAction
+import com.chipprbots.ethereum.stratum.FoundBlock
 import com.chipprbots.ethereum.stratum.StratumMetrics
 import com.chipprbots.ethereum.stratum.StratumPool
 
@@ -12,14 +20,15 @@ import com.chipprbots.ethereum.stratum.StratumPool
   * [[StratumPool]] the `pool` namespace reads and the in-process figures of [[StratumMetrics]]. It calls no RPC and
   * changes nothing.
   *
-  * Each poll reads the counters, which are atomic reads. The lists that copy a table under a lock the sessions take
-  * (the workers, the sessions open, the bans) are read only while `want` says the Mining view is on screen, and at most
-  * once a second however often the probe polls. One worker's minutes are read only while its detail is open.
+  * Each poll reads the counters, which are atomic or volatile reads. The lists that copy a table under a lock the
+  * sessions or the found-block tracker take (the workers, the sessions open, the bans, the found blocks) are read only
+  * while `want` says the Mining view is on screen, and at most once a second however often the probe polls; one
+  * worker's minutes, only while its detail is open, under the same gate. Off the view, nothing of them is kept.
   *
   * It keeps a point of the counters every five seconds for ten minutes (the share chart, the windowed alerts) and a
   * snapshot of each latency histogram as often, whose difference over the window gives the percentiles. A found block
-  * it sees turn `orphaned` is remembered for ten minutes (the alert); the found blocks it sees at its first poll are
-  * its baseline, so an orphan from before the dashboard opened raises nothing.
+  * the tracker turns `orphaned` is remembered for ten minutes (the alert), read from the tracker's count of them; the
+  * count at the first poll is the baseline, so an orphan from before the dashboard opened raises nothing.
   *
   * Not thread-safe: only the probe thread calls it.
   */
@@ -29,9 +38,9 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
 
   private var points: Vector[StratumPoint] = Vector.empty
   private var latencies: Vector[(Instant, Latencies)] = Vector.empty
-  private var statuses: Option[Map[String, String]] = None
+  private var orphanedSeen: Option[Long] = None
   private var orphans: Vector[StratumOrphan] = Vector.empty
-  private var lists: Option[(Instant, Lists)] = None
+  private var lists: Option[(Instant, StratumWant, Lists)] = None
 
   def apply(): Option[StratumSample] =
     val now = clock.instant()
@@ -50,18 +59,17 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
     // the latest point always: the figures are of now, the chart steps every five seconds
     val shown = points.init :+ point
     val windowed = latencies.headOption.fold(Latencies.now())(oldest => Latencies.now().since(oldest._2))
-    val found = pool.tracker.fold(Vector.empty[StratumFoundRow])(
-      _.snapshot(None, Int.MaxValue).map(foundRow).sortBy(b => (-b.height, b.hash)).toVector
-    )
-    observe(found, now)
+    observeOrphans(now)
     val wanted = want()
     val listed = wanted match
-      case StratumWant.Counters => None
+      case StratumWant.Counters =>
+        lists = None
+        None
       case _ =>
-        if lists.forall((at, _) => Duration.between(at, now).compareTo(ListEvery) >= 0) then
-          lists = Some(now -> readLists())
-        lists.map(_._2)
-    if wanted == StratumWant.Counters then lists = None
+        // read again after a second, or at once when what is wanted changed (a worker's detail opened or closed)
+        if lists.forall((at, was, _) => was != wanted || Duration.between(at, now).compareTo(ListEvery) >= 0) then
+          lists = Some((now, wanted, readLists(wanted)))
+        lists.map(_._3)
     val (outbox, state) = pool.eventsSnapshot
     val up = StratumMetrics.listenersUp
     val (used, max) = StratumMetrics.soloCoinbasesNow
@@ -73,8 +81,7 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
           StratumListenerRow(
             address,
             l.tls,
-            plaintextPublic =
-              !l.tls && !com.chipprbots.ethereum.jsonrpc.server.RpcExposureCheck.isLoopback(l.interface),
+            plaintextPublic = !l.tls && !RpcExposureCheck.isLoopback(l.interface),
             l.dialects.map(_.label).toSeq.sorted,
             // a listener not yet tried is not said to be down: the server sets each once its bind ends
             up.getOrElse(address, true)
@@ -102,11 +109,13 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
         workers = listed.fold(Vector.empty[StratumWorkerRow])(_.workers),
         workerCount = listed.fold(0)(_.workerCount),
         sessionsOpen = listed.fold(Vector.empty[StratumSessionRow])(_.sessions),
-        found = found.take(StratumSample.MaxFound),
+        found = listed.fold(Vector.empty[StratumFoundRow])(_.found),
+        newestFound = pool.tracker.flatMap(_.newest).map(foundRow),
+        listsRead = listed.isDefined,
         orphans = orphans,
         bans = listed.fold(Vector.empty[StratumBanRow])(_.bans),
         banCounts = (pool.abuse.banCount("ip"), pool.abuse.banCount("login")),
-        abuseActions = com.chipprbots.ethereum.stratum.AbuseAction.values.toSeq
+        abuseActions = AbuseAction.values.toSeq
           .map(a => a.label -> StratumMetrics.abuseActionCount(a).toLong)
           .toMap,
         outbox = Some(
@@ -124,28 +133,26 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
             )
           )
         ).filter(_ => config.events.enabled),
-        workerMinutes = wanted match
-          case StratumWant.Worker(login, worker) =>
-            scala.util
-              .Try(com.chipprbots.ethereum.domain.Address(login))
-              .toOption
-              .map(address => StratumWorkerRow.key(login, worker) -> pool.stats.minutes(address, worker))
-          case _ => None
+        workerMinutes = listed.flatMap(_.minutes)
       )
     )
 
-  /** A found block's status as it was at the last poll, and the ones that turned `orphaned` since. */
-  private def observe(found: Vector[StratumFoundRow], now: Instant): Unit =
-    val current = found.map(b => b.hash -> b.status).toMap
-    statuses.foreach { before =>
-      found
-        .filter(b => b.status == "orphaned" && !before.get(b.hash).contains("orphaned"))
-        .foreach(b => orphans :+= StratumOrphan(b.height, b.hash, now))
+  /** The judgements that turned a block `orphaned` since the last poll, from the tracker's volatile count: each is
+    * remembered for ten minutes, with the last block turned. The count at the first poll is the baseline.
+    */
+  private def observeOrphans(now: Instant): Unit =
+    pool.tracker.foreach { tracker =>
+      val (count, last) = tracker.orphaned
+      orphanedSeen.filter(count > _).foreach { _ =>
+        last.foreach((height, hash) =>
+          orphans :+= StratumOrphan(height.toLong, "0x" + Hex.toHexString(hash.toArray), now)
+        )
+      }
+      orphanedSeen = Some(count)
     }
-    statuses = Some(current)
     orphans = orphans.filter(o => Duration.between(o.at, now).compareTo(StratumSample.Window) <= 0)
 
-  private def readLists(): Lists =
+  private def readLists(wanted: StratumWant): Lists =
     val all = pool.stats.snapshot
     val workers = all
       .sortBy(w => (-w.hashrateEstimate, w.login.toString, w.worker))
@@ -179,7 +186,22 @@ final class StratumReader(pool: StratumPool, want: () => StratumWant, clock: Clo
       .sortBy(s => (s.openedAt, s.id))
       .toVector
     val bans = pool.abuse.bans.map(b => StratumBanRow(b.key.toString, b.reason, Instant.ofEpochMilli(b.until), b.admin))
-    Lists(workers, all.size, sessions, bans.toVector)
+    val found = pool.tracker.fold(Vector.empty[StratumFoundRow])(
+      _.snapshot(None, Int.MaxValue)
+        .map(foundRow)
+        .sortBy(b => (-b.height, b.hash))
+        .take(StratumSample.MaxFound)
+        .toVector
+    )
+    val minutes = wanted match
+      case StratumWant.Worker(login, worker) =>
+        Try(Address(login)).toOption match
+          case Some(address) => Some(StratumWorkerRow.key(login, worker) -> pool.stats.minutes(address, worker))
+          case None =>
+            log.debug(s"Stratum worker detail: '$login' is not an address; its minutes are not read")
+            None
+      case _ => None
+    Lists(workers, all.size, sessions, bans.toVector, found, minutes)
 
 object StratumReader:
 
@@ -190,17 +212,21 @@ object StratumReader:
   /** The lists are read at most this often. */
   val ListEvery: Duration = Duration.ofSeconds(1)
 
+  private val log = org.slf4j.LoggerFactory.getLogger(classOf[StratumReader])
+
   final private case class Lists(
       workers: Vector[StratumWorkerRow],
       workerCount: Int,
       sessions: Vector[StratumSessionRow],
-      bans: Vector[StratumBanRow]
+      bans: Vector[StratumBanRow],
+      found: Vector[StratumFoundRow],
+      minutes: Option[(String, Vector[BigInt])]
   )
 
-  private def foundRow(b: com.chipprbots.ethereum.stratum.FoundBlock): StratumFoundRow =
+  private def foundRow(b: FoundBlock): StratumFoundRow =
     StratumFoundRow(
       b.height.toLong,
-      "0x" + org.bouncycastle.util.encoders.Hex.toHexString(b.blockHash.toArray),
+      "0x" + Hex.toHexString(b.blockHash.toArray),
       b.login.toString,
       b.worker,
       b.statusLabel,

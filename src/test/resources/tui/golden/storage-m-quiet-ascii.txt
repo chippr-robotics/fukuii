@@ -37,4 +37,4 @@
                   | Reference counts      withdrawn by SNAP or checkpoint (pruning keeps trie nodes)                    
                   | Chain weights         marked (every weight follows from its parent)                                 
                   | Not kept by this client: a freezer for old blocks (no history is expired).                          
- 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        
+ 1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                     
