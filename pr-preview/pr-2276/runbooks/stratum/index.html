@@ -6420,7 +6420,9 @@ separate rewards service. The configuration reference is the commented <code>fuk
 </ol>
 <p>The <code>pool</code> namespace (<code>pool_status</code>, <code>pool_workers</code>, <code>pool_foundBlocks</code>, <code>pool_bans</code>, <code>pool_events</code>, <code>pool_subscribe</code>)
 is opt-in on every transport: add it to <code>fukuii.network.rpc.http.apis</code> (or <code>ws</code>, <code>ipc</code>) and expose it only to hosts you
-trust. <code>admin_stratumBan</code> and <code>admin_stratumUnban</code> are in the <code>admin</code> namespace.</p>
+trust. The operator methods (<code>admin_stratumBan</code>, <code>admin_stratumUnban</code>, <code>admin_stratumKick</code>, <code>admin_stratumDrain</code>,
+<code>admin_stratumResume</code>) are in the <code>admin</code> namespace, which is not in the default <code>apis</code> either: add <code>admin</code> too, on a
+loopback or IPC transport only, or those calls answer "method not found".</p>
 <h2 id="tls-or-plaintext-on-a-public-interface">TLS or plaintext on a public interface<a class="headerlink" href="#tls-or-plaintext-on-a-public-interface" title="Permanent link">&para;</a></h2>
 <p>Most ASIC firmware cannot speak TLS. The node therefore treats a non-loopback bind this way:</p>
 <table>
@@ -6580,8 +6582,9 @@ automatically, never a login. An IPv6 client is scored by its /64.</p>
 </table>
 <p><strong>NiceHash and farm operators: raise or whitelist <code>max-coinbases-per-ip</code>.</strong> A NiceHash order, or a farm that logs
 each rig in under its own address, shows the node many distinct logins from few IP addresses. With the default of 8,
-the ninth login from one address is refused with error 27 ("Solo coinbase limit reached"), and the miner sees an
-authorize failure. Either raise <code>abuse.max-coinbases-per-ip</code> (1 to 4096), or put the source addresses in
+the ninth login from one address is refused with error 27 ("At most 8 login addresses at once from one IP address on
+this node"), and the miner sees an authorize failure. (The <code>solo.max-coinbases</code> cap is also error 27, with the text
+"this node serves at most N solo coinbases per block; try again on the next block or another node".) Either raise <code>abuse.max-coinbases-per-ip</code> (1 to 4096), or put the source addresses in
 <code>abuse.whitelist</code>, for example <code>["192.0.2.0/24"]</code>, which also stops automatic bans of them. A whitelisted address is
 still held to <code>max-connections-per-ip</code>, an IPv6 one by its /64, and its shares are still verified. Raising
 <code>max-coinbases-per-ip</code> does not raise <code>solo.max-coinbases</code>: set that too if the distinct logins on one head exceed 64.</p>
@@ -6596,7 +6599,9 @@ still held to <code>max-connections-per-ip</code>, an IPv6 one by its /64, and i
   of a new head is not counted.</li>
 </ul>
 <p>Manual control: <code>admin_stratumBan</code> with <code>[key, durationSeconds, reason?]</code>, where <code>key</code> is <code>ip:&lt;address&gt;</code> or
-<code>login:&lt;address&gt;</code>, and <code>admin_stratumUnban</code> with <code>[key]</code>. Bans last until they end or the node restarts. <code>pool_bans</code>
+<code>login:&lt;address&gt;</code>, and <code>admin_stratumUnban</code> with <code>[key]</code>. <code>durationSeconds</code> is 1 to 2592000 (30 days), decimal or
+a <code>0x</code> quantity; a bad key or duration answers <code>-32602</code>, a full operator ban table <code>-32053</code>, and every <code>admin_stratum*</code>
+call answers <code>-32052</code> while stratum is off. Bans last until they end or the node restarts. <code>pool_bans</code>
 lists them. <code>admin_stratumKick</code> closes one session (see Farm failover and drain).</p>
 <h2 id="things-miners-and-operators-trip-over">Things miners and operators trip over<a class="headerlink" href="#things-miners-and-operators-trip-over" title="Permanent link">&para;</a></h2>
 <p>These were found running real ASICs and a NiceHash order against the node.</p>
@@ -6689,7 +6694,9 @@ The miners fall to the second when the first stops answering.</p>
    already open stay open and keep working, so drain alone moves no one. Miners that reconnect are refused and fall to
    their next pool.</li>
 <li>Let the open sessions leave: they end when the miner reconnects elsewhere, or close one with <code>admin_stratumKick
-   [sessionId]</code> (Ops: <code>stratum kick &lt;session&gt;</code>). A kicked session's <code>session.closed</code> event carries <code>reason: "abuse"</code>:
+   [sessionId]</code> (Ops: <code>stratum kick &lt;session&gt;</code>). The RPC takes the full 32-hex-digit session id, which is in each
+<code>session.opened</code> event (<code>pool_events</code>); the Mining view's worker detail shows the first 12 digits, and the TUI command
+accepts a prefix of 6 or more. A kicked session's <code>session.closed</code> event carries <code>reason: "abuse"</code>:
    events v1 has no separate operator reason (it is planned for v2), so a consumer cannot tell a kick from an abuse
    close.</li>
 <li>Watch the primary's <code>app_stratum_sessions</code> fall to 0 and the secondary's rise to the farm's size.</li>

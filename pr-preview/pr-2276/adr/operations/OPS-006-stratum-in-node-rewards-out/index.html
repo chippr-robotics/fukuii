@@ -6334,8 +6334,8 @@ share accepted or rejected, a block found, a found block's status) in a durable,
 for replay from a position, <code>pool_subscribe</code> for a live stream). The contract is versioned (<code>events-v1</code>), carries the
 chain id and node id, and depends on no broker: a broker, if wanted, is a bridge on the consumer's side.</p>
 <h3 id="rewards-are-a-separate-process">Rewards are a separate process<a class="headerlink" href="#rewards-are-a-separate-process" title="Permanent link">&para;</a></h3>
-<p>The rewards service (R2, <code>fukuii rewards</code>) is the same distribution with its own config, datadir and ledger store. It
-consumes the event contract and standard RPC, uses the shared reward calculator rather than a copy, and is the only
+<p>The rewards service (R2, <code>fukuii rewards</code>; planned, not yet built) will be the same distribution with its own config,
+datadir and ledger store. It consumes the event contract and standard RPC, uses the shared reward calculator rather than a copy, and is the only
 place a signer lives. It can be stopped, upgraded or rebuilt without touching the node, and several stratum nodes can
 feed one service.</p>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
