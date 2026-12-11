@@ -12,6 +12,7 @@ import scala.concurrent.duration.*
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
@@ -102,6 +103,7 @@ private[actors] class StubStorageDoneMarkersState(
     def snapProgress: SnapSyncProgressStorage = notReached("StateIngest.snapProgress")
     def storageDone: SnapStorageDoneStorage = notReached("StateIngest.storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notReached("StateIngest.bfsQueue")
+    def writes: OffActorWrites = OffActorWrites.Unwatched
 
   // StorageTrieFlushApi (counted)
   var trieFlushes: Int = 0

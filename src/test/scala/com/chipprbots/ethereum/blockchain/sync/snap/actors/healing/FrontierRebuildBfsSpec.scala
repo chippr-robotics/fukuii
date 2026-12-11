@@ -10,6 +10,7 @@ import scala.concurrent.ExecutionContext
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
@@ -144,6 +145,7 @@ private class StubFrontierRebuildState(
     def snapProgress: SnapSyncProgressStorage = notReached("snapProgress")
     def storageDone: SnapStorageDoneStorage = notReached("storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
+    def writes: OffActorWrites = OffActorWrites.Unwatched
 
   // PathVerifiedReadApi
   val pathReads: mutable.Buffer[(ByteString, Seq[ByteString])] = mutable.Buffer.empty

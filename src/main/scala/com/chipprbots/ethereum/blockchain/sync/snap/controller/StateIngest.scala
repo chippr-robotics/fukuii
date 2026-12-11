@@ -144,7 +144,7 @@ private[sync] trait StateIngest:
   /** The writes SNAP runs off its actors' threads, counted for the controller that waits on them before it answers a
     * pause (spec 023 S5b-1): the controller's own in production, an unwatched one in a fixture that stands in for it.
     */
-  def writes: OffActorWrites = OffActorWrites.Unwatched
+  def writes: OffActorWrites
 
 private[sync] object StateIngest:
 
@@ -168,7 +168,7 @@ private[sync] object StateIngest:
       snapProgress: SnapSyncProgressStorage,
       storageDoneStorage: => SnapStorageDoneStorage,
       bfsQueueStorageOpt: => Option[BfsQueueStorage],
-      writes: OffActorWrites = OffActorWrites.Unwatched
+      writes: OffActorWrites
   ): StateIngest =
     new Stores(
       appState,

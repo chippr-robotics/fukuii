@@ -13,6 +13,7 @@ import scala.concurrent.duration.*
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
@@ -113,6 +114,7 @@ private[actors] class StubStorageOrderedApplyState(
       new SnapSyncProgressStorage(com.chipprbots.ethereum.db.dataSource.EphemDataSource())
     def storageDone: SnapStorageDoneStorage = notReached("StateIngest.storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notReached("StateIngest.bfsQueue")
+    def writes: OffActorWrites = OffActorWrites.Unwatched
   val flatBatchEntryThreshold: Int = 1000
 
   // StorageApplyCoreApi (recorded; recordSubtaskCompletion counts as the core does)
