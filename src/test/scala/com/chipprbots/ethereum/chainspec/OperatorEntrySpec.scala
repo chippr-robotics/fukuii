@@ -33,7 +33,8 @@ class OperatorEntrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
       .foreach { (from, to) =>
         val resource = s"conf/base/chains/$from"
         Using.resource(
-          Option(getClass.getClassLoader.getResourceAsStream(resource)).getOrElse(fail(s"$resource is not on the classpath"))
+          Option(getClass.getClassLoader.getResourceAsStream(resource))
+            .getOrElse(fail(s"$resource is not on the classpath"))
         ) { in =>
           Files.copy(in, dir.resolve(to), StandardCopyOption.REPLACE_EXISTING)
         }
@@ -41,7 +42,9 @@ class OperatorEntrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
 
   override def afterEach(): Unit =
     Option(dir).foreach { d =>
-      Using.resource(Files.walk(d))(_.sorted(java.util.Comparator.reverseOrder[Path]()).forEach(Files.deleteIfExists(_)))
+      Using.resource(Files.walk(d))(
+        _.sorted(java.util.Comparator.reverseOrder[Path]()).forEach(Files.deleteIfExists(_))
+      )
     }
 
   private def registry: ChainRegistry =

@@ -51,8 +51,8 @@ class ProfileCommentSpec extends AnyFlatSpec with Matchers:
       new String(in.readAllBytes(), StandardCharsets.UTF_8)
     }
 
-  /** The profile's own settings: its top-level `include` lines dropped, so nothing below it is read. An include
-    * nested in a block would be dropped silently, so one fails the read instead.
+  /** The profile's own settings: its top-level `include` lines dropped, so nothing below it is read. An include nested
+    * in a block would be dropped silently, so one fails the read instead.
     */
   private def own(profile: String): TypesafeConfig =
     val lines = text(profile).linesIterator.toList
