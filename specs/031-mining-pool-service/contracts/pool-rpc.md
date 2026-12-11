@@ -23,6 +23,7 @@ Seqs, `shareDifficulty` and `hashrateEstimate` are decimal strings; `lastShareAt
 epoch milliseconds; `currentJob` is `null` before the first job. `pool_foundBlocks`' `status` is `pending` until the
 first checkpoint judges the block, then `canonical`, `uncle` or `orphaned`. `limit` defaults to 100 and is at most 1,000 (`pool_workers`, `pool_foundBlocks` and, since B-832, `pool_bans`; `offset` is at least 0, a pagination for `pool_workers` and `pool_bans`, which pages after sorting the bans soonest `until` first: an earlier caller that sent `[]` now gets the first 100 bans, not the whole table);
 a param of the wrong shape is `-32602`, its message naming the param. `login` takes `0x` and 40 hex digits.
+`pool_foundBlocks` has no list where the found-block tracker does not exist (it opens with the outbox): it answers `-32052` with the `data.reason` the events methods use (`events-disabled`, `starting`, `stopping`), never `[]` (B-833; before it answered `[]`).
 `outbox` is `null` where `stratum.events.enabled = false`; `{ state: "starting" }` before the node opened the store,
 `{ state: "stopping" }` once it let it go, and the full block in between, with `state: "open"`, or `state: "failed"`
 (and `healthy: false`) once the writer stopped on a fatal error.

@@ -8,7 +8,6 @@ import org.json4s.JsonAST.*
 
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.stratum.BanEntry
-import com.chipprbots.ethereum.stratum.FoundBlock
 import com.chipprbots.ethereum.stratum.StratumEventsConfig
 import com.chipprbots.ethereum.stratum.StratumListener
 import com.chipprbots.ethereum.stratum.StratumMetrics
@@ -58,7 +57,10 @@ class PoolService(pool: Option[StratumPool]):
   }
 
   def foundBlocks(req: PoolFoundBlocksRequest): ServiceResponse[PoolFoundBlocksResponse] = withPool { p =>
-    Right(PoolFoundBlocksResponse(p.tracker.fold(Seq.empty[FoundBlock])(_.snapshot(req.fromHeight, req.limit))))
+    // no tracker is no list, not an empty one: answered as the events methods are (events-disabled, starting, stopping)
+    p.tracker match
+      case Some(t) => Right(PoolFoundBlocksResponse(t.snapshot(req.fromHeight, req.limit)))
+      case None    => Left(outboxOf(p).left.getOrElse(EventsStarting))
   }
 
   // the policy's table is copied and sorted (soonest to end first) by `bans`; the page is cut from that, so the one

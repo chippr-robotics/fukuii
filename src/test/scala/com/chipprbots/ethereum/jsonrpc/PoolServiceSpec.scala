@@ -163,6 +163,15 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
       Left("fromHeight: not a block number")
   }
 
+  it should "answer -32052 with the events' reason where there is no tracker, not an empty list (B-833)" taggedAs UnitTest in {
+    val disabled = new Fixture(events = false, eventsOn = Some(false))
+    run(disabled.service.foundBlocks(PoolFoundBlocksRequest())) shouldBe Left(EventsDisabled)
+    val starting = new Fixture(events = false, eventsOn = Some(true))
+    run(starting.service.foundBlocks(PoolFoundBlocksRequest())) shouldBe Left(EventsStarting)
+    starting.pool.detach()
+    run(starting.service.foundBlocks(PoolFoundBlocksRequest())) shouldBe Left(EventsStopping)
+  }
+
   "pool_bans" should "list the bans in force as key, reason and until" taggedAs UnitTest in {
     val f = new Fixture()
     f.abuse.ban(BanKey.Ip(InetAddress.getByName("192.0.2.10")), 10.minutes, "flood")
