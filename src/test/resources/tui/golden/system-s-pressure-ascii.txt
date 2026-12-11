@@ -21,4 +21,4 @@
  Threads ####################  now 148 . peak 171 since the start               
  Machine ::::::::::==::::::::  now 24% . highest 52% in 10m 0s . load 1.84      
  … 3 more meters not shown at this height                                       
- 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit      
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

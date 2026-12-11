@@ -2313,7 +2313,7 @@ Seqs are decimal strings (they exceed JSON number precision). `nodeId` is lowerc
 
 | Method | Params | Result |
 |---|---|---|
-| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, currentJob, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }`; `{ enabled: false }` while stratum is off |
+| `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, draining, currentJob, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }`; `{ enabled: false }` while stratum is off |
 | `pool_workers` | `[{ login?, limit?, offset? }]` | the workers' statistics, a page at a time |
 | `pool_foundBlocks` | `[{ fromHeight?, limit? }]` | the found blocks, with `status` (`pending`, `canonical`, `uncle`, `orphaned`) and `depth` |
 | `pool_bans` | `[]` | the bans in force |
@@ -2344,7 +2344,9 @@ Errors:
 - `-32005 limit exceeded`: a ninth `pool_subscribe` on one connection.
 - `-32603`: the event store failed a read; the cause is in the node's log.
 
-`admin_stratumBan` and `admin_stratumUnban` are in the `admin` namespace (`pool-rpc.md`).
+`admin_stratumBan`, `admin_stratumUnban`, `admin_stratumKick` (`[sessionId]`), `admin_stratumDrain` and
+`admin_stratumResume` (`[]`) are in the `admin` namespace (`pool-rpc.md`). A drain refuses new stratum connections
+until a resume or a restart, and leaves the sessions open; a kick closes one session.
 
 ---
 

@@ -22,9 +22,9 @@
  [7] System       │   gas used ▂▅▇▃▆▁▄▆▂▄▇▂▅█▃▆▁▄▆▂▅▇▃▅█▃▆▁▄▇▂▅▇▃▅▁▄▆▂▄▇▂▅█▃▆▁▄▆▂▅▇▃▅█▃▆▁▄▇▂▅▇▃                         
  [8] Logs         │   block            age   txs  gas used        size  by                                              
  [9] Ops          │   21,884,102        4s    10  2.1M 26%      2.4 kB  0x9f3a…c210                                     
-                  │   21,884,101       17s     3  7.2M 90%      1.1 kB  0x9f3a…c210                                     
- graphics text    │   21,884,100       30s    39  4.2M 53%      7.6 kB  0x51e2…07bd                                     
-                  │   21,884,099       43s    32  1.3M 16%      6.4 kB  0x9f3a…c210                                     
+ [0] Mining       │   21,884,101       17s     3  7.2M 90%      1.1 kB  0x9f3a…c210                                     
+                  │   21,884,100       30s    39  4.2M 53%      7.6 kB  0x51e2…07bd                                     
+ graphics text    │   21,884,099       43s    32  1.3M 16%      6.4 kB  0x9f3a…c210                                     
                   │   21,884,098       56s    25  6.4M 80%      5.1 kB  0x9f3a…c210                                     
                   │   21,884,097     1m 9s    18  3.4M 43%      3.8 kB  0x51e2…07bd                                     
                   │   21,884,096    1m 22s    11  480.0K 6%     2.6 kB  0x9f3a…c210                                     
@@ -37,4 +37,4 @@
                   │   21,884,089    2m 53s     -  4.0M 50%           -  0x9f3a…c210                                     
                   │   21,884,088     3m 6s     -  1.0M 13%           -  0x51e2…07bd                                     
                   │   21,884,087    3m 19s     -  6.2M 77%           -  0x9f3a…c210                                     
- 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        
+ 1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                     

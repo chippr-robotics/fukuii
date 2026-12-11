@@ -22,9 +22,9 @@
  [7] System       |   0x2e2b..8b  out  CoreGeth/v1.12.19     21,884,101  0.850  -      3h 13m                                                                   
  [8] Logs         |   0x36fc..88  out  fukuii/v0.11.0        21,884,100  0.840  v      2h 0m                                                                    
  [9] Ops          |---------------------------------------------------------------------------------------------------------------------------------------------
-                  | Node    /var/lib/fukuii/etc . SNAP sync . archive pruning . 50 peers max . mining on                                                        
- graphics text    | Health  P2P ####- . Chain ##### . RPC ----- . DB ----- . Disk #---- . Mem -----                                                             
-                  |---------------------------------------------------------------------------------------------------------------------------------------------
+ [0] Mining       | Node    /var/lib/fukuii/etc . SNAP sync . archive pruning . 50 peers max . mining on                                                        
+                  | Health  P2P ####- . Chain ##### . RPC ----- . DB ----- . Disk #---- . Mem -----                                                             
+ graphics text    |---------------------------------------------------------------------------------------------------------------------------------------------
                   | Recent                                                                                                                                      
                   | 11:58:21 INFO  Handshaked peer 0x3fa1..e2 CoreGeth/v1.12.19                                                                                 
                   | 11:58:34 INFO  RegularSync: current=21884097 best=21884102 lag=5                                                                            
@@ -45,4 +45,4 @@
                   |                                                                                                                                             
                   |                                                                                                                                             
                   |                                                                                                                        warning              
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

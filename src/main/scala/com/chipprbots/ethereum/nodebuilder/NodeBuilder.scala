@@ -1083,6 +1083,7 @@ trait StratumJobsBuilder:
     val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
     val verification = ShareValidator.verificationPool(config.verificationThreads, config.verificationQueue)
     StratumMetrics.verifyQueue(() => verification.getQueue.size)
+    StratumMetrics.verifyQueueCapacity(config.verificationQueue)
     val light = ShareValidator.lightPow(ecip1099)
     val (pow, dagPools) = config.verification.mode match
       case VerificationMode.Light => (light, Seq.empty)
@@ -1168,9 +1169,12 @@ trait StratumJobsBuilder:
         }
         stratumPool.fold(sink)(pool => new CountingEventSink(sink, pool.shareRate))
       ,
-      shuttingDown = () => stratumStopping.get()
+      shuttingDown = () => stratumStopping.get(),
+      // S8: admin_stratumDrain refuses new connections through the same pool the admin service edits
+      draining = () => stratumPool.exists(_.isDraining)
     )
     val server = new StratumServer(config, tls, deps)(using classicSystem)
+    stratumPool.foreach(_.countConnections(() => server.limits.open))
     stratumRunning = Some(server -> (verification +: dagPools))
     stratumStopping.set(false)
     server.start().map { bound =>
@@ -1188,6 +1192,7 @@ trait StratumJobsBuilder:
       finally
         pools.foreach(_.shutdownNow(): Unit)
         com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueue(() => 0)
+        com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueueCapacity(0)
         com.chipprbots.ethereum.stratum.StratumMetrics.bans(_ => 0)
     }
     stratumRunning = None
@@ -1561,7 +1566,8 @@ trait AdminServiceBuilder:
     ),
     allowlist = nodeAllowlist,
     allowlistStore = nodeAllowlistStore,
-    stratumAbuse = stratumAbuse
+    stratumAbuse = stratumAbuse,
+    stratumPool = stratumPool
   )(using classicSystem.toTyped.scheduler)
 
 trait TxPoolServiceBuilder:

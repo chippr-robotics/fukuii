@@ -22,9 +22,9 @@
  [7] System       │   0x2e2b…8b   out  CoreGeth/v1.12.19     21,884,101  0.850  →      3h 13m                                                                   
  [8] Logs         │                                   ──────────────────────────────────────────────────────────────────────                                    
  [9] Ops          │                                   Disrupt: peer block address=203.0.113.7                                                                   
-                  │                                   Reading what this would change…                                                                           
- graphics text    │                                                                                                                                             
-                  │                                   Esc  cancel                                                                                               
+ [0] Mining       │                                   Reading what this would change…                                                                           
+                  │                                                                                                                                             
+ graphics text    │                                   Esc  cancel                                                                                               
                   │                                   ──────────────────────────────────────────────────────────────────────                                    
                   │ 11:58:21 INFO  Handshaked peer 0x3fa1…e2 CoreGeth/v1.12.19                                                                                  
                   │ 11:58:34 INFO  RegularSync: current=21884097 best=21884102 lag=5                                                                            

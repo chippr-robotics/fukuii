@@ -150,13 +150,44 @@ case class TuiState(
     minerStoppedHere: Boolean = false,
     actions: ops.ActionsView = ops.ActionsView(),
     selectedAction: Option[String] = None,
-    selectedHealth: Option[Subsystem] = None
+    selectedHealth: Option[Subsystem] = None,
+    selectedWorker: Option[String] = None
 ):
   /** Whether the Mempool view itself is on screen: not under Help, and not under a screen opened over it (the explorer,
     * a peer's details). The only time the probe reads the pool whole (spec 029 FR-037). A paused dashboard still shows
     * the node as it is, so pausing does not stop the reading.
     */
   def wantsPool: Boolean = view == TuiView.Mempool && !helpOpen && screens.isEmpty
+
+  /** Whether this node offers `v`: every view but Mining, which is offered on a proof-of-work (ETC) chain alone (spec
+    * 031 S8). Before the chain is known, it is not offered.
+    */
+  def offers(v: TuiView): Boolean = v != TuiView.Mining || chain.exists(c => TuiView.miningOn(c.family))
+
+  /** The views this node offers, in key order: those the sidebar, Help, `[` and `]` go through. */
+  def views: Seq[TuiView] = TuiView.values.toSeq.filter(offers)
+
+  /** What the probe reads of the stratum service (spec 031 S8): its lists only while the Mining view is on screen, and
+    * one worker's minutes only while its detail is open. The counters always, for the Mining panel's row and the
+    * alerts.
+    */
+  def stratumWant: StratumWant =
+    if helpOpen || view != TuiView.Mining then StratumWant.Counters
+    else
+      screen match
+        case Some(Screen.WorkerDetail(key)) =>
+          key.split("/", 2) match
+            case Array(login, worker) => StratumWant.Worker(login, worker)
+            case _                    => StratumWant.Lists
+        case None => StratumWant.Lists
+        case _    => StratumWant.Counters
+
+  /** The stratum workers the Mining view lists, by hashrate (spec 031 S8). */
+  def stratumWorkers: Vector[StratumWorkerRow] = snapshot.flatMap(_.local.stratum).fold(Vector.empty)(_.workers)
+
+  /** The selected worker's place in [[stratumWorkers]]; None with no selection, or once it is no longer listed. */
+  def selectedWorkerIndex: Option[Int] =
+    selectedWorker.map(key => stratumWorkers.indexWhere(_.key == key)).filter(_ >= 0)
 
   /** The pending transactions the Mempool view lists, best-paying first. */
   def pendingTxs: Vector[PoolTx] = snapshot.flatMap(_.pool).fold(Vector.empty)(_.txs)
@@ -378,7 +409,8 @@ case class TuiState(
     * view shows its newest lines.
     */
   def withView(next: TuiView): TuiState =
-    if next == view && !helpOpen && screens.isEmpty then this
+    if !offers(next) then this
+    else if next == view && !helpOpen && screens.isEmpty then this
     else if next == view then copy(helpOpen = false, screens = Nil)
     else
       copy(
@@ -389,10 +421,16 @@ case class TuiState(
       ).cancelCatchup
 
   /** `]`: the next view, wrapping. */
-  def nextView: TuiState = withView(view.next)
+  def nextView: TuiState = step(1)
 
   /** `[`: the previous view, wrapping. */
-  def previousView: TuiState = withView(view.previous)
+  def previousView: TuiState = step(-1)
+
+  /** The view `by` places on among those offered, wrapping. */
+  private def step(by: Int): TuiState =
+    val offered = views
+    val at = offered.indexOf(view).max(0)
+    withView(offered((at + by + offered.size) % offered.size))
 
   /** The filter of `v`'s list, trimmed; empty when there is none. */
   def filterOf(v: TuiView): String = filters.getOrElse(v, "").trim
@@ -498,6 +536,7 @@ case class TuiState(
         case Some(Screen.Tunables)        => "Tunables"
         case Some(Screen.Deps)            => "Deps"
         case Some(Screen.TestRpc)         => "Test RPC"
+        case Some(Screen.WorkerDetail(_)) => "Worker"
         case Some(Screen.Net)             => "Net"
         case Some(Screen.Art(_))          => "Art"
         case Some(Screen.Explore(q, _))   => q.title
@@ -715,6 +754,8 @@ final case class ImportSample(blocks: Int, duration: Duration)
   *   the fork id the node tells its peers at the head (EIP-2124), as it is written: `0xfc64ec04, next 1150000`
   * @param poolCounters
   *   what the transaction pool refused, lost and fetched since the node started (spec 029 FR-034)
+  * @param stratum
+  *   the stratum service ([[StratumReader]], spec 031 S8): only on an ETC node whose stratum is enabled
   */
 final case class LocalSample(
     diskFree: Option[Long] = None,
@@ -733,7 +774,8 @@ final case class LocalSample(
     poolCounters: Option[com.chipprbots.ethereum.transactions.TxPoolMetrics.Snapshot] = None,
     rpc: Option[RpcSample] = None,
     system: Option[SystemSample] = None,
-    storage: Option[StorageSample] = None
+    storage: Option[StorageSample] = None,
+    stratum: Option[StratumSample] = None
 )
 
 /** A JSON-RPC transport (spec 029 FR-039). */

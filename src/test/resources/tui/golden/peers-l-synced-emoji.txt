@@ -22,9 +22,9 @@
  [7] System       │           ◆                                                                                                                                 
  [8] Logs         │                 ·  ●                                                                                                                        
  [9] Ops          │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-                  │ Peers   41 handshaked of 50 max · 14 in · 27 out                                                                                            
- graphics text    │   id          dir  address                 client                best        score  trend  age                                              
-                  │   0x0000…a1   in   203.0.113.10:30303      CoreGeth/v1.12.19     21,884,102  0.950  ↑      4h 10m                                           
+ [0] Mining       │ Peers   41 handshaked of 50 max · 14 in · 27 out                                                                                            
+                  │   id          dir  address                 client                best        score  trend  age                                              
+ graphics text    │   0x0000…a1   in   203.0.113.10:30303      CoreGeth/v1.12.19     21,884,102  0.950  ↑      4h 10m                                           
                   │   0x11a2…9b   out  203.0.113.36:30303      besu/v24.1.2          21,884,100  0.930  ↓      1h 43m                                           
                   │   0x1a73…98   in   203.0.113.49:30303      Nethermind/v1.25.4    21,884,102  0.920  ↑      30m 57s                                          
                   │   0x1715…16   out  203.0.113.15:30303      CoreGeth/v1.12.19     21,884,100  0.900  ↓      3h 41m                                           
@@ -45,4 +45,4 @@
                   │   0x81af…62   out  203.0.113.27:30303      Geth/v1.13.5          21,884,100  0.660  ↓      2h 34m                                           
                   │   0x8a80…5f   in   203.0.113.40:30303      CoreGeth/v1.12.19     21,884,102  0.650  ↑      1h 21m                                           
                   │   + 21 more                                                                                                                                 
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

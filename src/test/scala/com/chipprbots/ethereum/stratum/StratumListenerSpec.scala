@@ -48,21 +48,23 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     TlsTestSupport.deleteTree(dir)
     super.afterAll()
 
-  private def deps(abuse: AbusePolicy): StratumConnection.Deps = StratumConnection.Deps(
+  private def deps(abuse: AbusePolicy, draining: () => Boolean): StratumConnection.Deps = StratumConnection.Deps(
     Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), maxLineBytes = 4096, malformedLimit = 5),
     30.seconds,
     createTestProbe[JobManager.Command]().ref,
     StratumConnection.outcomeOnly((_, _, _, _, _) => Future.successful(SubmitOutcome.Block)),
     abuse = abuse,
-    stats = new WorkerStats(1.hour)
+    stats = new WorkerStats(1.hour),
+    draining = draining
   )
 
   private def server(
       config: StratumConfig,
       tls: Map[Int, com.chipprbots.ethereum.tls.TlsServerContext] = Map.empty,
-      abuse: AbusePolicy = new AbusePolicy(AbuseSettings())
+      abuse: AbusePolicy = new AbusePolicy(AbuseSettings()),
+      draining: () => Boolean = () => false
   ) =
-    val s = new StratumServer(config, tls, deps(abuse))
+    val s = new StratumServer(config, tls, deps(abuse, draining))
     val bound = s.start().futureValue
     (s, bound.head.localAddress)
 
@@ -133,6 +135,34 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     val reply = exchange(Tcp(system.toClassic).outgoingConnection(address), Seq(getWork), take = 1).futureValue
     (parse(reply.head) \ "error" \ "code") shouldBe JInt(24)
     open.success(None)
+    s.stop().futureValue
+  }
+
+  "A drained service" should "refuse new connections as refused_drain, keep the ones open, and accept again on resume (S8)" taggedAs UnitTest in {
+    val pool = new StratumPool(config(), new WorkerStats(1.hour), new AbusePolicy(AbuseSettings()))
+    val (s, address) = server(config(), abuse = pool.abuse, draining = () => pool.isDraining)
+    // open before the drain: it keeps its work
+    val (open, done) = Source
+      .maybe[ByteString]
+      .via(Tcp(system.toClassic).outgoingConnection(address))
+      .toMat(Sink.ignore)(Keep.both)
+      .run()
+    eventually(s.limits.open shouldBe 1)
+    pool.drain() shouldBe true
+    pool.drain() shouldBe false // already drained
+    val refusedBefore = StratumMetrics.connectionCount(ConnectionOutcome.RefusedDrain)
+    val limitBefore = StratumMetrics.connectionCount(ConnectionOutcome.RefusedLimit)
+    exchange(Tcp(system.toClassic).outgoingConnection(address), Seq(getWork), take = 1).futureValue shouldBe empty
+    StratumMetrics.connectionCount(ConnectionOutcome.RefusedDrain) shouldBe refusedBefore + 1
+    StratumMetrics.connectionCount(ConnectionOutcome.RefusedLimit) shouldBe limitBefore
+    done.isCompleted shouldBe false
+    s.limits.open shouldBe 1
+    pool.resume() shouldBe true
+    pool.resume() shouldBe false
+    val reply = exchange(Tcp(system.toClassic).outgoingConnection(address), Seq(getWork), take = 1).futureValue
+    (parse(reply.head) \ "error" \ "code") shouldBe JInt(24)
+    open.success(None)
+    done.futureValue
     s.stop().futureValue
   }
 

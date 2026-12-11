@@ -22,9 +22,9 @@
  [7] System       │                                   ──────────────────────────────────────────────────────────────────────                                    
  [8] Logs         │                                   Disrupt: mining start                                                                                     
  [9] Ops          │                                   Cannot be run now: this node was started with mining off: there is no                                     
-                  │                                   miner to start; set fukuii.mining.mining-enabled = true and restart                                       
- graphics text    │                                                                                                                                             
-                  │                                   Esc  close                                                                                                
+ [0] Mining       │                                   miner to start; set fukuii.mining.mining-enabled = true and restart                                       
+                  │                                                                                                                                             
+ graphics text    │                                   Esc  close                                                                                                
                   │                                   ──────────────────────────────────────────────────────────────────────                                    
                   │ 11:58:21 INFO  Handshaked peer 0x3fa1…e2 CoreGeth/v1.12.19                                                                                  
                   │ 11:58:34 INFO  RegularSync: current=21884097 best=21884102 lag=5                                                                            

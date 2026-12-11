@@ -282,7 +282,7 @@ object Health:
     }
 
     Seq(zeroPeers, peerManager, syncController) ++ clChecks(state) ++
-      Seq(Some(stalled), snapSample, reorg, disk, fewPeers).flatten ++ miningCheck(state) ++
+      Seq(Some(stalled), snapSample, reorg, disk, fewPeers).flatten ++ miningCheck(state) ++ stratumChecks(state) ++
       memoryChecks(state) ++ rpcCheck(state) ++ databaseCheck(state)
 
   /** ETH (spec 027 T110), in §2.3's order. The consensus layer is silent when its last forkchoiceUpdated is older than
@@ -353,6 +353,95 @@ object Health:
         known = calling
       )
       Seq(silent, missing, noPayload)
+    }
+
+  /** ETC with stratum enabled (spec 031 S8, `contracts/observability.md` § Alerts): under the Mining bar, in the
+    * contract's order. Each reads what the probe put in `LocalSample.stratum`, so a node without stratum has none.
+    */
+  private def stratumChecks(state: TuiState): Seq[HealthCheck] =
+    state.snapshot.flatMap(_.local.stratum).toSeq.flatMap { s =>
+      val limits = state.thresholds
+      val window = StratumSample.Window
+      val down = s.listeners.filterNot(_.up).map(_.address)
+      val listeners = HealthCheck(
+        Subsystem.Mining,
+        "stratum listeners",
+        if down.isEmpty then s"${s.listeners.size} bound" else s"not bound: ${down.mkString(", ")}",
+        "an error when one is not bound",
+        headroom = Some(if down.isEmpty then 1.0 else 0.0),
+        alert = Option.when(down.nonEmpty)(Alert(Severity.Error, s"stratum listener not bound: ${down.mkString(", ")}"))
+      )
+      val limit = limits.stratumJobLatencyWarn
+      val p99 = s.jobLatencyP99
+      val latency = HealthCheck(
+        Subsystem.Mining,
+        "stratum job latency",
+        p99.fold("no job pushed in 10 min")(d => s"p99 ${panels.StratumPanels.latency(Some(d))} over 10 min"),
+        s"warn above ${limit.toMillis} ms",
+        headroom = Some(p99.fold(1.0)(left(_, limit))),
+        alert = p99
+          .filter(_.compareTo(limit) > 0)
+          .map(d => Alert(Severity.Warn, s"stratum job p99 ${d.toMillis} ms > ${limit.toMillis} ms"))
+      )
+      val judged = s.judgedIn(window)
+      val bad = s.badIn(window)
+      val share = Option.when(judged > 0)(bad.toDouble / judged)
+      val badShares = HealthCheck(
+        Subsystem.Mining,
+        "stratum bad shares",
+        share.fold("none judged in 10 min")(f => s"${percent(f)} stale or invalid of $judged"),
+        s"warn above ${percent(limits.stratumBadShareWarn)} of ${AlertThresholds.StratumMinJudged} or more",
+        headroom = Some(share.fold(1.0)(f => 1.0 - f / limits.stratumBadShareWarn)),
+        alert = share
+          .filter(f => f > limits.stratumBadShareWarn && judged >= AlertThresholds.StratumMinJudged)
+          .map(f => Alert(Severity.Warn, s"stratum bad shares ${percent(f)} of $judged in 10 min"))
+      )
+      val busyNow = s.sharesIn("busy", StratumSample.Minute)
+      val busy = HealthCheck(
+        Subsystem.Mining,
+        "stratum verification",
+        if busyNow == 0 then "no busy refusal in the last minute" else s"$busyNow busy refusals in the last minute",
+        "warn at any busy refusal in a minute",
+        headroom = Some(if busyNow == 0 then 1.0 else 0.0),
+        alert = Option.when(busyNow > 0)(
+          Alert(Severity.Warn, s"stratum verification busy: $busyNow submits refused in the last minute")
+        )
+      )
+      val orphaned = s.orphans.filter(o => Duration.between(o.at, state.now).compareTo(window) <= 0)
+      // an entry is the orphans seen at one poll: how many, and the last of them
+      val orphanCount = orphaned.map(_.count).sum
+      def orphanedText(o: StratumOrphan): String =
+        if orphanCount == 1 then s"block ${o.height} orphaned"
+        else s"$orphanCount found blocks orphaned, the last ${o.height},"
+      val orphans = HealthCheck(
+        Subsystem.Mining,
+        "stratum found blocks",
+        orphaned.lastOption.fold("none orphaned in 10 min")(o => orphanedText(o).stripSuffix(",")),
+        "warn for 10 min after a found block is orphaned",
+        headroom = Some(if orphaned.isEmpty then 1.0 else 0.0),
+        alert = orphaned.lastOption.map(o =>
+          Alert(
+            Severity.Warn,
+            (if orphanCount == 1 then s"found ${orphanedText(o)}" else orphanedText(o)) +
+              s" ${short(Duration.between(o.at, state.now))} ago"
+          )
+        )
+      )
+      val (gaps, lagging) = s.eventTrouble
+      val events = Option.when(s.outbox.isDefined)(
+        HealthCheck(
+          Subsystem.Mining,
+          "stratum events",
+          if gaps + lagging == 0 then "no gap read, no subscriber lagging in 10 min"
+          else s"$gaps gap reads, $lagging lagging in 10 min",
+          "warn at a gap read or a subscriber closed lagging, for 10 min",
+          headroom = Some(if gaps + lagging == 0 then 1.0 else 0.0),
+          alert = Option.when(gaps + lagging > 0)(
+            Alert(Severity.Warn, s"stratum events: $gaps gap reads, $lagging subscribers lagging in 10 min")
+          )
+        )
+      )
+      Seq(listeners, latency, badShares, busy, orphans) ++ events
     }
 
   /** ETC (spec 027 T111). The clock starts when the DAG is loaded (`TuiState.hashrateZeroSince`), and it is the

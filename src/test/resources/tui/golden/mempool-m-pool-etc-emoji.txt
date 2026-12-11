@@ -22,9 +22,9 @@
  [7] System       │ Pending best-paying first · Up Down select, Enter open                                              
  [8] Logs         │   hash         from           nonce  gas price         age  kind                                    
  [9] Ops          │   0x6885…0043  0x4c65…0015       42  4.00 gwei     14m 33s                                          
-                  │   0x5fb4…0036  0x439a…0008       42  3.95 gwei     11m 44s                                          
- graphics text    │   0xd10a…0086  0x0ff7…0013       45  3.95 gwei      14m 4s                                          
-                  │   0x56e2…0029  0x71c0…0012       41  3.90 gwei      8m 55s                                          
+ [0] Mining       │   0x5fb4…0036  0x439a…0008       42  3.95 gwei     11m 44s                                          
+                  │   0xd10a…0086  0x0ff7…0013       45  3.95 gwei      14m 4s                                          
+ graphics text    │   0x56e2…0029  0x71c0…0012       41  3.90 gwei      8m 55s                                          
                   │   0xc839…0079  0x072c…0006       45  3.90 gwei     11m 15s  local                                   
                   │   0x4e11…001c  0x68f5…0005       41  3.85 gwei       6m 6s                                          
                   │   0xbf67…006c  0x3552…0010       44  3.85 gwei      8m 26s                                          
@@ -37,4 +37,4 @@
                   │   0x9c23…0038  0x8008…000a       42  3.65 gwei     12m 10s                                          
                   │   0x04a7…007b  0x439a…0008       45  3.60 gwei     11m 41s                                          
                   │   0x9351…002b  0xae2e…0014       41  3.60 gwei      9m 21s                                          
- 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        
+ 1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                     

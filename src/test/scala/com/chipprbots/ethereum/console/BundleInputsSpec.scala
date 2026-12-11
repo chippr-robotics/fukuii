@@ -33,7 +33,7 @@ class BundleInputsSpec extends AnyFlatSpec with Matchers with OptionValues:
   ) in {
     for (name, state) <- fixtures do
       withClue(s"$name: ") {
-        inputs(state).views().map(_._1) shouldBe TuiView.values.toSeq.map(_.title)
+        inputs(state).views().map(_._1) shouldBe state.views.map(_.title)
       }
     (TuiView.values.map(_.title).distinct should have).length(TuiView.values.length.toLong)
   }
@@ -57,6 +57,22 @@ class BundleInputsSpec extends AnyFlatSpec with Matchers with OptionValues:
             row shouldBe row.replaceAll("\\s+$", "")
           }
       }
+  }
+
+  it should "draw the Mining view's lists as being read, not as empty, when the probe has not read them (spec 031 S8)" taggedAs (
+    UnitTest
+  ) in {
+    val unread = TuiFixtures.withLocal(
+      TuiFixtures.stratumEtc(),
+      l =>
+        l.copy(stratum =
+          l.stratum.map(_.copy(workers = Vector.empty, workerCount = 0, found = Vector.empty, listsRead = false))
+        )
+    )
+    val text = BundleInputs.view(renderer, unread, TuiView.Mining).mkString("\n")
+    text should include("being read")
+    (text should not).include("none logged in")
+    (text should not).include("no block found yet")
   }
 
   it should "be each view itself: no Help, no screen opened over it, no dialog, no splash" taggedAs (UnitTest) in {

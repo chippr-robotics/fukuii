@@ -49,7 +49,8 @@ class CommandsSpec extends AnyFlatSpec with Matchers:
     Commands.complete("gl") shouldBe "glyphs "
     Commands.complete("p") shouldBe "peer" // peers, peer
     Commands.complete("s") shouldBe "s" // storage, system
-    Commands.complete("st") shouldBe "storage"
+    Commands.complete("st") shouldBe "st" // storage, stratum
+    Commands.complete("sto") shouldBe "storage"
     Commands.complete("zz") shouldBe "zz"
     Commands.complete("peer 0x") shouldBe "peer 0x" // an argument is not completed
     Commands.complete("") shouldBe ""
@@ -112,6 +113,11 @@ class CommandsSpec extends AnyFlatSpec with Matchers:
     s"coinbase $Address" -> act(Actions.Coinbase, "address" -> Address),
     "coinbase 0xABCDEF0000000000000000000000000000000001" ->
       act(Actions.Coinbase, "address" -> "0xabcdef0000000000000000000000000000000001"),
+    "stratum ban 192.0.2.10 1h" -> act(Actions.StratumBan, "key" -> "ip:192.0.2.10", "seconds" -> "3600"),
+    "stratum unban ip:192.0.2.10" -> act(Actions.StratumUnban, "key" -> "ip:192.0.2.10"),
+    "stratum kick 0A1B2C" -> act(Actions.StratumKick, "session" -> "0a1b2c"),
+    "stratum drain" -> act(Actions.StratumDrain),
+    "Stratum Resume" -> act(Actions.StratumResume),
     "rpc stop http" -> act(Actions.RpcStop, "transport" -> "http"),
     "rpc stop ws" -> act(Actions.RpcStop, "transport" -> "ws"),
     "rpc start http" -> act(Actions.RpcStart, "transport" -> "http"),
@@ -313,9 +319,12 @@ class CommandsSpec extends AnyFlatSpec with Matchers:
       }
   }
 
-  "mining" should "say how it is used for anything but start and stop" taggedAs (UnitTest) in {
-    val usage = Command.Usage("usage: mining start | mining stop")
-    for line <- Seq("mining", "mining pause", "mining stop now", "mining start 4") do
+  "mining" should "be the Mining view alone, and say how it is used for anything but start and stop" taggedAs (
+    UnitTest
+  ) in {
+    Commands.parse("mining") shouldBe Command.OpenView(TuiView.Mining)
+    val usage = Command.Usage("usage: mining start | mining stop | mining (the view)")
+    for line <- Seq("mining pause", "mining stop now", "mining start 4") do
       withClue(s"'$line': ") {
         Commands.parse(line) shouldBe usage
       }

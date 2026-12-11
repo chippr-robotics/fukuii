@@ -13,18 +13,18 @@ private[console] object HelpPanel:
   /** Each key and what it does: drawn from the table the keys are dispatched from (spec 029 FR-006), so Help lists
     * exactly the keys that work.
     */
-  def Keys: Seq[(String, String)] = Bindings.helpRows
+  def Keys(offered: Seq[TuiView]): Seq[(String, String)] = Bindings.helpRows(offered)
 
   def panels(c: Ctx): Seq[Panel] =
     Seq(
       vitalsPanel(c, withSummary = true),
-      Panel(2, Keys.size + 1, 2, (w, _) => keys(c, w), separated = true),
+      Panel(2, Keys(c.state.views).size + 1, 2, (w, _) => keys(c, w), separated = true),
       Panel(2, 4, 3, (w, _) => legend(c, w), separated = true),
       fillPanel
     )
 
   private def keys(c: Ctx, w: Int): Seq[AttributedString] =
-    fit(text(" Keys", c.t.healthy.bold()), w, c.g) +: Keys.map { (key, what) =>
+    fit(text(" Keys", c.t.healthy.bold()), w, c.g) +: Keys(c.state.views).map { (key, what) =>
       fit(concat(text(s"   ${key.padTo(11, ' ')}", c.t.label), text(what, c.t.value)), w, c.g)
     }
 

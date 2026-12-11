@@ -167,6 +167,26 @@ object AdminJsonMethodsImplicits extends JsonMethodsImplicits:
 
       override def encodeJson(t: AdminStratumUnbanResponse): JValue = JBool(t.success)
 
+  // Spec 031 S8 (contracts/pool-rpc.md): `[sessionId]`, `[]` and `[]`
+  given admin_stratumKick: (JsonMethodDecoder[AdminStratumKickRequest] & JsonEncoder[AdminStratumKickResponse]) =
+    new JsonMethodDecoder[AdminStratumKickRequest] with JsonEncoder[AdminStratumKickResponse]:
+      override def decodeJson(params: Option[JsonAST.JArray]): Either[JsonRpcError, AdminStratumKickRequest] =
+        params match
+          case Some(JArray(JString(id) :: Nil)) => Right(AdminStratumKickRequest(id))
+          case Some(JArray(_ :: Nil))           => Left(InvalidParams("sessionId must be a string"))
+          case _                                => Left(InvalidParams("Expected [sessionId]: one param"))
+
+      override def encodeJson(t: AdminStratumKickResponse): JValue = JBool(t.success)
+
+  given admin_stratumDrain: (NoParamsMethodDecoder[AdminStratumDrainRequest] & JsonEncoder[AdminStratumDrainResponse]) =
+    new NoParamsMethodDecoder(AdminStratumDrainRequest()) with JsonEncoder[AdminStratumDrainResponse]:
+      override def encodeJson(t: AdminStratumDrainResponse): JValue = JBool(t.success)
+
+  given admin_stratumResume
+      : (NoParamsMethodDecoder[AdminStratumResumeRequest] & JsonEncoder[AdminStratumResumeResponse]) =
+    new NoParamsMethodDecoder(AdminStratumResumeRequest()) with JsonEncoder[AdminStratumResumeResponse]:
+      override def encodeJson(t: AdminStratumResumeResponse): JValue = JBool(t.success)
+
   given admin_listBlockedIPs
       : (NoParamsMethodDecoder[AdminListBlockedIPsRequest] & JsonEncoder[AdminListBlockedIPsResponse]) =
     new NoParamsMethodDecoder(AdminListBlockedIPsRequest()) with JsonEncoder[AdminListBlockedIPsResponse]:

@@ -22,9 +22,9 @@
  [7] System       |               Readiness and health probes on that port fail until rpc start http.                   
  [8] Logs         |               Undo: rpc start.                                                                      
  [9] Ops          |                                                                                                     
-                  |               y  run it      n or Esc  cancel                                                       
- graphics text    |               ----------------------------------------------------------------------                
-                  | 12:00:00 INFO  RegularSync: at head, block 21884102                                    at head      
+ [0] Mining       |               y  run it      n or Esc  cancel                                                       
+                  |               ----------------------------------------------------------------------                
+ graphics text    | 12:00:00 INFO  RegularSync: at head, block 21884102                                    at head      
                   |                                                                                                     
                   |                                                                                                     
                   |                                                                                                     

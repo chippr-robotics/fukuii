@@ -109,6 +109,8 @@ spec 027 are unchanged.
 | `alerts.gc-share-warn` | `0.20` | New in this spec |
 | `alerts.rpc-error-rate-warn` | `0.10` | New: errors over calls in the last minute, with at least 20 calls |
 | `alerts.write-stall` | `true` | New: warn while the database has writes stopped |
+| `alerts.stratum-job-latency-warn` | `1s` | ETC, spec 031 S8: a stratum job's p99 head-to-push latency over ten minutes |
+| `alerts.stratum-bad-share-warn` | `0.10` | ETC, spec 031 S8: share of judged submits stale or invalid, with 100 or more judged |
 
 ## Environment
 

@@ -29,12 +29,44 @@ import com.chipprbots.ethereum.console.panels.Rows.*
   */
 private[console] object MiningPanel:
 
-  /** The panel, if the probe read the mining metrics. */
+  /** The panel, if the probe read the mining metrics; with stratum on, one more row for it (spec 031 S8). */
   def panel(c: Ctx): Option[Panel] =
     c.state.snapshot.flatMap(_.local.mining).map { m =>
       val rowCount = if !c.state.nodeSettings.miningEnabled || c.tier == Tier.S then 1 else 2
-      Panel(1, rowCount, 4, (w, _) => rows(c, m, w), separated = true)
+      val stratum = c.state.snapshot.flatMap(_.local.stratum)
+      Panel(
+        1,
+        rowCount + stratum.size,
+        4,
+        (w, n) => (rows(c, m, w) ++ stratum.map(stratumRow(c, _, w))).take(n.max(1)),
+        separated = true
+      )
     }
+
+  /** The stratum service in one row (spec 031 S8): sessions, the pool's hashrate, accepted shares a minute, the stale
+    * share over ten minutes, and the last block found. The Mining view (`0`) has the rest.
+    */
+  def stratumRow(c: Ctx, s: StratumSample, w: Int): AttributedString =
+    val dot = s" ${c.g.dot.text} "
+    val last = s.lastFound.fold("no block found")(b =>
+      s"found ${formatNumber(b.height)} ${formatShort(java.time.Duration.between(b.foundAt, c.state.now).getSeconds.max(0L))} ago"
+    )
+    // S has room for the first three, whole: a figure is never cut
+    val values = (Seq(
+      s"${formatNumber(s.sessions)} sessions",
+      s.hashrate.fold("pool hashrate not known yet")(h => s"pool ${formatHashrate(h)}"),
+      s"${formatNumber(s.acceptedPerMinute)} shares/min"
+    ) ++ Option
+      .when(c.tier != Tier.S)(
+        Seq(
+          s.staleShare.fold("stale none judged")(f => s"stale ${TuiText.formatPercent(f)}"),
+          last
+        )
+      )
+      .toSeq
+      .flatten).mkString(dot)
+    val state = if s.draining then text(s"DRAINED$dot", c.t.warn.bold()) else blank
+    fit(concat(text(s"   ${"Stratum".padTo(WormLabelCols, ' ')}", c.t.label), state, text(values, c.t.value)), w, c.g)
 
   /** The mining monitor of the RPC view (spec 029 FR-041): the panel's rows, then the hashrate and the work requests
     * over the readings kept (ten minutes of them, once the dashboard has run that long), with the figure now and the

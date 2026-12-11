@@ -22,9 +22,9 @@
  [7] System       | Chain   mordor . chain id 63 . PoW . forks by block number                                                                                  
  [8] Logs         |---------------------------------------------------------------------------------------------------------------------------------------------
  [9] Ops          | Forks (block)                                                                                                                               
-                  |   + Frontier           block 0                                                                                                              
- graphics text    |   + Homestead          block 0                                                                                                              
-                  |   + EIP-150            block 0                                                                                                              
+ [0] Mining       |   + Frontier           block 0                                                                                                              
+                  |   + Homestead          block 0                                                                                                              
+ graphics text    |   + EIP-150            block 0                                                                                                              
                   |   + EIP-155            block 0                                                                                                              
                   |   + EIP-160            block 0                                                                                                              
                   |   + DiffBomb-Pause     block 0                                                                                                              
@@ -45,4 +45,4 @@
                   | 12:00:00 INFO  RegularSync: at head, block 21884102                                                                                         
                   |                                                                                                                                             
                   |                                                                                                                                             
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

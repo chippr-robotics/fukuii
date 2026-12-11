@@ -69,17 +69,31 @@ class TuiViewGoldenSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     ("dialog", "halt", synced(TuiFixtures.asked(_, "mining stop", Some(TuiFixtures.MiningStopPreview), "st"))),
     ("dialog", "refused", synced(TuiFixtures.asked(_, "mining start", Some(TuiFixtures.MiningStartRefusal)))),
     ("dialog", "reading", synced(TuiFixtures.asked(_, "peer block 203.0.113.7", None))),
-    ("config", "filtered", synced(TuiFixtures.configScreen(_, "rpc")))
+    ("config", "filtered", synced(TuiFixtures.configScreen(_, "rpc"))),
+    // Spec 031 S8: the Mining view with stratum on and off, a worker's detail, the Overview's stratum row, and the
+    // stratum alerts.
+    ("stratum", "on", g => TuiFixtures.stratumEtc(g)),
+    ("stratum", "off", g => TuiFixtures.stratumOffEtc(g)),
+    (
+      "worker",
+      "detail",
+      (g: GlyphSet) =>
+        Seq(Key.Down, Key.Enter).foldLeft(TuiFixtures.stratumEtc(g))((s, k) =>
+          Update(s, k, UpdateCtx(page = 10, configuredMotion = Motion.Reduced))._1
+        )
+    ),
+    ("overview", "stratum", (g: GlyphSet) => TuiFixtures.stratumEtc(g).withView(TuiView.Overview)),
+    ("overview", "alert-stratum", g => TuiFixtures.stratumTroubleEtc(g))
   ) ++ TuiFixtures.alerts.map((name, fixture) => ("overview", s"alert-$name", fixture))
 
   private def fileName(prefix: String, width: Int, height: Int, state: String, set: GlyphSet): String =
     s"$prefix-${Tier.of(width, height).toString.toLowerCase}-$state-${set.toString.toLowerCase}.txt"
 
-  "The view goldens" should "cover twenty-seven screens and four alert fixtures, three tiers, two glyph sets: 186 files" taggedAs (
+  "The view goldens" should "cover thirty-one screens and five alert fixtures, three tiers, two glyph sets: 216 files" taggedAs (
     UnitTest
   ) in {
     val names = for (p, s, _) <- goldens; (w, h) <- sizes; set <- GlyphSet.values.toSeq yield fileName(p, w, h, s, set)
-    names.distinct should have size 186
+    names.distinct should have size 216
   }
 
   for (prefix, stateName, fixture) <- goldens; (width, height) <- sizes; set <- GlyphSet.values do
@@ -200,10 +214,14 @@ class TuiViewGoldenSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     asked(mining.copy(nodeSettings = mining.nodeSettings.copy(miningEnabled = true))) should include("Mining stops")
   }
 
-  "The sidebar" should "be drawn from tier M, list the nine views, and mark the one on screen" taggedAs (UnitTest) in {
+  "The sidebar" should "be drawn from tier M, list the views offered, and mark the one on screen" taggedAs (UnitTest) in {
     val s = TuiFixtures.syncedEtc().withView(TuiView.Storage)
     val wide = renderer.render(still(s), 120, 40).map(_.toString)
     for v <- TuiView.values do wide.count(_.startsWith(s" [${v.key}] ${v.title}")) shouldBe 1
+    // ETH: no Mining view, and no `0` (spec 031 S8)
+    val eth = renderer.render(still(TuiFixtures.sepoliaNearHead()), 120, 40).map(_.toString)
+    eth.count(_.startsWith(" [0] Mining")) shouldBe 0
+    eth.count(_.startsWith(" [9] Ops")) shouldBe 1
     wide.exists(_.startsWith(s" ${s.networkName}")) shouldBe true
     val narrow = renderer.render(still(s), 80, 24).map(_.toString)
     narrow.exists(_.startsWith(" [1] Overview")) shouldBe false
@@ -242,4 +260,68 @@ class TuiViewGoldenSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     val normal = screen(base)
     normal should include("INFO and above")
     (normal should not).include("root logger")
+  }
+
+  "The Mining view" should "draw its lists as being read in its first frame, before the probe has read them" taggedAs (
+    UnitTest
+  ) in {
+    val first = TuiFixtures.withLocal(
+      TuiFixtures.stratumEtc(),
+      l =>
+        l.copy(stratum =
+          l.stratum.map(_.copy(workers = Vector.empty, workerCount = 0, found = Vector.empty, listsRead = false))
+        )
+    )
+    val screen = renderer.render(still(first), 120, 40).map(_.toString).mkString("\n")
+    screen should include("being read")
+    (screen should not).include("none logged in")
+    (screen should not).include("no block found yet")
+  }
+
+  it should "draw a worker name, a login and a ban reason with escapes and control characters as inert text" taggedAs (
+    UnitTest
+  ) in {
+    val evil = "rig\u001b[2J\u001b]0;pwned\u0007\nx\u0000\u009b"
+    val base = TuiFixtures.stratumEtc()
+    val hostile = TuiFixtures.withLocal(
+      base,
+      l =>
+        l.copy(stratum = l.stratum.map { s =>
+          s.copy(
+            workers = s.workers.map(_.copy(login = "0xc0ffe\u001b[31m", worker = evil)),
+            found = s.found.map(_.copy(worker = evil)),
+            bans =
+              Vector(StratumBanRow("ip:192.0.2.66", s"flood $evil", TuiFixtures.Now.plusSeconds(60L), admin = true))
+          )
+        })
+    )
+    for (w, h) <- Seq(80 -> 24, 120 -> 40, 160 -> 50) do
+      withClue(s"${w}x$h: ") {
+        val rows = renderer.render(still(hostile), w, h).map(_.toString)
+        rows.foreach { row =>
+          row.exists(ch =>
+            ch == '\u001b' || ch == '\u0007' || ch == '\u0000' || ch == '\u009b' || ch == '\n'
+          ) shouldBe false
+        }
+        rows.size shouldBe h
+      }
+  }
+
+  "The Mining view's workers" should "keep the selected worker on screen when there are more than the tier lists" taggedAs (
+    UnitTest
+  ) in {
+    val base = TuiFixtures.stratumEtc()
+    val many = (1 to 9)
+      .map(i => TuiFixtures.stratumOn.workers.head.copy(worker = s"rig$i", hashrate = 1_000_000_000L - i * 1_000_000L))
+      .toVector
+    val s = TuiFixtures.withLocal(
+      base,
+      l => l.copy(stratum = l.stratum.map(_.copy(workers = many, workerCount = many.size)))
+    )
+    val ctx = UpdateCtx(page = 10, configuredMotion = Motion.Reduced)
+    val last = (1 to 9).foldLeft(s)((st, _) => Update(st, Key.Down, ctx)._1)
+    last.selectedWorker shouldBe Some(s"${TuiFixtures.StratumLogin}/rig9")
+    val screen = renderer.render(still(last), 80, 24).map(_.toString)
+    screen.exists(_.contains("rig9")) shouldBe true
+    screen.exists(_.contains("rig1 ")) shouldBe false // scrolled past: S lists five
   }

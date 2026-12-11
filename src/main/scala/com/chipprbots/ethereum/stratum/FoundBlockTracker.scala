@@ -81,16 +81,34 @@ final class FoundBlockTracker(
   )
   restored.foreach(b => blocks.update(b.height -> b.blockHash, b))
 
+  // Read without the lock (the gauge at each scrape, the TUI at each poll): written under it, by found and onHead, in a
+  // finally, so they mirror `blocks` even when an append or a read of the chain throws.
+  @volatile private var counts: Map[String, Int] = countFollowing()
+  @volatile private var orphanings: (Long, Option[(BigInt, ByteString)]) = (0L, None)
+  @volatile private var newestFound: Option[FoundBlock] = blocks.valuesIterator.maxByOption(_.foundAt)
+
+  private def countFollowing(): Map[String, Int] =
+    blocks.valuesIterator.filter(!_.settled).toVector.groupMapReduce(_.statusLabel)(_ => 1)(_ + _)
+
   /** A block handed to import: its `block.found` is committed (with its `f` record) before it is published. */
   def found(event: PoolEventBody.BlockFound, foundAt: Long): Future[Either[OutboxError, Long]] = synchronized {
     val block =
       FoundBlock(event.blockHash, event.height, event.sessionId, event.login, event.worker, foundAt, None, 0L, false)
     blocks.update(block.height -> block.blockHash, block)
-    append(event, Seq(put(block)) ++ evictions())
+    try append(event, Seq(put(block)) ++ evictions())
+    finally
+      counts = countFollowing()
+      // the newest by foundAt, as at the start: a block handed in late does not displace a later one
+      newestFound = (newestFound.toSeq :+ block).maxByOption(_.foundAt)
   }
 
   /** The chain's head is now `head`. */
   def onHead(head: BigInt): Unit = synchronized {
+    try judgeAll(head)
+    finally counts = countFollowing()
+  }
+
+  private def judgeAll(head: BigInt): Unit =
     blocks.values.filter(!_.settled).toVector.foreach { block =>
       val depth = head - block.height
       checkpoints.filter(c => c <= depth && c > block.depth).lastOption.foreach { checkpoint =>
@@ -98,6 +116,8 @@ final class FoundBlockTracker(
         val settled = checkpoint >= finalDepth
         val next = block.copy(status = Some(status), depth = checkpoint, settled = settled)
         blocks.update(next.height -> next.blockHash, next)
+        if status == BlockState.Orphaned && !block.status.contains(BlockState.Orphaned) then
+          orphanings = (orphanings._1 + 1, Some(block.height -> block.blockHash))
         append(
           PoolEventBody.BlockStatus(block.blockHash, block.height, status, depth.toLong, includedIn),
           Seq(put(next)) ++ evictions()
@@ -112,12 +132,24 @@ final class FoundBlockTracker(
         }(using ExecutionContext.parasitic)
       }
     }
-  }
 
   /** `pool_foundBlocks`: from `fromHeight` up, at most `limit`, lowest first. */
   def snapshot(fromHeight: Option[BigInt], limit: Int): Seq[FoundBlock] = synchronized {
     blocks.valuesIterator.filter(b => fromHeight.forall(b.height >= _)).take(limit).toVector
   }
+
+  /** The blocks not yet settled, by `pool_foundBlocks`' status: `stratum_found_block_status`. A volatile read: the lock
+    * is not taken, so a scrape or the TUI's poll never waits on a judgement.
+    */
+  def followingByStatus: Map[String, Int] = counts
+
+  /** How many judgements turned a block `orphaned` since the tracker opened, and the last block they turned (height,
+    * hash): the TUI's orphan alert. A volatile read, as [[followingByStatus]].
+    */
+  def orphaned: (Long, Option[(BigInt, ByteString)]) = orphanings
+
+  /** The block found last, as it was found (its status then): the Overview's stratum row. A volatile read. */
+  def newest: Option[FoundBlock] = newestFound
 
   /** The blocks not yet settled. */
   def following: Int = synchronized(blocks.valuesIterator.count(!_.settled))

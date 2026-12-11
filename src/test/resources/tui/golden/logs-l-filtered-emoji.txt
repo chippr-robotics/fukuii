@@ -22,6 +22,7 @@
  [7] System       │                                                                                                                                             
  [8] Logs         │                                                                                                                                             
  [9] Ops          │                                                                                                                                             
+ [0] Mining       │                                                                                                                                             
                   │                                                                                                                                             
  graphics text    │                                                                                                                                             
                   │                                                                                                                                             
@@ -44,5 +45,4 @@
                   │                                                                                                                                             
                   │                                                                                                                                             
                   │                                                                                                                                             
-                  │                                                                                                                                             
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

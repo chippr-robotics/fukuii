@@ -51,12 +51,59 @@ class FoundBlockTrackerSpec extends AnyFlatSpec with Matchers:
     )
     def statuses: Vector[BlockStatus] = appended.collect { case (s: BlockStatus, _) => s }.toVector
 
+  "The tracker's lock-free counts" should "still mirror its blocks when an append or a read of the chain throws" taggedAs UnitTest in {
+    var failAppend = false
+    val tracker = new FoundBlockTracker(
+      (_, _) =>
+        if failAppend then throw new IllegalStateException("the outbox is closed")
+        Future.successful(Right(1L)): Future[Either[OutboxError, Long]]
+      ,
+      new FoundBlockTracker.Chain:
+        def canonicalHash(height: BigInt): Option[ByteString] = Some(hash(1))
+        def ommersOf(h: ByteString): Seq[ByteString] = Nil
+      ,
+      128
+    )
+    tracker.found(found(100, hash(1)), 5L)
+    failAppend = true
+    an[IllegalStateException] should be thrownBy tracker.found(found(101, hash(2)), 9L)
+    // the block is held, and the counts and the newest say so
+    tracker.snapshot(None, 10).size shouldBe 2
+    tracker.followingByStatus shouldBe Map("pending" -> 2)
+    tracker.newest.map(_.height) shouldBe Some(BigInt(101))
+    // a block found earlier, handed in later, does not displace the newest
+    failAppend = false
+    tracker.found(found(99, hash(3)), 1L)
+    tracker.newest.map(_.height) shouldBe Some(BigInt(101))
+    // block 100 is judged (its append succeeds, so the map changes) before the chain read for 101 throws
+    var reads = 0
+    val judged = new FoundBlockTracker(
+      (_, _) => Future.successful(Right(1L)): Future[Either[OutboxError, Long]],
+      new FoundBlockTracker.Chain:
+        def canonicalHash(height: BigInt): Option[ByteString] =
+          reads += 1
+          if reads > 1 then throw new IllegalStateException("the chain read failed") else Some(hash(1))
+        def ommersOf(h: ByteString): Seq[ByteString] = Nil
+      ,
+      128
+    )
+    judged.found(found(100, hash(1)), 1L)
+    judged.found(found(101, hash(2)), 2L)
+    an[IllegalStateException] should be thrownBy judged.onHead(BigInt(102))
+    judged.followingByStatus shouldBe Map("canonical" -> 1, "pending" -> 1)
+  }
+
   "A found block" should "be judged canonical at each checkpoint, then settled at the final depth" taggedAs UnitTest in {
     val f = new Fixture()
     f.canonical(BigInt(100)) = hash(1)
     f.tracker.found(found(100, hash(1)), 1L)
     f.tracker.snapshot(None, 10).map(_.statusLabel) shouldBe Seq("pending")
-    (101 to 300).foreach(h => f.tracker.onHead(BigInt(h)))
+    f.tracker.followingByStatus shouldBe Map("pending" -> 1)
+    f.tracker.onHead(BigInt(101))
+    f.tracker.followingByStatus shouldBe Map("canonical" -> 1)
+    (102 to 300).foreach(h => f.tracker.onHead(BigInt(h)))
+    // settled: no longer followed, so stratum_found_block_status no longer counts it
+    f.tracker.followingByStatus shouldBe empty
     f.statuses.map(_.depth) shouldBe Vector(1L, 7L, 32L, 64L, 128L)
     all(f.statuses.map(_.status)) shouldBe BlockState.Canonical
     f.tracker.following shouldBe 0

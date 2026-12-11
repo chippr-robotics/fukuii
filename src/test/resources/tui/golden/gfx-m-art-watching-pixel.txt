@@ -22,6 +22,7 @@
  [7] System       │                                                                                                     
  [8] Logs         │                                                                                                     
  [9] Ops          │                                                                                                     
+ [0] Mining       │                                                                                                     
                   │                                                                                                     
  graphics pixel   │                                                                                                     
                   │                                                                                                     
@@ -36,5 +37,4 @@
                   │                                                                                                     
                   │                                                                                                     
                   │                                                                                                     
-                  │                                                                                                     
- 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        
+ 1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                     

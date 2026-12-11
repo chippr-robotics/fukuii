@@ -56,7 +56,7 @@ class StratumMetricsSpec extends AnyFlatSpec with Matchers:
     )
     exposition.monotonic should not contain "app_stratum_sessions"
     val lines = exposition.text.linesIterator.filter(_.startsWith("app_stratum_")).toSeq
-    Seq("accepted", "refused_limit", "refused_ban", "refused_tls").foreach { outcome =>
+    Seq("accepted", "refused_limit", "refused_ban", "refused_tls", "refused_drain").foreach { outcome =>
       lines.exists(_.startsWith(s"""app_stratum_connections_total{outcome="$outcome"}""")) shouldBe true
     }
     for
@@ -128,4 +128,23 @@ class StratumMetricsSpec extends AnyFlatSpec with Matchers:
     StratumMetrics.EventTypes.foreach { kind =>
       lines.exists(_.startsWith(s"""app_stratum_events_written_total{type="$kind"}""")) shouldBe true
     }
+  }
+
+  "The stratum metrics of S8" should "export the found blocks by status and the verify queue's capacity" taggedAs UnitTest in {
+    StratumMetrics.verifyQueueCapacity(4096)
+    StratumMetrics.foundBlockStatus(() => Map("pending" -> 2, "uncle" -> 1))
+    try
+      val text = ExposedMetricNames.collect().text
+      val lines = text.linesIterator.toSeq
+      def value(prefix: String): Option[Double] =
+        lines.find(_.startsWith(prefix)).map(_.split(' ').last.toDouble)
+      value("app_stratum_verify_queue_capacity ") shouldBe Some(4096.0)
+      value("""app_stratum_found_block_status{status="pending"}""") shouldBe Some(2.0)
+      value("""app_stratum_found_block_status{status="uncle"}""") shouldBe Some(1.0)
+      value("""app_stratum_found_block_status{status="canonical"}""") shouldBe Some(0.0)
+      value("""app_stratum_found_block_status{status="orphaned"}""") shouldBe Some(0.0)
+      ExposedMetricNames.collect().monotonic should not contain "app_stratum_found_block_status"
+    finally
+      StratumMetrics.verifyQueueCapacity(0)
+      StratumMetrics.foundBlockStatus(() => Map.empty)
   }

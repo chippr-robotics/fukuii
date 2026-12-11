@@ -108,6 +108,16 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
       "dropped" -> JString("0")
     )
     (json \ "soloCoinbases" \ "max") shouldBe a[JLong]
+    json \ "draining" shouldBe JBool(false)
+  }
+
+  it should "say draining while admin_stratumDrain holds it, and not after a resume (S8)" taggedAs UnitTest in {
+    val f = new Fixture()
+    def draining = encode(run(f.service.status(PoolStatusRequest())).toOption.get) \ "draining"
+    f.pool.drain() shouldBe true
+    draining shouldBe JBool(true)
+    f.pool.resume() shouldBe true
+    draining shouldBe JBool(false)
   }
 
   "pool_workers" should "list the workers, by login where asked, a page at a time" taggedAs UnitTest in {

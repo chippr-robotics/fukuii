@@ -208,3 +208,69 @@ class AlertsSpec extends AnyFlatSpec with Matchers:
     texts((1 to 1000).foldLeft(s)((st, _) => st.nextFrame(None))) shouldBe empty
     Duration.between(t0, s.now).getSeconds shouldBe 20
   }
+
+  // ---- spec 031 S8: the stratum alerts, under the Mining bar ----------------------------------------------------------
+
+  private def stratum(change: StratumSample => StratumSample): TuiState =
+    TuiFixtures.withLocal(TuiFixtures.syncedEtc(), _.copy(stratum = Some(change(TuiFixtures.stratumOn))))
+
+  /** Ten minutes of points, `bad` of each `judged` stale (and none invalid), and `busy` in the last minute. */
+  private def shares(judged: Long, bad: Long, busy: Long = 0L): Vector[StratumPoint] =
+    Vector(
+      StratumPoint(t0.minusSeconds(600), Map.empty, 0.0, 0L, 0L),
+      StratumPoint(t0.minusSeconds(60), Map("accepted" -> (judged - bad), "stale" -> bad), 0.0, 0L, 0L),
+      StratumPoint(t0, Map("accepted" -> (judged - bad), "stale" -> bad, "busy" -> busy), 0.0, 0L, 0L)
+    )
+
+  "The stratum alerts" should "be none on a healthy service" taggedAs (UnitTest) in {
+    texts(stratum(identity)) shouldBe empty
+    TuiFixtures.syncedEtc().healthChecks.map(_.name).filter(_.startsWith("stratum")) shouldBe empty
+    stratum(identity).healthChecks.filter(_.name.startsWith("stratum")).map(_.subsystem).toSet shouldBe
+      Set(Subsystem.Mining)
+  }
+
+  "A stratum listener not bound" should "be an error" taggedAs (UnitTest) in {
+    val s = stratum(x => x.copy(listeners = x.listeners.updated(1, x.listeners(1).copy(up = false))))
+    Alerts.of(s) shouldBe Seq(Alert(Severity.Error, "stratum listener not bound: 127.0.0.1:8009"))
+  }
+
+  "The stratum job latency" should "warn above stratum-job-latency-warn, not at it" taggedAs (UnitTest) in {
+    texts(stratum(_.copy(jobLatencyP99 = Some(Duration.ofSeconds(1))))) shouldBe empty
+    texts(stratum(_.copy(jobLatencyP99 = Some(Duration.ofMillis(1_001))))) shouldBe
+      Seq("stratum job p99 1001 ms > 1000 ms")
+  }
+
+  "Stratum bad shares" should "warn above 10 % of 100 or more judged, not below 100" taggedAs (UnitTest) in {
+    texts(stratum(_.copy(points = shares(100, 10)))) shouldBe empty
+    texts(stratum(_.copy(points = shares(100, 11)))) shouldBe Seq("stratum bad shares 11% of 100 in 10 min")
+    texts(stratum(_.copy(points = shares(99, 50)))) shouldBe empty
+  }
+
+  "A stratum busy refusal" should "warn while one is in the last minute" taggedAs (UnitTest) in {
+    texts(stratum(_.copy(points = shares(100, 0, busy = 3)))) shouldBe
+      Seq("stratum verification busy: 3 submits refused in the last minute")
+  }
+
+  "An orphaned found block" should "warn for ten minutes" taggedAs (UnitTest) in {
+    def orphan(ago: Long) = stratum(_.copy(orphans = Vector(StratumOrphan(100L, "0x01", t0.minusSeconds(ago)))))
+    texts(orphan(600)) shouldBe Seq("found block 100 orphaned 10m 0s ago")
+    texts(orphan(601)) shouldBe empty
+  }
+
+  it should "say how many, and the last, when several were orphaned" taggedAs (UnitTest) in {
+    val s = stratum(
+      _.copy(orphans =
+        Vector(StratumOrphan(100L, "0x01", t0.minusSeconds(300)), StratumOrphan(102L, "0x02", t0.minusSeconds(60), 2))
+      )
+    )
+    texts(s) shouldBe Seq("3 found blocks orphaned, the last 102, 1m 0s ago")
+  }
+
+  "A stratum gap read or a lagging subscriber" should "warn over ten minutes" taggedAs (UnitTest) in {
+    val points = Vector(
+      StratumPoint(t0.minusSeconds(600), Map.empty, 0.0, 0L, 0L),
+      StratumPoint(t0, Map.empty, 0.0, 2L, 1L)
+    )
+    texts(stratum(_.copy(points = points))) shouldBe Seq("stratum events: 2 gap reads, 1 subscribers lagging in 10 min")
+    texts(stratum(_.copy(points = points, outbox = None))) shouldBe empty
+  }

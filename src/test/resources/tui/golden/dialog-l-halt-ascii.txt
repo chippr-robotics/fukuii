@@ -22,9 +22,9 @@
  [7] System       |                                   Halt: mining stop                                                                                         
  [8] Logs         |                                   The built-in miner stops: 1.20 MH/s now.                                                                  
  [9] Ops          |                                   Blocks mined pay 0x1b7047b4338acf65be94c1a3e8c5c9338ad7d67c.                                              
-                  |                                   It cannot be started again until the node restarts.                                                       
- graphics text    |                                   Undo: restart the node.                                                                                   
-                  |                                                                                                                                             
+ [0] Mining       |                                   It cannot be started again until the node restarts.                                                       
+                  |                                   Undo: restart the node.                                                                                   
+ graphics text    |                                                                                                                                             
                   |                                   type stop then Enter: st_      Esc  cancel                                                                
                   |                                   ----------------------------------------------------------------------                                    
                   | 11:58:34 INFO  RegularSync: current=21884097 best=21884102 lag=5                                                                            

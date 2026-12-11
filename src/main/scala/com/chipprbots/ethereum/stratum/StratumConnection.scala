@@ -87,6 +87,9 @@ object StratumConnection:
     *   the mining events (S7): the outbox, or nowhere
     * @param shuttingDown
     *   whether the server is stopping: a session that ends then is closed for `shutdown`
+    * @param draining
+    *   whether the operator drained the service (`admin_stratumDrain`, S8): new connections are refused, and the
+    *   sessions open keep working
     */
   final case class Deps(
       settings: Session.Settings,
@@ -105,7 +108,8 @@ object StratumConnection:
         (dialect, delta) => StratumMetrics.sessionAuthorized(dialect, "solo", delta),
       judged: (SubmitOutcome, String) => Unit = (outcome, dialect) => StratumMetrics.share(outcome, dialect, BigInt(0)),
       events: EventSink = EventSink.Off,
-      shuttingDown: () => Boolean = () => false
+      shuttingDown: () => Boolean = () => false,
+      draining: () => Boolean = () => false
   )
 
   /** A `submit` that judges an outcome only (no sealed header): for the tests' fakes. */
@@ -236,7 +240,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           case (_, _)                             => ()
         }
         watcher = Some(stageActor.ref.toTyped[JobManager.JobEvent])
-        registration = Some(deps.abuse.register(ip, () => loggedIn, reason => kicked.invoke(reason)))
+        registration = Some(deps.abuse.register(ip, () => loggedIn, reason => kicked.invoke(reason), id, Some(remote)))
         // a ban between the server's accept check and this registration would miss this connection
         deps.abuse.bannedIp(ip).foreach(entry => kicked.invoke(s"banned: ${entry.reason}"))
         debug(s"connection from $remote opened")
@@ -338,6 +342,7 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           case Session.Retargeted(difficulty) =>
             // DEBUG: one line per session per retarget
             debug(s"share difficulty now $difficulty")
+            registration.foreach(_.difficulty = difficulty)
           case Session.Authorized(login, dialect) =>
             if authorized.isEmpty then deps.sessionCount(dialect.label, 1)
             authorized = Some(dialect.label)
@@ -348,6 +353,11 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             // a ban of the login made while this session was logging in
             deps.abuse.banOf(BanKey.Login(login.address)).foreach(_ => kicked.invoke("the login is banned"))
             eventLogin = Some(login)
+            registration.foreach { l =>
+              l.dialect = Some(dialect.label)
+              l.worker = Some(login.worker)
+              l.difficulty = session.shareDifficulty
+            }
             opened = true
             deps.events.opened(id, dialect, login, remote)
             // DEBUG: a client can log in (and change its worker) at will

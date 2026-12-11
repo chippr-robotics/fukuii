@@ -22,11 +22,15 @@ class TuiKeysSpec extends AnyFlatSpec with Matchers:
       tui.shutdown()
       tt.close()
 
-  "The number keys" should "open the nine views" taggedAs (UnitTest) in withTui { (tui, _) =>
-    tui.getState.view shouldBe TuiView.Overview
-    for view <- TuiView.values.toSeq.reverse do
-      tui.handleCommand(view.key) shouldBe TuiCommand.Continue
-      tui.getState.view shouldBe view
+  "The number keys" should "open the nine views; 0 is no key before the chain is known" taggedAs (UnitTest) in withTui {
+    (tui, _) =>
+      tui.getState.view shouldBe TuiView.Overview
+      tui.getState.views shouldBe TuiView.values.toSeq.filterNot(_ == TuiView.Mining)
+      tui.handleCommand('0') shouldBe TuiCommand.Continue
+      tui.getState.view shouldBe TuiView.Overview
+      for view <- tui.getState.views.reverse do
+        tui.handleCommand(view.key) shouldBe TuiCommand.Continue
+        tui.getState.view shouldBe view
   }
 
   they should "name the view in the header" taggedAs (UnitTest) in withTui { (tui, tt) =>
@@ -42,7 +46,7 @@ class TuiKeysSpec extends AnyFlatSpec with Matchers:
       tui.handleCommand(']') shouldBe TuiCommand.Continue
       tui.getState.view
     }
-    forward shouldBe (TuiView.values.toSeq.tail :+ TuiView.Overview :+ TuiView.Chain)
+    forward shouldBe (tui.getState.views.tail :+ TuiView.Overview :+ TuiView.Chain)
     tui.handleCommand('[')
     tui.handleCommand('[')
     tui.getState.view shouldBe TuiView.Ops
@@ -265,15 +269,23 @@ class TuiKeysSpec extends AnyFlatSpec with Matchers:
   "The footer" should "list the keys for its tier" taggedAs (UnitTest) in {
     val renderer = TuiRenderer(TuiConfig.default)
     val s = TuiFixtures.syncedEtc()
+    // ETC offers the Mining view on 0 (spec 031 S8); an ETH node does not, and says 1-9 alone
     renderer.render(s, 80, 24).last.toString.trim shouldBe
-      "1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
+      "1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
     renderer.render(s, 120, 40).last.toString.trim shouldBe
-      "1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
+      "1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
+    renderer.render(TuiFixtures.sepoliaNearHead(), 80, 24).last.toString.trim shouldBe
+      "1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
     renderer.render(s, 160, 48).last.toString should include("Up Down select")
     // Each tier's keys fit the narrowest screen of that tier.
     TuiRenderer.FooterKeys(Tier.S).length should be <= 80
     TuiRenderer.FooterKeys(Tier.M).length should be <= Tier.MinMWidth
     TuiRenderer.FooterKeys(Tier.L).length should be <= Tier.MinLWidth
+    // with the Mining view on 0 (ETC), each still fits
+    TuiRenderer.FooterKeys(Tier.S, mining = true).length should be <= 80
+    TuiRenderer.FooterKeys(Tier.M, mining = true).length should be <= Tier.MinMWidth
+    TuiRenderer.FooterKeys(Tier.L, mining = true).length should be <= Tier.MinLWidth
+    TuiRenderer.FooterKeys(Tier.S, mining = true) should startWith(" 1-9, 0 view")
   }
 
   // Spec 027, prism's slice 3 review: an arrow, Home, Insert, Delete or a function key is an escape sequence, and its

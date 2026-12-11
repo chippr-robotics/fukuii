@@ -22,9 +22,9 @@
  [7] System       │ Recent                                                                                              
  [8] Logs         │ 11:59:00 WARN  Peer 0x9c0d…77 timed out on GetBlockHeaders, retrying                                
  [9] Ops          │ 11:59:04 INFO  Imported block 21,884,099 0x7ab2…d4c7 with 6 txs in 14ms                             
-                  │ 11:59:12 INFO  eth_getWork served for block 21,884,100                                              
- graphics text    │ 11:59:17 INFO  Imported block 21,884,100 0x3301…2e9d with 21 txs in 31ms                            
-                  │ 11:59:25 INFO  [====================🪱]🧠 100% — RegularSync                                        
+ [0] Mining       │ 11:59:12 INFO  eth_getWork served for block 21,884,100                                              
+                  │ 11:59:17 INFO  Imported block 21,884,100 0x3301…2e9d with 21 txs in 31ms                            
+ graphics text    │ 11:59:25 INFO  [====================🪱]🧠 100% — RegularSync                                        
                   │ 11:59:30 ERROR Cannot decode a message from 203.0.113.40:30303                          (o_O)!      
                   │ 11:59:34 INFO  Imported block 21,884,101 0x9b0c…ff31 with 9 txs in 17ms                             
                   │ 11:59:47 INFO  Imported block 21,884,102 0x6d21…1a0e with 14 txs in 22ms                            
@@ -37,4 +37,4 @@
                   │                                                                                                     
                   │                                                                                                     
                   │                                                                                                     
- 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        
+ 1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                     

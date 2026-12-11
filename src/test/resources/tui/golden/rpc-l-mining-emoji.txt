@@ -22,9 +22,9 @@
  [7] System       │   eth_getLogs                 1,204       17   96.0 ms    840 ms    1.24 s      40s ago                                                     
  [8] Logs         │   eth_getBlockByNumber          880        0   2.40 ms   9.10 ms   31.0 ms       5s ago                                                     
  [9] Ops          │   eth_chainId                   412        0   0.12 ms   0.20 ms   0.41 ms   3m 10s ago                                                     
-                  │   eth_sendRawTransaction         96        4   3.10 ms   12.0 ms   28.0 ms   1m 15s ago                                                     
- graphics text    │   net_version                    31        0  <0.10 ms   0.14 ms   0.20 ms    1h 1m ago                                                     
-                  │   (no such method)                9        9  <0.10 ms  <0.10 ms   0.17 ms    1d 0h ago                                                     
+ [0] Mining       │   eth_sendRawTransaction         96        4   3.10 ms   12.0 ms   28.0 ms   1m 15s ago                                                     
+                  │   net_version                    31        0  <0.10 ms   0.14 ms   0.20 ms    1h 1m ago                                                     
+ graphics text    │   (no such method)                9        9  <0.10 ms  <0.10 ms   0.17 ms    1d 0h ago                                                     
                   │                                                                                                                                             
                   │                                                                                                                                             
                   │                                                                                                                                             
@@ -45,4 +45,4 @@
                   │                                                                                                                                             
                   │                                                                                                                                             
                   │                                                                                                                                             
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       
