@@ -108,6 +108,36 @@ task, are in [citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md), whi
 - Not in S3: T084 (`RoleMatrixSpec`, which parses the contract's markdown); `RoleMethodPolicySpec` holds the namespace
   rows as code.
 
+**S4 as built (B-817, 2026-12-11)**
+
+- **The admin listener** (`fukuii.admin`, default `localhost:8560`, enabled) serves `GET /health` and `GET /ready` on
+  every role, from its own ActorSystem, so it can bind before P2P and RPC (`StartStep.StartAdminServer`, right after
+  the storage phase) and close last, after the database. A bind that fails refuses the start. It is spec 030's
+  `ListenerId.Admin` in `BindPolicy`: a non-loopback bind needs `admin.allow-insecure-bind`, and it has no TLS (the
+  body carries no secret; an operator who exposes it puts a proxy in front). Two nodes on one host need distinct
+  `admin.port`s; `ConfigValidator`'s port-clash check covers it.
+- **T011 and T015 are split.** S4 ships `LifecycleState` (reported as `running`, and `stopping` from the first shutdown
+  step) and the GET routes; the `LifecycleController`, its hooks and `POST /lifecycle/*` come with S5, which is their
+  first user. Until then those paths are `404`, like every path but the two.
+- **Readiness** follows contracts/role-matrix.md §Readiness. `ingest`: running, a live sync controller, the head
+  advanced within `rpc.health.no-update-duration-threshold` (`HeadAdvanceTracker`, extracted from
+  `NodeJsonRpcHealthChecker`, whose behaviour is unchanged: `JsonRpcHttpServerHealthRoutesSpec` pins its routes), a
+  peer (ETC) or a peer or the Engine API with a `forkchoiceUpdated` seen (ETH), and a lag within `admin.ready-lag-blocks`
+  where one is known (`NotSyncing` has none). Followers and `sim` have no lag source until spec 026 registers one, so
+  they report `sourceLag: null` and are not ready. A source that fails counts as unknown; a snapshot that fails answers
+  `500 internal_error`.
+- **The registration points** for 025's exporter and 026's retention window and fault are on `AdminServerBuilder`;
+  nothing registers yet, so those fields are `null`.
+- **`app_fleet_*`**: six gauges tagged `role` and `chain`, read from the latest snapshot, refreshed by each request and
+  a 5 s tick.
+- **prism's security review** (before the PR) found the body frozen at its first read (the IO was built once and its
+  reads were in the builder's body) and store reads after the database closed. As built: the snapshot reads every
+  source when it runs, its store reads on the blocking pool; one read answers every request for 1 s, so a burst costs
+  one store read and one sync-controller ask; from the first stop step no source reads the store (the head, finalized
+  block and genesis read last are served); the admin ActorSystem runs two daemon threads, at most 64 connections and a
+  10 s request timeout, and a refused bind closes it before the start fails.
+- Not in S4: T076/T077 (`sc005` and the health schema in the fleet harness) are Phase C, S8.
+
 **S1 grew after the inventory**
 
 The runtime was fixed, not frozen, after research §2 was written (B-339, B-794, B-796), so S1 also removes:

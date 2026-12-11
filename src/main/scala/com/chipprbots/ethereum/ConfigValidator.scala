@@ -294,7 +294,7 @@ object ConfigValidator extends Logger:
 
   /** Besu reference: BesuCommand.checkPortClash() (line 2711) — Set-based duplicate detection. Collects all enabled
     * service ports into a Set; any port appearing more than once is a conflict. Checks P2P, JSON-RPC HTTP, JSON-RPC WS,
-    * and Engine API ports.
+    * Engine API, admin, metrics and stratum ports.
     */
   private def checkPortClash(config: TypesafeConfig, errors: collection.mutable.Builder[String, List[String]]): Unit =
     val seen = collection.mutable.Set.empty[Int]
@@ -327,6 +327,9 @@ object ConfigValidator extends Logger:
     addIfEnabled(httpPort, httpEnabled, "JSON-RPC HTTP")
     addIfEnabled(wsPort, wsEnabled, "JSON-RPC WS")
     addIfEnabled(enginePort, engineEnabled, "Engine API")
+    // the admin listener (spec 023) and the metrics endpoint (the audit of 2026-12-11: it was never checked)
+    addIfEnabled(getInt("admin.port", default = 0), getBool("admin.enabled", default = false), "admin")
+    addIfEnabled(getInt("metrics.port", default = 0), getBool("metrics.enabled", default = false), "metrics")
     // every stratum listener (spec 031 S3); a config whose stratum block does not parse is refused by stratumErrors
     StratumConfig.from(config).foreach { stratum =>
       stratum.listeners.foreach(l => addIfEnabled(l.port, stratum.enabled, s"stratum listener ${l.index}"))

@@ -7,7 +7,9 @@ import com.chipprbots.ethereum.console.StartupPhase
 import com.chipprbots.ethereum.testing.Tags.UnitTest
 import com.chipprbots.ethereum.utils.Role
 
-/** Spec 023 S3: the start as a list, per role (`contracts/role-matrix.md`, "Start plan"). */
+/** Spec 023 S3: the start as a list, per role (`contracts/role-matrix.md`, "Start plan"). S4 adds the admin listener to
+  * every role, right after the storage phase and before P2P and the RPC servers.
+  */
 class StartPlanSpec extends AnyFlatSpec with Matchers:
   import StartStep.*
 
@@ -33,6 +35,7 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
       ImportChainData,
       RefuseRegularSyncWithNoState,
       TuiStarted(StartupPhase.Storage),
+      StartAdminServer,
       StartAllowlistReload,
       StartServer,
       LoadStaticNodes,
@@ -126,6 +129,7 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
       RepairStoredBodies,
       DeriveHistoryRange,
       TuiStarted(StartupPhase.Storage),
+      StartAdminServer,
       TuiStarted(StartupPhase.Network),
       WarnOnExposedNamespaces,
       StartJsonRpcHttpServer,

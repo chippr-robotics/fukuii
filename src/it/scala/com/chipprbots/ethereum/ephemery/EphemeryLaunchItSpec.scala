@@ -73,7 +73,7 @@ class EphemeryLaunchItSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
   ): Run =
     val java = Paths.get(System.getProperty("java.home"), "bin", "java").toString
     val home = Files.createDirectories(base.resolve("home"))
-    val ports = List.fill(3)(freePort())
+    val ports = List.fill(4)(freePort())
     val command = Seq(
       java,
       "-Xmx1g",
@@ -105,6 +105,9 @@ class EphemeryLaunchItSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
       "-Dfukuii.network.engine-api.enabled=true",
       "-Dfukuii.network.engine-api.interface=127.0.0.1",
       s"-Dfukuii.network.engine-api.port=${ports(2)}",
+      // the admin listener (spec 023 S4) on a free port too, so the launch never meets another process on 8560
+      "-Dfukuii.admin.interface=127.0.0.1",
+      s"-Dfukuii.admin.port=${ports(3)}",
       "-Dfukuii.metrics.enabled=false",
       "-cp",
       System.getProperty("java.class.path"),

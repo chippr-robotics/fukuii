@@ -225,6 +225,22 @@ raise `block-cache-size` cautiously.
 
 (The "Troubleshooting dashboard" is `ops/grafana/ETC Node/fukuii-node-troubleshooting-dashboard.json`.)
 
+## Fleet health (`app_fleet_*`)
+
+Served by every role, from the same snapshot as the [admin API](../api/admin-api.md)'s `GET /health`. Each series
+carries the tags `role` (`ingest`, `replica`, `archive`, `sim`) and `chain` (the chain key). The snapshot is refreshed
+by every `GET /health` and `GET /ready` and every 5 seconds. They register when the admin listener starts, so a node
+with `fukuii.admin.enabled = false` serves none.
+
+| Metric | Type | Meaning | Surfaced in |
+|--------|------|---------|-------------|
+| `app_fleet_head_number` | gauge | The best stored block number; `-1` when there is none. | — |
+| `app_fleet_finalized_number` | gauge | The finalized block number: the fork choice's on the ETH family (`-1` until one is named), `0` on the ETC family. | — |
+| `app_fleet_source_lag` | gauge | Blocks behind the source (`sourceLag`); `-1` when unknown. | — |
+| `app_fleet_ready` | gauge | `1` when the node is ready (the `ready` field), else `0`. | — |
+| `app_fleet_fenced` | gauge | `1` in the fenced lifecycle state, else `0`. | — |
+| `app_fleet_lifecycle_state` | gauge | `0` running, `1` draining, `2` fenced, `3` stopping. | — |
+
 ## Logging, JVM, and process
 
 | Metric | Type | Meaning | Surfaced in |
