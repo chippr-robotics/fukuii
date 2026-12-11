@@ -7,12 +7,21 @@ yet.
 
 ## The pinned triple
 
-| Part | Pin | Status |
-|------|-----|--------|
-| EIP text | ethereum/EIPs PR-12714 (lightclient/EIPs) @ `75fa26cc` | Pinned. The copy fukuii was built from is identical to lightclient/EIPs@75fa26cc. |
-| Fixtures | `tests-bogota-devnet@v3.0.0` | **Not cut yet** (devnet note, 2026-12-06). Fixture gate is spec 033's. |
-| Devnet | `bogota-devnet-3` | Launch target 2026-12-07. |
-| leanSPHINCS | ethereum/EthLib `Cryptography/Sphincs` @ `f0e41b61ed6349f7ae35e8a4528c7da847bf27a8` | Pinned. Parameters freeze 2026-12-08; a re-pin edits `LeanSphincsParams` and its vectors only. |
+**The code is one pin behind its target.** fukuii was built for bogota-devnet-3, which was skipped. The target is now
+hegota-devnet-0 ([spec 033](https://github.com/chippr-robotics/fukuii/blob/staging/specs/033-bogota-devnet-3/research.md)
+holds the triple). Everything below this section describes the code as built, at the older pin, until the re-pin
+(spec 033 T013–T017) lands.
+
+| Part | Built at | Target (hegota-devnet-0, read 2026-12-11) |
+|------|----------|-------------------------------------------|
+| EIP text | ethereum/EIPs PR-12714 (lightclient/EIPs) @ `75fa26cc`. The copy fukuii was built from is identical to lightclient/EIPs@75fa26cc. | ethereum/EIPs @ `2a8d5a46` |
+| Fixtures | none: `tests-bogota-devnet@v3.0.0` was never cut | `tests-hegota-devnet@v0.1.0`, filled from execution-specs @ `58942c65`. Not passing yet; spec 033 records each run. |
+| Devnet | `bogota-devnet-3` (skipped) | `hegota-devnet-0` |
+| leanSPHINCS | ethereum/EthLib `Cryptography/Sphincs` @ `f0e41b61ed6349f7ae35e8a4528c7da847bf27a8` | ethereum/lean-sphincs @ `e03316df`: 36-byte public key, 5,646-byte signature, 21,200 gas |
+
+What the target changes: a reserved empty `nonce_keys` list in the payload (so every hash changes), no
+`PROOF_COMMIT_FLAG`, no P-256 verifier, the new leanSPHINCS parameter set keyed by `keccak256(pk)`, every frame byte
+priced at the floor, and a set-delegate operation in the default code (EIP-7851).
 
 At this pin: PROOF frames are mode 3, EIP-7906 ASSERT is mode 4, HASCLAIM is `0xb4`, `TXPARAM_STATE_GAS_LEFT` is `0x0B`,
 and the verifiers sit at `0x81a1` (secp256k1), `0x81a2` (P-256) and `0x81a3` (leanSPHINCS).

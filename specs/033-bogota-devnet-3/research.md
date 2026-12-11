@@ -1,0 +1,135 @@
+# Research: spec 033 — hegota-devnet-0 target and pins
+
+This file is the target triple FR-016 asks for, and the record of what was checked against it. A pin moves in one
+reviewed change, with the date the source was read.
+
+## Target triple
+
+| Part | Value | Read |
+| --- | --- | --- |
+| Devnet | `hegota-devnet-0` (https://notes.ethereum.org/@ethpandaops/hegota-devnet-0) | 2026-12-11, about 22:45 UTC |
+| Fixture release | `tests-hegota-devnet@v0.1.0` (ethereum/execution-specs), asset `fixtures_hegota-devnet.tar.gz`, 1,863,606,261 bytes, sha256 `481361a8c4e6accde005a3bf47bd14576a31c9dc331aa5d7bc9533c41a6e1f39` | downloaded 2026-12-11 |
+| EELS commit | `58942c65b3f1e13b4fc513d5a0b0ab22455ae252`, branch `devnets/hegota/0` (the fixtures' `_info.url` names it) | 2026-12-11 |
+
+The note still listed the launch target as Friday 2026-12-11. It gave no genesis time, chain id, bootnodes or config
+repository. It listed EL images for geth, besu, nethermind, reth, erigon, ethrex and nimbus-eth1, and none as passing
+`v0.1.0`.
+
+## EIP pins
+
+| EIP | Pin (ethereum/EIPs) | Notes |
+| --- | --- | --- |
+| 8141 | `2a8d5a46622e01fe04eb602965c33fdd1cc6d57f` | Re-pinned by the note on 2026-12-11 after EIPs PR-12912; the note's earlier pins were `d44d2fd4` and `4ac9c0fd`. fukuii was built at `75fa26cc`. |
+| 7851 | `3e077bf4a72708a04cf0afeb98eabf66eeabe190` | `SETSELFDELEGATE` at `0xA7`, provisional until ACDE #251 (2026-12-17). |
+| 8151 | `78597b809ff30dec636687e60885710b3d227972` | With vouching (EIPs PR-12862) and the pure-context `STATICCALL` halt (EELS#4140). |
+| 8483 | `03b1c726` | EL half only. The contract addresses are provisional (`TBD` in the EIP). |
+| 8015, 8365 | `0ebff04b`, `718595d7` | Consensus layer only. |
+
+Other pins the EIPs name:
+
+- leanSPHINCS: `ethereum/lean-sphincs` at `e03316dff00781c6e11a9ddaba15d3f6b63a87d5`, `formal/Scheme/Spec.lean`. This
+  replaces `ethereum/EthLib` at `f0e41b61`, which the old pin used.
+- consensus-specs `v1.7.0-beta.6` (`dbc6c68e`), for the paired CL.
+- Genesis: `ethereum-genesis-generator` `v6.2.13`. It deploys the EIP-8483 contracts whenever Heze (EL `bogota`) is
+  scheduled, at the provisional addresses below, each with balance 0, nonce 1 and storage slot 0 set to `2**256 - 2`.
+
+| EIP-8483 contract | Provisional address | Request type |
+| --- | --- | --- |
+| Validator PQ registration | `0x0000A087e18201ADFAb5f03b33Cb571F7E158344` | `0x05` |
+| Builder PQ registration | `0x00001d225e8c1148b8f9C412a514727f9808ee20` | `0x06` |
+
+An open generator change (ethereum-genesis-generator#358) would move them to
+`0x0000ec2ea08D4914025D922623cf84cb70008483` and `0x0000eBafD56733A5b2788C2d394e92E9A00b8483`. That is why FR-019 makes
+them chain configuration.
+
+## What the fixture release holds
+
+Blockchain tests, by directory under `fixtures/blockchain_tests/` (files; one file holds many tests):
+
+| Directory | Files |
+| --- | --- |
+| `for_bogota/bogota/eip8141_frame_transactions` | 228 |
+| `for_bogota/bogota/eip7851_code_controlled_delegation` | 105 |
+| `for_bogota/bogota/eip8151_account_code_restricted_ecrecover` | 45 |
+| `for_bogota/bogota/eip8483_pq_material_registration` | 16 |
+| `for_bogota` in all (earlier forks' tests refilled for Bogotá included) | 3,499 |
+| `for_amsterdamtobogotaattime15k` | 12 |
+
+The release also holds `blockchain_tests_engine`, `blockchain_tests_engine_x` and `blockchain_tests_engine_reorg`,
+and the same tests for the earlier forks. The fixture network names are `Bogota` and `AmsterdamToBogotaAtTime15k`;
+the BPO variants on top of Bogotá (`BogotaBPOIncrease` and others) are not modelled by fukuii's replay yet.
+
+## Corrections to the 2026-12-10 gap check
+
+The gap check the retarget started from was made a day before the note's last re-pin. Three things differ:
+
+1. **EIP-8141 is pinned at `2a8d5a46`, not `4ac9c0fd`.** The later commit replaces the leanSPHINCS parameter set
+   (36-byte public key, 5,646-byte signature, 21,200 gas, claim key `keccak256(pk)`) and removes the P-256 verifier.
+2. **The fixture release exists.** `tests-hegota-devnet@v0.1.0` was published on 2026-12-11. The Hive run against it
+   had not happened.
+3. **EIP-8483 has an execution-layer half.** EELS adds two checked system calls and two request types to block
+   processing, and the release has 16 fixture files for them. A paired CL cannot do this for fukuii.
+
+A fourth point is about fukuii, not the note: **EIP-8151 is not built.** The `eip8151Enabled` flag only halts a
+pure-context `STATICCALL` to `ecRecover` inside a `PROOF` frame. The precompile's code check, its gas, the warming,
+the block-access-list read and vouching do not exist.
+
+## EIP-8141: what changed between `75fa26cc` and `2a8d5a46`
+
+From the diff of the two EIP revisions:
+
+- The payload gains a reserved `nonce_keys` list after `chain_id`, which must be empty. The RLP, the signature hash
+  and the transaction hash all change.
+- `PROOF_COMMIT_FLAG` (`0x8`) is removed. A `PROOF` frame's flags must be zero, and the signature hash always elides
+  a proof to `[claim, len(proof)]`.
+- `P256_VERIFIER` (`0x81a2`) and `SECP256R1N` are removed.
+- `LEANSPHINCS_VERIFIER`: input `key (32) || msg (32) || pk (36) || signature (5,646)`, 5,746 bytes in all;
+  `key == keccak256(pk)`; the scheme signs the 36-byte message `msg || 0x00000000`; 21,200 gas (830 Keccak-f
+  permutations). Before: a 32-byte public key as the claim key, a 7,740-byte signature, 13,200 gas.
+- The calldata floor is `FRAME_TX_INTRINSIC_COST + 64 * sum(len(rlp(frame)))`. Before: the intrinsic cost, the
+  per-frame cost, the value-transfer cost and 16 gas per floor token of `frame.data`.
+- The default code gains the set-delegate operation (`SET_DELEGATE_SELECTOR` `0xca5eb5e1`, 24 bytes of data), which
+  writes `0xef0101 || delegate` for a sender without code. EIP-7851 is now a requirement of EIP-8141.
+- For other transaction types, a sender whose code is `0xef0101 || address` fails the EIP-3607 check.
+- `SETSELFDELEGATE` joins the opcodes banned in a validation prefix (public mempool).
+
+## Decisions
+
+- **The activation key stays `bogota-timestamp`.** The user allowed a rename "if that fits". It does not: genesis
+  tooling writes `bogotaTime`, EELS names the fork `bogota`, and the note says "Heze (EL `bogota`)". Hegotá is the
+  joint upgrade, not the EL fork. A rename would also touch the hive adapter and the Ephemery guard for no gain.
+- **The spec directory keeps its name**, `033-bogota-devnet-3` (`docs/development/spec-lifecycle.md`: directories are
+  never renamed).
+- **EIP-8298 is out.** fukuii never built it, so nothing is removed from code.
+- **Withdrawn requirements keep their numbers** (FR-003 to FR-007), because code comments and spec 034 cite them.
+
+## Fixture runs
+
+A run is recorded here with its date, the fukuii commit, the directory replayed and the counts. Until an EIP has a
+run here, its state is "built, unverified".
+
+### 2026-12-11: baseline, before any hegota-devnet-0 work
+
+fukuii staging `4103ebc4` (0.14.27), with only the replay taught the `Bogota` network name (T022). Replayed with
+`EestFixtureCorpusSpec` over `for_bogota/bogota/` and `for_amsterdamtobogotaattime15k/`: 3,963 tests in 406 files,
+**534 passed, 3,429 failed**.
+
+| Directory | Passed / total |
+| --- | --- |
+| `bogota/eip8141_frame_transactions` | 430 / 1,856 |
+| `bogota/eip7851_code_controlled_delegation` | 85 / 1,063 |
+| `bogota/eip8151_account_code_restricted_ecrecover` | 3 / 850 |
+| `bogota/eip8483_pq_material_registration` | 13 / 138 |
+| `berlin/eip2929_gas_cost_increases` (transition) | 0 / 52 |
+| `prague/eip7623_increase_calldata_cost` (transition) | 3 / 4 |
+
+The two largest first divergences:
+
+- 2,136 tests: the block is refused with "keyed nonces (EIP-8250) are not active". fukuii reads the new payload's
+  `nonce_keys` field as the old keyed-nonce form (T013).
+- 433 tests: the block's gas used differs.
+
+The transition tests of earlier forks fail on the block access list: the two EIP-8483 contracts are missing from it,
+because fukuii does not make their system calls (T020).
+
+This is a baseline, not a conformance claim: nothing in the hegota-devnet-0 set is verified.
