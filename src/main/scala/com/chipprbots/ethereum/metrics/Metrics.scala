@@ -178,7 +178,9 @@ object Metrics:
     */
   def configure(config: MetricsConfig): Try[Unit] =
     Try {
-      if config.enabled then
+      // Checked before anything is built: closing a Metrics that was never started would bind its server (a lazy val)
+      // on the port the configured one already holds.
+      if config.enabled && configured.get() == null then
         val metrics = new Metrics(
           MetricsPrefix,
           MeterRegistryBuilder.build(MetricsPrefix),
@@ -189,7 +191,7 @@ object Metrics:
         if configured.compareAndSet(null, metrics) then
           metrics.start()
           val _ = becomeDefault(metrics)
-        else metrics.close()
+        else metrics.registry.close() // lost a race to another caller; its server was never built
     }
 
   /** Closes what [[configure]] started and puts the pre-configure default back, so the next `configure` starts clean.
