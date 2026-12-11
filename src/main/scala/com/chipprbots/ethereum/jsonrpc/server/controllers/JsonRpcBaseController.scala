@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError.MethodNotFound
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.jsonrpc.NodeJsonRpcHealthChecker.JsonRpcHealthConfig
+import com.chipprbots.ethereum.jsonrpc.RoleMethodPolicy
 import com.chipprbots.ethereum.jsonrpc.RpcCallStats
 import com.chipprbots.ethereum.jsonrpc.RpcNamespaceDenials
 import com.chipprbots.ethereum.jsonrpc.StateRead
@@ -33,6 +34,7 @@ import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcHttpServer.JsonRpcHttp
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer.JsonRpcWsServerConfig
 import com.chipprbots.ethereum.jsonrpc.server.ipc.JsonRpcIpcServer.JsonRpcIpcServerConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.Role
 
 trait ApisBase:
   def available: List[String]
@@ -64,6 +66,11 @@ trait JsonRpcBaseController:
     */
   def identityRule: Option[String] = None
 
+  /** The process's role (spec 023 S3): a method it does not serve answers -32020 ([[RoleMethodPolicy]]) before the
+    * configured namespaces are looked at. `ingest`, which serves everything, on every controller that does not say.
+    */
+  def role: Role = Role.Ingest
+
   /** Where this controller's calls are counted for the dashboard: the node's own. */
   protected def callStats: RpcCallStats = RpcCallStats.Node
 
@@ -94,9 +101,17 @@ trait JsonRpcBaseController:
       IO.pure(errorResponse(request, MethodNotFound))
     }
 
-    // The handler of the namespace folded in last is tried first
+    // The handler of the namespace folded in last is tried first. A method the role does not serve is refused before
+    // it: -32020 says why, where -32601 would say it does not exist (spec 023 contracts/role-matrix.md, precedence).
+    // Not for a client identity denied the namespace (spec 030 FR-024): its denial is counted and answered as before,
+    // and it learns nothing of the role.
+    val deniedToIdentity =
+      identityRule.isDefined && !enabledApis.contains(RpcNamespaceDenials.namespaceOf(request.method))
     val handleFn: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
-      enabledApis.foldLeft(notFoundFn)((fn, api) => apisHandleFns.getOrElse(api, PartialFunction.empty).orElse(fn))
+      if !deniedToIdentity && !RoleMethodPolicy.servedBy(role, request.method) then { case _ =>
+        IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method)))
+      }
+      else enabledApis.foldLeft(notFoundFn)((fn, api) => apisHandleFns.getOrElse(api, PartialFunction.empty).orElse(fn))
 
     handleFn(request)
       .flatTap {

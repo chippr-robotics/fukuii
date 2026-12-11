@@ -297,29 +297,29 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
 
 ### Slice S3 — role-gated start and the "not served by this role" error
 
-- [ ] T045 [US1] Create `src/main/scala/com/chipprbots/ethereum/nodebuilder/RoleProfile.scala`: `final case class
+- [x] T045 (B-815) [US1] Create `src/main/scala/com/chipprbots/ethereum/nodebuilder/RoleProfile.scala`: `final case class
       RoleProfile(role: Role, bindsP2P: Boolean, bindsDiscovery: Boolean, bindsEngineApi: Boolean, startsSync: Boolean,
       mayMine: Boolean, opensStore: Boolean)` with `RoleProfile.of(role)` per contracts/role-matrix.md; `enum StartStep`
       (one case per `BaseNode.start()` step, `StdNode.scala:55-117`) and `object StartPlan { def steps(profile:
       RoleProfile, engineApiEnabled: Boolean, miningEnabled: Boolean, engineApiBindsLast: Boolean, fenced: Boolean):
       List[StartStep] }` preserving today's order and the hive bind-order rule (`StdNode.engineApiBindsLast`).
-- [ ] T046 [US1] Refactor `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala` `BaseNode.start()` to
+- [x] T046 (B-815) [US1] Refactor `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala` `BaseNode.start()` to
       `StartPlan.steps(...).foreach(execute)` with a `private def execute(step: StartStep): Unit` mapping each step to
       the existing private method (no behaviour change for `Ingest` with `fenced = false`); gate `shutdown` (lines
       319-362) with the same profile: skip `peerDiscoveryManagerTyped ! Stop`, `mining.stopProtocol()`,
       `maybeEngineApiServer`, `shutdownDiscoveryIoRuntime`, `stopPortForwarding()` when the profile never started them.
-- [ ] T047 [US1] `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala:956-963` (`engineApiConfig`):
+- [x] T047 (B-815) [US1] `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala:956-963` (`engineApiConfig`):
       `enabled = <configured> && instanceConfig.role == Role.Ingest`; log at INFO when a configured Engine API is
       disabled by role. No other change: `bindInvalidChainReporter` (997), `bindDesignatedHead` (1013),
       `maybeEngineApiServer` (1024) already check this flag.
-- [ ] T048 [US1] `nodebuilder/StdNode.scala` `startMining()` (lines 209-213) runs only when `RoleProfile.mayMine`
+- [x] T048 (B-815) [US1] `nodebuilder/StdNode.scala` `startMining()` (lines 209-213) runs only when `RoleProfile.mayMine`
       (T009 already makes the misconfiguration fatal; this is the belt).
-- [ ] T049 [P] [US1] `src/main/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcError.scala`: add
+- [x] T049 (B-815: -32020 only; -32021 lands with S5, -32022 with S6) [P] [US1] `src/main/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcError.scala`: add
       `def NotServedByRole(role: Role, method: String): JsonRpcError` (-32020, data `{role, method}`),
       `val IngestFenced` (-32021), `def ForwardRateCapExceeded(maxPerSecond: Int)` (-32022) per data-model.md §6
       (the fleet registry; -32023..-32026 are 026's and are added by 026); add
       the json4s encoders where `RateLimitInformation` has its (line 33 pattern).
-- [ ] T050 [US1] Create `src/main/scala/com/chipprbots/ethereum/jsonrpc/RoleMethodPolicy.scala`: `def
+- [x] T050 (B-815) [US1] Create `src/main/scala/com/chipprbots/ethereum/jsonrpc/RoleMethodPolicy.scala`: `def
       servedBy(role: Role, method: String): Boolean` implemented as a table of namespace prefixes and method names from
       contracts/role-matrix.md §"RPC namespaces" (`Ingest` serves everything; followers/sim per the table;
       `eth_sendRawTransaction`/`eth_sendTransaction` are "served" on every role because the forwarder (T079) handles
@@ -329,13 +329,13 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
       fold; `role` comes from a new abstract `def role: Role` on the controller, supplied by `JSONRpcControllerBuilder`
       (NodeBuilder.scala:894) from `instanceConfig.role` and by test fixtures (`JsonRpcControllerFixture.scala`) as
       `Role.Ingest`.
-- [ ] T051 [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/jsonrpc/RoleMethodPolicySpec.scala` asserting
+- [x] T051 (B-815) [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/jsonrpc/RoleMethodPolicySpec.scala` asserting
       every row of contracts/role-matrix.md §"RPC namespaces" (table-driven: method → expected served set), and add to
       `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcControllerSpec.scala` two cases: controller with
       `role = Role.Replica` answers `admin_addPeer` with code -32020 and data
       `{"role":"replica","method":"admin_addPeer"}`;
       `role = Role.Ingest` behaviour unchanged for the same request.
-- [ ] T052 [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/nodebuilder/StartPlanSpec.scala`: for
+- [x] T052 (B-815) [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/nodebuilder/StartPlanSpec.scala`: for
       `Role.Ingest` with `engineApiEnabled = true/false` and both `engineApiBindsLast` values the step list equals
       today's order (golden list, including the RPC/Engine bind-order rule of `RpcBindOrderSpec`); for
       `Replica`/`Archive`/`Sim` the list contains none of `StartServer`, `LoadStaticNodes`, `StartPortForwarding`,

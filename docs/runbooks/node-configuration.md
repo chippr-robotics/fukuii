@@ -640,10 +640,11 @@ and uses only `static-nodes.json` unless your config sets `use-bootstrap-nodes` 
 **Chain and role** (spec 023): one process serves one chain in one role. `--chain <network>` (or `--chain=<network>`)
 is the positional network as a flag: `./bin/fukuii mordor` and `./bin/fukuii --chain mordor` are the same launch, and
 giving both with different chains is refused. `--role <role>` sets `fukuii.role`: `ingest` (the default: sync, import
-and serve RPC) or, in later releases, `replica`, `archive` and `sim`. A datadir records the role it was first started
-with (`fleet.role`, beside the chain record), and a process of another role refuses to open it. Until the role-gated
-start lands, a role other than `ingest` is refused at start, as is a miner or stratum server on such a role. A bad
-`--chain` or `--role` exits 2 before any configuration is read.
+and serve RPC) or, in later releases, `replica`, `archive` (serve a store; no P2P, discovery, Engine API, sync or
+mining) and `sim`; this release refuses them at start. A datadir records the role it was first started with (`fleet.role`, beside the chain record), and a
+process of another role refuses to open it. A miner or stratum server on a role other than `ingest` is refused at start,
+and a configured Engine API is off there. A bad `--chain` or `--role` exits 2 before any configuration is read. The
+roles are in [Operating Modes](operating-modes.md#roles).
 
 **Examples**:
 ```bash

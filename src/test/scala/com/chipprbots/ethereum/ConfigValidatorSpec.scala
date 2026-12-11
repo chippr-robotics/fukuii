@@ -267,13 +267,12 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
   "fukuii.role" should "be refused when it is not a role, and accepted for each role" taggedAs UnitTest in {
     ConfigValidator.roleErrors(cfg("role = relay")).head should (include("fukuii.role").and(include("ingest, replica")))
     ConfigValidator.roleErrors(cfg("role = ingest")) shouldBe empty
-    // until spec 023 S3 gates the start on the role, every other role is refused with that reason
-    List("replica", "archive", "sim").foreach { r =>
-      ConfigValidator.roleErrors(cfg(s"role = $r")) shouldBe List(
-        s"fukuii.role = $r: only ingest starts in this release; the $r role's start plan (spec 023 S3) and its work " +
-          "(spec 026) are not in it yet"
-      )
+    // the followers wait for spec 026 and B-816, sim for spec 018 Track R (S9)
+    List("replica", "archive").foreach { r =>
+      ConfigValidator.roleErrors(cfg(s"role = $r")).loneElement should
+        (include(s"fukuii.role = $r").and(include("spec 026")).and(include("B-816")))
     }
+    ConfigValidator.roleErrors(cfg("role = sim")).loneElement should (include("fukuii.role = sim").and(include("S9")))
     ConfigValidator.validate(cfg("role = relay")).exists(_.contains("fukuii.role")) shouldBe true
   }
 

@@ -23,6 +23,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer.JsonRpcWsServerConfig
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.Role
 
 /** `eth_subscribe` and `eth_unsubscribe` belong to the `eth` namespace, as in go-ethereum. The WebSocket server answers
   * them from the SubscriptionManager before the controller runs, so it checks the controller's enabled namespaces
@@ -36,14 +37,14 @@ class JsonRpcWsServerNamespaceSpec extends AnyFlatSpec with Matchers with Scalat
     override val port: Int = 0
 
   /** A controller that serves the namespaces `apis` and answers no method itself. */
-  private class NamespaceController(apis: Seq[String]) extends MockableJsonRpcController:
+  private class NamespaceController(apis: Seq[String], override val role: Role) extends MockableJsonRpcController:
     override def enabledApis: Seq[String] = apis
 
-  private class Fixture(apis: Seq[String]):
+  private class Fixture(apis: Seq[String], role: Role = Role.Ingest):
     val subscriptions: TestProbe[SubscriptionManager.Command] =
       TestProbe[SubscriptionManager.Command]()(using system.toTyped)
     private val server =
-      new JsonRpcWsServer(new NamespaceController(apis), subscriptions.ref, wsConfig)(using system)
+      new JsonRpcWsServer(new NamespaceController(apis, role), subscriptions.ref, wsConfig)(using system)
     private val route: Route = Route.seal(server.route)
 
     /** Opens a WebSocket, sends `text`, and returns the future of the first reply. The connection stays open. */
@@ -66,6 +67,24 @@ class JsonRpcWsServerNamespaceSpec extends AnyFlatSpec with Matchers with Scalat
 
   private val subscribe = """{"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["newHeads"]}"""
   private val unsubscribe = """{"jsonrpc":"2.0","id":2,"method":"eth_unsubscribe","params":["0x7"]}"""
+
+  "JsonRpcWsServer on a role that does not serve a subscription" should "answer it with -32020, before the namespace check (spec 023 S3)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Fixture(Seq("net", "web3", "rpc"), Role.Sim):
+    val reply: JValue = await(send(subscribe))
+    reply \ "error" \ "code" shouldBe JInt(-32020)
+    reply \ "error" \ "data" shouldBe JObject("role" -> JString("sim"), "method" -> JString("eth_subscribe"))
+    reply \ "id" shouldBe JInt(1)
+    subscriptions.expectNoMessage(100.millis)
+
+  it should "refuse pool_subscribe on a follower" taggedAs (UnitTest, RPCTest) in new Fixture(
+    Seq("pool"),
+    Role.Replica
+  ):
+    val reply: JValue = await(send("""{"jsonrpc":"2.0","id":3,"method":"pool_subscribe","params":["events"]}"""))
+    reply \ "error" \ "code" shouldBe JInt(-32020)
+    subscriptions.expectNoMessage(100.millis)
 
   "JsonRpcWsServer without the eth namespace" should "answer eth_subscribe with -32601 and not subscribe" taggedAs (
     UnitTest,
