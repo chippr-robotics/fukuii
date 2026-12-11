@@ -74,8 +74,8 @@ object Es1Codec:
   val MaxJobIdChars: Int = 64
 
   /** The request of `message`, for a session whose extranonce is `extranonceBytes` long: an unknown method is error 20,
-    * a request whose parameters do not have the contract's shape (a nonce neither the miner's length nor 8 bytes) is -1,
-    * and a login that is not a valid address is 24.
+    * a request whose parameters do not have the contract's shape (a nonce neither the miner's length nor 8 bytes) is
+    * -1, and a login that is not a valid address is 24.
     */
   def decode(message: StratumRequest, extranonceBytes: Int): Either[Refused, Request] =
     val id = message.id
