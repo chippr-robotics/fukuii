@@ -8,9 +8,9 @@ yet.
 ## The pinned triple
 
 **The code is one pin behind its target.** fukuii was built for bogota-devnet-3, which was skipped. The target is now
-hegota-devnet-0 ([spec 033](https://github.com/chippr-robotics/fukuii/blob/staging/specs/033-bogota-devnet-3/research.md)
-holds the triple). Everything below this section describes the code as built, at the older pin, until the re-pin
-(spec 033 T013–T017) lands.
+hegota-devnet-0 ([spec 033](https://github.com/chippr-robotics/fukuii/blob/staging/specs/033-bogota-devnet-3/spec.md);
+its `research.md` holds the triple). Everything below this section describes the code as built, at the older pin,
+until the re-pin (spec 033 T013–T017) lands.
 
 | Part | Built at | Target (hegota-devnet-0, read 2026-12-11) |
 |------|----------|-------------------------------------------|
