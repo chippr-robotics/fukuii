@@ -449,7 +449,10 @@ class JsonRpcWsServer(
                 // ended by pool_unsubscribe: the stream ends, with no error, after what it already sent
                 case Left(_) if streams.remove(subId) == null => None
                 case Left(error) =>
-                  val note = notification(subId, "error" -> JsonRpcWsServer.errorObject(PoolService.errorOf(error)))
+                  val note = notification(
+                    subId,
+                    "error" -> JsonRpcWsServer.errorObject(PoolService.errorOf(error, s.outboxHealthy))
+                  )
                   // lagging: the connection closes once this, after every event before it, has gone out
                   if error.isInstanceOf[OutboxError.Lagging] then closing.add(note): Unit
                   Some((None, note))

@@ -348,8 +348,9 @@ final class EventOutbox private (
     * every stream, is told the outbox is closed. The store stays open for [[close]] to close.
     */
   private def died(fatal: Throwable): Unit =
-    closed.set(true)
+    // unhealthy before closed: a reader that sees it closed already sees why (failed, not stopping)
     failure = Some(s"${fatal.getClass.getSimpleName}: ${fatal.getMessage}")
+    closed.set(true)
     try
       log.error("The stratum event writer stopped: no more events are committed until the node restarts", fatal)
       failAll(pending, OutboxError.Closed)
@@ -577,7 +578,9 @@ final class EventOutbox private (
             publisher.closeAll()
         case None =>
           // no writer (a test pumps), or one that died: the drain and the store's close are done here. Never throws:
-          // a fatal error in the drain is logged and leaves the outbox failed (finalDrain closed the store anyway)
+          // a fatal error in the drain is logged and leaves the outbox failed (finalDrain closed the store anyway).
+          // Intended: in a normal shutdown, until the node detaches it, pool_status then says failed, not stopping,
+          // because the last events were not committed
           if !halted.get() then
             try finalDrain()
             catch
@@ -758,6 +761,10 @@ object EventOutbox:
   * past the replay's cursor ends it with [[OutboxError.Gap]]. Neither ever skips an event silently.
   */
 final class Subscription private[events] (outbox: EventOutbox, fromSeq: Option[Long], bufferSize: Int):
+
+  /** False once the outbox's writer stopped on a fatal error: a stream it ended was failed, not stopped. */
+  def outboxHealthy: Boolean = outbox.healthy
+
   private val buffer = new java.util.ArrayDeque[StoredEvent]()
   private var overflowed = false
   // the buffer overflowed while the reader was still catching up: it reads the store again from where it is, never

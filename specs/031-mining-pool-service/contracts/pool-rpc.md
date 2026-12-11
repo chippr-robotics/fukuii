@@ -58,7 +58,8 @@ Errors:
     store yet (the seconds after a start, while the RPC already answers). Transient: retry.
   - `"stopping"`: the event store is closed, as the node stops (also the error that ends a stream then). Transient.
   - `"failed"`, message `stratum events failed: the event writer stopped; restart the node`: the writer stopped on a
-    fatal error. Nothing more is committed; permanent until the node restarts.
+    fatal error. Nothing more is committed; permanent until the node restarts. A stream open when the writer stops
+    ends with this error, not `"stopping"`.
 - `-32005 limit exceeded`: a ninth `pool_subscribe` on one WebSocket connection.
 - `-32603`: the event store failed a read. The cause is logged at ERROR on the node; the caller gets the generic
   internal error.

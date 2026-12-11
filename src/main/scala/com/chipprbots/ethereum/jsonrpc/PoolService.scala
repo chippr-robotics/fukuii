@@ -64,7 +64,7 @@ class PoolService(pool: Option[StratumPool]):
     withPool(p => Right(PoolBansResponse(p.abuse.bans)))
 
   def events(req: PoolEventsRequest): ServiceResponse[PoolEventsResponse] = withPool { p =>
-    outboxOf(p).flatMap(_.read(req.fromSeq, req.limit).left.map(errorOf).map(PoolEventsResponse(_)))
+    outboxOf(p).flatMap(o => o.read(req.fromSeq, req.limit).left.map(errorOf(_, o.healthy)).map(PoolEventsResponse(_)))
   }
 
   /** The outbox `pool_subscribe` streams from: Left, the error it is answered with. */
@@ -133,12 +133,16 @@ object PoolService:
   def lagging(nextSeq: Long): JsonRpcError =
     JsonRpcError(LaggingCode, "lagging", Some(JObject("nextSeq" -> JString(java.lang.Long.toUnsignedString(nextSeq)))))
 
-  def errorOf(error: OutboxError): JsonRpcError = error match
-    case OutboxError.Gap(oldest)     => gap(oldest)
-    case OutboxError.Lagging(next)   => lagging(next)
-    case OutboxError.Closed          => EventsStopping
-    case OutboxError.Full            => JsonRpcError.InternalError
-    case OutboxError.Storage(reason) =>
+  /** The JSON-RPC error for `error`; `healthy` false (the writer stopped on a fatal error) makes a close `failed`,
+    * permanent, rather than `stopping`.
+    */
+  def errorOf(error: OutboxError, healthy: Boolean = true): JsonRpcError = error match
+    case OutboxError.Closed if !healthy => EventsFailed
+    case OutboxError.Gap(oldest)        => gap(oldest)
+    case OutboxError.Lagging(next)      => lagging(next)
+    case OutboxError.Closed             => EventsStopping
+    case OutboxError.Full               => JsonRpcError.InternalError
+    case OutboxError.Storage(reason)    =>
       // the store's own words stay in the node's log: the caller gets the generic -32603
       log.error(s"pool events: the stratum event store failed a read: $reason")
       JsonRpcError.InternalError

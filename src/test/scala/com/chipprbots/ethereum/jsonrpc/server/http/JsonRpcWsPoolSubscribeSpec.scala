@@ -60,12 +60,13 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
       buffer: Int = 4096,
       retention: Long = 1_000_000L,
       // the config's events.enabled where it differs from events (the outbox open): on and not yet open is starting
-      eventsOn: Option[Boolean] = None
+      eventsOn: Option[Boolean] = None,
+      store: EphemDataSource = EphemDataSource()
   ):
     val subscriptions: TestProbe[SubscriptionManager.Command] =
       TestProbe[SubscriptionManager.Command]()(using system.toTyped)
     val outbox: Option[EventOutbox] = Option.when(events)(
-      EventOutbox.open(EphemDataSource(), "c0ffee", BigInt(63), OutboxSettings(retention, 7.days)).toOption.get
+      EventOutbox.open(store, "c0ffee", BigInt(63), OutboxSettings(retention, 7.days)).toOption.get
     )
     private val pool = new StratumPool(
       StratumConfig.Defaults.copy(events = StratumConfig.Defaults.events.copy(enabled = eventsOn.getOrElse(events))),
@@ -200,6 +201,29 @@ class JsonRpcWsPoolSubscribeSpec extends AnyFlatSpec with Matchers with Scalates
     messages.head \ "error" \ "code" shouldBe JInt(-32052)
     messages.head \ "error" \ "data" \ "reason" shouldBe JString("events-disabled")
   )
+
+  it should "end a stream open when the event writer stops on a fatal error with -32052 failed, never stopping" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val fatal = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val store = new EphemDataSource(Map()):
+      override def updateSync(updates: Seq[com.chipprbots.ethereum.db.dataSource.DataUpdate]): Unit =
+        if fatal.get() then throw new LinkageError("injected fatal error")
+        update(updates)
+    new Fixture(store = store):
+      commit(2)
+      open(subscribe(Some("1")))
+      eventually(seqs shouldBe Vector(1L, 2L))
+      fatal.set(true)
+      outbox.get.append(PoolEventBody.SessionClosed("s9", CloseReason.Client)) shouldBe Right(())
+      eventually(outbox.get.healthy shouldBe false)
+      eventually {
+        val last = messages.last
+        last \ "params" \ "error" \ "code" shouldBe JInt(-32052)
+        last \ "params" \ "error" \ "data" \ "reason" shouldBe JString("failed")
+      }
+  }
 
   it should "answer -32052 starting, not disabled, while the node has not yet opened the outbox" taggedAs (
     UnitTest,
