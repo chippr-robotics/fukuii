@@ -217,6 +217,28 @@ class EthashDagFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     Files.list(dir).iterator.asScala.map(_.getFileName.toString).toList shouldBe List(EthashDagFile.fileName(seedAfter))
   }
 
+  it should "derive the DAG's seed in calculateDagSize from the block number and the chain's ECIP-1099 block (B-785)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val config = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
+      .withUpdatedForkBlocks(_.copy(ecip1099BlockNumber = BigInt(ecip1099Block)))
+    // the manager hands out what dagOf is asked for: the (epoch, seed) it was asked with is what is pinned here
+    val asked = scala.collection.mutable.ArrayBuffer.empty[(Long, ByteString)]
+    val manager = new EthashDAGManager(tempDir(), smallShift):
+      override private[miners] def dagOf(epoch: Long, seed: ByteString, numItems: Int, cache: => Array[Int]) =
+        asked += epoch -> seed
+        null
+    val before = 42L * 30000L
+    manager.calculateDagSize(before, 42L)(using config)
+    manager.calculateDagSize(ecip1099Block, 42L)(using config)
+    asked.toList shouldBe List(
+      42L -> EthashUtils.seed(before, ecip1099Block),
+      42L -> EthashUtils.seed(ecip1099Block, ecip1099Block)
+    )
+    asked(0)._2 should not be asked(1)._2
+  }
+
   it should "build the DAG within a heap far smaller than the DAG" taggedAs (UnitTest, SlowTest) in {
     // A child JVM capped at 32 MiB generates a 128 MiB DAG, maps it and checks samples. The control holds the same DAG
     // on the heap, as the manager did before B-413, and must run out of memory under the same cap.
