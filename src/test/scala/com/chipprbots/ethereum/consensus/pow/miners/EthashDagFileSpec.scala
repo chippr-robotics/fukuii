@@ -193,6 +193,30 @@ class EthashDagFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
     Files.list(dir).iterator.asScala.map(_.getFileName.toString).toList shouldBe List(EthashDagFile.fileName(seed1))
   }
 
+  it should "not take the DAG held for an epoch number that ECIP-1099 gives another epoch (B-785)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // Mordor's epoch 42 twice: 30000-block epochs before ECIP-1099 (block 2,520,000), 60000-block epochs from it
+    val before = 42L * 30000L
+    val after = ecip1099Block
+    EthashUtils.epoch(before, ecip1099Block) shouldBe 42L
+    EthashUtils.epoch(after, ecip1099Block) shouldBe 42L
+    val seedBefore = EthashUtils.seed(before, ecip1099Block)
+    val seedAfter = EthashUtils.seed(after, ecip1099Block)
+    seedBefore should not be seedAfter
+
+    val dir = tempDir()
+    val manager = new EthashDAGManager(dir, smallShift)
+    // the cache is epoch 0's: this checks which DAG the manager hands out, not the dataset
+    val first = manager.dagOf(42L, seedBefore, numItems, cache0)
+    (manager.dagOf(42L, seedBefore, numItems, fail("the DAG held was not reused")) should be).theSameInstanceAs(first)
+    val second = manager.dagOf(42L, seedAfter, numItems, cache0)
+    second should not be theSameInstanceAs(first)
+    second.path shouldBe dir.resolve(EthashDagFile.fileName(seedAfter))
+    Files.list(dir).iterator.asScala.map(_.getFileName.toString).toList shouldBe List(EthashDagFile.fileName(seedAfter))
+  }
+
   it should "build the DAG within a heap far smaller than the DAG" taggedAs (UnitTest, SlowTest) in {
     // A child JVM capped at 32 MiB generates a 128 MiB DAG, maps it and checks samples. The control holds the same DAG
     // on the heap, as the manager did before B-413, and must run out of memory under the same cap.
