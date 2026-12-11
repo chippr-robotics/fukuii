@@ -1683,11 +1683,12 @@ trait EngineApiBuilder extends Logger:
 
 trait GraphQLServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StorageBuilder & EthBlocksServiceBuilder &
-    EthTxServiceBuilder & EthInfoServiceBuilder & EthUserServiceBuilder & EthFilterServiceBuilder &
-    ActorSystemBuilder =>
+    EthTxServiceBuilder & EthInfoServiceBuilder & EthUserServiceBuilder & EthFilterServiceBuilder & ActorSystemBuilder &
+    InstanceConfigProvider =>
 
+  // B-796: this instance's network.rpc.graphql, not the process's
   private lazy val graphQLConfig: com.chipprbots.ethereum.utils.GraphQLConfig =
-    com.chipprbots.ethereum.utils.GraphQLConfig(com.chipprbots.ethereum.utils.Config.config)
+    com.chipprbots.ethereum.utils.GraphQLConfig(instanceConfig.config)
 
   lazy val maybeGraphQLService: Option[com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService] =
     if !graphQLConfig.enabled then None
@@ -2022,10 +2023,10 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
     // subscribed now, with the port, not at the first count
     val added = maintainedPeerIds
     val snapConfig = scala.util
-      .Try(SNAPSyncConfig.fromConfig(com.chipprbots.ethereum.utils.Config.config.getConfig("sync")))
+      .Try(SNAPSyncConfig.fromConfig(instanceConfig.config.getConfig("sync")))
       .getOrElse(SNAPSyncConfig())
     val staticNodes = scala.util
-      .Try(com.chipprbots.ethereum.utils.Config.config.getString("datadir"))
+      .Try(instanceConfig.config.getString("datadir"))
       .toOption
       .toSeq
       .flatMap(com.chipprbots.ethereum.network.StaticNodesLoader.load(_))
@@ -2081,6 +2082,10 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
               .left
               .map(_.message),
           txPoolHead = txPoolHead,
+          // B-796: SNAP's settings and the background audit's switch from this instance's configuration
+          backgroundAuditEnabled =
+            com.chipprbots.ethereum.blockchain.sync.BackgroundAudit.enabledIn(instanceConfig.config.getConfig("sync")),
+          nodeConfig = instanceConfig.config,
           historyStores = Some(
             com.chipprbots.ethereum.db.storage.history.HistoryStores(storagesInstance.storages)
           ),

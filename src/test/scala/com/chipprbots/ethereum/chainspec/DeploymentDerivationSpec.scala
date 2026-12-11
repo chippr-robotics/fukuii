@@ -32,6 +32,12 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
       .fold(e => fail(e.toList.map(_.render).mkString("\n")), identity)
       .toBlockchainsConfig("hive")
 
+  /** `key` with one permitted miner, as a permissioned network's entry lists them. */
+  private def withAllowedMiners(key: String): BlockchainsConfig =
+    val c = chains(key)
+    val one = org.apache.pekko.util.ByteString(Array.fill[Byte](64)(1))
+    c.copy(blockchains = c.blockchains.updatedWith(key)(_.map(_.copy(allowedMinersPublicKeys = Set(one)))))
+
   private def profile(hocon: String): TypesafeConfig = ConfigFactory.parseString(hocon)
 
   private val Silent = profile("")
@@ -138,10 +144,26 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     ConsensusTest
   ) in {
-    Seq("restricted-pow", "mocked").foreach { p =>
+    Seq("pow", "mocked").foreach { p =>
       withClue(s"$p: ")(errorNames(profile(s"""mining.protocol = "$p""""), chains("mordor")) shouldBe empty)
     }
+    errorNames(profile("""mining.protocol = "restricted-pow""""), withAllowedMiners("mordor")) shouldBe empty
     errorNames(profile("""mining.protocol = "engine-api""""), chains("etc")) shouldBe List("ProfileConsensusMismatch")
+  }
+
+  it should "refuse restricted-pow on a chain that lists no allowed-miners (B-795), naming where it was set" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val fukuii =
+      ConfigFactory.parseString("""mining.protocol = "restricted-pow"""", originNamed("conf/permissioned.conf"))
+    val errors = DeploymentDerivation.errors(fukuii, chains("mordor"), offline = false)
+    errors.map(_.name) shouldBe List("RestrictedPowWithoutAllowedMiners")
+    errors.head.render should include("conf/permissioned.conf")
+    // one error, not two, where the consensus refuses the protocol already
+    errorNames(profile("""mining.protocol = "restricted-pow""""), chains("hive")) shouldBe List(
+      "ProfileConsensusMismatch"
+    )
   }
 
   it should "accept mocked and pow on an engine-api chain that has not merged (Hive's pre-merge runs)" taggedAs (

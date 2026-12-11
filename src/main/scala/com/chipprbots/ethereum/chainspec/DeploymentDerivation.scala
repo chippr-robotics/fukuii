@@ -64,7 +64,8 @@ object DeploymentDerivation extends Logger:
     if withProtocol.hasPath(SnapSyncKey) then withProtocol
     else withProtocol.withValue(SnapSyncKey, ConfigValueFactory.fromAnyRef(java.lang.Boolean.valueOf(snapSync), origin))
 
-  /** Where the profile contradicts the chain.
+  /** Where the profile contradicts the chain: a protocol the consensus does not accept, `restricted-pow` on a chain
+    * that lists no `allowed-miners` (B-795), or a merged `engine-api` chain with the Engine API off.
     *
     * @param offline
     *   a tool that opens the database with the node stopped (`export`, `import`, `checkpoint`): it needs no consensus
@@ -90,4 +91,10 @@ object DeploymentDerivation extends Logger:
         val engineApiError = Option.when(consensus == ConsensusType.EngineApi && merged && !offline && !engineApiOn)(
           ChainSpecError.EngineApiNotConfigured(chain)
         )
-        protocolError.toList ++ engineApiError.toList
+        val restrictedError = Option
+          .when(fukuii.hasPath(ProtocolKey))(fukuii.getValue(ProtocolKey))
+          .filter(v => String.valueOf(v.unwrapped()) == Protocol.RestrictedPoW.name)
+          .filter(_ => accepted.contains(Protocol.RestrictedPoW.name))
+          .filterNot(_ => chains.blockchains.get(chain).exists(_.allowedMinersPublicKeys.nonEmpty))
+          .map(v => ChainSpecError.RestrictedPowWithoutAllowedMiners(chain, v.origin().description()))
+        protocolError.toList ++ restrictedError.toList ++ engineApiError.toList
