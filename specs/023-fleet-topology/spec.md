@@ -424,6 +424,8 @@ for `vault` and the user to accept or reject. 025 and 026 cite the ones they dep
    adapter. Removes node egress to an analytics database and avoids two writers for one schema (025 DC-7).
 4. **T-010 close-fence: schedule early.** Merge-able on RocksDB, independent of the engine choice; removes the `dbLock`
    read stall that limits concurrent reads today (018 research §16). Followers and `sim` need it.
+   *Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by
+   a static openLock. Within one database a write still blocks its reads.
 5. **Pruning must support an archive mode.** 018's pruning decisions (its OQ-3, OQ-5) must leave a mode that retains
    every changeset, so the `archive` role (026 FR-005) does not need a second storage layout (026 GT-2).
 6. **FR-018: drop `multi-instance.conf` from the runbook list.** Retired by 023 FR-006.
