@@ -15,13 +15,13 @@ stratum cannot run on that chain.
 | `pool_status` | `[]` | `{ enabled, listeners: [{addr, tls, dialects}], sessions, workers, sharesPerMin, draining, currentJob: {jobId, height, clean, issuedAt}, soloCoinbases: {used, max}, outbox: {state, oldestSeq, nextSeq, healthy, dropped} }` |
 | `pool_workers` | `[{ login?, limit?, offset? }]` | `[{ login, worker, sessions, accepted, stale, invalid, lastShareAt, shareDifficulty, hashrateEstimate }]` |
 | `pool_foundBlocks` | `[{ fromHeight?, limit? }]` | `[{ blockHash, height, login, worker, status, depth, foundAt }]` |
-| `pool_bans` | `[]` | `[{ key ("ip:<addr>"\|"login:<addr>"), reason, until }]` |
+| `pool_bans` | `[{ limit?, offset? }]` (`[]`: the defaults; params additive, B-832) | `[{ key ("ip:<addr>"\|"login:<addr>"), reason, until }]` |
 | `pool_events` | see `events-v1.md` | |
 | `pool_subscribe` / `pool_unsubscribe` | WebSocket only, see `events-v1.md` | subscription id / bool |
 
 Seqs, `shareDifficulty` and `hashrateEstimate` are decimal strings; `lastShareAt`, `foundAt`, `until` and `issuedAt` are
 epoch milliseconds; `currentJob` is `null` before the first job. `pool_foundBlocks`' `status` is `pending` until the
-first checkpoint judges the block, then `canonical`, `uncle` or `orphaned`. `limit` defaults to 100 and is at most 1,000;
+first checkpoint judges the block, then `canonical`, `uncle` or `orphaned`. `limit` defaults to 100 and is at most 1,000 (`pool_workers`, `pool_foundBlocks` and, since B-832, `pool_bans`; `offset` is at least 0, a pagination for `pool_workers` and `pool_bans`, which pages after sorting the bans soonest `until` first: an earlier caller that sent `[]` now gets the first 100 bans, not the whole table);
 a param of the wrong shape is `-32602`, its message naming the param. `login` takes `0x` and 40 hex digits.
 `outbox` is `null` where `stratum.events.enabled = false`; `{ state: "starting" }` before the node opened the store,
 `{ state: "stopping" }` once it let it go, and the full block in between, with `state: "open"`, or `state: "failed"`

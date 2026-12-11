@@ -104,8 +104,16 @@ object PoolJsonMethodsImplicits extends JsonMethodsImplicits:
 
       def encodeJson(t: PoolFoundBlocksResponse): JValue = JArray(t.blocks.toList.map(foundBlock))
 
-  given pool_bans: (NoParamsMethodDecoder[PoolBansRequest] & JsonEncoder[PoolBansResponse]) =
-    new NoParamsMethodDecoder(PoolBansRequest()) with JsonEncoder[PoolBansResponse]:
+  given pool_bans: (JsonMethodDecoder[PoolBansRequest] & JsonEncoder[PoolBansResponse]) =
+    new JsonMethodDecoder[PoolBansRequest] with JsonEncoder[PoolBansResponse]:
+      def decodeJson(params: Option[JArray]): Either[JsonRpcError, PoolBansRequest] =
+        options(params, "pool_bans").flatMap { o =>
+          for
+            limit <- count(o, "limit", DefaultLimit, 1, MaxLimit)
+            offset <- count(o, "offset", 0, 0, Int.MaxValue)
+          yield PoolBansRequest(limit, offset)
+        }
+
       def encodeJson(t: PoolBansResponse): JValue =
         JArray(t.bans.toList.map { b =>
           JObject("key" -> JString(b.key.toString), "reason" -> JString(b.reason), "until" -> JLong(b.until))
