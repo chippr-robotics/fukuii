@@ -9138,8 +9138,8 @@ by role r", with <code>data: {role, method}</code>), before the namespace check:
 transaction submission, mining and the stratum pool, <code>engine_*</code> and <code>testing_*</code> are <code>ingest</code>'s; traces are <code>archive</code>'s
 (and <code>sim</code>'s); a follower serves blocks, receipts, logs and state. The full table is spec 023's
 <code>contracts/role-matrix.md</code>.</p>
-<p>In this release a <code>replica</code> or <code>archive</code> process serves its store as it is: nothing moves its head until spec 026's
-apply loop lands, and it says so at start. <code>sim</code> is refused at start: it waits for spec 018 Track R.</p>
+<p>In this release only <code>ingest</code> starts: <code>replica</code> and <code>archive</code> are refused at start until they follow the chain (spec
+026), and <code>sim</code> until spec 018 Track R lands. The table is what each role binds once it does.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-60-1"><a id="__codelineno-60-1" name="__codelineno-60-1" href="#__codelineno-60-1"></a>./bin/fukuii<span class="w"> </span>mordor<span class="w">                          </span><span class="c1"># ingest</span>
 </span><span id="__span-60-2"><a id="__codelineno-60-2" name="__codelineno-60-2" href="#__codelineno-60-2"></a>./bin/fukuii<span class="w"> </span>--chain<span class="w"> </span>mordor<span class="w"> </span>--role<span class="w"> </span>ingest<span class="w">    </span><span class="c1"># the same launch</span>
 </span></code></pre></div>

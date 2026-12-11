@@ -7606,8 +7606,8 @@ and uses only <code>static-nodes.json</code> unless your config sets <code>use-b
 <p><strong>Chain and role</strong> (spec 023): one process serves one chain in one role. <code>--chain &lt;network&gt;</code> (or <code>--chain=&lt;network&gt;</code>)
 is the positional network as a flag: <code>./bin/fukuii mordor</code> and <code>./bin/fukuii --chain mordor</code> are the same launch, and
 giving both with different chains is refused. <code>--role &lt;role&gt;</code> sets <code>fukuii.role</code>: <code>ingest</code> (the default: sync, import
-and serve RPC), <code>replica</code> or <code>archive</code> (serve a store; no P2P, discovery, Engine API, sync or mining), or, in a later
-release, <code>sim</code>. A datadir records the role it was first started with (<code>fleet.role</code>, beside the chain record), and a
+and serve RPC) or, in later releases, <code>replica</code>, <code>archive</code> (serve a store; no P2P, discovery, Engine API, sync or
+mining) and <code>sim</code>; this release refuses them at start. A datadir records the role it was first started with (<code>fleet.role</code>, beside the chain record), and a
 process of another role refuses to open it. A miner or stratum server on a role other than <code>ingest</code> is refused at start,
 and a configured Engine API is off there. A bad <code>--chain</code> or <code>--role</code> exits 2 before any configuration is read. The
 roles are in <a href="../operating-modes/#roles">Operating Modes</a>.</p>
