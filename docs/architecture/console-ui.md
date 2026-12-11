@@ -81,13 +81,14 @@ ones that matter more; the header, the alert row and the footer always stay.
 
 ### Views
 
-Nine views, chosen with `1` to `9`, with `[` and `]`, or by name at the `:` prompt. From 100 columns and 32 rows a
+Nine views, chosen with `1` to `9`, and on ETC and Mordor a tenth, Mining, with `0`, with `[` and `]`, or by name at the `:` prompt. From 100 columns and 32 rows a
 sidebar down the left lists them and marks the one on screen. Its top corner carries the icon of the chain family the
 node is on, Ethereum Classic's mark or Ethereum's, with the network's name, `PoW` or `PoS`, the chain id and `main
 network` or `test network` in words under it; its last row names the graphics mode.
 
 | Key | View | What it shows |
 |-----|------|---------------|
+| `0` | Mining | ETC and Mordor only: on an Ethereum-family chain the key is unbound and the view is not in the sidebar. The node's **stratum** server, where `fukuii.mining.stratum.enabled` is true: the **listeners** (address, TLS or plaintext, dialects, connections against the limit); the current **job** (height, age, clean flag, head-to-notify latency, template build time, solo coinbases used and the cap); the **shares** of the last ten minutes by outcome and the pool hashrate; **verification** (mode, threads, queue against its capacity, verify time); the **workers**, top by hashrate (`Up`/`Down` select, `Enter` opens the worker's sessions, share chart and found blocks); the **found blocks**, newest first, with their status; **abuse** (bans by kind, the last actions); and the **event outbox**. Panels appear by tier: S the listeners, job, shares and five workers; M adds verification, twelve workers, found blocks and abuse; L adds the outbox and every worker that fits. See [Mining view (stratum)](#mining-view-stratum) |
 | `1` | Overview | Peers and blocks, the txpool, endpoints, disk and heap (GC and discovery at L), the sync (SNAP's five worm rows or the Blocks worm, with ETA), the consensus layer (ETH) or the mining (ETC), the forks, the node's settings; at L the top 8 peers by score; the Recent strip of the newest log lines |
 | `2` | Chain | While the node is syncing, the sync's panels lead (the worm rows, SNAP's rates and phase timeline, a regular sync's session and lag). Then the **head** (number, hash, age, transactions, gas, size, base fee; the miner and difficulty on ETC, the fee recipient and slot on ETH) and the rate blocks arrive at; the chain's identity (chain id, network id, genesis hash, fork id) and its forks; the **fees** (base fee and tips, or gas prices on a chain with no base fee); the **reorgs** since the TUI started; and the **Block Observatory**: the newest blocks the node has seen, the gas each used as a chart and as a table. `Up`/`Down` select a block, `Enter` opens it |
 | `3` | Peers | From 100×32 the **peer radar**: this node at the centre and a blip a peer, nearer the centre the faster it answers (rings under 100, 500 and 2,000 ms, then slower, then not measured yet), at an angle fixed by its node id, coloured by its score, shaped by its direction, bold for a second after it answers. No line joins two peers and there is no map: the node knows neither. Then each handshaked peer, highest score first: id, direction, client, best block, age; from M the address and the score, at L the score's trend. `Up`/`Down` select a peer, `Enter` opens its details (with its latency, answers and timeouts, protocol violations), `Esc` returns, `/` filters by id, address or client |
@@ -265,6 +266,33 @@ has nothing of Olympia, a treasury or a base fee: Olympia is deferred on every c
 New series, read by the panel and exported on `/metrics` beside the ones that were there: `app_engine_newpayload_accepted_total`,
 `app_engine_auth_failures_total` (counters since B-200, as are the other Engine API counts), and `app_pow_dag_epoch` (`-1` before the first build), `app_pow_dag_phase` (0 not yet known,
 1 loading, 2 generating), `app_pow_dag_progress` and `app_pow_dag_loaded`. None of them has a tag.
+
+### Mining view (stratum)
+
+Key `0`, ETC and Mordor only; its design is `specs/031-mining-pool-service/contracts/observability.md` and the operator's
+side is the [Stratum runbook](../runbooks/stratum.md). Each panel is read in-process, as the other views are, and the same metrics feed the Grafana dashboard
+`fukuii-stratum`.
+
+| Panel | Contents | Tier |
+|---|---|---|
+| Listeners | Each listener: address, TLS or plaintext (and the `allow-plaintext-public` warning), dialects, connections against the limit | S |
+| Job | Current job height, age, clean flag; head-to-notify p50 and p99 over 10 minutes; template build p99 by kind; solo coinbases used and the cap | S |
+| Shares | The last 10 minutes: accepted, stale, duplicate, low-difficulty, invalid, malformed and busy a minute as a chart, and the pool hashrate from the sum of accepted difficulty | S |
+| Verification | Mode, threads, queue depth against its capacity, p99 verify time | M |
+| Workers | Top workers by hashrate estimate: login (shortened), worker, sessions, hashrate, accepted, stale and invalid, difficulty, last share age. `Up`/`Down` select, `Enter` opens the worker detail | S (5 rows), M (12), L (all that fit) |
+| Found blocks | Newest first: height, hash (short), finder, status, depth. `Enter` opens it in the explorer | M |
+| Abuse | Bans by kind with expiry, the last abuse actions | M |
+| Event outbox | Next and oldest seq, retention used, commit p99, subscribers, gaps refused | L |
+
+The **worker detail** overlay shows the worker's sessions (dialect, remote address, connected for, difficulty), its
+share chart for the last 10 minutes and its found blocks. The Overview's mining panel gains one stratum row: sessions,
+pool hashrate, shares a minute, stale share and the last found block. The view has a golden frame at each tier in both
+glyph sets.
+
+The alerts are listed in `contracts/observability.md`: a listener not bound while stratum is enabled, head-to-notify
+p99 above `stratum-job-latency-warn` (1 s), stale plus invalid above `stratum-bad-share-warn` (10 %, with at least 100
+shares in ten minutes), any busy refusal in the last minute, a found block that turned orphaned, and an event
+subscriber dropped as lagging or a gap read.
 
 ### Log tail and Recent strips
 
