@@ -13,7 +13,6 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
-import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 import org.slf4j.LoggerFactory
@@ -54,7 +53,9 @@ final case class OutboxPage(events: Vector[StoredEvent], nextSeq: Long, oldestSe
   *   how often retention is applied; it is applied at once where the events held pass `retentionCount` × 1.1
   * @param maxPending
   *   events appended and not yet committed past which a share or session event is refused ([[OutboxError.Full]]); a
-  *   `block.*` event is never refused
+  *   `block.*` event is never refused; the refused ones are told by an `events.dropped`
+  * @param minKept
+  *   the most recent events never pruned, up to `retentionCount`: a clock jump cannot empty the log
   */
 final case class OutboxSettings(
     retentionCount: Long,
@@ -64,7 +65,8 @@ final case class OutboxSettings(
     pruneEvery: FiniteDuration = 60.seconds,
     maxPending: Int = 100000,
     retryBackoff: FiniteDuration = 100.millis,
-    maxRetryBackoff: FiniteDuration = 5.seconds
+    maxRetryBackoff: FiniteDuration = 5.seconds,
+    minKept: Int = 1000
 )
 
 /** The clock of the outbox: `millis` stamps an event's `ts` and judges its age; `nanos` times the group commit. */
@@ -135,16 +137,29 @@ final class EventOutbox private (
   private val oldest = new AtomicLong(startOldest)
 
   private val inbox = new LinkedBlockingQueue[Item]()
-  // events appended, not yet committed, that may be refused at the bound (not block.*)
+  // events appended, not yet committed, that may be refused at the bound (share and session events)
   private val pendingRefusable = new AtomicInteger(0)
   // the writer's own: appended items in order, not yet committed
   private val pending = mutable.ArrayBuffer.empty[Item]
   private var retryAt: Long = Long.MinValue
   private var backoff: FiniteDuration = settings.retryBackoff
   private var nextPruneAt: Long = clock.nanos() + settings.pruneEvery.toNanos
+  // the count-triggered prune waits for this after a prune that failed, so one that keeps failing logs once a pruneEvery
+  private var countPruneNotBefore: Long = Long.MinValue
 
+  // share and session events refused at max-pending since the last events.dropped: (count, first ts, last ts)
+  private val dropLock = new Object
+  private var dropCount: Long = 0L
+  private var dropFrom: Long = 0L
+  private var dropTo: Long = 0L
+  private val droppedTotal = new AtomicLong(0L)
+
+  // appends refused from here: set by close, or by the writer's fatal end
   private val closed = new AtomicBoolean(false)
+  private val closing = new AtomicBoolean(false)
+  private val drained = new AtomicBoolean(false)
   private val halted = new AtomicBoolean(false)
+  @volatile private var failure: Option[String] = None
   @volatile private var thread: Option[Thread] = None
 
   /** The seq the next event committed gets: every seq below it is committed (`nextSeq`). */
@@ -155,7 +170,15 @@ final class EventOutbox private (
 
   def isClosed: Boolean = closed.get()
 
-  /** Appends a share or session event, to be group-committed. Never blocks; never throws. */
+  /** False once the writer has stopped on a fatal error: nothing more is committed (`pool_status`' `outbox.healthy`). */
+  def healthy: Boolean = failure.isEmpty
+
+  /** Share and session events refused at `max-pending` since the outbox opened (`pool_status`' `outbox.dropped`). */
+  def dropped: Long = droppedTotal.get()
+
+  /** Appends a share or session event, to be group-committed. Never blocks; never throws. One refused at `max-pending`
+    * is counted, and told to consumers by the next commit's `events.dropped`.
+    */
   def append(body: PoolEventBody): Either[OutboxError, Unit] =
     if body.durable then
       appendDurable(body): Unit
@@ -163,24 +186,55 @@ final class EventOutbox private (
     else if closed.get() then Left(OutboxError.Closed)
     else if pendingRefusable.incrementAndGet() > settings.maxPending then
       pendingRefusable.decrementAndGet()
-      StratumMetrics.eventDropped()
+      droppedOne(clock.millis())
       Left(OutboxError.Full)
     else
-      inbox.put(Item(body, clock.millis(), clock.nanos(), None, Nil))
-      Right(())
+      val item = new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = true)
+      inbox.put(item)
+      // a close between the check and the put: the writer's last drain has it, or it is taken back here (B-804)
+      if closed.get() && inbox.remove(item) then
+        pendingRefusable.decrementAndGet()
+        Left(OutboxError.Closed)
+      else Right(())
 
   /** Appends a `block.found` or `block.status` with the `f` changes that go with it, committed at once, on its own
-    * fsync; the future completes with its seq once it is committed (or with the reason it never will be).
+    * fsync; the future completes with its seq once it is committed, or with the reason it never will be. It always
+    * completes.
     */
   def appendDurable(body: PoolEventBody, found: Seq[FoundChange] = Nil): Future[Either[OutboxError, Long]] =
     if closed.get() then Future.successful(Left(OutboxError.Closed))
     else
       val done = Promise[Either[OutboxError, Long]]()
-      inbox.put(Item(body, clock.millis(), clock.nanos(), Some(done), found))
-      // a close between the check and the put: the drain commits it, or the close fails it
+      val item = new Item(body, clock.millis(), clock.nanos(), Some(done), found, refusable = false)
+      inbox.put(item)
+      // a close between the check and the put: the writer's last drain commits or fails it, or it is taken back here
+      // and failed (B-804); either way the future completes
+      if closed.get() && inbox.remove(item) then done.trySuccess(Left(OutboxError.Closed))
       done.future
 
-  /** `pool_events`: up to `limit` events from `fromSeq` (inclusive). */
+  private def droppedOne(ts: Long): Unit =
+    dropLock.synchronized {
+      if dropCount == 0L then dropFrom = ts
+      dropCount += 1
+      dropTo = ts
+    }
+    droppedTotal.incrementAndGet()
+    StratumMetrics.eventDropped()
+
+  // the drops since the last events.dropped, as one, reset
+  private def takeDropped(): Option[PoolEventBody.EventsDropped] =
+    dropLock.synchronized {
+      Option.when(dropCount > 0L) {
+        val body = PoolEventBody.EventsDropped(dropCount, dropFrom, dropTo)
+        dropCount = 0L
+        body
+      }
+    }
+
+  /** `pool_events`: up to `limit` events from `fromSeq` (inclusive). Seqs are contiguous: a page that does not start
+    * at `fromSeq`, skips a seq, or is empty below the head is the store's fault ([[OutboxError.Storage]]), never a
+    * silent jump.
+    */
   def read(fromSeq: Long, limit: Int): Either[OutboxError, OutboxPage] =
     if closed.get() then Left(OutboxError.Closed)
     else
@@ -188,6 +242,7 @@ final class EventOutbox private (
       if fromSeq < before then gap(before)
       else
         val head = committedHead.get()
+        val want = (head - fromSeq).min(limit.max(1).toLong).max(0L)
         val scanned =
           if fromSeq >= head then Right(Vector.empty)
           else
@@ -202,8 +257,16 @@ final class EventOutbox private (
           // page that starts later than asked
           val after = oldest.get()
           if fromSeq < after then gap(after)
+          else if events.size.toLong != want || events.iterator.zipWithIndex.exists((e, i) => e.seq != fromSeq + i)
+          then
+            Left(
+              OutboxError.Storage(
+                s"the store's page from seq $fromSeq holds ${events.size} events of $want, " +
+                  s"seqs ${events.headOption.map(_.seq).getOrElse("-")} to ${events.lastOption.map(_.seq).getOrElse("-")}"
+              )
+            )
           else
-            val nextSeq = if events.size >= limit && events.nonEmpty then events.last.seq + 1 else fromSeq.max(head)
+            val nextSeq = if events.nonEmpty then events.last.seq + 1 else fromSeq.max(head)
             Right(OutboxPage(events, nextSeq, after))
         }
 
@@ -215,6 +278,10 @@ final class EventOutbox private (
     subscription.start(committedHead.get())
     StratumMetrics.eventSubscribers(publisher.count)
     subscription
+
+  private[events] def resubscribe(subscription: Subscription): Unit =
+    publisher.add(subscription.listener)
+    StratumMetrics.eventSubscribers(publisher.count)
 
   private[events] def unsubscribe(subscription: Subscription): Unit =
     publisher.remove(subscription.listener)
@@ -239,6 +306,7 @@ final class EventOutbox private (
     thread = Some(t)
     t.start()
 
+  // the writer's loop; at the close it does the last drain itself, so no other thread touches its state (vault H2)
   private def runWriter(): Unit =
     try
       while !closed.get() && !halted.get() do
@@ -249,36 +317,71 @@ final class EventOutbox private (
           case Some(first)              => first.atNanos + settings.groupWindow.toNanos
           case None                     => nextPruneAt.min(now + IdleWait.toNanos)
         val item = inbox.poll((until - now).max(0L), TimeUnit.NANOSECONDS)
-        if item != null then pending += item
+        if item != null && (item ne Wake) then pending += item
+      if !halted.get() then finalDrain()
     catch
       case _: InterruptedException => ()
-      case fatal: Throwable =>
-        log.error("The stratum event writer stopped", fatal)
-        throw fatal
+      case fatal: Throwable        => died(fatal)
+
+  /** The writer stopped on `fatal` (vault M1): appends are refused from here, and every future waiting on a commit, and
+    * every stream, is told the outbox is closed. The store stays open for [[close]] to close.
+    */
+  private def died(fatal: Throwable): Unit =
+    closed.set(true)
+    failure = Some(s"${fatal.getClass.getSimpleName}: ${fatal.getMessage}")
+    try
+      log.error("The stratum event writer stopped: no more events are committed until the node restarts", fatal)
+      failAll(pending, OutboxError.Closed)
+      pending.clear()
+      failInbox()
+      publisher.closeAll()
+      StratumMetrics.eventSubscribers(0)
+    catch case _: Throwable => ()
+    fatal match
+      case NonFatal(_) => ()
+      case _           => throw fatal
 
   /** One turn of the writer: takes what was appended, commits each batch that is due, and prunes where due. The
     * writer's thread runs it; a test calls it with its own clock instead.
     */
   private[events] def pump(): Unit =
-    inbox.drainTo(pending.asJava)
+    drainInbox()
+    takeDropped().foreach(body => pending += new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = false))
     var progress = true
     while progress && pending.nonEmpty do
       val now = clock.nanos()
       val take = pending.size.min(settings.maxBatch)
       val due = pending.size >= settings.maxBatch ||
-        pending.iterator.take(take).exists(_.durable.isDefined) ||
+        pending.iterator.take(take).exists(_.body.durable) ||
         now - pending.head.atNanos >= settings.groupWindow.toNanos
       progress = due && now >= retryAt && commit(pending.take(take).toVector)
       if progress then pending.remove(0, take)
     val now = clock.nanos()
     if pending.isEmpty || retryAt <= now then
-      if now >= nextPruneAt || (committedHead.get() - oldest
-          .get()) > settings.retentionCount + settings.retentionCount / 10
-      then
+      val overCount = committedHead.get() - oldest.get() > settings.retentionCount + settings.retentionCount / 10
+      if now >= nextPruneAt || (overCount && now >= countPruneNotBefore) then
         nextPruneAt = now + settings.pruneEvery.toNanos
-        prune()
+        countPruneNotBefore = if prune() then Long.MinValue else now + settings.pruneEvery.toNanos
 
-  // one batch: [next, next + n), m:next and the f changes, in one synced write
+  private def drainInbox(): Unit =
+    val taken = new java.util.ArrayList[Item]()
+    inbox.drainTo(taken)
+    taken.forEach(item => if item ne Wake then pending += item)
+
+  // what is in the inbox, failed: nothing will commit it
+  private def failInbox(): Unit =
+    val left = new java.util.ArrayList[Item]()
+    inbox.drainTo(left)
+    left.forEach { item =>
+      if item ne Wake then
+        item.durable.foreach(_.trySuccess(Left(OutboxError.Closed)))
+        if item.refusable then pendingRefusable.decrementAndGet(): Unit
+    }
+
+  /** One batch: [next, next + n), m:next and the f changes, in one synced write. Only the write is in the try: once it
+    * has returned, the events are committed under these seqs, and nothing after it (the counters, the metrics, the
+    * listeners, the futures) can have them written again under others (vault H1).
+    */
   private def commit(batch: Vector[Item]): Boolean =
     val first = next
     val stored = batch.zipWithIndex.map { (item, i) =>
@@ -298,55 +401,75 @@ final class EventOutbox private (
       )
     )
     val started = clock.nanos()
-    try
-      store.updateSync(updates)
-      next = first + batch.size
-      committedHead.set(next)
-      backoff = settings.retryBackoff
-      retryAt = Long.MinValue
-      StratumMetrics.eventsCommitted(batch.map(_.body.kind), clock.nanos() - started, next, oldest.get())
-      batch.foreach(item => if item.durable.isEmpty then pendingRefusable.decrementAndGet(): Unit)
-      stored.foreach(publisher.publish)
-      batch.iterator.zip(stored.iterator).foreach((item, e) => item.durable.foreach(_.trySuccess(Right(e.seq))))
-      true
-    catch
-      case _: RocksDbDataSourceClosedException =>
+    val write =
+      try
+        store.updateSync(updates)
+        Write.Done
+      catch
+        case _: RocksDbDataSourceClosedException => Write.StoreClosed
+        case NonFatal(e) =>
+          // nothing advanced, nothing published: the same events, with the same seqs, are tried again
+          log.error(
+            s"The stratum event store refused a commit of ${batch.size} events from seq $first; trying again in $backoff",
+            e
+          )
+          Write.Refused
+    write match
+      case Write.Done =>
+        next = first + batch.size
+        committedHead.set(next)
+        backoff = settings.retryBackoff
+        retryAt = Long.MinValue
+        batch.foreach(item => if item.refusable then pendingRefusable.decrementAndGet(): Unit)
+        afterCommit("the metrics") {
+          StratumMetrics.eventsCommitted(batch.map(_.body.kind), clock.nanos() - started, next, oldest.get())
+        }
+        stored.foreach(e => afterCommit(s"the publish of seq ${e.seq}")(publisher.publish(e)))
+        batch.iterator.zip(stored.iterator).foreach((item, e) => item.durable.foreach(_.trySuccess(Right(e.seq))))
+        true
+      case Write.StoreClosed =>
         log.error(s"The stratum event store is closed: ${batch.size} events from seq $first not committed")
         failAll(batch, OutboxError.Closed)
-        batch.foreach(item => if item.durable.isEmpty then pendingRefusable.decrementAndGet(): Unit)
+        batch.foreach(item => if item.refusable then pendingRefusable.decrementAndGet(): Unit)
         true
-      case NonFatal(e) =>
-        // nothing advanced, nothing published: the same events, with the same seqs, are tried again
-        log.error(
-          s"The stratum event store refused a commit of ${batch.size} events from seq $first; trying again in $backoff",
-          e
-        )
-        StratumMetrics.eventCommitFailed()
+      case Write.Refused =>
+        afterCommit("the failure's metric")(StratumMetrics.eventCommitFailed())
         retryAt = clock.nanos() + backoff.toNanos
         backoff = (backoff * 2).min(settings.maxRetryBackoff)
         false
 
+  // a step after the write: its failure is logged, never the batch's
+  private def afterCommit(what: String)(step: => Unit): Unit =
+    try step
+    catch case NonFatal(e) => log.error(s"The stratum event writer: $what failed", e)
+
   private def failAll(batch: Iterable[Item], error: OutboxError): Unit =
     batch.foreach(_.durable.foreach(_.trySuccess(Left(error))))
 
-  // retention: m:oldest first (synced), then one deleteRange below it
-  private def prune(): Unit =
+  /** Retention: m:oldest first (synced), then one deleteRange below it. The last `min(retentionCount, minKept)` events
+    * are always kept, so a clock that jumps forward never empties the log (vault L1). False where it failed.
+    */
+  private def prune(): Boolean =
     val head = committedHead.get()
     val from = oldest.get()
     // the age scan reads the store too: a failure there is logged like the prune's, never the writer's end
     try
+      val floor = (head - settings.retentionCount.min(settings.minKept.toLong)).max(from)
       val byCount = (head - settings.retentionCount).max(from)
       val byAge = firstYoungerThan(clock.millis() - settings.retentionAge.toMillis, byCount, head)
-      val newOldest = byCount.max(byAge)
+      val newOldest = byCount.max(byAge).min(floor).max(from)
       if newOldest > from then
         store.updateSync(Seq(DataSourceUpdateOptimized(Meta, Nil, Seq(MetaOldest -> longBytes(newOldest)))))
         oldest.set(newOldest)
         store.deleteRange(Events, seqKey(from), seqKey(newOldest))
         StratumMetrics.eventsRange(head, newOldest)
         log.debug(s"Stratum events below seq $newOldest pruned (were from $from)")
+      true
     catch
-      case _: RocksDbDataSourceClosedException => ()
-      case NonFatal(e)                         => log.error("The stratum event store could not prune its retention", e)
+      case _: RocksDbDataSourceClosedException => false
+      case NonFatal(e) =>
+        log.error("The stratum event store could not prune its retention", e)
+        false
 
   // the first seq in [from, head) whose ts is at or after cutoff; head where every one is older. At most PruneScanPages
   // pages a turn: the rest is pruned at the next turn
@@ -364,47 +487,68 @@ final class EventOutbox private (
           case None         => cursor = ByteBuffer.wrap(page.last._1).getLong + 1
     found.getOrElse(cursor)
 
-  /** Drains the writer (a last synced commit of every event appended), then closes the store. Once: a second call does
-    * nothing. Never throws.
-    */
-  def close(): Unit =
-    if closed.compareAndSet(false, true) then
-      thread.foreach { t =>
-        t.interrupt()
-        t.join(CloseWait.toMillis)
-      }
-      if !halted.get() then
-        try
-          inbox.drainTo(pending.asJava)
-          while pending.nonEmpty do
-            val take = pending.size.min(settings.maxBatch)
-            if commit(pending.take(take).toVector) then pending.remove(0, take)
-            else
-              // the last commit failed: what it held is lost, said loudly
-              log.error(s"${pending.size} stratum events were not committed at the close")
-              failAll(pending, OutboxError.Closed)
-              pending.clear()
-        catch case NonFatal(e) => log.error("The stratum event writer could not drain at the close", e)
+  // the last drain, on the writer's thread (or the caller's where there is no writer): every event appended is
+  // committed, in batches; then the futures left are failed, the streams ended and the store closed. Once.
+  private def finalDrain(): Unit =
+    if drained.compareAndSet(false, true) then
+      try
+        drainInbox()
+        takeDropped().foreach(body =>
+          pending += new Item(body, clock.millis(), clock.nanos(), None, Nil, refusable = false)
+        )
+        while pending.nonEmpty do
+          val take = pending.size.min(settings.maxBatch)
+          if commit(pending.take(take).toVector) then pending.remove(0, take)
+          else
+            // the last commit failed: what it held is lost, said loudly
+            log.error(s"${pending.size} stratum events were not committed at the close")
+            failAll(pending, OutboxError.Closed)
+            pending.clear()
+      catch case NonFatal(e) => log.error("The stratum event writer could not drain at the close", e)
       failAll(pending, OutboxError.Closed)
-      val left = new java.util.ArrayList[Item]()
-      inbox.drainTo(left)
-      failAll(left.asScala, OutboxError.Closed)
+      pending.clear()
+      failInbox()
       publisher.closeAll()
       StratumMetrics.eventSubscribers(0)
-      if !halted.get() then
-        try store.close()
-        catch case NonFatal(e) => log.error("The stratum event store did not close cleanly", e)
+      try store.close()
+      catch case NonFatal(e) => log.error("The stratum event store did not close cleanly", e)
+
+  /** Stops the outbox: appends are refused from here, the writer commits what was appended and closes the store, and
+    * this waits for it. Once: a second call does nothing. Never throws. A writer that does not finish in time is
+    * logged at ERROR and left to it: the store is not closed under it, and nothing it holds is touched.
+    */
+  def close(): Unit =
+    if closing.compareAndSet(false, true) then
+      closed.set(true)
+      thread.filter(_.isAlive) match
+        case Some(t) =>
+          inbox.offer(Wake): Unit
+          t.join(closeWait.toMillis)
+          if t.isAlive then
+            log.error(
+              s"The stratum event writer did not finish its last drain in $closeWait: the store is left open and the " +
+                "events it holds may not be committed"
+            )
+            // the streams end: nothing more reaches them from a writer that is stuck
+            publisher.closeAll()
+        case None =>
+          // no writer (a test pumps), or one that died: the drain and the store's close are done here
+          if !halted.get() then finalDrain()
+
+  // how long close waits for the writer's last drain
+  private[events] var closeWait: FiniteDuration = CloseWait
 
   /** A test's crash: the writer stops where it is, nothing is drained, and the store is left open (as a killed process
     * leaves it).
     */
   private[events] def halt(): Unit =
     halted.set(true)
+    closing.set(true)
+    closed.set(true)
     thread.foreach { t =>
       t.interrupt()
       t.join(CloseWait.toMillis)
     }
-    closed.set(true)
 
 object EventOutbox:
 
@@ -456,13 +600,21 @@ object EventOutbox:
     case Put(key: Array[Byte], value: Array[Byte])
     case Remove(key: Array[Byte])
 
-  final private case class Item(
-      body: PoolEventBody,
-      ts: Long,
-      atNanos: Long,
-      durable: Option[Promise[Either[OutboxError, Long]]],
-      found: Seq[FoundChange]
+  // identity equality: an appender takes back its own item, never an equal one (B-804)
+  final private class Item(
+      val body: PoolEventBody,
+      val ts: Long,
+      val atNanos: Long,
+      val durable: Option[Promise[Either[OutboxError, Long]]],
+      val found: Seq[FoundChange],
+      val refusable: Boolean
   )
+
+  private enum Write:
+    case Done, StoreClosed, Refused
+
+  // wakes the writer for the close
+  private val Wake: Item = new Item(PoolEventBody.EventsDropped(0L, 0L, 0L), 0L, 0L, None, Nil, refusable = false)
 
   def seqKey(seq: Long): Array[Byte] = longBytes(seq)
 
@@ -524,7 +676,8 @@ object EventOutbox:
         else if !text(MetaNodeId).contains(nodeId) then
           Left(
             s"the stratum event store belongs to node ${text(MetaNodeId).getOrElse("(none)")}, not this node " +
-              s"($nodeId): a consumer would read two nodes' events under one id"
+              s"($nodeId): a consumer would read two nodes' events under one id. Move <datadir>/pool-events aside to " +
+              "start a new store"
           )
         else if !text(MetaChainId).contains(chainId.toString) then
           Left(s"the stratum event store is chain ${text(MetaChainId).getOrElse("(none)")}'s, not chain $chainId's")
@@ -557,6 +710,9 @@ object EventOutbox:
 final class Subscription private[events] (outbox: EventOutbox, fromSeq: Option[Long], bufferSize: Int):
   private val buffer = new java.util.ArrayDeque[StoredEvent]()
   private var overflowed = false
+  // the buffer overflowed while the reader was still catching up: it reads the store again from where it is, never
+  // Lagging (conduit M1)
+  private var overflowedCatchingUp = false
   private var ended = false
   // cancelled by its reader: nothing more is delivered, not even what was read ahead
   @volatile private var cancelled = false
@@ -572,6 +728,9 @@ final class Subscription private[events] (outbox: EventOutbox, fromSeq: Option[L
       if !overflowed && !ended then
         if buffer.size >= bufferSize then
           overflowed = true
+          overflowedCatchingUp = replay.nonEmpty || replayFrom < replayEnd
+          // a live reader is given what the buffer holds, then lagging; one catching up reads it from the store again
+          if overflowedCatchingUp then buffer.clear()
           outbox.unsubscribe(Subscription.this)
         else buffer.addLast(event)
         wake()
@@ -601,8 +760,24 @@ final class Subscription private[events] (outbox: EventOutbox, fromSeq: Option[L
     else polled()
 
   private def polled(): Either[OutboxError, Option[StoredEvent]] =
-    val replaying = synchronized(replay.isEmpty && replayFrom < replayEnd)
-    if replaying then
+    val (replaying, recatch) = synchronized {
+      val drainedReplay = replay.isEmpty && replayFrom >= replayEnd
+      (replay.isEmpty && replayFrom < replayEnd, overflowed && overflowedCatchingUp && drainedReplay && !ended)
+    }
+    if recatch then
+      // fell behind before it was live: listen again, then read the store from what was sent up to the head
+      synchronized {
+        overflowed = false
+        overflowedCatchingUp = false
+      }
+      outbox.resubscribe(this)
+      val head = outbox.nextSeq
+      synchronized {
+        replayFrom = sentUpTo
+        replayEnd = head
+      }
+      poll()
+    else if replaying then
       outbox.read(replayFrom, EventOutbox.ReadPage) match
         case Left(error) =>
           end()

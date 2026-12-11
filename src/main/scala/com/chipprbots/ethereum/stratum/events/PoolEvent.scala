@@ -143,6 +143,12 @@ object PoolEventBody:
     def kind: String = "block.status"
     override def durable: Boolean = true
 
+  /** Share and session events refused at the outbox's `max-pending` (never a `block.*`): `count` of them, made from
+    * `fromTs` to `toTs` (epoch milliseconds). Committed with the next batch, under its own seq.
+    */
+  final case class EventsDropped(count: Long, fromTs: Long, toTs: Long) extends PoolEventBody:
+    def kind: String = "events.dropped"
+
 /** One mining event as served (`contracts/events-v1.md` § Envelope). `(nodeId, seq)` is its idempotency key.
   *
   * @param nodeId
@@ -239,6 +245,8 @@ object PoolEventCodec:
           "depth" -> Some(JLong(depth)),
           "includedIn" -> includedIn.map(h => JString(hexOf(h)))
         )
+      case EventsDropped(count, fromTs, toTs) =>
+        fields("count" -> Some(JLong(count)), "fromTs" -> Some(JLong(fromTs)), "toTs" -> Some(JLong(toTs)))
 
   /** Reads an envelope this codec rendered (a consumer's view: the R2 rewards service and the tests). Left: what is
     * wrong with it.
@@ -269,6 +277,12 @@ object PoolEventCodec:
           worker <- stringOf(o, "worker")
           mode <- stringOf(o, "mode").flatMap(m => SessionMode.values.find(_.label == m).toRight("mode"))
         yield SessionOpened(sessionId, dialect, login, worker, mode, optString(o, "remoteAddr"))
+      case "events.dropped" =>
+        for
+          count <- intOf(o, "count")
+          fromTs <- intOf(o, "fromTs")
+          toTs <- intOf(o, "toTs")
+        yield EventsDropped(count.toLong, fromTs.toLong, toTs.toLong)
       case "session.closed" =>
         for
           sessionId <- stringOf(o, "sessionId")

@@ -63,6 +63,18 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     override def deleteRange(namespace: Namespace, from: Array[Byte], to: Array[Byte]): Unit =
       if failDeletes.get() then throw new RuntimeException("injected delete failure")
       super.deleteRange(namespace, from, to)
+    // the event scans (reads and the prune's age scan), failing while told to; the open's own scan is not counted
+    val failScans = new AtomicBoolean(false)
+    val scans = new AtomicLong(0L)
+    override def scanRangeLimit(
+        namespace: Namespace,
+        fromKey: Array[Byte],
+        toKeyExclusive: Array[Byte],
+        limit: Int
+    ): Iterator[(Array[Byte], Array[Byte])] =
+      scans.incrementAndGet()
+      if failScans.get() then throw new RuntimeException("injected scan failure")
+      super.scanRangeLimit(namespace, fromKey, toKeyExclusive, limit)
 
   /** What a listener saw, in order. */
   private class Seen extends PoolEventsPublisher.Listener:
@@ -236,8 +248,15 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     f.outbox.append(opened(9)) shouldBe Left(OutboxError.Full)
     f.outbox.appendDurable(found(1)).isCompleted shouldBe false
     f.outbox.pump()
-    f.outbox.nextSeq shouldBe 5L
+    // the three, the block, and the events.dropped that tells of the one refused (conduit H1)
+    f.outbox.nextSeq shouldBe 6L
+    f.outbox.dropped shouldBe 1L
+    val dropped = PoolEventCodec.decode(f.outbox.read(5L, 1).toOption.get.events.head.json).toOption.get
+    dropped.body shouldBe EventsDropped(1L, f.clock.millis(), f.clock.millis())
     f.outbox.append(opened(9)) shouldBe Right(())
+    // told once: the next commit carries none
+    f.commitAll()
+    f.outbox.nextSeq shouldBe 7L
   }
 
   // ── reads and the replay-to-live switch ─────────────────────────────────────
@@ -337,7 +356,9 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "prune by age on its timer" taggedAs UnitTest in {
-    val f = new Fixture(settings = OutboxSettings(1_000_000L, retentionAge = 1.hour, pruneEvery = 1.minute))
+    val f = new Fixture(settings =
+      OutboxSettings(1_000_000L, retentionAge = 1.hour, pruneEvery = 1.minute, minKept = 5)
+    )
     append(f.outbox, 10)
     f.commitAll()
     f.clock.advance(2.hours)
@@ -436,4 +457,190 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     f.outbox.appendDurable(found(1))
     f.outbox.pump()
     com.chipprbots.ethereum.stratum.StratumMetrics.eventsWrittenCount("block.found") shouldBe before + 1
+  }
+
+  // ── review fixes (vault H1, H2, M1, L1, L4, L5; B-804; conduit H1, M1) ─────────────────────────────
+
+  it should "commit once, and keep committing, where a listener throws after the write (vault H1)" taggedAs UnitTest in {
+    val f = new Fixture()
+    f.publisher.add(new PoolEventsPublisher.Listener:
+      def onEvent(event: StoredEvent): Unit = throw new RuntimeException("injected listener failure")
+      def onClose(): Unit = ()
+    )
+    val done = f.outbox.appendDurable(found(1))
+    f.outbox.pump()
+    Await.result(done, 1.second) shouldBe Right(1L)
+    f.outbox.nextSeq shouldBe 2L
+    append(f.outbox, 2)
+    f.commitAll()
+    f.outbox.pump()
+    // each committed once, under one seq: nothing written again after the listener's failure
+    f.flaky.writes.asScala.toVector.flatMap(_.collect {
+      case DataSourceUpdateOptimized(EventOutbox.Events, _, puts) => puts.map(_._1.toSeq)
+    }.flatten) shouldBe Vector(1L, 2L, 3L).map(EventOutbox.seqKey(_).toSeq)
+    f.seen.seqs shouldBe Vector(1L, 2L, 3L)
+  }
+
+  it should "survive a failing prune scan, and not retry the count-triggered prune every turn (vault L4)" taggedAs UnitTest in {
+    val f = new Fixture(settings = OutboxSettings(retentionCount = 1000L, retentionAge = 7.days))
+    append(f.outbox, 1200)
+    f.flaky.failScans.set(true)
+    f.commitAll()
+    f.outbox.nextSeq shouldBe 1201L
+    f.outbox.oldestSeq shouldBe 1L
+    val scansAfterFailure = f.flaky.scans.get()
+    // over the count, turn after turn: the prune waits pruneEvery before it tries again
+    (1 to 5).foreach { i =>
+      append(f.outbox, 1, from = 5000 + i)
+      f.commitAll()
+    }
+    f.flaky.scans.get() shouldBe scansAfterFailure
+    f.outbox.nextSeq shouldBe 1206L
+    f.flaky.failScans.set(false)
+    f.clock.advance(61.seconds)
+    f.outbox.pump()
+    f.outbox.oldestSeq shouldBe 206L
+  }
+
+  it should "write a found block's f record in the batch of its event, both or neither across a failure" taggedAs UnitTest in {
+    val f = new Fixture()
+    val key = Array[Byte](0, 0, 0, 0, 0, 0, 0, 1, 7)
+    val value = "{\"x\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    f.flaky.failWrites.set(true)
+    val done = f.outbox.appendDurable(found(1), Seq(EventOutbox.FoundChange.Put(key, value)))
+    f.outbox.pump()
+    done.isCompleted shouldBe false
+    f.store.getOptimized(EventOutbox.Found, key) shouldBe None
+    f.store.getOptimized(EventOutbox.Events, EventOutbox.seqKey(1L)) shouldBe None
+    f.flaky.failWrites.set(false)
+    f.clock.advance(1.second)
+    f.outbox.pump()
+    Await.result(done, 1.second) shouldBe Right(1L)
+    f.store.getOptimized(EventOutbox.Found, key).map(_.toSeq) shouldBe Some(value.toSeq)
+    f.store.getOptimized(EventOutbox.Events, EventOutbox.seqKey(1L)) should not be None
+    // and restored at the next open
+    f.outbox.close()
+    f.reopen().foundAtOpen.map((k, v) => (k.toSeq, v.toSeq)) shouldBe Vector((key.toSeq, value.toSeq))
+  }
+
+  it should "drain on the writer's own thread at the close, and leave the store to a writer that is stuck (vault H2)" taggedAs UnitTest in {
+    val release = new java.util.concurrent.CountDownLatch(1)
+    val blocked = new java.util.concurrent.CountDownLatch(1)
+    val closedBy = new java.util.concurrent.atomic.AtomicReference[String]()
+    // armed after the open, whose own meta write must not block
+    val armed = new AtomicBoolean(false)
+    val store = new EphemDataSource(Map()):
+      override def updateSync(updates: Seq[DataUpdate]): Unit =
+        if armed.get() then
+          blocked.countDown()
+          release.await()
+        update(updates)
+      override def close(): Unit = closedBy.set(Thread.currentThread().getName)
+    val outbox = EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days)).toOption.get
+    outbox.closeWait = 200.millis
+    armed.set(true)
+    val first = outbox.appendDurable(found(1))
+    blocked.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    outbox.close()
+    // the writer is stuck in its write: the close gave up waiting, and closed nothing under it
+    closedBy.get() shouldBe null
+    outbox.isClosed shouldBe true
+    outbox.append(opened(1)) shouldBe Left(OutboxError.Closed)
+    release.countDown()
+    // once free, the writer commits what it held, then does the close's drain and closes the store itself
+    Await.result(first, 10.seconds) shouldBe Right(1L)
+    val deadline = System.nanoTime() + 10.seconds.toNanos
+    while closedBy.get() == null && System.nanoTime() < deadline do Thread.onSpinWait()
+    closedBy.get() shouldBe "stratum-events-writer"
+  }
+
+  it should "complete every durable future appended while it closes (B-804)" taggedAs UnitTest in {
+    (1 to 20).foreach { _ =>
+      val outbox = EventOutbox.open(EphemDataSource(), node, chain, OutboxSettings(1_000_000L, 7.days)).toOption.get
+      val futures = new ConcurrentLinkedQueue[scala.concurrent.Future[Either[OutboxError, Long]]]()
+      val go = new java.util.concurrent.CountDownLatch(1)
+      val appenders = (0 until 4).map { i =>
+        val t = new Thread(() =>
+          go.await()
+          (0 until 200).foreach { n =>
+            futures.add(outbox.appendDurable(found(i * 1000 + n)))
+            outbox.append(opened(n)): Unit
+          }
+        )
+        t.start()
+        t
+      }
+      go.countDown()
+      outbox.close()
+      appenders.foreach(_.join())
+      futures.asScala.foreach { future =>
+        Await.result(future, 10.seconds) should (be(Left(OutboxError.Closed)) or matchPattern { case Right(_) => })
+      }
+    }
+  }
+
+  it should "refuse appends and fail what it holds where the writer meets a fatal error, and say it (vault M1)" taggedAs UnitTest in {
+    val fatal = new AtomicBoolean(false)
+    val store = new EphemDataSource(Map()):
+      override def updateSync(updates: Seq[DataUpdate]): Unit =
+        if fatal.get() then throw new LinkageError("injected fatal error")
+        update(updates)
+    val outbox = EventOutbox.open(store, node, chain, OutboxSettings(1_000_000L, 7.days)).toOption.get
+    Await.result(outbox.appendDurable(found(1)), 10.seconds) shouldBe Right(1L)
+    outbox.healthy shouldBe true
+    fatal.set(true)
+    Await.result(outbox.appendDurable(found(2)), 10.seconds) shouldBe Left(OutboxError.Closed)
+    outbox.healthy shouldBe false
+    outbox.isClosed shouldBe true
+    outbox.append(opened(1)) shouldBe Left(OutboxError.Closed)
+    Await.result(outbox.appendDurable(found(3)), 1.second) shouldBe Left(OutboxError.Closed)
+    noException should be thrownBy outbox.close()
+  }
+
+  it should "keep the most recent events where the clock jumps forward past the retention age (vault L1)" taggedAs UnitTest in {
+    val f = new Fixture(settings =
+      OutboxSettings(1_000_000L, retentionAge = 1.hour, pruneEvery = 1.minute, minKept = 5)
+    )
+    append(f.outbox, 10)
+    f.commitAll()
+    f.clock.advance(30.days)
+    f.outbox.pump()
+    f.outbox.oldestSeq shouldBe 6L
+    f.outbox.read(6L, 100).toOption.get.events.map(_.seq) shouldBe (6L to 10L).toVector
+  }
+
+  it should "answer a page that skips a seq, or is empty below the head, as the store's fault (vault L5)" taggedAs UnitTest in {
+    val f = new Fixture()
+    append(f.outbox, 5)
+    f.commitAll()
+    f.store.update(Seq(DataSourceUpdateOptimized(EventOutbox.Events, Seq(EventOutbox.seqKey(3L)), Nil)))
+    f.outbox.read(1L, 10) should matchPattern { case Left(OutboxError.Storage(_)) => }
+    f.outbox.read(3L, 1) should matchPattern { case Left(OutboxError.Storage(_)) => }
+    f.outbox.read(4L, 10).toOption.get.events.map(_.seq) shouldBe Vector(4L, 5L)
+    // a replay that meets the hole ends with the error, never a silent jump
+    val subscription = f.outbox.subscribe(Some(1L), buffer = 10)
+    subscription.poll() should matchPattern { case Left(OutboxError.Storage(_)) => }
+  }
+
+  it should "read the store again, never lagging, where the buffer overflows while it catches up (conduit M1)" taggedAs UnitTest in {
+    val f = new Fixture()
+    append(f.outbox, 10)
+    f.commitAll()
+    val subscription = f.outbox.subscribe(Some(1L), buffer = 2)
+    subscription.poll().map(_.map(_.seq)) shouldBe Right(Some(1L))
+    // five more while it replays: past its buffer of two
+    append(f.outbox, 5, from = 10)
+    f.commitAll()
+    val got = Vector.newBuilder[Long]
+    got += 1L
+    var polled = subscription.poll()
+    while polled.exists(_.nonEmpty) do
+      got += polled.toOption.get.get.seq
+      polled = subscription.poll()
+    polled shouldBe Right(None)
+    got.result() shouldBe (1L to 15L).toVector
+    // and live after it
+    append(f.outbox, 1, from = 20)
+    f.commitAll()
+    subscription.poll().map(_.map(_.seq)) shouldBe Right(Some(16L))
   }
