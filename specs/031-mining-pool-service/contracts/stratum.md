@@ -15,11 +15,11 @@ Errors are returned as `"error": [code, "message", null]` (ES1) or `"error": {"c
 | 21 | Job not found / stale | counted stale |
 | 22 | Duplicate share | counted, abuse score |
 | 23 | Low difficulty share | counted invalid, abuse score |
-| 24 | Unauthorized (method before authorize / bad login / a banned login, S6) | close after 3 |
+| 24 | Unauthorized (method before authorize / bad login / a banned login, S6: message `Login banned`, the operator's reason is logged only) | close after 3 |
 | 25 | Not subscribed | close after 3 |
-| 26 | Busy (verification queue full) | throttle (R-04) |
+| 26 | Busy (verification queue full; a throttled session's submit past its per-minute cap, S6) | throttle (R-04); the throttle's own busy answers do not count toward `busy-limit` |
 | 27 | Solo coinbase limit reached, or `abuse.max-coinbases-per-ip` logins from one address (S6) | refuse authorize (R-03) |
-| -1 | Malformed request | abuse score; close past the limit |
+| -1 | Malformed request; a line past `abuse.max-requests-per-second` on the session (S6, message `Too many requests`, not served) | abuse score; close past the limit |
 
 ## EthProxy dialect
 

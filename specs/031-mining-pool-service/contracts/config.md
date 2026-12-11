@@ -43,7 +43,9 @@ fukuii.mining.stratum {
 
   abuse {                            # R-15; on whenever stratum is (S6)
     invalid-ratio = 0.3
+    stale-ratio = 0.5                # S6: stale share of check-after-shares submits that strikes an address
     check-after-shares = 30
+    max-requests-per-second = 50     # S6: per session; one more line is -1, counted as malformed
     malformed-limit = 5
     invalid-share-limit = 10         # S3: invalid submits in a row that close a session
     busy-limit = 200                 # S6: busy answers that throttle (never strike)
@@ -52,7 +54,7 @@ fukuii.mining.stratum {
     max-coinbases-per-ip = 8         # S6: distinct logins at once from one address; one more is error 27
     window = 10m                     # S6: the counting window; how long a strike or a throttle lasts
     ban-duration = 30m
-    throttle { difficulty-factor = 4, submits-per-minute = 60 }   # S6
+    throttle { difficulty-factor = 4, submits-per-minute = 60 }   # S6; the cap is per session, not per address
     whitelist = []                   # CIDRs, e.g. a farm LAN: never banned automatically, still verified
     max-tracked = 100000             # S6: addresses scored and bans held at once
   }
@@ -71,6 +73,16 @@ fukuii.mining.stratum {
 ```
 
 The `pool` namespace is enabled through the existing `fukuii.network.rpc.{http,ws,ipc}.apis` lists.
+
+**Abuse policy collateral (S6).** The policy scores and bans an IP address, and an IPv6 address by its /64 (connection
+counts too). Every client behind one NAT, or in one /64, shares the throttle and the ban that one of them earns. A TCP
+load balancer in front of the node makes every client one address: no proxy protocol is read, so the policy throttles
+and bans them all together, and whitelisting the balancer turns automatic bans off for all of them. The throttle's
+`submits-per-minute` and `max-requests-per-second` are caps per session, not per address.
+
+**Worker statistics are unauthenticated.** A login is an address anyone may type, and a worker name is the client's, so
+the per-login statistics (`pool_workers`, the opt-in per-login metrics) count whatever any client submits under that
+login. They describe the traffic, not the owner of the address.
 
 ## Rewards service (R2): `conf/rewards.conf`, run as `fukuii rewards`
 
