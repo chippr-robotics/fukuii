@@ -165,8 +165,8 @@ class EthMiningService(
         }
       }.isDefined
       // B-279: the built-in miner's own state, at once, not only "an external miner asked for work recently", which
-      // lagged a start or a stop by minerActiveTimeout.
-      IO.pure(Right(GetMiningResponse(externalActive || (ethash.hasInternalMiner && PoWMiningMetrics.isMinerRunning))))
+      // lagged a start or a stop by minerActiveTimeout. B-583: this node's miner, not a JVM-wide flag.
+      IO.pure(Right(GetMiningResponse(externalActive || (ethash.hasInternalMiner && ethash.isMinerRunning))))
     }(IO.pure(Left(JsonRpcError.MiningIsNotEthash)))
 
   def getWork(req: GetWorkRequest): ServiceResponse[GetWorkResponse] = workFor(req)
@@ -317,7 +317,7 @@ class EthMiningService(
     IO.pure(Right(GetCoinbaseResponse(coinbaseProvider.get())))
 
   def submitHashRate(req: SubmitHashRateRequest): ServiceResponse[SubmitHashRateResponse] =
-    ifEthash(req) { req =>
+    whenEthash(req) { req =>
       reportActive()
       val now = new Date
       removeObsoleteHashrates(now)
@@ -327,7 +327,7 @@ class EthMiningService(
     }
 
   def getHashRate(req: GetHashRateRequest): ServiceResponse[GetHashRateResponse] =
-    ifEthash(req) { _ =>
+    whenEthash(req) { _ =>
       removeObsoleteHashrates(new Date)
       // sum all reported hashRates
       GetHashRateResponse(hashRate.map { case (_, (hr, _)) => hr }.sum)
@@ -377,7 +377,7 @@ class EthMiningService(
     * metric.
     */
   def getMinerStatus(req: GetMinerStatusRequest): ServiceResponse[GetMinerStatusResponse] =
-    ifEthash(req) { _ =>
+    whenEthash(req) { _ =>
       val now = new Date
       val isMining = lastActive.updateAndGet { (e: Option[Date]) =>
         e.filter { time =>
@@ -397,7 +397,7 @@ class EthMiningService(
     }
 
   def setEtherbase(req: SetEtherbaseRequest): ServiceResponse[SetEtherbaseResponse] =
-    ifEthash(req) { request =>
+    whenEthash(req) { request =>
       coinbaseProvider.update(request.address)
       // a node with notify URLs that now has an etherbase begins to push its work: the start of a worker (B-688)
       pendingSource.etherbaseChanged()
@@ -415,7 +415,8 @@ class EthMiningService(
     val now = new Date()
     lastActive.updateAndGet(_ => Some(now))
 
-  private[jsonrpc] def ifEthash[Req, Res](req: Req)(f: Req => Res): ServiceResponse[Res] =
+  // Not named `ifEthash` (B-087): that name shadowed the imported `Mining.ifEthash` extension inside this class.
+  private[jsonrpc] def whenEthash[Req, Res](req: Req)(f: Req => Res): ServiceResponse[Res] =
     mining.ifEthash[ServiceResponse[Res]](_ => IO.pure(Right(f(req))))(
       IO.pure(Left(JsonRpcError.MiningIsNotEthash))
     )

@@ -482,6 +482,29 @@ class EthMiningServiceSpec
     response.unsafeRunSync() shouldEqual Right(StopMinerResponse(true))
     coordinator.expectMessage(PoWMiningCoordinator.StopMining)
 
+  // B-583: eth_mining read the JVM-wide `pow_miner_running` flag, so of two nodes in one JVM (tests), a miner running on
+  // one showed as mining on both
+  it should "answer eth_mining from this node's built-in miner, not another node's in the same JVM (B-583)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val runs = new TestSetup
+    val idle = new TestSetup
+    Seq(runs, idle).foreach { node =>
+      PoWMiningTestAccess.attachCoordinator(
+        node.mining,
+        testKit.createTestProbe[PoWMiningCoordinator.CoordinatorProtocol]().ref
+      )
+    }
+    PoWMiningTestAccess.recordMinerRunning(runs.mining, true)
+    try
+      runs.ethMiningService.getMining(GetMiningRequest()).unsafeRunSync() shouldEqual Right(GetMiningResponse(true))
+      idle.ethMiningService.getMining(GetMiningRequest()).unsafeRunSync() shouldEqual Right(GetMiningResponse(false))
+      PoWMiningTestAccess.recordMinerRunning(runs.mining, false)
+      runs.ethMiningService.getMining(GetMiningRequest()).unsafeRunSync() shouldEqual Right(GetMiningResponse(false))
+    finally PoWMiningTestAccess.recordMinerRunning(runs.mining, false) // leaves the JVM-wide gauge at 0
+  }
+
   // B-688: core-geth's worker.start takes the clock for the template and commits at once; the pending source is told of the
   // start, and of an etherbase that may make the node push its work, and not of a start that was refused
   it should "tell the pending source that the miner was started, and that an etherbase was set (B-688)" taggedAs (

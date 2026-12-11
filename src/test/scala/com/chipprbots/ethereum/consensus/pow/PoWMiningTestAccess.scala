@@ -12,3 +12,8 @@ object PoWMiningTestAccess:
   def attachCoordinator(mining: Mining, ref: ActorRef[CoordinatorProtocol]): Unit = mining match
     case pow: PoWMining => pow.minerCoordinatorRef = Some(ref)
     case other          => throw new IllegalArgumentException(s"not a PoWMining: $other")
+
+  /** Records `running` as `mining`'s coordinator does when it starts or stops mining (B-583). */
+  def recordMinerRunning(mining: Mining, running: Boolean): Unit = mining match
+    case pow: PoWMining => pow.recordMinerRunning(running)
+    case other          => throw new IllegalArgumentException(s"not a PoWMining: $other")

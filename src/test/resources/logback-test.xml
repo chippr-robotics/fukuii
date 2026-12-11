@@ -20,6 +20,10 @@
     <logger name="com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator"
             level="INFO" />
 
+    <!-- PoWMiningCoordinatorSpec (B-428) reads the coordinator's WARN for a failed mining round, with LoggingTestKit:
+         the count of failures in a row and the backoff it chose. Below WARN the event never reaches the test kit. -->
+    <logger name="com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator" level="WARN" />
+
     <root level="ERROR">
         <appender-ref ref="STDOUT" />
     </root>

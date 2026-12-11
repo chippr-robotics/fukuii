@@ -25,7 +25,6 @@ import scala.concurrent.duration.*
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.mining.CoinbaseProvider
 import com.chipprbots.ethereum.consensus.pow.PoWMining
-import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
 import com.chipprbots.ethereum.consensus.pow.WorkNotifier
 import com.chipprbots.ethereum.consensus.pow.blocks.TimestampedBlockGenerator
 import com.chipprbots.ethereum.consensus.pow.miners.SettledHeadBuild
@@ -194,7 +193,7 @@ final class PoWPendingSource(
 
   // work is served whether or not a miner reads `eth_getWork`: the built-in miner mines, or the node pushes its work
   private def servedWithoutPolling: Boolean =
-    pushesWork || builtInMinerRuns.fold(ethash.hasInternalMiner && PoWMiningMetrics.isMinerRunning)(runs => runs())
+    pushesWork || builtInMinerRuns.fold(ethash.hasInternalMiner && ethash.isMinerRunning)(runs => runs())
 
   /** Whether the node pushes the work it makes to miners that never read `eth_getWork` (B-672): it has notify URLs and
     * an etherbase to give work for. core-geth's `notifyWork` posts each new work to its `--miner.notify` endpoints, the
