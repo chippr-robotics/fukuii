@@ -22,9 +22,9 @@
  [7] System       │   ✓ DiffBomb-Removal   block 5,900,000                                                                                                      
  [8] Logs         │   ✓ Atlantis           block 8,772,000                                                                                                      
  [9] Ops          │   ✓ Agharta            block 9,573,000                                                                                                      
-                  │   ✓ Phoenix            block 10,500,839                                                                                                     
- graphics text    │   ✓ ECIP-1099          block 11,700,000                                                                                                     
-                  │   ✓ Magneto            block 13,189,133                                                                                                     
+ [0] Mining       │   ✓ Phoenix            block 10,500,839                                                                                                     
+                  │   ✓ ECIP-1099          block 11,700,000                                                                                                     
+ graphics text    │   ✓ Magneto            block 13,189,133                                                                                                     
                   │   ✓ Mystique           block 14,525,000                                                                                                     
                   │   ✓ Spiral             block 19,250,000                                                                                                     
                   │   · ETC Fork 1, ETC Fork 2  not scheduled on this network                                                                                   

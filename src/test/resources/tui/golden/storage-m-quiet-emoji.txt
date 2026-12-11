@@ -22,9 +22,9 @@
  [7] System       │ transaction index                    9.0G       188,204,771             2.2%                        
  [8] Logs         │ contract code                        3.0G         1,204,882             0.7%                        
  [9] Ops          │ canonical hash by number             812M        21,884,103             0.2%                        
-                  │ chain weights                        640M        21,884,103             0.2%                        
- graphics text    │ known peers                            2M             1,912             0.0%                        
-                  │ node state                            12K                41             0.0%                        
+ [0] Mining       │ chain weights                        640M        21,884,103             0.2%                        
+                  │ known peers                            2M             1,912             0.0%                        
+ graphics text    │ node state                            12K                41             0.0%                        
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────
                   │ Integrity                                                                                           
                   │ Audit   not running now · it runs after a sync hands over                                           

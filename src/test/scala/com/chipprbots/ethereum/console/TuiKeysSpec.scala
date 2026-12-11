@@ -22,11 +22,15 @@ class TuiKeysSpec extends AnyFlatSpec with Matchers:
       tui.shutdown()
       tt.close()
 
-  "The number keys" should "open the nine views" taggedAs (UnitTest) in withTui { (tui, _) =>
-    tui.getState.view shouldBe TuiView.Overview
-    for view <- TuiView.values.toSeq.reverse do
-      tui.handleCommand(view.key) shouldBe TuiCommand.Continue
-      tui.getState.view shouldBe view
+  "The number keys" should "open the nine views; 0 is no key before the chain is known" taggedAs (UnitTest) in withTui {
+    (tui, _) =>
+      tui.getState.view shouldBe TuiView.Overview
+      tui.getState.views shouldBe TuiView.values.toSeq.filterNot(_ == TuiView.Mining)
+      tui.handleCommand('0') shouldBe TuiCommand.Continue
+      tui.getState.view shouldBe TuiView.Overview
+      for view <- tui.getState.views.reverse do
+        tui.handleCommand(view.key) shouldBe TuiCommand.Continue
+        tui.getState.view shouldBe view
   }
 
   they should "name the view in the header" taggedAs (UnitTest) in withTui { (tui, tt) =>
@@ -42,7 +46,7 @@ class TuiKeysSpec extends AnyFlatSpec with Matchers:
       tui.handleCommand(']') shouldBe TuiCommand.Continue
       tui.getState.view
     }
-    forward shouldBe (TuiView.values.toSeq.tail :+ TuiView.Overview :+ TuiView.Chain)
+    forward shouldBe (tui.getState.views.tail :+ TuiView.Overview :+ TuiView.Chain)
     tui.handleCommand('[')
     tui.handleCommand('[')
     tui.getState.view shouldBe TuiView.Ops

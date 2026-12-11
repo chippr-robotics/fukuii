@@ -140,6 +140,46 @@ object Actions:
     Disrupt,
     "set the old address"
   )
+
+  /** Spec 031 S8 (`contracts/observability.md` § Ops actions): the stratum service's controls, each running the
+    * function of its admin method. The contract calls a ban and an unban "Change"; here every one is a Disrupt, since
+    * each closes, refuses or lets back miners' connections.
+    */
+  val StratumBan: ActionSpec = ActionSpec(
+    "stratum ban",
+    "stratum ban <ip | login> <length: 90s, 30m, 12h, 7d>",
+    "an address or login refused for a time (ETC)",
+    Disrupt,
+    "stratum unban"
+  )
+  val StratumUnban: ActionSpec = ActionSpec(
+    "stratum unban",
+    "stratum unban <ip | login>",
+    "a stratum ban is lifted (ETC)",
+    Disrupt,
+    "stratum ban"
+  )
+  val StratumKick: ActionSpec = ActionSpec(
+    "stratum kick",
+    "stratum kick <session id, 6 hex digits or more>",
+    "one stratum session is closed (ETC)",
+    Disrupt,
+    "the miner may reconnect by itself"
+  )
+  val StratumDrain: ActionSpec = ActionSpec(
+    "stratum drain",
+    "stratum drain",
+    "new stratum connections are refused (ETC)",
+    Disrupt,
+    "stratum resume"
+  )
+  val StratumResume: ActionSpec = ActionSpec(
+    "stratum resume",
+    "stratum resume",
+    "stratum accepts connections again (ETC)",
+    Disrupt,
+    "stratum drain"
+  )
   val RpcStop: ActionSpec = ActionSpec(
     "rpc stop",
     "rpc stop <http | ws>",
@@ -214,6 +254,11 @@ object Actions:
     PeerUnblock,
     MiningStart,
     Coinbase,
+    StratumBan,
+    StratumUnban,
+    StratumKick,
+    StratumDrain,
+    StratumResume,
     RpcStop,
     RpcStart,
     DbCheck,

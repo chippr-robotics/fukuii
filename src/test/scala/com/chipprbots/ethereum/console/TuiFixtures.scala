@@ -1218,6 +1218,147 @@ object TuiFixtures:
       RpcSample(rpcTransports(engine = false), rpcMethods)
     )
 
+  // ---- Spec 031 S8: the stratum service ------------------------------------------------------------------------------
+
+  /** A login an ASIC farm mines to (a placeholder address). */
+  val StratumLogin: String = "0x00000000000000000000000000000000000c0ffe"
+  val StratumLogin2: String = "0x0000000000000000000000000000000000c0ffe2"
+
+  /** Ten minutes of the counters, a point every five seconds: 48 accepted shares a minute at 1.2 GH/s, a stale one
+    * every two minutes, nothing else.
+    */
+  val stratumPoints: Vector[StratumPoint] =
+    (0 to 120).map { i =>
+      StratumPoint(
+        Now.minusSeconds((120 - i) * 5L),
+        Map("accepted" -> (10_000L + i * 4L), "stale" -> (40L + i / 24), "invalid" -> 2L),
+        6.0e12 + i * 6.0e9,
+        gaps = 0L,
+        lagging = 0L
+      )
+    }.toVector
+
+  /** The service of the Mining view's goldens: two listeners, a current job, three workers, two found blocks, a ban. */
+  val stratumOn: StratumSample = StratumSample(
+    listeners = Seq(
+      StratumListenerRow("0.0.0.0:8008", tls = true, plaintextPublic = false, Seq("es1", "ethproxy"), up = true),
+      StratumListenerRow("127.0.0.1:8009", tls = false, plaintextPublic = false, Seq("ethproxy"), up = true)
+    ),
+    connections = 4,
+    maxConnections = 10_000,
+    sessions = 4L,
+    jobHeight = Some(21_884_103L),
+    jobIssuedAt = Some(Now.minusSeconds(4L)),
+    jobClean = Some(true),
+    jobLatencyP50 = Some(java.time.Duration.ofMillis(120)),
+    jobLatencyP99 = Some(java.time.Duration.ofMillis(480)),
+    buildPoolP99 = Some(java.time.Duration.ofMillis(42)),
+    buildSoloP99 = Some(java.time.Duration.ofMillis(55)),
+    soloUsed = 3L,
+    soloMax = 64L,
+    points = stratumPoints,
+    verifyMode = "light",
+    verifyThreads = 2,
+    verifyQueue = 1,
+    verifyCapacity = 4_096,
+    verifyP99 = Some(java.time.Duration.ofMillis(3)),
+    workers = Vector(
+      StratumWorkerRow(
+        StratumLogin,
+        "rig1",
+        2,
+        800_000_000L,
+        4_210L,
+        12L,
+        0L,
+        BigInt(4_000_000_000L),
+        Some(Now.minusSeconds(3L))
+      ),
+      StratumWorkerRow(
+        StratumLogin,
+        "rig2",
+        1,
+        300_000_000L,
+        1_580L,
+        5L,
+        1L,
+        BigInt(4_000_000_000L),
+        Some(Now.minusSeconds(9L))
+      ),
+      StratumWorkerRow(
+        StratumLogin2,
+        "nicehash",
+        1,
+        100_000_000L,
+        512L,
+        2L,
+        0L,
+        BigInt(2_000_000_000L),
+        Some(Now.minusSeconds(21L))
+      )
+    ),
+    workerCount = 3,
+    sessionsOpen = Vector(
+      StratumSessionRow(
+        "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        Some(StratumLogin),
+        Some("rig1"),
+        Some("ethproxy"),
+        "192.0.2.21:40112",
+        Now.minusSeconds(7_200L),
+        BigInt(4_000_000_000L)
+      ),
+      StratumSessionRow(
+        "1b2c3d4e5f60718293a4b5c6d7e8f90a",
+        Some(StratumLogin),
+        Some("rig1"),
+        Some("es1"),
+        "192.0.2.22:40113",
+        Now.minusSeconds(3_600L),
+        BigInt(4_000_000_000L)
+      )
+    ),
+    found = Vector(
+      StratumFoundRow(21_884_090L, "0x" + "ab" * 32, StratumLogin, "rig1", "canonical", 7L, Now.minusSeconds(180L)),
+      StratumFoundRow(21_883_950L, "0x" + "cd" * 32, StratumLogin, "rig2", "uncle", 128L, Now.minusSeconds(2_400L))
+    ),
+    bans = Vector(StratumBanRow("ip:192.0.2.66", "flood", Now.plusSeconds(3_000L), admin = false)),
+    banCounts = (1, 0),
+    abuseActions = Map("throttle" -> 4L, "disconnect" -> 1L, "ban" -> 1L),
+    outbox = Some(
+      StratumOutboxRow("open", 1_204_000L, 4_000L, 50_000_000L, Some(java.time.Duration.ofMillis(4)), 1L)
+    ),
+    workerMinutes = Some(
+      StratumWorkerRow.key(StratumLogin, "rig1") -> Vector.tabulate(10)(i =>
+        BigInt(40_000_000_000L + i * 1_000_000_000L)
+      )
+    )
+  )
+
+  /** [[syncedEtc]] with stratum on, on the Mining view. */
+  def stratumEtc(glyphs: GlyphSet = GlyphSet.Emoji): TuiState =
+    withLocal(syncedEtc(glyphs), _.copy(mining = Some(MiningSample()), stratum = Some(stratumOn)))
+      .withView(TuiView.Mining)
+
+  /** [[stratumEtc]] in trouble: a listener not bound, the job p99 at 1.4 s, a found block orphaned 3 minutes ago. */
+  def stratumTroubleEtc(glyphs: GlyphSet = GlyphSet.Emoji): TuiState =
+    withLocal(
+      syncedEtc(glyphs),
+      _.copy(
+        mining = Some(MiningSample()),
+        stratum = Some(
+          stratumOn.copy(
+            listeners = stratumOn.listeners.updated(1, stratumOn.listeners(1).copy(up = false)),
+            jobLatencyP99 = Some(java.time.Duration.ofMillis(1_400)),
+            orphans = Vector(StratumOrphan(21_884_000L, "0x" + "ef" * 32, Now.minusSeconds(180L)))
+          )
+        )
+      )
+    )
+
+  /** [[syncedEtc]] with stratum off, on the Mining view. */
+  def stratumOffEtc(glyphs: GlyphSet = GlyphSet.Emoji): TuiState = syncedEtc(glyphs).withView(TuiView.Mining)
+
   // ---- The alert fixtures (spec 027 T066, research §3.9) ------------------------------------------------------------
 
   /** [[syncedEtc]] with no peer for 4m 12s. */

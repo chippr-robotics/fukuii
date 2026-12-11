@@ -1,0 +1,40 @@
+ # FUKUII  etc (61) . PoW . head 21,884,102 . 41/50 peers . up 12d 7h                                            Mining 
+------------------------------------------------------------------------------------------------------------------------
+ + no alerts                                                                                                            
+                  | Peers   41/50 ##########  Block  21,884,102 (at head)                    Txpool  142                
+                  | Sync    + at head                                                                                   
+                  |-----------------------------------------------------------------------------------------------------
+                  | Stratum 2 listeners . connections 4/10,000 . 4 sessions                                             
+       ETC        |   0.0.0.0:8008           TLS . es1, ethproxy . + bound                                              
+                  |   127.0.0.1:8009         plaintext, loopback . ethproxy . + bound                                   
+                  |-----------------------------------------------------------------------------------------------------
+                  | Job     height 21,884,103 . 4s old . clean . head>notify p50 120 ms, p99 480 ms                     
+ etc              |         template p99 pool 42 ms, solo 55 ms . solo coinbases 3/64                                   
+ PoW . id 61      |-----------------------------------------------------------------------------------------------------
+ main network     | Shares  48/min accepted . pool 1.2 GH/s . stale 1.0%                                                
+                  |   Rate     ##############################################################  accepted/min over 10 min 
+ [1] Overview     |   10 min   accepted 480 . stale 5 . duplicate 0 . low-diff 0 . invalid 0 . malformed 0 . busy 0     
+ [2] Chain        |-----------------------------------------------------------------------------------------------------
+ [3] Peers        | Verify  light . 2 threads . queue 1/4,096 . p99 3 ms                                                
+ [4] Mempool      |-----------------------------------------------------------------------------------------------------
+ [5] RPC          | Workers 3 by hashrate . Up/Down select . Enter opens one                                            
+ [6] Storage      |   Login          Worker       Sess  Hashrate     Acc/Stale/Inv    Diff       Last                   
+ [7] System       |   ..00000c0ffe   rig1         2     800.0 MH/s   4,210/12/0       4000.0M    3s ago                 
+ [8] Logs         |   ..00000c0ffe   rig2         1     300.0 MH/s   1,580/5/1        4000.0M    9s ago                 
+ [9] Ops          |   ..0000c0ffe2   nicehash     1     100.0 MH/s   512/2/0          2000.0M    21s ago                
+ [0] Mining       |-----------------------------------------------------------------------------------------------------
+                  | Found   2 newest first . pending until the first checkpoint                                         
+ graphics text    |   21,884,090  0xabab..ab  ..00000c0ffe.rig1           canonical  depth 7     3m 0s ago              
+                  |   21,883,950  0xcdcd..cd  ..00000c0ffe.rig2           uncle      depth 128   40m 0s ago             
+                  |-----------------------------------------------------------------------------------------------------
+                  | Abuse   bans ip 1, login 0 . throttle 4, disconnect 1, ban 1                                        
+                  |   ip:192.0.2.66                                  policy, 50m 0s left     flood                      
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+ 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        

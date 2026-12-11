@@ -33,7 +33,7 @@ class BundleInputsSpec extends AnyFlatSpec with Matchers with OptionValues:
   ) in {
     for (name, state) <- fixtures do
       withClue(s"$name: ") {
-        inputs(state).views().map(_._1) shouldBe TuiView.values.toSeq.map(_.title)
+        inputs(state).views().map(_._1) shouldBe state.views.map(_.title)
       }
     (TuiView.values.map(_.title).distinct should have).length(TuiView.values.length.toLong)
   }

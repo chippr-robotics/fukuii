@@ -1,0 +1,40 @@
+ # FUKUII  etc (61) . PoW . head 21,884,102 . 41/50 peers . up 12d 7h                                            Worker 
+------------------------------------------------------------------------------------------------------------------------
+ + no alerts                                                                                                            
+                  | Peers   41/50 ##########  Block  21,884,102 (at head)                    Txpool  142                
+                  | Sync    + at head                                                                                   
+                  |-----------------------------------------------------------------------------------------------------
+                  | Worker   Esc returns to the list                                                                    
+       ETC        | Login   0x00000000000000000000000000000000000c0ffe                                                  
+                  | Worker  rig1                                                                                        
+                  | Rate    800.0 MH/s (10 min estimate)                                                                
+                  | Shares  accepted 4,210 . stale 12 . invalid 0                                                       
+ etc              | Diff    4000.0M                                                                                     
+ PoW . id 61      | Last    3s ago                                                                                      
+ main network     |   Chart    ******####  hashrate a minute, 10 min                                                    
+                  | Open    2 sessions                                                                                  
+ [1] Overview     |   0a1b2c3d4e5f  ethproxy  192.0.2.21:40112       for 2h 0m    diff 4000.0M                          
+ [2] Chain        |   1b2c3d4e5f60  es1       192.0.2.22:40113       for 1h 0m    diff 4000.0M                          
+ [3] Peers        | Found   1 block                                                                                     
+ [4] Mempool      |   21,884,090  0xabab..ab  canonical    3m 0s ago                                                    
+ [5] RPC          |                                                                                                     
+ [6] Storage      |                                                                                                     
+ [7] System       |                                                                                                     
+ [8] Logs         |                                                                                                     
+ [9] Ops          |                                                                                                     
+ [0] Mining       |                                                                                                     
+                  |                                                                                                     
+ graphics text    |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+                  |                                                                                                     
+ 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        

@@ -41,12 +41,12 @@ object Commands:
   private val Fixed: Seq[String] =
     Seq("peer", "block", "tx", "receipt", "account", "glyphs", "graphics", "art", "help", "detach", "quit") ++
       Seq("config", "tunables", "deps", "test-rpc", "net", "loglevel", "maxpeers", "threshold", "mining") ++
-      Seq("coinbase", "dbcheck", "compact", "detect-ip", "bundle")
+      Seq("coinbase", "dbcheck", "compact", "detect-ip", "bundle", "stratum")
 
   /** The commands that take an argument: completing one leaves a space after it. */
   private val WithArgument: Set[String] =
     Set("peer", "block", "tx", "receipt", "account", "glyphs", "graphics") ++
-      Set("loglevel", "maxpeers", "threshold", "mining", "coinbase")
+      Set("loglevel", "maxpeers", "threshold", "mining", "coinbase", "stratum")
 
   import ops.ActionRequest
   import ops.Actions
@@ -141,8 +141,11 @@ object Commands:
         Some(first match
           case Some("start") if args.size == 1 => Command.Act(ActionRequest(Actions.MiningStart.name))
           case Some("stop") if args.size == 1  => Command.Act(ActionRequest(Actions.MiningStop.name))
-          case _                               => Command.Usage("usage: mining start | mining stop")
+          // `mining` alone is the Mining view (spec 031 S8), as `rpc` alone is the RPC view.
+          case None => Command.OpenView(TuiView.Mining)
+          case _    => Command.Usage("usage: mining start | mining stop | mining (the view)")
         )
+      case "stratum" => Some(stratum(args))
       case "coinbase" =>
         Some(
           args.headOption.filter(a => args.size == 1 && a.startsWith("0x") && isHex(a, 40)) match
@@ -164,6 +167,29 @@ object Commands:
       case "quit"      => Some(Command.Act(ActionRequest(Actions.Quit.name)))
       case "peer"      => peerAction(args)
       case _           => None
+
+  /** `stratum ban|unban|kick|drain|resume ...` (spec 031 S8): the stratum actions of the Ops view. */
+  private def stratum(args: Seq[String]): Command =
+    import ops.StratumActions
+    def usage(spec: ops.ActionSpec) = Command.Usage(s"usage: ${spec.usage}")
+    args.headOption.map(_.toLowerCase(Locale.ROOT)) match
+      case Some("ban") =>
+        (args.lift(1).flatMap(StratumActions.key), args.lift(2).flatMap(StratumActions.seconds)) match
+          case (Some(key), Some(seconds)) if args.size == 3 =>
+            Command.Act(ActionRequest(Actions.StratumBan.name, Vector("key" -> key, "seconds" -> seconds.toString)))
+          case _ => usage(Actions.StratumBan)
+      case Some("unban") =>
+        args.lift(1).flatMap(StratumActions.key).filter(_ => args.size == 2) match
+          case Some(key) => Command.Act(ActionRequest(Actions.StratumUnban.name, Vector("key" -> key)))
+          case None      => usage(Actions.StratumUnban)
+      case Some("kick") =>
+        args.lift(1).filter(id => args.size == 2 && id.forall(ch => Character.digit(ch, 16) >= 0)) match
+          case Some(id) =>
+            Command.Act(ActionRequest(Actions.StratumKick.name, Vector("session" -> id.toLowerCase(Locale.ROOT))))
+          case None => usage(Actions.StratumKick)
+      case Some("drain") if args.size == 1  => Command.Act(ActionRequest(Actions.StratumDrain.name))
+      case Some("resume") if args.size == 1 => Command.Act(ActionRequest(Actions.StratumResume.name))
+      case _                                => Command.Usage("usage: stratum ban | unban | kick | drain | resume")
 
   private def isHex(text: String, digits: Int): Boolean =
     val body = if text.startsWith("0x") || text.startsWith("0X") then text.drop(2) else text
@@ -187,7 +213,7 @@ object Commands:
       .fold(Command.Usage(s"usage: $word <transaction hash: 0x and 64 digits>"))(h => Command.Explore(of(hex(h))))
 
   /** Every command word, the views first. */
-  val Words: Seq[String] = TuiView.values.toSeq.map(_.title.toLowerCase(Locale.ROOT)) ++ Fixed
+  val Words: Seq[String] = (TuiView.values.toSeq.map(_.title.toLowerCase(Locale.ROOT)) ++ Fixed).distinct
 
   def parse(line: String): Command =
     val words = line.trim.split("\\s+").toSeq.filter(_.nonEmpty)

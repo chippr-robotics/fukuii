@@ -211,6 +211,7 @@ class TuiStatusProbe(
       lastImport = read("the last import")(local.lastImport()),
       cl = read("the consensus layer")(local.cl()),
       mining = read("the mining metrics")(local.mining()),
+      stratum = read("the stratum service")(local.stratum()),
       chain = local.chain.flatMap(source => read("the chain")(Some(observeHead(source, at)))),
       forkId = read("the fork id")(local.forkId()),
       poolCounters = read("the pool's counters")(local.poolCounters()),
@@ -483,7 +484,8 @@ object TuiStatusProbe:
       poolCounters: () => Option[TxPoolMetrics.Snapshot] = () => None,
       rpc: () => Option[RpcSample] = () => None,
       system: () => Option[SystemSample] = () => None,
-      storage: () => Option[StorageSample] = () => None
+      storage: () => Option[StorageSample] = () => None,
+      stratum: () => Option[StratumSample] = () => None
   )
 
   object LocalSources:
@@ -505,9 +507,11 @@ object TuiStatusProbe:
         poolCounters: () => Option[TxPoolMetrics.Snapshot] = () => None,
         rpc: () => Option[RpcSample] = () => None,
         system: () => Option[SystemSample] = () => None,
-        storage: () => Option[StorageSample] = () => None
+        storage: () => Option[StorageSample] = () => None,
+        stratum: () => Option[StratumSample] = () => None
     ): LocalSources =
       LocalSources(
+        stratum = stratum,
         rpc = rpc,
         system = system,
         storage = storage,

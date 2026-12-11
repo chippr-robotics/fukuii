@@ -39,6 +39,12 @@ import com.typesafe.config.ConfigException
   *   them, is a warning
   * @param writeStall
   *   whether the database refusing writes is a warning
+  * @param stratumJobLatencyWarn
+  *   a stratum job's p99 latency from a new head to its first push, over the last ten minutes, above this is a warning
+  *   (ETC, spec 031 S8; SC-003's target is 1 s)
+  * @param stratumBadShareWarn
+  *   more than this share of the last ten minutes' judged stratum submits stale or invalid, with at least
+  *   [[AlertThresholds.StratumMinJudged]] of them, is a warning (ETC, spec 031 S8)
   */
 final case class AlertThresholds(
     zeroPeersAfter: Duration = Duration.ofSeconds(30),
@@ -55,7 +61,9 @@ final case class AlertThresholds(
     heapWarnFraction: Double = 0.90,
     gcShareWarn: Double = 0.20,
     rpcErrorRateWarn: Double = 0.10,
-    writeStall: Boolean = true
+    writeStall: Boolean = true,
+    stratumJobLatencyWarn: Duration = Duration.ofSeconds(1),
+    stratumBadShareWarn: Double = 0.10
 )
 
 object AlertThresholds:
@@ -66,6 +74,9 @@ object AlertThresholds:
     * failing server.
     */
   val RpcMinCalls: Long = 20L
+
+  /** The fewest judged stratum submits in the window for their bad share to be a warning. */
+  val StratumMinJudged: Long = 100L
 
   /** Spec 027's thresholds, and spec 029's defaults for the new ones. */
   val Default: AlertThresholds = AlertThresholds()
@@ -86,13 +97,17 @@ object AlertThresholds:
     "heap-warn-fraction",
     "gc-share-warn",
     "rpc-error-rate-warn",
-    "write-stall"
+    "write-stall",
+    "stratum-job-latency-warn",
+    "stratum-bad-share-warn"
   )
 
   /** Each key with how its threshold is read and written: one row a key, in [[Keys]]' order. */
   private val fields: Seq[(String, AlertThresholds => String, (AlertThresholds, AlertThresholds) => AlertThresholds)] =
     def time(d: Duration): String =
-      if d.toMillis % 60_000 == 0 && d.toMinutes > 0 then s"${d.toMinutes}m" else s"${d.getSeconds}s"
+      if d.toMillis % 1000 != 0 then s"${d.toMillis}ms"
+      else if d.toMillis % 60_000 == 0 && d.toMinutes > 0 then s"${d.toMinutes}m"
+      else s"${d.getSeconds}s"
     def size(bytes: Long): String =
       if bytes % (GiB * 1024) == 0 then s"${bytes / (GiB * 1024)} TiB"
       else if bytes % GiB == 0 then s"${bytes / GiB} GiB"
@@ -144,6 +159,16 @@ object AlertThresholds:
         "write-stall",
         t => if t.writeStall then "true" else "false",
         (to, from) => to.copy(writeStall = from.writeStall)
+      ),
+      (
+        "stratum-job-latency-warn",
+        t => time(t.stratumJobLatencyWarn),
+        (to, from) => to.copy(stratumJobLatencyWarn = from.stratumJobLatencyWarn)
+      ),
+      (
+        "stratum-bad-share-warn",
+        _.stratumBadShareWarn.toString,
+        (to, from) => to.copy(stratumBadShareWarn = from.stratumBadShareWarn)
       )
     )
 
@@ -240,7 +265,9 @@ object AlertThresholds:
       heapWarnFraction = fraction("heap-warn-fraction", d.heapWarnFraction),
       gcShareWarn = fraction("gc-share-warn", d.gcShareWarn),
       rpcErrorRateWarn = fraction("rpc-error-rate-warn", d.rpcErrorRateWarn),
-      writeStall = read("write-stall", d.writeStall)(tui.getBoolean)(_ => None)
+      writeStall = read("write-stall", d.writeStall)(tui.getBoolean)(_ => None),
+      stratumJobLatencyWarn = duration("stratum-job-latency-warn", d.stratumJobLatencyWarn),
+      stratumBadShareWarn = fraction("stratum-bad-share-warn", d.stratumBadShareWarn)
     )
     // An error that begins above its warning would never be preceded by one.
     if thresholds.diskErrorBytes > thresholds.diskWarnBytes then

@@ -7,6 +7,9 @@ enum Screen:
   /** One peer's details, opened from the Peers list. */
   case PeerDetail(peerId: String)
 
+  /** One stratum worker, opened from the Mining view's workers (spec 031 S8): its key, `login/worker`. */
+  case WorkerDetail(key: String)
+
   /** What a lookup found (spec 029 FR-028): a block, a transaction, a receipt, an account. `selected` is the row of the
     * screen that Enter opens.
     */

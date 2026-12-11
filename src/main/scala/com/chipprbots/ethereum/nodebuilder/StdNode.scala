@@ -37,6 +37,8 @@ import com.chipprbots.ethereum.console.StorageRead
 import com.chipprbots.ethereum.console.StorageReader
 import com.chipprbots.ethereum.console.StorageSample
 import com.chipprbots.ethereum.console.StorageSources
+import com.chipprbots.ethereum.console.StratumReader
+import com.chipprbots.ethereum.console.StratumSample
 import com.chipprbots.ethereum.console.Tui
 import com.chipprbots.ethereum.console.TuiProbeThread
 import com.chipprbots.ethereum.console.TuiStatusProbe
@@ -864,6 +866,11 @@ abstract class BaseNode extends Node:
         // database's properties, read without waiting, and the node's markers. Display only: nothing is written.
         system = TuiStatusProbe.LocalSources.systemReader(),
         storage = tuiStorageReader(),
+        // Spec 031 S8, the Mining view: the stratum service's own objects, on ETC with stratum enabled; its lists only
+        // while the view is on screen.
+        stratum = stratumPool
+          .filter(_ => blockchainConfig.networkType == NetworkType.ETC)
+          .fold(() => Option.empty[StratumSample])(pool => new StratumReader(pool, () => tui.stratumWant)),
         // The fork id the handshake tells a peer (EIP-2124, EIP-6122), computed the same way, for display.
         forkId = () =>
           blockchainReader.getBestBlockHeader.map { head =>

@@ -22,9 +22,9 @@
  [7] System       │                                                                                                     
  [8] Logs         │                                                                                                     
  [9] Ops          │                                                                                                     
+ [0] Mining       │                                                                                                     
                   │                                                                                                     
  graphics pixel   │                                                                                                     
-                  │                                                                                                     
                   │                                                                                                     
                   │                                                                                                     
                   │                                                                                                     

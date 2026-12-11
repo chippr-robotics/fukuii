@@ -239,6 +239,9 @@ class Tui(
     */
   def wantsPool: Boolean = enabled && state.get.wantsPool
 
+  /** What the probe reads of the stratum service now (spec 031 S8): the counters alone unless the Mining view is up. */
+  def stratumWant: StratumWant = if enabled then state.get.stratumWant else StratumWant.Counters
+
   /** The explorer's lookup worker (spec 029 FR-029), once the node has handed the TUI its reads; none before. */
   private val lookups = new AtomicReference(Option.empty[Lookups])
 

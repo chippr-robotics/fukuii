@@ -6,7 +6,7 @@
 ────────────────────────────────────────────────────────────────────────────────
  Keys                                                                           
    1-5        1 Overview  2 Chain  3 Peers  4 Mempool  5 RPC                    
-   6-9        6 Storage  7 System  8 Logs  9 Ops                                
+   6-9, 0     6 Storage  7 System  8 Logs  9 Ops  0 Mining                      
    ]          the next view (wraps)                                             
    [          the previous view (wraps)                                         
    Tab        the next panel of the view                                        

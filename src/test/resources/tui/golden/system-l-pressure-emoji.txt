@@ -22,9 +22,9 @@
  [7] System       │ Machine ▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▄▅▅▅▃▃▃▃▃▃▃▃▃▃▃▃▃▃  now 24% · highest 52% in 10m 0s · load 1.84                                                    
  [8] Logs         │ NonHeap ███████████████████████████████████  now 212M · highest 216M in 10m 0s · the JVM's own; RocksDB's memory is on Storage              
  [9] Ops          │ Msg in  ▇██▇███▇███████████████▇███▇███▇███  now 212/s · highest 271/s in 10m 0s · 228,411,902 since the start                              
-                  │ Msg out ▇██▇█████▇██▇█████▇██▇█████▇██▇██▇█  now 113/s · highest 118/s in 10m 0s · 91,204,117 since the start                               
- graphics text    │                                                                                                                                             
+ [0] Mining       │ Msg out ▇██▇█████▇██▇█████▇██▇█████▇██▇██▇█  now 113/s · highest 118/s in 10m 0s · 91,204,117 since the start                               
                   │                                                                                                                                             
+ graphics text    │                                                                                                                                             
                   │                                                                                                                                             
                   │                                                                                                                                             
                   │                                                                                                                                             

@@ -64,7 +64,7 @@ private[console] object Sidebar:
           case NetworkKind.Other => Nil
         )
     }
-    val views = TuiView.values.toSeq.map { v =>
+    val views = s.views.map { v =>
       val current = v == s.view
       val line = s" [${v.key}] ${v.title}"
       if current then row(line, c.t.accent) else row(line, c.t.value)

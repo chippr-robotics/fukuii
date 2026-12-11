@@ -1,8 +1,8 @@
 package com.chipprbots.ethereum.console
 
-/** The TUI's views (spec 029 FR-006). Help is not one of them: it opens over the current view ([[TuiState.helpOpen]]).
-  * The Logs view also opens on `l`. Sync has no view of its own: its panels lead the Chain view while the node is
-  * syncing.
+/** The TUI's views (spec 029 FR-006; the Mining view, key `0`, spec 031 S8, offered on a proof-of-work chain only:
+  * [[TuiState.offers]]). Help is not one of them: it opens over the current view ([[TuiState.helpOpen]]). The Logs view
+  * also opens on `l`. Sync has no view of its own: its panels lead the Chain view while the node is syncing.
   *
   * @param key
   *   the number key that opens the view
@@ -21,12 +21,7 @@ enum TuiView(val key: Char, val title: String, val short: String):
   case System extends TuiView('7', "System", "Sys")
   case Logs extends TuiView('8', "Logs", "Logs")
   case Ops extends TuiView('9', "Ops", "Ops")
-
-  /** The next view, wrapping after the last (`]`). */
-  def next: TuiView = TuiView.fromOrdinal((ordinal + 1) % TuiView.values.length)
-
-  /** The previous view, wrapping before the first (`[`). */
-  def previous: TuiView = TuiView.fromOrdinal((ordinal + TuiView.values.length - 1) % TuiView.values.length)
+  case Mining extends TuiView('0', "Mining", "Mine")
 
 object TuiView:
   /** The view a number key opens. */

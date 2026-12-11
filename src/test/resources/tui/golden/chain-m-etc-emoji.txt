@@ -22,9 +22,9 @@
  [7] System       │   ✓ Magneto            block 13,189,133                                                             
  [8] Logs         │   ✓ Mystique           block 14,525,000                                                             
  [9] Ops          │   ✓ Spiral             block 19,250,000                                                             
-                  │   · ETC Fork 1, ETC Fork 2  not scheduled on this network                                           
- graphics text    │                                                                                                     
+ [0] Mining       │   · ETC Fork 1, ETC Fork 2  not scheduled on this network                                           
                   │                                                                                                     
+ graphics text    │                                                                                                     
                   │                                                                                                     
                   │                                                                                                     
                   │                                                                                                     

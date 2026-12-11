@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.console.ops.MiningActions
 import com.chipprbots.ethereum.console.ops.PeerActions
 import com.chipprbots.ethereum.console.ops.ReportActions
 import com.chipprbots.ethereum.console.ops.RpcServerActions
+import com.chipprbots.ethereum.console.ops.StratumActions
 import com.chipprbots.ethereum.console.ops.SupportBundle
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.domain.Address
@@ -148,6 +149,35 @@ object TuiActions:
             .flatMap(r => done(r.success, "the miner refused the address"))
       )
     )
+
+    // ---- the stratum service (spec 031 S8: ETC, with stratum enabled) ----------------------------------------------
+    // Each action runs the function its admin method runs: the same checks, the same log line, the same effect.
+    val etc = node.blockchainConfig.networkType == NetworkType.ETC
+    val stratum = node.stratumPool.filter(_ => etc).map { pool =>
+      StratumActions.Node(
+        sessions = () =>
+          pool.abuse.open.map(l =>
+            StratumActions.Session(
+              l.id,
+              l.login().map(_.toString),
+              l.worker,
+              l.remote.fold(l.ip.getHostAddress)(r => s"${r.getAddress.getHostAddress}:${r.getPort}")
+            )
+          ),
+        bans = () => pool.abuse.bans.map(b => b.key.toString -> b.until),
+        draining = () => pool.isDraining,
+        connections = () => pool.connectionsOpen,
+        ban = (key, seconds, reason) =>
+          run(admin.stratumBan(AdminStratumBanRequest(key, BigInt(seconds), Some(reason))))
+            .flatMap(r => done(r.success, "admin_stratumBan refused it")),
+        unban = key => run(admin.stratumUnban(AdminStratumUnbanRequest(key))).map(_.success),
+        kick = id => run(admin.stratumKick(AdminStratumKickRequest(id))).map(_.success),
+        drain = () => run(admin.stratumDrain(AdminStratumDrainRequest())).map(_.success),
+        resume = () => run(admin.stratumResume(AdminStratumResumeRequest())).map(_.success)
+      )
+    }
+    val stratumActions =
+      Seq(Actions.StratumBan, Actions.StratumUnban, Actions.StratumKick, Actions.StratumDrain, Actions.StratumResume)
 
     // ---- the HTTP and WebSocket servers, where they were enabled at the start ------------------------------------
     val http = node.jsonRpcConfig.httpServerConfig
@@ -395,6 +425,12 @@ object TuiActions:
            .map(_.name -> MiningActions.NotProofOfWork)
            .toMap
       ) ++
+        (if stratum.isDefined then Map.empty[String, String]
+         else
+           stratumActions
+             .map(_.name -> (if etc then StratumActions.StratumOff else StratumActions.NotEtc))
+             .toMap
+        ) ++
         Option.when(compaction.isEmpty)(Actions.Compact.name -> "this node's database is not RocksDB") ++
         Option.when(dataDir.isEmpty)(Actions.Bundle.name -> "this node has no data directory to write under")
 
@@ -402,6 +438,7 @@ object TuiActions:
       PeerActions.handlers(peers, state) ++
         Map(Actions.LogLevel.name -> LogLevelAction.handler(logLevels)) ++
         mining.fold(Map.empty[String, ActionHandler])(MiningActions.handlers) ++
+        stratum.fold(Map.empty[String, ActionHandler])(StratumActions.handlers) ++
         RpcServerActions.handlers(servers, serversNotMade) ++
         DatabaseActions.handlers(database) ++
         compaction.fold(Map.empty[String, ActionHandler])(DatabaseActions.compactHandlers) ++
