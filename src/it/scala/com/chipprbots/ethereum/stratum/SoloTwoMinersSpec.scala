@@ -169,7 +169,7 @@ class SoloTwoMinersSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike w
     ),
     2.minutes,
     jobs,
-    (job, nonce, mix, difficulty, dialect) => validator.submitWork(job, nonce, mix, difficulty, dialect.label),
+    (job, nonce, mix, difficulty, dialect) => validator.submitJudged(job, nonce, mix, difficulty, dialect.label),
     abuse = abuse,
     stats = stats,
     nanoTime = () => nanoClock.get()

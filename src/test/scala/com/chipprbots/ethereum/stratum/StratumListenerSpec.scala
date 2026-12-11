@@ -52,7 +52,7 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), maxLineBytes = 4096, malformedLimit = 5),
     30.seconds,
     createTestProbe[JobManager.Command]().ref,
-    (_, _, _, _, _) => Future.successful(SubmitOutcome.Block),
+    StratumConnection.outcomeOnly((_, _, _, _, _) => Future.successful(SubmitOutcome.Block)),
     abuse = abuse,
     stats = new WorkerStats(1.hour)
   )

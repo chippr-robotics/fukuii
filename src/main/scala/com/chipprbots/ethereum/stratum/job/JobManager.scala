@@ -173,6 +173,8 @@ object JobManager:
     *   the clock of the latencies
     * @param now
     *   the clock of a job's issue time
+    * @param onIssued
+    *   told of every job issued, on the actor's thread: `pool_status`' current job (S7). Must not block
     */
   def apply(
       settings: Settings,
@@ -187,7 +189,8 @@ object JobManager:
       nanoTime: () => Long = () => System.nanoTime(),
       now: () => Instant = () => Instant.now(),
       newPool: Option[() => ExecutorService] = None,
-      restartBackoff: FiniteDuration = 1.second
+      restartBackoff: FiniteDuration = 1.second,
+      onIssued: Job => Unit = _ => ()
   ): Behavior[Command] =
     val makePool = newPool.getOrElse(() => buildPool(settings.config.buildParallelism))
     Behaviors.setup[Command] { _ =>
@@ -213,7 +216,8 @@ object JobManager:
               kept,
               runtime,
               nanoTime,
-              now
+              now,
+              onIssued
             ).start()
           }
         })
@@ -269,7 +273,8 @@ final private class JobManager(
     kept: JobManager.Kept,
     runtime: IORuntime,
     nanoTime: () => Long,
-    now: () => Instant
+    now: () => Instant,
+    onIssued: Job => Unit
 ):
   import JobManager.*
 
@@ -553,6 +558,7 @@ final private class JobManager(
           remember(state, coinbase, job.id)
           cache.built(coinbase, job)
           StratumMetrics.jobIssued(clean)
+          onIssued(job)
           watchers.getOrElse(coinbase, Set.empty).foreach(_ ! JobIssued(job))
           if clean then cleanJobMeasured(state, coinbase, buildNanos)
         case Success(Left(why)) =>

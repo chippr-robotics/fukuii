@@ -164,7 +164,7 @@ class StratumDevChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     Session.Settings(Set(Dialect.EthProxy, Dialect.Es1), BigInt(4000000000L), maxLineBytes = 4096, malformedLimit = 5),
     2.minutes,
     jobs,
-    (job, nonce, mix, difficulty, dialect) => validator.submitWork(job, nonce, mix, difficulty, dialect.label),
+    (job, nonce, mix, difficulty, dialect) => validator.submitJudged(job, nonce, mix, difficulty, dialect.label),
     abuse = abuse,
     stats = stats,
     extranonces = extranonces,

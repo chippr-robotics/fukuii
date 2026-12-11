@@ -79,7 +79,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       ),
       Idle,
       jobs.ref,
-      submit,
+      StratumConnection.outcomeOnly(submit),
       abuse = abuse,
       stats = stats,
       extranonces = extranonces,
