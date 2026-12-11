@@ -20,8 +20,8 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 
-/** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIPs PR-12714 @ 75fa26cc,
-  * `src/test/resources/eip8141/eips-75fa26cc/`, provenance in its SOURCE.md): decode, byte-exact re-encode, signature
+/** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIP-8141 @ 2a8d5a46,
+  * `src/test/resources/eip8141/eips-2a8d5a46/`, provenance in its SOURCE.md): decode, byte-exact re-encode, signature
   * hash (and the mixed vector's signing preimage), proof digests, witness hash and identifying hash, through the domain
   * codec and through the wire codec. Then the negative shapes: a decoder that accepts two encodings of one transaction
   * gives two hashes for it (watchword rule 3).
@@ -31,7 +31,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
   private given BlockchainConfig = Config.blockchains.blockchainConfig
 
   private val vectors: List[JValue] =
-    val src = Source.fromResource("eip8141/eips-75fa26cc/tx-hash-vectors.json")
+    val src = Source.fromResource("eip8141/eips-2a8d5a46/tx-hash-vectors.json")
     try parse(src.mkString).children
     finally src.close()
 
@@ -52,8 +52,8 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
       "no-proofs",
       "empty-proof",
       "mixed",
-      "replace-uncommitted",
-      "replace-committed"
+      "replace-sighash-proof",
+      "replace-explicit-proof"
     )
   }
 
@@ -68,7 +68,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
         FrameTransaction.proofDigests(tx) shouldBe strs(v, "proofDigests").map(h => ByteString(hex(h)))
         FrameTransaction.witnessHash(tx) shouldBe ByteString(hex(str(v, "witnessHash")))
         FrameTransaction.transactionHash(tx) shouldBe ByteString(hex(str(v, "txHash")))
-        FrameTransaction.staticViolation(tx, eip7906 = false, eip8250 = false) shouldBe None
+        FrameTransaction.staticViolation(tx, eip7906 = false) shouldBe None
       }
     }
   }
@@ -113,26 +113,51 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
       mutatePayload(_.updated(0, RLPValue(Array[Byte](0, 1))))
     )
     // nonce encoded as 0x00 rather than the empty string
-    an[RLPException] should be thrownBy FrameTransaction.decode(mutatePayload(_.updated(1, RLPValue(Array[Byte](0)))))
+    an[RLPException] should be thrownBy FrameTransaction.decode(mutatePayload(_.updated(2, RLPValue(Array[Byte](0)))))
+    // a nonce key with a leading zero byte
+    an[RLPException] should be thrownBy FrameTransaction.decode(
+      mutatePayload(_.updated(1, RLPList(RLPValue(Array[Byte](0, 1)))))
+    )
+    // nonce_keys as a string rather than a list
+    an[RLPException] should be thrownBy FrameTransaction.decode(
+      mutatePayload(_.updated(1, RLPValue(Array.emptyByteArray)))
+    )
     // a 19-byte sender
     an[RLPException] should be thrownBy FrameTransaction.decode(
-      mutatePayload(_.updated(2, RLPValue(Array.fill[Byte](19)(0x11))))
+      mutatePayload(_.updated(3, RLPValue(Array.fill[Byte](19)(0x11))))
     )
     // an extra trailing field, and a missing one
     an[RLPException] should be thrownBy FrameTransaction.decode(mutatePayload(_ :+ RLPValue(Array.emptyByteArray)))
     an[RLPException] should be thrownBy FrameTransaction.decode(mutatePayload(_.dropRight(1)))
   }
 
-  it should "round-trip the EIP-8250 keyed nonce form, which is invalid while EIP-8250 is off" taggedAs (
+  it should "refuse the six-item payload of earlier devnets, which has no nonce_keys" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    val keyed = base.copy(frameNonce = FrameNonce.Keyed(Vector(BigInt(1), BigInt(7)), BigInt(3)))
+    val withoutKeys = FrameTransaction.payload(base).items.patch(1, Nil, 1)
+    withoutKeys.size shouldBe 6
+    an[RLPException] should be thrownBy FrameTransaction.decode(RLPList(withoutKeys*))
+  }
+
+  "nonce_keys" should "be empty: a transaction with a key round-trips byte-exactly and is invalid" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    base.nonceKeys shouldBe empty
+    val keyed = base.copy(nonceKeys = Vector(BigInt(1), BigInt(7)), nonce = 3)
     val raw = FrameTransaction.encode(keyed)
     rlp.rawDecodeExact(raw.tail).asInstanceOf[RLPList].items.size shouldBe 7
     decodeRaw(raw) shouldBe keyed
-    keyed.nonce shouldBe 3
-    FrameTransaction.staticViolation(keyed, eip7906 = false, eip8250 = false) shouldBe defined
+    FrameTransaction.signatureHash(keyed) should not be FrameTransaction.signatureHash(base.copy(nonce = 3))
+    FrameTransaction.staticViolation(keyed, eip7906 = false) shouldBe Some("nonce keys must be empty")
+    // A single zero key is still a key.
+    FrameTransaction.staticViolation(base.copy(nonceKeys = Vector(BigInt(0))), eip7906 = false) shouldBe defined
+  }
+
+  "the nonce" should "be below 2^64 - 1" taggedAs (UnitTest, ConsensusTest) in {
+    FrameTransaction.staticViolation(base.copy(nonce = BigInt(2).pow(64) - 2), eip7906 = false) shouldBe None
+    FrameTransaction.staticViolation(base.copy(nonce = BigInt(2).pow(64) - 1), eip7906 = false) shouldBe defined
   }
 
   "the static constraints" should "refuse mode 4 unless EIP-7906 is on, and more than 64 frames" taggedAs (
@@ -141,10 +166,10 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
   ) in {
     val assertFrame = base.frames.last.copy(mode = Frame.ModeAssert)
     val withAssert = base.copy(frames = base.frames :+ assertFrame)
-    FrameTransaction.staticViolation(withAssert, eip7906 = false, eip8250 = false) shouldBe defined
-    FrameTransaction.staticViolation(withAssert, eip7906 = true, eip8250 = false) shouldBe None
+    FrameTransaction.staticViolation(withAssert, eip7906 = false) shouldBe defined
+    FrameTransaction.staticViolation(withAssert, eip7906 = true) shouldBe None
     val tooMany = base.copy(frames = Vector.fill(FrameTransaction.MaxFrames + 1)(base.frames.last))
-    FrameTransaction.staticViolation(tooMany, eip7906 = false, eip8250 = false) shouldBe defined
+    FrameTransaction.staticViolation(tooMany, eip7906 = false) shouldBe defined
   }
 
   it should "refuse value outside a SENDER frame and a PROOF frame after a non-PROOF frame" taggedAs (
@@ -153,18 +178,45 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
   ) in {
     val f = base.frames.last
     val defaultWithValue = base.copy(frames = Vector(f.copy(mode = Frame.ModeDefault, value = 1)))
-    FrameTransaction.staticViolation(defaultWithValue, eip7906 = false, eip8250 = false) shouldBe defined
+    FrameTransaction.staticViolation(defaultWithValue, eip7906 = false) shouldBe defined
     val proof =
       f.copy(mode = Frame.ModeProof, flags = 0, stateLimit = 0, value = 0, data = ByteString(new Array[Byte](64)))
     val lateProof = base.copy(frames = Vector(f.copy(mode = Frame.ModeDefault, value = 0), proof))
-    FrameTransaction.staticViolation(lateProof, eip7906 = false, eip8250 = false) shouldBe defined
+    FrameTransaction.staticViolation(lateProof, eip7906 = false) shouldBe defined
+  }
+
+  it should "refuse any flag on a PROOF frame: PROOF_COMMIT_FLAG (0x8) is gone at 2a8d5a46" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val proof = Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.Secp256k1Verifier),
+      3100,
+      0,
+      0,
+      ByteString(Array.fill[Byte](32)(1) ++ Array.fill[Byte](32)(2) ++ new Array[Byte](65))
+    )
+    val withProof = base.copy(frames = proof +: base.frames)
+    FrameTransaction.staticViolation(withProof, eip7906 = false) shouldBe None
+    for flags <- Seq(0x1L, 0x2L, 0x4L, 0x8L) do
+      withClue(flags)(
+        FrameTransaction
+          .staticViolation(withProof.copy(frames = proof.copy(flags = flags) +: base.frames), eip7906 = false)
+          .get should include("invalid PROOF flags")
+      )
+    // The signature hash elides every proof to [claim, len(proof)]: replacing the proof keeps it.
+    val other = proof.copy(data = proof.data.take(64) ++ ByteString(Array.fill[Byte](65)(9)))
+    FrameTransaction.signatureHash(withProof.copy(frames = other +: base.frames)) shouldBe
+      FrameTransaction.signatureHash(withProof)
   }
 
   "an expiry verifier frame" should "be valid only with no flags, no value, no state gas and 8 bytes of data, once" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    def ok(t: FrameTransaction) = FrameTransaction.staticViolation(t, eip7906 = false, eip8250 = false)
+    def ok(t: FrameTransaction) = FrameTransaction.staticViolation(t, eip7906 = false)
     val expiry = Frame(
       Frame.ModeVerify,
       0,
@@ -202,10 +254,10 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     val high = RLPValue(Array[Byte](0x80.toByte, 0, 0, 0, 0, 0, 0, 0))
     def withFirstFrame(mode: Option[RLPValue], flags: Option[RLPValue]): rlp.RLPEncodeable =
       mutatePayload { items =>
-        val frames = items(3).asInstanceOf[RLPList].items.toVector
+        val frames = items(4).asInstanceOf[RLPList].items.toVector
         val f0 = frames.head.asInstanceOf[RLPList].items.toVector
         val f0b = f0.updated(0, mode.getOrElse(f0(0))).updated(1, flags.getOrElse(f0(1)))
-        items.updated(3, RLPList(frames.updated(0, RLPList(f0b*))*))
+        items.updated(4, RLPList(frames.updated(0, RLPList(f0b*))*))
       }
     for (mode, flags) <- Seq((Some(maxU64), None), (None, Some(maxU64)), (Some(high), Some(high))) do
       val payload = withFirstFrame(mode, flags)
@@ -214,10 +266,10 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
       // Byte-exact re-encode, so the hash reported for the (invalid) transaction is the hash of its bytes.
       FrameTransaction.encode(tx).toSeq shouldBe raw.toSeq
       FrameTransaction.decode(rlp.rawDecodeExact(FrameTransaction.encode(tx).tail)) shouldBe tx
-      FrameTransaction.staticViolation(tx, eip7906 = false, eip8250 = false) shouldBe defined
+      FrameTransaction.staticViolation(tx, eip7906 = false) shouldBe defined
     val tx = FrameTransaction.decode(withFirstFrame(Some(maxU64), None))
     Frame.unsigned(tx.frames.head.mode) shouldBe BigInt(2).pow(64) - 1
-    FrameTransaction.staticViolation(tx, eip7906 = false, eip8250 = false).get should include(
+    FrameTransaction.staticViolation(tx, eip7906 = false).get should include(
       "unknown mode 18446744073709551615"
     )
   }

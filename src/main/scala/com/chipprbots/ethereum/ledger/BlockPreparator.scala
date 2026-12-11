@@ -865,7 +865,10 @@ class BlockPreparator(
         case None => recorder.recordAccount(worldAfterAuths.createAddress(senderAddress))
         case Some(recipient) =>
           recorder.recordAccount(recipient)
-          if !context.preExecutionOutOfGas && context.evmConfig.eip7702Enabled then
+          // EIP-8141: a delegation at a protocol verifier's address is not followed (execution-specs
+          // `resolve_delegated_code_address`), so its delegate is not accessed.
+          val atVerifier = context.evmConfig.eip8141Enabled && FrameTransaction.ProtocolVerifiers.contains(recipient)
+          if !context.preExecutionOutOfGas && context.evmConfig.eip7702Enabled && !atVerifier then
             SetCodeTransaction.parseDelegation(worldAfterAuths.getCode(recipient)).foreach(recorder.recordAccount)
 
   /** EIP-3607: a transaction whose sender has deployed code is invalid, and so is its block. The rule has no fork: the

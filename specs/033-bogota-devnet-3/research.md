@@ -133,3 +133,20 @@ The transition tests of earlier forks fail on the block access list: the two EIP
 because fukuii does not make their system calls (T020).
 
 This is a baseline, not a conformance claim: nothing in the hegota-devnet-0 set is verified.
+
+### 2026-12-11: after the EIP-8141 payload, proof-flag and floor changes (T013, T014, T016)
+
+Same filter. Still **534 passed, 3,429 failed**, with the same count in every directory: the failures moved, they did
+not clear. The "keyed nonces" refusal is gone (0 tests). Tests that fail only because the two EIP-8483 contracts are
+missing from the block access list went from 141 to 1,324, so T020 now gates almost every frame-transaction fixture.
+
+What is left in `bogota/eip8141_frame_transactions` besides T020:
+
+| Tests | First divergence | Task |
+| --- | --- | --- |
+| 54 | an `0xef0101` delegation | T018 |
+| 32 | leanSPHINCS at the new scheme | T015 |
+| 10 | `transaction_to_verifier`, non-zero value: gas used 816,400 against 1,000,000 (the EIP-8037 new-account state gas on a top-level halt) | open |
+| 7 | system-address block access list, request dequeue, warmth, a verifier delegated to a precompile | open |
+
+`for_amsterdam/` (27,276 tests) passes on the same code, so the frame changes did not move Amsterdam.

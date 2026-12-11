@@ -170,10 +170,8 @@ object TransactionResponse:
       // uint64 bit pattern -> unsigned BigInt; see BlockResponse.scala for the sign-extension bug this avoids.
       blockTimestamp = blockHeader.map(h => h.unixTimestamp.toUnsignedBigInt),
       maxFee = frameTx.map(_.maxFee),
-      nonceKeys = frameTx.flatMap(_.frameNonce match
-        case FrameNonce.Keyed(keys, _) => Some(keys)
-        case _                         => None
-      ),
+      // EIP-8141 @ 2a8d5a46: every type 0x06 object carries `nonceKeys`, `[]` for any valid transaction.
+      nonceKeys = frameTx.map(_.nonceKeys),
       frames = frameTx.map(_.frames)
     )
 

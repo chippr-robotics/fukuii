@@ -338,8 +338,9 @@ object SetCodeTransaction:
   def addressToDelegation(addr: Address): ByteString =
     ByteString(DelegationPrefix) ++ addr.bytes
 
-/** An EIP-8141 frame transaction, type 0x06: `[chain_id, nonce, sender, frames, [max_fee, max_priority_fee_per_gas],
-  * blob_versioned_hashes]`.
+/** An EIP-8141 frame transaction, type 0x06: `[chain_id, nonce_keys, nonce, sender, frames, [max_fee,
+  * max_priority_fee_per_gas], blob_versioned_hashes]` (EIP-8141 @ 2a8d5a46). `nonce_keys` is reserved for EIP-8250 and
+  * must be empty: a transaction that carries a key decodes, re-encodes and hashes byte-exactly, and is invalid.
   *
   * It has no outer signature ([[TxSignature.FrameProofs]]), no recipient, no value and no calldata of its own; the
   * generic [[Transaction]] members answer for it as follows, and every execution path must take the frame branch rather
@@ -351,14 +352,14 @@ object SetCodeTransaction:
   */
 final case class FrameTransaction(
     chainId: BigInt,
-    frameNonce: FrameNonce,
+    nonceKeys: Vector[BigInt],
+    nonce: BigInt,
     sender: Address,
     frames: Vector[Frame],
     maxFee: BigInt,
     maxPriorityFeePerGas: BigInt,
     blobVersionedHashes: List[BlobVersionedHash]
 ) extends TypedTransaction:
-  override def nonce: BigInt = frameNonce.sequence
   override def gasLimit: GasAmount = GasAmount(FrameTransaction.maxGas(this))
   override def gasPrice: GasPrice =
     val g = gasLimit.value
@@ -369,7 +370,7 @@ final case class FrameTransaction(
   override def payload: ByteString = ByteString.empty
 
   override def toString: String =
-    s"FrameTransaction { chainId: $chainId nonce: $frameNonce sender: $sender frames: ${frames.size} " +
+    s"FrameTransaction { chainId: $chainId nonceKeys: ${nonceKeys.size} nonce: $nonce sender: $sender frames: ${frames.size} " +
       s"maxFee: $maxFee maxPriorityFeePerGas: $maxPriorityFeePerGas blobs: ${blobVersionedHashes.size} }"
 
 object FrameTransaction extends FrameTransactionRules

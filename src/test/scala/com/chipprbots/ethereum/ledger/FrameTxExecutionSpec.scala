@@ -6,8 +6,6 @@ import scala.io.Source
 
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.util.encoders.Hex
-import org.json4s.*
-import org.json4s.native.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -24,7 +22,7 @@ import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.FrameHalt
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 
-/** The EIP-8141 frame loop (EIPs PR-12714 @ 75fa26cc), run whole blocks through the real VM and
+/** The EIP-8141 frame loop (EIP-8141 @ 2a8d5a46), run whole blocks through the real VM and
   * [[StdSignedTransactionValidator]]. No reference fixture exists for the pin yet (`tests-bogota-devnet@v3.0.0` is not
   * cut), so every figure is derived by hand from the EIP text:
   *
@@ -115,7 +113,8 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
 
   private def tx(frames: Vector[Frame]) = FrameTransaction(
     chainId = bogota.chainId.value,
-    frameNonce = FrameNonce.Account(0),
+    nonceKeys = Vector.empty,
+    nonce = 0,
     sender = senderAddress,
     frames = frames,
     maxFee = BigInt(10).pow(15),
@@ -641,30 +640,20 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
 
   private def flipLast(b: ByteString): ByteString = b.take(b.length - 1) ++ ByteString((b.last ^ 1).toByte)
 
-  "A P-256 proof frame" should "prove its claim through the frame loop, charged its whole limit" taggedAs (
+  "0x81a2" should "not be a protocol verifier at 2a8d5a46: a proof frame there is a contract verifier with no code" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    val src = Source.fromResource("eip8141/geth-91bc0a9/p256Verify.json")
-    val in =
-      try
-        parse(src.mkString).children
-          .collectFirst { v =>
-            (v \ "Input", v \ "Expected") match
-              case (JString(i), JString(e)) if e.endsWith("1") && i.length == 320 => ByteString(Hex.decode(i))
-          }
-          .getOrElse(fail("no valid P256VERIFY vector"))
-      finally src.close()
-    val n = BigInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16)
-    val (msg, r, s0, q) = (in.take(32), in.slice(32, 64), BigInt(1, in.slice(64, 96).toArray), in.slice(96, 160))
-    val s = ByteString(UInt256(if s0 > n / 2 then n - s0 else s0).bytes.toArray)
-    val key = ByteString(new Array[Byte](12)) ++ ByteString(kec256(q.toArray).drop(12))
-    val ok = protocolProof(FrameTransaction.P256Verifier, key, msg, r ++ s ++ q, 7000)
-    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(7000)) // warm 100 + 6,900
-    ok.map(_.worldState.getStorage(Reader).load(UInt256(1))) shouldBe Right(BigInt(1)) // HASCLAIM sees it
-    // one gas short of warm access + 6,900, and a tampered key
-    protocolProof(FrameTransaction.P256Verifier, key, msg, r ++ s ++ q, 6999).isLeft shouldBe true
-    protocolProof(FrameTransaction.P256Verifier, flipLast(key), msg, r ++ s ++ q, 7000).isLeft shouldBe true
+    // P256_VERIFIER was removed at 2a8d5a46. With no code at the address, the proof frame's claim does not hold, so the
+    // transaction is invalid, whatever proof it carries.
+    val key = ByteString(new Array[Byte](31) :+ 1.toByte)
+    protocolProof(
+      Address(0x81a2),
+      key,
+      ByteString(new Array[Byte](32)),
+      ByteString(new Array[Byte](128)),
+      7000
+    ).isLeft shouldBe true
   }
 
   "A leanSPHINCS proof frame" should "prove EthLib's known answer through the frame loop" taggedAs (

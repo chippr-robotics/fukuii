@@ -70,7 +70,8 @@ class TransactionResponseGasPriceSpec extends AnyFlatSpec with Matchers with Sec
     val hash = BlobVersionedHash(ByteString(Array[Byte](1) ++ Array.fill[Byte](31)(7)))
     val unbudgeted = FrameTransaction(
       chainId = 1,
-      frameNonce = FrameNonce.Account(0),
+      nonceKeys = Vector.empty,
+      nonce = 0,
       sender = Address(1),
       frames = Vector(Frame(Frame.ModeSender, 0, Some(Address(2)), 50_000, 0, 0, ByteString.empty)),
       maxFee = 0,

@@ -805,7 +805,8 @@ class EthTxServiceAdmissionSpec
     val stx = SignedTransaction(
       FrameTransaction(
         chainId = id,
-        frameNonce = FrameNonce.Account(0),
+        nonceKeys = Vector.empty,
+        nonce = 0,
         sender = Address(k),
         frames = Vector(Frame(Frame.ModeSender, 0, To, 50_000, 0, 0, ByteString.empty)),
         maxFee = BigInt(10).pow(17),

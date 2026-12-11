@@ -5,8 +5,6 @@ import org.apache.pekko.util.ByteString
 import scala.io.Source
 
 import org.bouncycastle.util.encoders.Hex
-import org.json4s.*
-import org.json4s.native.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -14,12 +12,13 @@ import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.ProtocolVerifiers.Verifier
 
-/** EIP-8141's protocol verifiers (EIPs PR-12714 @ 75fa26cc, "Protocol Verifiers") on reference vectors:
+/** EIP-8141's protocol verifiers (EIP-8141 @ 2a8d5a46, "Protocol Verifiers") on reference vectors:
   *   - secp256k1: EIP-155's worked example (signing hash, v = 37 so recovery id 0, r, s, and the sender of key
   *     0x4646...46);
-  *   - P-256: go-ethereum's P256VERIFY vectors at 91bc0a9 (`src/test/resources/eip8141/geth-91bc0a9/`);
-  *   - leanSPHINCS: EthLib's known answer at f0e41b61 (`src/test/resources/eip8141/ethlib-f0e41b61/`).
-  * Each with its negative cases: wrong key, wrong message, high s, wrong length, a bad recovery id, and not enough gas.
+  *   - leanSPHINCS: still EthLib's known answer at f0e41b61 (`src/test/resources/eip8141/ethlib-f0e41b61/`), the
+  *     75fa26cc verifier; the lean-sphincs e03316d verifier and its vectors are spec 033 T015.
+  * P256_VERIFIER (0x81a2) was removed at 2a8d5a46: the address is not a protocol verifier. Each with its negative
+  * cases: wrong key, wrong message, high s, wrong length, a bad recovery id, and not enough gas.
   */
 class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
 
@@ -40,9 +39,9 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
   "the addresses and gas" should "be the EIP's" taggedAs (UnitTest, VMTest) in {
     Verifier.values.map(v => (v.address.toString, v.gasCost)).toList shouldBe List(
       ("0x00000000000000000000000000000000000081a1", BigInt(3000)),
-      ("0x00000000000000000000000000000000000081a2", BigInt(6900)),
       ("0x00000000000000000000000000000000000081a3", BigInt(13200))
     )
+    ProtocolVerifiers.isProtocolVerifier(com.chipprbots.ethereum.domain.Address(0x81a2)) shouldBe false
   }
 
   "SECP256K1_VERIFIER" should "hold for EIP-155's example and refuse every altered input" taggedAs (
@@ -59,40 +58,6 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
     val n = BigInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
     ProtocolVerifiers.secp256k1(k1(signer, sigHash, 1, r, n - s)) shouldBe false // the high-s twin
     ProtocolVerifiers.secp256k1(good ++ ByteString(0)) shouldBe false // length
-  }
-
-  private val p256Vectors: List[(String, String)] =
-    val src = Source.fromResource("eip8141/geth-91bc0a9/p256Verify.json")
-    try
-      parse(src.mkString).children.collect { v =>
-        (v \ "Input", v \ "Expected") match
-          case (JString(i), JString(e)) => (i, e)
-      }
-    finally src.close()
-
-  "P256_VERIFIER" should "hold for every valid go-ethereum P256VERIFY vector in low-s form, and never for high s" taggedAs (
-    UnitTest,
-    VMTest
-  ) in {
-    val n = BigInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16)
-    val valid = p256Vectors.filter(_._2.endsWith("1")).map(v => hex(v._1)).filter(_.length == 160)
-    valid.size should be > 10
-    valid.foreach { in =>
-      val (msg, rr, ss, q) = (in.take(32), in.slice(32, 64), BigInt(1, in.slice(64, 96).toArray), in.slice(96, 160))
-      val key = ByteString(new Array[Byte](12)) ++ ByteString(kec256(q.toArray).drop(12))
-      val low = if ss > n / 2 then n - ss else ss
-      withClue(Hex.toHexString(in.toArray)) {
-        ProtocolVerifiers.claimHolds(Verifier.P256, key ++ msg ++ rr ++ word(low) ++ q, 6900) shouldBe true
-        ProtocolVerifiers.p256(key ++ msg ++ rr ++ word(n - low) ++ q) shouldBe false // high s
-        ProtocolVerifiers.p256(flip(key, 31) ++ msg ++ rr ++ word(low) ++ q) shouldBe false
-      }
-    }
-    // Every vector P256VERIFY refuses stays refused, whatever the key.
-    p256Vectors.filterNot(_._2.endsWith("1")).map(v => hex(v._1)).filter(_.length == 160).foreach { in =>
-      val q = in.slice(96, 160)
-      val key = ByteString(new Array[Byte](12)) ++ ByteString(kec256(q.toArray).drop(12))
-      ProtocolVerifiers.p256(key ++ in.take(32) ++ in.slice(32, 96) ++ q) shouldBe false
-    }
   }
 
   private def ethlib(name: String): Map[String, String] =
@@ -162,25 +127,4 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
     ProtocolVerifiers.secp256k1(k1(key, z, v, r0, 0)) shouldBe false // s = 0
     ProtocolVerifiers.secp256k1(k1(key, z, v, n, sHalf)) shouldBe false // r = N
     ProtocolVerifiers.secp256k1(k1(key, z, v, BigInt(2).pow(256) - 1, sHalf)) shouldBe false
-  }
-
-  "P256_VERIFIER" should "accept s = N/2 and refuse s = N/2 + 1, r or s of zero and r at or above N" taggedAs (
-    UnitTest,
-    VMTest
-  ) in {
-    val d = BigInt("c477f9f65c22cce20657faa5b2d1d8122336f851a508a1ed04e479c34985bf96", 16)
-    val k = BigInt("7a1a7e52797fc8caaa435d2a4dace39158504bf204fbe19f14dbb427faee50ae", 16)
-    val n = BigInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16)
-    def in(z: ByteString, r: BigInt, s: BigInt, q: ByteString) = addressKey(q) ++ z ++ word(r) ++ word(s) ++ q
-    val (z, r0, sHalf, q, _, _) = signWithS("secp256r1", d, k, n / 2)
-    ProtocolVerifiers.claimHolds(Verifier.P256, in(z, r0, sHalf, q), 6900) shouldBe true
-    // s = N/2 + 1: P256VERIFY itself accepts it (EIP-8141: "P256VERIFY itself accepts high-s signatures"); the
-    // verifier's low-s bound refuses it.
-    val (z1, r1, sOver, _, _, _) = signWithS("secp256r1", d, k, n / 2 + 1)
-    PrecompiledContracts.P256Verify.exec(z1 ++ word(r1) ++ word(sOver) ++ q).exists(_.nonEmpty) shouldBe true
-    ProtocolVerifiers.p256(in(z1, r1, sOver, q)) shouldBe false
-    ProtocolVerifiers.p256(in(z, 0, sHalf, q)) shouldBe false // r = 0
-    ProtocolVerifiers.p256(in(z, r0, 0, q)) shouldBe false // s = 0
-    ProtocolVerifiers.p256(in(z, n, sHalf, q)) shouldBe false // r = N
-    ProtocolVerifiers.p256(in(z, BigInt(2).pow(256) - 1, sHalf, q)) shouldBe false
   }

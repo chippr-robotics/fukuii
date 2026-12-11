@@ -185,7 +185,8 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
     SignedTransaction(
       FrameTransaction(
         chainId = blockchainConfig.chainId.value,
-        frameNonce = FrameNonce.Account(nonce),
+        nonceKeys = Vector.empty,
+        nonce = nonce,
         sender = Address(ByteString(Array.fill[Byte](20)(0x51))),
         frames = Vector(Frame(Frame.ModeSender, 0, None, 50000, 0, 0, ByteString.empty)),
         maxFee = BigInt(10).pow(15),

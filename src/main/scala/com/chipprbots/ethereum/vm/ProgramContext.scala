@@ -110,7 +110,10 @@ object ProgramContext:
     val delegationAccessCharge: BigInt =
       if !evmConfig.eip2780Enabled then BigInt(0)
       else
-        tx.receivingAddress.flatMap(r => SetCodeTransaction.parseDelegation(world.getCode(r)).map(r -> _)) match
+        // EIP-8141: a delegation at a protocol verifier's address is not followed, so it is not charged.
+        tx.receivingAddress
+          .filterNot(r => evmConfig.eip8141Enabled && FrameTransaction.ProtocolVerifiers.contains(r))
+          .flatMap(r => SetCodeTransaction.parseDelegation(world.getCode(r)).map(r -> _)) match
           case None => BigInt(0)
           case Some((recipient, target)) =>
             val warm =

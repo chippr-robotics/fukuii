@@ -27,13 +27,13 @@ IDs and number new tasks after them.
 
 Every task here is consensus: `beacon` first, with `watchword` for T013–T019, then `eye`.
 
-- [ ] T013 EIP-8141 payload at the pin: the reserved `nonce_keys` list (must be empty) after `chain_id`, in the codec,
+- [x] T013 EIP-8141 payload at the pin: the reserved `nonce_keys` list (must be empty) after `chain_id`, in the codec,
   the signature hash and the transaction hash; new hash vectors from the pinned EIP
-- [ ] T014 EIP-8141: remove `PROOF_COMMIT_FLAG` (a `PROOF` frame's flags are zero) and the P-256 protocol verifier
+- [x] T014 EIP-8141: remove `PROOF_COMMIT_FLAG` (a `PROOF` frame's flags are zero) and the P-256 protocol verifier
   `0x81a2`
 - [ ] T015 leanSPHINCS at `ethereum/lean-sphincs@e03316d`: 36-byte public key, 5,646-byte signature, the 36-byte
   message `msg || 0x00000000`, claim key `keccak256(pk)`, 21,200 gas; vectors from the pinned repository
-- [ ] T016 EIP-8141 floor: every encoded frame byte at `FLOOR_GAS_PER_BYTE`
+- [x] T016 EIP-8141 floor: every encoded frame byte at `FLOOR_GAS_PER_BYTE`
 - [ ] T017 EIP-8141 default code: the set-delegate operation (needs T018)
 - [ ] T018 EIP-7851: `0xef0101` followed as a delegation; `SETSELFDELEGATE` with its pending indicator, revert
   semantics and deferred write; EIP-7702 authorizations and ECDSA-authenticated transactions from an ECDSA-disabled
