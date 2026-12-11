@@ -892,6 +892,23 @@ trait StratumAbuseBuilder:
   lazy val stratumWorkerStats: Option[com.chipprbots.ethereum.stratum.WorkerStats] =
     enabledStratum.map(c => new com.chipprbots.ethereum.stratum.WorkerStats(c.statsRetention))
 
+  /** The running stratum service as the `pool` namespace reads it (spec 031 S7): the same policy and statistics the
+    * server's sessions use, and the event outbox once it opens.
+    */
+  lazy val stratumPool: Option[com.chipprbots.ethereum.stratum.StratumPool] =
+    for
+      config <- enabledStratum
+      abuse <- stratumAbuse
+      stats <- stratumWorkerStats
+    yield new com.chipprbots.ethereum.stratum.StratumPool(config, stats, abuse)
+
+/** The `pool` JSON-RPC namespace (spec 031 S7, research R-12). */
+trait PoolServiceBuilder:
+  self: StratumAbuseBuilder =>
+
+  lazy val poolService: com.chipprbots.ethereum.jsonrpc.PoolService =
+    new com.chipprbots.ethereum.jsonrpc.PoolService(stratumPool)
+
 /** The stratum service's JobManager (spec 031 S2, B-771): dark. It runs only where `fukuii.mining.stratum.internal`
   * turns it on ([[com.chipprbots.ethereum.stratum.job.JobManagerConfig]]); `StdNode` calls [[spawnStratumJobManager]]
   * only then, so a node without those keys makes none of it. It never touches the node's block generator, pending block
@@ -900,12 +917,122 @@ trait StratumAbuseBuilder:
 trait StratumJobsBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
     PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EventTopicsBuilder &
-    SyncControllerRefBuilder & InstanceConfigProvider & SecureRandomBuilder & RpcIdentityBuilder &
-    StratumAbuseBuilder =>
+    SyncControllerRefBuilder & InstanceConfigProvider & SecureRandomBuilder & RpcIdentityBuilder & StratumAbuseBuilder &
+    NodeKeyBuilder =>
 
   /** `fukuii.mining.stratum` (spec 031 S3); Left where a key is out of range. */
   lazy val stratumConfig: Either[String, com.chipprbots.ethereum.stratum.StratumConfig] =
     com.chipprbots.ethereum.stratum.StratumConfig.from(instanceConfig.config)
+
+  // set as the server stops: a session that ends then is closed for `shutdown` (its session.closed event)
+  private val stratumStopping = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  // the event outbox, its found-block tracker and the tracker's head subscription, for the close (spec 031 S7)
+  @volatile private var stratumEventsOpen: Option[
+    (
+        com.chipprbots.ethereum.stratum.events.EventOutbox,
+        com.chipprbots.ethereum.stratum.FoundBlockTracker,
+        org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.jsonrpc.NewBlockImported]
+    )
+  ] = None
+
+  /** Opens the event outbox at `<datadir>/pool-events` and its found-block tracker, where `events.enabled` (spec 031
+    * S7, research R-11, R-13): before the stratum server binds, so the first session's events have somewhere to go.
+    * Left, naming why, where the store cannot be opened or is not this node's or this chain's; the store is closed
+    * then.
+    */
+  def openStratumEvents(config: com.chipprbots.ethereum.stratum.StratumConfig): Either[String, Unit] =
+    import com.chipprbots.ethereum.stratum.events.*
+    if !config.events.enabled then Right(())
+    else
+      val dir = java.nio.file.Paths.get(instanceConfig.config.getString("datadir"), "pool-events")
+      val opened =
+        try
+          java.nio.file.Files.createDirectories(dir)
+          Right(
+            com.chipprbots.ethereum.db.dataSource
+              .RocksDbDataSource(EventOutbox.storeConfig(dir), EventOutbox.Namespaces)
+          )
+        catch
+          case scala.util.control.NonFatal(e) =>
+            Left(s"Refusing to start: the stratum event store at $dir cannot be opened (${e.getMessage})")
+      opened.flatMap { store =>
+        val nodeId = org.bouncycastle.util.encoders.Hex.toHexString(
+          nodeKey.getPublic.asInstanceOf[org.bouncycastle.crypto.params.ECPublicKeyParameters].toNodeId
+        )
+        val settings = OutboxSettings(config.events.retentionCount, config.events.retentionAge)
+        val outbox =
+          try EventOutbox.open(store, nodeId, blockchainConfig.chainId.value, settings)
+          catch case scala.util.control.NonFatal(e) => Left(s"it cannot be read (${e.getMessage})")
+        outbox match
+          case Left(why) =>
+            try store.close()
+            catch case scala.util.control.NonFatal(_) => ()
+            Left(
+              s"Refusing to start: the stratum event store at $dir: $why. Set " +
+                s"${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}.events.enabled = false to start without it."
+            )
+          case Right(outbox) =>
+            try attachStratumEvents(config, outbox, nodeId, dir)
+            catch
+              case scala.util.control.NonFatal(e) =>
+                // the store is never left open, holding its LOCK, where the start is refused
+                outbox.close()
+                Left(s"Refusing to start: the stratum event store at $dir cannot be read (${e.getMessage})")
+      }
+
+  // the found-block tracker on an open outbox, its head subscription, and the pool's view of both
+  private def attachStratumEvents(
+      config: com.chipprbots.ethereum.stratum.StratumConfig,
+      outbox: com.chipprbots.ethereum.stratum.events.EventOutbox,
+      nodeId: String,
+      dir: java.nio.file.Path
+  ): Either[String, Unit] =
+    import com.chipprbots.ethereum.stratum.FoundBlockTracker
+    val restored = outbox.foundAtOpen.flatMap((k, v) => FoundBlockTracker.decode(k, v))
+    val chain = new FoundBlockTracker.Chain:
+      def canonicalHash(height: BigInt): Option[ByteString] =
+        blockchainReader.getCanonicalHashByNumber(height).map(_.value)
+      def ommersOf(hash: org.apache.pekko.util.ByteString): Seq[ByteString] =
+        blockchainReader
+          .getBlockBodyByHash(com.chipprbots.ethereum.domain.BlockHash(hash))
+          .fold(Seq.empty[org.apache.pekko.util.ByteString])(_.uncleNodesList.map(_.hash.value))
+    val tracker = new FoundBlockTracker(
+      (body, found) => outbox.appendDurable(body, found),
+      chain,
+      config.events.statusFinalDepth,
+      restored
+    )
+    val heads = classicSystem.spawn(
+      org.apache.pekko.actor.typed.scaladsl.Behaviors.receiveMessage[com.chipprbots.ethereum.jsonrpc.NewBlockImported] {
+        event =>
+          if event.head then tracker.onHead(event.block.number.value)
+          org.apache.pekko.actor.typed.scaladsl.Behaviors.same
+      },
+      "stratum-found-blocks"
+    )
+    blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Subscribe(heads)
+    // a restart resumes the blocks it followed from the head as it is now
+    tracker.onHead(blockchainReader.getBestBlockNumber)
+    stratumEventsOpen = Some((outbox, tracker, heads))
+    stratumPool.foreach(_.attach(outbox, tracker))
+    log.info(
+      s"Stratum event outbox open at $dir (node $nodeId): seqs ${outbox.oldestSeq} to ${outbox.nextSeq - 1} " +
+        s"held, ${tracker.following} found blocks followed"
+    )
+    Right(())
+
+  /** Drains and closes the event outbox, once the stratum server and the actor system no longer write to it; nothing
+    * where it never opened. Never throws.
+    */
+  def closeStratumEvents(): Unit =
+    // Option(...).flatten: a start refused while a parent trait initialises runs the stop before this field is set (B-399)
+    Option(stratumEventsOpen).flatten.foreach { (outbox, _, heads) =>
+      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Unsubscribe(heads)
+      Option(stratumPool).flatten.foreach(_.detach())
+      outbox.close()
+    }
+    stratumEventsOpen = None
 
   // the running server and its verification and DAG-generation threads, for the stop
   @volatile private var stratumRunning: Option[
@@ -1017,7 +1144,7 @@ trait StratumJobsBuilder:
       ),
       config.idleTimeout,
       jobs,
-      (job, nonce, mix, difficulty, dialect) => validator.submitWork(job, nonce, mix, difficulty, dialect.label),
+      (job, nonce, mix, difficulty, dialect) => validator.submitJudged(job, nonce, mix, difficulty, dialect.label),
       abuse = abuse,
       stats = stratumWorkerStats.getOrElse(
         throw new IllegalStateException("the stratum worker statistics are not built: stratum is not enabled")
@@ -1025,16 +1152,30 @@ trait StratumJobsBuilder:
       perLogin = new PerLoginMetrics(config.perLogin, config.maxLogins),
       // one for the node: every listener's ES1 sessions draw from it
       extranonces = new ExtranonceAllocator(config.extranonceBytes),
-      firstRequestTimeout = config.firstRequestTimeout
+      firstRequestTimeout = config.firstRequestTimeout,
+      // S7: the mining events, into the outbox where it is open; the share rate of pool_status either way
+      events =
+        val sink = stratumEventsOpen.fold[EventSink](EventSink.Off) { (outbox, tracker, _) =>
+          new com.chipprbots.ethereum.stratum.events.OutboxEventSink(outbox, tracker, config.events.includeRemoteAddr)
+        }
+        stratumPool.fold(sink)(pool => new CountingEventSink(sink, pool.shareRate))
+      ,
+      shuttingDown = () => stratumStopping.get()
     )
     val server = new StratumServer(config, tls, deps)(using classicSystem)
     stratumRunning = Some(server -> (verification +: dagPools))
-    server.start()
+    stratumStopping.set(false)
+    server.start().map { bound =>
+      stratumPool.foreach(_.served(true))
+      bound
+    }
 
   /** Unbinds the stratum listeners and stops the verification threads; nothing where the server never started. */
   def stopStratumServer(wait: scala.concurrent.duration.FiniteDuration): Unit =
     // Option(...).flatten: a start refused while a parent trait initialises runs the stop before this field is set (B-399)
     Option(stratumRunning).flatten.foreach { case (server, pools) =>
+      stratumStopping.set(true)
+      Option(stratumPool).flatten.foreach(_.served(false))
       try scala.concurrent.Await.ready(server.stop(), wait): Unit
       finally
         pools.foreach(_.shutdownNow(): Unit)
@@ -1113,7 +1254,9 @@ trait StratumJobsBuilder:
           new java.util.concurrent.atomic.AtomicLong(0L),
           // the cake's `ioRuntime` is on the discovery and port-forwarding builders, both `IORuntime.global`; the
           // pending source passes the same
-          IORuntime.global
+          IORuntime.global,
+          // S7: pool_status' current job
+          onIssued = job => stratumPool.foreach(_.jobIssued(job))
         ),
         "stratum-job-manager"
       )
@@ -1366,10 +1509,13 @@ trait ApisBuilder extends ApisBase:
     val TxPool = "txpool"
     val Trace = "trace"
     val Subscribe = "subscribe"
+    // spec 031 S7: the stratum service's status, workers, found blocks, bans and events. Opt-in on every transport
+    // (in no default list): it carries miners' addresses, and their IPs where opted in
+    val Pool = "pool"
 
   import Apis.*
   override def available: List[String] =
-    List(Eth, Miner, Web3, Net, Personal, Fukuii, Mcp, Debug, Test, Testing, Qa, Admin, TxPool, Trace, Subscribe)
+    List(Eth, Miner, Web3, Net, Personal, Fukuii, Mcp, Debug, Test, Testing, Qa, Admin, TxPool, Trace, Subscribe, Pool)
 
 trait AdminServiceBuilder:
   this: PeerManagerActorBuilder & NodeStatusBuilder & BlockchainBuilder & BlockchainConfigBuilder &
@@ -1463,7 +1609,7 @@ trait JSONRpcControllerBuilder:
     EthMiningServiceBuilder & EthBlocksServiceBuilder & EthTxServiceBuilder & EthUserServiceBuilder &
     EthFilterServiceBuilder & NetServiceBuilder & PersonalServiceBuilder & DebugServiceBuilder & JSONRpcConfigBuilder &
     QaServiceBuilder & FukuiiServiceBuilder & McpServiceBuilder & AdminServiceBuilder & TxPoolServiceBuilder &
-    DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder =>
+    PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder =>
 
   protected def testService: Option[TestService] = None
 
@@ -1497,7 +1643,8 @@ trait JSONRpcControllerBuilder:
       debugTracingService,
       traceService,
       jsonRpcConfig,
-      classicSystem
+      classicSystem,
+      poolService = poolService
     )
 
   // One controller per transport, each answering only the namespaces enabled for that transport
@@ -2263,6 +2410,7 @@ trait Node
     with McpServiceBuilder
     with AdminServiceBuilder
     with TxPoolServiceBuilder
+    with PoolServiceBuilder
     with DebugTracingServiceBuilder
     with TraceServiceBuilder
     with KeyStoreBuilder

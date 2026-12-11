@@ -540,6 +540,16 @@ abstract class BaseNode extends Node:
     */
   private def checkStratumJobsAtStart(): Unit =
     val stratum = stratumConfig.fold(message => throw StdNode.startupRefusal(message), identity)
+    com.chipprbots.ethereum.stratum.StratumConfig
+      .poolApiRefusal(
+        blockchainConfig.networkType,
+        Seq(
+          "network.rpc.http" -> jsonRpcConfig.httpApis,
+          "network.rpc.ws" -> jsonRpcConfig.wsApis,
+          "network.rpc.ipc" -> jsonRpcConfig.ipcApis
+        )
+      )
+      .foreach(message => throw StdNode.startupRefusal(s"Refusing to start: $message"))
     if stratum.enabled then
       com.chipprbots.ethereum.stratum.StratumConfig
         .chainRefusal(blockchainConfig.networkType, miningConfig.protocol)
@@ -569,6 +579,8 @@ abstract class BaseNode extends Node:
             config.measureCoinbases
           )
           stratumConfig.toOption.filter(_.enabled).foreach { stratum =>
+            // S7: the event outbox opens before the listeners bind, so the first session's events have a home
+            openStratumEvents(stratum).left.foreach(message => throw StdNode.startupRefusal(message))
             try Await.result(startStratumServer(stratum, jobs), 10.seconds): Unit
             catch
               case scala.util.control.NonFatal(e) =>
@@ -1017,6 +1029,9 @@ abstract class BaseNode extends Node:
                 .fold("no busy thread of the actor system")(stacks => s"its busy threads:\n$stacks")
           )
       ),
+      // S7: after the stratum server, the miner and every actor (the sessions' session.closed events), before the
+      // database: drains the outbox's pending events into its own store, then closes it
+      Step("stratum events", Budget.upTo(shutdownTimeoutDuration), () => closeStratumEvents()),
       Step(
         "port forwarding",
         Budget.upTo(shutdownTimeoutDuration),

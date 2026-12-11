@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.jsonrpc.FukuiiService.GetAccountTransactionsRespo
 import com.chipprbots.ethereum.jsonrpc.McpService.*
 import com.chipprbots.ethereum.jsonrpc.NetService.*
 import com.chipprbots.ethereum.jsonrpc.PersonalService.*
+import com.chipprbots.ethereum.jsonrpc.PoolService.*
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofRequest
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofResponse
 import com.chipprbots.ethereum.jsonrpc.TestService.*
@@ -69,7 +70,9 @@ case class JsonRpcController(
     // The transport this instance serves, for the dashboard's per-transport totals (see `onTransport`).
     transport: String = RpcCallStats.OtherTransport,
     // The client-certificate identity this instance serves (see `forCaller`); None: not an identity's controller.
-    callerIdentity: Option[String] = None
+    callerIdentity: Option[String] = None,
+    // spec 031 S7: the `pool` namespace; a node without stratum answers -32052 (pool_status: enabled false)
+    poolService: PoolService = new PoolService(None)
 ) extends ApisBuilder
     with Logger
     with JsonRpcBaseController:
@@ -78,6 +81,7 @@ case class JsonRpcController(
 
   import AdminJsonMethodsImplicits.given
   import TxPoolJsonMethodsImplicits.given
+  import PoolJsonMethodsImplicits.given
   import DebugJsonMethodsImplicits.given
   import EthJsonMethodsImplicits.given
   import EthBlocksJsonMethodsImplicits.given
@@ -108,6 +112,7 @@ case class JsonRpcController(
     Apis.Qa -> handleQARequest,
     Apis.Admin -> handleAdminRequest.orElse(handleNetAdminRequest),
     Apis.TxPool -> handleTxPoolRequest,
+    Apis.Pool -> handlePoolRequest,
     Apis.Trace -> handleTraceRequest
   )
 
@@ -720,6 +725,22 @@ case class JsonRpcController(
     case req @ JsonRpcRequest(_, "txpool_inspect", _, _) =>
       handle[TxPoolInspectRequest, TxPoolInspectResponse](txPoolService.inspect, req)
   }
+
+  private def handlePoolRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
+    case req @ JsonRpcRequest(_, "pool_status", _, _) =>
+      handle[PoolStatusRequest, PoolStatusResponse](poolService.status, req)
+    case req @ JsonRpcRequest(_, "pool_workers", _, _) =>
+      handle[PoolWorkersRequest, PoolWorkersResponse](poolService.workers, req)
+    case req @ JsonRpcRequest(_, "pool_foundBlocks", _, _) =>
+      handle[PoolFoundBlocksRequest, PoolFoundBlocksResponse](poolService.foundBlocks, req)
+    case req @ JsonRpcRequest(_, "pool_bans", _, _) =>
+      handle[PoolBansRequest, PoolBansResponse](poolService.bans, req)
+    case req @ JsonRpcRequest(_, "pool_events", _, _) =>
+      handle[PoolEventsRequest, PoolEventsResponse](poolService.events, req)
+  }
+
+  /** The `pool` namespace's service, for the WebSocket server's `pool_subscribe` (spec 031 S7). */
+  def pool: PoolService = poolService
 
   private def handleRpcRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
     case req @ JsonRpcRequest(_, "rpc_modules", _, _) =>
