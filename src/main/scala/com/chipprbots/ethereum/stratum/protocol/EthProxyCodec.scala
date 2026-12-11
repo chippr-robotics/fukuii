@@ -115,7 +115,8 @@ object EthProxyCodec:
 
   /** A worker name as a label: each character outside `[A-Za-z0-9._-]` (ASCII only) becomes `_`, and the name is cut to
     * [[MaxWorkerChars]]; an empty one is [[DefaultWorker]]. Miners send long or odd names (a rig id, a NiceHash order
-    * name), and the worker counts nothing but statistics, so a login is never refused for it.
+    * name), and the worker counts nothing but statistics, so a login is never refused for it. Names that differ only
+    * past the 32nd character or in replaced characters get one label, and WorkerStats then sums them as one worker.
     */
   def workerLabel(name: String): String =
     val label = name.trim

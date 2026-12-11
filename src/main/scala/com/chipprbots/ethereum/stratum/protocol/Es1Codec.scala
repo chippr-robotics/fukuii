@@ -22,8 +22,8 @@ import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec.Login
   *   - `mining.authorize ["<address>.<worker>", "<password>"]` → `true`; the password may carry `d=<difficulty>` (in
   *     NiceHash units, as `mining.set_difficulty` sends them) and `solo`, and anything else in it is ignored.
   *   - `mining.submit ["<address>.<worker>", "<jobId>", "<minernonce hex>"]` → `true` or an error; the miner nonce is
-  *     exactly `8 − len(extranonce)` bytes, or the full 8-byte nonce whose first bytes are the session's extranonce
-  *     (some miners send that; the prefix is dropped); anything else is malformed (-1).
+  *     exactly `8 − len(extranonce)` bytes, or the full 8-byte nonce whose first bytes are the extranonce the job was
+  *     sent with (some miners send that; the session checks the prefix); anything else is malformed (-1).
   *   - `eth_submitHashrate [rate, id]` and `mining.submit_hashrate` → `true`: ES1 miners send them; never used for
   *     accounting.
   *
@@ -50,7 +50,10 @@ object Es1Codec:
   /** `mining.submit`: the job named and the miner's part of the nonce, `8 − len(extranonce)` bytes. The worker the
     * request names is not checked: the session's login is the one credited.
     */
-  final case class Submit(id: JValue, jobId: String, minerNonce: ByteString) extends Request
+  /** `nonce` is the miner's `8 − len(extranonce)` bytes, or the full 8 bytes; the session checks a full nonce's prefix
+    * against the extranonce the job was sent with.
+    */
+  final case class Submit(id: JValue, jobId: String, nonce: ByteString) extends Request
   final case class SubmitHashrate(id: JValue, rate: Option[BigInt]) extends Request
 
   /** The options an authorize password carries.
@@ -70,12 +73,11 @@ object Es1Codec:
   /** The longest job id read back: the node sends 16 hex digits. */
   val MaxJobIdChars: Int = 64
 
-  /** The request of `message`, for a session whose extranonce is `extranonce`: an unknown method is error 20, a request
-    * whose parameters do not have the contract's shape (a miner nonce of the wrong length, or a full nonce that does
-    * not start with `extranonce`) is -1, and a login that is not a valid address is 24.
+  /** The request of `message`, for a session whose extranonce is `extranonceBytes` long: an unknown method is error 20,
+    * a request whose parameters do not have the contract's shape (a nonce neither the miner's length nor 8 bytes) is -1,
+    * and a login that is not a valid address is 24.
     */
-  def decode(message: StratumRequest, extranonce: ByteString): Either[Refused, Request] =
-    val extranonceBytes = extranonce.length
+  def decode(message: StratumRequest, extranonceBytes: Int): Either[Refused, Request] =
     val id = message.id
     message.method match
       case "mining.subscribe" =>
@@ -98,13 +100,9 @@ object Es1Codec:
         val nonceBytes = 8 - extranonceBytes
         message.params match
           case JString(_) :: JString(jobId) :: JString(nonce) :: _ =>
-            // the miner's bytes, or the full nonce with the session's extranonce in front (dropped)
-            val minerNonce = hex(nonce, nonceBytes).orElse(
-              hex(nonce, 8)
-                .filter(full => extranonceBytes > 0 && full.take(extranonceBytes) == extranonce)
-                .map(_.drop(extranonceBytes))
-            )
-            (Option(jobId.trim).filter(j => j.nonEmpty && j.length <= MaxJobIdChars), minerNonce) match
+            // the miner's bytes, or the full nonce (its prefix is checked by the session, against the job's extranonce)
+            val read = hex(nonce, nonceBytes).orElse(hex(nonce, 8))
+            (Option(jobId.trim).filter(j => j.nonEmpty && j.length <= MaxJobIdChars), read) match
               case (Some(job), Some(n)) => Right(Submit(id, job, n))
               case (None, _)            => Left(Refused(id, StratumError.malformed("Invalid job id")))
               case (_, None) =>
@@ -168,7 +166,8 @@ object Es1Codec:
 
   /** `d` as a plain decimal (no exponent) never below `d`, so a miner that reads it exactly or as a double (which then
     * rounds to `d` or the next double up) derives a target never easier than `d`'s: the shortest decimal of the double
-    * where it is not below the double's exact value, else its exact value rounded up to 17 significant digits.
+    * where it is not below the double's exact value, else its exact value rounded up to 17 significant digits. An
+    * integral D keeps a decimal point (`2.0`), so it stays in a float's form.
     */
   def plainDecimal(d: Double): String =
     val exact = new java.math.BigDecimal(d)
@@ -176,7 +175,8 @@ object Es1Codec:
     val decimal =
       if shortest.compareTo(exact) >= 0 then shortest
       else exact.round(new java.math.MathContext(17, java.math.RoundingMode.CEILING))
-    decimal.stripTrailingZeros.toPlainString
+    val plain = decimal.stripTrailingZeros.toPlainString
+    if plain.contains('.') then plain else plain + ".0"
 
   private val DecimalPattern = "[0-9.e+-]+".r
 

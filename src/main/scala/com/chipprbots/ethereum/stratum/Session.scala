@@ -356,7 +356,7 @@ final class Session(
                   case Some(sent) => Vector(Reply(EthProxyCodec.work(id, sent.work)))
                   case None       => Vector(Reply(EthProxyCodec.error(id, StratumError.other("Work not ready"))))
               case EthProxyCodec.SubmitWork(id, nonce, sealHash, mixDigest) =>
-                submitTo(id, sealHash, _ => nonce, Some(mixDigest))
+                submitTo(id, sealHash, _ => Some(nonce), Some(mixDigest))
               case EthProxyCodec.SubmitHashrate(id, rate) =>
                 rate.foreach(r => reportedHashrate = Some(r))
                 Vector(Reply(EthProxyCodec.result(id, JBool(true))))
@@ -365,9 +365,8 @@ final class Session(
   // ── EthereumStratum/1.0.0 (S5) ─────────────────────────────────────────────
 
   private def es1(request: StratumRequest): Vector[Effect] =
-    // before the subscribe no request reaches a submit; the length is the allocator's
-    val held = extranonce.getOrElse(ByteString(new Array[Byte](extranonces.bytes)))
-    val decoded = Try(Es1Codec.decode(request, held)).toEither.left
+    val nonceLength = extranonce.fold(extranonces.bytes)(_.length)
+    val decoded = Try(Es1Codec.decode(request, nonceLength)).toEither.left
       .map(e => unreadable("params", e, Es1Codec.Refused(request.id, StratumError.malformed("Unreadable params"))))
       .flatten
     decoded match
@@ -401,9 +400,18 @@ final class Session(
           case None => unauthorizedRequest(other.id, StratumError.unauthorized("Unauthorized: authorize first"))
           case Some(_) =>
             other match
-              case Es1Codec.Submit(id, jobId, minerNonce) =>
+              case Es1Codec.Submit(id, jobId, nonce) =>
                 // the full nonce: the extranonce the job was sent with, high-order, then the miner's part
-                submitTo(id, ByteString(jobId), sent => sent.extranonce ++ minerNonce, None)
+                // the miner's bytes after the extranonce the job was sent with; a full nonce must start with that one,
+                // not the session's current one: a job kept across a set_extranonce is still mined with its own
+                submitTo(
+                  id,
+                  ByteString(jobId),
+                  sent =>
+                    if nonce.length == 8 then Some(nonce).filter(_.take(sent.extranonce.length) == sent.extranonce)
+                    else Some(sent.extranonce ++ nonce).filter(_.length == 8),
+                  None
+                )
               case Es1Codec.SubmitHashrate(id, rate) =>
                 rate.foreach(r => reportedHashrate = Some(r))
                 Vector(Reply(resultLine(id, JBool(true))))
@@ -415,17 +423,22 @@ final class Session(
   private def submitTo(
       id: JValue,
       key: ByteString,
-      nonceOf: Sent => ByteString,
+      nonceOf: Sent => Option[ByteString],
       mixDigest: Option[ByteString]
   ): Vector[Effect] =
-    recent.get(key) match
+    recent.get(key).map(sent => sent -> nonceOf(sent)) match
       case None =>
         Vector(
           Judged(SubmitOutcome.Stale),
           Scored(SubmitOutcome.Stale, BigInt(0), counted = !graced(SubmitOutcome.Stale)),
           Reply(errorLine(id, StratumError.Stale))
         )
-      case Some(_) if marked.getOrElse(key, 0) >= settings.maxSharesPerJob || throttledTooSoon() =>
+      case Some((_, None)) =>
+        // a full nonce whose prefix is not the extranonce this job was sent with: malformed, never verified, and not
+        // counted against the job's share cap
+        Vector(Judged(SubmitOutcome.Malformed), Scored(SubmitOutcome.Malformed, BigInt(0))) ++
+          malformedRequest(id, "The full nonce must start with the job's extranonce")
+      case Some((_, Some(_))) if marked.getOrElse(key, 0) >= settings.maxSharesPerJob || throttledTooSoon() =>
         // the session's share of the job's bounded nonce set is used up, or it is throttled and submits faster than
         // its cap: busy, never verified. The throttle's own busy is not the server's capacity, so the abuse policy does
         // not count it toward busy-limit; where the job's nonce cap and the throttle both apply, it is the nonce cap's
@@ -436,11 +449,11 @@ final class Session(
           Scored(SubmitOutcome.Busy, BigInt(0), counted = !throttleOnly),
           Reply(errorLine(id, StratumError.Busy))
         )
-      case Some(sent) =>
+      case Some((sent, Some(nonce))) =>
         if throttledNow then lastVerifiedAt = Some(nanoTime())
         pendingSubmit = Some(key -> sent.shareDifficulty)
         marked.update(key, marked.getOrElse(key, 0) + 1)
-        Vector(Submit(id, sent.job, nonceOf(sent), mixDigest, sent.shareDifficulty))
+        Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareDifficulty))
 
   // an unknown method: miners probe (mining.extranonce.subscribe and the like on each connect), so it is not malformed
   // and the abuse policy never hears of it; a session that does nothing else is closed, and that close is scored once

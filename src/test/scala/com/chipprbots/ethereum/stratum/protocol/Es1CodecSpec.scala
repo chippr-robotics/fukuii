@@ -268,9 +268,10 @@ class Es1CodecSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
         .setScale(0, java.math.RoundingMode.FLOOR)
       BigInt(exactTarget.toBigInteger) should be <= Difficulty.target(d)
     }
-    Es1Codec.setDifficulty(2.0) shouldBe """{"id":null,"method":"mining.set_difficulty","params":[2]}"""
+    // an integral D keeps its decimal point (herald)
+    Es1Codec.setDifficulty(2.0) shouldBe """{"id":null,"method":"mining.set_difficulty","params":[2.0]}"""
     Es1Codec.plainDecimal(0.5) shouldBe "0.5"
-    Es1Codec.plainDecimal(1e15) shouldBe "1000000000000000"
+    Es1Codec.plainDecimal(1e15) shouldBe "1000000000000000.0"
     // 1e-9's shortest decimal is below the double: the exact value, rounded up, and still the same double
     val small = Es1Codec.plainDecimal(1e-9)
     small should startWith("0.000000001")

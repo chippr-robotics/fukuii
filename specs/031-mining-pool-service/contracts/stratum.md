@@ -56,14 +56,18 @@ Reference: NiceHash `EthereumStratum_NiceHash_v1.0.0.txt`.
    - The password may carry options `d=<difficulty>` and `solo`; other text is ignored. Tokens are split at commas,
      semicolons and spaces.
    - The worker is a label: an overlong or odd name is cut to 32 characters of `[A-Za-z0-9._-]` (others become `_`),
-     never refused; the address is checked strictly (S5, both dialects).
+     never refused; the address is checked strictly (S5, both dialects). Raw names that differ only past the 32nd
+     character or in replaced characters get one label, and per-worker statistics sum them as one worker.
    - `d=` is in NiceHash units, as `mining.set_difficulty` sends them (a positive decimal, e.g. `d=0.5`). It sets the
      session's initial share difficulty, which is then clamped to `[difficulty.min, difficulty.max]` and never below the
      listener's `min-share-difficulty`; a `d=` that does not parse is ignored (S5).
    - `solo` is accepted; every R1 session is solo.
    - A bad address gets error 24; the solo cap gets error 27.
 4. Server: `mining.set_difficulty [D]` before the first job and before any job whose difficulty changed.
-   - `D` is written as a plain decimal, never with an exponent (the shortest decimal that parses back to the double).
+   - `D` is written as a plain decimal, never with an exponent and never below the double; an integral D keeps its
+     decimal point (`2.0`).
+   - Some miners clamp D to a minimum of their own. On a devnet with a tiny share difficulty such a miner works to a
+     harder target than the node's, which is safe: its shares still meet the node's target, only fewer are found.
    - `D` = diff1Target / shareTarget as a double, rounded up (S5): it is the smallest double whose target
      ⌊diff1Target / D⌋ is not easier than the target the node judges the job's shares against. A miner that derives its
      target exactly never finds a share the node rejects as low; the two targets differ by less than one unit in the
@@ -74,8 +78,9 @@ Reference: NiceHash `EthereumStratum_NiceHash_v1.0.0.txt`.
      seed (60,000-block epochs), as `eth_getWork` gives it.
 6. `mining.submit ["<address>.<worker>", "<jobId>", "<minernonce hex>"]` → `true` / error.
    - The miner nonce is exactly `8 − len(extranonce)` bytes, or the full 8 bytes when they start with the session's
-     extranonce (the prefix is dropped; herald, S5). Anything else, a full nonce with another prefix included, is -1
-     (malformed, counted `outcome="malformed"`).
+     extranonce the job was sent with (the prefix is dropped; herald, S5). A job kept across a `set_extranonce` keeps
+     its own extranonce. Anything else, a full nonce with another prefix included, is -1 (malformed, counted
+     `outcome="malformed"`).
    - The full nonce is `extranonce ‖ minernonce`, with the extranonce high-order. The extranonce is the one the job was
      sent under.
    - ES1 sends no mix digest: the node recomputes it, and a block is sealed with the recomputed one. The worker named is

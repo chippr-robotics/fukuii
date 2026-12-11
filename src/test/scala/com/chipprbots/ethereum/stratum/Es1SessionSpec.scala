@@ -290,9 +290,30 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
     def nonceOf(effects: Vector[Session.Effect]) = effects.collectFirst { case s: Session.Submit => s.nonce }
     nonceOf(submit(subscribed, before, miner)) shouldBe Some(oldValue ++ miner)
     subscribed.onSubmitted(JInt(4), Right(SubmitOutcome.Share))
+    // a full nonce on the kept job: its prefix is the extranonce that job was sent with, not the current one (herald)
+    val miner2 = ByteString(Array[Byte](9, 8, 7, 6, 5, 4))
+    nonceOf(submit(subscribed, before, oldValue ++ miner2)) shouldBe Some(oldValue ++ miner2)
+    subscribed.onSubmitted(JInt(4), Right(SubmitOutcome.Share))
+    val refused = submit(subscribed, before, newValue ++ miner2)
+    nonceOf(refused) shouldBe None
+    refused should contain(Session.Judged(SubmitOutcome.Malformed))
+    (lines(refused).head \ "error")(0) shouldBe JInt(-1)
     val after = job(login, counter = 2L, clean = false, extra = 2)
     subscribed.onJob(after)
     nonceOf(submit(subscribed, after, miner)) shouldBe Some(newValue ++ miner)
+    subscribed.onSubmitted(JInt(4), Right(SubmitOutcome.Share))
+    nonceOf(submit(subscribed, after, newValue ++ miner2)) shouldBe Some(newValue ++ miner2)
+  }
+
+  "A submit before the subscribe or the authorize" should "be refused by the state guard, never verified" taggedAs UnitTest in {
+    val unsubscribed = es1Session(new ExtranonceAllocator(2))
+    val subscribedOnly = es1Session(new ExtranonceAllocator(2))
+    subscribe(subscribedOnly)
+    Seq(unsubscribed, subscribedOnly).foreach { session =>
+      val effects = submit(session, job(login), ByteString(Array[Byte](1, 2, 3, 4, 5, 6)))
+      effects.collect { case s: Session.Submit => s } shouldBe empty
+      (lines(effects).head \ "error") should not be JNull
+    }
   }
 
   "The scripted client" should "find a job's epoch from its seed hash, on both sides of ECIP-1099's activation" taggedAs UnitTest in {
