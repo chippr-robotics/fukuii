@@ -24,6 +24,9 @@ import com.chipprbots.ethereum.utils.NetworkType
   *   its own `min-share-difficulty`, where it sets one: the floor of its sessions' share difficulty in place of the
   *   block's (spec 031 S5). An ASIC that will not work an easy target and a CPU client that cannot work a hard one can
   *   then share a node, each on its own port
+  * @param backlog
+  *   its `backlog` (B-838): the accept queue of its socket, 1 to 65535. The kernel caps it at `net.core.somaxconn`, so
+  *   a larger value takes effect only where that is raised too
   */
 final case class StratumListener(
     index: Int,
@@ -31,12 +34,20 @@ final case class StratumListener(
     port: Int,
     dialects: Set[Dialect],
     tls: Boolean,
-    minShareDifficulty: Option[BigInt] = None
+    minShareDifficulty: Option[BigInt] = None,
+    backlog: Int = StratumListener.DefaultBacklog
 ):
   def path: String = s"${StratumConfig.Prefix}.listeners.$index"
 
   /** The name the listener's TLS context registers under with the reload loop: one per listener. */
   def reloadName: String = s"stratum-$index"
+
+object StratumListener:
+
+  /** `backlog`'s default: a farm that reconnects at once after a restart or a network blip opens hundreds of
+    * connections within a second, and the 100 of Pekko's own default dropped the SYNs past it (B-838).
+    */
+  val DefaultBacklog: Int = 1024
 
 /** Share difficulty, in expected hashes per share (research R-08): the unit of block difficulty, so a share target and
   * a block target compare directly.
@@ -465,7 +476,11 @@ object StratumConfig:
           big(entry, "min-share-difficulty")
         )
       )
-    yield StratumListener(index, interface, port, dialects, tls, floor)
+      backlog <- guard(s"$path.backlog")(
+        if entry.hasPath("backlog") then entry.getInt("backlog") else StratumListener.DefaultBacklog
+      )
+      _ <- Either.cond(backlog >= 1 && backlog <= 65535, (), s"$path.backlog must be within 1 and 65535")
+    yield StratumListener(index, interface, port, dialects, tls, floor, backlog)
 
   // `abuse.*` beyond S3's two keys; `malformed-limit` is S3's, the per-IP count uses it too
   private def abuseOf(block: Config, malformedLimit: Int): Either[String, AbuseSettings] =

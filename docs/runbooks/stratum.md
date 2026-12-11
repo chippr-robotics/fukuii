@@ -71,6 +71,9 @@ Guidance:
   `need`; a farm can use `need` with client certificates.
 - Use a plaintext public listener only on a LAN you control, or for firmware that cannot do TLS, and put the plaintext
   listener on its own port with its own `min-share-difficulty` (below), so a TLS port is not weakened.
+- Each listener takes `backlog` (default 1024, 1 to 65535): the accept queue of its socket, which a farm that
+  reconnects all at once after a restart fills. The kernel caps it at `net.core.somaxconn`, so a value above that takes
+  effect only where `somaxconn` is raised too (`sysctl net.core.somaxconn`).
 - A failed TLS handshake is counted as `app_stratum_connections_total{outcome="refused_tls"}`.
 - Plaintext stratum carries the login address and the work in the clear. It carries no keys: the node holds none for
   this.

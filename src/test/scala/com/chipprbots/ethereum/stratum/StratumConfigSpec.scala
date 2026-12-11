@@ -279,6 +279,30 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "read a listener's backlog, 1024 where it sets none, within 1 and 65535 (B-838)" taggedAs UnitTest in {
+    StratumListener.DefaultBacklog shouldBe 1024
+    StratumConfig.Defaults.listeners.map(_.backlog) shouldBe Seq(1024)
+    val config = StratumConfig
+      .from(
+        fukuii("""fukuii.mining.stratum.listeners = [
+                 |  { interface = "127.0.0.1", port = 8008 },
+                 |  { interface = "127.0.0.1", port = 8009, backlog = 4096 }
+                 |]""".stripMargin)
+      )
+      .getOrElse(fail("the listeners did not parse"))
+    config.listeners.map(_.backlog) shouldBe Seq(1024, 4096)
+    Seq("0", "-1", "65536").foreach { bad =>
+      StratumConfig
+        .from(fukuii(s"""fukuii.mining.stratum.listeners = [ { interface = "127.0.0.1", port = 8008, backlog = $bad } ]"""))
+        .left
+        .getOrElse("") should include("listeners.0.backlog must be within 1 and 65535")
+    }
+    StratumConfig
+      .from(fukuii("""fukuii.mining.stratum.listeners = [ { interface = "127.0.0.1", port = 8008, backlog = "many" } ]"""))
+      .left
+      .getOrElse("") should include("listeners.0.backlog")
+  }
+
   it should "bound every numeric key, refuse port 0, and keep first-request-timeout within idle-timeout" taggedAs UnitTest in {
     Seq(
       "max-line-bytes = 65537" -> "max-line-bytes must be within 256 and 65536",
