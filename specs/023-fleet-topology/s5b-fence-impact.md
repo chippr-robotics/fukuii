@@ -106,3 +106,15 @@ the owner of the subsystem it touches:
 | S5b-2 | B-828 | the import sink refuses a sealed block while fenced (loud); `PoWPendingSource` refusal; `eth_submitWork` gate before `getPrepared`; `miner_start`/`qa_mineBlocks`/stratum admin refused; stratum stop and in-process restart; miner restored if it ran | forge |
 | S5b-3 | B-829 (with B-826) | `EngineApiHttpServer` graceful close (`terminate(deadline)`, in-flight await, timeout surfaced) also for shutdown; a new listener around the same controller; Engine methods answer a JSON-RPC error while fenced; payload-build state cleared on unfence; StateRecovery quiesce/reopen | beacon |
 | S5b-4 | B-824 | `LifecycleController.fence`/`unfence` (fail closed), the `fleet.fenced` marker (vault), -32021, the write-RPC gates, fenced start (deferred `StartMining`/`StartStratumJobs`/sync/Engine), `POST /lifecycle/fence|unfence`, drain from `Fenced`, the runbook (T071) | vault, conduit, beacon, forge |
+
+## Reviews of S5b-1 (c845eab7e; forge, vault, beacon, 2026-12-11) — carried forward
+
+- **Fence order amended (beacon W1).** An import still running when state recovery is quiesced can hand a long CL branch to
+  StateRecovery after the quiesce, which then moves the head after `Paused`. So: at step 1 `BranchHandOff.isBound` turns
+  false (the importer keeps the old path and stores no branch it would refuse), and StateRecovery's **drain** moves after
+  `Paused` (step 4b); step 3 only refuses new requests. `Paused` means "nothing the sync controller imports".
+- **Waits the fence answers with a named 409, not a 504 after the bound (S5b-4):** checkpoint import, the combined recovery
+  scan (hours: forge W3, vault F5) and the Path publish on hand-off (beacon W3), unless S5b-3/S5b-4 make the scan and the
+  publish cancellable at chunk boundaries (both are resumable, so a cancel is crash-equivalent).
+- **`pruning.mode = inmemory` `forcePersist`** under the step-5 `ChainInsertLock`, before the hooks (forge W4): S5b-4.
+- `eth_syncing` reports `highestBlock = 0` while paused (B-435 behaviour): S5b-4 decides whether a fenced node says so.
