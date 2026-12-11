@@ -156,3 +156,18 @@ class WorkerStatsSpec extends AnyFlatSpec with Matchers:
     StratumMetrics.loginShareCount(loginC, "invalid") shouldBe 0.0
     StratumMetrics.loginShareCount(PerLoginMetrics.Other, "accepted") shouldBe otherBefore + 1.0
   }
+
+  "A worker's minutes" should "be the difficulty credited each minute of the window, oldest first (S8)" taggedAs UnitTest in {
+    val f = new Fixture()
+    val rig = f.stats.opened(alice, "rig").get
+    f.stats.judged(rig, SubmitOutcome.Share, BigInt(5))
+    f.advance(2.minutes)
+    f.stats.judged(rig, SubmitOutcome.Share, BigInt(7))
+    f.stats.judged(rig, SubmitOutcome.Share, BigInt(1))
+    val minutes = f.stats.minutes(alice, "rig")
+    minutes should have size 10
+    minutes.takeRight(3) shouldBe Vector(BigInt(5), BigInt(0), BigInt(8))
+    minutes.dropRight(3).forall(_ == 0) shouldBe true
+    f.stats.minutes(alice, "other") shouldBe empty
+    f.stats.minutes(bob, "rig") shouldBe empty
+  }

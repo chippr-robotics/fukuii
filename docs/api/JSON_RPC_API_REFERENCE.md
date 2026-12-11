@@ -2344,7 +2344,9 @@ Errors:
 - `-32005 limit exceeded`: a ninth `pool_subscribe` on one connection.
 - `-32603`: the event store failed a read; the cause is in the node's log.
 
-`admin_stratumBan` and `admin_stratumUnban` are in the `admin` namespace (`pool-rpc.md`).
+`admin_stratumBan`, `admin_stratumUnban`, `admin_stratumKick` (`[sessionId]`), `admin_stratumDrain` and
+`admin_stratumResume` (`[]`) are in the `admin` namespace (`pool-rpc.md`). A drain refuses new stratum connections
+until a resume or a restart, and leaves the sessions open; a kick closes one session.
 
 ---
 

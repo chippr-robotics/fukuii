@@ -454,7 +454,9 @@ class JsonRpcWsServer(
                     "error" -> JsonRpcWsServer.errorObject(PoolService.errorOf(error, s.outboxHealthy))
                   )
                   // lagging: the connection closes once this, after every event before it, has gone out
-                  if error.isInstanceOf[OutboxError.Lagging] then closing.add(note): Unit
+                  if error.isInstanceOf[OutboxError.Lagging] then
+                    com.chipprbots.ethereum.stratum.StratumMetrics.eventLagging()
+                    closing.add(note): Unit
                   Some((None, note))
               }
           })

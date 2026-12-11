@@ -5,6 +5,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+import scala.jdk.CollectionConverters.*
+
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.Timer
@@ -89,6 +91,7 @@ object StratumMetrics extends MetricsContainer:
   /** A template build took `nanos`; `pool` for the pool coinbase's template, else a solo coinbase's. */
   def templateBuilt(pool: Boolean, nanos: Long): Unit =
     (if pool then poolBuild else soloBuild).record(nanos.max(0L), TimeUnit.NANOSECONDS)
+    (if pool then Recent.poolBuild else Recent.soloBuild).record(nanos)
 
   /** The distinct solo coinbases served on the current head, and the cap. */
   def soloCoinbases(used: Int, max: Int): Unit =
@@ -172,7 +175,9 @@ object StratumMetrics extends MetricsContainer:
       .register(metrics.registry)
 
   /** A head's first job was written to a session `nanos` after the JobManager was told of the head. */
-  def jobLatency(nanos: Long): Unit = jobLatency.record(nanos.max(0L), TimeUnit.NANOSECONDS)
+  def jobLatency(nanos: Long): Unit =
+    jobLatency.record(nanos.max(0L), TimeUnit.NANOSECONDS)
+    Recent.jobLatency.record(nanos)
 
   /** The job latencies recorded, for tests. */
   def jobLatencyCount: Long = jobLatency.count()
@@ -240,6 +245,7 @@ object StratumMetrics extends MetricsContainer:
   /** One hashimoto in `mode` (`light`, `full_dag`) took `nanos`. */
   def verified(mode: String, nanos: Long): Unit =
     verifyTimers.get(mode).foreach(_.record(nanos.max(0L), TimeUnit.NANOSECONDS))
+    Recent.verify.record(nanos)
 
   /** The verification queue's depth, read when the gauge is scraped. */
   def verifyQueue(depth: () => Int): Unit = verifyQueueDepth.set(depth)
@@ -386,6 +392,7 @@ object StratumMetrics extends MetricsContainer:
   def eventsCommitted(kinds: Iterable[String], nanos: Long, next: Long, oldest: Long): Unit =
     kinds.foreach(kind => eventsWritten.get(kind).foreach(_.increment()))
     eventsCommit.record(nanos.max(0L), TimeUnit.NANOSECONDS)
+    Recent.eventsCommit.record(nanos)
     eventsRange(next, oldest)
 
   /** The outbox holds [oldest, next). */
@@ -403,6 +410,46 @@ object StratumMetrics extends MetricsContainer:
 
   /** The events of `kind` committed, for tests. */
   def eventsWrittenCount(kind: String): Double = eventsWritten.get(kind).fold(0.0)(_.count())
+
+  // ── S8: what the TUI reads in process ───────────────────────────────────────
+
+  /** The latencies kept in process for the TUI's Mining view (spec 031 S8), beside the exported timers: the TUI takes
+    * percentiles over its own window from the difference of two snapshots, and reads no registry (the composite has no
+    * child to read in tests). Recording takes no lock.
+    */
+  object Recent:
+    val jobLatency = new com.chipprbots.ethereum.metrics.LatencyHistogram
+    val poolBuild = new com.chipprbots.ethereum.metrics.LatencyHistogram
+    val soloBuild = new com.chipprbots.ethereum.metrics.LatencyHistogram
+    val verify = new com.chipprbots.ethereum.metrics.LatencyHistogram
+    val eventsCommit = new com.chipprbots.ethereum.metrics.LatencyHistogram
+
+  private val laggingDisconnects = new java.util.concurrent.atomic.LongAdder
+
+  /** A `pool_subscribe` stream was ended with `-32051 lagging` (S8: the TUI's event alert; kept in process, not
+    * exported).
+    */
+  def eventLagging(): Unit = laggingDisconnects.increment()
+
+  /** The streams ended `lagging` since the node started. */
+  def eventsLaggingTotal: Long = laggingDisconnects.sum()
+
+  /** The judged submits since the node started, by outcome, over both dialects. */
+  def shareTotals: Map[String, Long] =
+    shareCounters.asScala.toSeq.groupMapReduce(_._1._1)(_._2.count().toLong)(_ + _)
+
+  /** The difficulty credited to accepted shares since the node started. */
+  def shareDifficultyTotal: Double = shareDifficulty.count()
+
+  /** Each listener (`interface:port`) the server tried, and whether it is bound now. */
+  def listenersUp: Map[String, Boolean] = listeners.asScala.toMap.map((k, v) => k -> (v.get() == 1L))
+
+  /** The checks waiting for a verification thread now. */
+  def verifyQueueNow: Int = verifyQueueDepth.get()()
+
+  def eventsGapTotal: Long = eventGaps.count().toLong
+  def eventsDroppedTotal: Long = eventsDropped.count().toLong
+  def eventSubscribersNow: Long = eventSubscriberCount.get()
 
 /** The opt-in per-login series (`metrics.per-login`, `contracts/observability.md`): the first `maxLogins` logins with
   * an accepted share get a label of their own, kept for the life of the node; every other login is `other`. A slot is

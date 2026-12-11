@@ -1168,9 +1168,12 @@ trait StratumJobsBuilder:
         }
         stratumPool.fold(sink)(pool => new CountingEventSink(sink, pool.shareRate))
       ,
-      shuttingDown = () => stratumStopping.get()
+      shuttingDown = () => stratumStopping.get(),
+      // S8: admin_stratumDrain refuses new connections through the same pool the admin service edits
+      draining = () => stratumPool.exists(_.isDraining)
     )
     val server = new StratumServer(config, tls, deps)(using classicSystem)
+    stratumPool.foreach(_.countConnections(() => server.limits.open))
     stratumRunning = Some(server -> (verification +: dagPools))
     stratumStopping.set(false)
     server.start().map { bound =>
@@ -1561,7 +1564,8 @@ trait AdminServiceBuilder:
     ),
     allowlist = nodeAllowlist,
     allowlistStore = nodeAllowlistStore,
-    stratumAbuse = stratumAbuse
+    stratumAbuse = stratumAbuse,
+    stratumPool = stratumPool
   )(using classicSystem.toTyped.scheduler)
 
 trait TxPoolServiceBuilder:

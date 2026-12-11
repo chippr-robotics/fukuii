@@ -254,6 +254,10 @@ class JsonRpcControllerSpec
       // spec 031 S6: the stratum ban list's edits
       "admin_stratumBan",
       "admin_stratumUnban",
+      // spec 031 S8: the operator's session and drain controls
+      "admin_stratumKick",
+      "admin_stratumDrain",
+      "admin_stratumResume",
       "qa_mineBlocks",
       "txpool_status",
       "trace_block",

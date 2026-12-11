@@ -675,6 +675,12 @@ case class JsonRpcController(
       handle[AdminStratumBanRequest, AdminStratumBanResponse](adminService.stratumBan, req)
     case req @ JsonRpcRequest(_, "admin_stratumUnban", _, _) =>
       handle[AdminStratumUnbanRequest, AdminStratumUnbanResponse](adminService.stratumUnban, req)
+    case req @ JsonRpcRequest(_, "admin_stratumKick", _, _) =>
+      handle[AdminStratumKickRequest, AdminStratumKickResponse](adminService.stratumKick, req)
+    case req @ JsonRpcRequest(_, "admin_stratumDrain", _, _) =>
+      handle[AdminStratumDrainRequest, AdminStratumDrainResponse](adminService.stratumDrain, req)
+    case req @ JsonRpcRequest(_, "admin_stratumResume", _, _) =>
+      handle[AdminStratumResumeRequest, AdminStratumResumeResponse](adminService.stratumResume, req)
     case req @ JsonRpcRequest(_, "admin_listBlockedIPs", _, _) =>
       handle[AdminListBlockedIPsRequest, AdminListBlockedIPsResponse](adminService.listBlockedIPs, req)
     // ── Geth-compatible methods ──────────────────────────────────────────

@@ -58,6 +58,32 @@ final class StratumPool(val config: StratumConfig, val stats: WorkerStats, val a
   /** The sessions logged in, over every dialect. */
   def sessions: Long = Dialect.values.iterator.map(d => StratumMetrics.sessions(d.label, "solo")).sum
 
+  // ── S8: the operator's controls (admin_stratumDrain, admin_stratumResume, admin_stratumKick) ──
+
+  private val drained = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** Stops accepting connections; the sessions open keep their work. Whether it was accepting until now. */
+  def drain(): Boolean = drained.compareAndSet(false, true)
+
+  /** Accepts connections again after [[drain]]; whether it was drained. */
+  def resume(): Boolean = drained.compareAndSet(true, false)
+
+  /** Whether the operator drained the service: the server refuses new connections while it is. */
+  def isDraining: Boolean = drained.get()
+
+  /** Closes the session `sessionId` names, as a ban closes one (its `session.closed` says `abuse`); whether one was
+    * open.
+    */
+  def kick(sessionId: String): Boolean = abuse.kickSession(sessionId, "kicked by the operator")
+
+  @volatile private var connectionCount: () => Int = () => 0
+
+  /** The server's count of the connections it holds, once it runs. */
+  def countConnections(open: () => Int): Unit = connectionCount = open
+
+  /** The connections the server holds now, over every listener. */
+  def connectionsOpen: Int = connectionCount()
+
 /** The accepted shares of the last minute, in one-second buckets (`pool_status`' `sharesPerMin`). Thread-safe.
   *
   * @param now

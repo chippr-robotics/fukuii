@@ -296,13 +296,30 @@ final class AbusePolicy(
 
   // ── the connections open ──────────────────────────────────────────────────
 
-  /** A connection open from `ip`, whose login (if any) `login` reads, closed by `kick` with a reason. */
-  def register(ip: InetAddress, login: () => Option[Address], kick: String => Unit): Live =
-    val l = new Live(ip, login, kick)
+  /** A connection open from `ip`, whose login (if any) `login` reads, closed by `kick` with a reason. `id` and `remote`
+    * name it to the operator (the TUI's sessions, `admin_stratumKick`, S8); it opened at `now()`.
+    */
+  def register(
+      ip: InetAddress,
+      login: () => Option[Address],
+      kick: String => Unit,
+      id: String = "",
+      remote: Option[java.net.InetSocketAddress] = None
+  ): Live =
+    val l = new Live(ip, login, kick, id, remote, now())
     live.add(l)
     l
 
   def unregister(l: Live): Unit = live.remove(l): Unit
+
+  /** The connections open now, in no order (S8: the TUI's worker detail). */
+  def open: Seq[Live] = live.asScala.toVector
+
+  /** Closes the connection `id` names, as a ban closes one (`admin_stratumKick`, S8); whether one was open. */
+  def kickSession(id: String, reason: String): Boolean =
+    val found = live.asScala.filter(l => l.id.nonEmpty && l.id == id).toVector
+    found.foreach(_.kick(reason))
+    found.nonEmpty
 
   private def kick(key: BanKey, reason: String): Unit =
     live.asScala.toSeq
@@ -504,8 +521,20 @@ object AbusePolicy:
   /** A connection open: see [[AbusePolicy.register]]. Compared by identity. `reserved` is the last login the policy
     * admitted for it (`AbusePolicy.admitLogin(live, address)`), held from the admission on.
     */
-  final class Live(val ip: InetAddress, val login: () => Option[Address], val kick: String => Unit):
+  final class Live(
+      val ip: InetAddress,
+      val login: () => Option[Address],
+      val kick: String => Unit,
+      val id: String = "",
+      val remote: Option[java.net.InetSocketAddress] = None,
+      val openedAt: Long = 0L
+  ):
     @volatile private[AbusePolicy] var reserved: Option[Address] = None
+
+    /** The dialect and worker it logged in with, and its share difficulty now: set by its stage for the TUI (S8). */
+    @volatile var dialect: Option[String] = None
+    @volatile var worker: Option[String] = None
+    @volatile var difficulty: BigInt = BigInt(0)
 
   private enum Signal:
     case Nothing, Capacity, Strike

@@ -100,6 +100,17 @@ object AdminService:
   case class AdminStratumBanResponse(success: Boolean)
   case class AdminStratumUnbanRequest(key: String)
   case class AdminStratumUnbanResponse(success: Boolean)
+  // Spec 031 S8 (contracts/pool-rpc.md): the operator's session and drain controls.
+  case class AdminStratumKickRequest(sessionId: String)
+  case class AdminStratumKickResponse(success: Boolean)
+  case class AdminStratumDrainRequest()
+  case class AdminStratumDrainResponse(success: Boolean)
+  case class AdminStratumResumeRequest()
+  case class AdminStratumResumeResponse(success: Boolean)
+
+  /** A stratum session id (data-model § Session): 16 bytes as 32 lower-case hex digits. */
+  def isStratumSessionId(id: String): Boolean =
+    id.length == 32 && id.forall(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))
 
   /** `-32052 stratum disabled` (`contracts/pool-rpc.md`): a stratum method on a node whose stratum server is off;
     * `data.reason` is `disabled`.
@@ -297,7 +308,9 @@ class AdminService(
     clientId: String = "fukuii",
     networkPeerManager: Option[typed.ActorRef[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command]] = None,
     // Spec 031 S6: the stratum server's abuse policy; None where stratum is off (admin_stratumBan answers -32052)
-    stratumAbuse: Option[com.chipprbots.ethereum.stratum.AbusePolicy] = None
+    stratumAbuse: Option[com.chipprbots.ethereum.stratum.AbusePolicy] = None,
+    // Spec 031 S8: the running stratum service, for admin_stratumKick/Drain/Resume; None where stratum is off
+    stratumPool: Option[com.chipprbots.ethereum.stratum.StratumPool] = None
 )(implicit scheduler: typed.Scheduler)
     extends Logger:
   import AdminService.*
@@ -634,6 +647,49 @@ class AdminService(
               if lifted then log.info(s"Stratum unban: $key")
               Right(AdminStratumUnbanResponse(lifted))
             }
+
+  /** Closes one stratum session (spec 031 S8), as a ban closes one: its replies already queued are written, then it
+    * ends (its `session.closed` says `abuse`). `true` where it was open, `false` where no session has that id. The
+    * miner may connect again: a ban keeps it out.
+    */
+  def stratumKick(req: AdminStratumKickRequest): ServiceResponse[AdminStratumKickResponse] =
+    stratumPool match
+      case None => IO.pure(Left(StratumDisabled))
+      case Some(_) if !isStratumSessionId(req.sessionId) =>
+        IO.pure(Left(JsonRpcError.InvalidParams("sessionId must be 32 lower-case hex digits")))
+      case Some(pool) =>
+        IO {
+          val kicked = pool.kick(req.sessionId)
+          if kicked then log.info(s"Stratum session ${req.sessionId} kicked by the operator")
+          Right(AdminStratumKickResponse(kicked))
+        }
+
+  /** Drains the stratum service (spec 031 S8): new connections are refused (`refused_limit`) until
+    * `admin_stratumResume`, and the sessions open keep their work, for a planned restart behind a failover pair. `true`
+    * where it was accepting, `false` where it was drained already. Held in memory: a restart accepts again.
+    */
+  def stratumDrain(req: AdminStratumDrainRequest): ServiceResponse[AdminStratumDrainResponse] =
+    val _ = req
+    stratumPool match
+      case None => IO.pure(Left(StratumDisabled))
+      case Some(pool) =>
+        IO {
+          val changed = pool.drain()
+          if changed then log.info("Stratum drained by the operator: new connections are refused")
+          Right(AdminStratumDrainResponse(changed))
+        }
+
+  /** Accepts stratum connections again after `admin_stratumDrain` (spec 031 S8); `true` where it was drained. */
+  def stratumResume(req: AdminStratumResumeRequest): ServiceResponse[AdminStratumResumeResponse] =
+    val _ = req
+    stratumPool match
+      case None => IO.pure(Left(StratumDisabled))
+      case Some(pool) =>
+        IO {
+          val changed = pool.resume()
+          if changed then log.info("Stratum resumed by the operator: new connections are accepted")
+          Right(AdminStratumResumeResponse(changed))
+        }
 
   /** Disconnects every peer connected from `ip` (canonical form), by the same command `admin_removePeer` uses. A
     * failure to reach the peer manager is logged: the block stands, and refuses the next connection anyway.

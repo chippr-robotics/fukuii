@@ -778,6 +778,27 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     eventually(c.extranonces.inUse shouldBe 0)
   }
 
+  "An operator's kick" should "close the one session it names, as a ban closes one, and list the session until then (S8)" taggedAs UnitTest in {
+    val abuse = new AbusePolicy(AbuseSettings())
+    val c = new Connection(abuse = abuse)
+    val other = new Connection(abuse = abuse)
+    c.loginWith(job(login), params = s""""$loginHex.rig7","x"""")
+    c.next()
+    val session = eventually(abuse.open.find(_.worker.contains("rig7")).getOrElse(fail("no session listed")))
+    (session.id should have).length(32)
+    session.dialect shouldBe Some("ethproxy")
+    session.difficulty shouldBe BigInt(4000000000L)
+    session.remote.map(_.getAddress) shouldBe Some(Remote)
+    abuse.kickSession("0" * 32, "kicked") shouldBe false
+    abuse.kickSession(session.id, "kicked by the operator") shouldBe true
+    c.closed()
+    eventually(c.events.all should contain("closed abuse"))
+    eventually(abuse.open.map(_.id) should not contain session.id)
+    // the other connection is untouched
+    other.send(s"""{"id":1,"method":"eth_getWork","params":[]}""")
+    (other.next() \ "error" \ "code") shouldBe JInt(24)
+  }
+
   "A login" should "be refused with 24 while the operator bans it, and a ban by login close its sessions" taggedAs UnitTest in {
     val c = new Connection()
     c.abuse.ban(BanKey.Login(login), 1.hour, "spam")

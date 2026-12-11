@@ -190,7 +190,9 @@ final class StratumServer(
       )
     // the policy's calls are lookups and counts under its lock: they do not throw
     lazy val admission = limits.acquire(ip)
-    if connection.abuse.bannedIp(ip).isDefined then refuse(ConnectionOutcome.RefusedBan, "the address is banned")
+    // drained by the operator (S8): no new connection, counted refused_limit (the node's capacity is set to none)
+    if connection.draining() then refuse(ConnectionOutcome.RefusedLimit, "the service is drained")
+    else if connection.abuse.bannedIp(ip).isDefined then refuse(ConnectionOutcome.RefusedBan, "the address is banned")
     else if admission != ConnectionLimits.Admission.Admitted then
       if admission == ConnectionLimits.Admission.AddressFull then connection.abuse.onConnectionRefused(ip): Unit
       refuse(ConnectionOutcome.RefusedLimit, "a connection limit is reached")

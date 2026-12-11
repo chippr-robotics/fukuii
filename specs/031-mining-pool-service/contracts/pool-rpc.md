@@ -36,6 +36,9 @@ session events refused at `max-pending` since the node started (`events-v1.md` Â
 |---|---|---|
 | `admin_stratumBan` | `[key, durationSeconds, reason?]` | `true` |
 | `admin_stratumUnban` | `[key]` | `true`; `false` where the key was not banned |
+| `admin_stratumKick` | `[sessionId]` | `true`; `false` where no session with that id is open (S8) |
+| `admin_stratumDrain` | `[]` | `true`; `false` where it was drained already (S8) |
+| `admin_stratumResume` | `[]` | `true`; `false` where it was not drained (S8) |
 
 `key` is `ip:<IP literal>` (never resolved) or `login:<0x address>`; `durationSeconds` is 1 to 2,592,000 (30 days),
 a JSON number or a `0x` hex quantity; `reason` is a string or `null`. Anything else is `-32602`, its message naming the
@@ -46,12 +49,20 @@ are never dropped for room; a ban by the policy never replaces or shortens one, 
 policy's ban of the same key. An operator's ban applies to a whitelisted address too; the abuse policy bans only IP
 addresses, never a login (S6).
 
+`sessionId` is a session's id as `session.*` events carry it: 32 lowercase hex digits; anything else is `-32602`. A
+kick closes the session after its queued replies are written, and its `session.closed` says `abuse`; the miner may
+connect again at once (a ban keeps it out). A drain refuses new connections (counted
+`stratum_connections_total{outcome="refused_limit"}`) and leaves the sessions open to finish: for a planned restart
+behind a failover pair. It is held in memory: a restart, or `admin_stratumResume`, accepts connections again. The TUI's
+`stratum ban|unban|kick|drain|resume` (S8) call these same functions in process.
+
 Errors:
 
 - `-32050 gap` and `-32051 lagging` (events).
 - `-32052` always carries `data: { reason }`:
   - `"disabled"`, message `stratum disabled`: any `pool_*` call while stratum is off returns this, except `pool_status`,
-    which reports `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`.
+    which reports `enabled: false`; so do `admin_stratumBan`, `admin_stratumUnban`, `admin_stratumKick`,
+    `admin_stratumDrain` and `admin_stratumResume`.
   - `"events-disabled"`, message `stratum events disabled`: with stratum on and `stratum.events.enabled = false`,
     `pool_events` and `pool_subscribe` answer this, and `pool_status`' `outbox` is `null`.
   - `"starting"`, message `stratum events starting: try again`: events are on and the node has not opened the event

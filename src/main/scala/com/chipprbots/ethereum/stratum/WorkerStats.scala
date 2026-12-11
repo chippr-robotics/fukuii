@@ -106,6 +106,13 @@ final class WorkerStats(
     entries.iterator.collect { case (key, e) if key._1 == login => e.snapshot(key, t) }.toVector
   })
 
+  /** The difficulty credited to (login, worker) each minute of the last [[WorkerStats.Window]], oldest first; empty
+    * where it is not held. For the TUI's worker detail (spec 031 S8).
+    */
+  def minutes(login: Address, worker: String): Vector[BigInt] = synchronized {
+    entries.get((login, worker)).fold(Vector.empty[BigInt])(_.perMinute(now()))
+  }
+
   /** The entries held, open or within retention. */
   def size: Int = synchronized { expire(now()); entries.size }
 
@@ -178,6 +185,14 @@ object WorkerStats:
 
     def snapshot(key: (Address, String), t: Long): WorkerSnapshot =
       WorkerSnapshot(key._1, key._2, sessions, accepted, stale, invalid, lastShareAt, shareDifficulty, hashrate(t))
+
+    def perMinute(t: Long): Vector[BigInt] =
+      val minute = t / BucketMillis
+      (Buckets - 1 to 0 by -1).toVector.map { back =>
+        val m = minute - back
+        val i = (m % Buckets).toInt
+        if minutes(i) == m then sums(i) else BigInt(0)
+      }
 
     def hashrate(t: Long): BigInt =
       val minute = t / BucketMillis
