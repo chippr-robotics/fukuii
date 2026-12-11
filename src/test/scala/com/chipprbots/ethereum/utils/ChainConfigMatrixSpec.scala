@@ -466,7 +466,16 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
             .find(conf.getString("fukuii.mining.protocol")) should not be empty
         }
     }
-    ConfigFactory.parseResources("conf/gorgoroth.conf").getString("fukuii.mining.protocol") shouldBe "pow"
+    // B-398: gorgoroth's miner is "pow" ("ethash" is refused at start). Since spec 024 DC-5 conf/gorgoroth.conf
+    // names none and the protocol is derived from the chain, so the pin goes through the derivation.
+    import com.chipprbots.ethereum.chainspec.{ChainRegistry, ChainSpecFixtures, DeploymentDerivation}
+    val gorgoroth = ChainRegistry
+      .load(ChainSpecFixtures.shippedBlockchains)
+      .fold(e => fail(e.toList.map(_.render).mkString("\n")), _.toBlockchainsConfig("gorgoroth"))
+    val profile = ConfigFactory.parseResources("conf/gorgoroth.conf").withoutPath("fukuii.blockchains")
+    val derived = DeploymentDerivation.inject(profile.getConfig("fukuii"), gorgoroth).getString("mining.protocol")
+    derived shouldBe "pow"
+    com.chipprbots.ethereum.consensus.mining.Protocol.find(derived) should not be empty
   }
 
   "the enterprise network template" should "schedule no fork after Spiral and set no olympia-block-number" taggedAs (
@@ -474,8 +483,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   ) in {
     // conf/enterprise-template.conf is the ETC-type starting point for private networks; it set
     // Olympia at genesis until the deferral, and at 10^18 until spec 032 slice 6 retired the key on ETC. Read at the
-    // HOCON level: the template declares no eip106-block-number, so BlockchainConfig.fromRawConfig cannot read its
-    // chain as shipped.
+    // HOCON level, as the template is shipped. That it loads through the registry is ProfileCommentSpec (spec 024 T072).
     val template = ConfigFactory.parseResources("conf/enterprise-template.conf").resolve()
     template.getString("fukuii.blockchains.network") shouldBe "enterprise-network"
     val chain = template.getConfig("fukuii.blockchains.enterprise-network")
