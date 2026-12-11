@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets
 import org.apache.pekko.util.ByteString
 
 import scala.collection.mutable
+import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.util.Try
 
@@ -67,6 +68,8 @@ final class FoundBlockTracker(
 ):
   import FoundBlockTracker.*
 
+  private val log = org.slf4j.LoggerFactory.getLogger(classOf[FoundBlockTracker])
+
   require(finalDepth >= 1, s"finalDepth must be at least 1, was $finalDepth")
 
   /** The depths at which a block is judged: the standard ones below `finalDepth`, then `finalDepth`. */
@@ -98,7 +101,15 @@ final class FoundBlockTracker(
         append(
           PoolEventBody.BlockStatus(block.blockHash, block.height, status, depth.toLong, includedIn),
           Seq(put(next)) ++ evictions()
-        ): Unit
+        ).foreach {
+          // not committed: consumers are not told, and a restart judges the block again from its last f record
+          case Left(error) =>
+            log.error(
+              s"The block.status of found block ${block.height} (${Hex.toHexString(block.blockHash.toArray)}) at " +
+                s"depth $checkpoint was not committed: $error"
+            )
+          case Right(_) => ()
+        }(using ExecutionContext.parasitic)
       }
     }
   }

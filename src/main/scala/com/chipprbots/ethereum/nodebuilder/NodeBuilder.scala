@@ -989,7 +989,15 @@ trait StratumJobsBuilder:
       dir: java.nio.file.Path
   ): Either[String, Unit] =
     import com.chipprbots.ethereum.stratum.FoundBlockTracker
-    val restored = outbox.foundAtOpen.flatMap((k, v) => FoundBlockTracker.decode(k, v))
+    val restored = outbox.foundAtOpen.flatMap { (k, v) =>
+      val block = FoundBlockTracker.decode(k, v)
+      // a record that does not decode is a found block no longer followed: said, with its key, never silently
+      if block.isEmpty then
+        log.warn(
+          s"A stratum found-block record does not decode and is skipped: key ${org.bouncycastle.util.encoders.Hex.toHexString(k)}"
+        )
+      block
+    }
     val chain = new FoundBlockTracker.Chain:
       def canonicalHash(height: BigInt): Option[ByteString] =
         blockchainReader.getCanonicalHashByNumber(height).map(_.value)
