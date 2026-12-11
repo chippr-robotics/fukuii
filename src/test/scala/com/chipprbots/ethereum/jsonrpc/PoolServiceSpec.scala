@@ -130,6 +130,8 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     val alices = run(f.service.workers(PoolWorkersRequest(login = Some(alice)))).toOption.get.workers
     alices.map(_.worker) should contain theSameElementsAs Seq("rig1", "rig2")
     run(f.service.workers(PoolWorkersRequest(limit = 1, offset = 2))).toOption.get.workers.size shouldBe 1
+    // B-840: offset + limit past Int.MaxValue does not wrap into a negative bound
+    run(f.service.workers(PoolWorkersRequest(limit = 1000, offset = Int.MaxValue))).toOption.get.workers shouldBe empty
     val first = encode(PoolWorkersResponse(alices.filter(_.worker == "rig1")))
     first \ "login" shouldBe JArray(List(JString(alice.toString)))
     (first \ "accepted") shouldBe JArray(List(JLong(1)))

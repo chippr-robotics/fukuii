@@ -54,7 +54,7 @@ class PoolService(pool: Option[StratumPool]):
 
   def workers(req: PoolWorkersRequest): ServiceResponse[PoolWorkersResponse] = withPool { p =>
     val all = req.login.fold(p.stats.snapshot)(p.stats.of)
-    Right(PoolWorkersResponse(all.slice(req.offset, req.offset + req.limit)))
+    Right(PoolWorkersResponse(all.drop(req.offset).take(req.limit)))
   }
 
   def foundBlocks(req: PoolFoundBlocksRequest): ServiceResponse[PoolFoundBlocksResponse] = withPool { p =>
