@@ -34,6 +34,15 @@ class RocksDbDataSource(
   @volatile
   private var isClosed = false
 
+  /** This database's read/write lock: every read takes it for reading, and `doWrite`, `deleteRange` and `close()` for
+    * writing, so `close()` never frees a native handle a read or write is using.
+    *
+    * One per instance (B-776). It guards only this instance's handles (db, column families, statistics, memory budget),
+    * so a second RocksDB in the same JVM (the pool event outbox, spec 031 S7) never stalls this one's reads while it
+    * writes or fsyncs. Opening is serialised across instances by the companion's `openLock` instead.
+    */
+  private[dataSource] val dbLock = new ReentrantReadWriteLock()
+
   /** RocksDB block-cache tickers (spec 002 US2 / FR-005), or `None` when `rocksdb.enable-statistics` is off.
     *
     * Read under the DB read lock: `close()` frees the Statistics handle under the write lock, so an unlocked read could
@@ -89,7 +98,7 @@ class RocksDbDataSource(
 
   /** Run a metrics read under the DB read lock, waiting at most [[MetricsLockWaitMs]] for it.
     *
-    * `doWrite` holds the process-wide lock exclusively for the whole `db.write`, which can last seconds (a write stall,
+    * `doWrite` holds this database's lock exclusively for the whole `db.write`, which can last seconds (a write stall,
     * a large batch). A scrape must not queue behind that and pile up scrape threads, so it gives up and returns `None`.
     * Also `None` once closed, so no freed native handle is ever touched.
     */
@@ -795,8 +804,9 @@ trait RocksDbConfig:
   // spec 015: total RocksDB cache budget in bytes (blocks + memtables). `None` = blockCacheSize + dbWriteBufferSize.
   // A `def` (not a `val`) so the default reads the subclass's vals after they are initialised.
   def memoryBudget: Option[Long] = None
-  // spec 015: stall writes while memtables exceed their budget (hard cap). Opt-in: doWrite holds the process-wide
-  // dbLock exclusively around db.write, so a stall freezes ALL reads (Engine API included) until a flush completes.
+  // spec 015: stall writes while memtables exceed their budget (hard cap). Opt-in: doWrite holds the database's
+  // dbLock exclusively around db.write, so a stall freezes ALL reads of that database (Engine API included) until a
+  // flush completes.
   // Off (default): the WriteBufferManager still triggers flushes at its budget; memtables can overshoot briefly.
   def writeBufferAllowStall: Boolean = false
   // spec 015: opt-in two-level (partitioned) index + partitioned filters for newly written SST files, so index/filter
@@ -993,9 +1003,15 @@ object RocksDbDataSource extends Logger:
           error
         )
 
-  /** The rocksdb implementation acquires a lock from the operating system to prevent misuse
+  /** Serialises opening a database across every instance in the JVM, the only step that needs it (B-776).
+    *
+    * Until B-776 this was `dbLock`, one read/write lock for the whole process: it moved here from the instance in 2018
+    * (99d9a9e337, no reason given) when the open in `createDB` started taking it, and every instance's reads, writes
+    * and `close()` then shared it. Nothing an instance's lock guards is shared between instances, so that lock is per
+    * instance now (the class's `dbLock`). This one keeps the open serialised as before. RocksDB's own LOCK file still
+    * refuses a second open of the same path.
     */
-  private[dataSource] val dbLock = new ReentrantReadWriteLock()
+  private val openLock = new java.util.concurrent.locks.ReentrantLock()
 
   /** Longest a metrics read waits for the DB read lock before giving up (spec 015). */
   private[dataSource] val MetricsLockWaitMs: Long = 100L
@@ -1075,7 +1091,7 @@ object RocksDbDataSource extends Logger:
 
     // Native objects created so far; closed (in reverse) if opening fails, so a failed open leaks nothing.
     val acquired = mutable.ArrayBuffer.empty[AutoCloseable]
-    RocksDbDataSource.dbLock.writeLock().lock()
+    openLock.lock()
     try
       // Validate and prepare database path
       val dbPath: JPath = Paths.get(path)
@@ -1188,7 +1204,7 @@ object RocksDbDataSource extends Logger:
         val errorMsg = s"Unexpected error creating RocksDB DataSource at path: $path - ${error.getMessage}"
         log.error(errorMsg, error)
         throw RocksDbDataSourceException(errorMsg, error)
-    finally RocksDbDataSource.dbLock.writeLock().unlock()
+    finally openLock.unlock()
 
   def apply(rocksDbConfig: RocksDbConfig, namespaces: Seq[Namespace]): RocksDbDataSource =
     val allNameSpaces = Seq(RocksDB.DEFAULT_COLUMN_FAMILY.toIndexedSeq) ++ namespaces
