@@ -167,14 +167,17 @@ As built (S8c, T081a):
 
   A host name is never looked up, so a pool named by one is never this node.
 - **Actions.** All the actions are one `miner` action in the registry, its verb a parameter. Each is a Disrupt with a
-  preview and `y`, refused for a miner with `write = false` or one that did not answer its last poll. A pool's password
+  preview and `y`, refused for a miner with `write = false` or one that did not answer its last poll. A write naming a
+  pool by number (`switchpool`, `enablepool`, `disablepool`, `removepool`) reads `pools` again, under the miner's
+  lock, and sends nothing where that number is no longer the pool the preview showed. A poll takes the same lock. A pool's password
   (`addpool`) is shown and logged as `***` in the dialog, the Ops view, the audit line and the prompt's history, and is
   in no message. A comma in `addpool`'s words is refused, because cgminer splits its parameter at commas.
 - **point-here.** Its URL is the first plaintext listener that serves `ethproxy`, at an address the miner reaches: the
   listener's own, or for one bound to all, the public address, else this host's first private IPv4 address. Its user
-  is `<coinbase>.<miner name>`, the node's `fukuii.mining.coinbase` as the login address (`stratum.md`: the address
-  is the coinbase of the blocks the session finds). `miner <name> point-here [<url>] [<user>]` takes either. The
-  password is `x`. Its run:
+  is `<coinbase>.<miner name>`, the coinbase an operator chose as the login address (`stratum.md`: the address is
+  the coinbase of the blocks the session finds): configured, or set by `miner_setEtherbase`, never the shipped default
+  or zero, as `CoinbaseProvider.workEtherbase`. With none chosen, the user must be given.
+  `miner <name> point-here [<url>] [<user>]` takes either. The password is `x`. Its run:
   1. reads `pools`;
   2. adds ours unless it is listed;
   3. reads `pools` again;

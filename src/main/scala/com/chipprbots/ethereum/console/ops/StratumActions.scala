@@ -64,7 +64,7 @@ object StratumActions:
       miner: String => Option[MinerRow],
       pointUrl: String => Either[String, String],
       defaultUser: String => Either[String, String],
-      write: (String, MinerWrite) => Either[String, String],
+      write: (String, MinerWrite, Option[(String, String)]) => Either[String, String],
       pointHere: (String, String, String) => Either[String, String],
       restore: String => Either[String, String]
   )
@@ -295,7 +295,7 @@ object StratumActions:
                     ),
                     "Its hash rate moves to that pool at once; shares in flight to the other may be lost."
                   ) ++ Option.when(!p.status.equalsIgnoreCase("Alive"))(s"Pool ${p.index} is ${p.status} now."),
-                  MinerJob.Write(MinerWrite.SwitchPool(p.index))
+                  MinerJob.Write(MinerWrite.SwitchPool(p.index), Some(p.url -> p.user))
                 )
               )
           }
@@ -303,7 +303,7 @@ object StratumActions:
           pool(m).map(p =>
             (
               Vector(s"Enables ${named(p)} on ${m.name}: it may be used again."),
-              MinerJob.Write(MinerWrite.EnablePool(p.index))
+              MinerJob.Write(MinerWrite.EnablePool(p.index), Some(p.url -> p.user))
             )
           )
         case "disablepool" =>
@@ -311,7 +311,7 @@ object StratumActions:
             (
               Vector(s"Disables ${named(p)} on ${m.name}: it is not used until enablepool.") ++
                 Option.when(p.active)("It is the pool it works for: the miner moves to another."),
-              MinerJob.Write(MinerWrite.DisablePool(p.index))
+              MinerJob.Write(MinerWrite.DisablePool(p.index), Some(p.url -> p.user))
             )
           )
         case "removepool" =>
@@ -321,7 +321,7 @@ object StratumActions:
               Right(
                 (
                   Vector(s"Removes ${named(p)} from ${m.name}'s pools.", "The pools after it are numbered one lower."),
-                  MinerJob.Write(MinerWrite.RemovePool(p.index))
+                  MinerJob.Write(MinerWrite.RemovePool(p.index), Some(p.url -> p.user))
                 )
               )
           }
@@ -385,7 +385,7 @@ object StratumActions:
     (request, _) =>
       minerPlan(node, request).flatMap { (m, _, job) =>
         job match
-          case MinerJob.Write(w)             => node.write(m.name, w)
+          case MinerJob.Write(w, pool)       => node.write(m.name, w, pool)
           case MinerJob.PointHere(url, user) => node.pointHere(m.name, url, user)
           case MinerJob.Restore              => node.restore(m.name)
       }
@@ -393,6 +393,7 @@ object StratumActions:
 
   /** What a `miner` action runs, once its preview's checks pass. */
   private enum MinerJob:
-    case Write(write: MinerWrite)
+    /** `pool`: the URL and user of the pool a numbered write names, as the preview showed it. */
+    case Write(write: MinerWrite, pool: Option[(String, String)] = None)
     case PointHere(url: String, user: String)
     case Restore

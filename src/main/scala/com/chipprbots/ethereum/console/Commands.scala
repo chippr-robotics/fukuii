@@ -235,11 +235,14 @@ object Commands:
           case _ => Command.Usage(MinerUsage)
       case _ => Command.Usage(MinerUsage)
 
-  /** `line` as the prompt's history keeps it: a `miner … addpool` password replaced by `***`. */
+  /** `line` as the prompt's history keeps it: a `miner … addpool` password replaced by `***`. A line of the right shape
+    * keeps its user; any other keeps nothing after the URL, so a password typed in the wrong place is not kept either.
+    */
   def forHistory(line: String): String =
     val words = line.trim.split("\\s+").toSeq
-    if words.size >= 6 && words.head.equalsIgnoreCase("miner") && words(2).equalsIgnoreCase("addpool") then
-      (words.take(5) :+ ops.ActionRequest.Masked).mkString(" ")
+    if words.size >= 5 && words.head.equalsIgnoreCase("miner") && words(2).equalsIgnoreCase("addpool") then
+      val kept = if words.size == 6 then 5 else 4
+      (words.take(kept) :+ ops.ActionRequest.Masked).mkString(" ")
     else line
 
   private def isHex(text: String, digits: Int): Boolean =

@@ -191,15 +191,15 @@ object TuiActions:
             .find(name)
             .toRight(s"no managed miner is named $name")
             .flatMap(m => managed.endpoints.pointUrl(m.address)),
+        // the coinbase an operator chose (configured, or miner_setEtherbase), never the shipped default or zero: the
+        // login address is the coinbase of the blocks the miner finds
         defaultUser = name =>
-          val coinbase = node.coinbaseProvider.get()
-          if coinbase == Address(0) then
-            Left(
-              "the node's coinbase is not set (fukuii.mining.coinbase): give the user, " +
+          node.coinbaseProvider.workEtherbase
+            .map(coinbase => ManagedMiners.defaultUser(coinbase.toString, name))
+            .toRight(
+              "the node's coinbase is not chosen (fukuii.mining.coinbase is the shipped default): give the user, " +
                 s"miner $name point-here <url> <0x address>.<worker>"
-            )
-          else Right(ManagedMiners.defaultUser(coinbase.toString, name))
-        ,
+            ),
         write = managed.command,
         pointHere = managed.pointHere,
         restore = managed.restore

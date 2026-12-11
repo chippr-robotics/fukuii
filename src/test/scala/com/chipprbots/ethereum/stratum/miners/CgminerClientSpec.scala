@@ -96,6 +96,14 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     c.version() shouldBe Right(CgVersion("4.11.1", "3.7"))
   }
 
+  it should "refuse a pools reply cut after a whole pool, the connection closed with no NUL" taggedAs UnitTest in {
+    val two = new Pools(Seq("stratum+tcp://198.51.100.7:4444" -> "a", "stratum+tcp://198.51.100.8:4444" -> "b")).json
+    val cut = two.substring(0, two.indexOf("},{") + 1)
+    withMiner(_ => Answer.Raw(cut.getBytes(StandardCharsets.UTF_8))) { (_, c) =>
+      c.pools().left.toOption.get shouldBe a[CgminerFailure.Malformed]
+    }
+  }
+
   it should "take a reply that ends with the connection and no NUL" taggedAs UnitTest in withMiner(_ =>
     Answer.Raw(recorded("version").getBytes(StandardCharsets.UTF_8))
   ) { (_, c) =>
@@ -303,6 +311,25 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  "A numbered write" should "read the pools first, and send nothing where the number is now another pool" taggedAs
+    UnitTest in {
+      val a = "stratum+tcp://198.51.100.7:4444" -> "a.w"
+      val b = "stratum+tcp://198.51.100.8:4444" -> "b.w"
+      val c = "stratum+tcp://198.51.100.9:4444" -> "c.w"
+      val pools = new Pools(Seq(a, b, c))
+      managed(pools)() { (miner, m) =>
+        // the operator confirmed removepool 1, pool b; the list shifted before it ran
+        pools.remove(1): Unit
+        m.command("rig1", MinerWrite.RemovePool(1), Some(b)).left.toOption.get should include("nothing was sent")
+        writes(miner) shouldBe Vector("pools")
+        pools.list shouldBe Vector(a, c)
+        val before = miner.commands.size
+        m.command("rig1", MinerWrite.RemovePool(1), Some(c)).isRight shouldBe true
+        miner.commands.drop(before).takeWhile(_ != "summary") shouldBe Vector("pools", "removepool")
+        pools.list shouldBe Vector(a)
+      }
+    }
+
   "restore" should "switch back to the pool before, then remove ours" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (miner, m) =>
@@ -362,7 +389,10 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
 
   "The poll" should "keep the latest answer, and say a miner that stops answering is unreachable" taggedAs
     UnitTest in {
-      val miner = new FakeCgminer(asic)
+      // it stops answering by closing each connection unanswered: closing the server instead frees its port, which
+      // another suite's listener may take before the next poll
+      @volatile var answering = true
+      val miner = new FakeCgminer(r => if answering then asic(r) else Answer.Close)
       val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = false)), node, Fast)
       try
         m.status("rig1").get.reachable shouldBe None
@@ -374,11 +404,11 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
         up.pools.map(_.url) shouldBe Vector("stratum+tcp://192.0.2.10:8008")
         m.isOurs(m.miners.head, up.pools.head.url) shouldBe true
         miner.commands shouldBe Vector("summary", "version", "pools", "devs", "stats")
-        miner.close()
+        answering = false
         m.pollOnce("rig1")
         val down = m.status("rig1").get
         down.reachable shouldBe Some(false)
-        down.error.get should include("unreachable")
+        down.error shouldBe defined
         // what was read last is kept, for the detail
         down.pools should have size 1
       finally miner.close()

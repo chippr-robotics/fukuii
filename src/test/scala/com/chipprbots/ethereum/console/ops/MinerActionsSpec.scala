@@ -33,7 +33,7 @@ class MinerActionsSpec extends AnyFlatSpec with Matchers with org.scalatest.Lone
         miner = rows.get,
         pointUrl = _ => Right("stratum+tcp://192.0.2.10:8008"),
         defaultUser = name => Right(ManagedMiners.defaultUser(TuiFixtures.StratumLogin, name)),
-        write = (name, w) =>
+        write = (name, w, _) =>
           calls += s"$name $w"
           Right(s"$name: ${w.word} done")
         ,
@@ -181,6 +181,11 @@ class MinerActionsSpec extends AnyFlatSpec with Matchers with org.scalatest.Lone
     Commands.forHistory(s"miner ipollo addpool stratum+tcp://h:1 u $Secret") shouldBe
       "miner ipollo addpool stratum+tcp://h:1 u ***"
     Commands.forHistory("miner ipollo restart") shouldBe "miner ipollo restart"
+    // a password typed where the user goes is not kept either
+    Commands.forHistory(s"miner ipollo addpool stratum+tcp://h:1 $Secret") shouldBe
+      "miner ipollo addpool stratum+tcp://h:1 ***"
+    Commands.forHistory(s"miner ipollo addpool stratum+tcp://h:1 u $Secret extra") shouldBe
+      "miner ipollo addpool stratum+tcp://h:1 ***"
     val ctx = UpdateCtx(page = 10, configuredMotion = Motion.Reduced)
     val typed = s":miner ipollo addpool stratum+tcp://198.51.100.9:4444 u $Secret"
     val after =
@@ -199,3 +204,37 @@ class MinerActionsSpec extends AnyFlatSpec with Matchers with org.scalatest.Lone
       run("miner IPOLLO").screen shouldBe Some(Screen.MinerDetail("ipollo"))
       run("miner nope").notice.get should include("ipollo, antminer, rig3")
     }
+
+  it should "show no password in any frame: the dialog it opens, and the Ops view after it ran" taggedAs UnitTest in {
+    val ctx = UpdateCtx(page = 10, configuredMotion = Motion.Reduced)
+    val typed = s":miner ipollo addpool stratum+tcp://198.51.100.9:4444 u $Secret"
+    val dialog =
+      (typed.map(Key.Char(_)) :+ Key.Enter).foldLeft(TuiFixtures.stratumMinersEtc())((s, k) => Update(s, k, ctx)._1)
+    val request = ActionRequest(
+      Actions.Miner.name,
+      Vector(
+        "name" -> "ipollo",
+        "verb" -> "addpool",
+        "url" -> "stratum+tcp://198.51.100.9:4444",
+        "user" -> "u",
+        "pass" -> Secret
+      )
+    )
+    val ran = TuiFixtures
+      .stratumMinersEtc()
+      .withView(com.chipprbots.ethereum.console.TuiView.Ops)
+      .withActions(
+        ActionsView(
+          running = Vector(ActionActivity(request, TuiFixtures.Now, "sending")),
+          history = Vector(ActionRecord(request, ActionOutcome.Confirmed("ipollo: addpool done"), TuiFixtures.Now))
+        )
+      )
+    val renderer = com.chipprbots.ethereum.console.TuiRenderer(com.chipprbots.ethereum.console.TuiConfig.default)
+    for state <- Seq(dialog, ran); (w, h) <- Seq(80 -> 24, 120 -> 40, 160 -> 48) do
+      val frame = renderer.render(state.copy(motion = Motion.Reduced), w, h).map(_.toString).mkString("\n")
+      withClue(s"${w}x$h: ")((frame should not).include(Secret))
+    // the dialog is the miner action's (its title is cut before the password at every width)
+    renderer.render(dialog.copy(motion = Motion.Reduced), 160, 48).map(_.toString).mkString should include(
+      "Disrupt: miner name=ipollo verb=addpool"
+    )
+  }

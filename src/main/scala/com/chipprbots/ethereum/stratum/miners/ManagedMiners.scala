@@ -235,7 +235,11 @@ final class ManagedMiners(
     * the first that fails. Never throws.
     */
   def pollOnce(name: String): Unit =
-    find(name).foreach { m =>
+    // under the miner's lock (re-entrant): a poll begun before a write cannot overwrite what was read after it
+    find(name).foreach(m => lockOf(m)(poll(m)))
+
+  private def poll(m: ManagedMiner): Unit =
+    locally {
       try
         val now = clock.instant()
         val before = Option(statuses.get(m.name)).getOrElse(MinerStatus(m))
@@ -284,24 +288,48 @@ final class ManagedMiners(
 
   // ---- writes ----------------------------------------------------------------------------------------------------
 
-  /** One write to `name`, sent once. */
-  def command(name: String, write: MinerWrite): Either[String, String] =
+  /** One write to `name`, sent once. A write naming a pool by its number (`switchpool`, `enablepool`, `disablepool`,
+    * `removepool`) names the pool `expected` (its URL and user, as the preview showed it): `pools` is read again first,
+    * and where that number is now another pool, nothing is sent.
+    */
+  def command(name: String, write: MinerWrite, expected: Option[(String, String)] = None): Either[String, String] =
     writable(name).flatMap { m =>
       lockOf(m) {
         val c = client(m)
-        val result = write match
-          case MinerWrite.AddPool(url, user, pass) => c.addPool(url, user, pass)
-          case MinerWrite.SwitchPool(n)            => c.switchPool(n)
-          case MinerWrite.EnablePool(n)            => c.enablePool(n)
-          case MinerWrite.DisablePool(n)           => c.disablePool(n)
-          case MinerWrite.RemovePool(n)            => c.removePool(n)
-          case MinerWrite.Restart                  => c.restart()
-        val said = result.left.map(f => outcome(write.word, f))
+        val checked = (write, expected) match
+          case (MinerWrite.SwitchPool(n), Some(e))  => samePool(c, n, e)
+          case (MinerWrite.EnablePool(n), Some(e))  => samePool(c, n, e)
+          case (MinerWrite.DisablePool(n), Some(e)) => samePool(c, n, e)
+          case (MinerWrite.RemovePool(n), Some(e))  => samePool(c, n, e)
+          case _                                    => Right(())
+        val said = checked.flatMap { _ =>
+          val result = write match
+            case MinerWrite.AddPool(url, user, pass) => c.addPool(url, user, pass)
+            case MinerWrite.SwitchPool(n)            => c.switchPool(n)
+            case MinerWrite.EnablePool(n)            => c.enablePool(n)
+            case MinerWrite.DisablePool(n)           => c.disablePool(n)
+            case MinerWrite.RemovePool(n)            => c.removePool(n)
+            case MinerWrite.Restart                  => c.restart()
+          result.left.map(f => outcome(write.word, f))
+        }
         // the next poll shows what changed; a write whose reply was lost is never sent again
         pollOnce(m.name)
-        said.map(msg => s"${m.name}: ${write.word} done ($msg)")
+        said.map(msg => s"${m.name}: ${write.word} done ($msg)").left.map(why => s"${m.name}: $why")
       }
     }
+
+  /** Pool `n` of the miner now is `expected` (URL and user); Left, with nothing sent, where it is not. */
+  private def samePool(c: CgminerClient, n: Int, expected: (String, String)): Either[String, Unit] =
+    c.pools()
+      .left
+      .map(f => s"its pools could not be read, so nothing was sent: ${f.message}")
+      .flatMap(pools =>
+        pools.find(_.index == n) match
+          case Some(p) if p.url == expected._1 && p.user == expected._2 => Right(())
+          case Some(p) =>
+            Left(s"pool $n is now ${p.url} as ${p.user}, not the pool confirmed: nothing was sent; look again")
+          case None => Left(s"it lists no pool $n now: nothing was sent; look again")
+      )
 
   /** Adds `url` as `user` to `name`'s pools, unless it has it, and switches to it; records the pool that was active, so
     * that `restore` can switch back. Refused while a record is held: a second `point-here` would overwrite the pool to
