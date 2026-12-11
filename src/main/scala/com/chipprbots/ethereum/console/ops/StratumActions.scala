@@ -303,14 +303,20 @@ object StratumActions:
             s"${m.name}'s $what is now ${p.url} as ${p.user}, not $url as it was when this was typed: nothing is " +
               "sent; type it again"
           )
+    // restore forget sends the miner nothing: a miner that stopped answering, or a read-only one, can still have its
+    // record dropped
+    val sends = !(verb == "restore" && request.param("forget").isDefined)
     for
       m <- node.miner(name).toRight(s"no managed miner is named $name ($MinersKey)")
-      _ <- Either.cond(m.write, (), ManagedMiners.ReadOnly(m.name))
-      _ <- m.reachable match
-        case Some(true) => Right(())
-        case None       => Left(ManagedMiners.NotPolled(m.name))
-        case Some(false) =>
-          Left(s"${m.name} did not answer its last poll (${m.error.getOrElse("no answer")}): nothing is sent to it")
+      _ <- Either.cond(!sends || m.write, (), ManagedMiners.ReadOnly(m.name))
+      _ <-
+        if !sends then Right(())
+        else
+          m.reachable match
+            case Some(true) => Right(())
+            case None       => Left(ManagedMiners.NotPolled(m.name))
+            case Some(false) =>
+              Left(s"${m.name} did not answer its last poll (${m.error.getOrElse("no answer")}): nothing is sent to it")
       plan <- verb match
         case "addpool" =>
           (request.param("url"), request.param("user"), request.param("pass")) match

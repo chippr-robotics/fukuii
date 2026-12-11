@@ -373,6 +373,31 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "keep the record when the pools cannot be read after addpool, so restore removes what it added" taggedAs
+    UnitTest in {
+      val pools = new Pools(Seq(Theirs -> TheirUser))
+      @volatile var added = false
+      managed(pools) {
+        case r if r.command == "addpool" =>
+          pools.add(Ours, OurUser)
+          added = true
+          Answer.Reply(success(55, "Added pool 1"))
+        case r if r.command == "pools" && added => Answer.Reply("not json")
+      } { (miner, m) =>
+        m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).left.toOption.get should include("record is kept")
+        writes(miner) shouldBe Vector("pools", "addpool", "pools")
+        m.pointed("rig1").map(r => (r.ourUrl, r.added)) shouldBe Some((Ours, true))
+        added = false
+        miner.forget()
+        m.pollOnce("rig1")
+        miner.forget()
+        m.restore("rig1").toOption.get should include("removed this node's pool")
+        writes(miner) shouldBe Vector("pools", "pools", "removepool")
+        pools.list shouldBe Vector(Theirs -> TheirUser)
+        m.pointed("rig1") shouldBe None
+      }
+    }
+
   it should "refuse a second point-here while one is recorded, sending nothing" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (miner, m) =>
@@ -539,6 +564,34 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       }
     }
 
+  it should "keep the record of a pool listed before point-here while the miner still works for it" taggedAs
+    UnitTest in {
+      val pools = new Pools(Seq(Theirs -> TheirUser, Ours -> OurUser))
+      managed(pools) { case r if r.command == "switchpool" && pools.active == 1 => Answer.Reply(success(27, "ok")) } {
+        (_, m) =>
+          m.pointHere("rig1", Ours, OurUser, Theirs -> TheirUser).isRight shouldBe true
+          m.pointed("rig1").map(_.added) shouldBe Some(false)
+          m.restore("rig1").left.toOption.get should include("still works for this node's pool")
+          m.pointed("rig1").isDefined shouldBe true
+      }
+    }
+
+  it should "refuse removepool and disablepool of the pool that became the active one, sending only pools" taggedAs
+    UnitTest in {
+      val a = "stratum+tcp://198.51.100.7:4444" -> "a.w"
+      val b = "stratum+tcp://198.51.100.8:4444" -> "b.w"
+      val pools = new Pools(Seq(a, b))
+      managed(pools)() { (miner, m) =>
+        // confirmed while pool 1 was a backup; it became the active one before the run
+        pools.switch(1): Unit
+        for w <- Seq(MinerWrite.RemovePool(1), MinerWrite.DisablePool(1)) do
+          miner.forget()
+          m.command("rig1", w, Some(b)).left.toOption.get should include("the one it works for now")
+          writes(miner) shouldBe Vector("pools")
+        pools.list shouldBe Vector(a, b)
+      }
+    }
+
   it should "drop the record with forget, sending nothing" taggedAs UnitTest in {
     val pools = new Pools(Seq(Theirs -> TheirUser))
     managed(pools)() { (miner, m) =>
@@ -590,6 +643,26 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       finally miner.close()
     }
 
+  it should "count a miner whose pools cannot be read as down, as one whose summary cannot" taggedAs UnitTest in {
+    @volatile var poolsFail = false
+    val miner =
+      new FakeCgminer(r => if poolsFail && r.command == "pools" then Answer.Reply(error(14, "no pools")) else asic(r))
+    try
+      val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = true)), node, Fast)
+      m.pollOnce("rig1")
+      m.status("rig1").get.reachable shouldBe Some(true)
+      poolsFail = true
+      m.pollOnce("rig1")
+      val s = m.status("rig1").get
+      s.reachable shouldBe Some(false)
+      s.error.get should include("pools")
+      s.pools should have size 1
+      miner.forget()
+      m.command("rig1", MinerWrite.Restart).left.toOption.get should include("did not answer its last poll")
+      miner.commands shouldBe empty
+    finally miner.close()
+  }
+
   it should "keep what the optional sections read last where one fails, and say which" taggedAs UnitTest in {
     @volatile var statsFail = false
     val miner =
@@ -610,8 +683,8 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "give the whole poll one deadline, twice a call's" taggedAs UnitTest in {
-    // summary answers; everything after it stalls: without the poll's deadline, four calls would wait one each
-    val miner = new FakeCgminer(r => if r.command == "summary" then asic(r) else Answer.Stall)
+    // summary and pools answer; the optional sections stall: without the poll's deadline, each would wait one call's
+    val miner = new FakeCgminer(r => if Set("summary", "pools")(r.command) then asic(r) else Answer.Stall)
     try
       val m = new ManagedMiners(Vector(ManagedMiner("rig1", "127.0.0.1", miner.port, write = false)), node, Stalling)
       val started = System.nanoTime()
@@ -620,8 +693,8 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       took should be < (Stalling.callTimeout * 3)
       val s = m.status("rig1").get
       s.reachable shouldBe Some(true)
-      s.error.get should include("pools")
-      miner.commands.size should be <= 3
+      s.error.get should include("version")
+      miner.commands.size should be <= 4
     finally miner.close()
   }
 

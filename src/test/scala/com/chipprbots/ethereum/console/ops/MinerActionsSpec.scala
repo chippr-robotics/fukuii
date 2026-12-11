@@ -217,6 +217,11 @@ class MinerActionsSpec extends AnyFlatSpec with Matchers with org.scalatest.Lone
     fake.calls.loneElement shouldBe "ipollo forget"
     new Fake(miners.updated("ipollo", miners("ipollo").copy(point = None))).handler.preview(r).refusal.get should
       include("nothing to forget")
+    // a miner that stopped answering can still have its record dropped: nothing is sent to it
+    val down = new Fake(miners.updated("ipollo", miners("ipollo").copy(reachable = Some(false), error = Some("x"))))
+    down.handler.preview(r).refusal shouldBe None
+    down.handler.run(r, _ => ()) shouldBe Right("forgotten")
+    down.calls.loneElement shouldBe "ipollo forget"
   }
 
   it should "refuse restore with no point-here recorded" taggedAs UnitTest in {

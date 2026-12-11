@@ -162,8 +162,8 @@ As built (S8c, T081a; review fixes after prism and conduit):
 - **Polling.** On ETC with stratum enabled, a `managed-miners` list is polled from the start of the stratum server,
   each miner every 10 s on threads of its own (at most four, daemon, never the TUI's probe thread). A cycle has one
   deadline for all its calls, twice a call's (10 s), and sends `summary` and `pools`, then `devs`, `stats` and
-  `version` while it is unknown. A miner whose `summary` fails is `down`. Where another section fails, what it read
-  last is kept and the detail says which failed. A miner that does not answer keeps what was read last for its detail.
+  `version` while it is unknown. A miner whose `summary` or `pools` fails is `down`, and is not written to. Where
+  another section fails, what it read last is kept and the detail says which failed. A miner that does not answer keeps what was read last for its detail.
   A failed poll is logged with its exception. With stratum off the list is ignored, with a warning at the start. A
   list on any chain but ETC refuses the start, whether or not stratum is enabled (`ConfigValidator` and the node's
   own start both check it).
@@ -182,7 +182,8 @@ As built (S8c, T081a; review fixes after prism and conduit):
   saw when typing it: for `switchpool`, `enablepool`, `disablepool` and `removepool`, the URL and user of the pool
   that number named (`expect-url`, `expect-user`); for `point-here`, the pool it worked for. The preview and the run
   refuse it where the miner's pools say otherwise by then, and the run reads `pools` again, under the miner's lock,
-  and sends nothing where that number is no longer that pool. A poll takes the same lock. A pool's password
+  and sends nothing where that number is no longer that pool, or where `removepool` or `disablepool` would now hit
+  the pool it works for. A poll takes the same lock. A pool's password
   (`addpool`) is shown and logged as `***` in the dialog, the Ops view, the audit line and the prompt's history, and is
   in no message; a password shorter than 4 characters (point-here's `x`) is not searched for in the miner's answers.
   A comma or a backslash in `addpool`'s words is refused, because cgminer splits its parameter at commas and reads a
@@ -194,20 +195,24 @@ As built (S8c, T081a; review fixes after prism and conduit):
   or zero, as `CoinbaseProvider.workEtherbase`. With none chosen, the user must be given.
   `miner <name> point-here [<url>] [<user>]` takes either. The password is `x`. Its run:
   1. reads `pools`, and sends nothing where the active pool is not the one the operator saw;
-  2. adds ours unless the miner lists it already (the same scheme, `host:port` and user: a `stratum+ssl` pool at the
+  2. records the pool active before, by URL and user, and whether it will add ours, in memory;
+  3. adds ours unless the miner lists it already (the same scheme, `host:port` and user: a `stratum+ssl` pool at the
      same place is not ours);
-  3. reads `pools` again;
-  4. records the pool active before, by URL and user, and whether it added ours, in memory;
+  4. reads `pools` again;
   5. switches to ours.
 
-  The record is written before the switch, so a switch whose reply is lost can still be restored. It is refused while
+  The record is written before addpool and the switch, so a pool added, or a switch, whose reply is lost (or whose
+  next `pools` read fails) is never left without a record: `restore` removes ours where it is listed and copes where
+  it is gone. It is refused while
   a record is held, or where the active pool is this node already.
 - **restore.** It switches back to the recorded pool, reads `pools` again, and then removes ours, only where
   point-here added it and the miner no longer works for it. A pool the miner listed before point-here stays listed.
-  Where the miner still works for ours after the switch, nothing is removed and the record is kept. The record is
+  Where the miner still works for ours after the switch, nothing is removed and the record is kept, whether or not
+  point-here added it. The record is
   cleared only when it is done, so a restore that stopped half-way (a switch or a remove refused) can be run again.
   Where the recorded pool is no longer listed, it is refused and the record kept. `miner <name> restore forget`
-  drops a record that cannot be restored (a Disrupt, logged like the others) and sends the miner nothing. A node
+  drops a record that cannot be restored (a Disrupt, logged like the others) and sends the miner nothing, so it is
+  allowed for a miner that does not answer. A node
   restart forgets the record, and nothing on the miner is saved.
 - **Opening a miner.** The detail opens with `miner <name>`, not with `Enter`. The workers' list keeps `Up`/`Down` and
   `Enter`, and the view has one selection.

@@ -128,7 +128,7 @@ final class ManagedMiners(
   }
 
   /** [[stop]], then waits up to `timeout` for a poll in progress to end; whether it did. */
-  def stopAndWait(timeout: FiniteDuration): Boolean =
+  private[miners] def stopAndWait(timeout: FiniteDuration): Boolean =
     val running = synchronized(scheduler)
     stop()
     running.forall(_.awaitTermination(timeout.toMillis, TimeUnit.MILLISECONDS))
@@ -149,27 +149,32 @@ final class ManagedMiners(
       val now = clock.instant()
       val before = Option(statuses.get(m.name)).getOrElse(MinerStatus(m))
       val c = client(m, Some(System.nanoTime() + (settings.callTimeout * PollCalls).toNanos))
+      def down(f: CgminerFailure, what: String) =
+        before.copy(reachable = Some(false), error = Some(s"$what${f.message}"), polledAt = Some(now))
       val next = c.summary() match
-        case Left(f) => before.copy(reachable = Some(false), error = Some(f.message), polledAt = Some(now))
+        case Left(f) => down(f, "")
+        // pools is required as summary is: a miner whose pools cannot be read is not written to
         case Right(summary) =>
-          val pools = c.pools()
-          // the optional sections: each one that fails keeps what the last poll read, and says so
-          val version = if before.version.isDefined then Right(before.version.get) else c.version()
-          val devs = c.devs()
-          val stats = c.stats()
-          val failed = Seq("pools" -> pools, "version" -> version, "devs" -> devs, "stats" -> stats).collect {
-            case (word, Left(f)) => s"$word: ${f.message}"
-          }
-          before.copy(
-            reachable = Some(true),
-            error = Option.when(failed.nonEmpty)(failed.mkString("; ")),
-            polledAt = Some(now),
-            version = version.toOption.orElse(before.version),
-            summary = Some(summary),
-            pools = pools.getOrElse(before.pools),
-            devices = devs.getOrElse(before.devices),
-            stats = stats.toOption.orElse(before.stats)
-          )
+          c.pools() match
+            case Left(f)      => down(f, "pools: ").copy(summary = Some(summary))
+            case Right(pools) =>
+              // the optional sections: each one that fails keeps what the last poll read, and says so
+              val version = if before.version.isDefined then Right(before.version.get) else c.version()
+              val devs = c.devs()
+              val stats = c.stats()
+              val failed = Seq("version" -> version, "devs" -> devs, "stats" -> stats).collect { case (word, Left(f)) =>
+                s"$word: ${f.message}"
+              }
+              before.copy(
+                reachable = Some(true),
+                error = Option.when(failed.nonEmpty)(failed.mkString("; ")),
+                polledAt = Some(now),
+                version = version.toOption.orElse(before.version),
+                summary = Some(summary),
+                pools = pools,
+                devices = devs.getOrElse(before.devices),
+                stats = stats.toOption.orElse(before.stats)
+              )
       val changed = next.reachable != before.reachable
       val kept = if changed then next.copy(changedAt = Some(now)) else next
       statuses.put(m.name, kept)
@@ -194,10 +199,10 @@ final class ManagedMiners(
       lockOf(m) {
         val c = client(m)
         val checked = (write, expected) match
-          case (MinerWrite.SwitchPool(n), Some(e))  => samePool(c, n, e)
-          case (MinerWrite.EnablePool(n), Some(e))  => samePool(c, n, e)
-          case (MinerWrite.DisablePool(n), Some(e)) => samePool(c, n, e)
-          case (MinerWrite.RemovePool(n), Some(e))  => samePool(c, n, e)
+          case (MinerWrite.SwitchPool(n), Some(e))  => samePool(c, n, e).map(_ => ())
+          case (MinerWrite.EnablePool(n), Some(e))  => samePool(c, n, e).map(_ => ())
+          case (MinerWrite.DisablePool(n), Some(e)) => samePool(c, n, e).flatMap(notActive(n, "disablepool"))
+          case (MinerWrite.RemovePool(n), Some(e))  => samePool(c, n, e).flatMap(notActive(n, "removepool"))
           case (
                 MinerWrite.SwitchPool(_) | MinerWrite.EnablePool(_) | MinerWrite.DisablePool(_) |
                 MinerWrite.RemovePool(_),
@@ -221,23 +226,34 @@ final class ManagedMiners(
       }
     }
 
-  /** Pool `n` of the miner now is `expected` (URL and user); Left, with nothing sent, where it is not. */
-  private def samePool(c: CgminerClient, n: Int, expected: (String, String)): Either[String, Unit] =
+  /** Pool `n` of the miner now is `expected` (URL and user), with the pools it was read with; Left, with nothing sent,
+    * where it is not.
+    */
+  private def samePool(c: CgminerClient, n: Int, expected: (String, String)): Either[String, (CgPool, Vector[CgPool])] =
     c.pools()
       .left
       .map(f => s"its pools could not be read, so nothing was sent: ${f.message}")
       .flatMap(pools =>
         pools.find(_.index == n) match
-          case Some(p) if p.url == expected._1 && p.user == expected._2 => Right(())
+          case Some(p) if p.url == expected._1 && p.user == expected._2 => Right((p, pools))
           case Some(p) =>
             Left(s"pool $n is now ${p.url} as ${p.user}, not the pool confirmed: nothing was sent; look again")
           case None => Left(s"it lists no pool $n now: nothing was sent; look again")
       )
 
+  /** Left, with nothing sent, where pool `n` became the one the miner works for since it was confirmed. */
+  private def notActive(n: Int, word: String)(found: (CgPool, Vector[CgPool])): Either[String, Unit] =
+    Either.cond(
+      !CgPool.active(found._2).exists(_.index == found._1.index),
+      (),
+      s"pool $n is the one it works for now: $word is not sent; switchpool to another first"
+    )
+
   /** Adds `url` as `user` to `name`'s pools, unless it lists that pool (same scheme, `host:port` and user), and
     * switches to it. `before` is the pool the operator confirmed it works for (URL and user): where its active pool is
     * another now, nothing is sent. Refused while a record is held: a second `point-here` would overwrite the pool to go
-    * back to. The record is written before the switch, so a switch whose reply is lost can still be restored.
+    * back to. The record is written before addpool and the switch, so a pool added, or a switch, whose reply is lost
+    * can still be restored.
     */
   def pointHere(name: String, url: String, user: String, before: (String, String)): Either[String, String] =
     writable(name).flatMap { m =>
@@ -264,6 +280,12 @@ final class ManagedMiners(
             "its active pool is this node already"
           )
           existing = pools.find(p => StratumEndpoints.samePool(p.url, url) && p.user == user)
+          // recorded before anything is sent: a pool addpool may have added is never left without a record, whatever
+          // follows (restore removes ours where it is listed, and copes where it is gone; forget drops the record)
+          _ = records.put(
+            m.name,
+            PointRecord(active.url, active.user, url, user, added = existing.isEmpty, clock.instant())
+          ): Unit
           ours <- existing match
             case Some(p) => Right(p)
             case None =>
@@ -281,10 +303,8 @@ final class ManagedMiners(
                       s"${sent.fold(outcome("addpool", _), _ => "addpool answered")}: the pool is not in its list"
                     )
                 )
-          _ = records.put(
-            m.name,
-            PointRecord(active.url, active.user, url, user, added = existing.isEmpty, clock.instant())
-          ): Unit
+                .left
+                .map(why => s"$why; the point-here record is kept: restore removes ours if it is there")
           _ <- c
             .switchPool(ours.index)
             .left
@@ -325,14 +345,14 @@ final class ManagedMiners(
             case None =>
               records.remove(m.name)
               Right(s"switched back to ${r.beforeUrl}; this node's pool was gone already")
-            case Some(_) if !r.added =>
-              records.remove(m.name)
-              Right(s"switched back to ${r.beforeUrl}; this node's pool was listed before point-here, so it stays")
             case Some(o) if CgPool.active(now).exists(_.index == o.index) =>
               Left(
                 s"it still works for this node's pool ${o.index} after the switch: it is not removed, and the record " +
                   "is kept; restore again once it has moved"
               )
+            case Some(_) if !r.added =>
+              records.remove(m.name)
+              Right(s"switched back to ${r.beforeUrl}; this node's pool was listed before point-here, so it stays")
             case Some(o) =>
               c.removePool(o.index)
                 .left
