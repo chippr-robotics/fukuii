@@ -1,9 +1,12 @@
 package com.chipprbots.ethereum.stratum
 
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 import scala.collection.mutable
 import scala.concurrent.Await
@@ -53,6 +56,26 @@ class EventConsumerRestartSpec extends AnyFlatSpec with Matchers:
       worker
     ).redirectError(ProcessBuilder.Redirect.INHERIT).start()
 
+  // the longest a line may take: a child that hangs fails the test instead of holding it
+  private val ReadTimeout = 2.minutes
+
+  /** The child's stdout, a line at a time, each read bounded by [[ReadTimeout]]; None at its end. */
+  private final class Lines(p: Process):
+    private val queue = new LinkedBlockingQueue[Option[String]]()
+    private val reader = new Thread(() =>
+      val in = new BufferedReader(new InputStreamReader(p.getInputStream))
+      try Iterator.continually(in.readLine()).takeWhile(_ != null).foreach(l => queue.put(Some(l)))
+      catch case _: IOException => ()
+      finally queue.put(None)
+    )
+    reader.setDaemon(true)
+    reader.start()
+    def next(): Option[String] =
+      val line = queue.poll(ReadTimeout.toMillis, TimeUnit.MILLISECONDS)
+      if line == null then fail(s"the child wrote nothing for $ReadTimeout")
+      line
+    def all: Iterator[String] = Iterator.continually(next()).takeWhile(_.isDefined).flatten
+
   "A consumer of the event stream" should "resume after crashes with no gap, no duplicate and no seq reused" taggedAs (
     IntegrationTest,
     SlowTest
@@ -71,10 +94,13 @@ class EventConsumerRestartSpec extends AnyFlatSpec with Matchers:
 
     (1 to 5).foreach { round =>
       val p = child(dir, next, "kill", s"rig$round")
-      val out = new BufferedReader(new InputStreamReader(p.getInputStream))
+      val out = new Lines(p)
       // the node dies after a number of events that differs each round: mid-commit, mid-replay or mid-stream
       val take = 50 + random.nextInt(1500)
-      Iterator.continually(out.readLine()).takeWhile(_ != null).filter(_.startsWith("EV ")).take(take).foreach(record)
+      val before = seen.size
+      out.all.filter(_.startsWith("EV ")).take(take).foreach(record)
+      // every round streams what it was asked for: a child that ends early is a failure, not a short round
+      withClue(s"round $round: ")(seen.size - before shouldBe take)
       p.destroyForcibly()
       p.waitFor()
     }
@@ -82,9 +108,9 @@ class EventConsumerRestartSpec extends AnyFlatSpec with Matchers:
 
     // the last incarnation stops cleanly, and says what pool_workers counts for it
     val last = child(dir, next, "clean:700", "final")
-    val out = new BufferedReader(new InputStreamReader(last.getInputStream))
+    val out = new Lines(last)
     var workers: Option[Long] = None
-    Iterator.continually(out.readLine()).takeWhile(_ != null).foreach { line =>
+    out.all.foreach { line =>
       if line.startsWith("EV ") then record(line)
       else if line.startsWith("WORKERS ") then workers = Some(line.stripPrefix("WORKERS ").toLong)
     }

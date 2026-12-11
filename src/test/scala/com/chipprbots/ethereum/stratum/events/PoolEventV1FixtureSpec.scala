@@ -59,7 +59,10 @@ class PoolEventV1FixtureSpec extends AnyFlatSpec with Matchers:
     BlockStatus(h1, BigInt(4200), BlockState.Canonical, 7L, None) ->
       s"""{"blockHash":"$hex1","height":4200,"status":"canonical","depth":7}""",
     BlockStatus(h1, BigInt(4200), BlockState.Uncle, 32L, Some(h2)) ->
-      s"""{"blockHash":"$hex1","height":4200,"status":"uncle","depth":32,"includedIn":"$hex2"}"""
+      s"""{"blockHash":"$hex1","height":4200,"status":"uncle","depth":32,"includedIn":"$hex2"}""",
+    // conduit H1: the share and session events refused at max-pending, told as one
+    EventsDropped(37L, 1796000000001L, 1796000000099L) ->
+      """{"count":37,"fromTs":1796000000001,"toTs":1796000000099}"""
   )
 
   "The v1 envelope" should "render each event type byte for byte as the contract pins it" taggedAs UnitTest in {
