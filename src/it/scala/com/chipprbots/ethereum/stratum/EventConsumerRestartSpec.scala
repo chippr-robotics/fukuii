@@ -40,6 +40,10 @@ class EventConsumerRestartSpec extends AnyFlatSpec with Matchers:
   private def child(dir: Path, fromSeq: Long, mode: String, worker: String): Process =
     new ProcessBuilder(
       java,
+      // the forked test JVMs' JDK-8385993 flags (build.sbt): Unlock before the diagnostic flag, Ignore for JDK 21
+      "-XX:+IgnoreUnrecognizedVMOptions",
+      "-XX:+UnlockDiagnosticVMOptions",
+      "-XX:-ReduceAllocationMerges",
       "-cp",
       classpath,
       EventProducerChild.getClass.getName.stripSuffix("$"),
@@ -148,6 +152,8 @@ object EventProducerChild:
             if e.json.contains(mine) then streamed.incrementAndGet(): Unit
           case Left(_) => go = false
     )
+    // a daemon: a child that fails exits, closing its stdout, so the test's read ends rather than waits
+    printer.setDaemon(true)
     printer.start()
     val key = stats.opened(login, worker).get
     var n = 0
@@ -169,7 +175,10 @@ object EventProducerChild:
         case Left(OutboxError.Full) => Thread.onSpinWait()
         case Left(other)            => sys.error(s"append: $other")
     // a clean stop: every share committed and streamed, then the store closed
-    while streamed.get() < n do Thread.onSpinWait()
+    val deadline = System.nanoTime() + 60.seconds.toNanos
+    while streamed.get() < n do
+      if System.nanoTime() > deadline then sys.error(s"only ${streamed.get()} of $n shares streamed in 60 s")
+      Thread.onSpinWait()
     val accepted = stats.of(login).map(_.accepted).sum
     outbox.close()
     printer.join()
