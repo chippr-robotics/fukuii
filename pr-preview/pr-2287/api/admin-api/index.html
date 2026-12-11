@@ -6355,6 +6355,16 @@ stops, so a node that is starting or stopping can still be observed.</p>
 <td>A lifecycle body over 1024 bytes.</td>
 </tr>
 <tr>
+<td><code>cross_origin</code></td>
+<td>403</td>
+<td>A lifecycle POST that carries an <code>Origin</code> header. Browsers send one on every POST, so a web page on the node's host cannot stop or drain it.</td>
+</tr>
+<tr>
+<td><code>unsupported_media_type</code></td>
+<td>415</td>
+<td>A non-empty lifecycle body that is not <code>application/json</code>.</td>
+</tr>
+<tr>
 <td><code>not_found</code></td>
 <td>404</td>
 <td>An unknown path or method, including <code>POST /</code> and <code>POST /lifecycle/fence</code> and <code>/unfence</code>.</td>
