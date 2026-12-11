@@ -275,3 +275,78 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
     Es1TestClient.lightResult(j, n, cache) should be <= j.shareTarget
     Es1TestClient.lightResult(j, n + 1, cache) should be > j.shareTarget
   }
+
+  it should "mine shares end to end: subscribe, authorize, light search, submit, accepted" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // the node's session in-process, its validator with the real light hashimoto, the fixture job at share difficulty
+    // 16 (a share in about 16 hashes): the client's run loop as main runs it, over this transport
+    val job = sealedJob
+    val validator = new ShareValidator(
+      _ => Future.successful(JobManager.Found(job)),
+      ShareValidator.lightPow(Ecip1099),
+      _ => Right(()),
+      _ => (),
+      _ => false,
+      () => SealedHeader.number.value,
+      staleThreshold = 7,
+      pool
+    )
+    val session = new Session(
+      Session.Settings(
+        Set(Dialect.Es1),
+        BigInt(4000000000L),
+        maxLineBytes = 4096,
+        malformedLimit = 5,
+        es1ShareDifficulty = BigInt(16)
+      ),
+      () => 0L,
+      extranonces = new ExtranonceAllocator(2)
+    )
+    val transport = new Es1SessionSpec.SessionTransport(session, job, validator)
+    val run = Es1TestClient.Run(
+      login = s"${job.coinbase.toString}.cpu1",
+      threads = 1,
+      duration = scala.concurrent.duration.Duration(120, "seconds"),
+      maxShares = 2,
+      etchash = false
+    )
+    Es1TestClient.mine(run, _ => transport) shouldBe 0
+    val judged = scala.jdk.CollectionConverters.IteratorHasAsScala(transport.judged.iterator).asScala.toList
+    judged.count(_ == SubmitOutcome.Share) should be >= 2
+    judged.filterNot(_.accepted) shouldBe empty
+  }
+
+object Es1SessionSpec:
+
+  /** The node's side in-process for the client: lines go to `session`, its watch is answered with `job`, its submits
+    * are judged by `validator`, and what it writes comes back as lines.
+    */
+  final class SessionTransport(session: Session, job: Job, validator: ShareValidator) extends Es1TestClient.Transport:
+    private val out = new java.util.concurrent.LinkedBlockingQueue[Option[String]]()
+    val judged: java.util.concurrent.ConcurrentLinkedQueue[SubmitOutcome] =
+      new java.util.concurrent.ConcurrentLinkedQueue[SubmitOutcome]()
+
+    def send(line: String): Unit = synchronized(perform(session.onLine(line)))
+    def receive(): Option[String] = out.take()
+    def close(): Unit = out.put(None)
+
+    private def perform(effects: Vector[Session.Effect]): Unit = effects.foreach {
+      case Session.Reply(line)   => out.put(Some(line))
+      case Session.Push(line, _) => out.put(Some(line))
+      case Session.Watch(_)      => perform(session.onJob(job))
+      case Session.Submit(id, j, nonce, mix, difficulty) =>
+        val outcome = scala.util
+          .Try(
+            scala.concurrent.Await.result(
+              validator.submitWork(j, nonce, mix, difficulty, Dialect.Es1.label),
+              scala.concurrent.duration.Duration(60, "seconds")
+            )
+          )
+          .toEither
+        outcome.foreach(judged.add(_): Unit)
+        perform(session.onSubmitted(id, outcome))
+      case Session.Close(_) => out.put(None)
+      case _                => ()
+    }

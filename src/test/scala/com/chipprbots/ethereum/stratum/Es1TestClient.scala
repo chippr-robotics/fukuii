@@ -330,12 +330,17 @@ object Es1TestClient:
     * `--duration` or `--max-shares`, or when the node closes the connection; the exit code is 0 where at least one
     * share was accepted and nothing was rejected.
     *
-    * Run it with plain `java` on the test classpath (no sbt beside a running node):
+    * Run it with plain `java` on the test classpath (no sbt beside a running node). Once, with no node running:
     * {{{
-    * sbt "export Test/fullClasspath" | tail -1 > /tmp/es1-cp.txt     # once, with no node running
-    * java -cp "$(cat /tmp/es1-cp.txt)" com.chipprbots.ethereum.stratum.Es1TestClient \
+    * flock /home/dontpanic/work/.sbt.lock sbt -Dsbt.log.noformat=true "export Test/fullClasspath" | tail -1 > /tmp/es1-cp.txt
+    * }}}
+    * then, in the window (JDK 25 needs `-XX:-ReduceAllocationMerges`, as every fukuii JVM does):
+    * {{{
+    * java -XX:-ReduceAllocationMerges -cp "$(cat /tmp/es1-cp.txt)" com.chipprbots.ethereum.stratum.Es1TestClient \
     *   --host 127.0.0.1 --port 8009 --login 0x…c0ffe.cpu1 --difficulty-hashes 2000 --threads 4 --duration 1200
     * }}}
+    * The node must let the session's difficulty down that far: `difficulty.min` at or below it, and no
+    * `min-share-difficulty` above it on the listener the client uses.
     */
   def main(args: Array[String]): Unit =
     parseArgs(args.toList) match
@@ -344,9 +349,12 @@ object Es1TestClient:
         sys.exit(2)
       case Right(run) => sys.exit(mine(run))
 
-  def mine(run: Run): Int =
+  /** [[main]]'s run, over the transport `connect` opens (a socket to `run.host:run.port`; a test's own). The exit code:
+    * 0 where at least one share was accepted and none rejected.
+    */
+  def mine(run: Run, connect: Run => Transport = r => new SocketTransport(r.host, r.port)): Int =
     def say(text: String): Unit = println(s"${Instant.now()} $text")
-    val client = new Es1TestClient(new SocketTransport(run.host, run.port))
+    val client = new Es1TestClient(connect(run))
     val extranonce = client.subscribe()
     client.extranonceSubscribe()
     val authorized = client.authorize(run.login, run.authorizePassword)

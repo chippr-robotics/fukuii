@@ -292,3 +292,37 @@ class Es1CodecSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChec
     val effects = c.send("""{"id":9,"method":"mining.submit","params":["w","00000000deadbeef","010203040506"]}""")
     (lines(effects).head \ "error")(0) shouldBe JInt(24)
   }
+
+  "A refused ES1 login (the solo cap)" should "be error 27 in the ES1 form, keep the subscription, and resend set_difficulty" taggedAs UnitTest in {
+    val c = new Es1
+    c.subscribe()
+    val held = c.session.heldExtranonce
+    c.send(s"""{"id":2,"method":"mining.authorize","params":["$loginHex.rig1","x"]}""")
+    val refused = c.session.onRefused("Solo coinbase limit reached")
+    lines(refused) shouldBe Vector(parse("""{"id":2,"result":null,"error":[27,"Solo coinbase limit reached",null]}"""))
+    refused should contain(Session.Deauthorized(EthProxyCodec.Login(login, "rig1")))
+    c.session.login shouldBe None
+    c.session.isClosed shouldBe false
+    // still subscribed: the same extranonce, held
+    c.session.heldExtranonce shouldBe held
+    c.allocator.inUse shouldBe 1
+    // authorized again: set_difficulty before the first notify, as at the first login
+    c.send(s"""{"id":3,"method":"mining.authorize","params":["$loginHex.rig1","x"]}""") should contain(
+      Session.Watch(login)
+    )
+    lines(c.session.onJob(job(login))).map(method) shouldBe
+      Vector(None, Some("mining.set_difficulty"), Some("mining.notify"))
+  }
+
+  "An ES1 session over max-requests-per-second" should "be answered -1 unread, in the ES1 form" taggedAs UnitTest in {
+    val c = new Es1
+    c.subscribe()
+    // the burst is twice the rate (50 a second by default); the subscribe took one, the clock stands still
+    (2 to 100).foreach { i =>
+      lines(c.send(s"""{"id":$i,"method":"mining.extranonce.subscribe","params":[]}""")).head \ "result" shouldBe JBool(
+        true
+      )
+    }
+    lines(c.send("""{"id":101,"method":"mining.extranonce.subscribe","params":[]}""")) shouldBe
+      Vector(parse("""{"id":null,"result":null,"error":[-1,"Too many requests",null]}"""))
+  }

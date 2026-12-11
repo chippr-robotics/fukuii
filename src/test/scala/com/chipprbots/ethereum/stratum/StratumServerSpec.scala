@@ -710,7 +710,35 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     }
   }
 
-  it should "be closed when an operator bans its login, as an EthProxy session is" taggedAs UnitTest in {
+  "A listener's own min-share-difficulty" should "be its sessions' floor; the node's allocator and policy stay shared" taggedAs UnitTest in {
+    val c = new Connection(minShareDifficulty = BigInt(7))
+    val own = StratumServer.listenerDeps(
+      c.deps,
+      StratumListener(
+        1,
+        "127.0.0.1",
+        8009,
+        Set(Dialect.Es1),
+        tls = false,
+        minShareDifficulty = Some(BigInt(10000000000L))
+      )
+    )
+    own.settings.minShareDifficulty shouldBe BigInt(10000000000L)
+    own.settings.dialects shouldBe Set(Dialect.Es1)
+    val inherited =
+      StratumServer.listenerDeps(c.deps, StratumListener(0, "127.0.0.1", 8008, Set(Dialect.EthProxy), false))
+    inherited.settings.minShareDifficulty shouldBe BigInt(7)
+    own.extranonces shouldBe theSameInstanceAs(c.deps.extranonces)
+    own.abuse shouldBe theSameInstanceAs(c.deps.abuse)
+    // the floor reaches the job: an EthProxy session on the listener is sent the floor's target
+    val session = new Session(own.settings.copy(dialects = Set(Dialect.EthProxy)), () => 0L)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    val pushed = session.onJob(job(login)).collect { case Session.Push(line, _) => parse(line) }
+    // above the vardiff's 4e9, so the floor is the difficulty sent
+    work(pushed.head)(2) shouldBe hex(EthMiningService.workTarget(BigInt(10000000000L)))
+  }
+
+  "An ES1 session" should "be closed when an operator bans its login, as an EthProxy session is" taggedAs UnitTest in {
     val c = new Connection(dialects = Set(Dialect.Es1))
     c.send("""{"id":1,"method":"mining.subscribe","params":["m/1","EthereumStratum/1.0.0"]}""")
     c.next()
