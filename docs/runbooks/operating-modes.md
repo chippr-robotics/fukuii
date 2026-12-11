@@ -27,7 +27,8 @@ Understanding these modes helps operators:
 9. [Configuration Examples](#configuration-examples)
 10. [Migration Between Modes](#migration-between-modes)
 11. [Several Chains on One Host](#several-chains-on-one-host)
-12. [Troubleshooting](#troubleshooting)
+12. [Roles](#roles)
+13. [Troubleshooting](#troubleshooting)
 
 ## Operating Mode Overview
 
@@ -1390,6 +1391,20 @@ runtime` exits 2 with a pointer here, and a configuration that holds a `fukuii-r
 start. To migrate, move each `instances.<chain> { fukuii { ... } }` block into its own file under `fukuii { ... }` and
 start one process with it (`-Dconfig.file=<file>`). Each instance already had its own datadir, so the data carries over with no resync; give
 each process its own heap (`-Xmx`) where one JVM's covered both.
+
+## Roles
+
+A fukuii process runs one chain in one **role** (spec 023): `ingest` syncs, imports, serves RPC and (on ETC) mines; it
+is the single-node profile and every launch without `--role` is one. The follower roles `replica` and `archive` and the
+execution role `sim` come in later releases; a process started with one of them today is refused at start.
+
+```bash
+./bin/fukuii mordor                          # ingest
+./bin/fukuii --chain mordor --role ingest    # the same launch
+```
+
+A datadir records the role it was made for; a process of another role refuses it (`[DatadirOwnedByOtherRole]`), so a
+follower's store is never opened by an ingest and the reverse.
 
 ## Troubleshooting
 

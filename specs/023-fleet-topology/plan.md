@@ -64,6 +64,20 @@ task, are in [citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md), whi
 - **Container images** set `FUKUII_DATADIR=/app/data` (`fukuii.conf:9`). D-4's role-path default applies only when
   neither `fukuii.datadir` nor `FUKUII_DATADIR` is set; T041/T042 treat the variable as an explicit datadir.
 
+**S2 as built (B-813, 2026-12-11)**
+
+- **No `fukuii.chain` key.** `InstanceConfig.chainKey` is `blockchains.network`, the registry key every profile already
+  sets; a second key with the same value would be a second source of truth. `--chain X` is rewritten to the
+  positional `X` before the launcher reads its arguments.
+- **`fukuii.role`** (default `ingest`) and `--role`; `ConfigValidator.roleErrors` refuses an unknown role, a miner or a
+  stratum server on a non-ingest role, and, **until S3 lands, every role but `ingest`**: without the role-gated start
+  such a process would run everything an ingest runs and record another role in its datadir.
+- **`fleet.role`** is recorded beside 024's chain record, in its own synced write after it (a crash between the two
+  leaves no role, which the next start records, as for a pre-S2 datadir).
+- **T041/T042 (D-4, the role-path datadir default) are not in S2.** They change the default datadir of every launch
+  and every `~/.fukuii/<chain>` reference in docs and scripts (20 files), and only matter once two roles of one chain
+  share a host, which needs S3 and spec 026. Their placement is the user's decision.
+
 **S1 grew after the inventory**
 
 The runtime was fixed, not frozen, after research §2 was written (B-339, B-794, B-796), so S1 also removes:

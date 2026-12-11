@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.Role
 
 import DatadirChainRecord.Never
 
@@ -164,6 +165,21 @@ object DatadirCompatibility:
         appState.putDatadirChainRecord(record).commitSync()
         record
       }
+
+  /** The role beside the chain (spec 023 data-model §4): a datadir recorded for another role is refused, one with no
+    * role yet (a first start, or a datadir from before spec 023 S2) is accepted.
+    */
+  def roleAtStart(appState: AppStateStorage, role: Role): Either[String, Unit] =
+    appState.getFleetRole().filter(_ != role.key).map(Role.datadirOwnedByOtherRole(_, role)).toLeft(())
+
+  /** Records `role` when the datadir has none; whether it did. Its own synced write, after the chain record: a crash
+    * between the two leaves no role, which the next start records from its configuration.
+    */
+  def recordRoleIfAbsent(appState: AppStateStorage, role: Role): Boolean =
+    appState.getFleetRole().isEmpty && {
+      appState.putFleetRole(role.key).commitSync()
+      true
+    }
 
   def check(recorded: DatadirChainRecord, requested: DatadirChainRecord, head: DatadirHead): Outcome =
     if recorded.chainKey != requested.chainKey then

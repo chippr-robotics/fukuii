@@ -54,6 +54,33 @@ object ConfigValidator extends Logger:
     "state-sync-persist-batch-size"
   )
 
+  /** Errors of `fukuii.role` (spec 023): a role that is not one of [[com.chipprbots.ethereum.utils.Role]]'s keys, and a
+    * miner or stratum server on a role other than `ingest`, the only role that imports blocks (DC-3, single writer).
+    */
+  def roleErrors(config: TypesafeConfig): List[String] =
+    import com.chipprbots.ethereum.utils.Role
+    if !config.hasPath("role") then Nil
+    else
+      Role.fromString(config.getString("role")) match
+        case Left(message)      => List(s"fukuii.role: $message")
+        case Right(Role.Ingest) => Nil
+        case Right(role) =>
+          def on(path: String) = config.hasPath(path) && config.getBoolean(path)
+          List(
+            Option.when(on("mining.mining-enabled"))(
+              s"fukuii.mining.mining-enabled = true needs role ingest, the only role that imports blocks; this process " +
+                s"runs role ${role.key}"
+            ),
+            Option.when(on("mining.stratum.enabled"))(
+              s"fukuii.mining.stratum.enabled = true needs role ingest, the only role that imports blocks; this " +
+                s"process runs role ${role.key}"
+            )
+          ).flatten :+
+            // Until spec 023 S3 gates the start on the role, a non-ingest process would start everything an ingest
+            // does (P2P, sync, import) under another name, and record that name in its datadir.
+            (s"fukuii.role = ${role.key}: only ingest starts in this release; the ${role.key} role's start plan " +
+              "(spec 023 S3) and its work (spec 026) are not in it yet")
+
   /** Errors of the root configuration, outside `fukuii`: a `fukuii-runtime.instances` block, which configured the
     * multi-instance runtime that spec 023 removed (FR-006). Refused rather than ignored, so an operator who reuses that
     * file is not left guessing which instance's settings the node read.
@@ -90,6 +117,7 @@ object ConfigValidator extends Logger:
     errors ++= stateGuardErrors(derived)
     errors ++= ephemeryErrors(derived)
     errors ++= stratumErrors(derived, networkType)
+    errors ++= roleErrors(derived)
     errors.result()
 
   /** The chain registry (spec 024): every entry valid, no key defined twice, the selected network one of its keys, and

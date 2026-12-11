@@ -762,6 +762,14 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
       )
     )
 
+  /** The role this datadir was made for (spec 023 data-model §4), a [[com.chipprbots.ethereum.utils.Role]] key; none on
+    * a datadir from before spec 023 S2. Kept across a state clear, as the chain record is.
+    */
+  def getFleetRole(): Option[String] = get(Keys.FleetRole)
+
+  /** Commit it with `commitSync`, as the chain record. */
+  def putFleetRole(roleKey: String): DataSourceBatchUpdate = put(Keys.FleetRole, roleKey)
+
   /** `ChainWeightReconcile`'s saved place, in its own encoding (`ChainWeightReconcile.Progress`). */
   def getChainWeightReconcileProgress(): Option[String] =
     get(Keys.ChainWeightReconcileProgress)
@@ -1529,3 +1537,5 @@ object AppStateStorage:
     val ChainSpecChainKey = "chain.spec.chainKey"
     val ChainSpecGenesisHash = "chain.spec.genesisHash"
     val ChainSpecForkSchedule = "chain.spec.forkSchedule"
+    // spec 023 data-model §4: the role the datadir was made for, beside 024's chain record
+    val FleetRole = "fleet.role"

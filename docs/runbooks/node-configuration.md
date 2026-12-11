@@ -637,6 +637,14 @@ and uses only `static-nodes.json` unless your config sets `use-bootstrap-nodes` 
 
 **Options**: `--tui` starts the terminal dashboard; `--help` lists commands.
 
+**Chain and role** (spec 023): one process serves one chain in one role. `--chain <network>` (or `--chain=<network>`)
+is the positional network as a flag: `./bin/fukuii mordor` and `./bin/fukuii --chain mordor` are the same launch, and
+giving both with different chains is refused. `--role <role>` sets `fukuii.role`: `ingest` (the default: sync, import
+and serve RPC) or, in later releases, `replica`, `archive` and `sim`. A datadir records the role it was first started
+with (`fleet.role`, beside the chain record), and a process of another role refuses to open it. Until the role-gated
+start lands, a role other than `ingest` is refused at start, as is a miner or stratum server on such a role. A bad
+`--chain` or `--role` exits 2 before any configuration is read.
+
 **Examples**:
 ```bash
 # Start ETC mainnet node

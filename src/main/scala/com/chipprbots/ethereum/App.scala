@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.faucet.Faucet
 import com.chipprbots.ethereum.network.discovery.DiscoveryConfig
 import com.chipprbots.ethereum.utils.LogbackReload
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.Role
 
 object App extends Logger:
 
@@ -199,7 +200,15 @@ object App extends Logger:
         |Fukuii Ethereum Client
         |
         |Usage: fukuii [public|enterprise] [network] [options]
+        |   or: fukuii [public|enterprise] --chain <network> [--role <role>] [options]
         |   or: fukuii [command] [options]
+        |
+        |One process serves one chain in one role (spec 023):
+        |  --chain <network>      The chain, as the positional [network]: fukuii mordor is
+        |                         fukuii --chain mordor --role ingest
+        |  --role <role>          ${Role.keys.mkString(" | ")} (default ingest: sync,
+        |                         import and serve RPC, the single-node profile). A datadir
+        |                         records its role; a process of another role refuses it.
         |
         |Modifiers:
         |  public                 Explicitly enable public peer discovery
@@ -293,6 +302,57 @@ object App extends Logger:
     * forked integration harness can run the real startup with its own (spec 028 R5, "Test seam").
     */
   private[ethereum] def run(args: Array[String], deps: StartupDeps): Unit =
+    // `--chain` and `--role` first (spec 023): a bad one ends the process before any configuration is chosen.
+    fleetArgs(args) match
+      case Left(message) =>
+        log.error(message)
+        deps.exit(2)
+      case Right(FleetArgs(role, normalised)) =>
+        role.foreach { r =>
+          System.setProperty("fukuii.role", r.key)
+          ConfigFactory.invalidateCaches()
+        }
+        launch(normalised, deps)
+
+  /** `--chain <key>` and `--role <role>` (either also as `--flag=value`), read from the launcher's words (those before
+    * `chains`), with the arguments the rest of the launcher reads: `--chain X` becomes the positional chain key `X`, so
+    * `fukuii <key>` and `fukuii --chain <key>` are one launch. No `--role` is `ingest`, the default of `fukuii.role`.
+    */
+  private[ethereum] def fleetArgs(args: Array[String]): Either[String, FleetArgs] =
+    val (launcherWords, chainsArgs) = args.span(_ != chains)
+    for
+      (chain, afterChain) <- takeFlag(ChainFlag, launcherWords)
+      (roleWord, rest) <- takeFlag(RoleFlag, afterChain)
+      role <- roleWord.fold(Right(None))(w => Role.fromString(w).map(Some(_)).left.map(m => s"$RoleFlag: $m"))
+      words <- chain match
+        case None                               => Right(rest)
+        case Some(c) if !isChainKeyCandidate(c) => Left(s"$ChainFlag: '$c' is not a chain key")
+        case Some(c) =>
+          determineNetworkArg(splitLauncherArgs(rest)._2) match
+            case Some(n) if n != c => Left(s"$ChainFlag $c and the chain argument '$n' disagree: give one")
+            case Some(_)           => Right(rest)
+            case None              => Right(c +: rest)
+    yield FleetArgs(role, words ++ chainsArgs)
+
+  /** The value of `flag` (`flag value` or `flag=value`) and `words` without it; refused when it has no value or is
+    * given twice. `--chain` matches neither `--chain-registry-allow-shadow` nor any other longer flag.
+    */
+  private def takeFlag(flag: String, words: Array[String]): Either[String, (Option[String], Array[String])] =
+    words.indices.filter(i => words(i) == flag || words(i).startsWith(s"$flag=")).toList match
+      case Nil                          => Right((None, words))
+      case i :: Nil if words(i) != flag => Right((Some(words(i).drop(flag.length + 1)), words.patch(i, Nil, 1)))
+      case i :: Nil if i + 1 < words.length && !isOptionFlag(words(i + 1)) =>
+        Right((Some(words(i + 1)), words.patch(i, Nil, 2)))
+      case _ :: Nil => Left(s"$flag needs a value: $flag <value>")
+      case _        => Left(s"$flag is given more than once")
+
+  /** What [[fleetArgs]] read: the role, if given, and the arguments for the rest of the launcher. */
+  final private[ethereum] case class FleetArgs(role: Option[Role], args: Array[String])
+
+  private[ethereum] val ChainFlag = "--chain"
+  private[ethereum] val RoleFlag = "--role"
+
+  private def launch(args: Array[String], deps: StartupDeps): Unit =
 
     // Parse and extract modifiers from arguments
     val (modifiers, argsWithoutModifiers) = splitLauncherArgs(args)

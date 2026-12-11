@@ -10,6 +10,7 @@ import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.Role
 
 import ChainSpecFixtures.*
 
@@ -104,4 +105,18 @@ class DatadirCompatibilityNodeSpec extends AnyFlatSpec with Matchers:
     atStart(mordor, key = "etc").left.toOption.getOrElse(fail("expected a refusal")) should include(
       "[DatadirChainKeyMismatch]"
     )
+  )
+
+  "DatadirCompatibility.recordRoleIfAbsent" should "record the role once, and roleAtStart refuse another (spec 023)" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in (new Datadir:
+    DatadirCompatibility.roleAtStart(appState, Role.Replica) shouldBe Right(()) // no role yet: a first start
+    DatadirCompatibility.recordRoleIfAbsent(appState, Role.Ingest) shouldBe true
+    DatadirCompatibility.recordRoleIfAbsent(appState, Role.Replica) shouldBe false
+    appState.getFleetRole() shouldBe Some("ingest")
+    DatadirCompatibility.roleAtStart(appState, Role.Ingest) shouldBe Right(())
+    val refused: String =
+      DatadirCompatibility.roleAtStart(appState, Role.Replica).swap.getOrElse(fail("replica accepted"))
+    refused should include("[DatadirOwnedByOtherRole]")
   )
