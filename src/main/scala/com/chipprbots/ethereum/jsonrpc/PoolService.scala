@@ -8,6 +8,7 @@ import org.json4s.JsonAST.*
 
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.stratum.BanEntry
+import com.chipprbots.ethereum.stratum.FoundBlock
 import com.chipprbots.ethereum.stratum.StratumEventsConfig
 import com.chipprbots.ethereum.stratum.StratumListener
 import com.chipprbots.ethereum.stratum.StratumMetrics
