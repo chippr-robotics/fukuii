@@ -32,5 +32,8 @@ enum SubmitOutcome(val label: String, val accepted: Boolean):
   /** Its mix digest is not the one its nonce gives, or the sealed header fails the import's check: error 23. */
   case Invalid extends SubmitOutcome("invalid", false)
 
-  /** The checks waiting are at the queue's bound: error 26. */
+  /** The checks waiting are at the queue's bound, or a throttled session submits faster than its cap: error 26. */
   case Busy extends SubmitOutcome("busy", false)
+
+  /** An `eth_submitWork` whose params cannot be read: error -1, never verified (spec 031 S6). */
+  case Malformed extends SubmitOutcome("malformed", false)

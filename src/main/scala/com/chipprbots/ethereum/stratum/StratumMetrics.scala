@@ -34,6 +34,14 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   *   - `app_stratum_verify_queue`: checks waiting for a verification thread;
   *   - `app_stratum_blocks_found_total{result}`: verified blocks, `submitted` to import or `sibling` (one per parent).
   *
+  * S6 (B-775) adds the abuse policy and the opt-in per-login series:
+  *   - `app_stratum_shares_total{outcome="malformed"}`: an `eth_submitWork` whose params cannot be read;
+  *   - `app_stratum_bans{kind}`: bans in force, `ip` or `login`;
+  *   - `app_stratum_abuse_actions_total{action}`: `throttle`, `disconnect` and `ban`;
+  *   - with `metrics.per-login = true` only: `app_stratum_login_share_difficulty_total{login}` and
+  *     `app_stratum_login_shares_total{login,outcome}`, for at most `metrics.max-logins` logins, the rest folded into
+  *     `login="other"` ([[PerLoginMetrics]]).
+  *
   * The meters are made on first touch of the object, so a node that never starts the JobManager exposes none of them.
   * The object is touched in `StdNode` before the JobManager starts (TL3), and every record is an atomic write.
   */
@@ -239,3 +247,93 @@ object StratumMetrics extends MetricsContainer:
   /** The blocks found with `result` (`submitted`, `sibling`), for tests. */
   def blocksFoundCount(result: String): Double =
     if result == "sibling" then blocksSibling.count() else blocksSubmitted.count()
+
+  // ── S6: abuse ───────────────────────────────────────────────────────────────
+
+  private val banCounts = new AtomicReference[String => Int](_ => 0)
+
+  val bansGauges: Seq[Gauge] = Seq("ip", "login").map { kind =>
+    Gauge
+      .builder(name("bans"), banCounts, (c: AtomicReference[String => Int]) => c.get()(kind).toDouble)
+      .description("Stratum bans in force, by kind (spec 031 R-15)")
+      .tag("kind", kind)
+      .register(metrics.registry)
+  }
+
+  /** The bans in force by kind (`ip`, `login`), read when the gauge is scraped. */
+  def bans(count: String => Int): Unit = banCounts.set(count)
+
+  private val abuseActions: Map[AbuseAction, Counter] =
+    AbuseAction.values.toSeq
+      .map(action =>
+        action -> Counter
+          .builder(name("abuse.actions"))
+          .description("Stratum abuse policy actions, by action (spec 031 R-15)")
+          .tag("action", action.label)
+          .register(metrics.registry)
+      )
+      .toMap
+
+  /** The abuse policy took `action`. */
+  def abuseAction(action: AbuseAction): Unit = abuseActions(action).increment()
+
+  /** The actions counted, for tests. */
+  def abuseActionCount(action: AbuseAction): Double = abuseActions(action).count()
+
+  // ── S6: per-login series (opt-in) ───────────────────────────────────────────
+
+  private val loginDifficulty = new ConcurrentHashMap[String, Counter]()
+  private val loginShares = new ConcurrentHashMap[(String, String), Counter]()
+
+  /** Credits `difficulty` to `login` (`other` past the cap) under `outcome`: [[PerLoginMetrics]] picks the label. */
+  private[stratum] def loginShare(login: String, outcome: SubmitOutcome, difficulty: BigInt): Unit =
+    loginShares
+      .computeIfAbsent(
+        (login, outcome.label),
+        _ =>
+          Counter
+            .builder(name("login.shares"))
+            .description("Judged stratum submits per login, opt-in (spec 031 metrics.per-login)")
+            .tags("login", login, "outcome", outcome.label)
+            .register(metrics.registry)
+      )
+      .increment()
+    if outcome.accepted then
+      loginDifficulty
+        .computeIfAbsent(
+          login,
+          _ =>
+            Counter
+              .builder(name("login.share.difficulty"))
+              .description("Difficulty credited to accepted stratum shares per login, opt-in (spec 031)")
+              .tag("login", login)
+              .register(metrics.registry)
+        )
+        .increment(difficulty.toDouble)
+
+  /** The submits counted for `login` under `outcome`, for tests. */
+  def loginShareCount(login: String, outcome: String): Double =
+    Option(loginShares.get((login, outcome))).fold(0.0)(_.count())
+
+/** The opt-in per-login series (`metrics.per-login`, `contracts/observability.md`): the first `maxLogins` logins with
+  * an accepted share get a label of their own, kept for the life of the node; every other login is `other`. A slot is
+  * given only at a first accepted share, so logins that never send a share (anyone may type any address) cannot take
+  * the slots of the logins that mine.
+  */
+final class PerLoginMetrics(enabled: Boolean, maxLogins: Int):
+  private val labelled = ConcurrentHashMap.newKeySet[String]()
+
+  /** A submit from `login` judged `outcome` on a job sent at `difficulty`. */
+  def judged(login: String, outcome: SubmitOutcome, difficulty: BigInt): Unit =
+    if enabled then
+      val label =
+        if labelled.contains(login) then login
+        else if outcome.accepted && labelled.size < maxLogins && labelled.add(login) then
+          // a race past the cap by a few is harmless; the cap is a cardinality guard
+          login
+        else PerLoginMetrics.Other
+      StratumMetrics.loginShare(label, outcome, difficulty)
+
+object PerLoginMetrics:
+  val Other: String = "other"
+  val Off: PerLoginMetrics = new PerLoginMetrics(false, 0)

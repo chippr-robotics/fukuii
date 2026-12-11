@@ -70,3 +70,38 @@ class StratumMetricsSpec extends AnyFlatSpec with Matchers:
       ) shouldBe true
     lines.exists(l => l.startsWith("app_stratum_listener_up{") && l.contains("listener=")) shouldBe true
   }
+
+  "The stratum metrics of S6" should "be exported under the contract's names, with its labels" taggedAs UnitTest in {
+    (exposition.names should contain).allOf("app_stratum_bans", "app_stratum_abuse_actions_total")
+    exposition.monotonic should contain("app_stratum_abuse_actions_total")
+    exposition.monotonic should not contain "app_stratum_bans"
+    val lines = exposition.text.linesIterator.filter(_.startsWith("app_stratum_")).toSeq
+    Seq("ip", "login").foreach { kind =>
+      lines.exists(_.startsWith(s"""app_stratum_bans{kind="$kind"}""")) shouldBe true
+    }
+    Seq("throttle", "disconnect", "ban").foreach { action =>
+      lines.exists(_.startsWith(s"""app_stratum_abuse_actions_total{action="$action"}""")) shouldBe true
+    }
+  }
+
+  it should "count a malformed share under stratum_shares_total{outcome=\"malformed\"}" taggedAs UnitTest in {
+    val before = StratumMetrics.shareCount("malformed", "ethproxy")
+    StratumMetrics.share(SubmitOutcome.Malformed, "ethproxy", BigInt(0))
+    StratumMetrics.shareCount("malformed", "ethproxy") shouldBe before + 1
+    SubmitOutcome.Malformed.accepted shouldBe false
+  }
+
+  it should "read the bans gauge through the policy it is given" taggedAs UnitTest in {
+    val abuse = new AbusePolicy(AbuseSettings())
+    StratumMetrics.bans(abuse.banCount)
+    abuse.ban(
+      BanKey.Ip(java.net.InetAddress.getByName("192.0.2.1")),
+      scala.concurrent.duration.Duration(1, "hour"),
+      "t"
+    )
+    StratumMetrics.bansGauges.map(g => g.getId.getTag("kind") -> g.value()).toMap shouldBe Map(
+      "ip" -> 1.0,
+      "login" -> 0.0
+    )
+    StratumMetrics.bans(_ => 0)
+  }

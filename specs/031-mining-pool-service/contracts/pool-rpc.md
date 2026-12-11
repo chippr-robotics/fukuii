@@ -22,10 +22,21 @@
 | Method | Params | Result |
 |---|---|---|
 | `admin_stratumBan` | `[key, durationSeconds, reason?]` | `true` |
-| `admin_stratumUnban` | `[key]` | `true` |
+| `admin_stratumUnban` | `[key]` | `true`; `false` where the key was not banned |
+
+`key` is `ip:<IP literal>` (never resolved) or `login:<0x address>`; `durationSeconds` is 1 to 2,592,000 (30 days),
+a JSON number or a `0x` hex quantity; `reason` is a string or `null`. Anything else is `-32602`, its message naming the
+param. A ban closes the connections open that it covers; an IP ban refuses new connections and a login ban refuses the
+login (error 24, message `Login banned`: the reason is logged, never sent to the miner). An IPv6 key covers its /64.
+Bans are held in memory: they end at `until` or at a restart. The operator's bans are held apart from the policy's and
+are never dropped for room; a ban by the policy never replaces or shortens one, and an operator's ban replaces the
+policy's ban of the same key. An operator's ban applies to a whitelisted address too; the abuse policy bans only IP
+addresses, never a login (S6).
 
 Errors:
 
 - `-32050 gap` and `-32051 lagging` (events).
 - `-32052 stratum disabled`: any `pool_*` call while stratum is off returns this, except `pool_status`, which reports
-  `enabled: false`.
+  `enabled: false`; so do `admin_stratumBan` and `admin_stratumUnban`.
+- `-32053 ban table full`: `admin_stratumBan` of a new key while 100,000 keys are banned by the operator (expired bans
+  are purged first). A server-side limit, not a bad param: lift a ban with `admin_stratumUnban`, or wait for one to end.

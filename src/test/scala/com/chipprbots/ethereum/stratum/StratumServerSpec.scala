@@ -50,6 +50,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
   private val login = Address("0x00000000000000000000000000000000000c0ffe")
   private val loginHex = "0x00000000000000000000000000000000000c0ffe"
   private val Idle = 120.seconds
+  private val Remote = InetAddress.getByName("192.0.2.1")
 
   /** One connection: the miner's side is `send` and `next`. */
   private class Connection(
@@ -62,7 +63,9 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       invalidShareLimit: Int = 10,
       maxOutbound: Int = StratumConnection.MaxOutbound,
       minShareDifficulty: BigInt = BigInt(0),
-      val sessionCount: AtomicLong = new AtomicLong(0L)
+      val sessionCount: AtomicLong = new AtomicLong(0L),
+      val abuse: AbusePolicy = new AbusePolicy(AbuseSettings()),
+      val stats: WorkerStats = new WorkerStats(1.hour)
   ):
     val deps: Deps = StratumConnection.Deps(
       Session.Settings(
@@ -76,6 +79,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       Idle,
       jobs.ref,
       submit,
+      abuse = abuse,
+      stats = stats,
       maxOutbound = maxOutbound,
       nanoTime = () => clock.get(),
       // this connection's own count, besides the global gauge, so a test can read it whatever runs alongside
@@ -86,7 +91,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     private val queues: (BoundedSourceQueue[ByteString], SinkQueueWithCancel[ByteString]) =
       Source
         .queue[ByteString](64)
-        .via(StratumConnection.flow(deps, "test"))
+        .via(StratumConnection.flow(deps, new java.net.InetSocketAddress(Remote, 40000)))
         .toMat(Sink.queue[ByteString]())(Keep.both)
         .run()
     val in: BoundedSourceQueue[ByteString] = queues._1
@@ -382,21 +387,79 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.jobs.expectMessage(JobManager.Unwatch(login, watcher))
   }
 
-  "Unknown methods" should "count with malformed requests toward one malformed-limit" taggedAs UnitTest in {
-    val c = new Connection()
+  "Unknown methods" should "be answered 20 and never counted with malformed requests: miners probe" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
     c.loginWith(job(login))
     c.next()
-    (1 to 2).foreach { i =>
+    (1 to 10).foreach { i =>
       c.send(s"""{"id":$i,"method":"eth_nonsense$i"}""")
       (c.next() \ "error" \ "code") shouldBe JInt(20)
     }
-    (1 to 2).foreach { _ =>
+    (1 to 4).foreach { _ =>
       c.send("{not json")
       (c.next() \ "error" \ "code") shouldBe JInt(-1)
     }
     c.send("""{"id":5,"method":"mining.notify"}""")
     (c.next() \ "error" \ "code") shouldBe JInt(20)
+    // the fifth malformed request closes it, and strikes its address (malformed-limit = 5)
+    c.send("{not json")
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
     c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
+  it should "close a session at 100 between accepted shares, and report that close as one malformed request" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c = new Connection(
+      submit = (_, _, _, _) => Future.successful(SubmitOutcome.Share),
+      // one malformed request strikes the address: the close's one signal shows
+      abuse =
+        new AbusePolicy(AbuseSettings(malformedLimit = 1), onAction = a => actions.synchronized(actions += a): Unit)
+    )
+    val first = job(login)
+    c.loginWith(first)
+    c.next()
+    // in batches under the token bucket
+    def unknown(n: Int) = (1 to n).foreach { i =>
+      if i % 40 == 0 then c.clock.addAndGet(1.second.toNanos)
+      c.send(s"""{"id":$i,"method":"mining.extranonce.subscribe","params":[]}""")
+      (c.next() \ "error" \ "code") shouldBe JInt(20)
+    }
+    unknown(99)
+    // an accepted share starts the count again
+    c.send(
+      s"""{"id":200,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+          MixDigest
+        )}"]}"""
+    )
+    (c.next() \ "result") shouldBe JBool(true)
+    unknown(99)
+    c.clock.addAndGet(1.second.toNanos)
+    c.send("""{"id":201,"method":"eth_getWork","params":[]}""")
+    (c.next() \ "id") shouldBe JInt(201)
+    actions.synchronized(actions.toList) shouldBe empty
+    // the 100th since the share closes it, and is scored once
+    c.send("""{"id":202,"method":"mining.extranonce.subscribe","params":[]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(20)
+    c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
+  it should "not strike an address when a farm's rigs all reconnect and probe at once" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit)
+    // 20 rigs behind one address, after a node restart: each logs in and sends a probe
+    (1 to 20).foreach { _ =>
+      val rig = new Connection(abuse = abuse)
+      rig.loginWith(job(login))
+      rig.next()
+      rig.send("""{"id":2,"method":"mining.extranonce.subscribe","params":[]}""")
+      (rig.next() \ "error" \ "code") shouldBe JInt(20)
+    }
+    actions.synchronized(actions.toList) shouldBe empty
+    abuse.throttled(Remote) shouldBe false
   }
 
   it should "start again after an accepted share, so a long-lived miner is not closed for rare errors" taggedAs UnitTest in {
@@ -404,16 +467,16 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     val first = job(login)
     c.loginWith(first)
     c.next()
-    def unknown(n: Int) = (1 to n).foreach { i =>
-      c.send(s"""{"id":$i,"method":"eth_nonsense"}""")
-      (c.next() \ "error" \ "code") shouldBe JInt(20)
+    def malformed(n: Int) = (1 to n).foreach { _ =>
+      c.send("{not json")
+      (c.next() \ "error" \ "code") shouldBe JInt(-1)
     }
-    unknown(4)
+    malformed(4)
     c.send(
       s"""{"id":9,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(MixDigest)}"]}"""
     )
     (c.next() \ "result") shouldBe JBool(true)
-    unknown(4) // eight in all, five allowed between shares: still open
+    malformed(4) // eight in all, five allowed between shares: still open
     c.send("""{"id":10,"method":"eth_getWork"}""")
     (c.next() \ "id") shouldBe JInt(10)
   }
@@ -528,6 +591,203 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     StratumMetrics.jobLatencyCount shouldBe before + 1
   }
 
+  "An eth_submitWork whose params cannot be read" should "be answered -1 and counted malformed in stratum_shares_total" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    val before = StratumMetrics.shareCount("malformed", "ethproxy")
+    c.send("""{"id":3,"method":"eth_submitWork","params":["0x01","nothex","0x02"]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    StratumMetrics.shareCount("malformed", "ethproxy") shouldBe before + 1
+    c.stats.of(login).map(_.invalid) shouldBe Seq(1L)
+    // another malformed request is not a share
+    c.send("{not json")
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    StratumMetrics.shareCount("malformed", "ethproxy") shouldBe before + 1
+  }
+
+  "A throttled session" should "get its jobs at the throttle's difficulty, and submits past its rate cap answered busy" taggedAs UnitTest in {
+    val submitted = new AtomicLong(0L)
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c = new Connection(
+      submit = (_, _, _, _) =>
+        submitted.incrementAndGet()
+        Future.successful(SubmitOutcome.Share)
+      ,
+      shareDifficulty = BigInt(1000),
+      // one busy answer counted toward busy-limit would throttle again: the throttle's own are not counted
+      abuse = new AbusePolicy(AbuseSettings(busyLimit = 1), onAction = a => actions.synchronized(actions += a): Unit)
+    )
+    val watcher = c.loginWith(job(login))
+    work(c.next())(2) shouldBe hex(EthMiningService.workTarget(BigInt(1000)))
+    c.abuse.onInvalidRun(Remote) shouldBe Some(AbuseAction.Throttle)
+    val next = job(login, generation = 2L, extra = 2)
+    watcher ! JobManager.JobIssued(next)
+    // four times the vardiff difficulty (abuse.throttle.difficulty-factor)
+    work(c.next())(2) shouldBe hex(EthMiningService.workTarget(BigInt(4000)))
+    def submit(id: Int, n: Int) =
+      c.send(
+        s"""{"id":$id,"method":"eth_submitWork","params":["${hex(
+            ByteString(Array.fill[Byte](7)(0) :+ n.toByte)
+          )}","${hex(
+            next.sealHash
+          )}","${hex(MixDigest)}"]}"""
+      )
+      c.next()
+    (submit(3, 1) \ "result") shouldBe JBool(true)
+    // sooner than a second (submits-per-minute = 60) after the last verified one: busy, never verified
+    (submit(4, 2) \ "error" \ "code") shouldBe JInt(26)
+    submitted.get shouldBe 1L
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+    c.clock.addAndGet(1.second.toNanos)
+    (submit(5, 3) \ "result") shouldBe JBool(true)
+    submitted.get shouldBe 2L
+  }
+
+  "A login" should "be refused with 24 while the operator bans it, and a ban by login close its sessions" taggedAs UnitTest in {
+    val c = new Connection()
+    c.abuse.ban(BanKey.Login(login), 1.hour, "spam")
+    c.send(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(24)
+    c.jobs.expectNoMessage(100.millis) // nothing watched
+    c.abuse.unban(BanKey.Login(login))
+    c.loginWith(job(login))
+    c.next()
+    c.abuse.ban(BanKey.Login(login), 1.hour, "spam")
+    c.closed()
+  }
+
+  it should "be refused with 27 past abuse.max-coinbases-per-ip distinct addresses from one IP address" taggedAs UnitTest in {
+    val abuse = new AbusePolicy(AbuseSettings(maxCoinbasesPerIp = 1))
+    val a = new Connection(abuse = abuse)
+    a.loginWith(job(login))
+    val b = new Connection(abuse = abuse)
+    b.send("""{"id":1,"method":"eth_submitLogin","params":["0x0000000000000000000000000000000000000b0b"]}""")
+    (b.next() \ "error" \ "code") shouldBe JInt(27)
+    // the same address from the same IP is let in
+    b.loginWith(job(login))
+  }
+
+  private def served(c: Connection, n: Int): Unit = (1 to n).foreach { i =>
+    c.send(s"""{"id":$i,"method":"eth_getWork","params":[]}""")
+    (c.next() \ "result") shouldBe a[JArray]
+  }
+
+  private def overRate(c: Connection): Unit =
+    c.send("""{"id":99,"method":"eth_getWork","params":[]}""")
+    val refused = c.next()
+    // answered unread: id null
+    (refused \ "id", refused \ "error" \ "code") shouldBe (JNull, JInt(-1))
+
+  "A session" should "answer lines past its token bucket -1 unread, and serve again as the bucket fills" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
+    c.loginWith(job(login))
+    c.next()
+    // a burst of twice max-requests-per-second (50): the login and 99 more
+    served(c, 99)
+    overRate(c)
+    // a second later, a second's worth is served
+    c.clock.addAndGet(1.second.toNanos)
+    served(c, 50)
+    overRate(c)
+    // two seconds over in a row: not malformed, not struck, still open
+    actions.synchronized(actions.toList) shouldBe empty
+    c.clock.addAndGet(2.seconds.toNanos)
+    served(c, 1)
+  }
+
+  it should "be closed, and its address struck, over the rate in three seconds in a row" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
+    c.loginWith(job(login))
+    c.next()
+    served(c, 99)
+    overRate(c)
+    (1 to 2).foreach { second =>
+      c.clock.addAndGet(1.second.toNanos)
+      served(c, 50)
+      if second == 1 then overRate(c)
+    }
+    c.send("""{"id":99,"method":"eth_getWork","params":[]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
+  "A session over the rate" should "not escape the flood close by pausing: two seconds over, one quiet, still add up" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
+    c.loginWith(job(login))
+    c.next()
+    served(c, 99) // an honest burst within twice the rate: all served
+    overRate(c) // over: 1
+    c.clock.addAndGet(1.second.toNanos)
+    served(c, 50)
+    overRate(c) // over: 2
+    c.clock.addAndGet(2.seconds.toNanos) // one quiet second: 2 - 1
+    served(c, 100)
+    overRate(c) // over: 2
+    actions.synchronized(actions.toList) shouldBe empty
+    c.clock.addAndGet(1.second.toNanos)
+    served(c, 50)
+    c.send("""{"id":99,"method":"eth_getWork","params":[]}""") // over: 3, within 5 s of the first
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
+  "A stale submit soon after a new head" should "not be counted by the abuse policy: a job lag is not the miner's fault" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c = new Connection(abuse =
+      new AbusePolicy(AbuseSettings(checkAfterShares = 4), onAction = a => actions.synchronized(actions += a): Unit)
+    )
+    c.loginWith(job(login)) // a new head's job, at the session's clock
+    c.next()
+    def stale(id: Int) =
+      c.send(
+        s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","0x${"ab" * 32}","${hex(MixDigest)}"]}"""
+      )
+      (c.next() \ "error" \ "code") shouldBe JInt(21)
+    // within Session.StaleGrace (5 s) of the head: four stale, none counted
+    (1 to 4).foreach(stale)
+    actions.synchronized(actions.toList) shouldBe empty
+    c.stats.of(login).map(_.stale) shouldBe Seq(4L)
+    // past it, four of four stale strike (stale-ratio 0.5)
+    c.clock.addAndGet(6.seconds.toNanos)
+    (5 to 8).foreach(stale)
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
+  it should "be judged from each new head, not from a recommit of the same head" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c = new Connection(abuse =
+      new AbusePolicy(AbuseSettings(checkAfterShares = 4), onAction = a => actions.synchronized(actions += a): Unit)
+    )
+    val watcher = c.loginWith(job(login))
+    c.next()
+    def stale(id: Int) =
+      c.send(
+        s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","0x${"cd" * 32}","${hex(MixDigest)}"]}"""
+      )
+      (c.next() \ "error" \ "code") shouldBe JInt(21)
+    // a second head 6 s on: its grace starts again
+    c.clock.addAndGet(6.seconds.toNanos)
+    watcher ! JobManager.JobIssued(job(login, generation = 2L, extra = 2))
+    c.next()
+    (1 to 4).foreach(stale)
+    actions.synchronized(actions.toList) shouldBe empty
+    // a recommit 6 s on is not a new head: no grace
+    c.clock.addAndGet(6.seconds.toNanos)
+    watcher ! JobManager.JobIssued(job(login, generation = 2L, counter = 2L, clean = false, extra = 3))
+    c.next()
+    (5 to 8).foreach(stale)
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+  }
+
   "The connection limits" should "hold the node's and each address's bound, and free a slot on release" taggedAs UnitTest in {
     val limits = new ConnectionLimits(maxConnections = 3, maxPerIp = 2)
     val a = InetAddress.getByName("192.0.2.1")
@@ -540,5 +800,20 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     limits.open shouldBe 3
     limits.release(a)
     limits.tryAcquire(b) shouldBe true
+    limits.open shouldBe 3
+  }
+
+  it should "count an IPv6 client by its /64, so it cannot rotate addresses within it past the per-address bound" taggedAs UnitTest in {
+    val limits = new ConnectionLimits(maxConnections = 10, maxPerIp = 2)
+    val rotating = Seq("2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2:ffff::3").map(InetAddress.getByName)
+    rotating.map(limits.acquire) shouldBe Seq(
+      ConnectionLimits.Admission.Admitted,
+      ConnectionLimits.Admission.Admitted,
+      ConnectionLimits.Admission.AddressFull
+    )
+    limits.tryAcquire(InetAddress.getByName("2001:db8:1:3::1")) shouldBe true // another /64
+    // a release from any address of the /64 frees its slot
+    limits.release(rotating(1))
+    limits.tryAcquire(rotating(2)) shouldBe true
     limits.open shouldBe 3
   }

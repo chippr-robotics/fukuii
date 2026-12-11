@@ -48,15 +48,21 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     TlsTestSupport.deleteTree(dir)
     super.afterAll()
 
-  private def deps = StratumConnection.Deps(
+  private def deps(abuse: AbusePolicy): StratumConnection.Deps = StratumConnection.Deps(
     Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), maxLineBytes = 4096, malformedLimit = 5),
     30.seconds,
     createTestProbe[JobManager.Command]().ref,
-    (_, _, _, _) => Future.successful(SubmitOutcome.Block)
+    (_, _, _, _) => Future.successful(SubmitOutcome.Block),
+    abuse = abuse,
+    stats = new WorkerStats(1.hour)
   )
 
-  private def server(config: StratumConfig, tls: Map[Int, com.chipprbots.ethereum.tls.TlsServerContext] = Map.empty) =
-    val s = new StratumServer(config, tls, deps)
+  private def server(
+      config: StratumConfig,
+      tls: Map[Int, com.chipprbots.ethereum.tls.TlsServerContext] = Map.empty,
+      abuse: AbusePolicy = new AbusePolicy(AbuseSettings())
+  ) =
+    val s = new StratumServer(config, tls, deps(abuse))
     val bound = s.start().futureValue
     (s, bound.head.localAddress)
 
@@ -100,6 +106,33 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     first.success(None)
     firstDone.futureValue
     eventually(s.limits.open shouldBe 0)
+    s.stop().futureValue
+  }
+
+  "A banned address" should "be closed as it opens and counted refused_ban, and a ban close its open connections" taggedAs UnitTest in {
+    val abuse = new AbusePolicy(AbuseSettings())
+    val (s, address) = server(config(), abuse = abuse)
+    val loopback = java.net.InetAddress.getByName("127.0.0.1")
+    // a connection open before the ban: the operator's ban closes it
+    val (open, done) = Source
+      .maybe[ByteString]
+      .via(Tcp(system.toClassic).outgoingConnection(address))
+      .toMat(Sink.ignore)(Keep.both)
+      .run()
+    eventually(s.limits.open shouldBe 1)
+    val refusedBefore = StratumMetrics.connectionCount(ConnectionOutcome.RefusedBan)
+    abuse.ban(BanKey.Ip(loopback), 1.minute, "test")
+    done.futureValue
+    eventually(s.limits.open shouldBe 0)
+    // a new one is refused at its accept, with no answer
+    exchange(Tcp(system.toClassic).outgoingConnection(address), Seq(getWork), take = 1).futureValue shouldBe empty
+    StratumMetrics.connectionCount(ConnectionOutcome.RefusedBan) shouldBe refusedBefore + 1
+    s.limits.open shouldBe 0
+    // lifted: served again
+    abuse.unban(BanKey.Ip(loopback)) shouldBe true
+    val reply = exchange(Tcp(system.toClassic).outgoingConnection(address), Seq(getWork), take = 1).futureValue
+    (parse(reply.head) \ "error" \ "code") shouldBe JInt(24)
+    open.success(None)
     s.stop().futureValue
   }
 
