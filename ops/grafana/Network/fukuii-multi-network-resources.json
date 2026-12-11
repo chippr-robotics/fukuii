@@ -1,6 +1,6 @@
 {
   "annotations": { "list": [] },
-  "description": "Multi-network resources for the fukuii-multi process (Sepolia + Mordor in one JVM). JVM metrics are shared, app_* metrics are per-instance.",
+  "description": "Resources of the Sepolia and Mordor fukuii processes, one JVM each (spec 023).",
   "editable": true,
   "graphTooltip": 1,
   "panels": [

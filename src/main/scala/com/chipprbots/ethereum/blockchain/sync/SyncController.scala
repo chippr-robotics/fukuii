@@ -469,8 +469,8 @@ object SyncController:
         com.chipprbots.ethereum.transactions.TxGossipGate.alwaysOpen,
       backgroundAuditEnabled: Boolean = BackgroundAudit.enabledInNodeConfig,
       // This node's own `fukuii` configuration (B-796): SNAP's settings (`sync`) and the datadir its task files live
-      // under. Under `fukuii runtime` each instance's, not the process's, so two instances never share a task
-      // directory. Unit fixtures keep the process's.
+      // under, as the node was built with them rather than the process-global `Config`. Unit fixtures keep the
+      // process's.
       nodeConfig: com.typesafe.config.Config = Config.config,
       // #1654: the one-time chain-weight pass. On in production; unit fixtures that set inconsistent weights on purpose,
       // and test something else, turn it off so it does not repair them under the test.

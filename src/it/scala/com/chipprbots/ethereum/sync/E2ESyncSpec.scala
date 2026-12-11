@@ -43,7 +43,7 @@ class E2ESyncSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll with
 
   override def beforeAll(): Unit =
     // Close any previous metrics instance so the new one starts with a clean registry
-    Metrics.closeInstance("default")
+    Metrics.closeConfigured()
     Metrics.configure(
       MetricsConfig(Config.config.withValue("metrics.enabled", ConfigValueFactory.fromAnyRef(true)))
     )

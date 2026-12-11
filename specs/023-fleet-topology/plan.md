@@ -6,8 +6,82 @@
 [alignment review](./alignment-review.md) (§4 sequencing is binding) and [research.md](./research.md) §2 (the T-001
 retirement inventory, followed exactly by slice S1).
 
-**Status**: Planned (2026-10-31). Nothing here is implemented. Phase B slices wait on spec 022's release gates and the
-spec 020 PR 5 window (§Sequencing).
+**Status**: Planned (2026-10-31). Nothing here is implemented. Re-based on 0.14.20 by § "Amendment 2026-12-11" below
+(B-811): the spec 020 and 022 gates are cleared, and Phase B may start.
+
+## Amendment 2026-12-11 — re-based on 0.14.20 (B-811)
+
+The documents in this directory were written against 0.10.17/0.10.18 (2026-10-31). This section records what changed
+by 0.14.20 (`staging` 3d475f6fc, 480 commits later) and **overrides** spec.md, research.md, data-model.md, contracts/,
+quickstart.md and tasks.md where they disagree. Line citations elsewhere are as of 2026-10-31; the current ones, task by
+task, are in [citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md), which an implementing slice reads first.
+
+**Gates cleared**
+
+- **Spec 020 is past PR 5**: 5a #1713, 5b #1714, PR 6 #1717 (`-source:3.9`), PR 7 #1722. The "never beside PR 5"
+  window no longer exists; T001 is closed by this amendment and §Sequencing's PR 5 paragraph is historical.
+- **Spec 022 slices 1–6 are merged** (#1682 … #1701). Phase B no longer waits on it.
+- Baseline (T002): `testEssential` is about 7,219 root tests (CLAUDE.md), not 3,621; T002 re-records it at the first
+  code slice.
+- Still blocked: **S9 (`sim`) on spec 018 Track R slice R1**, which is planned only (018 plan.md:1534).
+
+**Spec 024 shipped first and owns part of S2**
+
+- **First-start identity.** 024 slice 5 writes `chain.spec.chainKey`, `chain.spec.genesisHash` and
+  `chain.spec.forkSchedule` in one synced batch (`AppStateStorage.putDatadirChainRecord`) and refuses a mismatched
+  chain (`DatadirChainKeyMismatch`, DC-6). 023's `fleet.chainKey` and `DatadirOwnedByOtherChain` are **dropped**
+  (T043 superseded). 023 adds only **`fleet.role`**, written in the same batch as 024's record at first start, with
+  the backfill rule of data-model §4 (absent ⇒ record the configured role); the mismatch refusal
+  `DatadirOwnedByOtherRole` stays. `fleet.fenced` is unchanged. `vault` reviews the batch.
+- **Chain key and launcher.** `App.knownNetworks` is gone: any registry key is a launcher word (024 FR-002), and
+  `InstanceConfig` already derives its deployment from the registry (`DeploymentDerivation.inject`). `--chain X` is
+  the flag form of the positional key; every "until 024 lands" note in these documents is void.
+- **Roles as data.** `ChainSpecSchema.Roles` (`Seq("ingest", "replica", "archive", "sim")`) and
+  `ChainSpec.resourceProfiles: Map[String, ResourceProfile]` were left "keyed by role name until spec 023 brings a
+  `Role` type". T005's `Role` enum replaces `ChainSpecSchema.Roles`, and the validator rejects a profile key that is
+  not a `Role` key (same message as `Role.fromString`).
+- **Engine API × role.** `DeploymentDerivation` refuses a merged chain with the Engine API off
+  (`EngineApiNotConfigured`). T047's `enabled && role == Ingest` gate must teach the derivation the role: a follower
+  or `sim` of a merged chain runs without the Engine API and is not refused.
+- **`runtime` stays a reserved word** (`App.commands`, `ChainSpec.ReservedKeys`) after S1, so the named removal
+  error stays reachable and no registry entry can take the name.
+
+**Other specs that landed since**
+
+- **Spec 030 (TLS, bind policy).** A non-loopback plaintext listener is refused unless `allow-insecure-bind = true`
+  (`tls/BindPolicy`). T009's "WARN when `admin.interface` is not loopback" becomes **the same `BindPolicy` rule** as
+  every other listener (refuse, or TLS, or the explicit opt-out). The harness's `0.0.0.0` RPC binds (T020) set
+  `allow-insecure-bind = true` inside the container network. `RoleMethodPolicy` (T050) composes with 030's identity
+  rules in `JsonRpcBaseController.handleRequest`: identity first, then role.
+- **Spec 031 (mining pool service).** The stratum listener and the pool event store are ingest-only subsystems: S3's
+  role gate and the mining × role validator (T009, T048) cover `mining.stratum.enabled` as well as `mining.mining-enabled`. 031's
+  rewards service is a separate process that reads the node's event stream (FR-030): the same shape as DC-2/DC-7, and
+  a precedent for 025's exporter.
+- **Spec 018 C9 (history expiry).** A follower's `retentionWindow` in `/health` (data-model §3) reports the C9a cutoff
+  when history expiry is on.
+- **Spec 028 (Ephemery, Hoodi).** Nine built-in chains, five of them ETH-family. Ephemery is resolved at start; a
+  harness devnet never needs it.
+- **Container images** set `FUKUII_DATADIR=/app/data` (`fukuii.conf:9`). D-4's role-path default applies only when
+  neither `fukuii.datadir` nor `FUKUII_DATADIR` is set; T041/T042 treat the variable as an explicit datadir.
+
+**S1 grew after the inventory**
+
+The runtime was fixed, not frozen, after research §2 was written (B-339, B-794, B-796), so S1 also removes:
+`NodeStartup.startOrShutDown` and its `NodeStartupSpec` cases (the runtime is its only caller), the per-instance
+refusal of B-794, the per-instance config reads of B-796 and `PerInstanceConfigRatchetSpec`, the
+`FukuiiRuntime.fromConfig` case in `ConfigValidatorSpec`, and about 15 per-instance comment sites. `Metrics`'
+deletion is no longer one range: the B-427/B-200 default-registry code between `instances` and `forInstance` stays,
+and the four IntegrationTest callers of `Metrics.closeInstance("default")` move to the default-registry API. The
+SC-001 grep also matches "fukuii runtime", "Bug 29" and "multi-network". Full row list: citation audit §A.
+
+**Release placement (replaces §Sequencing's version column)**
+
+S1 removes `fukuii runtime` and `conf/multi-instance.conf`, which is a breaking change for anyone who runs them. **The
+user decided on 2026-12-11 that S1 ships now, in 0.14.x: the multi-instance mode has no users.** Nothing waits for
+0.15.0. B-801 (`registry.enabled`) is a separate decision and stays at 0.15.0. The order is that of tasks.md
+Phase 3: S1, S2 (with D-4's role-path datadir default; Docker images are unaffected because `FUKUII_DATADIR` is an
+explicit datadir, and an existing `ingest` store is adopted), S3, S4, S5; Phase C (S6–S8) after an image with S2–S5;
+S9 when 018 R1 lands. S1 still ships the rewritten `ops/barad-dur/multi-etc-mordor` compose and its upgrade note.
 
 ## Summary
 

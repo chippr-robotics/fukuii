@@ -13,7 +13,6 @@ import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
 import com.chipprbots.ethereum.faucet.Faucet
 import com.chipprbots.ethereum.network.discovery.DiscoveryConfig
-import com.chipprbots.ethereum.utils.JvmFlagGuard
 import com.chipprbots.ethereum.utils.LogbackReload
 import com.chipprbots.ethereum.utils.Logger
 
@@ -38,6 +37,11 @@ object App extends Logger:
   private[ethereum] val commands: Set[String] =
     Set(launchFukuii, launchKeytool, downloadBootstrap, faucet, cli, sigValidator, chains, "runtime", "checkpoint") ++
       com.chipprbots.ethereum.nodebuilder.ChainTool.Commands
+
+  /** What `fukuii runtime` answers since the multi-instance runtime was removed (spec 023 FR-006); it exits 2. */
+  private[ethereum] val RuntimeRemovedMessage: String =
+    "fukuii runtime was removed (spec 023): run one process per chain, `fukuii <chain>` for each; " +
+      "see docs/runbooks/operating-modes.md"
 
   /** Development only: let an operator chain entry replace the built-in of the same key (spec 024). */
   private[ethereum] val AllowShadowFlag = "--chain-registry-allow-shadow"
@@ -377,17 +381,10 @@ object App extends Logger:
       // HIBERNATED: vm-server case commented out
       // case Some(`vmServer`)     => VmServerApp.main(argsWithoutModifiers.tail)
       case Some("runtime") =>
-        log.info("Starting Fukuii multi-instance runtime")
-        JvmFlagGuard.check() // this path bypasses Fukuii.main, which runs the same check
-        val rootConfig = com.typesafe.config.ConfigFactory.load()
-        val runtime = com.chipprbots.ethereum.runtime.FukuiiRuntime.fromConfig(rootConfig)
-        // Registered first, so the instances that did start are stopped on any exit, the one below included.
-        Runtime.getRuntime.addShutdownHook(new Thread(() => runtime.stopAll()))
-        // An instance that fails to start is shut down and the others run on; with none running, the process has
-        // nothing to do and exits non-zero rather than idle (B-274).
-        if runtime.startAll().isEmpty && runtime.instances.nonEmpty then
-          log.error("No chain instance started; exiting")
-          deps.exit(com.chipprbots.ethereum.nodebuilder.NodeStartup.FailedExitCode)
+        // Spec 023 FR-006: one process serves one chain. The word stays reserved (commands, ChainSpec.ReservedKeys), so
+        // an old invocation gets this error rather than being read as a chain key.
+        log.error(App.RuntimeRemovedMessage)
+        deps.exit(2)
       case Some(`faucet`)       => Faucet.main(argsWithoutModifiers.tail)
       case Some(`sigValidator`) => SignatureValidator.main(argsWithoutModifiers.tail)
       case Some(`cli`)          => CliLauncher.main(argsWithoutModifiers.tail)

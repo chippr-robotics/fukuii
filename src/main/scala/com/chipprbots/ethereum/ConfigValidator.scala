@@ -54,6 +54,18 @@ object ConfigValidator extends Logger:
     "state-sync-persist-batch-size"
   )
 
+  /** Errors of the root configuration, outside `fukuii`: a `fukuii-runtime.instances` block, which configured the
+    * multi-instance runtime that spec 023 removed (FR-006). Refused rather than ignored, so an operator who reuses that
+    * file is not left guessing which instance's settings the node read.
+    */
+  def validateRoot(root: TypesafeConfig): List[String] =
+    if root.hasPath("fukuii-runtime.instances") then
+      List(
+        "fukuii-runtime.instances: the multi-instance runtime was removed (spec 023). Run one process per chain " +
+          "(`fukuii <chain>`), each with its own configuration file; see docs/runbooks/operating-modes.md"
+      )
+    else Nil
+
   /** Returns the fatal errors in `config`. Warnings, including [[removedKeyWarnings]], are logged and do not stop
     * startup.
     *

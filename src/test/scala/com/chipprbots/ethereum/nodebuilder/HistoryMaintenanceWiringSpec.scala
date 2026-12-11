@@ -34,11 +34,9 @@ class HistoryMaintenanceWiringSpec extends AnyFlatSpec with Matchers with Eventu
       .withValue("history.prune.compaction-pause", ConfigValueFactory.fromAnyRef("1ms"))
       .withValue("sync.do-snap-sync", ConfigValueFactory.fromAnyRef(false))
 
-  final private class WiredNode(layout: Boolean)
-      extends StdNode(new InstanceConfig(wiredConfig, "history-wiring"))
-      with EphemOnLayout:
+  final private class WiredNode(layout: Boolean) extends StdNode(new InstanceConfig(wiredConfig)) with EphemOnLayout:
     def pathLive: Boolean = layout
-    override lazy val instanceConfig: InstanceConfig = new InstanceConfig(wiredConfig, "history-wiring")
+    override lazy val instanceConfig: InstanceConfig = new InstanceConfig(wiredConfig)
     override lazy val ioRuntime: cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
     implicit override def blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig
 

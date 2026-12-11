@@ -1,9 +1,7 @@
 package com.chipprbots.ethereum.metrics
 
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
-import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 import io.micrometer.core.instrument.*
@@ -13,7 +11,6 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.prometheus.metrics.exporter.httpserver.HTTPServer as PrometheusHTTPServer
 import io.prometheus.metrics.instrumentation.jvm.JvmMetrics
 import kamon.Kamon
-import org.slf4j.LoggerFactory
 
 /** @param serverInterface
   *   the address the plaintext Prometheus server binds: loopback unless configured (spec 030 FR-016)
@@ -95,12 +92,11 @@ case class Metrics(
       .register(registry)
 
 object Metrics:
-  private val log = LoggerFactory.getLogger(getClass)
 
   final val MetricsPrefix = "app"
 
-  // Multi-instance registry: maps instanceId → Metrics
-  private val instances = new ConcurrentHashMap[String, Metrics]()
+  /** The instance `configure` built and started, if any: one per process (spec 023 DC-1). */
+  private val configured = new AtomicReference[Metrics](null)
 
   /** The registry of the default instance before any is configured. It is a composite holding a throwaway
     * `SimpleMeterRegistry` (so reads of what was recorded still work), and `configure` adds the exported registry to
@@ -177,60 +173,32 @@ object Metrics:
         val _ = defaultComposite.remove(registry)
     }
 
-  /** Get metrics for a specific instance. Falls back to default if not registered. */
-  def forInstance(instanceId: String): Metrics =
-    Option(instances.get(instanceId)).getOrElse(get())
-
-  /** Configure metrics for a specific instance. Thread-safe, supports multiple calls.
-    *
-    * **Multi-instance limitation (Bug 29)**: every `MetricsContainer`-mixed-in singleton (`SNAPSyncMetrics`,
-    * `RegularSyncMetrics`, etc.) reads from `Metrics.get()` — the static `defaultRef`. The first instance to configure
-    * wins the default; all subsequent instances write their samples into the SAME registry, so per-network dashboards
-    * can't distinguish chains. Worse, the Prometheus HTTP exporter used here (`io.prometheus.client.HTTPServer`) serves
-    * the shared Prometheus default registry, so both `/metrics` endpoints return byte-identical content regardless of
-    * which instance they belong to.
-    *
-    * We emit a WARN at second-configure time so operators see the limitation loudly rather than silently. Workaround
-    * for full per-chain observability: run one fukuii container per chain. Proper fix is out of scope here — it
-    * requires either (a) refactoring the `object` metric holders to classes parameterised on a registry, or (b)
-    * attaching per-network tags at write time and ensuring the exporter serves the correct Micrometer registry.
+  /** Builds and starts the exported registry and makes it the default, so the meters already made on the default
+    * registry follow it (B-427, see [[defaultComposite]]). A second call is a no-op: the process has one exporter.
     */
-  def configure(config: MetricsConfig, instanceId: String = "default"): Try[Unit] =
+  def configure(config: MetricsConfig): Try[Unit] =
     Try {
-      if config.enabled then
-        val registry = MeterRegistryBuilder.build(MetricsPrefix)
-        val metrics = new Metrics(MetricsPrefix, registry, config.port, config.interface, !config.tlsEnabled)
-        val existing = instances.putIfAbsent(instanceId, metrics)
-        if existing == null then
+      // Checked before anything is built: closing a Metrics that was never started would bind its server (a lazy val)
+      // on the port the configured one already holds.
+      if config.enabled && configured.get() == null then
+        val metrics = new Metrics(
+          MetricsPrefix,
+          MeterRegistryBuilder.build(MetricsPrefix),
+          config.port,
+          config.interface,
+          !config.tlsEnabled
+        )
+        if configured.compareAndSet(null, metrics) then
           metrics.start()
-          // First instance also becomes the default
-          val becameDefault = becomeDefault(metrics)
-          if !becameDefault then
-            // Identify the owner of `defaultRef` — that's the instance whose writes the shared
-            // registry actually reflects. `instances` may have other entries too (3+-way
-            // multi-instance), but the default-owner is the one operators need to know about.
-            val activeDefault = defaultRef.get()
-            val ownerId = instances.asScala
-              .collectFirst { case (id, m) if m eq activeDefault => id }
-              .getOrElse("<unknown>")
-            log.warn(
-              "Metrics registered for instance '{}' on port {}, but samples are written to the " +
-                "shared static registry wired to instance '{}' (Bug 29). This /metrics endpoint will " +
-                "serve the same data as the first-registered instance's endpoint. For per-chain " +
-                "observability, run a separate fukuii container per chain until the metrics " +
-                "refactor lands.",
-              instanceId,
-              config.port.toString,
-              ownerId
-            )
-        else
-          metrics.close()
-          // Already configured for this instance — not an error in multi-instance mode
+          val _ = becomeDefault(metrics)
+        else metrics.registry.close() // lost a race to another caller; its server was never built
     }
 
-  /** Shut down metrics for a specific instance. */
-  def closeInstance(instanceId: String): Unit =
-    Option(instances.remove(instanceId)).foreach { metrics =>
-      val _ = defaultComposite.remove(metrics.registry)
+  /** Closes what [[configure]] started and puts the pre-configure default back, so the next `configure` starts clean.
+    * For integration specs that each configure metrics in one JVM.
+    */
+  private[ethereum] def closeConfigured(): Unit =
+    Option(configured.getAndSet(null)).foreach { metrics =>
+      unseatDefault(metrics)
       metrics.close()
     }

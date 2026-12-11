@@ -149,6 +149,22 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
     rest2.toSeq shouldBe Seq("mordor", "--tui")
   }
 
+  it should "answer 'runtime' with the removal error and exit 2, starting no node (spec 023 FR-006)" taggedAs (
+    UnitTest
+  ) in {
+    var exits = List.empty[Int]
+    val deps = com.chipprbots.ethereum.ephemery.StartupDeps(
+      java.time.Clock.systemUTC(),
+      (_: com.chipprbots.ethereum.ephemery.SourcePolicy) => Left("no network in this test"),
+      code => exits = exits :+ code,
+      com.chipprbots.ethereum.ephemery.Sleeper.real
+    )
+    App.run(Array("runtime"), deps)
+    exits shouldBe List(2)
+    App.RuntimeRemovedMessage should include("one process per chain")
+    App.commands should contain("runtime")
+  }
+
   it should "reserve every launcher command and modifier as a chain key" taggedAs (UnitTest) in {
     com.chipprbots.ethereum.chainspec.ChainSpec.ReservedKeys shouldBe App.commands ++ App.knownModifiers
   }

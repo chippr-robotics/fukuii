@@ -339,7 +339,7 @@ abstract class BaseNode extends Node:
       TxPoolMetrics.Node
     )
     val metricsConfig = MetricsConfig(instanceConfig.config)
-    Metrics.configure(metricsConfig, instanceConfig.instanceId) match
+    Metrics.configure(metricsConfig) match
       case Success(_) =>
         log.info("Metrics started")
         if metricsConfig.enabled && metricsConfig.tlsEnabled then startMetricsTlsServer(metricsConfig)
@@ -801,7 +801,7 @@ abstract class BaseNode extends Node:
               )
             )
             .onFailure[Throwable](SupervisorStrategy.restart.withLimit(3, 1.minute)),
-          s"PeriodicDBConsistencyCheck_${instanceConfig.instanceId}"
+          "PeriodicDBConsistencyCheck"
         )
       )
 
@@ -1378,7 +1378,7 @@ object StdNode:
     */
   def fullSyncCertain(doSnapSync: Boolean, checkpointImport: Boolean): Boolean = !doSnapSync && !checkpointImport
 
-  /** The refusal to start, for the caller (`Fukuii.run`, or one instance of the multi-instance runtime) to report. */
+  /** The refusal to start, for the caller (`Fukuii.run`) to report. */
   def startupRefusal(message: String): EngineApiStartupRefusal = new EngineApiStartupRefusal(message)
 
   /** Forces the Engine API secret and throws [[EngineApiStartupRefusal]] if it is refused. */

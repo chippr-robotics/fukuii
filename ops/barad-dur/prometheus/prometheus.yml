@@ -39,12 +39,12 @@ scrape_configs:
           network: 'etc-mainnet'
           environment: 'production'
 
-  # Fukuii secondary instance metrics (Mordor testnet) — DISABLED, using multi-network instead
+  # Fukuii secondary instance metrics (Mordor testnet) — DISABLED, scraped as fukuii-mordor-multi below
   # - job_name: 'fukuii-secondary'
   #   static_configs:
   #     - targets: ['fukuii-secondary:9095']
 
-  # Fukuii Multi-Network (Sepolia + Mordor in one process)
+  # Fukuii Sepolia and Mordor, one process each (spec 023; they shared one JVM before)
   - job_name: 'fukuii-sepolia'
     scrape_interval: 15s
     scrape_timeout: 10s
