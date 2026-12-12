@@ -432,6 +432,31 @@ gates:
       required check always reports. Hive consume-rlp / consume-engine against an
       Amsterdam-capable fixture release is #1419's open remainder, outside this gate.
 
+  # Spec 033 T002. `issue` is the backlog item: there is no GitHub issue for spec 033. No `evidence:` (an
+  # informational gate needs none, and there is no run of this workflow yet).
+  - id: eest-hegota
+    workflow: eest-hegota.yml
+    context: EEST Hegota
+    tier: informational
+    owner: realcodywburns
+    issue: B-761
+    promote_by: 2027-03-31
+    min_tests: 3963
+    covers: >-
+      The hegota-devnet-0 fixtures (execution-specs tests-hegota-devnet@v0.1.0, a devnet release, pinned at v0.1.0
+      and checked by its index root hash; re-pinned when a new release is cut). Bogotá and Amsterdam->Bogotá
+      blockchain_tests (3,963) replayed from the release's block RLP through the import path
+      (EestFixtureCorpusSpec), failing on any divergence, on fewer than 3,963 tests and on a missing corpus; no
+      expected failures. Then every for_bogota/ test whose one block holds one frame transaction (9,527) put
+      through the pool's local admission, its proposer selection and the Engine API payload builder
+      (EngineApiFramePoolBuildSpec): refused only by pool policy, or built to the fixture's block hash, at the
+      release's exact counts (113 built, 9,414 refused by policy), and every frame transaction of a rejected
+      block refused or left out. The job fails if that run was canceled or did not assert the release's counts.
+    status_note: >-
+      New 2026-12-12 (B-761). Not in any ruleset and not a required context. Both runs pass locally on the
+      pinned release (3,963 / 3,963; 9,527 at 113 / 9,414); no CI run yet. Bogotá is dormant on every
+      shipped chain (`bogota-timestamp`), so this covers devnet participation, not a release claim.
+
   # B-151 has no GitHub issue of its own: `issue` is #1767, the B-135 refusal
   # that keeps ETH chains off Windows without this backend. Repoint it once an
   # issue is opened.
