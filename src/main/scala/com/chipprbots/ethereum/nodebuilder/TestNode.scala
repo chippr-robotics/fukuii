@@ -72,7 +72,9 @@ class TestNode(
         // the node's one record of the pool's head, shared with the importer and the fork choice (B-498)
         txPoolHead = txPoolHead,
         // spec 023 S5b-4: the chain writes of test mode look at the fence under its barrier
-        fence = fenceSignal
+        fence = fenceSignal,
+        // B-876: an import or a mined block, head move included, ends before the fence's barrier, or never starts
+        importGate = testImportGate
       )(using ioRuntime)
     )
 
