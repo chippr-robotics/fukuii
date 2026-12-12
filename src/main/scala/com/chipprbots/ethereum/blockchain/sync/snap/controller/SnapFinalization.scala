@@ -1329,8 +1329,9 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     pathPublish = Some((pivot, pivotRoot))
     val started = System.currentTimeMillis()
     var lastLogged = 0L
-    // Spec 023 S5b-1: counted, so that a pause waits for the publish's writes to end (stopping SNAP does not stop it)
-    val work = stateIngest.writes.run {
+    // Spec 023 S5b-1: counted, so that a pause waits for the publish's writes to end (stopping SNAP does not stop it);
+    // B-860: and marked, so that a fence asked meanwhile is refused `busy` rather than wait for it
+    val work = stateIngest.writes.runUnpausable(com.chipprbots.ethereum.utils.UnpausableWork.PathPublish) {
       PathToHashExporter.publish(
         pns,
         target,

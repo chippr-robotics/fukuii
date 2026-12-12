@@ -138,6 +138,20 @@ private class DurabilityStub(
   override def stopSnapOnlySchedules(): Unit = ()
   override def stopStateSyncChildren(): Unit = ()
 
+  /** The work a fence cannot pause (B-860), recording each mark in order. */
+  val marks = new java.util.concurrent.ConcurrentLinkedQueue[String]
+  val unpausable: com.chipprbots.ethereum.utils.UnpausableWork =
+    new com.chipprbots.ethereum.utils.UnpausableWork:
+      override def started(name: String): Unit =
+        marks.add(s"+$name")
+        super.started(name)
+      override def ended(name: String): Unit =
+        marks.add(s"-$name")
+        super.ended(name)
+  private lazy val markedWrites = new com.chipprbots.ethereum.blockchain.sync.OffActorWrites(unpausable)
+  override def stubWrites: com.chipprbots.ethereum.blockchain.sync.OffActorWrites = markedWrites
+  def recordedMarks: List[String] = scala.jdk.CollectionConverters.IteratorHasAsScala(marks.iterator).asScala.toList
+
 /** Spec 016 T055, FR-044: the order in which SNAP finalization makes state durable, on both schemes, as the code does
   * it today (ADR INF-006).
   *
@@ -368,6 +382,25 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     h.flagSetAfter(flags + 1) shouldBe true
     h.rootNodeDurableAfter(flags) shouldBe true
     flagImpliesRoot(h)
+  }
+
+  it should "mark the Path publish running from its start until its write ends, for the fence's busy (B-860)" taggedAs UnitTest in {
+    val h = new Harness(pathScheme = true)
+    h.storeChain()
+    h.pathStore.get.writeAccountNode(Array.emptyByteArray, h.rootNode)
+    val PathPublish = com.chipprbots.ethereum.utils.UnpausableWork.PathPublish
+
+    h.call(_.finalizeSnapSync(pivot))
+
+    // the publish runs off the actor's thread: marked before it began, and ended once its write returned
+    h.module.pathPublish shouldBe Some((pivot, h.root))
+    h.module.recordedMarks.headOption shouldBe Some(s"+$PathPublish")
+    org.scalatest.concurrent.Eventually.eventually(
+      org.scalatest.concurrent.Eventually.timeout(org.scalatest.time.Span(10, org.scalatest.time.Seconds))
+    ) {
+      h.module.recordedMarks shouldBe List(s"+$PathPublish", s"-$PathPublish")
+    }
+    h.module.unpausable.running shouldBe Nil
   }
 
   it should "sync the completion flags after the Path-scheme publish under inmemory pruning (#1581)" taggedAs UnitTest in {
