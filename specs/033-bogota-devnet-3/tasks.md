@@ -23,16 +23,26 @@ IDs and number new tasks after them.
   `bogota/eip8141_frame_transactions` 1,856 / 1,856 in the block replay (`research.md`), and in CI through the
   `EEST Hegota` gate (T002). Rejected-block fixtures are counted there too: the block is refused, as the fixture
   expects.
-- [ ] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
+- [x] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
   derived receipt status against a reference client (from B-735, raised on 032 slice 8, #2235)
   Receipt status compared 2026-12-12 (B-853): go-ethereum hegota-devnet-0 @ `94a7e8fa` derives 1 only if every frame
   succeeded (`types.FrameTxStatus`, core/types/receipt.go); fukuii returns 1 for every included frame transaction
   (owner's decision 2026-12-06, `domain/Receipt.scala`). They differ for a transaction with a failed or skipped frame.
-  RPC only, not consensus: the receipt payload carries no transaction-level status. Open: the owner's call.
+  RPC only, not consensus: the receipt payload carries no transaction-level status.
+  Done (2026-12-12, B-877): fukuii derives the same status as the reference, 1 only if every frame succeeded, on
+  `eth_getTransactionReceipt`, `eth_getBlockReceipts`, GraphQL and the console (execution-apis PR-907 @ `8e187368`
+  says the same). The counts per EIP are in research.md, "Fixture runs": 3,963 / 3,963 on the Bogotá directories.
 - [x] T005 Re-pin frame execution against the EELS commit v0.1.0 is filled from; split into T013–T017 (from B-744,
   raised on 032 slice 8, #2235)
-- [ ] T006 hive: run the EELS consume simulators for hegota against `hive/fukuii`, with any per-EIP parameters hive
+- [x] T006 hive: run the EELS consume simulators for hegota against `hive/fukuii`, with any per-EIP parameters hive
   passes (from 032 T092)
+  Done (2026-12-12, #2315): `hive-hegota.yml` runs consume-rlp and consume-engine from the published
+  `hegota-devnet-v0.1.0` images (pinned by digest) against `hive/fukuii`. On the PR: 54 / 54 on each simulator
+  (38 on `Bogota` across EIP-8141, 8151/7851 and 8483; 9 `AmsterdamToBogotaAtTime15k`; 7
+  `BogotaToBPOIncreaseAtTime15k`). The only per-fork parameters hive passes are `HIVE_BOGOTA_TIMESTAMP` and, for the
+  blob-schedule scenario networks, `HIVE_BPO3_TIMESTAMP` / `HIVE_BPO3_BLOB_*`, which the adapter did not map before.
+  Informational gate `hive-hegota`. Left: the 4,392-test selection per simulator, on dispatch once the workflow is on
+  `main`. The sbt replay now covers the BPO scenarios too (B-890): 4,822 / 4,822 in `EEST Hegota`.
 - [x] T022 The fixture replay models the `Bogota` network and the `AmsterdamToBogotaAtTime15k` transition
 
 ## Phase 3: Execution (US1; FR-001, FR-002, FR-018, FR-019)
@@ -160,7 +170,8 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     lowest unit, a full signature-hash share refuses (`Rejection.FrameSignerCap`, no peer drop). Applied in
     `framePoolAdmits` (local submission, which now hands its dependency set to the pool, and reorganisation) and
     rebuilt at each head (`signerOverflow`); `frameSignerUses` released by the removal listener. Numbers in
-    `txPool.frame-signers` (16 and 4), FUKUII POLICY pending the owner. Tests: `FramePrefixSimulatorSpec` (classes,
+    `txPool.frame-signers` (16 and 4), FUKUII POLICY, accepted by the owner (2026-12-12).
+    Tests: `FramePrefixSimulatorSpec` (classes,
     each call opcode, a relay contract, a rejected signer, a failed recovery, the class either way, a pay frame,
     `tx.sender` excluded), `FramePoolSignerSpec` (the cap; release when mined, evicted, replaced, expired; a
     reorganisation; the two shares; displacement; per paymaster; the simulation count pinned at heads; Sepolia

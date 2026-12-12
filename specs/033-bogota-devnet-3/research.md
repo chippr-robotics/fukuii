@@ -372,7 +372,7 @@ noted.
 | Revalidate at each block only the txs whose tracked dependencies it touched | § Revalidation | MUST |
 | ECDSA-authenticated txs from a `0xef0101` sender: "Transaction pools must reject"; at a new block they "should also evict" | 7851 § Validation | Reject MUST, evict SHOULD (done: T021) |
 | `ecRecover` code reads in the prefix are signer dependencies, with their code class; revalidate when a class changes, either way | 8151 § Signer Dependencies | MUST in effect (a third-party dependency). Built (P7): "The EIP-8151 signer limit as built" below |
-| Pending limit per recovered address, split between a reserved sig-hash share and a smaller other-digest share; pay-frame recoveries counted per paymaster | 8151 § Pending Transaction Limit | The split is MUST; the numbers are unspecified. Built (P7) with `txPool.frame-signers` 16 / 4, FUKUII POLICY pending the owner |
+| Pending limit per recovered address, split between a reserved sig-hash share and a smaller other-digest share; pay-frame recoveries counted per paymaster | 8151 § Pending Transaction Limit | The split is MUST; the numbers are unspecified. Built (P7) with `txPool.frame-signers` 16 / 4, FUKUII POLICY, accepted by the owner (2026-12-12) |
 | Announce and fetch by tx hash. A blob-carrying frame tx goes in the EIP-7594 wrapper, validated as EIP-7594, and never in full `Transactions`. Plain payload in `BlockBodies` | 8141 § Networking | MUST |
 
 ### What fukuii does now
@@ -696,7 +696,7 @@ Limits:
 - **ACDE #251 (2026-12-17):**
   - `SETSELFDELEGATE` at `0xA7` is provisional; `SelfDelegateOpCode.Code` holds it.
   - EIP-8151's pending-limit shares have no numbers, so the numbers are fukuii's policy until the EIP or a client
-    sets them (P7: `txPool.frame-signers`, 16 and 4, pending the owner).
+    sets them (P7: `txPool.frame-signers`, 16 and 4, accepted by the owner 2026-12-12).
   - The canonical paymaster is "this draft"; no client implements its exception.
   - A move to SSZ frame encoding (EIPs PR-12845, declined for devnet-0; reth has a `hegota-ssz-frame` branch) would
     change the tx hash, announcements, wrappers, bodies and receipts together.
@@ -1189,7 +1189,7 @@ by a higher-ranked stranger, though its signature-hash use sits in the reserved 
 (l.103-106), which counts each recovery in its own tally; a reading that exempted such a transaction would let anyone
 who holds one key-holder transaction shelter other-digest uses in the reserved share.
 
-**Policy: `txPool.frame-signers`, FUKUII POLICY pending the owner.**
+**Policy: `txPool.frame-signers`, FUKUII POLICY, accepted by the owner (2026-12-12).**
 
 | Knob | Default | Source |
 |---|---|---|

@@ -192,7 +192,10 @@ class TestService(
     txPoolHead: TxPoolHead = new TxPoolHead,
     // spec 023 S5b-4 (beacon W2): a rewind is made under the fence's barrier, and an import or a mined block looks at
     // the fence again before it starts, so that one let through the controller's gate before the fence does not write
-    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
+    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never,
+    // B-876: `test_importRawBlock` and `test_mineBlocks` run whole inside this gate, which the fence drains before its
+    // barrier: each block takes the chain insert lock on its own, and the head is settled outside it
+    importGate: com.chipprbots.ethereum.utils.FencedWorkGate = com.chipprbots.ethereum.utils.FencedWorkGate.never
 )(implicit ioRuntime: IORuntime)
     extends Logger:
   import node.*
@@ -421,9 +424,11 @@ class TestService(
       else doNTimesF(n - 1)(fn)
     }
 
-    doNTimesF(request.num)(mineBlock())
-      .as[Either[JsonRpcError, MineBlocksResponse]](Right(MineBlocksResponse()))
-      .recover(notOnTheUnifiedLayout.orElse(fencedMeanwhile))
+    importGate.guarded(refusedAtTheGate[MineBlocksResponse]("test_mineBlocks")) {
+      doNTimesF(request.num)(mineBlock())
+        .as[Either[JsonRpcError, MineBlocksResponse]](Right(MineBlocksResponse()))
+        .recover(notOnTheUnifiedLayout.orElse(fencedMeanwhile))
+    }
 
   def modifyTimestamp(
       request: ModifyTimestampRequest
@@ -507,17 +512,19 @@ class TestService(
       case Failure(_) =>
         IO.pure(Left(JsonRpcError(-1, "block validation failed!", None)))
       case Success(value) =>
-        refusedIfFenced("test_importRawBlock") >> testModeComponentsProvider
-          .getConsensus(preimageCache)
-          .evaluateBranchBlock(value)
-          // the head the import left, whatever the answer: the pool is reset onto it (B-498)
-          .flatTap(_ => IO(resetThePool()))
-          .map {
-            case partial: ImportedPartially => partial.answeredAsBefore
-            case other                      => other
-          }
-          .flatMap(handleResult(value))
-          .recover(notOnTheUnifiedLayout.orElse(fencedMeanwhile))
+        importGate.guarded(refusedAtTheGate[ImportRawBlockResponse]("test_importRawBlock")) {
+          testModeComponentsProvider
+            .getConsensus(preimageCache)
+            .evaluateBranchBlock(value)
+            // the head the import left, whatever the answer: the pool is reset onto it (B-498)
+            .flatTap(_ => IO(resetThePool()))
+            .map {
+              case partial: ImportedPartially => partial.answeredAsBefore
+              case other                      => other
+            }
+            .flatMap(handleResult(value))
+            .recover(notOnTheUnifiedLayout.orElse(fencedMeanwhile))
+        }
 
   /** What the unified state layout refuses, said as that and not as a fault of the block: the state of a block that is
     * not held was asked for, and refused before anything was written (a heavier branch that leaves the chain below what
@@ -547,10 +554,15 @@ class TestService(
       log.warn("Test mode on the unified state layout: {}", notImported.getMessage)
       Left(JsonRpcError.LogicError(notImported.getMessage))
 
-  /** The fence looked at again, as the import begins (beacon W2): a request let through the controller's gate before
-    * the fence's step 1 does not start an import after it. The import's own block execution is not looked at again
-    * under the chain insert lock: that is the ledger's, and an import that began before the fence runs to its end
-    * before the fence's barrier lets it pass.
+  /** -32021 for an import or a mined block the gate refused: the fence was up as it began (B-876). */
+  private def refusedAtTheGate[A](method: String): Either[JsonRpcError, A] =
+    log.debug(s"$method refused: the node is fenced")
+    Left(JsonRpcError.IngestFenced)
+
+  /** The fence looked at again before each mined block, inside the import gate (B-876): `test_mineBlocks(n)` begun
+    * before the fence stops at the next block rather than mine all `n` while the fence's drain waits. An import begun
+    * before the fence ends, its head move included, before the fence's barrier: the barrier waits for the gate, since
+    * each block takes the chain insert lock on its own and the head is settled outside it.
     */
   private def refusedIfFenced(method: String): IO[Unit] =
     IO.defer(if fence.isFenced then IO.raiseError(new TestService.FencedMeanwhile(method)) else IO.unit)

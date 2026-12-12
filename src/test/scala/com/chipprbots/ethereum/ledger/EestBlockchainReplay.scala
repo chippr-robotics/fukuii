@@ -41,6 +41,16 @@ import com.chipprbots.ethereum.utils.NetworkType
   */
 object EestBlockchainReplay:
 
+  /** execution-specs' BPO scenarios (`forks.py` `add_bpo_scenarios`, tests-hegota-devnet): every fork from Amsterdam on
+    * gets an `<Fork>BPOIncrease` and an `<Fork>BPODecrease` child, `fork`'s rules with the next free client BPO slot
+    * applied on top. Amsterdam's scenarios have no Bogotá.
+    */
+  private val BpoScenarioParents: Map[String, String] =
+    (for
+      parent <- List("Amsterdam", "Bogota")
+      kind <- List("Increase", "Decrease")
+    yield s"${parent}BPO$kind" -> parent).toMap
+
   /** Each timestamp fork's parent in execution-specs' fork tree. A fixture network is a fork with all its ancestors
     * active at genesis, or an `XToYAtTime15k` transition from a fork to its child, the child activating at timestamp
     * 15,000. BPO2 has two children: Amsterdam, and the BPO3 -> BPO4 line (tests@v21.0.0 `BPO2ToBPO3AtTime15k`,
@@ -57,15 +67,24 @@ object EestBlockchainReplay:
     "Bogota" -> "Amsterdam",
     "BPO3" -> "BPO2",
     "BPO4" -> "BPO3"
-  )
+  ) ++ BpoScenarioParents
+
+  /** A BPO scenario's client fork: `BPO<n>`, n being one more than the BPO forks among its ancestors
+    * (`first_free_bpo_slot`). Any other fork is its own. BPO3 for every scenario this release has.
+    */
+  private def ruleset(fork: String): String =
+    if BpoScenarioParents.contains(fork) then s"BPO${lineage(Parent(fork)).count(_.startsWith("BPO")) + 1}"
+    else fork
 
   /** `fork`'s timestamp forks, oldest first, `fork` included (Paris has none). */
   private def lineage(fork: String): List[String] =
     Parent.get(fork).fold(List.empty[String])(parent => lineage(parent) :+ fork)
 
+  /** `XToYAtTime15k`. A BPO scenario's transition names it without its parent: `BogotaToBPOIncreaseAtTime15k`. */
   private val Transition = "(\\w+)To(\\w+)AtTime15k".r
 
-  private def schedule(active: Map[String, Long]): ForkTimestamps =
+  private def schedule(forks: Map[String, Long]): ForkTimestamps =
+    val active = forks.map((fork, ts) => ruleset(fork) -> ts)
     ForkTimestamps(
       shanghaiTimestamp = active.get("Shanghai"),
       cancunTimestamp = active.get("Cancun"),
@@ -87,6 +106,8 @@ object EestBlockchainReplay:
       case "Paris" => Some(ForkTimestamps())
       case Transition(from, to) if Parent.get(to).contains(from) =>
         Some(schedule(lineage(from).map(_ -> 0L).toMap + (to -> 15000L)))
+      case Transition(from, to) if Parent.get(from + to).contains(from) =>
+        Some(schedule(lineage(from).map(_ -> 0L).toMap + ((from + to) -> 15000L)))
       case fork if Parent.contains(fork) => Some(schedule(lineage(fork).map(_ -> 0L).toMap))
       case _                             => None
 
@@ -135,20 +156,25 @@ object EestBlockchainReplay:
     t \ "config" \ "blobSchedule" match
       case JObject(entries) =>
         import scala.jdk.CollectionConverters.*
-        val hocon: java.util.Map[String, AnyRef] = entries
-          .map { case (fork, params) =>
+        // A BPO scenario's entry is keyed by the scenario's name (`AmsterdamBPOIncrease`): its client fork's.
+        val keyed = entries.map((fork, params) => s"blob-schedule.${ruleset(fork).toLowerCase}" -> params)
+        val clashing = keyed.groupBy(_._1).collect { case (key, list) if list.size > 1 => key }
+        val hocon: java.util.Map[String, AnyRef] = keyed
+          .map { case (key, params) =>
             val fields =
               Seq("target" -> "target", "max" -> "max", "baseFeeUpdateFraction" -> "base-fee-update-fraction")
                 .flatMap((json, key) => (params \ json).toOption.map(v => key -> (bi(str(v)).toString: AnyRef)))
-            s"blob-schedule.${fork.toLowerCase}" -> (fields.toMap.asJava: AnyRef)
+            key -> (fields.toMap.asJava: AnyRef)
           }
           .toMap
           .asJava
-        Try(
-          BlobSchedule.fromConfig(com.typesafe.config.ConfigFactory.parseMap(hocon), config.forkTimestamps)
-        ).toEither.left
-          .map(e => s"fixture blobSchedule: ${e.getMessage}")
-          .map(schedule => config.copy(blobSchedule = schedule))
+        if clashing.nonEmpty then Left(s"fixture blobSchedule: two entries for ${clashing.toSeq.sorted.mkString(", ")}")
+        else
+          Try(
+            BlobSchedule.fromConfig(com.typesafe.config.ConfigFactory.parseMap(hocon), config.forkTimestamps)
+          ).toEither.left
+            .map(e => s"fixture blobSchedule: ${e.getMessage}")
+            .map(schedule => config.copy(blobSchedule = schedule))
       case _ => Right(config)
 
   private def hx(s: String): Array[Byte] = Hex.decode(s.stripPrefix("0x"))

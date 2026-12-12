@@ -1070,7 +1070,7 @@ trait StratumJobsBuilder:
     stratumPool.foreach(_.attach(outbox, tracker))
     log.info(
       s"Stratum event outbox open at $dir (node $nodeId): seqs ${outbox.oldestSeq} to ${outbox.nextSeq - 1} " +
-        s"held, ${tracker.following} found blocks followed"
+        s"held, ${tracker.following} found blocks following (unsettled, not yet at the final depth)"
     )
     Right(())
 
@@ -1250,6 +1250,7 @@ trait StratumJobsBuilder:
       extranonces = new ExtranonceAllocator(config.extranonceBytes),
       firstRequestTimeout = config.firstRequestTimeout,
       quietResend = config.quietResend,
+      verifyDeadline = config.verification.deadline,
       // S7: the mining events, into the outbox where it is open; the share rate of pool_status either way
       events =
         val sink = stratumEventsOpen.fold[EventSink](EventSink.Off) { (outbox, tracker, _) =>
@@ -2171,6 +2172,10 @@ trait RpcIdentityBuilder:
   */
 trait FenceSignalBuilder:
   lazy val fenceSignal: com.chipprbots.ethereum.utils.FenceSignal = new com.chipprbots.ethereum.utils.FenceSignal
+
+  /** Test mode's block imports, which the fence drains before its barrier (B-876); idle on a node without test mode. */
+  lazy val testImportGate: com.chipprbots.ethereum.utils.FencedWorkGate =
+    new com.chipprbots.ethereum.utils.FencedWorkGate(fenceSignal)
 
 /** The ETC mining side of the fence (spec 023 S5b-2): the built-in miner, where mining is enabled, and the stratum
   * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by

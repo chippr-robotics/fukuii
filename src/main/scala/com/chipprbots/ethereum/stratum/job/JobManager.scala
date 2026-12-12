@@ -31,6 +31,7 @@ import scala.util.Try
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 
+import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
@@ -57,7 +58,15 @@ import com.chipprbots.ethereum.stratum.StratumMetrics
   *     build failed and has no job on the head, is tried again at the next tick.
   *   - **One timestamp a head.** Every template on a head has the timestamp the clock gave when the head came (raised
   *     past the parent's by the generator, B-671), so every coinbase's job and every recommit has the same difficulty:
-  *     core-geth's `newWorkLoop` `timestamp`, as `PoWPendingSource` keeps it (B-681).
+  *     core-geth's `newWorkLoop` `timestamp`, as `PoWPendingSource` keeps it (B-681). The one exception is
+  *     [[FreshJobs]] (B-855): the head is begun again, as if it had just come, with the clock's timestamp now, and
+  *     every coinbase is built again on it, so they still share one timestamp and one difficulty.
+  *   - **Fresh jobs.** A session whose miner ignored its job and the same job sent again asks for [[FreshJobs]]: a job
+  *     with a new seal hash on the same parent. With an empty pool the header differs from the last only in its
+  *     timestamp, so the head is begun again (new generation, clean jobs) only where the clock's second, raised past
+  *     the parent's as the generator raises it, is past the head's. It is refused while a round is under way, and where
+  *     the head came (or was last begun again) less than `minAge` ago: one rebuild of every coinbase a quiet period at
+  *     most. The jobs issued before it stay in the registry until the stale rule lets them go.
   *   - **Registry.** Every job issued is kept by its [[JobId]] until it can no longer be taken: core-geth's rule, and
   *     `eth_submitWork`'s, that work on block `n` is stale once `n + staleThreshold <= current work number` (the head +
   *     1). It is the pool's own (R-02): the generator's prepared work is not read or written. Within a head, each
@@ -89,6 +98,13 @@ object JobManager:
   final case class Lookup(id: JobId, replyTo: ActorRef[LookupResult]) extends Command
 
   final private[job] case class HeadImported(block: Block, head: Boolean) extends Command
+
+  /** Begin the current head again with the clock's timestamp now, so that every coinbase gets a job with a new seal
+    * hash on the same parent (B-855): asked for by a session whose miner ignored its job and the same job sent again.
+    * Nothing where the head came, or was begun again, less than `minAge` ago, while a round is under way, or where the
+    * timestamp would not change.
+    */
+  final case class FreshJobs(minAge: FiniteDuration) extends Command
   private[job] case object TxArrived extends Command
   private case object RecommitTick extends Command
   final private case class InputsReady(
@@ -388,6 +404,9 @@ final private class JobManager(
           Behaviors.same
         case HeadImported(_, false) =>
           Behaviors.same
+        case FreshJobs(minAge) =>
+          freshJobs(minAge)
+          Behaviors.same
         case TxArrived =>
           txSeq += 1
           Behaviors.same
@@ -468,6 +487,28 @@ final private class JobManager(
     measured = measured.copy(heads = measured.heads + 1)
     if config.measuring && measured.heads % config.reportEveryHeads == 0 then report()
     beginRound(state)
+
+  // B-855: the head begun again with the clock's timestamp now, through newHead (a new generation, every coinbase built
+  // again, clean). A same-parent build differs from the last only in its timestamp where the pool has nothing new, so
+  // a timestamp that the generator would raise to the same second (PoWBlockGeneratorImpl.workTimestamp) is no rebuild.
+  private def freshJobs(minAge: FiniteDuration): Unit =
+    head.foreach { state =>
+      val idle = !state.reading && state.inFlight.isEmpty && state.inputs.isDefined
+      val parent = state.block.header
+      val later = PoWBlockGeneratorImpl.workTimestamp(0L, Some(Timestamp(source.clockSecond)), parent) >
+        PoWBlockGeneratorImpl.workTimestamp(0L, Some(state.timestamp), parent)
+      val old = nanoTime() - state.arrivedAt >= minAge.toNanos
+      if idle && later && old then
+        log.debug("Stratum jobs on block {} begun again with a later timestamp (B-855)", state.block.number)
+        newHead(state.block)
+      else
+        // at most once a quiet period per quiet session: the refusal is the reason a miner stays quiet, so it is logged
+        val reason =
+          if !idle then "a round is in flight"
+          else if !later then "the clock second is not past the head's timestamp"
+          else "the head is younger than the minimum age"
+        log.info(s"Stratum fresh jobs on block ${state.block.number} not built (B-855): $reason")
+    }
 
   // a round: the inputs are read once, then each coinbase is built from them
   private def beginRound(state: HeadState): Unit =

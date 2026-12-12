@@ -84,7 +84,10 @@ case class JsonRpcController(
     fence: FenceState = FenceState.Never,
     // spec 023 S6 (FR-010): on a non-ingest role, where eth_sendRawTransaction goes (`fukuii.tx-forward`); None: it
     // answers -32020. Every copy keeps it.
-    override val txForwarder: Option[TxForwarder] = None
+    override val txForwarder: Option[TxForwarder] = None,
+    // B-887: this copy serves a request another process forwarded; a non-ingest role answers -32020 rather than forward
+    // it again (`asForwardedHop`)
+    override val receivedForwarded: Boolean = false
 ) extends ApisBuilder
     with Logger
     with JsonRpcBaseController:
@@ -154,6 +157,8 @@ case class JsonRpcController(
     * namespace under that label.
     */
   def forCaller(label: String): JsonRpcController = copy(callerIdentity = Some(label))
+
+  override def asForwardedHop: JsonRpcController = copy(receivedForwarded = true)
 
   /** One controller per transport, each answering the namespaces of that transport's key (`network.rpc.http.apis`,
     * `ws.apis`, `ipc.apis`, each falling back to `network.rpc.apis`). The node gives each server its own.
