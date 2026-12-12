@@ -250,6 +250,13 @@ class EthTxService(
   /** -32021 "ingest is fenced" (spec 023 data-model §6). Said at debug: a client retrying through a long fence would
     * flood the log, and the fence itself is said where it is raised.
     */
+  /** -32021 where the node is fenced, for a submission that signs before it reaches [[admitLocal]]
+    * (`eth_sendTransaction`, `personal_sendTransaction`, `personal_signAndSendTransaction`): checked at their entry, so
+    * that the fence answers before a passphrase or argument error does (S5b-4 review, conduit W3).
+    */
+  private[jsonrpc] def fencedRefusal(method: String): Option[JsonRpcError] =
+    Option.when(fence.isFenced)(refusedWhileFenced(method))
+
   private def refusedWhileFenced(method: String): JsonRpcError =
     log.debug(s"$method refused: the node is fenced")
     JsonRpcError.IngestFenced

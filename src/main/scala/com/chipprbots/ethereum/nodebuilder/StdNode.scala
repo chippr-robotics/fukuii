@@ -174,6 +174,22 @@ abstract class BaseNode extends Node:
     lifecycleController.startFenced(): Unit
     stateRecovery.foreach(_.refuseNew())
     log.warn("starting FENCED: no import, no export, Engine API not bound; POST /lifecycle/unfence to resume")
+    // the start-up repairs still run (they finish what a crash left, fetching nothing); the chain file does not (N4)
+    scala.util.Try(instanceConfig.config.getString("import-chain-file")).toOption.foreach { path =>
+      log.warn(
+        s"starting FENCED: the chain file $path (fukuii.import-chain-file) is not imported; unfencing does not import it"
+      )
+    }
+
+  // the fence's step 1 may have run while the miner or stratum started: stopped here, recorded as running, so that the
+  // unfence starts them again
+  private def quiesceIfFencedMeanwhile(what: String): Unit =
+    if fenceSignal.isFenced then
+      log.warn(s"The node was fenced while $what started: stopping it until the unfence")
+      // an unfence that lowered the fence meanwhile refuses the quiesce: then nothing is to be stopped
+      miningQuiesce.quiesce().attempt.unsafeRunSync()(using IORuntime.global) match
+        case Left(e) if fenceSignal.isFenced => log.error(s"$what could not be stopped while the node is fenced", e)
+        case _                               => ()
 
   private def execute(step: StartStep): Unit = step match
     // B-246: the Engine API's JWT secret is resolved before anything starts. A refused file is an
@@ -272,8 +288,17 @@ abstract class BaseNode extends Node:
     case StartStep.StartJsonRpcIpcServer  => startJsonRpcIpcServer()
     // Phase 5: background work
     case StartStep.StartSyncController => startSyncController()
-    case StartStep.StartMining         => startMining()
-    case StartStep.StartStratumJobs    => startStratumJobs()
+    // a fence taken while the node starts (the admin listener is up from phase 1) defers them as a fenced start does
+    // (S5b-4 review, forge W1); one taken while they start is caught after them, and stops them as the fence's step 1
+    case StartStep.StartMining | StartStep.StartStratumJobs if fenceSignal.isFenced =>
+      log.warn(s"The node was fenced while it started: $step is left for the first unfence")
+      execute(StdNode.deferredWhileFenced(step))
+    case StartStep.StartMining =>
+      startMining()
+      quiesceIfFencedMeanwhile("the mining protocol")
+    case StartStep.StartStratumJobs =>
+      startStratumJobs()
+      quiesceIfFencedMeanwhile("the stratum JobManager")
     // A fenced start (spec 023 T065): the fence first; the Engine API's objects made on this thread (TL3), its listener
     // bound by the first unfence; the miner and stratum started by it, their metrics objects made here (TL3)
     case StartStep.EnterFence => enterFence()
@@ -289,7 +314,8 @@ abstract class BaseNode extends Node:
       fenceSteps.defer("the mining protocol", () => startMining())
     case StartStep.DeferStratumJobs =>
       stratumJobsConfig.toOption.flatten.foreach(_ => com.chipprbots.ethereum.stratum.StratumMetrics: Unit)
-      fenceSteps.defer("the stratum JobManager", () => startStratumJobs())
+      val progress = new StdNode.StratumStartProgress
+      fenceSteps.defer("the stratum JobManager", () => startStratumJobs(progress))
     // Phase 6: non-critical maintenance
     case StartStep.RunDBConsistencyCheck           => runDBConsistencyCheck()
     case StartStep.StartPeriodicDBConsistencyCheck => startPeriodicDBConsistencyCheck()
@@ -679,7 +705,7 @@ abstract class BaseNode extends Node:
     * object is made first, off any IO path (TL3), and only then, so a node without stratum exposes none of it. A
     * listener that cannot bind refuses the start.
     */
-  private def startStratumJobs(): Unit =
+  private def startStratumJobs(progress: StdNode.StratumStartProgress = new StdNode.StratumStartProgress): Unit =
     stratumConfig.toOption
       .filter(c => !c.enabled && c.managedMiners.nonEmpty)
       .foreach(_ =>
@@ -690,29 +716,41 @@ abstract class BaseNode extends Node:
       )
     stratumJobsConfig.toOption.flatten.foreach { config =>
       val _ = com.chipprbots.ethereum.stratum.StratumMetrics
-      spawnStratumJobManager(config) match
-        case Left(message) => throw StdNode.startupRefusal(message)
-        case Right(jobs) =>
-          log.info(
-            "Stratum JobManager started (spec 031): build parallelism {}, at most {} solo coinbases a block, " +
-              "{} synthetic coinbases measured",
-            config.buildParallelism,
-            config.maxCoinbases,
-            config.measureCoinbases
-          )
-          stratumConfig.toOption.filter(_.enabled).foreach { stratum =>
-            // S7: the event outbox opens before the listeners bind, so the first session's events have a home
-            openStratumEvents(stratum).left.foreach(message => throw StdNode.startupRefusal(message))
-            try Await.result(startStratumServer(stratum, jobs), 10.seconds): Unit
-            catch
-              case scala.util.control.NonFatal(e) =>
-                throw StdNode.startupRefusal(
-                  s"Refusing to start: the stratum server cannot start (${e.getClass.getSimpleName}: " +
-                    s"${e.getMessage}). Fix fukuii.mining.stratum.listeners, or set fukuii.mining.stratum.enabled = false."
-                )
-            // S8c (FR-068): the operator's managed miners, polled on threads of their own
-            stratumMiners.foreach(_.start())
-          }
+      // each part once, so that the unfence's retry of a deferred start goes on from the part that failed (forge W2)
+      val jobs = progress.jobs.get().getOrElse {
+        spawnStratumJobManager(config) match
+          case Left(message) => throw StdNode.startupRefusal(message)
+          case Right(jobs) =>
+            progress.jobs.set(Some(jobs))
+            log.info(
+              "Stratum JobManager started (spec 031): build parallelism {}, at most {} solo coinbases a block, " +
+                "{} synthetic coinbases measured",
+              config.buildParallelism,
+              config.maxCoinbases,
+              config.measureCoinbases
+            )
+            jobs
+      }
+      stratumConfig.toOption.filter(_.enabled).foreach { stratum =>
+        // S7: the event outbox opens before the listeners bind, so the first session's events have a home
+        if !progress.eventsOpen.get() then
+          openStratumEvents(stratum).left.foreach(message => throw StdNode.startupRefusal(message))
+          progress.eventsOpen.set(true)
+        if !stratumServerRunning then
+          try
+            val bound = if stratumServerStarted then restartStratumServer() else startStratumServer(stratum, jobs)
+            Await.result(bound, 10.seconds): Unit
+          catch
+            case scala.util.control.NonFatal(e) =>
+              // not left recorded as running: a retry binds it again
+              scala.util.Try(stopStratumServer(MiningQuiesceBuilder.StratumStopWait))
+              throw StdNode.startupRefusal(
+                s"Refusing to start: the stratum server cannot start (${e.getClass.getSimpleName}: " +
+                  s"${e.getMessage}). Fix fukuii.mining.stratum.listeners, or set fukuii.mining.stratum.enabled = false."
+              )
+        // S8c (FR-068): the operator's managed miners, polled on threads of their own
+        if progress.minersStarted.compareAndSet(false, true) then stratumMiners.foreach(_.start())
+      }
     }
 
   /** The pre-bind TLS pass: refuses the start on the first misconfiguration, logs one line per TLS listener. */
@@ -1468,6 +1506,22 @@ class StdNode(
   override lazy val instanceConfig: com.chipprbots.ethereum.utils.InstanceConfig = _instanceConfig
 
 object StdNode:
+
+  /** How far a stratum start got (spec 023 S5b-4, forge W2): a deferred start that the unfence retries goes on from the
+    * part that failed, the JobManager spawned once.
+    */
+  final class StratumStartProgress:
+    val jobs = new AtomicReference[
+      Option[org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]]
+    ](None)
+    val eventsOpen = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val minersStarted = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** What a production start step becomes on a node fenced while it starts (forge W1): its deferred form. */
+  def deferredWhileFenced(step: StartStep): StartStep = step match
+    case StartStep.StartMining      => StartStep.DeferMining
+    case StartStep.StartStratumJobs => StartStep.DeferStratumJobs
+    case other                      => other
 
   /** The TUI's `q` (B-452): the terminal is restored first (its raw mode and alternate screen, whatever the stop then
     * does), then the node stops through [[StopSignal.stopThenExit]], and `exit` comes only once that stop has ended,

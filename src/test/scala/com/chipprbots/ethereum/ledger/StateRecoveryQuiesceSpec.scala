@@ -205,3 +205,34 @@ class StateRecoveryQuiesceSpec extends AnyFlatSpec with Matchers:
     late.handOff(head(1), "test") shouldBe true
     taken.get shouldBe 2
   }
+
+  "the node's unfence step" should "leave alone a state recovery that never refused, a recovery under way or not (beacon W1)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture
+    val fence = new FenceSignal
+    val steps = new com.chipprbots.ethereum.nodebuilder.NodeFenceSteps(
+      fence,
+      new com.chipprbots.ethereum.consensus.pow.MiningQuiesce(fence, None, None),
+      engineApi = None,
+      clearEnginePayloads = () => 0,
+      stateRecovery = Some(f.recovery),
+      pause = _ => cats.effect.IO.unit,
+      resume = _ => cats.effect.IO.unit,
+      exclusively = _ => Some(()),
+      appState = new com.chipprbots.ethereum.db.storage.AppStateStorage(
+        com.chipprbots.ethereum.db.dataSource.EphemDataSource()
+      )
+    )
+    // a fence that failed before its step 3 never refused: the unfence finds a recovery under way, and does not fail
+    val ticket = f.underWay()
+    f.recovery.isRefusingNew shouldBe false
+    steps.reopenRecoveries.unsafeRunSync()
+    f.reader.release.countDown()
+    f.outcome(ticket)
+    // one that refuses is reopened
+    f.recovery.refuseNew()
+    steps.reopenRecoveries.unsafeRunSync()
+    f.recovery.isRefusingNew shouldBe false
+  }

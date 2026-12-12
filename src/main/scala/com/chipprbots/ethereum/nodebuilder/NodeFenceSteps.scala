@@ -48,11 +48,11 @@ final class NodeFenceSteps(
 ) extends FenceSteps
     with Logger:
 
-  // the starts a fenced start left for the first unfence (mining, stratum), each run once
+  // the starts a fenced start left for the first unfence (mining, stratum), each kept until it has run
   private val deferred = new AtomicReference[Vector[(String, () => Unit)]](Vector.empty)
 
-  /** A start a fenced start does not run (`StartMining`, `StartStratumJobs`): run once, by the first unfence, after the
-    * sync has resumed and the fence is lowered.
+  /** A start a fenced start does not run (`StartMining`, `StartStratumJobs`): run by the first unfence, after the sync
+    * has resumed and the fence is lowered, and by each unfence after it until it succeeds.
     */
   def defer(name: String, start: () => Unit): Unit =
     deferred.updateAndGet(_ :+ (name -> start)): Unit
@@ -74,6 +74,8 @@ final class NodeFenceSteps(
         log.warn("[FENCE] Fence raised: transactions, chain-writing RPC, Engine methods and sealed blocks are refused")
     } >> miningQuiesce.quiesce().void
 
+  // A payload rebuild that `engine_getPayload` left running may still write content-addressed state nodes after the
+  // close (beacon N4): it moves no head and writes no block, so the fence does not wait for it.
   def closeEngineApi(deadline: FiniteDuration): IO[Unit] =
     engineApi.fold(IO.unit)(_.close(deadline))
 
@@ -86,8 +88,15 @@ final class NodeFenceSteps(
   def drainRecoveries(deadline: FiniteDuration): IO[Unit] =
     stateRecovery.filter(_.isRefusingNew).fold(IO.unit)(_.drain(deadline))
 
+  // Not interruptible, and not cancelable (S5b-4 review, beacon N3, forge N5): the bound's own timeout must not
+  // interrupt a RocksDB write of the in-memory state cache part-way, so a 504 at this step can come later than the bound,
+  // by the length of that write. The lock's wait is bounded by `deadline` itself.
+  //
+  // With `pruning.mode = inmemory`, each fence persists the cache's nodes, those the pruning would still have dropped
+  // within `pruning.history` included; once on disk they are not pruned again (vault W1): a small, known cost per
+  // fence, not changed here.
   def insertBarrier(deadline: FiniteDuration): IO[Unit] =
-    IO.interruptible(exclusively(deadline)).flatMap {
+    IO.blocking(exclusively(deadline)).uncancelable.flatMap {
       case Some(_) => IO.unit
       case None =>
         IO.raiseError(
@@ -95,9 +104,19 @@ final class NodeFenceSteps(
         )
     }
 
+  // the time of the fence an unfence removed, for its roll-back to write back (vault nit)
+  private val removedAt = new AtomicReference[Option[Long]](None)
+
   def writeMarker: IO[Unit] = IO.blocking(appState.setFenced(clock()))
 
-  def clearMarker: IO[Unit] = IO.blocking(appState.clearFenced())
+  override def rewriteMarker: IO[Unit] =
+    IO.blocking(appState.setFenced(removedAt.get().getOrElse(clock())))
+
+  def clearMarker: IO[Unit] =
+    IO.blocking {
+      appState.fencedAt().foreach(at => removedAt.set(Some(at)))
+      appState.clearFenced()
+    }
 
   def bindEngineApi: IO[Unit] = engineApi.fold(IO.unit)(_.rebind())
 
@@ -108,20 +127,24 @@ final class NodeFenceSteps(
         log.warn(s"[FENCE] Fence lowered ($forgotten payload build(s) forgotten): the gates are open again")
     }
 
-  def reopenRecoveries: IO[Unit] = IO(stateRecovery.foreach(_.reopen()))
+  // only where it refuses requests, as the drain (S5b-4 review, beacon W1): `reopen` throws while a recovery is listed,
+  // and a recovery that never refused (a fence that failed before step 3) may still have one
+  def reopenRecoveries: IO[Unit] = IO(stateRecovery.filter(_.isRefusingNew).foreach(_.reopen()))
 
   def resumeSync(deadline: FiniteDuration): IO[Unit] = resume(deadline)
 
   def restoreProduction: IO[Unit] =
     miningQuiesce.restore().void >> IO.blocking(runDeferred())
 
-  // each taken off the list before it runs: one that fails is not run again by a retry (it may have half started), and
-  // the ones after it are left for the retry
+  // each taken off the list once it has run (S5b-4 review, forge W2): one that fails stays first, with the ones after
+  // it, for the unfence's retry; each start goes on from the part it did not do (StdNode's stratum start spawns its
+  // JobManager once and binds again on it)
   @scala.annotation.tailrec
   private def runDeferred(): Unit =
-    deferred.getAndUpdate(_.drop(1)).headOption match
+    deferred.get().headOption match
       case None => ()
       case Some((name, start)) =>
         log.warn(s"[FENCE] Starting $name, which the fenced start deferred")
         start()
+        deferred.updateAndGet(_.drop(1)): Unit
         runDeferred()

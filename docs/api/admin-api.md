@@ -27,6 +27,12 @@ stops, so a node that is starting or stopping can still be observed.
 
 If the port cannot be bound, the node refuses to start with `Refusing to start: the admin server cannot bind ...`.
 
+A connection is closed after 3720 s with no traffic, past the longest synchronous signal (`fence`, `unfence`), whose
+connection moves nothing while it waits for its answer. Pekko has no idle timeout per request, so this one applies to
+every connection, and the listener takes at most 64: up to 64 clients that open a connection and send nothing hold it
+for an hour, and `/health` and `/ready` are refused while they do. A trade-off taken on a listener that binds loopback
+by default.
+
 ## Content type and errors
 
 Every response body is `application/json; charset=UTF-8`. An error has one shape:
@@ -136,7 +142,8 @@ done. Every step is bounded by what is left of the signal's bound.
 It is allowed from `running`, `draining` and `fenced` (a second fence re-runs every step and answers `200`); from
 `stopping` it answers `409 invalid_transition`. A step that fails answers `500 hook_failed`, and a fence that does not
 finish within its bound `504 timeout`. Either way the node **stays fenced** with the marker not written (fail closed):
-retry `fence`, or `unfence`. A restart before the marker is written comes back unfenced.
+retry `fence`, or `unfence`. A restart before the marker is written comes back unfenced. Step 5 is not cut by the
+bound once the state cache's write has begun, so its `504` can come later than the bound by the length of that write.
 
 `409 busy` is reserved for a fence during an operation that cannot be paused (a checkpoint import, the combined
 recovery scan, the Path-scheme publish). Its detection is a follow-up: today such a fence waits at step 4 and answers
@@ -144,7 +151,14 @@ recovery scan, the Path-scheme publish). Its detection is a follow-up: today suc
 
 A process whose datadir carries `fleet.fenced` starts fenced, logs `starting FENCED: no import, no export, Engine API
 not bound; POST /lifecycle/unfence to resume`, and starts no sync, no Engine API listener, no miner and no stratum
-jobs until it is unfenced.
+jobs until it is unfenced; nor does it import `fukuii.import-chain-file` (said at WARN). The crash repairs of the start
+still run: they finish what a killed process left, on the datadir only, and fetch nothing. The Engine API port is not
+bound, so a port already taken or a bad certificate there is found at the first unfence (`500`, marker written back),
+and a TCP liveness probe on that port restart-loops a node that started fenced: probe `/health`. A fence asked while
+the node starts leaves the miner and stratum to the first unfence.
+
+`eth_syncing` on a fenced node answers in the paused sync's shape (`highestBlock` 0, `currentBlock` the head); read
+`fenced` in `/health`.
 
 ### Unfence
 
@@ -153,8 +167,11 @@ otherwise, and after a drain of the fenced node). In order: the marker is remove
 enabled a new listener is bound (a failed bind writes the marker back, stays fenced and answers `500 hook_failed`);
 the gates come down; the state recovery reopens; the sync resumes (on a process that started fenced, it starts); the
 miner and stratum start again where they ran; the fenceable hooks' unfence runs; the state becomes `running`, last.
-It answers `200` with the health body. A step that fails answers `500` or `504` and leaves the node fenced; a retry
-goes on from the step that failed.
+It answers `200` with the health body. A step that fails answers `500`, and an unfence past its bound `504`; the node
+stays fenced, and an unfence that got past removing the marker is rolled back to fully fenced (gates up, the miner and
+stratum stopped, the Engine API listener closed, the sync paused, the state recovery refusing and drained, hooks fenced
+again, the marker written back last with the fence's time), within 10 s more. A retry starts over. A part of the
+roll-back that fails is logged at ERROR with what it left open.
 
 ### Drain and stop
 

@@ -8,6 +8,7 @@ import cats.effect.IO
 import cats.effect.SyncIO
 import cats.effect.std.Mutex
 import cats.effect.unsafe.IORuntime
+import cats.syntax.all.*
 
 import scala.annotation.tailrec
 import scala.concurrent.duration.*
@@ -210,8 +211,7 @@ final class LifecycleController(
     *
     *   1. the state recovery drained, where it refuses requests (so that reopening it cannot fail later);
     *   1. `fleet.fenced` removed, synced;
-    *   1. a new Engine API listener bound; a failure writes the marker back, leaves the state `Fenced`, and the next
-    *      unfence starts over;
+    *   1. a new Engine API listener bound;
     *   1. the payload-build state cleared, then the fence signal lowered;
     *   1. the state recovery reopened;
     *   1. the sync resumed (started, on a node that started fenced);
@@ -219,10 +219,13 @@ final class LifecycleController(
     *   1. the [[Fenceable]] hooks' `onUnfence`;
     *   1. state `Running`, last.
     *
-    * A failure leaves the state `Fenced` (not ready) and the steps done kept: a retry goes on from the one that failed.
+    * A failure or a timeout at the first step changes nothing, and a retry starts there. From the marker's removal on,
+    * a failure or a timeout (the bound's own included) rolls the node back to fully fenced ([[rollBack]]): the state
+    * stays `Fenced`, so what the unfence opened is closed again and the marker written back, and the next unfence
+    * starts over (S5b-4 review: vault W2, W3, forge N1).
     */
   def unfence(timeout: FiniteDuration): IO[Either[LifecycleError, LifecycleState]] =
-    signal(LifecycleSignal.Unfence, timeout) { deadline =>
+    signal(LifecycleSignal.Unfence, timeout, after = rollBackIfOpened) { deadline =>
       IO(next(role, state, LifecycleSignal.Unfence)).flatMap {
         case Left(error) => IO.pure(Left(error))
         case Right(_) if drainAsked.get() =>
@@ -236,18 +239,16 @@ final class LifecycleController(
     val all: Vector[Step] = Vector(
       bounded("state recovery drain")(ops.drainRecoveries),
       once("fleet.fenced removal")(ops.clearMarker),
-      once(UnfenceBind)(ops.bindEngineApi),
+      once("Engine API bind")(ops.bindEngineApi),
       once("gates lifted")(ops.liftGates),
       once("state recovery reopened")(ops.reopenRecoveries),
       bounded("sync resume")(ops.resumeSync),
       once("mining restored")(ops.restoreProduction)
     ) ++ hooks
-    val from = unfenceDone.get()
-    val tracked = all.zipWithIndex.drop(from).map { case ((name, run), i) =>
+    val tracked = all.zipWithIndex.map { case ((name, run), i) =>
       name -> ((left: FiniteDuration) => run(left) >> IO(unfenceDone.set(i + 1)))
     }
-    if from > 0 then log.warn(s"[FENCE] Unfence retried: going on from step ${from + 1} (${all(from)._1})")
-    runAll(LifecycleSignal.Unfence, tracked, deadline).flatMap {
+    IO(unfenceDone.set(0)) >> runAll(LifecycleSignal.Unfence, tracked, deadline).flatMap {
       case Right(_) =>
         IO {
           if current.compareAndSet(LifecycleState.Fenced, LifecycleState.Running) then
@@ -256,43 +257,112 @@ final class LifecycleController(
             Right(LifecycleState.Running)
           else Left(LifecycleError.InvalidTransition(state, LifecycleSignal.Unfence))
         }
-      case Left(error) if unfenceDone.get() == all.indexWhere(_._1 == UnfenceBind) =>
-        // the bind failed: the marker goes back, so a crash from here restarts fenced, and the next unfence starts over
-        ops.writeMarker.attempt.map {
-          case Right(_) =>
-            unfenceDone.set(0)
-            log.warn("[FENCE] The Engine API was not bound again: fleet.fenced is written back, the node stays fenced")
-            Left(error)
-          case Left(e) =>
-            log.error(
-              "[FENCE] The Engine API was not bound again, and fleet.fenced could not be written back: a restart now " +
-                "comes up unfenced. Retry the unfence, or fence again",
-              e
-            )
-            Left(error)
-        }
       case Left(error) => IO.pure(Left(error))
     }
 
-  /** One fence or unfence: on `ingest` only, under the lock, bounded by `timeout` (the steps' own bounds come first; a
-    * small margin past it, this bound catches a step that ignored its own).
+  // the unfence's failure, or its timeout: rolled back where it got past its first step. Run by `signal` outside the
+  // bound, so that the bound cannot cut a roll-back part-way
+  private def rollBackIfOpened(
+      outcome: Either[LifecycleError, LifecycleState]
+  ): IO[Either[LifecycleError, LifecycleState]] =
+    outcome match
+      case Left(_) => IO(unfenceDone.getAndSet(0)).flatMap(reached => rollBack(steps(), reached)).as(outcome)
+      case right   => IO.pure(right)
+
+  /** The unfence undone, from the step it stopped at (`reached`: the steps done, so the one at that index may have run
+    * part-way, and is undone too): a node whose state says `Fenced` must be fenced in fact, not one that takes writes
+    * with the marker gone. In the fence's order, each part only where the unfence reached the step that opened it, each
+    * bounded by what is left of [[RollbackBound]]:
+    *
+    *   1. the gates up again and the miner and stratum stopped (the gates were reached);
+    *   1. the Engine API listener closed (the bind was reached);
+    *   1. the state recovery refusing requests (its reopening was reached);
+    *   1. the sync paused (the resume was reached), then the state recovery drained;
+    *   1. the hooks whose `onUnfence` ran, their `onFence`, in reverse order;
+    *   1. `fleet.fenced` written back (it was removed), with the time of the fence, whatever failed before it.
+    *
+    * A part that fails does not stop the others; each is named in an ERROR, with what it leaves open.
     */
-  private def signal(signal: LifecycleSignal, timeout: FiniteDuration)(
+  private def rollBack(ops: FenceSteps, reached: Int): IO[Unit] =
+    if reached <= 0 then IO.unit
+    else
+      val deadline = Deadline.now + RollbackBound
+      val hooks = fenceables
+        .get()
+        .zipWithIndex
+        .collect {
+          case (h, j) if UnfenceHooksFrom + j <= reached => once(s"the hook ${h.name} fenced again")(h.onFence)
+        }
+        .reverse
+      val parts: Vector[Step] =
+        Vector(
+          Option.when(reached >= UnfenceLift)(once("the gates up and the miner stopped")(ops.raiseGates)),
+          Option.when(reached >= UnfenceBind)(bounded("the Engine API listener closed")(ops.closeEngineApi)),
+          Option.when(reached >= UnfenceReopen)(once("the state recovery refusing requests")(ops.refuseRecoveries)),
+          Option.when(reached >= UnfenceResume)(bounded("the sync paused")(ops.pauseSync)),
+          Option.when(reached >= UnfenceReopen)(bounded("the state recovery drained")(ops.drainRecoveries))
+        ).flatten ++ hooks
+      val marker: Step = once("fleet.fenced written back")(ops.rewriteMarker)
+      IO(log.warn(s"[FENCE] Unfence failed at step ${reached + 1}: rolling back to fenced")) >>
+        (parts :+ marker)
+          .traverse { case (name, run) =>
+            val left = deadline.timeLeft
+            val attempt: IO[Unit] =
+              if name == marker._1 then run(Duration.Zero)
+              else if left <= Duration.Zero then
+                IO.raiseError(new java.util.concurrent.TimeoutException("no time left"))
+              // a part that ignores its bound is cut a margin past it: the marker after it is still written
+              else IO.defer(run(left)).timeout(left + StepMargin)
+            attempt.attempt.map(_.left.toOption.map(name -> _))
+          }
+          .flatMap { failures =>
+            IO {
+              failures.flatten match
+                case Vector() =>
+                  log.warn("[FENCE] Rolled back: the node is fenced again, fleet.fenced written back")
+                case left =>
+                  left.foreach { case (name, e) =>
+                    log.error(s"[FENCE] Roll-back of the unfence: $name failed; it is left open", e)
+                  }
+                  if left.exists(_._1 == marker._1) then
+                    log.error(
+                      "[FENCE] fleet.fenced could not be written back: a restart now comes up unfenced. Fence again"
+                    )
+                  log.error(
+                    s"[FENCE] The node reports fenced, but the roll-back left open: ${left.map(_._1).mkString("; ")}. " +
+                      "Fence again (it re-runs every step), or stop the node"
+                  )
+            }
+          }
+
+  /** One fence or unfence: on `ingest` only, under the lock, bounded by `timeout` (the steps' own bounds come first; a
+    * small margin past it, this bound catches a step that ignored its own). `after` runs on the outcome, the bound's
+    * included, still under the lock but outside the bound (the unfence's roll-back, bounded by its own).
+    */
+  private def signal(
+      signal: LifecycleSignal,
+      timeout: FiniteDuration,
+      after: Either[LifecycleError, LifecycleState] => IO[Either[LifecycleError, LifecycleState]] = IO.pure(_)
+  )(
       body: Deadline => IO[Either[LifecycleError, LifecycleState]]
   ): IO[Either[LifecycleError, LifecycleState]] =
     if role != Role.Ingest then IO.pure(Left(LifecycleError.NotSupportedByRole(role, signal)))
     else
       IO.defer {
         val deadline = Deadline.now + timeout
-        fenceLock.lock
-          .surround(body(deadline))
-          .timeoutTo(
-            timeout + StepMargin,
-            IO {
-              log.warn(s"[FENCE] ${signal.toString.toLowerCase} did not complete within $timeout; the state is $state")
-              Left(LifecycleError.Timeout)
-            }
-          )
+        fenceLock.lock.surround(
+          body(deadline)
+            .timeoutTo(
+              timeout + StepMargin,
+              IO {
+                log.warn(
+                  s"[FENCE] ${signal.toString.toLowerCase} did not complete within $timeout; the state is $state"
+                )
+                Left(LifecycleError.Timeout)
+              }
+            )
+            .flatMap(after)
+        )
       }
 
   /** The steps in order, each given what is left of the bound; the first failure ends it, mapped and logged. */
@@ -404,8 +474,17 @@ object LifecycleController:
     */
   val StepMargin: FiniteDuration = 2.seconds
 
-  // the unfence step whose failure writes the marker back
-  private val UnfenceBind = "Engine API bind"
+  /** How long the unfence's roll-back is given, past the unfence's own bound, for the parts that wait (the Engine API
+    * close, the sync pause, the state recovery drain); the marker is written back whatever is left.
+    */
+  val RollbackBound: FiniteDuration = 10.seconds
+
+  // the unfence's steps, by index, that the roll-back undoes
+  private val UnfenceBind = 2
+  private val UnfenceLift = 3
+  private val UnfenceReopen = 4
+  private val UnfenceResume = 5
+  private val UnfenceHooksFrom = 7
 
   /** The transition table of data-model §2: the state `signal` leads to from `from`, or why it does not.
     *

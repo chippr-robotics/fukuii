@@ -65,6 +65,33 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
     f.appState.isFenced() shouldBe false
   }
 
+  it should "be written back by an unfence's roll-back with the time of the fence it removed (vault nit)" taggedAs
+    UnitTest in {
+      var now = 1234L
+      val f = new Fixture
+      val steps = new NodeFenceSteps(
+        f.fence,
+        new MiningQuiesce(f.fence, None, None),
+        engineApi = None,
+        clearEnginePayloads = () => 0,
+        stateRecovery = None,
+        pause = _ => IO.unit,
+        resume = _ => IO.unit,
+        exclusively = _ => Some(()),
+        appState = f.appState,
+        clock = () => now
+      )
+      steps.writeMarker.unsafeRunSync()
+      now = 9999L
+      steps.clearMarker.unsafeRunSync()
+      f.appState.isFenced() shouldBe false
+      steps.rewriteMarker.unsafeRunSync()
+      f.appState.fencedAt() shouldBe Some(1234L)
+      // a fence of its own writes the time it is taken
+      steps.writeMarker.unsafeRunSync()
+      f.appState.fencedAt() shouldBe Some(9999L)
+    }
+
   "the steps a node does not run" should "do nothing: no Engine API, no state recovery" taggedAs UnitTest in {
     val f = new Fixture
     Seq(
@@ -101,6 +128,24 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
       importer.join()
   }
 
+  it should "not be cut by a cancel while the in-memory state cache is written (beacon N3)" taggedAs UnitTest in {
+    val entered = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val written = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val f = new Fixture(_ =>
+      entered.countDown()
+      release.await()
+      written.set(true)
+      Some(())
+    )
+    val fiber = f.steps.insertBarrier(1.second).start.unsafeRunSync()
+    entered.await()
+    val cancelled = fiber.cancel.unsafeToFuture()
+    release.countDown()
+    scala.concurrent.Await.result(cancelled, 10.seconds)
+    written.get() shouldBe true
+  }
+
   "the deferred starts" should "run once each, after the fence is lowered, in the order deferred" taggedAs UnitTest in {
     val f = new Fixture
     val ran = new java.util.concurrent.ConcurrentLinkedQueue[String]()
@@ -118,13 +163,24 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
     f.steps.deferredStarts shouldBe Nil
   }
 
-  it should "not run a failed start again, and leave the ones after it for the retry" taggedAs UnitTest in {
-    val f = new Fixture
-    val ran = new java.util.concurrent.ConcurrentLinkedQueue[String]()
-    f.steps.defer("mining", () => throw new IllegalStateException("no DAG"))
-    f.steps.defer("stratum", () => ran.add("stratum"): Unit)
-    an[IllegalStateException] should be thrownBy f.steps.restoreProduction.unsafeRunSync()
-    f.steps.deferredStarts shouldBe Seq("stratum")
-    f.steps.restoreProduction.unsafeRunSync()
-    ran.toArray.toList shouldBe List("stratum")
-  }
+  it should "keep a failed start, and the ones after it, for the retry, which runs it again (forge W2)" taggedAs
+    UnitTest in {
+      val f = new Fixture
+      val ran = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+      val binds = new java.util.concurrent.atomic.AtomicInteger(0)
+      // the stratum start fails its first bind, as a port still taken would
+      f.steps.defer(
+        "stratum",
+        () =>
+          if binds.incrementAndGet() == 1 then throw new IllegalStateException("port taken")
+          else ran.add("stratum"): Unit
+      )
+      f.steps.defer("mining", () => ran.add("mining"): Unit)
+      an[IllegalStateException] should be thrownBy f.steps.restoreProduction.unsafeRunSync()
+      f.steps.deferredStarts shouldBe Seq("stratum", "mining")
+      ran.isEmpty shouldBe true
+      f.steps.restoreProduction.unsafeRunSync()
+      ran.toArray.toList shouldBe List("stratum", "mining")
+      f.steps.deferredStarts shouldBe Nil
+      binds.get() shouldBe 2
+    }

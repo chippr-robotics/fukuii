@@ -570,8 +570,7 @@ class ChainImporter(
     val header = block.header
     val number = header.number.value
     // under the lock the fence's step 5 takes: once the fence's barrier has passed, no block of this import commits
-    if fence.isFenced then
-      Left(s"the node is fenced: the import stopped before block #$number, of which nothing was written")
+    if fence.isFenced then Left(s"${ChainImporter.FencedStop} before block #$number, of which nothing was written")
     else if isPresent(header) then Right(true)
     else
       val best = blockchainReader.getBestBlockHeader
@@ -704,6 +703,9 @@ object ChainImporter:
       progress: ImportSummary,
       fault: Option[com.chipprbots.ethereum.db.storage.pathstate.StateFault] = None
   ):
+    /** The fence stopped it, at a block boundary (spec 023 S5b-4). */
+    def fenced: Boolean = reason.startsWith(ChainImporter.FencedStop)
+
     def describe: String =
       s"$reason (imported ${progress.imported}, skipped ${progress.skipped} before stopping" +
         progress.head.map(h => s"; last imported #${h.number}").getOrElse("") + ")"
@@ -711,6 +713,9 @@ object ChainImporter:
   private val ProgressIntervalNanos: Long = 8_000_000_000L
 
   private[data] val HeadMoved = "head moved during import"
+
+  /** How a strict import stopped by the fence begins its reason (spec 023 S5b-4). */
+  private[ethereum] val FencedStop = "the node is fenced: the import stopped"
 
   /** One strict import at a time per JVM: two would race on the head. */
   private val strictImportRunning = new java.util.concurrent.atomic.AtomicBoolean(false)

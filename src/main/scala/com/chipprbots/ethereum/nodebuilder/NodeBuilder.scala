@@ -1252,6 +1252,11 @@ trait StratumJobsBuilder:
   /** Whether the stratum server runs: started, and not stopped since. */
   def stratumServerRunning: Boolean = Option(stratumSlot).exists(_.running)
 
+  /** Whether a stratum server was started once in this process: [[restartStratumServer]] binds a new one on its
+    * JobManager.
+    */
+  def stratumServerStarted: Boolean = Option(stratumStartedWith).flatten.isDefined
+
   /** Starts the stratum server again after [[stopStratumServer]], in this process (spec 023 S5b-2, the unfence): a new
     * server, with new verification threads and TLS contexts, on the JobManager and configuration of the last start; the
     * event outbox, the abuse policy, the worker statistics and the managed miners are the ones that stayed open. The
@@ -2837,6 +2842,8 @@ trait Node
       miningConfig.gasLimitTarget,
       Option.when(blockchainReader.holdsStateInPlace)(
         TestingService.importInPlace(blockchainReader, blockExecution)(using blockchainConfig)
-      )
+      ),
+      // spec 023 S5b-4 (beacon W2): the commit's store and head move under the fence's barrier
+      fence = fenceSignal
     )(using blockchainConfig)
   )

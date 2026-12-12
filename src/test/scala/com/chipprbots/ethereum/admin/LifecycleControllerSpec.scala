@@ -246,7 +246,10 @@ class LifecycleControllerSpec extends AnyFlatSpec with Matchers:
       fakes.calls.add(s"$hookName onFence")
       Option(fakes.failing.get(s"$hookName onFence")).fold(IO.unit)(IO.raiseError)
     }
-    def onUnfence: IO[Unit] = IO(fakes.calls.add(s"$hookName onUnfence")).void
+    def onUnfence: IO[Unit] = IO.defer {
+      fakes.calls.add(s"$hookName onUnfence")
+      Option(fakes.failing.get(s"$hookName onUnfence")).fold(IO.unit)(IO.raiseError)
+    }
 
   private def wired(role: Role = Role.Ingest): (LifecycleController, Recording) =
     val fakes = new Recording
@@ -390,6 +393,21 @@ class LifecycleControllerSpec extends AnyFlatSpec with Matchers:
       c.state shouldBe Running
     }
 
+  // what the roll-back of an unfence runs when the unfence stopped at the step of `UnfenceOrder` at `at` (that step
+  // included): the fence's order, each part only where the step that opened it was reached, the marker always last
+  private def rollBackOf(at: Int): List[String] =
+    if at == 0 then Nil
+    else
+      List(
+        Option.when(at >= 3)("gates"),
+        Option.when(at >= 2)("engine close"),
+        Option.when(at >= 4)("recovery refuse"),
+        Option.when(at >= 5)("pause"),
+        Option.when(at >= 4)("recovery drain"),
+        Option.when(at >= 7)("exporter onFence"),
+        Some("marker write")
+      ).flatten
+
   it should "write the marker back when the Engine API does not bind, stay Fenced, and start over" taggedAs
     UnitTest in {
       val (c, fakes) = wired()
@@ -398,7 +416,7 @@ class LifecycleControllerSpec extends AnyFlatSpec with Matchers:
       val boom = new IllegalStateException("port taken")
       fakes.failing.put("engine bind", boom)
       run(c.unfence(1.second)) shouldBe Left(HookFailed("Engine API bind", boom))
-      fakes.order shouldBe List("recovery drain", "marker clear", "engine bind", "marker write")
+      fakes.order shouldBe List("recovery drain", "marker clear", "engine bind", "engine close", "marker write")
       fakes.marker.get() shouldBe true
       c.state shouldBe Fenced
       fakes.failing.clear()
@@ -408,18 +426,52 @@ class LifecycleControllerSpec extends AnyFlatSpec with Matchers:
       fakes.marker.get() shouldBe false
     }
 
-  it should "keep the steps done when a later one fails, and go on from the failed one" taggedAs UnitTest in {
+  it should "roll back to fully fenced at each step that fails, and start over on the retry" taggedAs UnitTest in {
+    UnfenceOrder.zipWithIndex.foreach { case (failing, at) =>
+      val (c, fakes) = wired()
+      c.registerFenceable(fenceable(fakes, "exporter"))
+      run(c.fence(1.second)) shouldBe Right(Fenced)
+      fakes.calls.clear()
+      val boom = new IllegalStateException(s"$failing broke")
+      fakes.failing.put(failing, boom)
+      val answer = run(c.unfence(1.second))
+      withClue(s"failing at $failing: ") {
+        answer.left.toOption.collect { case HookFailed(_, cause) => cause } shouldBe Some(boom)
+        c.state shouldBe Fenced
+        fakes.marker.get() shouldBe true
+        fakes.order shouldBe UnfenceOrder.take(at + 1) ++ rollBackOf(at)
+      }
+      // the next unfence starts over, and completes
+      fakes.failing.clear()
+      fakes.calls.clear()
+      run(c.unfence(1.second)) shouldBe Right(Running)
+      fakes.order shouldBe UnfenceOrder
+      fakes.marker.get() shouldBe false
+    }
+  }
+
+  it should "roll back on the bound's own timeout too, the marker written back" taggedAs UnitTest in {
+    val fakes = new Recording:
+      override def resumeSync(deadline: FiniteDuration): IO[Unit] = IO(calls.add("resume")) >> IO.never
+    val c = new LifecycleController(Role.Ingest, pollEvery = 1.millis, steps = () => fakes)
+    run(c.fence(1.second)) shouldBe Right(Fenced)
+    fakes.calls.clear()
+    run(c.unfence(50.millis)) shouldBe Left(Timeout)
+    c.state shouldBe Fenced
+    fakes.marker.get() shouldBe true
+    fakes.order shouldBe UnfenceOrder.take(6) ++ rollBackOf(5)
+  }
+
+  it should "write the marker back even where a part of the roll-back fails" taggedAs UnitTest in {
     val (c, fakes) = wired()
     run(c.fence(1.second)) shouldBe Right(Fenced)
     fakes.calls.clear()
-    fakes.failing.put("resume", new java.util.concurrent.TimeoutException("no Resumed"))
-    run(c.unfence(1.second)) shouldBe Left(Timeout)
+    fakes.failing.put("recovery reopen", new IllegalStateException("a recovery is listed"))
+    fakes.failing.put("engine close", new IllegalStateException("close failed"))
+    run(c.unfence(1.second)) shouldBe a[Left[?, ?]]
     c.state shouldBe Fenced
-    fakes.marker.get() shouldBe false
-    fakes.failing.clear()
-    fakes.calls.clear()
-    run(c.unfence(1.second)) shouldBe Right(Running)
-    fakes.order shouldBe List("resume", "mining restore")
+    fakes.marker.get() shouldBe true
+    fakes.order shouldBe UnfenceOrder.take(5) ++ rollBackOf(4)
   }
 
   it should "refuse from Running, and once a drain was asked of a fenced node" taggedAs UnitTest in {

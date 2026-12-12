@@ -408,6 +408,8 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     node.beforeExecution = Some(() => node.fence.raise(): Unit)
     val failure = node.importStrict(write(fixtureBytes)).left.toOption.get
     failure.reason should include("fenced")
+    // the failure says the fence stopped it, so admin_importChain answers -32021 for it and for no other (forge N3)
+    failure.fenced shouldBe true
     failure.progress.imported shouldBe 1
     node.head.hash shouldBe fixtureBlocks.head.hash
     // and none at all while it stays fenced
@@ -421,6 +423,7 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val bytes = concat(fixtureBlocks.take(20)) ++ undecodableItem ++ concat(fixtureBlocks.drop(20))
     val failure = node.importStrict(write(bytes)).left.toOption.get
     failure.describe should include("not a valid block")
+    failure.fenced shouldBe false
     failure.progress.imported shouldBe 20
     node.head.hash shouldBe fixtureBlocks(19).hash
   }

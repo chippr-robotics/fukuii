@@ -543,7 +543,7 @@ case class JsonRpcController(
   /** Spec 023 S5b-4 (B-824): a method that writes the chain ([[JsonRpcController.ChainWritingTestMethods]]) answers
     * -32021 while the node is fenced, before it is decoded. Said at debug, as the other fenced refusals are.
     */
-  private val refusedWhileFenced: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
+  private lazy val refusedWhileFenced: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
     case req if fence.isFenced && JsonRpcController.ChainWritingTestMethods(req.method) =>
       log.debug(s"${req.method} refused: the node is fenced")
       IO.pure(errorResponse(req, JsonRpcError.IngestFenced))

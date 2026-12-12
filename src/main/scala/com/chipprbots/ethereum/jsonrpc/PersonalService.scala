@@ -180,16 +180,23 @@ class PersonalService(
   def sendTransaction(
       request: SendTransactionWithPassphraseRequest
   ): ServiceResponse[SendTransactionWithPassphraseResponse] =
-    IO(unlockWithPassphrase(request.tx.from, request.passphrase)).flatMap {
-      case Right(wallet) => send(request.tx, wallet).map(_.map(SendTransactionWithPassphraseResponse.apply))
-      case Left(err)     => IO.pure(Left(err))
-    }
+    // spec 023 S5b-4: the fence answers first, before the passphrase is tried (conduit W3)
+    ethTxService.fencedRefusal("personal_sendTransaction") match
+      case Some(refused) => IO.pure(Left(refused))
+      case None =>
+        IO(unlockWithPassphrase(request.tx.from, request.passphrase)).flatMap {
+          case Right(wallet) => send(request.tx, wallet).map(_.map(SendTransactionWithPassphraseResponse.apply))
+          case Left(err)     => IO.pure(Left(err))
+        }
 
   def sendTransaction(request: SendTransactionRequest): ServiceResponse[SendTransactionResponse] =
-    IO(request.tx.from.flatMap(unlockedWallets.get)).flatMap {
-      case Some(wallet) => send(request.tx, wallet).map(_.map(SendTransactionResponse.apply))
-      case None         => IO.pure(Left(AccountLocked))
-    }
+    ethTxService.fencedRefusal("eth_sendTransaction") match
+      case Some(refused) => IO.pure(Left(refused))
+      case None =>
+        IO(request.tx.from.flatMap(unlockedWallets.get)).flatMap {
+          case Some(wallet) => send(request.tx, wallet).map(_.map(SendTransactionResponse.apply))
+          case None         => IO.pure(Left(AccountLocked))
+        }
 
   /** eth_signTransaction / personal_signTransaction: go-ethereum `TransactionAPI.SignTransaction`
     * (internal/ethapi/api.go:1890-1935). `gas`, the fee fields and `nonce` must be given; the rest is defaulted as for

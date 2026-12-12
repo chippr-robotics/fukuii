@@ -594,8 +594,9 @@ class AdminService(
             .left
             .map { failure =>
               failure.fault match
-                // the fence came up while it ran: it stopped at a block boundary, and says how far it got
-                case _ if fence.isFenced =>
+                // the fence stopped it at a block boundary, and it says how far it got; any other failure is said as
+                // it is, fenced or not (forge N3)
+                case _ if failure.fenced =>
                   JsonRpcError.IngestFenced.copy(data = Some(org.json4s.JString(failure.describe)))
                 // another thread's adoption holds the head: nothing of the block was written, ask again (B-462)
                 case Some(_: com.chipprbots.ethereum.db.storage.pathstate.StateBusy) =>

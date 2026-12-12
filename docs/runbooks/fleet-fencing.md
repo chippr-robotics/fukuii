@@ -57,6 +57,9 @@ Then either retry `fence` (it re-runs every step, and writes the marker once the
 marker is written, a crash or a restart comes back **unfenced**: fence it again before repointing anything. Read the
 marker's state from the log (`[FENCE] Fenced in <n> ms: ... fleet.fenced written`) or from `fenced` in `/health` after a restart.
 
+Step 5 is not cut by the bound: the write of the in-memory state cache (`pruning.mode = inmemory`) runs to its end
+once it has begun, so a `504` at step 5 can come later than the bound by the length of that write.
+
 A `fence` while an operation that cannot be paused is running (a checkpoint import, the combined recovery scan, the
 Path-scheme publish) is meant to answer `409 busy` naming it. That detection is a follow-up: today such a fence waits
 at step 4 and answers `504 timeout` at its bound, fenced in memory as above. Retry once the operation has ended.
@@ -71,9 +74,21 @@ at step 4 and answers `504 timeout` at its bound, fenced in memory as above. Ret
 | Answers `engine_exchangeCapabilities` and `engine_getClientVersionV1` while the listener is up (step 1 to 2) | Mine, serve stratum jobs or `eth_getWork` templates |
 | Exports its figures on the metrics port (`app_fleet_fenced` = 1) | Run a state recovery or export records |
 
-`ready` is false while fenced, so a load balancer that follows `/ready` takes the node out of rotation. `eth_syncing`
-answers as for a paused sync. Transactions gossiped by peers are not refused by the fence: the gate is on RPC submissions only, and
-a fenced node does not mine them.
+`ready` is false while fenced, and `/health` says `"fenced": true`, so a load balancer that follows `/ready` takes the
+node out of rotation. `eth_syncing` answers in the paused sync's shape (B-435): `highestBlock` 0 and `currentBlock` the
+head, which a client may read as synced; read `/health`, not `eth_syncing`, to tell a fenced node. Transactions
+gossiped by peers are not refused by the fence: the gate is on RPC submissions only, and a fenced node does not mine
+them.
+
+What the fence does not stop, and why it is acceptable:
+
+- a payload build that `engine_getPayload` left running when the Engine API closed may still write state nodes, which
+  are content-addressed: it writes no block and moves no head;
+- a `test_importRawBlock` or `test_mineBlocks` that began before step 1 (test namespaces only, never on a production
+  node) runs its block to the end; one that begins after step 1 is refused with `-32021`. `testing_commitBlockV1` and
+  `test_rewindToBlock` look at the fence again under the chain-insert lock, so none of them writes after step 5;
+- with `pruning.mode = inmemory`, step 5 persists the state cache, the nodes the pruning would still have dropped within
+  `pruning.history` included. Once on disk they are not pruned again: a small cost on disk at each fence.
 
 ## Restart while fenced
 
@@ -89,7 +104,21 @@ On such a start:
 - the chain-file import of `fukuii.import-chain-file` does not run;
 - the sync controller is not started, and the Engine API is initialised but not bound;
 - the state recovery refuses requests;
-- the miner and the stratum JobManager are not started; they start at the first unfence.
+- the miner and the stratum JobManager are not started; they start at the first unfence (a start that fails there is
+  tried again by the next unfence, from the part that failed: the JobManager is spawned once);
+- the crash repairs still run before anything else (the start-up repairs of the state, the best block and the stored
+  bodies, the genesis and the datadir records): they finish what a killed process left half done, work on the datadir
+  only and fetch nothing from the network (a body refetch the stored-body repair arms is made by the sync, after the
+  unfence), and skipping them would leave a fenced datadir inconsistent. An exporter's
+  hook (spec 025) must check its export position against the chain at its `onUnfence`, as a repair may have moved the
+  head below it;
+- the Engine API port (8551) is not bound, so a port already taken or a bad TLS certificate on it is not found at the
+  start: it is found at the first unfence, which answers `500 hook_failed` with the marker written back. A TCP liveness
+  probe on 8551 sees the port closed and restart-loops a node that started fenced: probe the admin listener's
+  `/health` instead.
+
+A fence asked while the node starts (the admin listener is up before the miner and stratum start) leaves the miner and
+stratum to the first unfence, as a fenced start does.
 
 ## Unfencing
 
@@ -112,9 +141,15 @@ invalid_transition` otherwise). In order:
 8. each fenceable hook's unfence (the exporter resumes from its position);
 9. the state becomes `running`, last.
 
-A step that fails answers `500 hook_failed` or `504 timeout` and leaves the node fenced. Retry `unfence`: it goes on
-from the step that failed. If the failure came after step 2, the marker is gone, so a restart in between comes back
-unfenced.
+A step that fails answers `500 hook_failed`, and an unfence that does not finish within its bound `504 timeout`. The
+node stays fenced, and is fenced in fact: an unfence that got past step 1 is rolled back, in the fence's order, each
+part only where the unfence reached the step that opened it: the gates up again and the miner and stratum stopped, the
+Engine API listener closed, the state recovery refusing requests, the sync paused and the state recovery drained, the
+hooks that unfenced fenced again, and `fleet.fenced` written back last, with the time of the original fence. The
+roll-back has its own bound of 10 s past the unfence's, so a `504` can come that much later. A part of it that fails is
+logged at ERROR, naming what it left open, and the marker is written back whatever failed before it; if the marker
+cannot be written either, the log says that a restart now comes up unfenced: fence again. Then retry `unfence`: it
+starts over from step 1.
 
 ## Drain, stop and SIGTERM of a fenced node
 
@@ -128,6 +163,9 @@ unfenced.
   longer, `drain` (or `stop` with `timeoutSeconds`) before the signal.
 - `fence` itself is not bounded by `shutdown-timeout`: it is bounded by `drain-timeout` or `timeoutSeconds` (up to
   3600 s). The admin listener keeps a connection open for up to 3720 s while it waits for the answer.
+- That idle timeout is the listener's, for every connection: Pekko has none per request. Up to 64 clients that open a
+  connection and send nothing hold it for an hour, and `/health` and `/ready` are refused while they do. A trade-off
+  taken on a listener that binds loopback by default; keep the port off any network you do not control.
 
 ## Two ingest nodes: fukuii cannot tell
 

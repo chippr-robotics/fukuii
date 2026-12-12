@@ -240,7 +240,11 @@ class AdminHttpServer(
     } ~ (post & path("lifecycle" / "unfence")) {
       signalBody { bound =>
         val timeout = bound.getOrElse(config.drainTimeout)
-        withRequestTimeout(timeout + LifecycleController.StepMargin + AdminHttpServer.SignalAnswerMargin) {
+        // past the unfence's bound, its roll-back's (S5b-4 review)
+        withRequestTimeout(
+          timeout + LifecycleController.StepMargin + LifecycleController.RollbackBound +
+            AdminHttpServer.SignalAnswerMargin
+        ) {
           synchronous(lifecycle.unfence(timeout))
         }
       }
@@ -292,22 +296,38 @@ object AdminHttpServer:
   val JsonUtf8: ContentType.NonBinary =
     MediaType.customWithOpenCharset("application", "json").withCharset(HttpCharsets.`UTF-8`)
 
+  /** The largest `timeoutSeconds` taken: an hour, far past any orchestrator's grace period. A constant, and defined
+    * before [[SystemConfig]], which reads it: an object's vals are set in the order they are written, and one read
+    * before its own line is 0 (S5b-4 review, conduit C1: the idle timeout came out at 120 s).
+    */
+  final val MaxTimeoutSeconds = 3600L
+
+  /** What a synchronous signal's request is given past its own bound and the unfence's roll-back before Pekko answers
+    * it for it.
+    */
+  val SignalAnswerMargin: FiniteDuration = 10.seconds
+
+  /** The admin listener's idle timeout, in seconds: past the longest synchronous signal and its margins. */
+  final val IdleTimeoutSeconds: 3720L = MaxTimeoutSeconds + 120L
+
   /** The admin ActorSystem's own settings, over the node's: a small dispatcher and daemon threads (a start refused
     * after it was built must not keep the JVM up), and bounds on what an unauthenticated client can hold open.
     *
     * The idle timeout is past the longest synchronous signal (`fence`, `unfence`: up to [[MaxTimeoutSeconds]] and their
     * margin), since a connection that waits for its answer moves no bytes and would be closed under it (S5b-4). The
     * request timeout stays short for every other path; `fence` and `unfence` set their own.
+    *
+    * Pekko has no idle timeout per request, so the raise is for every connection: up to `max-connections` (64) clients
+    * that open a connection and send nothing hold it for an hour, and `/health` and `/ready` are refused while they do.
+    * A trade-off taken on a listener that binds loopback by default (S5b-4 review, conduit W1); a second listener for
+    * the synchronous signals is not worth it.
     */
   val SystemConfig: Config = ConfigFactory.parseString(
     s"""pekko.daemonic = on
       |pekko.actor.default-dispatcher.fork-join-executor { parallelism-min = 2, parallelism-max = 2 }
-      |pekko.http.server { max-connections = 64, request-timeout = 10 s, idle-timeout = ${MaxTimeoutSeconds + 120} s }
+      |pekko.http.server { max-connections = 64, request-timeout = 10 s, idle-timeout = $IdleTimeoutSeconds s }
       |""".stripMargin
   )
-
-  /** What a synchronous signal's request is given past its own bound before Pekko answers it for it. */
-  val SignalAnswerMargin: FiniteDuration = 10.seconds
 
   /** What requests in flight are given on `stop`. */
   val StopDeadline: FiniteDuration = 2.seconds
@@ -317,9 +337,6 @@ object AdminHttpServer:
 
   /** How long a lifecycle signal waits for its (tiny) body to arrive. */
   val BodyTimeout: FiniteDuration = 2.seconds
-
-  /** The largest `timeoutSeconds` taken: an hour, far past any orchestrator's grace period. */
-  val MaxTimeoutSeconds: Long = 3600L
 
   /** The drain bound in a signal's body: none for an empty body, or a JSON object with no `timeoutSeconds` (or a `null`
     * one); an integer from 1 to [[MaxTimeoutSeconds]] otherwise. Unknown fields are ignored; anything else is the

@@ -62,10 +62,13 @@ trait FenceSteps:
     */
   def insertBarrier(deadline: FiniteDuration): IO[Unit]
 
-  /** Step 7: `fleet.fenced` written in one synced write. Also the unfence's undo of its own first step when the Engine
-    * API cannot be bound again.
-    */
+  /** Step 7: `fleet.fenced` written in one synced write. */
   def writeMarker: IO[Unit]
+
+  /** The unfence's roll-back: `fleet.fenced` written back after the unfence removed it, with the time the fence was
+    * taken where it is known (the one [[clearMarker]] removed), else as [[writeMarker]].
+    */
+  def rewriteMarker: IO[Unit] = writeMarker
 
   /** The unfence's first step: `fleet.fenced` removed in one synced write. */
   def clearMarker: IO[Unit]
@@ -78,7 +81,7 @@ trait FenceSteps:
   /** The unfence: the Engine API's payload-build state cleared, then the fence signal lowered. */
   def liftGates: IO[Unit]
 
-  /** The unfence: the state recovery takes requests again. */
+  /** The unfence: the state recovery takes requests again, where it refuses them. */
   def reopenRecoveries: IO[Unit]
 
   /** The unfence: `SyncProtocol.Resume` (a `Start` on a node that started fenced), its `Resumed` awaited within

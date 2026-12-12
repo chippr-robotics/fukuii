@@ -473,6 +473,58 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
     lifecycle.accepting shouldBe false
   }
 
+  "the admin ActorSystem's settings" should "keep a connection open past the longest synchronous signal" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    // conduit C1: SystemConfig read MaxTimeoutSeconds before it was set, and the idle timeout came out at 120 s
+    val idle = AdminHttpServer.SystemConfig.getDuration("pekko.http.server.idle-timeout").getSeconds
+    idle shouldBe AdminHttpServer.IdleTimeoutSeconds
+    val longest = (AdminHttpServer.MaxTimeoutSeconds.seconds + LifecycleController.StepMargin +
+      LifecycleController.RollbackBound + AdminHttpServer.SignalAnswerMargin).toSeconds
+    idle should be > longest
+  }
+
+  // a bound listener on an ActorSystem built as the node builds the admin one, `idleOverride` replacing its idle
+  // timeout; a fence that takes `fenceTakes`, asked over a socket: the answer's status, or the failure
+  private def fenceOverASocket(idleOverride: Option[String], fenceTakes: FiniteDuration): scala.util.Try[Int] =
+    val base = AdminHttpServer.SystemConfig.withFallback(com.typesafe.config.ConfigFactory.load())
+    val settings = idleOverride.fold(base)(idle =>
+      com.typesafe.config.ConfigFactory.parseString(s"pekko.http.server.idle-timeout = $idle").withFallback(base)
+    )
+    val adminSystem = org.apache.pekko.actor.ActorSystem("admin-idle-test", settings)
+    try
+      val steps = new Steps:
+        override def pauseSync(deadline: FiniteDuration): IO[Unit] = IO.sleep(fenceTakes)
+      val lifecycle = new LifecycleController(Role.Ingest, steps = () => steps)
+      val s = new AdminHttpServer(config, IO.pure(snapshot(ready = true)), lifecycle, _ => ())(using adminSystem)
+      val port = Await.result(s.run(), 10.seconds).localAddress.getPort
+      try
+        scala.util.Try(
+          java.net.http.HttpClient
+            .newHttpClient()
+            .send(
+              java.net.http.HttpRequest
+                .newBuilder(java.net.URI.create(s"http://127.0.0.1:$port/lifecycle/fence"))
+                .POST(java.net.http.HttpRequest.BodyPublishers.noBody())
+                .build(),
+              java.net.http.HttpResponse.BodyHandlers.ofString()
+            )
+            .statusCode()
+        )
+      finally Await.result(s.stop(), 10.seconds)
+    finally Await.result(adminSystem.terminate(), 10.seconds): Unit
+
+  "a synchronous signal over a socket" should "be answered when it takes longer than an idle period" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    // the control: with a 1 s idle timeout, a fence that takes 2 s loses its connection before its answer
+    fenceOverASocket(Some("1 s"), 2.seconds).isFailure shouldBe true
+    // the listener's own settings keep it open, and the fence is answered
+    fenceOverASocket(None, 2.seconds) shouldBe scala.util.Success(200)
+  }
+
   "run" should "bind the listener, answer over a socket, and stop" taggedAs (UnitTest, RPCTest) in {
     val s = server(snapshot(ready = true))
     val binding = Await.result(s.run(), 10.seconds)

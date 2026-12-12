@@ -89,7 +89,11 @@ The operator retries `fence` (idempotent from `Fenced`, it re-runs the steps not
 mid-fence restarts unfenced (no marker), so Orbita re-fences before repointing the CL.
 
 Returns `200` with the health body. Idempotent from `Fenced` (`200`). After a restart the process comes up in
-`Fenced` (marker present): no sync, no Engine API listener, no export, admin surface up.
+`Fenced` (marker present): no sync, no Engine API listener, no export, no chain-file import, admin surface up. The
+start-up crash repairs (`RepairsAtStart`, `LoadGenesisData`, `RecordDatadirChain`, `RepairStoredBodies`,
+`DeriveHistoryRange`) still run on a fenced start (S5b-4 review, vault W4): they finish what a killed process left, on
+the datadir only, and fetch nothing from the network; skipping them would leave the datadir inconsistent. A fenceable
+hook's `onUnfence` (025's exporter) must therefore check its saved position against the chain before it resumes.
 
 ### `POST /lifecycle/unfence`
 
@@ -100,8 +104,12 @@ payload-build state cleared and the gates lifted; state recovery reopened; `Sync
 that started fenced); mining and the stratum JobManager restored (on a process that started fenced, started for the
 first time); fenceable hooks' `onUnfence` (025's exporter resumes from its position); state → `Running`, last.
 Returns `200` with the health body. From any other state, and after a drain of the fenced node: `409
-invalid_transition`. A step that fails answers `500 hook_failed` or `504 timeout` and leaves the node `Fenced`; a retry
-goes on from the step that failed (S5b-4).
+invalid_transition`. A step that fails answers `500 hook_failed` or `504 timeout` and leaves the node `Fenced`, and
+fenced in fact (S5b-4 review, vault W2/W3, forge N1): an unfence that got past the marker's removal is rolled back in
+the fence's order, each part only where the unfence reached the step that opened it (gates up and mining quiesced,
+Engine API closed, state recovery refusing, sync paused, state recovery drained, hooks' `onFence`), and the marker is
+written back last, with the original `fencedAt`, whatever failed before it; the roll-back is bounded by 10 s past the
+unfence's own bound, the timeout's path included. A retry starts over.
 
 Orbita decides when to unfence (DC-3/DC-4); fukuii only guarantees that nothing is imported or exported between
 `fence` and `unfence`, across restarts.

@@ -206,3 +206,10 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
       StartPlan.steps(RoleProfile.of(role), engineApiBindsLast = false, fenced = false) shouldBe plan(role)
     }
   }
+
+  "a fence taken while the node starts" should "turn the miner's and stratum's starts into their deferred forms (forge W1)" taggedAs UnitTest in {
+    StdNode.deferredWhileFenced(StartStep.StartMining) shouldBe StartStep.DeferMining
+    StdNode.deferredWhileFenced(StartStep.StartStratumJobs) shouldBe StartStep.DeferStratumJobs
+    // every other step is left as it is
+    StdNode.deferredWhileFenced(StartStep.StartSyncController) shouldBe StartStep.StartSyncController
+  }
