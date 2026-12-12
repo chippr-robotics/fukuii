@@ -106,8 +106,9 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     and the charging table in research.md, "Per-peer frame validation debt as built (B-871)". Tests: `FrameDebtSpec`,
     `FramePoolPeerDebtSpec` (256 txs of 32 replayed claims without the sender's: refused on the actor, none verified;
     256 whose last claim fails, at 45 ms each (before B-870): 23 verified, 233 withheld, recovered after decay). Left:
-    the re-review, the owner's numbers, a per-peer charge or rate limit for the cheap refusals, and peers'
-    code-running prefixes (B-858), still refused
+    the re-review, a per-peer charge or rate limit for the cheap refusals, and peers' code-running prefixes (B-858,
+    decided 2026-12-12 as the next change after P7; refused until it lands). The numbers are accepted by the owner for
+    now (2026-12-12)
   - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
     `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
     Tests: one vector per rule. Review: watchword, beacon
@@ -117,7 +118,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     the prefix) on a scratch world over the head (`scratchStateAt`), with a `vm.ValidationPrefixTracer` on the VM;
     `FramePoolAdmission.simulationRejection` / `runsCode`; `Rejection.FrameTrace` and `FramePrefixInvalid`. Taken from
     local submission and from a reorganisation; a PEER's code-running prefix is refused unsimulated
-    (`FrameNotYet(…, "B-858")`) until the per-peer validation debt exists. Dependency set recorded per pooled tx and
+    (`FrameNotYet(…, "B-858")`) until B-858 lands (the debt exists since B-871). Dependency set recorded per pooled tx and
     compared at each head (`FramePrefixSimulator.Dependencies.unchangedIn`), re-simulating only on a change (always
     for an EIP-8151 ECRECOVER). Tests: `FramePrefixSimulatorSpec` (one vector per rule), `FramePoolSimulationSpec`
     (local, peer, reorg, eviction at a head); corpus v0.1.0 146 built / 9,381 refused (was 113 / 9,414), 0 wrong.
@@ -163,9 +164,16 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     each call opcode, a relay contract, a rejected signer, a failed recovery, the class either way, a pay frame,
     `tx.sender` excluded), `FramePoolSignerSpec` (the cap; release when mined, evicted, replaced, expired; a
     reorganisation; the two shares; displacement; per paymaster; the simulation count pinned at heads; Sepolia
-    unchanged). Left: the review; the canonical paymaster's explicit signer (EIP-8151 "Canonical Paymaster Signer",
-    with P9); a peer's ECRECOVER prefix, refused until B-858 lands (the limit is in `framePoolAdmits`, which the peer
-    path reaches: B-858 must record the evaluator's dependency set before `admit`)
+    unchanged). After beacon's and the coordinator's review (2026-12-12): a dependency set is kept only once its
+    transaction is pooled (a refused local submission or reinjection leaves none; the removal listener drops it; a
+    sweep at every head, none pooled included); on equal rank at a head the transaction that held its uses before it
+    keeps them; tests for a prefix frame aimed at `0x01`, a head's overflow end to end, an all-or-nothing admission,
+    signer and capacity victims in one admission, a set admitted at an older RPC head, a relayed pay-frame recovery,
+    recoveries in a deploy frame, short and long ECRECOVER inputs, and the vouch path; fixed test keys. Left: the
+    re-review; the canonical paymaster's explicit signer (EIP-8151 "Canonical Paymaster Signer", with P9); a peer's
+    ECRECOVER prefix, refused until B-858 lands (the limit is in `framePoolAdmits`, which the peer path reaches: B-858
+    must record the evaluator's dependency set before `admit`, and is where the head's re-simulation cost, up to 40
+    prefixes per changed address, is moved off the actor or bounded)
   - [ ] P8 Blob-carrying frame txs: sidecar checks (B-754), the wrapper on the wire, T008. Tests: the type-3 KZG paths
     reused; a build where the blob base fee makes the tx unpayable. Review: herald, beacon
   - [ ] P9 Canonical paymaster exception, only if the EIP keeps it and a client implements it. Review: watchword,

@@ -6,7 +6,9 @@ import org.bouncycastle.util.encoders.Hex
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.crypto.keyPairFromPrvKey
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.FramePrefixSimulator.Failure
 import com.chipprbots.ethereum.ledger.FramePrefixSimulator.PrefixBounds
@@ -15,6 +17,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.FrameTestTxs
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.EvmConfig
+import com.chipprbots.ethereum.vm.PrecompiledContracts
 import com.chipprbots.ethereum.vm.ProgramErrorText
 import com.chipprbots.ethereum.vm.SelfDelegateOpCode
 import com.chipprbots.ethereum.vm.ValidationPrefixTracer
@@ -303,7 +306,10 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
 
   // --- EIP-8151 signer dependencies (slice P7) ----------------------------------------------------------------------
 
-  private val signerKey = com.chipprbots.ethereum.crypto.generateKeyPair(new java.security.SecureRandom())
+  /** A fixed key: the private key is the Keccak-256 of `label`, so every run signs the same bytes. */
+  private def keyOf(label: String) = keyPairFromPrvKey(kec256(label.getBytes))
+
+  private val signerKey = keyOf("fukuii P7 simulator signer")
   private val Signer = Address(signerKey)
   private val Relay = Address(Hex.decode("0000000000000000000000000000000000000e1a"))
   private val OtherDigest = ByteString(kec256("some other message".getBytes))
@@ -406,6 +412,33 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     rdeps.unchangedIn(withCode(wr, Signer, code("ef0100" + hex(Helper)))) shouldBe false
   }
 
+  it should "read the digest as the precompile reads its input: zero-padded when short, cut at 128 bytes" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val sigHash = FrameTransaction.signatureHash(fromWallet())
+    // A fixed key whose signature over this signature hash has an `s` ending in a zero byte: 127 input bytes (the last
+    // byte of `s` left out, and zero-padded back by the precompile) still recover it. The search is deterministic
+    // (RFC 6979 signing, fixed labels); about one key in 256 qualifies.
+    val key = (1 to 4096).iterator
+      .map(i => keyOf(s"fukuii P7 short input $i"))
+      .find(k => ECDSASignature.sign(sigHash.toArray, k).s % 256 == 0)
+      .getOrElse(fail("no key in 4096 signs this hash with an s ending in a zero byte"))
+    def run(argsSize: Int) =
+      simulate(FrameTestTxs.ecRecoverCode(sigHash, key, argsSize = argsSize) + Approve).map(_.signerReads)
+    val overSigHash = Right(Set(FramePrefixSimulator.SignerRead(Address(key), 1, overSigHash = true)))
+    // shorter than 128 bytes: the digest is the input's first 32 bytes, as for a full input
+    run(127) shouldBe overSigHash
+    // longer than 128 bytes: the precompile reads the first 128, and so does the record
+    run(160) shouldBe overSigHash
+    // shorter than 128 bytes with `v` cut: recovery fails, nothing is read, nothing recorded
+    run(63) shouldBe Right(Set.empty)
+    // shorter than 32 bytes: `v`, `r` and `s` are zero, so no input this short recovers an address, over the signature
+    // hash or any other digest; the digest split never sees one
+    run(31) shouldBe Right(Set.empty)
+    run(0) shouldBe Right(Set.empty)
+  }
+
   // --- a deploy frame (slice P6): "[deploy, self_verify]" ---------------------------------------------------------
 
   private val Factory = Address(Hex.decode("000000000000000000000000000000000000fac7"))
@@ -426,7 +459,12 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
   /** `[proof by the signer, deploy to factory, self_verify, call]` from `sender`, run against a world where the factory
     * holds `factory` (and the sender `senderCode`, none by default).
     */
-  private def deploying(sender: Address, factory: ByteString, factoryAt: Address = Factory) =
+  private def deploying(
+      sender: Address,
+      factory: ByteString,
+      factoryAt: Address = Factory,
+      extra: InMemoryWorldStateProxy => InMemoryWorldStateProxy = identity
+  ) =
     val tx = FrameTestTxs.signed(
       senderKeyPair,
       chainId,
@@ -437,7 +475,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
       ),
       sender = Some(sender)
     )
-    val w0 = withCode(world(Approve), Factory, factory)
+    val w0 = extra(withCode(world(Approve), Factory, factory))
     // the sender pays: a counterfactual address is funded before its deployment
     val w = if w0.getAccount(sender).isDefined then w0 else w0.saveAccount(sender, Account(balance = UInt256(Initial)))
     FramePrefixSimulator.simulate(tx, PrefixBounds(2, None, sender, Some(1)), head, w)
@@ -518,7 +556,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
   /** `[proof by the signer, only_verify, pay to payer, call]` from the key-holding sender (default code), with the
     * paymaster holding `paymasterCode`.
     */
-  private val sponsorKey = com.chipprbots.ethereum.crypto.generateKeyPair(new java.security.SecureRandom())
+  private val sponsorKey = keyPairFromPrvKey(kec256("fukuii P6 simulator sponsor".getBytes))
   private val Sponsor = Address(sponsorKey)
 
   private def sponsored(paymasterCode: String, payer: Address = Paymaster, keys: Seq[Int] = Seq(0)) =
@@ -573,6 +611,83 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
       Right(Set(FramePrefixSimulator.SignerRead(Signer, 2, overSigHash = true)))
     // recovering tx.sender adds no signer dependency ("its code is already a dependency of the transaction")
     run(FrameTestTxs.ecRecoverCode(sigHash, senderKeyPair) + ApprovePayment).map(_.signers) shouldBe Right(Map.empty)
+  }
+
+  // --- ECRECOVER reached from a deploy frame, a vouch, a prefix frame aimed at 0x01 (slice P7) ----------------------
+
+  /** Factory code that runs `pre`, then copies `init` (appended to the code) to memory and CREATE2s it with value 0 and
+    * salt 0, so that init code of any length can be deployed ([[factoryCode]] pushes it, 32 bytes at most).
+    */
+  private def factoryRunning(pre: String, init: ByteString): ByteString =
+    val n = init.length
+    // the 17 bytes after `pre`: CODECOPY(0, off, n), then CREATE2(0, 0, n, 0), its result popped, STOP
+    val off = pre.length / 2 + 17
+    code(pre + f"61$n%04x" + f"61$off%04x" + "5f39" + "5f" + f"61$n%04x" + "5f5f" + "f550" + "00") ++ init
+
+  "a deploy frame that calls ECRECOVER" should "record each signer in the deploy frame, from the factory and the init code" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    import FramePrefixSimulator.CodeClass.Permitted
+    val second = keyOf("fukuii P7 simulator second signer")
+    // the init code, run at the account being created (the sender), recovers the signer; the factory a second key
+    val init = initCode(prelude = recovers(OtherDigest))
+    val sender = create2Target(init)
+    val deps = deploying(sender, factoryRunning(FrameTestTxs.ecRecoverCode(OtherDigest, second), init))
+    deps.map(_.signerReads) shouldBe Right(
+      Set(
+        FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = false),
+        FramePrefixSimulator.SignerRead(Address(second), 1, overSigHash = false)
+      )
+    )
+    deps.map(_.signers) shouldBe Right(Map(Signer -> Permitted, Address(second) -> Permitted))
+    // the sender, whose code the deploy installs, is tracked as the sender (all fields), never as a signer
+    deps.map(_.signers.contains(sender)) shouldBe Right(false)
+    deps.map(_.accounts(sender)._1) shouldBe Right(FramePrefixSimulator.Fields.All)
+  }
+
+  "a vouch" should "let ECRECOVER return a signer whose code the check rejects, recorded with the rejected class" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    import FramePrefixSimulator.CodeClass.Rejected
+    // EIP-8151: the signer's own code writes a non-zero value at its vouch slot for this input, in transient storage,
+    // in the same frame as the recovery. Only the deploy frame of a prefix is not static, so that is where it can run.
+    val sig = ECDSASignature.sign(OtherDigest.toArray, signerKey)
+    val input = OtherDigest ++ UInt256(BigInt(sig.v.toInt)).bytes ++ UInt256(sig.r).bytes ++ UInt256(sig.s).bytes
+    val slot = kec256(PrecompiledContracts.EllipticCurveRecovery.VouchPrefix ++ input)
+    // TSTORE(slot, 1), STOP
+    val vouching = "6001" + "7f" + Hex.toHexString(slot.toArray) + "5d" + "00"
+    // the factory CALLs the signer (which vouches), recovers it, and reverts unless ECRECOVER returned a word:
+    // RETURNDATASIZE PUSH1 32 EQ PUSH2 <dest> JUMPI PUSH0 PUSH0 REVERT JUMPDEST
+    val recovering = s"5f5f5f5f5f73${hex(Signer)}5af150" + recovers(OtherDigest)
+    val dest = recovering.length / 2 + 11
+    val pre = recovering + f"3d60201461$dest%04x575f5ffd5b"
+    val init = initCode()
+    def run(signerCode: String) =
+      deploying(create2Target(init), factoryRunning(pre, init), extra = w => withCode(w, Signer, code(signerCode)))
+    val deps = run(vouching)
+    // the prefix passed, so the call returned the signer's address: the output was not empty
+    deps.map(_.signers) shouldBe Right(Map(Signer -> Rejected))
+    deps.map(_.signerReads) shouldBe Right(Set(FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = false)))
+    // the same signer without the vouch: the code check rejects, ECRECOVER returns nothing, and the factory reverts;
+    // no code is installed at the sender, whose `self_verify` (frame 2) then has no code to approve with and no claim
+    run("00") shouldBe Left(Failure.Invalid("VERIFY frame 2 failed"))
+  }
+
+  "a prefix frame whose own target is ECRECOVER" should "fail the prefix: it cannot approve or install code" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // EIP-8151 is active here: such a frame runs the precompile at depth 0 with no sub-call for the tracer to see, so
+    // `always` would keep it re-simulated at every head; the prefix never passes, so it is never pooled
+    // a pay frame aimed at 0x01: the precompile runs no APPROVE
+    sponsored("00", payer = Address(1)) match
+      case Left(_: Failure.Invalid) => succeed
+      case other                    => fail(s"a pay frame at 0x01 should make the prefix invalid, got $other")
+    // a deploy frame aimed at 0x01: the precompile installs no code at the sender
+    deploying(senderAddress, code("00"), factoryAt = Address(1)) shouldBe
+      Left(Failure.Trace("deploy installed no sender code"))
   }
 
   "the simulation" should "change nothing in the world it ran on" taggedAs (UnitTest, ConsensusTest) in {

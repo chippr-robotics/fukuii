@@ -10,5 +10,5 @@
   pooled. At a new head each payer keeps its highest-ranked transactions its balance covers; a full frame capacity
   (1,024 slots of 32 KiB) evicts the nearest expiry, then the lowest tip; and a transaction three consecutive payload
   builds find unpaid, on three parents, is evicted (a payload that includes it starts the count again). A peer's
-  paymaster or deploy prefix is refused, without dropping the peer, until per-peer validation debt exists (spec 033
-  T007 P6; B-858).
+  paymaster or deploy prefix is refused, without dropping the peer, until peers' code-running prefixes are opened
+  (spec 033 T007 P6; B-858).

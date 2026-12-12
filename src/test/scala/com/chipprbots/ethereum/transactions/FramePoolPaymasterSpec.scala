@@ -411,7 +411,7 @@ class FramePoolPaymasterSpec
 
   // --- peers ----------------------------------------------------------------------------------------------------------
 
-  "a peer's paymaster or deploy prefix" should "be refused unsimulated until the per-peer validation debt exists" taggedAs UnitTest in {
+  "a peer's paymaster or deploy prefix" should "be refused unsimulated until B-858 lands" taggedAs UnitTest in {
     val (a, d) = (newKey(), newKey())
     val pool = new Pool(paymasters() + (Address(a) -> eoa()) + (Address(d) -> eoa(Rich)))
     pool.fromPeer(sponsored(a, Paymaster))

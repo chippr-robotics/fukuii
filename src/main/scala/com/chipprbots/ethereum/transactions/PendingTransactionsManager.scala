@@ -200,6 +200,14 @@ object PendingTransactionsManager:
     */
   case class PoolSize(size: Int, blobs: Int, capacity: Int)
 
+  /** The hashes the pool keeps frame bookkeeping for (spec 033 T007 P7): those with a prefix dependency set, and those
+    * with EIP-8151 signer uses. Read by the pool's specs, to show that no entry outlives its transaction or is left by
+    * one that was refused.
+    */
+  private[transactions] case class GetFrameBookkeepingReq(replyTo: ActorRef[FrameBookkeeping]) extends Command
+
+  private[transactions] case class FrameBookkeeping(dependencies: Set[ByteString], signerUses: Set[ByteString])
+
   // Legacy Classic case object — NOT a Command — used only by the Classic bridge actor in NodeBuilder
   // which translates it to GetPendingTransactionsReq for out-of-scope callers.
   case object GetPendingTransactions
@@ -459,6 +467,7 @@ object PendingTransactionsManager:
               authoritiesByTx -= notification.getKey
               framePayerUses -= notification.getKey
               frameSignerUses -= notification.getKey
+              frameDependencies -= notification.getKey
               unpaidBuilds -= notification.getKey
       )
       .build()
@@ -522,7 +531,18 @@ object PendingTransactionsManager:
         case None       => Set.empty
         case Some(deps) => FramePoolAdmission.classify(ft).fold(_ => Set.empty, FrameSignerLimit.uses(deps, _))
 
-    /** Forget the dependency set of `hash`: its prefix is decided by direct evaluation now, and runs no code. */
+    /** Forget the dependency sets that [[frameSimulationRejection]] wrote for frame transactions of `txs` that were
+      * then refused, by any later rule of the same admission, and are not pooled: a refusal leaves nothing behind.
+      */
+    def forgetUnpooled(txs: Set[SignedTransactionWithSender]): Unit =
+      val pool = pendingTransactions.asMap()
+      txs.iterator
+        .filter(t => t.tx.tx.isInstanceOf[FrameTransaction] && !pool.containsKey(t.tx.hash.value))
+        .foreach(t => forgetDependencies(t.tx.hash.value))
+
+    /** Forget the dependency set of `hash`: its prefix is decided by direct evaluation now, and runs no code; or the
+      * transaction was refused, or has left the pool.
+      */
     def forgetDependencies(hash: ByteString): Unit =
       frameDependencies -= hash
       frameSignerUses -= hash
@@ -1104,10 +1124,11 @@ object PendingTransactionsManager:
 
     /** EIP-8141 "Acceptance Algorithm" step 6 for a frame transaction whose prefix runs code (spec 033 T007 P5,
       * [[FramePoolAdmission.simulationRejection]]), at `head`, recording its dependency set. A peer's is refused
-      * unsimulated: the pool does not run EVM code for a peer's transaction (B-858). The per-peer debt that was waited
-      * for exists since B-871 ([[FrameEvaluation]]); opening the simulation to peers is the owner's decision, and would
-      * run it in the evaluation job, off this actor, charged as a claim verification is. A transaction a reorganisation
-      * took back was in a block, and is simulated.
+      * unsimulated until B-858 lands. The owner decided (2026-12-12) to open it as the next change after slice P7: a
+      * peer's prefix is to be simulated in the evaluation job, off this actor, with the head re-checked when the job
+      * completes, on the per-peer debt of B-871 ([[FrameEvaluation]]). That job must record its dependency set in
+      * [[frameDependencies]] before `admit`, so that the EIP-8151 signer limit counts it (slice P7). A transaction a
+      * reorganisation took back was in a block, and is simulated.
       */
     def frameSimulationRejection(
         stx: SignedTransactionWithSender,
@@ -1340,6 +1361,10 @@ object PendingTransactionsManager:
           .map(_.stx)
           .collect { case stx if stx.tx.tx.isInstanceOf[FrameTransaction] => stx }
           .toSeq
+        // sets of transactions no longer pooled, swept at every head, a pool holding no frame tx included (the removal
+        // listener drops each as its transaction leaves; this catches what a path that never pooled it left)
+        frameDependencies = frameDependencies.filter((hash, _) => pool.containsKey(hash))
+        frameSignerUses = frameSignerUses.filter((hash, _) => pool.containsKey(hash))
         if frameTxs.nonEmpty then
           try
             ReadScope.run(blockchainReader.getBestBlock match
@@ -1348,7 +1373,6 @@ object PendingTransactionsManager:
                 val state = blockchainReader.stateAt(best.header)
                 def accountAt(address: Address): Option[Account] =
                   blockchainReader.accountIn(state, best.header, address)
-                frameDependencies = frameDependencies.filter((hash, _) => pool.containsKey(hash))
                 val invalid = frameTxs.flatMap { stx =>
                   val ft = stx.tx.tx.asInstanceOf[FrameTransaction]
                   val account = accountAt(ft.sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce))
@@ -1392,6 +1416,8 @@ object PendingTransactionsManager:
       */
     def signerOverflow(head: BlockHeader): Seq[(SignedTransactionWithSender, TxAdmission.Rejection)] =
       val pool = pendingTransactions.asMap()
+      // what each pooled transaction counted until this head: on equal rank it keeps its room
+      val before = frameSignerUses.map { case (hash, (_, uses)) => hash -> uses }
       frameSignerUses = pool
         .values()
         .asScala
@@ -1408,7 +1434,12 @@ object PendingTransactionsManager:
       if frameSignerUses.isEmpty then Nil
       else
         FrameSignerLimit
-          .overflow(signerPooled(), BaseFeeCalculator.calcBaseFee(head, blockchainConfig), txPoolConfig.frameSigners)
+          .overflow(
+            signerPooled(),
+            BaseFeeCalculator.calcBaseFee(head, blockchainConfig),
+            txPoolConfig.frameSigners,
+            before
+          )
           .flatMap { case (hash, why) => Option(pool.get(hash)).map(_.stx -> why) }
 
     /** EIP-8141 "Replacement and Eviction" at a new head (slice P6): each payer's pending frame transactions, taken in
@@ -1851,7 +1882,9 @@ object PendingTransactionsManager:
       // Validate against chain state (nonce, balance) before adding to pool
       val checked = validateAgainstState(newTxs, fromPeer, claimsVerified)
       val transactionsToAdd = checked.txs
-      if transactionsToAdd.isEmpty then Set.empty
+      if transactionsToAdd.isEmpty then
+        forgetUnpooled(newTxs)
+        Set.empty
       else
         val timestamp = clock()
         // The pool by sender, read at most once for the whole batch: only where the pool-state rules apply, and only
@@ -1881,6 +1914,7 @@ object PendingTransactionsManager:
             blobSidecars.get(hash).foreach(storeSidecar(hash, _))
         }
         val admitted = transactionsToAdd.filter(t => pool.containsKey(t.tx.hash.value))
+        forgetUnpooled(newTxs)
         updatePendingNonces(admitted)
         admitted.foreach(t => pendingTxTopic ! Topic.Publish(NewPendingTransaction(t)))
         val peers = connectedPeers.values.toSeq
@@ -2191,14 +2225,12 @@ object PendingTransactionsManager:
         case SubmitLocalTransaction(stx, sender, account, head, blobRawBytesOpt, replyTo, deps) =>
           refresh()
           val hash = stx.hash.value
-          // the dependency set admission's simulation recorded (slice P5, P7): kept, so that the next head re-simulates
-          // the prefix only if something it read changed, and its signers are counted now
-          stx.tx match
-            case _: FrameTransaction if !pendingTransactions.asMap().containsKey(hash) =>
-              deps match
-                case Some(d) => frameDependencies = frameDependencies.updated(hash, d)
-                case None    => forgetDependencies(hash)
-            case _ => ()
+          // the signers of the dependency set admission's simulation recorded (slice P7), counted now; the set itself is
+          // kept only once the transaction is pooled (below), so a refused submission leaves nothing behind
+          val signers: Set[FrameSignerLimit.SignerUse] = (stx.tx, deps) match
+            case (ft: FrameTransaction, Some(d)) =>
+              FramePoolAdmission.classify(ft).fold(_ => Set.empty, FrameSignerLimit.uses(d, _))
+            case _ => Set.empty
           val rejection =
             if !TxAdmission.poolStateRulesApply then None
             else
@@ -2216,7 +2248,7 @@ object PendingTransactionsManager:
             (rejection, stx.tx) match
               case (None, ft: FrameTransaction) if TxAdmission.poolStateRulesApply =>
                 localPayerAccount(ft, sender, account, head).flatMap { payer =>
-                  framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head, signerUsesOf(hash, ft))
+                  framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head, signers)
                 }
               case _ => Right(Nil)
           rejection.orElse(frameVictims.left.toOption) match
@@ -2226,6 +2258,14 @@ object PendingTransactionsManager:
               replyTo ! Left(r)
             case None =>
               evictFrames(frameVictims.getOrElse(Nil), "for room")
+              // the dependency set (slices P5, P7), kept as the transaction is pooled: the next head re-simulates the
+              // prefix only if something it read changed, and `putPooled` counts its signers from it
+              stx.tx match
+                case _: FrameTransaction if !pendingTransactions.asMap().containsKey(hash) =>
+                  deps match
+                    case Some(d) => frameDependencies = frameDependencies.updated(hash, d)
+                    case None    => forgetDependencies(hash)
+                case _ => ()
               addOrOverride(stx, sender, blobRawBytesOpt)
               replyTo ! Right(())
           Behaviors.same
@@ -2453,6 +2493,12 @@ object PendingTransactionsManager:
           // that reads the pool's contents ages it out.
           pendingTransactions.cleanUp()
           replyTo ! PoolSize(pendingTransactions.size().toInt, blobTxNetworkBytes.size, txPoolConfig.txPoolSize)
+          Behaviors.same
+
+        case GetFrameBookkeepingReq(replyTo) =>
+          // cache maintenance first, so that the removal listener has run for every transaction that left
+          pendingTransactions.cleanUp()
+          replyTo ! FrameBookkeeping(frameDependencies.keySet, frameSignerUses.keySet)
           Behaviors.same
 
         case GetPendingTransactionsReq(replyTo) =>
