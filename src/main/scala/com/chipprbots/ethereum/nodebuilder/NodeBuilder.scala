@@ -1008,6 +1008,13 @@ trait StratumJobsBuilder:
                 s"${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}.events.enabled = false to start without it."
             )
           case Right(outbox) =>
+            // B-845: a consumer upgrading from a node that wrote share events must be told they stopped
+            if !config.events.shares then
+              log.info(
+                s"Stratum events: share and session events are off (${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}" +
+                  ".events.shares = false); only block events are written. A payout consumer that reads pool_events " +
+                  "or pool_subscribe sets it to true."
+              )
             try attachStratumEvents(config, outbox, nodeId, dir)
             catch
               case scala.util.control.NonFatal(e) =>
@@ -1244,7 +1251,12 @@ trait StratumJobsBuilder:
       // S7: the mining events, into the outbox where it is open; the share rate of pool_status either way
       events =
         val sink = stratumEventsOpen.fold[EventSink](EventSink.Off) { (outbox, tracker, _) =>
-          new com.chipprbots.ethereum.stratum.events.OutboxEventSink(outbox, tracker, config.events.includeRemoteAddr)
+          new com.chipprbots.ethereum.stratum.events.OutboxEventSink(
+            outbox,
+            tracker,
+            config.events.includeRemoteAddr,
+            shares = config.events.shares
+          )
         }
         stratumPool.fold(sink)(pool => new CountingEventSink(sink, pool.shareRate))
       ,
@@ -1755,9 +1767,39 @@ trait JSONRpcControllerBuilder:
     EthUserServiceBuilder & EthFilterServiceBuilder & NetServiceBuilder & PersonalServiceBuilder & DebugServiceBuilder &
     JSONRpcConfigBuilder & QaServiceBuilder & FukuiiServiceBuilder & McpServiceBuilder & AdminServiceBuilder &
     TxPoolServiceBuilder & PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder &
-    FenceSignalBuilder =>
+    FenceSignalBuilder & SecureRandomBuilder =>
 
   protected def testService: Option[TestService] = None
+
+  /** Where a non-ingest role sends `eth_sendRawTransaction` (spec 023 S6, FR-010): `fukuii.tx-forward`. `None` on the
+    * ingest, which admits transactions itself, and where no endpoint is configured (-32020). An https endpoint's TLS
+    * profile that does not load stops the start, as for every outbound client (spec 030 FR-012).
+    */
+  lazy val txForwarder: Option[com.chipprbots.ethereum.transactions.TxForwarder] =
+    import com.chipprbots.ethereum.transactions.*
+    import com.chipprbots.ethereum.tls.OutboundTls
+    if instanceConfig.role == com.chipprbots.ethereum.utils.Role.Ingest then None
+    else
+      val config = TxForwardConfig(instanceConfig.config)
+      config.endpoint match
+        case None =>
+          log.warn(
+            s"role ${instanceConfig.role.key}: fukuii.tx-forward.endpoint is not set, so eth_sendRawTransaction " +
+              "answers -32020; set it to the chain's ingest JSON-RPC URL"
+          )
+          None
+        case Some(endpoint) =>
+          val https = Option.when(endpoint.scheme == "https")(
+            OutboundTls
+              .forSite(instanceConfig.config, TxForwardConfig.TlsProfileKey, secureRandom)
+              .fold(e => throw new IllegalStateException(e.message), OutboundTls.pekkoHttpsContext)
+          )
+          log.info(
+            s"role ${instanceConfig.role.key}: eth_sendRawTransaction is forwarded to " +
+              s"${endpoint.copy(rawQueryString = None, fragment = None)}, at most ${config.maxPerSecond} a second"
+          )
+          val bucket = new TokenBucket(config.maxPerSecond, config.maxPerSecond, () => System.nanoTime())
+          Some(new TxForwarder(endpoint, config.timeout, https, bucket)(using classicSystem))
 
   /** execution-apis `testing_*` namespace. None by default — the spec requires it be off unless explicitly enabled.
     * Overridden in [[Node]], the only place where EngineApiBuilder's engineApiService and forkChoiceManager are both in
@@ -1794,7 +1836,9 @@ trait JSONRpcControllerBuilder:
       // spec 023 S3: a method this role does not serve answers -32020 (RoleMethodPolicy)
       role = instanceConfig.role,
       // spec 023 S5b-4: testing_* and the chain-writing test_* answer -32021 while the node is fenced
-      fence = fenceSignal
+      fence = fenceSignal,
+      // spec 023 S6: a non-ingest role forwards eth_sendRawTransaction to its ingest
+      txForwarder = txForwarder
     )
 
   // One controller per transport, each answering only the namespaces enabled for that transport

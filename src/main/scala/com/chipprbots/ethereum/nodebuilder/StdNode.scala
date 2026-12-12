@@ -453,6 +453,8 @@ abstract class BaseNode extends Node:
     Metrics.configure(metricsConfig) match
       case Success(_) =>
         log.info("Metrics started")
+        // Recorded into on the JSON-RPC path (an admission, a forwarded transaction), so made here (TL3)
+        val _ = com.chipprbots.ethereum.transactions.TxIngressMetrics
         if metricsConfig.enabled && metricsConfig.tlsEnabled then startMetricsTlsServer(metricsConfig)
 
         if metricsConfig.enabled then

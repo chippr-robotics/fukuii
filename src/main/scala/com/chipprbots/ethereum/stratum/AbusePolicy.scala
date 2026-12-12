@@ -273,7 +273,7 @@ final class AbusePolicy(
     was
   }
 
-  /** The bans in force, the soonest to end first. */
+  /** The bans in force, the soonest to end first; equal ends in key order, so `pool_bans` pages a stable order. */
   def bans: Seq[BanEntry] =
     val held = synchronized {
       val t = now()
@@ -285,7 +285,7 @@ final class AbusePolicy(
         .map(_.maxBy(e => (e.until, e.admin)))
         .toVector
     }
-    held.sortBy(_.until)
+    held.sortBy(e => (e.until, e.key.toString))
 
   /** The keys of `kind` (`ip`, `login`) banned now: the `stratum_bans` gauge, counted without a sort. */
   def banCount(kind: String): Int = synchronized {

@@ -419,6 +419,22 @@ object StratumMetrics extends MetricsContainer:
       .description("The oldest stratum event seq retained: the outbox's tail (spec 031 R-11)")
       .register(metrics.registry)
 
+  // -1: no writer has started (events off, or not yet open), reported as NaN so that `== 0` raises nothing
+  private val eventsWriterState = new AtomicLong(-1L)
+
+  val eventsWriterUpGauge: Gauge =
+    Gauge
+      .builder(
+        name("events.writer.up"),
+        eventsWriterState,
+        (v: AtomicLong) => if v.get() < 0L then Double.NaN else v.get().toDouble
+      )
+      .description(
+        "1 while the stratum event writer runs, 0 once it died or the outbox failed: shares are credited but the " +
+          "consumer's feed has stopped (spec 031 B-837)"
+      )
+      .register(metrics.registry)
+
   val eventSubscribersGauge: Gauge =
     Gauge
       .builder(name("events.subscribers"), eventSubscriberCount, (v: AtomicLong) => v.get().toDouble)
@@ -476,6 +492,16 @@ object StratumMetrics extends MetricsContainer:
   def eventsRange(next: Long, oldest: Long): Unit =
     eventsNext.set(next)
     eventsOldest.set(oldest)
+
+  /** The event writer started (`up`) or stopped for good (not `up`: it died, or the outbox failed). A stop is final: a
+    * writer is not restarted before the node is, so 0 stays 0 (the alert holds until the restart).
+    */
+  def eventsWriterUp(up: Boolean): Unit =
+    if up then eventsWriterState.compareAndSet(-1L, 1L): Unit
+    else eventsWriterState.set(0L)
+
+  /** 1 while the writer runs, 0 once it stopped on a failure, -1 where none has started; for tests. */
+  def eventsWriterUpNow: Long = eventsWriterState.get()
 
   def eventSubscribers(count: Int): Unit = eventSubscriberCount.set(count.toLong)
 

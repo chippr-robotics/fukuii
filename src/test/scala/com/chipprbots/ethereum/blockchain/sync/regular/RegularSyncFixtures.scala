@@ -256,6 +256,7 @@ trait RegularSyncFixtures:
 
     // Builds an EXPECTED request for comparison via `expectMsgEq`. The `replyTo` is a placeholder —
     // `eqInstanceForPeersClientRequest` compares only `message` + `peerSelector`, ignoring `replyTo`.
+    // Since B-856 the headers fetcher asks a peer that may hold the first block, passing over none on a first request.
     def blockHeadersRequest(fromBlock: BigInt): PeersClient.Request[ETHGetBlockHeaders] = PeersClient.Request
       .create(
         ETHGetBlockHeaders(
@@ -265,7 +266,7 @@ trait RegularSyncFixtures:
           skip = 0,
           reverse = false
         ),
-        PeersClient.BestPeer
+        PeersClient.BestPeerHoldingBlock(fromBlock, Set.empty)
       )
       .apply(peersClient.ref.toTyped[PeersClient.ResponseMessage])
       .asInstanceOf[PeersClient.Request[ETHGetBlockHeaders]]
