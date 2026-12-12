@@ -69,6 +69,12 @@ object FrameEvaluation:
     *   state (B-858)
     * @param account
     *   its sender's account at `head`, as the pool read it (the empty account for a sender with none)
+    * @param attempt
+    *   1 for the job made at delivery; 2 for the one made again at a new head because the head moved while the first
+    *   ran (B-858 S3, go-ethereum `framepool` `admitAttempts = 2`). There is no third
+    * @param claimsHeld
+    *   the claims were verified by the first attempt under the same [[rules]]: only the simulation runs (go-ethereum
+    *   verifies the protocol claims once, before its attempts loop)
     */
   final case class Job(
       stx: SignedTransactionWithSender,
@@ -78,7 +84,9 @@ object FrameEvaluation:
       bytes: Long,
       rules: FramePoolAdmission.ClaimRules,
       head: BlockHeader,
-      account: Account
+      account: Account,
+      attempt: Int = 1,
+      claimsHeld: Boolean = false
   ):
     def hash: ByteString = stx.tx.hash.value
     def sender: Address = tx.sender
@@ -100,13 +108,17 @@ object FrameEvaluation:
     *   failed ([[FrameNodeFault]]: a `StateFault` on the unified layout, a missing node on the hash scheme). No
     *   [[rejection]], nothing charged, nothing remembered: the transaction is neither pooled nor refused, and can be
     *   fetched again
+    * @param simulated
+    *   the [[rejection]] is the simulation's (a refusal of the prefix at `head`, or a simulation that threw), not the
+    *   claims': it holds for the job's head only, and is decided again when the head has moved (B-858 S3)
     */
   final case class Verdict(
       rejection: Option[TxAdmission.Rejection],
       elapsedNanos: Long,
       crash: Option[String] = None,
       dependencies: Option[FramePrefixSimulator.Dependencies] = None,
-      nodeFault: Option[String] = None
+      nodeFault: Option[String] = None,
+      simulated: Boolean = false
   )
 
 /** The work a peer's frame transaction costs, off the pool actor. */
@@ -158,13 +170,14 @@ object FrameClaimEvaluator:
             // what a crash is said to have stopped: the claims until they hold, the simulation after
             var simulating = false
             try
-              val verdict = verify(job) match
+              val verdict = (if job.claimsHeld then None else verify(job)) match
                 case Some(refused) => FrameEvaluation.Verdict(Some(refused), nanoTime() - start)
                 case None =>
                   simulating = true
                   simulate(job) match
-                    case None                => FrameEvaluation.Verdict(None, nanoTime() - start)
-                    case Some(Left(refused)) => FrameEvaluation.Verdict(Some(refused), nanoTime() - start)
+                    case None => FrameEvaluation.Verdict(None, nanoTime() - start)
+                    case Some(Left(refused)) =>
+                      FrameEvaluation.Verdict(Some(refused), nanoTime() - start, simulated = true)
                     case Some(Right(deps)) =>
                       FrameEvaluation.Verdict(None, nanoTime() - start, dependencies = Some(deps))
               promise.success(verdict)
@@ -181,7 +194,8 @@ object FrameClaimEvaluator:
                   FrameEvaluation.Verdict(
                     Some(TxAdmission.Rejection.FramePrefixInvalid(what)),
                     nanoTime() - start,
-                    Some(e.toString)
+                    Some(e.toString),
+                    simulated = simulating
                   )
                 )
           catch
@@ -322,15 +336,18 @@ final case class FrameEvaluationConfig(
     * prefix that runs code its simulation, held; B-858 S4) is charged, in nanoseconds, the job having taken
     * `elapsedNanos`:
     *
-    *   - the head moved since the job was made (`headMoved`): nothing, whatever the refusal, and the refusal is neither
-    *     counted by flood control nor remembered (the pool decides on it again when it is fetched again). A deliberate
-    *     deviation from go-ethereum, whose framepool charges a head change: `core/txpool/framepool/ admission.go` `add`
-    *     returns `rejected(ErrHeadChanged, executed)` after its second attempt (hegota-devnet-0 @ 94a7e8fa, line 209),
-    *     and `eth/fetcher/tx_fetcher.go` `Enqueue` charges every `ErrValidationExecuted` its flat
-    *     `frameRejectThrottle`. The peer chose neither the head nor when it moved. It also frees a refusal the prefix
-    *     controls when the head happens to move: what closes that is S3's re-dispatch of the job at the new head
-    *     (go-ethereum's second attempt), after which a job is judged at the head it ran against and charged as below;
-    *     only a second move during the re-dispatched job is free;
+    *   - the head moved during the job's second attempt too (`headMoved`, "second move only", B-858 S3; a first move
+    *     re-dispatches the job at the new head, where it is decided and charged by the rows below): nothing, and the
+    *     refusal ([[TxAdmission.Rejection.FrameRetry]]) is neither counted by flood control nor remembered (the pool
+    *     decides on it again when it is fetched again). A deliberate deviation from go-ethereum, whose framepool
+    *     charges a head change: `core/txpool/framepool/ admission.go` `add` returns `rejected(ErrHeadChanged,
+    *     executed)` after its second attempt (hegota-devnet-0 @ 94a7e8fa, line 209), and `eth/fetcher/tx_fetcher.go`
+    *     `Enqueue` charges every `ErrValidationExecuted` its flat `frameRejectThrottle`. The peer chose neither the
+    *     head nor when it moved. What a prefix could gain from a move is closed by the re-dispatch: a job is judged at
+    *     the head it ran against and charged as below, and only a second move during the re-dispatched job is free. A
+    *     refusal by the dry run at the new head before the re-dispatch is free, uncounted and unremembered too (FUKUII
+    *     POLICY: go-ethereum's `precheckState` refusal in its second attempt is `rejected(err, executed = true)`, so
+    *     charged the throttle);
     *   - the EIP-8151 signer cap ([[TxAdmission.Rejection.FrameSignerCap]]): the measured time at factor 1, with the
     *     floor ([[measuredCharge]]), not `charge-factor`. The factor penalises what any honest peer could have checked
     *     before relaying (a claim that does not hold, a prefix that breaks the trace rules); a peer cannot know this

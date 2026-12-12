@@ -243,14 +243,18 @@ class FramePoolSimulationSpec
 
   // --- peers and reorganisations ------------------------------------------------------------------------------------
 
-  "the pool" should "refuse a peer's frame tx whose prefix runs code, unsimulated, and not drop the peer" taggedAs UnitTest in {
+  "the pool" should "pool a peer's frame tx whose prefix runs code once its job simulated it, refuse one whose prefix breaks a rule, and not drop the peer (B-858 S3)" taggedAs UnitTest in {
     val pool = new Pool(bogota, accounts(staticCallHelper + Approve))
     val tx = fromWallet(newKey())
     pool.fromPeer(tx)
-    eventually(pool.rejected.get("FrameNotYet") shouldBe Some(1L))
-    pool.pooled shouldBe empty
-    pool.peerManager.expectNoMessage(200.millis)
-    TxAdmission.dropsPeer(Rejection.FrameNotYet("a validation prefix that runs code, from a peer", "B-858")) shouldBe
+    eventually(pool.pooled shouldBe Set(SignedTransaction(tx)))
+    pool.rejected shouldBe empty
+    val banned = new Pool(bogota, accounts("4150" + Approve))
+    banned.fromPeer(fromWallet(newKey()))
+    eventually(banned.rejected.get("FrameTrace") shouldBe Some(1L))
+    banned.pooled shouldBe empty
+    banned.peerManager.expectNoMessage(200.millis)
+    TxAdmission.dropsPeer(Rejection.FrameNotYet("a validation prefix that runs code, not simulated", "B-858")) shouldBe
       false
     TxAdmission.dropsPeer(Rejection.FrameTrace("banned opcode COINBASE")) shouldBe false
     TxAdmission.dropsPeer(Rejection.FramePrefixInvalid("VERIFY frame 1 failed")) shouldBe false
