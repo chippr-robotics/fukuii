@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
@@ -84,7 +85,10 @@ class EthTxService(
     gasPriceOracleOpt: Option[GasPriceOracle] = None,
     private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source
-    val pendingSource: PendingSource = PendingSource.Unavailable
+    val pendingSource: PendingSource = PendingSource.Unavailable,
+    // the code store, for the rule on the sender's code at admission (TxAdmission.senderCodeRejection, B-859).
+    // NodeBuilder passes the node's; a service built without it reads no code, so it refuses no sender for its code
+    codeByHash: CodeHash => Option[ByteString] = _ => None
 )(implicit val blockchainConfig: BlockchainConfig)
     extends TransactionPicker
     with ResolveBlock
@@ -337,7 +341,8 @@ class EthTxService(
           stx,
           sidecar,
           head,
-          address => blockchainReader.accountAt(head, address)
+          address => blockchainReader.accountAt(head, address),
+          codeByHash
         )
         try
           StateRead

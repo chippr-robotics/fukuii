@@ -792,7 +792,8 @@ object PendingTransactionsManagerBuilder:
               pendingTxTopic,
               blockchainReader,
               storagesInstance.storages.stateStorage,
-              txGossipGate = txGossipGate
+              txGossipGate = txGossipGate,
+              codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value)
             )
           )
           .onFailure[Throwable](
@@ -1502,7 +1503,8 @@ trait EthTxServiceBuilder:
     com.chipprbots.ethereum.jsonrpc.RpcTxSubmission.fromConfig(instanceConfig.config),
     gasPriceOracleOpt = Some(gasPriceOracle),
     _forkChoiceManagerOpt = forkChoiceManagerForRpc,
-    pendingSource = pendingSource
+    pendingSource = pendingSource,
+    codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value)
   )
 
 trait EthBlocksServiceBuilder:

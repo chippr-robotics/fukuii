@@ -80,14 +80,8 @@ private[ledger] object FrameTxExecutor:
     val frames = tx.frames
     BlockAccessRecorder.account(accessRecorder, sender)
 
-    def word(b: ByteString): UInt256 = UInt256(b)
-    def padded(a: Address): UInt256 = a.toUInt256
     // A valid transaction proves every claim, and proof frames lead, so the claim set is fixed before any other frame.
-    val claims: Set[(UInt256, UInt256, UInt256)] = frames.collect {
-      case f if f.isProof =>
-        val msg = f.data.slice(32, 64)
-        (padded(f.resolvedTarget(sender)), word(f.data.take(32)), word(if msg.forall(_ == 0) then sigHash else msg))
-    }.toSet
+    val claims: Set[FrameTransaction.Claim] = FrameTransaction.proofClaims(tx, sigHash)
     def accessCost(warm: Set[Address], a: Address): BigInt =
       if warm.contains(a) then fees.G_warm_storage_read else fees.G_cold_account_access
     def inBatch(i: Int): Boolean = frames(i).isAtomicBatch || (i > 0 && frames(i - 1).isAtomicBatch)
@@ -160,25 +154,25 @@ private[ledger] object FrameTxExecutor:
       val target = f.resolvedTarget(sender)
       val access = precompiles ++ FrameTransaction.ProtocolVerifiers
       val charge = accessCost(access, target)
-      val msg = f.data.slice(32, 64)
-      val input = f.data.take(32) ++ (if msg.forall(_ == 0) then sigHash else msg) ++ f.data.drop(64)
-      val holds =
+      val input = FrameTransaction.proofInput(f, sigHash)
+      // A protocol verifier: warm in the proof frame's own access set, evaluated natively (the same function the pool
+      // asks before it reads state).
+      val holds = ProtocolVerifiers.proofFrameClaim(f, sender, sigHash, fees.G_warm_storage_read).getOrElse {
         if charge > f.executionLimit then false
         else
           val gasLeft = f.executionLimit - charge
-          ProtocolVerifiers.forAddress(target) match
-            case Some(v)                              => ProtocolVerifiers.claimHolds(v, input, gasLeft)
-            case None if precompiles.contains(target) => false
-            case None =>
-              val code = s.world.getCode(target)
-              // Empty code: the default code reverts in a proof frame. A delegation indicator halts, an EIP-7851
-              // `0xef0101` one included (execution-specs `verify_claim`: the widened `is_valid_delegation`).
-              if code.isEmpty || config.isDelegationIndicator(code) then false
-              else
-                BlockAccessRecorder.account(accessRecorder, target)
-                val ctx =
-                  context(s, i, FrameTransaction.EntryPoint, target, gasLeft, 0, input, 0, true, true, access + target)
-                vm.run(ctx).error.isEmpty
+          if precompiles.contains(target) then false
+          else
+            val code = s.world.getCode(target)
+            // Empty code: the default code reverts in a proof frame. A delegation indicator halts, an EIP-7851
+            // `0xef0101` one included (execution-specs `verify_claim`: the widened `is_valid_delegation`).
+            if code.isEmpty || config.isDelegationIndicator(code) then false
+            else
+              BlockAccessRecorder.account(accessRecorder, target)
+              val ctx =
+                context(s, i, FrameTransaction.EntryPoint, target, gasLeft, 0, input, 0, true, true, access + target)
+              vm.run(ctx).error.isEmpty
+      }
       if holds then Right(FrameReceipt(FrameReceipt.Success, f.executionLimit, 0, Nil))
       else Left(s"proof frame $i: the claim does not hold")
 
@@ -269,8 +263,7 @@ private[ledger] object FrameTxExecutor:
         reverted: BigInt => (Journaled, FrameReceipt, Boolean)
     ): (Journaled, FrameReceipt, Boolean) =
       val scope = f.flags & Frame.ApproveScopeMask
-      val claimed = claims.contains((padded(FrameTransaction.Secp256k1Verifier), padded(target), word(sigHash)))
-      if scope == Frame.ApproveNone || f.data.nonEmpty || !claimed then reverted(entry)
+      if !FrameTransaction.defaultVerifyApproves(f, target, sigHash, claims) then reverted(entry)
       else
         FrameApproval.approve(s.world, env(i, s.receipts, false), s.journal, target, UInt256(scope), stateLeft) match
           case FrameApproval.Outcome.Approved(world, journal, left) =>
@@ -299,7 +292,7 @@ private[ledger] object FrameTxExecutor:
     ): (Journaled, FrameReceipt, Boolean) =
       val data = f.data
       lazy val delegate = Address(data.drop(4))
-      val claimed = claims.contains((padded(FrameTransaction.Secp256k1Verifier), padded(sender), word(sigHash)))
+      val claimed = FrameTransaction.holdsSecp256k1Claim(claims, sender, sigHash)
       if data.length != FrameTransaction.SetDelegateDataLength || delegate == Address(0) || !claimed then
         reverted(entry)
       else

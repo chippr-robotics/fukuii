@@ -20,6 +20,8 @@ import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.CodeHash
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Timestamp
@@ -44,6 +46,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.TxPoolConfig
+import com.chipprbots.ethereum.vm.EvmConfig
 
 object PendingTransactionsManager:
 
@@ -205,6 +208,11 @@ object PendingTransactionsManager:
       chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
       txGossipGate: TxGossipGate = TxGossipGate.alwaysOpen,
       metrics: TxPoolMetrics = TxPoolMetrics.Node,
+      // The code store, for the rules on a sender's code: read at a peer's admission for a sender with code, on every
+      // chain (TxAdmission.senderCodeRejection, B-859), and at each head reset where EIP-7851 is active
+      // (TxAdmission.ecdsaDisabledRejection, B-844).
+      // NodeBuilder passes the node's; a pool built without it reads no code, as one built without state reads none.
+      codeByHash: CodeHash => Option[ByteString] = _ => None,
       // The clock the pool reads, in epoch milliseconds: when a request was sent, and so when it times out; when a tx
       // was pooled (`addTimestamp`), and so when a peer's tx ages out (B-712). A spec moves it by hand, so that a request
       // times out, or a tx ages out, when the spec says and not when a thread gets to it.
@@ -585,7 +593,8 @@ object PendingTransactionsManager:
       if txs.nonEmpty && peers.nonEmpty then
         import com.chipprbots.ethereum.domain.*
 
-        val txSeq = txs.groupBy(_.hash).values.map(_.head).toSeq
+        // EIP-8141 frame transactions are not gossiped until spec 033 T007 P4 (under T009): never announced.
+        val txSeq = txs.groupBy(_.hash).values.map(_.head).toSeq.filterNot(_.tx.isInstanceOf[FrameTransaction])
         peers.foreach { peer =>
           val txsToNotify = txSeq.filterNot(stx => isTxKnown(stx, peer.id))
           if txsToNotify.nonEmpty then
@@ -647,8 +656,11 @@ object PendingTransactionsManager:
         .zip(types)
         .zip(sizes)
         // A blob tx whose cells are on their way is held: asking for it again would fetch it twice.
+        // A type-6 hash is not fetched: the pool takes no frame transaction from a peer until spec 033 T007 P4, so
+        // it would be refused after the transfer (TxAdmission.peerFrameRejection).
         .collect {
-          case ((hash, txType), size) if !pool.containsKey(hash) && !cellsInFlight.contains(hash) =>
+          case ((hash, txType), size)
+              if !pool.containsKey(hash) && !cellsInFlight.contains(hash) && txType != FrameTransaction.Type =>
             (hash, txType, size)
         }
         .toVector
@@ -702,7 +714,7 @@ object PendingTransactionsManager:
     /** Validate transactions against the current chain state. Rejects: stale nonces, insufficient balance for value +
       * gas. Returns only transactions that pass state validation, with the senders' accounts and the head read.
       */
-    def validateAgainstState(txs: Set[SignedTransactionWithSender]): StateChecked =
+    def validateAgainstState(txs: Set[SignedTransactionWithSender], fromPeer: Boolean = true): StateChecked =
       // 1. Always apply pending nonce check first (no MPT state needed, immune to race conditions)
       val afterPendingNonceCheck = txs.filter { stx =>
         pendingNonces.get(stx.senderAddress) match
@@ -718,9 +730,11 @@ object PendingTransactionsManager:
       // core-geth reject in txpool.ValidateTransaction). Without it an ETC pool admitted and gossiped peer
       // 0x2/0x4 txs the miner could then select. No head (a pool built without a reader): no gate, as before.
       val afterTipAndTypeCheck = afterPendingNonceCheck.filter { stx =>
+        // 4. A peer's frame transaction, once its type is active: refused until spec 033 T007 P4 (peerFrameRejection).
         val rejection = TxAdmission
           .tipRejection(stx.tx.tx, bestHeaderOpt)
           .orElse(bestHeaderOpt.flatMap(TxAdmission.typeRejection(stx.tx.tx, _)))
+          .orElse(if fromPeer then TxAdmission.peerFrameRejection(stx.tx.tx) else None)
         rejection match
           case Some(r) =>
             context.log.debug("Rejecting tx {} from {}: {}", stx.tx.hash.toHex, stx.senderAddress, r.message)
@@ -758,12 +772,25 @@ object PendingTransactionsManager:
                 }
                 .toMap
 
+              def accountAt(address: Address): Option[Account] =
+                stateTrie.get(com.chipprbots.ethereum.crypto.kec256(address.toArray))
               val passed = afterTipAndTypeCheck.filter { stx =>
                 accountsBySender.get(stx.senderAddress).flatten.exists { account =>
                   val tx = stx.tx.tx
-                  // Nonce not below the account's and balance covering the upfront cost: TxAdmission.stateRejection,
-                  // the rule local submission applies. A peer's tx may not run more than 1024 ahead of the account.
-                  val refused = TxAdmission.stateRejection(tx, account)
+                  // Nonce not below the account's, a sender ECDSA may still sign for (EIP-7851) and balance covering
+                  // the upfront cost: TxAdmission.stateRejection, the rule local submission applies. A peer's tx may
+                  // not run more than 1024 ahead of the account. A frame transaction (here only one a reorganisation
+                  // took off the chain) meets the rules local submission applies to it: the ones that read no state,
+                  // then the direct evaluation of its prefix at the head.
+                  val at = ForkPoint.admission(bestBlock.header)
+                  val refused = tx match
+                    case ft: FrameTransaction =>
+                      FramePoolAdmission
+                        .admission(ft, at)
+                        .left
+                        .toOption
+                        .orElse(FramePoolAdmission.stateRejection(ft, account, bestBlock.header, accountAt))
+                    case _ => TxAdmission.stateRejection(tx, stx.senderAddress, account, at, codeByHash)
                   val tooFarAhead = tx.nonce >= account.nonce.toBigInt + 1024
                   // Counted, for the dashboard: the rule's own reason, or the gap rule's name. The result is the same
                   // conjunction as before.
@@ -786,6 +813,129 @@ object PendingTransactionsManager:
             // MPT failed — only accept txs from senders with established pending nonces
             // (unknown senders can't be validated without state)
             StateChecked(afterTipAndTypeCheck.filter(stx => pendingNonces.contains(stx.senderAddress)))
+
+    /** EIP-7851 "Validation" (EIP-7851 @ 3e077bf4): "When processing a new block, transaction pools should also evict
+      * pending ECDSA-authenticated transactions whose sender now has an ECDSA-disabled delegation." A sender's code
+      * becomes `0xef0101 || delegate` through SETSELFDELEGATE, run by its delegate code from any transaction that calls
+      * it, or through an EIP-8141 frame transaction's set-delegate; so the transactions of a block do not name who
+      * changed, and every pooled sender is read at the best block, as go-ethereum's reset reads every pending sender
+      * (`legacypool.demoteUnexecutables`, `txpool.IsEOA`; branch hegota-devnet-0). One account read per pooled sender,
+      * a code read only for one with code; and only where EIP-7851 is active at the best block, so on every other chain
+      * nothing is read. The rule is [[TxAdmission.ecdsaDisabledRejection]], the EIP-7851 part of what admission refuses
+      * ([[TxAdmission.senderCodeRejection]]).
+      *
+      * Such a sender's key can never sign again, so its transactions are dropped, not kept for a reorganisation, and
+      * its nonce gate goes with them. A state that cannot be read evicts nothing: the next reset reads it again.
+      */
+    def evictEcdsaDisabledSenders(): Unit =
+      if blockchainReader != null && stateStorage != null then
+        val pool = pendingTransactions.asMap()
+        val ecdsaTxs = pool
+          .values()
+          .asScala
+          .iterator
+          .map(_.stx)
+          .filterNot(_.tx.tx.isInstanceOf[com.chipprbots.ethereum.domain.FrameTransaction])
+          .toSeq
+        if ecdsaTxs.nonEmpty then
+          try
+            ReadScope.run(blockchainReader.getBestBlock match
+              case Some(best) =>
+                val at = ForkPoint.admission(best.header)
+                if EvmConfig.forBlock(at.number, at.timestamp, blockchainConfig).eip7851Enabled then
+                  // The best block's state, read through the reader's view of that block (spec 018 Track C)
+                  val state = blockchainReader.stateAt(best.header)
+                  val bySender = ecdsaTxs.groupBy(_.senderAddress)
+                  val disabled = bySender.keySet.filter { sender =>
+                    blockchainReader.accountIn(state, best.header, sender).exists { account =>
+                      TxAdmission
+                        .ecdsaDisabledRejection(bySender(sender).head.tx.tx, sender, account, at, codeByHash)
+                        .isDefined
+                    }
+                  }
+                  if disabled.nonEmpty then
+                    val evicted = disabled.toSeq.flatMap(bySender)
+                    context.log.info(
+                      "Evicting {} pending transaction(s) of {} sender(s) whose ECDSA key is disabled (EIP-7851) at " +
+                        "block {}",
+                      evicted.size,
+                      disabled.size,
+                      best.header.number.value
+                    )
+                    evicted.filter(t => Option(pool.get(t.tx.hash.value)).exists(_.receivedFromLocalSource)).foreach {
+                      t =>
+                        context.log.warn(
+                          "Dropping local transaction {} from the pool unmined: its sender {} has disabled ECDSA",
+                          t.tx.hash.toHex,
+                          t.senderAddress
+                        )
+                    }
+                    remove(evicted.map(_.tx))
+                    pendingNonces = pendingNonces -- disabled
+              case None => ()
+            )
+          catch
+            case scala.util.control.NonFatal(e) =>
+              context.log.warn("ECDSA-disabled senders not read at the head: {}", e.getMessage)
+
+    /** EIP-8141 "Revalidation" for the frame transactions this pool takes in slice P3 (spec 033 T007): at a new head,
+      * each pending frame transaction meets its type gate and the direct evaluation of its prefix
+      * ([[FramePoolAdmission.stateRejection]]) again, and leaves the pool if it fails: its nonce spent or its balance
+      * below `max_fee`, code installed at its sender, the canonical code gone from `EXPIRY_VERIFIER`, or its deadline
+      * below the head's timestamp. Its claims depend on no state and are not verified again.
+      *
+      * The EIP asks only for the transactions whose tracked dependencies the block touched; every pooled frame
+      * transaction is read here, as [[evictEcdsaDisabledSenders]] reads every pooled sender: at most one per sender,
+      * two account reads each (the sender, and `EXPIRY_VERIFIER` when it has an expiry frame), and no execution. A
+      * state that cannot be read evicts nothing: the next reset reads it again.
+      */
+    def revalidateFrameTxs(): Unit =
+      if blockchainReader != null && stateStorage != null then
+        val pool = pendingTransactions.asMap()
+        val frameTxs = pool
+          .values()
+          .asScala
+          .iterator
+          .map(_.stx)
+          .collect { case stx if stx.tx.tx.isInstanceOf[FrameTransaction] => stx }
+          .toSeq
+        if frameTxs.nonEmpty then
+          try
+            ReadScope.run(blockchainReader.getBestBlock match
+              case Some(best) =>
+                // through the reader's accessors (spec 018's state-accessor list), one view for every read
+                val state = blockchainReader.stateAt(best.header)
+                def accountAt(address: Address): Option[Account] =
+                  blockchainReader.accountIn(state, best.header, address)
+                val invalid = frameTxs.flatMap { stx =>
+                  val ft = stx.tx.tx.asInstanceOf[FrameTransaction]
+                  val account = accountAt(ft.sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+                  TxAdmission
+                    .typeRejection(ft, best.header)
+                    .orElse(FramePoolAdmission.stateRejection(ft, account, best.header, accountAt))
+                    .map(stx -> _)
+                }
+                if invalid.nonEmpty then
+                  invalid.foreach { case (stx, why) =>
+                    val local = Option(pool.get(stx.tx.hash.value)).exists(_.receivedFromLocalSource)
+                    if local then
+                      context.log.warn(
+                        "Dropping local frame transaction {} from the pool unmined at block {}: {}",
+                        stx.tx.hash.toHex,
+                        best.header.number.value,
+                        why.message
+                      )
+                    else context.log.debug("Evicting frame transaction {}: {}", stx.tx.hash.toHex, why.message)
+                    metrics.rejected(why)
+                  }
+                  remove(invalid.map(_._1.tx))
+                  pendingNonces = pendingNonces -- invalid.map(_._1.senderAddress)
+              case None => ()
+            )
+          catch
+            case scala.util.control.NonFatal(e) =>
+              // not silent (beacon's review of T007 P3): a state fault here leaves stale frame transactions pooled
+              context.log.warn("Pending frame transactions not revalidated at the head: {}", e.getMessage)
 
     def isTxKnown(signedTransaction: SignedTransaction, peerId: PeerId): Boolean =
       knownTransactions.isKnown(signedTransaction.hash.value, peerId)
@@ -877,7 +1027,8 @@ object PendingTransactionsManager:
     def admit(
         signedTransactions: Set[SignedTransactionWithSender],
         blobSidecars: Map[ByteString, ByteString],
-        local: ByteString => Boolean = _ => false
+        local: ByteString => Boolean = _ => false,
+        fromPeer: Boolean = true
     ): Set[SignedTransactionWithSender] =
       refresh()
       val pool = pendingTransactions.asMap()
@@ -889,7 +1040,7 @@ object PendingTransactionsManager:
         pool.size
       )
       // Validate against chain state (nonce, balance) before adding to pool
-      val checked = validateAgainstState(newTxs)
+      val checked = validateAgainstState(newTxs, fromPeer)
       val transactionsToAdd = checked.txs
       if transactionsToAdd.isEmpty then Set.empty
       else
@@ -1348,7 +1499,10 @@ object PendingTransactionsManager:
         refresh()
         val eth72 = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
         val pool = pendingTransactions.asMap()
-        val pooled = hashes.distinct.flatMap(h => Option(pool.get(h)).map(h -> _.stx.tx))
+        // a frame transaction is not served until spec 033 T007 P4, as it is not announced
+        val pooled = hashes.distinct
+          .flatMap(h => Option(pool.get(h)).map(h -> _.stx.tx))
+          .filterNot(_._2.tx.isInstanceOf[FrameTransaction])
         // A blob tx is served in its network form, sidecar and all; to an eth/72 peer without the blobs. One whose
         // form cannot be stripped is left out rather than served in a shape the peer would drop us for.
         val served = pooled.flatMap { case (hash, stx) =>
@@ -1406,8 +1560,12 @@ object PendingTransactionsManager:
         // below: lifted for these senders, so that the state check alone (nonce not below the account's at the new
         // head) decides on their reinjected txs, as go-ethereum's reset decides on them against its new noncer
         pendingNonces = pendingNonces -- senders
-        val admitted = admit(replacing(reinjected), Map.empty, minedLocal.contains)
+        val admitted = admit(replacing(reinjected), Map.empty, minedLocal.contains, fromPeer = false)
         minedLocal = minedLocal -- reinjected.map(_.tx.hash.value)
+        // EIP-7851: the pending txs of a sender the new head has made ECDSA-disabled leave the pool
+        evictEcdsaDisabledSenders()
+        // EIP-8141: the pending frame transactions the new head makes invalid leave the pool
+        revalidateFrameTxs()
         // and set again from what the pool now holds of them: the next nonce after the highest
         updatePendingNonces(
           pendingTransactions
