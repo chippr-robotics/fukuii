@@ -316,6 +316,15 @@ gates:
       on `hive-full`-labelled promotion PRs until 2026-12-06, when one pass starved the required
       jobs of #2236 for ~7.5 h. A red scheduled verdict opens an `automated` issue. Verdict comes
       from the aggregate job, never the workflow conclusion.
+      KNOWN RED since B-723 (2026-12-12): fukuii no longer applies EIP-7610's storage condition
+      (owner's decision, go-ethereum master parity), and vectors that expect it fail on the block's
+      gas used. Consensus: 111, all in the ten fixture families legacytests 1f581b8 refilled for
+      EIP-7610 (legacy 21, shards -02 to -04; legacy-cancun 90, shards -07, -08, -11, -16). Each
+      consume suite: 50 of stable@v5.4.0 (paris/eip7610_create_collision 40,
+      create2collisionStorageParis 6, RevertInCreateInInitCreate2Paris 2,
+      dynamicAccountOverwriteEmpty_Paris 2). No waiver can exclude them yet: aggregate-full.py has
+      no exclusion, and _hive-sim.yml applies gate_exclude only with a gate_pattern, which consensus
+      test names do not carry. Until the owner chooses a mechanism, read a red pass against these lists.
 
   - id: hive-rpc-compat
     workflow: hive-rpc-compat.yml
@@ -365,12 +374,18 @@ gates:
       (job legacy-blockchain-tests, B-429) LegacyPreByzantiumBlockchainTestsSpec
       over ethereum/legacytests pinned by commit: the Frontier..EIP158 slice
       (6,817 vectors, a state root per receipt) and Byzantium..Berlin (54,497).
-      That job fails on any failing vector and on a missing or partial corpus.
+      That job fails on any failing vector outside its slice's known-failure list,
+      on a listed vector that passes, and on a missing or partial corpus.
     status_note: >-
       The ethereum/tests job runs with continue-on-error today. Promotion requires
       removing that and establishing a baseline pass count first. The legacy job's
-      baseline is all 61,314 vectors passing at legacytests 1f581b8
-      (spec 018 baselines/ethtests-2026-11-22.txt).
+      baseline at legacytests 1f581b8 is 61,253 of 61,314 vectors passing: all 61,314
+      passed until B-723 (spec 018 baselines/ethtests-2026-11-22.txt). The 61 known
+      failures, listed by name in LegacyPreByzantiumBlockchainTestsSpec
+      .KnownFailuresPostByzantium, are the Byzantium..Berlin vectors of the ten
+      fixtures legacytests refilled for EIP-7610's storage condition, which fukuii
+      no longer applies (owner's decision 2026-12-12, go-ethereum master parity;
+      go-ethereum skips the same families as broken tests).
 
   - id: eest-amsterdam
     workflow: eest-amsterdam.yml
