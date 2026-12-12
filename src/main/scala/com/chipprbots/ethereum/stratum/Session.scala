@@ -108,8 +108,8 @@ final class Session(
   private var sharing: Boolean = false
   private var lastActivityAt: Long = nanoTime()
   private var quietResent: Boolean = false
-  // B-855, step 2 of the quiet re-send: a fresh job was asked for in this quiet episode (until a submit or a new head),
-  // and the first job after the ask is still to come
+  // B-855, step 2 of the quiet re-send: a fresh job came in this quiet episode (until a submit or a new head), so the
+  // session asks no more; and an ask is out, its job still to come
   private var freshAsked: Boolean = false
   private var freshPending: Boolean = false
   // the ask counts as answered only by a job that comes before this (twice the quiet period after it): a recommit
@@ -250,9 +250,12 @@ final class Session(
         // the job asked for by a quiet session's step 2 (B-855): the first after the ask, on the same parent, with a
         // new seal hash. A job on another parent is a new head, and starts the quiet episode again
         val sameParent = latest.exists(_.job.parentHash == job.parentHash)
-        val fresh = freshPending && nanoTime() - freshExpiresAt <= 0L && sameParent && latest.exists(_.job.sealHash != job.sealHash)
+        val fresh = freshPending && nanoTime() - freshExpiresAt <= 0L && sameParent && latest.exists(
+          _.job.sealHash != job.sealHash
+        )
         freshPending = false
         if !sameParent then freshAsked = false
+        else if fresh then freshAsked = true
         // a job sent again under one key is judged at the easier of its difficulties: a share the miner found at the
         // first send's target is not refused as low
         val judged = recent.get(key).fold(difficulty)(_.shareDifficulty.min(difficulty))
@@ -338,11 +341,12 @@ final class Session(
     *
     * Step 2 (B-855): a session still quiet `quiet` after its job was sent again asks for a freshly built job
     * ([[AskFreshJobs]]): a miner can ignore a job it has already seen, the same job sent again included, and take one
-    * with a new seal hash. The JobManager may refuse the ask (a round under way, the clock not past the head's timestamp, too soon):
-    * a session that is still quiet, and that was sent no job, asks again one quiet period later, and so on while the
-    * episode lasts; an ask no job follows within two quiet periods lapses, so a later recommit is not taken for the
-    * fresh job. The episode ends at a submit or at a job on a new parent, and the fresh job ends the asking (it is sent
-    * again once by step 1, as any job is). The first job on the same parent with a new seal hash after the ask is the fresh one ([[FreshJobSent]]).
+    * with a new seal hash. The JobManager may refuse the ask (a round under way, the clock not past the head's
+    * timestamp, too soon): a session that is still quiet, and that was sent no job, asks again one quiet period later,
+    * and so on while the episode lasts; an ask no job follows within two quiet periods lapses, so a later recommit is
+    * not taken for the fresh job. The episode ends at a submit or at a job on a new parent, and the fresh job ends the
+    * asking (it is sent again once by step 1, as any job is). The first job on the same parent with a new seal hash
+    * after the ask is the fresh one ([[FreshJobSent]]).
     */
   def onQuietCheck(quiet: scala.concurrent.duration.FiniteDuration): Vector[Effect] =
     if isClosed || busy || !sharing || login.isEmpty then Vector.empty
@@ -351,15 +355,13 @@ final class Session(
       // the ask of the last check, if no job came after it: it was refused (the JobManager declines a rebuild while a
       // round is under way, before the clock has moved, or too soon) or lost. It lapses here, and the session asks
       // again, once a quiet period, for as long as the episode lasts
-      val unanswered = freshPending
       freshPending = false
       latest match
         case None => Vector.empty
         case Some(_) if quietResent =>
-          if freshAsked && !unanswered then Vector.empty
+          if freshAsked then Vector.empty
           else
             val now = nanoTime()
-            freshAsked = true
             freshPending = true
             freshExpiresAt = now + 2 * quiet.toNanos
             lastActivityAt = now
