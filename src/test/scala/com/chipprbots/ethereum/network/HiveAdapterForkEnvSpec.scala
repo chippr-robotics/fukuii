@@ -96,8 +96,17 @@ class HiveAdapterForkEnvSpec extends AnyWordSpec with Matchers:
   /** Fork keys that only the EEST consume simulators export, for forks newer than both fixtures above. hive's own
     * client mappers read them: `clients/go-ethereum/mapper.jq` (hive master 3d79c09) maps `HIVE_BOGOTA_TIMESTAMP` to
     * genesis `bogotaTime`, Hegotá's execution-layer fork (spec 032 FR-012). fukuii.sh maps it to `bogota-timestamp`.
+    * The `HIVE_BPO3_*` keys are the blob-schedule scenario networks execution-specs fills after Amsterdam (`forks.py`
+    * `add_bpo_scenarios`, ruleset name `BPO3`; e.g. `BogotaBPOIncrease` in `tests-hegota-devnet@v0.1.0`); go-ethereum's
+    * mapper.jq maps them to `bpo3Time` and `blobSchedule.bpo3` (spec 033 T006).
     */
-  private val EestSimHiveEnv: Set[String] = Set("HIVE_BOGOTA_TIMESTAMP")
+  private val EestSimHiveEnv: Set[String] = Set(
+    "HIVE_BOGOTA_TIMESTAMP",
+    "HIVE_BPO3_TIMESTAMP",
+    "HIVE_BPO3_BLOB_TARGET",
+    "HIVE_BPO3_BLOB_MAX",
+    "HIVE_BPO3_BLOB_BASE_FEE_UPDATE_FRACTION"
+  )
 
   private val adapterPath = "hive/fukuii/fukuii.sh"
 
