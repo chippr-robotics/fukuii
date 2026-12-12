@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.consensus.pow.MiningQuiesce
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.ledger.StateRecovery
 import com.chipprbots.ethereum.utils.FenceSignal
+import com.chipprbots.ethereum.utils.FencedWorkGate
 import com.chipprbots.ethereum.utils.Logger
 
 /** The node's [[FenceSteps]] (spec 023 S5b-4, B-824): the mechanisms of S5b-1 to S5b-3, called in the order the
@@ -33,6 +34,8 @@ import com.chipprbots.ethereum.utils.Logger
   *   when the lock could not be had in time
   * @param appState
   *   where `fleet.fenced` is written
+  * @param testImports
+  *   test mode's block imports, drained at step 5 before the lock is taken (B-876)
   */
 final class NodeFenceSteps(
     fenceSignal: FenceSignal,
@@ -44,7 +47,8 @@ final class NodeFenceSteps(
     resume: FiniteDuration => IO[Unit],
     exclusively: FiniteDuration => Option[Unit],
     appState: AppStateStorage,
-    clock: () => Long = () => System.currentTimeMillis()
+    clock: () => Long = () => System.currentTimeMillis(),
+    testImports: FencedWorkGate = FencedWorkGate.never
 ) extends FenceSteps
     with Logger:
 
@@ -95,7 +99,20 @@ final class NodeFenceSteps(
   // With `pruning.mode = inmemory`, each fence persists the cache's nodes, those the pruning would still have dropped
   // within `pruning.history` included; once on disk they are not pruned again (vault W1): a small, known cost per
   // fence, not changed here.
+  //
+  // Test mode's imports are drained first (B-876): one spans several blocks, each taking the lock on its own, and
+  // settles the head outside it, so the lock alone could be had between two of its blocks. Both waits share `deadline`.
   def insertBarrier(deadline: FiniteDuration): IO[Unit] =
+    IO.monotonic.flatMap { began =>
+      testImports.drain(deadline) >> IO.monotonic.flatMap { now =>
+        val left = deadline - (now - began)
+        if left <= scala.concurrent.duration.Duration.Zero then
+          IO.raiseError(new TimeoutException(s"a test-mode block import used the whole $deadline"))
+        else barrier(left)
+      }
+    }
+
+  private def barrier(deadline: FiniteDuration): IO[Unit] =
     IO.blocking(exclusively(deadline)).uncancelable.flatMap {
       case Some(_) => IO.unit
       case None =>

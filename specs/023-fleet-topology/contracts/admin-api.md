@@ -76,7 +76,9 @@ amended on 2026-12-11 (B-824, `s5b-fence-impact.md`): on an ETH ingest the Engin
    step 4, so a recovery the sync was waiting for is not cut);
 4. `SyncProtocol.Pause` to `SyncController`: a controller-level gate (self-triggered work is stashed, background
    workers stop, a SNAP or heal child stops as a crash would), answered `Paused` after the import lock is free;
-5. the chain-insert lock is taken and released (no writer is inside it);
+5. test-mode block imports (`test_importRawBlock`, `test_mineBlocks`) admitted before step 1 are awaited, head move
+   included (B-876: each block takes the lock alone and the head settles outside it); then the chain-insert lock is
+   taken and released (no writer is inside it); both share the step's bound;
 6. every registered fenceable hook runs in registration order (025's exporter persists its export position at the
    last committed block; 025 FR-004);
 7. `fleet.fenced = <epoch ms>` written in one synced batch (vault-reviewed);

@@ -140,6 +140,35 @@ class JsonRpcHttpServerSpec
       jsonRpcResponse.id shouldEqual JInt(id)
     }
 
+  it should "serve a request carrying X-Fukuii-Forwarded, single or batch, by the forwarded-hop controller (B-887)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val hop: MockableJsonRpcController = mock[MockableJsonRpcController]
+    (() => mockJsonRpcController.asForwardedHop).expects().returning(hop).twice()
+    hop.handleRequest.expects(*).returning(IO.pure(jsonRpcResponseSuccessful)).repeat(3)
+
+    val forwarded: RawHeader = org.apache.pekko.http.scaladsl.model.headers.RawHeader("X-Fukuii-Forwarded", "1")
+    HttpRequest(
+      HttpMethods.POST,
+      uri = "/",
+      headers = List(forwarded),
+      entity = HttpEntity(MediaTypes.`application/json`, jsonRequest)
+    ) ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+      status shouldEqual StatusCodes.OK
+    }
+    HttpRequest(
+      HttpMethods.POST,
+      uri = "/",
+      headers = List(forwarded),
+      entity = HttpEntity(
+        MediaTypes.`application/json`,
+        ByteString("""[{"jsonrpc":"2.0", "method": "asd", "id": "1"}, {"jsonrpc":"2.0", "method": "asd", "id": "2"}]""")
+      )
+    ) ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+      status shouldEqual StatusCodes.OK
+    }
+
   it should "pass valid batch json request to controller" taggedAs (UnitTest, RPCTest) in new TestSetup:
     mockJsonRpcController.handleRequest
       .expects(*)
