@@ -219,8 +219,12 @@ class FramePoolPeerDebtSpec
       else behavior
     )
 
+    /** The accounts the head's state was built over. */
+    @volatile var accountsNow: Map[Address, Account] = state
+
     /** One block on, onto `next` at `ts`. */
     def moveTo(next: Map[Address, Account], ts: Long): Unit =
+      accountsNow = next
       best = blockOver(next, best.header.number.value + 1, Timestamp(ts))
       ref ! HeadReset(Seq(Nil), Nil)
 
@@ -281,6 +285,12 @@ class FramePoolPeerDebtSpec
       probe.receiveMessage(5.seconds)
 
     def rejected: Map[String, Long] = metrics.snapshot.rejected
+
+    /** What `peer` owes for frame validation, in nanoseconds (the clock stands still, so nothing decays). */
+    def debt(peer: String): Long =
+      val probe = createTestProbe[(Long, Long)]()
+      ref ! GetFrameDebtReq(PeerId(peer), probe.ref)
+      probe.receiveMessage(5.seconds)._1
     def withheld: Long = metrics.snapshot.frameWithheld
     def queueFull: Long = metrics.snapshot.frameQueueFull
     def unprocessed: Long = metrics.snapshot.frameUnprocessed
@@ -560,6 +570,55 @@ class FramePoolPeerDebtSpec
     eventually(gated.size shouldBe 3)
     gated.answer(2, ok())
     eventually(pool.pooled shouldBe Set(first, second))
+  }
+
+  // --- the charge for a refusal after the job (B-858 S4) -----------------------------------------------------------
+
+  private val ms = 1_000_000L
+  private val noNodeShare = FrameEvaluationConfig.Default.copy(nodeShare = 0)
+
+  it should "charge a refusal the peer's prefix makes in its simulation charge-factor x the job's measured time (B-858)" taggedAs UnitTest in {
+    // a stub verdict: no job reaches a simulation while a peer's prefix that runs code is refused at intake (S3)
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    pool.broadcast("p1", selfRelay(k))
+    eventually(gated.size shouldBe 1)
+    gated.answer(0, Verdict(Some(Rejection.FrameTrace("banned opcode SLOAD")), 1.second.toNanos))
+    eventually(pool.rejected shouldBe Map("FrameTrace" -> 1L))
+    pool.debt("p1") shouldBe 10_000 * ms // claims and simulation together, 1 s, times 10
+  }
+
+  /** Frame capacity one slot: a peer's frame tx passes the dry run into its job, then a local tx of a higher tip takes
+    * the slot, so the verdict meets the capacity rule it did not meet before (the pool moved). `beforeVerdict` runs
+    * between the local submission and the verdict.
+    */
+  private def capacityMoved(config: FrameEvaluationConfig)(beforeVerdict: Pool => Unit = _ => ()): Pool =
+    val (k, c) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, config, frameSlots = 1)
+    pool.broadcast("p1", selfRelay(k))
+    eventually(gated.size shouldBe 1)
+    val local = SignedTransaction(signed(c, chainId, Seq(selfVerify(), call()), tip = 5 * Gwei))
+    pool.submit(local, funded()) shouldBe Right(())
+    beforeVerdict(pool)
+    gated.answer(0, ok(1.second))
+    eventually(pool.rejected shouldBe Map("FrameCapacityUnderpriced" -> 1L))
+    pool.pooled shouldBe Set(local)
+    pool
+
+  it should "charge the floor for a refusal the pool's move made while the job ran (charge-moved-pool)" taggedAs UnitTest in {
+    capacityMoved(noNodeShare)().debt("p1") shouldBe 40 * ms
+  }
+
+  it should "charge nothing for it with charge-moved-pool off" taggedAs UnitTest in {
+    capacityMoved(noNodeShare.copy(chargeMovedPool = false))().debt("p1") shouldBe 0L
+  }
+
+  it should "charge nothing for a refusal at the verdict once the head has moved since the job (unlike go-ethereum)" taggedAs UnitTest in {
+    val accountsKept = (pool: Pool) => pool.moveTo(pool.accountsNow, headTs + 12)
+    capacityMoved(noNodeShare)(accountsKept).debt("p1") shouldBe 0L
   }
 
   it should "refuse, remember and charge a frame tx whose verifier threw, through the real evaluator" taggedAs UnitTest in {

@@ -1,0 +1,336 @@
+package com.chipprbots.ethereum.transactions
+
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import org.apache.pekko.actor.typed.ActorRef
+import org.apache.pekko.actor.typed.pubsub.Topic
+import org.apache.pekko.util.ByteString
+
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+
+import com.typesafe.config.ConfigFactory
+import org.bouncycastle.crypto.AsymmetricCipherKeyPair
+import org.bouncycastle.util.encoders.Hex
+import org.scalatest.concurrent.Eventually
+import org.scalatest.flatspec.AnyFlatSpecLike
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.Timeouts
+import com.chipprbots.ethereum.crypto
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.EvmCodeStorage
+import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
+import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
+import com.chipprbots.ethereum.network.NetworkPeerManagerActor
+import com.chipprbots.ethereum.network.PeerEventBusActor
+import com.chipprbots.ethereum.network.PeerManagerActor
+import com.chipprbots.ethereum.security.SecureRandomBuilder
+import com.chipprbots.ethereum.testing.Tags.UnitTest
+import com.chipprbots.ethereum.transactions.FrameTestTxs.*
+import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
+import com.chipprbots.ethereum.transactions.TxAdmission.Rejection
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.TxPoolConfig
+
+/** B-858 slice S5: the head's revalidation of the pooled frame transactions (EIP-8141 @ 2a8d5a46 "Revalidation") runs
+  * off the pool actor, on a thread of its own ([[FrameRevalidation]]):
+  *   - the actor answers while a head's batch runs, and the batch runs on a `fukuii-frame-revalidation-` thread;
+  *   - a batch a newer head superseded is discarded, and the newer head's decides;
+  *   - the batch's result is applied in the synchronous revalidation's order: the invalid evicted first, then each
+  *     payer's accounting over what is left (the EIP-8151 signer tallies after the dependency sets are rebuilt are
+  *     pinned by [[FramePoolSignerSpec]]'s "evict at a head the lowest-ranked tx a re-simulation pushed past a share");
+  *   - a batch that fails (the head's state unavailable) evicts nothing, and the next head's batch decides.
+  *
+  * The batch is held where it reads the head's state: the reader below blocks the revalidation thread's first read on a
+  * latch the test opens, or throws there, and records the thread of every read. No sleeps: the test waits on the latch
+  * or polls the pool's answers.
+  */
+class FramePoolRevalidationSpec
+    extends ScalaTestWithActorTestKit
+    with AnyFlatSpecLike
+    with Matchers
+    with Eventually
+    with SecureRandomBuilder:
+
+  implicit override val patienceConfig: PatienceConfig = PatienceConfig(timeout = 10.seconds, interval = 20.millis)
+
+  private val sepolia: BlockchainConfig =
+    BlockchainConfig.fromRawConfig(ConfigFactory.load().getConfig("fukuii.blockchains.sepolia"))
+  private val amsterdamTs: Long = sepolia.forkTimestamps.amsterdamTimestamp.getOrElse(fail("no amsterdam-timestamp"))
+  private val bogota: BlockchainConfig =
+    sepolia.copy(forkTimestamps = sepolia.forkTimestamps.copy(bogotaTimestamp = Some(amsterdamTs + 1_000)))
+  private val chainId: BigInt = sepolia.chainId.value
+  private val headTs: Long = amsterdamTs + 1_012
+
+  private val ethHead: BlockHeader = Fixtures.Blocks.ValidBlock.header.copy(
+    number = BlockNumber(9_000_000),
+    unixTimestamp = Timestamp(headTs),
+    gasLimit = GasAmount(60_000_000),
+    extraFields = HefPostOlympia(Gwei)
+  )
+
+  private val MaxFee: BigInt = Gwei * 1_000_000
+  private val Rich = BigInt(10).pow(24)
+  private val Paymaster = Address(Hex.decode("00000000000000000000000000000000000009a7"))
+  private val ApprovePayment = "60015f5faa"
+
+  private def code(hex: String) = ByteString(Hex.decode(hex))
+  private def newKey(): AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+
+  type State = Map[Address, (Account, Option[ByteString])]
+
+  private def eoa(balance: BigInt = 1, nonce: Int = 0): (Account, Option[ByteString]) =
+    (Account(nonce = UInt256(nonce), balance = UInt256(balance)), None)
+
+  private def withCode(hex: String, balance: BigInt = Rich): (Account, Option[ByteString]) =
+    (Account(balance = UInt256(balance), codeHash = CodeHash(crypto.kec256(code(hex)))), Some(code(hex)))
+
+  /** `[proof by k (and by the sponsor's key), only_verify, pay to payer, call]` from k's address. */
+  private def sponsored(
+      k: AsymmetricCipherKeyPair,
+      payer: Address,
+      sponsorKey: Option[AsymmetricCipherKeyPair] = None,
+      tip: BigInt = 2 * Gwei
+  ): FrameTransaction =
+    signedBy(k +: sponsorKey.toSeq, chainId, onlyVerifyThenPay(payer) :+ call(), tip = tip)
+
+  private def stx(txs: FrameTransaction*): Set[SignedTransaction] = txs.map(SignedTransaction(_)).toSet
+
+  private val poolConfig: TxPoolConfig = new TxPoolConfig:
+    override val txPoolSize: Int = 300
+    override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
+    override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
+    override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
+
+  private def onRevalidationThread: Boolean = Thread.currentThread.getName.startsWith("fukuii-frame-revalidation-")
+
+  /** What the reader does to the revalidation thread's next read of the head's state, once: hold it on a latch (any
+    * read), or throw `StateUnavailable` from the simulator's view of the head (`scratchStateAt`), as a pruned state
+    * does.
+    */
+  enum Trap:
+    case Hold, Throw
+
+  /** A pool over `state` at the head, with the node's prefix simulator and the pool's own revalidation thread. */
+  class Pool(state: State):
+    given BlockchainConfig = bogota
+    private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val codeStorage = new EvmCodeStorage(EphemDataSource())
+
+    /** The threads that read the head's state through `stateAt` or `scratchStateAt`. */
+    val readers = new ConcurrentLinkedQueue[String]()
+    private val trap = new java.util.concurrent.atomic.AtomicReference[Option[Trap]](None)
+    @volatile private var held = new CountDownLatch(1)
+    val sprung = new AtomicBoolean(false)
+
+    /** The revalidation thread's next read is held until [[release]], or its next simulator read throws. */
+    def arm(t: Trap): Unit =
+      held = new CountDownLatch(1)
+      sprung.set(false)
+      trap.set(Some(t))
+
+    def release(): Unit = held.countDown()
+
+    private def spring(scratch: Boolean): Unit =
+      readers.add(Thread.currentThread.getName)
+      if onRevalidationThread then
+        trap.get match
+          case Some(Trap.Hold) =>
+            trap.set(None)
+            sprung.set(true)
+            // bounded, so that a failing run does not hang the suite
+            val _ = held.await(30, TimeUnit.SECONDS)
+          case Some(Trap.Throw) if scratch =>
+            trap.set(None)
+            sprung.set(true)
+            throw new StateUnavailable("pruned, as the spec says")
+          case _ => ()
+
+    private def blockOver(s: State, number: BigInt, ts: Long): Block =
+      s.values.foreach { case (account, c) => c.foreach(codeStorage.put(account.codeHash.value, _).commit()) }
+      val root = s
+        .foldLeft(
+          MerklePatriciaTrie[Array[Byte], Account](stateStorage.getBackingStorage(0))(using
+            defaultByteArraySerializable,
+            Account.accountSerializer
+          )
+        ) { case (trie, (address, (account, _))) => trie.put(crypto.kec256(address.toArray), account) }
+        .getRootHash
+      Block(
+        ethHead
+          .copy(number = BlockNumber(number), unixTimestamp = Timestamp(ts), stateRoot = TrieRoot(ByteString(root))),
+        BlockBody.empty
+      )
+
+    @volatile private var best: Block = blockOver(state, ethHead.number.value, headTs)
+    val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
+      override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
+      override def getBestBlock: Option[Block] = Some(best)
+      override def stateAt(header: BlockHeader): MptStorage =
+        spring(scratch = false)
+        super.stateAt(header)
+      override def scratchStateAt(header: BlockHeader): MptStorage =
+        spring(scratch = true)
+        super.scratchStateAt(header)
+    val simulator = new FramePrefixSimulator(reader, codeStorage)
+    val metrics = new TxPoolMetrics
+    val ref: ActorRef[Command] = spawn(
+      PendingTransactionsManager(
+        poolConfig,
+        createTestProbe[PeerManagerActor.Command]().ref,
+        createTestProbe[NetworkPeerManagerActor.Command]().ref,
+        createTestProbe[PeerEventBusActor.Command]().ref,
+        spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
+        blockchainReader = reader,
+        stateStorage = stateStorage,
+        chainConfig = bogota,
+        metrics = metrics,
+        codeByHash = hash => codeStorage.get(hash.value),
+        framePrefixSimulator = Some(simulator)
+      )
+    )
+
+    def head: BlockHeader = best.header
+
+    /** eth_sendRawTransaction's path: local admission at the head, then the pool's decision. */
+    def submit(tx: FrameTransaction): Either[Rejection, Unit] =
+      TxAdmission
+        .validateLocal(
+          SignedTransaction(tx),
+          None,
+          head,
+          reader.accountAt(head, _),
+          hash => codeStorage.get(hash.value),
+          Some(simulator)
+        )
+        .flatMap { case (sender, account) =>
+          val probe = createTestProbe[Either[Rejection, Unit]]()
+          ref ! SubmitLocalTransaction(SignedTransaction(tx), sender, account, head, None, probe.ref)
+          probe.receiveMessage(5.seconds)
+        }
+
+    /** A new head over `next`; returns once the pool has handled the reset, not its revalidation. */
+    def moveTo(next: State): Unit =
+      best = blockOver(next, best.header.number.value + 1, best.header.unixTimestamp.toLong + 12)
+      ref ! HeadReset(Nil, Nil)
+      bookkeeping
+
+    /** Once the head's revalidation has been applied (or discarded, or has failed). */
+    def settled(): Unit = eventually(bookkeeping.revalidating shouldBe false)
+
+    def bookkeeping: FrameBookkeeping =
+      val probe = createTestProbe[FrameBookkeeping]()
+      ref ! GetFrameBookkeepingReq(probe.ref)
+      probe.receiveMessage(5.seconds)
+
+    def pooled: Set[SignedTransaction] =
+      val probe = createTestProbe[PendingTransactionsResponse]()
+      ref ! GetPendingTransactionsReq(probe.ref)
+      probe.receiveMessage(5.seconds).pendingTransactions.map(_.stx.tx).toSet
+
+    def rejected: Map[String, Long] = metrics.snapshot.rejected
+
+  "a head's revalidation" should "run on a revalidation thread while the actor answers, and apply when it returns" taggedAs UnitTest in {
+    val a = newKey()
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    val tx = sponsored(a, sponsor, Some(s))
+    pool.submit(tx) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    // the sender's nonce is spent at the new head: the batch will evict it
+    pool.moveTo(state + (Address(a) -> eoa(nonce = 1)))
+    eventually(pool.sprung.get shouldBe true)
+    // the batch is held reading the head's state; the actor answers, and still holds the tx, its revalidation out
+    pool.pooled shouldBe stx(tx)
+    pool.bookkeeping.revalidating shouldBe true
+    pool.rejected shouldBe empty
+    pool.release()
+    pool.settled()
+    pool.pooled shouldBe empty
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+    // every read of the revalidation was on its thread, none on the actor's or a claim verifier's
+    val names = pool.readers.asScala.toSeq
+    names.exists(_.startsWith("fukuii-frame-revalidation-")) shouldBe true
+    names.filter(_.startsWith("fukuii-frame-evaluation-")) shouldBe empty
+  }
+
+  it should "discard a batch a newer head superseded, and decide by the newer head's" taggedAs UnitTest in {
+    val a = newKey()
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    val tx = sponsored(a, sponsor, Some(s))
+    pool.submit(tx) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    // head A spends the nonce; its batch is held after it started, so it decides "invalid" at A
+    pool.moveTo(state + (Address(a) -> eoa(nonce = 1)))
+    eventually(pool.sprung.get shouldBe true)
+    // head B (a reorganisation back) supersedes it before it returns; B's batch waits behind A's on the one thread
+    pool.moveTo(state)
+    pool.release()
+    pool.settled()
+    // A's verdict was discarded; B's kept the tx
+    pool.pooled shouldBe stx(tx)
+    pool.rejected shouldBe empty
+  }
+
+  it should "evict the invalid before each payer's accounting, which then counts only what is left" taggedAs UnitTest in {
+    val (a, b) = (newKey(), newKey())
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), Address(b) -> eoa(), sponsor -> eoa(2 * MaxFee))
+    val pool = new Pool(state)
+    val (high, low) = (sponsored(a, sponsor, Some(s), tip = 5 * Gwei), sponsored(b, sponsor, Some(s), tip = 2 * Gwei))
+    pool.submit(high) shouldBe Right(())
+    pool.submit(low) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    // the new head spends `high`'s nonce and leaves the sponsor one max_fee and a half
+    pool.moveTo(state + (Address(a) -> eoa(nonce = 1)) + (sponsor -> eoa(MaxFee * 3 / 2)))
+    eventually(pool.sprung.get shouldBe true)
+    // nothing applied before the batch returns
+    pool.pooled shouldBe stx(high, low)
+    pool.release()
+    pool.settled()
+    // `high` leaves as invalid; the sponsor's one remaining reservation fits, so `low` stays (counted with `high`,
+    // the accounting would have evicted the lower tip)
+    pool.pooled shouldBe stx(low)
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+  }
+
+  it should "evict nothing when its batch fails, and decide at the next head" taggedAs UnitTest in {
+    val a = newKey()
+    val state: State = Map(Address(a) -> eoa(), Paymaster -> withCode(ApprovePayment))
+    val pool = new Pool(state)
+    val tx = sponsored(a, Paymaster)
+    pool.submit(tx) shouldBe Right(())
+    // the paymaster's code no longer approves, and the head's state cannot be read for the prefix's simulation (the
+    // submission handed no dependency set over, so the batch simulates it)
+    val broken = state + (Paymaster -> withCode("00"))
+    pool.arm(Trap.Throw)
+    pool.moveTo(broken)
+    pool.settled()
+    pool.sprung.get shouldBe true
+    pool.pooled shouldBe stx(tx)
+    pool.rejected shouldBe empty
+    // the next head's batch reads it again, and evicts it
+    pool.moveTo(broken)
+    pool.settled()
+    pool.pooled shouldBe empty
+    pool.rejected shouldBe Map("FramePrefixInvalid" -> 1L)
+  }

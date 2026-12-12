@@ -279,6 +279,15 @@ object FrameClaimEvaluator:
   *   the most transactions one debtor may have waiting or under verification, and the most frame transactions of one
   *   message the pool takes on its own thread (the rest of the message's are dropped unprocessed): one full
   *   `PooledTransactions` request (`MaxTxRetrievals`). FUKUII POLICY, accepted by the owner for now
+  * @param revalidationParallelism
+  *   the threads a head's revalidation of the pooled frame transactions runs on ([[FrameRevalidation]], B-858 S5),
+  *   apart from the claim verifiers' (`parallelism`), so that neither delays the other. One batch runs on one thread.
+  *   FUKUII POLICY, accepted by the coordinator for the owner for now (2026-12-12)
+  * @param chargeMovedPool
+  *   whether a refusal at the verdict that the dry run before the job did not make, because the pool moved while the
+  *   job ran (the payer's exposure, the paymaster cap, the frame capacity, the sender's pending transaction, already
+  *   known), is charged the floor ([[movedPoolCharge]]). go-ethereum charges every rejection after a prefix simulation
+  *   its flat `frameRejectThrottle`. FUKUII POLICY, accepted by the coordinator for the owner for now (2026-12-12)
   */
 final case class FrameEvaluationConfig(
     debtCeiling: FiniteDuration,
@@ -289,7 +298,9 @@ final case class FrameEvaluationConfig(
     parallelism: Int,
     maxQueued: Int,
     maxQueuedBytes: Long,
-    maxQueuedPerPeer: Int
+    maxQueuedPerPeer: Int,
+    revalidationParallelism: Int = 1,
+    chargeMovedPool: Boolean = true
 ):
   require(debtCeiling >= Duration.Zero, "frame-evaluation.debt-ceiling must not be negative")
   require(maxDebtors >= 1, "frame-evaluation.max-debtors must be at least 1")
@@ -300,10 +311,42 @@ final case class FrameEvaluationConfig(
   require(maxQueued >= 1, "frame-evaluation.max-queued must be at least 1")
   require(maxQueuedBytes >= 1, "frame-evaluation.max-queued-bytes must be at least 1")
   require(maxQueuedPerPeer >= 1, "frame-evaluation.max-queued-per-peer must be at least 1")
+  require(revalidationParallelism >= 1, "frame-evaluation.revalidation-parallelism must be at least 1")
 
   /** What one claim failure whose verification took `elapsedNanos` is charged, in nanoseconds. */
   def charge(elapsedNanos: Long): Long =
     math.max(chargeFloor.toNanos, math.min(Long.MaxValue.toDouble, chargeFactor * elapsedNanos.max(0L)).toLong)
+
+  /** What a refusal at the verdict that the pool's move made is charged, in nanoseconds: the floor, or nothing with
+    * `charge-moved-pool` off.
+    */
+  def movedPoolCharge: Long = if chargeMovedPool then chargeFloor.toNanos else 0L
+
+  /** What a peer's frame transaction refused for `why` when the pool decides it again at the verdict (the claims, and a
+    * prefix that runs code its simulation, held; B-858 S4) is charged, in nanoseconds, the job having taken
+    * `elapsedNanos`:
+    *
+    *   - the head moved since the job was made (`headMoved`): nothing, whatever the refusal. A deliberate deviation
+    *     from go-ethereum, whose framepool charges a head change: `core/txpool/framepool/admission.go` `add` returns
+    *     `rejected(ErrHeadChanged, executed)` after its second attempt (hegota-devnet-0 @ 94a7e8fa, line 209), and
+    *     `eth/fetcher/tx_fetcher.go` `Enqueue` charges every `ErrValidationExecuted` its flat `frameRejectThrottle`.
+    *     The peer chose neither the head nor when it moved;
+    *   - the EIP-8151 signer cap ([[TxAdmission.Rejection.FrameSignerCap]]): [[charge]] of the measured time, as a
+    *     refusal the peer controls after simulation is (its prefix chose what it recovers);
+    *   - a pool rule the dry run before the job passed and the pool's move since fails (the payer's exposure, the
+    *     paymaster cap, the frame capacity, the sender's pending transaction, already known): [[movedPoolCharge]];
+    *   - anything else (a rule of the node's own, a refusal the dry run made already): nothing.
+    */
+  def admissionCharge(why: TxAdmission.Rejection, elapsedNanos: Long, headMoved: Boolean): Long =
+    import TxAdmission.Rejection
+    if headMoved then 0L
+    else
+      why match
+        case _: Rejection.FrameSignerCap                                       => charge(elapsedNanos)
+        case _: Rejection.FramePayerExposure | _: Rejection.FramePaymasterCap  => movedPoolCharge
+        case Rejection.FrameCapacityUnderpriced | Rejection.FrameSenderPending => movedPoolCharge
+        case Rejection.AlreadyKnown                                            => movedPoolCharge
+        case _                                                                 => 0L
 
 object FrameEvaluationConfig:
 
@@ -316,7 +359,9 @@ object FrameEvaluationConfig:
     parallelism = 1,
     maxQueued = 1024,
     maxQueuedBytes = 16L * 1024 * 1024,
-    maxQueuedPerPeer = PendingAnnouncements.MaxTxRetrievals
+    maxQueuedPerPeer = PendingAnnouncements.MaxTxRetrievals,
+    revalidationParallelism = 1,
+    chargeMovedPool = true
   )
 
   /** `txPool.frame-evaluation`, each key optional: a key left out takes its [[Default]]. */
@@ -338,7 +383,10 @@ object FrameEvaluationConfig:
         maxQueued = int("max-queued", Default.maxQueued),
         maxQueuedBytes =
           if c.hasPath("max-queued-bytes") then c.getBytes("max-queued-bytes").longValue else Default.maxQueuedBytes,
-        maxQueuedPerPeer = int("max-queued-per-peer", Default.maxQueuedPerPeer)
+        maxQueuedPerPeer = int("max-queued-per-peer", Default.maxQueuedPerPeer),
+        revalidationParallelism = int("revalidation-parallelism", Default.revalidationParallelism),
+        chargeMovedPool =
+          if c.hasPath("charge-moved-pool") then c.getBoolean("charge-moved-pool") else Default.chargeMovedPool
       )
 
 /** Each peer's unpaid frame-validation debt, and the node's, decaying one for one with the pool's clock (go-ethereum

@@ -228,13 +228,16 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     def moveTo(next: State, included: Seq[FrameTransaction] = Nil): Unit =
       best = blockOver(next, best.header.number.value + 1, best.header.unixTimestamp.toLong + 12)
       ref ! HeadReset(if included.isEmpty then Nil else Seq(included.map(SignedTransaction(_))), Nil)
-      pooled
+      settled()
 
     /** A reorganisation onto a head over `next` that takes `reinject` back. */
     def reorgTo(next: State, reinject: Seq[FrameTransaction]): Unit =
       best = blockOver(next, best.header.number.value + 1, best.header.unixTimestamp.toLong + 12)
       ref ! HeadReset(Nil, reinject.map(SignedTransaction(_)))
-      pooled
+      settled()
+
+    /** Wait until the head's frame revalidation, run off the actor since B-858 S5, has been applied. */
+    def settled(): Unit = eventually(bookkeeping.revalidating shouldBe false)
 
     def pooled: Set[SignedTransaction] =
       val probe = createTestProbe[PendingTransactionsResponse]()
