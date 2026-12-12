@@ -57,17 +57,53 @@ private[ledger] object FrameTxExecutor:
   )(implicit blockchainConfig: BlockchainConfig): Either[String, Outcome] =
     val config = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
     if !config.eip8141Enabled then Left("frame transaction before Bogotá")
-    else executeAtBogota(preparator, vm, tx, header, world0, accessRecorder, config)
+    else
+      runFrames(vm, tx, header, world0, accessRecorder, config, tx.frames.size - 1).flatMap { s =>
+        s.journal.payer match
+          case None => Left("no frame approved payment")
+          case Some(payer) =>
+            val baseFee = header.baseFee.getOrElse(BigInt(0))
+            val blobBaseFee = blobBaseFeeAt(header)
+            val maxCost = FrameTransaction.maxCost(tx, baseFee, blobBaseFee)
+            settle(preparator, tx, header, maxCost, baseFee, blobBaseFee, s, payer, accessRecorder)
+      }
 
-  private def executeAtBogota(
-      preparator: BlockPreparator,
+  /** What the frames up to and including a validation prefix's last frame did: who approved payment, whether the sender
+    * approved execution, and the world after them (EIP-8141 "Mempool", "Validation Trace Rules").
+    */
+  final case class PrefixOutcome(payer: Option[Address], senderApproved: Boolean, world: InMemoryWorldStateProxy)
+
+  /** The frame loop import runs ([[execute]]), stopped after frame `end`: the pool's simulation of a validation prefix
+    * (spec 033 T007 P5, [[FramePrefixSimulator]]). Nothing is settled, persisted or recorded, and the frames run
+    * exactly as a block runs them: the same function, with `vm` the caller's (a tracer observes it). A `Left` is the
+    * transaction made invalid by a prefix frame (a VERIFY or proof frame that fails), as in a block.
+    */
+  def executePrefix(
+      vm: VMImpl,
+      tx: FrameTransaction,
+      header: BlockHeader,
+      world0: InMemoryWorldStateProxy,
+      end: Int
+  )(implicit blockchainConfig: BlockchainConfig): Either[String, PrefixOutcome] =
+    val config = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
+    if !config.eip8141Enabled then Left("frame transaction before Bogotá")
+    else if end < 0 || end >= tx.frames.size then Left(s"prefix end $end outside the transaction's frames")
+    else
+      runFrames(vm, tx, header, world0, None, config, end)
+        .map(s => PrefixOutcome(s.journal.payer, s.journal.senderApproved, s.world))
+
+  /** The frame loop over frames `0 to lastFrame`. Block import runs every frame (`lastFrame` the last); the pool's
+    * prefix simulation stops after the prefix.
+    */
+  private def runFrames(
       vm: VMImpl,
       tx: FrameTransaction,
       header: BlockHeader,
       world0: InMemoryWorldStateProxy,
       accessRecorder: Option[BlockAccessRecorder],
-      config: EvmConfig
-  )(implicit blockchainConfig: BlockchainConfig): Either[String, Outcome] =
+      config: EvmConfig,
+      lastFrame: Int
+  )(implicit blockchainConfig: BlockchainConfig): Either[String, Journaled] =
     val fees = config.feeSchedule
     val sender = tx.sender
     val coinbase = Address(header.beneficiary)
@@ -355,7 +391,7 @@ private[ledger] object FrameTxExecutor:
     // ── The loop, with atomic batches ──
     @scala.annotation.tailrec
     def loop(s: Journaled, i: Int, batchSnapshot: Option[Journaled]): Either[String, Journaled] =
-      if i >= frames.size then Right(s)
+      if i > lastFrame then Right(s)
       else
         val f = frames(i)
         if f.isProof then
@@ -387,13 +423,9 @@ private[ledger] object FrameTxExecutor:
       Set.empty,
       Vector.empty
     )
-    loop(start, 0, None).flatMap { s =>
-      s.journal.payer match
-        case None        => Left("no frame approved payment")
-        case Some(payer) => settle(preparator, tx, header, maxCost, baseFee, blobBaseFee, s, payer, accessRecorder)
-    }
+    loop(start, 0, None)
 
-  end executeAtBogota
+  end runFrames
 
   private def settle(
       preparator: BlockPreparator,
