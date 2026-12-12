@@ -31,7 +31,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   the signature hash and the transaction hash; new hash vectors from the pinned EIP
 - [x] T014 EIP-8141: remove `PROOF_COMMIT_FLAG` (a `PROOF` frame's flags are zero) and the P-256 protocol verifier
   `0x81a2`
-- [ ] T015 leanSPHINCS at `ethereum/lean-sphincs@e03316d`: 36-byte public key, 5,646-byte signature, the 36-byte
+- [x] T015 leanSPHINCS at `ethereum/lean-sphincs@e03316d`: 36-byte public key, 5,646-byte signature, the 36-byte
   message `msg || 0x00000000`, claim key `keccak256(pk)`, 21,200 gas; vectors from the pinned repository
 - [x] T016 EIP-8141 floor: every encoded frame byte at `FLOOR_GAS_PER_BYTE`
 - [ ] T017 EIP-8141 default code: the set-delegate operation (needs T018)

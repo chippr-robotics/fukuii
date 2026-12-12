@@ -150,3 +150,36 @@ What is left in `bogota/eip8141_frame_transactions` besides T020:
 | 7 | system-address block access list, request dequeue, warmth, a verifier delegated to a precompile | open |
 
 `for_amsterdam/` (27,276 tests) passes on the same code, so the frame changes did not move Amsterdam.
+
+### 2026-12-12: after leanSPHINCS at lean-sphincs `e03316d` (T015)
+
+`local/work` at `6a7af785` (T013, T014, T016, T020 and the crypto half of T015) plus the root half of T015 (the
+verifier at 5,746 bytes, `key == keccak256(pk)`, 21,200 gas). Same filter: **2,521 passed, 1,442 failed**, against
+2,492 on the same tree before the change.
+
+| Directory | Before | After |
+| --- | --- | --- |
+| `bogota/eip8141_frame_transactions` | 1,752 / 1,856 | 1,786 / 1,856 |
+| `bogota/eip7851_code_controlled_delegation` | 219 / 1,063 | 214 / 1,063 |
+| `bogota/eip8151_account_code_restricted_ecrecover` | 327 / 850 | 327 / 850 |
+| `bogota/eip8483_pq_material_registration` | 138 / 138 | 138 / 138 |
+| `berlin/eip2929_gas_cost_increases`, `prague/eip7623_increase_calldata_cost` (transition) | 56 / 56 | 56 / 56 |
+
+"the claim does not hold" was the first divergence of 47 tests before and of none after. 34 eip8141 tests now pass.
+The five eip7851 tests that stopped passing are `retired_key_signs_no_transaction[…retired_earlier_in_the_block]`:
+before, the retiring frame transaction's leanSPHINCS proof failed, so the block was refused and matched the expected
+`SENDER_NOT_EOA` by accident; now the retirement runs and the ECDSA transaction after it in the block must be refused
+as from an ECDSA-disabled account, which is T018. The other leanSPHINCS-dependent eip7851 migration tests now get
+past the proof and diverge on the state root or receipts after it (T018).
+
+What is left in `bogota/eip8141_frame_transactions`:
+
+| Tests | First divergence | Task |
+| --- | --- | --- |
+| 55 | an `0xef0101` delegation (`delegation_designation_ecdsa_disabled`), one of them also an ECRECOVER in the pure context | T017, T018 |
+| 10 | `transaction_to_verifier`, non-zero value, both verifiers: gas used 816,400 against 1,000,000 (781,210 against 964,810 for type 4) | B-851 |
+| 3 | ECRECOVER in the pure context (`contract_verifier_wrapping_signature_precompile[ecrecover]`, `pure_context_staticcall[…ecdsa_enabled-ecrecover_precompile]`, `pure_context_staticcall_to_each_precompile[0x01]`) | T019 |
+| 2 | `seeded_address_is_warm[seeded_precompile-access_target-*]`: receipts | open |
+
+`for_amsterdam/` stays at 27,276 / 27,276. leanVM (`py-lean-pq==0.23.0b3`) was compared with fukuii on every fixture
+input and on random signatures: `src/test/resources/eip8141/lean-sphincs-e03316d/SOURCE.md`.

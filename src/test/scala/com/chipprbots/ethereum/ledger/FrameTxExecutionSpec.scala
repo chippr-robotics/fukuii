@@ -656,30 +656,31 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     ).isLeft shouldBe true
   }
 
-  "A leanSPHINCS proof frame" should "prove EthLib's known answer through the frame loop" taggedAs (
+  "A leanSPHINCS proof frame" should "prove a claim the hegota-devnet fixtures accept, for 21,200 gas" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    val src = Source.fromResource("eip8141/ethlib-f0e41b61/verify_valid_known_answer.yaml")
-    val kv =
+    // `protocol_verifier_claims.leansphincs-counter`, whole, from the fixtures (see the vector directory's SOURCE.md):
+    // key = keccak256(pk), a nonzero msg (so the frame loop does not substitute the signature hash), pk, signature.
+    val src = Source.fromResource("eip8141/lean-sphincs-e03316d/fixtures-hegota-devnet-v0.1.0-inputs.txt")
+    val input =
       try
         src
           .getLines()
-          .map(_.trim)
-          .filter(_.contains(": "))
-          .map { l =>
-            val (k, v) = l.splitAt(l.indexOf(": "))
-            k -> v.drop(2).stripPrefix("'").stripSuffix("'")
-          }
-          .toMap
+          .map(_.split(' '))
+          .collectFirst { case r if r(0) == "protocol_verifier_claims.leansphincs-counter" => r(4) }
+          .map(h => ByteString(Hex.decode(h)))
+          .getOrElse(fail("fixture input not found"))
       finally src.close()
-    def bytes(k: String) = ByteString(Hex.decode(kv(k).stripPrefix("0x")))
-    val (pk, msg, sig) = (bytes("public_key"), bytes("message"), bytes("signature"))
-    val ok = protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 13300)
-    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(13300)) // warm 100 + 13,200
+    val (key, msg, proof) = (input.take(32), input.slice(32, 64), input.drop(64))
+    proof.length shouldBe 36 + 5646
+    val ok = protocolProof(FrameTransaction.LeanSphincsVerifier, key, msg, proof, 21300)
+    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(21300)) // warm 100 + 21,200
     ok.map(_.worldState.getStorage(Reader).load(UInt256(1))) shouldBe Right(BigInt(1))
-    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 13299).isLeft shouldBe true
-    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, flipLast(sig), 13300).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, key, msg, proof, 21299).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, key, msg, flipLast(proof), 21300).isLeft shouldBe true
+    // The claim names keccak256(pk): the 32 high bytes of pk itself are not the key.
+    protocolProof(FrameTransaction.LeanSphincsVerifier, proof.take(32), msg, proof, 21300).isLeft shouldBe true
   }
 
   "A CREATE inside a frame" should "draw the new account and the code deposit from the frame's state pool" taggedAs (

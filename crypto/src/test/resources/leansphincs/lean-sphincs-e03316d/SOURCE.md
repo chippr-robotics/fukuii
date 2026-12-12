@@ -17,8 +17,10 @@ lean-sphincs `evm/sphincs.py` (the Python port of Spec.lean, run unmodified); al
 | `fixtures-hegota-devnet-v0.1.0.txt` | Not lean-sphincs: `fixtures_hegota-devnet.tar.gz` of `tests-hegota-devnet@v0.1.0` (sha256 `481361a8c4e6accde005a3bf47bd14576a31c9dc331aa5d7bc9533c41a6e1f39`; EELS `devnets/hegota/0` @ 58942c65), `blockchain_tests`. Every PROOF frame targeting 0x81a3 with a 5,746-byte input gives `(pk, msg || 00000000, sig)`, a zero `msg` replaced by the signature hash; the transaction hashes recomputed from those signature hashes matched all 9,647 frame-transaction receipts. Lines are `label verdict expected pk msg sig source`: `accepted-block` (17) means a block the fixture accepts carries the input, so the claim held and `expected` must be 1; `rejected-only` (28) means only rejected blocks carry it, and `expected` is sphincs.py's answer (1 only for `account_rejects_other_claims.forger_other_key`, rejected for another reason) | 45 |
 | `differential.txt` | `evm/sphincs.py` on random inputs from `random.Random(0x81415646)`: 4 standard-profile keys, 8 signatures, 178 verify cases (8 accepted); format in `LeanSphincsDifferentialSpec` | 178 cases |
 
-EELS does not run Spec.lean: it verifies with leanVM through `py-lean-pq==0.23.0b3`. The fixture file is the only
-check here against what leanVM accepted; Spec.lean, sphincs.py and the fixtures agree on all 45 inputs.
+EELS does not run Spec.lean: it verifies with leanVM through `py-lean-pq==0.23.0b3`. leanVM itself was run on every
+verify line here on 2026-12-12 (`scripts/leansphincs-vectors/leanvm_check.py`): it gives the expected answer on all
+264, and its `from_seed` and `sign` reproduce Spec.lean's and sphincs.py's keys and signatures byte for byte. The
+record, and the verifier-level vectors, are in `src/test/resources/eip8141/lean-sphincs-e03316d/SOURCE.md`.
 
 ## Commands
 

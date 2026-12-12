@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.vm
 
+import java.util.Arrays
+
 import org.apache.pekko.util.ByteString
 
 import com.chipprbots.ethereum.crypto.ECDSASignature
@@ -9,35 +11,36 @@ import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincsParams
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.FrameTransaction
 
-/** EIP-8141's two claim-only protocol verifiers (EIP-8141 @ 2a8d5a46, "Protocol Verifiers"), evaluated natively.
+/** EIP-8141's two claim-only protocol verifiers (EIP-8141 @ 2a8d5a46, "Protocol Verifiers"; EELS `devnets/hegota/0` @
+  * 58942c65, `forks/bogota/vm/protocol_verifiers/`), evaluated natively.
   *
   * A protocol verifier is not a precompile: only a PROOF frame targeting its address evaluates it. Its input is the
-  * 32-byte `key`, then the 32-byte `msg`, then the `proof`. The claim holds iff the proof is a valid signature of `msg`
-  * under `key` AND the frame's remaining execution gas covers the verifier's cost. Every other call to the address
-  * halts in the called context; that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8,
-  * T084a) and read [[isProtocolVerifier]].
+  * 32-byte `key`, then the 32-byte `msg`, then the `proof`. The claim holds iff the frame's remaining execution gas
+  * covers the verifier's cost AND the proof is a valid signature of `msg` under `key`; the gas is compared first, so no
+  * verification runs on a budget that does not pay for it. Every other call to the address halts in the called context;
+  * that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8, T084a) and read
+  * [[isProtocolVerifier]].
   *
   * Verification only: fukuii never signs with these schemes (watchword rule 6). secp256k1 is the vetted BouncyCastle
-  * recovery the client already uses ([[ECDSASignature]]).
-  *
-  * leanSPHINCS is still [[LeanSphincs]] at EthLib f0e41b61 (the 75fa26cc verifier: 32-byte key, 7740-byte signature,
-  * 13200 gas). The pinned EIP moved it to ethereum/lean-sphincs e03316d (key = keccak256(pk), proof = pk || signature,
-  * 21200 gas); that re-pin is spec 033 T015 and has not landed, so a hegota-devnet-0 leanSPHINCS proof does not verify.
+  * recovery the client already uses ([[ECDSASignature]]); leanSPHINCS is [[LeanSphincs]], the port of ethereum/
+  * lean-sphincs `formal/Scheme/Spec.lean` at [[LeanSphincsParams.SpecCommit]], the scheme the EIP names.
   */
 object ProtocolVerifiers:
 
   enum Verifier(val address: Address, val gasCost: BigInt):
-    /** `key` = signer address; `proof` = `v (1) || r (32) || s (32)`. */
+    /** `key` = signer address, left-padded; `proof` = `v (1) || r (32) || s (32)`. */
     case Secp256k1 extends Verifier(FrameTransaction.Secp256k1Verifier, 3000)
 
-    /** `key` = the 32-byte public key; `proof` = the 7740-byte signature. */
-    case LeanSphincs extends Verifier(FrameTransaction.LeanSphincsVerifier, 13200)
+    /** `key` = `keccak256(pk)`; `proof` = `pk (36) || signature (5646)`. 21,200 gas: 830 Keccak-f[1600] permutations at
+      * 25.5 gas each, rounded up (EIP-8141 "leanSPHINCS signatures").
+      */
+    case LeanSphincs extends Verifier(FrameTransaction.LeanSphincsVerifier, 21200)
 
   def forAddress(address: Address): Option[Verifier] = Verifier.values.find(_.address == address)
 
   def isProtocolVerifier(address: Address): Boolean = FrameTransaction.ProtocolVerifiers.contains(address)
 
-  /** The claim holds: `input` is `key || msg || proof`, the proof checks, and `gasAvailable` covers the cost. */
+  /** The claim holds: `gasAvailable` covers the cost, then `input` (`key || msg || proof`) verifies. */
   def claimHolds(verifier: Verifier, input: ByteString, gasAvailable: BigInt): Boolean =
     gasAvailable >= verifier.gasCost && (verifier match
       case Verifier.Secp256k1   => secp256k1(input)
@@ -64,9 +67,25 @@ object ProtocolVerifiers:
         .exists(pub => leftPadAddress(kec256(pub).drop(12)) == key)
     }
 
-  /** `leansphincs_verifier`: exactly `32 + 32 + 7740` bytes and EthLib's `verify(pk, msg, signature)`. */
+  /** The length of a `LEANSPHINCS_VERIFIER` input: `key (32) || msg (32) || pk (36) || signature (5646)` = 5,746. */
+  val LeanSphincsInputSize: Int = 64 + LeanSphincsParams.PublicKeySize + LeanSphincsParams.SignatureSize
+
+  /** The four zero bytes that extend the 32-byte `msg` to the scheme's 36-byte message. */
+  private val MsgPadding: Array[Byte] = new Array[Byte](LeanSphincsParams.MessageLen - 32)
+
+  /** `leansphincs_verifier` (EELS order): exactly 5,746 bytes; `key == keccak256(pk)`, checked before the signature;
+    * then lean-sphincs `verify(pk, msg || 00000000, signature)`. A 5,646-byte string is always one signature, so there
+    * is no encoding check to make.
+    */
   def leanSphincs(input: ByteString): Boolean =
-    input.length == 64 + LeanSphincsParams.SignatureSize && {
+    input.length == LeanSphincsInputSize && {
       val bytes = input.toArray
-      LeanSphincs.verify(bytes.take(32), bytes.slice(32, 64), bytes.drop(64)) == Right(true)
+      val pkEnd = 64 + LeanSphincsParams.PublicKeySize
+      val pk = Arrays.copyOfRange(bytes, 64, pkEnd)
+      Arrays.equals(kec256(pk), Arrays.copyOfRange(bytes, 0, 32)) &&
+      LeanSphincs.verify(
+        pk,
+        Arrays.copyOfRange(bytes, 32, 64) ++ MsgPadding,
+        Arrays.copyOfRange(bytes, pkEnd, bytes.length)
+      ) == Right(true)
     }
