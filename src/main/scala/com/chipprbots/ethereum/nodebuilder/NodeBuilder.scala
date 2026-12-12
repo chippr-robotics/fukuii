@@ -472,8 +472,16 @@ trait ConsensusBuilder:
       // on the unified layout, a block after the merge that is not built on the head is adopted on layers (B-220)
       Some(ChainImporter.adoptingOnLayers(blockchainReader, blockchainWriter, blockExecution, blockchain)),
       // on the hash store, a block after the merge stored with its state is made the head without being executed again
-      Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain))
+      Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)),
+      // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
+      fence = chainImportFence
     )
+
+  /** The fence a strict chain import looks at before each block: the node's fence signal ([[Node]]), none in a cake
+    * that has no fence (a test's).
+    */
+  protected def chainImportFence: com.chipprbots.ethereum.utils.FenceState =
+    com.chipprbots.ethereum.utils.FenceState.Never
 
   /** The count of what the node could not follow, on the unified layout (spec 018 C5a part 6): 64 refused fork choices
     * in a row for a fault of this node, and no less than 64 slots; at once for a chain that cannot be reached. '''It
@@ -1489,7 +1497,7 @@ trait GasPriceOracleBuilder:
 trait EthTxServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & PendingTransactionsManagerBuilder & MiningBuilder &
     TxPoolConfigBuilder & StorageBuilder & ActorSystemBuilder & InstanceConfigProvider & GasPriceOracleBuilder &
-    EthBlocksServiceBuilder & PendingSourceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder & FenceSignalBuilder =>
 
   lazy val ethTxService = new EthTxService(
     blockchain,
@@ -1502,7 +1510,9 @@ trait EthTxServiceBuilder:
     com.chipprbots.ethereum.jsonrpc.RpcTxSubmission.fromConfig(instanceConfig.config),
     gasPriceOracleOpt = Some(gasPriceOracle),
     _forkChoiceManagerOpt = forkChoiceManagerForRpc,
-    pendingSource = pendingSource
+    pendingSource = pendingSource,
+    // spec 023 S5b-4 (T066): transactions answer -32021 while the node is fenced
+    fence = fenceSignal
   )
 
 trait EthBlocksServiceBuilder:
@@ -1725,7 +1735,8 @@ trait JSONRpcControllerBuilder:
     EthSimulateServiceBuilder & EthMiningServiceBuilder & EthBlocksServiceBuilder & EthTxServiceBuilder &
     EthUserServiceBuilder & EthFilterServiceBuilder & NetServiceBuilder & PersonalServiceBuilder & DebugServiceBuilder &
     JSONRpcConfigBuilder & QaServiceBuilder & FukuiiServiceBuilder & McpServiceBuilder & AdminServiceBuilder &
-    TxPoolServiceBuilder & PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder =>
+    TxPoolServiceBuilder & PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder &
+    FenceSignalBuilder =>
 
   protected def testService: Option[TestService] = None
 
@@ -1762,7 +1773,9 @@ trait JSONRpcControllerBuilder:
       classicSystem,
       poolService = poolService,
       // spec 023 S3: a method this role does not serve answers -32020 (RoleMethodPolicy)
-      role = instanceConfig.role
+      role = instanceConfig.role,
+      // spec 023 S5b-4: testing_* and the chain-writing test_* answer -32021 while the node is fenced
+      fence = fenceSignal
     )
 
   // One controller per transport, each answering only the namespaces enabled for that transport
@@ -2087,15 +2100,17 @@ trait RpcIdentityBuilder:
     }
 
 /** The node's one fence signal (spec 023 S5b-2, B-828): handed to every consumer that refuses work while the node is
-  * fenced (the import sink, the PoW pending source, the mining RPC, `qa_mineBlocks`, the stratum admin methods).
-  * Nothing raises it before S5b-4 (B-824), whose `LifecycleController.fence` and `unfence` raise and lower it.
+  * fenced (the import sink, the PoW pending source, the mining RPC, `qa_mineBlocks`, the stratum admin methods, and
+  * since S5b-4 the transaction submissions, `testing_*`, the chain-writing `test_*` and `admin_importChain`). Raised by
+  * `LifecycleController.fence` (through `NodeFenceSteps`) and by a fenced start, lowered by the unfence.
   */
 trait FenceSignalBuilder:
   lazy val fenceSignal: com.chipprbots.ethereum.utils.FenceSignal = new com.chipprbots.ethereum.utils.FenceSignal
 
 /** The ETC mining side of the fence (spec 023 S5b-2): the built-in miner, where mining is enabled, and the stratum
-  * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by S5b-4
-  * (B-824) at the fence's step 1, after the fence signal is raised, and at the unfence, after it is lowered.
+  * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by
+  * `NodeFenceSteps` (S5b-4, B-824) at the fence's step 1, after the fence signal is raised, and at the unfence, after
+  * it is lowered.
   */
 trait MiningQuiesceBuilder:
   self: MiningBuilder & StratumJobsBuilder & PendingSourceBuilder & FenceSignalBuilder =>
@@ -2130,8 +2145,13 @@ object MiningQuiesceBuilder:
 trait LifecycleControllerBuilder:
   self: InstanceConfigProvider =>
 
+  /** What the fence and the unfence drive (spec 023 S5b-4): the node's subsystems, which a node that can be fenced
+    * (`BaseNode`) gives; read at the first fence, once the node is built. Unwired elsewhere: a fence is refused.
+    */
+  protected def fenceSteps: com.chipprbots.ethereum.admin.FenceSteps = com.chipprbots.ethereum.admin.FenceSteps.Unwired
+
   lazy val lifecycleController: com.chipprbots.ethereum.admin.LifecycleController =
-    new com.chipprbots.ethereum.admin.LifecycleController(instanceConfig.role)
+    new com.chipprbots.ethereum.admin.LifecycleController(instanceConfig.role, steps = () => fenceSteps)
 
 trait JSONRpcHttpServerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & JSONRpcControllerBuilder & JSONRpcHealthcheckerBuilder &
@@ -2795,6 +2815,9 @@ trait Node
     Some(forkChoiceManager)
 
   override def stateRecoveryForSync: Option[com.chipprbots.ethereum.ledger.StateRecovery] = stateRecovery
+
+  // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
+  override protected def chainImportFence: com.chipprbots.ethereum.utils.FenceState = fenceSignal
 
   // execution-apis `testing_*` block-production namespace. Constructed here because this is the
   // only assembly point where EngineApiBuilder (engineApiService, forkChoiceManager) and the

@@ -193,6 +193,9 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       */
     @volatile var beforeExecution: Option[() => Unit] = None
 
+    /** The node's fence (spec 023 S5b-4): a strict import looks at it before each block. */
+    val fence = new com.chipprbots.ethereum.utils.FenceSignal
+
     lazy val importer: ChainImporter =
       val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
       val execution =
@@ -223,7 +226,8 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         ),
         Option.when(guard)(ChainImporter.adoptingOnLayers(blockchainReader, blockchainWriter, execution, blockchain)),
         // on the hash store, go-ethereum's writeKnownBlock, as the node wires it (N1)
-        Option.when(!guard)(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain))
+        Option.when(!guard)(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)),
+        fence = fence
       )
 
     def importStrict(file: Path): Either[ChainImporter.ImportFailure, ChainImporter.ImportSummary] =
@@ -395,6 +399,21 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     failure.describe should include("truncated")
     failure.progress.imported shouldBe 59
     node.head.number.value shouldBe 59
+  }
+
+  // spec 023 S5b-4 (B-824): admin_importChain looks at the fence under the chain insert lock before each block
+  it should "stop at the next block once the node is fenced, keeping the blocks before it" taggedAs UnitTest in {
+    val node = new Node
+    // raised while block #1 is being imported: #1 commits, #2 is not started
+    node.beforeExecution = Some(() => node.fence.raise(): Unit)
+    val failure = node.importStrict(write(fixtureBytes)).left.toOption.get
+    failure.reason should include("fenced")
+    failure.progress.imported shouldBe 1
+    node.head.hash shouldBe fixtureBlocks.head.hash
+    // and none at all while it stays fenced
+    val again = node.importStrict(write(fixtureBytes)).left.toOption.get
+    again.progress.imported shouldBe 0
+    node.head.hash shouldBe fixtureBlocks.head.hash
   }
 
   it should "stop at a block that does not decode, as an operator's restore must" taggedAs UnitTest in {

@@ -46,7 +46,10 @@ class ChainImporter(
     // On the hash store, the move of the head to a block after the merge that is stored with its state and is not the
     // head's ancestor, without executing it again: go-ethereum's `writeKnownBlock` ([[ChainImporter.knownBlockAsHead]]).
     // `None` executes such a block again, and exists only for direct test construction.
-    knownAsHead: Option[BlockHeader => Unit] = None
+    knownAsHead: Option[BlockHeader => Unit] = None,
+    // spec 023 S5b-4 (B-824): a strict import (admin_importChain) looks at the node's fence under the chain insert lock
+    // before each block, and stops there once it is up, with nothing of that block written
+    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
 ) extends Logger:
 
   /** Import all blocks from an RLP chain file, continuing past invalid blocks — the hive / ethereum/tests loader.
@@ -566,7 +569,10 @@ class ChainImporter(
   private def importOneStrict(block: Block)(implicit blockchainConfig: BlockchainConfig): Either[String, Boolean] =
     val header = block.header
     val number = header.number.value
-    if isPresent(header) then Right(true)
+    // under the lock the fence's step 5 takes: once the fence's barrier has passed, no block of this import commits
+    if fence.isFenced then
+      Left(s"the node is fenced: the import stopped before block #$number, of which nothing was written")
+    else if isPresent(header) then Right(true)
     else
       val best = blockchainReader.getBestBlockHeader
       if !best.exists(_.hash == header.parentHash) then

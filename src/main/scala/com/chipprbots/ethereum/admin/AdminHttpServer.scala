@@ -30,11 +30,12 @@ import org.json4s.native.JsonMethods
 
 import com.chipprbots.ethereum.utils.Logger
 
-/** The admin listener (spec 023 contracts/admin-api.md): `GET /health` and `GET /ready`, the same on every role, and
-  * `POST /lifecycle/drain` and `POST /lifecycle/stop`.
+/** The admin listener (spec 023 contracts/admin-api.md): `GET /health` and `GET /ready`, the same on every role, `POST
+  * /lifecycle/drain` and `POST /lifecycle/stop`, and on `ingest` `POST /lifecycle/fence` and `POST /lifecycle/unfence`
+  * (S5b-4, B-824), which answer once the signal has completed.
   *
   * It never serves chain JSON-RPC (FR-009): a `POST /` with a JSON-RPC body is a `404` like every other path this class
-  * does not know. `/lifecycle/fence` and `/lifecycle/unfence` are `404` too until S5b (B-824) serves them.
+  * does not know.
   *
   * @param snapshot
   *   the health body, read fresh on each request and on each tick of [[refreshEvery]]; it must not fail
@@ -104,9 +105,26 @@ class AdminHttpServer(
     }
 
   /** What a lifecycle signal answers once it took effect: `202` and a body read after it, not the one cached before. */
-  private def accepted: Route =
+  private def accepted: Route = answered(StatusCodes.Accepted)
+
+  /** A body read after the signal took effect, with `status`. */
+  private def answered(status: StatusCode): Route =
     latest.set(None)
-    health(s => json(StatusCodes.Accepted, HealthReporter.toJson(s)))
+    health(s => json(status, HealthReporter.toJson(s)))
+
+  /** A synchronous signal (`fence`, `unfence`): `200` and the health body once it has completed, or its error. */
+  private def synchronous(signal: IO[Either[LifecycleError, LifecycleState]]): Route =
+    onComplete(signal.unsafeToFuture()) {
+      case Success(Right(_))     => answered(StatusCodes.OK)
+      case Success(Left(failed)) =>
+        // the state may have moved (a failed fence leaves it Fenced): the next health read is a new one
+        latest.set(None)
+        complete(refused(failed))
+      case Failure(e) =>
+        latest.set(None)
+        log.error("A lifecycle signal failed", e)
+        complete(error(StatusCodes.InternalServerError, "hook_failed", s"the signal failed: ${e.getMessage}"))
+    }
 
   private def refused(failure: LifecycleError): HttpResponse = failure match
     case LifecycleError.InvalidTransition(from, signal) =>
@@ -122,10 +140,21 @@ class AdminHttpServer(
         s"${signal.toString.toLowerCase} is not supported by the ${role.key} role"
       )
     case LifecycleError.HookFailed(name, cause) =>
-      log.error(s"The lifecycle hook $name failed", cause)
-      error(StatusCodes.InternalServerError, "internal_error", s"the lifecycle hook $name failed")
+      log.error(s"The lifecycle step $name failed", cause)
+      error(
+        StatusCodes.InternalServerError,
+        "hook_failed",
+        s"the lifecycle step '$name' failed (${Option(cause.getMessage).getOrElse(cause.getClass.getSimpleName)}); " +
+          s"the node is ${lifecycle.state.key}, retry the signal"
+      )
     case LifecycleError.Timeout =>
-      error(StatusCodes.GatewayTimeout, "timeout", "the signal did not complete within its bound")
+      error(
+        StatusCodes.GatewayTimeout,
+        "timeout",
+        s"the signal did not complete within its bound; the node is ${lifecycle.state.key}, retry the signal"
+      )
+    case LifecycleError.Busy(reason) =>
+      error(StatusCodes.Conflict, "busy", s"the fence cannot be taken now: $reason; nothing was changed, retry later")
 
   private val bodyErrors: ExceptionHandler = ExceptionHandler { case _: EntityStreamSizeException =>
     complete(
@@ -201,6 +230,20 @@ class AdminHttpServer(
           case Right(_)      => accepted
           case Left(failure) => complete(refused(failure))
       }
+    } ~ (post & path("lifecycle" / "fence")) {
+      signalBody { bound =>
+        val timeout = bound.getOrElse(config.drainTimeout)
+        withRequestTimeout(timeout + LifecycleController.StepMargin + AdminHttpServer.SignalAnswerMargin) {
+          synchronous(lifecycle.fence(timeout))
+        }
+      }
+    } ~ (post & path("lifecycle" / "unfence")) {
+      signalBody { bound =>
+        val timeout = bound.getOrElse(config.drainTimeout)
+        withRequestTimeout(timeout + LifecycleController.StepMargin + AdminHttpServer.SignalAnswerMargin) {
+          synchronous(lifecycle.unfence(timeout))
+        }
+      }
     } ~ (post & path("lifecycle" / "stop")) {
       signalBody { bound =>
         lifecycle.stop()
@@ -211,7 +254,7 @@ class AdminHttpServer(
       error(
         StatusCodes.NotFound,
         "not_found",
-        "this admin surface serves GET /health, GET /ready, POST /lifecycle/drain and POST /lifecycle/stop only"
+        "this admin surface serves GET /health, GET /ready and POST /lifecycle/{drain,fence,unfence,stop} only"
       )
     )
 
@@ -251,13 +294,20 @@ object AdminHttpServer:
 
   /** The admin ActorSystem's own settings, over the node's: a small dispatcher and daemon threads (a start refused
     * after it was built must not keep the JVM up), and bounds on what an unauthenticated client can hold open.
+    *
+    * The idle timeout is past the longest synchronous signal (`fence`, `unfence`: up to [[MaxTimeoutSeconds]] and their
+    * margin), since a connection that waits for its answer moves no bytes and would be closed under it (S5b-4). The
+    * request timeout stays short for every other path; `fence` and `unfence` set their own.
     */
   val SystemConfig: Config = ConfigFactory.parseString(
-    """pekko.daemonic = on
+    s"""pekko.daemonic = on
       |pekko.actor.default-dispatcher.fork-join-executor { parallelism-min = 2, parallelism-max = 2 }
-      |pekko.http.server { max-connections = 64, request-timeout = 10 s, idle-timeout = 30 s }
+      |pekko.http.server { max-connections = 64, request-timeout = 10 s, idle-timeout = ${MaxTimeoutSeconds + 120} s }
       |""".stripMargin
   )
+
+  /** What a synchronous signal's request is given past its own bound before Pekko answers it for it. */
+  val SignalAnswerMargin: FiniteDuration = 10.seconds
 
   /** What requests in flight are given on `stop`. */
   val StopDeadline: FiniteDuration = 2.seconds

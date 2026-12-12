@@ -34,6 +34,7 @@ import com.chipprbots.ethereum.jsonrpc.Web3Service.*
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.JsonRpcConfig
 import com.chipprbots.ethereum.nodebuilder.ApisBuilder
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.Role
 
@@ -76,7 +77,10 @@ case class JsonRpcController(
     poolService: PoolService = new PoolService(None),
     // spec 023 S3: the process's role; a method it does not serve answers -32020 (RoleMethodPolicy). Every copy
     // (`forApis`, `forCaller`, `onTransport`) keeps it.
-    override val role: Role = Role.Ingest
+    override val role: Role = Role.Ingest,
+    // spec 023 S5b-4 (B-824): while the node is fenced, the methods that write the chain (`testing_*`, the chain-writing
+    // `test_*`) answer -32021 "ingest is fenced"; reads are served. Every copy keeps it.
+    fence: FenceState = FenceState.Never
 ) extends ApisBuilder
     with Logger
     with JsonRpcBaseController:
@@ -533,8 +537,17 @@ case class JsonRpcController(
     */
   private def handleTestingRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
     testingServiceOpt match
-      case Some(testingService) => handleTestingRequest(testingService)
+      case Some(testingService) => refusedWhileFenced.orElse(handleTestingRequest(testingService))
       case None                 => PartialFunction.empty
+
+  /** Spec 023 S5b-4 (B-824): a method that writes the chain ([[JsonRpcController.ChainWritingTestMethods]]) answers
+    * -32021 while the node is fenced, before it is decoded. Said at debug, as the other fenced refusals are.
+    */
+  private val refusedWhileFenced: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
+    case req if fence.isFenced && JsonRpcController.ChainWritingTestMethods(req.method) =>
+      log.debug(s"${req.method} refused: the node is fenced")
+      IO.pure(errorResponse(req, JsonRpcError.IngestFenced))
+  }
 
   private def handleTestingRequest(
       testingService: TestingService
@@ -547,7 +560,7 @@ case class JsonRpcController(
 
   private def handleTestRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
     testServiceOpt match
-      case Some(testService) => handleTestRequest(testService)
+      case Some(testService) => refusedWhileFenced.orElse(handleTestRequest(testService))
       case None              => PartialFunction.empty
 
   private def handleTestRequest(testService: TestService): PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
@@ -759,6 +772,19 @@ case class JsonRpcController(
   }
 
 object JsonRpcController:
+
+  /** The `testing_*` and `test_*` methods that build, import, rewind or reset the chain: refused while the node is
+    * fenced (spec 023 S5b-4). The `test_*` reads (`test_getLogHash`) are served.
+    */
+  val ChainWritingTestMethods: Set[String] = Set(
+    "testing_buildBlockV1",
+    "testing_commitBlockV1",
+    "test_setChainParams",
+    "test_mineBlocks",
+    "test_modifyTimestamp",
+    "test_rewindToBlock",
+    "test_importRawBlock"
+  )
 
   /** The controllers of the three JSON-RPC transports. */
   final case class PerTransport(http: JsonRpcController, ws: JsonRpcController, ipc: JsonRpcController)

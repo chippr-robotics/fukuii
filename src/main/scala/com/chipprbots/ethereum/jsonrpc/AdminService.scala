@@ -311,8 +311,8 @@ class AdminService(
     stratumAbuse: Option[com.chipprbots.ethereum.stratum.AbusePolicy] = None,
     // Spec 031 S8: the running stratum service, for admin_stratumKick/Drain/Resume; None where stratum is off
     stratumPool: Option[com.chipprbots.ethereum.stratum.StratumPool] = None,
-    // Spec 023 S5b-2: the node's fence; while it is up admin_stratumDrain and admin_stratumResume answer -32021 (the
-    // fence stopped the stratum server, and the unfence starts it again)
+    // Spec 023 S5b-2 and S5b-4: the node's fence; while it is up admin_stratumDrain, admin_stratumResume and
+    // admin_importChain answer -32021 (the fence stopped the stratum server, and the unfence starts it again)
     fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
 )(implicit scheduler: typed.Scheduler)
     extends Logger:
@@ -568,6 +568,11 @@ class AdminService(
     * logged. The offline `import` command is the better route for large files.
     */
   def importChain(req: AdminImportChainRequest): ServiceResponse[AdminImportChainResponse] =
+    // spec 023 S5b-4: no new import while the node is fenced; one under way stops at its next block (ChainImporter)
+    if fence.isFenced then refusedWhileFenced("admin_importChain")
+    else importChainUnfenced(req)
+
+  private def importChainUnfenced(req: AdminImportChainRequest): ServiceResponse[AdminImportChainResponse] =
     syncStatus().attempt.flatMap {
       case Right(SyncProtocol.Status.Syncing(_, blocks, _)) =>
         IO.pure(
@@ -589,6 +594,9 @@ class AdminService(
             .left
             .map { failure =>
               failure.fault match
+                // the fence came up while it ran: it stopped at a block boundary, and says how far it got
+                case _ if fence.isFenced =>
+                  JsonRpcError.IngestFenced.copy(data = Some(org.json4s.JString(failure.describe)))
                 // another thread's adoption holds the head: nothing of the block was written, ask again (B-462)
                 case Some(_: com.chipprbots.ethereum.db.storage.pathstate.StateBusy) =>
                   JsonRpcError.HeadBusy.copy(data = Some(org.json4s.JString(failure.describe)))

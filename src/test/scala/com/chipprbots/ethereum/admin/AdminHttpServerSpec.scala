@@ -18,7 +18,8 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.Role
 
-/** Spec 023 T016: the admin routes, and the listener's bind and stop. */
+/** Spec 023 T016 and T069: the admin routes (fence and unfence since S5b-4, B-824), and the listener's bind and stop.
+  */
 class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteTest:
 
   private val config = AdminConfig(enabled = true, "127.0.0.1", 0, allowInsecureBind = false, readyLagBlocks = 64)
@@ -107,8 +108,8 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
       val route = server(snapshot(ready = true)).route
       val rpc = """{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}"""
       post("/", rpc) ~> route ~> check(isNotFound())
-      post("/lifecycle/fence", "") ~> route ~> check(isNotFound())
-      post("/lifecycle/unfence", "") ~> route ~> check(isNotFound())
+      get("/lifecycle/fence") ~> route ~> check(isNotFound())
+      get("/lifecycle/unfence") ~> route ~> check(isNotFound())
       get("/lifecycle/drain") ~> route ~> check(isNotFound())
       get("/lifecycle/stop") ~> route ~> check(isNotFound())
       post("/lifecycle/nope", "") ~> route ~> check(isNotFound())
@@ -322,6 +323,154 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
     post("/lifecycle/stop", "{") ~> route ~> check(status shouldBe StatusCodes.BadRequest)
     lifecycle.state shouldBe LifecycleState.Running
     calls.get() shouldBe 0
+  }
+
+  // the node's fence steps, each doing nothing but what it is told: a failure, or the marker
+  private class Steps extends FenceSteps:
+    @volatile var failAt: Option[(String, Throwable)] = None
+    @volatile var busyNow: Option[String] = None
+    val marker = new java.util.concurrent.atomic.AtomicBoolean(false)
+    private def step(name: String)(effect: => Unit = ()): IO[Unit] =
+      failAt.collect { case (`name`, e) => e }.fold(IO(effect))(IO.raiseError)
+    def busy: IO[Option[String]] = IO(busyNow)
+    def raiseGates: IO[Unit] = step("gates")()
+    def closeEngineApi(deadline: FiniteDuration): IO[Unit] = step("engine close")()
+    def refuseRecoveries: IO[Unit] = step("refuse")()
+    def pauseSync(deadline: FiniteDuration): IO[Unit] = step("pause")()
+    def drainRecoveries(deadline: FiniteDuration): IO[Unit] = step("drain")()
+    def insertBarrier(deadline: FiniteDuration): IO[Unit] = step("barrier")()
+    def writeMarker: IO[Unit] = step("marker")(marker.set(true))
+    def clearMarker: IO[Unit] = step("clear")(marker.set(false))
+    def bindEngineApi: IO[Unit] = step("bind")()
+    def liftGates: IO[Unit] = step("lift")()
+    def reopenRecoveries: IO[Unit] = step("reopen")()
+    def resumeSync(deadline: FiniteDuration): IO[Unit] = step("resume")()
+    def restoreProduction: IO[Unit] = step("restore")()
+
+  private def fenceable(role: Role = Role.Ingest): (LifecycleController, Steps) =
+    val steps = new Steps
+    (new LifecycleController(role, steps = () => steps), steps)
+
+  private def errorCode(): JValue = parse(responseAs[String]) \ "error" \ "code"
+
+  "POST /lifecycle/fence" should "answer 200 with the health body once fenced, and again from Fenced" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val (lifecycle, steps) = fenceable()
+    val route = signalServer(lifecycle).route
+    post("/lifecycle/fence", "") ~> route ~> check {
+      status shouldBe StatusCodes.OK
+      contentType.toString shouldBe jsonUtf8
+      lifecycleOf() shouldBe JString("fenced")
+      (parse(responseAs[String]) \ "fenced") shouldBe JBool(true)
+      (parse(responseAs[String]) \ "ready") shouldBe JBool(false)
+    }
+    steps.marker.get() shouldBe true
+    post("/lifecycle/fence", """{"timeoutSeconds": 5}""") ~> route ~> check(status shouldBe StatusCodes.OK)
+  }
+
+  it should "answer 400 not_supported_by_role off ingest" taggedAs (UnitTest, RPCTest) in {
+    val (lifecycle, _) = fenceable(Role.Replica)
+    post("/lifecycle/fence", "") ~> signalServer(lifecycle).route ~> check {
+      status shouldBe StatusCodes.BadRequest
+      errorCode() shouldBe JString("not_supported_by_role")
+    }
+    lifecycle.state shouldBe LifecycleState.Running
+  }
+
+  it should "answer 500 hook_failed or 504 timeout, and leave the node fenced with no marker" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val (failing, steps) = fenceable()
+    steps.failAt = Some("engine close" -> new IllegalStateException("close broke"))
+    val route = signalServer(failing).route
+    post("/lifecycle/fence", "") ~> route ~> check {
+      status shouldBe StatusCodes.InternalServerError
+      errorCode() shouldBe JString("hook_failed")
+    }
+    failing.state shouldBe LifecycleState.Fenced
+    steps.marker.get() shouldBe false
+    // health says fenced, and not ready, after the failure
+    get("/health") ~> route ~> check(lifecycleOf() shouldBe JString("fenced"))
+    steps.failAt = Some("pause" -> new java.util.concurrent.TimeoutException("no Paused"))
+    post("/lifecycle/fence", "") ~> route ~> check {
+      status shouldBe StatusCodes.GatewayTimeout
+      errorCode() shouldBe JString("timeout")
+    }
+    steps.marker.get() shouldBe false
+    // the retry completes
+    steps.failAt = None
+    post("/lifecycle/fence", "") ~> route ~> check(status shouldBe StatusCodes.OK)
+    steps.marker.get() shouldBe true
+  }
+
+  it should "answer 409 busy with the reason, and change nothing" taggedAs (UnitTest, RPCTest) in {
+    val (lifecycle, steps) = fenceable()
+    steps.busyNow = Some("a checkpoint import is running")
+    post("/lifecycle/fence", "") ~> signalServer(lifecycle).route ~> check {
+      status shouldBe StatusCodes.Conflict
+      errorCode() shouldBe JString("busy")
+      (parse(responseAs[String]) \ "error" \ "message").values.toString should include("checkpoint import")
+    }
+    lifecycle.state shouldBe LifecycleState.Running
+  }
+
+  it should "keep the browser and body guards of the other signals" taggedAs (UnitTest, RPCTest) in {
+    val (lifecycle, _) = fenceable()
+    val route = signalServer(lifecycle).route
+    post("/lifecycle/fence", "{}").withHeaders(
+      org.apache.pekko.http.scaladsl.model.headers.RawHeader("Origin", "https://example.org")
+    ) ~> route ~> check(status shouldBe StatusCodes.Forbidden)
+    post("/lifecycle/unfence", "not json") ~> route ~> check(status shouldBe StatusCodes.BadRequest)
+    lifecycle.state shouldBe LifecycleState.Running
+  }
+
+  "POST /lifecycle/unfence" should "answer 200 running once unfenced, and 409 when not fenced" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val (lifecycle, steps) = fenceable()
+    val route = signalServer(lifecycle).route
+    post("/lifecycle/unfence", "") ~> route ~> check {
+      status shouldBe StatusCodes.Conflict
+      errorCode() shouldBe JString("invalid_transition")
+    }
+    post("/lifecycle/fence", "") ~> route ~> check(status shouldBe StatusCodes.OK)
+    post("/lifecycle/unfence", "") ~> route ~> check {
+      status shouldBe StatusCodes.OK
+      lifecycleOf() shouldBe JString("running")
+    }
+    steps.marker.get() shouldBe false
+    lifecycle.state shouldBe LifecycleState.Running
+  }
+
+  it should "answer 500 and stay fenced, with the marker written back, when the Engine API does not bind" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val (lifecycle, steps) = fenceable()
+    val route = signalServer(lifecycle).route
+    post("/lifecycle/fence", "") ~> route ~> check(status shouldBe StatusCodes.OK)
+    steps.failAt = Some("bind" -> new IllegalStateException("port taken"))
+    post("/lifecycle/unfence", "") ~> route ~> check {
+      status shouldBe StatusCodes.InternalServerError
+      errorCode() shouldBe JString("hook_failed")
+    }
+    lifecycle.state shouldBe LifecycleState.Fenced
+    steps.marker.get() shouldBe true
+  }
+
+  "POST /lifecycle/drain of a fenced node" should "answer 202 and stay fenced" taggedAs (UnitTest, RPCTest) in {
+    val (lifecycle, _) = fenceable()
+    lifecycle.startFenced()
+    post("/lifecycle/drain", "") ~> signalServer(lifecycle).route ~> check {
+      status shouldBe StatusCodes.Accepted
+      lifecycleOf() shouldBe JString("fenced")
+    }
+    lifecycle.state shouldBe LifecycleState.Fenced
+    lifecycle.accepting shouldBe false
   }
 
   "run" should "bind the listener, answer over a socket, and stop" taggedAs (UnitTest, RPCTest) in {

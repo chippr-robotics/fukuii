@@ -467,6 +467,49 @@ class JsonRpcControllerSpec
     base.forApis(Seq("eth", "miner")).handleRequest(setEtherbase).unsafeRunSync().error shouldBe None
     coinbase.handleRequest(newJsonRpcRequest("eth_coinbase")).unsafeRunSync() should haveStringResult(address)
 
+  // Spec 023 S5b-4 (B-824): while the ingest is fenced, testing_* and the chain-writing test_* answer -32021 before they
+  // reach their service; a test_ method that writes no chain is served, and every copy of the controller keeps the gate
+  it should "refuse testing_* and the chain-writing test_* with -32021 while fenced, and serve the rest" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    override def config: JsonRpcConfig = ShippedRpcConfig.jsonRpcConfig()
+
+    val testService = new TestService(
+      null: BlockchainImpl,
+      null: BlockchainReader,
+      null: BlockchainWriter,
+      null: StateStorage,
+      null: EvmCodeStorage,
+      null: ActorRef[PendingTransactionsManager.Command],
+      miningConfig,
+      null: TestModeComponentsProvider,
+      null: TransactionMappingStorage,
+      null: TestNode,
+      null: Scheduler
+    )(using IORuntime.global)
+    val fence = new com.chipprbots.ethereum.utils.FenceSignal
+    // the refusal comes before the service is reached: a testing service that is never called
+    val fenced: JsonRpcController = jsonRpcController
+      .copy(testServiceOpt = Some(testService), testingServiceOpt = Some(null: TestingService), fence = fence)
+      .forApis(Seq("eth", "test", "testing"))
+    fence.raise()
+    JsonRpcController.ChainWritingTestMethods.foreach { method =>
+      withClue(method)(
+        fenced.handleRequest(newJsonRpcRequest(method)).unsafeRunSync() should haveError(JsonRpcError.IngestFenced)
+      )
+    }
+    val setEtherbase: JsonRpcRequest =
+      newJsonRpcRequest("miner_setEtherbase", JString("0x00000000000000000000000000000000000000aa") :: Nil)
+    fenced.handleRequest(setEtherbase).unsafeRunSync().error shouldBe None
+    fenced.onTransport("http").handleRequest(newJsonRpcRequest("test_mineBlocks")).unsafeRunSync() should haveError(
+      JsonRpcError.IngestFenced
+    )
+    fence.lower()
+    fenced.handleRequest(newJsonRpcRequest("test_mineBlocks")).unsafeRunSync().error should not be Some(
+      JsonRpcError.IngestFenced
+    )
+
   // Spec 018 Track C, C2b: a state that is not held, where the method did not answer it itself, is the error that says
   // so, and not an internal error. C4a part 4: and not an execution error, which a client takes for a revert.
   it should "answer a state fault that escapes a method with the error for a state that is not held" taggedAs (

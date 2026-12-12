@@ -5,8 +5,8 @@ health probe, a monitoring agent. It answers one question the same way on every 
 ready to be used?**
 
 This is the operator's copy of the admin contract of spec 023 (`specs/023-fleet-topology/contracts/admin-api.md`).
-This release serves the two read-only paths below and two lifecycle signals, `drain` and `stop`. `fence` and
-`unfence` are not served yet; they answer `404 not_found` and arrive in a later release.
+It serves the two read-only paths below and four lifecycle signals: `drain`, `fence`, `unfence` and `stop`. The
+[fleet fencing runbook](../runbooks/fleet-fencing.md) explains when and how to fence an ingest node.
 
 The admin API is separate from the [JSON-RPC API](./JSON_RPC_API_REFERENCE.md). It never serves chain JSON-RPC: a
 `POST /` with a JSON-RPC body answers `404`. It does not serve `/metrics` (that stays on the metrics port) or GraphQL.
@@ -32,18 +32,22 @@ If the port cannot be bound, the node refuses to start with `Refusing to start: 
 Every response body is `application/json; charset=UTF-8`. An error has one shape:
 
 ```json
-{ "error": { "code": "not_found", "message": "this admin surface serves GET /health, GET /ready, POST /lifecycle/drain and POST /lifecycle/stop only" } }
+{ "error": { "code": "not_found", "message": "this admin surface serves GET /health, GET /ready and POST /lifecycle/{drain,fence,unfence,stop} only" } }
 ```
 
 | Code | HTTP | When |
 |------|------|------|
 | `invalid_request` | 400 | A lifecycle body that is not empty or a JSON object, or whose `timeoutSeconds` is not an integer from 1 to 3600. |
-| `invalid_transition` | 409 | The signal is not allowed from the current lifecycle state (`drain` while `stopping`). |
+| `not_supported_by_role` | 400 | `fence` or `unfence` on a role other than `ingest`. |
+| `invalid_transition` | 409 | The signal is not allowed from the current lifecycle state (`drain` while `stopping`, `fence` while `stopping`, `unfence` from anything but `fenced`, or after a drain of the fenced node). |
+| `busy` | 409 | `fence` while an operation that cannot be paused is running; the message names it and nothing has changed. Reserved: no operation is detected yet (see [Fence](#fence)). |
 | `payload_too_large` | 413 | A lifecycle body over 1024 bytes. |
 | `cross_origin` | 403 | A lifecycle POST that carries an `Origin` header. Browsers send one on every POST, so a web page on the node's host cannot stop or drain it. |
 | `unsupported_media_type` | 415 | A non-empty lifecycle body that is not `application/json`. |
-| `not_found` | 404 | An unknown path or method, including `POST /` and `POST /lifecycle/fence` and `/unfence`. |
+| `not_found` | 404 | An unknown path or method, including `POST /`. |
 | `internal_error` | 500 | The health snapshot could not be read (a fault in the node, not a state of the chain). |
+| `hook_failed` | 500 | A step of `fence` or `unfence`, or a drain hook, failed; the message names the step. |
+| `timeout` | 504 | `fence` or `unfence` did not finish within its bound; the message names the state the node is left in. |
 
 ## `GET /health`
 
@@ -76,7 +80,7 @@ curl -s localhost:8560/health
 | `sourceLag` | integer or `null` | all | Blocks behind the source. On `ingest`: the best known peer height minus the head while syncing, `0` once synced, `null` when the node cannot tell. |
 | `ready` | boolean | all | Readiness (below). |
 | `fenced` | boolean | all | `true` only in the `fenced` lifecycle state. |
-| `lifecycle` | `running`, `draining`, `fenced`, `stopping` | all | `running`; `draining` after a drain; `stopping` once the process has begun to stop. `fenced` is not reachable yet. |
+| `lifecycle` | `running`, `draining`, `fenced`, `stopping` | all | `running`; `draining` after a drain; `fenced` from the first step of a fence until an unfence, and from the start of a process whose datadir carries the fence; `stopping` once the process has begun to stop. |
 | `exportLag`, `exportQueueDepth`, `exportBufferBytes` | integer or `null` | `ingest` only | The record exporter's figures; `null` until an exporter is installed. |
 | `exportLastError` | string or `null` | `ingest` only | The exporter's last error. |
 | `exportState` | `0` running, `1` halted, `2` fenced, or `null` | `ingest` only | The exporter's state. |
@@ -109,14 +113,50 @@ The same figures are exported as Prometheus gauges tagged with `role` and `chain
 
 ## Lifecycle paths
 
-`POST /lifecycle/fence` and `/lifecycle/unfence` are coming in a later release. Until then they answer `404 not_found`,
-as every other path does.
+All four take no body, or a JSON object. `{"timeoutSeconds": 20}` sets the bound of this signal in place of
+`fukuii.admin.drain-timeout` (an integer from 1 to 3600); other fields are ignored. A body over 1024 bytes is refused
+with `413`, and one that is not a JSON object with `400 invalid_request`.
+
+### Fence
+
+`POST /lifecycle/fence` (role `ingest` only, `400 not_supported_by_role` otherwise) stops the node from writing the
+chain, durably: the fence is written to the datadir (`fleet.fenced`) and survives a restart. It is synchronous: it
+answers `200` with the health body (`"fenced": true`, `"lifecycle": "fenced"`, `"ready": false`) once every step is
+done. Every step is bounded by what is left of the signal's bound.
+
+1. The state becomes `fenced` and the gates go up: transactions submitted over RPC, chain-writing RPC and the
+   `engine_*` methods that move the chain answer `-32021 ingest is fenced`; the miner and stratum stop where enabled.
+2. Where the Engine API is enabled, its listener closes after answering the requests in flight.
+3. The state recovery refuses new requests.
+4. The sync pauses (the block under way is finished), then the state recovery drains.
+5. The chain-insert lock is taken and released (`pruning.mode = inmemory`: the state cache is persisted under it).
+6. Registered fenceable hooks run.
+7. `fleet.fenced` is written, synced.
+
+It is allowed from `running`, `draining` and `fenced` (a second fence re-runs every step and answers `200`); from
+`stopping` it answers `409 invalid_transition`. A step that fails answers `500 hook_failed`, and a fence that does not
+finish within its bound `504 timeout`. Either way the node **stays fenced** with the marker not written (fail closed):
+retry `fence`, or `unfence`. A restart before the marker is written comes back unfenced.
+
+`409 busy` is reserved for a fence during an operation that cannot be paused (a checkpoint import, the combined
+recovery scan, the Path-scheme publish). Its detection is a follow-up: today such a fence waits at step 4 and answers
+`504` at its bound.
+
+A process whose datadir carries `fleet.fenced` starts fenced, logs `starting FENCED: no import, no export, Engine API
+not bound; POST /lifecycle/unfence to resume`, and starts no sync, no Engine API listener, no miner and no stratum
+jobs until it is unfenced.
+
+### Unfence
+
+`POST /lifecycle/unfence` (role `ingest` only) undoes a fence, from `fenced` only (`409 invalid_transition`
+otherwise, and after a drain of the fenced node). In order: the marker is removed (synced); where the Engine API is
+enabled a new listener is bound (a failed bind writes the marker back, stays fenced and answers `500 hook_failed`);
+the gates come down; the state recovery reopens; the sync resumes (on a process that started fenced, it starts); the
+miner and stratum start again where they ran; the fenceable hooks' unfence runs; the state becomes `running`, last.
+It answers `200` with the health body. A step that fails answers `500` or `504` and leaves the node fenced; a retry
+goes on from the step that failed.
 
 ### Drain and stop
-
-`POST /lifecycle/drain` and `POST /lifecycle/stop` take no body, or a JSON object. `{"timeoutSeconds": 20}` sets the
-drain bound for this signal in place of `fukuii.admin.drain-timeout` (an integer from 1 to 3600); other fields are
-ignored. A body over 1024 bytes is refused with `413`, and one that is not a JSON object with `400 invalid_request`.
 
 ```
 curl -s -X POST localhost:8560/lifecycle/drain -d '{"timeoutSeconds": 20}'
@@ -136,8 +176,9 @@ curl -s -X POST localhost:8560/lifecycle/drain -d '{"timeoutSeconds": 20}'
   answering.
 
 A second `drain` answers `202` again. `drain` while `stopping` answers `409 invalid_transition`. A drain is not
-undone: only `stop` follows it. **In this release a drain does not pause block import**; that comes with `fence`
-(the block under way is finished and none starts) in a later release.
+undone: only `stop` follows it. On `ingest`, a drain also pauses the sync: the block under way is finished and none
+starts. A drain of a `fenced` node answers `202` and the state stays `fenced`, but from then on JSON-RPC answers `503`
+as above and `unfence` is refused.
 
 **`stop`** is the same as SIGTERM, with the drain bound of the signal: it answers `202` at once with the health body
 (`"lifecycle": "stopping"`), then, on a thread of its own, waits for the requests in flight (bounded as above), runs the
