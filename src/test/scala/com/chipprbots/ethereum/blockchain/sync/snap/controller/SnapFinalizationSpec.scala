@@ -175,8 +175,13 @@ private[snap] class StubSnapFinalizationState(
     evmCodeStorage,
     blockchainReader,
     blockchainWriter,
-    validatorFactory
+    validatorFactory,
+    offActorWrites = stubWrites
   )
+
+  /** The counted writes the stub's `stateIngest.writes` answers: unwatched, unless a test records them (B-860). */
+  def stubWrites: com.chipprbots.ethereum.blockchain.sync.OffActorWrites =
+    com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched
 
   // CoordinatorHandles (no coordinator exists; the ChainDownloader handle records what it stops)
   val stoppedChildren: mutable.ArrayBuffer[ActorRef[Nothing]] = mutable.ArrayBuffer.empty
