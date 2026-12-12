@@ -75,6 +75,8 @@ class TxForwarderSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll w
     (posted \ "method") shouldBe JString("eth_sendRawTransaction")
     (posted \ "params") shouldBe JArray(List(JString(rawTx)))
     (posted \ "jsonrpc") shouldBe JString("2.0")
+    // marked, so that a follower it reaches by mistake does not forward it again (B-887)
+    ingest.forwardedHeaders shouldBe List(Some("1"))
   }
 
   it should "omit params the caller omitted, and answer a request without id under a null id" taggedAs (

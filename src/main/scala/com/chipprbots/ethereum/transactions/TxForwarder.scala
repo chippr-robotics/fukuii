@@ -12,6 +12,7 @@ import org.apache.pekko.http.scaladsl.model.HttpEntity
 import org.apache.pekko.http.scaladsl.model.HttpMethods
 import org.apache.pekko.http.scaladsl.model.HttpRequest
 import org.apache.pekko.http.scaladsl.model.Uri
+import org.apache.pekko.http.scaladsl.model.headers.RawHeader
 import org.apache.pekko.http.scaladsl.settings.ConnectionPoolSettings
 import org.apache.pekko.stream.BufferOverflowException
 import org.apache.pekko.stream.StreamTcpException
@@ -125,7 +126,12 @@ final class TxForwarder(
         )
       )
     )
-    val http = HttpRequest(HttpMethods.POST, endpoint, entity = HttpEntity(ContentTypes.`application/json`, body))
+    val http = HttpRequest(
+      HttpMethods.POST,
+      endpoint,
+      headers = List(RawHeader(ForwardedHeader, "1")),
+      entity = HttpEntity(ContentTypes.`application/json`, body)
+    )
     val exchange =
       for
         // A forward given up (the timeout, a caller gone) still gets its answer: its entity is discarded, so the pooled
@@ -166,6 +172,11 @@ final class TxForwarder(
     JsonRpcResponse(request.jsonrpc, outcome.toOption, outcome.left.toOption, request.id.getOrElse(JNull))
 
 object TxForwarder:
+
+  /** The header every forwarded request carries (B-887). A non-ingest role that receives it answers -32020 rather than
+    * forward again: an endpoint that points at another follower fails at once instead of looping until the timeout.
+    */
+  val ForwardedHeader: String = "X-Fukuii-Forwarded"
 
   /** Connections to the ingest at most; requests beyond them queue in the pool. */
   val MaxConnections: Int = 16

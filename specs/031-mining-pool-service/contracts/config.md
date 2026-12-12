@@ -11,6 +11,8 @@ fukuii.mining.stratum {
   listeners = [
     { interface = "127.0.0.1", port = 8008, dialects = ["ethproxy", "es1"],
       tls { enabled = false, profile = "default", client-auth = "none" } }
+    # B-838: a listener may set its own backlog (accept queue), 1 to 65535, default 1024; the kernel caps it at
+    # net.core.somaxconn, so a larger value takes effect only where that is raised too
     # S5: a listener may set its own min-share-difficulty, for its sessions only (0 to difficulty.max), e.g.
     # { interface = "127.0.0.1", port = 8009, dialects = ["es1"], min-share-difficulty = 0 }
   ]
@@ -38,6 +40,7 @@ fukuii.mining.stratum {
     mode = "light"                   # "light" | "full-dag" (R-04); "full" is read as "full-dag"; metric label full_dag
     threads = 2                      # dedicated budget; never the import/sync pools
     queue = 4096                     # overflow → error 26 busy
+    deadline = 30s                   # B-836: one share's verification; past it the session is answered busy (26). 1s to below idle-timeout
     sibling-rearm = 15s              # S5 (S4's constant made a key): 1s to 10m; see the one-block-per-parent rule
   }
 
