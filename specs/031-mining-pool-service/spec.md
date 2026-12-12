@@ -404,7 +404,11 @@ and alerts where `contracts/observability.md` says.
   real external miner. ASIC and NiceHash validation (SC-002) may need borrowed or rented hashrate.
 - The node's existing block template, light-cache verification (including ECIP-1099), DAG generation, reward
   calculation and WebSocket subscription mechanisms are reused rather than replaced.
-- EthereumStratum/2.0 is out of scope (little Etchash use).
+- EthereumStratum/2.0 (NiceHash's EIP-1571 protocol, not Stratum V2) is out of scope (little Etchash use).
+- Stratum V2 (Noise encryption, Job Declaration, an Etchash mining message set) is out of scope for this spec. It is
+  tracked as its own spec (backlog B-888, ethereumclassic discussion #597), after R1 ships. It builds on R1's job
+  manager, share verification and event contract (a new `dialect` value is an additive change), and an SV2 pool's
+  accounting and payouts are R2's.
 - A public web frontend for miners is out of scope; operator observability is the TUI and Grafana (FR-060..067), and
   any miner-facing site is a separate project.
 - The R2 rewards service lives in a separate process; whether it lives in this repository or its own is decided at
