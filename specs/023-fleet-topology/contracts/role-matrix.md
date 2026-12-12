@@ -85,7 +85,7 @@ Readiness is false in `Draining`, `Fenced` and `Stopping` for every role.
 | Role | Local admission | Forwarding | While fenced |
 | --- | --- | --- | --- |
 | `ingest` | yes: txpool (`TxAdmission`), gossip to peers, Engine API payload building | n/a | refuses local and forwarded submissions with -32021; stops gossiping |
-| `replica` / `archive` / `sim` | **never**; no txpool, no gossip | `TxForwarder` → `tx-forward.endpoint` (`eth_sendRawTransaction` only), result or error object (code, message, data) returned unchanged under the caller's id, whatever the HTTP status; token bucket `max-per-second` (-32022, nothing sent); `null` endpoint ⇒ -32020; no answer within `timeout`, unreachable, or not JSON-RPC ⇒ -32603 "transaction forwarding to the ingest failed: <reason>" (the reason names no host) | the ingest's -32021 is passed through |
+| `replica` / `archive` / `sim` | **never**; no txpool, no gossip | `TxForwarder` → `tx-forward.endpoint` (`eth_sendRawTransaction` only), result or error object (code, message, data) returned unchanged under the caller's id, whatever the HTTP status; token bucket `max-per-second` (-32022, nothing sent); `null` endpoint ⇒ -32020; no answer within `timeout`, unreachable, or not JSON-RPC ⇒ -32603 "transaction forwarding to the ingest failed: <reason>" (the reason names no host); every forwarded request carries `X-Fukuii-Forwarded: 1`, and a non-ingest role that receives one answers -32020 rather than forward again (B-887) | the ingest's -32021 is passed through |
 
 Per-client quotas, priority and gas budgets are Orbita's (OQ-1); fukuii keeps the FR-003 caps and the per-process
 forwarding cap.

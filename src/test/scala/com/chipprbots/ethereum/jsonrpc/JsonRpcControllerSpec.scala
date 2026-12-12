@@ -272,6 +272,14 @@ class JsonRpcControllerSpec
         .unsafeRunSync() should haveError(JsonRpcError.NotServedByRole(Role.Replica, "eth_sendTransaction"))
       ingest.bodies should have size 2
 
+      // a request another process forwarded is refused, not forwarded again (B-887); the ingest admits it as before
+      replica.forApis(Seq("eth")).asForwardedHop.handleRequest(send).unsafeRunSync() should haveError(
+        JsonRpcError.NotServedByRole(Role.Replica, "eth_sendRawTransaction")
+      )
+      ingest.bodies should have size 2
+      jsonRpcController.asForwardedHop.receivedForwarded shouldBe true
+      jsonRpcController.asForwardedHop.role shouldBe Role.Ingest
+
       // a client identity denied eth (spec 030 FR-024) gets its denial, and nothing is sent
       replica.forApis(Seq("web3")).forCaller("auditor").handleRequest(send).unsafeRunSync() should
         haveError(JsonRpcError.MethodNotFound)

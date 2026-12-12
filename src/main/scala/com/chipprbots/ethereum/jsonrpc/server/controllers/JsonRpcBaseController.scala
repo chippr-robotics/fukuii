@@ -75,6 +75,14 @@ trait JsonRpcBaseController:
   /** Where a non-ingest role sends `eth_sendRawTransaction` (spec 023 S6, FR-010); `None` answers -32020. */
   def txForwarder: Option[TxForwarder] = None
 
+  /** This controller serves a request another process forwarded ([[TxForwarder.ForwardedHeader]], B-887): a non-ingest
+    * role does not forward it again.
+    */
+  def receivedForwarded: Boolean = false
+
+  /** This controller, serving a request that carries [[TxForwarder.ForwardedHeader]]; itself where nothing forwards. */
+  def asForwardedHop: JsonRpcBaseController = this
+
   /** Where this controller's calls are counted for the dashboard: the node's own. */
   protected def callStats: RpcCallStats = RpcCallStats.Node
 
@@ -119,6 +127,10 @@ trait JsonRpcBaseController:
       if deniedToIdentity then served
       else if RoleMethodPolicy.forwardedBy(role, request.method) then
         txForwarder match
+          case _ if receivedForwarded => { case _ =>
+            JsonRpcBaseController.warnForwardedHop(role)
+            IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method)))
+          }
           case Some(forwarder) if enabledApis.contains("eth") => { case req => forwarder.forward(req) }
           case Some(_)                                        => served
           case None => { case _ => IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method))) }
@@ -195,6 +207,18 @@ trait JsonRpcBaseController:
     JsonRpcResponse(req.jsonrpc, None, Some(error), req.id.getOrElse(JNull))
 
 object JsonRpcBaseController:
+
+  private val forwardedHopWarned = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** Said once a process: a misconfiguration (another follower's `tx-forward.endpoint` points here), not an event. */
+  private def warnForwardedHop(role: Role): Unit =
+    if forwardedHopWarned.compareAndSet(false, true) then
+      org.slf4j.LoggerFactory
+        .getLogger(classOf[JsonRpcBaseController])
+        .warn(
+          s"role ${role.key} received a forwarded eth_sendRawTransaction and refused it (-32020): another process's " +
+            "fukuii.tx-forward.endpoint points here; point it at the chain's ingest. Said once."
+        )
 
   trait JsonRpcConfig:
     /** The shared set, `network.rpc.apis`: the namespaces of every transport that has no key of its own, and of the
