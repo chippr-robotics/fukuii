@@ -19,5 +19,6 @@ https-context 1 src/main/scala/com/chipprbots/ethereum/tls/TlsServerEngine.scala
 url-open 1 src/main/scala/com/chipprbots/ethereum/tls/OutboundTls.scala FACTORY openHttpsStream: https only, the profile's socket factory, https-only redirects
 pekko-request 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/client/RpcClient.scala USES the faucet's client of the node, on FaucetRpcClientTls's context
 pekko-request 1 src/main/scala/com/chipprbots/ethereum/consensus/pow/WorkNotifier.scala USES the work notifier, on the context of mining.notify-tls-profile
+pekko-request 2 src/main/scala/com/chipprbots/ethereum/transactions/TxForwarder.scala USES the transaction forwarder (spec 023 S6): an https endpoint on the context of tx-forward.tls-profile, an http one PLAIN
 ssl-context 1 src/main/scala/com/chipprbots/ethereum/console/ops/EndpointProbe.scala PROBE the recording trust manager: reports the listener's certificate, verifies nothing, says so (FR-046)
 jdk-client 1 src/main/scala/com/chipprbots/ethereum/console/ops/EndpointProbe.scala PROBE the probe's plain and recording client; a tui.probe.tls-profile client comes from the factory
