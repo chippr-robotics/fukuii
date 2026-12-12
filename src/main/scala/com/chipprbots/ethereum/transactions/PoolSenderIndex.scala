@@ -37,6 +37,14 @@ final private[transactions] class PoolSenderIndex(isPooled: ByteString => Boolea
       case Some(entries) =>
         entries.iterator.collect { case (hash, tx) if !excluding.contains(hash) && isPooled(hash) => tx }.toVector
 
+  /** The hash of `sender`'s transaction at `nonce` still in the pool, other than `excluding` (B-875: the pooled
+    * transaction a peer's same-nonce transaction would replace). O(the sender's indexed transactions).
+    */
+  def pooledAt(sender: Address, nonce: BigInt, excluding: ByteString): Option[ByteString] =
+    bySender.get(sender).flatMap { entries =>
+      entries.collectFirst { case (hash, tx) if tx.nonce == nonce && hash != excluding && isPooled(hash) => hash }
+    }
+
 object PoolSenderIndex:
 
   /** An index of `pooled` (sender, hash, transaction), read in one pass. */

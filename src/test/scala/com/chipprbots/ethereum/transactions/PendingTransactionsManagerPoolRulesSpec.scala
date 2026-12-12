@@ -1,6 +1,9 @@
 package com.chipprbots.ethereum.transactions
 
+import java.net.InetSocketAddress
+
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
+import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
 import org.apache.pekko.actor.typed.ActorRef
 import org.apache.pekko.actor.typed.pubsub.Topic
 import org.apache.pekko.util.ByteString
@@ -25,9 +28,14 @@ import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
+import com.chipprbots.ethereum.network.Peer
+import com.chipprbots.ethereum.network.PeerActor
 import com.chipprbots.ethereum.network.PeerEventBusActor
+import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
+import com.chipprbots.ethereum.network.handshaker.Handshaker.HandshakeResult
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.PrefixedRLPEncodable
 import com.chipprbots.ethereum.rlp.RLPImplicitConversions.toEncodeable
@@ -42,7 +50,7 @@ import com.chipprbots.ethereum.utils.TxPoolConfig
 
 /** The pool's rules against what it already holds (#1629 S0b; go-ethereum legacypool `add` / `validateTx` /
   * `validateAuth`, blobpool `validateTx`), for local submissions ([[SubmitLocalTransaction]]) and for peers'
-  * transactions, on ETH (the shipped Sepolia config); on ETC (Mordor) the pool keeps its behaviour from before.
+  * transactions, on ETH (the shipped Sepolia config); on ETC (Mordor) only the replacement price bump (B-875, B-880).
   */
 class PendingTransactionsManagerPoolRulesSpec
     extends ScalaTestWithActorTestKit
@@ -108,11 +116,14 @@ class PendingTransactionsManagerPoolRulesSpec
     /** This pool's own counters (spec 029 FR-034): no other suite's pool moves them. */
     val metrics = new TxPoolMetrics
 
+    /** What the pool sends peers: its announcements. */
+    val network: TestProbe[NetworkPeerManagerActor.Command] = createTestProbe[NetworkPeerManagerActor.Command]()
+
     val ref: ActorRef[Command] = spawn(
       PendingTransactionsManager(
         poolConfigWith(bump),
         createTestProbe[PeerManagerActor.Command]().ref,
-        createTestProbe[NetworkPeerManagerActor.Command]().ref,
+        network.ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
         spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
         blockchainReader = reader,
@@ -136,6 +147,42 @@ class PendingTransactionsManagerPoolRulesSpec
       val probe = createTestProbe[PendingTransactionsResponse]()
       ref ! GetPendingTransactionsReq(probe.ref)
       probe.receiveMessage(5.seconds).pendingTransactions.map(_.stx.tx)
+
+    /** `stxs` in one Transactions message from `peer` (their senders recovered, as SignedTransactionsFilterActor does).
+      */
+    def fromPeer(peer: String, stxs: SignedTransaction*): Unit =
+      ref ! ProperSignedTransactions(
+        stxs.map(stx => SignedTransactionWithSender(stx, SignedTransaction.getSender(stx).get)).toSet,
+        PeerId(peer)
+      )
+
+    /** `stxs` in one PooledTransactions reply from `peer`, unannounced (so no announcement is checked). */
+    def deliveredBy(peer: String, stxs: SignedTransaction*): Unit =
+      ref ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(BigInt(1), stxs, stxs.map(_ => 0)), PeerId(peer))
+      )
+
+    def connectPeer(id: String): Peer =
+      val peer =
+        Peer(PeerId(id), new InetSocketAddress("127.0.0.1", 9000), createTestProbe[PeerActor.Command]().ref, false)
+      ref ! WrappedPeerEvent(PeerEvent.PeerHandshakeSuccessful(peer, new HandshakeResult {}))
+      peer
+
+    /** The next `n` announcements the pool sends, by peer. */
+    def announced(n: Int): Set[(PeerId, Seq[ByteString])] =
+      network
+        .receiveMessages(n, 5.seconds)
+        .map {
+          case NetworkPeerManagerActor.SendMessageCmd(enc, peerId) =>
+            enc.underlyingMsg match
+              case ETHPackets.NewPooledTransactionHashes(_, _, hashes) => peerId -> hashes
+              case other                                               => fail(s"Expected an announcement, got $other")
+          case other => fail(s"Expected an announcement, got $other")
+        }
+        .toSet
+
+    def rejected: Map[String, Long] = metrics.snapshot.rejected
+    def replaced: Long = metrics.snapshot.replaced
 
   private def newKey(): AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
   private def funded(balance: BigInt = Rich, nonce: BigInt = 0, code: Boolean = false): Account =
@@ -164,8 +211,8 @@ class PendingTransactionsManagerPoolRulesSpec
       Nil
     )
 
-  private def legacy(nonce: BigInt = 0, price: BigInt = 2 * Gwei): LegacyTransaction =
-    LegacyTransaction(nonce, GasPrice(price), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty)
+  private def legacy(nonce: BigInt = 0, price: BigInt = 2 * Gwei, value: BigInt = 1): LegacyTransaction =
+    LegacyTransaction(nonce, GasPrice(price), GasAmount(21_000), Some(Address(0x42)), value, ByteString.empty)
 
   private def signed(tx: Transaction, k: AsymmetricCipherKeyPair)(using cfg: BlockchainConfig): SignedTransaction =
     SignedTransaction.sign(tx, k, Some(cfg.chainId.value))
@@ -494,17 +541,29 @@ class PendingTransactionsManagerPoolRulesSpec
     pool.pooled shouldBe Seq(cheaper)
   }
 
-  "a local submission on Mordor" should "keep the pool's behaviour from before: no pool-state rules" taggedAs UnitTest in {
+  // B-880 (owner's decision, 2026-12-12): of the pool-state rules, ETC applies the replacement price bump alone, as
+  // core-geth's legacypool `list.Add` does to a local tx. Before, a cheaper tx of the same nonce replaced the pooled one.
+  "a local submission on Mordor" should "meet the replacement price bump and no other pool-state rule" taggedAs UnitTest in {
     val pool = new Pool(mordor, mordorHead)
     import pool.given
     val k = newKey()
     val stx = signed(legacy(price = 20 * Gwei), k)
     pool.submit(stx, funded()) shouldBe Right(())
+    // the same tx sent again is not a replacement, and not refused as already known on ETC
     pool.submit(stx, funded()) shouldBe Right(())
-    // a cheaper tx of the same nonce still overrides, as AddOrOverrideTransaction did
-    val cheaper = signed(legacy(price = 10 * Gwei), k)
-    pool.submit(cheaper, funded()) shouldBe Right(())
-    pool.pooled shouldBe Seq(cheaper)
+    // a cheaper tx of the same nonce no longer replaces it
+    pool.submit(signed(legacy(price = 10 * Gwei), k), funded()).left.map(_.message) shouldBe
+      Left("replacement transaction underpriced")
+    // nor one a wei short of the 10% bump
+    pool.submit(signed(legacy(price = 22 * Gwei - 1), k), funded()).left.map(_.message) shouldBe
+      Left("replacement transaction underpriced")
+    pool.pooled shouldBe Seq(stx)
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 2L)
+    // exactly 10% more replaces it
+    val bumped = signed(legacy(price = 22 * Gwei), k)
+    pool.submit(bumped, funded()) shouldBe Right(())
+    pool.pooled shouldBe Seq(bumped)
+    pool.replaced shouldBe 1L
     // and no overdraft across pending txs
     val cost = TxAdmission.upfrontCost(legacy())
     pool.submit(signed(legacy(nonce = 1), k), funded(balance = cost)) shouldBe Right(())
@@ -557,6 +616,207 @@ class PendingTransactionsManagerPoolRulesSpec
     val txs = (0 to 1).map(n => SignedTransactionWithSender(signed(legacy(nonce = n), k), sender))
     pool.ref ! ProperSignedTransactions(txs.toSet, PeerId("peer"))
     eventually(pool.pooled.toSet shouldBe txs.map(_.tx).toSet)
+  }
+
+  // ---- B-875: a peer's tx at the nonce of a pooled one ------------------------------------------------------------
+  //
+  // go-ethereum's and core-geth's legacypool `list.Add` take a remote replacement as a local one: both the fee cap and
+  // the tip cap raised by the price bump (10%; blobpool's 100% on all three fees). The pending-nonce gate, added for
+  // hive's devp2p InvalidTxs, used to drop every one; it still drops a used nonce with no pooled tx at it.
+
+  "a peer's tx at the nonce of a pooled one" should "replace it on ETH with both caps raised 10%, not a wei less" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val original = signed(dynamic(sepolia, maxFee = 20 * Gwei, tip = 10 * Gwei), k)
+    pool.fromPeer("a", original)
+    pool.pooled shouldBe Seq(original)
+    pool.fromPeer(
+      "b",
+      signed(dynamic(sepolia, maxFee = 22 * Gwei - 1, tip = 11 * Gwei), k),
+      signed(dynamic(sepolia, maxFee = 22 * Gwei, tip = 11 * Gwei - 1), k)
+    )
+    pool.pooled shouldBe Seq(original)
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 2L)
+    val replacement = signed(dynamic(sepolia, maxFee = 22 * Gwei, tip = 11 * Gwei), k)
+    pool.fromPeer("b", replacement)
+    pool.pooled shouldBe Seq(replacement)
+    pool.replaced shouldBe 1L
+  }
+
+  it should "replace a legacy tx on ETH at 10% more gas price, not a wei less" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val original = signed(legacy(price = 20 * Gwei), k)
+    pool.fromPeer("a", original)
+    pool.fromPeer("b", signed(legacy(price = 22 * Gwei - 1), k))
+    pool.pooled shouldBe Seq(original)
+    val replacement = signed(legacy(price = 22 * Gwei), k)
+    pool.fromPeer("b", replacement)
+    pool.pooled shouldBe Seq(replacement)
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L)
+  }
+
+  it should "replace a blob tx only with all three fees doubled (blobpool's 100%)" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    def blob(maxFee: BigInt, tip: BigInt, blobFee: BigInt) =
+      signed(blobTx(maxFee = maxFee, tip = tip).copy(maxFeePerBlobGas = blobFee), k)
+    val original = blob(20 * Gwei, 10 * Gwei, 10 * Gwei)
+    pool.submit(original, funded()) shouldBe Right(())
+    pool.fromPeer("b", blob(40 * Gwei - 1, 20 * Gwei, 20 * Gwei))
+    pool.fromPeer("b", blob(40 * Gwei, 20 * Gwei - 1, 20 * Gwei))
+    pool.fromPeer("b", blob(40 * Gwei, 20 * Gwei, 20 * Gwei - 1))
+    pool.pooled shouldBe Seq(original)
+    pool.rejected shouldBe Map("ReplaceUnderpricedDetail" -> 3L)
+    val replacement = blob(40 * Gwei, 20 * Gwei, 20 * Gwei)
+    pool.fromPeer("b", replacement)
+    pool.pooled shouldBe Seq(replacement)
+  }
+
+  it should "replace it on Mordor under core-geth's rule, both caps raised 10%, a wei-level price too" taggedAs UnitTest in {
+    given BlockchainConfig = mordor
+    val (k, w) = (newKey(), newKey())
+    val pool = new Pool(mordor, mordorHead, state = Map(Address(k) -> funded(), Address(w) -> funded()))
+    val original = signed(legacy(price = 20 * Gwei), k)
+    pool.fromPeer("a", original)
+    pool.fromPeer("b", signed(legacy(price = 22 * Gwei - 1), k))
+    pool.pooled shouldBe Seq(original)
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L)
+    val replacement = signed(legacy(price = 22 * Gwei), k)
+    pool.fromPeer("b", replacement)
+    pool.pooled shouldBe Seq(replacement)
+    // at 1 wei the 10% threshold rounds down to 1: the price must still rise
+    val oneWei = signed(legacy(price = 1), w)
+    pool.fromPeer("a", oneWei)
+    pool.fromPeer("b", signed(legacy(price = 1, value = 2), w))
+    pool.pooled.toSet shouldBe Set(replacement, oneWei)
+    val twoWei = signed(legacy(price = 2), w)
+    pool.fromPeer("b", twoWei)
+    pool.pooled.toSet shouldBe Set(replacement, twoWei)
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 2L)
+    pool.replaced shouldBe 2L
+  }
+
+  it should "be announced to the peers that do not have it, and the replaced tx not again" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val (a, b) = (pool.connectPeer("a"), pool.connectPeer("b"))
+    val original = signed(dynamic(sepolia, maxFee = 20 * Gwei, tip = 10 * Gwei), k)
+    pool.fromPeer("a", original)
+    pool.announced(1) shouldBe Set(b.id -> Seq(original.hash.value))
+    val replacement = signed(dynamic(sepolia, maxFee = 22 * Gwei, tip = 11 * Gwei), k)
+    pool.fromPeer("b", replacement)
+    pool.announced(1) shouldBe Set(a.id -> Seq(replacement.hash.value))
+    pool.pooled shouldBe Seq(replacement)
+    // a peer that connects now is announced the replacement alone
+    val c = pool.connectPeer("c")
+    pool.announced(1) shouldBe Set(c.id -> Seq(replacement.hash.value))
+    pool.network.expectNoMessage(100.millis)
+  }
+
+  it should "keep the sender's later txs, and the pending-nonce gate where it was" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val txs = (0 to 2).map(n => signed(dynamic(sepolia, nonce = n, maxFee = 20 * Gwei, tip = 10 * Gwei), k))
+    pool.fromPeer("a", txs*)
+    pool.pooled.toSet shouldBe txs.toSet
+    val replacement = signed(dynamic(sepolia, nonce = 1, maxFee = 22 * Gwei, tip = 11 * Gwei), k)
+    pool.fromPeer("b", replacement)
+    pool.pooled.toSet shouldBe Set(txs(0), replacement, txs(2))
+    // judged against the replacement now: its own 10% is needed
+    pool.fromPeer("b", signed(dynamic(sepolia, nonce = 1, maxFee = 24 * Gwei, tip = 12 * Gwei), k))
+    pool.pooled.toSet shouldBe Set(txs(0), replacement, txs(2))
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L)
+    // the next nonce is still taken
+    val next = signed(dynamic(sepolia, nonce = 3), k)
+    pool.fromPeer("a", next)
+    pool.pooled.toSet shouldBe Set(txs(0), replacement, txs(2), next)
+  }
+
+  // B-879 is the batch case at large; this pins that two replacements of one pooled tx in a batch leave one tx there:
+  // the second is judged against the first, pooled by then, whichever of them comes first.
+  it should "judge a second replacement in the same message against the first" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val original = signed(dynamic(sepolia, maxFee = 100 * Gwei, tip = 100 * Gwei), k)
+    pool.fromPeer("a", original)
+    val plus10 = signed(dynamic(sepolia, maxFee = 110 * Gwei, tip = 110 * Gwei), k)
+    val plus21 = signed(dynamic(sepolia, maxFee = 121 * Gwei, tip = 121 * Gwei), k)
+    pool.fromPeer("b", plus10, plus21)
+    // plus21 is 10% over plus10: it ends pooled alone in either order
+    pool.pooled shouldBe Seq(plus21)
+  }
+
+  it should "still be dropped at a used nonce the pool holds no tx at" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val txs = (0 to 1).map(n => signed(dynamic(sepolia, nonce = n, maxFee = 20 * Gwei, tip = 10 * Gwei), k))
+    pool.fromPeer("a", txs*)
+    pool.ref ! RemoveTransactions(Seq(txs(0)))
+    // the account's nonce is still 0, so only the gate stands in its way
+    pool.fromPeer("b", signed(dynamic(sepolia, nonce = 0, maxFee = 40 * Gwei, tip = 20 * Gwei), k))
+    pool.pooled shouldBe Seq(txs(1))
+    pool.rejected shouldBe Map("NonceBelowPending" -> 1L)
+  }
+
+  it should "be refused at a nonce below the account's, the stale pooled tx kept for the head to remove" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded(nonce = 1)))
+    val stale = signed(dynamic(sepolia, maxFee = 20 * Gwei, tip = 10 * Gwei), k)
+    pool.submit(stale, funded()) shouldBe Right(())
+    pool.fromPeer("b", signed(dynamic(sepolia, maxFee = 22 * Gwei, tip = 11 * Gwei), k))
+    pool.pooled shouldBe Seq(stale)
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+  }
+
+  it should "be refused while the head's state cannot be read" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead) // no state: the pool reads none
+    val original = signed(dynamic(sepolia, maxFee = 20 * Gwei, tip = 10 * Gwei), k)
+    pool.submit(original, funded()) shouldBe Right(())
+    pool.fromPeer("b", signed(dynamic(sepolia, maxFee = 40 * Gwei, tip = 20 * Gwei), k))
+    pool.pooled shouldBe Seq(original)
+    pool.rejected shouldBe Map("ReplacementWithoutState" -> 1L)
+  }
+
+  it should "meet the overdraft rule on ETH: the bump's extra cost on top of the pending txs" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val old = dynamic(sepolia, nonce = 1, maxFee = 20 * Gwei, tip = 10 * Gwei)
+    val bump = dynamic(sepolia, nonce = 1, maxFee = 22 * Gwei, tip = 11 * Gwei)
+    val (c0, c1) = (TxAdmission.upfrontCost(old), TxAdmission.upfrontCost(bump))
+    // covers both pending txs and the replacement alone, not the pending txs with the bump
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded(balance = c0 + c1 - 1)))
+    val txs = Seq(signed(old.copy(nonce = 0), k), signed(old, k))
+    pool.fromPeer("a", txs*)
+    pool.pooled.toSet shouldBe txs.toSet
+    pool.fromPeer("b", signed(bump, k))
+    pool.pooled.toSet shouldBe txs.toSet
+    pool.rejected shouldBe Map("InsufficientFundsBumped" -> 1L)
+  }
+
+  it should "replace it when delivered in a PooledTransactions reply too" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
+    val original = signed(dynamic(sepolia, maxFee = 20 * Gwei, tip = 10 * Gwei), k)
+    pool.deliveredBy("a", original)
+    pool.pooled shouldBe Seq(original)
+    pool.deliveredBy("b", signed(dynamic(sepolia, maxFee = 21 * Gwei, tip = 11 * Gwei), k))
+    pool.pooled shouldBe Seq(original)
+    val replacement = signed(dynamic(sepolia, maxFee = 22 * Gwei, tip = 11 * Gwei), k)
+    pool.deliveredBy("b", replacement)
+    pool.pooled shouldBe Seq(replacement)
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L)
   }
 
   "txPool.price-bump and blob-price-bump" should "default to go-ethereum's 10 and 100, below 1 read as default" taggedAs UnitTest in {

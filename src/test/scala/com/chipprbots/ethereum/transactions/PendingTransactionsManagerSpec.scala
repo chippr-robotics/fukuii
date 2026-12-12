@@ -507,12 +507,12 @@ class PendingTransactionsManagerSpec
         .map(_.stx)
         .toSet
 
-  // go-ethereum list.Add: a reinjected tx at a pooled tx's sender and nonce replaces it only past the price bump (ETH);
-  // on ETC, with no such rule, the pooled one is kept. Exactly one tx at that nonce either way.
+  // go-ethereum's and core-geth's list.Add: a reinjected tx at a pooled tx's sender and nonce replaces it only past the
+  // price bump, on both chains (B-875; ETC used to keep the pooled one). Exactly one tx at that nonce either way.
   for (eth, bumped, kept) <- Seq(
       (true, true, "reinjected"),
       (true, false, "pooled"),
-      (false, true, "pooled"),
+      (false, true, "reinjected"),
       (false, false, "pooled")
     )
   do
@@ -598,7 +598,7 @@ class PendingTransactionsManagerSpec
         .toSet
     val (first, second) = (signed(1), signed(2))
     pendingTransactionsManager ! AddTransactions(first, second)
-    // the gate is 3: another tx at nonce 2 is refused
+    // the gate is 3: another tx at nonce 2 is refused (as a replacement of the pooled one: this pool reads no state)
     pendingTransactionsManager ! ProperSignedTransactions(Set(signed(2, value = 11)), PeerId("1"))
     pooled() shouldBe Set(first, second)
     // the second leaves on a reset: the gate is the next nonce after the first, the highest held, as go-ethereum's
