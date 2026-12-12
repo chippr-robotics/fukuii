@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.ledger.ChainInsertLock
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.FenceSignal
+import com.chipprbots.ethereum.utils.FencedWorkGate
 
 /** Spec 023 S5b-4 (B-824): the node's fence steps over the mechanisms they call, on a node with no Engine API, no state
   * recovery and no mining (each of those is its own spec: EngineApiListenerSpec, StateRecoveryQuiesceSpec,
@@ -26,8 +27,12 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
 
   private given IORuntime = IORuntime.global
 
-  private class Fixture(exclusively: FiniteDuration => Option[Unit] = _ => Some(())):
+  private class Fixture(
+      exclusively: FiniteDuration => Option[Unit] = _ => Some(()),
+      gate: FenceSignal => FencedWorkGate = _ => FencedWorkGate.never
+  ):
     val fence = new FenceSignal
+    val testImports: FencedWorkGate = gate(fence)
     val appState = new AppStateStorage(EphemDataSource())
     val asked = new java.util.concurrent.ConcurrentLinkedQueue[String]()
     val steps = new NodeFenceSteps(
@@ -42,7 +47,8 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
       resume = _ => IO(asked.add("resume")).void,
       exclusively = exclusively,
       appState = appState,
-      clock = () => 1234L
+      clock = () => 1234L,
+      testImports = testImports
     )
 
   "the gates" should "raise the fence, and the unfence lower it after the payloads are cleared" taggedAs UnitTest in {
@@ -127,6 +133,35 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
       release.countDown()
       importer.join()
   }
+
+  it should "wait for a test-mode import admitted before the fence, and time out while it runs on (B-876)" taggedAs
+    UnitTest in {
+      val barrierAt = new java.util.concurrent.atomic.AtomicInteger(-1)
+      val f = new Fixture(
+        _ =>
+          barrierAt.set(0)
+          Some(())
+        ,
+        fence => new FencedWorkGate(fence)
+      )
+      val program =
+        for
+          started <- cats.effect.Deferred[IO, Unit]
+          release <- cats.effect.Deferred[IO, Unit]
+          work <- f.testImports.guarded(())(started.complete(()) >> release.get).start
+          _ <- started.get
+          _ <- f.steps.raiseGates
+          // the import runs on past the bound: the barrier is not tried
+          timedOut <- f.steps.insertBarrier(50.millis).attempt
+          _ <- IO(barrierAt.get shouldBe -1)
+          barrier <- f.steps.insertBarrier(10.seconds).start
+          _ <- release.complete(())
+          _ <- barrier.joinWithNever
+          _ <- work.joinWithNever
+        yield timedOut
+      program.unsafeRunSync().left.toOption.get shouldBe a[TimeoutException]
+      barrierAt.get shouldBe 0
+    }
 
   it should "not be cut by a cancel while the in-memory state cache is written (beacon N3)" taggedAs UnitTest in {
     val entered = new CountDownLatch(1)
