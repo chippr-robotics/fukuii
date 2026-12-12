@@ -1,116 +1,150 @@
 package com.chipprbots.ethereum.crypto.leansphincs
 
+import org.bouncycastle.crypto.digests.SHAKEDigest
+
 import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincs.*
 import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincsParams.*
 
-/** TEST ONLY. Key generation and signing ported from ethereum/EthLib `Sphincs/KeyGen.lean` and `Sphincs/Sign.lean` at
-  * [[LeanSphincsParams.EthLibCommit]], to check the committed `key_gen` and `sign` known answers end to end and to
-  * produce fresh signatures for the differential and negative tests. Not constant time, keeps secrets in plain arrays,
-  * and must never be used for a real key: fukuii ships verification only.
+/** TEST ONLY. Key generation and signing ported from ethereum/lean-sphincs `formal/Scheme/Spec.lean` (`keygen`, `sign`,
+  * `randomizer`, `signLayer`, `wotsSign`, `forsSign`, `secrets`, `merkle`) at [[LeanSphincsParams.SpecCommit]], to
+  * check the Spec.lean known answers end to end and to make fresh signatures for the negative tests. Not constant time,
+  * keeps secrets in plain arrays, and must never be used for a real key: fukuii ships verification only.
+  *
+  * Only the standard profile (`b = 10`) is practical here: the automated profile builds all 2^18 top leaves.
   */
 object LeanSphincsReferenceSigner:
 
-  final case class KeyPair(seed: Array[Byte], publicKey: Array[Byte])
+  /** The secret key of Spec.lean (`SecretKey`): seed, public parameter, randomizer secret, root, profile, the kept part
+    * of the top tree (levels, leaves first) and the surrogates above it.
+    */
+  final case class SecretKey(
+      s: Array[Byte],
+      p: Array[Byte],
+      prf: Array[Byte],
+      root: Array[Byte],
+      b: Int,
+      kept: Vector[Vector[Array[Byte]]],
+      surrogates: Vector[Array[Byte]]
+  ):
+    def publicKey: Array[Byte] = p ++ root
 
-  final private case class Expanded(pkSeed: Array[Byte], skPrf: Array[Byte])
+  def shake256(length: Int, parts: Array[Byte]*): Array[Byte] =
+    val d = new SHAKEDigest(256)
+    parts.foreach(x => d.update(x, 0, x.length))
+    val out = new Array[Byte](length)
+    d.doFinal(out, 0, length)
+    out
 
-  private def expand(h: Hasher, seed: Array[Byte]): Expanded =
-    Expanded(
-      h.keccak(SeedTag, seed, Array[Byte](0)).take(N),
-      h.keccak(SeedTag, seed, Array[Byte](1))
-    )
+  /** `secrets P S count address`: `count` secrets from one SHAKE256 call, `N` bytes each, in order. */
+  def secrets(p: Array[Byte], s: Array[Byte], count: Int, address: Array[Byte]): Vector[Array[Byte]] =
+    shake256(count * N, p, address, s).grouped(N).toVector
 
-  private def be32(i: Int): Array[Byte] = Array((i >>> 24).toByte, (i >>> 16).toByte, (i >>> 8).toByte, i.toByte)
-
-  /** A built tree: `levels(z)(j)` is node `j` at height `z`. */
-  final private case class Built(levels: Vector[Vector[Array[Byte]]]):
-    def root: Array[Byte] = levels.last.head
-    def path(leaf: Int): IndexedSeq[Array[Byte]] =
-      (0 until levels.size - 1).map(z => levels(z)((leaf >>> z) ^ 1))
-
-  private def build(
+  /** `merkle`: the levels of a tree, leaves first. */
+  private def merkle(
+      leaves: Vector[Array[Byte]],
       height: Int,
-      leaf: Int => Array[Byte],
-      node: (Int, Int, Array[Byte], Array[Byte]) => Array[Byte]
-  ): Built =
-    val leaves = Vector.tabulate(1 << height)(leaf)
-    val levels = (1 to height).scanLeft(leaves) { (below, z) =>
-      Vector.tabulate(below.size / 2)(j => node(z, j, below(2 * j), below(2 * j + 1)))
-    }
-    Built(levels.toVector)
+      node: (Int, Long, Array[Byte]) => Array[Byte]
+  ): Vector[Vector[Array[Byte]]] =
+    (1 to height)
+      .scanLeft(leaves)((low, z) => Vector.tabulate(low.size / 2)(i => node(z, i, low(2 * i) ++ low(2 * i + 1))))
+      .toVector
 
-  final private class Signer(seed: Array[Byte]):
-    val h = new Hasher
-    val ex: Expanded = expand(h, seed)
-    import ex.pkSeed
+  private def path(levels: Vector[Vector[Array[Byte]]], height: Int, leaf: Long): Vector[Array[Byte]] =
+    Vector.tabulate(height)(z => levels(z)(((leaf >>> z) ^ 1).toInt))
 
-    def prf(adrsBytes: Array[Byte]): Array[Byte] = h.th(pkSeed, adrsBytes, seed)
+  final private class Ops(val h: Hasher, p: Array[Byte], s: Array[Byte]):
+    def chain(layer: Int, tree: Long, leaf: Int, i: Int, v0: Array[Byte], start: Int, stop: Int): Array[Byte] =
+      (start until stop).foldLeft(v0)((v, j) => h.th(p, adrs(layer, tree, AdrsChain, leaf, i, j), v))
 
-    def chainWalk(layer: Layer, tree: Long, leaf: Int, i: Int, start: Int, steps: Int, v0: Array[Byte]): Array[Byte] =
-      var v = v0
-      (start until start + steps).foreach(mu =>
-        v = h.th(pkSeed, adrs(layer.number, tree, AdrsWotsHash, leaf, i, mu), v)
-      )
-      v
+    def wotsSecrets(layer: Int, tree: Long, leaf: Int): Vector[Array[Byte]] =
+      secrets(p, s, Chains, adrs(layer, tree, AdrsWotsPrf, leaf))
 
-    def otsLeaf(layer: Layer, tree: Long, leaf: Int): Array[Byte] =
-      val ends = (0 until Chains).map { i =>
-        val start = prf(adrs(layer.number, tree, AdrsWotsPrf, leaf, i, 0))
-        chainWalk(layer, tree, leaf, i, 0, ChainLength - 1, start)
-      }
-      h.th(pkSeed, adrs(layer.number, tree, AdrsWotsPk, leaf, 0, 0), ends.toArray.flatten)
+    def wotsPk(layer: Int, tree: Long, leaf: Int): Array[Byte] =
+      val ends =
+        wotsSecrets(layer, tree, leaf).zipWithIndex.map((x, i) => chain(layer, tree, leaf, i, x, 0, ChainLength - 1))
+      h.th(p, adrs(layer, tree, AdrsWotsPk, leaf), ends.toArray.flatten)
 
-    def buildLayerTree(layer: Layer, tree: Long): Built =
-      build(
-        layer.height,
-        e => otsLeaf(layer, tree, e),
-        (z, j, l, r) => h.th(pkSeed, adrs(layer.number, tree, AdrsTree, 0, z, j), l ++ r)
-      )
+    def treeNode(layer: Int, tree: Long): (Int, Long, Array[Byte]) => Array[Byte] =
+      (z, i, x) => h.th(p, adrs(layer, tree, AdrsTree, 0, z, i.toInt), x)
 
-    def signLayer(layer: Layer, idx: Long, built: Built, msg: Array[Byte]): Array[Byte] =
-      val tree = keyTree(layer, idx)
-      val leaf = keyLeaf(layer, idx)
-      val (counter, x) = Iterator
+    /** `wotsSign`: the least counter whose digits sum to `T`, then the chains to the digits. */
+    def wotsSign(layer: Int, tree: Long, leaf: Int, m: Array[Byte]): Array[Byte] =
+      val (c, x) = Iterator
         .from(0)
-        .map(c => c -> codeword(h.th(pkSeed, adrs(layer.number, tree, AdrsWotsEnc, leaf, 0, 0), msg ++ be32(c))))
-        .collectFirst { case (c, Some(x)) => (c, x) }
+        .map(c => c -> digits(h, p, layer, tree, leaf, m, be32(c)))
+        .find(_._2.sum == TargetSum)
         .get
-      val values = (0 until Chains).map { i =>
-        val start = prf(adrs(layer.number, tree, AdrsWotsPrf, leaf, i, 0))
-        chainWalk(layer, tree, leaf, i, 0, x(i), start)
+      val values = wotsSecrets(layer, tree, leaf).zipWithIndex.map((v, i) => chain(layer, tree, leaf, i, v, 0, x(i)))
+      be32(c) ++ values.toArray.flatten
+
+  /** `keygen S b`. */
+  def keygen(s: Array[Byte], b: Int = StandardProfileB): SecretKey =
+    require(s.length == 32)
+    val o = shake256(N + 32, Tag, new Array[Byte](6), Array(b.toByte), adrs(0, 0, AdrsKeys), s)
+    val p = o.take(N)
+    val prf = o.drop(N)
+    val ops = new Ops(new Hasher, p, s)
+    val node = ops.treeNode(2, 0)
+    val kept = merkle(Vector.tabulate(1 << b)(j => ops.wotsPk(2, 0, j)), b, node)
+    val top = LayerHeights(2)
+    val surrogates = if b < top then secrets(p, s, top - b, adrs(2, 0, AdrsSurrogate)) else Vector.empty
+    val root = surrogates.zipWithIndex.foldLeft(kept(b)(0))((r, sj) => node(b + sj._2 + 1, 0, r ++ sj._1))
+    SecretKey(s, p, prf, root, b, kept, surrogates)
+
+  /** The base of the randomizer search: the first `N` bytes of `Keccak256(prf || P || FRAME || m)`. */
+  def randomizerBase(sk: SecretKey, m: Array[Byte]): Array[Byte] =
+    new Hasher().keccak(sk.prf, sk.p, Frame, m).take(N)
+
+  private def beN(x: BigInt): Array[Byte] =
+    val raw = x.toByteArray.dropWhile(_ == 0)
+    new Array[Byte](N - raw.length) ++ raw
+
+  /** `randomizer`: the first `R` from the base on (big-endian, modulo `2^(8 N)`) whose top leaf is a kept one. */
+  def randomizer(sk: SecretKey, m: Array[Byte]): (Array[Byte], Long, Array[Int]) =
+    val h = new Hasher
+    val r0 = BigInt(1, randomizerBase(sk, m))
+    Iterator
+      .from(0)
+      .map { i =>
+        val r = beN((r0 + i).mod(BigInt(1) << (8 * N)))
+        val (index, indices) = digest(h, r, sk.p, sk.root, m)
+        (r, index, indices)
       }
-      be32(counter) ++ values.toArray.flatten ++ built.path(leaf).toArray.flatten
+      .find((_, index, _) => positionLeaf(index, 2) < (1 << sk.b))
+      .get
 
-    def publicKey(top: Built): Array[Byte] = pkSeed ++ top.root
+  /** `sign sk m`. */
+  def sign(sk: SecretKey, m: Array[Byte]): Array[Byte] =
+    require(m.length == MessageLen)
+    val ops = new Ops(new Hasher, sk.p, sk.s)
+    val h = ops.h
+    val (r, index, indices) = randomizer(sk, m)
+    val tree0 = positionTree(index, 0)
+    val leaf0 = positionLeaf(index, 0)
+    val (roots, openings) = indices.toVector.zipWithIndex.map { (s, c) =>
+      val node = (z: Int, i: Long, x: Array[Byte]) => h.th(sk.p, forsAdrs(tree0, leaf0, c, z, i), x)
+      val sk0 = secrets(sk.p, sk.s, 1 << ForsHeight, adrs(0, tree0, AdrsForsPrf, leaf0, 0, c * (1 << ForsHeight)))
+      val levels = merkle(sk0.zipWithIndex.map((x, j) => node(0, j, x)), ForsHeight, node)
+      (levels(ForsHeight)(0), sk0(s) ++ path(levels, ForsHeight, s).toArray.flatten)
+    }.unzip
+    var m1 = h.th(sk.p, adrs(0, tree0, AdrsForsRoots, leaf0), roots.toArray.flatten)
+    val layers = (0 until 3).map { layer =>
+      val tree = positionTree(index, layer)
+      val leaf = positionLeaf(index, layer)
+      val wots = ops.wotsSign(layer, tree, leaf, m1)
+      if layer < 2 then
+        val height = LayerHeights(layer)
+        val leaves = Vector.tabulate(1 << height)(j => ops.wotsPk(layer, tree, j))
+        val levels = merkle(leaves, height, ops.treeNode(layer, tree))
+        m1 = levels(height)(0)
+        wots ++ path(levels, height, leaf).toArray.flatten
+      else wots ++ path(sk.kept, sk.b, leaf).toArray.flatten ++ sk.surrogates.toArray.flatten
+    }
+    r ++ openings.toArray.flatten ++ layers.toArray.flatten
 
-    def sign(msg: Array[Byte]): Array[Byte] =
-      val top = buildLayerTree(Top, 0)
-      val framed = Array[Byte](0, SeedTag.length.toByte) ++ SeedTag ++ msg
-      val rho = h.keccak(ex.skPrf, pkSeed, framed).take(N)
-      val d = hMsg(h, rho, pkSeed, top.root, msg)
-      val idx = digestIndex(d)
-      val leaves = digestLeaves(d)
-      val forsTree = keyTree(Bottom, idx)
-      val forsKeyPair = keyLeaf(Bottom, idx)
-      val (openings, roots) = (0 until ForsTrees).map { kappa =>
-        val secretOf = (s: Int) => prf(adrs(0, forsTree, AdrsForsPrf, forsKeyPair, 0, forsTreeIndex(kappa, 0, s)))
-        val built = build(
-          ForsHeight,
-          s => h.th(pkSeed, adrsFors(idx, 0, forsTreeIndex(kappa, 0, s)), secretOf(s)),
-          (z, j, l, r) => h.th(pkSeed, adrsFors(idx, z, forsTreeIndex(kappa, z, j)), l ++ r)
-        )
-        (secretOf(leaves(kappa)) ++ built.path(leaves(kappa)).toArray.flatten, built.root)
-      }.unzip
-      val forsPk = h.th(pkSeed, adrs(0, forsTree, AdrsForsRoots, forsKeyPair, 0, 0), roots.toArray.flatten)
-      val bottom = buildLayerTree(Bottom, keyTree(Bottom, idx))
-      val middle = buildLayerTree(Middle, keyTree(Middle, idx))
-      rho ++ openings.toArray.flatten ++ signLayer(Bottom, idx, bottom, forsPk) ++
-        signLayer(Middle, idx, middle, bottom.root) ++ signLayer(Top, idx, top, middle.root)
+  /** `wotsPk P S layer tree leaf` and `wotsSecrets`, for the key-generation known answers. */
+  def wotsPk(p: Array[Byte], s: Array[Byte], layer: Int, tree: Long, leaf: Int): Array[Byte] =
+    new Ops(new Hasher, p, s).wotsPk(layer, tree, leaf)
 
-  def keyGen(seed: Array[Byte]): KeyPair =
-    val s = new Signer(seed)
-    KeyPair(seed, s.publicKey(s.buildLayerTree(Top, 0)))
-
-  def sign(seed: Array[Byte], message: Array[Byte]): Array[Byte] =
-    require(seed.length == 32 && message.length == MessageLen)
-    new Signer(seed).sign(message)
+  def wotsSecrets(p: Array[Byte], s: Array[Byte], layer: Int, tree: Long, leaf: Int): Vector[Array[Byte]] =
+    new Ops(new Hasher, p, s).wotsSecrets(layer, tree, leaf)

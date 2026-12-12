@@ -9,13 +9,13 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincsParams.*
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** leanSPHINCS against the EthLib reference on random inputs (B-740, watchword rule 5).
+/** leanSPHINCS against the lean-sphincs reference on random inputs (watchword rule 5).
   *
-  * `crypto/src/test/resources/leansphincs/differential-f0e41b61/corpus.txt` holds what EthLib's own Lean code at
-  * [[LeanSphincsParams.EthLibCommit]] answered for 226 verify cases drawn from a fixed seed: 16 reference signatures
-  * under 8 random keys, each valid and tampered (a flipped signature byte in every region, a flipped message byte, the
-  * key's other message, another key, a flipped key byte), and 2 random strings. Its SOURCE.md records how the reference
-  * was built and the exact command (`scripts/leansphincs-differential/gen_corpus.py`).
+  * `crypto/src/test/resources/leansphincs/lean-sphincs-e03316d/differential.txt` holds what `evm/sphincs.py` at
+  * [[LeanSphincsParams.SpecCommit]] (the Python port of Spec.lean) answered for verify cases drawn from a fixed seed: 8
+  * reference signatures under 4 random standard-profile keys, each valid and tampered (two random byte flips, one in
+  * each section of the signature, a message byte, a padding byte, the key's other message, another key, a byte of `P`
+  * and of the root), and 2 random strings. Its SOURCE.md records the exact command.
   *
   * The tampered inputs are not stored: a case names its base key, message and signature, and an optional
   * `offset/xormask` the generator applied before asking the reference. Rebuilding them here is one XOR, so the bytes
@@ -23,16 +23,16 @@ import com.chipprbots.ethereum.testing.Tags.*
   */
 class LeanSphincsDifferentialSpec extends AnyFlatSpec with Matchers:
 
-  private val resource = "leansphincs/differential-f0e41b61/corpus.txt"
+  private val resource = "leansphincs/lean-sphincs-e03316d/differential.txt"
 
   final private case class Case(label: String, pk: String, msg: String, sig: String, accepted: Boolean)
 
   final private case class Corpus(
-      keys: Vector[(Array[Byte], Array[Byte])],
-      msgs: Vector[Array[Byte]],
-      sigs: Vector[(Int, Int, Array[Byte])],
-      garbage: Vector[Array[Byte]],
-      cases: Vector[Case]
+      keys: IndexedSeq[(Array[Byte], Array[Byte])],
+      msgs: IndexedSeq[Array[Byte]],
+      sigs: IndexedSeq[(Int, Int, Array[Byte])],
+      garbage: IndexedSeq[Array[Byte]],
+      cases: IndexedSeq[Case]
   )
 
   private lazy val corpus: Corpus =
@@ -40,7 +40,7 @@ class LeanSphincsDifferentialSpec extends AnyFlatSpec with Matchers:
     val lines =
       try src.getLines().filterNot(l => l.isEmpty || l.startsWith("#")).map(_.split(' ').toVector).toVector
       finally src.close()
-    def rows(tag: String): Vector[Vector[String]] =
+    def rows(tag: String): IndexedSeq[IndexedSeq[String]] =
       val rs = lines.filter(_.head == tag)
       rs.map(_(1).toInt) shouldBe rs.indices // dense, in order: a row's position is its index
       rs
@@ -58,7 +58,9 @@ class LeanSphincsDifferentialSpec extends AnyFlatSpec with Matchers:
             r(3),
             r(4),
             r(5) match
-              case "1" => true; case "0" => false
+              case "1"   => true
+              case "0"   => false
+              case other => fail(s"bad answer $other")
           )
         )
     )
@@ -80,34 +82,34 @@ class LeanSphincsDifferentialSpec extends AnyFlatSpec with Matchers:
     (derive(c.pk, k => corpus.keys(k)._2), derive(c.msg, corpus.msgs), sig)
 
   "the differential corpus" should "be the one SOURCE.md describes" taggedAs (UnitTest, CryptoTest) in {
-    corpus.keys should have size 8
-    corpus.msgs should have size 16
-    corpus.sigs should have size 16
+    corpus.keys should have size 4
+    corpus.msgs should have size 8
+    corpus.sigs should have size 8
     corpus.garbage should have size 2
-    corpus.cases should have size 226
-    corpus.cases.count(_.accepted) shouldBe 16
+    corpus.cases should have size 8 * 22 + 2
+    corpus.cases.count(_.accepted) shouldBe 8
     corpus.cases.filter(_.accepted).map(_.label).distinct shouldBe Vector("valid")
     corpus.keys.foreach { case (seed, pk) => (seed.length, pk.length) shouldBe (32, PublicKeySize) }
+    corpus.msgs.foreach(_.length shouldBe MessageLen)
     corpus.sigs.foreach(_._3.length shouldBe SignatureSize)
     corpus.garbage.foreach(_.length shouldBe SignatureSize)
     // Every label the generator draws is present, so no class of tampering silently drops out on a regeneration.
-    corpus.cases.map(_.label).distinct.sorted shouldBe Vector(
+    val sections = Seq("randomizer", "fors_secret", "fors_path", "fors_last_tree") ++
+      (0 until 3).flatMap(l => Seq(s"l${l}_counter", s"l${l}_chain", s"l${l}_path"))
+    corpus.cases.map(_.label).distinct.sorted shouldBe (Seq(
       "garbage",
       "msg_byte",
+      "msg_padding",
       "other_message",
-      "pk_byte",
-      "sig_bottom",
+      "pk_root_byte",
+      "pk_seed_byte",
       "sig_byte",
-      "sig_fors",
-      "sig_middle",
-      "sig_randomizer",
-      "sig_top",
       "valid",
       "wrong_key"
-    )
+    ) ++ sections.map("sig_" + _)).sorted
   }
 
-  "LeanSphincs.verify" should "give the EthLib reference's answer on all 226 random cases" taggedAs (
+  "LeanSphincs.verify" should "give the sphincs.py reference's answer on every random case" taggedAs (
     UnitTest,
     CryptoTest
   ) in {
@@ -115,24 +117,20 @@ class LeanSphincsDifferentialSpec extends AnyFlatSpec with Matchers:
       val (pk, msg, sig) = inputs(c)
       val ours = LeanSphincs.verify(pk, msg, sig)
       Option.when(ours != Right(c.accepted))(
-        s"case $i ${c.label} pk=${c.pk} msg=${c.msg} sig=${c.sig}: " +
-          s"reference ${c.accepted}, fukuii $ours"
+        s"case $i ${c.label} pk=${c.pk} msg=${c.msg} sig=${c.sig}: reference ${c.accepted}, fukuii $ours"
       )
     }
     disagreements shouldBe empty
   }
 
-  "the reference signer" should "reproduce every EthLib public key and signature in the corpus" taggedAs (
+  "the reference signer" should "reproduce every sphincs.py public key and signature in the corpus" taggedAs (
     UnitTest,
     CryptoTest
   ) in {
-    // The test signer produces the fresh signatures LeanSphincsSpec tampers with; this pins it to the reference on
-    // random seeds and messages, not only on the three known answers.
-    corpus.keys.foreach { case (seed, pk) =>
-      Hex.toHexString(LeanSphincsReferenceSigner.keyGen(seed).publicKey) shouldBe Hex.toHexString(pk)
-    }
+    // The test signer is pinned to the reference on random seeds and messages, not only on Spec.lean's vector.
+    val keys = corpus.keys.map((seed, _) => LeanSphincsReferenceSigner.keygen(seed))
+    keys.zip(corpus.keys).foreach { case (sk, (_, pk)) => Hex.toHexString(sk.publicKey) shouldBe Hex.toHexString(pk) }
     corpus.sigs.foreach { case (k, m, sig) =>
-      Hex.toHexString(LeanSphincsReferenceSigner.sign(corpus.keys(k)._1, corpus.msgs(m))) shouldBe
-        Hex.toHexString(sig)
+      Hex.toHexString(LeanSphincsReferenceSigner.sign(keys(k), corpus.msgs(m))) shouldBe Hex.toHexString(sig)
     }
   }

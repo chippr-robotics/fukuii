@@ -1,82 +1,86 @@
 package com.chipprbots.ethereum.crypto.leansphincs
 
+import java.nio.charset.StandardCharsets.US_ASCII
+
 /** The leanSPHINCS parameter set, the one place it is written down.
   *
-  * Source: ethereum/EthLib `EthLib/Cryptography/Sphincs/Constants.lean` at commit
-  * f0e41b61ed6349f7ae35e8a4528c7da847bf27a8, the commit EIP-8141 (PR-12714 @ 75fa26cc) names for
-  * `LEANSPHINCS_VERIFIER`. The parameters were scheduled to freeze on 2026-12-08 (PQ EL breakout); a change after that
-  * is a re-pin: edit this object and the vectors under `crypto/src/test/resources/leansphincs/` together, nothing else.
+  * Source: ethereum/lean-sphincs `formal/Scheme/Spec.lean` at commit e03316dff00781c6e11a9ddaba15d3f6b63a87d5, the
+  * scheme EIP-8141 @ 2a8d5a46 (hegota-devnet-0) names for `LEANSPHINCS_VERIFIER`. A change is a re-pin: edit this
+  * object and the vectors under `crypto/src/test/resources/leansphincs/` together.
   *
-  * FORS of 24 trees of height 10 under a hypertree of WOTS+C keys, three layers of heights 8, 8 and 10 from the bottom;
-  * Keccak-256 truncated to 16 bytes; 2^30 signatures per key.
+  * SLH-DSA (FIPS 205) with WOTS+C one-time keys: FORS of 16 trees of height 10 under a hypertree of three layers of
+  * heights 5, 5 and 18 from the bottom; Keccak-256 truncated to 18 bytes; 22-byte compressed addresses (FIPS 205
+  * `ADRSc`, Section 11.2).
   */
 object LeanSphincsParams:
 
-  /** The EthLib commit this parameter set and every vector in the tests come from. */
-  val EthLibCommit: String = "f0e41b61ed6349f7ae35e8a4528c7da847bf27a8"
+  /** The lean-sphincs commit this parameter set and every vector in the tests come from. */
+  val SpecCommit: String = "e03316dff00781c6e11a9ddaba15d3f6b63a87d5"
 
-  /** `n`: bytes of a hash value, of `PK.seed` and of a Merkle node. */
-  val N: Int = 16
+  /** `N`: bytes of a hash value, of `P` and of a Merkle node. */
+  val N: Int = 18
 
-  /** Bytes of an address `ADRS`: eight big-endian 32-bit words (FIPS 205 §4.2). */
-  val AdrsLen: Int = 32
+  /** The heights of the three layers of trees, the bottom layer first: 28 in all (`LAYERS`). */
+  val LayerHeights: IndexedSeq[Int] = IndexedSeq(5, 5, 18)
 
-  /** Bytes of the signed message: a 256-bit digest. */
-  val MessageLen: Int = 32
+  /** The height of the whole hypertree: the bits of a leaf index. */
+  val Height: Int = LayerHeights.sum
 
-  /** Bytes of the randomizer `R`. */
-  val RandomizerLen: Int = N
+  /** FORS: `K` trees of height `A`. */
+  val ForsTrees: Int = 16
+  val ForsHeight: Int = 10
+
+  /** WOTS+C: `V` chains of `W` positions, digits of sum `T`. */
+  val Chains: Int = 36
+  val ChainLength: Int = 16
+  val TargetSum: Int = 340
+
+  /** Bytes of the signed message (`MSG_LEN`). EIP-8141 signs its 32-byte `msg` followed by four zero bytes. */
+  val MessageLen: Int = 36
 
   /** Bytes of a WOTS+C counter, a big-endian 32-bit word. */
   val CounterLen: Int = 4
 
-  /** WOTS+C: positions per chain (`2^w`, w = 2), chains per key and the target digit sum. */
-  val ChainLength: Int = 4
-  val Chains: Int = 64
-  val TargetSum: Int = 128
+  /** Bytes of the compressed address: layer 1, tree 8, type 1, key pair 4, word 2 4, word 3 4. */
+  val AdrsLen: Int = 22
 
-  /** Hypertree: heights of the two lower layers and of the top layer. */
-  val LowerHeight: Int = 8
-  val TopHeight: Int = 10
-
-  /** `h = h_0 + h_1 + h_2`. */
-  val Height: Int = TopHeight + 2 * LowerHeight
-
-  /** FORS: trees per instance and the height of each. */
-  val ForsTrees: Int = 24
-  val ForsHeight: Int = 10
-
-  /** Message digest fields: FORS leaves, tree index and bottom leaf index, in bytes. */
-  val MdBytes: Int = (ForsTrees * ForsHeight + 7) / 8
-  val TreeIndexBytes: Int = (Height - LowerHeight + 7) / 8
-  val LeafIndexBytes: Int = (LowerHeight + 7) / 8
-  val DigestBytes: Int = MdBytes + TreeIndexBytes + LeafIndexBytes
-
-  /** Keccak-256 calls `H_msg` makes. */
-  val DigestCalls: Int = (DigestBytes + 32 - 1) / 32
-
-  /** Bytes of a public key: `PK.seed || PK.root`. */
+  /** Bytes of a public key: `P || root`. */
   val PublicKeySize: Int = 2 * N
 
   /** Bytes of one FORS tree's opening: the secret, then the path. */
-  val TreeOpeningSize: Int = N + ForsHeight * N
+  val TreeOpeningSize: Int = (ForsHeight + 1) * N
 
-  /** Bytes of one layer's signature of the given height: counter, chain values, path. */
-  def layerSigSize(height: Int): Int = CounterLen + Chains * N + height * N
+  /** Bytes of the one-time signature of a layer: counter and chain values. */
+  val WotsSigSize: Int = CounterLen + Chains * N
 
-  /** Bytes of a signature: 7740. */
-  val SignatureSize: Int =
-    RandomizerLen + ForsTrees * TreeOpeningSize + 2 * layerSigSize(LowerHeight) + layerSigSize(TopHeight)
+  /** Bytes of one layer's signature of the given height: the one-time signature, then the path. */
+  def layerSigSize(height: Int): Int = WotsSigSize + height * N
 
-  /** The scheme's name, ASCII: the key-expansion tag and the `PRF_msg` context (signing only). */
-  val SeedTag: Array[Byte] = "leanSPHINCS".getBytes(java.nio.charset.StandardCharsets.US_ASCII)
+  /** Bytes of a signature (`SIG`): 5,646. */
+  val SignatureSize: Int = N + ForsTrees * TreeOpeningSize + LayerHeights.map(layerSigSize).sum
 
-  // ── Address types (FIPS 205 §4.2, plus WOTS_ENC) ──
-  val AdrsWotsHash: Int = 0
+  /** The scheme's name, ASCII: the key-expansion tag (signing only). */
+  val Tag: Array[Byte] = "leanSPHINCS".getBytes(US_ASCII)
+
+  /** The context of a message, 40 bytes: the parameter set. */
+  val Context: Array[Byte] = "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".getBytes(US_ASCII)
+
+  /** FIPS 205's framing of a message under a context: `0x00 || len(CONTEXT) || CONTEXT`. */
+  val Frame: Array[Byte] = Array[Byte](0, Context.length.toByte) ++ Context
+
+  /** Pruning profiles of the signer: it keeps the first `2^b` leaves of the top tree. The verifier does not see them.
+    */
+  val StandardProfileB: Int = 10
+  val AutomatedProfileB: Int = 18
+
+  // ── Address types: 0 to 6 are FIPS 205's ──
+  val AdrsChain: Int = 0
   val AdrsWotsPk: Int = 1
   val AdrsTree: Int = 2
   val AdrsForsTree: Int = 3
   val AdrsForsRoots: Int = 4
   val AdrsWotsPrf: Int = 5
   val AdrsForsPrf: Int = 6
-  val AdrsWotsEnc: Int = 7
+  val AdrsEncoding: Int = 7
+  val AdrsSurrogate: Int = 8
+  val AdrsKeys: Int = 9
