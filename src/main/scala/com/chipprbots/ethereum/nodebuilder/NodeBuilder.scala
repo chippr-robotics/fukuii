@@ -2175,6 +2175,12 @@ trait FenceSignalBuilder:
   lazy val testImportGate: com.chipprbots.ethereum.utils.FencedWorkGate =
     new com.chipprbots.ethereum.utils.FencedWorkGate(fenceSignal)
 
+  /** The work a fence cannot pause part-way (B-860), each marking itself while it runs: a fence asked meanwhile is
+    * refused `busy`.
+    */
+  lazy val unpausableWork: com.chipprbots.ethereum.utils.UnpausableWork =
+    new com.chipprbots.ethereum.utils.UnpausableWork
+
 /** The ETC mining side of the fence (spec 023 S5b-2): the built-in miner, where mining is enabled, and the stratum
   * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by
   * `NodeFenceSteps` (S5b-4, B-824) at the fence's step 1, after the fence signal is raised, and at the unfence, after
@@ -2530,7 +2536,8 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
           ),
           historySettings = historySettings,
           // spec 023 S5b-2: the import sink refuses a sealed block while the node is fenced
-          fence = fenceSignal
+          fence = fenceSignal,
+          unpausable = unpausableWork
         ),
         "sync-controller"
       )

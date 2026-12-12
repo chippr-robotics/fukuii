@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.ledger.StateRecovery
 import com.chipprbots.ethereum.utils.FenceSignal
 import com.chipprbots.ethereum.utils.FencedWorkGate
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.UnpausableWork
 
 /** The node's [[FenceSteps]] (spec 023 S5b-4, B-824): the mechanisms of S5b-1 to S5b-3, called in the order the
   * lifecycle gives. Each part is gated on its own condition, never on the chain: the Engine API where it is on
@@ -48,7 +49,8 @@ final class NodeFenceSteps(
     exclusively: FiniteDuration => Option[Unit],
     appState: AppStateStorage,
     clock: () => Long = () => System.currentTimeMillis(),
-    testImports: FencedWorkGate = FencedWorkGate.never
+    testImports: FencedWorkGate = FencedWorkGate.never,
+    unpausable: UnpausableWork = new UnpausableWork
 ) extends FenceSteps
     with Logger:
 
@@ -64,13 +66,19 @@ final class NodeFenceSteps(
   /** The starts still deferred, by name. */
   def deferredStarts: Seq[String] = deferred.get().map(_._1)
 
-  // Spec 023 named three waits that the fence should answer with a 409 rather than a 504 after its bound: a checkpoint
-  // import, the combined recovery scan, and the Path publish on hand-off. None of them is detectable from the state
-  // the node keeps today: the checkpoint import's AppState key also stands after an import a kill interrupted (it is
-  // not cleared until a later sync takes the datadir), the scan is counted only inside the sync controller's actor,
-  // and the publish only inside the SNAP controller's. Each needs a flag of its own, raised and lowered by the work
-  // (B-824 follow-up); until then a fence asked during one is answered 504 at its bound, and retried.
-  def busy: IO[Option[String]] = IO.pure(None)
+  // Spec 023 names three waits that the fence answers with a 409 rather than a 504 after its bound: a checkpoint
+  // import, the combined recovery scan, and the Path publish on hand-off (B-860). None is detectable from the state
+  // the node keeps (the checkpoint import's AppState key also stands after an import a kill interrupted), so each
+  // marks itself in `unpausable` while it runs: the import and the scan in the sync controller, the publish in the
+  // SNAP controller. A wait that starts after this check is waited for at the pause.
+  def busy: IO[Option[String]] =
+    IO(unpausable.running match
+      case Nil => None
+      case names =>
+        Some(
+          s"${names.mkString(", ")} is running and cannot be paused part-way: retry the fence once it has ended"
+        )
+    )
 
   def raiseGates: IO[Unit] =
     IO {

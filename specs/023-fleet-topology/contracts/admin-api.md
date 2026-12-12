@@ -20,7 +20,7 @@ with a JSON-RPC body answers `404`.
 | `payload_too_large` | 413 | a lifecycle body over 1024 bytes (added by S5a) |
 | `cross_origin` | 403 | a lifecycle POST that carries an `Origin` header: a browser sent it (a web page or DNS rebinding against the loopback listener; added by S5a after prism's review) |
 | `unsupported_media_type` | 415 | a non-empty lifecycle body that is not `application/json` (added by S5a) |
-| `busy` | 409 | `fence` while a named operation that cannot be paused is running (checkpoint import, the combined recovery scan, the Path publish); the message names it and nothing has changed (added by S5b-4, B-824; the detection of the three is a follow-up, so no fence answers it yet) |
+| `busy` | 409 | `fence` while a named operation that cannot be paused is running (checkpoint import, the combined recovery scan, the Path publish); the message names it and nothing has changed (added by S5b-4, B-824; B-860: each of the three marks itself while it runs, and a fence asked meanwhile is refused before step 1; work that starts after that check is waited for at step 4) |
 | `hook_failed` | 500 | a `fence` or `unfence` step failed; the message names the step (added by S5b-4) |
 | `not_found` | 404 | unknown path or method |
 
