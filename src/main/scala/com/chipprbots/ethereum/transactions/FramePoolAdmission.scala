@@ -96,13 +96,34 @@ object FramePoolAdmission:
     * signatures or 4 leanSPHINCS ones.
     */
   def admission(tx: FrameTransaction, at: ForkPoint)(using cfg: BlockchainConfig): Either[Rejection, Prefix] =
-    val config = EvmConfig.forBlock(at.number, at.timestamp, cfg)
+    preClaimAdmission(tx, at).flatMap(prefix => claimRejection(tx, claimRules(at).warmAccess).toLeft(prefix))
+
+  /** [[admission]] up to, not including, the claims: the static constraints, the prefix and its caps, and the prefixes
+    * this pool does not take yet. Linear in the frames, no signature verified. The pool runs it on its own thread
+    * before a peer's transaction is queued for claim verification (B-871), and again when the claims' verdict comes
+    * back, at the head it then holds (go-ethereum's `admission.go` `add` likewise rechecks its policy at a new head
+    * "without verifying claims").
+    */
+  def preClaimAdmission(tx: FrameTransaction, at: ForkPoint)(using cfg: BlockchainConfig): Either[Rejection, Prefix] =
+    preClaimAdmission(tx, claimRules(at))
+
+  /** [[preClaimAdmission]] under rules already read for the fork: a batch reads them once. */
+  def preClaimAdmission(tx: FrameTransaction, rules: ClaimRules): Either[Rejection, Prefix] =
     for
-      _ <- FrameTransaction.staticViolation(tx, config.eip7906Enabled).map(Rejection.FrameStatic(_)).toLeft(())
+      _ <- FrameTransaction.staticViolation(tx, rules.eip7906).map(Rejection.FrameStatic(_)).toLeft(())
       prefix <- classify(tx)
       _ <- notYetRejection(tx).toLeft(())
-      _ <- claimRejection(tx, config.feeSchedule.G_warm_storage_read).toLeft(())
     yield prefix
+
+  /** What the fork at a point fixes for [[admission]]: whether EIP-7906's mode 4 is valid, and the warm account-access
+    * charge a proof frame pays before its verifier runs. A claim verdict reached under one value of it holds under the
+    * same value at any other head: claims read no state.
+    */
+  final case class ClaimRules(eip7906: Boolean, warmAccess: BigInt)
+
+  def claimRules(at: ForkPoint)(using cfg: BlockchainConfig): ClaimRules =
+    val config = EvmConfig.forBlock(at.number, at.timestamp, cfg)
+    ClaimRules(config.eip7906Enabled, config.feeSchedule.G_warm_storage_read)
 
   /** The prefixes this pool does not take yet: a blob-carrying frame transaction (slice P8). Every recognised prefix
     * shape is taken since slice P6: `[self_verify]` and `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy,

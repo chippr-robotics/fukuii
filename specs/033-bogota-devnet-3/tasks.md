@@ -86,10 +86,24 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     fetches an announced type-6 hash only where type 6 is active at the head; no frame refusal drops the peer, each is
     counted by rule; a refused or evicted frame hash (`RefusedHashes`, 5 min, 32768) is not fetched again and, being
     unpooled, is not announced or served; a blob-carrying frame tx is refused (P8) and is never announced or served.
-    `FramePoolDirectEvaluationSpec`, `TxGossipTrackingSpec`. Left: the per-peer validation debt (go-ethereum's
-    `frameRejectThrottle`; fukuii's `PeerScoringManager` only observes), a peer's same-nonce replacement (the pool's
-    pending-nonce gate drops it before evaluation, as for every type), and the live relay with geth (no genesis or
-    bootnodes yet)
+    `FramePoolDirectEvaluationSpec`, `TxGossipTrackingSpec`. Left: the per-peer validation debt (built as B-871,
+    below), a peer's same-nonce replacement (the pool's pending-nonce gate drops it before evaluation, as for every
+    type), and the live relay with geth (no genesis or bootnodes yet)
+  - [ ] B-871 Peer frame txs evaluated off the pool actor, with per-peer validation debt (from B-865's measurement).
+    Built (2026-12-12, not yet reviewed): a peer's frame tx (a `PooledTransactions` reply or a `Transactions`
+    broadcast) meets the checks that verify nothing on the actor (pending-nonce gate, tip, type gate, static
+    constraints, prefix and caps: `FramePoolAdmission.preClaimAdmission`), then waits in a bounded queue
+    (`FrameEvaluationQueue`: count, bytes, a per-peer share, round robin) for its claims to be verified on the pool's
+    own threads (`FrameClaimEvaluator`); the verdict comes back as a message and the actor applies every other rule at
+    the head it then holds (a tx pooled, refused or evicted meanwhile is dropped; a head on other claim rules, or below
+    the fork, makes the verdict stale). A refusal after the claims ran charges the peer (by node id, kept across
+    disconnects) `max(charge-floor, charge-factor x measured time)` and the node 1/8 of it (`FrameDebt`, decaying with
+    the pool's clock, LRU of 4,096); above the 10 s ceiling, the peer's (or every peer's) frame txs are withheld:
+    not fetched, not verified, left undelivered for other announcers, never disconnected. Accepted txs are not
+    charged; local RPC and reorganisation reinjection are untouched. Numbers in `txPool.frame-evaluation`, sources in
+    research.md, "Per-peer frame validation debt as built (B-871)". Tests: `FrameDebtSpec`, `FramePoolPeerDebtSpec`
+    (256 txs of 32 replayed claims: 44 verified, 212 withheld, recovered after decay). Left: the review (watchword,
+    beacon; herald for the fetch hook), the owner's numbers, and peers' code-running prefixes (B-858), still refused
   - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
     `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
     Tests: one vector per rule. Review: watchword, beacon
@@ -163,7 +177,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     and charge per-peer debt, without disconnecting, for policy refusals
     Done with P4: no frame refusal disconnects (`TxAdmission.dropsPeer`, pinned for every frame rejection), each is
     counted by rule in `TxPoolMetrics`; undecodable envelopes and a blob frame tx in `Transactions` disconnect as
-    before. Open: the per-peer debt itself (proposal in research.md), and the sidecar failures (P8)
+    before. The per-peer debt is built (B-871, above). Open: the sidecar failures (P8)
 
 ## Phase 5: Devnet and RPC (US2–US4; FR-012, FR-014, FR-015)
 

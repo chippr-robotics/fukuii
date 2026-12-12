@@ -25,6 +25,8 @@ final class TxPoolMetrics:
   private val announced = new LongAdder
   private val fetches = new LongAdder
   private val timeouts = new LongAdder
+  private val frameWithheld = new LongAdder
+  private val frameQueueFull = new LongAdder
 
   /** A transaction was refused: `reason` is the rule's name (`NonceTooLow`, `ReplaceUnderpriced`). */
   def rejected(reason: String): Unit = rejections.computeIfAbsent(reason, _ => new LongAdder).increment()
@@ -54,6 +56,16 @@ final class TxPoolMetrics:
   /** `count` requests for announced transactions went unanswered and were moved to another peer, or given up. */
   def fetchTimedOut(count: Int): Unit = if count > 0 then timeouts.add(count.toLong)
 
+  /** `count` frame transactions from a peer were withheld, neither verified nor pooled: the peer's validation debt, or
+    * the node's, was above its ceiling (B-871).
+    */
+  def framesWithheld(count: Int): Unit = if count > 0 then frameWithheld.add(count.toLong)
+
+  /** `count` frame transactions from a peer were not queued for verification: the queue, or the peer's share of it, was
+    * full (B-871).
+    */
+  def framesQueueFull(count: Int): Unit = if count > 0 then frameQueueFull.add(count.toLong)
+
   /** Every counter at this instant. */
   def snapshot: TxPoolMetrics.Snapshot =
     TxPoolMetrics.Snapshot(
@@ -63,7 +75,9 @@ final class TxPoolMetrics:
       replacements.sum(),
       announced.sum(),
       fetches.sum(),
-      timeouts.sum()
+      timeouts.sum(),
+      frameWithheld.sum(),
+      frameQueueFull.sum()
     )
 
 object TxPoolMetrics:
@@ -81,6 +95,10 @@ object TxPoolMetrics:
     *
     * @param rejected
     *   by the rule that refused
+    * @param frameWithheld
+    *   peers' frame transactions withheld for validation debt (B-871)
+    * @param frameQueueFull
+    *   peers' frame transactions not queued for verification, the queue or the peer's share of it full (B-871)
     */
   final case class Snapshot(
       rejected: Map[String, Long],
@@ -89,5 +107,7 @@ object TxPoolMetrics:
       replaced: Long,
       announced: Long,
       fetchRequested: Long,
-      fetchTimedOut: Long
+      fetchTimedOut: Long,
+      frameWithheld: Long = 0L,
+      frameQueueFull: Long = 0L
   )

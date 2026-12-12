@@ -1,0 +1,210 @@
+package com.chipprbots.ethereum.transactions
+
+import org.apache.pekko.util.ByteString
+
+import scala.concurrent.duration.*
+
+import com.typesafe.config.ConfigFactory
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.FrameTransaction
+import com.chipprbots.ethereum.domain.SignedTransaction
+import com.chipprbots.ethereum.domain.SignedTransactionWithSender
+import com.chipprbots.ethereum.network.PeerId
+import com.chipprbots.ethereum.testing.Tags.UnitTest
+
+/** B-871: the per-peer frame validation debt ([[FrameDebt]]), the queue of frame transactions waiting for claim
+  * verification ([[FrameEvaluationQueue]]) and their configuration ([[FrameEvaluationConfig]]). Time is a hand-moved
+  * clock, in milliseconds, as the pool's is.
+  */
+class FrameDebtSpec extends AnyFlatSpec with Matchers:
+
+  private val ms = 1_000_000L
+
+  private class Clock(var now: Long = 1_000_000L):
+    def apply(): Long = now
+    def advance(d: FiniteDuration): Unit = now += d.toMillis
+
+  private def debt(config: FrameEvaluationConfig = FrameEvaluationConfig.Default) =
+    val clock = new Clock
+    (new FrameDebt(config, () => clock()), clock)
+
+  "the frame debt" should "charge a peer, and decay one for one with the pool's clock" taggedAs UnitTest in {
+    val (d, clock) = debt()
+    d.owedBy("a") shouldBe 0L
+    d.charge("a", 300 * ms)
+    d.owedBy("a") shouldBe 300 * ms
+    clock.advance(100.millis)
+    d.owedBy("a") shouldBe 200 * ms
+    d.charge("a", 50 * ms)
+    d.owedBy("a") shouldBe 250 * ms
+    clock.advance(1.second)
+    d.owedBy("a") shouldBe 0L
+    // another peer's debt is its own
+    d.owedBy("b") shouldBe 0L
+  }
+
+  it should "withhold a peer only above the ceiling, and release it as the debt decays" taggedAs UnitTest in {
+    val (d, clock) = debt(FrameEvaluationConfig.Default.copy(nodeShare = 0))
+    d.charge("a", 10_000 * ms)
+    d.withholds("a") shouldBe false // at the ceiling, not above it (go-ethereum: `> frameDebtCeiling`)
+    d.charge("a", 1 * ms)
+    d.withholds("a") shouldBe true
+    d.withholds("b") shouldBe false
+    clock.advance(1.millis)
+    d.withholds("a") shouldBe false
+  }
+
+  it should "charge the node its share of every charge, and withhold every peer while the node is above the ceiling" taggedAs UnitTest in {
+    val (d, clock) = debt()
+    // go-ethereum's frameNodeRejectThrottle / frameRejectThrottle
+    FrameEvaluationConfig.Default.nodeShare shouldBe 1.0 / 8
+    (1 to 9).foreach(i => d.charge(s"peer-$i", 9_000 * ms))
+    d.owedByNode shouldBe 9 * 9_000 * ms / 8
+    // no peer is above the ceiling, but the node is: all are withheld, including one never charged
+    (1 to 9).foreach(i => d.withholds(s"peer-$i") shouldBe true)
+    d.withholds("never-charged") shouldBe true
+    clock.advance((d.owedByNode - 10_000 * ms).nanos + 1.millis)
+    d.withholds("never-charged") shouldBe false
+  }
+
+  it should "remember at most max-debtors, forgetting the least recently charged" taggedAs UnitTest in {
+    val (d, clock) = debt(FrameEvaluationConfig.Default.copy(maxDebtors = 3, nodeShare = 0))
+    d.charge("a", 1_000 * ms)
+    d.charge("b", 1_000 * ms)
+    d.charge("c", 1_000 * ms)
+    d.charge("a", 1 * ms) // a is now the most recently charged
+    d.charge("d", 1_000 * ms) // b, the least recently charged, goes
+    d.size shouldBe 3
+    d.owedBy("b") shouldBe 0L
+    d.owedBy("a") shouldBe 1_001 * ms
+    d.owedBy("c") shouldBe 1_000 * ms
+    d.owedBy("d") shouldBe 1_000 * ms
+    clock.advance(1.millis) // keep the clock honest; nothing else changes
+    d.size shouldBe 3
+  }
+
+  it should "forget a debtor whose debt has decayed, so that the table holds only debtors who owe" taggedAs UnitTest in {
+    val (d, clock) = debt(FrameEvaluationConfig.Default.copy(nodeShare = 0))
+    d.charge("a", 10 * ms)
+    d.charge("b", 1_000 * ms)
+    clock.advance(20.millis)
+    d.charge("c", 1 * ms)
+    d.size shouldBe 2 // a, decayed, was dropped when c was charged
+    d.owedBy("a") shouldBe 0L
+  }
+
+  it should "outlive nothing but decay: a debt owed is the debtor's whatever it does meanwhile" taggedAs UnitTest in {
+    val (d, _) = debt()
+    d.charge("node-1", 5_000 * ms)
+    // the pool keys debt by node id, so a reconnection (a new connection id, the same node id) owes the same
+    d.owedBy("node-1") shouldBe 5_000 * ms
+    d.charge("node-1", 0L) // a zero charge changes nothing
+    d.owedBy("node-1") shouldBe 5_000 * ms
+  }
+
+  "the charge for one refusal" should "be the floor, or the measured time times the factor when that is more" taggedAs UnitTest in {
+    val c = FrameEvaluationConfig.Default
+    c.chargeFloor shouldBe 40.millis // go-ethereum's frameRejectThrottle, here the least charged
+    c.chargeFactor shouldBe 10.0
+    c.charge(0L) shouldBe 40 * ms
+    c.charge(1 * ms) shouldBe 40 * ms
+    c.charge(23 * ms) shouldBe 230 * ms // 32 secp256k1 claims on the B-865 host, after B-870
+    c.charge(-5L) shouldBe 40 * ms
+    c.copy(chargeFactor = 0).charge(23 * ms) shouldBe 40 * ms // go-ethereum's fixed charge
+    c.copy(chargeFactor = 1e30).charge(Long.MaxValue) shouldBe Long.MaxValue
+  }
+
+  "txPool.frame-evaluation" should "default to go-ethereum's numbers where it has the knob, and read every key" taggedAs UnitTest in {
+    val shipped = FrameEvaluationConfig(ConfigFactory.load().getConfig("fukuii.txPool"))
+    shipped shouldBe FrameEvaluationConfig.Default
+    shipped.debtCeiling shouldBe 10.seconds // frameDebtCeiling
+    shipped.maxDebtors shouldBe 4096 // maxFrameDebtors
+    FrameEvaluationConfig(ConfigFactory.parseString("x = 1")) shouldBe FrameEvaluationConfig.Default
+    val set = FrameEvaluationConfig(
+      ConfigFactory.parseString(
+        """frame-evaluation {
+          |  debt-ceiling = 3.seconds
+          |  max-debtors = 7
+          |  node-share = 0.5
+          |  charge-floor = 2.millis
+          |  charge-factor = 4
+          |  parallelism = 2
+          |  max-queued = 9
+          |  max-queued-bytes = 1 KiB
+          |  max-queued-per-peer = 5
+          |}""".stripMargin
+      )
+    )
+    set shouldBe FrameEvaluationConfig(3.seconds, 7, 0.5, 2.millis, 4.0, 2, 9, 1024L, 5)
+    an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(parallelism = 0)
+    an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(nodeShare = 2)
+  }
+
+  // --- the queue -------------------------------------------------------------------------------------------------
+
+  private def job(debtor: String, n: Int, bytes: Long = 100): FrameEvaluation.Job =
+    val tx = FrameTransaction(1, Vector.empty, n, Address(n + 1), Vector.empty, 0, 0, Nil)
+    FrameEvaluation.Job(
+      SignedTransactionWithSender(SignedTransaction(tx), tx.sender),
+      tx,
+      PeerId(debtor),
+      debtor,
+      bytes,
+      FramePoolAdmission.ClaimRules(eip7906 = false, warmAccess = 100)
+    )
+
+  "the evaluation queue" should "take one debtor at a time, round robin, and run no more than parallelism" taggedAs UnitTest in {
+    val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default.copy(parallelism = 2))
+    val a = (1 to 3).map(job("a", _))
+    val b = (11 to 12).map(job("b", _))
+    (a ++ b).foreach(j => q.offer(j) shouldBe Right(()))
+    q.queued shouldBe 5
+    val first = q.next().get
+    q.start(first)
+    val second = q.next().get
+    q.start(second)
+    Seq(first, second) shouldBe Seq(a(0), b(0))
+    q.next() shouldBe None // two run
+    q.holds(a(0).hash) shouldBe true
+    q.finish(first)
+    q.holds(a(0).hash) shouldBe false
+    val third = q.next().get
+    third shouldBe a(1)
+    q.discard(third)
+    q.next() shouldBe Some(b(1))
+  }
+
+  it should "refuse past its count, its bytes, and a debtor's share, counting a running job in the share" taggedAs UnitTest in {
+    val q = new FrameEvaluationQueue(
+      FrameEvaluationConfig.Default.copy(maxQueued = 3, maxQueuedBytes = 250, maxQueuedPerPeer = 2)
+    )
+    q.offer(job("a", 1)) shouldBe Right(())
+    q.offer(job("a", 2)) shouldBe Right(())
+    q.offer(job("a", 3)) shouldBe Left(q.Refusal.PeerShareFull)
+    q.offer(job("b", 4, bytes = 51)) shouldBe Left(q.Refusal.Full) // 251 bytes
+    q.offer(job("b", 5, bytes = 50)) shouldBe Right(())
+    q.offer(job("c", 6, bytes = 0)) shouldBe Left(q.Refusal.Full) // three queued
+    val running = q.next().get
+    q.start(running)
+    running.debtor shouldBe "a"
+    // a's running job still counts against its share; c now fits in the count
+    q.offer(job("a", 7, bytes = 0)) shouldBe Left(q.Refusal.PeerShareFull)
+    q.offer(job("c", 8, bytes = 0)) shouldBe Right(())
+    q.finish(running)
+    // a's share has room again, the count has not: a2, b5 and c8 wait
+    q.offer(job("a", 9, bytes = 0)) shouldBe Left(q.Refusal.Full)
+    q.clearWaiting() shouldBe 3
+    (q.queued, q.bytes, q.inFlight) shouldBe (0, 0L, 0)
+    q.offer(job("a", 10)) shouldBe Right(())
+  }
+
+  it should "be untouched by a finish for a job it does not run" taggedAs UnitTest in {
+    val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default.copy(maxQueuedPerPeer = 1))
+    q.offer(job("a", 1)) shouldBe Right(())
+    q.finish(job("a", 2))
+    q.offer(job("a", 3)) shouldBe Left(q.Refusal.PeerShareFull)
+    q.holds(ByteString(1)) shouldBe false
+  }
