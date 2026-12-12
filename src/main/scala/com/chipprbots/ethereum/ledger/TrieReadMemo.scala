@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 import org.apache.pekko.util.ByteString
 
+import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.utils.StateReadCacheConfig
 import com.chipprbots.ethereum.vm.ImportProfile
 import com.chipprbots.ethereum.vm.JumpDestAnalysis
@@ -55,6 +56,25 @@ final class WorldReadMemos(val budget: ReadMemoBudget = ReadMemoBudget.fromConfi
   /** This world's JUMPDEST analysis memo: the world is one block's execution, so the memo has the block's lifetime. */
   val jumpDests: Option[JumpDestAnalysis.BlockMemo] = JumpDestAnalysis.BlockMemo.forBlock()
 
+  private val maxCodeHashes = 4096
+  private val codeHashes = new ConcurrentHashMap[WorldReadMemos.SameCode, ByteString]
+
+  /** Keccak-256 of code the world holds and has not persisted (deployed earlier in the transaction: the account has no
+    * hash for it yet), computed once for each code value. Keyed by the identity of the code's `ByteString`, an
+    * immutable value, so an entry can never answer for other bytes, and equal bytes held twice are hashed twice, which
+    * is merely slower. Past the cap the hash is computed and not kept.
+    */
+  def unpersistedCodeHash(code: ByteString): ByteString =
+    val key = new WorldReadMemos.SameCode(code)
+    val known = codeHashes.get(key)
+    if known != null then known
+    else
+      val hash = kec256(code)
+      if codeHashes.size < maxCodeHashes then
+        val raced = codeHashes.putIfAbsent(key, hash)
+        if raced != null then raced else hash
+      else hash
+
   def accounts[K, V]: TrieReadMemo[K, V] = new TrieReadMemo[K, V](budget)
 
   def storageFor(root: ByteString): TrieReadMemo[BigInt, BigInt] =
@@ -65,3 +85,12 @@ final class WorldReadMemos(val budget: ReadMemoBudget = ReadMemoBudget.fromConfi
       val raced = storage.putIfAbsent(root, fresh)
       if raced != null then raced else fresh
     else new TrieReadMemo[BigInt, BigInt](budget)
+
+object WorldReadMemos:
+
+  /** A code value as a map key by identity: equal only to itself, never to other bytes that happen to be equal. */
+  final private[ledger] class SameCode(val code: ByteString):
+    override def equals(other: Any): Boolean = other match
+      case that: SameCode => that.code eq code
+      case _              => false
+    override def hashCode: Int = System.identityHashCode(code)

@@ -449,7 +449,8 @@ No client bumps the eth version for EIP-8141. Frame receipts agree, byte for byt
 **At each `HeadReset`:** re-read the sender's nonce, balance and code, and drop expired deadlines.
 
 No EVM runs for a peer's transaction. The exposure is the cost of claim verification, which the caps and the
-claims-first order bound. leanSPHINCS verification has not been benchmarked yet, and a per-peer rate needs that number.
+claims-first order bound. leanSPHINCS verification has not been benchmarked yet, and a per-peer rate needs that number
+(measured since, B-865: "What one refused frame transaction costs the pool" below).
 Every refusal here is narrower than the EIP, which allows that ("Transactions outside these rules may be accepted into
 a local or private mempool, but must not be propagated").
 
@@ -523,6 +524,167 @@ prefix over the caps, a failed claim, a payer reservation, an underpriced replac
 and charge per-peer debt when the prefix ran code, as go-ethereum does. The pool must report "rejected after
 evaluation" apart from "rejected statically" so that the wire layer can charge the debt.
 
+### What one refused frame transaction costs the pool (B-865, 2026-12-12)
+
+Pins: EIP-8141 @ `2a8d5a46` ("Mempool": `MAX_VERIFY_GAS` 100,000, "Acceptance Algorithm", "Direct Evaluation",
+"Validation Trace Rules"); leanSPHINCS `ethereum/lean-sphincs@e03316d`; fixtures `tests-hegota-devnet@v0.1.0`;
+go-ethereum `hegota-devnet-0` @ `94a7e8fa45a739957559a82d39a26afea4389969`. fukuii at `a1e566d2` (P6).
+
+**Method.** `src/benchmark/.../transactions/FramePoolValidationCostBenchmark.scala`, run as
+`sbt "Benchmark / testOnly *FramePoolValidationCostBenchmark"` (tagged `BenchmarkTest`; it asserts outcomes only,
+never time). Host: Intel Xeon Processor @ 2.10GHz, 4 vCPUs, 15 GiB, OpenJDK 21.0.13.1, Scala 3.9.0, a shared
+container. Each case warms up for at least 1 s (at least 10 runs), then is timed run by run for at least 2 s (at
+least 30 runs, at most 20,000; precompiles 0.5 s and 1.5 s; simulations at least 20 runs). Median and p99 below; the
+log has min and max. Chain: Sepolia's config with Bogotá active. State: the Hash-keyed MPT over an in-memory store
+(`EphemDataSource`). The leanSPHINCS input is a valid one from the fixtures (`crypto/src/test/resources/leansphincs/`).
+The secp256k1 claims are fresh keys signing random messages.
+
+A claim's message is the proof frame's `data[32:64]` when that word is not zero ("Proof Frames"). A peer can therefore
+fill a transaction with valid claims it did not sign for this transaction: replayed fixture signatures, or its own
+signatures over any message. Changing the nonce gives a new hash. So a refused transaction costs the attacker nothing
+to make, and `RefusedHashes` does not slow it down.
+
+**1. Protocol verifiers, per verify call.** `P256_VERIFIER` was removed at `2a8d5a46`. The P256VERIFY precompile is
+shown in its place, since a traced prefix can call it.
+
+| Verifier | Input | Gas | Median | p99 | ns/gas |
+|---|---|---|---|---|---|
+| `SECP256K1_VERIFIER` | valid | 3,000 | 1,463 µs | 3,500 µs | **488** |
+| `LEANSPHINCS_VERIFIER` | valid | 21,200 | 427 µs | 695 µs | 20.2 |
+| `LEANSPHINCS_VERIFIER` | invalid, last signature byte (fails at the root comparison, every hash run) | 21,200 | 402 µs | 665 µs | 19.0 |
+| `LEANSPHINCS_VERIFIER` | invalid, randomizer byte | 21,200 | 96 µs | 160 µs | 4.5 |
+| `LEANSPHINCS_VERIFIER` | `key != keccak256(pk)` | 21,200 | 1.4 µs | 2.4 µs | 0.06 |
+| P256VERIFY (0x100) | valid | 6,900 | 628 µs | 869 µs | 91 |
+
+**2. Pool admission, by stage.** `FramePoolAdmission.admission` covers the static constraints, the prefix and the
+claims. `stateRejection` is direct evaluation. `simulationRejection` is the traced simulation.
+
+| Transaction | Size | Decode + tx hash | Static + prefix + claims | Direct evaluation | Refused as |
+|---|---|---|---|---|---|
+| `[secp256k1 proof, self_verify]` (the common case) | 251 B | 8 µs | 1.57 ms | 10 µs | admitted |
+| `[4 secp256k1, 3 leanSPHINCS, 1 leanSPHINCS invalid late, self_verify]` | 23,861 B | 110 µs | 7.85 ms (p99 12.5) | not reached | `FrameClaim(7)` |
+| `[4 secp256k1, 4 leanSPHINCS, self_verify]` | 23,861 B | 109 µs | 7.85 ms (p99 10.9) | 19 µs | `FrameValidation` (no claim of the sender) |
+| **`[32 secp256k1, self_verify]`**, 99,300 gas | 5,273 B | 72 µs | **51.5 ms (p99 88.2)** | 55 µs | `FrameValidation` |
+
+The traced simulation uses a wallet whose `self_verify` (100,000 gas, the whole of `MAX_VERIFY_GAS`) loops on one
+operation until it runs out of gas. Every candidate the trace rules allow was tried. The worst eight, and the
+baseline:
+
+| Wallet code | Median | p99 | ns per verify gas |
+|---|---|---|---|
+| EXTCODEHASH of a 24 KiB contract, warm | **61.1 ms** | 108.5 ms | **611** |
+| STATICCALL ECRECOVER | 47.6 ms | 75.8 ms | 476 |
+| STATICCALL BN254 MUL (scalar 2^256 − 1) | 44.1 ms | 53.0 ms | 441 |
+| STATICCALL BN254 PAIRING, k = 1 | 31.8 ms | 39.2 ms | 318 |
+| STATICCALL a contract whose code is STOP | 12.7 ms | 22.5 ms | 127 |
+| STATICCALL P256VERIFY | 9.2 ms | 11.7 ms | 92 |
+| STATICCALL BLAKE2F, 12 rounds | 9.0 ms | 16.3 ms | 90 |
+| JUMPDEST PUSH0 JUMP (the interpreter, traced) | 6.8 ms | 9.3 ms | 68 |
+| approve only (baseline, admitted) | 0.06 ms | 0.20 ms | — |
+
+Also measured: IDENTITY with 0 bytes 83, BN254 ADD 68, MULMOD 60, MAP_FP2_TO_G2 57, KECCAK256 of 0 or 32 bytes
+40–44, MODEXP 1024/1/1024 with an even modulus 23 (the worst MODEXP of 10 shapes under EIP-7883), EXTCODESIZE 15,
+EXP 3, EXTCODECOPY 2, a new SLOAD slot each time 2 (ns per gas). Per precompile call, outside the EVM, at its Bogotá
+price: ECRECOVER 493, BN254 MUL 400, BN254 PAIRING 324, P256VERIFY 90, BLS MAP_FP2_TO_G2 55, KZG point evaluation 20,
+BLAKE2F at 90,000 rounds 15, the heaviest BLS MSM vectors under 100k gas below 1 (ns per gas).
+
+**3. The scratch world.** `BlockchainReader.scratchStateAt` takes 0.2 µs and `FramePrefixSimulator.worldAt` 3.9 µs,
+because both are lazy. Running `simulate` on a world built beforehand costs the same as `simulationRejection`, within
+noise. This store cannot show what a RocksDB datadir adds. There, every account, code and storage read the prefix
+makes is a trie walk of block-cache hits or disk reads: about 38 cold accounts (2,600 gas each) or 47 cold sender
+slots (2,100 each) per 100,000 gas. go-ethereum puts its own worst case there ("cold DELEGATECALLs into large
+contracts"). Measure it on a synced Sepolia datadir before setting a fixed charge.
+
+**Worst unpaid wall time per refused frame transaction at `MAX_VERIFY_GAS`.** The claims and the simulated frames
+share the one 100,000-gas cap (`classify` sums every prefix frame), so the worst case is the worst ns/gas × 100,000:
+- direct evaluation, which the peer path runs now (P4): 51.5 ms median, 88 ms p99, from 32 secp256k1 claims;
+- simulation (B-858, refused for peers today): 61 ms median, 109 ms p99, from EXTCODEHASH. Without the EXTCODEHASH
+  cost below, the worst is ECRECOVER at 48 ms.
+
+go-ethereum estimates its own worst case at 3.4–3.9 ms (`tx_fetcher.go:86-91`). fukuii's is about 15 times that.
+
+**Why it is so high: three hot spots, none in the frame code.**
+- **EXTCODEHASH hashed the code on every call** (fixed since, B-869). `vm/OpCode.scala` computed `kec256(code)` where
+  go-ethereum reads the account's code hash: a warm EXTCODEHASH of 24 KiB cost 100 gas and about 71 µs. It now returns
+  the account's code hash, and hashes code deployed earlier in the block once. Same benchmark row after the fix:
+  3.1 ms per 100,000 gas (31 ns/gas, was 611–663), so the simulation's worst case is ECRECOVER at 48 ms.
+- **secp256k1 recovery takes 1.46 ms.** `crypto/ECDSASignature.scala:93-125` does four BouncyCastle scalar
+  multiplications, one of them `R × n`, a subgroup check that the cofactor-1 curve does not need. It is shared by
+  `SECP256K1_VERIFIER`, ECRECOVER and every transaction's sender recovery. A native libsecp256k1 was not measured
+  here.
+- **BN254 is pure Scala**, at 320–440 ns/gas.
+
+**Mispriced verifier?** No upstream case. leanSPHINCS costs 20 ns/gas, the cheapest verifier per gas in fukuii and
+in line with fukuii's own KECCAK256 opcode (40–44 ns/gas through the traced interpreter). Its 21,200 gas covers 812
+Keccak calls. An invalid signature costs no more than a valid one. The outlier is secp256k1 at 488 ns/gas, 24 times
+leanSPHINCS, but it is priced as ECRECOVER (3,000), and the excess is fukuii's implementation, not the protocol's
+price. Nothing here is worth raising with the EIP authors on the data at hand. A comparison against go-ethereum's
+verifier timings would settle it.
+
+**go-ethereum's debt at `94a7e8fa`** (`eth/fetcher/tx_fetcher.go`, `core/txpool/framepool/admission.go`):
+- `frameRejectThrottle = 40 * time.Millisecond` (`:92`) per transaction rejected with `txpool.ErrValidationExecuted`.
+- `maxFrameThrottleChunk = 2 * time.Second` (`:97`): the most debt one delivery sleeps off.
+- `frameDebtCeiling = 10 * time.Second` (`:103`).
+- `maxFrameDebtors = 4096` (`:109`): an LRU keyed by node ID, kept across disconnects.
+- `frameNodeRejectThrottle = frameRejectThrottle / 8` (`:118`): 5 ms of node-wide debt per executed rejection.
+
+How it works:
+- Debt decays one-for-one with wall time (`frameDebt.remaining`, `:128-130`).
+- Before each batch of 128 (`addTxsBatchSize`, `:79`), a peer whose debt, or the node's, is above the ceiling has its
+  frame transactions withheld, undelivered for other announcers (`:451-464`).
+- After a batch, `executed × 40 ms` is charged (`:541-544`). The delivery handler then sleeps off up to 2 s
+  (`:559-564`), plus 200 ms when more than a quarter of the batch was refused (`:537`).
+- Peers are never dropped.
+- **Only simulation is charged.** `executed` is set just before `p.simulate` (`admission.go:186`), and `rejected`
+  (`:222-227`) marks only those rejections. A claim that fails (`verifyProtocolClaims`, `:133`) and a state check
+  before simulation are free.
+
+**What a budget buys.** Debt decays at 1 s per second. A peer charged `c` per refusal that costs the node `W` gets:
+- a burst of `ceiling / c` refusals;
+- after that, `1/c` refusals a second, which is `W/c` of a core.
+
+| Charge per refusal | Burst before withholding (CPU at W = 51 ms) | Sustained CPU per peer | All peers (node-wide share 1/8) |
+|---|---|---|---|
+| none (fukuii today, direct evaluation from peers) | unbounded: 256 per response × 51 ms = 13 s of the pool actor | unbounded | unbounded |
+| go-ethereum, 40 ms fixed, simulation only | 250 refusals = 12.8 s | 1.3 cores; claim refusals uncharged | 10 cores |
+| 500 ms fixed (10 × the worst measured) | 20 = 1.0 s | 0.10 core | 0.8 core |
+| 10 × the measured wall time `W` of that refusal | 1.0 s | 0.10 core, whatever `W` is | 0.8 core |
+
+A fixed charge sized for go-ethereum does not bound fukuii.
+
+**PROPOSAL for the owner, not a decision (B-858).** The pool still refuses peers' code-running prefixes until this
+is decided.
+1. **Charge the measured cost of claims too.** A peer's frame transaction refused after any claim verification,
+   direct evaluation or simulation is charged 10 × the wall time the pool spent on it (`System.nanoTime` around
+   `admission`, `stateRejection` and `simulationRejection`), with a 1 ms floor. A refusal before any claim (type gate,
+   static constraints, prefix shape, caps) is not charged. This differs from go-ethereum, which charges simulation only
+   and a fixed amount. Here claims alone reach 51 ms, and a measured charge does not depend on the host.
+2. **Decay and ceiling as go-ethereum.** Debt decays one-for-one with the pool's clock. The ceiling is 10 s. Debt is
+   kept across disconnects in an LRU of 4,096 peers (the `PeerDebt` sketched under "Gossip as built (P4)").
+3. **At the ceiling,** skip `FramePoolAdmission.admission` for the peer's frame transactions. Leave them undelivered,
+   so they are neither in `RefusedHashes` nor fetched again from that peer, and let another announcer deliver them.
+   Do not disconnect. Other types from the peer are unaffected.
+4. **Node-wide debt** at 1/8 of each charge, under the same ceiling, which holds all peers together to about 0.8 of a
+   core.
+5. **Move the work off the pool actor.** Today `validateAgainstState` runs the claims inside the actor
+   (`PendingTransactionsManager.scala:839`), so one response of 256 refused transactions stalls every pool operation
+   for about 13 s. Run frame evaluation on a bounded executor and pipe the verdicts back.
+6. **Before admitting code-running prefixes from peers,** measure the RocksDB case (3); EXTCODEHASH is fixed (B-869). A fixed
+   charge, if the owner prefers one, would be 500 ms at today's costs.
+
+**Finding, live on the devnet now (dormant elsewhere: no shipped config sets Bogotá).** The direct-evaluation path
+admitted from peers since P4 has no debt at all. A peer can make the pool verify 32 secp256k1 signatures (51 ms) per
+transaction it sends, on the pool actor, for free. Items 1, 2 and 5 close it, whether or not code-running prefixes
+are ever admitted from peers.
+
+Limits:
+- the container is shared, so p99 and max carry noise;
+- the JIT is warm, but a cold node is slower;
+- the store is in memory, with no RocksDB;
+- the simulation includes the trace callbacks, and block import's untraced interpreter was not measured;
+- there are no go-ethereum timings on this host, so the comparison with go-ethereum's 3.4–3.9 ms rests on its own
+  comment.
+
 ### Open
 
 - **ACDE #251 (2026-12-17):**
@@ -583,7 +745,9 @@ the pool's clock, LRU of 4096 peers, kept across disconnects) charged in `refuse
 `FrameValidation` at a cost measured once leanSPHINCS verification is benchmarked, and read in
 `PooledTransactions` to skip `FramePoolAdmission.admission` for a peer above the ceiling and leave its frame txs
 undelivered. Until then the cost of a peer's refusals is bounded by the claim caps (32 secp256k1 or 4 leanSPHINCS
-verifications a tx), one request in flight per peer and the 256-hash request cap.
+verifications a tx), one request in flight per peer and the 256-hash request cap. B-865 measured that bound at 51 ms per
+transaction (32 secp256k1 claims), about 13 s per 256-hash response: "What one refused frame transaction costs the
+pool" above.
 
 Not verified: no live peer. hegota-devnet-0 publishes no genesis, fork id or bootnodes (T009 gap 1), so announce, fetch and
 serve are tested against the pool actor with a probe for the network, never against geth, Besu or Nethermind.
