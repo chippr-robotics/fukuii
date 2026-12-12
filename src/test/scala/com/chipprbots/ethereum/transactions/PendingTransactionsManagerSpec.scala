@@ -1585,6 +1585,10 @@ class PendingTransactionsManagerSpec
   // sidecars: one zero blob, its commitment and proofs, against a head at Cancun (version-0 sidecar, blob proof) or at
   // Osaka (version-1 sidecar, cell proofs).
 
+  /** The sender of the blob replacement test: its account is in the pool's state, so it is fixed before the pool. */
+  private object BlobReplacement:
+    val keyPair: AsymmetricCipherKeyPair = crypto.generateKeyPair(new java.security.SecureRandom())
+
   private object RealSidecar:
     import ethereum.ckzg4844.CKZG4844JNI
     com.chipprbots.ethereum.crypto.KzgTestSetup.ensureLoaded()
@@ -1643,7 +1647,8 @@ class PendingTransactionsManagerSpec
         )
       )
 
-  class BlobDeliverySetup(headTimestamp: Long) extends TestSetupWithHead(headTimestamp):
+  class BlobDeliverySetup(headTimestamp: Long, state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty)
+      extends TestSetupWithHead(headTimestamp, state):
     def realBlobTx(versionedHash: ByteString = RealSidecar.versionedHash): SignedTransaction =
       val keyPair = crypto.generateKeyPair(secureRandom)
       SignedTransaction.sign(
@@ -2208,6 +2213,60 @@ class PendingTransactionsManagerSpec
     eventually(pooled shouldBe Seq(blob.hash.value))
     peerManager.expectNoMessage(200.millis)
 
+  // B-875 review N6c: a peer's blob replacement, delivered with its sidecar, takes the old tx's place and sidecar: the
+  // old one is not served again, the new one is, with its own.
+  it should "replace a pooled blob tx with a peer's delivered one at blobpool's 100% bump, sidecar and all" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(
+    headTimestamp = 100L,
+    state = Map(
+      Address(BlobReplacement.keyPair) -> com.chipprbots.ethereum.domain
+        .Account(balance = com.chipprbots.ethereum.domain.UInt256(BigInt(10).pow(24)))
+    )
+  ):
+    def blobTx(tip: BigInt, maxFee: BigInt, blobFee: BigInt): SignedTransaction =
+      SignedTransaction.sign(
+        BlobTransaction(
+          chainId = chainConfig.chainId.value,
+          nonce = 0,
+          maxPriorityFeePerGas = tip,
+          maxFeePerGas = maxFee,
+          gasLimit = GasAmount(21000),
+          receivingAddress = Some(Address(42)),
+          value = 0,
+          payload = ByteString.empty,
+          accessList = Nil,
+          maxFeePerBlobGas = blobFee,
+          blobVersionedHashes = List(BlobVersionedHash(RealSidecar.versionedHash))
+        ),
+        BlobReplacement.keyPair,
+        Some(chainConfig.chainId.value)
+      )
+    def form(stx: SignedTransaction): ByteString =
+      RealSidecar.version0(stx, Seq(RealSidecar.blob), Seq(RealSidecar.blobProof(RealSidecar.blob)))
+    val base = BaseFeeCalculator.InitialBaseFee
+    val original: SignedTransaction = blobTx(1, base * 2, BigInt(10).pow(9))
+    deliver(Seq(original), Map(original.hash.value -> form(original)))
+    eventually(pooled shouldBe Seq(original.hash.value))
+    // one wei short of doubling the blob fee cap: refused, the original kept
+    val short: SignedTransaction = blobTx(2, base * 4, BigInt(10).pow(9) * 2 - 1)
+    deliver(Seq(short), Map(short.hash.value -> form(short)))
+    pooled shouldBe Seq(original.hash.value)
+    val replacement: SignedTransaction = blobTx(2, base * 4, BigInt(10).pow(9) * 2)
+    deliver(Seq(replacement), Map(replacement.hash.value -> form(replacement)))
+    eventually(pooled shouldBe Seq(replacement.hash.value))
+    def served(hash: ByteString): ETHPackets.PooledTransactions =
+      pendingTransactionsManager ! ServePooledTransactions(BigInt(7), Seq(hash), peer1.id)
+      etcPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg match
+        case reply: ETHPackets.PooledTransactions => reply
+        case other                                => fail(s"Unexpected: $other")
+    val forOld: PooledTransactions = served(original.hash.value)
+    forOld.txs shouldBe empty
+    forOld.blobTxRawBytes shouldBe empty
+    val forNew: PooledTransactions = served(replacement.hash.value)
+    forNew.txs.map(_.hash) shouldBe Seq(replacement.hash)
+    forNew.blobTxRawBytes.get(replacement.hash.value) shouldBe Some(form(replacement))
+
   it should "not admit a peer's blob tx whose blob proof does not verify, and drop the peer, at a Cancun head" taggedAs (
     UnitTest
   ) in new BlobDeliverySetup(headTimestamp = 100L):
@@ -2480,7 +2539,11 @@ class PendingTransactionsManagerSpec
   /** A pool on an ETH chain with the Amsterdam fixture schedule (Prague 120, Osaka 180, Amsterdam 360), whose best
     * block header sits at `headTimestamp`. No state storage, so admission ends at the tip check.
     */
-  class TestSetupWithHead(headTimestamp: Long) extends TestSetup:
+  /** A pool at a head at `headTimestamp`; with `state`, the head's state holds it and the pool reads it (the peer
+    * path's state check, and a replacement's rules, B-875).
+    */
+  class TestSetupWithHead(headTimestamp: Long, state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty)
+      extends TestSetup:
     val chainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
       .copy(
         networkType = com.chipprbots.ethereum.utils.NetworkType.ETH,
@@ -2509,16 +2572,37 @@ class PendingTransactionsManagerSpec
         )
       )
 
+    private val stateStorage =
+      com.chipprbots.ethereum.db.storage.StateStorage
+        .createTestStateStorage(com.chipprbots.ethereum.db.dataSource.EphemDataSource())
+        ._1
+    private val stateRoot: Array[Byte] =
+      import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+      import MerklePatriciaTrie.defaultByteArraySerializable
+      state
+        .foldLeft(
+          MerklePatriciaTrie[Array[Byte], com.chipprbots.ethereum.domain.Account](stateStorage.getBackingStorage(0))(
+            using
+            defaultByteArraySerializable,
+            com.chipprbots.ethereum.domain.Account.accountSerializer
+          )
+        ) { case (trie, (address, account)) => trie.put(crypto.kec256(address.toArray), account) }
+        .getRootHash
+
     private val head: Block = Block(
-      header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
-        unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headTimestamp),
-        extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
-      ),
+      header = locally {
+        val header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
+          unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headTimestamp),
+          extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
+        )
+        if state.isEmpty then header
+        else header.copy(stateRoot = com.chipprbots.ethereum.domain.TrieRoot(ByteString(stateRoot)))
+      },
       body = BlockBody(transactionList = Nil, uncleNodesList = Nil)
     )
 
     private val readerAtHead: BlockchainReader =
-      new BlockchainReader(null, null, null, null, null, null, null, null):
+      new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
         override def getBestBlockHeader: Option[com.chipprbots.ethereum.domain.BlockHeader] = Some(head.header)
         override def getBestBlock: Option[Block] = Some(head)
 
@@ -2530,7 +2614,7 @@ class PendingTransactionsManagerSpec
         peerMessageBus.ref,
         pendingTxTopic,
         blockchainReader = readerAtHead,
-        stateStorage = null,
+        stateStorage = if state.isEmpty then null else stateStorage,
         chainConfig = chainConfig
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"

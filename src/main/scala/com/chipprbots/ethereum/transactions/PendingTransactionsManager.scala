@@ -124,7 +124,7 @@ object PendingTransactionsManager:
   /** A locally submitted transaction (eth_sendRawTransaction, eth_sendTransaction, personal_sendTransaction, GraphQL
     * sendRawTransaction) that passed [[TxAdmission.validateLocal]] against `head`. The pool applies its own rules
     * against what it holds ([[TxAdmission.poolRejection]]: already known, overdraft, delegation limit, replacement
-    * price bump; on ETC the replacement price bump alone, B-880) and, if they pass, adds it as
+    * price bump; on ETC only a replacement's price bump and overdraft, B-880) and, if they pass, adds it as
     * [[AddOrOverrideTransaction]] does. The reply is the refusal, or `Right` once the transaction is pooled;
     * go-ethereum holds the pool lock across the same check and insert.
     *
@@ -432,6 +432,11 @@ object PendingTransactionsManager:
       */
     val pendingTransactions: Cache[ByteString, PendingTransaction] = CacheBuilder
       .newBuilder()
+      // One segment, so that a size eviction is the least recently used tx of the whole pool, and only once the pool
+      // holds `txPoolSize`: with the default four segments of a quarter each, a put into a full segment evicted below
+      // the size, so a replacement's put could push out a bystander even after the replaced tx had left (B-875 review
+      // W1). Only this actor reads and writes the pool, so it needs no concurrency.
+      .concurrencyLevel(1)
       .maximumSize(txPoolConfig.txPoolSize)
       .removalListener(
         new com.google.common.cache.RemovalListener[ByteString, PendingTransaction]:
@@ -1896,26 +1901,50 @@ object PendingTransactionsManager:
         // One tx at a time, its sidecar right after its put: a later put can size-evict an earlier tx, and the removal
         // listener must then find that tx's sidecar already stored to drop it. In nonce order per sender, so the
         // pool-state rules see each sender's earlier txs from this batch as pooled (each is indexed once it is in, by
-        // `add` or by the build).
-        transactionsToAdd.toSeq.sortBy(t => (t.senderAddress.toUnprefixedString, t.tx.tx.nonce)).foreach { t =>
+        // `add` or by the build). Two txs at one sender and nonce go in hash order, so that which is judged against
+        // the other is the same on every run (B-879).
+        // the senders this batch has put a tx of: they have one pooled, though their gate is moved only after the batch
+        val putSenders = scala.collection.mutable.Set.empty[Address]
+        val ordered =
+          transactionsToAdd.toSeq.sortBy(t => (t.senderAddress.toUnprefixedString, t.tx.tx.nonce, t.tx.hash.toHex))
+        ordered.foreach { t =>
           val hash = t.tx.hash.value
-          // B-875: the pooled tx at its sender and nonce that a peer's tx below the pending-nonce gate replaces, read
-          // now, so that a second replacement of it in this batch meets the first one, pooled by then
+          // The pooled tx at its sender and nonce that this one would take the place of, read now, so that a second tx
+          // at one sender and nonce in this batch meets the first, pooled by then (B-875, B-879): a reinjected tx's from
+          // `replaces` ([[replacing]]); otherwise looked up, only for a sender with a tx pooled (every pooled tx's
+          // sender has a pending-nonce gate, but for a reset's reinjected senders, whose `replaces` say it).
           val displaced: Option[PendingTransaction] =
-            if !checked.replacing.contains(hash) then None
-            else
-              index.get
-                .pooledAt(t.senderAddress, t.tx.tx.nonce, hash)
-                .flatMap(h => Option(pendingTransactions.getIfPresent(h)))
-          if poolAdmits(t, checked, senderIndex) && replacementAdmits(t, displaced) then
+            replaces
+              .get(hash)
+              .map(_.hash.value)
+              .orElse(
+                Option
+                  .when(pendingNonces.contains(t.senderAddress) || putSenders(t.senderAddress))(())
+                  .flatMap(_ => index.get.pooledAt(t.senderAddress, t.tx.tx.nonce, hash))
+              )
+              .flatMap(h => Option(pendingTransactions.getIfPresent(h)))
+          if poolAdmits(t, checked, senderIndex) && replacementAdmits(t, displaced, checked, index) &&
+            sidecarStorable(t, displaced, blobSidecars)
+          then
             val isLocal = local(hash)
-            putPooled(PendingTransaction(t, timestamp, receivedFromLocalSource = isLocal))
-            // the pooled transaction it replaces leaves once it is in, and its reservation with it (the removal listener)
-            val replaced = (replaces.get(hash).toSeq ++ displaced.map(_.stx.tx)).distinctBy(_.hash)
-            replaced.filter(_ => pool.containsKey(hash)).foreach { replaced =>
-              remove(Seq(replaced))
-              metrics.replaced(1)
+            // The tx it replaces leaves first, and its reservation with it (the removal listener): put first, the new tx
+            // would push a bystander out of a full pool (B-875 review W1). Nothing after this can refuse the new tx: its
+            // sidecar fits the budget (`sidecarStorable`), and the put is into the slot just freed.
+            displaced.foreach { old =>
+              if fromPeer && old.receivedFromLocalSource then
+                context.log.info(
+                  "Peer transaction {} replaces local transaction {} of {} at nonce {}",
+                  hash.toHex,
+                  old.stx.tx.hash.toHex,
+                  t.senderAddress,
+                  t.tx.tx.nonce
+                )
+              remove(Seq(old.stx.tx))
             }
+            putPooled(PendingTransaction(t, timestamp, receivedFromLocalSource = isLocal))
+            if pool.containsKey(hash) then
+              putSenders += t.senderAddress
+              if displaced.isDefined then metrics.replaced(1)
             if !isLocal then
               nextRemoteExpiry = nextRemoteExpiry.min(timestamp + txPoolConfig.transactionTimeout.toMillis.max(1L))
             // Held now: no announcement of it is fetched again, whoever announced it (B-028 review).
@@ -1935,7 +1964,7 @@ object PendingTransactionsManager:
       * too. Only where they apply ([[TxAdmission.poolStateRulesApply]], exactly where [[admit]] defers a `senderIndex`)
       * and the head's state was read. A peer's tx at the nonce of a pooled one reaches here with that one still held
       * (B-875, [[StateChecked.replacing]]), as does a reinjected frame transaction ([[replacing]]): the replacement
-      * rules here (the price bump, the overdraft of the bump) see it, and [[admit]] removes it once this one is pooled.
+      * rules here (the price bump, the overdraft of the bump) see it, and [[admit]] removes it as this one goes in.
       */
     def poolAdmits(
         t: SignedTransactionWithSender,
@@ -1952,30 +1981,69 @@ object PendingTransactionsManager:
           evictFrames(victims, "for room")
           true
 
-    /** B-875: whether a peer's tx below its sender's pending-nonce gate may replace `displaced`, the pooled tx at its
-      * sender and nonce. Where the pool-state rules apply (ETH), [[poolAdmits]] has already applied the price bump with
-      * the rest of them. Elsewhere (ETC) the price bump alone, as core-geth's legacypool `list.Add` applies it to every
-      * transaction: both the fee cap and the tip cap raised by `price-bump`% (`blob-price-bump`% and the blob fee cap
-      * for a blob transaction replacing one). A pooled frame transaction is not replaced by a peer's tx here. With
-      * `displaced` gone since the gate read it (aged out, evicted), the tx is admitted as any other.
+    /** Whether `t` may take the place of `displaced`, the pooled tx at its sender and nonce ([[admit]]): a peer's tx
+      * below the pending-nonce gate, a second tx at one sender and nonce in a batch, or a reinjected tx (B-875, B-879).
+      * Where the pool-state rules apply (ETH), [[poolAdmits]] has already applied them all, the price bump and the
+      * overdraft of the bump among them. Elsewhere (ETC) two of them, and no other (B-875 review W3):
+      *   - the price bump of core-geth's legacypool `list.Add`: both the fee cap and the tip cap raised by
+      *     `price-bump`% (`blob-price-bump`% and the blob fee cap too for a blob tx replacing one);
+      *   - the overdraft of the bump ([[TxAdmission.replacementOverdraftRejection]], core-geth's `validateTx`): the
+      *     balance covers the sender's pending txs with this one in the place of the one it replaces. Read against the
+      *     account [[validateAgainstState]] read; with none read (no state: a peer's tx below the gate does not get
+      *     here then, only a second tx of one batch or a reinjected tx), the price bump alone.
+      *
+      * A pooled frame transaction is replaced only by a frame transaction, whose rules [[poolAdmits]] applied. With
+      * nothing displaced (gone since the gate read it: aged out, evicted) the tx is admitted as any other.
       */
-    def replacementAdmits(t: SignedTransactionWithSender, displaced: Option[PendingTransaction]): Boolean =
+    def replacementAdmits(
+        t: SignedTransactionWithSender,
+        displaced: Option[PendingTransaction],
+        checked: StateChecked,
+        index: PoolSenderIndex.Deferred
+    ): Boolean =
       displaced.forall { old =>
-        val rejection =
-          if old.stx.tx.tx.isInstanceOf[FrameTransaction] then Some(TxAdmission.Rejection.AlreadyReserved)
-          else if TxAdmission.poolStateRulesApply then None
-          else
-            TxAdmission.replacementRejection(
-              t.tx.tx,
-              Seq(old.stx.tx.tx),
-              txPoolConfig.priceBump,
-              txPoolConfig.blobPriceBump
-            )
+        val rejection = (old.stx.tx.tx, t.tx.tx) match
+          case (_: FrameTransaction, _: FrameTransaction) => None
+          case (_: FrameTransaction, _)                   => Some(TxAdmission.Rejection.AlreadyReserved)
+          case _ if TxAdmission.poolStateRulesApply       => None
+          case _ =>
+            TxAdmission
+              .replacementRejection(t.tx.tx, Seq(old.stx.tx.tx), txPoolConfig.priceBump, txPoolConfig.blobPriceBump)
+              .orElse(checked.accounts.get(t.senderAddress).flatMap { account =>
+                TxAdmission.replacementOverdraftRejection(
+                  t.tx.tx,
+                  account,
+                  index.get.pooledFrom(t.senderAddress, excluding = Some(t.tx.hash.value))
+                )
+              })
         rejection.foreach { r =>
           context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
           metrics.rejected(r)
         }
         rejection.isEmpty
+      }
+
+    /** Whether `t`'s sidecar, if `blobSidecars` holds one, fits the pool's whole sidecar budget, checked before a
+      * replacement removes `displaced` (B-875 review N4): one that does not fit would have [[storeSidecar]] drop the
+      * new tx after the old one had left, and the sender would hold neither. Refused here, the old tx stays where it
+      * was. A tx that replaces nothing is left to [[storeSidecar]], as before.
+      */
+    def sidecarStorable(
+        t: SignedTransactionWithSender,
+        displaced: Option[PendingTransaction],
+        blobSidecars: Map[ByteString, ByteString]
+    ): Boolean =
+      displaced.isEmpty || blobSidecars.get(t.tx.hash.value).forall { networkForm =>
+        val fits = networkForm.length.toLong <= txPoolConfig.blobSidecarBudgetBytes
+        if !fits then
+          context.log.warn(
+            "Not replacing with blob tx {}: its {}-byte sidecar exceeds the whole sidecar budget of {} bytes",
+            t.tx.hash.toHex,
+            networkForm.length,
+            txPoolConfig.blobSidecarBudgetBytes
+          )
+          metrics.rejected(TxPoolMetrics.SidecarOverBudget)
+        fits
       }
 
     /** What [[poolAdmits]] decides, without doing it: the refusal, or the pooled frame transactions to evict for `t`.
@@ -2024,8 +2092,8 @@ object PendingTransactionsManager:
                     case _ => Right(Nil)
             case _ => Right(Nil)
 
-    /** What [[replacing]] decided: the reinjected txs to admit, and, by a replacing frame transaction's hash, the
-      * pooled transaction it replaces, removed only once the replacement is pooled ([[admit]]'s `replaces`).
+    /** What [[replacing]] decided: the reinjected txs to admit, and, by a replacing tx's hash, the pooled transaction
+      * it replaces, removed only once the replacement is admitted ([[admit]]'s `replaces`).
       */
     final case class Replacing(
         toAdmit: Set[SignedTransactionWithSender],
@@ -2034,13 +2102,14 @@ object PendingTransactionsManager:
 
     /** The reinjected txs of a [[HeadReset]] that are to be admitted, against the txs the pool holds at their sender
       * and nonce. With the nonce gate lifted, [[admit]] would pool a reinjected tx beside a pooled one at the same
-      * sender and nonce: it evicts by nonce only for a tx [[validateAgainstState]] marks as a replacement.
-      * go-ethereum's and core-geth's `list.Add`, on both chains (B-875; ETC before it kept the pooled tx): a reinjected
-      * tx that meets the replacement price bump replaces the pooled one, and one that does not is dropped. A replacing
-      * frame transaction (EIP-8141) leaves the pooled one in place: the pool's frame rules (payer exposure, the
-      * paymaster cap, capacity, the prefix at the new head) decide on it with the pooled one held, as local submission
-      * does, and the pooled one leaves only when the replacement is pooled. Refused, it leaves the pooled one where it
-      * was.
+      * sender and nonce unless told which one it replaces. go-ethereum's and core-geth's `list.Add`, on both chains
+      * (B-875; ETC before it kept the pooled tx): a reinjected tx that meets the replacement price bump replaces the
+      * pooled one, and one that does not is dropped. The pooled one stays in place while [[admit]] decides on the
+      * replacement (B-875 review W2: it used to leave here, and a replacement the new head then refused took the
+      * sender's tx with it): the state at the new head and the pool's rules (on ETH all of them; on ETC the overdraft
+      * of the bump; for a frame transaction, EIP-8141, payer exposure, the paymaster cap, capacity, the prefix at the
+      * new head) see it held, as local submission does, and it leaves only when the replacement is admitted. Refused,
+      * the replacement leaves the pooled one where it was.
       */
     def replacing(reinjected: Seq[SignedTransactionWithSender]): Replacing =
       val pooledAt: Map[(Address, BigInt), PendingTransaction] =
@@ -2063,15 +2132,9 @@ object PendingTransactionsManager:
                   txPoolConfig.blobPriceBump
                 )
                 .isEmpty
-            if !replaces then None
-            else
-              r.tx.tx match
-                // kept until the replacement is pooled: the pool's frame rules may still refuse it
-                case _: FrameTransaction => Some(r -> Some(pooled.stx.tx))
-                case _ =>
-                  remove(Seq(pooled.stx.tx))
-                  metrics.replaced(1)
-                  Some(r -> None)
+            // kept until the replacement is pooled: [[admit]] may still refuse it (the new head's state, the tip and
+            // type gates, the pool's rules), and then the pooled one stays (B-875 review W2)
+            Option.when(replaces)(r -> Some(pooled.stx.tx))
       }.toSeq
       Replacing(
         decided.iterator.map(_._1).toSet,
@@ -2271,15 +2334,14 @@ object PendingTransactionsManager:
             case _ => ()
           val rejection =
             if !TxAdmission.poolStateRulesApply then
-              // ETC (B-880, owner's decision 2026-12-12): of the pool-state rules only the replacement price bump, as
-              // core-geth's legacypool `list.Add` applies it to a local tx too. Resending the pooled tx itself is not a
-              // replacement and still succeeds.
-              TxAdmission.replacementRejection(
-                stx.tx,
-                poolSenderIndex().pooledFrom(sender, excluding = Some(hash)),
-                txPoolConfig.priceBump,
-                txPoolConfig.blobPriceBump
-              )
+              // ETC (B-880, owner's decision 2026-12-12): of the pool-state rules only the two a replacement meets, as
+              // core-geth applies them to a local tx too: the price bump (legacypool `list.Add`) and the overdraft of
+              // the bump against the sender's pending txs (`validateTx`, B-875 review W3). A new nonce meets neither
+              // here. Resending the pooled tx itself is not a replacement and still succeeds.
+              val senderTxs = poolSenderIndex().pooledFrom(sender, excluding = Some(hash))
+              TxAdmission
+                .replacementRejection(stx.tx, senderTxs, txPoolConfig.priceBump, txPoolConfig.blobPriceBump)
+                .orElse(TxAdmission.replacementOverdraftRejection(stx.tx, account, senderTxs))
             else
               TxAdmission.poolRejection(
                 stx.tx,
