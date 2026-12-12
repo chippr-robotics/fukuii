@@ -96,21 +96,20 @@ object PendingTransactionsManager:
 
   /** EIP-8141 "Replacement and Eviction": "A block producer SHOULD bound the unpaid validation work it spends on any
     * one pending frame transaction ... after a bounded number of consecutive block-building attempts ... the bound
-    * SHOULD permit more than one attempt before eviction." Policy: a pooled frame transaction that fails to approve
-    * payment in this many consecutive payload builds, on as many distinct parents, is evicted; a payload build that
-    * includes it ([[FrameBuildPaid]]) starts the count again. go-ethereum's hegota-devnet-0 branch sets no such bound.
+    * SHOULD permit more than one attempt before eviction." Policy (B-878, `txPool.frame-unpaid-builds`, default 3, at
+    * least 2): a pooled frame transaction that fails to approve payment in that many consecutive payload builds, on as
+    * many distinct parents, is evicted; a payload build that includes it ([[FrameBuildPaid]]) starts the count again.
+    * The delivering peer is not charged for it. go-ethereum's hegota-devnet-0 branch sets no such bound: its worker
+    * skips a transaction that fails for that build only (`miner/worker.go` `commitTransactions`, `txs.Pop()`).
+    *
+    * FUKUII POLICY (B-858 review K1): a pooled frame transaction that the same number of head revalidations in a row,
+    * each applied, could not decide (a missing node of its own part of the state:
+    * [[FrameRevalidation.Decision.Undecided]]) is evicted, and not remembered, so that it can come back once the node
+    * holds its state. Tied to the same key: a frame transaction is given that many heads' chances, whether the builder
+    * or the revalidation is the one that cannot settle it, so one number explains both, and the EIP's reason for more
+    * than one attempt (a failure that may be transient) holds for both. A local transaction is treated the same: a hole
+    * in its own state is no more the user's fault than it is the peer's, and it can be sent again.
     */
-  private[transactions] val MaxUnpaidBuildAttempts: Int = 3
-
-  /** FUKUII POLICY (B-858 review K1). A pooled frame transaction that this many head revalidations in a row, each
-    * applied, could not decide (a missing node of its own part of the state: [[FrameRevalidation.Decision.Undecided]])
-    * is evicted, and not remembered, so that it can come back once the node holds its state. The same number as
-    * [[MaxUnpaidBuildAttempts]]: a frame transaction is given three heads' chances, whether the builder or the
-    * revalidation is the one that cannot settle it, so one number explains both. A local transaction is treated the
-    * same: a hole in its own state is no more the user's fault than it is the peer's, and it can be sent again.
-    */
-  private[transactions] val MaxUndecidedBatches: Int = MaxUnpaidBuildAttempts
-
   /** The node-fault verdicts of one debtor at one head that are free (B-858 S3, review K4): two, as a transaction gets
     * two attempts; each further one is charged the floor. FUKUII POLICY: go-ethereum charges a state-read failure after
     * an executed attempt the flat throttle, and fukuii none for the first two.
@@ -287,7 +286,7 @@ object PendingTransactionsManager:
   /** A payload build left out the pooled frame transaction `hash` because its frames did not approve payment on
     * `parent` (`FrameTxExecutor.execute` returned `Left`: EIP-8141 "Replacement and Eviction", unpaid validation work).
     * Told by the proposer, which never changes the pool itself; the pool counts the distinct parents and evicts the
-    * transaction at [[MaxUnpaidBuildAttempts]].
+    * transaction at `txPool.frame-unpaid-builds` (B-878).
     */
   case class FrameBuildUnpaid(hash: ByteString, parent: ByteString) extends Command
 
@@ -1977,7 +1976,7 @@ object PendingTransactionsManager:
       val unsettled = undecided.flatMap { (hash, stx, fault) =>
         val times = frameUndecided.getOrElse(hash, 0) + 1
         frameUndecided = frameUndecided.updated(hash, times)
-        Option.when(times >= MaxUndecidedBatches) {
+        Option.when(times >= txPoolConfig.frameUnpaidBuilds) {
           val local = Option(pool.get(hash)).exists(_.receivedFromLocalSource)
           context.log.warn(
             "Evicting {}frame transaction {} {}, unremembered: its state could not be read at {} heads in a row: {}",
@@ -3620,7 +3619,7 @@ object PendingTransactionsManager:
           Option(pendingTransactions.getIfPresent(hash)).map(_.stx).foreach { stx =>
             if stx.tx.tx.isInstanceOf[FrameTransaction] then
               val parents = unpaidBuilds.getOrElse(hash, Set.empty) + parent
-              if parents.size >= MaxUnpaidBuildAttempts then
+              if parents.size >= txPoolConfig.frameUnpaidBuilds then
                 evictFrames(Seq(stx -> TxAdmission.Rejection.FrameUnpaidBuilds(parents.size)), "after unpaid builds")
               else unpaidBuilds = unpaidBuilds.updated(hash, parents)
           }

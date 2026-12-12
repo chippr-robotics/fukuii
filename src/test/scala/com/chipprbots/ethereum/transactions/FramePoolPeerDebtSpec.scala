@@ -2710,3 +2710,23 @@ class FramePoolPeerDebtSpec
     eventually(pool.pooled shouldBe Set(frame, legacyBump))
     gated.size shouldBe 0
   }
+
+  // --- B-878: the unpaid-build bound -----------------------------------------------------------------------------------
+
+  "a peer's frame tx that payload builds find unpaid" should "be evicted at frame-unpaid-builds distinct parents, the peer that delivered it uncharged and its flood count unmoved (B-878)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    pool.connectPeer("p1")
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    gated.answer(0, ok(50.millis))
+    eventually(pool.pooled shouldBe Set(tx))
+    def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(tx.hash.value, parent(i)))
+    eventually(pool.pooled shouldBe empty)
+    pool.rejected shouldBe Map("FrameUnpaidBuilds" -> 1L)
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L
+  }

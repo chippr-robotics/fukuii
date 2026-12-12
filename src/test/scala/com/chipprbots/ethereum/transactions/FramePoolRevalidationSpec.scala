@@ -564,17 +564,17 @@ class FramePoolRevalidationSpec
     pool.rejected shouldBe Map("NonceTooLow" -> 1L)
   }
 
-  it should s"evict, unremembered, a tx left undecided at ${PendingTransactionsManager.MaxUndecidedBatches} applied batches in a row (B-858 K1)" taggedAs UnitTest in {
+  it should s"evict, unremembered, a tx left undecided at ${TxPoolConfig.DefaultFrameUnpaidBuilds} applied batches in a row (B-858 K1)" taggedAs UnitTest in {
     val (pool, ta, _, _, next) = holeScenario()
-    (1 to PendingTransactionsManager.MaxUndecidedBatches).foreach { i =>
+    (1 to TxPoolConfig.DefaultFrameUnpaidBuilds).foreach { i =>
       pool.arm(Trap.Missing(scratch = true))
       pool.moveTo(next)
       pool.settled()
       pool.sprung.get shouldBe true
-      if i < PendingTransactionsManager.MaxUndecidedBatches then pool.pooled shouldBe stx(ta)
+      if i < TxPoolConfig.DefaultFrameUnpaidBuilds then pool.pooled shouldBe stx(ta)
     }
     pool.pooled shouldBe empty
-    pool.snapshot.frameRevalidationUndecided shouldBe PendingTransactionsManager.MaxUndecidedBatches.toLong
+    pool.snapshot.frameRevalidationUndecided shouldBe TxPoolConfig.DefaultFrameUnpaidBuilds.toLong
     // evicted as the node's own refusal, retryable: not remembered, and taken again once its state reads
     pool.rejected shouldBe Map("NonceTooLow" -> 1L, "FrameRetry" -> 1L)
     pool.submit(ta) shouldBe Right(())
