@@ -13,23 +13,23 @@ import com.chipprbots.ethereum.utils.Logger
   * ms sleep when a delivered batch is more than 25% refused, Besu has no per-peer accounting of refusals at all.
   *
   * The state machine, per peer (each rule cites that file):
-  *   - A tumbling window of `config.window` (60 s, l.34), anchored at the first time the peer is seen. It is rolled by
-  *     the next call that finds `now >= checkpoint + window` (`ResetIfElapsed`, l.210-236): the counts and the three
-  *     flags clear, and the new checkpoint is that call's time, not an aligned boundary.
+  *   - A tumbling window of `config.window` (60 s), anchored at the first time the peer is seen. It is rolled by the
+  *     next call that finds `now >= checkpoint + window` (`ResetIfElapsed`): the counts and the three flags clear, and
+  *     the new checkpoint is that call's time, not an aligned boundary.
   *   - [[Outcome.Counted]] and [[Outcome.Deferred]] add to the window's count. When `count / windowSeconds` exceeds
-  *     `config.throttlePerSecond` (10, l.113: a double division, so the 601st with a 60 s window) the peer is
-  *     downgraded until the window ends, once ([[Decision.Throttled]]).
-  *   - When `(count - deferred) / windowSeconds` exceeds `config.disconnectPerSecond` (100, l.121-124: the 6001st) and
-  *     the report is not a [[Outcome.Deferred]], the peer is to be disconnected, once per window
-  *     ([[Decision.DisconnectFlood]]). In Nethermind this is the `else if` of the throttle test: a report that fires
-  *     the throttle does not evaluate it. A report of one item can never fire both (6001 is far past 601), so this only
-  *     matters for a batch; a batch that crosses both thresholds returns the disconnect, the stronger.
-  *   - The first [[Outcome.Invalid]] of a window is [[Decision.DisconnectInvalid]] (l.92-102); it is not counted, and
-  *     the next one in the same window is [[Decision.None]].
-  *   - [[Outcome.BadProof]] downgrades at once and is not counted (l.103-107, `InvalidBlobProofs`).
+  *     `config.throttlePerSecond` (10: a double division, so the 601st with a 60 s window) the peer is downgraded until
+  *     the window ends, once ([[Decision.Throttled]]).
+  *   - When `(count - deferred) / windowSeconds` exceeds `config.disconnectPerSecond` (100: the 6001st) and the report
+  *     is not a [[Outcome.Deferred]], the peer is to be disconnected, once per window ([[Decision.DisconnectFlood]]).
+  *     In Nethermind this is the `else if` of the throttle test: a report that fires the throttle does not evaluate it.
+  *     A report of one item can never fire both (6001 is far past 601), so this only matters for a batch; a batch that
+  *     crosses both thresholds returns the disconnect, the stronger.
+  *   - The first [[Outcome.Invalid]] of a window is [[Decision.DisconnectInvalid]]; it is not counted, and the next one
+  *     in the same window is [[Decision.None]].
+  *   - [[Outcome.BadProof]] downgrades at once and is not counted (`InvalidBlobProofs`).
   *   - [[allowed]] is asked once per incoming message that may be dropped. While the peer is downgraded it lets 11 of
-  *     every 99 through (`10 < _random.Next(0, 99)` drops, l.278); a dropped message is not decoded and not reported,
-  *     so it counts nothing. Which messages are asked is the caller's: as in Nethermind, `Transactions` and
+  *     every 99 through (`10 < _random.Next(0, 99)` drops); a dropped message is not decoded and not reported, so it
+  *     counts nothing. Which messages are asked is the caller's: as in Nethermind, `Transactions` and
   *     `NewPooledTransactionHashes`, not the `PooledTransactions` replies to this node's own requests.
   *
   * Differences from Nethermind, all of them fukuii's:
@@ -70,7 +70,9 @@ final class TxFloodControl(
 
   private val lock = new Object
   private val peers = mutable.LinkedHashMap.empty[PeerId, State]
+  private val removed = mutable.LinkedHashMap.empty[PeerId, Long]
   private val windowMillis = config.window.toMillis
+  private val tombstoneMillis = math.min(windowMillis, 10_000L)
   private val windowSeconds = windowMillis / 1000.0
   // Nethermind's keep 11 of Next(0, 99): the percentage of the 99 values that pass, rounded
   private val keepOf99 = math.round(config.throttleKeepPercent * 99 / 100.0).toInt
@@ -81,48 +83,59 @@ final class TxFloodControl(
   private def tracked(peer: PeerId): Boolean =
     config.enabled && !(config.exemptTrusted && exempt(peer))
 
-  /** The peer's state, new if it is not tracked, with its window rolled if it has run out. Under the lock. */
-  private def stateOf(peer: PeerId): State =
+  /** `s` with its window rolled if it has run out. Under the lock. */
+  private def rolled(s: State): State =
+    val now = clock()
+    if now >= s.checkpoint + windowMillis then
+      s.checkpoint = now
+      s.counted = 0L
+      s.deferred = 0L
+      s.downgraded = false
+      s.floodRequested = false
+      s.invalidRequested = false
+    s
+
+  /** The peer's state, new if it is not tracked, with its window rolled if it has run out. Under the lock. Only
+    * [[report]] makes one, and none for a peer removed a moment ago ([[remove]]).
+    */
+  private def stateOf(peer: PeerId): Option[State] =
     val now = clock()
     peers.get(peer) match
-      case Some(s) =>
-        if now >= s.checkpoint + windowMillis then
-          s.checkpoint = now
-          s.counted = 0L
-          s.deferred = 0L
-          s.downgraded = false
-          s.floodRequested = false
-          s.invalidRequested = false
-        s
+      case Some(s) => Some(rolled(s))
       case None =>
-        if peers.size >= config.maxTrackedPeers then
-          peers.headOption.foreach { case (oldest, _) => peers.remove(oldest) }
-        val s = new State(now)
-        peers.update(peer, s)
-        s
+        if removed.get(peer).exists(until => now < until) then None
+        else
+          if peers.size >= config.maxTrackedPeers then
+            peers.headOption.foreach { case (oldest, _) => peers.remove(oldest) }
+          val s = new State(now)
+          peers.update(peer, s)
+          Some(s)
 
   private def rate(count: Long): Double = count / windowSeconds
 
-  /** Record `n` items of one `outcome` from `peer`, as judged, and say what to do about the peer. */
+  /** Record `n` items of one `outcome` from `peer`, as judged, and say what to do about the peer. An outcome that
+    * charges nothing ([[Outcome.NotCounted]]) makes no state for a peer not yet seen.
+    */
   def report(peer: PeerId, outcome: Outcome, n: Int = 1): Decision =
-    if n <= 0 || !tracked(peer) then Decision.None
+    if n <= 0 || !tracked(peer) || outcome == Outcome.NotCounted then Decision.None
     else
       lock.synchronized {
-        val s = stateOf(peer)
-        outcome match
-          case Outcome.Accepted | Outcome.NotCounted => Decision.None
-          case Outcome.Invalid =>
-            if s.invalidRequested then Decision.None
-            else
-              s.invalidRequested = true
-              Decision.DisconnectInvalid
-          case Outcome.BadProof =>
-            if s.downgraded then Decision.None
-            else
-              s.downgraded = true
-              Decision.Throttled
-          case Outcome.Counted  => count(s, n, deferred = false)
-          case Outcome.Deferred => count(s, n, deferred = true)
+        stateOf(peer) match
+          case None => Decision.None
+          case Some(s) =>
+            outcome match
+              case Outcome.Invalid =>
+                if s.invalidRequested then Decision.None
+                else
+                  s.invalidRequested = true
+                  Decision.DisconnectInvalid
+              case Outcome.BadProof =>
+                if s.downgraded then Decision.None
+                else
+                  s.downgraded = true
+                  Decision.Throttled
+              case Outcome.Deferred => count(s, n, deferred = true)
+              case _                => count(s, n, deferred = false)
       }
 
   private def count(s: State, n: Int, deferred: Boolean): Decision =
@@ -146,15 +159,28 @@ final class TxFloodControl(
     if !tracked(peer) then false
     else
       lock.synchronized {
-        val s = stateOf(peer)
-        s.downgraded && random(99) >= keepOf99
+        peers.get(peer) match
+          case Some(state) =>
+            val s = rolled(state)
+            s.downgraded && random(99) >= keepOf99
+          case None => false
       }
 
   /** Whether an incoming message from `peer` is to be processed: false drops it before it is decoded or reported. */
   def allowed(peer: PeerId): Boolean = !wouldDrop(peer) || config.observeOnly
 
   /** Forget `peer`, at its disconnect: a peer that returns starts a fresh window. */
-  def remove(peer: PeerId): Unit = lock.synchronized { peers.remove(peer); () }
+  def remove(peer: PeerId): Unit = lock.synchronized {
+    peers.remove(peer)
+    // A report still in a mailbox when the peer left must not make its state again: for a short while no state is
+    // made for it. A peer id is the remote address, so an inbound peer that returns has a new one; a peer this node
+    // dials again at the same address within that while is not counted until it ends.
+    val now = clock()
+    removed.remove(peer)
+    removed.update(peer, now + tombstoneMillis)
+    while removed.size > config.maxTrackedPeers do removed.remove(removed.head._1)
+    ()
+  }
 
   /** How many peers are tracked. */
   def trackedPeers: Int = lock.synchronized(peers.size)
@@ -170,9 +196,6 @@ object TxFloodControl:
     * the mapping is `TxAdmission.Rejection` to outcome, kept next to the pool, not here.
     */
   enum Outcome:
-    /** Taken into the pool, or settled with nothing owed. */
-    case Accepted
-
     /** Refused for a reason the peer controls or could have known, and any refusal that is not one of the others:
       * counts toward the throttle and the disconnect alike, whatever the reason (underpriced, nonce too low, already
       * known, balance, replacement, pool full, a frame that failed validation, a frame withheld for the peer's debt,
@@ -200,7 +223,9 @@ object TxFloodControl:
     case Invalid
 
     /** A blob sidecar or cell proof that does not hold: the peer is throttled at once (Nethermind `InvalidBlobProofs`).
-      * Not counted, and not a disconnect.
+      * Not counted, and not a disconnect. Reachable in production only through `BlobProofCount`: every other proof
+      * class is in [[TxAdmission.dropsPeer]], and disconnects the peer where it is found, so the pool reports nothing
+      * more for it.
       */
     case BadProof
 
@@ -215,6 +240,8 @@ object TxFloodControl:
     *     disconnect the peer at the place they are found, which is why the pool reports nothing more for them.
     *   - [[Outcome.NotCounted]]: this node's own limit or state (no chain head to judge at, the KZG library
     *     unavailable, a block producer's own eviction).
+    *   - [[Rejection.InvalidSignature]] is [[Outcome.Counted]], not Invalid: an ecrecover failure and a bad v, r, s are
+    *     not told apart here, and Nethermind counts `FailedToResolveSender` too.
     *   - everything else [[Outcome.Counted]], among them the refusals that follow the head's fork or gas schedule
     *     (intrinsic gas and the data floor, the type gate, the init-code and blob limits, a frame transaction's static
     *     rules): an honest peer one block past a fork activation sends what this node refuses.
@@ -279,6 +306,19 @@ object TxFloodControl:
       case AuthorityReserved           => Outcome.Counted
       case AlreadyReserved             => Outcome.Counted
 
+  /** Whether a refusal stays true, so that the pool remembers the hash and does not fetch it again (B-884): the
+    * malformations and bad proofs, a signature that does not recover, an init code over its limit, a nonce below the
+    * account's. Not the refusals a block, a fork, a balance, a pool's fullness or this node's own want can undo.
+    */
+  def remembered(rejection: TxAdmission.Rejection): Boolean =
+    import TxAdmission.Rejection.*
+    outcome(rejection) match
+      case Outcome.Invalid | Outcome.BadProof => true
+      case _ =>
+        rejection match
+          case InvalidSignature | _: InitCodeTooLarge | _: NonceTooLow => true
+          case _                                                       => false
+
   /** What the caller does about a peer after a [[TxFloodControl.report]]. In observe-only mode the caller logs and
     * counts it, and does nothing.
     */
@@ -316,11 +356,15 @@ final class TxFloodEnforcer(
 
   private def observing: Boolean = control.config.observeOnly
 
+  /** Whether flood control is on at all. Off, no hook of the pool or the filter does anything. */
+  def enabled: Boolean = control.config.enabled
+
   /** Whether an incoming message of `messageType` (`transactions`, `announcements`) from `peer` is read: false means it
     * is dropped unread. A message that would be dropped is counted, in observe-only mode too, and then read.
     */
   def allowed(peer: PeerId, messageType: String): Boolean =
-    if control.wouldDrop(peer) then
+    if !enabled then true
+    else if control.wouldDrop(peer) then
       metrics.floodMessageThrottled(messageType)
       log.trace(
         "Dropping {} message from throttled peer {}{}",
@@ -335,11 +379,14 @@ final class TxFloodEnforcer(
     * more work to do for the peer (decoding, recovering senders) can stop when it is to be disconnected.
     */
   def report(peer: PeerId, outcome: Outcome, n: Int = 1): Decision =
-    if control.config.enabled then
-      outcome match
-        case Outcome.Counted  => metrics.floodRefusalsCounted(n)
-        case Outcome.Deferred => metrics.floodRefusalsDeferred(n)
-        case _                => ()
+    if !enabled then Decision.None
+    else reportEnabled(peer, outcome, n)
+
+  private def reportEnabled(peer: PeerId, outcome: Outcome, n: Int): Decision =
+    outcome match
+      case Outcome.Counted  => metrics.floodRefusalsCounted(n)
+      case Outcome.Deferred => metrics.floodRefusalsDeferred(n)
+      case _                => ()
     val decision = control.report(peer, outcome, n)
     decision match
       case Decision.None => ()
@@ -384,16 +431,15 @@ object TxFloodEnforcer:
   *   off: nothing is tracked, counted or dropped. FUKUII POLICY (Nethermind's controller has `IsEnabled`, which turns
   *   off the throttle only)
   * @param window
-  *   the window of one peer's count: `_checkInterval = TimeSpan.FromSeconds(60)`, l.34
+  *   the window of one peer's count: `_checkInterval = TimeSpan.FromSeconds(60)`
   * @param throttlePerSecond
   *   downgrade when the window's refusals per second exceed this: `_notAcceptedSinceLastCheck / _checkInterval > 10`,
-  *   l.113 (601 in 60 s)
+  *   (601 in 60 s)
   * @param disconnectPerSecond
-  *   disconnect when the window's refusals, deferrals excluded, per second exceed this: `> 100`, l.121-124 (6001 in 60
-  *   s)
+  *   disconnect when the window's refusals, deferrals excluded, per second exceed this: `> 100` (6001 in 60 s)
   * @param throttleKeepPercent
   *   the share of a downgraded peer's messages let through: Nethermind drops when `10 < Next(0, 99)`, so keeps 11 of 99
-  *   (l.278), which 11 rounds to exactly
+  *   , which 11 rounds to exactly
   * @param maxTrackedPeers
   *   the most peers tracked at once, the first seen forgotten first. FUKUII POLICY (Nethermind's is one controller per
   *   session)

@@ -126,9 +126,9 @@ class TxFloodControlSpec extends AnyFlatSpec with Matchers:
     ctl.isDowngraded(peerA) shouldBe false
   }
 
-  it should "count neither Accepted nor NotCounted" taggedAs UnitTest in {
+  it should "count nothing for NotCounted" taggedAs UnitTest in {
     val (ctl, _) = control()
-    notable(ctl, peerA, Outcome.Accepted, 10_000) shouldBe Nil
+    notable(ctl, peerA, Outcome.NotCounted, 10_000) shouldBe Nil
     notable(ctl, peerA, Outcome.NotCounted, 10_000) shouldBe Nil
     ctl.isDowngraded(peerA) shouldBe false
     ctl.report(peerA, Outcome.Counted, 0) shouldBe Decision.None
@@ -137,9 +137,9 @@ class TxFloodControlSpec extends AnyFlatSpec with Matchers:
 
   it should "roll the window exactly at its length, clear its counts and flags, and anchor it at the next call" taggedAs UnitTest in {
     val (ctl, clock) = control()
-    ctl.allowed(peerA) shouldBe true // first sight: the window starts here
+    ctl.report(peerA, Outcome.Counted) shouldBe Decision.None // the first charge: the window starts here
     clock.advance(59.seconds)
-    ctl.report(peerA, Outcome.Counted, 601) shouldBe Decision.Throttled
+    ctl.report(peerA, Outcome.Counted, 600) shouldBe Decision.Throttled // the 601st of the window
     clock.advance(999.millis) // 59.999 s after first sight
     ctl.isDowngraded(peerA) shouldBe true
     ctl.report(peerA, Outcome.Counted, 5399) shouldBe Decision.None // 6000 in the window
@@ -216,9 +216,34 @@ class TxFloodControlSpec extends AnyFlatSpec with Matchers:
     ctl.trackedPeers shouldBe 1
     ctl.isDowngraded(peerA) shouldBe false
     ctl.isDowngraded(peerB) shouldBe true
-    ctl.report(peerA, Outcome.Counted, 600) shouldBe Decision.None
+    // a late report from the removed peer's mailbox makes no state for it, for a short while (W4)
+    ctl.report(peerA, Outcome.Counted, 5000) shouldBe Decision.None
+    ctl.trackedPeers shouldBe 1
     ctl.remove(peerC) // not tracked: nothing
-    ctl.trackedPeers shouldBe 2
+    ctl.trackedPeers shouldBe 1
+  }
+
+  it should "make state only for a report that charges something, never for a question" taggedAs UnitTest in {
+    val (ctl, _) = control()
+    ctl.allowed(peerA) shouldBe true
+    ctl.wouldDrop(peerA) shouldBe false
+    ctl.isDowngraded(peerA) shouldBe false
+    ctl.report(peerA, Outcome.NotCounted, 5) shouldBe Decision.None
+    ctl.trackedPeers shouldBe 0
+    ctl.report(peerA, Outcome.Counted) shouldBe Decision.None
+    ctl.trackedPeers shouldBe 1
+  }
+
+  it should "count exactly under two threads reporting at once" taggedAs UnitTest in {
+    val (ctl, _) = control()
+    val threads = (1 to 2).map { _ =>
+      new Thread(() => (1 to 3000).foreach(_ => ctl.report(peerA, Outcome.Counted)))
+    }
+    threads.foreach(_.start())
+    threads.foreach(_.join())
+    // 6000 refusals in one window: throttled (past 600), not disconnected (6000 / 60 is not above 100)
+    ctl.isDowngraded(peerA) shouldBe true
+    ctl.report(peerA, Outcome.Counted) shouldBe Decision.DisconnectFlood // the 6001st, whichever thread made the rest
   }
 
   it should "forget the peer seen first when it tracks more than its bound, and not the one most recently used" taggedAs UnitTest in {

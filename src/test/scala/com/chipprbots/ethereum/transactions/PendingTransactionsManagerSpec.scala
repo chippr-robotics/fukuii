@@ -2696,6 +2696,7 @@ class PendingTransactionsManagerSpec
   trait FloodSetup extends TestSetup:
     val floodNow = new java.util.concurrent.atomic.AtomicLong(1_000L)
     val floodMetrics = new TxPoolMetrics
+    def floodPoolSize: Int = 300
     def floodConfig: TxFloodConfig =
       TxFloodConfig.Default.copy(
         window = 1.second,
@@ -2703,10 +2704,11 @@ class PendingTransactionsManagerSpec
         disconnectPerSecond = 2,
         throttleKeepPercent = 0
       )
+    def floodBus: org.apache.pekko.actor.typed.ActorRef[PeerEventBusActor.Command] = peerMessageBus.ref
     lazy val floodPtm: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
       PendingTransactionsManager(
         new TxPoolConfig:
-          override val txPoolSize: Int = 300
+          override val txPoolSize: Int = floodPoolSize
           override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
           override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
           override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
@@ -2714,7 +2716,7 @@ class PendingTransactionsManagerSpec
         ,
         peerManager.ref,
         etcPeerManager.ref,
-        peerMessageBus.ref,
+        floodBus,
         pendingTxTopic,
         txGossipGate = TxGossipGate.alwaysOpen,
         metrics = floodMetrics,
@@ -2854,6 +2856,104 @@ class PendingTransactionsManagerSpec
     handshake(peer1)
     announce(peer1, newStx())
     requestsTo(peer1) shouldBe true
+  )
+
+  it should "exempt a peer named by a set published before the pool was spawned (B-873)" taggedAs (UnitTest) in (new FloodSetup:
+    val nodeId: ByteString = ByteString(Array.fill[Byte](64)(9))
+    val bus: ActorRef[com.chipprbots.ethereum.network.PeerEventBusActor.Command] =
+      testKit.spawn(PeerEventBusActor.behavior(), s"flood-bus-${java.util.UUID.randomUUID()}")
+    override def floodBus = bus
+    // the static nodes of a node's start, published while nothing was listening
+    bus ! PeerEventBusActor.PublishCmd(
+      PeerEvent.MaintainedPeersChanged(Set(com.chipprbots.ethereum.utils.ByteStringUtils.toHex(nodeId)))
+    )
+    val maintained: Peer = peer1.copy(nodeId = Some(nodeId))
+    handshake(maintained)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    (1 to 5).foreach(_ => refuse(maintained, known))
+    disconnectCmds() shouldBe empty
+    floodMetrics.snapshot.floodDisconnected shouldBe empty
+  )
+
+  it should "count nothing for a replacement it cannot judge without state" taggedAs (UnitTest) in (new FloodSetup:
+    handshake(peer1)
+    val key: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+    def replacement(value: Int): SignedTransactionWithSender = newStx(tx = tx.copy(value = value), keyPair = key)
+    floodPtm ! ProperSignedTransactions(Set(replacement(1)), peer2.id)
+    (2 to 8).foreach(v => floodPtm ! ProperSignedTransactions(Set(replacement(v)), peer1.id))
+    eventually(pooledHashes should have size 1)
+    disconnectCmds() shouldBe empty
+    floodMetrics.snapshot.floodCounted shouldBe 0L
+    floodMetrics.snapshot.floodDisconnected shouldBe empty
+  )
+
+  it should "do nothing at all when flood control is off" taggedAs (UnitTest) in (new FloodSetup:
+    override def floodConfig: TxFloodConfig = super.floodConfig.copy(enabled = false)
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    (1 to 6).foreach(_ => refuse(peer1, known))
+    // the pool has answered every refusal by now: a query queued behind them
+    pooledHashes should contain(known.tx.hash)
+    disconnectCmds() shouldBe empty
+    floodMetrics.snapshot.floodCounted shouldBe 0L
+    floodMetrics.snapshot.floodDisconnected shouldBe empty
+    announce(peer1, newStx())
+    requestsTo(peer1) shouldBe true
+  )
+
+  it should "count nothing for a tx that passed every rule and that the pool's size bound pushed out" taggedAs (
+    UnitTest
+  ) in (new FloodSetup:
+    override def floodPoolSize: Int = 0 // every put is evicted at once: the newcomer is the one pushed out
+    handshake(peer1)
+    val stx: SignedTransactionWithSender = newStx(tx = tx.copy(gasLimit = GasAmount(21000)))
+    floodPtm ! ProperSignedTransactions(Set(stx), peer1.id)
+    pooledHashes shouldBe empty // answered behind the delivery
+    floodMetrics.snapshot.floodCounted shouldBe 0L
+    disconnectCmds() shouldBe empty
+  )
+
+  it should "count a tx the stateless filter dropped once, and not again with the rest of its message" taggedAs (
+    UnitTest
+  ) in (new FloodSetup:
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx(tx = tx.copy(gasLimit = GasAmount(21000)))
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    // one tx the filter refuses for its gas, one the pool then refuses as already pooled: two refusals, not three
+    val cheap: SignedTransaction = newStx(tx = tx.copy(gasLimit = GasAmount(1))).tx
+    val toPool: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[Command] =
+      testKit.createTestProbe[PendingTransactionsManager.Command]()
+    val bus: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[PeerEventBusActor.Command] =
+      testKit.createTestProbe[PeerEventBusActor.Command]()
+    val filterFlood = new TxFloodEnforcer(
+      new TxFloodControl(floodConfig, () => floodNow.get, _ => 0),
+      floodMetrics,
+      (_, _) => ()
+    )
+    val filter: ActorRef[com.chipprbots.ethereum.transactions.SignedTransactionsFilterActor.Command] = testKit.spawn(
+      SignedTransactionsFilterActor(
+        toPool.ref,
+        bus.ref,
+        () => com.chipprbots.ethereum.domain.Timestamp.Zero,
+        _ => (),
+        () => true,
+        flood = filterFlood
+      )
+    )
+    filter ! SignedTransactionsFilterActor.PeerSignedTransactions(
+      ETHPackets.SignedTransactions(Seq(cheap, known.tx)),
+      peer1.id
+    )
+    val forwarded: ProperSignedTransactions = toPool.expectMessageType[ProperSignedTransactions](Timeouts.normalTimeout)
+    forwarded.signedTransactions.map(_.tx) shouldBe Set(known.tx)
+    floodPtm ! forwarded
+    pooledHashes should contain(known.tx.hash) // the pool has judged the delivery
+    floodMetrics.snapshot.floodCounted shouldBe 2L
   )
 
   trait TestSetup extends SecureRandomBuilder:

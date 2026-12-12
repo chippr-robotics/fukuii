@@ -39,6 +39,15 @@ object SignedTransactionsFilterActor:
   // Inbound: a signed-transactions wire message from a peer, translated from PeerEvent by the message adapter
   private[transactions] case class PeerSignedTransactions(txs: SignedTransactions, peerId: PeerId) extends Command
 
+  /** A small batch judged by the stateless filter off the actor thread (B-873): what passed, and what the rest were
+    * refused as, by flood outcome.
+    */
+  private[transactions] case class SmallBatchJudged(
+      peerId: PeerId,
+      valid: Seq[SignedTransaction],
+      outcomes: Map[TxFloodControl.Outcome, Int]
+  ) extends Command
+
   // Self-sends for chunked async recovery
   private[transactions] case class RecoveredChunk(
       recoveryId: Long,
@@ -114,19 +123,44 @@ object SignedTransactionsFilterActor:
       peerMsgAdapter
     )
 
-    def recoverSmallBatch(newTransactions: Seq[SignedTransaction], peerId: PeerId): Unit =
-      IO {
-        SignedTransactionWithSender.getSignedTransactions(newTransactions, headTimestamp()).toSet
-      }.attempt
+    /** The stateless filter once for a batch: the transactions it passes, and the ones it drops counted by flood
+      * outcome (the rules are read once for the batch, and each transaction is judged once).
+      */
+    def judge(
+        transactions: Seq[SignedTransaction],
+        head: => Timestamp
+    ): (Seq[SignedTransaction], Map[TxFloodControl.Outcome, Int]) =
+      val rules = SignedTransactionWithSender.admissionRules(head)
+      val verdicts = transactions.map(stx => stx -> SignedTransactionWithSender.statelessRejection(stx, rules))
+      val valid = verdicts.collect { case (stx, None) => stx }
+      val outcomes =
+        if !flood.enabled then Map.empty[TxFloodControl.Outcome, Int]
+        else
+          verdicts
+            .collect { case (_, Some(why)) => TxFloodControl.outcome(TxAdmission.fromStateless(why)) }
+            .groupMapReduce(identity)(_ => 1)(_ + _)
+      (valid, outcomes)
+
+    /** Report what the stateless filter dropped, the malformed first. True when the peer is to be disconnected, in
+      * which case the rest of its message is not recovered and nothing more is reported for it (one disconnect a
+      * message).
+      */
+    def reportJudged(peerId: PeerId, outcomes: Map[TxFloodControl.Outcome, Int]): Boolean =
+      val ordered =
+        outcomes.toSeq.sortBy((outcome, _) => if outcome == TxFloodControl.Outcome.Invalid then 0 else 1).iterator
+      var gone = false
+      while !gone && ordered.hasNext do
+        val (outcome, n) = ordered.next()
+        gone = flood.disconnects(flood.report(peerId, outcome, n))
+      gone
+
+    def judgeSmallBatch(newTransactions: Seq[SignedTransaction], peerId: PeerId): Unit =
+      IO(judge(newTransactions, headTimestamp())).attempt
         .map {
-          case Right(correctTransactions) =>
-            // what passed the stateless filter and has no sender was refused by sender recovery
-            flood.report(peerId, TxFloodControl.Outcome.Counted, newTransactions.size - correctTransactions.size)
-            if correctTransactions.nonEmpty then
-              pendingTransactionsManager ! ProperSignedTransactions(correctTransactions, peerId)
+          case Right((valid, outcomes)) => context.self ! SmallBatchJudged(peerId, valid, outcomes)
           case Left(reason) =>
             context.log.debug(
-              "Failed to recover {} signed transactions from peer {}: {}",
+              "Failed to filter {} signed transactions from peer {}: {}",
               newTransactions.size,
               peerId,
               reason.toString
@@ -134,7 +168,28 @@ object SignedTransactionsFilterActor:
         }
         .unsafeRunAndForget()
 
-    def recoverLargeBatch(newTransactions: Seq[SignedTransaction], peerId: PeerId, head: => Timestamp): Unit =
+    def recoverSmallBatch(valid: Seq[SignedTransaction], peerId: PeerId): Unit =
+      IO {
+        // in parallel from 16 transactions, as before the filter and the recovery were split (B-873)
+        SignedTransactionWithSender.recoverAll(valid).toSet
+      }.attempt
+        .map {
+          case Right(correctTransactions) =>
+            // what passed the stateless filter and has no sender was refused by sender recovery
+            flood.report(peerId, TxFloodControl.Outcome.Counted, valid.size - correctTransactions.size)
+            if correctTransactions.nonEmpty then
+              pendingTransactionsManager ! ProperSignedTransactions(correctTransactions, peerId)
+          case Left(reason) =>
+            context.log.debug(
+              "Failed to recover {} signed transactions from peer {}: {}",
+              valid.size,
+              peerId,
+              reason.toString
+            )
+        }
+        .unsafeRunAndForget()
+
+    def recoverLargeBatch(newTransactions: Seq[SignedTransaction], peerId: PeerId): Unit =
       val chunks = newTransactions
         .grouped(recoveryChunkSize)
         .zipWithIndex
@@ -158,7 +213,7 @@ object SignedTransactionsFilterActor:
       val parallelism = math.min(Runtime.getRuntime.availableProcessors, chunks.size).max(1)
       IO.parTraverseN(parallelism)(chunks) { case (chunkIndex, chunk) =>
         IO {
-          val recovered = SignedTransactionWithSender.getSignedTransactionsSequential(chunk, head).toSet
+          val recovered = SignedTransactionWithSender.recoverSenders(chunk).toSet
           context.self ! RecoveredChunk(recoveryId, chunkIndex, recovered)
         }.handleErrorWith { reason =>
           IO(context.self ! RecoveryFailed(recoveryId, chunkIndex, reason))
@@ -189,34 +244,6 @@ object SignedTransactionsFilterActor:
         else recoveries = recoveries.updated(recoveryId, state)
       }
 
-    /** Report to the flood control each transaction of `delivered` that is not in `statelessValid`, by the rule that
-      * refused it: [[TxFloodControl.outcome]] of [[TxAdmission.peerStatelessRejection]], or a refusal counted like any
-      * other where the filter has no rule to name. Invalid first, so that one disconnects before the counted ones are
-      * added. True when the peer is to be disconnected.
-      */
-    def reportStatelessDrops(
-        delivered: Seq[SignedTransaction],
-        statelessValid: Seq[SignedTransaction],
-        peerId: PeerId,
-        head: => Timestamp
-    ): Boolean =
-      if statelessValid.size == delivered.size then false
-      else
-        val kept = statelessValid.iterator.map(_.hash).toSet
-        val outcomes = delivered.iterator
-          .filterNot(stx => kept.contains(stx.hash))
-          .map { stx =>
-            TxAdmission.peerStatelessRejection(stx, head).fold(TxFloodControl.Outcome.Counted)(TxFloodControl.outcome)
-          }
-          .toSeq
-          .groupMapReduce(identity)(_ => 1)(_ + _)
-        outcomes.toSeq
-          .sortBy((outcome, _) => if outcome == TxFloodControl.Outcome.Invalid then 0 else 1)
-          .foldLeft(false) { case (gone, (outcome, n)) =>
-            val decision = flood.report(peerId, outcome, n)
-            gone || flood.disconnects(decision)
-          }
-
     Behaviors.receiveMessage {
       case PeerSignedTransactions(_, _) if !acceptTxs() =>
         Behaviors.same
@@ -241,17 +268,20 @@ object SignedTransactionsFilterActor:
         Behaviors.same
 
       case PeerSignedTransactions(SignedTransactions(newTransactions), peerId) =>
-        // One head for the whole message, so every chunk is filtered under the same fork. Lazy: ETC never reads it.
-        lazy val head = headTimestamp()
-        val statelessValid = SignedTransactionWithSender.getStatelessValidTransactions(newTransactions, head)
-        // the transactions the stateless filter dropped, before any sender is recovered: the first one malformed on
-        // every fork disconnects the peer, and then none of the rest of its message is recovered (B-873)
-        val disconnected = reportStatelessDrops(newTransactions, statelessValid, peerId, head)
-        if !disconnected then
-          if newTransactions.size >= chunkedRecoveryThreshold then
+        if newTransactions.size >= chunkedRecoveryThreshold then
+          // One head for the whole message, so every chunk is filtered under the same fork. Lazy: ETC never reads it.
+          lazy val head = headTimestamp()
+          val (statelessValid, outcomes) = judge(newTransactions, head)
+          // the first transaction malformed on every fork disconnects the peer, and then none of the rest of its
+          // message is recovered (B-873)
+          if !reportJudged(peerId, outcomes) then
             if statelessValid.nonEmpty then pendingTransactionsManager ! AnnounceTransactions(statelessValid, peerId)
-            recoverLargeBatch(statelessValid, peerId, head)
-          else recoverSmallBatch(statelessValid, peerId)
+            recoverLargeBatch(statelessValid, peerId)
+        else judgeSmallBatch(newTransactions, peerId)
+        Behaviors.same
+
+      case SmallBatchJudged(peerId, valid, outcomes) =>
+        if !reportJudged(peerId, outcomes) then recoverSmallBatch(valid, peerId)
         Behaviors.same
 
       case RecoveredChunk(recoveryId, chunkIndex, transactions) =>

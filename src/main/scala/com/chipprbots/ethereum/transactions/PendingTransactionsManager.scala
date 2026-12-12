@@ -371,6 +371,15 @@ object PendingTransactionsManager:
       */
     val refusedFrames = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
 
+    /** The other transactions a peer delivered that this pool refused for a reason that stays true
+      * ([[TxFloodControl.remembered]]): not fetched again when announced again, so the node does not fetch what it will
+      * refuse and then count the refusal against the next honest peer that answers (B-884). Same bound and lifetime as
+      * [[refusedFrames]]. Cleared with the pool and when a reorganisation reinjects transactions, which can make a used
+      * nonce usable again. A refusal that is this node's own, or that the chain's progress can undo (a nonce too far
+      * ahead, a balance, a full pool, a fork not yet active), is not remembered.
+      */
+    val refusedTxs = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
+
     /** A peer's frame transactions have their proof claims verified off this actor, and a peer is charged for those
       * whose claims do not hold ([[FrameEvaluation]], B-871). The executor is made only for a frame transaction that
       * passed the type gate, so only where type 0x06 is active: on every shipped chain config none is started.
@@ -697,7 +706,8 @@ object PendingTransactionsManager:
 
     /** `hash` was refused, and it is not counted like an ordinary refusal. */
     def noteFlood(hash: ByteString, outcome: TxFloodControl.Outcome): Unit =
-      if floodJudging && outcome != TxFloodControl.Outcome.Counted then floodAside.update(hash, outcome)
+      if flood.enabled && floodJudging && outcome != TxFloodControl.Outcome.Counted then
+        floodAside.update(hash, outcome)
 
     /** `hash` was refused with `why`. */
     def noteRefused(hash: ByteString, why: TxAdmission.Rejection): Unit = noteFlood(hash, TxFloodControl.outcome(why))
@@ -715,10 +725,14 @@ object PendingTransactionsManager:
         )
 
     def reportOutcomes(peerId: PeerId, counts: Map[TxFloodControl.Outcome, Int]): Unit =
-      if connectedPeers.contains(peerId) then
-        counts.toSeq.sortBy((outcome, _) => if outcome == TxFloodControl.Outcome.Invalid then 0 else 1).foreach {
-          case (outcome, n) => flood.report(peerId, outcome, n)
-        }
+      if flood.enabled && counts.nonEmpty && connectedPeers.contains(peerId) then
+        val ordered =
+          counts.toSeq.sortBy((outcome, _) => if outcome == TxFloodControl.Outcome.Invalid then 0 else 1).iterator
+        // one disconnect a batch: once the peer is to go, the rest of its report changes nothing
+        var gone = false
+        while !gone && ordered.hasNext do
+          val (outcome, n) = ordered.next()
+          gone = flood.disconnects(flood.report(peerId, outcome, n))
 
     /** High-water mark of the next expected nonce per sender address. Once nonce N is accepted, pendingNonces(sender) =
       * max(current, N+1). Never decremented on removal; cleared on ClearPendingTransactions, and rebuilt for the
@@ -933,7 +947,7 @@ object PendingTransactionsManager:
         // cannot tell a blob-carrying frame tx from a blob-less one; the delivery is refused (TxAdmission, P8).
         .collect {
           case ((hash, txType), size)
-              if !pool.containsKey(hash) && !cellsInFlight.contains(hash) &&
+              if !pool.containsKey(hash) && !cellsInFlight.contains(hash) && !refusedTxs.contains(hash) &&
                 (txType != FrameTransaction.Type ||
                   (frameFetchActive && !refusedFrames.contains(hash) && !frameQueue.holds(hash) && !frameWithheld)) =>
             (hash, txType, size)
@@ -1611,6 +1625,8 @@ object PendingTransactionsManager:
       */
     def refuseFrame(stx: SignedTransactionWithSender, why: TxAdmission.Rejection): Unit =
       noteRefused(stx.tx.hash.value, why)
+      if floodJudging && !stx.tx.tx.isInstanceOf[FrameTransaction] && TxFloodControl.remembered(why) then
+        refusedTxs.add(stx.tx.hash.value)
       if stx.tx.tx.isInstanceOf[FrameTransaction] then
         refusedFrames.add(stx.tx.hash.value)
         context.log.debug("Frame transaction {} refused: {}", stx.tx.hash.toHex, why.message)
@@ -1682,7 +1698,8 @@ object PendingTransactionsManager:
         // flood control (B-873): what this delivery adds, by outcome. A hash the pool holds, refused, or has queued, or
         // repeated within the message, is a refusal as an already known transaction is (Nethermind counts it).
         val flooded = scala.collection.mutable.Map.empty[TxFloodControl.Outcome, Int].withDefaultValue(0)
-        def flooding(outcome: TxFloodControl.Outcome, n: Int): Unit = if n > 0 then flooded(outcome) += n
+        def flooding(outcome: TxFloodControl.Outcome, n: Int): Unit =
+          if flood.enabled && n > 0 then flooded(outcome) += n
         flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size)
         flooding(TxFloodControl.Outcome.Counted, unprocessed.size)
         val undelivered = Set.newBuilder[ByteString]
@@ -1900,7 +1917,7 @@ object PendingTransactionsManager:
         peerId: PeerId,
         head: Timestamp
     ): Unit =
-      if valid.size != delivered.size then
+      if flood.enabled && valid.size != delivered.size then
         val kept = valid.iterator.map(_.tx.hash.value).toSet
         val counts = delivered.iterator
           .filterNot(stx => kept.contains(stx.hash.value))
@@ -2113,6 +2130,8 @@ object PendingTransactionsManager:
               remove(Seq(old.stx.tx))
             }
             putPooled(PendingTransaction(t, timestamp, receivedFromLocalSource = isLocal))
+            // it passed every rule and the pool's size pushed it out: the node's bound, not the peer's fault
+            if !pool.containsKey(hash) then noteFlood(hash, TxFloodControl.Outcome.NotCounted)
             if pool.containsKey(hash) then
               putSenders += t.senderAddress
               if displaced.isDefined then metrics.replaced(1)
@@ -2819,6 +2838,7 @@ object PendingTransactionsManager:
 
         case HeadReset(included, reinject) =>
           val removed = included.flatten
+          if reinject.nonEmpty then refusedTxs.clear() // a reorganisation can undo a used nonce
           refresh()
           val pool = pendingTransactions.asMap()
           // read before the removal, which empties what they are read from
@@ -2902,6 +2922,7 @@ object PendingTransactionsManager:
           nextRemoteExpiry = Long.MaxValue
           knownTransactions.clear()
           refusedFrames.clear()
+          refusedTxs.clear()
           pendingAnnouncements.clear()
           cellFetches = Map.empty
           cellsInFlight = Set.empty

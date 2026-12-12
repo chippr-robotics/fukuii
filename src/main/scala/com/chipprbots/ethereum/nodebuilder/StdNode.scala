@@ -628,11 +628,22 @@ abstract class BaseNode extends Node:
         log.debug("Static peer added: {}", uri)
       }
 
-  private def startServer(): Unit = server ! ServerActor.StartServer(
-    networkConfig.Server.listenAddress,
-    networkConfig.Server.advertisedAddress.map(java.net.InetAddress.getByName),
-    networkConfig.Server.externalIpDetectionMode
-  )
+  private def startServer(): Unit =
+    // `txPoolConfig` is a lazy val read when the pool is first built, which no earlier step forces: read here, before
+    // P2P binds, so that a refused value of `txPool.flood-control` (or `frame-evaluation`, `frame-signers`: one object)
+    // stops the start, not the first peer's transaction (B-873).
+    val flood = txPoolConfig.floodControl
+    val peerLimit = peerConfiguration.maxOutgoingPeers + peerConfiguration.maxIncomingPeers
+    require(
+      !flood.enabled || flood.maxTrackedPeers >= peerLimit,
+      s"fukuii.txPool.flood-control.max-tracked-peers (${flood.maxTrackedPeers}) must be at least the peer limit " +
+        s"($peerLimit = max-outgoing-peers + max-incoming-peers): a flooding peer would be forgotten by the others'"
+    )
+    server ! ServerActor.StartServer(
+      networkConfig.Server.listenAddress,
+      networkConfig.Server.advertisedAddress.map(java.net.InetAddress.getByName),
+      networkConfig.Server.externalIpDetectionMode
+    )
 
   /** The port an external supervisor probes to decide this node is ready, if one was configured
     * (`fukuii.network.readiness-port`; the hive adapter sets it from `HIVE_CHECK_LIVE_PORT`). `None` keeps the default

@@ -131,3 +131,57 @@ class TxFloodFilterSpec
     f.ptm.expectMessageType[PendingTransactionsManager.ProperSignedTransactions](5.seconds)
     f.disconnected shouldBe empty
   }
+
+  it should "forget a peer's flag when the pool tells the control it disconnected, so a returning peer starts fresh" taggedAs (
+    UnitTest
+  ) in {
+    val f = new Fixture()
+    f.send("p1", wrongChain())
+    eventually(f.disconnected should have size 1)
+    f.control.remove(PeerId("p1"))
+    // a report still in the mailbox as the peer left makes no state for it
+    f.send("p1", wrongChain())
+    f.ptm.expectNoMessage(300.millis)
+    f.disconnected should have size 1
+    f.now.set(11_000L) // past the tombstone: the returning peer starts fresh
+    f.send("p1", wrongChain())
+    eventually(f.disconnected should have size 2)
+  }
+
+  it should "do nothing at all when flood control is off" taggedAs (UnitTest) in {
+    val f = new Fixture(TxFloodConfig.Default.copy(enabled = false))
+    val good = valid()
+    f.send("p1", wrongChain(), good)
+    f.ptm.expectMessageType[PendingTransactionsManager.ProperSignedTransactions](5.seconds)
+    f.disconnected shouldBe empty
+    f.control.trackedPeers shouldBe 0
+    f.metrics.snapshot.floodCounted shouldBe 0L
+    f.metrics.snapshot.floodDisconnected shouldBe empty
+  }
+
+  it should "disconnect once for a message that is both malformed and counted, and skip recovering the rest" taggedAs (
+    UnitTest
+  ) in {
+    val f = new Fixture(TxFloodConfig.Default.copy(throttlePerSecond = 1, disconnectPerSecond = 1))
+    // two stateless drops that are counted (a 1-gas tx), one malformed, one good
+    val cheap = SignedTransaction(
+      LegacyTransaction(0, GasPrice(1), GasAmount(1), Some(Address(1)), 0, ByteString.empty),
+      ECDSASignature(BigInt(1), BigInt(1), BigInt(27))
+    )
+    f.send("p1", wrongChain(), cheap, valid())
+    f.ptm.expectNoMessage(500.millis)
+    eventually(f.disconnected should have size 1)
+    f.metrics.snapshot.floodDisconnected shouldBe Map("invalid" -> 1L)
+  }
+
+  it should "count a large batch's recovery failures once, a duplicate within a chunk included" taggedAs (UnitTest) in {
+    val f = new Fixture()
+    val good = valid()
+    // 256 transactions, 255 distinct and one of them twice: the set of a chunk holds 255, so one counts as refused
+    val batch = good +: (good +: Seq.fill(254)(valid()))
+    batch should have size 256
+    f.send("p1", batch*)
+    f.ptm.expectMessageType[PendingTransactionsManager.AnnounceTransactions](5.seconds)
+    f.ptm.expectMessageType[PendingTransactionsManager.ProperSignedTransactions](5.seconds)
+    eventually(f.metrics.snapshot.floodCounted shouldBe 1L)
+  }

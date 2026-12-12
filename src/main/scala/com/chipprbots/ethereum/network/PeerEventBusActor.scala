@@ -92,6 +92,13 @@ object PeerEventBusActor:
     private var messageSubscriptions: Map[(TypedActorRef[PeerEvent], PeerSelector), Set[Int]] = Map.empty
     private var connectionSubscriptions: Seq[Subscription] = Nil
 
+    /** The last whole set published for each of the two set-valued events. A subscriber that arrives after a set was
+      * published (the static nodes are added at startup, whenever the subscriber's actor happens to be spawned) is told
+      * the current set at once: without it, it would act on an empty set until the next change (B-873).
+      */
+    private var lastMaintained: Option[MaintainedPeersChanged] = None
+    private var lastTrusted: Option[TrustedPeersChanged] = None
+
     /** Subscribes the subscriber to a requested event
       *
       * @param subscriber
@@ -127,6 +134,10 @@ object PeerEventBusActor:
       connectionSubscriptions = connectionSubscriptions.filterNot(_.subscriber == subscriber)
 
     def publish(event: PeerEvent): Unit =
+      event match
+        case e: MaintainedPeersChanged => lastMaintained = Some(e)
+        case e: TrustedPeersChanged    => lastTrusted = Some(e)
+        case _                         => ()
       val interestedSubscribers = event match
         case MessageFromPeer(message, peerId) =>
           messageSubscriptions
@@ -195,6 +206,10 @@ object PeerEventBusActor:
       if connectionSubscriptions.contains(subscription) then false
       else
         connectionSubscriptions = connectionSubscriptions :+ subscription
+        to match
+          case MaintainedPeersClassifier => lastMaintained.foreach(subscriber ! _)
+          case TrustedPeersClassifier    => lastTrusted.foreach(subscriber ! _)
+          case _                         => ()
         true
 
     /** Unsubscribes the subscriber from a requested received message event event

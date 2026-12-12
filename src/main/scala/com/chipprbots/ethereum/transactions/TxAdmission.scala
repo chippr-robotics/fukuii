@@ -663,14 +663,16 @@ object TxAdmission:
   ): Option[Rejection] =
     SignedTransactionWithSender
       .statelessRejection(stx, SignedTransactionWithSender.admissionRules(headTimestamp))
-      .map {
-        case StatelessRejection.WrongChainId(have, want)        => Rejection.InvalidChainId(have, want)
-        case StatelessRejection.NonceMax                        => Rejection.NonceMax
-        case StatelessRejection.IntrinsicGasTooLow(gas, needed) => Rejection.IntrinsicGasTooLow(gas, needed)
-        case StatelessRejection.FloorDataGasTooLow(gas, needed) => Rejection.FloorDataGasTooLow(gas, needed)
-        case StatelessRejection.IntrinsicCostExceedsCap(i, f)   => Rejection.IntrinsicCostExceedsCap(i, f)
-        case StatelessRejection.FrameStatic(reason)             => Rejection.FrameStatic(reason)
-      }
+      .map(fromStateless)
+
+  /** The pool's name for what the stateless filter refused. */
+  def fromStateless(rejection: StatelessRejection): Rejection = rejection match
+    case StatelessRejection.WrongChainId(have, want)        => Rejection.InvalidChainId(have, want)
+    case StatelessRejection.NonceMax                        => Rejection.NonceMax
+    case StatelessRejection.IntrinsicGasTooLow(gas, needed) => Rejection.IntrinsicGasTooLow(gas, needed)
+    case StatelessRejection.FloorDataGasTooLow(gas, needed) => Rejection.FloorDataGasTooLow(gas, needed)
+    case StatelessRejection.IntrinsicCostExceedsCap(i, f)   => Rejection.IntrinsicCostExceedsCap(i, f)
+    case StatelessRejection.FrameStatic(reason)             => Rejection.FrameStatic(reason)
 
   /** The blob fee cap and the sidecar a local blob transaction arrived with, in go-ethereum's order: the pool's rules
     * for the head's fork.
