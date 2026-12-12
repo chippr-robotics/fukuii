@@ -310,7 +310,10 @@ class AdminService(
     // Spec 031 S6: the stratum server's abuse policy; None where stratum is off (admin_stratumBan answers -32052)
     stratumAbuse: Option[com.chipprbots.ethereum.stratum.AbusePolicy] = None,
     // Spec 031 S8: the running stratum service, for admin_stratumKick/Drain/Resume; None where stratum is off
-    stratumPool: Option[com.chipprbots.ethereum.stratum.StratumPool] = None
+    stratumPool: Option[com.chipprbots.ethereum.stratum.StratumPool] = None,
+    // Spec 023 S5b-2: the node's fence; while it is up admin_stratumDrain and admin_stratumResume answer -32021 (the
+    // fence stopped the stratum server, and the unfence starts it again)
+    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
 )(implicit scheduler: typed.Scheduler)
     extends Logger:
   import AdminService.*
@@ -671,7 +674,8 @@ class AdminService(
   def stratumDrain(req: AdminStratumDrainRequest): ServiceResponse[AdminStratumDrainResponse] =
     val _ = req
     stratumPool match
-      case None => IO.pure(Left(StratumDisabled))
+      case None                      => IO.pure(Left(StratumDisabled))
+      case Some(_) if fence.isFenced => refusedWhileFenced("admin_stratumDrain")
       case Some(pool) =>
         IO {
           val changed = pool.drain()
@@ -683,13 +687,22 @@ class AdminService(
   def stratumResume(req: AdminStratumResumeRequest): ServiceResponse[AdminStratumResumeResponse] =
     val _ = req
     stratumPool match
-      case None => IO.pure(Left(StratumDisabled))
+      case None                      => IO.pure(Left(StratumDisabled))
+      case Some(_) if fence.isFenced => refusedWhileFenced("admin_stratumResume")
       case Some(pool) =>
         IO {
           val changed = pool.resume()
           if changed then log.info("Stratum resumed by the operator: new connections are accepted")
           Right(AdminStratumResumeResponse(changed))
         }
+
+  // spec 023 S5b-2: answered -32021; said at debug, as the getWork refusal is: a client polling through a long fence
+  // would flood the log at WARN, and the fence itself is said where it is raised
+  private def refusedWhileFenced[A](method: String): IO[Either[JsonRpcError, A]] =
+    IO {
+      log.debug(s"$method refused: the node is fenced")
+      Left(JsonRpcError.IngestFenced)
+    }
 
   /** Disconnects every peer connected from `ip` (canonical form), by the same command `admin_removePeer` uses. A
     * failure to reach the peer manager is logged: the block stands, and refuses the next connection anyway.

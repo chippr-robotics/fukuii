@@ -190,6 +190,36 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     open.success(None)
   }
 
+  // spec 023 S5b-2 (B-828): the fence stops the stratum server and the unfence starts a new one in the same process
+  // (`restartStratumServer`). The port must be free again at once, also where the stop closed a miner's connection (the
+  // server's side of a connection it closes waits in TIME_WAIT on that port), and the new server must serve.
+  "A server stopped with a miner connected" should "let a new server bind the same port at once and serve (S5b-2)" taggedAs UnitTest in {
+    val (first, address) = server(config())
+    val (open, done) = Source
+      .maybe[ByteString]
+      .via(Tcp(system.toClassic).outgoingConnection(address))
+      .toMat(Sink.ignore)(Keep.both)
+      .run()
+    eventually(first.limits.open shouldBe 1)
+    first.stop().futureValue
+    done.futureValue
+    open.success(None)
+
+    val samePort = StratumConfig.Defaults.copy(
+      enabled = true,
+      listeners = Seq(StratumListener(0, "127.0.0.1", address.getPort, Set(Dialect.EthProxy), tls = false))
+    )
+    val (second, rebound) = server(samePort)
+    rebound.getPort shouldBe address.getPort
+    val reply = exchange(Tcp(system.toClassic).outgoingConnection(rebound), Seq(getWork), take = 1).futureValue
+    (parse(reply.head) \ "error" \ "code") shouldBe JInt(24)
+    // and once more: a fence after an unfence
+    second.stop().futureValue
+    val (third, again) = server(samePort)
+    again.getPort shouldBe address.getPort
+    third.stop().futureValue
+  }
+
   "A TLS listener" should "serve EthProxy over a handshake the client trusts (Q8)" taggedAs UnitTest in {
     val fukuii = ConfigFactory.parseString(
       s"""mining.stratum.listeners = [ { interface = "127.0.0.1", port = 0, tls { enabled = true, profile = "p" } } ]

@@ -169,6 +169,14 @@ class RegularSyncSpec
     (() => blockchainWriter.holdsStateInPlace).when().returns(unified)
     (blockchainWriter.refusalOfMoveBackTo(_: BlockHeader, _: BlockchainReader)).when(*, *).returns(refusal)
 
+    /** Stubs a subclass adds to the readers and writers above. Run here, before the importer is spawned: a subclass's
+      * own constructor body runs after this one has spawned the importer and sent it `StartForkRecovery`, and a
+      * scalamock stub given a handler while the importer calls it throws `ConcurrentModificationException`, or the
+      * importer reads it before the handler is there.
+      */
+    protected def stubsBeforeTheImporter(): Unit = ()
+    stubsBeforeTheImporter()
+
     val importerFetcher: TestProbe = TestProbe(s"$name-fork-fetcher")
     val importerSupervisor: TestProbe = TestProbe(s"$name-fork-supervisor")
     private val importerBroadcaster: TestProbe = TestProbe(s"$name-fork-broadcaster")
@@ -293,19 +301,21 @@ class RegularSyncSpec
     override lazy val branchResolution: BranchResolution =
       if followsConsensusLayer then new FollowingAConsensusLayer(blockchainReader)
       else new BranchResolution(blockchainReader)
-    (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(BigInt(0)).returns(Some(BlockHelpers.genesis.hash))
-    testBlocks.filter(b => b.number.value <= lca).foreach { b =>
-      (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(b.number.value).returns(Some(b.hash))
-    }
-    (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(capturedBest + 1).returns(None)
+    // lazy: the stubs below are given before this class's constructor runs (see `stubsBeforeTheImporter`)
+    private lazy val holders = new java.util.concurrent.ConcurrentLinkedQueue[Option[String]]()
 
-    private val holders = new java.util.concurrent.ConcurrentLinkedQueue[Option[String]]()
-    (blockchainWriter
-      .setCanonicalChainHead(_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
-      .when(*, *, *)
-      .onCall((_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt) =>
-        holders.add(importLock.heldBy): Unit
-      )
+    override protected def stubsBeforeTheImporter(): Unit =
+      (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(BigInt(0)).returns(Some(BlockHelpers.genesis.hash))
+      testBlocks.filter(b => b.number.value <= lca).foreach { b =>
+        (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(b.number.value).returns(Some(b.hash))
+      }
+      (blockchainReader.getCanonicalHashByNumber(_: BigInt)).when(capturedBest + 1).returns(None)
+      (blockchainWriter
+        .setCanonicalChainHead(_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
+        .when(*, *, *)
+        .onCall((_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt) =>
+          holders.add(importLock.heldBy): Unit
+        )
 
     /** Who held the import lock as each rewind wrote the head. */
     def heldAtTheWrite(): List[Option[String]] =

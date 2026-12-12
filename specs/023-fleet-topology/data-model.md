@@ -161,7 +161,7 @@ This table is the registry for every fleet role and every fleet spec (023 to 026
 | Code | Name | Owner | Message | When |
 | --- | --- | --- | --- | --- |
 | `-32020` | `NotServedByRole` | 023 | `method <m> is not served by role <r>` ; `data: { "role": "<r>", "method": "<m>" }` | `RoleMethodPolicy` refuses the method for this role; also `eth_sendRawTransaction` on a non-ingest role with no `tx-forward.endpoint` |
-| `-32021` | `IngestFenced` | 023 | `ingest is fenced; transactions are not accepted` | any transaction submission (local or forwarded) while `Fenced` |
+| `-32021` | `IngestFenced` | 023 | `ingest is fenced` | while `Fenced`: any transaction submission (local or forwarded), and the methods that would build or import a block (`eth_submitWork`, `miner_start`, `qa_mineBlocks`, `admin_stratumDrain`, `admin_stratumResume`; S5b-2, B-828) or write state (S5b-4) |
 | `-32022` | `ForwardRateCapExceeded` | 023 | `transaction forwarding rate cap exceeded` ; `data: { "maxPerSecond": n }` | `TxForwarder` bucket empty |
 | `-32023` | outside retention window | 026 | defined by 026 `data-model.md` | a block-pinned read below the follower's `retentionWindow.fromBlock` |
 | `-32024` | follower halted | 026 | defined by 026 `data-model.md` | the follower's apply loop is halted (health `fault` is non-null) |

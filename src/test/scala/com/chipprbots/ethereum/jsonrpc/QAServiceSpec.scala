@@ -47,14 +47,33 @@ class QAServiceSpec
     qaService.mineBlocks(mineBlocksReq).map(_ shouldBe Left(JsonRpcError.InternalError))
   }
 
+  // spec 023 S5b-2: nothing is mined while the node is fenced; the miner is not asked (the mock would fail on it)
+  it should "refuse qa_mineBlocks with -32021 while the node is fenced, and ask the miner after the unfence (S5b-2)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in testCaseM[IO] { fixture =>
+    import fixture.*
+    fence.raise() shouldBe true
+    qaService.mineBlocks(mineBlocksReq).flatMap { refused =>
+      refused shouldBe Left(JsonRpcError.IngestFenced)
+      fence.lower() shouldBe true
+      testMining.askMiner.expects(mineBlocksMsg).returning(IO.pure(MiningOrdered)).once()
+      qaService.mineBlocks(mineBlocksReq).map(_ shouldBe Right(MineBlocksResponse(MiningOrdered)))
+    }
+  }
+
   class Fixture extends BlockchainConfigBuilder with com.chipprbots.ethereum.TestInstanceConfigProvider:
     protected trait TestMining extends Mining:
       override type Config = EthashConfig
 
     lazy val testMining: TestMining = mock[TestMining]
 
+    // the node's fence (spec 023 S5b-2): a test raises it
+    val fence: com.chipprbots.ethereum.utils.FenceSignal = new com.chipprbots.ethereum.utils.FenceSignal
+
     lazy val qaService = new QAService(
-      testMining
+      testMining,
+      fence
     )
 
     lazy val mineBlocksReq: MineBlocksRequest = MineBlocksRequest(1, true, None)

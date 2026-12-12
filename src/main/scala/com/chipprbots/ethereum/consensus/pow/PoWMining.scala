@@ -83,17 +83,24 @@ class PoWMining private (
   final val BlockForgerDispatcherId = "fukuii.async.dispatchers.block-forger"
   implicit private val timeout: Timeout = 20.seconds
 
+  // Spec 023 S5b-2: whether the built-in miner was last told to mine (StartMining) rather than to stop (StopMining): what
+  // the fence records, so that the unfence starts it again only if it ran. Set as the command is sent, not when the
+  // coordinator acts on it (isMinerRunning), and for the mocked miner too, which records nothing.
+  private val toldToMine = new java.util.concurrent.atomic.AtomicBoolean(false)
+
   override def sendMiner(msg: MinerProtocol): Unit =
     msg match
       case mineBlocks: MockedMiner.MineBlocks =>
         // Fire-and-forget MineBlocks: no reply target needed.
         for ref <- mockedMinerRef; sys <- minerSystem do ref ! MockedMiner.Send(mineBlocks, sys.ignoreRef)
       case MinerProtocol.StartMining =>
+        toldToMine.set(true)
         for ref <- mockedMinerRef; sys <- minerSystem do ref ! MockedMiner.Send(MockedMiner.StartMining, sys.ignoreRef)
         minerCoordinatorRef.foreach(
           _ ! PoWMiningCoordinator.SetMiningMode(PoWMiningCoordinator.MiningMode.RecurrentMining)
         )
       case MinerProtocol.StopMining =>
+        toldToMine.set(false)
         for ref <- mockedMinerRef; sys <- minerSystem do ref ! MockedMiner.Send(MockedMiner.StopMining, sys.ignoreRef)
         minerCoordinatorRef.foreach(_ ! PoWMiningCoordinator.StopMining)
       case _ => log.warn("SendMiner method received unexpected message {}", msg)
@@ -116,6 +123,12 @@ class PoWMining private (
 
   /** Whether this node's built-in miner is mining now, as its coordinator last recorded (B-279, B-583). */
   def isMinerRunning: Boolean = minerRunning.get()
+
+  /** Whether this node has a built-in miner (a coordinator or the mocked miner) that was last told to mine and not to
+    * stop since (spec 023 S5b-2): at the node's start, by `miner_start`, or by the unfence. What the fence records
+    * before it stops the miner.
+    */
+  def builtInMinerStarted: Boolean = hasInternalMiner && toldToMine.get()
 
   /** The coordinator started (`true`) or stopped (`false`) mining: kept for this instance, and written to the
     * `pow_miner_running` gauge as before. Atomic sets only, so it cannot throw in the coordinator's PostStop.

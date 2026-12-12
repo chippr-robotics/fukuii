@@ -37,6 +37,7 @@ import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.mining.ifEthash
 import com.chipprbots.ethereum.consensus.pow.EthashUtils
 import com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator
+import com.chipprbots.ethereum.consensus.pow.PoWMiningCoordinator.CoordinatorProtocol
 import com.chipprbots.ethereum.consensus.pow.PoWMiningTestAccess
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
 import com.chipprbots.ethereum.consensus.pow.blocks.RestrictedPoWBlockGeneratorImpl
@@ -74,6 +75,7 @@ import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.FenceSignal
 
 class EthMiningServiceSpec
     extends ScalaTestWithActorTestKit
@@ -534,6 +536,67 @@ class EthMiningServiceSpec
     recording.etherbaseChangedCount.get shouldBe 1
     // the source was told after the etherbase was set: it reads the new one
     coinbaseProvider.ownBlocksEtherbase(miningEnabled = false) shouldBe Some(testEtherbaseAddress)
+  )
+
+  // spec 023 S5b-2 (forge): the solution is refused before the work is looked up (getPrepared, which the mock would
+  // fail on), so no solution is recorded as taken, no `true` is answered and nothing is sent to import
+  it should "refuse eth_submitWork while the node is fenced, before the work is looked up, and take it after the unfence (S5b-2)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val req: SubmitWorkRequest = SubmitWorkRequest(ByteString("nonce"), powHash, ByteString(Hex.decode("01" * 32)))
+    fence.raise() shouldBe true
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Left(JsonRpcError.IngestFenced)
+    JsonRpcError.IngestFenced.code shouldBe -32021
+    JsonRpcError.IngestFenced.message shouldBe "ingest is fenced"
+    syncingController.expectNoMessage(300.millis)
+    minedCount.get shouldBe 0
+
+    // the same solution after the unfence is taken, once: it was not recorded as taken while fenced
+    fence.lower() shouldBe true
+    blockGenerator.getPrepared.expects(powHash).returning(Some(PendingBlock(block, Nil)))
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+    syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
+    minedCount.get shouldBe 1
+
+  it should "give no work while the node is fenced, and build none (S5b-2)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    coinbaseProvider.workEtherbase should not be empty // the refusal is the fence's, not the etherbase's
+    fence.raise() shouldBe true
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldEqual
+      Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+    pendingTransactionsManager.expectNoMessage(300.millis)
+    ommersPool.expectNoMessage(50.millis)
+
+  it should "refuse miner_start while the node is fenced, telling the miner and the pending source nothing (S5b-2)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup:
+    val recording = new RecordingPendingSource(PendingBlockAndState(PendingBlock(block, Nil), fakeWorld))
+    override lazy val pendingSource: PendingSource = recording
+    val coordinator: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[CoordinatorProtocol] =
+      testKit.createTestProbe[PoWMiningCoordinator.CoordinatorProtocol]()
+    // what the fence records (MiningQuiesce): the last start or stop sent to the built-in miner
+    def toldToMine: Boolean = mining.ifEthash(_.builtInMinerStarted)(fail("the test mining is not Ethash"))
+    toldToMine shouldBe false // no built-in miner
+    PoWMiningTestAccess.attachCoordinator(mining, coordinator.ref)
+    toldToMine shouldBe false // a miner, never told to mine
+
+    fence.raise() shouldBe true
+    ethMiningService.startMiner(StartMinerRequest()).unsafeRunSync() shouldEqual Left(JsonRpcError.IngestFenced)
+    coordinator.expectNoMessage(200.millis)
+    recording.minerStartedCount.get shouldBe 0
+    toldToMine shouldBe false
+
+    fence.lower() shouldBe true
+    ethMiningService.startMiner(StartMinerRequest()).unsafeRunSync() shouldEqual Right(StartMinerResponse(true))
+    coordinator.expectMessageType[PoWMiningCoordinator.SetMiningMode]
+    recording.minerStartedCount.get shouldBe 1
+    toldToMine shouldBe true
+    ethMiningService.stopMiner(StopMinerRequest()).unsafeRunSync() shouldEqual Right(StopMinerResponse(true))
+    toldToMine shouldBe false
   )
 
   it should "refuse miner_start and miner_stop on a node that runs no built-in miner (B-279)" taggedAs (
@@ -1331,6 +1394,9 @@ class EthMiningServiceSpec
     // how many blocks the service counted as mined (B-639)
     val minedCount = new java.util.concurrent.atomic.AtomicInteger(0)
 
+    // the node's fence (spec 023 S5b-2): a test raises it
+    val fence: FenceSignal = new FenceSignal
+
     lazy val ethMiningService = new EthMiningService(
       blockchainReader,
       mining,
@@ -1341,7 +1407,8 @@ class EthMiningServiceSpec
       pendingSource,
       syncingProbe,
       () => clock,
-      () => (minedCount.incrementAndGet(): Unit)
+      () => (minedCount.incrementAndGet(): Unit),
+      fence = fence
     )
 
     // a reader of the `pending` tag on the same source as eth_getWork: they are asked for the one block (B-624)

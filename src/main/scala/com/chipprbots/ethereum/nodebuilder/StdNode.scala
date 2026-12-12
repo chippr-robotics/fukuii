@@ -1103,7 +1103,8 @@ abstract class BaseNode extends Node:
       Step("admin lifecycle", quick, () => lifecycleController.stop(): Unit),
       Step("TLS reloader", quick, () => tlsReloader.shutdown()),
       // the stratum listeners stop taking connections first (spec 031 S3); the sessions open end with the actor system
-      Step("stratum server", quick, () => stopStratumServer(StdNode.QuickStepBudget)),
+      // closed, so that a restore racing the shutdown (spec 023 S5b-2) never binds again
+      Step("stratum server", quick, () => closeStratumServer(StdNode.QuickStepBudget)),
       // S8c: the managed miners' polling threads; Option(...).flatten as below (B-399)
       Step("stratum miners", quick, () => Option(stratumMiners).flatten.foreach(_.stop())),
       // Option(...).flatten: a start refused while a parent trait initialises runs this stop before BaseNode's
