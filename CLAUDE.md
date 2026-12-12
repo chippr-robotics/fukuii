@@ -44,7 +44,7 @@ config uses `OsakaOpCodes` / `forTimestamp()`.
 | `sbt "testOnly *Foo*"` | Single test class (seconds) | After each phase that changes logic — not compile-only phases |
 | `./scripts/fukuii-test only "*Foo*"` | Wrapper for targeted test | Same as testOnly — prefer this form |
 | `./scripts/fukuii-test essential` | Full testEssential via wrapper | **End of thread only, once** — 24 min, do not run between phases |
-| `./scripts/fukuii-test quick` | `crypto / test` only (~20 s) | Fast smoke check of the crypto sub-module |
+| `./scripts/fukuii-test quick` | `crypto / testOnly -- -l DifferentialTest` (~35 s); plain `crypto / test` adds the full recovery differential (B-870, ~3.5 min) | Fast smoke check of the crypto sub-module |
 | `sbt testEssential` | Tier 1 full suite (24 min, 7,219 root tests plus rlp 46, bytes 11, crypto 80) | End of thread only — stalls development if run mid-thread |
 | `sbt testStandard` | Tier 2 tests | Before opening a PR |
 | `sbt testComprehensive` | Tier 3 full compliance suite (<3 h) | Release gate only |

@@ -735,13 +735,15 @@ addCommandAlias(
 //   fails without any change to the code (B-555: 3.09, 6.16 and 3.92 ms against a 3 ms bound). Tier 3 per ADR TEST-002;
 //   testComprehensive runs them, and so do `sbt pp` and `testOnly *TuiRender*` locally. Their deterministic parts stay
 //   here, untagged.
+// crypto runs without DifferentialTest too: ECDSARecoveryDifferentialFullSpec (B-870) compares secp256k1 recovery
+//   with the pre-B-870 code on 60,000+ recoveries; ECDSARecoveryDifferentialSpec, its subset, stays in this tier.
 addCommandAlias(
   "testEssential",
   """; compile-all
     |; testOnly -- -l SlowTest -l IntegrationTest -l SyncTest -l DisabledTest -l DifferentialTest -l BenchmarkTest
     |; rlp / test
     |; bytes / test
-    |; crypto / test
+    |; crypto / testOnly -- -l DifferentialTest
     |; scalanetDiscovery / test
     |""".stripMargin
 )

@@ -120,6 +120,13 @@ object Tags:
     */
   object StressTest extends Tag("StressTest")
 
+  /** A differential suite's full run, too slow for the commit gate; its fast sibling stays untagged in that tier.
+    *
+    * The root project's tag of the same name (spec 021). Here: `ECDSARecoveryDifferentialFullSpec` (B-870).
+    * `testEssential` runs `crypto / testOnly -- -l DifferentialTest`; `crypto / test` and `testComprehensive` run it.
+    */
+  object DifferentialTest extends Tag("DifferentialTest")
+
   // ===== Module-Specific Tags =====
 
   /** Tests for cryptographic operations.
