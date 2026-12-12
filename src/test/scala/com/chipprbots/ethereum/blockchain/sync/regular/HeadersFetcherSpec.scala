@@ -55,7 +55,7 @@ class HeadersFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeSpecLike 
       fetcher ! HeadersFetcher.FetchHeadersByNumber(blockN, amount)
       serveNext() shouldBe Some(peerB)
       lastSelector shouldBe PeersClient.BestPeerHoldingBlock(blockN, Set(peerA.id))
-      val received = supervisor.expectMessageType[BlockFetcher.ReceivedHeaders](5.seconds)
+      val received: BlockFetcher.ReceivedHeaders = supervisor.expectMessageType[BlockFetcher.ReceivedHeaders](5.seconds)
       received.peer shouldBe peerB
       received.headers.map(_.number.value) shouldBe Seq(blockN)
 
@@ -84,7 +84,7 @@ class HeadersFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeSpecLike 
 
     "should pass over a peer whose request failed (B-856)" taggedAs (UnitTest, SyncTest) in new Setup:
       fetcher ! HeadersFetcher.FetchHeadersByNumber(blockN, amount)
-      val request = peersClient.expectMessageType[PeersClient.Request[?]](5.seconds)
+      val request: PeersClient.Request[?] = peersClient.expectMessageType[PeersClient.Request[?]](5.seconds)
       // a maintained (static or trusted) peer is not blacklisted: only the fetcher's own set keeps it from being asked
       request.replyTo ! PeersClient.RequestFailed(peerA, BlacklistReason.RegularSyncRequestFailed("timeout"))
       // blacklisted as before, which the peers client may refuse for a maintained peer
@@ -168,7 +168,13 @@ class HeadersFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeSpecLike 
         ByteString("best-hash"),
         ByteString("genesis-hash")
       )
-      PeerInfo(status, status.chainWeight, forkAccepted = true, maxBlockNumber = blockN, bestBlockHash = status.bestHash)
+      PeerInfo(
+        status,
+        status.chainWeight,
+        forkAccepted = true,
+        maxBlockNumber = blockN,
+        bestBlockHash = status.bestHash
+      )
 
     // three eth/68 peers, A the best by chain weight, then B, then C
     val pool: Map[PeerId, PeerWithInfo] = Map(
