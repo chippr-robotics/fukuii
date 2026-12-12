@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.NodeStorage.NodeEncoded
 import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
+import com.chipprbots.ethereum.db.storage.StateStorage.FleetFence
 import com.chipprbots.ethereum.db.storage.StateStorage.FlushSituation
 import com.chipprbots.ethereum.db.storage.StateStorage.GenesisDataLoad
 import com.chipprbots.ethereum.db.storage.StateStorage.SnapSyncFinalization
@@ -537,7 +538,7 @@ class CachedReferenceCountedStateStorage(
 
   override def forcePersist(reason: FlushSituation): Boolean =
     reason match
-      case GenesisDataLoad | SnapSyncFinalization =>
+      case GenesisDataLoad | SnapSyncFinalization | FleetFence =>
         CachedReferenceCountedStorage.persistCache(lruCache, nodeStorage, forced = true)
 
   override def onBlockSave(bn: BigInt, currentBestSavedBlock: BigInt)(updateBestBlocksData: () => Unit): Unit =
@@ -644,3 +645,9 @@ object StateStorage:
 
   /** SNAP finalization, just before the completion flags are written: the ingested state must be in the data source. */
   case object SnapSyncFinalization extends FlushSituation
+
+  /** The ingest fence's step 5 (spec 023 S5b-4), under the exclusive chain insert lock, before the fenceable hooks:
+    * with `pruning.mode = inmemory` the state of the blocks committed so far must be in the data source, or a crash
+    * while fenced restarts below the export position the hooks save. A no-op in the other modes.
+    */
+  case object FleetFence extends FlushSituation

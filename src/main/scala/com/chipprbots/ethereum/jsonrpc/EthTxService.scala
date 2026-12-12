@@ -37,6 +37,7 @@ import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTr
 import com.chipprbots.ethereum.transactions.TransactionPicker
 import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
 
 object EthTxService:
@@ -92,7 +93,9 @@ class EthTxService(
     codeByHash: CodeHash => Option[ByteString] = _ => None,
     // the simulation of an EIP-8141 validation prefix that runs code (spec 033 T007 P5). NodeBuilder passes the node's;
     // a service built without it refuses such a frame transaction
-    framePrefixSimulator: Option[FramePrefixSimulator] = None
+    framePrefixSimulator: Option[FramePrefixSimulator] = None,
+    // spec 023 S5b-4 (T066): while the node is fenced, every local submission answers -32021 "ingest is fenced"
+    fence: FenceState = FenceState.Never
 )(implicit val blockchainConfig: BlockchainConfig)
     extends TransactionPicker
     with ResolveBlock
@@ -248,6 +251,25 @@ class EthTxService(
     IO(Right(GetGasPriceResponse(suggestGasPrice())))
 
   def sendRawTransaction(req: SendRawTransactionRequest): ServiceResponse[SendRawTransactionResponse] =
+    // spec 023 T066: refused before it is decoded, as a forwarded one from a replica is (data-model §6)
+    if fence.isFenced then IO.pure(Left(refusedWhileFenced("eth_sendRawTransaction")))
+    else sendRawTransactionUnfenced(req)
+
+  /** -32021 "ingest is fenced" (spec 023 data-model §6). Said at debug: a client retrying through a long fence would
+    * flood the log, and the fence itself is said where it is raised.
+    */
+  /** -32021 where the node is fenced, for a submission that signs before it reaches [[admitLocal]]
+    * (`eth_sendTransaction`, `personal_sendTransaction`, `personal_signAndSendTransaction`): checked at their entry, so
+    * that the fence answers before a passphrase or argument error does (S5b-4 review, conduit W3).
+    */
+  private[jsonrpc] def fencedRefusal(method: String): Option[JsonRpcError] =
+    Option.when(fence.isFenced)(refusedWhileFenced(method))
+
+  private def refusedWhileFenced(method: String): JsonRpcError =
+    log.debug(s"$method refused: the node is fenced")
+    JsonRpcError.IngestFenced
+
+  private def sendRawTransactionUnfenced(req: SendRawTransactionRequest): ServiceResponse[SendRawTransactionResponse] =
     import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.*
 
     // The sidecar of a network-form blob tx is parsed with the tx: a wrapper whose parts are not byte-string lists is
@@ -329,11 +351,14 @@ class EthTxService(
       stx: SignedTransaction,
       sidecar: Option[BlobSidecar]
   ): Either[JsonRpcError, LocalAdmission] =
-    rpcTxSubmission.submissionRejection(stx) match
-      case Some(message) =>
-        log.debug(s"eth_sendRawTransaction rejected ${stx.hash.toHex}: $message")
-        Left(JsonRpcError.LogicError(message))
-      case None => admitAtHead(stx, sidecar)
+    // spec 023 T066: eth_sendTransaction and personal_sendTransaction come here too
+    if fence.isFenced then Left(refusedWhileFenced("a local transaction submission"))
+    else
+      rpcTxSubmission.submissionRejection(stx) match
+        case Some(message) =>
+          log.debug(s"eth_sendRawTransaction rejected ${stx.hash.toHex}: $message")
+          Left(JsonRpcError.LogicError(message))
+        case None => admitAtHead(stx, sidecar)
 
   private def admitAtHead(stx: SignedTransaction, sidecar: Option[BlobSidecar]): Either[JsonRpcError, LocalAdmission] =
     blockchainReader.getBestBlockHeader match

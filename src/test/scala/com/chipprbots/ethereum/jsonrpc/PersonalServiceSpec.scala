@@ -192,6 +192,21 @@ class PersonalServiceSpec
     res shouldEqual Left(InvalidPassphrase)
     txPool.expectNoMessage()
 
+  it should "answer -32021 while the node is fenced, before the passphrase or the account is looked at" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    // conduit W3: no keyStore expectation, so a passphrase tried would fail the mock
+    nodeFence.raise()
+    personal
+      .sendTransaction(SendTransactionWithPassphraseRequest(tx, "wrong"))
+      .unsafeRunSync() shouldEqual Left(JsonRpcError.IngestFenced)
+    // a locked account would answer AccountLocked: the fence answers first
+    personal.sendTransaction(SendTransactionRequest(tx)).unsafeRunSync() shouldEqual Left(JsonRpcError.IngestFenced)
+    txPool.expectNoMessage()
+    nodeFence.lower()
+    personal.sendTransaction(SendTransactionRequest(tx)).unsafeRunSync() shouldEqual Left(AccountLocked)
+
   it should "send a transaction (given sender address and using an unlocked account)" taggedAs (
     UnitTest,
     RPCTest
@@ -528,6 +543,8 @@ class PersonalServiceSpec
     // and cannot intercept package-private methods.  Use an anonymous subclass override instead.
     val probe2: TestProbe = TestProbe()
     implicit val oracleCfg: BlockchainConfig = Config.blockchains.blockchainConfig
+    // spec 023 S5b-4: the node's fence, down unless a test raises it
+    val nodeFence = new com.chipprbots.ethereum.utils.FenceSignal
     val ethTxService: EthTxService = new EthTxService(
       blockchain,
       stub[BlockchainReader],
@@ -535,7 +552,16 @@ class PersonalServiceSpec
       probe2.ref.toTyped[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command],
       Timeouts.normalTimeout,
       stub[TransactionMappingStorage],
-      system.scheduler
+      system.scheduler,
+      // every argument given, in order: a named one with defaults skipped makes Scala 3 read the setup before this
+      // subclass is initialised (a VerifyError)
+      RpcTxSubmission.Default,
+      None,
+      None,
+      PendingSource.Unavailable,
+      _ => None,
+      None,
+      nodeFence
     ):
       // Return defaultGasPrice (20 gwei) so stx/chainSpecificStx fixture hashes match.
       // tx.toTransaction(nonce) uses 2 * 10^10 as the gas-price fallback.

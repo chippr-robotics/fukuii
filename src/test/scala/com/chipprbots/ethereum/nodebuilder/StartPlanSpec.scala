@@ -167,3 +167,49 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
       p.opensStore shouldBe (role != Role.Sim)
     }
   }
+
+  // spec 023 T065 (S5b-4, B-824): a fenced ingest start
+  "a fenced ingest start" should "raise the fence after the metrics client, and start nothing that imports or binds the Engine API" taggedAs UnitTest in {
+    List(false, true).foreach { last =>
+      val engineAt =
+        if last then List(StartJsonRpcHttpServer, InitialiseEngineApi)
+        else List(InitialiseEngineApi, StartJsonRpcHttpServer)
+      val expected = before(
+        if last then List(StartJsonRpcHttpServer, StartEngineApiServer)
+        else List(StartEngineApiServer, StartJsonRpcHttpServer)
+      )
+        .filterNot(Set[StartStep](ImportChainData, StartSyncController, StartEngineApiServer, StartJsonRpcHttpServer))
+      val fenced = StartPlan.steps(RoleProfile.of(Role.Ingest), last, fenced = true)
+      // the fence right after the metrics client, before any repair, the admin listener, P2P or RPC
+      fenced.indexOf(EnterFence) shouldBe fenced.indexOf(StartMetricsClient) + 1
+      fenced.indexOf(EnterFence) should be < fenced.indexOf(RepairsAtStart)
+      fenced.indexOf(EnterFence) should be < fenced.indexOf(StartAdminServer)
+      // nothing that imports, binds the Engine API, mines or serves stratum
+      fenced should contain noneOf (
+        ImportChainData,
+        StartSyncController,
+        StartEngineApiServer,
+        StartMining,
+        StartStratumJobs
+      )
+      // the Engine API's objects are made where its bind was, and the mining starts are deferred where they were
+      fenced.filter(s => s == InitialiseEngineApi || s == StartJsonRpcHttpServer) shouldBe engineAt
+      fenced.filter(s => s == DeferMining || s == DeferStratumJobs) shouldBe List(DeferMining, DeferStratumJobs)
+      fenced.filterNot(
+        Set[StartStep](EnterFence, InitialiseEngineApi, StartJsonRpcHttpServer, DeferMining, DeferStratumJobs)
+      ) shouldBe expected.filterNot(Set[StartStep](StartMining, StartStratumJobs))
+    }
+  }
+
+  it should "leave an unfenced start, and every other role's, as it was" taggedAs UnitTest in {
+    Role.values.foreach { role =>
+      StartPlan.steps(RoleProfile.of(role), engineApiBindsLast = false, fenced = false) shouldBe plan(role)
+    }
+  }
+
+  "a fence taken while the node starts" should "turn the miner's and stratum's starts into their deferred forms (forge W1)" taggedAs UnitTest in {
+    StdNode.deferredWhileFenced(StartStep.StartMining) shouldBe StartStep.DeferMining
+    StdNode.deferredWhileFenced(StartStep.StartStratumJobs) shouldBe StartStep.DeferStratumJobs
+    // every other step is left as it is
+    StdNode.deferredWhileFenced(StartStep.StartSyncController) shouldBe StartStep.StartSyncController
+  }

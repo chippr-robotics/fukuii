@@ -430,12 +430,13 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
 **Independent Test**: quickstart.md §4; `LifecycleControllerSpec`, `SyncControllerPauseSpec`,
 `AppStateStorageFleetSpec`.
 
-- [ ] T062 [US4] `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: `Keys.FleetFenced =
+- [x] T062 (B-824) [US4] `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: `Keys.FleetFenced =
       "fleet.fenced"`, `isFenced()`, `fencedAt(): Option[Long]`, `setFenced(nowMillis)`, `clearFenced()` as single
       batches; extend `src/test/scala/com/chipprbots/ethereum/db/storage/AppStateStorageFleetSpec.scala`: set →
       `isFenced` true and `fencedAt` equals the value; `clearFenced` → false; the marker survives constructing a second
       `AppStateStorage` over the same `EphemDataSource`. `vault` reviews (one synced batch per write).
-- [ ] T063 [US4] Wire persistence and subsystems into `LifecycleController` from `AdminServerBuilder`
+- [x] T063 (B-824; the order and the subsystems as in contracts/admin-api.md and s5b-fence-impact.md, wired
+      through `admin.FenceSteps` / `nodebuilder.NodeFenceSteps`, not as written here) [US4] Wire persistence and subsystems into `LifecycleController` from `AdminServerBuilder`
       (`nodebuilder/NodeBuilder.scala`): `fence` on `Ingest` runs, in order, (1) state → `Fenced`, (2) `syncController !
       SyncController.WrappedSyncProtocol(SyncProtocol.Pause)` and await the `Paused` reply (ask,
       `asyncConfig.askTimeout`),
@@ -445,7 +446,7 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       with reply, hooks' `onUnfence`. Replace `lazy val maybeEngineApiServer` (NodeBuilder.scala:1024-1030) with
       `def buildEngineApiServer(): Option[EngineApiHttpServer]` plus `val engineApiServerRef:
       AtomicReference[Option[EngineApiHttpServer]]` that `StdNode.start/shutdown` use (`StdNode.scala:256-267,331-337`).
-- [ ] T064 [US4] `src/main/scala/com/chipprbots/ethereum/blockchain/sync/SyncProtocol.scala`: add `final case class
+- [x] T064 (B-827, #2289) [US4] `src/main/scala/com/chipprbots/ethereum/blockchain/sync/SyncProtocol.scala`: add `final case class
       Pause(replyTo: ActorRef[Paused.type])`, `case object Paused`, `final case class Resume(replyTo:
       ActorRef[Resumed.type])`, `case object Resumed` as `SyncProtocolMsg`s; in
       `src/main/scala/com/chipprbots/ethereum/blockchain/sync/SyncController.scala` (and `regular/RegularSync.scala` if
@@ -455,11 +456,12 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       `src/test/scala/com/chipprbots/ethereum/blockchain/sync/SyncControllerPauseSpec.scala` with Pekko TestKit probes:
       Pause replies once the in-flight import completes; no import after Pause; Resume replies and imports again;
       `GetStatus` answers while paused. `eye` validates; no consensus file touched.
-- [ ] T065 [US4] Fenced start-up: in `nodebuilder/StdNode.scala` `BaseNode.start()` compute `fenced =
+- [x] T065 (B-824; mining and stratum are deferred to the first unfence) [US4] Fenced start-up: in `nodebuilder/StdNode.scala` `BaseNode.start()` compute `fenced =
       instanceConfig.role == Role.Ingest && appStateStorage.isFenced()` and pass it to `StartPlan.steps` (T045 already
       removes `StartSyncController` and `StartEngineApiServer`); set `lifecycleController` initial state `Fenced`; log
       WARN `"starting FENCED: no import, no export, Engine API not bound; POST /lifecycle/unfence to resume"`.
-- [ ] T066 [US4] Fenced transaction refusal: in `src/main/scala/com/chipprbots/ethereum/jsonrpc/EthTxService.scala`
+- [x] T066 (B-824; the gate is in `EthTxService` and `admitLocal`, plus `admin_importChain`, the chain-writing
+      `testing_*`/`test_*` methods and `ChainImporter`) [US4] Fenced transaction refusal: in `src/main/scala/com/chipprbots/ethereum/jsonrpc/EthTxService.scala`
       `sendRawTransaction` (line 229) and the `eth_sendTransaction` path, and in
       `src/main/scala/com/chipprbots/ethereum/transactions/TxAdmission.scala` (object at line 95) check an injected
       `isFenced: () => Boolean` before admission and answer `JsonRpcError.IngestFenced`; add cases to
@@ -478,7 +480,7 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       `lifecycleController.drainAndAwait(instanceConfig.Admin.drainTimeout)` (no-op if already `Draining`/`Stopping`),
       then the existing sequence; `POST /lifecycle/stop` calls `shutdown()` on a separate thread and then
       `sys.exit(0)`. Document the relation to `shutdown-timeout` (15 s) in `docs/runbooks/fleet-fencing.md` (T071).
-- [ ] T069 [P] [US4] Extend `src/test/scala/com/chipprbots/ethereum/admin/LifecycleControllerSpec.scala` with the
+- [x] T069 (B-824; fail closed per the contract: a failure leaves `Fenced`, not `Running`) [P] [US4] Extend `src/test/scala/com/chipprbots/ethereum/admin/LifecycleControllerSpec.scala` with the
       wired order: a recording fake for pause/hook/engine-close/marker proves order (1)→(5); a hook failure leaves the
       marker unwritten and the state `Running`; `unfence` clears the marker before rebinding; `drain` timeout returns
       `Timeout` without throwing.
@@ -487,7 +489,7 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       production; restart primary fenced; unfence); record `primary head frozen`, `fenced after restart`, `engine port
       closed/reopened` booleans and `"notes": "record-stream checker pending spec 025"` until 025 SC-003's checker
       exists; write `results/sc004-*.json`.
-- [ ] T071 [P] [US4] Create `docs/runbooks/fleet-fencing.md`: when Orbita fences, the six fence steps, what a fenced
+- [x] T071 (B-824) [P] [US4] Create `docs/runbooks/fleet-fencing.md`: when Orbita fences, the six fence steps, what a fenced
       process does and does not do, restart-while-fenced, unfence, SIGTERM/drain timings vs `shutdown-timeout`, and
       the two-ingest edge case fukuii cannot detect (spec §Edge cases; DC-4). Link from `docs/runbooks/README.md`.
 
