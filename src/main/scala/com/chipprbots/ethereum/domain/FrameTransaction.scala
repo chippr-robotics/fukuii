@@ -301,6 +301,34 @@ trait FrameTransactionRules:
     val msg = f.data.slice(32, 64)
     if msg.forall(_ == 0) then sigHash else msg
 
+  /** A proof frame's claim as the frame loop records it: `(verifier, key, message)`, each a 32-byte word (the verifier
+    * address left-padded), the message resolved by [[claimMessage]].
+    */
+  type Claim = (UInt256, UInt256, UInt256)
+
+  /** The claims of `tx`'s proof frames ("Proof Frames"). A valid transaction proves every one, and proof frames lead,
+    * so the set is fixed before any other frame runs.
+    */
+  def proofClaims(tx: FrameTransaction, sigHash: ByteString): Set[Claim] =
+    tx.frames.collect {
+      case f if f.isProof =>
+        (f.resolvedTarget(tx.sender).toUInt256, UInt256(f.data.take(32)), UInt256(claimMessage(f, sigHash)))
+    }.toSet
+
+  /** Whether `claims` holds a `SECP256K1_VERIFIER` claim keyed by `owner` over the signature hash: what the default
+    * code asks before it approves or sets a delegate ("Default code").
+    */
+  def holdsSecp256k1Claim(claims: Set[Claim], owner: Address, sigHash: ByteString): Boolean =
+    claims.contains((Secp256k1Verifier.toUInt256, owner.toUInt256, UInt256(sigHash)))
+
+  /** "Default code", VERIFY mode: whether the default code of `owner` (the frame's resolved target, which has no code)
+    * calls `APPROVE` with the frame's scope rather than reverting. It reverts on an empty scope, on any frame data, and
+    * without a secp256k1 claim keyed by `owner` over the signature hash. Read by the frame loop and, before any state
+    * changes, by the pool's direct evaluation (EIP-8141 "Direct Evaluation of Protocol-Defined Frames").
+    */
+  def defaultVerifyApproves(f: Frame, owner: Address, sigHash: ByteString, claims: Set[Claim]): Boolean =
+    f.approveScope != Frame.ApproveNone && f.data.isEmpty && holdsSecp256k1Claim(claims, owner, sigHash)
+
   /** A proof frame's verifier input, `key || msg || proof` (EIP-8141 "Behavior", PROOF mode), with `msg` as
     * [[claimMessage]] resolves it.
     */

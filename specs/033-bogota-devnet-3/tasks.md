@@ -17,7 +17,7 @@ IDs and number new tasks after them.
 - [ ] T003 Block-only validation of frame transactions against the fixtures (from 032 T085)
 - [ ] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
   derived receipt status against a reference client (from B-735, raised on 032 slice 8, #2235)
-- [ ] T005 Re-pin frame execution against the EELS commit v0.1.0 is filled from; split into T013–T017 (from B-744,
+- [x] T005 Re-pin frame execution against the EELS commit v0.1.0 is filled from; split into T013–T017 (from B-744,
   raised on 032 slice 8, #2235)
 - [ ] T006 hive: run the EELS consume simulators for hegota against `hive/fukuii`, with any per-EIP parameters hive
   passes (from 032 T092)
@@ -56,10 +56,16 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     Done: `FramePoolAdmission` (unreachable until P3; `FramePoolAdmissionSpec` shows the pool still refuses 0x06), the
     static check in the stateless filter. Left for P3: approval by the default code, one per sender, the payer's
     balance, and `TipAboveFeeCap` skipped for 0x06 (go-ethereum skips it); contract-verifier claims are P5's
-  - [ ] P3 First 0x06 slice: direct-evaluation prefixes only (proof, default-code `self_verify`, expiry), one per
+  - [x] P3 First 0x06 slice: direct-evaluation prefixes only (proof, default-code `self_verify`, expiry), one per
     sender, payer = sender, no blobs, `Σ max_fee ≤ balance`, revalidation and expiry drop at `HeadReset`, (sender,
     nonce) replacement at 10% on both fees, 0x06 in `TxTypeGate.activeTypes`. Tests: pool admit, replace, refuse,
     evict; `eth_sendRawTransaction` returns the tx hash; a built payload includes it. Review: beacon, conduit
+    Done: `FramePoolAdmission.notYetRejection` / `stateRejection`, the frame branch of `validateLocal` and
+    `poolRejection`, `revalidateFrameTxs` at `HeadReset`; local submission and reorg reinjection only, a peer's 0x06
+    refused after the type gate, and 0x06 neither announced, served nor fetched (P4). Tests:
+    `FramePoolDirectEvaluationSpec`, `EngineApiFramePoolBuildSpec` (two hegota fixtures built through the pool to the
+    reference hash; the corpus with `EEST_FIXTURES`). No fixture has a mempool-shaped expiry frame (they put it after
+    `self_verify`), so expiry is covered by synthetic tests only
   - [ ] P4 Gossip of blob-less 0x06 under T009: announce and serve, no re-propagation after eviction, per-peer debt
     for refusals after evaluation. Tests: peer specs; the devnet relays both ways with geth. Review: herald
   - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
@@ -76,18 +82,21 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     beacon
 - [x] T021 Pool, other transaction types: reject an ECDSA-authenticated transaction whose sender is ECDSA-disabled,
   and evict pending ones at a new head (EIP-7851 "Validation")
-  Open: the rest of EIP-3607 in the pool (contract-code senders, as go-ethereum's hegota-devnet-0 pool refuses them
-  on every fork) changes ETC and mainnet, and is the owner's and forge's call. The eviction at a new head reads every
-  pooled sender; narrowing it to the accounts whose code the block changed (by its access list, as reth does) is a
-  follow-up.
+  The rest of EIP-3607 in the pool (contract-code senders, as go-ethereum's hegota-devnet-0 pool refuses them on
+  every fork) is done on every chain (B-859; forge's review, 2026-12-12, after the owner asked for EIP-3607 on every
+  chain). Open: the eviction at a new head reads every pooled sender; narrowing it to the accounts whose code the
+  block changed (by its access list, as reth does) is a follow-up.
 - [ ] T008 Proposer: `ProposerTxSelection.payable` / `effectiveTip` count a frame transaction's blob fee; wired with
   T007 (from B-746, raised on 032 slice 8, #2235)
+  Selection side done with T007 P3: `payable` asks the fee budget (`max_fee >= required_max_fee`, blob fee included)
+  and `effectiveTip` reads the blob base fee. Open until P8 admits a blob-carrying frame tx and a build with one is
+  tested.
 - [ ] T009 devp2p: type-0x06 gossip and frame receipts over the devnet's eth version, with geth and Nethermind (herald)
   (from 032 T093)
   Gaps (research.md, "Pool and wire for type 0x06"):
   - [ ] A hegota-devnet-0 chain config, fork id and bootnodes; waits for the published genesis
-  - [ ] Fetch no announced type-6 hash while the pool refuses type 0x06 (`requestUnknownAnnouncedHashes`). Test: no
-    `GetPooledTransactions` for it until the pool admits
+  - [x] Fetch no announced type-6 hash while the pool refuses type 0x06 (`requestUnknownAnnouncedHashes`). Test: no
+    `GetPooledTransactions` for it until the pool admits (done with T007 P3: no type-6 hash is fetched until P4)
   - [ ] Type-6 sidecar checks with `dropsPeer` (B-754), or refuse blob frame txs in the pool. Test: flip
     `FrameTxBlobSidecarSpec` at 214; wrong counts, 7 blobs and a bad KZG proof each drop the peer
   - [x] `FrameTransaction.staticViolation` on the peer path before any sender-state read (with T007 P2: the

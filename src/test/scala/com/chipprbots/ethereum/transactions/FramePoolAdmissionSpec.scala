@@ -283,7 +283,13 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "admit a fixture-valid self-relay transaction, its claims holding" taggedAs UnitTest in {
-    val selfRelay = labelled("claims-hold").map(_.tx.get).find(t => FramePoolAdmission.classify(t).exists(_.selfRelay))
+    // one whose proof frames all go to a protocol verifier: slice P3 refuses a contract verifier (P5)
+    val selfRelay = labelled("claims-hold")
+      .map(_.tx.get)
+      .find(t =>
+        FramePoolAdmission.classify(t).exists(p => p.selfRelay && p.deployFrame.isEmpty) &&
+          t.frames.filter(_.isProof).forall(f => FrameTransaction.ProtocolVerifiers(f.resolvedTarget(t.sender)))
+      )
     selfRelay.map(FramePoolAdmission.admission(_, at).map(_.payer)) shouldBe Some(Right(selfRelay.get.sender))
   }
 
@@ -293,17 +299,10 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     TxAdmission.tipCap(tx) shouldBe 3
   }
 
-  // --- still refused (slice P3 opens the gate) --------------------------------------------------------------------
+  // --- the type gate (slice P3 opened it; FramePoolDirectEvaluationSpec covers the pool) -------------------------
 
-  "the pool" should "still refuse type 0x06 at a Bogotá head, local and peer alike" taggedAs UnitTest in {
+  "the pool" should "take type 0x06 at a Bogotá head: no type refusal for a frame tx P2's rules admit" taggedAs UnitTest in {
     val tx = labelled("claims-hold").map(_.tx.get).find(t => FramePoolAdmission.admission(t, at).isRight).get
-    val stx = SignedTransaction(tx)
-    // the peer path's gate (PendingTransactionsManager.validateAgainstState calls typeRejection)
-    TxAdmission.typeRejection(tx, head) shouldBe
-      Some(Rejection.TypeNotSupported(6, "EIP-8141 frame-transaction mempool (T088)"))
-    // local submission (eth_sendRawTransaction)
-    val rich = Account(balance = UInt256(BigInt(10).pow(24)))
-    TxAdmission.validateLocal(stx, None, head, _ => Some(rich), _ => None) shouldBe
-      Left(Rejection.TypeNotSupported(6, "EIP-8141 frame-transaction mempool (T088)"))
-    TxTypeGate.activeTypes(ForkPoint.admission(head)) should not contain FrameTransaction.Type
+    TxAdmission.typeRejection(tx, head) shouldBe None
+    TxTypeGate.activeTypes(ForkPoint.admission(head)) should contain(FrameTransaction.Type)
   }

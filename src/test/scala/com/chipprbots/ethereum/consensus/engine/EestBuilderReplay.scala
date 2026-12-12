@@ -20,6 +20,8 @@ import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.EestBlockchainReplay
 import com.chipprbots.ethereum.ledger.VMImpl
+import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
+import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** Rebuilds the blocks of one execution-specs `blockchain_test` fixture with the proposer's builder,
@@ -58,13 +60,17 @@ object EestBuilderReplay:
       .collect { case (name, (b, f)) if b != f => s"$name: built $b, execution-specs $f" }
       .mkString("; ")
 
-  /** @param onPositions
-    *   on the unified state layout (spec 018 Track C, C3c): the genesis is committed there by the node's loader, each
-    *   block is built on a view of its parent's state, and a block that comes out with the fixture's hash is then
-    *   IMPORTED, which executes it again and commits it with its state. On the hash store the block is saved as it was
-    *   built, the build having written its state.
-    */
-  def rebuild(t: JValue, onPositions: Boolean = false): Outcome =
+  /** A chain on the fixture's genesis, with the proposer's service over it. */
+  final private case class Chain(
+      env: EphemBlockchainTestSetup,
+      config: BlockchainConfig,
+      blockExecution: BlockExecution,
+      service: EngineApiService,
+      commit: BuiltBlock => Either[String, Unit]
+  )
+
+  /** The fixture's genesis loaded on a fresh node, or why it could not be. */
+  private def setUp(t: JValue, onPositions: Boolean): Either[Seq[String], Chain] =
     val env: EphemBlockchainTestSetup =
       if onPositions then
         new EestBlockchainReplay.EnvOver(com.chipprbots.ethereum.db.dataSource.EphemDataSource(), guard = true)
@@ -74,7 +80,7 @@ object EestBuilderReplay:
     EestBlockchainReplay
       .configFor(env.blockchainConfig, str(t \ "network"), chainId)
       .flatMap(EestBlockchainReplay.withFixtureBlobSchedule(_, t)) match
-      case Left(unmodelled) => Outcome(0, Seq(unmodelled))
+      case Left(unmodelled) => Left(Seq(unmodelled))
       case Right(config) =>
         given BlockchainConfig = config
 
@@ -122,10 +128,10 @@ object EestBuilderReplay:
             else
               blockchainWriter.save(genesis, Nil, ChainWeight.zero.increase(gh), saveAsBestBlock = true)
               Right(())
-        if genesisLoaded.isLeft then Outcome(0, genesisLoaded.left.toSeq)
+        if genesisLoaded.isLeft then Left(genesisLoaded.left.toSeq)
         // on the unified layout the genesis is the block whose state is held, before anything is built on it
         else if onPositions && EestBlockchainReplay.notOnPositions(env).nonEmpty then
-          Outcome(0, EestBlockchainReplay.notOnPositions(env).map(fault => s"genesis: $fault"))
+          Left(EestBlockchainReplay.notOnPositions(env).map(fault => s"genesis: $fault"))
         else
           val blockExecution = new BlockExecution(
             blockchain,
@@ -163,27 +169,40 @@ object EestBuilderReplay:
               service.writeBuiltCode(built)
               blockchainWriter.save(built.block, built.receipts, weight.increase(header), saveAsBestBlock = true)
               Right(())
+          Right(Chain(env, config, blockExecution, service, commit))
 
-          val JArray(blocks) = t \ "blocks": @unchecked
-          val outcomes: Seq[Either[String, Unit]] = blocks.zipWithIndex.flatMap { case (b, i) =>
-            if (b \ "expectException").toOption.isDefined then None
-            else
-              Some(
-                Try(hx(str(b \ "rlp")).toBlock).toEither.left
-                  .map(e => s"block[$i]: the fixture's RLP does not decode: $e")
-                  .flatMap(block => rebuildOne(service, blockchainReader, commit, i, block))
-              )
-          }
-          val head = blockchainReader.getBestBlock.map(b => "0x" + Hex.toHexString(b.header.hash.value.toArray))
-          val expectedHead = str(t \ "lastblockhash")
-          Outcome(
-            outcomes.count(_.isRight),
-            outcomes.collect { case Left(divergence) =>
-              divergence
-            } ++
-              (if head.contains(expectedHead) then Nil else Seq(s"head $head != $expectedHead")) ++
-              (if onPositions then EestBlockchainReplay.notOnPositions(env) else Nil)
-          )
+  /** @param onPositions
+    *   on the unified state layout (spec 018 Track C, C3c): the genesis is committed there by the node's loader, each
+    *   block is built on a view of its parent's state, and a block that comes out with the fixture's hash is then
+    *   IMPORTED, which executes it again and commits it with its state. On the hash store the block is saved as it was
+    *   built, the build having written its state.
+    */
+  def rebuild(t: JValue, onPositions: Boolean = false, throughPool: Boolean = false): Outcome =
+    setUp(t, onPositions) match
+      case Left(why) => Outcome(0, why)
+      case Right(Chain(env, config, _, service, commit)) =>
+        given BlockchainConfig = config
+        val blockchainReader = env.blockchainReader
+        val JArray(blocks) = t \ "blocks": @unchecked
+        val outcomes: Seq[Either[String, Unit]] = blocks.zipWithIndex.flatMap { case (b, i) =>
+          if (b \ "expectException").toOption.isDefined then None
+          else
+            Some(
+              Try(hx(str(b \ "rlp")).toBlock).toEither.left
+                .map(e => s"block[$i]: the fixture's RLP does not decode: $e")
+                .flatMap(block => rebuildOne(service, blockchainReader, commit, i, block, throughPool))
+            )
+        }
+        val head = blockchainReader.getBestBlock.map(b => "0x" + Hex.toHexString(b.header.hash.value.toArray))
+        val expectedHead = str(t \ "lastblockhash")
+        Outcome(
+          outcomes.count(_.isRight),
+          outcomes.collect { case Left(divergence) =>
+            divergence
+          } ++
+            (if head.contains(expectedHead) then Nil else Seq(s"head $head != $expectedHead")) ++
+            (if onPositions then EestBlockchainReplay.notOnPositions(env) else Nil)
+        )
 
   /** Builds block `i` on its parent from the fixture block's inputs; on a match the built block becomes the head. */
   private def rebuildOne(
@@ -191,29 +210,152 @@ object EestBuilderReplay:
       blockchainReader: BlockchainReader,
       commit: BuiltBlock => Either[String, Unit],
       i: Int,
-      fixture: Block
-  ): Either[String, Unit] =
+      fixture: Block,
+      throughPool: Boolean
+  )(using BlockchainConfig): Either[String, Unit] =
     val h = fixture.header
     blockchainReader.getBlockByHash(h.parentHash).toRight(s"block[$i]: parent ${h.parentHash} was not built").flatMap {
       parent =>
-        val attrs = PayloadAttributes(
-          timestamp = h.unixTimestamp.toLong,
-          prevRandao = h.mixHash.value,
-          suggestedFeeRecipient = Address(h.beneficiary),
-          withdrawals = fixture.body.withdrawals,
-          parentBeaconBlockRoot = h.parentBeaconBlockRoot.map(_.value),
-          slotNumber = h.slotNumber
-        )
-        service
-          .buildBlockOnParent(parent, attrs, fixture.body.transactionList, h.extraData, h.gasLimit, strict = true)
-          .left
-          .map(err => s"block[$i]: the builder failed: $err")
-          .flatMap { built =>
-            val header = built.block.header
-            if header.hash != h.hash then
-              Left(s"block[$i]: built ${header.hashAsHexString} != ${h.hashAsHexString}: ${differingFields(header, h)}")
-            else if header.blockAccessListHash != built.blockAccessList.map(_.hash) then
-              Left(s"block[$i]: the access list the builder keeps does not hash to its header's blockAccessListHash")
-            else commit(built).left.map(refused => s"block[$i]: $refused")
-          }
+        // `throughPool` (spec 033 T007 P3): the block's transactions reach the builder as a proposer's do, admitted by
+        // the pool's local rules at the parent (TxAdmission.validateLocal, eth_sendRawTransaction's path) and chosen by
+        // the pool selection (selectFromPool), not handed over.
+        val txs: Either[String, Seq[SignedTransaction]] =
+          if !throughPool then Right(fixture.body.transactionList)
+          else
+            fixture.body.transactionList.zipWithIndex
+              .foldLeft[Either[String, Vector[PendingTransaction]]](Right(Vector.empty)) { case (acc, (stx, j)) =>
+                acc.flatMap { pooled =>
+                  admit(blockchainReader, parent.header, stx, j).left
+                    .map(why => s"block[$i]: the pool refuses tx $j: $why")
+                    .map(pooled :+ _)
+                }
+              }
+              .map(pooled => selectAt(service, parent.header, fixture, pooled))
+        txs.flatMap { selected =>
+          service
+            .buildBlockOnParent(parent, attributesOf(fixture), selected, h.extraData, h.gasLimit, strict = true)
+            .left
+            .map(err => s"block[$i]: the builder failed: $err")
+            .flatMap { built =>
+              val header = built.block.header
+              if header.hash != h.hash then
+                Left(
+                  s"block[$i]: built ${header.hashAsHexString} != ${h.hashAsHexString}: ${differingFields(header, h)}"
+                )
+              else if header.blockAccessListHash != built.blockAccessList.map(_.hash) then
+                Left(s"block[$i]: the access list the builder keeps does not hash to its header's blockAccessListHash")
+              else commit(built).left.map(refused => s"block[$i]: $refused")
+            }
+        }
     }
+
+  /** The pool's local admission of `stx` at `parent` (TxAdmission.validateLocal, eth_sendRawTransaction's path), or the
+    * refusal's text. The tip floor is the operator's (txpool.pricelimit), not a rule of the fork; fixtures fill tips of
+    * 0.
+    */
+  private def admit(
+      blockchainReader: BlockchainReader,
+      parent: BlockHeader,
+      stx: SignedTransaction,
+      arrival: Long
+  )(using config: BlockchainConfig): Either[String, PendingTransaction] =
+    TxAdmission
+      .validateLocal(stx, None, parent, blockchainReader.accountAt(parent, _), _ => None)(using config.copy(minTip = 0))
+      .left
+      .map(_.message)
+      .map((sender, _) => PendingTransaction(SignedTransactionWithSender(stx, sender), arrival))
+
+  /** The proposer's pool selection (`selectFromPool`) for `fixture`'s block on `parent`. */
+  private def selectAt(
+      service: EngineApiService,
+      parent: BlockHeader,
+      fixture: Block,
+      pooled: Seq[PendingTransaction]
+  ): Seq[SignedTransaction] =
+    service
+      .selectFromPool(
+        PendingTransactionsResponse(pooled),
+        parent,
+        fixture.header.unixTimestamp,
+        fixture.body.withdrawals
+      )
+      ._1
+
+  /** The payload attributes a CL hands the proposer of `fixture`'s block, read off it. */
+  private def attributesOf(fixture: Block): PayloadAttributes =
+    val h = fixture.header
+    PayloadAttributes(
+      timestamp = h.unixTimestamp.toLong,
+      prevRandao = h.mixHash.value,
+      suggestedFeeRecipient = Address(h.beneficiary),
+      withdrawals = fixture.body.withdrawals,
+      parentBeaconBlockRoot = h.parentBeaconBlockRoot.map(_.value),
+      slotNumber = h.slotNumber
+    )
+
+  /** What the pool and the lenient build made of the one transaction of a block execution-specs rejects. */
+  enum InvalidTxOutcome:
+    /** The pool's local admission refused it (`reason`, the refusal's text). */
+    case Refused(reason: String)
+
+    /** Admitted; the proposer's selection left it out, and the payload built without it imports. */
+    case NotSelected
+
+    /** Admitted and selected; the lenient build left it out, and the payload built without it imports. */
+    case LeftOutByBuild
+
+    /** Anything else: the transaction in the payload, a payload that does not import, a fixture that cannot be set up.
+      */
+    case Wrong(why: String)
+
+  /** A single-block fixture whose block execution-specs rejects (`expectException`) and carries one transaction: that
+    * transaction goes to the pool at the genesis, and, if the pool admits it, through the proposer's selection and the
+    * LENIENT build engine_forkchoiceUpdated runs (`buildBlockOnParent(strict = false)`) with the fixture block's
+    * attributes and gas limit. An admitted transaction must stay out of the payload, and the payload must import on the
+    * node that built it (`executeAndValidateBlocks`, as the replays import).
+    */
+  def throughPoolAndLenientBuild(t: JValue): InvalidTxOutcome =
+    import InvalidTxOutcome.*
+    setUp(t, onPositions = false) match
+      case Left(why) => Wrong(s"set-up: ${why.mkString("; ")}")
+      case Right(Chain(env, config, blockExecution, service, _)) =>
+        given BlockchainConfig = config
+        val blockchainReader = env.blockchainReader
+        t \ "blocks" match
+          case JArray(List(b)) =>
+            Try(hx(str(b \ "rlp")).toBlock).toEither.left.map(e => s"undecodable: $e") match
+              case Left(why) => Wrong(why)
+              case Right(fixture) =>
+                fixture.body.transactionList match
+                  case Seq(stx) =>
+                    blockchainReader.getBlockByHash(fixture.header.parentHash) match
+                      case None => Wrong(s"parent ${fixture.header.parentHash} is not the genesis")
+                      case Some(parent) =>
+                        admit(blockchainReader, parent.header, stx, 0L) match
+                          case Left(why) => Refused(why)
+                          case Right(pooled) =>
+                            val selected = selectAt(service, parent.header, fixture, Seq(pooled))
+                            service.buildBlockOnParent(
+                              parent,
+                              attributesOf(fixture),
+                              selected,
+                              fixture.header.extraData,
+                              fixture.header.gasLimit,
+                              strict = false
+                            ) match
+                              case Left(why) => Wrong(s"the lenient build answered Left: $why")
+                              case Right(built) if built.block.body.transactionList.exists(_.hash == stx.hash) =>
+                                Wrong(s"the payload carries the transaction ${stx.hash.toHex}")
+                              case Right(built) =>
+                                val weight =
+                                  blockchainReader.getChainWeightByHash(parent.header.hash).getOrElse(ChainWeight.zero)
+                                blockExecution.executeAndValidateBlocks(
+                                  List(built.block),
+                                  weight,
+                                  adoptEachBlock = true
+                                ) match
+                                  case (List(_), None)  => if selected.isEmpty then NotSelected else LeftOutByBuild
+                                  case (_, Some(error)) => Wrong(s"the payload does not import: ${error.describe}")
+                                  case (other, None)    => Wrong(s"import took ${other.size} blocks of one")
+                  case other => Wrong(s"${other.size} transactions, not one")
+          case _ => Wrong("not a single-block fixture")

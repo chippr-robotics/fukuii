@@ -4,6 +4,7 @@ import scala.collection.mutable
 
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.Transaction
 
@@ -32,21 +33,33 @@ object ProposerTxSelection:
   /** The effective miner tip per gas for a block with `baseFee`: `min(maxPriorityFeePerGas, maxFeePerGas - baseFee)`
     * for EIP-1559-style transactions, `gasPrice - baseFee` for legacy and access-list ones. Negative means the
     * transaction cannot pay the base fee (go-ethereum `ErrGasFeeCapTooLow`).
+    *
+    * A frame transaction (EIP-8141) tips `max_priority_fee // max_gas`, whose `max_priority_fee` is capped by `max_fee
+    * \- required_max_fee` and so reads the blob base fee when it carries blobs; `blobBaseFee` is that fee (0 when the
+    * caller has none), ignored by every other type. Its tip is never negative, so it says nothing about whether the
+    * transaction can pay: [[payable]] asks the fee budget instead.
     */
-  def effectiveTip(tx: Transaction, baseFee: BigInt): BigInt =
-    Transaction.effectiveGasPrice(tx, Some(baseFee)) - baseFee
+  def effectiveTip(tx: Transaction, baseFee: BigInt, blobBaseFee: BigInt = BigInt(0)): BigInt =
+    Transaction.effectiveGasPrice(tx, Some(baseFee), blobBaseFee) - baseFee
 
   /** Blobs carried: a blob transaction's, or (EIP-8141) a frame transaction's. */
   def blobCount(tx: Transaction): Int = Transaction.blobVersionedHashes(tx).size
 
   /** Can the child block pay for this transaction at all? Base fee for everyone; the blob base fee for blob
     * transactions, which are not payable at all before Cancun (`blobBaseFee = None`).
+    *
+    * A frame transaction (EIP-8141 "Fee budget") is payable when `max_fee >= required_max_fee` at the child's base
+    * fees: the check import applies (`StdSignedTransactionValidator.validateFrameTransaction`, "EIP-8141: max_fee … <
+    * required_max_fee"), so one that fails it would only fail the build. Its [[effectiveTip]] is never negative and
+    * cannot answer this. Type 0x06 exists only from Bogotá, after Cancun, so a missing blob base fee reads as 0.
     */
   def payable(tx: Transaction, baseFee: BigInt, blobBaseFee: Option[BigInt]): Boolean =
-    effectiveTip(tx, baseFee) >= 0 && (tx match
-      case b: BlobTransaction => blobBaseFee.exists(fee => b.maxFeePerBlobGas >= fee)
-      case _                  => true
-    )
+    tx match
+      case ft: FrameTransaction =>
+        ft.maxFee >= FrameTransaction.requiredMaxFee(ft, baseFee, blobBaseFee.getOrElse(BigInt(0)))
+      case b: BlobTransaction =>
+        effectiveTip(tx, baseFee) >= 0 && blobBaseFee.exists(fee => b.maxFeePerBlobGas >= fee)
+      case _ => effectiveTip(tx, baseFee) >= 0
 
   /** go-ethereum's `maxBlockSizeBufferZone` (miner/worker.go, quoted from memory: 1,000,000 bytes): how far below
     * EIP-7934's MAX_RLP_BLOCK_SIZE the proposer stops adding transactions. It covers what the running size does not
@@ -114,7 +127,7 @@ object ProposerTxSelection:
 
     // A sender's next transaction, as a heap entry. Only one entry per sender is ever in the heap.
     case class Head(candidate: Candidate, index: Int):
-      val tip: BigInt = effectiveTip(candidate.stx.tx, baseFee)
+      val tip: BigInt = effectiveTip(candidate.stx.tx, baseFee, blobBaseFee.getOrElse(BigInt(0)))
       val isBlob: Boolean = blobCount(candidate.stx.tx) > 0
 
     // PriorityQueue dequeues the GREATEST element, so "greater" means "goes first".

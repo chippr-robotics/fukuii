@@ -80,13 +80,8 @@ private[ledger] object FrameTxExecutor:
     val frames = tx.frames
     BlockAccessRecorder.account(accessRecorder, sender)
 
-    def word(b: ByteString): UInt256 = UInt256(b)
-    def padded(a: Address): UInt256 = a.toUInt256
     // A valid transaction proves every claim, and proof frames lead, so the claim set is fixed before any other frame.
-    val claims: Set[(UInt256, UInt256, UInt256)] = frames.collect {
-      case f if f.isProof =>
-        (padded(f.resolvedTarget(sender)), word(f.data.take(32)), word(FrameTransaction.claimMessage(f, sigHash)))
-    }.toSet
+    val claims: Set[FrameTransaction.Claim] = FrameTransaction.proofClaims(tx, sigHash)
     def accessCost(warm: Set[Address], a: Address): BigInt =
       if warm.contains(a) then fees.G_warm_storage_read else fees.G_cold_account_access
     def inBatch(i: Int): Boolean = frames(i).isAtomicBatch || (i > 0 && frames(i - 1).isAtomicBatch)
@@ -268,8 +263,7 @@ private[ledger] object FrameTxExecutor:
         reverted: BigInt => (Journaled, FrameReceipt, Boolean)
     ): (Journaled, FrameReceipt, Boolean) =
       val scope = f.flags & Frame.ApproveScopeMask
-      val claimed = claims.contains((padded(FrameTransaction.Secp256k1Verifier), padded(target), word(sigHash)))
-      if scope == Frame.ApproveNone || f.data.nonEmpty || !claimed then reverted(entry)
+      if !FrameTransaction.defaultVerifyApproves(f, target, sigHash, claims) then reverted(entry)
       else
         FrameApproval.approve(s.world, env(i, s.receipts, false), s.journal, target, UInt256(scope), stateLeft) match
           case FrameApproval.Outcome.Approved(world, journal, left) =>
@@ -298,7 +292,7 @@ private[ledger] object FrameTxExecutor:
     ): (Journaled, FrameReceipt, Boolean) =
       val data = f.data
       lazy val delegate = Address(data.drop(4))
-      val claimed = claims.contains((padded(FrameTransaction.Secp256k1Verifier), padded(sender), word(sigHash)))
+      val claimed = FrameTransaction.holdsSecp256k1Claim(claims, sender, sigHash)
       if data.length != FrameTransaction.SetDelegateDataLength || delegate == Address(0) || !claimed then
         reverted(entry)
       else
