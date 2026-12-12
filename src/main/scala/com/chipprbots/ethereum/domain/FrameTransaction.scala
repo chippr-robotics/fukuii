@@ -294,6 +294,19 @@ trait FrameTransactionRules:
     }
     Type +: rlp.encode(payloadWith(tx, elided))
 
+  /** `resolve_claim`'s message for a proof frame: `data[32:64]`, or `sig_hash` when those 32 bytes are zero (EIP-8141
+    * "Proof Frames"). The frame loop's claim set and a proof frame's verifier input both read it.
+    */
+  def claimMessage(f: Frame, sigHash: ByteString): ByteString =
+    val msg = f.data.slice(32, 64)
+    if msg.forall(_ == 0) then sigHash else msg
+
+  /** A proof frame's verifier input, `key || msg || proof` (EIP-8141 "Behavior", PROOF mode), with `msg` as
+    * [[claimMessage]] resolves it.
+    */
+  def proofInput(f: Frame, sigHash: ByteString): ByteString =
+    f.data.take(32) ++ claimMessage(f, sigHash) ++ f.data.drop(64)
+
   /** One 32-byte digest per proof frame, in frame order. */
   def proofDigests(tx: FrameTransaction): Vector[ByteString] =
     tx.frames.filter(_.isProof).map(f => ByteString(kec256(f.data.drop(64).toArray)))
