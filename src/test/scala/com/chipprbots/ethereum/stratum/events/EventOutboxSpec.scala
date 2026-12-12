@@ -644,6 +644,8 @@ class EventOutboxSpec extends AnyFlatSpec with Matchers:
     fatal.set(true)
     Await.result(outbox.appendDurable(found(2)), 10.seconds) shouldBe Left(OutboxError.Closed)
     outbox.healthy shouldBe false
+    // B-837: app_stratum_events_writer_up reads 0 (a stop is final, so no other suite's outbox lifts it)
+    com.chipprbots.ethereum.stratum.StratumMetrics.eventsWriterUpNow shouldBe 0L
     outbox.isClosed shouldBe true
     outbox.append(opened(1)) shouldBe Left(OutboxError.Closed)
     Await.result(outbox.appendDurable(found(3)), 1.second) shouldBe Left(OutboxError.Closed)

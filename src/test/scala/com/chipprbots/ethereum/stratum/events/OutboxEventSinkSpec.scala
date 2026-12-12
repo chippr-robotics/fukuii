@@ -28,7 +28,7 @@ class OutboxEventSinkSpec extends AnyFlatSpec with Matchers:
   private val miner = Address("0x00000000000000000000000000000000000c0ffe")
   private val login = Login(miner, "rig1")
 
-  private class Fixture(includeRemoteAddr: Boolean = false):
+  private class Fixture(includeRemoteAddr: Boolean = false, shares: Boolean = true):
     val store: EphemDataSource = EphemDataSource()
     val outbox: EventOutbox =
       EventOutbox
@@ -45,7 +45,7 @@ class OutboxEventSinkSpec extends AnyFlatSpec with Matchers:
       ,
       128
     )
-    val sink = new OutboxEventSink(outbox, tracker, includeRemoteAddr)
+    val sink = new OutboxEventSink(outbox, tracker, includeRemoteAddr, shares)
     def bodies: Vector[PoolEventBody] =
       outbox.close()
       val reopened =
@@ -105,4 +105,17 @@ class OutboxEventSinkSpec extends AnyFlatSpec with Matchers:
     )
     bodies(1) shouldBe
       PoolEventBody.BlockStatus(SealedHeader.hash.value, SealedHeader.number.value, BlockState.Canonical, 1L, None)
+  }
+
+  "With share events off (B-845)" should "write no share or session event, and still write and follow a found block" taggedAs UnitTest in {
+    val f = new Fixture(shares = false)
+    val j = job(miner)
+    f.sink.opened("a", Dialect.EthProxy, login, v4)
+    f.sink.judged("a", login, SubmitOutcome.Share, Some(j), BigInt(4000))
+    f.sink.judged("a", login, SubmitOutcome.Stale, None, BigInt(0))
+    f.sink.found("a", login, j, SealedHeader)
+    f.sink.closed("a", CloseReason.Client)
+    f.outbox.pump()
+    f.tracker.following shouldBe 1
+    f.bodies.map(_.getClass.getSimpleName) shouldBe Vector("BlockFound")
   }

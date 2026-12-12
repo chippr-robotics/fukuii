@@ -24,11 +24,15 @@ import com.chipprbots.ethereum.stratum.protocol.EthProxyCodec.Login
   *
   * @param includeRemoteAddr
   *   `session.opened` carries the miner's `IP:port` (`stratum.events.include-remote-addr`, FR-027)
+  * @param shares
+  *   the `share.*` and `session.*` events are written (`stratum.events.shares`, B-845); off, only `block.*` events are,
+  *   so the found-block tracker keeps working without a store that grows by every share
   */
 final class OutboxEventSink(
     outbox: EventOutbox,
     tracker: FoundBlockTracker,
     includeRemoteAddr: Boolean,
+    shares: Boolean = true,
     clock: OutboxClock = OutboxClock.System
 ) extends EventSink:
   import PoolEventBody.*
@@ -36,13 +40,25 @@ final class OutboxEventSink(
   private val log = LoggerFactory.getLogger(classOf[OutboxEventSink])
 
   def opened(sessionId: String, dialect: Dialect, login: Login, remote: InetSocketAddress): Unit =
-    val address = Option.when(includeRemoteAddr)(OutboxEventSink.render(remote))
-    outbox.append(SessionOpened(sessionId, dialect.label, login.address, login.worker, SessionMode.Solo, address)): Unit
+    if shares then
+      val address = Option.when(includeRemoteAddr)(OutboxEventSink.render(remote))
+      outbox.append(
+        SessionOpened(sessionId, dialect.label, login.address, login.worker, SessionMode.Solo, address)
+      ): Unit
 
   def closed(sessionId: String, reason: CloseReason): Unit =
-    outbox.append(SessionClosed(sessionId, reason)): Unit
+    if shares then outbox.append(SessionClosed(sessionId, reason)): Unit
 
   def judged(sessionId: String, login: Login, outcome: SubmitOutcome, job: Option[Job], difficulty: BigInt): Unit =
+    if shares then judgedEvent(sessionId, login, outcome, job, difficulty)
+
+  private def judgedEvent(
+      sessionId: String,
+      login: Login,
+      outcome: SubmitOutcome,
+      job: Option[Job],
+      difficulty: BigInt
+  ): Unit =
     val body = RejectReason.of(outcome) match
       case None =>
         job.map(j =>

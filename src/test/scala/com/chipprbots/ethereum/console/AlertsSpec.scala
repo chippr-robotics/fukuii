@@ -266,6 +266,12 @@ class AlertsSpec extends AnyFlatSpec with Matchers:
     texts(s) shouldBe Seq("3 found blocks orphaned, the last 102, 1m 0s ago")
   }
 
+  "A dead stratum event writer" should "raise an error alert, and an open outbox none" taggedAs (UnitTest) in {
+    texts(stratum(_.copy(outbox = Some(StratumOutboxRow("failed"))))) shouldBe
+      Seq("stratum events: writer down, restart the node")
+    texts(stratum(_.copy(outbox = Some(StratumOutboxRow("open"))))) shouldBe empty
+  }
+
   "A stratum gap read or a lagging subscriber" should "warn over ten minutes" taggedAs (UnitTest) in {
     val points = Vector(
       StratumPoint(t0.minusSeconds(600), Map.empty, 0.0, 0L, 0L),

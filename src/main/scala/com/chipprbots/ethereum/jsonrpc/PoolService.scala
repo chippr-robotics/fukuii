@@ -54,15 +54,20 @@ class PoolService(pool: Option[StratumPool]):
 
   def workers(req: PoolWorkersRequest): ServiceResponse[PoolWorkersResponse] = withPool { p =>
     val all = req.login.fold(p.stats.snapshot)(p.stats.of)
-    Right(PoolWorkersResponse(all.slice(req.offset, req.offset + req.limit)))
+    Right(PoolWorkersResponse(all.drop(req.offset).take(req.limit)))
   }
 
   def foundBlocks(req: PoolFoundBlocksRequest): ServiceResponse[PoolFoundBlocksResponse] = withPool { p =>
-    Right(PoolFoundBlocksResponse(p.tracker.fold(Seq.empty[FoundBlock])(_.snapshot(req.fromHeight, req.limit))))
+    // no tracker is no list, not an empty one: answered as the events methods are (events-disabled, starting, stopping)
+    p.tracker match
+      case Some(t) => Right(PoolFoundBlocksResponse(t.snapshot(req.fromHeight, req.limit)))
+      case None    => Left(outboxOf(p).left.getOrElse(EventsStarting))
   }
 
-  def bans(@unused req: PoolBansRequest): ServiceResponse[PoolBansResponse] =
-    withPool(p => Right(PoolBansResponse(p.abuse.bans)))
+  // the policy's table is copied and sorted (soonest to end first) by `bans`; the page is cut from that, so the one
+  // lock hold is the copy's
+  def bans(req: PoolBansRequest): ServiceResponse[PoolBansResponse] =
+    withPool(p => Right(PoolBansResponse(p.abuse.bans.drop(req.offset).take(req.limit))))
 
   def events(req: PoolEventsRequest): ServiceResponse[PoolEventsResponse] = withPool { p =>
     outboxOf(p).flatMap(o => o.read(req.fromSeq, req.limit).left.map(errorOf(_, o.healthy)).map(PoolEventsResponse(_)))
@@ -150,7 +155,7 @@ object PoolService:
 
   private val log = org.slf4j.LoggerFactory.getLogger(classOf[PoolService])
 
-  /** `pool_workers`' default and largest page. */
+  /** The default and largest page of `pool_workers` and `pool_bans`. */
   val DefaultLimit: Int = 100
   val MaxLimit: Int = 1000
 
@@ -180,7 +185,7 @@ object PoolService:
   case class PoolFoundBlocksRequest(fromHeight: Option[BigInt] = None, limit: Int = DefaultLimit)
   case class PoolFoundBlocksResponse(blocks: Seq[FoundBlock])
 
-  case class PoolBansRequest()
+  case class PoolBansRequest(limit: Int = DefaultLimit, offset: Int = 0)
   case class PoolBansResponse(bans: Seq[BanEntry])
 
   case class PoolEventsRequest(fromSeq: Long, limit: Int)

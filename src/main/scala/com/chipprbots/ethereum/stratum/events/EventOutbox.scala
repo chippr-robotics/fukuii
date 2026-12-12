@@ -325,6 +325,7 @@ final class EventOutbox private (
     val t = new Thread(() => runWriter(), "stratum-events-writer")
     t.setDaemon(true)
     thread = Some(t)
+    StratumMetrics.eventsWriterUp(true)
     t.start()
 
   // the writer's loop; at the close it does the last drain itself, so no other thread touches its state (vault H2)
@@ -350,6 +351,7 @@ final class EventOutbox private (
   private def died(fatal: Throwable): Unit =
     // unhealthy before closed: a reader that sees it closed already sees why (failed, not stopping)
     failure = Some(s"${fatal.getClass.getSimpleName}: ${fatal.getMessage}")
+    StratumMetrics.eventsWriterUp(false)
     closed.set(true)
     try
       log.error("The stratum event writer stopped: no more events are committed until the node restarts", fatal)
@@ -586,6 +588,7 @@ final class EventOutbox private (
             catch
               case fatal: Throwable =>
                 failure = Some(s"${fatal.getClass.getSimpleName}: ${fatal.getMessage}")
+                StratumMetrics.eventsWriterUp(false)
                 log.error("The stratum event outbox's last drain stopped on a fatal error", fatal)
 
   // how long close waits for the writer's last drain
