@@ -56,11 +56,14 @@ object ChainSpecSchema:
   val BlobForks: Seq[String] =
     Seq("cancun", "prague", "osaka", "amsterdam", "bogota", "bpo1", "bpo2", "bpo3", "bpo4", "bpo5")
 
-  /** The ETC forks after Spiral (spec 032): each by block number or by timestamp. */
+  /** The ETC forks after Spiral (spec 032): Fork 1 and Fork 2 by block number or by timestamp, Elysium by block number
+    * only (`EtcForkSchedule.fromConfig` refuses `elysium-timestamp`).
+    */
   val EtcForkKeys: Seq[String] =
     for
       fork <- EtcForkSchedule.ForkKeys
       kind <- Seq("block-number", "timestamp")
+      if !(fork == EtcForkSchedule.ElysiumKey && kind == "timestamp")
     yield s"$fork-$kind"
 
   /** Keys an ETC-family (`ethash-pow`) entry may not hold: the ETH timestamp forks, the merge and the blob schedule. */
