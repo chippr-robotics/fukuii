@@ -174,8 +174,7 @@ class HeadersFetcher(
             excluded.size
           )
           excluded = Set.empty
-        else
-          log.debug("No suitable peer for headers from {}: retrying", describe(block))
+        else log.debug("No suitable peer for headers from {}: retrying", describe(block))
         retry()
 
   private def retry(): Unit =
@@ -198,9 +197,9 @@ object HeadersFetcher:
     */
   private[regular] def selector(block: Either[BigInt, ByteString], excluded: Set[PeerId]): PeersClient.PeerSelector =
     block match
-      case Left(number)                 => BestPeerHoldingBlock(number, excluded)
+      case Left(number)                  => BestPeerHoldingBlock(number, excluded)
       case Right(_) if excluded.nonEmpty => ExcludingPeers(excluded)
-      case Right(_)                     => BestPeer
+      case Right(_)                      => BestPeer
 
   sealed trait HeadersFetcherCommand
   final case class FetchHeadersByNumber(block: BigInt, amount: BigInt) extends HeadersFetcherCommand
