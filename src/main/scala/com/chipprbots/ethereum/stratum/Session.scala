@@ -112,6 +112,9 @@ final class Session(
   // and the first job after the ask is still to come
   private var freshAsked: Boolean = false
   private var freshPending: Boolean = false
+  // the ask counts as answered only by a job that comes before this (twice the quiet period after it): a recommit
+  // long after a refused ask is not the fresh job
+  private var freshExpiresAt: Long = 0L
   // per kept job (by its key: the seal hash for EthProxy, the job id for ES1): this session's submits that hold a mark
   // in the validator's shared set, accepted or waiting (forge's S4 review: a session cannot fill a job's set alone)
   private val marked = mutable.Map.empty[ByteString, Int]
@@ -247,7 +250,7 @@ final class Session(
         // the job asked for by a quiet session's step 2 (B-855): the first after the ask, on the same parent, with a
         // new seal hash. A job on another parent is a new head, and starts the quiet episode again
         val sameParent = latest.exists(_.job.parentHash == job.parentHash)
-        val fresh = freshPending && sameParent && latest.exists(_.job.sealHash != job.sealHash)
+        val fresh = freshPending && nanoTime() - freshExpiresAt <= 0L && sameParent && latest.exists(_.job.sealHash != job.sealHash)
         freshPending = false
         if !sameParent then freshAsked = false
         // a job sent again under one key is judged at the easier of its difficulties: a share the miner found at the
@@ -335,21 +338,32 @@ final class Session(
     *
     * Step 2 (B-855): a session still quiet `quiet` after its job was sent again asks for a freshly built job
     * ([[AskFreshJobs]]): a miner can ignore a job it has already seen, the same job sent again included, and take one
-    * with a new seal hash. Asked once a quiet episode: the episode ends at a submit or at a job on a new parent, not at
-    * the fresh job itself (that is sent again once by step 1, as any job is), so a miner that is gone costs one rebuild
-    * a head. The first job on the same parent with a new seal hash after the ask is the fresh one ([[FreshJobSent]]).
+    * with a new seal hash. The JobManager may refuse the ask (a round under way, the clock not past the head's timestamp, too soon):
+    * a session that is still quiet, and that was sent no job, asks again one quiet period later, and so on while the
+    * episode lasts; an ask no job follows within two quiet periods lapses, so a later recommit is not taken for the
+    * fresh job. The episode ends at a submit or at a job on a new parent, and the fresh job ends the asking (it is sent
+    * again once by step 1, as any job is). The first job on the same parent with a new seal hash after the ask is the fresh one ([[FreshJobSent]]).
     */
   def onQuietCheck(quiet: scala.concurrent.duration.FiniteDuration): Vector[Effect] =
-    if isClosed || busy || !sharing || login.isEmpty || (quietResent && freshAsked) then Vector.empty
+    if isClosed || busy || !sharing || login.isEmpty then Vector.empty
     else if nanoTime() - lastActivityAt < quiet.toNanos then Vector.empty
     else
+      // the ask of the last check, if no job came after it: it was refused (the JobManager declines a rebuild while a
+      // round is under way, before the clock has moved, or too soon) or lost. It lapses here, and the session asks
+      // again, once a quiet period, for as long as the episode lasts
+      val unanswered = freshPending
+      freshPending = false
       latest match
         case None => Vector.empty
         case Some(_) if quietResent =>
-          freshAsked = true
-          freshPending = true
-          lastActivityAt = nanoTime()
-          Vector(AskFreshJobs)
+          if freshAsked && !unanswered then Vector.empty
+          else
+            val now = nanoTime()
+            freshAsked = true
+            freshPending = true
+            freshExpiresAt = now + 2 * quiet.toNanos
+            lastActivityAt = now
+            Vector(AskFreshJobs)
         case Some(sent) =>
           quietResent = true
           lastActivityAt = nanoTime()

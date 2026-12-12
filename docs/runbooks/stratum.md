@@ -100,9 +100,15 @@ Guidance:
   seen, even when it is sent again; on the Mordor soak an iPollo idled for 18 minutes until a new head came. The fresh
   job is for the same head with a later timestamp, so it has a new seal hash. The node starts that head's templates
   again: every coinbase gets a new clean job, and ES1 miners get `clean_jobs` true. A share for an earlier job still
-  counts. This happens once per quiet episode, which ends when the miner submits or a new head arrives. The node does it
-  at most once per `quiet-resend` across all sessions. If the clock second has not moved past the head's timestamp, or a
-  build round is running, nothing is sent. `app_stratum_quiet_fresh_jobs_total` counts the fresh jobs sent; the rebuilt
+  counts. The node does it at most once per `quiet-resend` across all sessions. If the clock second has not moved past
+  the head's timestamp, a build round is running, or the head is too new, the node builds nothing and logs the reason at
+  INFO (`fresh jobs on block N not built`); the session asks again one `quiet-resend` later, and so on until the miner
+  submits, a new head arrives, or the fresh job is sent.
+
+  **One quiet rig resets every miner.** The fresh job restarts the head's templates through the same path as a new
+  head, so every coinbase and every session on the node gets a new clean job, healthy miners included, and they drop the
+  work in hand. One quiet rig can flush the work of every other miner at most once per `quiet-resend`; a share already
+  in flight for an earlier job still counts. `app_stratum_quiet_fresh_jobs_total` counts the fresh jobs sent; the rebuilt
   jobs also count in `app_stratum_jobs_total{clean="true"}` and in `app_stratum_job_latency_seconds`. `0` turns both
   steps off.
 

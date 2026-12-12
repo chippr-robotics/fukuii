@@ -325,12 +325,15 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         else if timerKey == VerifyTimer then
           if awaitedSeq >= 0 then
             awaitedSeq = -1L
-            log.warn(
-              s"Stratum session $id: a submit's verification passed its deadline of ${deps.verifyDeadline}; " +
-                "answered busy"
-            )
-            StratumMetrics.verificationTimedOut()
-            perform(session.onSubmitTimedOut())
+            val effects = session.onSubmitTimedOut()
+            // none when the session is closed: nothing was answered busy
+            if effects.nonEmpty then
+              log.warn(
+                s"Stratum session $id: a submit's verification passed its deadline of ${deps.verifyDeadline}; " +
+                  "answered busy"
+              )
+              StratumMetrics.verificationTimedOut()
+            perform(effects)
             cancelTimer(HoldTimer)
         else if timerKey == QuietTimer then
           val resent = session.onQuietCheck(deps.quietResend)

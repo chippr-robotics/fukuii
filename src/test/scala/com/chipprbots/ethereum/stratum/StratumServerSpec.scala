@@ -440,11 +440,14 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     session.onQuietCheck(quiet) shouldBe empty
     now += 2 * second
     resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(first.sealHash))
-    // once: a miner that is gone is not sent the job every check; step 2 asks once for a fresh job (B-855)
+    // once: a miner that is gone is not sent the job every check; step 2 asks for a fresh job (B-855), and again a
+    // quiet time later while no job came, but never sends the job again
     now += 60 * second
     session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
-    now += 60 * second
+    now += 5 * second
     session.onQuietCheck(quiet) shouldBe empty
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
     // a new job starts it again
     val next = job(login, generation = 2L, extra = 1)
     session.onJob(next)
@@ -519,6 +522,42 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     afterShare should not contain Session.FreshJobSent
     now += 16 * second
     session.onQuietCheck(quiet).exists(_.isInstanceOf[Session.Push]) shouldBe true
+  }
+
+  it should "ask again a quiet time after a refused ask, and not take a later recommit for the fresh job (B-855)" taggedAs UnitTest in {
+    var now = 0L
+    val second = 1000000000L
+    val quiet = 15.seconds
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => now)
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    session.onLine(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    session.onSubmitted(JInt(5), Right(SubmitOutcome.Share))
+    now += 16 * second
+    session.onQuietCheck(quiet).collect { case p: Session.Push => p } should have size 1
+    now += 16 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    // the JobManager refused: no job came. Within the quiet period nothing is asked again
+    now += 10 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    // a quiet period after the ask: asked again
+    now += 6 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    // refused again, and no check came for more than two quiet periods: a recommit then is not the fresh job
+    now += 40 * second
+    val recommit = job(login, generation = 2L, extra = 1)
+    recommit.parentHash shouldBe first.parentHash
+    session.onJob(recommit) should not contain Session.FreshJobSent
+    // and an ask answered by a job ends the asking: the same-parent job within the window is the fresh one
+    now += 16 * second
+    session.onQuietCheck(quiet).collect { case p: Session.Push => p } should have size 1
+    now += 16 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    now += 2 * second
+    session.onJob(job(login, generation = 3L, extra = 2)) should contain(Session.FreshJobSent)
   }
 
   it should "not ask for a fresh job after a share that follows the re-send (B-855)" taggedAs UnitTest in {

@@ -497,11 +497,17 @@ final private class JobManager(
       val parent = state.block.header
       val later = PoWBlockGeneratorImpl.workTimestamp(0L, Some(Timestamp(source.clockSecond)), parent) >
         PoWBlockGeneratorImpl.workTimestamp(0L, Some(state.timestamp), parent)
-      if idle && later && nanoTime() - state.arrivedAt >= minAge.toNanos then
+      val old = nanoTime() - state.arrivedAt >= minAge.toNanos
+      if idle && later && old then
         log.debug("Stratum jobs on block {} begun again with a later timestamp (B-855)", state.block.number)
         newHead(state.block)
-      else if log.isDebugEnabled then
-        log.debug(s"Stratum fresh jobs on block ${state.block.number} not built: idle=$idle laterTimestamp=$later")
+      else
+        // at most once a quiet period per quiet session: the refusal is the reason a miner stays quiet, so it is logged
+        val reason =
+          if !idle then "a round is in flight"
+          else if !later then "the clock second is not past the head's timestamp"
+          else "the head is younger than the minimum age"
+        log.info(s"Stratum fresh jobs on block ${state.block.number} not built (B-855): $reason")
     }
 
   // a round: the inputs are read once, then each coinbase is built from them

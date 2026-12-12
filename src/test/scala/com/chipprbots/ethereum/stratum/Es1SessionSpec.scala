@@ -342,9 +342,10 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
     val params = (resent.head \ "params").asInstanceOf[JArray].arr
     params.head shouldBe JString(kept.id.hex)
     params.last shouldBe JBool(false)
-    // still quiet: step 2 asks for a freshly built job (B-855), once
+    // still quiet: step 2 asks for a freshly built job (B-855); the ask may be refused, so a quiet time later (here
+    // at once) with no job come it asks again, and never sends the job again
     session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe Vector(Session.AskFreshJobs)
-    session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe empty
+    session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe Vector(Session.AskFreshJobs)
   }
 
   it should "be sent the fresh job of step 2 with clean_jobs true (B-855)" taggedAs UnitTest in {
