@@ -138,7 +138,8 @@ abstract class BaseNode extends Node:
             .forcePersist(com.chipprbots.ethereum.db.storage.StateStorage.FleetFence): Unit
         },
       appState = storagesInstance.storages.appStateStorage,
-      testImports = testImportGate
+      testImports = testImportGate,
+      unpausable = unpausableWork
     )
 
   /** Asks the sync controller, and waits for its answer at most `deadline` (a timeout is a `TimeoutException`). */

@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.ledger.ChainInsertLock
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.FenceSignal
 import com.chipprbots.ethereum.utils.FencedWorkGate
+import com.chipprbots.ethereum.utils.UnpausableWork
 
 /** Spec 023 S5b-4 (B-824): the node's fence steps over the mechanisms they call, on a node with no Engine API, no state
   * recovery and no mining (each of those is its own spec: EngineApiListenerSpec, StateRecoveryQuiesceSpec,
@@ -33,6 +34,7 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
   ):
     val fence = new FenceSignal
     val testImports: FencedWorkGate = gate(fence)
+    val unpausable = new UnpausableWork
     val appState = new AppStateStorage(EphemDataSource())
     val asked = new java.util.concurrent.ConcurrentLinkedQueue[String]()
     val steps = new NodeFenceSteps(
@@ -48,7 +50,8 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
       exclusively = exclusively,
       appState = appState,
       clock = () => 1234L,
-      testImports = testImports
+      testImports = testImports,
+      unpausable = unpausable
     )
 
   "the gates" should "raise the fence, and the unfence lower it after the payloads are cleared" taggedAs UnitTest in {
@@ -109,6 +112,21 @@ class NodeFenceStepsSpec extends AnyFlatSpec with Matchers:
     ).foreach(_.unsafeRunSync())
     f.steps.busy.unsafeRunSync() shouldBe None
   }
+
+  "busy" should "name the work a fence cannot pause while it runs, and nothing once it has ended (B-860)" taggedAs
+    UnitTest in {
+      val f = new Fixture()
+      f.steps.busy.unsafeRunSync() shouldBe None
+      f.unpausable.started(UnpausableWork.CheckpointImport)
+      f.unpausable.started(UnpausableWork.RecoveryScan)
+      val reason = f.steps.busy.unsafeRunSync().get
+      reason should include(UnpausableWork.CheckpointImport)
+      reason should include(UnpausableWork.RecoveryScan)
+      reason should include("retry the fence")
+      f.unpausable.ended(UnpausableWork.CheckpointImport)
+      f.unpausable.ended(UnpausableWork.RecoveryScan)
+      f.steps.busy.unsafeRunSync() shouldBe None
+    }
 
   "the chain insert barrier" should "pass when the lock is free" taggedAs UnitTest in {
     val f = new Fixture(wait => ChainInsertLock.tryExclusive(wait)(()))
