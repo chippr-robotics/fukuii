@@ -106,11 +106,14 @@ class HeadersFetcher(
 
     // Every request ends in exactly one ReceivedHeaders or RetryHeadersRequest to the supervisor, which counts the
     // requests in flight: the answer comes back here first, so the peer it names is passed over on the actor's thread.
+    // An answer without headers comes back after the retry interval, as the retry did before: the delay is the IO
+    // runtime's, not the actor system's scheduler.
     val resp = IO
       .fromFuture(IO(peersClient.ask[ResponseMessage](replyTo => request(replyTo))))
-      .map { result =>
+      .flatMap { result =>
         blacklistPeerOnFailedRequest(result)
-        HeadersAnswered(block, result)
+        val answered = HeadersAnswered(block, result)
+        if hasHeaders(result) then IO.pure(answered) else IO.pure(answered).delayBy(syncConfig.syncRetryInterval)
       }
 
     context.pipeToSelf(resp.unsafeToFuture()) {
@@ -120,8 +123,13 @@ class HeadersFetcher(
         HeadersFetcher.RetryHeadersRequest
     }
 
-  /** The answer to a request for headers from `block`. Headers go to the supervisor. Anything else is asked again
-    * after the retry interval, of another peer: the one that answered empty or failed is passed over for this block.
+  private def hasHeaders(result: ResponseMessage): Boolean = result match
+    case PeersClient.Response(_, ETH68BlockHeaders(_, headers)) => headers.nonEmpty
+    case _                                                      => false
+
+  /** The answer to a request for headers from `block`, an answer without headers arriving after the retry interval.
+    * Headers go to the supervisor. Anything else is asked again, of another peer: the one that answered empty or failed
+    * is passed over for this block.
     */
   private def handleAnswer(block: Either[BigInt, ByteString], result: ResponseMessage): Unit =
     // an answer to a block no longer asked for still ends its request, but changes nothing passed over
@@ -149,31 +157,29 @@ class HeadersFetcher(
         supervisor ! BlockFetcher.ReceivedHeaders(peer, headers)
       case PeersClient.Response(peer, ETH68BlockHeaders(_, _)) =>
         passOver(peer.id, "answered empty")
-        log.debug("Empty BlockHeaders response. Retry in {}", syncConfig.syncRetryInterval)
-        retryLater()
+        log.debug("Empty BlockHeaders response: retrying")
+        retry()
       case PeersClient.Response(peer, other) =>
         passOver(peer.id, s"answered ${other.getClass.getSimpleName}")
-        retryLater()
+        retry()
       case RequestFailed(peer, reason) =>
         // blacklisted too, but a maintained (static or trusted) peer is not, and would be asked again
         passOver(peer.id, s"failed ($reason)")
-        retryLater()
+        retry()
       case NoSuitablePeer =>
         if current && excluded.nonEmpty then
           log.debug(
-            "Every peer was passed over for headers from {}: all {} are asked again after {}",
+            "Every peer was passed over for headers from {}: all {} are asked again",
             describe(block),
-            excluded.size,
-            syncConfig.syncRetryInterval
+            excluded.size
           )
           excluded = Set.empty
         else
-          log.debug("No suitable peer for headers from {}. Retry in {}", describe(block), syncConfig.syncRetryInterval)
-        retryLater()
+          log.debug("No suitable peer for headers from {}: retrying", describe(block))
+        retry()
 
-  private def retryLater(): Unit =
-    context.scheduleOnce(syncConfig.syncRetryInterval, context.self, HeadersFetcher.RetryHeadersRequest)
-    ()
+  private def retry(): Unit =
+    supervisor ! BlockFetcher.RetryHeadersRequest
 
   private def describe(block: Either[BigInt, ByteString]): String =
     block.fold(num => s"number $num", hash => s"hash ${ByteStringUtils.hash2string(hash)}")
