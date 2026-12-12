@@ -13,11 +13,6 @@ object ProgramState:
       context: ProgramContext[W, S],
       env: ExecEnv
   ): ProgramState[W, S] =
-    // EIP-3651: Mark COINBASE address as warm at transaction start
-    val coinbaseAddress: Set[Address] =
-      if context.evmConfig.eip3651Enabled then Set(Address(context.blockHeader.beneficiary))
-      else Set.empty[Address]
-
     ProgramState(
       vm = vm,
       env = env,
@@ -26,14 +21,10 @@ object ProgramState:
       staticCtx = context.staticCtx,
       addressesToDelete = context.initialAddressesToDelete,
       originalWorld = context.originalWorld,
-      // EIP-8141: in a frame transaction ORIGIN is the frame's caller and is not pre-warmed ("Cross-frame
-      // interactions": ENTRY_POINT is cold in DEFAULT and VERIFY frames); the frame loop passes the warm set.
-      accessedAddresses = PrecompiledContracts.getContracts(context).keySet ++
-        (if context.frameTx.isDefined then Set(context.recipientAddr.getOrElse(context.callerAddr))
-         else Set(context.originAddr, context.recipientAddr.getOrElse(context.callerAddr))) ++
-        context.warmAddresses ++ coinbaseAddress,
+      accessedAddresses = initialAccessedAddresses(context),
       accessedStorageKeys = context.warmStorage,
       transientStorage = context.transientStorage,
+      pendingDelegations = context.pendingDelegations,
       createdAddresses = context.createdAddresses,
       // EIP-8037: the reservoir is passed to a child frame IN FULL — the 63/64 rule applies to
       // gas_left only, and the parent keeps none of it while the child runs. `evmStateGasUsed` is a
@@ -47,6 +38,22 @@ object ProgramState:
       stateGasBaseline = context.stateGasBaselineOverride.getOrElse(context.stateGasReservoir),
       frameJournal = context.frameJournal
     )
+
+  /** EIP-2929: the accessed addresses a frame starts with. The precompiles, the frame's recipient (and, outside a frame
+    * transaction, ORIGIN), the warm set the caller hands down and, under EIP-3651, COINBASE. A precompile frame that
+    * reads warmth (EIP-8151's ECRECOVER) asks for the same set, so a top-level call to it sees what a code frame would.
+    */
+  def initialAccessedAddresses(context: ProgramContext[?, ?]): Set[Address] =
+    // EIP-3651: Mark COINBASE address as warm at transaction start
+    val coinbaseAddress: Set[Address] =
+      if context.evmConfig.eip3651Enabled then Set(Address(context.blockHeader.beneficiary))
+      else Set.empty[Address]
+    // EIP-8141: in a frame transaction ORIGIN is the frame's caller and is not pre-warmed ("Cross-frame
+    // interactions": ENTRY_POINT is cold in DEFAULT and VERIFY frames); the frame loop passes the warm set.
+    PrecompiledContracts.getContracts(context).keySet ++
+      (if context.frameTx.isDefined then Set(context.recipientAddr.getOrElse(context.callerAddr))
+       else Set(context.originAddr, context.recipientAddr.getOrElse(context.callerAddr))) ++
+      context.warmAddresses ++ coinbaseAddress
 
 /** Intermediate state updated with execution of each opcode in the program
   *
@@ -113,6 +120,8 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     accessedAddresses: Set[Address],
     accessedStorageKeys: Set[(Address, StorageKey)],
     transientStorage: Map[(Address, StorageKey), BigInt] = Map.empty,
+    /** EIP-7851: pending delegation indicators, authority -> delegate (see `ProgramContext.pendingDelegations`). */
+    pendingDelegations: Map[Address, Address] = Map.empty,
     opcodeGasCost: BigInt = 0,
     createdAddresses: Set[Address] = Set.empty,
     // ── EIP-8037 state-gas accounting (Amsterdam) ────────────────────────────
@@ -386,5 +395,8 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       settled.stateGasFromGasLeft,
       settled.stateGasBaseline,
       // EIP-8141: the parent adopts the journal only from a call that succeeded; a failed one leaves it untouched.
-      frameJournal = if settled.error.isEmpty && env.frameTx.isDefined then Some(settled.frameJournal) else None
+      frameJournal = if settled.error.isEmpty && env.frameTx.isDefined then Some(settled.frameJournal) else None,
+      // EIP-7851: handed back on every outcome; the parent adopts it only from a frame that succeeded (CallOp,
+      // CreateOp), and `VM.run` writes it only then, so a failed frame's indicators are dropped there.
+      pendingDelegations = settled.pendingDelegations
     )

@@ -15,6 +15,8 @@ import com.chipprbots.ethereum.crypto.zksnark.PairingCheck
 import com.chipprbots.ethereum.crypto.zksnark.PairingCheck.G1G2Pair
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.SetCodeTransaction
+import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.utils.ByteStringUtils.*
 import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
@@ -154,13 +156,18 @@ object PrecompiledContracts:
     * transient storage (`CallOp.exec`: `copy(transientStorage = result.transientStorage)`), and a precompile neither
     * reads nor writes it. Left at the default (empty), a successful precompile call wiped every TSTORE the transaction
     * had made so far — TSTORE(k, 42); CALL 0x04; TLOAD(k) gave 0 where execution-specs gives 42 (#1439). The access
-    * sets, logs and deletions stay empty: the caller MERGES those, so empty is exact.
+    * sets, logs and deletions stay empty: the caller MERGES those, so empty is exact. The one exception is EIP-8151's
+    * ECRECOVER (Bogotá), which warms the address it recovers: it hands back the accessed set it started with plus that
+    * address. A CALL-family caller merges it into a set that already holds the rest, and so does the EIP-8141 frame
+    * loop for a frame that targets a precompile (`FrameTxExecutor.completed`, B-854): a top-level precompile frame's
+    * empty sets do not cool, or drop the deletions of, anything earlier in the transaction.
     */
   private def frameResult[W <: WorldStateProxy[W, S], S <: Storage[S]](
       context: ProgramContext[W, S],
       returnData: ByteString,
       gasRemaining: BigInt,
-      error: Option[ProgramError]
+      error: Option[ProgramError],
+      accessedAddresses: Set[Address] = Set.empty
   ): ProgramResult[W, S] =
     val completed = ProgramResult[W, S](
       returnData = returnData,
@@ -171,9 +178,11 @@ object PrecompiledContracts:
       internalTxs = Nil,
       gasRefund = 0,
       error = error,
-      accessedAddresses = Set.empty,
+      accessedAddresses = accessedAddresses,
       accessedStorageKeys = Set.empty,
       transientStorage = context.transientStorage,
+      // EIP-7851: likewise for the pending delegation indicators, which a precompile cannot record.
+      pendingDelegations = context.pendingDelegations,
       stateGasReservoir = context.stateGasReservoir,
       evmStateGasUsed = context.evmStateGasUsed,
       stateGasFromGasLeft = context.stateGasFromGasLeft,
@@ -276,6 +285,66 @@ object PrecompiledContracts:
 
   object EllipticCurveRecovery extends PrecompiledContract:
     private val secp256k1n: BigInt = BigInt(curve.getN)
+
+    private val BaseGas: BigInt = BigInt(3000)
+
+    /** EIP-8151: `keccak256("EIP-8151 vouch")`, the domain separator of the vouch slot. */
+    val VouchPrefix: ByteString = kec256(ByteString("EIP-8151 vouch".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+
+    /** EIP-8151: the transient-storage slot under which the recovered account vouches for this input,
+      * `keccak256(VOUCH_PREFIX ‖ hash ‖ v ‖ r ‖ s)` over the four words recovery read (the input zero-padded or
+      * truncated to 128 bytes). `v` is 27 or 28 whenever it is asked, so its word is EELS `U256(v).to_be_bytes32()`.
+      */
+    def vouchSlot(inputData: ByteString): StorageKey =
+      StorageKey(BigInt(1, kec256(VouchPrefix ++ inputData.padToByteString(128, 0.toByte).take(128)).toArray))
+
+    /** Every fork before Bogotá runs the inherited, input-only body untouched: one flag read, no state access. */
+    override def run[W <: WorldStateProxy[W, S], S <: Storage[S]](context: ProgramContext[W, S]): ProgramResult[W, S] =
+      if context.evmConfig.eip8151Enabled then runEip8151(context) else super.run(context)
+
+    /** EIP-8151 (ETH Bogotá), as EELS `forks/bogota/vm/precompiled_contracts/ecrecover.py` (devnets/hegota/0):
+      *   1. charge 3,000; short of it, out of gas;
+      *   1. recover; a failed recovery returns empty output and success, with no further charge and no account access;
+      *   1. charge the code check before any access: COLD_ACCOUNT_ACCESS or WARM_ACCESS by the frame's accessed set,
+      *      plus WARM_ACCESS for the code read; short of it, out of gas, nothing warmed and nothing recorded;
+      *   1. warm the address (the caller adopts it only if this frame succeeds), record it in the block access list
+      *      (which no later revert undoes), read its raw code;
+      *   1. empty code or exactly `0xef0100 ‖ address` returns the address; otherwise a non-zero value in the account's
+      *      transient storage at [[vouchSlot]] returns it (free: no warmth, no access-list record), and anything else
+      *      is empty output with success.
+      */
+    private def runEip8151[W <: WorldStateProxy[W, S], S <: Storage[S]](
+        context: ProgramContext[W, S]
+    ): ProgramResult[W, S] =
+      if context.startGas < BaseGas then frameResult(context, ByteString.empty, BigInt(0), Some(OutOfGas))
+      else
+        val afterBase = context.startGas - BaseGas
+        // `exec` never fails: it gives the left-padded address, or empty output when recovery fails.
+        val word = exec(context.inputData).getOrElse(ByteString.empty)
+        // The accessed set this frame starts with, as a code frame would: a top-level call (a transaction or a frame
+        // that targets 0x01) gets its precompiles, recipient, ORIGIN and COINBASE from here, not from the caller.
+        val accessed = ProgramState.initialAccessedAddresses(context)
+        if word.isEmpty then frameResult(context, ByteString.empty, afterBase, None, accessed)
+        else
+          val address = Address(word)
+          val fees = context.evmConfig.feeSchedule
+          val codeCheck =
+            (if accessed.contains(address) then fees.G_warm_storage_read else fees.G_cold_account_access) +
+              fees.G_warm_storage_read
+          if afterBase < codeCheck then frameResult(context, ByteString.empty, BigInt(0), Some(OutOfGas))
+          else
+            BlockAccessRecorder.account(context.accessRecorder, address)
+            val code = context.world.getCode(address)
+            val permitted =
+              code.isEmpty || SetCodeTransaction.isDelegation(code) ||
+                context.transientStorage.getOrElse((address, vouchSlot(context.inputData)), BigInt(0)) != 0
+            frameResult(
+              context,
+              if permitted then word else ByteString.empty,
+              afterBase - codeCheck,
+              None,
+              accessed + address
+            )
 
     def exec(inputData: ByteString): Option[ByteString] =
       val data: ByteString = inputData.padToByteString(128, 0.toByte)

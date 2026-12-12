@@ -183,3 +183,158 @@ What is left in `bogota/eip8141_frame_transactions`:
 
 `for_amsterdam/` stays at 27,276 / 27,276. leanVM (`py-lean-pq==0.23.0b3`) was compared with fukuii on every fixture
 input and on random signatures: `src/test/resources/eip8141/lean-sphincs-e03316d/SOURCE.md`.
+
+### 2026-12-12: after EIP-8151 (T019)
+
+`local/work` at `39a80262` (T013–T016, T020) plus T019 in the working tree: `EllipticCurveRecovery.run` under
+`eip8151Enabled`, set by the Bogotá overlay, which also turns on the pure-context halt for a `STATICCALL` to `0x01`.
+Same filter: **3,042 passed, 921 failed**, against 2,521 on the same tree before. No test that passed before fails.
+
+| Directory | Before | After |
+| --- | --- | --- |
+| `bogota/eip8141_frame_transactions` | 1,786 / 1,856 | 1,790 / 1,856 |
+| `bogota/eip7851_code_controlled_delegation` | 214 / 1,063 | 214 / 1,063 |
+| `bogota/eip8151_account_code_restricted_ecrecover` (with its 3 transition tests) | 327 / 850 | 844 / 850 |
+| `bogota/eip8483_pq_material_registration` | 138 / 138 | 138 / 138 |
+| `berlin/eip2929_gas_cost_increases`, `prague/eip7623_increase_calldata_cost` (transition) | 56 / 56 | 56 / 56 |
+
+The four ECRECOVER pure-context tests of eip8141 now pass, among them the `ecdsa_disabled` one counted with the
+`0xef0101` row above. The three eip8151 tests that expect `TYPE_6_INVALID_FRAME_EXECUTION` (`verify_frame_cannot_vouch`
+with an owner that has code, `verify_frame_recovers_owner[contract]`) are refused before execution.
+
+EELS (devnets/hegota/0 @58942c65) and the EIP text at `78597b80` agree on every rule fukuii implements: the order
+(3,000, recovery, the code-check charge before any access, warm, record, read), 6,100 cold and 3,200 warm, empty output
+with success for a rejected account, the strict 23-byte `0xef0100` check, and the vouch slot over the four words as
+recovery read them. Two points the EIP leaves to EELS: the input is zero-padded or truncated to 128 bytes before the
+slot is derived, and the "pure context" that forbids ECRECOVER is a proof frame's contract verifier only (VERIFY frames
+may call it; they just cannot vouch).
+
+What is left:
+
+| Tests | Directory | First divergence | Task |
+| --- | --- | --- | --- |
+| 6 | eip8151 `code_controlled_delegation` | gas used: `SETSELFDELEGATE` and the `0xef0101` indicator | T017, T018 |
+| 54 | eip8141 | an `0xef0101` delegation (`delegation_designation_ecdsa_disabled`) | T017, T018 |
+| 10 | eip8141 | `transaction_to_verifier`, non-zero value | B-851 |
+| 2 | eip8141 | `seeded_address_is_warm[seeded_precompile-access_target-*]`: a frame that targets a precompile hands back an empty accessed set, which `FrameTxExecutor.completed` adopts as the next frame's warm set | open |
+
+The two `seeded_precompile` tests pass when `FrameTxExecutor.completed` keeps the frame's warm addresses and slots
+(`s.warm ++ r.accessedAddresses`, `s.warmStorage ++ r.accessedStorageKeys`): a diagnostic run of `eip8141/warmth/`
+went to 273 / 273 with that change, which was then reverted (not part of T019). `for_amsterdam/` stays at
+27,276 / 27,276.
+
+### 2026-12-12: after EIP-7851 (T018) and the set-delegate operation (T017)
+
+`local/work` at `b6046127` (T013–T016, T019, T020) plus T017 and T018 in the working tree: `EvmConfig.eip7851Enabled`,
+set by the Bogotá overlay, and `SETSELFDELEGATE` in `BogotaOpCodes`. Same filter: **3,951 passed, 12 failed**, against
+3,042 on the same tree before. No test that passed before fails.
+
+| Directory | Before | After |
+| --- | --- | --- |
+| `bogota/eip7851_code_controlled_delegation` (with its 2 transition tests) | 214 / 1,063 | 1,063 / 1,063 |
+| `bogota/eip8141_frame_transactions` | 1,790 / 1,856 | 1,844 / 1,856 |
+| `bogota/eip8151_account_code_restricted_ecrecover` | 844 / 850 | 850 / 850 |
+| `bogota/eip8483_pq_material_registration` | 138 / 138 | 138 / 138 |
+| `berlin/eip2929_gas_cost_increases`, `prague/eip7623_increase_calldata_cost` (transition) | 56 / 56 | 56 / 56 |
+
+`for_amsterdam/` stays at 27,276 / 27,276.
+
+What fukuii does, from EELS devnets/hegota/0 @58942c65 (`vm/eoa_delegation.py`, `vm/instructions/system.py`
+`setselfdelegate`, `state_tracker.py`, `vm/interpreter.py` `process_top_level`, `vm/frame_interpreter.py`):
+
+- Every site that follows a delegation reads `0xef0100` or `0xef0101` at Bogotá (`EvmConfig.delegationTarget`): code
+  resolution, the CALL-family access charge, warming and block-access-list read, the EIP-2780 top-level dispatch
+  charge, the transaction and system-call BAL reads, a frame's target and a proof frame's verifier test. EIP-3607 and
+  EIP-8151 keep the strict `0xef0100` predicate. EXTCODE* return the raw indicator, as before.
+- An authority whose code is `0xef0101` makes its authorization invalid, after it is warmed, as one with other code.
+- The sender rule is the EIP-3607 check already in `validateSenderIsEoa`, which reads the world, so an indicator
+  written earlier in the block is seen (the five `retired_earlier_in_the_block` cases).
+- The pending indicators ride with transient storage through ProgramContext, ProgramState and ProgramResult, adopted
+  by a parent from a successful child only, and `VM.run` writes them when the top-level frame succeeds.
+
+Where the EIP text (@3e077bf4; EIP-8141 @2a8d5a46) and EELS differ, and what fukuii follows:
+
+| Point | EIP | EELS | fukuii |
+| --- | --- | --- | --- |
+| When the 100 is charged | "for each execution attempt" | after the halting checks | EELS's outcome; every failing check consumes the frame's gas, so the two agree |
+| Static context against the stack | silent | static first | static first (`availableInContext`) |
+| SETSELFDELEGATE in a validation prefix | "should be banned" | no rule (not consensus) | a predicate for the pool, `SelfDelegateOpCode.bannedInValidationPrefix` (B-844) |
+| The sender's error | "invalid" | `InvalidSenderError("ECDSA-disabled delegation")` after the not-EOA check | one check: SENDER_NOT_EOA |
+| Set-delegate's write | "made when the frame ends" | `set_code` as the operation's last step | written at once; the same, as nothing follows it in the frame |
+
+The set-delegate operation creates the sender's account if it is absent and sets its code hash at once: the world's
+`saveCode` leaves the account's hash to persist time, and without it a later frame's approval saw an absent sender and
+charged the creation again (`pays_for_an_account_that_does_not_exist_yet[sender_does_not_exist]` and the five
+`…charges_the_creation_again` / `halts_below_its_cost_for_an_account_that_does_not_exist_yet` cases).
+
+What is left:
+
+| Tests | Directory | First divergence | Task |
+| --- | --- | --- | --- |
+| 10 | eip8141 | `transaction_to_verifier`, non-zero value | B-851 |
+| 2 | eip8141 | `seeded_address_is_warm[seeded_precompile-access_target-*]` (see the T019 note above) | B-854 |
+
+### 2026-12-12: after B-854 (frame journal) and B-851 (a transaction to a verifier)
+
+`local/work` at `62909b20` (T013–T020) plus B-854 and B-851 in the working tree. Same filter: **3,963 passed, 0
+failed**, against 3,951 on the same tree before. No test that passed before fails. `for_amsterdam/` stays at
+27,276 / 27,276.
+
+| Directory | Before | After |
+| --- | --- | --- |
+| `bogota/eip8141_frame_transactions` | 1,844 / 1,856 | 1,856 / 1,856 |
+| `bogota/eip7851_code_controlled_delegation` (with its 2 transition tests) | 1,063 / 1,063 | 1,063 / 1,063 |
+| `bogota/eip8151_account_code_restricted_ecrecover` | 850 / 850 | 850 / 850 |
+| `bogota/eip8483_pq_material_registration` | 138 / 138 | 138 / 138 |
+| `berlin/eip2929_gas_cost_increases`, `prague/eip7623_increase_calldata_cost` (transition) | 56 / 56 | 56 / 56 |
+
+- **B-854.** `FrameTxExecutor.completed` replaced the transaction's warm addresses, warm slots, deletions and created
+  set with a successful frame's. A frame that runs code hands them back whole, but a precompile hands back only what it
+  added (the VM's contract is that a caller merges, as `CallOp` does), so a frame targeting a precompile cooled every
+  earlier access and dropped earlier deletions and created addresses. EELS `execute_frame` extends the journal on
+  success (`warm_addresses.update`, `warm_storage_keys.update`, `accounts_to_delete |=` in
+  `incorporate_frame_outcome`; `created_accounts` lives in the transaction state) and leaves it untouched when the
+  frame fails. fukuii now does the same. The deletion and created-set halves have no fixture; `FrameTxExecutionSpec`
+  covers them (a CREATE whose initcode self-destructs, then an identity frame: the account is gone; a CREATE into a
+  pre-funded address, an identity frame, then a frame that self-destructs it: cleared, balance kept, as
+  `clear_account_preserving_balance`). Both tests fail with the old merge.
+- **B-851.** A type 0–4 transaction sending value to `0x81a1` or `0x81a3` pays EIP-2780's NEW_ACCOUNT charge before
+  dispatch (the address is dead). EELS then halts in `process_call` (`CallToProtocolVerifier`) and settles the frame as
+  every halted frame: `restore_state_gas` returns the spill to gas_left and resets the reservoir to the baseline, and
+  `forfeit_remaining_gas` burns gas_left. So the charge is undone as state gas: from the reservoir it is refilled, from
+  gas_left it is consumed as execution gas. fukuii's verifier branch in `VM.call` built its result with
+  `invalidCallResult`, which keeps the context's state-gas counters, so the 183,600 stayed as state gas and the header's
+  `max(execution, state)` read 816,400 instead of 1,000,000. The branch now restores to the baseline as every other
+  halted frame does (code frames in `ProgramState.toResult`, precompiles in `PrecompiledContracts.frameResult`). The
+  branch is reached only with `eip8141Enabled`; a sub-call's context has no spill and its baseline is its reservoir,
+  so there it changes nothing. The general EIP-8037 rule was already right; only this Bogotá branch skipped it.
+- **Set-delegate review** (beacon's T017, against EELS `execute_default_set_delegate_code` and `execute_frame`): entry
+  access, then the VERIFY default code, then the caller's balance, then the set-delegate test, before the new-account
+  charge and the delegation access, as EELS orders them; malformed data, a zero delegate or no secp256k1 claim of the
+  sender over the signature hash reverts with the entry access charged; NEW_ACCOUNT (if the sender is dead) and
+  AUTH_BASE in state gas and ACCOUNT_WRITE in execution gas, any shortfall halting with the execution limit consumed,
+  no state gas and nothing written (EELS charges in sequence, but every charge is all-or-nothing and nothing precedes
+  the write, so the outcome is the same); the write is immediate; a batch unroll restores the world snapshot; no logs,
+  no refund; the sender's warmth kept on success only. Setting the code hash at once is consistent with EIP-7928, whose
+  code changes come from the pre and post code hash (`BlockAccessListBuilder`). No defect found.
+
+**The rest of the release** (first run, same tree). `EestBlockchainReplay` models Paris and the timestamp forks after
+it, and the `XToYAtTime15k` transitions between them; every directory it models passes:
+
+| Directory | Passed / total |
+| --- | --- |
+| `for_bogota/` outside `bogota/` (the older forks' tests filled at Bogotá) | 34,292 / 34,292 |
+| `for_paris/` | 5,961 / 5,961 |
+| `for_shanghai/` | 6,206 / 6,206 |
+| `for_cancun/` | 13,544 / 13,544 |
+| `for_prague/` | 17,236 / 17,236 |
+| `for_osaka/` | 18,304 / 18,304 |
+| `for_bpo1/`, `for_bpo2/` | 190 / 190, 190 / 190 |
+| `for_paristoshanghaiattime15k/`, `for_shanghaitocancunattime15k/`, `for_cancuntopragueattime15k/` | 40 / 40, 60 / 60, 87 / 87 |
+| `for_praguetoosakaattime15k/`, `for_osakatobpo1attime15k/`, `for_bpo1tobpo2attime15k/` | 66 / 66, 25 / 25, 24 / 24 |
+| `for_bpo2toamsterdamattime15k/` | 193 / 193 |
+
+Not run, because the replay does not model the network: the pre-Paris forks (`for_frontier`, `for_homestead`,
+`for_tangerinewhistle`, `for_spuriousdragon`, `for_byzantium`, `for_constantinoplefix`, `for_istanbul`, `for_berlin`,
+`for_london`; 34,254 tests) and the eight BPO-parameter variants (`for_amsterdambpoincrease`, `for_amsterdambpodecrease`,
+`for_bogotabpoincrease`, `for_bogotabpodecrease` and their four `…attime15k` transitions; 859 tests).

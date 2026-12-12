@@ -76,6 +76,13 @@ trait FrameTransactionRules:
   val ExpiryDataLength: Int = 8
   val MaxFrames: Int = 64
 
+  /** "Default code", set-delegate operation (EIP-7851's ECDSA-disabled delegation for a sender without code): a SENDER
+    * frame at the sender whose data starts with `keccak256("setDelegate(address)")[0:4]`, and is exactly the selector
+    * and a 20-byte delegate.
+    */
+  val SetDelegateSelector: ByteString = ByteString(0xca.toByte, 0x5e.toByte, 0xb5.toByte, 0xe1.toByte)
+  val SetDelegateDataLength: Int = 24
+
   /** Protocol verifiers (provisional devnet addresses at 2a8d5a46). `P256_VERIFIER` (0x81a2) was removed at this pin:
     * 0x81a2 is an ordinary address again.
     */

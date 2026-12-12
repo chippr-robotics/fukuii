@@ -96,3 +96,10 @@ case object CodeStoreOutOfGas extends ProgramError
   */
 case class FrameHalt(reason: String) extends ProgramError:
   override def toString: String = s"FrameHalt($reason)"
+
+/** EIP-7851: SETSELFDELEGATE on an account whose raw code is not a delegation indicator, or naming the zero address as
+  * the delegate (execution-specs `SelfDelegateWithoutDelegation`, `SelfDelegateToZeroAddress`). An exceptional halt
+  * that consumes all gas; no consensus code names it.
+  */
+case class SelfDelegateHalt(reason: String) extends ProgramError:
+  override def toString: String = s"SelfDelegateHalt($reason)"
