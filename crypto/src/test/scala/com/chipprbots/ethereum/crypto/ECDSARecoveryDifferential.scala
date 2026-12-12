@@ -119,8 +119,38 @@ object ECDSARecoveryDifferential:
 
   private val fixed = new Random(870L)
 
+  /** secp256k1's endomorphism constant: beta^3 = 1 mod p, and (beta x, y) = lambda (x, y). */
+  val Beta: BigInt = BigInt("7ae96a2b657c07106e64479eac3434e99cf0497512f58995c1396c28719501ee", 16)
+
+  /** The x-coordinates of lambda G and lambda^2 G. With one of them as r, R is the endomorphism image of G (or its
+    * negative), so entries of the interleaved multiplication's tables for R and for G coincide, and its additions can
+    * meet P + P and P + (-P).
+    */
+  val LambdaGx: BigInt = (Beta * Gx).mod(P)
+  val Lambda2Gx: BigInt = (Beta * Beta * Gx).mod(P)
+
   val EdgeR: Seq[BigInt] =
-    Seq(BigInt(0), 1, 2, Gx, N - 2, N - 1, N, N + 1, RAboveN, P - 1, P, P + 1, Two256 - 1, Two256, -1, -Gx, NoPointX)
+    Seq(
+      BigInt(0),
+      1,
+      2,
+      Gx,
+      LambdaGx,
+      Lambda2Gx,
+      N - 2,
+      N - 1,
+      N,
+      N + 1,
+      RAboveN,
+      P - 1,
+      P,
+      P + 1,
+      Two256 - 1,
+      Two256,
+      -1,
+      -Gx,
+      NoPointX
+    )
   val EdgeS: Seq[BigInt] =
     Seq(BigInt(0), 1, 2, N / 2, N / 2 + 1, N - 2, N - 1, N, N + 1, P - 1, P, P + 1, Two256 - 1, Two256, -1, -(N - 1))
   val EdgeHash: Seq[(String, Array[Byte])] = Seq(

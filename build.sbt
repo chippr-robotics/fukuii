@@ -736,7 +736,9 @@ addCommandAlias(
 //   testComprehensive runs them, and so do `sbt pp` and `testOnly *TuiRender*` locally. Their deterministic parts stay
 //   here, untagged.
 // crypto runs without DifferentialTest too: ECDSARecoveryDifferentialFullSpec (B-870) compares secp256k1 recovery
-//   with the pre-B-870 code on 60,000+ recoveries; ECDSARecoveryDifferentialSpec, its subset, stays in this tier.
+//   with the pre-B-870 code on over 100,000 recoveries; ECDSARecoveryDifferentialSpec, its subset, stays in this tier.
+//   The full suite runs in CI's own step (PRs touching ECDSASignature.scala or the suites) and weekly in
+//   testComprehensive (nightly.yml).
 addCommandAlias(
   "testEssential",
   """; compile-all
