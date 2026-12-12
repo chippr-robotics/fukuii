@@ -2171,6 +2171,10 @@ trait RpcIdentityBuilder:
 trait FenceSignalBuilder:
   lazy val fenceSignal: com.chipprbots.ethereum.utils.FenceSignal = new com.chipprbots.ethereum.utils.FenceSignal
 
+  /** Test mode's block imports, which the fence drains before its barrier (B-876); idle on a node without test mode. */
+  lazy val testImportGate: com.chipprbots.ethereum.utils.FencedWorkGate =
+    new com.chipprbots.ethereum.utils.FencedWorkGate(fenceSignal)
+
 /** The ETC mining side of the fence (spec 023 S5b-2): the built-in miner, where mining is enabled, and the stratum
   * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by
   * `NodeFenceSteps` (S5b-4, B-824) at the fence's step 1, after the fence signal is raised, and at the unfence, after

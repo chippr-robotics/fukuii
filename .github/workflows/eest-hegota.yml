@@ -3,9 +3,11 @@ name: EEST Hegota
 # Replays the hegota-devnet-0 fixture release (execution-specs tests-hegota-devnet@v0.1.0) for Bogotá, the EL fork
 # of hegota-devnet-0 (spec 033 T002, B-761). Declared in .github/gates.yml as `eest-hegota`, tier informational.
 #
-#   1. EestFixtureCorpusSpec replays the Bogotá and Amsterdam->Bogotá blockchain_tests (3,963) through the block
-#      import path. EEST_MIN_TESTS makes a missing corpus FAIL rather than cancel, and a partial one fail its count.
-#      There is no expected-failures list: the spec fails on any divergence, and all 3,963 pass.
+#   1. EestFixtureCorpusSpec replays the Bogotá and Amsterdam->Bogotá blockchain_tests (3,963) and the release's
+#      BPO scenarios on Amsterdam and Bogotá (859: a BPO3 raising or lowering the blob parameters, at genesis and at
+#      time 15k; B-890) through the block import path. EEST_MIN_TESTS makes a missing corpus FAIL rather than cancel,
+#      and a partial one fail its count. There is no expected-failures list: the spec fails on any divergence, and
+#      all 4,822 pass.
 #   2. EngineApiFramePoolBuildSpec puts every single-frame-transaction test of for_bogota/ through the pool's local
 #      admission and the payload builder. On a release it knows by `.meta/index.json`'s root hash it asserts the
 #      release's exact counts (9,527 tests: 146 admitted and built to the fixture's hash, 9,381 refused by policy).
@@ -18,8 +20,9 @@ name: EEST Hegota
 # (here, in gates.yml and in EngineApiFramePoolBuildSpec's KnownCorpora) when a new release is cut.
 #
 # The corpus is not vendored. The release asset is ~1.86 GB with its members in sorted order;
-# scripts/eest/fetch_fixtures.py streams it and stops after for_bogota/ (~650 MB read, ~4.0 GB unpacked, including
-# the 284 MB release index), and the result is cached per release tag.
+# scripts/eest/fetch_fixtures.py streams it and stops after the last prefix, for_bogotatobpoincreaseattime15k/
+# (~770 MB read; the BPO-scenario directories add ~116 MB of fixtures to the ~4.0 GB unpacked, which includes the
+# 284 MB release index), and the result is cached per release tag.
 
 on:
   # Starts on every PR and lets the `changes` job decide, as eest-amsterdam.yml does, so that the check reports on
@@ -115,8 +118,16 @@ jobs:
         run: |
           python3 scripts/eest/fetch_fixtures.py eest-fixtures --release "$EEST_RELEASE" --asset "$EEST_ASSET" \
             --prefix fixtures/.meta/ \
+            --prefix fixtures/blockchain_tests/for_amsterdambpodecrease/ \
+            --prefix fixtures/blockchain_tests/for_amsterdambpoincrease/ \
             --prefix fixtures/blockchain_tests/for_amsterdamtobogotaattime15k/ \
-            --prefix fixtures/blockchain_tests/for_bogota/
+            --prefix fixtures/blockchain_tests/for_amsterdamtobpodecreaseattime15k/ \
+            --prefix fixtures/blockchain_tests/for_amsterdamtobpoincreaseattime15k/ \
+            --prefix fixtures/blockchain_tests/for_bogota/ \
+            --prefix fixtures/blockchain_tests/for_bogotabpodecrease/ \
+            --prefix fixtures/blockchain_tests/for_bogotabpoincrease/ \
+            --prefix fixtures/blockchain_tests/for_bogotatobpodecreaseattime15k/ \
+            --prefix fixtures/blockchain_tests/for_bogotatobpoincreaseattime15k/
 
       - name: Check the release is the pinned one
         run: |
@@ -128,14 +139,15 @@ jobs:
           fi
           echo "$EEST_RELEASE root_hash $found"
 
-      - name: Replay Bogotá and Amsterdam->Bogotá through the import path
+      - name: Replay Bogotá, Amsterdam->Bogotá and the BPO scenarios through the import path
         run: sbt "testOnly *EestFixtureCorpusSpec"
         env:
           FUKUII_DEV: true
           EEST_FIXTURES: ${{ github.workspace }}/eest-fixtures/fixtures/blockchain_tests
-          EEST_FILTER: '^(for_bogota/bogota/|for_amsterdamtobogotaattime15k/)'
-          # The filtered corpus holds 3,963 tests; fewer means a partial fetch, which must fail rather than pass.
-          EEST_MIN_TESTS: '3963'
+          EEST_FILTER: '^(for_bogota/bogota/|for_amsterdamtobogotaattime15k/|for_amsterdambpo|for_amsterdamtobpo|for_bogotabpo|for_bogotatobpo)'
+          # The filtered corpus holds 4,822 tests (3,963 Bogotá and Amsterdam->Bogotá, 859 BPO scenarios); fewer means a
+          # partial fetch, which must fail rather than pass.
+          EEST_MIN_TESTS: '4822'
           EEST_REPORT: ${{ github.workspace }}/eest-report.txt
           EEST_TRACE: "1"
           FUKUII_TEST_HEAP: 4g
