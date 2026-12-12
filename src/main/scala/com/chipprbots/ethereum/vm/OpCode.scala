@@ -4,8 +4,6 @@ import org.apache.pekko.util.ByteString
 
 import scala.annotation.unused
 
-import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.StorageKey
@@ -749,12 +747,10 @@ case object EXTCODEHASH extends OpCode(0x3f, 1, 1, _.G_balance) with AddrAccessG
     BlockAccessRecorder.account(state.env.accessRecorder, address)
     val accountExists = !state.world.isAccountDead(address)
 
+    // The account's own code hash, not a hash of its code computed here (go-ethereum `GetCodeHash`): the world answers
+    // from the account, or from what it remembers of code deployed earlier and not yet persisted (getCodeHash).
     val codeHash =
-      if accountExists then
-        val code = state.world.getCode(address)
-
-        if code.isEmpty then UInt256(Account.EmptyCodeHash.value)
-        else UInt256(kec256(code))
+      if accountExists then UInt256(state.world.getCodeHash(address))
       else UInt256.Zero
 
     state.stack.push(codeHash)
