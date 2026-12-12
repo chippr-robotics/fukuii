@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import scala.annotation.tailrec
 
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
+import com.chipprbots.ethereum.consensus.validators.SignedTransactionError
 import com.chipprbots.ethereum.consensus.validators.SignedTransactionError.TransactionSignatureError
 import com.chipprbots.ethereum.consensus.validators.SignedTransactionValidator
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
@@ -867,6 +868,35 @@ class BlockPreparator(
           if !context.preExecutionOutOfGas && context.evmConfig.eip7702Enabled then
             SetCodeTransaction.parseDelegation(worldAfterAuths.getCode(recipient)).foreach(recorder.recordAccount)
 
+  /** EIP-3607: a transaction whose sender has deployed code is invalid, and so is its block. The rule has no fork: the
+    * EIP applies it from genesis, as go-ethereum and core-geth do (`preCheck`, `ErrSenderNoEOA`) and execution-specs
+    * does in every fork. From EIP-7702's activation on the chain, an account whose code is exactly a delegation
+    * designator (`0xef0100 || address`) is exempt. Any other code is refused, an EIP-7851 `0xef0101` indicator
+    * included.
+    *
+    * A frame transaction (EIP-8141) names its sender, which may have code, and is not checked here. The simulation and
+    * trace paths do not come through [[executeTransactions]] and stay unchecked, as go-ethereum's `skipEOACheck`.
+    *
+    * The code is read from the world, not from the account's `codeHash`: code set earlier in the same block is not in
+    * the hash yet. `getCodeSize` reads nothing for an account with no code.
+    */
+  private[ledger] def validateSenderIsEoa(
+      stx: SignedTransaction,
+      sender: Address,
+      world: InMemoryWorldStateProxy,
+      blockHeader: BlockHeader
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, Unit] =
+    stx.tx match
+      case _: FrameTransaction => Right(())
+      case _ =>
+        val codeSize = world.getCodeSize(sender)
+        val delegated =
+          codeSize == SetCodeTransaction.DelegationCodeLength &&
+            blockchainConfig.isEip7702Active(blockHeader.number.value, blockHeader.unixTimestamp) &&
+            SetCodeTransaction.isDelegation(world.getCode(sender))
+        if codeSize == 0 || delegated then Right(())
+        else Left(SignedTransactionError.TransactionSenderNotEoaError(sender, codeSize))
+
   // scalastyle:off method.length
   /** This functions executes all the signed transactions from a block (till one of those executions fails)
     *
@@ -948,6 +978,7 @@ class BlockPreparator(
             acumExecutionGas,
             acumStateGas
           )
+          _ <- validateSenderIsEoa(stx, accData._2, world, blockHeader)
         yield accData
 
         // EIP-8141: a frame transaction runs the frame loop, which can still find it invalid. The world passed in is the

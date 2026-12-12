@@ -45,6 +45,18 @@ object SignedTransactionError:
     override def toString: String =
       val canonical = if txNonce < senderNonce then "NONCE_MISMATCH_TOO_LOW" else "NONCE_MISMATCH_TOO_HIGH"
       s"$canonical: Got tx nonce $txNonce but sender in mpt is: $senderNonce"
+
+  /** A typed transaction's `chain_id` is not the chain's. The message after the EEST name is go-ethereum's
+    * `ErrInvalidChainId` as its signers wrap it.
+    */
+  case class TransactionInvalidChainIdError(have: BigInt, want: BigInt) extends SignedTransactionError:
+    override def toString: String = s"INVALID_CHAINID: invalid chain id for signer: have $have want $want"
+
+  /** EIP-3607: the sender's account has deployed code that is not an EIP-7702 delegation designator in force. The
+    * message after the EEST name is go-ethereum's `ErrSenderNoEOA`.
+    */
+  case class TransactionSenderNotEoaError(sender: Address, codeLength: Int) extends SignedTransactionError:
+    override def toString: String = s"SENDER_NOT_EOA: sender not an eoa: address $sender, len(code): $codeLength"
   case class TransactionNotEnoughGasForIntrinsicError(txGasLimit: BigInt, txIntrinsicGas: BigInt)
       extends SignedTransactionError:
     override def toString: String =

@@ -275,6 +275,19 @@ object EestBlockchainReplay:
   /** Replays one fixture and returns its divergences from the release; empty means the fixture passes. */
   def replay(t: JValue): Seq[String] = replay(t, Unobserved)
 
+  /** Prefix of a rejection that came from a check on the executed block: gas used, state root, receipts, requests hash,
+    * block access list.
+    */
+  private val AfterExecution = "after execution: "
+
+  /** Whether a rejection is not the one the fixture expects. A fixture that expects only `TransactionException.*` holds
+    * a transaction the client must refuse before it runs. The fixture's header is filled as if that transaction were
+    * absent, so a client that lacks the rule runs it and then fails on gas used or the state root. Counting that as the
+    * expected rejection hid a missing EIP-3607 (B-762). The exception names themselves are not matched (B-848).
+    */
+  private def rejectedForAnotherReason(error: String, expectException: String): Boolean =
+    error.startsWith(AfterExecution) && expectException.split('|').forall(_.startsWith("TransactionException."))
+
   /** Loads the genesis of fixture `t` into `env`'s datadir by the node's own loader, under the fixture's own genesis
     * header: on the hash store as a node stores a genesis there, on the unified state layout as the genesis commit
     * (spec 018 Track C, C3c). The loader builds the state from the fixture's `pre`; the header is the fixture's when
@@ -638,6 +651,8 @@ object EestBlockchainReplay:
                             .left
                             .map(err => err.describe + accessListDiff(b \ "blockAccessList", accessList))
                         }
+                        .left
+                        .map(AfterExecution + _)
                         .map(_ => (block, receipts))
                   }
                 }
@@ -652,6 +667,8 @@ object EestBlockchainReplay:
                 val w = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
                 blockchainWriter.save(block, receipts, w.increase(block.header), saveAsBestBlock = true)
                 Nil
+              case (Left(err), Some(ex)) if rejectedForAnotherReason(err, ex) =>
+                Seq(s"block[$i] rejected only by a check after execution, fixture expects $ex: $err")
               case (Left(_), Some(_))   => Nil
               case (Right(_), Some(ex)) => Seq(s"block[$i] accepted, fixture expects $ex")
               case (Left(err), None)    => Seq(s"block[$i] rejected: $err")
