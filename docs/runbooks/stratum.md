@@ -59,6 +59,11 @@ events, which keep the Mining view's found blocks, the orphan alert and `pool_fo
 shares from `pool_events` or `pool_subscribe` sets `events.shares = true` before its miners connect; shares made
 before that are not in the store.
 
+`pool_foundBlocks` answers `-32052` (`events-disabled`, `starting` or `stopping`) where the node follows no found
+blocks; it answered `[]` before B-833. A dashboard that reads it should call `pool_status` first and read
+`outbox.state`. `pool_bans` pages its list (`limit` 100 by default); a page can skip or repeat a ban that ends while
+the pages are read.
+
 ## TLS or plaintext on a public interface
 
 Most ASIC firmware cannot speak TLS. The node therefore treats a non-loopback bind this way:

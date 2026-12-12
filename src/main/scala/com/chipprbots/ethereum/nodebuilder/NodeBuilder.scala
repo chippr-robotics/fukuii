@@ -993,6 +993,13 @@ trait StratumJobsBuilder:
                 s"${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}.events.enabled = false to start without it."
             )
           case Right(outbox) =>
+            // B-845: a consumer upgrading from a node that wrote share events must be told they stopped
+            if !config.events.shares then
+              log.info(
+                s"Stratum events: share and session events are off (${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}" +
+                  ".events.shares = false); only block events are written. A payout consumer that reads pool_events " +
+                  "or pool_subscribe sets it to true."
+              )
             try attachStratumEvents(config, outbox, nodeId, dir)
             catch
               case scala.util.control.NonFatal(e) =>

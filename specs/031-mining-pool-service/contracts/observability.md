@@ -38,7 +38,7 @@ Metrics are Micrometer, exported with the `app_` prefix (`metrics/Metrics.scala`
 | `stratum_events_gap_total` | counter | — | Reads refused with `gap` |
 | `stratum_events_dropped_total` | counter | — | Share and session events not appended: the writer's queue was full |
 | `stratum_events_commit_failures_total` | counter | — | Commits the store refused; the same events are retried (S7) |
-| `stratum_events_writer_up` | gauge | — | **Additive (B-837).** 1 while the event writer runs, 0 once it died on a fatal error or the outbox failed (it stays 0 until the node restarts); NaN before an outbox opened or where `events.enabled = false`. Shares are still credited while it is 0, but the consumer's feed has stopped. Always agrees with `pool_status`' `outbox.healthy`. Suggested alert: `app_stratum_events_writer_up == 0` for 1m |
+| `stratum_events_writer_up` | gauge | — | **Additive (B-837).** 1 while the event writer runs, 0 once it died on a fatal error or the outbox failed (it stays 0 until the node restarts); NaN before an outbox opened or where `events.enabled = false`. Shares are still credited while it is 0, but the consumer's feed has stopped. Always agrees with `pool_status`' `outbox.healthy`. Suggested alert: `app_stratum_events_writer_up == 0` for 1m. It sees a writer that died, not one that is alive but stuck: watch `stratum_events_dropped_total` for that |
 
 Per-worker series are **off by default** because worker labels explode cardinality. With
 `fukuii.mining.stratum.metrics.per-login = true`, `stratum_login_share_difficulty_total{login}` and
