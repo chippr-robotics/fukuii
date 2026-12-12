@@ -3794,6 +3794,12 @@ class SyncControllerSpec
     sc.appState.isBytecodeRecoveryDone() shouldBe true
     sc.appState.isStorageRecoveryDone() shouldBe true
     sc.appState.getRecoveryProgress() shouldBe None
+    // B-860: a fence asked while the scan ran is refused busy; once it has reported, nothing is running
+    testSetup.unpausable.recorded shouldBe List(
+      s"+${com.chipprbots.ethereum.utils.UnpausableWork.RecoveryScan}",
+      s"-${com.chipprbots.ethereum.utils.UnpausableWork.RecoveryScan}"
+    )
+    testSetup.unpausable.running shouldBe Nil
   }
 
   it should "scan the best block's root at a start even with the pivot's still readable" taggedAs (
@@ -4378,6 +4384,12 @@ class SyncControllerSpec
     }
     appState.getRefusedCheckpointArchives() shouldBe Seq(checkpointArchiveId)
     appState.isSnapSyncDone() shouldBe false
+    // B-860: the attempt was marked running while it ran, and ended, though it failed
+    unpausable.recorded shouldBe List(
+      s"+${com.chipprbots.ethereum.utils.UnpausableWork.CheckpointImport}",
+      s"-${com.chipprbots.ethereum.utils.UnpausableWork.CheckpointImport}"
+    )
+    unpausable.running shouldBe Nil
   }
 
   it should "attempt a checkpoint archive when only a different archive is recorded as refused (T292)" taggedAs (
@@ -4507,10 +4519,22 @@ class SyncControllerSpec
           checkpointHttpClient = checkpointHttpClient,
           historyStores = historyStores,
           historySettings = historySettings,
-          resumerBehavior = resumerBehavior
+          resumerBehavior = resumerBehavior,
+          unpausable = unpausable
         )
       )
     )
+
+    /** The work a fence cannot pause (B-860), recording each mark in order. */
+    object unpausable extends com.chipprbots.ethereum.utils.UnpausableWork:
+      val marks = new java.util.concurrent.ConcurrentLinkedQueue[String]
+      override def started(name: String): Unit =
+        marks.add(s"+$name")
+        super.started(name)
+      override def ended(name: String): Unit =
+        marks.add(s"-$name")
+        super.ended(name)
+      def recorded: List[String] = scala.jdk.CollectionConverters.IteratorHasAsScala(marks.iterator).asScala.toList
 
     /** The stores the history prune works on (spec 018 C9a PR5): None, as in the fixtures that prune nothing; set
       * before the controller is first used.

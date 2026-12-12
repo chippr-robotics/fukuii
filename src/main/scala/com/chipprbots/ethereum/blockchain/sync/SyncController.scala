@@ -524,7 +524,10 @@ object SyncController:
       // Spec 023 S5b-1: how long a pause waits for the stopped sync to go quiet before it answers nothing.
       pauseQuiesceTimeout: FiniteDuration = PauseQuiesceTimeout,
       // Spec 023 S5b-2: the node's fence, handed to regular sync's importers (a sealed block is refused while it is up)
-      fence: FenceState = FenceState.Never
+      fence: FenceState = FenceState.Never,
+      // B-860: the checkpoint import and the combined recovery scan mark themselves here while they run, so that a
+      // fence asked meanwhile is refused `busy` rather than wait for them at its pause
+      unpausable: com.chipprbots.ethereum.utils.UnpausableWork = new com.chipprbots.ethereum.utils.UnpausableWork
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -568,7 +571,8 @@ object SyncController:
           importLock,
           offActorWrites,
           pauseQuiesceTimeout,
-          fence
+          fence,
+          unpausable
         )
         impl.setup()
         impl.withPostStop(impl.idle())
@@ -627,7 +631,8 @@ object SyncController:
       importLock: ImportLock,
       offActorWrites: OffActorWrites,
       pauseQuiesceTimeout: FiniteDuration,
-      fence: FenceState
+      fence: FenceState,
+      unpausable: com.chipprbots.ethereum.utils.UnpausableWork
   ):
     // scalastyle:on parameter.number
 
@@ -1057,6 +1062,10 @@ object SyncController:
       * this controller did not expect (a second end of one piece of work): said, and not counted.
       */
     private def offActorWorkEnded(msg: Any): Unit = // Any: unwrapped Classic msg
+      msg match
+        case _: CombinedRecoveryScanActor.CombinedScanComplete =>
+          unpausable.ended(com.chipprbots.ethereum.utils.UnpausableWork.RecoveryScan)
+        case _ => ()
       if offActorWork > 0 then offActorWork -= 1
       else
         log.error(
@@ -2939,7 +2948,9 @@ object SyncController:
       val checkpointConfigured = syncConfig.checkpointSyncFile.isDefined || syncConfig.checkpointSyncUrl.isDefined
       if checkpointDue && checkpointConfigured && !checkpointAttempted then
         checkpointAttempted = true
-        pipeOffActor(runCheckpointSync())(CheckpointSyncEnded(_))
+        pipeOffActor(
+          unpausable.during(com.chipprbots.ethereum.utils.UnpausableWork.CheckpointImport)(runCheckpointSync())
+        )(CheckpointSyncEnded(_))
         importingCheckpoint(startMode, floorSetThisStart)
       else
         if checkpointDue && checkpointConfigured then
@@ -4029,6 +4040,7 @@ object SyncController:
           // spec 023 S5b-1: the scan runs off its actor's thread and cannot be stopped part-way (stopping the actor does
           // not stop it): a pause waits for its `CombinedScanComplete`
           offActorWork += 1
+          unpausable.started(com.chipprbots.ethereum.utils.UnpausableWork.RecoveryScan)
           ctx.spawn(
             Behaviors
               .supervise(
