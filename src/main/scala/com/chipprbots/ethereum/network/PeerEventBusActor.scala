@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent.MessageFromPe
 import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent.PeerDisconnected
 import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent.PeerHandshakeSuccessful
 import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent.PeerOnWrongNetwork
+import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent.TrustedPeersChanged
 import com.chipprbots.ethereum.network.PeerEventBusActor.SubscriptionClassifier.*
 import com.chipprbots.ethereum.network.handshaker.Handshaker.HandshakeResult
 import com.chipprbots.ethereum.network.p2p.Message
@@ -63,6 +64,7 @@ object PeerEventBusActor:
     case class PeerDisconnectedClassifier(peerSelector: PeerSelector) extends SubscriptionClassifier
     case object PeerHandshaked extends SubscriptionClassifier
     case object MaintainedPeersClassifier extends SubscriptionClassifier
+    case object TrustedPeersClassifier extends SubscriptionClassifier
     case object WrongNetworkPeersClassifier extends SubscriptionClassifier
 
   sealed trait PeerEvent
@@ -72,6 +74,11 @@ object PeerEventBusActor:
     case class PeerDisconnected(peerId: PeerId) extends PeerEvent
     case class PeerHandshakeSuccessful[R <: HandshakeResult](peer: Peer, handshakeResult: R) extends PeerEvent
     case class MaintainedPeersChanged(nodeIds: Set[String]) extends PeerEvent
+
+    /** The operator's trusted peers (`admin_addTrustedPeer`, `admin_removeTrustedPeer`), as lowercase hex node ids: the
+      * whole set, published on every change.
+      */
+    case class TrustedPeersChanged(nodeIds: Set[String]) extends PeerEvent
 
     /** The STATUS handshake showed the peer is on another network or genesis (never a ForkId rejection). Published by
       * `PeerActor` so `PeerManagerActor` can stop re-dialling the node ID (#88).
@@ -142,6 +149,10 @@ object PeerEventBusActor:
           }
         case MaintainedPeersChanged(_) =>
           connectionSubscriptions.collect { case Subscription(subscriber, MaintainedPeersClassifier) =>
+            subscriber
+          }
+        case TrustedPeersChanged(_) =>
+          connectionSubscriptions.collect { case Subscription(subscriber, TrustedPeersClassifier) =>
             subscriber
           }
         case PeerOnWrongNetwork(_, _) =>

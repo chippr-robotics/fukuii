@@ -296,7 +296,9 @@ object PendingTransactionsManager:
       // stopped with the pool. A spec passes one it completes by hand.
       frameClaimEvaluator: Option[FrameClaimEvaluator] = None,
       // The executor the pool makes for its own evaluator, from `parallelism` (B-871); a spec records what it makes.
-      frameExecutor: Int => java.util.concurrent.ExecutorService = FrameClaimEvaluator.newExecutor
+      frameExecutor: Int => java.util.concurrent.ExecutorService = FrameClaimEvaluator.newExecutor,
+      // The draw behind the flood control's throttle (B-873): uniform in [0, bound). A spec fixes it.
+      floodRandom: Int => Int = bound => java.util.concurrent.ThreadLocalRandom.current().nextInt(bound)
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -308,6 +310,16 @@ object PendingTransactionsManager:
     def headTimestamp(): Timestamp =
       Option(blockchainReader).flatMap(_.getBestBlockHeader).map(_.unixTimestamp).getOrElse(Timestamp.Zero)
 
+    // The peers the flood control leaves alone: the operator's trusted and maintained peers that are connected, by
+    // connection id. Written on this actor, read on the filter actor's thread, so an atomic snapshot (B-873).
+    val exemptPeers = new java.util.concurrent.atomic.AtomicReference[Set[PeerId]](Set.empty)
+    // Per-peer flood control, shared with the filter actor (B-873).
+    val flood = new TxFloodEnforcer(
+      new TxFloodControl(txPoolConfig.floodControl, clock, floodRandom, peerId => exemptPeers.get.contains(peerId)),
+      metrics,
+      (peerId, reason) => peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId, reason)
+    )
+
     // Spawn STFA as a child with a bounded mailbox (backpressure from network layer)
     context.spawn(
       SignedTransactionsFilterActor(
@@ -316,7 +328,8 @@ object PendingTransactionsManager:
         () => headTimestamp(),
         peerId => peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId),
         () => txGossipGate.acceptTxs,
-        blockchainConfig
+        blockchainConfig,
+        flood
       ),
       "stfa",
       MailboxSelector.bounded(50000)
@@ -336,6 +349,9 @@ object PendingTransactionsManager:
       ),
       peerEventAdapter
     )
+    // The operator's maintained and trusted peers, which flood control leaves alone (B-873)
+    peerEventBus ! SubscribeCmd(SubscriptionClassifier.MaintainedPeersClassifier, peerEventAdapter)
+    peerEventBus ! SubscribeCmd(SubscriptionClassifier.TrustedPeersClassifier, peerEventAdapter)
     // Subscribe to NewPooledTransactionHashes and PooledTransactions for tx pool protocol
     peerEventBus ! SubscribeCmd(
       SubscriptionClassifier.MessageClassifier(
@@ -647,6 +663,63 @@ object PendingTransactionsManager:
       */
     var connectedPeerCapabilities: Map[PeerId, Capability] = Map.empty
 
+    /** The node ids (lowercase hex) of the operator's maintained and trusted peers, as the peer manager last said them
+      * on the event bus; the connected peers among them are the ones flood control leaves alone (B-873). The bus
+      * carries a set only when it changes, so one set before this pool subscribed is missed until the next change.
+      */
+    var maintainedNodeIds: Set[String] = Set.empty
+    var trustedNodeIds: Set[String] = Set.empty
+
+    def refreshExemptPeers(): Unit =
+      val ids = maintainedNodeIds ++ trustedNodeIds
+      exemptPeers.set(
+        if ids.isEmpty then Set.empty
+        else connectedPeers.collect { case (id, peer) if peer.nodeId.exists(n => ids.contains(n.toHex)) => id }.toSet
+      )
+
+    // --- flood control (B-873) ---------------------------------------------------------------------------------------
+
+    /** How a refusal that is not counted like the others was classified, by tx hash, while a peer's delivery is judged:
+      * [[floodJudging]] is on only then, so a local submission or a reorganisation leaves nothing here. The pool's
+      * judging functions drop a transaction without saying which one and why; a delivery's refusals are the
+      * transactions it carried less the ones admitted, each counted unless this map says otherwise.
+      */
+    val floodAside = scala.collection.mutable.Map.empty[ByteString, TxFloodControl.Outcome]
+    var floodJudging: Boolean = false
+
+    /** Run `body` with flood judging on, and its notes dropped after. */
+    def judgingDelivery[A](body: => A): A =
+      floodJudging = true
+      try body
+      finally
+        floodJudging = false
+        floodAside.clear()
+
+    /** `hash` was refused, and it is not counted like an ordinary refusal. */
+    def noteFlood(hash: ByteString, outcome: TxFloodControl.Outcome): Unit =
+      if floodJudging && outcome != TxFloodControl.Outcome.Counted then floodAside.update(hash, outcome)
+
+    /** `hash` was refused with `why`. */
+    def noteRefused(hash: ByteString, why: TxAdmission.Rejection): Unit = noteFlood(hash, TxFloodControl.outcome(why))
+
+    /** Report the `refused` hashes of a delivery by `peerId` to the flood control, each by its note or as counted, the
+      * malformed first. Nothing for a peer no longer connected: its state went with it, and a late verdict must not
+      * make a new one.
+      */
+    def reportRefused(peerId: PeerId, refused: IterableOnce[ByteString]): Unit =
+      val hashes = refused.iterator.toSeq
+      if hashes.nonEmpty then
+        reportOutcomes(
+          peerId,
+          hashes.groupMapReduce(h => floodAside.getOrElse(h, TxFloodControl.Outcome.Counted))(_ => 1)(_ + _)
+        )
+
+    def reportOutcomes(peerId: PeerId, counts: Map[TxFloodControl.Outcome, Int]): Unit =
+      if connectedPeers.contains(peerId) then
+        counts.toSeq.sortBy((outcome, _) => if outcome == TxFloodControl.Outcome.Invalid then 0 else 1).foreach {
+          case (outcome, n) => flood.report(peerId, outcome, n)
+        }
+
     /** High-water mark of the next expected nonce per sender address. Once nonce N is accepted, pendingNonces(sender) =
       * max(current, N+1). Never decremented on removal; cleared on ClearPendingTransactions, and rebuilt for the
       * senders of a [[HeadReset]] from what the pool holds of them. Applied before MPT state validation so it works
@@ -918,6 +991,14 @@ object PendingTransactionsManager:
         replacing: Set[ByteString] = Set.empty
     )
 
+    /** The transactions of senders the pool already holds a nonce for: all it can take without the head's state. The
+      * rest are refused for the node's own want of state, which flood control does not count against the peer.
+      */
+    def sendersWithNonces(txs: Set[SignedTransactionWithSender]): Set[SignedTransactionWithSender] =
+      val kept = txs.filter(stx => pendingNonces.contains(stx.senderAddress))
+      txs.foreach(stx => if !kept.contains(stx) then noteFlood(stx.tx.hash.value, TxFloodControl.Outcome.NotCounted))
+      kept
+
     /** Validate transactions against the current chain state. Rejects: stale nonces, insufficient balance for value +
       * gas. Returns only transactions that pass state validation, with the senders' accounts and the head read.
       *
@@ -954,7 +1035,9 @@ object PendingTransactionsManager:
       def withoutState(candidates: Set[SignedTransactionWithSender]): Set[SignedTransactionWithSender] =
         candidates.filter { stx =>
           val replaces = replacements.contains(stx.tx.hash.value)
-          if replaces then metrics.rejected(TxPoolMetrics.ReplacementWithoutState)
+          if replaces then
+            metrics.rejected(TxPoolMetrics.ReplacementWithoutState)
+            noteFlood(stx.tx.hash.value, TxFloodControl.Outcome.NotCounted)
           !replaces
         }
 
@@ -1088,13 +1171,13 @@ object PendingTransactionsManager:
               )
             case None =>
               // No best block — only accept txs from senders we've already seen, and no replacement
-              StateChecked(withoutState(afterTipAndTypeCheck.filter(stx => pendingNonces.contains(stx.senderAddress))))
+              StateChecked(withoutState(sendersWithNonces(afterTipAndTypeCheck)))
           )
         catch
           case _: Exception =>
             // MPT failed — only accept txs from senders with established pending nonces
             // (unknown senders can't be validated without state), and no replacement
-            StateChecked(withoutState(afterTipAndTypeCheck.filter(stx => pendingNonces.contains(stx.senderAddress))))
+            StateChecked(withoutState(sendersWithNonces(afterTipAndTypeCheck)))
 
     /** EIP-7851 "Validation" (EIP-7851 @ 3e077bf4): "When processing a new block, transaction pools should also evict
       * pending ECDSA-authenticated transactions whose sender now has an ECDSA-disabled delegation." A sender's code
@@ -1527,6 +1610,7 @@ object PendingTransactionsManager:
       * point.
       */
     def refuseFrame(stx: SignedTransactionWithSender, why: TxAdmission.Rejection): Unit =
+      noteRefused(stx.tx.hash.value, why)
       if stx.tx.tx.isInstanceOf[FrameTransaction] then
         refusedFrames.add(stx.tx.hash.value)
         context.log.debug("Frame transaction {} refused: {}", stx.tx.hash.toHex, why.message)
@@ -1595,6 +1679,12 @@ object PendingTransactionsManager:
           }
           .distinctBy(_.tx.hash.value)
         val (fresh, unprocessed) = unknown.splitAt(frameConfig.maxQueuedPerPeer)
+        // flood control (B-873): what this delivery adds, by outcome. A hash the pool holds, refused, or has queued, or
+        // repeated within the message, is a refusal as an already known transaction is (Nethermind counts it).
+        val flooded = scala.collection.mutable.Map.empty[TxFloodControl.Outcome, Int].withDefaultValue(0)
+        def flooding(outcome: TxFloodControl.Outcome, n: Int): Unit = if n > 0 then flooded(outcome) += n
+        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size)
+        flooding(TxFloodControl.Outcome.Counted, unprocessed.size)
         val undelivered = Set.newBuilder[ByteString]
         undelivered ++= unprocessed.map(_.tx.hash.value)
         metrics.framesUnprocessed(unprocessed.size)
@@ -1612,10 +1702,13 @@ object PendingTransactionsManager:
         if frameDebt.withholds(debtor) then
           withheld = fresh.size
           undelivered ++= fresh.map(_.tx.hash.value)
+          // a delivery withheld for the peer's debt is its own refusal (Nethermind FramePeerValidationBudgetSpent)
+          flooding(TxFloodControl.Outcome.Counted, fresh.size)
         else
           val (busy, candidates) = fresh.partition(stx => frameQueue.holdsSender(debtor, sender(stx)))
           senderQueued += busy.size
           undelivered ++= busy.map(_.tx.hash.value)
+          flooding(TxFloodControl.Outcome.Counted, busy.size)
           if candidates.nonEmpty then
             val checked = validateAgainstState(
               candidates.toSet,
@@ -1626,12 +1719,17 @@ object PendingTransactionsManager:
             val rules = head.map(h => FramePoolAdmission.claimRules(ForkPoint.admission(h)))
             val senderIndex: Option[PoolSenderIndex.Deferred] =
               Option.when(TxAdmission.poolStateRulesApply)(PoolSenderIndex.Deferred(() => poolSenderIndex()))
+            // refused by the rules that read no claims: each by its note, or counted
+            candidates.iterator.filterNot(checked.txs.contains).foreach { stx =>
+              flooding(floodAside.getOrElse(stx.tx.hash.value, TxFloodControl.Outcome.Counted), 1)
+            }
             candidates.iterator.filter(checked.txs.contains).foreach { stx =>
               poolRuleRejection(stx, checked, senderIndex) match
                 case Left(r) =>
                   context.log.debug("Rejecting tx {} from {}: {}", stx.tx.hash.toHex, stx.senderAddress, r.message)
                   metrics.rejected(r)
                   refuseFrame(stx, r)
+                  flooding(TxFloodControl.outcome(r), 1)
                 case Right(_) =>
                   rules.foreach { r =>
                     val job = FrameEvaluation.Job(
@@ -1645,7 +1743,14 @@ object PendingTransactionsManager:
                     frameQueue.offer(job) match
                       case Right(_) => ()
                       case Left(why) =>
-                        if why == frameQueue.Refusal.SenderQueued then senderQueued += 1 else full += 1
+                        if why == frameQueue.Refusal.SenderQueued then
+                          senderQueued += 1
+                          flooding(TxFloodControl.Outcome.Counted, 1)
+                        else
+                          full += 1
+                          // the node's own queue is full: counted toward the throttle only (Nethermind
+                          // FrameSimulationDeferred)
+                          flooding(TxFloodControl.Outcome.Deferred, 1)
                         undelivered += stx.tx.hash.value
                   }
             }
@@ -1676,6 +1781,7 @@ object PendingTransactionsManager:
             senderQueued,
             peerId
           )
+        reportOutcomes(peerId, flooded.toMap)
         dispatchFrameEvaluations()
         undelivered.result()
 
@@ -1695,6 +1801,8 @@ object PendingTransactionsManager:
           frameQueue.discard(job)
           metrics.framesWithheld(1)
           context.log.debug("Withholding frame transaction {} from peer {}: validation debt", job.hash.toHex, job.peer)
+          // withheld at dispatch for the debt the peer's earlier claims ran up: a refusal like the one at delivery
+          reportOutcomes(job.peer, Map(TxFloodControl.Outcome.Counted -> 1))
         else
           frameQueue.start(job)
           val verdict =
@@ -1763,6 +1871,8 @@ object PendingTransactionsManager:
                 context.log.debug("Rejecting tx {} from {}: {}", hash.toHex, job.stx.senderAddress, r.message)
                 metrics.rejected(r)
                 refuseFrame(job.stx, r)
+                // a claim that does not hold is charged as debt above, and is a refusal here
+                reportOutcomes(job.peer, Map(TxFloodControl.outcome(r) -> 1))
                 val nanos = frameConfig.charge(verdict.elapsedNanos)
                 frameDebt.charge(job.debtor, nanos)
                 context.log.debug(
@@ -1775,8 +1885,31 @@ object PendingTransactionsManager:
                   frameDebt.owedByNode / 1_000_000L
                 )
               case None =>
-                val admitted = admit(Set(job.stx), Map.empty, claimsVerified = Set(hash))
-                if admitted.nonEmpty then setPooledTxsKnown(admitted, job.peer)
+                judgingDelivery {
+                  val admitted = admit(Set(job.stx), Map.empty, claimsVerified = Set(hash))
+                  if admitted.nonEmpty then setPooledTxsKnown(admitted, job.peer)
+                  else reportRefused(job.peer, Seq(hash))
+                }
+
+    /** Report to flood control each transaction of a peer's reply that the stateless filter dropped: by the rule that
+      * refused it, or counted where the filter names none (a sender that did not recover).
+      */
+    def floodStatelessDrops(
+        delivered: Seq[SignedTransaction],
+        valid: Seq[SignedTransactionWithSender],
+        peerId: PeerId,
+        head: Timestamp
+    ): Unit =
+      if valid.size != delivered.size then
+        val kept = valid.iterator.map(_.tx.hash.value).toSet
+        val counts = delivered.iterator
+          .filterNot(stx => kept.contains(stx.hash.value))
+          .map { stx =>
+            TxAdmission.peerStatelessRejection(stx, head).fold(TxFloodControl.Outcome.Counted)(TxFloodControl.outcome)
+          }
+          .toSeq
+          .groupMapReduce(identity)(_ => 1)(_ + _)
+        reportOutcomes(peerId, counts)
 
     /** The frame transactions of a peer's reply that the stateless filter dropped (a static constraint, the chain id)
       * are counted under the rule that refused them, and remembered as refused ([[refusedFrames]]): the filter reads no
@@ -1893,6 +2026,11 @@ object PendingTransactionsManager:
                     case _: TxAdmission.Rejection.KzgUnavailable =>
                       context.log.warn("Peer blob tx {} not admitted, KZG unavailable: {}", t.tx.hash.toHex, r.message)
                     case _ => context.log.debug("Peer blob tx {} not admitted: {}", t.tx.hash.toHex, r.message)
+                  // the peer is dropped for it below where `dropsPeer`: flood control adds nothing to that
+                  noteFlood(
+                    hash,
+                    if TxAdmission.dropsPeer(r) then TxFloodControl.Outcome.NotCounted else TxFloodControl.outcome(r)
+                  )
                   if TxAdmission.dropsPeer(r) then violation = Some(s"tx ${t.tx.hash.toHex}: ${r.message}")
             case _ => kept += t
         (kept.result(), needCells.result(), violation)
@@ -2295,6 +2433,7 @@ object PendingTransactionsManager:
       .receiveMessage[Command] {
         case WrappedPeerEvent(PeerEvent.PeerHandshakeSuccessful(peer, handshakeResult)) =>
           connectedPeers += (peer.id -> peer)
+          refreshExemptPeers()
           handshakeResult match
             case pi: PeerInfo => connectedPeerCapabilities += (peer.id -> pi.remoteStatus.capability)
             case _            => // non-ETH handshake result — leave unset, falls back to the ETH68 wire shape
@@ -2303,8 +2442,20 @@ object PendingTransactionsManager:
           context.self ! NotifyPeers(stxs, Seq(peer))
           Behaviors.same
 
+        case WrappedPeerEvent(PeerEvent.MaintainedPeersChanged(nodeIds)) =>
+          maintainedNodeIds = nodeIds
+          refreshExemptPeers()
+          Behaviors.same
+
+        case WrappedPeerEvent(PeerEvent.TrustedPeersChanged(nodeIds)) =>
+          trustedNodeIds = nodeIds
+          refreshExemptPeers()
+          Behaviors.same
+
         case WrappedPeerEvent(PeerEvent.PeerDisconnected(peerId)) =>
           connectedPeers -= peerId
+          refreshExemptPeers()
+          flood.control.remove(peerId)
           connectedPeerCapabilities -= peerId
           fetchWhenGossipResumes -= peerId
           abandonCellFetches("cell requester disconnected")((key, _) => key._1 == peerId)
@@ -2445,7 +2596,8 @@ object PendingTransactionsManager:
               com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent
                 .MessageFromPeer(msg: ETHPackets.NewPooledTransactionHashes, peerId)
             ) =>
-          if acceptPeerTxs() then requestUnknownAnnouncedHashes(msg.hashes, msg.types, msg.sizes, peerId)
+          if acceptPeerTxs() && flood.allowed(peerId, "announcements") then
+            requestUnknownAnnouncedHashes(msg.hashes, msg.types, msg.sizes, peerId)
           Behaviors.same
 
         // ETH72 NewPooledTransactionHashes72 (4-field, adds a custody Mask — EIP-8070) — same wire code as
@@ -2469,7 +2621,7 @@ object PendingTransactionsManager:
               BlobCells.MaskBytes
             )
             peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peerId)
-          else if acceptPeerTxs() then
+          else if acceptPeerTxs() && flood.allowed(peerId, "announcements") then
             // This node fetches every blob tx in full (a provider, EIP-8070), and only an announcer that holds every
             // cell can serve one: go-ethereum's blob fetcher likewise ignores a partial announcement of a tx it fetches
             // in full. The rest of the message is unaffected.
@@ -2537,14 +2689,22 @@ object PendingTransactionsManager:
               val head = headTimestamp()
               val statelessValid = SignedTransactionWithSender.getSignedTransactions(msg.txs, head)
               countStatelessFrameRefusals(msg.txs, statelessValid, head)
+              floodStatelessDrops(msg.txs, statelessValid, peerId, head)
               // An eth/72 peer delivers a blob tx without its blobs (EIP-8070): its cells are fetched next.
               val blobless = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
-              val (validTxs, needCells, violation) =
-                withValidSidecars(statelessValid, msg.blobTxRawBytes, head, blobless)
+              val (validTxs, needCells, violation) = judgingDelivery {
+                val checked = withValidSidecars(statelessValid, msg.blobTxRawBytes, head, blobless)
+                // the sidecar refusals: neither kept nor waiting for cells (a blob tx whose peer is disconnected for it
+                // is noted not counted, as is one the KZG library could not judge)
+                val settled =
+                  checked._1.iterator.map(_.tx.hash.value).toSet ++ checked._2.iterator.map(_.stx.tx.hash.value)
+                reportRefused(peerId, statelessValid.iterator.map(_.tx.hash.value).filterNot(settled))
+                checked
+              }
               // Frame transactions have their claims verified off this actor (B-871); those withheld for debt, or not
               // queued, count as not delivered.
               val (frames, others) = validTxs.partition(_.tx.tx.isInstanceOf[FrameTransaction])
-              val undelivered = takeFramesFromPeer(frames, peerId)
+              val undelivered = judgingDelivery(takeFramesFromPeer(frames, peerId))
               // Its one request is answered: what it left out it does not have, and it may be asked for more (B-028).
               fetchFrom(
                 pendingAnnouncements.delivered(
@@ -2555,7 +2715,10 @@ object PendingTransactionsManager:
                 "request answered"
               )
               if others.nonEmpty then
-                admit(others.toSet, msg.blobTxRawBytes)
+                judgingDelivery {
+                  val admitted = admit(others.toSet, msg.blobTxRawBytes)
+                  reportRefused(peerId, others.iterator.map(_.tx.hash.value).filterNot(admitted.map(_.tx.hash.value)))
+                }
                 setPooledTxsKnown(others, peerId)
               if violation.isEmpty && needCells.nonEmpty then
                 // Only a tx the node would take on its own account and nonce is worth its cells.
@@ -2715,8 +2878,12 @@ object PendingTransactionsManager:
           // Frame transactions have their claims verified off this actor (B-871). Nothing was requested, so one withheld
           // settles no request: it is dropped unverified.
           val (frames, others) = transactions.partition(_.tx.tx.isInstanceOf[FrameTransaction])
-          takeFramesFromPeer(frames.toSeq, peerId)
-          admit(others, Map.empty)
+          judgingDelivery {
+            takeFramesFromPeer(frames.toSeq, peerId)
+            val admitted = admit(others, Map.empty)
+            // flood control: what the delivery carried and the pool did not take, a tx it already held included
+            reportRefused(peerId, others.iterator.map(_.tx.hash.value).filterNot(admitted.map(_.tx.hash.value)))
+          }
           setPooledTxsKnown(others, peerId)
           Behaviors.same
 

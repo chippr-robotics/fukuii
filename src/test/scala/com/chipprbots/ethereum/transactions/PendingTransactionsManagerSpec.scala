@@ -40,6 +40,7 @@ import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
+import com.chipprbots.ethereum.domain.TxHash
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.SendMessageCmd
@@ -56,6 +57,7 @@ import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.NewPooledTransact
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.NewPooledTransactionHashes72
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions
+import com.chipprbots.ethereum.network.p2p.messages.WireProtocol.Disconnect
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.NoRandomAccessSeq
 import com.chipprbots.ethereum.testing.Tags.OlympiaTest
@@ -2685,6 +2687,174 @@ class PendingTransactionsManagerSpec
         keyPair: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
     ): SignedTransactionWithSender =
       SignedTransactionWithSender(SignedTransaction.sign(tx, keyPair, Some(0x3d)), Address(keyPair))
+
+  // ---- B-873: flood control on the manager's judged deliveries -------------------------------------------------
+
+  /** A pool whose flood window is 1 s and whose thresholds are 1 and 2 refusals a second: two refusals throttle a peer,
+    * a third disconnects it. The clock is moved by hand and the keep draw always drops.
+    */
+  trait FloodSetup extends TestSetup:
+    val floodNow = new java.util.concurrent.atomic.AtomicLong(1_000L)
+    val floodMetrics = new TxPoolMetrics
+    def floodConfig: TxFloodConfig =
+      TxFloodConfig.Default.copy(
+        window = 1.second,
+        throttlePerSecond = 1,
+        disconnectPerSecond = 2,
+        throttleKeepPercent = 0
+      )
+    lazy val floodPtm: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
+      PendingTransactionsManager(
+        new TxPoolConfig:
+          override val txPoolSize: Int = 300
+          override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
+          override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
+          override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
+          override val floodControl: TxFloodConfig = floodConfig
+        ,
+        peerManager.ref,
+        etcPeerManager.ref,
+        peerMessageBus.ref,
+        pendingTxTopic,
+        txGossipGate = TxGossipGate.alwaysOpen,
+        metrics = floodMetrics,
+        clock = () => floodNow.get,
+        floodRandom = _ => 0
+      ),
+      s"ptm-flood-${java.util.UUID.randomUUID()}"
+    )
+    def handshake(peer: Peer): Unit =
+      floodPtm ! WrappedPeerEvent(PeerEvent.PeerHandshakeSuccessful(peer, new HandshakeResult {}))
+    def announce(peer: Peer, stx: SignedTransactionWithSender): Unit =
+      floodPtm ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.NewPooledTransactionHashes(Seq(0.toByte), Seq(BigInt(100)), Seq(stx.tx.hash.value)),
+          peer.id
+        )
+      )
+    def pooledHashes: Set[TxHash] =
+      floodPtm
+        .ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref))
+        .futureValue
+        .pendingTransactions
+        .map(_.stx.tx.hash)
+        .toSet
+
+    /** `peer` re-delivers `stx`, already pooled: a refusal that counts. */
+    def refuse(peer: Peer, stx: SignedTransactionWithSender): Unit =
+      floodPtm ! ProperSignedTransactions(Set(stx), peer.id)
+    def requestsTo(peer: Peer, within: FiniteDuration = Timeouts.shortTimeout): Boolean =
+      etcPeerManager
+        .receiveWhile(within) { case m => m }
+        .exists {
+          case NetworkPeerManagerActor.SendMessageCmd(enc, id) =>
+            id == peer.id && enc.underlyingMsg.isInstanceOf[ETHPackets.GetPooledTransactions]
+          case _ => false
+        }
+    def disconnectCmds(
+        within: FiniteDuration = Timeouts.shortTimeout
+    ): Seq[PeerManagerActor.DisconnectPeerFireAndForgetCmd] =
+      peerManager.receiveWhile(within) { case c: PeerManagerActor.DisconnectPeerFireAndForgetCmd => c }
+
+  "PendingTransactionsManager flood control" should "count a refused delivery, and disconnect the peer once past the rate" taggedAs (
+    UnitTest
+  ) in (new FloodSetup:
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    refuse(peer1, known)
+    refuse(peer1, known)
+    disconnectCmds() shouldBe empty
+    refuse(peer1, known)
+    eventually(floodMetrics.snapshot.floodCounted shouldBe 3L)
+    disconnectCmds() shouldBe Seq(
+      PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id, Disconnect.Reasons.UselessPeer)
+    )
+    floodMetrics.snapshot.floodDisconnected shouldBe Map("flood" -> 1L)
+  )
+
+  it should "not request what a throttled peer announces, and request it from another peer" taggedAs (UnitTest) in (new FloodSetup:
+    handshake(peer1)
+    handshake(peer2)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    refuse(peer1, known)
+    refuse(peer1, known) // 2 in a 1 s window: above 1 a second
+    val wanted: SignedTransactionWithSender = newStx()
+    announce(peer1, wanted)
+    eventually(floodMetrics.snapshot.floodThrottled shouldBe Map("announcements" -> 1L))
+    requestsTo(peer1) shouldBe false
+    announce(peer2, wanted)
+    requestsTo(peer2) shouldBe true
+  )
+
+  it should "still process a PooledTransactions reply from a throttled peer" taggedAs (UnitTest) in (new FloodSetup:
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    val wanted: SignedTransactionWithSender = newStx(tx = tx.copy(gasLimit = GasAmount(21000)))
+    announce(peer1, wanted) // asked for while the peer is in good standing
+    val requestId: BigInt = etcPeerManager
+      .receiveWhile(Timeouts.shortTimeout) { case m => m }
+      .collectFirst {
+        case NetworkPeerManagerActor.SendMessageCmd(enc, id)
+            if id == peer1.id && enc.underlyingMsg.isInstanceOf[ETHPackets.GetPooledTransactions] =>
+          enc.underlyingMsg.asInstanceOf[ETHPackets.GetPooledTransactions].requestId
+      }
+      .get
+    refuse(peer1, known)
+    refuse(peer1, known)
+    floodPtm ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(requestId, Seq(wanted.tx), Seq(100)), peer1.id)
+    )
+    eventually(pooledHashes should contain(wanted.tx.hash))
+  )
+
+  it should "leave a trusted peer alone" taggedAs (UnitTest) in (new FloodSetup:
+    val nodeId: ByteString = ByteString(Array.fill[Byte](64)(7))
+    val trusted: Peer = peer1.copy(nodeId = Some(nodeId))
+    floodPtm ! WrappedPeerEvent(
+      PeerEvent.TrustedPeersChanged(Set(com.chipprbots.ethereum.utils.ByteStringUtils.toHex(nodeId)))
+    )
+    handshake(trusted)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    (1 to 5).foreach(_ => refuse(trusted, known))
+    disconnectCmds() shouldBe empty
+    floodMetrics.snapshot.floodDisconnected shouldBe empty
+  )
+
+  it should "act on nothing in observe-only mode, and still count" taggedAs (UnitTest) in (new FloodSetup:
+    override def floodConfig: TxFloodConfig = super.floodConfig.copy(observeOnly = true)
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    (1 to 3).foreach(_ => refuse(peer1, known))
+    eventually(floodMetrics.snapshot.floodDisconnected shouldBe Map("flood" -> 1L))
+    disconnectCmds() shouldBe empty
+    announce(peer1, newStx())
+    requestsTo(peer1) shouldBe true
+  )
+
+  it should "forget a peer when it disconnects" taggedAs (UnitTest) in (new FloodSetup:
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    refuse(peer1, known)
+    refuse(peer1, known)
+    announce(peer1, newStx())
+    eventually(floodMetrics.snapshot.floodThrottled shouldBe Map("announcements" -> 1L))
+    floodPtm ! WrappedPeerEvent(PeerEvent.PeerDisconnected(peer1.id))
+    handshake(peer1)
+    announce(peer1, newStx())
+    requestsTo(peer1) shouldBe true
+  )
 
   trait TestSetup extends SecureRandomBuilder:
     implicit val classicSystem: org.apache.pekko.actor.ActorSystem = testKit.system.classicSystem

@@ -29,6 +29,10 @@ final class TxPoolMetrics:
   private val frameQueueFull = new LongAdder
   private val frameUnprocessed = new LongAdder
   private val frameSenderQueued = new LongAdder
+  private val floodThrottled = new ConcurrentHashMap[String, LongAdder]()
+  private val floodDisconnected = new ConcurrentHashMap[String, LongAdder]()
+  private val floodCounted = new LongAdder
+  private val floodDeferred = new LongAdder
 
   /** A transaction was refused: `reason` is the rule's name (`NonceTooLow`, `ReplaceUnderpriced`). */
   def rejected(reason: String): Unit = rejections.computeIfAbsent(reason, _ => new LongAdder).increment()
@@ -78,6 +82,22 @@ final class TxPoolMetrics:
     */
   def framesSenderQueued(count: Int): Unit = if count > 0 then frameSenderQueued.add(count.toLong)
 
+  /** A peer's message of kind `messageType` (`transactions`, `announcements`) was dropped unread: the peer is throttled
+    * (flood control, B-873). In observe-only mode it counts a message that would have been dropped.
+    */
+  def floodMessageThrottled(messageType: String): Unit =
+    floodThrottled.computeIfAbsent(messageType, _ => new LongAdder).increment()
+
+  /** A peer was disconnected, or in observe-only mode would have been, for `reason` (`flood`, `invalid`). */
+  def floodDisconnect(reason: String): Unit =
+    floodDisconnected.computeIfAbsent(reason, _ => new LongAdder).increment()
+
+  /** `count` transactions a peer sent were refused and counted toward its flood thresholds (B-873). */
+  def floodRefusalsCounted(count: Int): Unit = if count > 0 then floodCounted.add(count.toLong)
+
+  /** `count` transactions a peer sent were refused for a limit of this node's own, counted toward the throttle only. */
+  def floodRefusalsDeferred(count: Int): Unit = if count > 0 then floodDeferred.add(count.toLong)
+
   /** Every counter at this instant. */
   def snapshot: TxPoolMetrics.Snapshot =
     TxPoolMetrics.Snapshot(
@@ -91,7 +111,11 @@ final class TxPoolMetrics:
       frameWithheld.sum(),
       frameQueueFull.sum(),
       frameUnprocessed.sum(),
-      frameSenderQueued.sum()
+      frameSenderQueued.sum(),
+      floodThrottled.asScala.iterator.map((k, n) => k -> n.sum()).toMap,
+      floodDisconnected.asScala.iterator.map((k, n) => k -> n.sum()).toMap,
+      floodCounted.sum(),
+      floodDeferred.sum()
     )
 
 object TxPoolMetrics:
@@ -123,6 +147,14 @@ object TxPoolMetrics:
     *   peers' frame transactions dropped unprocessed, past the most taken from one message (B-871)
     * @param frameSenderQueued
     *   peers' frame transactions not queued because the same peer had one of their sender's queued (B-871)
+    * @param floodThrottled
+    *   peers' messages dropped unread while the sender was throttled, by kind (B-873)
+    * @param floodDisconnected
+    *   peers disconnected, or in observe-only mode that would have been, by reason (B-873)
+    * @param floodCounted
+    *   transactions refused and counted toward a peer's flood thresholds (B-873)
+    * @param floodDeferred
+    *   transactions refused for a limit of the node's own, counted toward the throttle only (B-873)
     */
   final case class Snapshot(
       rejected: Map[String, Long],
@@ -135,5 +167,9 @@ object TxPoolMetrics:
       frameWithheld: Long = 0L,
       frameQueueFull: Long = 0L,
       frameUnprocessed: Long = 0L,
-      frameSenderQueued: Long = 0L
+      frameSenderQueued: Long = 0L,
+      floodThrottled: Map[String, Long] = Map.empty,
+      floodDisconnected: Map[String, Long] = Map.empty,
+      floodCounted: Long = 0L,
+      floodDeferred: Long = 0L
   )

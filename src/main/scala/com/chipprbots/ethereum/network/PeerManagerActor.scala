@@ -98,7 +98,14 @@ object PeerManagerActor:
     */
   final case class ConnectToPeerCmd(uri: URI, explicit: Boolean = false) extends Command
   final case class RemoveMaintainedPeerCmd(nodeId: String) extends Command
-  final case class DisconnectPeerFireAndForgetCmd(peerId: PeerId) extends Command
+
+  /** Disconnect `peerId` with `reason` (a devp2p disconnect code), no reply. The tx pool disconnects a peer that floods
+    * it with refused transactions with `UselessPeer` (B-873); the default is the code every earlier caller sent.
+    */
+  final case class DisconnectPeerFireAndForgetCmd(
+      peerId: PeerId,
+      reason: Int = Disconnect.Reasons.DisconnectRequested
+  ) extends Command
   final case class SendMessageCmd(message: MessageSerializable, peerId: PeerId) extends Command
 
   /** Outgoing slots above `maxOutgoingPeers` that remembered good snap peers may use (spec 012). */
@@ -671,6 +678,7 @@ object PeerManagerActor:
           val nodeId = uri.getUserInfo.toLowerCase
           trustedPeersByNodeId = trustedPeersByNodeId + nodeId
           replyTo ! AddTrustedPeerResponse(success = true)
+          peerEventBus ! PublishCmd(PeerEvent.TrustedPeersChanged(trustedPeersByNodeId))
           // Attempt connection immediately (like AddMaintainedPeer) so the trusted
           // peer is dialled even if we're currently at the max-peer limit.
           Some(connectWith(uri, connectedPeers))
@@ -680,6 +688,7 @@ object PeerManagerActor:
           // core-geth: server.RemoveTrustedPeer does not call removePeer.
           trustedPeersByNodeId = trustedPeersByNodeId - nodeId.toLowerCase
           replyTo ! RemoveTrustedPeerResponse(success = true)
+          peerEventBus ! PublishCmd(PeerEvent.TrustedPeersChanged(trustedPeersByNodeId))
           Some(Behaviors.same)
 
         case SetMaxPeersCmd(n, replyTo) =>
@@ -922,9 +931,9 @@ object PeerManagerActor:
           }
           Some(Behaviors.same)
 
-        case DisconnectPeerFireAndForgetCmd(peerId) =>
+        case DisconnectPeerFireAndForgetCmd(peerId, reason) =>
           connectedPeers.getPeer(peerId).foreach { peer =>
-            peer.ref ! PeerActor.DisconnectPeer(Disconnect.Reasons.DisconnectRequested)
+            peer.ref ! PeerActor.DisconnectPeer(reason)
           }
           Some(Behaviors.same)
 
