@@ -6457,6 +6457,10 @@ loopback or IPC transport only, or those calls answer "method not found".</p>
 events, which keep the Mining view's found blocks, the orphan alert and <code>pool_foundBlocks</code> working. A pool that credits
 shares from <code>pool_events</code> or <code>pool_subscribe</code> sets <code>events.shares = true</code> before its miners connect; shares made
 before that are not in the store.</p>
+<p><code>pool_foundBlocks</code> answers <code>-32052</code> (<code>events-disabled</code>, <code>starting</code> or <code>stopping</code>) where the node follows no found
+blocks; it answered <code>[]</code> before B-833. A dashboard that reads it should call <code>pool_status</code> first and read
+<code>outbox.state</code>. <code>pool_bans</code> pages its list (<code>limit</code> 100 by default); a page can skip or repeat a ban that ends while
+the pages are read.</p>
 <h2 id="tls-or-plaintext-on-a-public-interface">TLS or plaintext on a public interface<a class="headerlink" href="#tls-or-plaintext-on-a-public-interface" title="Permanent link">&para;</a></h2>
 <p>Most ASIC firmware cannot speak TLS. The node therefore treats a non-loopback bind this way:</p>
 <table>
