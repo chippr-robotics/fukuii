@@ -1789,7 +1789,7 @@ trait JSONRpcHealthcheckerBuilder:
 trait EngineApiBuilder extends Logger:
   self: ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder & ConsensusBuilder & StorageBuilder &
     MiningBuilder & PendingTransactionsManagerBuilder & InstanceConfigProvider & JSONRpcControllerBuilder &
-    TxGossipGateBuilder & SecureRandomBuilder & RpcIdentityBuilder & EventTopicsBuilder =>
+    TxGossipGateBuilder & SecureRandomBuilder & RpcIdentityBuilder & EventTopicsBuilder & FenceSignalBuilder =>
 
   import com.chipprbots.ethereum.consensus.engine.*
 
@@ -1868,10 +1868,12 @@ trait EngineApiBuilder extends Logger:
   // a node built from its own InstanceConfig does not share).
   lazy val engineApiController: EngineApiController =
     // The pass-through's calls are counted as the Engine port's, for the dashboard (spec 029 FR-038).
+    // Its engine_* methods answer -32021 while the node is fenced (spec 023 S5b-3), whichever listener carries them.
     new EngineApiController(
       engineApiService,
       Some(jsonRpcController.onTransport(com.chipprbots.ethereum.jsonrpc.RpcCallStats.Engine)),
-      blockchainConfig
+      blockchainConfig,
+      fenceSignal
     )
 
   /** Bind the p2p import path's invalid-chain channel to this node's Engine API registry. Called once, from
@@ -1917,7 +1919,11 @@ trait EngineApiBuilder extends Logger:
     */
   def bindBranchHandOff(): Unit =
     if engineApiConfig.enabled && blockchainConfig.terminalTotalDifficulty.isDefined && stateRecovery.isDefined then
-      branchHandOff.bind((tip, why) => engineApiService.handOffBranch(tip, why))
+      // Unbound in effect while the node is fenced (spec 023 S5b-3, from the fence's step 1): the import path keeps its
+      // old path and stores no branch for a recovery that refuses it.
+      branchHandOff.bind(
+        BranchHandOff.unlessFenced(fenceSignal)((tip, why) => engineApiService.handOffBranch(tip, why))
+      )
       log.info(
         "Post-merge chain on the unified layout: the consensus layer's branch is handed to the fork choice's recovery"
       )
@@ -1942,21 +1948,38 @@ trait EngineApiBuilder extends Logger:
       )
     else None
 
-  lazy val maybeEngineApiServer: Option[EngineApiHttpServer] =
+  /** The Engine API's listener, where the Engine API is on (spec 023 S5b-3): it binds a server at the start, the fence
+    * closes it gracefully and the unfence binds a new one around the same controller. Each server reuses the
+    * authenticator built at the start (the secret is not read again) and reads its TLS context at its bind, registering
+    * the context's watch again by name. Force it, with `EngineApiMetrics`, on the start-up thread before the first
+    * bind.
+    */
+  lazy val engineApiListener: Option[EngineApiListener] =
     engineApiJwtAuthenticator.map(jwtAuth =>
-      new EngineApiHttpServer(
-        engineApiController,
-        jwtAuth,
-        engineApiConfig,
-        tls = () =>
-          com.chipprbots.ethereum.tls.TlsServerEngine
-            .engineApi(instanceConfig.config, secureRandom)
-            .map(_.map { ctx =>
-              tlsReloader.register(com.chipprbots.ethereum.tls.ListenerId.EngineApi.label, ctx)
-              ctx
-            })
+      new EngineApiListener(() =>
+        new EngineApiHttpServer(
+          engineApiController,
+          jwtAuth,
+          engineApiConfig,
+          tls = () =>
+            com.chipprbots.ethereum.tls.TlsServerEngine
+              .engineApi(instanceConfig.config, secureRandom)
+              .map(_.map { ctx =>
+                tlsReloader.register(com.chipprbots.ethereum.tls.ListenerId.EngineApi.label, ctx)
+                ctx
+              })
+        )
       )
     )
+
+  /** The Engine API's payload-build state forgotten (spec 023 S5b-3): at the unfence, before the fence is lowered. A
+    * payload built before the fence stands on a head the consensus client may since have moved past elsewhere. Where
+    * the Engine API is on only, never by chain: elsewhere the service backs the `testing_*` namespace alone.
+    *
+    * @return
+    *   how many payloads were forgotten
+    */
+  def clearEnginePayloads(): Int = if engineApiListener.isDefined then engineApiService.clearPayloadBuildState() else 0
 
 trait GraphQLServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StorageBuilder & EthBlocksServiceBuilder &

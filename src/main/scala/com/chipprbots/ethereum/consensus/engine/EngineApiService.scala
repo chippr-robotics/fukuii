@@ -191,6 +191,29 @@ class EngineApiService(
     payloadBuildProcesses.remove(payloadId)
     servedPayloads.remove(payloadId)
 
+  /** Forgets every payload built, with everything served alongside it, and every build process and served answer (spec
+    * 023 S5b-3): the unfence clears them before the fence is lowered. A payload built before the fence stands on a head
+    * the consensus client may since have moved past on another node, and a served answer whose handler was cut off by a
+    * listener's teardown would otherwise keep a later engine_getPayload for its id waiting. Under the eviction lock, as
+    * an eviction removes them.
+    *
+    * @return
+    *   how many payloads were forgotten
+    */
+  def clearPayloadBuildState(): Int = evictionLock.synchronized {
+    val ids = new java.util.HashSet[ByteString]()
+    ids.addAll(pendingPayloadTimestamps.keySet())
+    ids.addAll(pendingPayloads.keySet())
+    ids.addAll(payloadBuildProcesses.keySet())
+    ids.addAll(servedPayloads.keySet())
+    ids.forEach(id => removePayloadEntry(id))
+    if !ids.isEmpty then log.info(s"[FENCE] Engine API payload-build state cleared: ${ids.size} payload(s) forgotten")
+    ids.size
+  }
+
+  /** The payloads held now: built and not yet evicted. */
+  def payloadsHeld: Int = pendingPayloadTimestamps.size
+
   /** One version of a payload: what engine_getPayload serves for it. */
   final private case class EnginePayload(built: BuiltBlock, blobsBundle: BlobsBundleData)
 
