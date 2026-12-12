@@ -377,8 +377,9 @@ class InMemoryWorldStateProxy(
                 case None => throw new MissingCodeException(hash, address.bytes)
     }
 
-  /** Code deployed earlier in the block and not yet persisted (`accountCodes`) is hashed once per block, not on every
-    * EXTCODEHASH of it: the hash is remembered in the block's memos ([[WorldReadMemos.unpersistedCodeHash]]).
+  /** Code deployed earlier in the transaction and not yet persisted (`accountCodes`; the world is persisted after each
+    * transaction) is hashed once, not on every EXTCODEHASH of it: the hash is remembered in the block's memos
+    * ([[WorldReadMemos.unpersistedCodeHash]]).
     */
   override protected def unpersistedCodeHash(code: ByteString): ByteString = readMemos.unpersistedCodeHash(code)
 

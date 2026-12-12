@@ -285,7 +285,8 @@ object ExtCodeHashSourceSpec:
   val Absent: Address = Address(0xab5e)
   val Empty: UInt256 = UInt256(Account.EmptyCodeHash.value)
 
-  /** 24 KiB of fixed pseudo-random bytes: the largest code a contract may have. */
+  /** 24 KiB of fixed pseudo-random bytes: the largest code a contract may have before Amsterdam (EIP-7954 raises it).
+    */
   val BigCode: ByteString =
     val r = new scala.util.Random(869)
     ByteString(Array.fill(24 * 1024)(r.nextInt(256).toByte))
