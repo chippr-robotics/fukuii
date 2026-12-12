@@ -770,6 +770,26 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   /** Commit it with `commitSync`, as the chain record. */
   def putFleetRole(roleKey: String): DataSourceBatchUpdate = put(Keys.FleetRole, roleKey)
 
+  /** Whether this datadir is fenced (spec 023 data-model §4, `fleet.fenced`): an ingest node that starts with it comes
+    * up `Fenced`, with no import, no export and no Engine API listener, until `POST /lifecycle/unfence`. Kept across a
+    * state clear, as the role is.
+    */
+  def isFenced(): Boolean = get(Keys.FleetFenced).isDefined
+
+  /** When the fence's marker was written, in epoch milliseconds; none when the datadir is not fenced. A value this
+    * build cannot read throws: an unreadable marker is not an absent one, and a node that took it for absent would
+    * import.
+    */
+  def fencedAt(): Option[Long] = get(Keys.FleetFenced).map(_.toLong)
+
+  /** The fence's step 7 (spec 023 contracts/admin-api.md): one write, synced (`commitSync`), the last step of a fence,
+    * so that a crash before it restarts unfenced. Writes no other key.
+    */
+  def setFenced(nowMillis: Long): Unit = put(Keys.FleetFenced, nowMillis.toString).commitSync()
+
+  /** The unfence's first step: the marker removed in one synced write. A datadir with none is left as it is. */
+  def clearFenced(): Unit = remove(Keys.FleetFenced).commitSync()
+
   /** `ChainWeightReconcile`'s saved place, in its own encoding (`ChainWeightReconcile.Progress`). */
   def getChainWeightReconcileProgress(): Option[String] =
     get(Keys.ChainWeightReconcileProgress)
@@ -1539,3 +1559,5 @@ object AppStateStorage:
     val ChainSpecForkSchedule = "chain.spec.forkSchedule"
     // spec 023 data-model §4: the role the datadir was made for, beside 024's chain record
     val FleetRole = "fleet.role"
+    // spec 023 data-model §4: the durable fence of an ingest node, epoch milliseconds of the fence's marker write
+    val FleetFenced = "fleet.fenced"

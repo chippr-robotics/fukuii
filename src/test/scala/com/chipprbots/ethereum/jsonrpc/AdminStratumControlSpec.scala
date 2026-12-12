@@ -125,3 +125,13 @@ class AdminStratumControlSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     admin_stratumKick.encodeJson(AdminStratumKickResponse(false)) shouldBe JBool(false)
     admin_stratumDrain.encodeJson(AdminStratumDrainResponse(true)) shouldBe JBool(true)
   }
+
+  // spec 023 S5b-4 (B-824): no new chain import starts while the node is fenced; the importer is not reached
+  "admin_importChain" should "answer -32021 while the node is fenced, before it reads the sync status" taggedAs UnitTest in {
+    val fence = new com.chipprbots.ethereum.utils.FenceSignal
+    val admin = service(None, fence)
+    fence.raise() shouldBe true
+    admin.importChain(AdminImportChainRequest("/nonexistent.rlp")).unsafeRunSync() shouldBe Left(
+      JsonRpcError.IngestFenced
+    )
+  }

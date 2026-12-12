@@ -24,6 +24,7 @@ This directory contains operational runbooks for running and maintaining Fukuii 
 - **[Disk Management](disk-management.md)** - Data directory management, pruning strategies, and disk space monitoring
 - **[Backup & Restore](backup-restore.md)** - Backup strategies, data recovery, and disaster recovery procedures
 - **[Log Triage](log-triage.md)** - Logging configuration, log analysis, and troubleshooting from logs
+- **[Fleet Fencing](fleet-fencing.md)** - Fence and unfence an ingest node through the admin API: the steps, a fenced restart, failures and SIGTERM
 
 ### SNAP Sync
 - **[SNAP Sync User Guide](snap-sync-user-guide.md)** - How to enable, configure, and monitor SNAP sync

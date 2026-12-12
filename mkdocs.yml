@@ -163,6 +163,7 @@ nav:
     - Test Network: deployment/test-network.md
     - Metrics & Monitoring: operations/metrics-and-monitoring.md
     - Log Triage: runbooks/log-triage.md
+    - Fleet Fencing: runbooks/fleet-fencing.md
     - Logging: operations/LOGGING.md
   
   - For Developers:
