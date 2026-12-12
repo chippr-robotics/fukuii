@@ -334,7 +334,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             cancelTimer(HoldTimer)
         else if timerKey == QuietTimer then
           val resent = session.onQuietCheck(deps.quietResend)
-          if resent.nonEmpty then
+          // step 1 (B-818) sends the job again; step 2 (B-855) asks for a fresh one, counted when it is sent
+          if resent.exists(_.isInstanceOf[Session.Push]) then
             StratumMetrics.quietResent()
             log.info(
               s"Stratum session $id: quiet for ${deps.quietResend}; its job was sent again" +
@@ -379,6 +380,16 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             watched = Some(coinbase)
           case Session.Unwatch(_) => unwatch()
           case Session.AwaitLogin => scheduleOnce(LoginTimer, deps.loginWait)
+          case Session.AskFreshJobs =>
+            // the JobManager begins the head again at most once a quiet-resend, across every session (B-855)
+            debug("still quiet after the re-send: a freshly built job asked for")
+            deps.jobs ! JobManager.FreshJobs(deps.quietResend)
+          case Session.FreshJobSent =>
+            StratumMetrics.quietFreshJobSent()
+            log.info(
+              s"Stratum session $id: still quiet after the re-send; a freshly built job was sent" +
+                session.login.fold("")(l => s" (${StratumConnection.sanitize(l.worker)})")
+            )
           case Session.Submit(requestId, job, nonce, mix, difficulty) =>
             submitSeq += 1
             val seq = submitSeq
@@ -456,7 +467,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           pullIfReady()
           completeIfDone()
 
-      // B-818: a session that shared and went quiet is sent its job again; checked a third of the quiet time apart. The
+      // B-818: a session that shared and went quiet is sent its job again, and still quiet after that, a freshly built
+      // one (B-855); checked a third of the quiet time apart. The
       // check starts at the session's first login (B-831): until then there is nothing to send, and a connection that
       // never logs in (a scanner, a health probe) costs no timer. It runs for the rest of the connection, through a
       // later logout and login, where onQuietCheck finds nothing to send without a login.

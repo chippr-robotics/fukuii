@@ -54,7 +54,8 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   *
   * B-836 and B-830 add two counters: `app_stratum_verification_timeouts_total` (a submit answered busy because its
   * verification passed `verification.deadline`) and `app_stratum_quiet_resends_total` (a job sent again to a quiet
-  * session).
+  * session). B-855 adds `app_stratum_quiet_fresh_jobs_total` (a freshly built job sent to a session still quiet after
+  * the re-send).
   *
   * The meters are made on first touch of the object, so a node that never starts the JobManager exposes none of them.
   * The object is touched in `StdNode` before the JobManager starts (TL3), and every record is an atomic write.
@@ -476,6 +477,18 @@ object StratumMetrics extends MetricsContainer:
 
   /** A quiet session was sent its latest job again. */
   def quietResent(): Unit = quietResends.increment()
+
+  private val quietFreshJobs: Counter =
+    Counter
+      .builder(name("quiet.fresh.jobs"))
+      .description("Freshly built jobs sent to a session still quiet after its job was sent again (spec 031, B-855)")
+      .register(metrics.registry)
+
+  /** The freshly built jobs sent to quiet sessions, for the tests. */
+  def quietFreshJobCount: Double = quietFreshJobs.count()
+
+  /** A session still quiet after its job was sent again was sent a freshly built job. */
+  def quietFreshJobSent(): Unit = quietFreshJobs.increment()
 
   private val eventGaps: Counter =
     Counter

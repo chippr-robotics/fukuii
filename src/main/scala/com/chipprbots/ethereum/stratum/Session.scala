@@ -47,9 +47,12 @@ import com.chipprbots.ethereum.stratum.share.Vardiff
   *     latest. A job that comes while a submit waits for its judgement is pushed right after the submit's answer, or
   *     after the connection's push hold where the judgement is slower (B-818); a login that submitted shares and then
   *     went quiet (no share submitted, no job sent) for the connection's `quiet-resend` is sent its latest job again,
-  *     once per job (B-818: an Etchash ASIC can ignore the job after a block it found, and takes it sent again). The
-  *     share difficulty sent is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder
-  *     than the job's network difficulty (a miner always sends the solutions that are blocks), then raised to the
+  *     once per job (B-818: an Etchash ASIC can ignore the job after a block it found, and takes it sent again). Still
+  *     quiet one more `quiet-resend` after that, it asks the JobManager for a freshly built job, one with a new seal
+  *     hash on the same parent ([[job.JobManager.FreshJobs]], B-855: the miner can ignore a job it has already seen),
+  *     once until it submits or a new head comes; ES1 sends that job with clean_jobs true. The share difficulty sent
+  *     is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder than the job's network
+  *     difficulty (a miner always sends the solutions that are blocks), then raised to the
   *     `min-share-difficulty` floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so
   *     a new difficulty applies to the next job only; EthProxy has no message that changes a sent job's target, so the
   *     job is not sent again. A job sent twice under one seal hash is judged and credited at the easier of its
@@ -106,6 +109,10 @@ final class Session(
   private var sharing: Boolean = false
   private var lastActivityAt: Long = nanoTime()
   private var quietResent: Boolean = false
+  // B-855, step 2 of the quiet re-send: a fresh job was asked for in this quiet episode (until a submit or a new head),
+  // and the first job after the ask is still to come
+  private var freshAsked: Boolean = false
+  private var freshPending: Boolean = false
   // per kept job (by its key: the seal hash for EthProxy, the job id for ES1): this session's submits that hold a mark
   // in the validator's shared set, accepted or waiting (forge's S4 review: a session cannot fill a job's set alone)
   private val marked = mutable.Map.empty[ByteString, Int]
@@ -238,6 +245,12 @@ final class Session(
         val retargeted = vardiff.retarget(nanoTime()).toVector.map(Retargeted(_))
         val difficulty = shareDifficultyOf(job)
         val key = keyOf(job)
+        // the job asked for by a quiet session's step 2 (B-855): the first after the ask, on the same parent, with a
+        // new seal hash. A job on another parent is a new head, and starts the quiet episode again
+        val sameParent = latest.exists(_.job.parentHash == job.parentHash)
+        val fresh = freshPending && sameParent && latest.exists(_.job.sealHash != job.sealHash)
+        freshPending = false
+        if !sameParent then freshAsked = false
         // a job sent again under one key is judged at the easier of its difficulties: a share the miner found at the
         // first send's target is not refused as low
         val judged = recent.get(key).fold(difficulty)(_.shareDifficulty.min(difficulty))
@@ -260,19 +273,22 @@ final class Session(
               Push(Es1Codec.setDifficulty(Difficulty.es1Wire(difficulty)), None)
             }
             es1Difficulty = Some(difficulty)
-            setDifficulty.toVector :+ Push(Es1Codec.notify(job.id.hex, job.seedHash, job.sealHash, job.clean), measured)
+            // a fresh job replaces the work the miner ignored: clean, so that it drops it (B-855)
+            setDifficulty.toVector :+
+              Push(Es1Codec.notify(job.id.hex, job.seedHash, job.sealHash, job.clean || fresh), measured)
           else Vector(Push(EthProxyCodec.push(sent.work), measured))
+        val freshSent = if fresh then Vector(FreshJobSent) else Vector.empty
         pendingLogin match
           case Some(id) =>
             pendingLogin = None
-            (retargeted :+ Reply(resultLine(id, JBool(true)))) ++ pushes
+            (retargeted :+ Reply(resultLine(id, JBool(true)))) ++ pushes ++ freshSent
           case None if pendingSubmit.isDefined =>
             // a block's import publishes the next head before the block's submit is answered. A miner sent that job
             // before the answer can drop it and idle until the head after (B-818, seen on an Etchash ASIC), so the
             // push waits for the answer, as open-etc-pool and core-geth answer first
             held ++= pushes
-            retargeted
-          case None => retargeted ++ pushes
+            retargeted ++ freshSent
+          case None => retargeted ++ pushes ++ freshSent
 
   /** The JobManager refused the login's coinbase: the cap of solo coinbases on this head is reached (research R-03). */
   def onRefused(reason: String): Vector[Effect] =
@@ -285,6 +301,8 @@ final class Session(
         marked.clear()
         latest = None
         sharing = false
+        freshAsked = false
+        freshPending = false
         es1Difficulty = None
         pendingLogin match
           case Some(id) =>
@@ -315,13 +333,24 @@ final class Session(
     * found and idle until the next head; on a chain it mines alone the next head never comes. A job sent again is one
     * the miner can take, and a share on it is judged as on the first send. A session that never shared (a login without
     * hardware, a slow miner at the floor difficulty before its first share) is not sent anything.
+    *
+    * Step 2 (B-855): a session still quiet `quiet` after its job was sent again asks for a freshly built job
+    * ([[AskFreshJobs]]): a miner can ignore a job it has already seen, the same job sent again included, and take one
+    * with a new seal hash. Asked once a quiet episode: the episode ends at a submit or at a job on a new parent, not at
+    * the fresh job itself (that is sent again once by step 1, as any job is), so a miner that is gone costs one rebuild
+    * a head. The first job on the same parent with a new seal hash after the ask is the fresh one ([[FreshJobSent]]).
     */
   def onQuietCheck(quiet: scala.concurrent.duration.FiniteDuration): Vector[Effect] =
-    if isClosed || busy || !sharing || quietResent || login.isEmpty then Vector.empty
+    if isClosed || busy || !sharing || login.isEmpty || (quietResent && freshAsked) then Vector.empty
     else if nanoTime() - lastActivityAt < quiet.toNanos then Vector.empty
     else
       latest match
         case None => Vector.empty
+        case Some(_) if quietResent =>
+          freshAsked = true
+          freshPending = true
+          lastActivityAt = nanoTime()
+          Vector(AskFreshJobs)
         case Some(sent) =>
           quietResent = true
           lastActivityAt = nanoTime()
@@ -499,6 +528,8 @@ final class Session(
     sharing = true
     lastActivityAt = nanoTime()
     quietResent = false
+    freshAsked = false
+    freshPending = false
     recent.get(key).map(sent => sent -> nonceOf(sent)) match
       case None =>
         Vector(
@@ -560,6 +591,8 @@ final class Session(
             marked.clear()
             latest = None
             sharing = false
+            freshAsked = false
+            freshPending = false
             es1Difficulty = None
             state = State.Authorized(next)
             authorizedAt = nanoTime()
@@ -807,6 +840,12 @@ object Session:
 
   final case class Authorized(login: Login, dialect: Dialect) extends Effect
   final case class Deauthorized(login: Login) extends Effect
+
+  /** Step 2 of the quiet re-send (B-855): ask the JobManager for a freshly built job on the same head. */
+  case object AskFreshJobs extends Effect
+
+  /** The job asked for by [[AskFreshJobs]] was sent: for the metric and the log. */
+  case object FreshJobSent extends Effect
 
   /** Close the connection once the replies before it are written. */
   final case class Close(reason: String) extends Effect

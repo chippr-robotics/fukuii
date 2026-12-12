@@ -95,6 +95,17 @@ Guidance:
   occasional line is that; one every few minutes from one miner means the miner keeps dropping its work.
   `app_stratum_quiet_resends_total` counts them across the node.
 
+  If the session is still quiet one more `quiet-resend` after that re-send, it is sent a freshly built job (B-855), and
+  the node logs `still quiet after the re-send; a freshly built job was sent`. A miner can ignore a job it has already
+  seen, even when it is sent again; on the Mordor soak an iPollo idled for 18 minutes until a new head came. The fresh
+  job is for the same head with a later timestamp, so it has a new seal hash. The node starts that head's templates
+  again: every coinbase gets a new clean job, and ES1 miners get `clean_jobs` true. A share for an earlier job still
+  counts. This happens once per quiet episode, which ends when the miner submits or a new head arrives. The node does it
+  at most once per `quiet-resend` across all sessions. If the clock second has not moved past the head's timestamp, or a
+  build round is running, nothing is sent. `app_stratum_quiet_fresh_jobs_total` counts the fresh jobs sent; the rebuilt
+  jobs also count in `app_stratum_jobs_total{clean="true"}` and in `app_stratum_job_latency_seconds`. `0` turns both
+  steps off.
+
 ### Share difficulty
 
 Share difficulty is in expected hashes per share, the unit of block difficulty. A session starts at
