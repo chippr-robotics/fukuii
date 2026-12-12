@@ -25,6 +25,7 @@ import scala.jdk.CollectionConverters.*
 final class FakeIngest private (
     binding: Http.ServerBinding,
     received: ConcurrentLinkedQueue[String],
+    forwardedMarks: ConcurrentLinkedQueue[Option[String]],
     next: AtomicReference[Future[HttpResponse]]
 ):
 
@@ -32,6 +33,9 @@ final class FakeIngest private (
 
   /** The bodies posted, the first first. */
   def bodies: List[String] = received.asScala.toList
+
+  /** The `X-Fukuii-Forwarded` header of each request, the first first. */
+  def forwardedHeaders: List[Option[String]] = forwardedMarks.asScala.toList
 
   /** Answer every later request with `body` and `status`. */
   def answer(body: String, status: StatusCode = StatusCodes.OK): Unit =
@@ -49,14 +53,16 @@ object FakeIngest:
 
   def start()(using system: ActorSystem): FakeIngest =
     val received = new ConcurrentLinkedQueue[String]()
+    val marks = new ConcurrentLinkedQueue[Option[String]]()
     val next = new AtomicReference[Future[HttpResponse]](
       Future.successful(HttpResponse(StatusCodes.InternalServerError))
     )
-    val route = post {
+    val route = (post & optionalHeaderValueByName("X-Fukuii-Forwarded")) { mark =>
       entity(as[String]) { body =>
+        marks.add(mark)
         received.add(body)
         complete(next.get())
       }
     }
     val binding = Await.result(Http().newServerAt("127.0.0.1", 0).bind(route), 5.seconds)
-    new FakeIngest(binding, received, next)
+    new FakeIngest(binding, received, marks, next)

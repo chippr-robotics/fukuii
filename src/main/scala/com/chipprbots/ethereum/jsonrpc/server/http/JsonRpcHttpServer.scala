@@ -39,6 +39,7 @@ import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcHttpServer.JsonRpcHttp
 import com.chipprbots.ethereum.tls.IdentityRules
 import com.chipprbots.ethereum.tls.TlsConfigError
 import com.chipprbots.ethereum.tls.TlsServerContext
+import com.chipprbots.ethereum.transactions.TxForwarder
 import com.chipprbots.ethereum.utils.BuildInfo
 import com.chipprbots.ethereum.utils.ConfigUtils
 import com.chipprbots.ethereum.utils.Logger
@@ -154,40 +155,42 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
             case None =>
               complete(graphQlDisabled)
         }
-      } ~ (pathEndOrSingleSlash & post & caller) { who =>
-        val controller = who.controller
-        // The body is parsed once, as JSON, and routed by its shape: an array is a batch, anything else one request
-        // (B-105). It used to be unmarshalled as a single request first and, for a batch, failed and was parsed again
-        // as a list; that needed the entity buffered to be read twice (toStrictEntity), since a streamed entity is a
-        // one-shot source and a batch then failed with -32700 depending on TCP timing (hive engine-withdrawals). One
-        // read needs neither. A body that is not JSON, or not requests, is still the -32700 of myRejectionHandler.
-        gated(rpcDraining) {
-          entity(as[JValue]) {
-            case JArray(items) =>
-              asRequests(items) match
-                case Left(rejection) => reject(rejection)
-                case Right(_) if config.rateLimit.enabled =>
-                  complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
-                case Right(reqSeq) =>
-                  // each element is answered on its own, by the caller's controller (US3 scenario 3)
-                  complete {
-                    reqSeq
-                      .traverse(request => controller.handleRequest(request))
-                      .unsafeToFuture()
-                  }
-            case single =>
-              asRequests(List(single)) match
-                case Left(rejection) => reject(rejection)
-                case Right(statusReq :: Nil) if statusReq.method == FaucetJsonRpcController.Status =>
-                  handleRequest(controller, statusReq)
-                case Right(jsonReq :: Nil) =>
-                  rateLimit {
-                    handleRequest(controller, jsonReq)
-                  }
-                case Right(_) =>
-                  reject(MalformedRequestContentRejection("not one JSON-RPC request", new IllegalStateException))
+      } ~ (pathEndOrSingleSlash & post & caller & optionalHeaderValueByName(TxForwarder.ForwardedHeader)) {
+        (who, forwarded) =>
+          // a request another process forwarded is not forwarded again (B-887)
+          val controller = if forwarded.isDefined then who.controller.asForwardedHop else who.controller
+          // The body is parsed once, as JSON, and routed by its shape: an array is a batch, anything else one request
+          // (B-105). It used to be unmarshalled as a single request first and, for a batch, failed and was parsed again
+          // as a list; that needed the entity buffered to be read twice (toStrictEntity), since a streamed entity is a
+          // one-shot source and a batch then failed with -32700 depending on TCP timing (hive engine-withdrawals). One
+          // read needs neither. A body that is not JSON, or not requests, is still the -32700 of myRejectionHandler.
+          gated(rpcDraining) {
+            entity(as[JValue]) {
+              case JArray(items) =>
+                asRequests(items) match
+                  case Left(rejection) => reject(rejection)
+                  case Right(_) if config.rateLimit.enabled =>
+                    complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
+                  case Right(reqSeq) =>
+                    // each element is answered on its own, by the caller's controller (US3 scenario 3)
+                    complete {
+                      reqSeq
+                        .traverse(request => controller.handleRequest(request))
+                        .unsafeToFuture()
+                    }
+              case single =>
+                asRequests(List(single)) match
+                  case Left(rejection) => reject(rejection)
+                  case Right(statusReq :: Nil) if statusReq.method == FaucetJsonRpcController.Status =>
+                    handleRequest(controller, statusReq)
+                  case Right(jsonReq :: Nil) =>
+                    rateLimit {
+                      handleRequest(controller, jsonReq)
+                    }
+                  case Right(_) =>
+                    reject(MalformedRequestContentRejection("not one JSON-RPC request", new IllegalStateException))
+            }
           }
-        }
       }
     }
   }
