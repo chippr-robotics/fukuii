@@ -441,12 +441,13 @@ gates:
     owner: realcodywburns
     issue: B-761
     promote_by: 2027-03-31
-    min_tests: 3963
+    min_tests: 4822
     covers: >-
       The hegota-devnet-0 fixtures (execution-specs tests-hegota-devnet@v0.1.0, a devnet release, pinned at v0.1.0
       and checked by its index root hash; re-pinned when a new release is cut). Bogotá and Amsterdam->Bogotá
-      blockchain_tests (3,963) replayed from the release's block RLP through the import path
-      (EestFixtureCorpusSpec), failing on any divergence, on fewer than 3,963 tests and on a missing corpus; no
+      blockchain_tests (3,963) and the release's BPO scenarios on Amsterdam and Bogotá (859; B-890) replayed from
+      the release's block RLP through the import path
+      (EestFixtureCorpusSpec), failing on any divergence, on fewer than 4,822 tests and on a missing corpus; no
       expected failures. Then every for_bogota/ test whose one block holds one frame transaction (9,527) put
       through the pool's local admission, its proposer selection and the Engine API payload builder
       (EngineApiFramePoolBuildSpec): refused only by pool policy, or built to the fixture's block hash, at the
@@ -454,7 +455,7 @@ gates:
       block refused or left out. The job fails if that run was canceled or did not assert the release's counts.
     status_note: >-
       New 2026-12-12 (B-761). Not in any ruleset and not a required context. Both runs pass locally on the
-      pinned release (3,963 / 3,963; 9,527 at 146 / 9,381 since T007 P5's prefix simulation and unchanged by P6's paymasters and deploy frames, 113 / 9,414 before); no CI run yet. Bogotá is dormant on every
+      pinned release (4,822 / 4,822 with the 859 BPO-scenario tests added 2026-12-12; 9,527 at 146 / 9,381 since T007 P5's prefix simulation and unchanged by P6's paymasters and deploy frames, 113 / 9,414 before); no CI run yet. Bogotá is dormant on every
       shipped chain (`bogota-timestamp`), so this covers devnet participation, not a release claim.
 
   # Spec 033 T006. `issue` is the backlog item of the hegota fixture work (B-761, as eest-hegota): there is no
