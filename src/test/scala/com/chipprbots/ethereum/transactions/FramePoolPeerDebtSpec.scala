@@ -363,7 +363,7 @@ class FramePoolPeerDebtSpec
 
   "a peer's 256 frame txs whose last of 32 claims fails" should "cost it 23 verifications at 45 ms each, then be withheld, and recover as the debt decays" taggedAs UnitTest in {
     // the verification really runs (31 claims hold, the 32nd does not); the ticker says each transaction took 45 ms,
-    // the B-865 host's figure on this branch (before B-870; about 23 ms after it)
+    // the B-865 host's figure before B-870 (about 23 ms after it)
     val evaluator = new Ticking(45.millis)
     val keys = Vector.fill(257)(newKey())
     val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, evaluator)

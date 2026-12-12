@@ -918,9 +918,9 @@ Pins: EIP-8141 @ `2a8d5a46` ("Mempool": "Acceptance Algorithm", "Direct Evaluati
 Revised the same day after herald's and beacon's review (the coordinator's decisions D1-D6).
 
 **Problem.** Since P4 a peer's frame transaction had its proof claims verified on the pool actor, uncharged. At
-`MAX_VERIFY_GAS` that is 32 secp256k1 claims: about 45-50 ms a transaction on this branch, and about 23 ms on the B-865
-host after B-870 (#2306, not on this branch). One unsolicited `Transactions` message of 256 such transactions therefore
-held every pool operation for about 12 s on this branch, or about 6 s after B-870. A `PooledTransactions` reply this
+`MAX_VERIFY_GAS` that is 32 secp256k1 claims: about 45-50 ms a transaction before B-870 (#2306), and about 23 ms on the B-865
+host after it. One unsolicited `Transactions` message of 256 such transactions therefore
+held every pool operation for about 12 s before B-870, or about 6 s after it. A `PooledTransactions` reply this
 node fetched is held to 128 KiB of announced transactions, about 24 of these. The claims can be replayed: a claim's
 message is its proof frame's `data[32:64]` when that word is not zero, so the claims cost their sender nothing to make.
 
@@ -1057,15 +1057,15 @@ head; otherwise run it once more, then drop it, as go-ethereum's `admitAttempts 
 set and drop the `fromPeer` refusal in `frameSimulationRejection`. The charge would then cover a simulation that
 refuses, as go-ethereum's does. Before that, measure the RocksDB case (B-865, "The scratch world").
 
-**The B-865 case, in numbers** (`FramePoolPeerDebtSpec`, clock held still). Each figure is labelled by build: "this
-branch" is before B-870 (about 45 ms per 32-claim transaction, the ticker's figure in the spec); "after B-870" is
-about 23 ms (B-865 host).
+**The B-865 case, in numbers** (`FramePoolPeerDebtSpec`, clock held still). Each figure is labelled by build: "before
+B-870" is about 45 ms per 32-claim transaction (the ticker's figure in the spec); "after B-870" (#2306, in staging
+since 2026-12-12) is about 23 ms (B-865 host).
 - *256 txs of 32 replayed claims with no claim of the sender*, one `Transactions` message: all 256 are refused on the
   actor by direct evaluation (`FrameValidation`). No claim is verified and nothing is charged. This was B-865's flood;
   it now costs the node only the checks before the claims.
 - *256 txs whose 32nd claim fails*, each from a funded sender of its own with its own claim first (one job per sender
   forces distinct senders): each refusal is charged 10 x the verification time.
-  - This branch: 450 ms a refusal. 23 are verified and refused (`FrameClaim`; 23 x 450 ms = 10.35 s, past the 10 s
+  - Before B-870: 450 ms a refusal. 23 are verified and refused (`FrameClaim`; 23 x 450 ms = 10.35 s, past the 10 s
     ceiling), and the other 233 are withheld. On a running clock the debt decays 45 ms during each verification, so
     about 25 are verified (about 1.1 s of one evaluator thread).
   - After B-870: 230 ms a refusal. 44 are verified (44 x 230 ms = 10.12 s), 212 withheld; on a running clock about 49
