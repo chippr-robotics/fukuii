@@ -6273,7 +6273,7 @@ and any key makes the transaction invalid.</p>
 </tr>
 <tr>
 <td>JSON-RPC</td>
-<td>type 6 transaction objects carry <code>from</code> (the sender), <code>maxFee</code>, <code>nonceKeys</code> (always present; <code>[]</code> on every valid transaction), <code>frames</code> (<code>mode</code>, <code>flags</code>, <code>target</code>, <code>executionGas</code>, <code>stateGas</code>, <code>value</code>, <code>data</code>; no v/r/s); receipts carry <code>payer</code>, <code>frameReceipts</code> (<code>status</code>, <code>gasUsed</code>, <code>executionGasUsed</code>, <code>stateGasUsed</code>, <code>logs</code>) and, with blob hashes, <code>blobGasUsed</code>/<code>blobGasPrice</code>; single status as decided below; GraphQL r/s/v read 0</td>
+<td>type 6 transaction objects carry <code>from</code> (the sender), <code>maxFee</code>, <code>nonceKeys</code> (always present; <code>[]</code> on every valid transaction), <code>frames</code> (<code>mode</code>, <code>flags</code>, <code>target</code>, <code>executionGas</code>, <code>stateGas</code>, <code>value</code>, <code>data</code>; no v/r/s); receipts carry <code>payer</code>, <code>frameReceipts</code> (<code>status</code>, <code>gasUsed</code>, <code>executionGasUsed</code>, <code>stateGasUsed</code>, <code>logs</code>) and, with blob hashes, <code>blobGasUsed</code>/<code>blobGasPrice</code>; single status 1 only if every frame succeeded (decided below); GraphQL r/s/v read 0</td>
 <td><code>FrameTxRpcJsonSpec</code></td>
 <td>execution-apis PR-907 at 8e187368 (<code>Transaction8141</code>, <code>Frame</code>, <code>FrameReceipt</code>); <code>maxFeePerGas</code> also carries <code>maxFee</code>, as go-ethereum PR #35810's RPC input names it</td>
 <td>Partial: tracers do not see inside frames (B-733)</td>
@@ -6282,10 +6282,14 @@ and any key makes the transaction invalid.</p>
 </table>
 <h2 id="decisions">Decisions<a class="headerlink" href="#decisions" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Single receipt status</strong> (user, 2026-12-06). The <code>ReceiptPayload</code> has no transaction-level status and the EIP leaves a
-  single status to each interface. fukuii's is 1 iff the transaction was not reverted as a whole. A frame transaction
-  that fails as a whole is invalid and never in a block, so every included one reads 1; failed and skipped frames show in
-  their own frame statuses. Revisit against EELS when the <code>tests-bogota-devnet</code> fixtures are cut.</li>
+<li><strong>Single receipt status</strong> (replaced 2026-12-12). The <code>ReceiptPayload</code> has no transaction-level status and the EIP
+  leaves a single status to each interface. fukuii's is 1 only if every frame's status is 1, else 0: a failed frame and
+  a skipped frame (status 2) both make it 0, and an empty frame list reads 1. The owner's rule of 2026-12-06 (1 for
+  every included transaction) was replaced on 2026-12-12 after the reference was read: go-ethereum hegota-devnet-0 @
+  94a7e8fa <code>core/types/receipt.go</code> <code>FrameTxStatus</code>, and the execution-apis PR-907 @ 8e187368 receipt schema (<code>status</code>:
+  "derived as 1 if every entry of frameReceipts has status 1, otherwise 0"). <code>eth_getTransactionReceipt</code>,
+  <code>eth_getBlockReceipts</code>, the GraphQL <code>status</code> and the console receipt view all read the one derivation
+  (<code>FrameTxReceipt.postTransactionStateHash</code>); <code>frameReceipts</code> is unchanged and nothing encoded changes.</li>
 <li><strong>GraphQL <code>r</code>/<code>s</code>/<code>v</code></strong> (user, 2026-12-06). They stay non-null and read 0 for a frame transaction, which has no
   transaction signature; the schema is unchanged.</li>
 </ul>
