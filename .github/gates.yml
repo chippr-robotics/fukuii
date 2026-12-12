@@ -457,6 +457,33 @@ gates:
       pinned release (3,963 / 3,963; 9,527 at 146 / 9,381 since T007 P5's prefix simulation and unchanged by P6's paymasters and deploy frames, 113 / 9,414 before); no CI run yet. Bogotá is dormant on every
       shipped chain (`bogota-timestamp`), so this covers devnet participation, not a release claim.
 
+  # Spec 033 T006. `issue` is the backlog item of the hegota fixture work (B-761, as eest-hegota): there is no
+  # GitHub issue for spec 033. No `evidence:` (informational, and no run yet).
+  - id: hive-hegota
+    workflow: hive-hegota.yml
+    context: Hive · hegota
+    tier: informational
+    owner: realcodywburns
+    issue: B-761
+    promote_by: 2027-03-31
+    min_tests: 4392
+    covers: >-
+      The EELS consume-rlp and consume-engine simulators on the hegota-devnet-0 fixtures (execution-specs
+      tests-hegota-devnet@v0.1.0, the published hive images hegota-devnet-v0.1.0 pinned by digest) against this
+      checkout's hive/fukuii adapter: the HIVE_* fork environment execution-specs' ruleset exports for Bogota
+      (HIVE_BOGOTA_TIMESTAMP, and HIVE_BPO3_* for the blob-schedule scenarios), its mapping in fukuii.sh, client
+      start-up, and import over RLP and over the Engine API. Selects tests/bogota/ (EIP-8141, 7851, 8151, 8483) on
+      fork_Bogota plus every AmsterdamToBogotaAtTime15k, BogotaBPOIncrease/Decrease and
+      BogotaToBPOIncrease/DecreaseAtTime15k test: 4,392 per simulator, each job failing below that count.
+    status_note: >-
+      New 2026-12-12 (spec 033 T006). The full 4,392 runs on workflow_dispatch only (~4 h per simulator). A pull
+      request touching hive-hegota.yml, _hive-sim.yml or hive/fukuii/ runs a 54-test smoke per simulator (eip8141,
+      8151 with 7851, 8483 on Bogota; the Amsterdam->Bogota fork-transition files; two BogotaToBPOIncreaseAtTime15k
+      functions, the only evidence for HIVE_BPO3_*), failing below 54 or on any failed test; one entry and one
+      context for both triggers, as hive-rpc-compat. Not in any ruleset and not a required context. No run yet. Bogotá is dormant on every shipped chain, so this covers devnet
+      participation, not a release claim. The other ~34,300 Bogota tests per simulator in v0.1.0 (fork-agnostic
+      suites rerun on fork_Bogota) are not selected by default.
+
   # B-151 has no GitHub issue of its own: `issue` is #1767, the B-135 refusal
   # that keeps ETH chains off Windows without this backend. Repoint it once an
   # issue is opened.
