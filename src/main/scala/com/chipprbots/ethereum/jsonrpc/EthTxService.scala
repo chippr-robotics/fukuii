@@ -62,9 +62,15 @@ object EthTxService:
   case class RawTransactionResponse(transactionResponse: Option[SignedTransaction])
 
   /** A local transaction that passed [[EthTxService.admitLocal]]: its sender, the sender's account at `head` and the
-    * head it was checked against, which the pool's own rules read.
+    * head it was checked against, which the pool's own rules read; for a frame transaction whose prefix was simulated,
+    * the prefix's dependency set, which the pool keeps (its EIP-8151 signers among them, spec 033 T007 P7).
     */
-  case class LocalAdmission(sender: Address, account: Account, head: BlockHeader)
+  case class LocalAdmission(
+      sender: Address,
+      account: Account,
+      head: BlockHeader,
+      frameDependencies: Option[com.chipprbots.ethereum.ledger.FramePrefixSimulator.Dependencies] = None
+  )
 
   /** go-ethereum `TxPool.PoolNonce` over `pooled`: `stateNonce` advanced over `sender`'s pooled transactions with
     * consecutive nonces from it ([[TxAdmission.executableRun]]).
@@ -341,7 +347,7 @@ class EthTxService(
       case Some(head) =>
         // In a scope of reads (spec 018, B-238): the head read above may be a block the disk has moved past since, whose
         // state is handed out only inside one; and a view that moves under the read is read again.
-        def admitted = TxAdmission.validateLocal(
+        def admitted = TxAdmission.admitLocal(
           stx,
           sidecar,
           head,
@@ -360,7 +366,7 @@ class EthTxService(
                 log.debug(s"eth_sendRawTransaction rejected ${stx.hash.toHex}: ${rejection.message}")
                 JsonRpcError.LogicError(rejection.message)
             }
-            .map { case (sender, account) => LocalAdmission(sender, account, head) }
+            .map(a => LocalAdmission(a.sender, a.account, head, a.frameDependencies))
         catch
           // a missing node, or (on the unified layout) a state that is not held or that moved under the read: either
           // way the transaction cannot be judged against the head, and it is refused with the same answer
@@ -392,7 +398,8 @@ class EthTxService(
           admission.account,
           admission.head,
           blobTxRawBytes,
-          _
+          _,
+          admission.frameDependencies
         )
       )
       .map {

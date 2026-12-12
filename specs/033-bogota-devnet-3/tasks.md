@@ -121,8 +121,8 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     compared at each head (`FramePrefixSimulator.Dependencies.unchangedIn`), re-simulating only on a change (always
     for an EIP-8151 ECRECOVER). Tests: `FramePrefixSimulatorSpec` (one vector per rule), `FramePoolSimulationSpec`
     (local, peer, reorg, eviction at a head); corpus v0.1.0 146 built / 9,381 refused (was 113 / 9,414), 0 wrong.
-    Left: the reviews; peer admission with B-858; BAL-keyed revalidation (B-863); the 8151 signer set (P7); deploy and
-    pay frames (P6)
+    Left: the reviews; peer admission with B-858; BAL-keyed revalidation (B-863); deploy and pay frames (P6). The 8151
+    signer set is P7, built
   - [x] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
     bound on unpaid build attempts. Tests: reservation across admit, replace with a payer change, inclusion and reorg.
     Review: beacon
@@ -145,8 +145,27 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     unpaid builds (`FrameBuildPaid`), W2 a reorganisation takes back a frame tx whose sender has no account, W3 a
     refused reinjected replacement leaves the pooled tx; N2-N5 and N7 recorded in research.md. Left: the review; a peer's paymaster and deploy prefixes with B-858; the
     canonical paymaster (P9)
-  - [ ] P7 EIP-8151 signer dependencies and the split pending limit, its numbers recorded as policy. Tests: per-signer
+  - [x] P7 EIP-8151 signer dependencies and the split pending limit, its numbers recorded as policy. Tests: per-signer
     cap, the two shares, revalidation when a code class changes either way. Review: watchword
+    Built (2026-12-12, on B-871's base): `ValidationPrefixTracer.ecRecoverCalls` records every ECRECOVER sub-call
+    (CALL, CALLCODE, DELEGATECALL, STATICCALL, any depth; `onCallEnter`/`onCallExit`); `FramePrefixSimulator` keeps,
+    under `eip8151Enabled`, each recovered address but `tx.sender` with its code class at the head (`CodeClass`:
+    permitted = empty or exactly `0xef0100 ‖ address`, rejected = anything else, `0xef0101` included; EIP-8151 has
+    two classes, not four) and each recovery's frame and digest (`SignerRead`). `Dependencies.unchangedIn` compares the
+    class, so a prefix that called ECRECOVER is re-simulated only when a recorded class changed, either way; the
+    "every head" rule is gone (`always` stays as a fail-safe for a prefix frame targeting `0x01`, which cannot pass).
+    `FrameSignerLimit` counts, per recovered address, a signature-hash share and a smaller other-digest share, and
+    the same two for `pay` frames, counted per paymaster; a full other-digest share takes a newcomer that outranks its
+    lowest unit, a full signature-hash share refuses (`Rejection.FrameSignerCap`, no peer drop). Applied in
+    `framePoolAdmits` (local submission, which now hands its dependency set to the pool, and reorganisation) and
+    rebuilt at each head (`signerOverflow`); `frameSignerUses` released by the removal listener. Numbers in
+    `txPool.frame-signers` (16 and 4), FUKUII POLICY pending the owner. Tests: `FramePrefixSimulatorSpec` (classes,
+    each call opcode, a relay contract, a rejected signer, a failed recovery, the class either way, a pay frame,
+    `tx.sender` excluded), `FramePoolSignerSpec` (the cap; release when mined, evicted, replaced, expired; a
+    reorganisation; the two shares; displacement; per paymaster; the simulation count pinned at heads; Sepolia
+    unchanged). Left: the review; the canonical paymaster's explicit signer (EIP-8151 "Canonical Paymaster Signer",
+    with P9); a peer's ECRECOVER prefix, refused until B-858 lands (the limit is in `framePoolAdmits`, which the peer
+    path reaches: B-858 must record the evaluator's dependency set before `admit`)
   - [ ] P8 Blob-carrying frame txs: sidecar checks (B-754), the wrapper on the wire, T008. Tests: the type-3 KZG paths
     reused; a build where the blob base fee makes the tx unpayable. Review: herald, beacon
   - [ ] P9 Canonical paymaster exception, only if the EIP keeps it and a client implements it. Review: watchword,

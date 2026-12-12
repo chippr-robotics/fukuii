@@ -282,6 +282,13 @@ trait TxPoolConfig:
   val frameEvaluation: com.chipprbots.ethereum.transactions.FrameEvaluationConfig =
     com.chipprbots.ethereum.transactions.FrameEvaluationConfig.Default
 
+  /** EIP-8151's pending limit per recovered address (`frame-signers`, spec 033 T007 P7):
+    * [[com.chipprbots.ethereum.transactions.FrameSignerConfig]]. Read only where type 0x06 is active, which no shipped
+    * chain config has.
+    */
+  val frameSigners: com.chipprbots.ethereum.transactions.FrameSignerConfig =
+    com.chipprbots.ethereum.transactions.FrameSignerConfig.Default
+
 object TxPoolConfig:
 
   /** go-ethereum legacypool DefaultConfig.PriceBump. */
@@ -315,6 +322,8 @@ object TxPoolConfig:
         else TxPoolConfig.DefaultBlobPriceBump
       override val frameEvaluation: com.chipprbots.ethereum.transactions.FrameEvaluationConfig =
         com.chipprbots.ethereum.transactions.FrameEvaluationConfig(txPoolConfig)
+      override val frameSigners: com.chipprbots.ethereum.transactions.FrameSignerConfig =
+        com.chipprbots.ethereum.transactions.FrameSignerConfig(txPoolConfig)
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes

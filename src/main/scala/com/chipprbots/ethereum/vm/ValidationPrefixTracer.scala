@@ -46,7 +46,10 @@ final class ValidationPrefixTracer(
   private var emptinessReads: Set[Address] = Set.empty
   private var senderSlots: Set[UInt256] = Set.empty
   private var nonceReads: Set[Address] = Set.empty
-  private var ecRecoverCalled: Boolean = false
+  // one entry per sub-call open (`onCallEnter` .. `onCallExit`, which the VM always pairs): the frame and the input of
+  // a call to ECRECOVER, `None` for any other
+  private var openCalls: List[Option[(Int, ByteString)]] = Nil
+  private var ecRecovers: Vector[EcRecoverCall] = Vector.empty
   // the frame of the last instruction seen: the frame a CREATE's onCallEnter belongs to
   private var currentFrame: Option[Int] = None
 
@@ -72,10 +75,14 @@ final class ValidationPrefixTracer(
     */
   def nonceDependencies: Set[Address] = nonceReads
 
-  /** Whether the prefix called ECRECOVER: under EIP-8151 its result depends on the recovered address's code, an account
-    * this tracer cannot name (go-ethereum records it through its `codeReads` state wrapper; slice P7).
+  /** Every call of ECRECOVER (`0x01`) the prefix made that returned without an error, in order: by CALL, CALLCODE,
+    * DELEGATECALL or STATICCALL, from a prefix frame's own code or from any contract it reached, at any depth (EIP-8151
+    * "Signer Dependencies": under EIP-8151 the result depends on the code of the address it recovers; slice P7). A call
+    * that ended in an error read no code: an out-of-gas before the code check (a nested out-of-gas also breaks a trace
+    * rule, below), or one the VM refused before running the precompile. Which address it recovered, and whose code
+    * class it read, is `ledger.FramePrefixSimulator`'s to work out from the input and output.
     */
-  def calledEcRecover: Boolean = ecRecoverCalled
+  def ecRecoverCalls: Seq[EcRecoverCall] = ecRecovers
 
   private def reject(reason: String): Unit =
     if firstViolation.isEmpty then firstViolation = Some(reason)
@@ -117,7 +124,6 @@ final class ValidationPrefixTracer(
         // framepool OnEnter (depth >= 1): the call's target; and a value-bearing CALL or CALLCODE (OnOpcode)
         val target = stack.addressAt(1)
         if (opCode == CALL || opCode == CALLCODE) && !stack.isZeroAt(2) then reject("value-bearing call or creation")
-        if target == EcRecover then ecRecoverCalled = true
         checkTarget(target, state.world)
       case CREATE | CREATE2 =>
         // "CREATE ... Except inside the first deploy frame"; what it creates is checked as it is entered (onCallEnter)
@@ -150,6 +156,12 @@ final class ValidationPrefixTracer(
 
   /** framepool OnEnter: a creation must be the sender's, in the deploy frame ("CREATE, CREATE2 ... that install code at
     * tx.sender"); a CREATE's address is named by its creator's nonce, which becomes a dependency.
+    *
+    * A message call to ECRECOVER is opened here and closed in [[onCallExit]] ([[ecRecoverCalls]]). `to` is the code
+    * address for every call opcode (`CallOp` sets `recipientAddr` to it, and the VM runs the precompile named there),
+    * so a DELEGATECALL or CALLCODE to `0x01` is seen too. The VM fires both hooks for every sub-call (`callDepth > 0`),
+    * the precompile ones included, and pairs them in a `finally`. `input` may be a view of the caller's memory (Rule
+    * 3), so the 128 bytes the precompile reads are copied.
     */
   override def onCallEnter(
       opCode: String,
@@ -163,6 +175,12 @@ final class ValidationPrefixTracer(
       if deployFrame.isEmpty || currentFrame != deployFrame || to != sender then
         reject("creation outside sender deploy")
       if opCode == "CREATE" then nonceReads += from
+    val recover = opCode != "CREATE" && opCode != "CREATE2" && to == EcRecover
+    // the frame is the one of the instruction that opened the call; a frame transaction always has one, and -1 (no
+    // frame) would only count the call as made outside the `pay` frame, never drop it
+    openCalls =
+      Option.when(recover)(currentFrame.getOrElse(-1) -> ByteString(input.take(EcRecoverInputLength).toArray)) ::
+        openCalls
 
   /** framepool OnExit: a nested frame that runs out of gas. Execution gas depends on the block author, whose account is
     * warm during inclusion (EIP-3651) and not here, so a prefix that observes it could pass here and fail for some
@@ -170,10 +188,27 @@ final class ValidationPrefixTracer(
     */
   override def onCallExit(gasUsed: BigInt, output: ByteString, error: Option[String]): Unit =
     if error.exists(e => e == OutOfGasText || e == CodeStoreOutOfGasText) then reject("out of gas in nested call")
+    openCalls match
+      case opened :: rest =>
+        openCalls = rest
+        opened.foreach { case (frame, input) =>
+          if error.isEmpty then ecRecovers = ecRecovers :+ EcRecoverCall(frame, input, output)
+        }
+      // The VM pairs every exit with an enter. An unpaired one would mean a VM change this tracer does not know, and
+      // its record of ECRECOVER calls could be incomplete: refuse the prefix rather than pool it on a partial record.
+      case Nil => reject("unpaired call exit")
 
   def getResult: org.json4s.JValue = org.json4s.JNothing
 
 object ValidationPrefixTracer:
+
+  /** One call of ECRECOVER the prefix made: the frame it was made in, the first 128 bytes of its input (`hash ‖ v ‖ r ‖
+    * s`, as the precompile reads it, short input zero-padded by the reader) and what it returned.
+    */
+  final case class EcRecoverCall(frame: Int, input: ByteString, output: ByteString)
+
+  /** What ECRECOVER reads of its input. */
+  val EcRecoverInputLength: Int = 128
 
   /** "Banned Opcodes", less the ones with exceptions (TIMESTAMP, GAS, CREATE, CREATE2, SSTORE: handled one by one) and
     * SETSELFDELEGATE (`SelfDelegateOpCode.bannedInValidationPrefix`, which keeps its provisional byte in one place).
@@ -206,7 +241,8 @@ object ValidationPrefixTracer:
   /** FRAMEPARAM's selector of a frame's execution gas used. */
   val FrameParamGasUsed: Int = 0x0a
 
-  private val EcRecover: Address = Address(1)
+  /** ECRECOVER's address. */
+  val EcRecover: Address = Address(1)
 
   private val OutOfGasText: String = ProgramErrorText.vmErrorMessage(OutOfGas)
   private val CodeStoreOutOfGasText: String = ProgramErrorText.vmErrorMessage(CodeStoreOutOfGas)

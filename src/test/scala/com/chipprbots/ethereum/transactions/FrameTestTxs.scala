@@ -58,6 +58,23 @@ object FrameTestTxs:
       Frame(Frame.ModeVerify, Frame.ApprovePayment, Some(paymaster), 10_000, 0, 0, ByteString.empty)
     )
 
+  /** EVM code that writes `hash ‖ v ‖ r ‖ s` of `key`'s signature over `digest` to memory 0..128, calls ECRECOVER
+    * (`0x01`) on it with `op` (STATICCALL `fa`, DELEGATECALL `f4`, CALL `f1` or CALLCODE `f2`, the last two with no
+    * value), the GAS before the call, and pops the call's success flag. The returned word is left at memory 0..32,
+    * unread (spec 033 T007 P7).
+    */
+  def ecRecoverCode(digest: ByteString, key: AsymmetricCipherKeyPair, op: String = "fa"): String =
+    val sig = ECDSASignature.sign(digest.toArray, key)
+    def hex(b: ByteString) = org.bouncycastle.util.encoders.Hex.toHexString(b.toArray)
+    val store = s"7f${hex(digest)}5f52" + f"60${sig.v.toInt}%02x602052" +
+      s"7f${hex(word(sig.r))}604052" + s"7f${hex(word(sig.s))}606052"
+    // retSize 32, retOffset 0, argsSize 128, argsOffset 0, [value 0,] address 1, GAS
+    val call = op match
+      case "fa" | "f4" => s"60205f60805f60015a${op}50"
+      case "f1" | "f2" => s"60205f60805f5f60015a${op}50"
+      case other       => throw new IllegalArgumentException(s"not a call opcode: $other")
+    store + call
+
   val OneBlob: List[BlobVersionedHash] = List(BlobVersionedHash(ByteString(Array(1.toByte) ++ Array.fill[Byte](31)(0))))
 
   /** A frame transaction from `sender` (by default the signer's address): a secp256k1 proof frame keyed by the signer

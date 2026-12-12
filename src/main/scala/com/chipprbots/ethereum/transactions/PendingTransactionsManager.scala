@@ -129,6 +129,9 @@ object PendingTransactionsManager:
     *
     * @param account
     *   the sender's account in `head`'s state, as admission read it
+    * @param frameDependencies
+    *   for a frame transaction whose prefix admission simulated, the dependency set it recorded: the pool keeps it, and
+    *   counts the prefix's EIP-8151 signers against their pending limit (spec 033 T007 P7)
     */
   case class SubmitLocalTransaction(
       signedTransaction: SignedTransaction,
@@ -136,7 +139,8 @@ object PendingTransactionsManager:
       account: Account,
       head: BlockHeader,
       blobTxRawBytes: Option[ByteString],
-      replyTo: ActorRef[Either[TxAdmission.Rejection, Unit]]
+      replyTo: ActorRef[Either[TxAdmission.Rejection, Unit]],
+      frameDependencies: Option[FramePrefixSimulator.Dependencies] = None
   ) extends Command
 
   private case class NotifyPeers(signedTransactions: Seq[SignedTransactionWithSender], peers: Seq[Peer]) extends Command
@@ -365,9 +369,9 @@ object PendingTransactionsManager:
 
     /** The dependency set of each pooled frame transaction whose prefix was simulated (EIP-8141 "Acceptance Algorithm"
       * step 7), by hash: at a new head it is simulated again only if the head changed what the set records
-      * ([[revalidateFrameTxs]]). A pooled one without an entry (admitted by local submission, which simulates outside
-      * the pool) is simulated at the next head, and its set recorded then. Entries of transactions no longer pooled are
-      * dropped at each revalidation.
+      * ([[revalidateFrameTxs]]). Local submission simulates outside the pool and hands its set over with the
+      * transaction ([[SubmitLocalTransaction]], since slice P7); a pooled one without an entry is simulated at the next
+      * head, and its set recorded then. Entries of transactions no longer pooled are dropped at each revalidation.
       */
     var frameDependencies: Map[ByteString, FramePrefixSimulator.Dependencies] = Map.empty
 
@@ -401,6 +405,13 @@ object PendingTransactionsManager:
       * Declared ahead of the cache, as [[authoritiesByTx]] is.
       */
     var framePayerUses: Map[ByteString, FramePoolAdmission.PayerUse] = Map.empty
+
+    /** The EIP-8151 signer uses of each pooled frame transaction whose prefix ECRECOVER read a recovered address's code
+      * (spec 033 T007 P7, [[FrameSignerLimit]]), by hash, with its sender. Written as it is pooled ([[putPooled]]) from
+      * its dependency set, rebuilt at each head ([[revalidateFrameTxs]]), and dropped by the cache's removal listener
+      * as [[framePayerUses]] is, so a transaction's count is released by every way out of the pool.
+      */
+    var frameSignerUses: Map[ByteString, (Address, Set[FrameSignerLimit.SignerUse])] = Map.empty
 
     /** The parents on which a payload build found each pooled frame transaction unpaid ([[FrameBuildUnpaid]]), by hash,
       * since the last payload build that included it ([[FrameBuildPaid]]). Dropped with the transaction.
@@ -447,6 +458,7 @@ object PendingTransactionsManager:
               dropSidecar(notification.getKey)
               authoritiesByTx -= notification.getKey
               framePayerUses -= notification.getKey
+              frameSignerUses -= notification.getKey
               unpaidBuilds -= notification.getKey
       )
       .build()
@@ -500,6 +512,21 @@ object PendingTransactionsManager:
           stale.foreach(_ => metrics.expired())
           pendingTransactions.invalidateAll(stale.map(_._1).asJava)
 
+    /** The EIP-8151 signer uses of frame transaction `ft` (hash `hash`), from the dependency set its last simulation
+      * recorded ([[frameDependencies]]); none for a prefix that was not simulated, or that recovered no address but its
+      * sender's. The set is dropped whenever the prefix stops running code ([[forgetDependencies]]), so it is never one
+      * left over from an earlier admission of the same hash.
+      */
+    def signerUsesOf(hash: ByteString, ft: FrameTransaction): Set[FrameSignerLimit.SignerUse] =
+      frameDependencies.get(hash) match
+        case None       => Set.empty
+        case Some(deps) => FramePoolAdmission.classify(ft).fold(_ => Set.empty, FrameSignerLimit.uses(deps, _))
+
+    /** Forget the dependency set of `hash`: its prefix is decided by direct evaluation now, and runs no code. */
+    def forgetDependencies(hash: ByteString): Unit =
+      frameDependencies -= hash
+      frameSignerUses -= hash
+
     /** Put `ptx` in the pool, recording a set-code transaction's authorities. */
     def putPooled(ptx: PendingTransaction): Unit =
       val hash = ptx.stx.tx.hash.value
@@ -509,6 +536,8 @@ object PendingTransactionsManager:
           authoritiesByTx = authoritiesByTx.updated(hash, TxAdmission.setCodeAuthorities(sct))
         case ft: FrameTransaction if pendingTransactions.asMap().containsKey(hash) =>
           FramePoolAdmission.PayerUse.of(ft).foreach(use => framePayerUses = framePayerUses.updated(hash, use))
+          val signers = signerUsesOf(hash, ft)
+          if signers.nonEmpty then frameSignerUses = frameSignerUses.updated(hash, ft.sender -> signers)
         case _ => ()
 
     /** The pool by sender, read in one pass ([[PoolSenderIndex]]), for the pool-state rules. */
@@ -1087,7 +1116,9 @@ object PendingTransactionsManager:
         head: BlockHeader,
         fromPeer: Boolean
     ): Option[TxAdmission.Rejection] =
-      if !FramePoolAdmission.runsCode(ft, account) then None
+      if !FramePoolAdmission.runsCode(ft, account) then
+        forgetDependencies(stx.tx.hash.value)
+        None
       else if fromPeer then
         Some(TxAdmission.Rejection.FrameNotYet("a validation prefix that runs code, from a peer", "B-858"))
       else
@@ -1150,35 +1181,80 @@ object PendingTransactionsManager:
 
     /** EIP-8141 "Acceptance Algorithm" step 8 and "Replacement and Eviction" for a frame transaction the pool's other
       * rules admit (slice P6), against what the pool holds: the payer's exposure and the non-canonical paymaster cap
-      * ([[FramePoolAdmission.payerRejection]], over [[framePayerUses]]), then the pool's frame capacity
-      * ([[frameCapacityVictims]]). `Right` holds the pooled frame transactions to evict for it, once it is pooled.
+      * ([[FramePoolAdmission.payerRejection]], over [[framePayerUses]]), then EIP-8151's pending limit per recovered
+      * address (slice P7, [[FrameSignerLimit.admission]] over [[frameSignerUses]]), then the pool's frame capacity
+      * ([[frameCapacityVictims]]). `Right` holds the pooled frame transactions to evict for it, once it is pooled, each
+      * with the reason it leaves.
       *
       * @param payer
       *   the payer's account at the head the transaction was admitted at (the empty account if it has none)
+      * @param signers
+      *   its prefix's signer uses ([[signerUsesOf]]); none for a prefix that was not simulated
       */
     def framePoolAdmits(
         stx: SignedTransactionWithSender,
         ft: FrameTransaction,
         payer: Account,
-        head: BlockHeader
-    ): Either[TxAdmission.Rejection, Seq[SignedTransactionWithSender]] =
+        head: BlockHeader,
+        signers: Set[FrameSignerLimit.SignerUse]
+    ): Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
       FramePoolAdmission.classify(ft).flatMap { prefix =>
         FramePoolAdmission
           .payerRejection(ft, prefix, payer, framePayerUses.values.filter(_.payer == prefix.payer))
           .toLeft(())
-          .flatMap(_ => frameCapacityVictims(stx, ft, head))
+          .flatMap(_ => frameSignerVictims(stx, ft, signers, head))
+          .flatMap { forSigners =>
+            val gone = forSigners.iterator.map(_._1.tx.hash.value).toSet
+            frameCapacityVictims(stx, ft, head, gone)
+              .map(forRoom => forSigners ++ forRoom.map(_ -> TxAdmission.Rejection.FrameCapacityUnderpriced))
+          }
       }
+
+    /** EIP-8151 "Pending Transaction Limit" for `stx` with `signers`, against the pooled frame transactions' uses
+      * ([[frameSignerUses]]): the refusal, or the pooled ones a full other-digest share gives up for it.
+      */
+    def frameSignerVictims(
+        stx: SignedTransactionWithSender,
+        ft: FrameTransaction,
+        signers: Set[FrameSignerLimit.SignerUse],
+        head: BlockHeader
+    ): Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
+      if signers.isEmpty then Right(Nil)
+      else
+        val pool = pendingTransactions.asMap()
+        FrameSignerLimit
+          .admission(
+            stx.tx.hash.value,
+            stx.senderAddress,
+            signers,
+            ft,
+            signerPooled(),
+            BaseFeeCalculator.calcBaseFee(head, blockchainConfig),
+            txPoolConfig.frameSigners
+          )
+          .map(_.flatMap { case (hash, why) => Option(pool.get(hash)).map(_.stx -> why) })
+
+    /** The pooled frame transactions that count against a signer, as [[FrameSignerLimit]] reads them. */
+    def signerPooled(): Seq[FrameSignerLimit.Pooled] =
+      val pool = pendingTransactions.asMap()
+      frameSignerUses.iterator.flatMap { case (hash, (sender, uses)) =>
+        Option(pool.get(hash)).map(_.stx.tx.tx).collect { case ft: FrameTransaction =>
+          FrameSignerLimit.Pooled(hash, sender, uses, ft)
+        }
+      }.toSeq
 
     /** The pool's frame capacity, `frameSlots` slots of [[FrameSlotSize]] bytes (no more than `tx-pool-size`): the
       * pooled frame transactions to evict for `ft`, lowest in EIP-8141's eviction order first (the nearest expiry
       * deadline, then the lowest effective tip at the next block's base fee: [[FramePoolAdmission.evictionOrder]];
       * invalid ones have left at the last head), or a refusal when `ft` does not outrank each of them. The transaction
-      * it replaces (the same sender) is not counted. go-ethereum's framepool `capacityVictims` decides the same way.
+      * it replaces (the same sender) is not counted, nor are the ones leaving for it already (`leaving`: the signer
+      * limit's victims). go-ethereum's framepool `capacityVictims` decides the same way.
       */
     def frameCapacityVictims(
         stx: SignedTransactionWithSender,
         ft: FrameTransaction,
-        head: BlockHeader
+        head: BlockHeader,
+        leaving: Set[ByteString]
     ): Either[TxAdmission.Rejection, Seq[SignedTransactionWithSender]] =
       def slots(t: SignedTransaction): Long =
         (ProposerTxSelection.blockItemSize(t) + FrameSlotSize - 1) / FrameSlotSize
@@ -1188,7 +1264,10 @@ object PendingTransactionsManager:
         .asScala
         .iterator
         .map(_.stx)
-        .filter(p => p.tx.tx.isInstanceOf[FrameTransaction] && p.senderAddress != stx.senderAddress)
+        .filter(p =>
+          p.tx.tx.isInstanceOf[FrameTransaction] && p.senderAddress != stx.senderAddress &&
+            !leaving.contains(p.tx.hash.value)
+        )
         .toSeq
       val cap = frameSlots.toLong.min(txPoolConfig.txPoolSize.toLong)
       val needed = pooled.iterator.map(p => slots(p.tx)).sum + slots(stx.tx) - cap
@@ -1240,12 +1319,13 @@ object PendingTransactionsManager:
       *
       * A prefix that runs code ([[FramePoolAdmission.runsCode]]) is simulated again only when the head changed what its
       * dependency set recorded ([[frameDependencies]]: the tracked fields of each account it read, and the sender's
-      * slots), or when it has none recorded, or depends on state the set cannot name (an EIP-8151 ECRECOVER). The EIP
-      * asks to re-simulate the transactions whose tracked dependencies "were touched by the block"; comparing the
-      * values at the new head is that, read from the state rather than from the block, so a reorganisation is covered
-      * too. Reading every set costs account reads only: at most one pending frame transaction per sender, a few
-      * accounts and slots each, and no execution unless one changed. go-ethereum's framepool keys the same decision on
-      * the block's access list (`reset.go` `headChanges`); keying it on the head block's EIP-7928 access list is B-863.
+      * slots, and since slice P7 the code class of each address an EIP-8151 ECRECOVER recovered), or when it has none
+      * recorded. A prefix that no longer runs code forgets its set. The EIP asks to re-simulate the transactions whose
+      * tracked dependencies "were touched by the block"; comparing the values at the new head is that, read from the
+      * state rather than from the block, so a reorganisation is covered too. Reading every set costs account reads
+      * only: at most one pending frame transaction per sender, a few accounts and slots each, and no execution unless
+      * one changed. go-ethereum's framepool keys the same decision on the block's access list (`reset.go`
+      * `headChanges`); keying it on the head block's EIP-7928 access list is B-863.
       *
       * Every pooled frame transaction is read here, as [[evictEcdsaDisabledSenders]] reads every pooled sender. A state
       * that cannot be read evicts nothing: the next reset reads it again.
@@ -1282,7 +1362,10 @@ object PendingTransactionsManager:
                     .typeRejection(ft, best.header)
                     .orElse(FramePoolAdmission.stateRejection(ft, account, best.header, accountAt))
                     .orElse(
-                      if !FramePoolAdmission.runsCode(ft, account) || unchanged then None
+                      if !FramePoolAdmission.runsCode(ft, account) then
+                        forgetDependencies(stx.tx.hash.value)
+                        None
+                      else if unchanged then None
                       else frameSimulationRejection(stx, ft, account, best.header, fromPeer = false)
                     )
                     .map(stx -> _)
@@ -1294,12 +1377,39 @@ object PendingTransactionsManager:
                   payerOverflow(frameTxs.filterNot(t => invalidHashes(t.tx.hash.value)), best.header, accountAt),
                   s"at block ${best.header.number.value}"
                 )
+                evictFrames(signerOverflow(best.header), s"at block ${best.header.number.value}")
               case None => ()
             )
           catch
             case scala.util.control.NonFatal(e) =>
               // not silent (beacon's review of T007 P3): a state fault here leaves stale frame transactions pooled
               context.log.warn("Pending frame transactions not revalidated at the head: {}", e.getMessage)
+
+    /** EIP-8151 "Pending Transaction Limit" at a new head (slice P7): every pooled frame transaction's signer uses are
+      * read again from its dependency set (a re-simulation may have recorded others), and each recovered address's
+      * tallies are rebuilt highest-ranked first ([[FrameSignerLimit.overflow]]); the transactions that no longer fit
+      * are returned to evict. Run after the other evictions of the head, on the transactions still pooled.
+      */
+    def signerOverflow(head: BlockHeader): Seq[(SignedTransactionWithSender, TxAdmission.Rejection)] =
+      val pool = pendingTransactions.asMap()
+      frameSignerUses = pool
+        .values()
+        .asScala
+        .iterator
+        .map(_.stx)
+        .flatMap { stx =>
+          stx.tx.tx match
+            case ft: FrameTransaction =>
+              val uses = signerUsesOf(stx.tx.hash.value, ft)
+              Option.when(uses.nonEmpty)(stx.tx.hash.value -> (stx.senderAddress -> uses))
+            case _ => None
+        }
+        .toMap
+      if frameSignerUses.isEmpty then Nil
+      else
+        FrameSignerLimit
+          .overflow(signerPooled(), BaseFeeCalculator.calcBaseFee(head, blockchainConfig), txPoolConfig.frameSigners)
+          .flatMap { case (hash, why) => Option(pool.get(hash)).map(_.stx -> why) }
 
     /** EIP-8141 "Replacement and Eviction" at a new head (slice P6): each payer's pending frame transactions, taken in
       * the EIP's eviction order from the highest, are kept while their summed `max_fee` stays within the payer's
@@ -1795,7 +1905,7 @@ object PendingTransactionsManager:
           refuseFrame(t, r)
           false
         case Right(victims) =>
-          evictFrames(victims.map(_ -> TxAdmission.Rejection.FrameCapacityUnderpriced), "for room")
+          evictFrames(victims, "for room")
           true
 
     /** What [[poolAdmits]] decides, without doing it: the refusal, or the pooled frame transactions to evict for `t`.
@@ -1807,7 +1917,7 @@ object PendingTransactionsManager:
         t: SignedTransactionWithSender,
         checked: StateChecked,
         senderIndex: Option[PoolSenderIndex.Deferred]
-    ): Either[TxAdmission.Rejection, Seq[SignedTransactionWithSender]] =
+    ): Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
       senderIndex match
         case None => Right(Nil) // the pool-state rules do not apply on this chain
         case Some(index) =>
@@ -1835,7 +1945,12 @@ object PendingTransactionsManager:
                             .get(payer)
                             .orElse(checked.payers.get(payer).flatten)
                             .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
-                      framePoolAdmits(t, ft, payerAccount, head)
+                      // the signers its simulation recorded, in this same check, for a prefix that runs code (a peer's
+                      // that runs code was refused before here, B-858)
+                      val signers =
+                        if FramePoolAdmission.runsCode(ft, account) then signerUsesOf(t.tx.hash.value, ft)
+                        else Set.empty
+                      framePoolAdmits(t, ft, payerAccount, head, signers)
                     case _ => Right(Nil)
             case _ => Right(Nil)
 
@@ -2073,9 +2188,17 @@ object PendingTransactionsManager:
           addOrOverride(newStx, newStxSender, blobRawBytesOpt)
           Behaviors.same
 
-        case SubmitLocalTransaction(stx, sender, account, head, blobRawBytesOpt, replyTo) =>
+        case SubmitLocalTransaction(stx, sender, account, head, blobRawBytesOpt, replyTo, deps) =>
           refresh()
           val hash = stx.hash.value
+          // the dependency set admission's simulation recorded (slice P5, P7): kept, so that the next head re-simulates
+          // the prefix only if something it read changed, and its signers are counted now
+          stx.tx match
+            case _: FrameTransaction if !pendingTransactions.asMap().containsKey(hash) =>
+              deps match
+                case Some(d) => frameDependencies = frameDependencies.updated(hash, d)
+                case None    => forgetDependencies(hash)
+            case _ => ()
           val rejection =
             if !TxAdmission.poolStateRulesApply then None
             else
@@ -2089,11 +2212,11 @@ object PendingTransactionsManager:
                 txPoolConfig.blobPriceBump
               )
           // EIP-8141 step 8 (slice P6): the payer's exposure, the paymaster cap and the frame capacity
-          val frameVictims: Either[TxAdmission.Rejection, Seq[SignedTransactionWithSender]] =
+          val frameVictims: Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
             (rejection, stx.tx) match
               case (None, ft: FrameTransaction) if TxAdmission.poolStateRulesApply =>
                 localPayerAccount(ft, sender, account, head).flatMap { payer =>
-                  framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head)
+                  framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head, signerUsesOf(hash, ft))
                 }
               case _ => Right(Nil)
           rejection.orElse(frameVictims.left.toOption) match
@@ -2102,10 +2225,7 @@ object PendingTransactionsManager:
               metrics.rejected(r)
               replyTo ! Left(r)
             case None =>
-              evictFrames(
-                frameVictims.getOrElse(Nil).map(_ -> TxAdmission.Rejection.FrameCapacityUnderpriced),
-                "for room"
-              )
+              evictFrames(frameVictims.getOrElse(Nil), "for room")
               addOrOverride(stx, sender, blobRawBytesOpt)
               replyTo ! Right(())
           Behaviors.same

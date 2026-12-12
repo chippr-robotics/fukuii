@@ -301,13 +301,109 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     FramePrefixSimulator.sameRules(deps.rules, EvmConfig.forBlock(51, Timestamp(399), bogota)) shouldBe false
   }
 
-  it should "be re-simulated at every head when the prefix calls ECRECOVER (EIP-8151)" taggedAs (
+  // --- EIP-8151 signer dependencies (slice P7) ----------------------------------------------------------------------
+
+  private val signerKey = com.chipprbots.ethereum.crypto.generateKeyPair(new java.security.SecureRandom())
+  private val Signer = Address(signerKey)
+  private val Relay = Address(Hex.decode("0000000000000000000000000000000000000e1a"))
+  private val OtherDigest = ByteString(kec256("some other message".getBytes))
+
+  /** The wallet's tx simulated, the world where the wallet runs `walletCode(sigHash)`, the relay runs
+    * `relayCode(sigHash)`, and the signer holds `signerCode` (no account when `None`), and that world before the
+    * signer's code was added.
+    */
+  private def signerRun(
+      walletCode: ByteString => String,
+      relayCode: ByteString => String = _ => "00",
+      signerCode: Option[String] = None
+  ) =
+    val tx = fromWallet()
+    val sigHash = FrameTransaction.signatureHash(tx)
+    val w0 = withCode(world(walletCode(sigHash)), Relay, code(relayCode(sigHash)))
+    val w = signerCode.fold(w0)(c => withCode(w0, Signer, code(c)))
+    (FramePrefixSimulator.simulate(tx, PrefixBounds(1, None, Wallet), head, w), w, w0)
+
+  private def recovers(digest: ByteString, op: String = "fa") = FrameTestTxs.ecRecoverCode(digest, signerKey, op)
+
+  "an EIP-8151 code class" should "be the precompile's account code check: permitted or rejected" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    val deps = simulate(staticCall(Address(1)) + Approve).toOption.get
-    deps.always shouldBe true
-    deps.unchangedIn(world(staticCall(Address(1)) + Approve)) shouldBe false
+    import FramePrefixSimulator.CodeClass.*
+    FramePrefixSimulator.CodeClass.of(ByteString.empty) shouldBe Permitted
+    FramePrefixSimulator.CodeClass.of(code("ef0100" + hex(Helper))) shouldBe Permitted
+    // EIP-7851's ECDSA-disabled delegation is rejected ("including an ECDSA-disabled delegation 0xef0101")
+    FramePrefixSimulator.CodeClass.of(code("ef0101" + hex(Helper))) shouldBe Rejected
+    FramePrefixSimulator.CodeClass.of(code("00")) shouldBe Rejected
+    // not exactly 23 bytes: not an indicator
+    FramePrefixSimulator.CodeClass.of(code("ef0100" + hex(Helper) + "00")) shouldBe Rejected
+    FramePrefixSimulator.CodeClass.of(code("ef0100" + hex(Helper).drop(2))) shouldBe Rejected
+  }
+
+  "a prefix that calls ECRECOVER" should "record the recovered signer, its class and the signature-hash digest" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val (deps, _, _) = signerRun(h => recovers(h) + Approve)
+    deps.map(_.signers) shouldBe Right(Map(Signer -> FramePrefixSimulator.CodeClass.Permitted))
+    deps.map(_.signerReads) shouldBe Right(Set(FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = true)))
+    // the set is complete: no re-simulation at every head any more
+    deps.map(_.always) shouldBe Right(false)
+    // and the signer is not a code dependency: its code hash is not what the prefix depends on, its class is
+    deps.map(_.accounts.contains(Signer)) shouldBe Right(false)
+  }
+
+  it should "tell a recovery over any other digest" taggedAs (UnitTest, ConsensusTest) in {
+    signerRun(_ => recovers(OtherDigest) + Approve)._1.map(_.signerReads) shouldBe
+      Right(Set(FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = false)))
+  }
+
+  it should "record it through every call opcode, and through a contract the prefix calls" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq("fa", "f4", "f1", "f2").foreach { op =>
+      withClue(s"opcode $op: ") {
+        signerRun(h => recovers(h, op) + Approve)._1.map(_.signers.keySet) shouldBe Right(Set(Signer))
+      }
+    }
+    // the wallet STATICCALLs the relay, whose code calls ECRECOVER (depth 2)
+    val (viaRelay, _, _) = signerRun(_ => staticCall(Relay) + Approve, relayCode = h => recovers(h) + "00")
+    viaRelay.map(_.signerReads) shouldBe Right(Set(FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = true)))
+  }
+
+  it should "record a signer the code check rejected, whose call returned nothing" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    signerRun(h => recovers(h) + Approve, signerCode = Some("00"))._1.map(_.signers) shouldBe
+      Right(Map(Signer -> FramePrefixSimulator.CodeClass.Rejected))
+  }
+
+  it should "record nothing for a recovery that fails" taggedAs (UnitTest, ConsensusTest) in {
+    // r = s = 0: ECRECOVER returns nothing, reads no code
+    val (deps, _, _) = signerRun(_ => staticCall(Address(1)) + Approve)
+    deps.map(_.signers) shouldBe Right(Map.empty)
+    deps.map(_.always) shouldBe Right(false)
+  }
+
+  it should "revalidate only when a signer's class changes, either way" taggedAs (UnitTest, ConsensusTest) in {
+    val (permitted, w, _) = signerRun(h => recovers(h) + Approve)
+    val deps = permitted.toOption.get
+    deps.unchangedIn(w) shouldBe true
+    // touched, class unchanged: a balance, an EIP-7702 delegation adopted
+    deps.unchangedIn(w.saveAccount(Signer, Account(balance = UInt256(5)))) shouldBe true
+    deps.unchangedIn(withCode(w, Signer, code("ef0100" + hex(Helper)))) shouldBe true
+    // permitted to rejected: code adopted, or the EIP-7851 indicator
+    deps.unchangedIn(withCode(w, Signer, code("00"))) shouldBe false
+    deps.unchangedIn(withCode(w, Signer, code("ef0101" + hex(Helper)))) shouldBe false
+    // rejected to permitted: code removed (a reorganisation), or replaced by an EIP-7702 indicator
+    val (rejected, wr, noCode) = signerRun(h => recovers(h) + Approve, signerCode = Some("00"))
+    val rdeps = rejected.toOption.get
+    rdeps.unchangedIn(wr) shouldBe true
+    rdeps.unchangedIn(withCode(wr, Signer, code("5f00"))) shouldBe true
+    rdeps.unchangedIn(noCode) shouldBe false
+    rdeps.unchangedIn(withCode(wr, Signer, code("ef0100" + hex(Helper)))) shouldBe false
   }
 
   // --- a deploy frame (slice P6): "[deploy, self_verify]" ---------------------------------------------------------
@@ -457,6 +553,26 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     // the sponsor's proof as well: the default code approves payment, and the sponsor's balance and code are tracked
     sponsored("00", payer = Sponsor, keys = Seq(0, 1)).map(_.accounts(Sponsor)._1) shouldBe
       Right(FramePrefixSimulator.Fields(nonce = false, balance = true, code = true))
+  }
+
+  "a pay frame that calls ECRECOVER" should "record the paymaster's signer in the pay frame, and never tx.sender" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val tx = FrameTestTxs.signedBy(
+      Seq(senderKeyPair),
+      chainId,
+      FrameTestTxs.onlyVerifyThenPay(Paymaster) :+ FrameTestTxs.call()
+    )
+    val sigHash = FrameTransaction.signatureHash(tx)
+    def run(paymasterCode: String) =
+      val w = withCode(world(Approve), Paymaster, code(paymasterCode), balance = Initial)
+      FramePrefixSimulator.simulate(tx, PrefixBounds(2, None, Paymaster), head, w)
+    // the paymaster's code recovers a third party over the signature hash, in frame 2 (the pay frame)
+    run(recovers(sigHash) + ApprovePayment).map(_.signerReads) shouldBe
+      Right(Set(FramePrefixSimulator.SignerRead(Signer, 2, overSigHash = true)))
+    // recovering tx.sender adds no signer dependency ("its code is already a dependency of the transaction")
+    run(FrameTestTxs.ecRecoverCode(sigHash, senderKeyPair) + ApprovePayment).map(_.signers) shouldBe Right(Map.empty)
   }
 
   "the simulation" should "change nothing in the world it ran on" taggedAs (UnitTest, ConsensusTest) in {
