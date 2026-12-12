@@ -181,7 +181,8 @@ class FramePoolPeerDebtSpec
       frameSlots: Int = PendingTransactionsManager.FrameSlots,
       made: Made = new Made,
       supervised: Boolean = false,
-      revalidation: ExecutionContext = null
+      revalidation: ExecutionContext = null,
+      timeout: FiniteDuration = Timeouts.veryLongTimeout
   ):
     given BlockchainConfig = cfg
     val now = new AtomicLong(1_000_000_000L)
@@ -225,7 +226,7 @@ class FramePoolPeerDebtSpec
     private val poolConfig: TxPoolConfig = new TxPoolConfig:
       override val txPoolSize: Int = 1_000
       override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
-      override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
+      override val transactionTimeout: FiniteDuration = timeout
       override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val frameEvaluation: FrameEvaluationConfig = evaluation
     private val behavior = PendingTransactionsManager(
@@ -2709,6 +2710,155 @@ class FramePoolPeerDebtSpec
     pool.broadcast("p1", legacyBump)
     eventually(pool.pooled shouldBe Set(frame, legacyBump))
     gated.size shouldBe 0
+  }
+
+  // --- B-889 review W1: the pending-nonce mark outlives a frame transaction that aged out ------------------------------
+
+  /** `tx` from peer `peer`, verified and pooled as a peer's frame transaction (ages out after the pool's timeout). */
+  private def pooledFromPeer(pool: Pool, gated: Gated, peer: String, tx: SignedTransaction): Unit =
+    val before = gated.size
+    pool.broadcast(peer, tx)
+    eventually(gated.size shouldBe before + 1)
+    gated.answer(before, ok())
+    eventually(pool.pooled should contain(tx))
+
+  private val ageing = 1.minute
+
+  "a peer's frame replacement" should "be judged as new and pooled, uncounted, when its target aged out while it was evaluated (B-889 review W1)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare, timeout = ageing)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    pooledFromPeer(pool, gated, "p1", original(k))
+    pool.broadcast("p2", bumped(k))
+    eventually(gated.size shouldBe 2)
+    gated.job(1).replaces shouldBe Some(original(k).hash.value)
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe empty
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(bumped(k)))
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+    pool.debt("p2") shouldBe 0L
+  }
+
+  it should "be judged as new when its target aged out while it waited in the queue (B-889 review W1)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, noNodeShare, timeout = ageing)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    pooledFromPeer(pool, gated, "p1", original(k))
+    // a blocker holds the one slot; the replacement waits behind it
+    pool.broadcast("p1", selfRelay(c))
+    eventually(gated.size shouldBe 2)
+    pool.broadcast("p2", bumped(k))
+    pool.bookkeeping
+    gated.size shouldBe 2
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe empty
+    gated.answer(1, ok())
+    // started, as a new transaction, not discarded as superseded
+    eventually(gated.size shouldBe 3)
+    gated.job(2).hash shouldBe bumped(k).hash.value
+    gated.job(2).replaces shouldBe None
+    gated.answer(2, ok())
+    eventually(pool.pooled shouldBe Set(selfRelay(c), bumped(k)))
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+  }
+
+  "a peer's frame tx for a sender whose earlier frame tx aged out" should "be taken at the nonce it left (B-889 review W1)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare, timeout = ageing)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    pooledFromPeer(pool, gated, "p1", original(k))
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe empty
+    // not a replacement (nothing is pooled at its nonce), and the sender's stale mark does not drop it
+    pooledFromPeer(pool, gated, "p2", selfRelay(k))
+    gated.job(1).replaces shouldBe None
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+  }
+
+  it should "still be dropped by the gate below a pooled non-frame tx of its sender, and refused NonceTooLow at a nonce the chain used (B-889 review W1)" taggedAs UnitTest in {
+    val (l, k) = (newKey(), newKey())
+    val gated = new Gated
+    val accounts = Map(Address(l) -> funded(nonce = 1), Address(k) -> funded())
+    val pool = new Pool(accounts, gated, noNodeShare, timeout = ageing)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    // l: a legacy tx pooled at nonce 1 (the account's), the mark 2; a frame tx at the used nonce 0 is dropped by
+    // the gate as before: the sender has something pooled
+    val held = SignedTransaction.sign(
+      LegacyTransaction(1, GasPrice(10 * Gwei), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      l,
+      Some(chainId)
+    )
+    pool.submit(held, funded(nonce = 1)) shouldBe Right(())
+    pool.broadcast("p1", top(l))
+    pool.bookkeeping
+    gated.size shouldBe 0
+    pool.rejected shouldBe empty
+    // k: its frame tx at nonce 0 aged out and a block spent nonce 0 without the pool seeing it, so the mark stays;
+    // a frame tx at nonce 0 now passes the gate and the head's state refuses it, as for a sender with no mark
+    pooledFromPeer(pool, gated, "p1", original(k))
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe Set(held)
+    pool.moveTo(accounts.updated(Address(k), funded(nonce = 1)), headTs + 12)
+    pool.bookkeeping
+    pool.broadcast("p2", top(k))
+    eventually(pool.rejected shouldBe Map("NonceTooLow" -> 1L))
+    gated.size shouldBe 1
+  }
+
+  "a peer's frame tx at a pooled frame tx's nonce with equal fees and another hash" should "be refused ReplaceUnderpriced in the dry run, unverified and uncharged (B-889 review)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    val equal = SignedTransaction(signed(k, chainId, Seq(selfVerify(), call(Address(0x43))), tip = 2 * Gwei))
+    equal.hash should not be first.hash
+    equal.tx.asInstanceOf[FrameTransaction].maxFee shouldBe first.tx.asInstanceOf[FrameTransaction].maxFee
+    pool.broadcast("p1", equal)
+    eventually(pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L))
+    gated.size shouldBe 0
+    pool.pooled shouldBe Set(first)
+    pool.debt("p1") shouldBe 0L
+  }
+
+  "a peer's replacement of a local frame tx" should "be pooled as a peer's tx, said at INFO, and age out where the local one would not (B-889 review)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare, timeout = ageing)
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    // the local one does not age out
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe Set(first)
+    pool.broadcast("p1", bumped(k))
+    eventually(gated.size shouldBe 1)
+    // logback-test.xml keeps the root at ERROR: admit INFO for the pool's loggers for this test only
+    val poolLogger = org.slf4j.LoggerFactory
+      .getLogger("com.chipprbots.ethereum.transactions")
+      .asInstanceOf[ch.qos.logback.classic.Logger]
+    val previousLevel = poolLogger.getLevel
+    poolLogger.setLevel(ch.qos.logback.classic.Level.INFO)
+    try
+      org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+        .info(s"Peer transaction ${bumped(k).hash.toHex} replaces local transaction ${first.hash.toHex}")
+        .expect {
+          gated.answer(0, ok())
+          eventually(pool.pooled shouldBe Set(bumped(k)))
+        }
+    finally poolLogger.setLevel(previousLevel)
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe empty
   }
 
   // --- B-878: the unpaid-build bound -----------------------------------------------------------------------------------

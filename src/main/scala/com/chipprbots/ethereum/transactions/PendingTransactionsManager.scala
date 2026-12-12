@@ -1235,6 +1235,17 @@ object PendingTransactionsManager:
           )
       }
 
+    /** Whether `sender`'s pending-nonce mark no longer stands for anything pooled, for a frame transaction below it
+      * (B-889 review W1): where the pool-state rules apply and the sender has nothing in the pool. The mark is lowered
+      * only by [[evictFrames]], the EIP-7851 removal, a head's inclusion and `Clear`, not when a transaction ages out
+      * (`transaction-timeout`), is pushed out by the cache's size or is removed; without this, a frame transaction at
+      * the nonce such a transaction left was dropped until a block spent it. The head's state then decides its nonce
+      * (`FramePoolAdmission.stateRejection`: the account's nonce exactly). Frame transactions only: every type's case
+      * is B-895.
+      */
+    def frameMarkStale(sender: Address, index: PoolSenderIndex): Boolean =
+      TxAdmission.poolStateRulesApply && index.pooledFrom(sender).isEmpty
+
     /** Update pendingNonces high-water mark for accepted transactions. */
     def updatePendingNonces(txs: Iterable[SignedTransactionWithSender]): Unit =
       txs.foreach { stx =>
@@ -1281,8 +1292,9 @@ object PendingTransactionsManager:
       // one); without one it is a used or stale nonce, dropped. A frame transaction below it may replace only a pooled
       // frame transaction at its sender and nonce (B-889, EIP-8141 "Replacement and Eviction", go-ethereum framepool
       // `checkReplacement`), and only where the pool-state rules apply, which hold its price bump
-      // ([[poolRuleRejection]]); any other frame transaction below it is dropped uncounted, as before (B-871's
-      // accounting pins it). The price bump is [[admit]]'s, once the head's state is read below.
+      // ([[poolRuleRejection]]). Where they apply, a frame transaction whose sender has nothing pooled is not held by
+      // the mark either ([[frameMarkStale]]); any other frame transaction below it is dropped uncounted, as before
+      // (B-871's accounting pins it). The price bump is [[admit]]'s, once the head's state is read below.
       val replacing = Set.newBuilder[ByteString]
       val afterPendingNonceCheck = txs.filter { stx =>
         pendingNonces.get(stx.senderAddress) match
@@ -1290,7 +1302,7 @@ object PendingTransactionsManager:
             val replaces = TxAdmission.poolStateRulesApply &&
               index.get.pooledFrameAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value).isDefined
             if replaces then replacing += stx.tx.hash.value
-            replaces
+            replaces || frameMarkStale(stx.senderAddress, index.get)
           case Some(nextExpected) if stx.tx.tx.nonce < nextExpected =>
             val replaces = index.get.pooledAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value).isDefined
             if replaces then replacing += stx.tx.hash.value
@@ -2511,18 +2523,21 @@ object PendingTransactionsManager:
           flooding(TxFloodControl.Outcome.Counted, busy.size)
           if candidates.nonEmpty then
             framePeerDryRun = true
+            // one index of the pool for the dry run's gate and its pool rules: nothing is put between them
+            val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
             val checked =
               try
                 validateAgainstState(
                   candidates.toSet,
                   fromPeer = true,
-                  claimsVerified = candidates.iterator.map(_.tx.hash.value).toSet
+                  claimsVerified = candidates.iterator.map(_.tx.hash.value).toSet,
+                  index = dryRunIndex
                 )
               finally framePeerDryRun = false
             val head = checked.head.orElse(frameHead())
             val rules = head.map(h => FramePoolAdmission.claimRules(ForkPoint.admission(h)))
             val senderIndex: Option[PoolSenderIndex.Deferred] =
-              Option.when(TxAdmission.poolStateRulesApply)(PoolSenderIndex.Deferred(() => poolSenderIndex()))
+              Option.when(TxAdmission.poolStateRulesApply)(dryRunIndex)
             // refused by the rules that read no claims: each by its note, or counted; one left out for want of the head's
             // state (no head read) is not the peer's: undelivered, uncounted (B-858 review W3)
             candidates.iterator.filterNot(checked.txs.contains).foreach { stx =>
@@ -2620,10 +2635,11 @@ object PendingTransactionsManager:
         val queued = next.get
         if pendingTransactions.asMap().containsKey(queued.hash) || refusedFrames.contains(queued.hash) then
           frameQueue.discard(queued)
-        else if pendingNonces.get(queued.stx.senderAddress).exists(queued.tx.nonce < _) && targetNow(queued).isEmpty
+        else if pendingNonces.get(queued.stx.senderAddress).exists(queued.tx.nonce < _) && targetNow(queued).isEmpty &&
+          !frameMarkStale(queued.stx.senderAddress, indexNow)
         then
           // its sender's nonce is pooled meanwhile, and not in a frame transaction it could replace (beacon N5):
-          // superseded, not simulated
+          // superseded, not simulated; a sender with nothing pooled is judged as new (B-889 review W1)
           frameQueue.discard(queued)
           context.log.debug("Frame transaction {}: its sender's nonce is pooled; not evaluated", queued.hash.toHex)
         else if frameDebt.withholds(queued.debtor) then
@@ -2682,9 +2698,11 @@ object PendingTransactionsManager:
         case Some(_) =>
           framePeerDryRun = true
           try
-            val checked = validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(job.hash))
+            val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
+            val checked =
+              validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(job.hash), index = dryRunIndex)
             val senderIndex: Option[PoolSenderIndex.Deferred] =
-              Option.when(TxAdmission.poolStateRulesApply)(PoolSenderIndex.Deferred(() => poolSenderIndex()))
+              Option.when(TxAdmission.poolStateRulesApply)(dryRunIndex)
             checked.head.zip(checked.txs.find(_.tx.hash.value == job.hash)).flatMap { (h, stx) =>
               poolRuleRejection(stx, checked, senderIndex) match
                 case Left(r) =>
@@ -2827,7 +2845,8 @@ object PendingTransactionsManager:
                   frameDebt.owedByNode / 1_000_000L
                 )
               case None =>
-                // a replacement whose target left the pool while it ran (replaced by another, or evicted at this head):
+                // a replacement whose target left the pool while it ran (replaced by another, evicted at this head,
+                // aged out or removed; with nothing else of its sender pooled it is judged as new, B-889 review W1):
                 // admit judges it against what is pooled at its sender and nonce now, as go-ethereum's `commit` does
                 // (B-889); the pool's move is charged by its kind below if that refuses it
                 job.replaces.filterNot(pendingTransactions.asMap().containsKey).foreach { gone =>
@@ -2901,9 +2920,11 @@ object PendingTransactionsManager:
         framePeerDryRun = true
         try
           judgingDelivery {
-            val checked = validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(hash))
+            val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
+            val checked =
+              validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(hash), index = dryRunIndex)
             val senderIndex: Option[PoolSenderIndex.Deferred] =
-              Option.when(TxAdmission.poolStateRulesApply)(PoolSenderIndex.Deferred(() => poolSenderIndex()))
+              Option.when(TxAdmission.poolStateRulesApply)(dryRunIndex)
             checked.head.zip(checked.txs.find(_.tx.hash.value == hash)) match
               case None =>
                 context.log.debug("Frame transaction {}: refused by the dry run at the new head", hash.toHex)
