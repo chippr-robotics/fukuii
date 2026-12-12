@@ -636,3 +636,86 @@ EIP-7851 @ `3e077bf4` ("Public Mempool"), go-ethereum `hegota-devnet-0` @ `94a7e
 
 Not verified: no reference client publishes pool vectors, so the trace vectors are read off the EIP and framepool's
 code; no live devnet.
+
+### Paymasters, deploy frames and eviction as built (P6, 2026-12-12)
+
+Pins: EIP-8141 @ `2a8d5a46` ("Paymasters", "Canonical paymaster", "Non-canonical paymaster", "Acceptance Algorithm"
+step 8, "Replacement and Eviction", "Revalidation", "Validation Trace Rules" for the deploy frame), go-ethereum
+`hegota-devnet-0` @ `94a7e8fa` (`core/txpool/framepool/admission.go` `checkPayer` / `capacityVictims`, `simulate.go`,
+`reset.go` `Reset`, `evictheap.go`, `config.go`), fixtures `tests-hegota-devnet@v0.1.0`.
+
+- **Shapes.** `FramePoolAdmission.notYetRejection` refuses only a blob-carrying frame tx (P8). `[deploy, self_verify]`,
+  `[only_verify, pay]` and `[deploy, only_verify, pay]` are simulated (`FramePoolAdmission.runsCode` is true for any
+  prefix with a deploy or pay frame), so a peer's is refused unsimulated (`FrameNotYet(…, "B-858")`) as in P5: P6
+  is local submission and reorganisation only. A `pay` frame to an account without code runs the default code and could
+  be evaluated directly; fukuii simulates it too (one path for every paymaster prefix), which costs one prefix run.
+- **Deploy frame** (`ValidationPrefixTracer`, `FramePrefixSimulator`). Inside the deploy frame only: CREATE/CREATE2
+  whose created address (`onCallEnter`) is `tx.sender`, with zero endowment, and SSTORE to the sender's storage
+  (recorded as slot dependencies, as framepool does: SSTORE gas reads the slot). A CREATE makes its creator's nonce a
+  dependency (the address is named by it); a CREATE2 creator only within 2^32 of the nonce limit (framepool's
+  `creatorNonceMargin`). Refused before the run: a sender that already has code, and a delegated factory (both
+  framepool's, stricter than the EIP). After the run the sender must hold code ("deploy installed no sender code"); a
+  deploy frame that reverts or halts rolls its creation back, so the same check covers "a frame in the validation
+  prefix reverts" for it without reading receipts (`FrameTxExecutor` is unchanged). `SETDELEGATE` (EIP-7819) is not
+  an opcode of any fork fukuii runs. The EIP names no canonical factory: any factory is allowed, its code a dependency.
+- **Payers** (`FramePoolAdmission.payerRejection`, `PendingTransactionsManager.framePoolAdmits`). Every payer:
+  `balance − Σ pending max_fee ≥ max_fee` (the reservation is `max_fee`, "the upper bound of `max_cost` at any base
+  fees", for a sender paying for itself too). A `pay` frame whose target has code is a non-canonical paymaster: fewer
+  than `MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER` (1) pending txs may use it. A `pay` frame to an empty-code
+  account is bound by the reservation alone. The transaction a replacement replaces (same sender) is left out of the
+  count and the sum; under another payer it is released only once the replacement is pooled. No canonical paymaster
+  is recognised (P9; no client implements the exception), so a canonical paymaster's `pay` frame is traced like any
+  other and refused by its storage reads. Reservations are a per-hash map (`framePayerUses`) written when a frame tx is
+  pooled and dropped by the cache's removal listener, so every way out (replacement, eviction, inclusion at a
+  `HeadReset`, reorganisation) releases it; a reorganisation's reinjected tx meets the same rules and takes it again.
+  The payer's account is read at the head: in `validateAgainstState` (peer and reorganisation paths) and in the pool
+  actor for a local submission (`localPayerAccount`), a failed read refusing that tx only.
+- **At each head** (`revalidateFrameTxs`, then `payerOverflow`): invalid txs leave first; then each payer's pooled
+  txs, highest-ranked first, are kept while the sum stays within the payer's balance and, for a payer with code, while
+  at most one uses it by a `pay` frame; the rest are evicted (`FramePayerExposure`, `FramePaymasterCap`). framepool's
+  `Reset` rebuilds the same way. fukuii re-simulates on any tracked change, a payer's balance included; framepool skips
+  the simulation when only a balance moved (same verdict, less work; B-863 territory).
+- **Eviction order** (`FramePoolAdmission.evictionOrder`): no expiry deadline ranks above any deadline, a later one
+  above a nearer one, then the higher effective tip at the next block's base fee (`ProposerTxSelection.effectiveTip`,
+  `BaseFeeCalculator.calcBaseFee(head)`), ties by hash: framepool's `comparePriority` / `compareEviction`.
+- **Frame capacity** (`frameCapacityVictims`): pooled frame txs occupy `ceil(size / 32 KiB)` slots, at most 1,024
+  slots, and no more than `tx-pool-size`. A newcomer that does not fit evicts the lowest-ranked run that frees enough
+  slots, only if it outranks each of them; otherwise it is refused (`FrameCapacityUnderpriced`), as framepool's
+  `capacityVictims`. Evicted txs are remembered as refused (not re-fetched, not re-announced).
+- **Unpaid build attempts** (`EngineApiService.reportUnpaidFrame`, `PendingTransactionsManager.FrameBuildUnpaid`).
+  A payload build that leaves out a frame tx because `FrameTxExecutor.execute` returned `Left` (block execution's
+  `invalid frame transaction: …`) tells the pool the tx hash and the parent; the build changes nothing in the pool.
+  The pool counts distinct parents per pooled tx and evicts at 3 (`FrameUnpaidBuilds`). A pending-block build (RPC
+  demand) is not counted; an unpayable fee (`ProposerTxSelection.payable` false: the base fee above the tx's budget)
+  is not an unpaid attempt, since nothing ran.
+
+| Policy number | Value | Source |
+|---|---|---|
+| `MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER` | 1 | EIP-8141 @ `2a8d5a46` "Mempool", Constants (MUST) |
+| Reservation per pending tx | `max_fee` | EIP-8141 "Canonical paymaster" ("the upper bound of `max_cost` at any base fees"), "Replacement and Eviction" (every payer); framepool `precheck` |
+| Replacement bump | 10% on `max_fee` and the tip | EIP-8141 "Replacement and Eviction" (conventional default); framepool `DefaultConfig.PriceBump`; unchanged since P3 |
+| Frame capacity | 1,024 slots of 32 KiB, capped by `tx-pool-size` | framepool `config.go` `DefaultConfig.GlobalSlots`, `txSlotSize` (policy) |
+| Unpaid build attempts before eviction | 3 payload builds on distinct parents | fukuii policy (EIP: "SHOULD permit more than one attempt"); framepool has no bound |
+| CREATE2 creator nonce margin | 2^32 | framepool `creatorNonceMargin` |
+| Eviction order | invalid, nearest deadline, lowest effective tip, then hash | EIP-8141 "Replacement and Eviction"; framepool `comparePriority`, `compareEviction` |
+
+EIP and go-ethereum. Validity follows the EIP; where go-ethereum is stricter fukuii follows it (a delegated factory,
+a deploy sender with code, a value-bearing creation, the creator's nonce). The bound on unpaid builds follows the EIP;
+go-ethereum has none.
+
+**Corpus** (`EngineApiFramePoolBuildSpec`, v0.1.0): unchanged from P5. 9,527 single-frame tests, 146 admitted and
+built to the fixture's hash, 9,381 refused by policy: prefix gas 9,289, unrecognised prefix 80, not supported yet 3
+(blob-carrying, P8), trace violation 9 (the same 8 "empty nested target" and 1 "delegated nested target"). 439
+rejected-block frame txs: all refused. 0 wrong. Nothing moved because under P5 no test reached the deploy or pay
+refusal: `classify` runs before it, and every deploy- or pay-shaped prefix in the release either declares more than
+`MAX_VERIFY_GAS` / `MAX_VERIFY_STATE_GAS` or is not a recognised shape. The P6 paths are covered by the synthetic
+vectors only.
+
+Left: the canonical paymaster exception (P9, only if the EIP keeps it and a client implements it); a peer's
+paymaster and deploy prefixes (B-858); "consecutive" attempts are counted as distinct parents, never reset by a
+successful build (the pool sees no successful build until inclusion, which removes the tx); the pool's own size bound
+(`tx-pool-size`, all types, Guava's eviction) can still evict a frame tx out of the EIP's order when the pool is full
+of other types.
+
+Not verified: no reference client publishes pool vectors; the deploy and paymaster vectors are hand-built from the EIP
+and framepool's code, not compared with a client's output; no live devnet.

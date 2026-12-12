@@ -16,11 +16,13 @@ IDs and number new tasks after them.
   `.github/gates.yml` (marshal) (from 032 T091). Done 2026-12-12 (#2302): `.github/workflows/eest-hegota.yml`, gate
   `eest-hegota` (informational, `min_tests: 3963`). It runs EestFixtureCorpusSpec on `for_bogota/bogota/` and
   `for_amsterdamtobogotaattime15k/` (3,963), then EngineApiFramePoolBuildSpec on `for_bogota/` (9,527 at the release's
-  counts). First green run on GitHub: Actions run 48945731598 (3,963 / 3,963). No expected-failures file: EestFixtureCorpusSpec has no such
+  counts). First green run on GitHub: Actions run 48945731598 (3,963 / 3,963). No expected-failures file:
+  EestFixtureCorpusSpec has no such
   mechanism and all 3,963 pass, so the gate is "all pass"; one is added only if a release brings a failure to carry.
 - [x] T003 Block-only validation of frame transactions against the fixtures (from 032 T085). Done 2026-12-12:
   `bogota/eip8141_frame_transactions` 1,856 / 1,856 in the block replay (`research.md`), and in CI through the
-  `EEST Hegota` gate (T002). Rejected-block fixtures are counted there too: the block is refused, as the fixture expects.
+  `EEST Hegota` gate (T002). Rejected-block fixtures are counted there too: the block is refused, as the fixture
+  expects.
 - [ ] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
   derived receipt status against a reference client (from B-735, raised on 032 slice 8, #2235)
   Receipt status compared 2026-12-12 (B-853): go-ethereum hegota-devnet-0 @ `94a7e8fa` derives 1 only if every frame
@@ -78,7 +80,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     `self_verify`), so expiry is covered by synthetic tests only
   - [ ] P4 Gossip of blob-less 0x06 under T009: announce and serve, no re-propagation after eviction, per-peer debt
     for refusals after evaluation. Tests: peer specs; the devnet relays both ways with geth. Review: herald
-    Done (2026-12-12, uncommitted until reviewed): a peer's frame tx meets the local admission (stateless static check,
+    Done (2026-12-12, #2302): a peer's frame tx meets the local admission (stateless static check,
     then `FramePoolAdmission.admission` before any account read, then `stateRejection`, then the pool rules); the pool
     announces what it holds (type byte `0x06`, `len(0x06 || rlp(payload))`) to every eth version, serves it, and
     fetches an announced type-6 hash only where type 6 is active at the head; no frame refusal drops the peer, each is
@@ -91,7 +93,8 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
     `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
     Tests: one vector per rule. Review: watchword, beacon
-    Built (2026-12-12, uncommitted until watchword's and beacon's review): `ledger.FramePrefixSimulator` runs frames
+    Built (2026-12-12, #2303; beacon reviewed the executor split and the pool): `ledger.FramePrefixSimulator` runs
+    frames
     `0 to prefix.end` through `FrameTxExecutor.executePrefix` (the frame loop import runs, `runFrames`, stopped after
     the prefix) on a scratch world over the head (`scratchStateAt`), with a `vm.ValidationPrefixTracer` on the VM;
     `FramePoolAdmission.simulationRejection` / `runsCode`; `Rejection.FrameTrace` and `FramePrefixInvalid`. Taken from
@@ -102,9 +105,25 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     (local, peer, reorg, eviction at a head); corpus v0.1.0 146 built / 9,381 refused (was 113 / 9,414), 0 wrong.
     Left: the reviews; peer admission with B-858; BAL-keyed revalidation (B-863); the 8151 signer set (P7); deploy and
     pay frames (P6)
-  - [ ] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
+  - [x] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
     bound on unpaid build attempts. Tests: reservation across admit, replace with a payer change, inclusion and reorg.
     Review: beacon
+    Built (2026-12-12; beacon's review in progress): `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy,
+    only_verify, pay]` are simulated through the same `executePrefix` loop; `ValidationPrefixTracer` allows, in the
+    deploy frame only, a zero-value CREATE/CREATE2 of `tx.sender` and SSTORE to the sender (a delegated factory, a
+    sender with code and a deploy that installs no code are refused). Every payer's pending `max_fee` is reserved
+    against its balance (`FramePoolAdmission.payerRejection`, `PendingTransactionsManager.framePayerUses`, released by
+    the cache's removal listener on every way out); a paymaster with code takes 1 pending tx; an empty-code sponsor the
+    reservation alone. At each head a payer keeps its highest-ranked txs its balance covers; the frame capacity (1,024
+    slots of 32 KiB) evicts nearest expiry, then lowest tip; a tx 3 payload builds find unpaid (on distinct parents,
+    `FrameBuildUnpaid`, told by `EngineApiService.reportUnpaidFrame`) is evicted. Policy numbers and sources in
+    research.md, "Paymasters, deploy frames and eviction as built (P6)". Tests: `FramePoolPaymasterSpec` (reservation
+    across admit, the cap, a sponsor's own self_verify, replacement with and without a payer change, inclusion and
+    reorganisation, head-time eviction order, capacity order, unpaid builds, a deploy end to end),
+    `FramePrefixSimulatorSpec` (deploy and paymaster vectors), `EngineApiFrameLenientBuildSpec` (the build reports the
+    unpaid tx and parent); corpus v0.1.0 unchanged, 146 built / 9,381 refused, 0 wrong (no deploy- or
+    pay-shaped prefix of the release is within the caps). Left: the review; a peer's paymaster and deploy prefixes with B-858; the
+    canonical paymaster (P9)
   - [ ] P7 EIP-8151 signer dependencies and the split pending limit, its numbers recorded as policy. Tests: per-signer
     cap, the two shares, revalidation when a code class changes either way. Review: watchword
   - [ ] P8 Blob-carrying frame txs: sidecar checks (B-754), the wrapper on the wire, T008. Tests: the type-3 KZG paths

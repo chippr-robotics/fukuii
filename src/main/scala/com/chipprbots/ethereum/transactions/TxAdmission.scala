@@ -207,6 +207,32 @@ object TxAdmission:
     case FrameExpired(deadline: BigInt, timestamp: BigInt)
         extends Rejection(s"frame transaction expired: deadline $deadline, head timestamp $timestamp")
 
+    /** EIP-8141 "Replacement and Eviction" (framepool `checkPayer`, core ErrInsufficientFunds): the payer's balance
+      * less what its other pending frame transactions reserve does not cover this one's `max_fee`.
+      */
+    case FramePayerExposure(payer: Address, balance: BigInt, reserved: BigInt, maxFee: BigInt)
+        extends Rejection(
+          s"insufficient funds for gas * price + value: payer $payer, balance $balance, reserved by pending frame " +
+            s"transactions $reserved, max_fee $maxFee"
+        )
+
+    /** EIP-8141 "Non-canonical paymaster" (framepool `checkPayer`, txpool ErrInflightTxLimitReached): a `pay` frame to
+      * a paymaster with code that `cap` pending transactions use already.
+      */
+    case FramePaymasterCap(paymaster: Address, cap: Int)
+        extends Rejection(s"in-flight transaction limit reached for non-canonical paymaster $paymaster (limit $cap)")
+
+    /** The pool's frame transaction capacity is full (txpool ErrUnderpriced): this one does not outrank the pooled ones
+      * the EIP's eviction order would remove for it.
+      */
+    case FrameCapacityUnderpriced extends Rejection("transaction underpriced: frame transaction capacity reached")
+
+    /** EIP-8141 "Replacement and Eviction": a block producer's bound on unpaid validation work. The pooled frame
+      * transaction failed to pay in `attempts` payload builds on distinct parents, and is evicted as invalid.
+      */
+    case FrameUnpaidBuilds(attempts: Int)
+        extends Rejection(s"frame transaction failed to approve payment in $attempts block-building attempts")
+
     /** framepool ErrSenderPending: one pending frame transaction per sender; another nonce is refused. */
     case FrameSenderPending extends Rejection("sender already has a pending frame transaction")
 
@@ -903,9 +929,10 @@ object TxAdmission:
     * txpool.ErrInflightTxLimitReached); a sender with pooled transactions of another type (its subpool reservation,
     * ErrAlreadyReserved); then one pending frame transaction per sender ("Acceptance Algorithm", step 4): another nonce
     * is refused, and the same nonce replaces it only with both `max_fee` and `max_priority_fee_per_gas` raised by the
-    * price bump ("Replacement and Eviction"). The payer's exposure is checked against the head's state with the
-    * sender's account ([[FramePoolAdmission.stateRejection]]): the payer is the sender in this slice, and the
-    * transaction it replaces is the only other one that counted.
+    * price bump ("Replacement and Eviction"). The payer's balance covering this transaction's `max_fee` is checked
+    * against the head's state ([[FramePoolAdmission.stateRejection]]); what the payer's other pending frame
+    * transactions reserve, the non-canonical paymaster cap and the frame capacity are the pool's, applied after these
+    * (`PendingTransactionsManager.framePoolAdmits`, [[FramePoolAdmission.payerRejection]]; slice P6).
     */
   private def framePoolRejection(
       tx: FrameTransaction,
