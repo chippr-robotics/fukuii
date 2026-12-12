@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.BuildInfo
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
 
 /** Handles Engine API JSON-RPC methods (engine_* namespace). This controller processes raw JSON requests and delegates
@@ -32,16 +33,32 @@ import com.chipprbots.ethereum.utils.Logger
   * @param blockchainConfig
   *   the fork schedule every version gate reads. The node passes the one its EngineApiService runs on, so the method
   *   windows and the service's execution agree; the default (the global config) keeps the stub-service specs short.
+  * @param fence
+  *   the node's fence (spec 023 S5b-3): while it is up every `engine_*` method but the two that read no chain state
+  *   answers [[JsonRpcError.IngestFenced]] ([[EngineApiController.refusedWhileFenced]])
   */
 class EngineApiController(
     engineApiService: EngineApiService,
     jsonRpcControllerOpt: Option[com.chipprbots.ethereum.jsonrpc.JsonRpcController] = None,
-    blockchainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
+    blockchainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig,
+    fence: FenceState = FenceState.Never
 ) extends Logger:
 
   private def reqId(request: JsonRpcRequest): JValue = request.id.getOrElse(JNull)
 
+  /** Answers one request. While the node is fenced, an `engine_*` method that reads or moves the chain is refused
+    * before anything is asked of the service: the answer is a JSON-RPC error, never a payload status (INVALID or
+    * SYNCING would be a verdict on the payload, which the consensus client acts on).
+    */
   def handleRequest(request: JsonRpcRequest): IO[JsonRpcResponse] =
+    if fence.isFenced && EngineApiController.refusedWhileFenced(request.method) then
+      IO {
+        log.debug(s"[FENCE] Engine API: ${request.method} refused, the node is fenced")
+        JsonRpcResponse("2.0", None, Some(JsonRpcError.IngestFenced), reqId(request))
+      }
+    else dispatch(request)
+
+  private def dispatch(request: JsonRpcRequest): IO[JsonRpcResponse] =
     request.method match
       case "engine_newPayloadV1"        => handleNewPayload(request, version = 1)
       case "engine_newPayloadV2"        => handleNewPayload(request, version = 2)
@@ -792,6 +809,18 @@ class EngineApiController(
   * `testing_buildBlockV1` returns the same envelope engine_getPayloadV3+ does, so both must encode identically.
   */
 object EngineApiController:
+
+  /** The `engine_*` methods still answered while the node is fenced: the capability exchange and the client version,
+    * which read no chain state and let a consensus client see who it talks to.
+    */
+  val AnsweredWhileFenced: Set[String] = Set("engine_exchangeCapabilities", "engine_getClientVersionV1")
+
+  /** Whether `method` is refused with [[JsonRpcError.IngestFenced]] while the node is fenced (spec 023 S5b-3): every
+    * `engine_*` method but [[AnsweredWhileFenced]] (new payloads, fork choices, payload builds and reads). The `eth_*`,
+    * `net_*` and `web3_*` methods passed through to the JSON-RPC controller meet that controller's own fence gates.
+    */
+  def refusedWhileFenced(method: String): Boolean =
+    method.startsWith("engine_") && !AnsweredWhileFenced.contains(method)
 
   private val InvalidParamsCode = -32602
   private val InvalidForkchoiceStateCode = -38002

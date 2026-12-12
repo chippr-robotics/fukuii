@@ -1036,6 +1036,9 @@ class ConsensusImpl(
             rememberRefused(newBranch.toList, bestBlockHash)
             val why = s"the consensus layer's branch [${newBranch.head.number}-${newBranch.last.number}] at the cap"
             if !branchHandOff.exists(_.handOff(tip, why)) then
+              // no recovery took it (the node was fenced as it was handed off, spec 023 S5b-3): nothing is set aside
+              // for a recovery that never runs, so the branch is offered again once the node is unfenced
+              forgetRefused(newBranch.toList, bestBlockHash)
               log.warn(
                 "REORG-HAND-OFF: no recovery took the branch [{}-{}]",
                 newBranch.head.number,
@@ -1401,6 +1404,10 @@ class ConsensusImpl(
 
   private def rememberRefused(blocks: Iterable[Block], head: BlockHash): Unit =
     refusedBlocks.synchronized(blocks.foreach(block => refusedBlocks.put(block.header.hash, head)))
+
+  // the refusals `rememberRefused` made of these blocks against `head`, and only those
+  private def forgetRefused(blocks: Iterable[Block], head: BlockHash): Unit =
+    refusedBlocks.synchronized(blocks.foreach(block => refusedBlocks.remove(block.header.hash, head)))
 
   /** A refusal holds only while the head is the one it was made against: any move of the head, the clear of an
     * escalation among them, ends it.

@@ -7,6 +7,8 @@ import org.apache.pekko.actor.typed.SupervisorStrategy
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.util.ByteString
 
+import cats.effect.unsafe.IORuntime
+
 import scala.concurrent.Await
 import scala.concurrent.duration.*
 import scala.util.Failure
@@ -24,6 +26,7 @@ import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
 import com.chipprbots.ethereum.chainspec.DatadirCompatibility
+import com.chipprbots.ethereum.consensus.engine.EngineApiHttpServer
 import com.chipprbots.ethereum.consensus.engine.EngineApiMetrics
 import com.chipprbots.ethereum.consensus.mining.StdMiningBuilder
 import com.chipprbots.ethereum.consensus.mining.ifEthash
@@ -812,17 +815,21 @@ abstract class BaseNode extends Node:
     * bind is fatal: a node that logs it and runs on would look healthy and never sync.
     */
   private def startEngineApiServer(): Unit =
-    maybeEngineApiServer.foreach { server =>
+    engineApiListener.foreach { listener =>
       // engine_newPayload, engine_forkchoiceUpdated and the JWT check record into EngineApiMetrics on an IO fiber.
       // Initialise it here, after startMetricsClient and before the first request can arrive, so that a failed
-      // initialiser surfaces at start-up (B-194: a LinkageError on an IO fiber is fatal to every IORuntime).
-      val _ = EngineApiMetrics
-      StdNode.awaitEngineApiBind(server.start(), engineApiConfig.interface, engineApiConfig.port, 10.seconds) match
+      // initialiser surfaces at start-up (B-194: a LinkageError on an IO fiber is fatal to every IORuntime). The
+      // listener's binds, this one included, run on an IO path (spec 023 S5b-3): every object a bind and a close touch
+      // is initialised here, on the start-up thread, first (TL3).
+      StdNode.initialiseEngineApiObjects()
+      val bind = listener.bind().unsafeToFuture()(using IORuntime.global)
+      StdNode.awaitEngineApiBind(bind, engineApiConfig.interface, engineApiConfig.port, 10.seconds) match
         case Right(binding) => log.info(s"Engine API server bound to ${binding.localAddress}")
         case Left(message)  =>
-          // its ActorSystem is closed here, not left to a stop the refused start may never run
+          // a bind that failed tore its server down; one still binding is closed here, and nothing binds after, not
+          // left to a stop the refused start may never run
           adminServerStarted = None
-          scala.util.Try(Await.ready(server.stop(), StdNode.QuickStepBudget))
+          scala.util.Try(listener.shutdown(StdNode.QuickStepBudget).unsafeRunSync()(using IORuntime.global))
           throw StdNode.startupRefusal(message)
     }
 
@@ -1122,14 +1129,18 @@ abstract class BaseNode extends Node:
       // Stop the Engine API server first: it owns its own Http() binding (port 8551) on a dedicated ActorSystem +
       // IORuntime. Terminate them before the main ActorSystem so the port is released and its dispatcher/compute pools
       // don't outlive node death. It is also the one writer from outside: no newPayload executes a block after it.
+      // Graceful (B-826): the requests in flight are answered and their handlers awaited within the bound; past it the
+      // pools are torn down all the same and the timeout is this step's failure, reported, never swallowed. Nothing
+      // binds after it (a rebind racing it fails).
       Step(
         "Engine API server",
         ownWait,
         () =>
-          maybeEngineApiServer.foreach { engineServer =>
-            shutdownTimeoutDuration match
-              case fd: FiniteDuration => engineServer.stopSync(fd)
-              case _                  => engineServer.stopSync()
+          engineApiListener.foreach { listener =>
+            val bound = shutdownTimeoutDuration match
+              case fd: FiniteDuration => fd
+              case _                  => EngineApiHttpServer.DefaultCloseDeadline
+            listener.shutdown(bound).unsafeRunSync()(using IORuntime.global)
           }
       ),
       // The recovery of a state that is no longer held stops once nothing can ask for one, and before the data source
@@ -1509,6 +1520,20 @@ object StdNode:
     catch
       case e @ (_: IllegalStateException | _: java.io.IOException | _: IllegalArgumentException) =>
         Some(e.getMessage)
+
+  /** The objects the Engine API listener's bind and close touch on an IO fibre, initialised on the calling thread (the
+    * start-up thread; pekko-typed-api TL3, B-194): a failed initialiser surfaces at start-up, never on a fibre.
+    */
+  def initialiseEngineApiObjects(): Unit =
+    val _ = (
+      EngineApiMetrics,
+      com.chipprbots.ethereum.consensus.engine.EngineApiHttpServer,
+      com.chipprbots.ethereum.consensus.engine.EngineApiListener,
+      com.chipprbots.ethereum.consensus.engine.EngineCallLog.Node,
+      com.chipprbots.ethereum.jsonrpc.RpcCallStats.Node,
+      com.chipprbots.ethereum.tls.TlsServerEngine,
+      com.chipprbots.ethereum.tls.ListenerId.EngineApi
+    )
 
   /** Waits for the Engine API bind. A failure, or no answer in `timeout`, is a message naming the address and the key
     * to change, for the caller to log before it exits.
