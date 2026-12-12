@@ -1688,7 +1688,12 @@ object PendingTransactionsManager:
         frameUndecided = frameUndecided.filter((hash, _) => pool.containsKey(hash))
         val read = frameHead()
         headUnread = read.isEmpty
-        if read.isEmpty then context.log.warn("Frame transactions not revalidated: no head to read at a head reset")
+        if read.isEmpty then
+          // reached on every chain at a head whose block is not held (after a SNAP pivot, say): a WARN only where a
+          // frame transaction is pooled, which is where it has an effect
+          if pool.values().asScala.exists(_.stx.tx.tx.isInstanceOf[FrameTransaction]) then
+            context.log.warn("Frame transactions not revalidated: no head to read at a head reset")
+          else context.log.debug("No head to read at a head reset; no frame transaction is pooled")
         read.foreach { head =>
           resetHead = Some(head)
           recentHeads = recentHeads.updated(head.hash.value, head)
