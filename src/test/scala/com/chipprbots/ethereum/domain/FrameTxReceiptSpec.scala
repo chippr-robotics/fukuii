@@ -51,13 +51,24 @@ class FrameTxReceiptSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "derive its logs, bloom and single status from the frames" taggedAs (UnitTest, ConsensusTest) in {
-    // Decided (user, 2026-12-06): 1 iff not reverted as a whole, which an included frame transaction never is.
-    receipt.postTransactionStateHash shouldBe SuccessOutcome // even with a skipped frame
+    // 2026-12-12: 1 only if every frame succeeded (go-ethereum hegota-devnet-0 FrameTxStatus; execution-apis PR-907)
+    receipt.postTransactionStateHash shouldBe FailureOutcome // a skipped frame
     val ok = FrameTxReceipt(1, payer, Vector(FrameReceipt(1, 1, 0, Seq(log)), FrameReceipt(1, 1, 0, Seq(log, log))))
     ok.postTransactionStateHash shouldBe SuccessOutcome
     ok.logs shouldBe Seq(log, log, log)
     ok.logsBloomFilter shouldBe BloomFilter(com.chipprbots.ethereum.ledger.BloomFilter.create(Seq(log)))
     ok.toBytes.toReceipt shouldBe ok
+  }
+
+  it should "derive status 1 only if every frame succeeded, as go-ethereum's FrameTxStatus" taggedAs (UnitTest) in {
+    def status(statuses: Int*): TransactionOutcome =
+      FrameTxReceipt(1, payer, statuses.map(FrameReceipt(_, 1, 0, Nil)).toVector).postTransactionStateHash
+    status(1, 1, 1) shouldBe SuccessOutcome
+    status(1, 0, 1) shouldBe FailureOutcome // one failed frame
+    status(1, 2) shouldBe FailureOutcome // one skipped frame
+    status(0) shouldBe FailureOutcome
+    status(7) shouldBe FailureOutcome // geth: anything but 1 is failed (the decoder refuses it, so it cannot be stored)
+    status() shouldBe SuccessOutcome // geth: no frames, no failure
   }
 
   it should "travel on eth/68 as one byte string and on eth/69 as [tx-type, cumulative-gas, payer, frames]" taggedAs (

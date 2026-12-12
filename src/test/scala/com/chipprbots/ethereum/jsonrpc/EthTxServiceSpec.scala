@@ -417,6 +417,61 @@ class EthTxServiceSpec
       .getTransactionReceipt(GetTransactionReceiptRequest(txToRequestHash))
       .unsafeRunSync() shouldEqual Right(GetTransactionReceiptResponse(None))
 
+  /** Frame transactions (distinct nonces, so distinct hashes) and a receipt per case: the status each should read. */
+  private def frameStatusCases: Seq[(SignedTransaction, FrameTxReceipt, Int)] =
+    val frame = Frame(Frame.ModeSender, 0, None, 50_000, 0, 0, ByteString.empty)
+    val cases: Seq[(Seq[Int], Int)] = Seq(
+      (Seq(FrameReceipt.Success, FrameReceipt.Success), 1), // all success
+      (Seq(FrameReceipt.Success, FrameReceipt.Failure), 0), // one failed frame
+      (Seq(FrameReceipt.Success, FrameReceipt.Skipped), 0), // one skipped frame
+      (Seq.empty, 1) // no frames: go-ethereum's FrameTxStatus finds no failure
+    )
+    cases.zipWithIndex.map { case ((statuses, expected), i) =>
+      val tx = SignedTransaction(
+        FrameTransaction(
+          1,
+          Vector.empty,
+          BigInt(i),
+          Address(0xaa),
+          Vector.fill(statuses.size)(frame),
+          1_000_000,
+          3,
+          Nil
+        )
+      )
+      val receipt = FrameTxReceipt(
+        BigInt(21_000 * (i + 1)),
+        Address(0xee),
+        statuses.map(FrameReceipt(_, 21_000, 0, Nil)).toVector
+      )
+      (tx, receipt, expected)
+    }
+
+  it should "answer eth_getTransactionReceipt for a frame transaction with status 1 only if every frame succeeded (B-877)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val cases = frameStatusCases
+    val block: Block = Block(blockToRequest.header, BlockBody(cases.map(_._1), Nil))
+    blockchainWriter.storeBlock(block).commit()
+    cases.zipWithIndex.foreach { case ((tx, _, _), i) =>
+      storagesInstance.storages.transactionMappingStorage
+        .put(tx.hash.value, TransactionMappingStorage.TransactionLocation(block.header.hash.value, i))
+        .commit()
+    }
+    blockchainWriter.storeReceipts(block.header.hash, cases.map(_._2)).commit()
+    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    cases.foreach { case (tx, _, expected) =>
+      val resp = ethTxService
+        .getTransactionReceipt(GetTransactionReceiptRequest(tx.hash.value))
+        .unsafeRunSync()
+        .toOption
+        .get
+        .txResponse
+        .get
+      withClue(s"nonce ${tx.tx.nonce}")(resp.status shouldBe Some(BigInt(expected)))
+    }
+
   it should "calculate correct contract address for contract creating by transaction" taggedAs (
     UnitTest,
     RPCTest
