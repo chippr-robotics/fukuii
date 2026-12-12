@@ -13,7 +13,7 @@ import com.chipprbots.ethereum.utils.ByteUtils
 
 /** One frame of an EIP-8141 frame transaction: `[mode, flags, target, [execution, state], value, data]`.
   *
-  * Pinned text: EIP-8141 at EIPs PR-12714 @ 75fa26cc (bogota-devnet-3). `mode` and `flags` are kept as decoded (any
+  * Pinned text: EIP-8141 @ 2a8d5a46 (hegota-devnet-0; spec 033 FR-018). `mode` and `flags` are kept as decoded (any
   * uint64); which values are valid is a validity rule ([[FrameTransaction.staticViolation]]), not a shape rule. They
   * hold the uint64's 64-bit pattern, so a value of 2^63 or more is a negative `Long`: read them as unsigned
   * ([[Frame.unsigned]]) wherever the number itself matters (encoding, FRAMEPARAM, messages), so an invalid transaction
@@ -31,7 +31,6 @@ final case class Frame(
   def isProof: Boolean = mode == Frame.ModeProof
   def approveScope: Long = flags & Frame.ApproveScopeMask
   def isAtomicBatch: Boolean = (flags & Frame.AtomicBatchFlag) != 0
-  def commitsProof: Boolean = (flags & Frame.ProofCommitFlag) != 0
 
   /** `target`, or `tx.sender` when it is null. */
   def resolvedTarget(sender: Address): Address = target.getOrElse(sender)
@@ -46,36 +45,21 @@ object Frame:
   val ModeSender: Long = 2
   val ModeProof: Long = 3
 
-  /** EIP-7906 `ASSERT`, mode 4 at 75fa26cc. Valid only while EIP-7906 is active (spec 033 FR-003); fukuii implements no
-    * ASSERT semantics, so with the flag off (always, for now) mode 4 is invalid like any unknown mode.
+  /** EIP-7906 `ASSERT`, mode 4 at 2a8d5a46 (as at 75fa26cc). Valid only while EIP-7906 is active (spec 033 FR-003);
+    * fukuii implements no ASSERT semantics, so with the flag off (always, for now) mode 4 is invalid like any unknown
+    * mode.
     */
   val ModeAssert: Long = 4
 
   // ── Flags ──
   val ApproveScopeMask: Long = 0x3
   val AtomicBatchFlag: Long = 0x4
-  val ProofCommitFlag: Long = 0x8
 
   // ── APPROVE scopes ──
   val ApproveNone: Long = 0x0
   val ApprovePayment: Long = 0x1
   val ApproveExecution: Long = 0x2
   val ApproveExecutionAndPayment: Long = 0x3
-
-/** EIP-8141's nonce field, with the seam spec 033 FR-004 names: EIP-8250 replaces `nonce` with `nonce_keys, nonce_seq`
-  * at the same position (EIP-8250 @ 75fa26cc, "Transaction payload"). The keyed form decodes and re-encodes
-  * byte-exactly, and is invalid until EIP-8250 is active, which fukuii does not implement yet.
-  */
-enum FrameNonce:
-  /** `nonce`: the sender's account nonce. */
-  case Account(nonce: BigInt)
-
-  /** EIP-8250 `[nonce_keys], nonce_seq`. */
-  case Keyed(keys: Vector[BigInt], seq: BigInt)
-
-  def sequence: BigInt = this match
-    case Account(n)   => n
-    case Keyed(_, sq) => sq
 
 /** The rules of [[FrameTransaction]], mixed into its companion (the case class lives in Transaction.scala because
   * `TypedTransaction` is sealed).
@@ -92,11 +76,12 @@ trait FrameTransactionRules:
   val ExpiryDataLength: Int = 8
   val MaxFrames: Int = 64
 
-  /** Protocol verifiers (provisional devnet addresses at 75fa26cc). */
+  /** Protocol verifiers (provisional devnet addresses at 2a8d5a46). `P256_VERIFIER` (0x81a2) was removed at this pin:
+    * 0x81a2 is an ordinary address again.
+    */
   val Secp256k1Verifier: Address = Address(0x81a1)
-  val P256Verifier: Address = Address(0x81a2)
   val LeanSphincsVerifier: Address = Address(0x81a3)
-  val ProtocolVerifiers: Set[Address] = Set(Secp256k1Verifier, P256Verifier, LeanSphincsVerifier)
+  val ProtocolVerifiers: Set[Address] = Set(Secp256k1Verifier, LeanSphincsVerifier)
 
   // ── Referenced from other EIPs (EIP-8141 "Constants") ──
   val TxMaxGasLimit: BigInt = 16777216 // EIP-7825
@@ -105,6 +90,7 @@ trait FrameTransactionRules:
   val StateBytesPerNewAccount: BigInt = 120 // EIP-8037
   val StandardTokenCost: BigInt = 4 // EIP-7976
   val TotalCostFloorPerToken: BigInt = 16 // EIP-7976
+  val FloorGasPerByte: BigInt = 4 * TotalCostFloorPerToken // EIP-8141 `FLOOR_GAS_PER_BYTE` (64)
   val GasPerBlob: BigInt = 131072 // EIP-4844
   val NewAccountStateGas: BigInt = StateBytesPerNewAccount * Cpsb
 
@@ -135,9 +121,15 @@ trait FrameTransactionRules:
   def standardGasLimit(tx: FrameTransaction): BigInt =
     intrinsicGas(tx) + totalExecutionLimit(tx) + totalStateLimit(tx)
 
+  /** `len(rlp(frame))`: the frame as the payload encodes it, proof bytes included. */
+  def encodedFrameLength(f: Frame): Int = rlp.encode(frameItem(f, RLPValue(f.data.toArray))).length
+
+  /** EIP-8141 @ 2a8d5a46 "Gas Accounting": `FRAME_TX_INTRINSIC_COST + FLOOR_GAS_PER_BYTE * sum(len(rlp(frame)))`. Every
+    * byte of every encoded frame is priced at the floor; the per-frame and value costs stay out of it (execution-specs
+    * `calculate_frame_transaction_intrinsic_cost`, `content_bytes`).
+    */
   def calldataFloorGas(tx: FrameTransaction): BigInt =
-    IntrinsicCost + BigInt(tx.frames.size) * PerFrameCost + tx.frames.map(valueCost(tx, _)).sum +
-      TotalCostFloorPerToken * tx.frames.map(f => floorTokensIn(f.data)).sum
+    IntrinsicCost + FloorGasPerByte * tx.frames.map(f => BigInt(encodedFrameLength(f))).sum
 
   def maxGas(tx: FrameTransaction): BigInt =
     standardGasLimit(tx).max(calldataFloorGas(tx) + totalStateLimit(tx))
@@ -184,10 +176,10 @@ trait FrameTransactionRules:
       Some(s"frame $i: expiry verifier frame data is ${f.data.length} bytes, not $ExpiryDataLength")
     else None
 
-  /** The first static constraint the transaction breaks, or `None`. `eip7906` admits mode 4 (spec 033 FR-003);
-    * `eip8250` admits the keyed nonce form (spec 033 FR-004). Both are false until spec 033 implements them.
+  /** The first static constraint the transaction breaks, or `None`. `eip7906` admits mode 4 (spec 033 FR-003); it is
+    * false on every config.
     */
-  def staticViolation(tx: FrameTransaction, eip7906: Boolean, eip8250: Boolean): Option[String] =
+  def staticViolation(tx: FrameTransaction, eip7906: Boolean): Option[String] =
     val modes = Set(Frame.ModeDefault, Frame.ModeVerify, Frame.ModeSender, Frame.ModeProof) ++
       Option.when(eip7906)(Frame.ModeAssert)
     val frames = tx.frames
@@ -198,12 +190,10 @@ trait FrameTransactionRules:
       else if totalSoFar >= Uint64Limit then Some(s"frame $i: total frame gas exceeds 2^64")
       else if f.isProof && i > 0 && frames(i - 1).mode != Frame.ModeProof then
         Some(s"frame $i: PROOF frame after a non-PROOF frame")
-      else if f.isProof && (f.flags & ~Frame.ProofCommitFlag) != 0 then Some(s"frame $i: invalid PROOF flags")
+      else if f.isProof && f.flags != 0 then Some(s"frame $i: invalid PROOF flags")
       else if f.isProof && f.stateLimit != 0 then Some(s"frame $i: PROOF frame with state gas")
       else if f.isProof && (f.data.length < 64 || f.data.take(32) == ZeroWord) then
         Some(s"frame $i: PROOF data without a non-zero key and a message")
-      else if f.isProof && f.commitsProof && f.data.slice(32, 64) == ZeroWord then
-        Some(s"frame $i: committed proof over the signature hash")
       else if !f.isProof && (f.flags & ~(Frame.ApproveScopeMask | Frame.AtomicBatchFlag)) != 0 then
         Some(s"frame $i: reserved flag bits")
       else if (f.flags & Frame.ApproveExecution) != 0 && f.target.exists(_ != tx.sender) then
@@ -216,10 +206,11 @@ trait FrameTransactionRules:
       else if isExpiryVerifierFrame(f) then expiryViolation(i, f)
       else None
 
-    val nonceViolation = tx.frameNonce match
-      case FrameNonce.Account(n) => Option.when(n >= Uint64Limit - 1)("nonce must be below 2^64 - 1")
-      case FrameNonce.Keyed(_, _) =>
-        Option.unless(eip8250)("keyed nonces (EIP-8250) are not active")
+    // EIP-8141 "Constraints" @ 2a8d5a46: `nonce_keys == []` (reserved for EIP-8250), then the nonce bound. Same order as
+    // execution-specs `validate_frame_transaction`.
+    val nonceViolation =
+      if tx.nonceKeys.nonEmpty then Some("nonce keys must be empty")
+      else Option.when(tx.nonce >= Uint64Limit - 1)("nonce must be below 2^64 - 1")
 
     lazy val framesViolation =
       frames.indices
@@ -264,30 +255,25 @@ trait FrameTransactionRules:
       data
     )
 
-  private def nonceItems(n: FrameNonce): Seq[RLPEncodeable] = n match
-    case FrameNonce.Account(nonce)   => Seq(int(nonce))
-    case FrameNonce.Keyed(keys, seq) => Seq(RLPList(keys.map(int)*), int(seq))
-
   private def payloadWith(tx: FrameTransaction, frameItems: Seq[RLPEncodeable]): RLPList =
     RLPList(
-      (Seq(int(tx.chainId)) ++ nonceItems(tx.frameNonce) ++ Seq(
-        RLPValue(tx.sender.toArray),
-        RLPList(frameItems*),
-        RLPList(int(tx.maxFee), int(tx.maxPriorityFeePerGas)),
-        RLPList(tx.blobVersionedHashes.map(h => RLPValue(h.toArray))*)
-      ))*
+      int(tx.chainId),
+      RLPList(tx.nonceKeys.map(int)*),
+      int(tx.nonce),
+      RLPValue(tx.sender.toArray),
+      RLPList(frameItems*),
+      RLPList(int(tx.maxFee), int(tx.maxPriorityFeePerGas)),
+      RLPList(tx.blobVersionedHashes.map(h => RLPValue(h.toArray))*)
     )
 
-  /** The EIP-2718 payload, `rlp([chain_id, nonce, sender, frames, fees, blob_versioned_hashes])`. */
+  /** The EIP-2718 payload, `rlp([chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes])`. */
   def payload(tx: FrameTransaction): RLPList =
     payloadWith(tx, tx.frames.map(f => frameItem(f, RLPValue(f.data.toArray))))
 
   /** `type || rlp(payload)`: what the transaction trie and a block body hold. */
   def encode(tx: FrameTransaction): Array[Byte] = Type +: rlp.encode(payload(tx))
 
-  /** `compute_sig_hash(tx)`: each proof elided to `[claim, len(proof)]`, or `[claim, len(proof), keccak(proof)]` for a
-    * frame with `PROOF_COMMIT_FLAG`.
-    */
+  /** `compute_sig_hash(tx)`: each proof elided to `[claim, len(proof)]`. */
   def signatureHash(tx: FrameTransaction): ByteString = ByteString(kec256(signingPreimage(tx)))
 
   /** `0x06 || rlp(payload with each proof elided)`, the bytes [[signatureHash]] hashes. */
@@ -297,9 +283,7 @@ trait FrameTransactionRules:
       else
         val claim = f.data.take(64)
         val proof = f.data.drop(64)
-        val parts = Seq(RLPValue(claim.toArray), int(BigInt(proof.length))) ++
-          Option.when(f.commitsProof)(RLPValue(kec256(proof.toArray)))
-        frameItem(f, RLPList(parts*))
+        frameItem(f, RLPList(RLPValue(claim.toArray), int(BigInt(proof.length))))
     }
     Type +: rlp.encode(payloadWith(tx, elided))
 
@@ -341,29 +325,23 @@ trait FrameTransactionRules:
       )
     case other => fail("frame", "must be [mode, flags, target, [execution, state], value, data]", other)
 
-  /** Decode the payload. Shapes only; validity is [[staticViolation]]. */
-  def decode(payloadItem: RLPEncodeable): FrameTransaction =
-    def rest(chainId: RLPEncodeable, nonce: FrameNonce, tail: Seq[RLPEncodeable]): FrameTransaction = tail match
-      case Seq(sender, frames: RLPList, RLPList(maxFee, maxPrio), blobs: RLPList) =>
-        FrameTransaction(
-          canon(chainId, "chain id", CanonicalInt.Uint256Bytes),
-          nonce,
-          address(sender, "sender"),
-          frames.items.map(decodeFrame).toVector,
-          canon(maxFee, "max fee", CanonicalInt.Uint256Bytes),
-          canon(maxPrio, "max priority fee", CanonicalInt.Uint256Bytes),
-          blobs.items.map {
-            case RLPValue(b) if b.length == 32 => BlobVersionedHash(ByteString(b))
-            case other                         => fail("blob versioned hash", "must be 32 bytes", other)
-          }.toList
-        )
-      case _ => fail("payload", "must be [chain_id, nonce, sender, frames, fees, blob_versioned_hashes]", payloadItem)
-
-    payloadItem match
-      case l: RLPList if l.items.size == 6 && l.items(1).isInstanceOf[RLPValue] =>
-        rest(l.items.head, FrameNonce.Account(canon(l.items(1), "nonce", CanonicalInt.Uint64Bytes)), l.items.drop(2))
-      case l: RLPList if l.items.size == 7 && l.items(1).isInstanceOf[RLPList] =>
-        val keys = l.items(1).asInstanceOf[RLPList].items.map(canon(_, "nonce key", CanonicalInt.Uint256Bytes))
-        val seq = canon(l.items(2), "nonce_seq", CanonicalInt.Uint64Bytes)
-        rest(l.items.head, FrameNonce.Keyed(keys.toVector, seq), l.items.drop(3))
-      case other => fail("payload", "unexpected shape", other)
+  /** Decode the payload, `[chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]`. Shapes only;
+    * validity is [[staticViolation]]. The six-item payload of earlier devnets (no `nonce_keys`) does not decode.
+    */
+  def decode(payloadItem: RLPEncodeable): FrameTransaction = payloadItem match
+    case RLPList(chainId, keys: RLPList, nonce, sender, frames: RLPList, RLPList(maxFee, maxPrio), blobs: RLPList) =>
+      FrameTransaction(
+        canon(chainId, "chain id", CanonicalInt.Uint256Bytes),
+        keys.items.map(canon(_, "nonce key", CanonicalInt.Uint256Bytes)).toVector,
+        canon(nonce, "nonce", CanonicalInt.Uint64Bytes),
+        address(sender, "sender"),
+        frames.items.map(decodeFrame).toVector,
+        canon(maxFee, "max fee", CanonicalInt.Uint256Bytes),
+        canon(maxPrio, "max priority fee", CanonicalInt.Uint256Bytes),
+        blobs.items.map {
+          case RLPValue(b) if b.length == 32 => BlobVersionedHash(ByteString(b))
+          case other                         => fail("blob versioned hash", "must be 32 bytes", other)
+        }.toList
+      )
+    case other =>
+      fail("payload", "must be [chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]", other)

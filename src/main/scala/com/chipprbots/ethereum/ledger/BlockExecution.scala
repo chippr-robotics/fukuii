@@ -840,8 +840,9 @@ class BlockExecution(
     *
     * Returns the updated world state AND the typed-request bytes collected from each system call's return data (used
     * for the EIP-7685 requestsHash). The returned Seq is in canonical request-type order: withdrawals (0x01),
-    * consolidations (0x02), then builder deposit (0x03) and builder exit (0x04). A call returning no data contributes
-    * nothing. Deposit requests (0x00) are collected separately via collectDepositRequests.
+    * consolidations (0x02), then builder deposit (0x03) and builder exit (0x04), then at Bogotá the EIP-8483 validator
+    * (0x05) and builder (0x06) PQ registrations. A call returning no data contributes nothing. Deposit requests (0x00)
+    * are collected separately via collectDepositRequests.
     */
   /** EIP-7002 / EIP-7251: "If there is no code at <PREDEPLOY_ADDRESS>, the corresponding block MUST be marked invalid."
     * Checked on the world AFTER transactions and withdrawals, so a block that deploys the contract itself is valid
@@ -968,7 +969,10 @@ object BlockExecution:
     case ConsolidationRequestType  => "consolidation queue"
     case BuilderDepositRequestType => "builder deposit queue"
     case BuilderExitRequestType    => "builder exit queue"
-    case other                     => s"request type 0x${other.toHexString}"
+    // EIP-8483: go-ethereum's wording is not known yet (no Bogotá branch to read); these follow its pattern.
+    case ValidatorPqRegistrationRequestType => "validator pq registration queue"
+    case BuilderPqRegistrationRequestType   => "builder pq registration queue"
+    case other                              => s"request type 0x${other.toHexString}"
 
   /** go-ethereum `processRequestsSystemCall`'s refusal of a request contract with no code (state_processor.go:470-472:
     * `empty system contract: no code at %v`), under the wrapper `PostExecution` gives it. `%v` of a `common.Address` is
@@ -1006,9 +1010,10 @@ object BlockExecution:
       // EIP-7685: Execute system calls to request contracts and collect output.
       // EIP-6110 DEPOSIT contract has no system call — deposits are parsed from logs.
       // Prague: EIP-7002 (withdrawals) and EIP-7251 (consolidations). Amsterdam adds the two EIP-8282 builder
-      // predeploys. The SYSTEM_ADDRESS call is not optional bookkeeping: each predeploy's dequeue path clears the
-      // per-block slots its user path dirtied (for the builder deposit contract, slots 0x01 and 0x03), so skipping
-      // the call leaves those slots set and forks the storage root -> account RLP -> STATE ROOT.
+      // predeploys, Bogotá the two EIP-8483 PQ registration predeploys. The SYSTEM_ADDRESS call is not optional
+      // bookkeeping: each predeploy's dequeue path clears the per-block slots its user path dirtied (for the builder
+      // deposit contract, slots 0x01 and 0x03), so skipping the call leaves those slots set and forks the storage
+      // root -> account RLP -> STATE ROOT.
       //
       // GAS: on an Amsterdam block every system call, the pre-existing EIP-7002/7251 ones included, gets EIP-8037's
       // state-gas reservoir BESIDE its unchanged 30,000,000 execution grant (see `systemCallContext`). The queue
@@ -1102,6 +1107,32 @@ object BlockExecution:
   /** EIP-8282: Builder EXIT request queue contract (Amsterdam). */
   val BuilderExitQueueAddress: Address = Address("0x000064D678505ad48F8cCb093BC65613800E8282")
 
+  /** EIP-8483: the validator PQ registration request predeploy's DEFAULT address, execution-specs'
+    * `VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS` at the hegota-devnet-0 commit (fork.py). PROVISIONAL: the
+    * EIP leaves it TBD (to be fixed by the EIP-7997 CREATE2 salt) and genesis-generator#358 may move it, so execution
+    * never reads this directly: resolve with [[validatorPqRegistrationAddressFor]], which a chain conf overrides.
+    */
+  val ValidatorPqRegistrationAddress: Address = Address("0x0000A087e18201ADFAb5f03b33Cb571F7E158344")
+
+  /** EIP-8483: the builder PQ registration request predeploy's DEFAULT address, execution-specs'
+    * `BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS`. PROVISIONAL, as [[ValidatorPqRegistrationAddress]]; resolve
+    * with [[builderPqRegistrationAddressFor]].
+    */
+  val BuilderPqRegistrationAddress: Address = Address("0x00001d225e8c1148b8f9C412a514727f9808ee20")
+
+  /** EIP-8483 validator PQ registration predeploy of the chain being executed: its
+    * `validator-pq-registration-request-predeploy-address` if declared, otherwise [[ValidatorPqRegistrationAddress]].
+    * Execution and `eth_config` both resolve through here, so the contract a node advertises is the one it calls.
+    */
+  def validatorPqRegistrationAddressFor(blockchainConfig: BlockchainConfig): Address =
+    blockchainConfig.validatorPqRegistrationAddress.getOrElse(ValidatorPqRegistrationAddress)
+
+  /** EIP-8483 builder PQ registration predeploy of the chain being executed: its
+    * `builder-pq-registration-request-predeploy-address` if declared, otherwise [[BuilderPqRegistrationAddress]].
+    */
+  def builderPqRegistrationAddressFor(blockchainConfig: BlockchainConfig): Address =
+    blockchainConfig.builderPqRegistrationAddress.getOrElse(BuilderPqRegistrationAddress)
+
   /** EIP-7685 request type byte prefixes (canonical ordering). */
   val DepositRequestType: Int = 0x00
   val WithdrawalRequestType: Int = 0x01
@@ -1109,13 +1140,28 @@ object BlockExecution:
   val BuilderDepositRequestType: Int = 0x03
   val BuilderExitRequestType: Int = 0x04
 
+  /** EIP-8483 `VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE`. Provisional in the EIP ("coordinated in the consensus
+    * specifications"); 0x05 is the value execution-specs and the fixtures use.
+    */
+  val ValidatorPqRegistrationRequestType: Int = 0x05
+
+  /** EIP-8483 `BUILDER_PQ_REGISTRATION_REQUEST_TYPE`. Provisional, as [[ValidatorPqRegistrationRequestType]]. */
+  val BuilderPqRegistrationRequestType: Int = 0x06
+
   /** The EIP-7685 system-call targets for the fork active at `timestamp`, in canonical request-type order.
     *
     * EIP-7002 (0x01) and EIP-7251 (0x02) come in at Prague. EIP-8282 appends the two builder predeploys, 0x03 (deposit)
-    * and 0x04 (exit), at Amsterdam. The order is load-bearing: `requestsHash` folds the per-type digests in ascending
-    * type order, so the builder pair must follow 7002/7251 and never precede them.
+    * and 0x04 (exit), at Amsterdam. EIP-8483 appends the validator (0x05) and builder (0x06) PQ registration predeploys
+    * at Bogotá ([[BlockchainConfig.isEip8483Active]]), at the chain's configured addresses; execution-specs
+    * `process_general_purpose_requests` makes both checked calls, in that order, after the builder exit call. The order
+    * is load-bearing: `requestsHash` folds the per-type digests in ascending type order, so each fork's targets follow
+    * the earlier ones and never precede them.
     *
-    * ETC safety: no ETC-family config declares `amsterdam-timestamp`, so `isAmsterdamTimestamp` reads `None` and this
+    * Every consumer reads this one list, so the new pair reaches all of them with no other change: the empty-code
+    * refusal (`requireRequestPredeploysPresent`), the checked calls and their block-access-list entries
+    * (`requestSystemCalls`), import, the proposer, the pending block and eth_simulateV1.
+    *
+    * ETC safety: no ETC-family config declares `amsterdam-timestamp` or `bogota-timestamp` (refused at load), so this
     * returns the Prague pair unchanged on every ETC chain. The caller additionally skips any target with no deployed
     * code, which is the second, independent guard.
     */
@@ -1124,12 +1170,21 @@ object BlockExecution:
       (WithdrawalQueueAddress, WithdrawalRequestType),
       (ConsolidationQueueAddress, ConsolidationRequestType)
     )
-    if blockchainConfig.isAmsterdamTimestamp(timestamp) then
-      pragueTargets ++ Seq(
-        (BuilderDepositQueueAddress, BuilderDepositRequestType),
-        (BuilderExitQueueAddress, BuilderExitRequestType)
-      )
-    else pragueTargets
+    val amsterdamTargets =
+      if blockchainConfig.isAmsterdamTimestamp(timestamp) then
+        Seq(
+          (BuilderDepositQueueAddress, BuilderDepositRequestType),
+          (BuilderExitQueueAddress, BuilderExitRequestType)
+        )
+      else Nil
+    val eip8483Targets =
+      if blockchainConfig.isEip8483Active(timestamp) then
+        Seq(
+          (validatorPqRegistrationAddressFor(blockchainConfig), ValidatorPqRegistrationRequestType),
+          (builderPqRegistrationAddressFor(blockchainConfig), BuilderPqRegistrationRequestType)
+        )
+      else Nil
+    pragueTargets ++ amsterdamTargets ++ eip8483Targets
 
   /** The top-level context of a SYSTEM_ADDRESS call to `target`: value 0 and no transfer, `target` warm, gas price 0
     * (go-ethereum's system `Message`).

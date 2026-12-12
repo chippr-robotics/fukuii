@@ -44,7 +44,7 @@ The hegota-devnet-0 EIP set, with the revision the note pins:
 | 8141 | Frame transaction: unaggregated leanSPHINCS through `PROOF` frames (mode 3), verifiers `0x81a1` and `0x81a3` only, `HASCLAIM` `0xb4`, empty `nonce_keys` reserved, `PROOF_COMMIT_FLAG` removed, set-delegate operation in the default code, every frame byte at the floor | EL | `2a8d5a46` | Built at `75fa26cc` (spec 032 slice 8, #2235), dormant behind `bogota-timestamp`. Not at the pin: see FR-018 |
 | 7851 | Code-controlled EOA delegation: `SETSELFDELEGATE` (`0xA7`, provisional), ECDSA-disabled prefix `0xef0101`, deferred write | EL | `3e077bf4` | Not built |
 | 8151 | Account-code-restricted `ecRecover`, with transient-storage vouching | EL | `78597b80` | Only the pure-context `STATICCALL` halt exists, behind a flag that is off everywhere. The precompile change is not built |
-| 8483 | Post-quantum material registration: two EL system contracts, two execution request types | CL + EL | `03b1c726` | Not built. The EL half is fukuii's: FR-019 |
+| 8483 | Post-quantum material registration: two EL system contracts, two execution request types | CL + EL | `03b1c726` | EL half built (FR-019, T020): eip8483 fixtures 138/138. Addresses provisional, overridable per chain |
 | 8015 | Remove the `deposit` and `eth1data` fields | CL | `0ebff04b` | The paired CL's |
 | 8365 | Disallow new `0x00` validators | CL | `718595d7` | The paired CL's |
 

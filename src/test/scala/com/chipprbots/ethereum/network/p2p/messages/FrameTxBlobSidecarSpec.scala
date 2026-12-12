@@ -9,7 +9,6 @@ import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobVersionedHash
 import com.chipprbots.ethereum.domain.Frame
-import com.chipprbots.ethereum.domain.FrameNonce
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.network.p2p.ETH68MessageDecoder
@@ -61,7 +60,8 @@ class FrameTxBlobSidecarSpec extends AnyFlatSpec with Matchers:
     SignedTransaction(
       FrameTransaction(
         chainId = BigInt(11155111),
-        frameNonce = FrameNonce.Account(7),
+        nonceKeys = Vector.empty,
+        nonce = 7,
         sender = Address(ByteString(Array.fill[Byte](20)(0x51))),
         frames = Vector(Frame(Frame.ModeSender, 0, None, 50000, 0, 0, ByteString(0xab.toByte))),
         maxFee = BigInt(10).pow(15),
@@ -262,12 +262,13 @@ class FrameTxBlobSidecarSpec extends AnyFlatSpec with Matchers:
     an[Exception] should be thrownBy poolWrap(typed()).toPooledTransactions
   }
 
-  "a keyed-nonce frame tx (seven-item payload)" should "travel plain without blobs and wrapped with them" in {
+  "a frame tx with a nonce key (invalid, but it decodes)" should "travel plain without blobs and wrapped with them" in {
     def keyed(hashes: List[BlobVersionedHash]) = SignedTransaction(
       blobFrame.tx
         .asInstanceOf[FrameTransaction]
         .copy(
-          frameNonce = FrameNonce.Keyed(Vector(BigInt(5)), BigInt(3)),
+          nonceKeys = Vector(BigInt(5)),
+          nonce = BigInt(3),
           blobVersionedHashes = hashes
         )
     )

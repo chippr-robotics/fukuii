@@ -42,7 +42,7 @@ class FrameTransactionValidationSpec extends AnyFlatSpec with Matchers:
   )
 
   private val tx: FrameTransaction =
-    val src = Source.fromResource("eip8141/eips-75fa26cc/tx-hash-vectors.json")
+    val src = Source.fromResource("eip8141/eips-2a8d5a46/tx-hash-vectors.json")
     val raw =
       try
         parse(src.mkString).children.head \ "rawTransaction" match

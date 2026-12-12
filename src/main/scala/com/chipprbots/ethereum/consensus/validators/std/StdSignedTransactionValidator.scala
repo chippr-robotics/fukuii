@@ -122,11 +122,11 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       case Some(have) => Left(SignedTransactionError.TransactionInvalidChainIdError(have, want))
       case None       => Right(SignedTransactionValid)
 
-  /** EIP-8141 (pinned at EIPs PR-12714 @ 75fa26cc) — a frame transaction's validity before any frame executes:
+  /** EIP-8141 (pinned at 2a8d5a46, spec 033 FR-018) — a frame transaction's validity before any frame executes:
     *   - type 0x06 exists only from Bogotá (ETH). ETC refuses it at every block until ETC Fork 2 carries its ETC
     *     profile (T086);
-    *   - the "Constraints" rules ([[FrameTransaction.staticViolation]]), with mode 4 only under EIP-7906 and the keyed
-    *     nonce only under EIP-8250 (both seams off);
+    *   - the "Constraints" rules ([[FrameTransaction.staticViolation]]), with mode 4 only under EIP-7906 (seam off) and
+    *     `nonce_keys` always empty;
     *   - "Behavior" step 1–2: `tx.chain_id == CHAINID` and `tx.nonce == state[tx.sender].nonce`;
     *   - "Blob handling": the per-transaction blob limit of EIP-7594 applies unchanged (go-ethereum
     *     `params.BlobTxMaxBlobs`, as for type 3 in [[validateBlobTransactionShape]]); each hash's version byte is a
@@ -157,7 +157,7 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     if blockchainConfig.networkType != com.chipprbots.ethereum.utils.NetworkType.ETH || !config.eip8141Enabled then
       Left(TransactionSyntaxError("TYPE_6_TX_NOT_SUPPORTED: EIP-8141 frame transactions require Bogota activation"))
     else
-      FrameTransaction.staticViolation(ft, config.eip7906Enabled, config.eip8250Enabled) match
+      FrameTransaction.staticViolation(ft, config.eip7906Enabled) match
         case Some(why) => Left(TransactionSyntaxError(s"EIP-8141: $why"))
         case None =>
           if ft.chainId != blockchainConfig.chainId.value then

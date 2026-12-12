@@ -33,7 +33,7 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
   )
 
   private def frameTx(blobs: List[BlobVersionedHash] = Nil) =
-    FrameTransaction(1, FrameNonce.Account(9), sender, frames, 1_000_000, 3, blobs)
+    FrameTransaction(1, Vector.empty, 9, sender, frames, 1_000_000, 3, blobs)
 
   private def header(blobExcess: Boolean) =
     if blobExcess then
@@ -61,7 +61,7 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(json, "maxFee") shouldBe Some(JString("0xf4240"))
     field(json, "maxPriorityFeePerGas") shouldBe Some(JString("0x3"))
     field(json, "blobVersionedHashes") shouldBe Some(JArray(List(JString("0x01" + "07" * 31))))
-    field(json, "nonceKeys") shouldBe None
+    field(json, "nonceKeys") shouldBe Some(JArray(Nil))
     for absent <- List("v", "r", "s", "yParity") do withClue(absent)(field(json, absent) shouldBe None)
 
     val JArray(fs) = field(json, "frames").get: @unchecked
@@ -87,11 +87,11 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(json, "v") shouldBe None
   }
 
-  it should "render a keyed nonce's keys (EIP-8250) and leave non-frame transactions untouched" taggedAs (
+  it should "render nonce keys as decoded (invalid, but readable) and leave non-frame transactions untouched" taggedAs (
     UnitTest,
     RPCTest
   ) in {
-    val keyed = frameTx().copy(frameNonce = FrameNonce.Keyed(Vector(BigInt(1), BigInt(2)), 4))
+    val keyed = frameTx().copy(nonceKeys = Vector(BigInt(1), BigInt(2)), nonce = 4)
     val json = transactionResponseJsonEncoder.encodeJson(TransactionResponse(SignedTransaction(keyed)))
     field(json, "nonceKeys") shouldBe Some(JArray(List(JString("0x1"), JString("0x2"))))
     field(json, "nonce") shouldBe Some(JString("0x4"))

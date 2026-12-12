@@ -344,6 +344,8 @@ class EthInfoService(
     *   - Amsterdam: EIP-8282's builder deposit and builder exit request queues. They are the addresses execution calls
     *     at the end of an Amsterdam block (`BlockExecution.systemCallTargets`), so what the node advertises is what
     *     enters its `requestsHash`.
+    *   - Bogotá: EIP-8483's validator and builder PQ registration request predeploys, at the chain's configured
+    *     (provisional) addresses.
     */
   private def ethSystemContractsAt(ts: Timestamp): Map[String, Address] =
     val cancun =
@@ -369,7 +371,18 @@ class EthInfoService(
           "BUILDER_EXIT_CONTRACT_ADDRESS" -> BlockExecution.BuilderExitQueueAddress
         )
       else Map.empty[String, Address]
-    cancun ++ prague ++ amsterdam
+    // EIP-8483 (Bogotá): the chain's configured PQ registration predeploys, through the resolvers execution uses. The
+    // names are the EIP's and execution-specs' constant names; go-ethereum's are not known yet (provisional).
+    val eip8483 =
+      if blockchainConfig.isEip8483Active(ts) then
+        Map(
+          "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS" ->
+            BlockExecution.validatorPqRegistrationAddressFor(blockchainConfig),
+          "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS" ->
+            BlockExecution.builderPqRegistrationAddressFor(blockchainConfig)
+        )
+      else Map.empty[String, Address]
+    cancun ++ prague ++ amsterdam ++ eip8483
 
   /** EIP-7910 response for ETC/Mordor: the block-numbered ladder (Frontier to Spiral), then the forks after Spiral that
     * the chain schedules (ETC Fork 1, ETC Fork 2; spec 032, B-760), each row keyed on its own activation,

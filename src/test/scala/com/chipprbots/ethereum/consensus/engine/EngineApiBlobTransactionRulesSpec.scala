@@ -102,7 +102,8 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     SignedTransaction(
       FrameTransaction(
         chainId = ChainId,
-        frameNonce = FrameNonce.Account(nonce),
+        nonceKeys = Vector.empty,
+        nonce = nonce,
         sender = sender,
         frames = Vector(Frame(Frame.ModeSender, 0, Some(Recipient), 50_000, 0, 0, ByteString.empty)),
         maxFee = BigInt(10).pow(17),

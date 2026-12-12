@@ -99,6 +99,14 @@ case class BlockchainConfig(
     // fixture declares the zero address, Sepolia uses its own. `None` means "not declared",
     // and readers fall back to the mainnet contract. ETC/Mordor never declare it.
     depositContractAddress: Option[Address] = None,
+    // EIP-8483 (Bogotá, spec 033 FR-019) validator and builder PQ registration request predeploys, chain conf
+    // `validator-pq-registration-request-predeploy-address` / `builder-pq-registration-request-predeploy-address`.
+    // PROVISIONAL: the EIP leaves both TBD and the defaults are execution-specs' devnet values
+    // (`BlockExecution.ValidatorPqRegistrationAddress` / `BuilderPqRegistrationAddress`), which the hegota-devnet
+    // genesis may move (genesis-generator#358), so a chain overrides them here. `None` takes the default. Read only from
+    // Bogotá (`isEip8483Active`); no shipped chain declares either. ETH family only.
+    validatorPqRegistrationAddress: Option[Address] = None,
+    builderPqRegistrationAddress: Option[Address] = None,
     // Start price of the RPC gas price oracle (chain conf `gpo-default-price`, wei). `None` takes the chain family's
     // reference client: 1 mwei on ETH-family chains (geth), 1 gwei on ETC (core-geth). Not consensus: eth_gasPrice,
     // eth_maxPriorityFeePerGas and the send/sign/fill fee defaults only. See jsonrpc.GasPriceOracle.
@@ -250,6 +258,13 @@ case class BlockchainConfig(
     */
   def isBogotaTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.bogotaTimestamp.exists(ts => timestamp.isAtOrAfter(ts))
+
+  /** Whether EIP-8483's two PQ registration system calls (request types 0x05 and 0x06) run at the end of the block at
+    * `timestamp`: from Bogotá (spec 033 FR-008, FR-019; the hegota-devnet-0 set). Its own predicate, so that a later
+    * devnet can schedule the EIP apart from the rest of Bogotá by changing this one line. Dormant on every shipped
+    * chain, which declares no `bogota-timestamp`.
+    */
+  def isEip8483Active(timestamp: Timestamp): Boolean = isBogotaTimestamp(timestamp)
 
   /** EIP-7892 Blob Parameter Only (BPO) fork activation. BPOs raise the blob target/max without other consensus
     * changes. Sepolia activated BPO1 on 2025-10-21.
@@ -675,6 +690,20 @@ object BlockchainConfig extends Logger:
     val depositContractAddress: Option[Address] =
       Try(Address(blockchainConfig.getString("deposit-contract-address"))).toOption
 
+    // EIP-8483: an absent key takes the default; a declared one that is not a 20-byte address refuses to start, since a
+    // wrong system-call target makes every Bogotá block invalid (SYSTEM_CONTRACT_EMPTY).
+    def readPredeployAddress(key: String): Option[Address] =
+      Option.when(blockchainConfig.hasPath(key))(blockchainConfig.getString(key).trim).map { raw =>
+        val hex = raw.stripPrefix("0x").stripPrefix("0X")
+        if hex.length != 40 || !hex.forall(c => Character.digit(c, 16) >= 0) then
+          throw new IllegalArgumentException(s"$key = \"$raw\": not a 20-byte hex address")
+        Address("0x" + hex)
+      }
+    val validatorPqRegistrationAddress: Option[Address] =
+      readPredeployAddress("validator-pq-registration-request-predeploy-address")
+    val builderPqRegistrationAddress: Option[Address] =
+      readPredeployAddress("builder-pq-registration-request-predeploy-address")
+
     val gasPriceOracleDefault: Option[BigInt] =
       Option.when(blockchainConfig.hasPath("gpo-default-price"))(
         BigInt(blockchainConfig.getString("gpo-default-price"))
@@ -782,6 +811,8 @@ object BlockchainConfig extends Logger:
       networkType = networkType,
       terminalTotalDifficulty = terminalTotalDifficulty,
       depositContractAddress = depositContractAddress,
+      validatorPqRegistrationAddress = validatorPqRegistrationAddress,
+      builderPqRegistrationAddress = builderPqRegistrationAddress,
       forkTimestamps = forkTimestamps,
       gasPriceOracleDefault = gasPriceOracleDefault,
       blobSchedule = blobSchedule,

@@ -112,7 +112,7 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
         bogota.eip8141Enabled shouldBe true
         amsterdam.eip8141Enabled shouldBe false
         // Spec 033's seams stay off at Bogotá.
-        (bogota.eip7906Enabled, bogota.eip8151Enabled, bogota.eip8250Enabled) shouldBe (false, false, false)
+        (bogota.eip7906Enabled, bogota.eip8151Enabled) shouldBe (false, false)
         bogota.copy(
           feeSchedule = amsterdam.feeSchedule,
           eip8141Enabled = false,

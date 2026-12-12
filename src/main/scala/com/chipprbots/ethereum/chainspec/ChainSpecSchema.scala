@@ -66,7 +66,12 @@ object ChainSpecSchema:
   /** Keys an ETC-family (`ethash-pow`) entry may not hold: the ETH timestamp forks, the merge and the blob schedule. */
   val EthOnlyKeys: Set[String] =
     TimestampForks.map(f => s"$f-timestamp").toSet ++
-      Set("terminal-total-difficulty", "deposit-contract-address") ++
+      Set(
+        "terminal-total-difficulty",
+        "deposit-contract-address",
+        "validator-pq-registration-request-predeploy-address",
+        "builder-pq-registration-request-predeploy-address"
+      ) ++
       BlobForks.flatMap(blobParamKeys)
 
   private def blobParamKeys(fork: String): Seq[String] =

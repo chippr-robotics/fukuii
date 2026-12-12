@@ -7,6 +7,7 @@ import scala.annotation.unused
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.domain.TxLogEntry
@@ -1674,7 +1675,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     if state.gas >= preStateCost then
       BlockAccessRecorder.account(state.env.accessRecorder, target)
       if state.config.eip7702Enabled then
-        SetCodeTransaction.parseDelegation(state.world.getCode(target)).foreach { delegated =>
+        followedDelegation(state, target).foreach { delegated =>
           if state.gas >= preStateCost + delegationAccessCost(state, target) then
             BlockAccessRecorder.account(state.env.accessRecorder, delegated)
         }
@@ -1760,8 +1761,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     val stateWithDelegationWarming =
       if !state.config.eip7702Enabled then state
       else
-        val code = state.world.getCode(toAddr)
-        SetCodeTransaction.parseDelegation(code) match
+        followedDelegation(state, toAddr) match
           case Some(target) => state.addAccessedAddress(target)
           case None         => state
 
@@ -1973,6 +1973,19 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     * `WarmStorageReadCostEIP2929` when the target is already in the access list, not zero; a precompile target is
     * always warm, so it always costs 100 (EEST `test_set_code_to_precompile`, `test_account_warming`).
     */
+  /** The delegate a CALL-family instruction follows from `addr`'s code: none before EIP-7702, and none at a protocol
+    * verifier's address from EIP-8141 on (execution-specs `calculate_delegation_cost`: "a delegation designation in the
+    * state at a protocol verifier's address is not followed"), so it is neither charged, warmed nor recorded. The call
+    * itself halts in the callee ([[VM]]).
+    */
+  protected def followedDelegation[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S],
+      addr: Address
+  ): Option[Address] =
+    if !state.config.eip7702Enabled then None
+    else if state.config.eip8141Enabled && FrameTransaction.ProtocolVerifiers.contains(addr) then None
+    else SetCodeTransaction.parseDelegation(state.world.getCode(addr))
+
   protected def delegationAccessCost[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
       addr: Address
@@ -1981,7 +1994,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     // a designator and costs nothing.
     if !state.config.eip7702Enabled then BigInt(0)
     else
-      SetCodeTransaction.parseDelegation(state.world.getCode(addr)) match
+      followedDelegation(state, addr) match
         case Some(target) =>
           // `addr` itself is warmed (and charged) before its delegation is inspected, so a self-delegation's target
           // is always warm here (EEST `test_self_set_code_cost[pre_authorized_True]`: 2,700, not 5,200).

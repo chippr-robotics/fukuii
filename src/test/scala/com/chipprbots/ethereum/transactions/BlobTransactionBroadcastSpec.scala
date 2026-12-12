@@ -65,7 +65,8 @@ class BlobTransactionBroadcastSpec
     SignedTransaction(
       FrameTransaction(
         chainId = 0x3d,
-        frameNonce = FrameNonce.Account(0),
+        nonceKeys = Vector.empty,
+        nonce = 0,
         sender = Address(43),
         frames = Vector(Frame(Frame.ModeSender, 0, None, 50000, 0, 0, ByteString.empty)),
         maxFee = BigInt(10).pow(15),
