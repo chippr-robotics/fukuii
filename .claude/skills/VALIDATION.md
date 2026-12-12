@@ -18,9 +18,10 @@ grep -rhoE '"(eth|admin|miner|net|fukuii|qa|web3|rpc|personal|debug)_[a-zA-Z]+"'
   src/main/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcController.scala | tr -d '"' | sort -u
 # (diff the two; every referenced method must appear in the controller list)
 
-# 2) Every MCP tool name must exist in McpTools.scala (prompts in McpPrompts.scala)
-grep -rhoE 'mcp_[a-z_]+' .claude/skills/ | sort -u
+# 2) Every MCP tool name must exist in McpTools.scala or McpStratumTools.scala (prompts in McpPrompts.scala)
+grep -rhoE '\b(mcp_[a-z_]+|stratum_(status|workers|found_blocks|bans|miners?)(_[a-z_]+)?)\b' .claude/skills/ | sort -u
 grep -E 'val name = ' src/main/scala/com/chipprbots/ethereum/jsonrpc/mcp/McpTools.scala
+grep -E '^  val [A-Za-z]+ = "stratum_' src/main/scala/com/chipprbots/ethereum/jsonrpc/mcp/McpStratumTools.scala
 
 # 3) Every `fukuii cli <cmd>` must be wired in CliCommands.scala
 grep -nE 'Command\b' src/main/scala/com/chipprbots/ethereum/cli/CliCommands.scala
@@ -36,6 +37,7 @@ grep -nE 'Command\b' src/main/scala/com/chipprbots/ethereum/cli/CliCommands.scal
 | JSON-RPC methods (`admin_*`, `eth_*`, `miner_*`, `net_*`, `fukuii_*`, `web3_*`, `rpc_*`) | 41 distinct | **All present** in `JsonRpcController.scala` |
 | MCP read tools (`mcp_node_status`, `mcp_sync_status`, `mcp_peer_list`, `mcp_blockchain_info`, `mcp_node_info`, `mcp_mining_rpc_summary`) | 6 | **All present** in `McpTools.scala` |
 | MCP prompt (`mcp_node_health_check`) | 1 | **Present** in `McpPrompts.scala` (a prompt, not a tool) |
+| MCP stratum tools (`stratum_status`, `_workers`, `_found_blocks`, `_bans`, `_miners`, `_miner`, `_miner_point_here`, `_miner_restore`, `_miner_restart`, `_miner_enable_pool`, `_miner_disable_pool`) and prompts (`mcp_stratum_health_check`, `mcp_stratum_miner_window`), B-896 | 13 | **All present** in `McpStratumTools.scala` / `McpPrompts.scala`; `fukuii.network.rpc.mcp.miner-writes` in `base/network.conf` |
 | CLI (`generate-private-key`, `generate-key-pairs`, `derive-address`, `encrypt-key`, `generate-allocs`) | 5 | **All wired** in `CliCommands.scala` |
 | Config keys (`network.rpc.*`, `sync.*`, `mining.*`, `network.server-address/discovery.port`) | 12 | **All present** under `conf/base/*.conf` |
 | Doc/source links | 27 | **All resolve** (`conf/fukuii.conf` is the operator-supplied override, by design not a repo file) |

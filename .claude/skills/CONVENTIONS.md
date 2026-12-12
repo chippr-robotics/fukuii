@@ -44,7 +44,7 @@ call `rpc_modules` on the same endpoint. It lists the namespaces that transport
 serves. If the one you need is missing (or a method returns "method not found"),
 say which namespace and which key to set, e.g. `network.rpc.http.apis =
 "eth,net,web3,fukuii,admin"`, and that the node needs a restart. Enabling
-`personal`, `debug`, `admin`, `qa` or `miner` is a 🟡 config change: do not
+`personal`, `debug`, `admin`, `qa`, `miner`, `pool` or `mcp` is a 🟡 config change: do not
 enable it on an endpoint that is not bound to loopback without the operator's
 explicit confirmation. Don't silently retry.
 
@@ -54,7 +54,11 @@ Useful read-only methods for diagnostics (safe, no state change):
 `admin_nodeInfo`, `admin_peers`, `admin_datadir`, `admin_listBlockedIPs`,
 `miner_getStatus`. The in-process **MCP read tools** (`mcp_node_status`,
 `mcp_sync_status`, `mcp_peer_list`, `mcp_blockchain_info`, `mcp_node_info`,
-`mcp_mining_rpc_summary`, …) return the same data in agent-friendly form.
+`mcp_mining_rpc_summary`, …) return the same data in agent-friendly form. On an
+ETC node with stratum enabled, the `stratum_*` MCP tools read the stratum
+service and its managed miners (`fukuii-stratum-operations`); the five
+`stratum_miner_*` write tools are 🟡 and are refused unless
+`fukuii.network.rpc.mcp.miner-writes = true`.
 
 ## 3. Guarded-write protocol (read this)
 

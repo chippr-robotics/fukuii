@@ -6,6 +6,11 @@ This document outlines the strategy for creating a Model Context Protocol (MCP) 
 **Last Updated**: 2025-11-24  
 **Target MCP Version**: 2025-03-26
 
+> **What is built.** The node serves MCP in process, over its own JSON-RPC (`mcp` namespace): see
+> [the MCP server page](../MCP.md) for the tools, resources and prompts as they are. This guide is the earlier plan
+> for a separate MCP server; the in-process server answers `tools/list` with each tool's `annotations`
+> (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+
 ## Table of Contents
 
 - [Overview](#overview)
@@ -592,6 +597,24 @@ class RateLimitedMCPServer {
   }
 }
 ```
+
+### Stratum tools and the miner write opt-in (built, B-896)
+
+On an ETC or Mordor node with stratum enabled, the in-process server has stratum tools (spec 031): six reads
+(`stratum_status`, `stratum_workers`, `stratum_found_blocks`, `stratum_bans`, `stratum_miners`, `stratum_miner`) that
+answer what the `pool` namespace answers, and five writes to the operator's managed cgminer miners
+(`stratum_miner_point_here`, `_restore`, `_restart`, `_enable_pool`, `_disable_pool`). The writes are the first MCP
+tools that change anything, so they are fenced three times:
+
+- `fukuii.network.rpc.mcp.miner-writes` is false by default; while it is, every write is refused and nothing is sent;
+- each miner needs its own `write = true` in `fukuii.mining.stratum.managed-miners`, checked by the same code the
+  terminal dashboard's `miner` action uses;
+- a write names the pool the caller saw (`expect_url`, `expect_user`), and nothing is sent where the miner's pools
+  say otherwise when the write runs.
+
+The writes are annotated `readOnlyHint: false`, `destructiveHint: true`; a refused or failed one answers
+`isError: true`. With stratum on, `mcp` carries miner addresses as `pool` does: serve it on loopback or IPC, or with
+client certificates. See [the stratum runbook](../runbooks/stratum.md#mcp-tools).
 
 ### Method Restrictions
 

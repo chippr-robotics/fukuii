@@ -306,6 +306,29 @@ configuration and restarting, which closes every session at once.
 Both nodes find blocks on the same chain, and one block per parent is handed to import on each node; the two nodes
 do not coordinate, so a block found on one is a normal import to the other.
 
+## MCP tools
+
+The node's MCP server (`mcp` namespace, [MCP](../MCP.md)) has stratum tools for an agent or a script. Add `mcp` to the
+`apis` of a loopback or IPC transport: with stratum on it carries what `pool` carries.
+
+- Reads, answering what `pool_*` answers: `stratum_status` (plus the workers' hashrate estimate and the
+  `quiet-resend` counters), `stratum_workers`, `stratum_found_blocks`, `stratum_bans`; and the managed miners as the
+  Miners panel shows them: `stratum_miners`, `stratum_miner` (by `name`). With stratum off, on a chain other than ETC,
+  on a role other than `ingest`, or with no `managed-miners`, each says so instead of failing.
+- Miner writes: `stratum_miner_point_here`, `stratum_miner_restore`, `stratum_miner_restart`,
+  `stratum_miner_enable_pool`, `stratum_miner_disable_pool`. They run the same `ManagedMiners` functions as the Ops
+  view's `miner` action, so a miner with `write = false`, or one that did not answer its last poll, is refused. They
+  are also off unless `fukuii.network.rpc.mcp.miner-writes = true` (default false); off, nothing is sent. A write
+  names the pool it expects (`expect_url`, `expect_user`, as `stratum_miner` showed it) and sends nothing where the
+  miner's pools say otherwise. Each write is sent once; after a timeout read `stratum_miner` before anything else.
+- Prompts: `mcp_stratum_health_check` (read-only) and `mcp_stratum_miner_window` (point a miner here for a window and
+  restore it, asking before each write).
+
+There are no MCP tools for ban, unban, kick, drain or resume: use the `admin_stratum*` methods or the Ops view. Keep a
+point-here window on shared hardware to an hour or less, and restore it: the record is held in memory, so a node
+restart forgets it, and the miner must then be switched back by hand. The Claude skill
+`.claude/skills/fukuii-stratum-operations` walks through this.
+
 ## Live window procedure
 
 A live window is a bounded period on a real network with real miners (an ASIC, a NiceHash order) to prove the

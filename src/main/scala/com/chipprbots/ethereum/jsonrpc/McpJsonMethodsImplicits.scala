@@ -101,11 +101,21 @@ object McpJsonMethodsImplicits extends JsonMethodsImplicits:
           ("capabilities" -> mcpCapabilitiesEncoder.encodeJson(response.capabilities)) ~
           ("serverInfo" -> mcpServerInfoEncoder.encodeJson(response.serverInfo))
 
+  // MCP tool annotations: the hints a client reads before it calls a tool (a write is destructive)
+  given mcpToolAnnotationsEncoder: JsonEncoder[McpToolAnnotations] = new JsonEncoder[McpToolAnnotations]:
+    def encodeJson(a: McpToolAnnotations): JValue =
+      ("title" -> a.title) ~
+        ("readOnlyHint" -> a.readOnlyHint) ~
+        ("destructiveHint" -> a.destructiveHint) ~
+        ("idempotentHint" -> a.idempotentHint) ~
+        ("openWorldHint" -> a.openWorldHint)
+
   given mcpToolEncoder: JsonEncoder[McpTool] = new JsonEncoder[McpTool]:
     def encodeJson(tool: McpTool): JValue =
       ("name" -> tool.name) ~
         ("description" -> tool.description) ~
-        ("inputSchema" -> tool.inputSchema)
+        ("inputSchema" -> tool.inputSchema) ~
+        ("annotations" -> tool.annotations.fold[JValue](JNothing)(mcpToolAnnotationsEncoder.encodeJson))
 
   given mcpToolsListResponseEncoder: JsonEncoder[McpToolsListResponse] = new JsonEncoder[McpToolsListResponse]:
     def encodeJson(response: McpToolsListResponse): JValue =

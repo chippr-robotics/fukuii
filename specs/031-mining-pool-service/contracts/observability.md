@@ -221,6 +221,37 @@ As built (S8c, T081a; review fixes after prism and conduit):
 - **Opening a miner.** The detail opens with `miner <name>`, not with `Enter`. The workers' list keeps `Up`/`Down` and
   `Enter`, and the view has one selection.
 
+### MCP tools (B-896)
+
+The node's MCP server (`mcp` namespace, `docs/MCP.md`) reads the same state as `pool_*` and the Miners panel, and
+writes to managed miners through the same `ManagedMiners` functions as the Ops view's `miner` action.
+
+| Tool | Kind | Source |
+|---|---|---|
+| `stratum_status` | read | `pool_status` (its encoder), plus the workers' summed `hashrateEstimate`, `isServing`, and `app_stratum_quiet_resends_total` / `app_stratum_quiet_fresh_jobs_total` |
+| `stratum_workers`, `stratum_found_blocks`, `stratum_bans` | read | `pool_workers`, `pool_foundBlocks`, `pool_bans`: the arguments are the method's options object, checked by its decoder |
+| `stratum_miners`, `stratum_miner` | read | `ManagedMiners.status` and `pointed`, as `StratumReader.minerRow` builds the panel's rows; a pool URL without any `user:password@` |
+| `stratum_miner_point_here`, `_restore`, `_restart`, `_enable_pool`, `_disable_pool` | write | `ManagedMiners.pointHere`, `restore`, `command(Restart / EnablePool / DisablePool)` |
+
+- **Not enabled.** Where stratum is off, the chain is not ETC, the role does not mine (`RoleProfile.mayMine`: only
+  `ingest`), or no `managed-miners` is listed (miner tools), a read answers that in text, not an error; a write is
+  refused as an error, and nothing is sent.
+- **Writes.** Annotated `readOnlyHint: false`, `destructiveHint: true`. Refused, with nothing sent, unless
+  `fukuii.network.rpc.mcp.miner-writes = true` (default false), checked once stratum and the miners are known to be
+  on and before any argument is read or anything is sent; then `ManagedMiners`
+  refuses a miner with `write = false` or one that did not answer its last poll, as it does for the TUI. A write names
+  the pool the caller saw (`expect_url`, `expect_user`; point-here: the active pool), matched against the last poll's
+  pools in their shown or raw form, and `ManagedMiners` reads `pools` again and sends nothing where it is another pool.
+  Each runs on a blocking thread (`IO.blocking`) with the client's own timeouts, is sent once, and is logged at INFO
+  (done) or WARN (refused) with the tool and the registered miner name. A refusal answers `isError: true`. Its answer
+  and log line drop any `user:password@` written into a pool URL, as the reads do.
+- **Not in MCP.** Stratum service writes (ban, unban, kick, drain, resume: `admin_stratum*`), and the TUI's
+  `addpool`, `switchpool`, `removepool` and `restore forget`.
+- **Exposure.** With stratum on, `mcp` carries miner addresses, as `pool` does; `mcp` is in `RpcExposureCheck`'s
+  sensitive namespaces, so a non-loopback HTTP or WebSocket endpoint serving it logs a warning at startup.
+- **Prompts.** `mcp_stratum_health_check` (reads only) and `mcp_stratum_miner_window` (point-here for an agreed
+  window, at most an hour on shared hardware, then restore, confirming each write).
+
 ## Grafana
 
 Dashboards live under `ops/grafana/ETC Mining/` and are mirrored in `ops/barad-dur/grafana/dashboards/ETC Mining/`

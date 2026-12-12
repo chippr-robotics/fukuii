@@ -80,6 +80,69 @@ object MiningOperationsPrompt:
     val message = ("role" -> "user") ~ ("content" -> (("type" -> "text") ~ ("text" -> text)))
     (s"Prompt: $name", List(message))
 
+/** Stratum health check prompt (B-896): the stratum service and its managed miners, read-only. */
+object StratumHealthCheckPrompt:
+  val name = "mcp_stratum_health_check"
+  val description: Some[String] = Some(
+    "Check the stratum service and its managed miners with the read-only stratum tools (ETC/Mordor only)"
+  )
+
+  def get(): (String, List[JValue]) =
+    val text = """Check the health of this Fukuii node's stratum service. Use only the read-only tools:
+      |1. stratum_status: is stratum enabled and serving; its listeners, sessions, workers, shares per minute,
+      |   draining, the current job's height (compare it with mcp_blockchain_info's best block), the event outbox
+      |   state, and the quiet re-send and fresh-job counters.
+      |2. stratum_workers: workers with stale or invalid shares, and workers whose last share is old.
+      |3. stratum_found_blocks: recent found blocks and their status (pending, canonical, uncle, orphaned).
+      |4. stratum_bans: active bans and their reasons.
+      |5. stratum_miners, then stratum_miner for any miner that is down, has no active pool, or is not working
+      |   for this node when it should be.
+      |
+      |If a tool answers that stratum is not enabled or that no miners are configured, report that and stop there:
+      |do not suggest a change you cannot see is needed. The tools cannot change the stratum service (no ban, kick
+      |or drain); those are admin RPC calls for the operator. Do not call the miner write tools
+      |(stratum_miner_point_here, stratum_miner_restore, stratum_miner_restart, stratum_miner_enable_pool,
+      |stratum_miner_disable_pool).
+      |
+      |Give a verdict (HEALTHY, DEGRADED or ACTION REQUIRED) with the values you read as evidence.""".stripMargin
+
+    val message = ("role" -> "user") ~ ("content" -> (("type" -> "text") ~ ("text" -> text)))
+    (s"Prompt: $name", List(message))
+
+/** Miner window prompt (B-896): point a managed miner at this node for a bounded window, then restore it. */
+object StratumMinerWindowPrompt:
+  val name = "mcp_stratum_miner_window"
+  val description: Some[String] = Some(
+    "Point a managed cgminer miner at this node's stratum for a bounded window, then restore it, with confirmation"
+  )
+
+  def get(): (String, List[JValue]) =
+    val text = """Help me point one of my managed miners at this node's stratum for a short window and restore it.
+      |
+      |Before anything is sent:
+      |1. stratum_status: stratum must be enabled and serving, and the node synced (mcp_sync_status).
+      |2. stratum_miners, then stratum_miner <name>: the miner must be up, allow writes (write = true), and have
+      |   no point-here record. Note its active pool's URL and user exactly as shown: they are expect_url and
+      |   expect_user.
+      |3. Tell me what you will call, with its arguments, and ask me to confirm. Agree the window's length first;
+      |   on shared hardware keep it to one hour or less.
+      |
+      |Then, only after I confirm:
+      |4. stratum_miner_point_here with name, expect_url and expect_user (url and user only if I gave them).
+      |5. Check with stratum_miner that its active pool is this node, and within a few minutes with stratum_workers
+      |   that its shares arrive.
+      |6. At the end of the window, ask me, then call stratum_miner_restore and check with stratum_miner that it
+      |   works for its old pool again and has no point-here record.
+      |
+      |What the tools cannot do: the writes are refused unless fukuii.network.rpc.mcp.miner-writes = true and the
+      |miner has write = true; the point-here record is held in memory, so a node restart forgets it (switch the
+      |miner back by hand, then); nothing on the miner is saved; a write is sent once and never retried. If a write
+      |times out or its outcome is unknown, read stratum_miner before anything else, and never call it again blind.
+      |Report every write you made and its answer.""".stripMargin
+
+    val message = ("role" -> "user") ~ ("content" -> (("type" -> "text") ~ ("text" -> text)))
+    (s"Prompt: $name", List(message))
+
 /** Registry of all available MCP prompts. This makes it easy to add/remove prompts and track changes.
   */
 object McpPromptRegistry:
@@ -90,7 +153,9 @@ object McpPromptRegistry:
     McpPromptDefinition(NodeHealthCheckPrompt.name, NodeHealthCheckPrompt.description),
     McpPromptDefinition(SyncTroubleshootingPrompt.name, SyncTroubleshootingPrompt.description),
     McpPromptDefinition(PeerManagementPrompt.name, PeerManagementPrompt.description),
-    McpPromptDefinition(MiningOperationsPrompt.name, MiningOperationsPrompt.description)
+    McpPromptDefinition(MiningOperationsPrompt.name, MiningOperationsPrompt.description),
+    McpPromptDefinition(StratumHealthCheckPrompt.name, StratumHealthCheckPrompt.description),
+    McpPromptDefinition(StratumMinerWindowPrompt.name, StratumMinerWindowPrompt.description)
   )
 
   /** Get a prompt by name.
@@ -101,6 +166,8 @@ object McpPromptRegistry:
       case SyncTroubleshootingPrompt.name => SyncTroubleshootingPrompt.get()
       case PeerManagementPrompt.name      => PeerManagementPrompt.get()
       case MiningOperationsPrompt.name    => MiningOperationsPrompt.get()
+      case StratumHealthCheckPrompt.name  => StratumHealthCheckPrompt.get()
+      case StratumMinerWindowPrompt.name  => StratumMinerWindowPrompt.get()
       case _                              => (s"Unknown prompt: $promptName", List.empty)
 
 /** Simple prompt definition for registration.

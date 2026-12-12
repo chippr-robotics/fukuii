@@ -592,7 +592,7 @@ object McpToolRegistry:
       GetChainConfigTool.description,
       annotations = Some(McpToolAnnotations(readOnlyHint = Some(true)))
     )
-  )
+  ) ++ McpStratumTools.definitions // the stratum service and its managed miners (B-896)
 
   def executeTool(
       toolName: String,
@@ -615,7 +615,7 @@ object McpToolRegistry:
       case GetEtcEmissionTool.name   => GetEtcEmissionTool.execute(deps)
       case GetEtcForksTool.name      => GetEtcForksTool.execute(deps)
       case GetChainConfigTool.name   => GetChainConfigTool.execute(deps)
-      case _                         => IO.pure(s"Unknown tool: $toolName")
+      case _                         => McpStratumTools.execute(toolName, arguments, deps) // stratum (B-896)
 
 case class McpToolDefinition(
     name: String,

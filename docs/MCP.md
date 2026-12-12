@@ -39,7 +39,31 @@ Or via command-line parameter:
 fukuii -Dfukuii.network.rpc.http.apis=eth,net,web3,fukuii,mcp
 ```
 
-The MCP tools are read-only and answer from the node's own state; they do not need `personal`, `debug` or `admin`.
+The MCP tools answer from the node's own state; they do not need `personal`, `debug` or `admin`. Every tool is
+read-only except the five managed-miner write tools (`stratum_miner_*`, below), which are refused unless
+`fukuii.network.rpc.mcp.miner-writes = true`.
+
+With stratum enabled (an ETC or Mordor node), the stratum tools make `mcp` carry what the `pool` namespace carries:
+miner login addresses, worker names and the managed miners' pool URLs and users. Serve `mcp` on loopback or IPC, or
+with client certificates, as you would `pool`; a non-loopback HTTP or WebSocket endpoint serving `mcp` logs a warning
+at startup.
+
+### Miner write opt-in
+
+```hocon
+fukuii.network.rpc.mcp {
+  # default false: stratum_miner_point_here, _restore, _restart, _enable_pool and _disable_pool are refused and
+  # nothing is sent to the miner
+  miner-writes = true
+}
+```
+
+A miner write also needs the miner's own `write = true` in `fukuii.mining.stratum.managed-miners`, and a miner that
+answered its last poll. The writes are the TUI's `miner` action's functions (`ManagedMiners`): each is sent once and
+never retried. A refused or failed write answers `isError: true` with the reason. A write and its following poll can
+take longer than the HTTP server's request timeout (the Pekko HTTP default, `pekko.http.server.request-timeout`, where
+the node does not set it); after a timeout, read `stratum_miner` before calling again.
+`stratum_miner_restart` is not idempotent.
 
 ## Using the MCP API
 
@@ -163,12 +187,36 @@ Response:
 }
 ```
 
-Available tools:
-- `mcp_node_status` - Get current node status
-- `mcp_node_info` - Get node information
-- `mcp_blockchain_info` - Get blockchain state
-- `mcp_sync_status` - Get sync status
-- `mcp_peer_list` - List connected peers
+Available tools (`tools/list` returns each with its `inputSchema` and `annotations`: `readOnlyHint`, and for the
+miner writes `destructiveHint: true`):
+
+| Tool | What it does |
+|---|---|
+| `mcp_node_status` | Node status: sync state, peers, best block |
+| `mcp_node_info` | Version, network, build |
+| `mcp_blockchain_info` | Best block, total difficulty, genesis |
+| `mcp_sync_status` | Sync mode and progress |
+| `mcp_peer_list` | Connected peers |
+| `mcp_etherbase_info`, `mcp_mining_rpc_summary` | How to set the coinbase; the mining RPC methods |
+| `get_block`, `get_transaction`, `get_account` | Block header, transaction location, account state |
+| `detect_reorg`, `convert_units`, `get_etc_emission`, `get_etc_forks`, `get_chain_config` | ETC chain helpers |
+| `stratum_status` | `pool_status`, plus the workers' hashrate estimate and the quiet re-send and fresh-job counters |
+| `stratum_workers` | `pool_workers`; arguments `login`, `limit`, `offset` as the RPC takes them |
+| `stratum_found_blocks` | `pool_foundBlocks`; arguments `fromHeight`, `limit` |
+| `stratum_bans` | `pool_bans`; arguments `limit`, `offset` |
+| `stratum_miners` | The managed miners as their last poll found them, with active pool and point-here record |
+| `stratum_miner` | One managed miner (`name`): pools, devices, temperatures, fans, point-here record |
+| `stratum_miner_point_here` | Write: point miner `name` at this node (`expect_url`, `expect_user`: its active pool as `stratum_miner` showed it; optional `url`, `user`) |
+| `stratum_miner_restore` | Write: switch `name` back to the pool point-here recorded, and remove this node's pool where point-here added it |
+| `stratum_miner_restart` | Write: restart `name`'s cgminer |
+| `stratum_miner_enable_pool`, `stratum_miner_disable_pool` | Write: enable or disable pool `pool` of `name` (`expect_url`, `expect_user`: that pool as shown) |
+
+The stratum reads go through the `pool` namespace's own service and encoders, so they answer what `pool_*` answers.
+Where stratum is off, the chain is not ETC, the node's role does not run stratum (only `ingest` does), or no managed
+miner is registered, each read answers that in text and does not fail. A pool URL is never shown with a
+`user:password@` written into it. The MCP tools have no stratum service writes (ban, unban, kick, drain, resume): those
+are `admin_stratum*` methods. Of the TUI's miner actions, `addpool`, `switchpool`, `removepool` and `restore forget`
+are not MCP tools.
 
 ### Resources
 
@@ -242,6 +290,10 @@ Available prompts:
 - `mcp_node_health_check` - Comprehensive node health check
 - `mcp_sync_troubleshooting` - Troubleshoot sync issues
 - `mcp_peer_management` - Manage peer connections
+- `mcp_mining_operations` - Validate the mining RPC endpoints
+- `mcp_stratum_health_check` - Check the stratum service and its managed miners with the read-only tools
+- `mcp_stratum_miner_window` - Point a managed miner at this node for a bounded window and restore it, confirming each
+  write
 
 ## Security Considerations
 
@@ -336,7 +388,8 @@ Benefits of this approach:
 Planned improvements include:
 
 1. **Real Node State Integration**: Connect to actual actor refs for live data
-2. **Write Operations**: Tools for configuration changes and peer management
+2. **Write Operations**: Tools for configuration changes and peer management (the managed-miner writes, opt-in, are
+   the first)
 3. **Event Subscriptions**: WebSocket notifications for blockchain events
 4. **Enhanced Authentication**: OAuth/JWT integration for AI assistants
 5. **Advanced Diagnostics**: More detailed debugging and profiling tools

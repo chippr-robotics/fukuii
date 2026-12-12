@@ -14,7 +14,8 @@ package com.chipprbots.ethereum.jsonrpc.server
   */
 object RpcExposureCheck:
 
-  val SensitiveNamespaces: Seq[String] = Seq("personal", "debug", "admin", "qa", "miner", "test", "testing", "pool")
+  val SensitiveNamespaces: Seq[String] =
+    Seq("personal", "debug", "admin", "qa", "miner", "test", "testing", "pool", "mcp")
 
   /** One JSON-RPC endpoint: `name` for the message, `key` the config key (`http`, `ws`) of its `apis` list. */
   final case class Transport(name: String, key: String, enabled: Boolean, interface: String, apis: Seq[String])

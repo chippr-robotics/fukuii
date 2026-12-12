@@ -15,7 +15,7 @@ gates, instead of improvising one-off commands.
 
 | Form | Fukuii has | Good for |
 | :--- | :--- | :--- |
-| **Tools** (atomic calls) | JSON-RPC `admin_*`/`eth_*`/`miner_*`, 15 read-only MCP tools, `fukuii cli` | One deterministic operation |
+| **Tools** (atomic calls) | JSON-RPC `admin_*`/`eth_*`/`miner_*`/`pool_*`, 26 MCP tools (21 read-only, 5 opt-in miner writes), `fukuii cli` | One deterministic operation |
 | **Runbooks** (prose) | `docs/runbooks/`, `docs/operations/` | Human reading, reference depth |
 | **Skills** (this dir) | — | Multi-step *workflows* that orchestrate tools + judgement + safety gates, loaded on demand |
 
@@ -34,6 +34,7 @@ single source of truth.
 | `fukuii-disk-management`     | Disk-pressure triage, pruning, datadir sizing | runbooks/disk-management |
 | `fukuii-log-triage`          | Set log level at runtime; pattern-triage logs | runbooks/log-triage, operations/LOGGING |
 | `fukuii-mining-operations`   | Validate & control ETC mining via `miner_*`/`eth_*` | runbooks/mining-operations |
+| `fukuii-stratum-operations`  | Enable/check ETC stratum; manage cgminer miners (point-here window, restore); quiet-miner triage | runbooks/stratum, MCP stratum tools, `pool_*` |
 | `fukuii-key-management`      | Generate/encrypt keys & genesis allocs via `fukuii cli` | cli/CliCommands, runbooks/first-start |
 | `fukuii-tls-operations`      | TLS and mTLS on every listener; identity rules; reload; outbound profiles | runbooks/tls-operations, security |
 | `fukuii-checkpoint-service`  | Operate the checkpointing service | runbooks/checkpoint-service |
