@@ -33,7 +33,10 @@ class AdminStratumControlSpec extends AnyFlatSpec with Matchers with BeforeAndAf
   given IORuntime = IORuntime.global
   override protected def afterAll(): Unit = testKit.shutdownTestKit()
 
-  private def service(pool: Option[StratumPool]): AdminService =
+  private def service(
+      pool: Option[StratumPool],
+      fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
+  ): AdminService =
     new AdminService(
       new java.util.concurrent.atomic.AtomicReference(null),
       null,
@@ -45,7 +48,8 @@ class AdminStratumControlSpec extends AnyFlatSpec with Matchers with BeforeAndAf
       null,
       () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing),
       stratumAbuse = pool.map(_.abuse),
-      stratumPool = pool
+      stratumPool = pool,
+      fence = fence
     )
 
   private def pool(): StratumPool =
@@ -74,7 +78,23 @@ class AdminStratumControlSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     }
   }
 
-  "admin_stratumDrain and admin_stratumResume" should "drain and resume the pool, each answering whether it changed" taggedAs UnitTest in {
+  // spec 023 S5b-2: the fence stopped the stratum server and the unfence starts it again; neither flag moves between
+  "admin_stratumDrain and admin_stratumResume" should "answer -32021 while the node is fenced, changing nothing, and act after the unfence (S5b-2)" taggedAs UnitTest in {
+    val p = pool()
+    val fence = new com.chipprbots.ethereum.utils.FenceSignal
+    val admin = service(Some(p), fence)
+    fence.raise() shouldBe true
+    admin.stratumDrain(AdminStratumDrainRequest()).unsafeRunSync() shouldBe Left(JsonRpcError.IngestFenced)
+    p.isDraining shouldBe false
+    admin.stratumResume(AdminStratumResumeRequest()).unsafeRunSync() shouldBe Left(JsonRpcError.IngestFenced)
+    // a node with stratum off says so, fenced or not
+    service(None, fence).stratumDrain(AdminStratumDrainRequest()).unsafeRunSync().left.map(_.code) shouldBe Left(-32052)
+    fence.lower() shouldBe true
+    admin.stratumDrain(AdminStratumDrainRequest()).unsafeRunSync() shouldBe Right(AdminStratumDrainResponse(true))
+    p.isDraining shouldBe true
+  }
+
+  it should "drain and resume the pool, each answering whether it changed" taggedAs UnitTest in {
     val p = pool()
     val admin = service(Some(p))
     admin.stratumDrain(AdminStratumDrainRequest()).unsafeRunSync() shouldBe Right(AdminStratumDrainResponse(true))

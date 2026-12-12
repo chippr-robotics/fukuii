@@ -820,7 +820,7 @@ object TransactionHistoryServiceBuilder:
 trait PendingSourceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
     PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EngineApiBuilder &
-    EventTopicsBuilder & SyncControllerRefBuilder & SecureRandomBuilder & InstanceConfigProvider =>
+    EventTopicsBuilder & SyncControllerRefBuilder & SecureRandomBuilder & InstanceConfigProvider & FenceSignalBuilder =>
 
   /** Whether the node is syncing, as `eth_syncing` says it (B-649): the PoW pending block builds nothing while it is,
     * and `eth_getWork` gives no work. One probe for both, which keeps its answer for a second.
@@ -858,7 +858,9 @@ trait PendingSourceBuilder:
             syncing = syncingProbe,
             workNotifyTls = notifyTls,
             // B-627, B-650: the pool's new transactions are built into the template again
-            pendingTxTopic = Some(pendingTxTopic)
+            pendingTxTopic = Some(pendingTxTopic),
+            // spec 023 S5b-2: nothing is built or served while the node is fenced
+            fence = fenceSignal
           )
         )(PendingSource.Unavailable)
       // B-624: go-ethereum >= 1.14's `Miner.getPending`: a block built on demand on the head by the Engine API's own
@@ -1194,11 +1196,46 @@ trait StratumJobsBuilder:
     val server = new StratumServer(config, tls, deps)(using classicSystem)
     stratumPool.foreach(_.countConnections(() => server.limits.open))
     stratumRunning = Some(server -> (verification +: dagPools))
+    stratumStartedWith = Some(config -> jobs)
     stratumStopping.set(false)
     server.start().map { bound =>
       stratumPool.foreach(_.served(true))
       bound
     }
+
+  // the configuration and JobManager the server was last started with, for a start again in this process (spec 023
+  // S5b-2: the unfence)
+  @volatile private var stratumStartedWith: Option[
+    (
+        com.chipprbots.ethereum.stratum.StratumConfig,
+        org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]
+    )
+  ] = None
+
+  /** Whether the stratum server runs: started, and not stopped since. */
+  def stratumServerRunning: Boolean = Option(stratumRunning).flatten.isDefined
+
+  /** Starts the stratum server again after [[stopStratumServer]], in this process (spec 023 S5b-2, the unfence): a new
+    * server, with new verification threads and TLS contexts, on the JobManager and configuration of the last start; the
+    * event outbox, the abuse policy, the worker statistics and the managed miners are the ones that stayed open. The
+    * future fails where the server never started, runs already, or a listener cannot bind; after a failed bind the
+    * half-started server is stopped, so that a retry starts clean.
+    */
+  def restartStratumServer(): scala.concurrent.Future[Seq[org.apache.pekko.stream.scaladsl.Tcp.ServerBinding]] =
+    given scala.concurrent.ExecutionContext = classicSystem.dispatcher
+    stratumStartedWith match
+      case None =>
+        scala.concurrent.Future.failed(new IllegalStateException("the stratum server was never started"))
+      case Some(_) if stratumServerRunning =>
+        scala.concurrent.Future.failed(new IllegalStateException("the stratum server runs already"))
+      case Some((config, jobs)) =>
+        scala.concurrent.Future
+          .fromTry(scala.util.Try(startStratumServer(config, jobs)))
+          .flatten
+          .recoverWith { case e =>
+            stopStratumServer(MiningQuiesceBuilder.StratumStopWait)
+            scala.concurrent.Future.failed(e)
+          }
 
   /** Unbinds the stratum listeners and stops the verification threads; nothing where the server never started. */
   def stopStratumServer(wait: scala.concurrent.duration.FiniteDuration): Unit =
@@ -1378,7 +1415,7 @@ trait EthSimulateServiceBuilder:
 
 trait EthMiningServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & JSONRpcConfigBuilder & SyncControllerBuilder &
-    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder =>
+    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder & FenceSignalBuilder =>
 
   lazy val ethMiningService = new EthMiningService(
     blockchainReader,
@@ -1391,7 +1428,9 @@ trait EthMiningServiceBuilder:
     // one (B-652)
     pendingSource,
     // no work while the node is syncing (B-649)
-    syncingProbe
+    syncingProbe,
+    // spec 023 S5b-2: no work, no solution taken and no miner_start while the node is fenced
+    fence = fenceSignal
   )
 
 /** The node's one gas price oracle (go-ethereum `eth/gasprice`), shared by eth_gasPrice, eth_maxPriorityFeePerGas,
@@ -1485,11 +1524,13 @@ trait PersonalServiceBuilder:
   )
 
 trait QaServiceBuilder:
-  self: MiningBuilder =>
+  self: MiningBuilder & FenceSignalBuilder =>
 
   lazy val qaService =
     new QAService(
-      mining
+      mining,
+      // spec 023 S5b-2: qa_mineBlocks refused while the node is fenced
+      fence = fenceSignal
     )
 
 trait SyncControllerRefBuilder:
@@ -1551,7 +1592,7 @@ trait ApisBuilder extends ApisBase:
 trait AdminServiceBuilder:
   this: PeerManagerActorBuilder & NodeStatusBuilder & BlockchainBuilder & BlockchainConfigBuilder &
     InstanceConfigProvider & ActorSystemBuilder & ConsensusBuilder & SyncControllerRefBuilder & BlacklistBuilder &
-    NodeAllowlistBuilder & NetworkPeerManagerActorBuilder & StratumAbuseBuilder =>
+    NodeAllowlistBuilder & NetworkPeerManagerActorBuilder & StratumAbuseBuilder & FenceSignalBuilder =>
 
   lazy val adminService: AdminService = new AdminService(
     nodeStatusHolder,
@@ -1585,7 +1626,9 @@ trait AdminServiceBuilder:
     allowlist = nodeAllowlist,
     allowlistStore = nodeAllowlistStore,
     stratumAbuse = stratumAbuse,
-    stratumPool = stratumPool
+    stratumPool = stratumPool,
+    // spec 023 S5b-2: admin_stratumDrain and admin_stratumResume refused while the node is fenced
+    fence = fenceSignal
   )(using classicSystem.toTyped.scheduler)
 
 trait TxPoolServiceBuilder:
@@ -1982,6 +2025,44 @@ trait RpcIdentityBuilder:
 /** The node's lifecycle state and signals (spec 023 S5a), shared by the JSON-RPC listeners, which refuse new work while
   * it drains, and the admin listener, which signals it.
   */
+/** The node's one fence signal (spec 023 S5b-2, B-828): handed to every consumer that refuses work while the node is
+  * fenced (the import sink, the PoW pending source, the mining RPC, `qa_mineBlocks`, the stratum admin methods).
+  * Nothing raises it before S5b-4 (B-824), whose `LifecycleController.fence` and `unfence` raise and lower it.
+  */
+trait FenceSignalBuilder:
+  lazy val fenceSignal: com.chipprbots.ethereum.utils.FenceSignal = new com.chipprbots.ethereum.utils.FenceSignal
+
+/** The ETC mining side of the fence (spec 023 S5b-2): the built-in miner, where mining is enabled, and the stratum
+  * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by S5b-4
+  * (B-824) at the fence's step 1, after the fence signal is raised, and at the unfence, after it is lowered.
+  */
+trait MiningQuiesceBuilder:
+  self: MiningBuilder & StratumJobsBuilder & PendingSourceBuilder & FenceSignalBuilder =>
+
+  lazy val miningQuiesce: com.chipprbots.ethereum.consensus.pow.MiningQuiesce =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import com.chipprbots.ethereum.consensus.pow.MiningQuiesce
+    val miner = mining.ifEthash[Option[MiningQuiesce.Miner]](ethash =>
+      Option.when(ethash.miningEnabled)(new MiningQuiesce.Miner:
+        def started: Boolean = ethash.builtInMinerStarted
+        def stop(): Unit = ethash.stopProtocol()
+        def start(): Unit =
+          // as miner_start does (EthMiningService.startMiner): the miner told to mine, and work serving begun (B-688)
+          ethash.sendMiner(com.chipprbots.ethereum.consensus.pow.miners.MinerProtocol.StartMining)
+          pendingSource.minerStarted()
+      )
+    )(None)
+    val stratum = Option.when(stratumConfig.exists(_.enabled))(new MiningQuiesce.Stratum:
+      def running: Boolean = stratumServerRunning
+      def stop(): Unit = stopStratumServer(MiningQuiesceBuilder.StratumStopWait)
+      def restart(): cats.effect.IO[Unit] = cats.effect.IO.fromFuture(cats.effect.IO(restartStratumServer())).void
+    )
+    new MiningQuiesce(fenceSignal, miner, stratum)
+
+object MiningQuiesceBuilder:
+  /** How long the fence waits for the stratum listeners to unbind: the bound of the server's start. */
+  val StratumStopWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration(10, "seconds")
+
 trait LifecycleControllerBuilder:
   self: InstanceConfigProvider =>
 
@@ -2085,7 +2166,7 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
     NodeStatusBuilder & StorageBuilder & StxLedgerBuilder & PeerEventBusBuilder & PendingTransactionsManagerBuilder &
     OmmersPoolBuilder & NetworkPeerManagerActorBuilder & SyncConfigBuilder & ShutdownHookBuilder & MiningBuilder &
     BlacklistBuilder & MESSBuilder & EventTopicsBuilder & TxGossipGateBuilder & SecureRandomBuilder &
-    InstanceConfigProvider =>
+    InstanceConfigProvider & FenceSignalBuilder =>
 
   /** Override in concrete builders that also mix in [[EngineApiBuilder]] to enable CL-driven SNAP pivot selection.
     * Defaults to `None` for setups without an Engine API (e.g. ETC mainnet pre-merge wiring). Closes #1207.
@@ -2295,7 +2376,9 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
           historyStores = Some(
             com.chipprbots.ethereum.db.storage.history.HistoryStores(storagesInstance.storages)
           ),
-          historySettings = historySettings
+          historySettings = historySettings,
+          // spec 023 S5b-2: the import sink refuses a sealed block while the node is fenced
+          fence = fenceSignal
         ),
         "sync-controller"
       )
@@ -2622,6 +2705,8 @@ trait Node
     with TransactionHistoryServiceBuilder.Default
     with PortForwardingBuilder
     with LifecycleControllerBuilder
+    with FenceSignalBuilder
+    with MiningQuiesceBuilder
     with AdminServerBuilder
     with BlacklistBuilder:
   // The node's own `secure-random-algo`, not the process's (B-339).

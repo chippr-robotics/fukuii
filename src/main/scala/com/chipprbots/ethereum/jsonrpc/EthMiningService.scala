@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.ByteUtils
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
 
 object EthMiningService:
@@ -129,6 +130,9 @@ object EthMiningService:
   *   the clock of the log of a refusal for want of an etherbase
   * @param onBlockMined
   *   told once for each sealhash a solution was taken for (B-639): the node's counter of the blocks mined
+  * @param fence
+  *   the node's fence (spec 023 S5b-2): while it is up no work is given, and a solution or a start of the miner is
+  *   refused with -32021
   */
 class EthMiningService(
     blockchainReader: BlockchainReader,
@@ -140,7 +144,8 @@ class EthMiningService(
     pendingSource: PendingSource,
     syncing: SyncingProbe = SyncingProbe.Never,
     nanoTime: () => Long = () => System.nanoTime(),
-    onBlockMined: () => Unit = () => PoWMiningMetrics.recordBlockMined(0L) // duration tracked at coordinator level
+    onBlockMined: () => Unit = () => PoWMiningMetrics.recordBlockMined(0L), // duration tracked at coordinator level
+    fence: FenceState = FenceState.Never
 ) extends Logger:
   import configBuilder.*
   import EthMiningService.*
@@ -171,7 +176,20 @@ class EthMiningService(
 
   def getWork(req: GetWorkRequest): ServiceResponse[GetWorkResponse] = workFor(req)
 
-  def submitWork(req: SubmitWorkRequest): ServiceResponse[SubmitWorkResponse] = workSubmitted(req)
+  // Spec 023 S5b-2: refused while fenced before the work is looked up (`getPrepared`), so no solution is recorded as
+  // taken and no `true` is answered for a block the import sink would refuse. Not counted as a miner being active.
+  def submitWork(req: SubmitWorkRequest): ServiceResponse[SubmitWorkResponse] =
+    mining.ifEthash[ServiceResponse[SubmitWorkResponse]] { _ =>
+      if fence.isFenced then
+        IO {
+          log.warn(
+            "Work submitted while the node is fenced is refused (sealhash {})",
+            ByteStringUtils.hash2string(req.powHeaderHash)
+          )
+          Left(JsonRpcError.IngestFenced)
+        }
+      else workSubmitted(req)
+    }(IO.pure(Left(JsonRpcError.MiningIsNotEthash)))
 
   // The work is the pending block (B-624; core-geth: the block handed to `Seal` is the worker's pending block): the one
   // block built on each head, which the `pending` tag shows too, and built again, with its timestamp, at
@@ -196,6 +214,12 @@ class EthMiningService(
         // being active.
         warnNoEtherbase()
         IO.pure(Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet)))
+      else if fence.isFenced then
+        // spec 023 S5b-2: a fenced node gives no work, as while it syncs (the pending source refuses too); a pool takes
+        // the answer as passing. Not counted as a miner being active.
+        IO(log.debug("No work is given while the node is fenced")).as(
+          Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+        )
       else
         syncing.isSyncing.flatMap {
           case true =>
@@ -345,6 +369,10 @@ class EthMiningService(
     mining.ifEthash[ServiceResponse[StartMinerResponse]] { ethash =>
       IO {
         if !ethash.hasInternalMiner then Left(noInternalMiner(ethash))
+        // spec 023 S5b-2: the fence stopped the miner, and the unfence restarts it if it ran; none starts it between
+        else if fence.isFenced then
+          log.warn("miner_start refused: the node is fenced")
+          Left(JsonRpcError.IngestFenced)
         else
           ethash.sendMiner(MinerProtocol.StartMining)
           // core-geth's worker.start: the clock's timestamp for the template, and a block built at once (B-688)

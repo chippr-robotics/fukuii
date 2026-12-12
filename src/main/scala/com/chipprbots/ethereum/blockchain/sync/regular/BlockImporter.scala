@@ -77,6 +77,7 @@ import com.chipprbots.ethereum.transactions.TxPoolHead
 import com.chipprbots.ethereum.transactions.TxPoolReset
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.Config.SyncConfig
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.FunctorOps.*
 
 object BlockImporter:
@@ -433,7 +434,9 @@ object BlockImporter:
       exhausts: ExhaustCount,
       importLock: ImportLock,
       // the head the pool was last reset to, the node's one, shared with the fork choice's resets (B-515)
-      txPoolHead: TxPoolHead = new TxPoolHead
+      txPoolHead: TxPoolHead = new TxPoolHead,
+      // Spec 023 S5b-2: the node's fence; while it is up a sealed block is refused, loudly, and never kept
+      fence: FenceState = FenceState.Never
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -462,7 +465,8 @@ object BlockImporter:
           reorgState,
           exhausts,
           importLock,
-          txPoolHead
+          txPoolHead,
+          fence
         )
         // Started as it is spawned: a separate start message was what a re-spawned importer never got (#1705).
         logic.starting()
@@ -621,7 +625,8 @@ final private class BlockImporterLogic(
     reorgState: ReorgStateHandler,
     exhausts: BlockImporter.ExhaustCount,
     importLock: ImportLock,
-    txPoolHead: TxPoolHead
+    txPoolHead: TxPoolHead,
+    fence: FenceState
 ):
   import BlockImporter.*
   import configBuilder.*
@@ -760,6 +765,13 @@ final private class BlockImporterLogic(
       case FetcherResponse(BlockFetcher.PickedBlocks(blocks: NonEmptyList[Block @unchecked])) =>
         SignedTransaction.retrieveSendersInBackGround(blocks.toList.map(_.body))
         importBlocks(blocks, DefaultBlockImport)(state)
+
+      // Spec 023 S5b-2 (forge): the fence's first step refuses a sealed block here, the one sink every producer's block
+      // reaches (the built-in and mocked miners, eth_submitWork, stratum), before anything of it is imported. Never
+      // kept: nothing is imported between fence and unfence, and the miner that sealed it is stopped by the fence.
+      case MinedBlock(block) if fence.isFenced =>
+        refuseFenced(block)
+        Behaviors.same
 
       case MinedBlock(block) if !state.importing =>
         importBlock(
@@ -1232,6 +1244,15 @@ final private class BlockImporterLogic(
           log.info("[ANCESTOR-BODIES] stored the bodies of blocks {}", stored.map(_.number).mkString(", "))
         None
 
+  /** A sealed block refused while the node is fenced (spec 023 S5b-2): said, and counted under `reason = fenced`. */
+  private def refuseFenced(block: Block): Unit =
+    log.warning(
+      "Mined block {} ({}) is dropped: the node is fenced, and nothing is imported until the unfence",
+      block.number,
+      block.header.hashAsHexString
+    )
+    RegularSyncMetrics.incrementMinedBlocksDropped(RegularSyncMetrics.MinedDroppedFenced)
+
   /** The streak of state faults is of `blockHash` no more: its next fault is the first. */
   private def clearStateFaultStreak(blockHash: ByteString): Unit =
     stateFaultStreak = stateFaultStreak.filterNot(_._1 == blockHash)
@@ -1268,6 +1289,10 @@ final private class BlockImporterLogic(
               waited.toSeconds,
               importLock.heldBy.getOrElse("an import a stopped importer left running")
             )
+            Behaviors.same
+          // never kept while fenced (spec 023 S5b-2): the stash is given back to `running` after the fence is down
+          case MinedBlock(block) if fence.isFenced =>
+            refuseFenced(block)
             Behaviors.same
           case mined: MinedBlock =>
             if stash.isFull then

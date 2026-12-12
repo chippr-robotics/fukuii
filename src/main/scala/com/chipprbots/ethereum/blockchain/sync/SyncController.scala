@@ -68,6 +68,7 @@ import com.chipprbots.ethereum.network.PeerScoringManager
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.Config.SyncConfig
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** Top-level sync orchestrator.
@@ -521,7 +522,9 @@ object SyncController:
       // controller's own, made here; a parameter only so that a test can hold one.
       offActorWrites: OffActorWrites = new OffActorWrites,
       // Spec 023 S5b-1: how long a pause waits for the stopped sync to go quiet before it answers nothing.
-      pauseQuiesceTimeout: FiniteDuration = PauseQuiesceTimeout
+      pauseQuiesceTimeout: FiniteDuration = PauseQuiesceTimeout,
+      // Spec 023 S5b-2: the node's fence, handed to regular sync's importers (a sealed block is refused while it is up)
+      fence: FenceState = FenceState.Never
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -564,7 +567,8 @@ object SyncController:
           resumerBehavior,
           importLock,
           offActorWrites,
-          pauseQuiesceTimeout
+          pauseQuiesceTimeout,
+          fence
         )
         impl.setup()
         impl.withPostStop(impl.idle())
@@ -622,7 +626,8 @@ object SyncController:
       // neither's running import), left running ends before a new importer reads its start block or imports.
       importLock: ImportLock,
       offActorWrites: OffActorWrites,
-      pauseQuiesceTimeout: FiniteDuration
+      pauseQuiesceTimeout: FiniteDuration,
+      fence: FenceState
   ):
     // scalastyle:on parameter.number
 
@@ -1263,6 +1268,13 @@ object SyncController:
         log.info("[SYNC-PAUSE] Start while paused: the sync starts at the resume")
       // Not stashed (forge): a sealed block is the miner's to keep or drop, and the fence stops the miner first. Said,
       // and counted.
+      // A pause under a fence (spec 023 S5b-2) counts the block as the fence's: the reason it is refused.
+      case SyncProtocol.MinedBlock(block) if fence.isFenced =>
+        RegularSyncMetrics.incrementMinedBlocksDropped(RegularSyncMetrics.MinedDroppedFenced)
+        log.warn(
+          s"[SYNC-PAUSE] A mined block was dropped: the node is fenced and sync is paused: block " +
+            s"${block.header.number} (${block.header.hashAsHexString}); nothing is imported until the unfence"
+        )
       case SyncProtocol.MinedBlock(block) =>
         RegularSyncMetrics.incrementMinedBlocksDropped(RegularSyncMetrics.MinedDroppedPaused)
         log.warn(
@@ -3532,7 +3544,8 @@ object SyncController:
             historyRange = () => appStateStorage.historyRange.current,
             reorgState = reorgState,
             onCaughtUp = () => txGossipGate.markSynced("regular sync reached the best block peers announced"),
-            txPoolHead = txPoolHead
+            txPoolHead = txPoolHead,
+            fence = fence
           ),
           s"regular-sync-$syncGeneration",
           DispatcherSelector.fromConfig("sync-dispatcher")

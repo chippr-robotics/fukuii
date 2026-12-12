@@ -40,6 +40,7 @@ import com.chipprbots.ethereum.tls.OutboundTls
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.TransactionPicker
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.FenceState
 
 /** The pending block of a PoW node (B-624, B-652): the block `eth_getWork` serves and the `pending` tag shows, built on
   * the head from the pool's transactions and the ommers pool's ommers.
@@ -101,6 +102,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *   the clock of the age of a template and of how long a miner counts as active
   * @param builtInMinerRuns
   *   whether the built-in miner is mining, where that is not what its coordinator records (a test)
+  * @param fence
+  *   the node's fence (spec 023 S5b-2): while it is up nothing is built or served, as while the node syncs
   */
 final class PoWPendingSource(
     blockchainReader: BlockchainReader,
@@ -119,7 +122,8 @@ final class PoWPendingSource(
     pendingTxTopic: Option[TypedActorRef[Topic.Command[NewPendingTransaction]]] = None,
     pendingRefreshGap: FiniteDuration = PoWPendingSource.PendingRefreshGap,
     nanoTime: () => Long = () => System.nanoTime(),
-    builtInMinerRuns: Option[() => Boolean] = None
+    builtInMinerRuns: Option[() => Boolean] = None,
+    fence: FenceState = FenceState.Never
 ) extends HeadBoundPendingSource(
       blockchainReader,
       Duration.Zero,
@@ -260,11 +264,22 @@ final class PoWPendingSource(
       ()
 
   // core-geth's commitWork returns early while the downloader syncs: no build is begun, for a head or for a reader, and
-  // the block kept is let go (B-640, B-657)
+  // the block kept is let go (B-640, B-657). The fence (spec 023 S5b-2) refuses first, without asking the sync: no
+  // build for a head, a reader, a recommit or the notify URLs.
   override protected def refusal: IO[Option[String]] =
-    syncing.isSyncing.map(isSyncing => Option.when(isSyncing)(PoWPendingSource.Syncing))
+    refusedOutright match
+      case Some(fenced) => IO.pure(Some(fenced))
+      case None         => syncing.isSyncing.map(isSyncing => Option.when(isSyncing)(PoWPendingSource.Syncing))
 
+  // The block kept is let go on a refusal. For the fence too: it is no work to give while fenced (a fenced head does not
+  // move, so it would stay "fresh"), and on the unified layout it would hold its state layer for the whole fence. The
+  // first read after the unfence builds one on the head as it is then.
   override protected def refusalDropsLastBlock: Boolean = true
+
+  // Spec 023 S5b-2: while the node is fenced no block is served, not even the one kept: eth_getWork answers that there
+  // is no work, the built-in miner finds no template, and `pending` answers none, as while it syncs.
+  override protected def refusedOutright: Option[String] =
+    Option.when(fence.isFenced)(PoWPendingSource.Fenced)
 
   // a block for a reader, or for a head: it is told to the work notifiers
   protected def build: IO[Either[String, Built]] = buildOnTheHead(announce = true)
@@ -463,6 +478,9 @@ object PoWPendingSource:
 
   /** Why no template is built: the node is syncing. */
   private[jsonrpc] val Syncing: String = "the node is syncing"
+
+  /** Why no template is built or served: the node is fenced (spec 023 S5b-2). */
+  private[jsonrpc] val Fenced: String = "the node is fenced"
 
   /** core-geth's `minRecommitInterval` (miner/worker.go): the recommit interval is not less. */
   val MinRecommitInterval: FiniteDuration = 1.second

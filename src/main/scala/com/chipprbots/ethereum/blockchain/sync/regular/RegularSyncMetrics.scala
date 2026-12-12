@@ -103,13 +103,15 @@ object RegularSyncMetrics extends MetricsContainer:
   def setBestKnownNetworkBlock(blockNumber: BigInt): Unit = BestKnownNetworkBlockGauge.set(blockNumber.toDouble)
   def incrementBlocksImported(): Unit = BlocksImportedCounter.increment()
 
-  /** `reason`: [[MinedDroppedImportUnderWay]] or [[MinedDroppedPaused]]. */
+  /** `reason`: [[MinedDroppedImportUnderWay]], [[MinedDroppedPaused]] or [[MinedDroppedFenced]]. */
   def incrementMinedBlocksDropped(reason: String): Unit =
     metrics.registry.counter(MinedBlocksDroppedCounter, "reason", reason).increment()
   private[ethereum] def minedBlocksDropped(reason: String): Double =
     metrics.registry.counter(MinedBlocksDroppedCounter, "reason", reason).count()
   final val MinedDroppedImportUnderWay = "import-under-way"
   final val MinedDroppedPaused = "paused"
+  // spec 023 S5b-2: a sealed block refused by the import sink while the node is fenced
+  final val MinedDroppedFenced = "fenced"
   def incrementReorgTotal(): Unit = BranchReorgTotalCounter.increment()
   def incrementBranchResolutionRounds(): Unit = BranchResolutionRoundsCounter.increment()
   def setLastReorgDepth(n: Int): Unit = ReorgLastDepth.set(n.toDouble)

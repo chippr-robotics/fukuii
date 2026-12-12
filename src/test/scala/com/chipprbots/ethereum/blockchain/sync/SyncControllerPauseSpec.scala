@@ -292,6 +292,26 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
     syncController.children shouldBe empty
   }
 
+  // spec 023 S5b-2: under a fence the pause still drops the block, and counts it as the fence's
+  it should "be counted as dropped for the fence while the node is fenced (S5b-2)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withSetup() { setup =>
+    import setup.*
+    import com.chipprbots.ethereum.blockchain.sync.regular.RegularSyncMetrics
+    startRegularSync()
+    fence.raise() shouldBe true
+    pause()
+    val pausedBefore = RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedPaused)
+    val fencedBefore = RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedFenced)
+    val block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)
+    syncController ! wrap(SyncProtocol.MinedBlock(block))
+    (1 to 2).foreach(_ => someTimePasses())
+    RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedFenced) shouldBe fencedBefore + 1
+    RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedPaused) shouldBe pausedBefore
+    blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe None
+  }
+
   "A bulk code recovery asked for while paused" should "be handed to the sync the resume starts" taggedAs (
     UnitTest,
     SyncTest
@@ -493,6 +513,9 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
     implicit override lazy val system: ActorSystem =
       ActorSystem("SyncControllerPauseSpec_System", ConfigFactory.load("explicit-scheduler"))
 
+    // the node's fence (spec 023 S5b-2): a test raises it
+    val fence: com.chipprbots.ethereum.utils.FenceSignal = new com.chipprbots.ethereum.utils.FenceSignal
+
     override lazy val vm: VMImpl = new VMImpl
     override lazy val validators: Validators = new Mocks.MockValidatorsAlwaysSucceed
     override lazy val mining: TestMining = buildTestMining().withValidators(validators)
@@ -575,7 +598,8 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
           checkpointHttpClient = checkpointHttpClient,
           importLock = importLock,
           offActorWrites = offActorWrites,
-          pauseQuiesceTimeout = quiesceTimeout
+          pauseQuiesceTimeout = quiesceTimeout,
+          fence = fence
         )
       )
     )

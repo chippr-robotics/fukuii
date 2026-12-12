@@ -42,6 +42,13 @@ object JsonRpcError extends JsonMethodsImplicits:
   def NotServedByRole(role: Role, method: String): JsonRpcError =
     JsonRpcError(-32020, s"method $method is not served by role ${role.key}", RoleMethod(role.key, method))
 
+  /** -32021 (spec 023 S5b-2, the fleet registry of data-model §6): the node is fenced. A chain-writing method that
+    * would seal or import a block is refused while the fence is up: `eth_submitWork` (before the solution is looked up,
+    * so none is recorded as taken), `miner_start`, `qa_mineBlocks`, `admin_stratumDrain` and `admin_stratumResume`.
+    * S5b-4 (B-824) answers it to the other write methods and to transaction submission.
+    */
+  val IngestFenced: JsonRpcError = JsonRpcError(-32021, "ingest is fenced", None)
+
   case class RateLimitInformation(backoffSeconds: Long)
   def RateLimitError(backoffSeconds: Long): JsonRpcError =
     JsonRpcError(-32005, "request rate exceeded", RateLimitInformation(backoffSeconds))
