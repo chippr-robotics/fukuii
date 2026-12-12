@@ -222,6 +222,16 @@ object TxAdmission:
     case FramePaymasterCap(paymaster: Address, cap: Int)
         extends Rejection(s"in-flight transaction limit reached for non-canonical paymaster $paymaster (limit $cap)")
 
+    /** EIP-8151 "Pending Transaction Limit" (spec 033 T007 P7, `FrameSignerLimit`): the pending transactions whose
+      * validation prefix recovers `signer` with ECRECOVER fill `share` (the signature-hash or the other-digest share,
+      * of `pay` frames or of the others) at `limit`. go-ethereum's framepool has no such limit; the wording follows its
+      * paymaster refusal (txpool ErrInflightTxLimitReached). A mempool refusal: no peer is dropped for it.
+      */
+    case FrameSignerCap(signer: Address, share: String, limit: Int)
+        extends Rejection(
+          s"in-flight transaction limit reached for recovered signer $signer ($share share, limit $limit)"
+        )
+
     /** The pool's frame transaction capacity is full (txpool ErrUnderpriced): this one does not outrank the pooled ones
       * the EIP's eviction order would remove for it.
       */
@@ -521,6 +531,26 @@ object TxAdmission:
       codeByHash: CodeHash => Option[ByteString],
       framePrefixSimulator: Option[FramePrefixSimulator] = None
   )(using cfg: BlockchainConfig): Either[Rejection, (Address, Account)] =
+    admitLocal(stx, sidecar, head, accountAt, codeByHash, framePrefixSimulator).map(a => (a.sender, a.account))
+
+  /** What [[admitLocal]] found: the sender, its account at the head, and, for a frame transaction whose prefix was
+    * simulated, the prefix's dependency set, which the pool keeps (its EIP-8151 signers among them, spec 033 T007 P7).
+    */
+  final case class LocalAdmitted(
+      sender: Address,
+      account: Account,
+      frameDependencies: Option[FramePrefixSimulator.Dependencies]
+  )
+
+  /** [[validateLocal]], keeping the simulated prefix's dependency set. */
+  def admitLocal(
+      stx: SignedTransaction,
+      sidecar: Option[BlobSidecar],
+      head: BlockHeader,
+      accountAt: Address => Option[Account],
+      codeByHash: CodeHash => Option[ByteString],
+      framePrefixSimulator: Option[FramePrefixSimulator]
+  )(using cfg: BlockchainConfig): Either[Rejection, LocalAdmitted] =
     val tx = stx.tx
     val at = ForkPoint.admission(head)
     val evmConfig = EvmConfig.forBlock(at.number, at.timestamp, cfg)
@@ -551,11 +581,11 @@ object TxAdmission:
         case _                    => stateRejection(tx, sender, account, at, codeByHash)
       )
       // EIP-8141 step 6: a prefix that runs code is simulated against the head (slice P5)
-      _ <- (tx, prefix) match
+      deps <- (tx, prefix) match
         case (ft: FrameTransaction, Some(p)) =>
-          FramePoolAdmission.simulationRejection(ft, p, account, head, framePrefixSimulator).map(_ => ())
-        case _ => Right(())
-    yield (sender, account)
+          FramePoolAdmission.simulationRejection(ft, p, account, head, framePrefixSimulator)
+        case _ => Right(None)
+    yield LocalAdmitted(sender, account, deps)
 
   private def txType(tx: Transaction): Int =
     tx match

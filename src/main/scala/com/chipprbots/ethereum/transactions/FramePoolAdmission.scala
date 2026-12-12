@@ -135,7 +135,7 @@ object FramePoolAdmission:
     * ([[simulationRejection]]): the sender has code, a proof frame goes to a contract verifier, or (slice P6) the
     * prefix has a `deploy` frame (the factory's code runs) or a `pay` frame. A `pay` frame to an account without code
     * runs the default code and could be evaluated directly; it is simulated all the same, so that one path decides
-    * every paymaster prefix, and a peer's is refused until the per-peer validation debt exists (B-858).
+    * every paymaster prefix, and a peer's is refused until B-858 lands (the debt it waited for exists since B-871).
     */
   def runsCode(tx: FrameTransaction, account: Account): Boolean =
     FramePrefixSimulator.runsCode(tx, account.codeHash != Account.EmptyCodeHash) ||

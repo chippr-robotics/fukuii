@@ -51,12 +51,32 @@ object FrameTestTxs:
   def deploy(factory: Address = Address(0xfac), exec: BigInt = 50_000, state: BigInt = 0): Frame =
     Frame(Frame.ModeDefault, 0, Some(factory), exec, state, 0, ByteString.empty)
 
-  /** `only_verify` then `pay` to `paymaster`. */
-  def onlyVerifyThenPay(paymaster: Address): Seq[Frame] =
+  /** `only_verify` then `pay` to `paymaster`, the pay frame with `payExec` gas. */
+  def onlyVerifyThenPay(paymaster: Address, payExec: BigInt = 10_000): Seq[Frame] =
     Seq(
       Frame(Frame.ModeVerify, Frame.ApproveExecution, None, 10_000, 0, 0, ByteString.empty),
-      Frame(Frame.ModeVerify, Frame.ApprovePayment, Some(paymaster), 10_000, 0, 0, ByteString.empty)
+      Frame(Frame.ModeVerify, Frame.ApprovePayment, Some(paymaster), payExec, 0, 0, ByteString.empty)
     )
+
+  /** EVM code that writes `hash ‖ v ‖ r ‖ s` of `key`'s signature over `digest` to memory 0..128, calls ECRECOVER
+    * (`0x01`) on it with `op` (STATICCALL `fa`, DELEGATECALL `f4`, CALL `f1` or CALLCODE `f2`, the last two with no
+    * value), the GAS before the call, and pops the call's success flag. The returned word is left at memory 0..32,
+    * unread (spec 033 T007 P7). `argsSize` (below 256) passes fewer or more input bytes than the 128 written: the
+    * precompile zero-pads a short input and ignores what is past 128 bytes.
+    */
+  def ecRecoverCode(digest: ByteString, key: AsymmetricCipherKeyPair, op: String = "fa", argsSize: Int = 128): String =
+    require(argsSize >= 0 && argsSize < 256, s"argsSize $argsSize does not fit PUSH1")
+    val sig = ECDSASignature.sign(digest.toArray, key)
+    def hex(b: ByteString) = org.bouncycastle.util.encoders.Hex.toHexString(b.toArray)
+    val store = s"7f${hex(digest)}5f52" + f"60${sig.v.toInt}%02x602052" +
+      s"7f${hex(word(sig.r))}604052" + s"7f${hex(word(sig.s))}606052"
+    // retSize 32, retOffset 0, argsSize, argsOffset 0, [value 0,] address 1, GAS
+    val args = f"60$argsSize%02x"
+    val call = op match
+      case "fa" | "f4" => s"60205f${args}5f60015a${op}50"
+      case "f1" | "f2" => s"60205f${args}5f5f60015a${op}50"
+      case other       => throw new IllegalArgumentException(s"not a call opcode: $other")
+    store + call
 
   val OneBlob: List[BlobVersionedHash] = List(BlobVersionedHash(ByteString(Array(1.toByte) ++ Array.fill[Byte](31)(0))))
 

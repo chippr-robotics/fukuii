@@ -41,10 +41,10 @@ import com.chipprbots.ethereum.network.PeerId
   *      neither fetched nor verified, never disconnected.
   *
   * go-ethereum `hegota-devnet-0` @ 94a7e8fa keeps the same debt in its tx fetcher (`eth/fetcher/tx_fetcher.go:86-130,
-  * 451-464, 568-603`). Two differences, both fukuii policy pending the owner: go-ethereum charges only a rejection
-  * reached after a prefix was simulated (`framepool/admission.go` `rejected`) and never charges claims, where fukuii
-  * charges a claim failure; and go-ethereum charges a flat 40 ms, where fukuii charges the measured time times a
-  * factor, with go-ethereum's 40 ms as the least. See [[FrameEvaluationConfig]].
+  * 451-464, 568-603`). Two differences, both fukuii policy, accepted by the owner for now (2026-12-12): go-ethereum
+  * charges only a rejection reached after a prefix was simulated (`framepool/admission.go` `rejected`) and never
+  * charges claims, where fukuii charges a claim failure; and go-ethereum charges a flat 40 ms, where fukuii charges the
+  * measured time times a factor, with go-ethereum's 40 ms as the least. See [[FrameEvaluationConfig]].
   */
 object FrameEvaluation:
 
@@ -152,8 +152,8 @@ object FrameClaimEvaluator:
         t
     )
 
-/** The pool's numbers for [[FrameEvaluation]]: `txPool.frame-evaluation` in the configuration. Every one is policy, and
-  * the owner's to set (B-871); where go-ethereum has the same knob its value is the default.
+/** The pool's numbers for [[FrameEvaluation]]: `txPool.frame-evaluation` in the configuration. Every one is policy,
+  * accepted by the owner for now (2026-12-12, B-871); where go-ethereum has the same knob its value is the default.
   *
   * @param debtCeiling
   *   go-ethereum `frameDebtCeiling` (tx_fetcher.go:103): debt above it withholds the peer's frame transactions
@@ -166,22 +166,22 @@ object FrameClaimEvaluator:
   * @param chargeFloor
   *   the least charged for one claim failure, the only thing fukuii charges. The number is go-ethereum's
   *   `frameRejectThrottle`, 40 ms (tx_fetcher.go:92), but not the same charge: go-ethereum charges it flat for a
-  *   rejection after a prefix simulation and charges nothing for claims. FUKUII POLICY pending the owner: the B-865
-  *   proposal had a 1 ms floor
+  *   rejection after a prefix simulation and charges nothing for claims. FUKUII POLICY, accepted by the owner for now:
+  *   the B-865 proposal had a 1 ms floor
   * @param chargeFactor
   *   how many times its measured verification time one claim failure is charged, when that is above the floor. FUKUII
-  *   POLICY pending the owner (B-865 proposal, 10); go-ethereum charges no measured time
+  *   POLICY, accepted by the owner for now (B-865 proposal, 10); go-ethereum charges no measured time
   * @param parallelism
-  *   how many verifications run at once, each on a thread of its own. FUKUII POLICY pending the owner
+  *   how many verifications run at once, each on a thread of its own. FUKUII POLICY, accepted by the owner for now
   * @param maxQueued
-  *   the most transactions waiting, all peers together. FUKUII POLICY pending the owner (go-ethereum has no queue: it
-  *   evaluates on the delivering peer's goroutine)
+  *   the most transactions waiting, all peers together. FUKUII POLICY, accepted by the owner for now (go-ethereum has
+  *   no queue: it evaluates on the delivering peer's goroutine)
   * @param maxQueuedBytes
-  *   the most bytes of transactions waiting. FUKUII POLICY pending the owner
+  *   the most bytes of transactions waiting. FUKUII POLICY, accepted by the owner for now
   * @param maxQueuedPerPeer
   *   the most transactions one debtor may have waiting or under verification, and the most frame transactions of one
   *   message the pool takes on its own thread (the rest of the message's are dropped unprocessed): one full
-  *   `PooledTransactions` request (`MaxTxRetrievals`). FUKUII POLICY pending the owner
+  *   `PooledTransactions` request (`MaxTxRetrievals`). FUKUII POLICY, accepted by the owner for now
   */
 final case class FrameEvaluationConfig(
     debtCeiling: FiniteDuration,

@@ -4,5 +4,5 @@
   import runs, under the mempool's trace rules: banned opcodes (`SETSELFDELEGATE` included), no state write, no
   storage read outside the sender, no call to an empty or delegated (`0xef0100`, `0xef0101`) account, and the
   required approvals. Its dependency set is recorded, and a pooled one is simulated again at a head that changes it.
-  A peer's such transaction is refused, without dropping the peer, until per-peer validation debt exists (spec 033
-  T007 P5; B-858).
+  A peer's such transaction is refused, without dropping the peer, until peers' code-running prefixes are opened
+  (spec 033 T007 P5; B-858).
