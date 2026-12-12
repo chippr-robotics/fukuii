@@ -328,11 +328,12 @@ class InMemoryWorldStateProxy(
       storageResets = storageResets + address
     )
 
-  /** A CREATE can land on an account that exists: an address collision the create rules let through, which on ETC is an
-    * account with storage and neither code nor nonce (core-geth checks those two; EIP-7610 is not ETC's). Its storage
-    * is then replaced by the new contract's, whole (yellow paper, eq. 79). So the world forgets the old trie, which it
-    * may have read earlier in the block and would otherwise go on reading and writing, and notes the reset as
-    * [[deleteAccount]] does.
+  /** A CREATE can land on an account that exists: an address collision the create rules let through, which is an
+    * account with storage and neither code nor nonce (EIP-684 checks only those two, on every chain since B-723 dropped
+    * EIP-7610's storage condition on ETH, as go-ethereum master has; ETC never had it). Its storage is then replaced by
+    * the new contract's, whole (yellow paper, eq. 79; execution-specs `destroy_storage`). So the world forgets the old
+    * trie, which it may have read earlier in the block and would otherwise go on reading and writing, and notes the
+    * reset as [[deleteAccount]] does.
     *
     * This runs inside a call frame. A frame that reverts throws this world away, and the reset with it.
     */

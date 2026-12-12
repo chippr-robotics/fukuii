@@ -160,6 +160,13 @@ on:
           giving up the rest of the gate. Format is a bash extended regex
           alternation (e.g. "sync foo from bar|sync baz from quux").
           Defaults to empty (no exclusions).
+
+          With no gate_pattern (B-857) the whole suite is in scope, and the
+          exclusion takes the failing tests it matches out of scope. A matched
+          test that PASSES then fails the gate: its waiver is stale. With a
+          gate_pattern the behaviour is as before. Every branch must be a waiver
+          declared in .github/gates.yml (Gate Integrity C7). The jq is Oniguruma,
+          so a branch may use a lookahead. Tested by scripts/ci/test_hive_tabulate.py.
         required: false
         type: string
         default: ''
@@ -504,6 +511,9 @@ jobs:
           no_launch=0
           gate_no_launch=0
           gate_no_launch_names=""
+          excluded_failed=0
+          excluded_passed=0
+          excluded_passed_names=""
 
           # Tests the --sim.timelimit cut off are not failures: they never reached a verdict.
           #
@@ -536,7 +546,7 @@ jobs:
           # When $GATE_EXCLUDE is non-empty, also drop any subset test whose
           # name matches the exclusion regex — used to acknowledge tracked
           # bugs as expected failures without giving up the rest of the gate.
-          # Exclusion uses jq `test()` which is POSIX extended regex; the
+          # Exclusion uses jq `test()` (Oniguruma regex, case-insensitive); the
           # caller passes a `|`-alternation of substrings, e.g.
           # `"sync foo from bar|sync baz from quux"`.
           # Tests whose client never started (B-314): hive fails them with "can't launch node
@@ -545,44 +555,9 @@ jobs:
           # counted apart, so a start-up refusal is not read as a protocol failure. All 78
           # failures of the first path-live engine run were this, and were read as re-orgs.
           # scripts/ci/hive_launch_failures.py gives, per result file, case id -> reason ($launched).
-          jq_query='
-            def cases: try [.testCases | to_entries[]? | .value + {_id: .key}] catch [];
-            def launched: ._id as $i | $launched | has($i);
-            def matches($p): (.name // "") | ascii_downcase | contains($p | ascii_downcase);
-            def excluded($e):
-              if $e == "" then false
-              else (.name // "") | test($e; "i")
-              end;
-            def ts: try (sub("\\.[0-9]+"; "") | fromdateiso8601) catch null;
-            ([cases[] | .end // "" | ts | select(. != null)] | max) as $last |
-            def cut:
-              $timedout and (.summaryResult.timeout == true) and $last != null
-              and (((.name // "") == $umbrella and $umbrella != "")
-                   or ((.start // "" | ts) as $s | $s != null and ($last - $s) <= $window));
-            (cases | map(select(cut | not))) as $judged |
-            ($judged | map(.summaryResult.pass)) as $all |
-            ($judged
-              | map(select(matches($p)))
-              | map(select(excluded($x) | not))) as $subcases |
-            ($subcases | map(.summaryResult.pass)) as $sub |
-            ($subcases | map(select(.summaryResult.pass == false) | .name // "?")) as $failed_names |
-            (cases | map(select(cut))) as $cutcases |
-            ($cutcases
-              | map(select(matches($p)))
-              | map(select(excluded($x) | not))
-              | length) as $subcut |
-            ($judged | map(select(.summaryResult.pass == false and launched))) as $nolaunch |
-            ($subcases | map(select(.summaryResult.pass == false and launched))) as $subnolaunch |
-            "\($all | map(select(. == true))  | length) " +
-            "\($all | map(select(. == false)) | length) " +
-            "\($sub | map(select(. == true))  | length) " +
-            "\($sub | map(select(. == false)) | length) " +
-            "\($cutcases | length) \($subcut) " +
-            "\($nolaunch | length) \($subnolaunch | length)\n" +
-            ($failed_names | join("\n")) +
-            "\n--launch--\n" +
-            ($subnolaunch | map("\(.name // "?")  [\($launched[._id])]") | join("\n"))
-          '
+          # The jq program lives in scripts/ci/hive_tabulate.jq (B-857), where
+          # scripts/ci/test_hive_tabulate.py runs it; its header documents the output.
+          jq_program="$GITHUB_WORKSPACE/scripts/ci/hive_tabulate.jq"
 
           for jf in workspace/logs/*.json; do
             # Only count files that look like hive suite results.
@@ -595,12 +570,13 @@ jobs:
             out=$(jq -r --arg p "$GATE_PATTERN" --arg x "$GATE_EXCLUDE" \
               --argjson timedout "$sim_timed_out" --argjson window "$cut_window_s" \
               --arg umbrella "${TIMELIMIT_UMBRELLA:-}" --argjson launched "$launched" \
-              "$jq_query" "$jf" 2>/dev/null || echo "0 0 0 0 0 0 0 0")
+              -f "$jq_program" "$jf" 2>/dev/null || echo "0 0 0 0 0 0 0 0 0 0")
             counts_line=$(printf '%s\n' "$out" | head -n1)
             names_block=$(printf '%s\n' "$out" | awk 'NR > 1 && $0 == "--launch--" { exit } NR > 1 { print }')
-            launch_block=$(printf '%s\n' "$out" | awk 'seen { print } $0 == "--launch--" { seen = 1 }')
-            read -r p f gp gf c gc nl gnl <<< "${counts_line:-0 0 0 0 0 0 0 0}"
-            for v in p f gp gf c gc nl gnl; do
+            launch_block=$(printf '%s\n' "$out" | awk '$0 == "--xpass--" { exit } seen { print } $0 == "--launch--" { seen = 1 }')
+            xpass_block=$(printf '%s\n' "$out" | awk 'seen { print } $0 == "--xpass--" { seen = 1 }')
+            read -r p f gp gf c gc nl gnl xf xp <<< "${counts_line:-0 0 0 0 0 0 0 0 0 0}"
+            for v in p f gp gf c gc nl gnl xf xp; do
               eval "val=\$$v"
               [[ "$val" =~ ^[0-9]+$ ]] || eval "$v=0"
             done
@@ -614,6 +590,11 @@ jobs:
             gate_cut_off=$((gate_cut_off + gc))
             no_launch=$((no_launch + nl))
             gate_no_launch=$((gate_no_launch + gnl))
+            excluded_failed=$((excluded_failed + xf))
+            excluded_passed=$((excluded_passed + xp))
+            if [ -n "$xpass_block" ]; then
+              excluded_passed_names="${excluded_passed_names}${xpass_block}"$'\n'
+            fi
             if [ -n "$names_block" ]; then
               gate_failed_names="${gate_failed_names}${names_block}"$'\n'
             fi
@@ -679,7 +660,11 @@ jobs:
             echo "cut_off=$cut_off"
             echo "no_launch=$no_launch"
             echo "gate_no_launch=$gate_no_launch"
+            echo "excluded_failed=$excluded_failed"
+            echo "excluded_passed=$excluded_passed"
           } >> "$GITHUB_OUTPUT"
+          # The waived tests that passed, for the enforce step (hive_gate_verdict.sh names them).
+          printf '%s' "$excluded_passed_names" | sed '/^$/d' | sort -u > /tmp/hive-xpass.txt
 
           if [ "$cut_off" -gt 0 ]; then
             echo "--- ${cut_off} test(s) cut off by --sim.timelimit (no verdict; not counted as passed or failed; ${gate_cut_off} in the gated subset) ---"
@@ -886,7 +871,10 @@ jobs:
           THRESHOLD: ${{ inputs.pass_threshold }}
           MIN_TESTS: ${{ inputs.min_tests }}
           GATE_PATTERN: ${{ inputs.gate_pattern }}
+          GATE_EXCLUDE: ${{ inputs.gate_exclude }}
           GATE_FAILED: ${{ steps.tab.outputs.gate_failed }}
+          EXCLUDED_FAILED: ${{ steps.tab.outputs.excluded_failed }}
+          EXCLUDED_PASSED: ${{ steps.tab.outputs.excluded_passed }}
           CUT_OFF: ${{ steps.tab.outputs.cut_off }}
           NO_LAUNCH: ${{ steps.tab.outputs.no_launch }}
           GATE_NO_LAUNCH: ${{ steps.tab.outputs.gate_no_launch }}
@@ -895,135 +883,8 @@ jobs:
           SIM: ${{ inputs.sim }}
         shell: bash
         run: |
-          set -uo pipefail
-
-          # The tabulate step is `if: always()`, but if the job died before it
-          # ran at all these are empty strings rather than numbers. Empty means
-          # "we learned nothing", which is a failure, not a zero.
-          missing_tab=0
-          [ -z "${TOTAL:-}" ] && missing_tab=1
-          total=${TOTAL:-0};        [[ "$total"  =~ ^[0-9]+$ ]] || total=0
-          passed=${PASSED:-0};      [[ "$passed" =~ ^[0-9]+$ ]] || passed=0
-          failed=${FAILED:-0};      [[ "$failed" =~ ^[0-9]+$ ]] || failed=0
-          gate_failed=${GATE_FAILED:-0}; [[ "$gate_failed" =~ ^[0-9]+$ ]] || gate_failed=0
-          min_tests=${MIN_TESTS:-0};     [[ "$min_tests"   =~ ^[0-9]+$ ]] || min_tests=0
-          threshold=${THRESHOLD:-0};     [[ "$threshold"   =~ ^[0-9]+$ ]] || threshold=0
-          no_launch=${NO_LAUNCH:-0};           [[ "$no_launch"      =~ ^[0-9]+$ ]] || no_launch=0
-          gate_no_launch=${GATE_NO_LAUNCH:-0}; [[ "$gate_no_launch" =~ ^[0-9]+$ ]] || gate_no_launch=0
-
-          # B-314: of the failures in scope, those whose client never started ("client did not
-          # start") are named apart from the rest. They fail the gate as before; the split only
-          # says which kind of failure it is, so a start-up refusal is not read as protocol
-          # failures. Clamped: the in-scope count is never below its start-up part.
-          say_failures() { # in-scope failures, of which never started, what the rest are
-            local all=$1 nostart=$2 rest_reason=$3 rest
-            [ "$nostart" -gt "$all" ] && nostart=$all
-            rest=$((all - nostart))
-            if [ "$nostart" -gt 0 ]; then
-              reasons+=("${nostart} failing test(s) never started the client (hive: 'client did not start') — a start-up failure, not a protocol result; read the client logs in the artifact")
-            fi
-            if [ "$rest" -gt 0 ]; then
-              reasons+=("${rest} ${rest_reason}")
-            fi
-          }
-
-          verdict=0
-          reasons=()
-
-          if [ "$missing_tab" -eq 1 ]; then
-            verdict=1
-            reasons+=("tabulation never ran — the job failed before results could be counted")
-          fi
-
-          # (1) Zero results is never a pass, whatever the thresholds say.
-          if [ "$total" -eq 0 ]; then
-            verdict=1
-            reasons+=("simulator produced ZERO test results (hive exit ${HIVE_EXIT:-unknown}) — absence of evidence is not a pass")
-          fi
-
-          # (2) A truncated run is not a pass either.
-          if [ "$min_tests" -gt 0 ] && [ "$total" -lt "$min_tests" ]; then
-            verdict=1
-            reasons+=("only ${total} test result(s); this suite declares min_tests=${min_tests} — the run was truncated")
-          fi
-
-          # (3) hive itself died AND left us nothing to judge by.
-          if [ -n "${HIVE_EXIT:-}" ] && [ "${HIVE_EXIT}" != "0" ] && [ "$total" -eq 0 ]; then
-            verdict=1
-            reasons+=("hive exited ${HIVE_EXIT} with no results — harness or client startup failure")
-          fi
-
-          # (4) Declared pass floor.
-          if [ "$threshold" -gt 0 ] && [ "$passed" -lt "$threshold" ]; then
-            verdict=1
-            reasons+=("only ${passed} test(s) passed; threshold is ${threshold}")
-          fi
-
-          # (5) Any failure inside the gated subset.
-          #
-          # A subset gate exists so that upstream failures between OTHER clients
-          # (geth<->nethermind) don't pollute our signal. That tolerance is the
-          # whole point of the pattern, so it applies only when one is set.
-          if [ -n "${GATE_PATTERN:-}" ] && [ "$gate_failed" -gt 0 ]; then
-            verdict=1
-            say_failures "$gate_failed" "$gate_no_launch" "failing test(s) match gate '${GATE_PATTERN}'"
-          fi
-
-          # (6) No subset gate configured -> the whole suite is ours, so ANY
-          # failing test is a real failure.
-          #
-          # Found by the devp2p run on this very PR: 5 results, all 5 failing,
-          # no gate_pattern, threshold 0 — caught only because min_tests was 10.
-          # Had it emitted 10 failing tests it would have gone GREEN, because
-          # condition (5) is guarded on a pattern this suite does not set. That
-          # is the same "cannot fail in this configuration" defect the gate was
-          # written to remove, reintroduced one level down. With no pattern
-          # there is no third-party result to tolerate: every test in the run is
-          # fukuii's own, and a failure is a failure.
-          if [ -z "${GATE_PATTERN:-}" ] && [ "$failed" -gt 0 ]; then
-            verdict=1
-            say_failures "$failed" "$no_launch" "failing test(s) and no gate_pattern is set — with no subset filter the whole suite is in scope"
-          fi
-
-          {
-            echo
-            echo "#### Gate · ${LABEL}"
-            echo
-            echo "\`${SIM}\` — ${passed} passed, ${failed} failed, ${total} total "
-            echo "(min_tests=${min_tests}, threshold=${threshold}, hive exit ${HIVE_EXIT:-?})"
-            if [ "${CUT_OFF:-0}" != "0" ]; then
-              echo
-              echo "${CUT_OFF} test(s) were still running when \`--sim.timelimit\` ended the run: no verdict, counted in neither column."
-            fi
-            if [ "$no_launch" -gt 0 ]; then
-              echo
-              echo "${no_launch} of the failed test(s) never started the client (hive: \`client did not start\`), ${gate_no_launch} of them in the gated subset."
-            fi
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "$verdict" -ne 0 ]; then
-            # Re-print the histogram HERE, in the job's last step, so it lands
-            # inside the bounded window `get_job_logs` returns from the end of
-            # the log. Printed only in the tabulate step it is unreachable via
-            # the API — the diagnosis existed but could not be read (#1407).
-            if [ -s /tmp/hive-histogram.txt ]; then
-              echo
-              echo "===== failure breakdown (repeated here so it is reachable from the log tail) ====="
-              cat /tmp/hive-histogram.txt
-              echo "===== end failure breakdown ====="
-              echo
-            fi
-
-            for r in "${reasons[@]}"; do
-              echo "::error::Hive ${LABEL}: ${r}"
-              echo "- :x: ${r}" >> "$GITHUB_STEP_SUMMARY"
-            done
-            echo "See docs/STATUS.md for this suite's tier and .github/gates.yml for its gate." \
-              >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-
-          echo ":white_check_mark: Gate passed." >> "$GITHUB_STEP_SUMMARY"
-          echo "Hive ${LABEL} gate passed: ${passed}/${total}."
+          # The verdict logic lives in scripts/ci/hive_gate_verdict.sh (B-857), where
+          # scripts/ci/test_hive_tabulate.py runs it against every combination of gate_pattern and
+          # gate_exclude. It reads the environment above.
+          "$GITHUB_WORKSPACE/scripts/ci/hive_gate_verdict.sh"
 

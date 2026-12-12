@@ -55,3 +55,11 @@ jobs:
 
       - name: Self-test the hive start-up failure count
         run: python3 scripts/ci/test_hive_launch_failures.py
+
+      # B-857: the hive verdict (scripts/ci/hive_tabulate.jq + hive_gate_verdict.sh, called by
+      # the reusable hive workflow) and the full-pass aggregator's waiver ratchet. jq is on ubuntu-latest.
+      - name: Self-test the hive tabulator and gate verdict
+        run: python3 scripts/ci/test_hive_tabulate.py
+
+      - name: Self-test the hive full-pass aggregator
+        run: python3 scripts/hive/test_aggregate_full.py

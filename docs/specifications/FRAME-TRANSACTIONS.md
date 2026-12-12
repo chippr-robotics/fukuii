@@ -115,10 +115,12 @@ and any key makes the transaction invalid.
     unroll that undoes the collection undoes the touch with the world, as it undoes the destruction in execution-specs.
     The EIP-7928 list compares an absent and an empty account alike (`BlockAccessListBuilder.addAccountChanges`).
   - One difference cannot be reached: `destroy_account` also clears storage, so a payer holding storage with nonce 0 and
-    no code, drained and then re-funded in the same transaction, keeps its storage in fukuii only, so a later CREATE2
-    to its address in the same transaction fails under EIP-7610 in fukuii and succeeds in execution-specs. Such an account
-    approves only through the VERIFY default code, which needs a secp256k1 key for its address. The only accounts on
-    mainnet with storage, nonce 0 and no code are the EIP-7610 contract addresses, and no key is known for any of them.
+    no code, drained and then re-funded in the same transaction, keeps its storage in fukuii only. A later CREATE2 to
+    its address in the same transaction succeeds in both (since B-723 fukuii no longer applies EIP-7610's storage
+    condition), and the new contract starts with an empty storage in both (`initialiseAccount` replaces the trie, as
+    `destroy_storage` does in execution-specs). Such an account approves only through the VERIFY default code, which
+    needs a secp256k1 key for its address. The only accounts on mainnet with storage, nonce 0 and no code are the ones
+    EIP-7610 lists, and no key is known for any of them.
   - Tested in `FrameTxExecutionSpec`: removed with no later frame, removed after a zero-value frame to it, and re-created
     with the value (and the state charge) by a later value frame.
 - **Open reading: the VERIFY frame's touch** (B-747, to be settled by the `tests-bogota-devnet` fixtures). fukuii
