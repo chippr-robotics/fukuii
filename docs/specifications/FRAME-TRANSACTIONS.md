@@ -107,7 +107,8 @@ and any key makes the transaction invalid.
   `charge-moved-pool` (go-ethereum: its flat 40 ms after a simulation); an underpriced replacement refused in the dry
   run is uncharged, as in go-ethereum, remembered (go-ethereum's fetcher keeps it in its `underpriced` set), and
   counted by flood control, where go-ethereum's fetcher does not count it: `eth/fetcher/tx_fetcher.go:626-628`
-  (`handleAddErrors`) sets `ErrReplaceUnderpriced` apart from `otherreject`, the count that drops a peer (:531).
+  (`handleAddErrors`) sets `ErrReplaceUnderpriced` apart from `otherreject`, the count that throttles a peer (:528-531:
+  a 200 ms delay when refusals pass a quarter of a delivery; go-ethereum never drops a peer for it).
   One replacement of a sender per peer is queued; two peers' replacements are both queued, and the first pooled wins.
   A peer's replacement may displace a transaction submitted through this node's RPC (said at INFO), as in
   go-ethereum's frame pool, which has no local/remote distinction; the replacement is a peer's transaction and ages

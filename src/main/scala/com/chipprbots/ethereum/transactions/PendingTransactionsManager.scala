@@ -1241,9 +1241,9 @@ object PendingTransactionsManager:
       * (`transaction-timeout`), is pushed out by the cache's size or is removed; without this, a frame transaction at
       * the nonce such a transaction left was dropped until a block spent it. The head's state then decides its nonce
       * (`FramePoolAdmission.stateRejection`: the account's nonce exactly). Frame transactions only: every type's case
-      * is B-895.
+      * is B-895. The index is by name: it is not built where the rules do not apply (ETC).
       */
-    def frameMarkStale(sender: Address, index: PoolSenderIndex): Boolean =
+    def frameMarkStale(sender: Address, index: => PoolSenderIndex): Boolean =
       TxAdmission.poolStateRulesApply && index.pooledFrom(sender).isEmpty
 
     /** Update pendingNonces high-water mark for accepted transactions. */
