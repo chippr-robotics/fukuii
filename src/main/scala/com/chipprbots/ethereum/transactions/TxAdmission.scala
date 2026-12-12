@@ -178,10 +178,12 @@ object TxAdmission:
     case FrameClaim(frame: Int) extends Rejection(s"proof frame $frame: the claim does not hold")
 
     /** A frame transaction this pool does not take yet, though the EIP's mempool would: `what` needs the slice of spec
-      * 033 T007 named by `slice` (deploy frames and paymasters P6, contract code P5, blobs P8, peers P4).
+      * 033 T007 named by `slice` (deploy frames and paymasters P6, contract code P5, blobs P8, peers P4). The slice is
+      * for the code and its tests; the message a client reads does not carry it, so no client comes to match on a task
+      * id that changes as the slices land.
       */
     case FrameNotYet(what: String, slice: String)
-        extends Rejection(s"frame transaction not supported by this pool yet: $what (spec 033 T007 $slice)")
+        extends Rejection(s"frame transaction not supported by this pool yet: $what")
 
     /** Direct evaluation of the validation prefix (EIP-8141 "Direct Evaluation of Protocol-Defined Frames"): frame
       * `frame` would not do what the prefix needs of it (approve, or pass the expiry check).

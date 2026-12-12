@@ -6,7 +6,7 @@
   both `max_fee` and the tip raised 10%, needs a balance of `max_fee`, and drops one at a new head past its deadline or
   that spends its nonce or gives its sender code. It returns the transaction hash, and the payload builder includes
   it. Deploy frames, paymasters, contract verifiers, senders with code and blob-carrying frame transactions are refused
-  with a message naming the slice that will take them. Frame transactions are not gossiped yet: the node neither
+  with a message saying what the pool does not take yet. Frame transactions are not gossiped yet: the node neither
   announces, serves nor fetches them, and refuses one from a peer. The pool no longer prices a frame transaction's gas
   as a call's intrinsic gas, and holds its execution and state reservations against the block gas limit apart, as
   block validation does. ETC, Mordor, mainnet and Sepolia are unchanged.

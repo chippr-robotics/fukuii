@@ -835,7 +835,7 @@ class EthTxServiceAdmissionSpec
       FrameTestTxs.signed(k, bogota.chainId.value, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()))
     )
     f.admitted(stx)
-    // a blob-carrying one is refused, saying which slice will take it
+    // a blob-carrying one is refused, saying what the pool does not take yet
     val blobs = SignedTransaction(
       FrameTestTxs.signed(
         k,
@@ -846,7 +846,7 @@ class EthTxServiceAdmissionSpec
     )
     f.refusedRaw(
       v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(blobs).toArray,
-      "frame transaction not supported by this pool yet: a blob-carrying frame transaction (spec 033 T007 P8)"
+      "frame transaction not supported by this pool yet: a blob-carrying frame transaction"
     )
   }
 

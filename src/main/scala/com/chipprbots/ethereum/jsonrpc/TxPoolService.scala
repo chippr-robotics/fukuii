@@ -7,6 +7,7 @@ import scala.annotation.unused
 import scala.concurrent.duration.FiniteDuration
 
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 import com.chipprbots.ethereum.transactions.TransactionPicker
@@ -236,10 +237,13 @@ class TxPoolService(
         .map { case (sender, pts) =>
           sender -> pts.map { pt =>
             val tx = pt.stx.tx.tx
-            val summary = tx.receivingAddress match
-              case Some(to) =>
+            val summary = (tx, tx.receivingAddress) match
+              // EIP-8141: a frame transaction has no recipient and is not a creation; its fee bound is max_fee
+              case (ft: FrameTransaction, _) =>
+                s"frame transaction: ${ft.frames.size} frames, ${ft.gasLimit} gas, max fee ${ft.maxFee} wei"
+              case (_, Some(to)) =>
                 s"${to}: ${tx.value} wei + ${tx.gasLimit} gas × ${tx.gasPrice} wei"
-              case None =>
+              case (_, None) =>
                 s"contract creation: ${tx.value} wei + ${tx.gasLimit} gas × ${tx.gasPrice} wei"
             tx.nonce.toString -> summary
           }.toMap
