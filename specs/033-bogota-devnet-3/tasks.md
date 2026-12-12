@@ -48,12 +48,51 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
 - [ ] T007 Mempool for type 0x06: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules, the
   EIP-8151 signer dependencies and pending limit, `SETSELFDELEGATE` banned in the validation prefix, and `0xef0101`
   accounts treated as mutable code; the pool refuses type 0x06 until this lands (from 032 T088)
-- [ ] T021 Pool, other transaction types: reject an ECDSA-authenticated transaction whose sender is ECDSA-disabled,
+  Slices, in order (research.md, "Pool and wire for type 0x06"):
+  - [x] P1 EIP-7851 for types 0-4: done as T021
+  - [ ] P2 Pure frame admission: static constraints on the peer path, prefix classification with the caps, claims
+    verified before state, `max_fee` as cost. Tests: the four prefix shapes, each structural refusal, 100 000 and
+    100 001, claim vectors from the fixtures with negatives. Review: watchword, beacon
+  - [ ] P3 First 0x06 slice: direct-evaluation prefixes only (proof, default-code `self_verify`, expiry), one per
+    sender, payer = sender, no blobs, `Σ max_fee ≤ balance`, revalidation and expiry drop at `HeadReset`, (sender,
+    nonce) replacement at 10% on both fees, 0x06 in `TxTypeGate.activeTypes`. Tests: pool admit, replace, refuse,
+    evict; `eth_sendRawTransaction` returns the tx hash; a built payload includes it. Review: beacon, conduit
+  - [ ] P4 Gossip of blob-less 0x06 under T009: announce and serve, no re-propagation after eviction, per-peer debt
+    for refusals after evaluation. Tests: peer specs; the devnet relays both ways with geth. Review: herald
+  - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
+    `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
+    Tests: one vector per rule. Review: watchword, beacon
+  - [ ] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
+    bound on unpaid build attempts. Tests: reservation across admit, replace with a payer change, inclusion and reorg.
+    Review: beacon
+  - [ ] P7 EIP-8151 signer dependencies and the split pending limit, its numbers recorded as policy. Tests: per-signer
+    cap, the two shares, revalidation when a code class changes either way. Review: watchword
+  - [ ] P8 Blob-carrying frame txs: sidecar checks (B-754), the wrapper on the wire, T008. Tests: the type-3 KZG paths
+    reused; a build where the blob base fee makes the tx unpayable. Review: herald, beacon
+  - [ ] P9 Canonical paymaster exception, only if the EIP keeps it and a client implements it. Review: watchword,
+    beacon
+- [x] T021 Pool, other transaction types: reject an ECDSA-authenticated transaction whose sender is ECDSA-disabled,
   and evict pending ones at a new head (EIP-7851 "Validation")
+  Open: the rest of EIP-3607 in the pool (contract-code senders, as go-ethereum's hegota-devnet-0 pool refuses them
+  on every fork) changes ETC and mainnet, and is the owner's and forge's call. The eviction at a new head reads every
+  pooled sender; narrowing it to the accounts whose code the block changed (by its access list, as reth does) is a
+  follow-up.
 - [ ] T008 Proposer: `ProposerTxSelection.payable` / `effectiveTip` count a frame transaction's blob fee; wired with
   T007 (from B-746, raised on 032 slice 8, #2235)
 - [ ] T009 devp2p: type-0x06 gossip and frame receipts over the devnet's eth version, with geth and Nethermind (herald)
   (from 032 T093)
+  Gaps (research.md, "Pool and wire for type 0x06"):
+  - [ ] A hegota-devnet-0 chain config, fork id and bootnodes; waits for the published genesis
+  - [ ] Fetch no announced type-6 hash while the pool refuses type 0x06 (`requestUnknownAnnouncedHashes`). Test: no
+    `GetPooledTransactions` for it until the pool admits
+  - [ ] Type-6 sidecar checks with `dropsPeer` (B-754), or refuse blob frame txs in the pool. Test: flip
+    `FrameTxBlobSidecarSpec` at 214; wrong counts, 7 blobs and a bad KZG proof each drop the peer
+  - [ ] `FrameTransaction.staticViolation` on the peer path before any sender-state read (with T007 P2)
+  - [ ] eth/72: strip blobs from type 3 only, and require a type-6 wrapper whole. Test: flip `FrameTxBlobSidecarSpec`
+    at 139 and 169
+  - [ ] Frame receipts over `GetReceipts69/70`, served and decoded end to end, receipts root checked
+  - [ ] Peer scoring: disconnect for malformed input, sidecar failures and a blob frame tx in `Transactions`; drop
+    and charge per-peer debt, without disconnecting, for policy refusals
 
 ## Phase 5: Devnet and RPC (US2–US4; FR-012, FR-014, FR-015)
 

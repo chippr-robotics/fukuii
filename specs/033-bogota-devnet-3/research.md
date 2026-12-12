@@ -338,3 +338,177 @@ Not run, because the replay does not model the network: the pre-Paris forks (`fo
 `for_tangerinewhistle`, `for_spuriousdragon`, `for_byzantium`, `for_constantinoplefix`, `for_istanbul`, `for_berlin`,
 `for_london`; 34,254 tests) and the eight BPO-parameter variants (`for_amsterdambpoincrease`, `for_amsterdambpodecrease`,
 `for_bogotabpoincrease`, `for_bogotabpodecrease` and their four `…attime15k` transitions; 859 tests).
+
+## Pool and wire for type 0x06 (2026-12-12)
+
+The design for T007, T008, T009 and T021. The pins are the ones above. Line numbers of EIP-8141 are in `eip-8141.md`
+at `2a8d5a46`. Every rule here is public-mempool policy, not consensus (EIP-8141 § Mempool, EIP-7851 § Public
+Mempool, EIP-8151 § Public Mempool). EIP-7851's inclusion rule is the one exception.
+
+### The rules at the pins
+
+MUST: required for the pool to be safe, or written as a MUST or "must". Policy: a node's choice, with the default
+noted.
+
+| Rule | Section | Class |
+|---|---|---|
+| `MAX_VERIFY_GAS` 100 000, `MAX_VERIFY_STATE_GAS` 500 000, `MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER` 1 | 8141 § Mempool, Constants | MUST |
+| Pool rules cover the validation prefix only: the frames up to and including the one that sets `payer` | § Validation Prefix; § Validation prefix and execution body | MUST |
+| The prefix may depend only on tx fields; the timestamp, through the expiry verifier; the sender's nonce, code and storage; a deploy frame's factory code; a paymaster under reservation or the cap; and the code of other existing non-delegated contracts | § Policy Summary | MUST |
+| Four recognised prefixes: `[self_verify]`, `[deploy, self_verify]`, `[only_verify, pay]`, `[deploy, only_verify, pay]`. Each may have leading `proof` frames and one `expiry_verify` after them | § Recognized Validation Prefixes, § Mode Subclassifications | MUST |
+| Structural rules 1-8: flags equal to the `APPROVE` scope; no `ATOMIC_BATCH_FLAG` in the prefix; the summed `limits.execution` and `limits.state` within the caps; stop at `payer`; no VERIFY frame after the prefix | § Structural Rules | MUST |
+| A frame tx whose expiry deadline is below the current block timestamp is dropped | § Expiry Verifier Frame | MUST |
+| Direct evaluation of protocol-defined frames, under the same limits; its dependency set is sender code hash, nonce and balance, payer code hash and balance, `EXPIRY_VERIFIER` code, and timestamp | § Direct Evaluation | Policy (MAY); its limits are MUST |
+| Trace rules: a revert, a missing `APPROVE`, work over `MAX_VERIFY_GAS`, a banned opcode, a state write outside the first deploy, a foreign SLOAD, a CALL or EXTCODE to a non-contract or delegated address, a bad proof verifier, a deploy that installs no code | § Validation Trace Rules | MUST |
+| Banned opcodes: GASPRICE, BLOCKHASH, COINBASE, TIMESTAMP (except the canonical expiry verifier), NUMBER, PREVRANDAO, GASLIMIT, BASEFEE, BLOBBASEFEE, SLOTNUM, GAS (except before a call, or in a proof frame), CREATE, CREATE2, SETDELEGATE (except in the first deploy), INVALID, SELFDESTRUCT, SETSELFDELEGATE, BALANCE, SELFBALANCE, SSTORE (except to the sender in the deploy) | § Banned Opcodes; 7851 § Public Mempool | MUST |
+| `0xef0101` accounts count as mutable code, like an EIP-7702 delegation | 7851 § Public Mempool | MUST (it feeds the delegated-target clauses) |
+| Canonical paymaster: matched by its own and its pay helper's code, not traced; `balance − reserved − pending_withdrawal ≥ max_fee` | § Canonical Paymaster Exception, § Canonical paymaster | Policy to take it; MUST once taken |
+| Non-canonical paymaster: `balance − reserved ≥ max_fee`, and fewer than 1 pending tx using it | § Non-canonical paymaster | MUST |
+| Every payer's summed pending `max_fee` ≤ its balance. An empty-code sponsor is bound by this rule alone | § Replacement and Eviction | MUST |
+| Acceptance order: static constraints first, then the prefix shape and limits, then one pending frame tx per sender, then protocol-verifier claims before any state read, then simulation | § Acceptance Algorithm | Order MUST; one per sender is SHOULD |
+| Replacement keyed by `(sender, nonce)`; raise both `max_fee` and the tip by the bump (10% by convention); the reservation moves with a payer change | § Replacement and Eviction | Keying MUST; the bump size is policy |
+| Eviction order: invalid, then nearest expiry, then lowest tip; evicted txs are not re-propagated | § Replacement and Eviction | Order is policy; no re-propagation is MUST |
+| A producer bounds the unpaid build attempts per frame tx, and may evict after more than one | § Replacement and Eviction | Policy |
+| Revalidate at each block only the txs whose tracked dependencies it touched | § Revalidation | MUST |
+| ECDSA-authenticated txs from a `0xef0101` sender: "Transaction pools must reject"; at a new block they "should also evict" | 7851 § Validation | Reject MUST, evict SHOULD (done: T021) |
+| `ecRecover` code reads in the prefix are signer dependencies, with their code class; revalidate when a class changes, either way | 8151 § Signer Dependencies | MUST in effect (a third-party dependency) |
+| Pending limit per recovered address, split between a reserved sig-hash share and a smaller other-digest share; pay-frame recoveries counted per paymaster | 8151 § Pending Transaction Limit | The split is MUST; the numbers are unspecified |
+| Announce and fetch by tx hash. A blob-carrying frame tx goes in the EIP-7594 wrapper, validated as EIP-7594, and never in full `Transactions`. Plain payload in `BlockBodies` | 8141 § Networking | MUST |
+
+### What fukuii does now
+
+- **The pool refuses type 0x06** at every fork: `TxAdmission.typeRejection` (`TxAdmission.scala:311-319`, "T088").
+  The refusal reaches the local path (`validateLocal`, called from `EthTxService.admitAtHead`) and the peer path
+  (`PendingTransactionsManager.validateAgainstState`).
+- **The proposer is ready.** It keeps a blob frame tx only with its sidecar (`EngineApiService.scala:1602-1610`). It
+  checks nonces in `executableAtParent` (`:1689`). It executes frame txs through import's `FrameTxExecutor`
+  (`BlockPreparator.scala:463, 994`).
+- **T008 is still open.** `ProposerTxSelection.payable` (`ProposerTxSelection.scala:45-49`) does not count a frame
+  tx's `blob_gas · blob_base_fee`, which comes out of `max_fee` (8141 § Fee budget).
+- **T021 is done.** `TxAdmission.ecdsaDisabledRejection` is checked in the order nonce, sender code, balance. Where
+  EIP-7851 is active, `PendingTransactionsManager.evictEcdsaDisabledSenders` runs at each `HeadReset`. See below for
+  what it leaves open.
+
+### Reference clients, `hegota-devnet-0` branches (tips of 2026-12-11)
+
+| Client | Commit | Pool behaviour |
+|---|---|---|
+| go-ethereum | `94a7e8fa45a739957559a82d39a26afea4389969` | Separate subpool `core/txpool/framepool/` (see below) |
+| Nethermind | `5a0cbab42318f30574d1ef83e15532e369f7af7a` | 7851 eviction `TxPool.cs:3045, 3102-3111`, gated `IsEip7851Enabled` (`:2494, 2659`); requests no type-6 hash before 8141 (`Eth68ProtocolHandler.cs:292-304`); verifies a frame sidecar in full on arrival (`Eth72ProtocolHandler.cs:1765-1782`) |
+| reth | `e1b509a149564d4e40d3240f922a9e3c5fdd5d2f` | 7851 admission `transaction-pool/src/validate/eth.rs:885-905`; eviction of only the accounts whose code hash the block changed, frame txs kept (`maintain.rs:651-672`); penalises a blob frame tx in a full broadcast (`net/network/src/transactions/mod.rs:4422-4458`) |
+| Erigon | `d4f6781d0442970d929dc9e15d960cd12eb88da7` | 7851 admission `txnprovider/txpool/pool.go:2926-2940`, gated `isBogota`; any code but an ECDSA-enabled delegation is refused; missing code is an error; frame blobs need a version-1 wrapper (`pool_txn_parser.go:283-356`) |
+| Besu | `4516f641c8ff498e800aa9728c14d5e6de5fa109` | Wrapper codec `FramePooledTransactionDecoder.java`/`Encoder.java`; its encoder can emit a 4-item, version-less wrapper that fukuii and Erigon refuse. Pool not read |
+
+go-ethereum's framepool:
+- **Capacity.** One publicly valid frame tx per sender, no nonce gaps, 1024 slots of 32 KiB, 10% bump (`framepool.go:80-93`,
+  `config.go`).
+- **No blobs.** Blob-carrying frame txs are refused (`txpool/validation.go:90-95`).
+- **No canonical-paymaster exception.** A coded payer is under the cap of 1, and every payer's
+  `Σ maxCost ≤ head balance` (`framepool.go:87-88`, `admission.go:249-268`).
+- **Prefix classification** with overflow-safe sums: `prefix.go` `ClassifyPrefix`.
+- **Static check** before sender recovery: `validation.go:96-100`.
+- **Claims** verified before state: `admission.go:67-98`.
+- **Traced simulation** up to the payer: `simulate.go`. It bans the listed opcodes, a GAS not followed by a call,
+  value-bearing calls, foreign storage, delegated or empty nested targets, and (a rule of its own) `FRAMEPARAM`
+  gas-used. Code reads go through a wrapper that records dependencies.
+- **Reset** revalidates through block access lists, and re-simulates only when something other than a balance
+  changed: `reset.go`.
+- **Other types.** `IsEOA` applies all of EIP-3607 at admission (`validation.go:249-254, 306-308`) and at every reset
+  (`legacypool.go:1546`), on every fork.
+- **Peers.** Each frame tx rejected after its validation code ran adds 40 ms of debt. At 10 s of debt the peer's frame
+  txs are withheld; peers are never dropped (`eth/fetcher/tx_fetcher.go:86-118`).
+
+No client bumps the eth version for EIP-8141. Frame receipts agree, byte for byte, across go-ethereum
+(`eth/protocols/eth/receipt.go:34-98`), Besu, Nethermind, ethrex and fukuii.
+
+### Recommended first slice, and the shortcuts not taken
+
+**The first slice admits, from RPC and from peers, only prefixes that direct evaluation can judge:**
+- proof frames to a protocol verifier;
+- `self_verify` on an empty-code sender, through default code (a SECP256K1 claim);
+- optionally, the canonical expiry frame.
+
+**Refused in the first slice:**
+- deploy frames;
+- `pay` frames;
+- blob-carrying frame txs (as go-ethereum).
+
+**Limits:**
+- one pending frame tx per sender;
+- the payer is the sender;
+- `Σ max_fee ≤ balance`;
+- the prefix caps.
+
+**Admission order:** static constraints first, then claims, then any state read.
+
+**At each `HeadReset`:** re-read the sender's nonce, balance and code, and drop expired deadlines.
+
+No EVM runs for a peer's transaction. The exposure is the cost of claim verification, which the caps and the
+claims-first order bound. leanSPHINCS verification has not been benchmarked yet, and a per-peer rate needs that number.
+Every refusal here is narrower than the EIP, which allows that ("Transactions outside these rules may be accepted into
+a local or private mempool, but must not be propagated").
+
+The next slice is the one the devnet exercises: `self_verify` on accounts with code (PQ wallets checking
+`HASCLAIM(LEANSPHINCS, …)`), which needs a traced prefix simulator.
+
+| Shortcut not taken | Exposure |
+|---|---|
+| Admit any prefix untraced "because it is a devnet" | One block can invalidate an unbounded number of pending txs, and every peer tx runs up to `MAX_VERIFY_GAS` with nothing tracked. This is the attack the EIP's mempool rules exist for, and a devnet build becomes a release build |
+| Local submission only, no peer admission | Safe, but frame txs sent to other clients never reach a fukuii proposer, so the devnet sees fukuii build none of them |
+| Paymasters without the reservation and the cap | One balance change by the payer evicts every tx it sponsors |
+| `ecRecover` in a prefix without the 8151 split limit | One key adopting code invalidates every dependent tx; anyone holding a public key can fill the other-digest share |
+| Blob-carrying frame txs before the sidecar checks | The pool would store, relay and build on an unverified sidecar |
+
+### Wire gaps for type 0x06 (T009)
+
+1. **Chain config.** A hegota-devnet-0 chain config, its fork id and its bootnodes. Waits for genesis.
+2. **Fetching what the pool refuses.** `PendingTransactionsManager.requestUnknownAnnouncedHashes` (`:639-668`) fetches
+   every announced type-6 hash, which the pool then refuses: peer-controlled bandwidth for nothing. Gate it on pool
+   policy, as Nethermind does.
+3. **Type-6 sidecar checks (B-754).** Blob, commitment and proof counts; at most 6 blobs; at least one; version
+   `0x01`; KZG cell proofs; `dropsPeer` for each. Today `TxAdmission.peerDeliveryRejection`,
+   `peerSidecarRejection`, `blobRejection` and `PendingTransactionsManager.withValidSidecars` (`:838-870`) match
+   `BlobTransaction` only. Refusing blob frame txs in the pool, as go-ethereum does, is the alternative.
+4. **Static constraints on the peer path.** `FrameTransaction.staticViolation` runs only in block validation
+   (`StdSignedTransactionValidator.scala:160`). It must run before any sender-state read.
+5. **eth/72.** fukuii strips blobs from any network form (`PendingTransactionsManager.scala:607-611, 1354-1357`), but
+   other clients send and expect a frame wrapper whole. Strip type 3 only. This matters only if eth/72 is negotiated
+   on the devnet; fukuii advertises it only in the hive config.
+6. **Receipts over eth/70-71.** Frame receipts have no end-to-end test through `GetReceipts69/70`. The code appears
+   correct.
+7. **Besu's version-less wrapper.** fukuii refuses Besu's 4-item wrapper. Leave it unless the EIP changes.
+8. **`TxTypeGate.activeTypes`** (`TxAdmission.scala:74-90`) leaves out 0x06. It feeds the RPC defaults. Add 0x06 when
+   the pool admits it.
+
+**Peer scoring.** Disconnect, as for type 3, on:
+- malformed input: a wrapper that is not 5 items or has a version other than `0x01`, a commitment count or hash
+  mismatch, a payload that does not decode;
+- a missing or unexpected wrapper;
+- failed blob, proof or cap counts, or a failed KZG check;
+- a blob frame tx in `Transactions`;
+- an announced type or size that the delivery contradicts.
+
+Do not disconnect on policy refusals: static-constraint violations, an expired deadline, an unrecognised prefix, a
+prefix over the caps, a failed claim, a payer reservation, an underpriced replacement, nonce or funds. Drop the tx,
+and charge per-peer debt when the prefix ran code, as go-ethereum does. The pool must report "rejected after
+evaluation" apart from "rejected statically" so that the wire layer can charge the debt.
+
+### Open
+
+- **ACDE #251 (2026-12-17):**
+  - `SETSELFDELEGATE` at `0xA7` is provisional; `SelfDelegateOpCode.Code` holds it.
+  - EIP-8151's pending-limit shares have no numbers, so the numbers will be fukuii's policy until the EIP or a client
+    sets them.
+  - The canonical paymaster is "this draft"; no client implements its exception.
+  - A move to SSZ frame encoding (EIPs PR-12845, declined for devnet-0; reth has a `hegota-ssz-frame` branch) would
+    change the tx hash, announcements, wrappers, bodies and receipts together.
+- **Stale reference.** EIP-8141's trace rules still name EIP-8298 `SETCODEFROM`, which hegota-devnet-0 replaced with
+  EIP-7851; at these pins that clause applies to nothing.
+- **Until the devnet publishes genesis:**
+  - chain id, network id and the Bogotá timestamp;
+  - the fork id;
+  - the blob schedule (the per-tx cap);
+  - which eth versions peers offer (go-ethereum's branch offers 69-72, no 68).
+- **ETC Frames profile.** At a zero base fee every exposure and reservation rule keyed on `max_fee` binds nothing
+  (`specs/032-etc-fork-activation-bastion-zero-frames/ecips/frames.md`, § Mempool). ETC's spam price must be decided
+  before ETC pools type 0x06.
