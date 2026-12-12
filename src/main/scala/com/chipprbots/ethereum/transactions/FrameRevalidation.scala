@@ -75,7 +75,7 @@ object FrameRevalidation:
     /** Not decided: a read of this transaction's part of the head's state failed for a reason of the node's (a missing
       * node of its sender's or payer's storage, code or path; B-858 review K1), `fault`. The transaction is kept as it
       * was, its dependency set and signer uses with it; not evicted, not remembered, nobody charged. The pool evicts
-      * it, unremembered, after [[PendingTransactionsManager.MaxUndecidedBatches]] applied batches in a row.
+      * it, unremembered, after `txPool.frame-unpaid-builds` applied batches in a row.
       */
     case Undecided(fault: String)
 

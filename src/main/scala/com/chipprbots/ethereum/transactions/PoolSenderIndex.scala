@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import scala.collection.mutable
 
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.Transaction
 
 /** The pool's transactions by sender, for the pool-state rules ([[TxAdmission.poolRejection]]) while one batch of peer
@@ -43,6 +44,18 @@ final private[transactions] class PoolSenderIndex(isPooled: ByteString => Boolea
   def pooledAt(sender: Address, nonce: BigInt, excluding: ByteString): Option[ByteString] =
     bySender.get(sender).flatMap { entries =>
       entries.collectFirst { case (hash, tx) if tx.nonce == nonce && hash != excluding && isPooled(hash) => hash }
+    }
+
+  /** [[pooledAt]] for a frame transaction only (B-889): the pooled frame transaction a peer's frame transaction at the
+    * same sender and nonce would replace. A transaction of any other type there is not one a frame transaction
+    * replaces. O(the sender's indexed transactions).
+    */
+  def pooledFrameAt(sender: Address, nonce: BigInt, excluding: ByteString): Option[ByteString] =
+    bySender.get(sender).flatMap { entries =>
+      entries.collectFirst {
+        case (hash, tx: FrameTransaction) if tx.nonce == nonce && hash != excluding && isPooled(hash) =>
+          hash
+      }
     }
 
 object PoolSenderIndex:

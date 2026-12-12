@@ -49,7 +49,7 @@ import com.chipprbots.ethereum.utils.TxPoolConfig
   *     taken again when a reorganisation takes the transaction back;
   *   - at a new head each payer's transactions are kept in eviction order while its balance covers them;
   *   - the frame capacity evicts in the EIP's order: the nearest expiry, then the lowest effective tip;
-  *   - a frame transaction a payload build finds unpaid on [[MaxUnpaidBuildAttempts]] parents is evicted.
+  *   - a frame transaction a payload build finds unpaid on `txPool.frame-unpaid-builds` (3) parents is evicted.
   *
   * Senders hold keys and no code (their `only_verify` runs the default code); the paymaster's code is
   * `APPROVE(APPROVE_PAYMENT)`. No reference client publishes pool vectors; each expectation is read off the EIP text
@@ -124,14 +124,19 @@ class FramePoolPaymasterSpec
       tip = tip
     )
 
-  def poolConfig: TxPoolConfig = new TxPoolConfig:
+  def poolConfig(unpaidBuilds: Int): TxPoolConfig = new TxPoolConfig:
+    override val frameUnpaidBuilds: Int = unpaidBuilds
     override val txPoolSize: Int = 300
     override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
     override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
     override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
 
   /** A pool over `state` at the head, with the node's prefix simulator. */
-  class Pool(state: State, frameSlots: Int = PendingTransactionsManager.FrameSlots):
+  class Pool(
+      state: State,
+      frameSlots: Int = PendingTransactionsManager.FrameSlots,
+      unpaidBuilds: Int = TxPoolConfig.DefaultFrameUnpaidBuilds
+  ):
     given BlockchainConfig = bogota
     private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
     private val codeStorage = new EvmCodeStorage(EphemDataSource())
@@ -161,7 +166,7 @@ class FramePoolPaymasterSpec
     val peerManager: TestProbe[PeerManagerActor.Command] = createTestProbe[PeerManagerActor.Command]()
     val ref: ActorRef[Command] = spawn(
       PendingTransactionsManager(
-        poolConfig,
+        poolConfig(unpaidBuilds),
         peerManager.ref,
         createTestProbe[NetworkPeerManagerActor.Command]().ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
@@ -438,6 +443,60 @@ class FramePoolPaymasterSpec
     pool.peerManager.expectNoMessage(100.millis)
   }
 
+  "a peer's replacement" should "move the reservation when it changes the payer, as a local one does (B-889)" taggedAs UnitTest in {
+    val (a, c) = (newKey(), newKey())
+    val pool = new Pool(paymasters() ++ Map(Address(a) -> eoa(), Address(c) -> eoa()))
+    val original = sponsored(a, Paymaster)
+    pool.submit(original) shouldBe Right(())
+    val replacement = sponsored(a, Paymaster2, tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.fromPeer(replacement)
+    eventually(pool.pooled shouldBe stx(replacement))
+    // the first paymaster is free again, the second is taken
+    pool.submit(sponsored(c, Paymaster2)) shouldBe Left(Rejection.FramePaymasterCap(Paymaster2, 1))
+    val freed = sponsored(c, Paymaster)
+    pool.submit(freed) shouldBe Right(())
+    pool.pooled shouldBe stx(replacement, freed)
+  }
+
+  it should "not be refused by its own predecessor's place under a paymaster's cap (B-889)" taggedAs UnitTest in {
+    val a = newKey()
+    val pool = new Pool(paymasters() + (Address(a) -> eoa()))
+    pool.submit(sponsored(a, Paymaster)) shouldBe Right(())
+    val replacement = sponsored(a, Paymaster, tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.fromPeer(replacement)
+    eventually(pool.pooled shouldBe stx(replacement))
+    pool.rejected shouldBe empty
+  }
+
+  it should "have the replaced transaction's reservation excluded when the payer is the same (B-889)" taggedAs UnitTest in {
+    val (a, s) = (newKey(), newKey())
+    val sponsor = Address(s)
+    // room for one max_fee and the bump, not two
+    val pool = new Pool(Map(Address(a) -> eoa(), sponsor -> eoa(MaxFee * 11 / 10)))
+    pool.submit(sponsored(a, sponsor, Some(s))) shouldBe Right(())
+    val bumped = sponsored(a, sponsor, Some(s), tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.fromPeer(bumped)
+    eventually(pool.pooled shouldBe stx(bumped))
+    pool.rejected shouldBe empty
+  }
+
+  it should "take its predecessor's slot in a full frame capacity, though it ranks below every pooled tx (B-889)" taggedAs UnitTest in {
+    val (a, b) = (newKey(), newKey())
+    val state: State =
+      Map(Address(a) -> eoa(Rich), Address(b) -> eoa(Rich)) + (FrameTransaction.ExpiryVerifier -> expiryVerifier)
+    val pool = new Pool(state, frameSlots = 2)
+    val first = signed(a, chainId, Seq(selfVerify(), call()))
+    val other = signed(b, chainId, Seq(selfVerify(), call()), tip = 9 * Gwei)
+    pool.submit(first) shouldBe Right(())
+    pool.submit(other) shouldBe Right(())
+    // an expiry ranks it below both: it could not evict either for room
+    val replacement =
+      signed(a, chainId, Seq(expiry(headTs + 100), selfVerify(), call()), tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.fromPeer(replacement)
+    eventually(pool.pooled shouldBe stx(replacement, other))
+    pool.rejected shouldBe empty
+  }
+
   // --- the frame capacity --------------------------------------------------------------------------------------------
 
   "the frame capacity" should "evict the nearest expiry, then the lowest tip, for a transaction that outranks it" taggedAs UnitTest in {
@@ -467,7 +526,7 @@ class FramePoolPaymasterSpec
 
   // --- unpaid block-building attempts ---------------------------------------------------------------------------------
 
-  "a pooled frame tx a payload build finds unpaid" should "be evicted after MaxUnpaidBuildAttempts consecutive builds only" taggedAs UnitTest in {
+  "a pooled frame tx a payload build finds unpaid" should "be evicted after frame-unpaid-builds (3) consecutive builds only" taggedAs UnitTest in {
     val a = newKey()
     val pool = new Pool(paymasters() + (Address(a) -> eoa()))
     val tx = sponsored(a, Paymaster)
@@ -487,7 +546,7 @@ class FramePoolPaymasterSpec
     pool.rejected.get("FrameUnpaidBuilds") shouldBe Some(1L)
   }
 
-  it should "be evicted after MaxUnpaidBuildAttempts distinct parents" taggedAs UnitTest in {
+  it should "be evicted after frame-unpaid-builds (3) distinct parents" taggedAs UnitTest in {
     val (a, b) = (newKey(), newKey())
     val pool = new Pool(paymasters() + (Address(a) -> eoa()) + (Address(b) -> eoa()))
     val tx = sponsored(a, Paymaster)
@@ -501,9 +560,24 @@ class FramePoolPaymasterSpec
     pool.ref ! FrameBuildUnpaid(hash, parent(3))
     eventually(pool.pooled shouldBe empty)
     pool.rejected.get("FrameUnpaidBuilds") shouldBe Some(1L)
-    PendingTransactionsManager.MaxUnpaidBuildAttempts shouldBe 3
+    TxPoolConfig.DefaultFrameUnpaidBuilds shouldBe 3
     // its reservation went with it
     pool.submit(sponsored(b, Paymaster)) shouldBe Right(())
+  }
+
+  it should "be evicted at a configured frame-unpaid-builds, not at the default (B-878)" taggedAs UnitTest in {
+    val a = newKey()
+    val pool = new Pool(paymasters() + (Address(a) -> eoa()), unpaidBuilds = 5)
+    val tx = sponsored(a, Paymaster)
+    pool.submit(tx) shouldBe Right(())
+    val hash = SignedTransaction(tx).hash.value
+    def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
+    (1 to 4).foreach(i => pool.ref ! FrameBuildUnpaid(hash, parent(i)))
+    // past the default of 3, still pooled
+    pool.pooled shouldBe stx(tx)
+    pool.ref ! FrameBuildUnpaid(hash, parent(5))
+    eventually(pool.pooled shouldBe empty)
+    pool.rejected.get("FrameUnpaidBuilds") shouldBe Some(1L)
   }
 
   // --- a deploy frame -------------------------------------------------------------------------------------------------

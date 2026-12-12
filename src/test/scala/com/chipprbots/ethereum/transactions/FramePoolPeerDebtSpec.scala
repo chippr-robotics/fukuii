@@ -181,7 +181,8 @@ class FramePoolPeerDebtSpec
       frameSlots: Int = PendingTransactionsManager.FrameSlots,
       made: Made = new Made,
       supervised: Boolean = false,
-      revalidation: ExecutionContext = null
+      revalidation: ExecutionContext = null,
+      timeout: FiniteDuration = Timeouts.veryLongTimeout
   ):
     given BlockchainConfig = cfg
     val now = new AtomicLong(1_000_000_000L)
@@ -225,7 +226,7 @@ class FramePoolPeerDebtSpec
     private val poolConfig: TxPoolConfig = new TxPoolConfig:
       override val txPoolSize: Int = 1_000
       override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
-      override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
+      override val transactionTimeout: FiniteDuration = timeout
       override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val frameEvaluation: FrameEvaluationConfig = evaluation
     private val behavior = PendingTransactionsManager(
@@ -838,9 +839,10 @@ class FramePoolPeerDebtSpec
       ), // NonceTooHigh too: a frame tx's nonce is its account's (FrameSenderPending's case)
       selfRelay(last) // FrameCapacityUnderpriced: three slots taken, every pooled one at a higher tip
     )
-    // below the pool's pending nonce of their sender: dropped by the pending-nonce gate, uncounted and unremembered,
-    // as every peer tx is (a peer's same-nonce replacement, ReplaceUnderpriced's case, and a frame tx of a sender the
-    // legacy pool holds, AlreadyReserved's: both rules stay reachable only from local submission)
+    // below the pool's pending nonce of their sender: a same-nonce replacement of a pooled frame tx meets the pool's
+    // rules in the dry run (B-889), here ReplaceUnderpriced (max_fee doubled, the tip not raised); a frame tx at the
+    // nonce of a sender the legacy pool holds is dropped by the pending-nonce gate, uncounted and unremembered, as
+    // before (AlreadyReserved stays reachable only from local submission)
     val belowPending = Seq(selfRelay(replaced, maxFee = Gwei * 2_000_000), selfRelay(reserved))
     pool.broadcast("p1", refused ++ belowPending*)
     eventually(
@@ -848,7 +850,8 @@ class FramePoolPeerDebtSpec
         "NonceTooHigh" -> 2L,
         "InsufficientFunds" -> 1L,
         "FrameValidation" -> 1L,
-        "FrameCapacityUnderpriced" -> 1L
+        "FrameCapacityUnderpriced" -> 1L,
+        "ReplaceUnderpriced" -> 1L
       )
     )
     refusing.count.get shouldBe 0
@@ -912,10 +915,10 @@ class FramePoolPeerDebtSpec
     gated.size shouldBe 2
   }
 
-  it should "pool the first of two peers' valid frame txs of one sender at one nonce, and drop the second at its verdict, uncharged" taggedAs UnitTest in {
-    val (k, c) = (newKey(), newKey())
+  it should "pool the first of two peers' valid frame txs of one sender at one nonce; the second, when it starts, replaces it if it outbids it, else is refused unverified and uncharged (B-889)" taggedAs UnitTest in {
+    val (k, c, j) = (newKey(), newKey(), newKey())
     val gated = new Gated
-    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, chargeShows)
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded(), Address(j) -> funded()), gated, chargeShows)
     val first = selfRelay(k)
     val second =
       SignedTransaction(signed(k, chainId, Seq(selfVerify(), call()), maxFee = Gwei * 2_000_000, tip = 4 * Gwei))
@@ -924,14 +927,25 @@ class FramePoolPeerDebtSpec
     pool.broadcast("b", second)
     pool.size.size shouldBe 0
     gated.answerReal(0)
-    eventually(pool.pooled shouldBe Set(first))
-    // the second, below the sender's pending nonce when it would start, is not evaluated (beacon N5), uncounted
-    pool.size.size shouldBe 1
-    gated.size shouldBe 1
+    // the second, judged again when it starts (the pool moved: the first is pooled at its nonce), outbids it
+    eventually(gated.size shouldBe 2)
+    gated.job(1).replaces shouldBe Some(first.hash.value)
+    gated.answerReal(1)
+    eventually(pool.pooled shouldBe Set(second))
     pool.rejected shouldBe empty
+    // the same race with a second that does not outbid the first: refused when it starts, before its claims
+    val (third, fourth) = (selfRelay(j), selfRelay(j, maxFee = Gwei * 1_050_000))
+    pool.broadcast("a", third)
+    eventually(gated.size shouldBe 3)
+    pool.broadcast("b", fourth)
+    gated.answerReal(2)
+    eventually(pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L))
+    pool.pooled shouldBe Set(second, third)
+    gated.size shouldBe 3
+    pool.floodCounted shouldBe 0L
     // b was not charged: its next frame tx is verified
     pool.broadcast("b", selfRelay(c))
-    eventually(gated.size shouldBe 2)
+    eventually(gated.size shouldBe 4)
     pool.withheld shouldBe 0L
   }
 
@@ -2363,5 +2377,506 @@ class FramePoolPeerDebtSpec
     eventually(pool.pooled.size shouldBe 2)
     gated.size shouldBe 1
     pool.debt("p2") shouldBe 0L
+    // since B-889 a would-be replacement of the local tx, judged when it starts: it does not outbid it
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L)
+    pool.floodCounted shouldBe 0L
+  }
+
+  // --- B-889: a peer's same-nonce replacement of a pooled frame tx ----------------------------------------------------
+  //
+  // Owner's decision (2026-12-12): taken from peers as go-ethereum's framepool takes it (EIP-8141 @ 2a8d5a46
+  // "Replacement and Eviction"; framepool `checkReplacement`, `checkPayer`, `capacityVictims`, `commit`). The price
+  // bump (both max_fee and the tip cap by price-bump, 10%) is checked in the dry run, before any claim is verified.
+
+  /** `k`'s frame tx at nonce 0 with max_fee `maxFeeGwei` gwei and tip cap `tip` wei, `before` its prefix. */
+  private def priced(k: AsymmetricCipherKeyPair, maxFeeGwei: BigInt, tip: BigInt, before: Seq[Frame] = Nil) =
+    SignedTransaction(signed(k, chainId, before ++ Seq(selfVerify(), call()), maxFee = Gwei * maxFeeGwei, tip = tip))
+
+  /** The original: [[selfRelay]]'s fees, 1,000,000 gwei max_fee and a 2 gwei tip. */
+  private def original(k: AsymmetricCipherKeyPair, before: Seq[Frame] = Nil) = priced(k, 1_000_000, 2 * Gwei, before)
+
+  /** Both fees exactly price-bump (10%) above [[original]]'s. */
+  private def bumped(k: AsymmetricCipherKeyPair, before: Seq[Frame] = Nil) =
+    priced(k, 1_100_000, 2_200_000_000L, before)
+
+  /** Above [[original]] by the bump, below [[bumped]] plus the bump. */
+  private def between(k: AsymmetricCipherKeyPair) = priced(k, 1_150_000, 2_300_000_000L)
+
+  /** Above [[between]] and [[bumped]] by more than the bump. */
+  private def top(k: AsymmetricCipherKeyPair) = priced(k, 1_300_000, 2_600_000_000L)
+
+  /** The hashes of the next NewPooledTransactionHashes sent to any peer, past any other message. */
+  private def announced(pool: Pool): Seq[ByteString] =
+    var got = Seq.empty[ByteString]
+    val _ = pool.network.fishForMessage(5.seconds) {
+      case NetworkPeerManagerActor.SendMessageCmd(m, _) =>
+        m.underlyingMsg match
+          case ETHPackets.NewPooledTransactionHashes(_, _, hashes) =>
+            got = hashes
+            FishingOutcomes.complete
+          case _ => FishingOutcomes.continue
+      case _ => FishingOutcomes.continue
+    }
+    got
+
+  /** What the pool serves `peer` of `hashes`. */
+  private def served(pool: Pool, peer: Peer, hashes: ByteString*): Seq[SignedTransaction] =
+    pool.ref ! ServePooledTransactions(77, hashes, peer.id)
+    var got = Seq.empty[SignedTransaction]
+    val _ = pool.network.fishForMessage(5.seconds) {
+      case NetworkPeerManagerActor.SendMessageCmd(m, _) =>
+        m.underlyingMsg match
+          case ETHPackets.PooledTransactions(_, txs, _, _) =>
+            got = txs
+            FishingOutcomes.complete
+          case _ => FishingOutcomes.continue
+      case _ => FishingOutcomes.continue
+    }
+    got
+
+  "a peer's same-nonce replacement of a pooled frame tx" should "be queued with the replaced hash, take its place at its verdict, and be announced and served in its stead (B-889)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    val watcher = pool.connectPeer("watcher")
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    announced(pool) shouldBe Seq(first.hash.value)
+    val replacement = bumped(k)
+    pool.broadcast("p1", replacement)
+    eventually(gated.size shouldBe 1)
+    gated.job(0).replaces shouldBe Some(first.hash.value)
+    // while it is evaluated the original stays pooled, and served
+    pool.pooled shouldBe Set(first)
+    served(pool, watcher, first.hash.value) shouldBe Seq(first)
+    gated.answer(0, ok())
+    eventually(pool.pooled shouldBe Set(replacement))
+    pool.metrics.snapshot.replaced shouldBe 1L
     pool.rejected shouldBe empty
+    pool.debt("p1") shouldBe 0L
+    // announced like any newly pooled frame tx; the replaced one is not served, nor announced again
+    announced(pool) shouldBe Seq(replacement.hash.value)
+    served(pool, watcher, first.hash.value, replacement.hash.value) shouldBe Seq(replacement)
+    pool.connectPeer("late")
+    announced(pool) shouldBe Seq(replacement.hash.value)
+  }
+
+  it should "be refused in the dry run, before any job, uncharged, counted and remembered, when either fee is a wei short of the bump (B-889)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    pool.connectPeer("p1") // flood control counts a connected peer's refusals
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    val tipShort = priced(k, 1_100_000, 2_200_000_000L - 1)
+    val feeShort = SignedTransaction(
+      signed(k, chainId, Seq(selfVerify(), call()), maxFee = Gwei * 1_100_000 - 1, tip = 2_200_000_000L)
+    )
+    pool.broadcast("p1", tipShort, feeShort)
+    eventually(pool.rejected shouldBe Map("ReplaceUnderpriced" -> 2L))
+    gated.size shouldBe 0
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 2L
+    pool.pooled shouldBe Set(first)
+    // remembered: another peer's copy is not judged again
+    pool.broadcast("p2", tipShort)
+    pool.bookkeeping
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 2L)
+    // exactly the bump: queued
+    pool.broadcast("p1", bumped(k))
+    eventually(gated.size shouldBe 1)
+  }
+
+  it should "leave the original and all it holds in place when its claims do not hold, and charge the peer (B-889)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    pool.broadcast("p1", bumped(k))
+    eventually(gated.size shouldBe 1)
+    gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.millis.toNanos))
+    eventually(pool.rejected shouldBe Map("FrameClaim" -> 1L))
+    pool.pooled shouldBe Set(first)
+    pool.debt("p1") shouldBe 40 * ms
+    pool.metrics.snapshot.replaced shouldBe 0L
+    // its sender's slot, nonce gate and reservation are the original's still: a sound replacement takes it
+    pool.broadcast("p2", top(k))
+    eventually(gated.size shouldBe 2)
+    gated.job(1).replaces shouldBe Some(first.hash.value)
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(top(k)))
+    pool.debt("p2") shouldBe 0L
+  }
+
+  it should "be judged at its verdict against what is pooled at its nonce then: refused and charged charge-moved-pool when a local tx outbid its target meanwhile, pooled when it outbids that one (B-889)" taggedAs UnitTest in {
+    val (k, j) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(
+      Map(Address(k) -> funded(), Address(j) -> funded()),
+      gated,
+      noNodeShare.copy(parallelism = 2)
+    )
+    pool.submit(original(k), funded()) shouldBe Right(())
+    pool.submit(original(j), funded()) shouldBe Right(())
+    pool.broadcast("p1", bumped(k))
+    pool.broadcast("p2", top(j))
+    eventually(gated.size shouldBe 2)
+    // while they run, local submissions replace both targets
+    pool.submit(top(k), funded()) shouldBe Right(())
+    pool.submit(between(j), funded()) shouldBe Right(())
+    gated.answer(0, ok())
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(top(k), top(j)))
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L)
+    pool.debt("p1") shouldBe 40 * ms
+    pool.debt("p2") shouldBe 0L
+  }
+
+  it should "be read again when it starts if its target moved while it waited: refused unverified and uncharged if it no longer outbids, re-stamped with the new target if it does (B-889)" taggedAs UnitTest in {
+    val (k, j, c) = (newKey(), newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded(), Address(j) -> funded(), Address(c) -> funded()), gated, noNodeShare)
+    pool.submit(original(k), funded()) shouldBe Right(())
+    pool.submit(original(j), funded()) shouldBe Right(())
+    // a blocker holds the one slot (parallelism 1); both replacements wait behind it
+    pool.broadcast("p1", selfRelay(c))
+    eventually(gated.size shouldBe 1)
+    pool.broadcast("p2", bumped(k), top(j))
+    pool.bookkeeping
+    pool.submit(top(k), funded()) shouldBe Right(())
+    pool.submit(between(j), funded()) shouldBe Right(())
+    gated.answer(0, ok())
+    // j's still outbids what is pooled at its nonce: started against the new target (the two are dispatched in either
+    // order: the message is a set)
+    eventually(gated.size shouldBe 2)
+    gated.job(1).hash shouldBe top(j).hash.value
+    gated.job(1).replaces shouldBe Some(between(j).hash.value)
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(selfRelay(c), top(k), top(j)))
+    // k's no longer does: refused before its claims, remembered, uncharged and uncounted
+    eventually(pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L))
+    gated.size shouldBe 2
+    pool.debt("p2") shouldBe 0L
+    pool.floodCounted shouldBe 0L
+  }
+
+  it should "be refused, uncharged, at the next head when its target was mined while it ran (B-889)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.submit(original(k), funded()) shouldBe Right(())
+    pool.broadcast("p1", bumped(k))
+    eventually(gated.size shouldBe 1)
+    pool.moveTo(accounts.updated(Address(k), funded(nonce = 1)), headTs + 12)
+    eventually(pool.pooled shouldBe empty)
+    gated.answer(0, ok())
+    // the head moved: the dry run at the new head refuses it (its nonce spent), not a second attempt
+    eventually(pool.rejected shouldBe Map("NonceTooLow" -> 2L))
+    gated.size shouldBe 1
+    pool.pooled shouldBe empty
+    pool.debt("p1") shouldBe 0L
+  }
+
+  it should "be judged as a new tx at the next head when its target left the pool unmined while it ran (B-889)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = withVerifier(k)
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.submit(original(k, before = Seq(expiry(headTs + 20))), funded()) shouldBe Right(())
+    val replacement = bumped(k)
+    pool.broadcast("p1", replacement)
+    eventually(gated.size shouldBe 1)
+    gated.job(0).replaces shouldBe defined
+    // the original expires at the next head; the sender's nonce is unspent
+    pool.moveTo(accounts, headTs + 24)
+    eventually(pool.pooled shouldBe empty)
+    gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    gated.job(1).attempt shouldBe 2
+    gated.job(1).replaces shouldBe None
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(replacement))
+    pool.debt("p1") shouldBe 0L
+  }
+
+  it should "queue one replacement of a sender per peer; two peers' race goes to the first verdict, and the loser that does not outbid it is charged charge-moved-pool (B-889)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare.copy(parallelism = 2))
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    pool.broadcast("p1", bumped(k))
+    eventually(gated.size shouldBe 1)
+    // the same peer's second replacement of the sender: not queued, not refused, not charged
+    pool.broadcast("p1", top(k))
+    eventually(pool.senderQueued shouldBe 1L)
+    gated.size shouldBe 1
+    // another peer's is queued, against the same target
+    pool.broadcast("p2", between(k))
+    eventually(gated.size shouldBe 2)
+    gated.job(1).replaces shouldBe Some(first.hash.value)
+    gated.answer(0, ok())
+    eventually(pool.pooled shouldBe Set(bumped(k)))
+    gated.answer(1, ok())
+    eventually(pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L))
+    pool.pooled shouldBe Set(bumped(k))
+    pool.debt("p1") shouldBe 0L
+    pool.debt("p2") shouldBe 40 * ms
+  }
+
+  it should "move the unmined-expiry charge to the peer that delivered the replacement (B-889)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = withVerifier(k)
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.broadcast("p1", original(k, before = Seq(expiry(headTs + 20))))
+    eventually(gated.size shouldBe 1)
+    gated.answer(0, ok(50.millis))
+    eventually(pool.pooled shouldBe Set(original(k, before = Seq(expiry(headTs + 20)))))
+    val replacement = bumped(k, before = Seq(expiry(headTs + 20)))
+    pool.broadcast("p2", replacement)
+    eventually(gated.size shouldBe 2)
+    gated.answer(1, ok(60.millis))
+    eventually(pool.pooled shouldBe Set(replacement))
+    pool.moveTo(accounts, headTs + 24)
+    eventually(pool.pooled shouldBe empty)
+    eventually(pool.metrics.snapshot.frameExpiryCharged shouldBe 1L)
+    pool.debt("p2") shouldBe 60 * ms
+    pool.debt("p1") shouldBe 0L
+  }
+
+  it should "be parked like any delivery while the pool is not reconciled, and judged as a replacement once it is (B-889)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val manual = new Manual
+    val pool = new Pool(accounts, gated, noNodeShare, revalidation = manual.ec)
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    pool.broadcast("p1", bumped(k))
+    eventually(pool.metrics.snapshot.frameParked shouldBe 1L)
+    gated.size shouldBe 0
+    pool.floodCounted shouldBe 0L
+    manual.runAll()
+    eventually(gated.size shouldBe 1)
+    gated.job(0).replaces shouldBe Some(first.hash.value)
+    gated.answer(0, ok())
+    eventually(pool.pooled shouldBe Set(bumped(k)))
+  }
+
+  "a peer's tx at the nonce of a pooled tx of another kind" should "be as before B-889: a frame tx over a legacy one dropped by the gate, uncounted; a legacy or 1559 tx over a frame tx refused AlreadyReserved; a legacy tx over a legacy one replaced (B-875)" taggedAs UnitTest in {
+    val (f, l) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(f) -> funded(), Address(l) -> funded()), gated, noNodeShare)
+    def legacyOf(k: AsymmetricCipherKeyPair, price: BigInt) = SignedTransaction.sign(
+      LegacyTransaction(0, GasPrice(price), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      k,
+      Some(chainId)
+    )
+    val frame = original(f)
+    pool.submit(frame, funded()) shouldBe Right(())
+    val held = legacyOf(l, 10 * Gwei)
+    pool.submit(held, funded()) shouldBe Right(())
+    // a frame tx at the legacy tx's nonce, outbidding it many times: dropped by the gate, uncounted, unremembered
+    pool.broadcast("p1", top(l))
+    pool.bookkeeping
+    gated.size shouldBe 0
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+    // a legacy and a 1559 tx at the frame tx's nonce: refused, the sender is the frame pool's
+    val dynamic = SignedTransaction.sign(
+      TransactionWithDynamicFee(
+        chainId,
+        0,
+        20 * Gwei,
+        40 * Gwei,
+        GasAmount(21_000),
+        Some(Address(0x42)),
+        1,
+        ByteString.empty,
+        Nil
+      ),
+      f,
+      Some(chainId)
+    )
+    pool.broadcast("p1", legacyOf(f, 40 * Gwei), dynamic)
+    eventually(pool.rejected shouldBe Map("AlreadyReserved" -> 2L))
+    // a legacy tx raising the pooled legacy tx's price by 10%: replaces it, as since B-875
+    val legacyBump = legacyOf(l, 11 * Gwei)
+    pool.broadcast("p1", legacyBump)
+    eventually(pool.pooled shouldBe Set(frame, legacyBump))
+    gated.size shouldBe 0
+  }
+
+  // --- B-889 review W1: the pending-nonce mark outlives a frame transaction that aged out ------------------------------
+
+  /** `tx` from peer `peer`, verified and pooled as a peer's frame transaction (ages out after the pool's timeout). */
+  private def pooledFromPeer(pool: Pool, gated: Gated, peer: String, tx: SignedTransaction): Unit =
+    val before = gated.size
+    pool.broadcast(peer, tx)
+    eventually(gated.size shouldBe before + 1)
+    gated.answer(before, ok())
+    eventually(pool.pooled should contain(tx))
+
+  private val ageing = 1.minute
+
+  "a peer's frame replacement" should "be judged as new and pooled, uncounted, when its target aged out while it was evaluated (B-889 review W1)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare, timeout = ageing)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    pooledFromPeer(pool, gated, "p1", original(k))
+    pool.broadcast("p2", bumped(k))
+    eventually(gated.size shouldBe 2)
+    gated.job(1).replaces shouldBe Some(original(k).hash.value)
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe empty
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(bumped(k)))
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+    pool.debt("p2") shouldBe 0L
+  }
+
+  it should "be judged as new when its target aged out while it waited in the queue (B-889 review W1)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, noNodeShare, timeout = ageing)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    pooledFromPeer(pool, gated, "p1", original(k))
+    // a blocker holds the one slot; the replacement waits behind it
+    pool.broadcast("p1", selfRelay(c))
+    eventually(gated.size shouldBe 2)
+    pool.broadcast("p2", bumped(k))
+    pool.bookkeeping
+    gated.size shouldBe 2
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe empty
+    gated.answer(1, ok())
+    // started, as a new transaction, not discarded as superseded
+    eventually(gated.size shouldBe 3)
+    gated.job(2).hash shouldBe bumped(k).hash.value
+    gated.job(2).replaces shouldBe None
+    gated.answer(2, ok())
+    eventually(pool.pooled shouldBe Set(selfRelay(c), bumped(k)))
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+  }
+
+  "a peer's frame tx for a sender whose earlier frame tx aged out" should "be taken at the nonce it left (B-889 review W1)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare, timeout = ageing)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    pooledFromPeer(pool, gated, "p1", original(k))
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe empty
+    // not a replacement (nothing is pooled at its nonce), and the sender's stale mark does not drop it
+    pooledFromPeer(pool, gated, "p2", selfRelay(k))
+    gated.job(1).replaces shouldBe None
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+  }
+
+  it should "still be dropped by the gate below a pooled non-frame tx of its sender, and refused NonceTooLow at a nonce the chain used (B-889 review W1)" taggedAs UnitTest in {
+    val (l, k) = (newKey(), newKey())
+    val gated = new Gated
+    val accounts = Map(Address(l) -> funded(nonce = 1), Address(k) -> funded())
+    val pool = new Pool(accounts, gated, noNodeShare, timeout = ageing)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    // l: a legacy tx pooled at nonce 1 (the account's), the mark 2; a frame tx at the used nonce 0 is dropped by
+    // the gate as before: the sender has something pooled
+    val held = SignedTransaction.sign(
+      LegacyTransaction(1, GasPrice(10 * Gwei), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      l,
+      Some(chainId)
+    )
+    pool.submit(held, funded(nonce = 1)) shouldBe Right(())
+    pool.broadcast("p1", top(l))
+    pool.bookkeeping
+    gated.size shouldBe 0
+    pool.rejected shouldBe empty
+    // k: its frame tx at nonce 0 aged out and a block spent nonce 0 without the pool seeing it, so the mark stays;
+    // a frame tx at nonce 0 now passes the gate and the head's state refuses it, as for a sender with no mark
+    pooledFromPeer(pool, gated, "p1", original(k))
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe Set(held)
+    pool.moveTo(accounts.updated(Address(k), funded(nonce = 1)), headTs + 12)
+    pool.bookkeeping
+    pool.broadcast("p2", top(k))
+    eventually(pool.rejected shouldBe Map("NonceTooLow" -> 1L))
+    gated.size shouldBe 1
+  }
+
+  "a peer's frame tx at a pooled frame tx's nonce with equal fees and another hash" should "be refused ReplaceUnderpriced in the dry run, unverified and uncharged (B-889 review)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    val equal = SignedTransaction(signed(k, chainId, Seq(selfVerify(), call(Address(0x43))), tip = 2 * Gwei))
+    equal.hash should not be first.hash
+    equal.tx.asInstanceOf[FrameTransaction].maxFee shouldBe first.tx.asInstanceOf[FrameTransaction].maxFee
+    pool.broadcast("p1", equal)
+    eventually(pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L))
+    gated.size shouldBe 0
+    pool.pooled shouldBe Set(first)
+    pool.debt("p1") shouldBe 0L
+  }
+
+  "a peer's replacement of a local frame tx" should "be pooled as a peer's tx, said at INFO, and age out where the local one would not (B-889 review)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare, timeout = ageing)
+    val first = original(k)
+    pool.submit(first, funded()) shouldBe Right(())
+    // the local one does not age out
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe Set(first)
+    pool.broadcast("p1", bumped(k))
+    eventually(gated.size shouldBe 1)
+    // logback-test.xml keeps the root at ERROR: admit INFO for the pool's loggers for this test only
+    val poolLogger = org.slf4j.LoggerFactory
+      .getLogger("com.chipprbots.ethereum.transactions")
+      .asInstanceOf[ch.qos.logback.classic.Logger]
+    val previousLevel = poolLogger.getLevel
+    poolLogger.setLevel(ch.qos.logback.classic.Level.INFO)
+    try
+      org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+        .info(s"Peer transaction ${bumped(k).hash.toHex} replaces local transaction ${first.hash.toHex}")
+        .expect {
+          gated.answer(0, ok())
+          eventually(pool.pooled shouldBe Set(bumped(k)))
+        }
+    finally poolLogger.setLevel(previousLevel)
+    pool.advance(ageing + 1.second)
+    pool.pooled shouldBe empty
+  }
+
+  // --- B-878: the unpaid-build bound -----------------------------------------------------------------------------------
+
+  "a peer's frame tx that payload builds find unpaid" should "be evicted at frame-unpaid-builds distinct parents, the peer that delivered it uncharged and its flood count unmoved (B-878)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    pool.connectPeer("p1")
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    gated.answer(0, ok(50.millis))
+    eventually(pool.pooled shouldBe Set(tx))
+    def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(tx.hash.value, parent(i)))
+    eventually(pool.pooled shouldBe empty)
+    pool.rejected shouldBe Map("FrameUnpaidBuilds" -> 1L)
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L
   }

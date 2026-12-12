@@ -96,9 +96,13 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     fetches an announced type-6 hash only where type 6 is active at the head; no frame refusal drops the peer, each is
     counted by rule; a refused or evicted frame hash (`RefusedHashes`, 5 min, 32768) is not fetched again and, being
     unpooled, is not announced or served; a blob-carrying frame tx is refused (P8) and is never announced or served.
-    `FramePoolDirectEvaluationSpec`, `TxGossipTrackingSpec`. Left: the per-peer validation debt (built as B-871,
-    below), a peer's same-nonce replacement (the pool's pending-nonce gate drops it before evaluation, as for every
-    type), and the live relay with geth (no genesis or bootnodes yet)
+    `FramePoolDirectEvaluationSpec`, `TxGossipTrackingSpec`. The per-peer validation debt is built as B-871 (below).
+    A peer's same-nonce replacement of a pooled frame tx is built as B-889 (2026-12-12, under review; owner's decision
+    of 2026-12-12 to accept it): the pending-nonce gate lets a frame tx through only over a pooled frame tx at its
+    sender and nonce (ETH only), the price bump is checked in the dry run before its job, the job carries the hash it
+    replaces (read again at dispatch if the pool moved), and the swap is one step at its verdict; the replaced tx is
+    neither served nor re-propagated (`FramePoolPeerDebtSpec`, `FramePoolPaymasterSpec`, `FramePoolSignerSpec`). Left:
+    the live relay with geth (no genesis or bootnodes yet), which also exercises a replacement between clients
   - [ ] B-871 Peer frame txs evaluated off the pool actor, with per-peer validation debt (from B-865's measurement).
     Built (2026-12-12), revised after herald's and beacon's reviews (D1-D6, F1-F5): a peer's frame tx (a `PooledTransactions` reply or
     a `Transactions` broadcast, at most 256 of one message) meets, on the actor and uncharged, everything that
