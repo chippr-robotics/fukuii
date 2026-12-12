@@ -1372,14 +1372,17 @@ object PendingTransactionsManager:
       * where their proof claims would be verified (B-871). In go-ethereum's order, cheapest first, on this actor and
       * uncharged, everything that verifies no signature:
       *
-      *   1. at most `frameConfig.maxQueuedPerPeer` of the message's frame transactions are taken; the rest are dropped
-      *      unprocessed (counted, not remembered, left undelivered);
-      *   1. a hash already pooled, refused a moment ago, or queued is skipped;
+      *   1. a hash already pooled, refused a moment ago, or queued is skipped (O(1) each, before the cap, so that a
+      *      message opening with known hashes does not push its new ones past it);
+      *   1. at most `frameConfig.maxQueuedPerPeer` of the rest are taken; the others are dropped unprocessed (counted,
+      *      not remembered, left undelivered);
       *   1. a peer above its debt ceiling, or any peer while the node is ([[FrameDebt.withholds]]): withheld;
-      *   1. a sender with a transaction already queued or under verification: not queued, so that k transactions of one
-      *      sender cannot buy k verifications for the one pool slot it may hold. A replacement that arrives while the
-      *      original waits is dropped this way, not remembered, so a later announcement brings it back if the original
-      *      is refused. Once the original is pooled, a peer's same-nonce replacement never gets this far: the
+      *   1. a sender with a transaction of this peer's (debtor's) already queued or under verification: not queued, so
+      *      that one peer cannot buy k verifications for the one pool slot a sender may hold. Scoped to the debtor, so
+      *      that a peer queueing a transaction that names someone else's sender cannot turn away that sender's real
+      *      transaction from other peers ([[FrameEvaluationQueue]]). A replacement this peer sends while its original
+      *      waits is dropped this way, not remembered, so a later announcement brings it back if the original is
+      *      refused. Once the original is pooled, a peer's same-nonce replacement never gets this far: the
       *      pending-nonce gate of [[validateAgainstState]] drops it, uncounted, as it did before B-871, so only a local
       *      submission replaces a pooled frame transaction;
       *   1. [[validateAgainstState]] with the claims left for later: the pending-nonce gate, tip, type gate, static
@@ -1401,9 +1404,13 @@ object PendingTransactionsManager:
     def takeFramesFromPeer(frames: Seq[SignedTransactionWithSender], peerId: PeerId): Set[ByteString] =
       if frames.isEmpty then Set.empty
       else
-        val (taken, unprocessed) = frames.splitAt(frameConfig.maxQueuedPerPeer)
         val debtor = debtorOf(peerId)
         val pool = pendingTransactions.asMap()
+        val unknown = frames.filterNot { stx =>
+          val hash = stx.tx.hash.value
+          pool.containsKey(hash) || refusedFrames.contains(hash) || frameQueue.holds(hash)
+        }
+        val (fresh, unprocessed) = unknown.splitAt(frameConfig.maxQueuedPerPeer)
         val undelivered = Set.newBuilder[ByteString]
         undelivered ++= unprocessed.map(_.tx.hash.value)
         metrics.framesUnprocessed(unprocessed.size)
@@ -1415,18 +1422,15 @@ object PendingTransactionsManager:
             frameConfig.maxQueuedPerPeer
           )
         def sender(stx: SignedTransactionWithSender): Address = stx.tx.tx.asInstanceOf[FrameTransaction].sender
-        val fresh = taken.filterNot { stx =>
-          val hash = stx.tx.hash.value
-          pool.containsKey(hash) || refusedFrames.contains(hash) || frameQueue.holds(hash)
-        }
         var withheld = 0
         var full = 0
+        var senderQueued = 0
         if frameDebt.withholds(debtor) then
           withheld = fresh.size
           undelivered ++= fresh.map(_.tx.hash.value)
         else
-          val (busy, candidates) = fresh.partition(stx => frameQueue.holdsSender(sender(stx)))
-          full += busy.size
+          val (busy, candidates) = fresh.partition(stx => frameQueue.holdsSender(debtor, sender(stx)))
+          senderQueued += busy.size
           undelivered ++= busy.map(_.tx.hash.value)
           if candidates.nonEmpty then
             val checked = validateAgainstState(
@@ -1454,13 +1458,16 @@ object PendingTransactionsManager:
                       ProposerTxSelection.blockItemSize(stx.tx),
                       r
                     )
-                    if frameQueue.offer(job).isLeft then
-                      full += 1
-                      undelivered += stx.tx.hash.value
+                    frameQueue.offer(job) match
+                      case Right(_) => ()
+                      case Left(why) =>
+                        if why == frameQueue.Refusal.SenderQueued then senderQueued += 1 else full += 1
+                        undelivered += stx.tx.hash.value
                   }
             }
         metrics.framesWithheld(withheld)
         metrics.framesQueueFull(full)
+        metrics.framesSenderQueued(senderQueued)
         if withheld > 0 then
           context.log.debug(
             "Withholding {} frame transaction(s) from peer {}: validation debt {} ms, the node's {} ms, ceiling {}",
@@ -1472,12 +1479,18 @@ object PendingTransactionsManager:
           )
         if full > 0 then
           context.log.debug(
-            "Not queueing {} frame transaction(s) from peer {}: sender already queued, or {} queued ({} bytes), {} running",
+            "Not queueing {} frame transaction(s) from peer {}: the queue or its share full, {} queued ({} bytes), {} running",
             full,
             peerId,
             frameQueue.queued,
             frameQueue.bytes,
             frameQueue.inFlight
+          )
+        if senderQueued > 0 then
+          context.log.debug(
+            "Not queueing {} frame transaction(s) from peer {}: it has one of their sender's queued already",
+            senderQueued,
+            peerId
           )
         dispatchFrameEvaluations()
         undelivered.result()
@@ -1513,7 +1526,9 @@ object PendingTransactionsManager:
       *     .ClaimRules]]), or to one where type 0x06 is not active: the verdict is stale and is dropped, not
       *     remembered, so the transaction can be fetched again;
       *   - the evaluator could not run it (`Failure`: the node's fault, not the peer's): said at ERROR, dropped, not
-      *     remembered;
+      *     charged, and not remembered, except for a `StackOverflowError`, the one fatal error crafted bytes could
+      *     plausibly cause every time: its hash is remembered as refused, uncharged, so the same bytes are not verified
+      *     again;
       *   - a claim that does not hold, or a verifier that threw on the transaction's bytes: refused, remembered, and
       *     CHARGED, `frameConfig.charge` of the verification's measured time, to the peer, and its share to the node.
       *     This is the only charge;
@@ -1547,6 +1562,9 @@ object PendingTransactionsManager:
               job.peer,
               cause.toString
             )
+            cause match
+              case _: StackOverflowError => refusedFrames.add(hash) // replayable for free otherwise; not charged
+              case _                     => ()
           case Success(verdict) =>
             verdict.crash.foreach { e =>
               context.log.warn(

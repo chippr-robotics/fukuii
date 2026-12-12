@@ -29,8 +29,8 @@ import com.chipprbots.ethereum.network.PeerId
   *      evaluation of its prefix at the head (the default code's approval reads which claims the proof frames ASSERT,
   *      not whether they hold, so a prefix without its sender's claim is refused here); the B-858 refusal of a prefix
   *      that runs code; and the pool's own rules as a dry run (replacement, one pending per sender, the payer's
-  *      exposure, the paymaster cap, the frame capacity). At most `maxQueuedPerPeer` frame transactions of one message
-  *      are taken; a sender with a transaction already queued gets no second one queued;
+  *      exposure, the paymaster cap, the frame capacity). At most `maxQueuedPerPeer` new frame transactions of one
+  *      message are taken; a peer with a transaction of a sender already queued gets no second one of it queued;
   *   1. queued ([[FrameEvaluationQueue]]), bounded by count, bytes and a per-peer share;
   *   1. the claims are verified on a small executor of the pool's own ([[FrameClaimEvaluator]]); the verdict comes back
   *      to the actor as a message;
@@ -100,6 +100,8 @@ object FrameClaimEvaluator:
     *     `Promise.Transformation.handleFailure` completes the promise only for `NonFatal` and `InterruptedException`,
     *     and rethrows anything else with the promise left incomplete (scala-library 3.9.0, read in its bytecode,
     *     2026-12-12).
+    *   - a ticker that throws, or a throwable while the crash verdict is built, fails the future (non-fatal) or fails
+    *     it and is rethrown (fatal); whatever way the task exits, the promise is completed;
     *   - an executor that refuses the task (shut down) fails the future.
     *
     * Nothing is logged here: the pool logs on its own thread.
@@ -114,20 +116,27 @@ object FrameClaimEvaluator:
       def evaluate(job: FrameEvaluation.Job): Future[FrameEvaluation.Verdict] =
         val promise = Promise[FrameEvaluation.Verdict]()
         val task: Runnable = () =>
-          val start = nanoTime()
-          try promise.success(FrameEvaluation.Verdict(verify(job), nanoTime() - start))
-          catch
-            case scala.util.control.NonFatal(e) =>
-              promise.trySuccess(
-                FrameEvaluation.Verdict(
-                  Some(TxAdmission.Rejection.FramePrefixInvalid("the proof claims could not be verified")),
-                  nanoTime() - start,
-                  Some(e.toString)
+          try
+            val start = nanoTime()
+            try promise.success(FrameEvaluation.Verdict(verify(job), nanoTime() - start))
+            catch
+              case scala.util.control.NonFatal(e) =>
+                promise.trySuccess(
+                  FrameEvaluation.Verdict(
+                    Some(TxAdmission.Rejection.FramePrefixInvalid("the proof claims could not be verified")),
+                    nanoTime() - start,
+                    Some(e.toString)
+                  )
                 )
-              )
+          catch
+            // the ticker threw, or building the crash verdict did: no verdict, the evaluator's fault
+            case scala.util.control.NonFatal(e) => promise.tryFailure(e)
             case t: Throwable =>
               promise.tryFailure(t)
               throw t
+          finally
+            if !promise.isCompleted then
+              promise.tryFailure(new IllegalStateException("frame evaluator exited without a verdict"))
         try ec.execute(task)
         catch case scala.util.control.NonFatal(e) => promise.tryFailure(e)
         promise.future
@@ -286,9 +295,13 @@ final class FrameDebt(config: FrameEvaluationConfig, clock: () => Long):
   private def saturatingAdd(a: Long, b: Long): Long = if a > Long.MaxValue - b then Long.MaxValue else a + b
 
 /** The peers' frame transactions waiting for claim verification, and those under it. Bounded by count, bytes and a
-  * per-debtor share, and one per sender (waiting or running): k transactions of one sender cannot buy k verifications
-  * for the one pool slot it may hold. Taken one debtor at a time, round robin, so that one peer's full reply does not
-  * stand ahead of every other peer's transactions. Not thread-safe: the pool actor owns it.
+  * per-debtor share, and one job per sender per debtor (waiting or running): one peer cannot buy k verifications for
+  * the one pool slot a sender may hold. The rule is the debtor's, not the sender's: were it global, a peer could queue
+  * a transaction naming someone else's sender with claims that fail, and turn away that sender's real transaction from
+  * every other peer while it waited (beacon's review). n peers can still buy n verifications for one sender's slot,
+  * bounded by the number of peers and each one's share, and each failed one is charged to its peer. Taken one debtor at
+  * a time, round robin, so that one peer's full reply does not stand ahead of every other peer's transactions. Not
+  * thread-safe: the pool actor owns it.
   */
 final class FrameEvaluationQueue(config: FrameEvaluationConfig):
   import FrameEvaluation.Job
@@ -301,15 +314,16 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
   private val queuedHashes = mutable.HashSet.empty[ByteString]
   private val running = mutable.HashMap.empty[ByteString, Job]
   private val perDebtor = mutable.HashMap.empty[String, Int]
-  private val senders = mutable.HashSet.empty[Address]
+  // (debtor, sender): one job a sender per debtor, waiting or running
+  private val senders = mutable.HashSet.empty[(String, Address)]
   private var queuedBytes: Long = 0L
   private var queuedCount: Int = 0
 
   /** Whether `hash` is waiting or under verification. */
   def holds(hash: ByteString): Boolean = queuedHashes.contains(hash) || running.contains(hash)
 
-  /** Whether a transaction of `sender` is waiting or under verification. */
-  def holdsSender(sender: Address): Boolean = senders.contains(sender)
+  /** Whether a transaction of `sender` from `debtor` is waiting or under verification. */
+  def holdsSender(debtor: String, sender: Address): Boolean = senders.contains(debtor -> sender)
 
   def queued: Int = queuedCount
   def bytes: Long = queuedBytes
@@ -320,13 +334,13 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
 
   /** Queue `job`, or say why not. The caller has checked that its hash is not already held. */
   def offer(job: Job): Either[Refusal, Unit] =
-    if senders.contains(job.sender) then Left(Refusal.SenderQueued)
+    if senders.contains(job.debtor -> job.sender) then Left(Refusal.SenderQueued)
     else if heldFor(job.debtor) >= config.maxQueuedPerPeer then Left(Refusal.PeerShareFull)
     else if queuedCount >= config.maxQueued || queuedBytes + job.bytes > config.maxQueuedBytes then Left(Refusal.Full)
     else
       waiting.getOrElseUpdate(job.debtor, mutable.Queue.empty).enqueue(job)
       queuedHashes += job.hash
-      senders += job.sender
+      senders += (job.debtor -> job.sender)
       perDebtor.update(job.debtor, heldFor(job.debtor) + 1)
       queuedBytes += job.bytes
       queuedCount += 1
@@ -388,7 +402,7 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
     dropped
 
   private def release(job: Job): Unit =
-    senders -= job.sender
+    senders -= (job.debtor -> job.sender)
     perDebtor.get(job.debtor) match
       case Some(n) if n > 1 => perDebtor.update(job.debtor, n - 1)
       case _                => perDebtor.remove(job.debtor)

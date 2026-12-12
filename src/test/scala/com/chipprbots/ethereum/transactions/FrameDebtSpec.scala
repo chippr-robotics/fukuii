@@ -215,20 +215,31 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     q.holds(ByteString(1)) shouldBe false
   }
 
-  it should "queue one job per sender, and take a second once the first is released" taggedAs UnitTest in {
+  it should "queue one job per sender per debtor, and take a second once the first is released" taggedAs UnitTest in {
     val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default)
     val first = job("a", 1, sender = Some(7))
     q.offer(first) shouldBe Right(())
-    q.holdsSender(first.sender) shouldBe true
-    // the same sender from another peer, at another nonce: not queued, and not counted against b's share
-    q.offer(job("b", 2, sender = Some(7))) shouldBe Left(q.Refusal.SenderQueued)
-    q.heldFor("b") shouldBe 0
+    q.holdsSender("a", first.sender) shouldBe true
+    q.holdsSender("b", first.sender) shouldBe false
+    // the same debtor, the same sender, at another nonce: not queued, and not counted against a's share
+    q.offer(job("a", 2, sender = Some(7))) shouldBe Left(q.Refusal.SenderQueued)
+    q.heldFor("a") shouldBe 1
+    // another debtor's transaction of that sender is queued: a's job cannot turn it away
+    val other = job("b", 3, sender = Some(7))
+    q.offer(other) shouldBe Right(())
     val running = q.next().get
     q.start(running)
-    q.offer(job("b", 3, sender = Some(7))) shouldBe Left(q.Refusal.SenderQueued) // running counts too
+    running shouldBe first
+    q.offer(job("a", 4, sender = Some(7))) shouldBe Left(q.Refusal.SenderQueued) // running counts too
     q.finish(running)
-    q.holdsSender(first.sender) shouldBe false
-    q.offer(job("b", 4, sender = Some(7))) shouldBe Right(())
+    q.holdsSender("a", first.sender) shouldBe false
+    q.holdsSender("b", first.sender) shouldBe true
+    q.offer(job("a", 5, sender = Some(7))) shouldBe Right(())
+    // removePeer and clearWaiting release the pair as well
+    q.removePeer(PeerId("b")) shouldBe 1
+    q.holdsSender("b", first.sender) shouldBe false
+    q.clearWaiting() shouldBe 1
+    q.holdsSender("a", first.sender) shouldBe false
   }
 
   it should "forget a disconnected connection's waiting jobs, by connection, and keep its running ones" taggedAs UnitTest in {
@@ -246,7 +257,7 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     (q.queued, q.heldFor("n"), q.bytes, q.inFlight) shouldBe (3, 3, 300L, 1)
     n1.drop(1).foreach { j =>
       q.holds(j.hash) shouldBe false
-      q.holdsSender(j.sender) shouldBe false
+      q.holdsSender(j.debtor, j.sender) shouldBe false
     }
     q.holds(running.hash) shouldBe true
     q.removePeer(PeerId("conn-9")) shouldBe 0
@@ -255,4 +266,58 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     // the rest still come out, round robin
     Iterator.continually(q.next()).takeWhile(_.isDefined).flatten.toVector.foreach(q.discard)
     (q.queued, q.heldFor("n"), q.heldFor("o"), q.bytes) shouldBe (0, 0, 0, 0L)
+  }
+
+  // --- the evaluator: the promise is completed on every exit ------------------------------------------------------
+
+  /** Runs a task on the calling thread and keeps what it throws, as a pool thread's handler would see it. */
+  final private class Inline extends scala.concurrent.ExecutionContext:
+    var thrown: Option[Throwable] = None
+    def execute(r: Runnable): Unit =
+      try r.run()
+      catch case t: Throwable => thrown = Some(t)
+    def reportFailure(t: Throwable): Unit = thrown = Some(t)
+
+  private def verdictOf(f: scala.concurrent.Future[FrameEvaluation.Verdict]) = f.value.getOrElse(fail("not completed"))
+
+  "the claim evaluator" should "fail its future, not hang, when the ticker throws before the verification" taggedAs UnitTest in {
+    val ec = new Inline
+    val evaluator = FrameClaimEvaluator.onExecutor(ec, () => throw new IllegalStateException("ticker"), _ => None)
+    verdictOf(evaluator.evaluate(job("a", 1))).failed.get.getMessage shouldBe "ticker"
+    ec.thrown shouldBe None
+  }
+
+  it should "fail its future, and rethrow, when a fatal error is thrown while the crash verdict is built" taggedAs UnitTest in {
+    val ec = new Inline
+    var calls = 0
+    val ticker = () =>
+      calls += 1
+      if calls == 1 then 0L else throw new LinkageError("ticker") // the second call is inside the crash handler
+    val evaluator = FrameClaimEvaluator.onExecutor(ec, ticker, _ => throw new IllegalArgumentException("verifier"))
+    val result = verdictOf(evaluator.evaluate(job("a", 1)))
+    result.isFailure shouldBe true
+    ec.thrown.map(_.getMessage) shouldBe Some("ticker")
+  }
+
+  it should "fail its future when a non-fatal error is thrown while the crash verdict is built" taggedAs UnitTest in {
+    val ec = new Inline
+    var calls = 0
+    val ticker = () =>
+      calls += 1
+      if calls == 1 then 0L else throw new IllegalStateException("ticker")
+    val evaluator = FrameClaimEvaluator.onExecutor(ec, ticker, _ => throw new IllegalArgumentException("verifier"))
+    verdictOf(evaluator.evaluate(job("a", 1))).failed.get.getMessage shouldBe "ticker"
+    ec.thrown shouldBe None
+  }
+
+  it should "still give a crash verdict for a verifier that throws, and a verdict for one that answers" taggedAs UnitTest in {
+    val ec = new Inline
+    var t = 0L
+    val ticker = () =>
+      t += 5; t
+    val crashing = FrameClaimEvaluator.onExecutor(ec, ticker, _ => throw new IllegalArgumentException("verifier"))
+    val crash = verdictOf(crashing.evaluate(job("a", 1))).get
+    (crash.rejection.isDefined, crash.elapsedNanos, crash.crash.isDefined) shouldBe (true, 5L, true)
+    val answering = FrameClaimEvaluator.onExecutor(ec, ticker, _ => None)
+    verdictOf(answering.evaluate(job("a", 1))).get shouldBe FrameEvaluation.Verdict(None, 5L)
   }

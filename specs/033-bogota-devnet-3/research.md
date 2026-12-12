@@ -915,7 +915,8 @@ and framepool's code, not compared with a client's output; no live devnet.
 Pins: EIP-8141 @ `2a8d5a46` ("Mempool": "Acceptance Algorithm", "Direct Evaluation"); go-ethereum `hegota-devnet-0` @
 `94a7e8fa45a739957559a82d39a26afea4389969` (`eth/fetcher/tx_fetcher.go`, `core/txpool/framepool/admission.go`, read
 2026-12-12); fixtures `tests-hegota-devnet@v0.1.0`. fukuii from staging `ac20a130` (P1-P6, B-865's subsection, B-869).
-Revised the same day after herald's and beacon's review (the coordinator's decisions D1-D6).
+Revised the same day after herald's and beacon's review (the coordinator's decisions D1-D6), and again after beacon's
+re-review (F1-F5).
 
 **Problem.** Since P4 a peer's frame transaction had its proof claims verified on the pool actor, uncharged. At
 `MAX_VERIFY_GAS` that is 32 secp256k1 claims: about 45-50 ms a transaction before B-870 (#2306), and about 23 ms on the B-865
@@ -929,17 +930,18 @@ message is its proof frame's `data[32:64]` when that word is not zero, so the cl
 
 | Step | Where | A refusal is | Charged |
 |---|---|---|---|
-| at most `max-queued-per-peer` (256) frame txs of one message taken; the rest dropped unprocessed (`frameUnprocessed`), left undelivered | actor | not remembered | no |
 | a hash already pooled, refused, or queued | actor | skipped | no |
+| of the rest, at most `max-queued-per-peer` (256) of one message taken; the others dropped unprocessed (`frameUnprocessed`), left undelivered | actor | not remembered | no |
 | the peer (or the node) above the debt ceiling | actor | withheld, left undelivered, not remembered | no |
-| a sender with a job already waiting or running | actor | not queued (`frameQueueFull`), left undelivered, not remembered | no |
+| the same peer (debtor) has a job of the sender already waiting or running | actor | not queued (`frameSenderQueued`), left undelivered, not remembered | no |
 | the pending-nonce gate, tip, type gate, static constraints, prefix shape and caps (`FramePoolAdmission.preClaimAdmission`) | actor | counted, remembered | no |
 | the sender's state and direct evaluation of the prefix at the head (`stateRejection`), the B-858 refusal of a prefix that runs code | actor | counted, remembered | no |
 | the pool's rules as a dry run (`poolRuleRejection`): replacement, one pending per sender, `AlreadyReserved`, payer exposure, paymaster cap, frame capacity | actor | counted, remembered | no |
 | the queue full (count, bytes) or the peer's share full | actor | not queued, left undelivered, not remembered | no |
 | a job about to start whose peer (or the node) is now above the ceiling | actor | withheld | no |
 | **a claim does not hold, or the verifier throws a non-fatal exception on the tx's bytes (`Verdict.crash`)** | evaluator thread | **refused, counted, remembered** | **yes: `max(charge-floor, charge-factor x elapsed)`** |
-| the evaluator could not run it (`Failure`: a fatal error, an executor that refused the task) | actor, at the verdict | logged at ERROR, dropped, not remembered | no |
+| the evaluator could not run it (`Failure`: a fatal error, a ticker that threw, an executor that refused the task) | actor, at the verdict | logged at ERROR, dropped, not remembered | no |
+| `Failure` whose cause is a `StackOverflowError` | actor, at the verdict | logged at ERROR, dropped, **remembered** (not counted) | no |
 | at the verdict: the tx pooled or refused meanwhile | actor | dropped | no |
 | at the verdict: the head's claim rules differ, or type 0x06 is not active there (stale) | actor | dropped, not remembered, fetchable again | no |
 | at the verdict: every rule again at the head it holds then (`admit` with the claims marked verified) | actor | counted, remembered as on every path | no |
@@ -983,24 +985,51 @@ queue, the stale check and `admit`.
   is neither verified nor refused. It is left out of the peer's delivery (`PendingAnnouncements.delivered`), so its
   other announcers are asked. fukuii checks again when a queued job is about to start, so the ceiling is exceeded by
   at most `parallelism` verifications.
-- **One job per sender.** A sender with a job waiting or running gets no second job queued, so k transactions of one
-  sender cannot buy k verifications for the one pool slot it may hold. A replacement that arrives meanwhile is dropped
-  that way, unremembered, and a later announcement brings it back if the original is refused. Once the original is
-  pooled, a peer's same-nonce replacement never reaches the pool's rules: the pending-nonce gate of
-  `validateAgainstState` drops it uncounted, as it did before B-871. Only a local submission replaces a pooled frame
-  transaction.
-- **Per-message cap.** At most `max-queued-per-peer` frame txs of one message are taken on the actor. A fetched reply
+- **One job per sender, per peer.** A debtor with a job of a sender waiting or running gets no second job of that
+  sender queued, so one peer cannot buy k verifications for the one pool slot a sender may hold. The rule is keyed by
+  debtor, as the queue share is. A global rule (round 2) let any peer make this node drop someone else's frame tx
+  (beacon's re-review). The peer queued a tx naming victim V as sender with claims that fail but pass every check
+  before them, since V's nonce, balance and an asserted claim of V are public. While it waited, V's real tx from any
+  other peer was turned away, undelivered and unremembered, and lost here if no other announcer was left. Now V's
+  real tx from another peer is queued, and a griefer blocks only its own deliveries; its bogus tx is charged when its
+  claim fails.
+  - **Residual:** n peers can buy n verifications for one sender's slot, bounded by the number of peers and each
+    one's queue share, and each one that fails is charged to its peer. Of two valid txs of one sender at one nonce
+    from two peers, the first verdict pools; the second is dropped at its verdict by the pending-nonce gate,
+    uncounted and uncharged.
+  - **Replacement:** a replacement the same peer sends while its original waits is not queued, not remembered, and a
+    later announcement brings it back if the original is refused. Once the original is pooled, a peer's same-nonce
+    replacement almost never reaches the pool's rules, because the pending-nonce gate of `validateAgainstState` drops
+    it uncounted, as before B-871. The exception is a pool that still holds a stale frame tx while the best block on
+    disk is ahead of the `HeadReset` it has processed: then `ReplaceUnderpriced`, `FrameSenderPending` and
+    `AlreadyReserved` can be reached from a peer (uncharged, remembered). Otherwise only a local submission replaces a
+    pooled frame transaction.
+- **Per-message cap.** At most `max-queued-per-peer` frame txs of one message are taken on the actor, counted after
+  the hashes already pooled, refused or queued are skipped (O(1) each), so that a message opening with known hashes
+  does not push its new ones past the cap. A fetched reply
   never holds more (a request asks for at most 256 hashes, and the 128 KiB cap holds it to about 24 of these). The cap
   bounds an unsolicited `Transactions` broadcast. No new knob. The dropped hashes are left undelivered, which for a
   broadcast changes nothing: a hash that was also announced stays tracked, and its announcers are asked.
 - **Disconnect.** `FrameEvaluationQueue.removePeer` drops the waiting jobs of the connection (by peer id, not debtor)
   on `PeerDisconnected`; its running jobs finish and are decided as usual. Its debt stays with its node id.
 - **The executor never keeps a slot.** `FrameClaimEvaluator.onExecutor` runs a `Promise` through `ec.execute`. A
-  non-fatal throwable is a crash verdict, and any other throwable fails the promise and is rethrown to the thread's
-  handler. `Future.apply` would leave the promise incomplete on a fatal throwable, because scala-library 3.9.0's
+  non-fatal throwable from the verifier is a crash verdict, and any other throwable fails the promise and is rethrown
+  to the thread's handler. The whole task body, the ticker included, sits inside one `try`, and a `finally` fails the
+  promise if it is still incomplete on any exit, so a throwable while the crash verdict is built cannot leave the slot
+  taken (beacon's re-review). `Future.apply` would leave the promise incomplete on a fatal throwable, because scala-library 3.9.0's
   `Promise.Transformation.handleFailure` completes it only for `NonFatal` and `InterruptedException` (read in its
   bytecode). The pool shuts its own executor down at `PostStop` and at `PreRestart`, and makes it at the first peer
   frame transaction that reaches the queue, so where type 0x06 is not active it is never made.
+- **A fatal error is not replayable for free.** A `Failure` is never charged: the fault may be the node's. It is not
+  remembered either, so the tx can be fetched again, except when its cause (an `ExecutionException` unwrapped) is a
+  `StackOverflowError`, the one fatal error crafted bytes could plausibly cause every time. Then the hash is
+  remembered as refused, uncharged. Read against the code, no protocol verifier recurses on depth the input controls.
+  `Verifier` holds secp256k1 and leanSPHINCS only (P-256 was removed at `2a8d5a46`).
+  - secp256k1 takes exactly 129 bytes, and recovery is fixed-width scalar arithmetic in BouncyCastle
+    (`ECAlgorithms.sumOfTwoMultiplies`).
+  - leanSPHINCS takes exactly 5,746 bytes, and its verifier is `while` loops bounded by the parameter set (`climb`,
+    the WOTS chains, three layers).
+  - `claimRejection` walks the proof frames with an iterator.
 - **`ClaimRules` holds exactly what `claimRejection` reads:** the warm-access cost. A fork that changes the protocol
   verifiers, their gas, or anything else `claimRejection` reads must add it there, or a verdict from before that fork
   would not be seen as stale. With the shipped forks the only stale verdict that can occur is across the type gate:
@@ -1027,8 +1056,11 @@ the claims at intake, and `admit` at the verdict.
   unremembered and uncharged. Deliberate: only one sender that sends both types is affected, and the legacy pool
   reserves the sender either way (`AlreadyReserved`).
 - *Two frame txs of one sender at the same nonce, in one message.* Before, the pool's replacement rule chose between
-  them. Now the first is queued and the second is not (one job per sender), unremembered. It can come back from a later
-  announcement if the first is refused.
+  them. Now the first is queued and the second is not (one job per sender per peer), unremembered. It can come back
+  from a later announcement if the first is refused.
+- *Two frame txs of one sender at the same nonce, from two peers.* Both are queued. The first verdict pools its tx;
+  the second is dropped at its verdict by the pending-nonce gate, uncounted and uncharged. Before, the second was
+  dropped the same way at intake.
 - *The broadcast path skips hashes in `RefusedHashes`*, as the fetch side does: a refused frame tx is not looked at
   again from any peer until it ages out. Intended.
 
@@ -1047,7 +1079,9 @@ the claims at intake, and `admit` at the verdict.
 - **The checks before the claims.** They are uncharged and run on the actor for every frame tx a peer sends, up to
   256 a message. Measured informally on this container (warm, in-memory state, not a benchmark), one 256-tx broadcast
   took the actor 50-90 ms in the first revision, before direct evaluation moved ahead of the queue; that adds about
-  55 µs a transaction (B-865), about 14 ms for 256. Not re-measured. **Open follow-up:** charge, or rate-limit per peer, the cheap refusals too, should a peer
+  55 µs a transaction (B-865), about 14 ms for 256. Not re-measured. The pool rules' dry run computes the frame
+  capacity over the pooled frame transactions for each candidate (O(pool) per candidate, beacon's N5); it stays as it
+  is, bounded by the 1,024 frame slots. **Open follow-up:** charge, or rate-limit per peer, the cheap refusals too, should a peer
   find a refusal before the claims that costs more than that (the coordinator files the backlog item).
 
 **Opening peers' code-running prefixes later (B-858), the change it needs.** In the evaluation job, after the claims:
@@ -1064,7 +1098,7 @@ since 2026-12-12) is about 23 ms (B-865 host).
   actor by direct evaluation (`FrameValidation`). No claim is verified and nothing is charged. This was B-865's flood;
   it now costs the node only the checks before the claims.
 - *256 txs whose 32nd claim fails*, each from a funded sender of its own with its own claim first (one job per sender
-  forces distinct senders): each refusal is charged 10 x the verification time.
+  per peer forces distinct senders on one peer): each refusal is charged 10 x the verification time.
   - Before B-870: 450 ms a refusal. 23 are verified and refused (`FrameClaim`; 23 x 450 ms = 10.35 s, past the 10 s
     ceiling), and the other 233 are withheld. On a running clock the debt decays 45 ms during each verification, so
     about 25 are verified (about 1.1 s of one evaluator thread).
