@@ -148,6 +148,56 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  "the charge for a verdict's refusal (B-858 S3, P1)" should "follow the table: claims and static trace rules the factor, other simulated refusals and crashes measured once" taggedAs UnitTest in {
+    import TxAdmission.Rejection
+    val c = FrameEvaluationConfig.Default
+    val elapsed = 100 * ms // 1 s at the factor, 100 ms measured once, both above the 40 ms floor
+    // a claim's refusal (not simulated), or a verifier that threw on the bytes: the factor, unchanged
+    c.verdictCharge(Rejection.FrameClaim(0), elapsed, simulated = false, crashed = false) shouldBe 1_000 * ms
+    c.verdictCharge(Rejection.FrameClaim(0), elapsed, simulated = false, crashed = true) shouldBe 1_000 * ms
+    // a trace rule the relayer could check on the code alone: the factor
+    val static = Seq(
+      "banned opcode SLOAD",
+      "banned opcode BLOCKHASH",
+      "timestamp outside canonical expiry verifier",
+      "gas not followed by call",
+      "value-bearing call or creation",
+      "creation outside deploy frame",
+      "creation outside sender deploy",
+      "storage write outside sender deploy",
+      "foreign storage read",
+      "frame gas usage read"
+    )
+    static.foreach { rule =>
+      FrameEvaluationConfig.staticTraceRule(rule) shouldBe true
+      c.verdictCharge(Rejection.FrameTrace(rule), elapsed, simulated = true, crashed = false) shouldBe 1_000 * ms
+      // the same rule from a simulation that crashed: once
+      c.verdictCharge(Rejection.FrameTrace(rule), elapsed, simulated = true, crashed = true) shouldBe 100 * ms
+    }
+    // a trace rule that depends on the state the prefix met (the code at a target, a nested call's gas, a deploy's
+    // result): once
+    val stateful = Seq(
+      "delegated nested target",
+      "empty nested target",
+      "out of gas in nested call",
+      "unpaired call exit",
+      "deploy sender already has code",
+      "delegated deploy factory",
+      "deploy installed no sender code",
+      "banned opcodeX" // not the prefix's form: no static rule by accident
+    )
+    stateful.foreach { rule =>
+      FrameEvaluationConfig.staticTraceRule(rule) shouldBe false
+      c.verdictCharge(Rejection.FrameTrace(rule), elapsed, simulated = true, crashed = false) shouldBe 100 * ms
+    }
+    // any other simulated refusal (a VERIFY frame that reverted, no approval): once, and the floor below it
+    c.verdictCharge(Rejection.FramePrefixInvalid("no approval"), elapsed, simulated = true, crashed = false) shouldBe
+      100 * ms
+    c.verdictCharge(Rejection.FramePrefixInvalid("no approval"), 1 * ms, simulated = true, crashed = false) shouldBe
+      40 * ms
+    c.verdictCharge(Rejection.FramePrefixInvalid("threw"), elapsed, simulated = true, crashed = true) shouldBe 100 * ms
+  }
+
   "txPool.frame-evaluation" should "default to go-ethereum's numbers where it has the knob, and read every key" taggedAs UnitTest in {
     val shipped = FrameEvaluationConfig(ConfigFactory.load().getConfig("fukuii.txPool"))
     shipped shouldBe FrameEvaluationConfig.Default
@@ -241,6 +291,27 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     third shouldBe a(1)
     q.discard(third)
     q.next() shouldBe Some(b(1))
+  }
+
+  it should "put a re-dispatched job first: ahead of its debtor's waiting jobs, its debtor first in the round robin (B-858 S3, M1)" taggedAs UnitTest in {
+    val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default.copy(parallelism = 1))
+    val a = (1 to 2).map(job("a", _))
+    val b = (11 to 12).map(job("b", _))
+    // b waited longest; a's 1 is waiting, a's 2 is the re-dispatch
+    Seq(b(0), a(0), b(1)).foreach(j => q.offer(j) shouldBe Right(()))
+    q.offerFirst(a(1)) shouldBe Right(())
+    q.queued shouldBe 4
+    def take(): FrameEvaluation.Job =
+      val j = q.next().get
+      q.discard(j)
+      j
+    // then a goes to the back as after any turn: b, then a's waiting one, then b's
+    Seq.fill(4)(take()) shouldBe Seq(a(1), b(0), a(0), b(1))
+    // the same bounds as offer
+    val full = new FrameEvaluationQueue(FrameEvaluationConfig.Default.copy(maxQueued = 1))
+    full.offer(job("a", 1)) shouldBe Right(())
+    full.offerFirst(job("b", 2)) shouldBe Left(full.Refusal.Full)
+    full.offerFirst(job("a", 3, sender = Some(1))) shouldBe Left(full.Refusal.SenderQueued)
   }
 
   it should "refuse past its count, its bytes, and a debtor's share, counting a running job in the share" taggedAs UnitTest in {
