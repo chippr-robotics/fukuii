@@ -340,6 +340,27 @@ class BlockFetcherSpec
       importer.expectMsg(BlockImporter.ImportNewBlock(block7, fakePeer.id))
       testKit.stop(blockFetcher)
 
+    // B-856: the retry of a request answered empty went to the same peer, the best by chain weight, for good
+    "should ask headers a peer answered empty of another peer, on the retry (B-856)" taggedAs (
+      UnitTest,
+      SyncTest
+    ) in new TestSetup:
+      startFetcher()
+      triggerFetching()
+      val firstReplyTo: ActorRef[PeersClient.ResponseMessage] = peersClient.expectMsgPF() {
+        case PeersClient.Request(msg: ETHPackets.GetBlockHeaders, selector, _, replyTo) if msg.block == Left(1) =>
+          selector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(1), Set.empty)
+          replyTo
+      }
+      firstReplyTo ! PeersClient.Response(fakePeer, ETHPackets.BlockHeaders(BigInt(0), Nil))
+
+      // after the retry interval the fetcher asks for the same block again, and leaves out the peer that had none
+      peersClient.expectMsgPF(Timeouts.normalTimeout) {
+        case PeersClient.Request(msg: ETHPackets.GetBlockHeaders, selector, _, _) if msg.block == Left(1) =>
+          selector shouldBe PeersClient.BestPeerHoldingBlock(BigInt(1), Set(fakePeer.id))
+      }
+      testKit.stop(blockFetcher)
+
     "should include BlockRangeUpdateCode in peer event subscription" taggedAs (UnitTest, SyncTest) in new TestSetup:
       blockFetcher ! BlockFetcher.Start(importer.ref.toTyped[BlockImporter.Command], 0)
       val sub: SubscribeCmd = peerEventBus.expectMsgType[SubscribeCmd]
