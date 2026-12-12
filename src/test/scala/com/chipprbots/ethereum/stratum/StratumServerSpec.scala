@@ -644,7 +644,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     val fresh = job(login, generation = 2L, extra = 1)
     watch ! JobManager.JobIssued(fresh)
     work(c.next()).head shouldBe hex(fresh.sealHash)
-    StratumMetrics.quietFreshJobCount shouldBe freshJobs + 1
+    // counted on the stage's thread, perhaps after the line is written
+    eventually(StratumMetrics.quietFreshJobCount shouldBe freshJobs + 1)
     // asked once: the checks after it ask nothing more
     c.clock.addAndGet(60000000000L)
     manualTime.timePasses(3.seconds)
@@ -661,12 +662,13 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
         MixDigest
       )}"]}""")
     c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+    // read before the clock moves: the stage counts the re-send on its own thread, possibly before this one reads
+    val resends = StratumMetrics.quietResendCount
     // not before the quiet time: the check (every second, the floor of quiet-resend / 3) finds nothing to send
     c.clock.addAndGet(2000000000L)
     manualTime.timePasses(1.second)
     c.clock.addAndGet(2000000000L)
     manualTime.timePasses(1.second)
-    val resends = StratumMetrics.quietResendCount
     work(c.next()).head shouldBe hex(first.sealHash)
     // counted once (B-830)
     StratumMetrics.quietResendCount shouldBe resends + 1
