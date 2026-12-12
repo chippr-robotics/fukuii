@@ -34,8 +34,15 @@ IDs and number new tasks after them.
   says the same). The counts per EIP are in research.md, "Fixture runs": 3,963 / 3,963 on the Bogotá directories.
 - [x] T005 Re-pin frame execution against the EELS commit v0.1.0 is filled from; split into T013–T017 (from B-744,
   raised on 032 slice 8, #2235)
-- [ ] T006 hive: run the EELS consume simulators for hegota against `hive/fukuii`, with any per-EIP parameters hive
+- [x] T006 hive: run the EELS consume simulators for hegota against `hive/fukuii`, with any per-EIP parameters hive
   passes (from 032 T092)
+  Done (2026-12-12, #2315): `hive-hegota.yml` runs consume-rlp and consume-engine from the published
+  `hegota-devnet-v0.1.0` images (pinned by digest) against `hive/fukuii`. On the PR: 54 / 54 on each simulator
+  (38 on `Bogota` across EIP-8141, 8151/7851 and 8483; 9 `AmsterdamToBogotaAtTime15k`; 7
+  `BogotaToBPOIncreaseAtTime15k`). The only per-fork parameters hive passes are `HIVE_BOGOTA_TIMESTAMP` and, for the
+  blob-schedule scenario networks, `HIVE_BPO3_TIMESTAMP` / `HIVE_BPO3_BLOB_*`, which the adapter did not map before.
+  Informational gate `hive-hegota`. Left: the 4,392-test selection per simulator, on dispatch once the workflow is on
+  `main`. The sbt replay now covers the BPO scenarios too (B-890): 4,822 / 4,822 in `EEST Hegota`.
 - [x] T022 The fixture replay models the `Bogota` network and the `AmsterdamToBogotaAtTime15k` transition
 
 ## Phase 3: Execution (US1; FR-001, FR-002, FR-018, FR-019)
