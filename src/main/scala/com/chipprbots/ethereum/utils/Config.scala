@@ -275,6 +275,13 @@ trait TxPoolConfig:
     */
   val blobPriceBump: Int = TxPoolConfig.DefaultBlobPriceBump
 
+  /** The evaluation of a peer's EIP-8141 frame transactions off the pool actor, and the per-peer debt that bounds it
+    * (`frame-evaluation`, B-871): [[com.chipprbots.ethereum.transactions.FrameEvaluationConfig]]. Read only where type
+    * 0x06 is active, which no shipped chain config has.
+    */
+  val frameEvaluation: com.chipprbots.ethereum.transactions.FrameEvaluationConfig =
+    com.chipprbots.ethereum.transactions.FrameEvaluationConfig.Default
+
 object TxPoolConfig:
 
   /** go-ethereum legacypool DefaultConfig.PriceBump. */
@@ -306,6 +313,8 @@ object TxPoolConfig:
           val configured = txPoolConfig.getInt("blob-price-bump")
           if configured < 1 then TxPoolConfig.DefaultBlobPriceBump else configured
         else TxPoolConfig.DefaultBlobPriceBump
+      override val frameEvaluation: com.chipprbots.ethereum.transactions.FrameEvaluationConfig =
+        com.chipprbots.ethereum.transactions.FrameEvaluationConfig(txPoolConfig)
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes

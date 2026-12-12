@@ -96,13 +96,31 @@ object FramePoolAdmission:
     * signatures or 4 leanSPHINCS ones.
     */
   def admission(tx: FrameTransaction, at: ForkPoint)(using cfg: BlockchainConfig): Either[Rejection, Prefix] =
+    preClaimAdmission(tx, at).flatMap(prefix => claimRejection(tx, claimRules(at).warmAccess).toLeft(prefix))
+
+  /** [[admission]] up to, not including, the claims: the static constraints, the prefix and its caps, and the prefixes
+    * this pool does not take yet. Linear in the frames, no signature verified. The pool runs it on its own thread
+    * before a peer's transaction is queued for claim verification (B-871), and again when the claims' verdict comes
+    * back, at the head it then holds (go-ethereum's `admission.go` `add` likewise rechecks its policy at a new head
+    * "without verifying claims").
+    */
+  def preClaimAdmission(tx: FrameTransaction, at: ForkPoint)(using cfg: BlockchainConfig): Either[Rejection, Prefix] =
     val config = EvmConfig.forBlock(at.number, at.timestamp, cfg)
     for
       _ <- FrameTransaction.staticViolation(tx, config.eip7906Enabled).map(Rejection.FrameStatic(_)).toLeft(())
       prefix <- classify(tx)
       _ <- notYetRejection(tx).toLeft(())
-      _ <- claimRejection(tx, config.feeSchedule.G_warm_storage_read).toLeft(())
     yield prefix
+
+  /** What [[claimRejection]] reads of the fork: the warm account-access charge a proof frame pays before its verifier
+    * runs. A claim verdict reached under one value holds under the same value at any other head (claims read no state),
+    * which is how the pool tells a verdict that came back after a head change from a stale one (B-871). A fork that
+    * changes the protocol verifiers, their gas, or anything else `claimRejection` reads must add it here.
+    */
+  final case class ClaimRules(warmAccess: BigInt)
+
+  def claimRules(at: ForkPoint)(using cfg: BlockchainConfig): ClaimRules =
+    ClaimRules(EvmConfig.forBlock(at.number, at.timestamp, cfg).feeSchedule.G_warm_storage_read)
 
   /** The prefixes this pool does not take yet: a blob-carrying frame transaction (slice P8). Every recognised prefix
     * shape is taken since slice P6: `[self_verify]` and `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy,
