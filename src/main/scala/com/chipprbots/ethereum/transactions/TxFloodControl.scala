@@ -278,6 +278,7 @@ object TxFloodControl:
       case FrameCapacityUnderpriced    => Outcome.Counted
       case _: FrameUnpaidBuilds        => Outcome.NotCounted
       case FrameSenderPending          => Outcome.Counted
+      case _: FrameRetry               => Outcome.NotCounted
       case _: NonceTooHigh             => Outcome.Counted
       case EmptyAuthList               => Outcome.Invalid
       case _: NonceTooLow              => Outcome.Counted

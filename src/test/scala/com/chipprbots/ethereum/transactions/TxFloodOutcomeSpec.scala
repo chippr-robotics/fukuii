@@ -56,6 +56,7 @@ class TxFloodOutcomeSpec extends AnyFlatSpec with Matchers:
     // the node's own limits: not counted at all
     Rejection.FrameNotYet("x", "T009") -> Outcome.NotCounted,
     Rejection.FrameUnpaidBuilds(1) -> Outcome.NotCounted,
+    Rejection.FrameRetry("x") -> Outcome.NotCounted, // the node not reconciled with its head (B-858 review W1)
     Rejection.KzgUnavailable("x") -> Outcome.NotCounted,
     // the rest are ordinary refusals
     Rejection.InvalidSignature -> Outcome.Counted,

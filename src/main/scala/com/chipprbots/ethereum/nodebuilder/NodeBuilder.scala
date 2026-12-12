@@ -789,6 +789,8 @@ object PendingTransactionsManagerBuilder:
       TxPoolConfigBuilder & BlockchainBuilder & StorageBuilder & EventTopicsBuilder & TxGossipGateBuilder =>
 
     lazy val pendingTransactionsManager: org.apache.pekko.actor.typed.ActorRef[PendingTransactionsManager.Command] =
+      // the objects the pool's frame evaluation threads would otherwise make on first use, made here first (TL3)
+      com.chipprbots.ethereum.transactions.FrameClaimEvaluator.prepare()
       classicSystem.spawn(
         Behaviors
           .supervise(

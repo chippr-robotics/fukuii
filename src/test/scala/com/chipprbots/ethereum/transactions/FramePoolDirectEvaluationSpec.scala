@@ -423,8 +423,19 @@ class FramePoolDirectEvaluationSpec
     def moveTo(next: Map[Address, Account], ts: Long, included: Seq[SignedTransaction] = Nil): Unit =
       best = blockOver(next, best.header.number.value + 1, Timestamp(ts))
       ref ! HeadReset(Seq(included), Nil)
+      settled()
 
-    def reorgBack(reinject: Seq[SignedTransaction]): Unit = ref ! HeadReset(Nil, reinject)
+    def reorgBack(reinject: Seq[SignedTransaction]): Unit =
+      ref ! HeadReset(Nil, reinject)
+      settled()
+
+    /** Wait until the head's frame revalidation, run off the actor since B-858 S5, has been applied. */
+    def settled(): Unit =
+      eventually {
+        val probe = createTestProbe[FrameBookkeeping]()
+        ref ! GetFrameBookkeepingReq(probe.ref)
+        probe.receiveMessage(5.seconds).revalidating shouldBe false
+      }
 
     def fromPeer(txs: SignedTransactionWithSender*): Unit =
       ref ! ProperSignedTransactions(txs.toSet, PeerId("peer"))

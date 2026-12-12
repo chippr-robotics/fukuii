@@ -5,6 +5,7 @@ import org.apache.pekko.actor.typed.ActorRef
 import org.apache.pekko.actor.typed.pubsub.Topic
 import org.apache.pekko.util.ByteString
 
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
 import com.typesafe.config.ConfigFactory
@@ -150,8 +151,24 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
     override val frameSigners: FrameSignerConfig = FrameSignerConfig(sigHashShare = 2, otherDigestShare = 1)
 
-  /** A pool for `cfg` over `state` at the head, with the node's prefix simulator. */
-  class Pool(state: State, cfg: BlockchainConfig = bogota, frameSlots: Int = PendingTransactionsManager.FrameSlots):
+  /** An execution context whose tasks run only when the test says, on the test's thread (a held revalidation batch). */
+  final class Manual:
+    private val queued = new java.util.concurrent.ConcurrentLinkedQueue[Runnable]()
+    val ec: ExecutionContext = new ExecutionContext:
+      def execute(r: Runnable): Unit = queued.add(r)
+      def reportFailure(t: Throwable): Unit = ()
+    def pending: Int = queued.size
+    def runNext(): Unit = queued.poll().run()
+
+  /** A pool for `cfg` over `state` at the head, with the node's prefix simulator; `revalidation`, if given, the
+    * revalidation's execution context.
+    */
+  class Pool(
+      state: State,
+      cfg: BlockchainConfig = bogota,
+      frameSlots: Int = PendingTransactionsManager.FrameSlots,
+      revalidation: ExecutionContext = null
+  ):
     given BlockchainConfig = cfg
     private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
     private val codeStorage = new EvmCodeStorage(EphemDataSource())
@@ -167,12 +184,18 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
         ) { case (trie, (address, (account, _))) => trie.put(crypto.kec256(address.toArray), account) }
         .getRootHash
       Block(
-        ethHead
-          .copy(number = BlockNumber(number), unixTimestamp = Timestamp(ts), stateRoot = TrieRoot(ByteString(root))),
+        ethHead.copy(
+          number = BlockNumber(number),
+          unixTimestamp = Timestamp(ts),
+          stateRoot = TrieRoot(ByteString(root)),
+          // each head a child of the last, so that a batch's head is on the chain of a newer one
+          parentHash = Option(best).map(_.header.hash).getOrElse(ethHead.parentHash)
+        ),
         BlockBody.empty
       )
 
-    @volatile private var best: Block = blockOver(state, ethHead.number.value, headTs)
+    @volatile private var best: Block = null
+    best = blockOver(state, ethHead.number.value, headTs)
     val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
       override def getBestBlock: Option[Block] = Some(best)
@@ -191,7 +214,8 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
         metrics = metrics,
         codeByHash = hash => codeStorage.get(hash.value),
         framePrefixSimulator = Some(simulator),
-        frameSlots = frameSlots
+        frameSlots = frameSlots,
+        frameRevalidationExecutor = Option(revalidation)
       )
     )
 
@@ -228,13 +252,22 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     def moveTo(next: State, included: Seq[FrameTransaction] = Nil): Unit =
       best = blockOver(next, best.header.number.value + 1, best.header.unixTimestamp.toLong + 12)
       ref ! HeadReset(if included.isEmpty then Nil else Seq(included.map(SignedTransaction(_))), Nil)
-      pooled
+      settled()
 
     /** A reorganisation onto a head over `next` that takes `reinject` back. */
     def reorgTo(next: State, reinject: Seq[FrameTransaction]): Unit =
       best = blockOver(next, best.header.number.value + 1, best.header.unixTimestamp.toLong + 12)
       ref ! HeadReset(Nil, reinject.map(SignedTransaction(_)))
-      pooled
+      settled()
+
+    /** A new head over `next` that takes `reinject` back, without waiting for its revalidation. */
+    def moveHeld(next: State, reinject: Seq[FrameTransaction] = Nil): Unit =
+      best = blockOver(next, best.header.number.value + 1, best.header.unixTimestamp.toLong + 12)
+      ref ! HeadReset(Nil, reinject.map(SignedTransaction(_)))
+      bookkeeping
+
+    /** Wait until the head's frame revalidation, run off the actor since B-858 S5, has been applied. */
+    def settled(): Unit = eventually(bookkeeping.revalidating shouldBe false)
 
     def pooled: Set[SignedTransaction] =
       val probe = createTestProbe[PendingTransactionsResponse]()
@@ -543,6 +576,39 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     // hashes are
     pool.holds(one) shouldBe true
     pool.holds(two) shouldBe false
+    pool.rejected.get("FrameSignerCap") shouldBe Some(1L)
+  }
+
+  it should "not count as an incumbent at a head a tx pooled after that head's batch was snapshotted (B-858 review W1)" taggedAs UnitTest in {
+    val two = walletTx(2)
+    // a newcomer of equal rank whose hash is below wallet 2's: on a tie neither held, the higher hash stays
+    val (i, newcomer) = (3 to 40).iterator
+      .map(i => i -> walletTx(i))
+      .find((_, tx) =>
+        java.util.Arrays.compareUnsigned(
+          SignedTransaction(tx).hash.value.toArray,
+          SignedTransaction(two).hash.value.toArray
+        ) < 0
+      )
+      .getOrElse(fail("no newcomer hashes below wallet 2's"))
+    val codes = Seq(2 -> gated(OtherDigest), i -> recovering(newcomer, Some(OtherDigest)))
+    val manual = new Manual
+    val pool = new Pool(stateOf(codes, Map(Gate -> withCode("00"))), revalidation = manual.ec)
+    pool.submit(two) shouldBe Right(()) // it recovers only Gate here
+    // head A: Gate permitted, so A's batch will re-simulate wallet 2, which then recovers Signer too
+    pool.moveHeld(stateOf(codes))
+    eventually(manual.pending shouldBe 1)
+    // head B, A's child, takes the newcomer back while A's batch is out: Signer's other-digest share (1) has room
+    pool.moveHeld(stateOf(codes), reinject = Seq(newcomer))
+    pool.holds(two, newcomer) shouldBe true
+    // A's batch applies: wallet 2 and the newcomer tie for one place. The newcomer did not hold it when A's batch
+    // was snapshotted, so the hash decides: wallet 2 stays
+    manual.runNext()
+    eventually(manual.pending shouldBe 1) // B's batch
+    manual.runNext()
+    pool.settled()
+    pool.holds(two) shouldBe true
+    pool.holds(newcomer) shouldBe false
     pool.rejected.get("FrameSignerCap") shouldBe Some(1L)
   }
 

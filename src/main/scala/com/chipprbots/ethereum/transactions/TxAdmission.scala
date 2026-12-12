@@ -243,6 +243,13 @@ object TxAdmission:
     case FrameUnpaidBuilds(attempts: Int)
         extends Rejection(s"frame transaction failed to approve payment in $attempts block-building attempts")
 
+    /** A frame transaction the pool could not decide now, for a reason of this node's (B-858 review W1, W2): the pooled
+      * frame transactions are being revalidated at a new head, or the last revalidation could not read the head's
+      * state, or a read of the state failed. Retryable: not counted against a peer, not remembered, the transaction not
+      * refused. go-ethereum's framepool `errUnreconciled` (`admission.go`, hegota-devnet-0 @ 94a7e8fa).
+      */
+    case FrameRetry(reason: String) extends Rejection(s"frame transaction not decided now: $reason; try again")
+
     /** framepool ErrSenderPending: one pending frame transaction per sender; another nonce is refused. */
     case FrameSenderPending extends Rejection("sender already has a pending frame transaction")
 
