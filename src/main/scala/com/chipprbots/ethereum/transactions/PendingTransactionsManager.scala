@@ -824,19 +824,15 @@ object PendingTransactionsManager:
           .toSeq
         if ecdsaTxs.nonEmpty then
           try
-            import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
-            import MerklePatriciaTrie.defaultByteArraySerializable
             ReadScope.run(blockchainReader.getBestBlock match
               case Some(best) =>
                 val at = ForkPoint.admission(best.header)
                 if EvmConfig.forBlock(at.number, at.timestamp, blockchainConfig).eip7851Enabled then
-                  val stateTrie = MerklePatriciaTrie[Array[Byte], Account](
-                    best.header.stateRoot.toArray,
-                    blockchainReader.stateAt(best.header).forOwner(None)
-                  )(using defaultByteArraySerializable, Account.accountSerializer)
+                  // The best block's state, read through the reader's view of that block (spec 018 Track C)
+                  val state = blockchainReader.stateAt(best.header)
                   val bySender = ecdsaTxs.groupBy(_.senderAddress)
                   val disabled = bySender.keySet.filter { sender =>
-                    stateTrie.get(com.chipprbots.ethereum.crypto.kec256(sender.toArray)).exists { account =>
+                    blockchainReader.accountIn(state, best.header, sender).exists { account =>
                       TxAdmission
                         .ecdsaDisabledRejection(bySender(sender).head.tx.tx, sender, account, at, codeByHash)
                         .isDefined
