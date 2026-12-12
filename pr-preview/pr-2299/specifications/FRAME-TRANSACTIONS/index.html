@@ -6235,11 +6235,11 @@ and any key makes the transaction invalid.</p>
 <td>Static part done (corrected 2026-12-06: before this the rules were not implemented); runtime untested</td>
 </tr>
 <tr>
-<td>Mempool</td>
-<td>pool refuses type 6 at every fork (<code>TxAdmission.typeRejection</code>)</td>
-<td>—</td>
-<td>—</td>
-<td><strong>Deferred (T088)</strong></td>
+<td>Mempool (EIP-8141 @ <code>2a8d5a46</code> "Mempool"; spec 033 T007)</td>
+<td><code>FramePoolAdmission</code> (static, prefix shapes and caps, claims before state, direct evaluation), <code>TxAdmission.validateLocal</code> / <code>framePoolRejection</code>, <code>PendingTransactionsManager</code> (one per sender, (sender, nonce) replacement, <code>revalidateFrameTxs</code>, gossip P4); P5: <code>ledger.FramePrefixSimulator</code> runs a prefix that runs code through <code>FrameTxExecutor.executePrefix</code> (import's frame loop, stopped after the prefix) with <code>vm.ValidationPrefixTracer</code> (banned opcodes, <code>SETSELFDELEGATE</code> via <code>SelfDelegateOpCode.bannedInValidationPrefix</code>, sender-only SLOAD, no writes, no empty or <code>0xef0100</code>/<code>0xef0101</code> nested target, approvals), and records its dependency set; P6: deploy frames (a zero-value CREATE/CREATE2 of <code>tx.sender</code> and SSTORE to the sender in the deploy frame only; the sender must end with code), paymasters (<code>FramePoolAdmission.payerRejection</code>: every payer's pending <code>max_fee</code> within its balance, a paymaster with code under the cap of 1, an empty-code sponsor the reservation alone; <code>PendingTransactionsManager.framePayerUses</code> released on every way out of the pool), the eviction order (<code>FramePoolAdmission.evictionOrder</code>; per payer at each head, <code>payerOverflow</code>; the frame capacity, <code>frameCapacityVictims</code>, 1,024 slots of 32 KiB) and the bound on unpaid builds (<code>EngineApiService.reportUnpaidFrame</code> tells <code>FrameBuildUnpaid</code>, <code>reportPaidFrames</code> tells <code>FrameBuildPaid</code>; evicted at 3 consecutive unpaid builds on distinct parents)</td>
+<td><code>FramePoolAdmissionSpec</code>, <code>FramePoolDirectEvaluationSpec</code>, <code>FramePrefixSimulatorSpec</code> (one vector per trace rule; deploy and paymaster vectors), <code>FramePoolSimulationSpec</code>, <code>FramePoolPaymasterSpec</code> (reservation across admit, the cap, replacement with a payer change, inclusion and reorganisation, eviction order, unpaid builds), <code>EngineApiFrameLenientBuildSpec</code> (the build reports the unpaid and the paid frame txs); <code>EngineApiFramePoolBuildSpec</code> corpus v0.1.0: 146 built to the fixture hash, 9,381 refused by policy, 439 rejected-block txs refused, 0 wrong (unchanged by P6: no deploy- or pay-shaped prefix of the release is within the caps)</td>
+<td>go-ethereum <code>hegota-devnet-0</code> @ <code>94a7e8fa</code> framepool (<code>prefix.go</code>, <code>admission.go</code> incl. <code>checkPayer</code> and <code>capacityVictims</code>, <code>simulate.go</code>, <code>reset.go</code>, <code>evictheap.go</code>, <code>config.go</code>), read side by side; no client publishes pool vectors</td>
+<td>P1-P6 built (P5 and P6 under review). A peer's prefix that runs code, deploys or names a paymaster is refused until per-peer debt (B-858); the canonical paymaster P9, 8151 signer limits P7, blob frames P8. ETC: type 6 refused (Frames profile, T086)</td>
 </tr>
 <tr>
 <td>JSON-RPC</td>
@@ -6307,10 +6307,12 @@ and any key makes the transaction invalid.</p>
     unroll that undoes the collection undoes the touch with the world, as it undoes the destruction in execution-specs.
     The EIP-7928 list compares an absent and an empty account alike (<code>BlockAccessListBuilder.addAccountChanges</code>).</li>
 <li>One difference cannot be reached: <code>destroy_account</code> also clears storage, so a payer holding storage with nonce 0 and
-    no code, drained and then re-funded in the same transaction, keeps its storage in fukuii only, so a later CREATE2
-    to its address in the same transaction fails under EIP-7610 in fukuii and succeeds in execution-specs. Such an account
-    approves only through the VERIFY default code, which needs a secp256k1 key for its address. The only accounts on
-    mainnet with storage, nonce 0 and no code are the EIP-7610 contract addresses, and no key is known for any of them.</li>
+    no code, drained and then re-funded in the same transaction, keeps its storage in fukuii only. A later CREATE2 to
+    its address in the same transaction succeeds in both (since B-723 fukuii no longer applies EIP-7610's storage
+    condition), and the new contract starts with an empty storage in both (<code>initialiseAccount</code> replaces the trie, as
+    <code>destroy_storage</code> does in execution-specs). Such an account approves only through the VERIFY default code, which
+    needs a secp256k1 key for its address. The only accounts on mainnet with storage, nonce 0 and no code are the ones
+    EIP-7610 lists, and no key is known for any of them.</li>
 <li>Tested in <code>FrameTxExecutionSpec</code>: removed with no later frame, removed after a zero-value frame to it, and re-created
     with the value (and the state charge) by a later value frame.</li>
 <li><strong>Open reading: the VERIFY frame's touch</strong> (B-747, to be settled by the <code>tests-bogota-devnet</code> fixtures). fukuii
