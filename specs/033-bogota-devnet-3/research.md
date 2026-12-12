@@ -685,8 +685,12 @@ step 8, "Replacement and Eviction", "Revalidation", "Validation Trace Rules" for
 - **Unpaid build attempts** (`EngineApiService.reportUnpaidFrame`, `PendingTransactionsManager.FrameBuildUnpaid`).
   A payload build that leaves out a frame tx because `FrameTxExecutor.execute` returned `Left` (block execution's
   `invalid frame transaction: …`) tells the pool the tx hash and the parent; the build changes nothing in the pool.
-  The pool counts distinct parents per pooled tx and evicts at 3 (`FrameUnpaidBuilds`). A pending-block build (RPC
-  demand) is not counted; an unpayable fee (`ProposerTxSelection.payable` false: the base fee above the tx's budget)
+  The pool counts distinct parents per pooled tx and evicts at 3 (`FrameUnpaidBuilds`). The EIP's bound is on
+  "consecutive" attempts: a payload build that includes the tx (`EngineApiService.reportPaidFrames` tells
+  `FrameBuildPaid` with the frame tx hashes the payload holds, after the build, which it does not change) clears its
+  count, so a tx paid in one build and left pending (the payload not used, e.g. under MEV-boost) is not evicted for
+  unpaid builds days apart (beacon's review W1, 2026-12-12). Distinct parents stay: an engine_getPayload rebuild on
+  the same parent does not spend the bound. A pending-block build (RPC demand) is not counted either way; an unpayable fee (`ProposerTxSelection.payable` false: the base fee above the tx's budget)
   is not an unpaid attempt, since nothing ran.
 
 | Policy number | Value | Source |
@@ -695,7 +699,7 @@ step 8, "Replacement and Eviction", "Revalidation", "Validation Trace Rules" for
 | Reservation per pending tx | `max_fee` | EIP-8141 "Canonical paymaster" ("the upper bound of `max_cost` at any base fees"), "Replacement and Eviction" (every payer); framepool `precheck` |
 | Replacement bump | 10% on `max_fee` and the tip | EIP-8141 "Replacement and Eviction" (conventional default); framepool `DefaultConfig.PriceBump`; unchanged since P3 |
 | Frame capacity | 1,024 slots of 32 KiB, capped by `tx-pool-size` | framepool `config.go` `DefaultConfig.GlobalSlots`, `txSlotSize` (policy) |
-| Unpaid build attempts before eviction | 3 payload builds on distinct parents | fukuii policy (EIP: "SHOULD permit more than one attempt"); framepool has no bound |
+| Unpaid build attempts before eviction | 3 consecutive payload builds on distinct parents; a payload build that includes the tx resets the count | fukuii policy (EIP: "a bounded number of consecutive block-building attempts", "SHOULD permit more than one attempt"); framepool has no bound |
 | CREATE2 creator nonce margin | 2^32 | framepool `creatorNonceMargin` |
 | Eviction order | invalid, nearest deadline, lowest effective tip, then hash | EIP-8141 "Replacement and Eviction"; framepool `comparePriority`, `compareEviction` |
 
@@ -712,10 +716,27 @@ refusal: `classify` runs before it, and every deploy- or pay-shaped prefix in th
 vectors only.
 
 Left: the canonical paymaster exception (P9, only if the EIP keeps it and a client implements it); a peer's
-paymaster and deploy prefixes (B-858); "consecutive" attempts are counted as distinct parents, never reset by a
-successful build (the pool sees no successful build until inclusion, which removes the tx); the pool's own size bound
-(`tx-pool-size`, all types, Guava's eviction) can still evict a frame tx out of the EIP's order when the pool is full
-of other types.
+paymaster and deploy prefixes (B-858); the pool's own size bound (`tx-pool-size`, all types, Guava's eviction) can
+still evict a frame tx out of the EIP's order when the pool is full of other types. From beacon's review
+(2026-12-12), recorded, no code:
+
+- N2: the non-canonical cap counts every pooled transaction whose `pay` frame names the payer, stricter than
+  framepool, which counts only uses it flagged `codedPaymaster` when admitted.
+- N3: `payerOverflow` evicts the whole tail of a payer's transactions after the first that overflows its balance,
+  where a later, smaller `max_fee` might still fit.
+- N4: a reorganisation's transactions are checked before the new head's evictions run, so they meet reservations and
+  capacity that the evictions are about to release, and can be refused where an order after the evictions would take
+  them.
+- N5: a payer's own spending that no pending frame transaction reserves (an ordinary transaction, a transfer out)
+  can leave a sponsored transaction unpaid at build time; the unpaid-build bound evicts it.
+- N7: `evictionRank`'s effective tip ignores the blob base fee until blob-carrying frame transactions are taken (P8).
+
+Fixed after beacon's review (2026-12-12): W1 the unpaid-build count resets on a paid payload build (above); W2 a
+reorganisation takes back a frame transaction whose sender has no account at the new head (the empty account, as
+local submission reads it; a counterfactual `[deploy, only_verify, pay]` sender has none until its own block), where
+it was dropped before any frame rule, uncounted; W3 a reinjected frame transaction that replaces a pooled one is
+decided with the pooled one still held, and the pooled one leaves only once the replacement is pooled, so a refused
+replacement no longer takes the pooled one with it.
 
 Not verified: no reference client publishes pool vectors; the deploy and paymaster vectors are hand-built from the EIP
 and framepool's code, not compared with a client's output; no live devnet.

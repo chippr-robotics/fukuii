@@ -51,7 +51,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *
   * The payload must hold (a) alone and be IMPORTED by a second node that shares nothing with the builder. Since slice
   * P6 the build tells the pool which frame transaction it found unpaid ((c), whose frames make it invalid in the
-  * block), and on which parent (`PendingTransactionsManager.FrameBuildUnpaid`), so the pool can bound the attempts.
+  * block), and on which parent (`PendingTransactionsManager.FrameBuildUnpaid`), and which frame transactions the
+  * payload holds ((a): `FrameBuildPaid`), so the pool can bound the consecutive unpaid attempts.
   */
 class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll:
 
@@ -236,8 +237,10 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       val payload = builder.buildPayload(pool)
       payload.body.transactionList.map(_.hash) shouldBe Seq(a.hash)
       payload.header.gasUsed.value should be > BigInt(0)
-      // the build told the pool that (c) went unpaid on the genesis, and changed nothing in it
+      // the build told the pool that (c) went unpaid on the genesis and that the payload holds (a), and changed
+      // nothing in it
       builder.poolProbe.expectMessage(FrameBuildUnpaid(c.hash.value, builder.genesis.header.hash.value))
+      builder.poolProbe.expectMessage(FrameBuildPaid(Set(a.hash.value)))
       builder.poolProbe.expectNoMessage()
 
       val validator = new Node

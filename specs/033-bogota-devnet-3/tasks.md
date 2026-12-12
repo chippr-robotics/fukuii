@@ -115,14 +115,17 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     against its balance (`FramePoolAdmission.payerRejection`, `PendingTransactionsManager.framePayerUses`, released by
     the cache's removal listener on every way out); a paymaster with code takes 1 pending tx; an empty-code sponsor the
     reservation alone. At each head a payer keeps its highest-ranked txs its balance covers; the frame capacity (1,024
-    slots of 32 KiB) evicts nearest expiry, then lowest tip; a tx 3 payload builds find unpaid (on distinct parents,
-    `FrameBuildUnpaid`, told by `EngineApiService.reportUnpaidFrame`) is evicted. Policy numbers and sources in
+    slots of 32 KiB) evicts nearest expiry, then lowest tip; a tx 3 consecutive payload builds find unpaid (on
+    distinct parents, `FrameBuildUnpaid`, told by `EngineApiService.reportUnpaidFrame`; a payload that includes it
+    resets the count, `FrameBuildPaid`) is evicted. Policy numbers and sources in
     research.md, "Paymasters, deploy frames and eviction as built (P6)". Tests: `FramePoolPaymasterSpec` (reservation
     across admit, the cap, a sponsor's own self_verify, replacement with and without a payer change, inclusion and
     reorganisation, head-time eviction order, capacity order, unpaid builds, a deploy end to end),
     `FramePrefixSimulatorSpec` (deploy and paymaster vectors), `EngineApiFrameLenientBuildSpec` (the build reports the
     unpaid tx and parent); corpus v0.1.0 unchanged, 146 built / 9,381 refused, 0 wrong (no deploy- or
-    pay-shaped prefix of the release is within the caps). Left: the review; a peer's paymaster and deploy prefixes with B-858; the
+    pay-shaped prefix of the release is within the caps). Beacon's review warnings fixed (2026-12-12): W1 consecutive
+    unpaid builds (`FrameBuildPaid`), W2 a reorganisation takes back a frame tx whose sender has no account, W3 a
+    refused reinjected replacement leaves the pooled tx; N2-N5 and N7 recorded in research.md. Left: the review; a peer's paymaster and deploy prefixes with B-858; the
     canonical paymaster (P9)
   - [ ] P7 EIP-8151 signer dependencies and the split pending limit, its numbers recorded as policy. Tests: per-signer
     cap, the two shares, revalidation when a code class changes either way. Review: watchword

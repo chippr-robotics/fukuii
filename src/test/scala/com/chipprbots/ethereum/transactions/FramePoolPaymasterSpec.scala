@@ -309,6 +309,40 @@ class FramePoolPaymasterSpec
     fresh.submit(sponsored(c, Paymaster)) shouldBe Left(Rejection.FramePaymasterCap(Paymaster, 1))
   }
 
+  it should "be taken again for a deploy whose sender has no account at the new head" taggedAs UnitTest in {
+    val factory = Address(Hex.decode("000000000000000000000000000000000000fac7"))
+    // init code: RETURN APPROVE(0, 0, APPROVE_EXECUTION) as the runtime code
+    val runtime = "60025f5faa"
+    val init = code("64" + runtime + "5f526005601bf3")
+    // factory: the init code into memory, then CREATE2(0, 19, 13, salt 0)
+    val factoryCode = "6c" + Hex.toHexString(init.toArray) + "5f525f600d60135ff55000"
+    val sender =
+      Address(crypto.kec256(ByteString(0xff.toByte) ++ factory.bytes ++ UInt256.Zero.bytes ++ crypto.kec256(init)))
+    val (k, c) = (newKey(), newKey())
+    // the sender has no account: the paymaster pays
+    val before: State = paymasters() + (factory -> withCode(factoryCode, 0)) + (Address(c) -> eoa())
+    val pool = new Pool(before)
+    val tx = signed(
+      k,
+      chainId,
+      Seq(deploy(factory, exec = 70_000, state = 400_000)) ++ onlyVerifyThenPay(Paymaster) :+ call(),
+      sender = Some(sender)
+    )
+    pool.submit(tx) shouldBe Right(())
+    // mined: the sender now has its code and nonce 1, and the paymaster is free
+    val deployed = (
+      Account(nonce = UInt256(1), codeHash = CodeHash(crypto.kec256(code(runtime)))),
+      Some(code(runtime))
+    )
+    pool.moveTo(before + (sender -> deployed), included = Seq(tx))
+    eventually(pool.pooled shouldBe empty)
+    // a reorganisation onto a chain without it: the sender has no account again, and the transaction is taken back
+    pool.reorgTo(before, Seq(tx))
+    eventually(pool.pooled shouldBe stx(tx))
+    // with its reservation
+    pool.submit(sponsored(c, Paymaster)) shouldBe Left(Rejection.FramePaymasterCap(Paymaster, 1))
+  }
+
   it should "not be taken back past the cap: a reorganisation's transaction meets the pool's rules" taggedAs UnitTest in {
     val (a, c) = (newKey(), newKey())
     val state = paymasters() ++ Map(Address(a) -> eoa(), Address(c) -> eoa())
@@ -318,6 +352,35 @@ class FramePoolPaymasterSpec
     pool.reorgTo(state, Seq(sponsored(a, Paymaster)))
     eventually(pool.rejected.get("FramePaymasterCap") shouldBe Some(1L))
     pool.pooled shouldBe stx(holder)
+  }
+
+  "a reinjected replacement the pool's frame rules refuse" should "leave the transaction it would replace pooled" taggedAs UnitTest in {
+    val (a, c, d, e) = (newKey(), newKey(), newKey(), newKey())
+    val state = paymasters() ++ Map(Address(a) -> eoa(), Address(c) -> eoa(), Address(d) -> eoa(), Address(e) -> eoa())
+    val pool = new Pool(state)
+    val pooledA = sponsored(a, Paymaster)
+    val holder = sponsored(c, Paymaster2)
+    pool.submit(pooledA) shouldBe Right(())
+    pool.submit(holder) shouldBe Right(())
+    // B: A's sender and nonce, both fees raised by 10%, through the paymaster another transaction holds
+    val replacementB = sponsored(a, Paymaster2, tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.reorgTo(state, Seq(replacementB))
+    eventually(pool.rejected.get("FramePaymasterCap") shouldBe Some(1L))
+    pool.pooled shouldBe stx(pooledA, holder)
+    // A keeps its reservation
+    pool.submit(sponsored(d, Paymaster)) shouldBe Left(Rejection.FramePaymasterCap(Paymaster, 1))
+
+    // the holder is mined, which frees the second paymaster: B is taken back, A leaves, and one reservation remains
+    val minedState = state + (Address(c) -> eoa(nonce = 1))
+    pool.moveTo(minedState, included = Seq(holder))
+    eventually(pool.pooled shouldBe stx(pooledA))
+    pool.reorgTo(minedState, Seq(replacementB))
+    eventually(pool.pooled shouldBe stx(replacementB))
+    // A's reservation went with it, B holds the second paymaster
+    val other = sponsored(d, Paymaster)
+    pool.submit(other) shouldBe Right(())
+    pool.submit(sponsored(e, Paymaster2)) shouldBe Left(Rejection.FramePaymasterCap(Paymaster2, 1))
+    pool.pooled shouldBe stx(replacementB, other)
   }
 
   // --- revalidation at a new head -----------------------------------------------------------------------------------
@@ -387,7 +450,27 @@ class FramePoolPaymasterSpec
 
   // --- unpaid block-building attempts ---------------------------------------------------------------------------------
 
-  "a pooled frame tx a payload build finds unpaid" should "be evicted after MaxUnpaidBuildAttempts distinct parents" taggedAs UnitTest in {
+  "a pooled frame tx a payload build finds unpaid" should "be evicted after MaxUnpaidBuildAttempts consecutive builds only" taggedAs UnitTest in {
+    val a = newKey()
+    val pool = new Pool(paymasters() + (Address(a) -> eoa()))
+    val tx = sponsored(a, Paymaster)
+    pool.submit(tx) shouldBe Right(())
+    val hash = SignedTransaction(tx).hash.value
+    def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
+    // unpaid, unpaid, then a payload build that includes it: the count starts again
+    pool.ref ! FrameBuildUnpaid(hash, parent(1))
+    pool.ref ! FrameBuildUnpaid(hash, parent(2))
+    pool.ref ! FrameBuildPaid(Set(hash))
+    pool.ref ! FrameBuildUnpaid(hash, parent(3))
+    pool.ref ! FrameBuildUnpaid(hash, parent(4))
+    pool.pooled shouldBe stx(tx)
+    // a third consecutive one
+    pool.ref ! FrameBuildUnpaid(hash, parent(5))
+    eventually(pool.pooled shouldBe empty)
+    pool.rejected.get("FrameUnpaidBuilds") shouldBe Some(1L)
+  }
+
+  it should "be evicted after MaxUnpaidBuildAttempts distinct parents" taggedAs UnitTest in {
     val (a, b) = (newKey(), newKey())
     val pool = new Pool(paymasters() + (Address(a) -> eoa()) + (Address(b) -> eoa()))
     val tx = sponsored(a, Paymaster)
