@@ -438,6 +438,60 @@ class FramePoolPaymasterSpec
     pool.peerManager.expectNoMessage(100.millis)
   }
 
+  "a peer's replacement" should "move the reservation when it changes the payer, as a local one does (B-889)" taggedAs UnitTest in {
+    val (a, c) = (newKey(), newKey())
+    val pool = new Pool(paymasters() ++ Map(Address(a) -> eoa(), Address(c) -> eoa()))
+    val original = sponsored(a, Paymaster)
+    pool.submit(original) shouldBe Right(())
+    val replacement = sponsored(a, Paymaster2, tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.fromPeer(replacement)
+    eventually(pool.pooled shouldBe stx(replacement))
+    // the first paymaster is free again, the second is taken
+    pool.submit(sponsored(c, Paymaster2)) shouldBe Left(Rejection.FramePaymasterCap(Paymaster2, 1))
+    val freed = sponsored(c, Paymaster)
+    pool.submit(freed) shouldBe Right(())
+    pool.pooled shouldBe stx(replacement, freed)
+  }
+
+  it should "not be refused by its own predecessor's place under a paymaster's cap (B-889)" taggedAs UnitTest in {
+    val a = newKey()
+    val pool = new Pool(paymasters() + (Address(a) -> eoa()))
+    pool.submit(sponsored(a, Paymaster)) shouldBe Right(())
+    val replacement = sponsored(a, Paymaster, tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.fromPeer(replacement)
+    eventually(pool.pooled shouldBe stx(replacement))
+    pool.rejected shouldBe empty
+  }
+
+  it should "have the replaced transaction's reservation excluded when the payer is the same (B-889)" taggedAs UnitTest in {
+    val (a, s) = (newKey(), newKey())
+    val sponsor = Address(s)
+    // room for one max_fee and the bump, not two
+    val pool = new Pool(Map(Address(a) -> eoa(), sponsor -> eoa(MaxFee * 11 / 10)))
+    pool.submit(sponsored(a, sponsor, Some(s))) shouldBe Right(())
+    val bumped = sponsored(a, sponsor, Some(s), tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.fromPeer(bumped)
+    eventually(pool.pooled shouldBe stx(bumped))
+    pool.rejected shouldBe empty
+  }
+
+  it should "take its predecessor's slot in a full frame capacity, though it ranks below every pooled tx (B-889)" taggedAs UnitTest in {
+    val (a, b) = (newKey(), newKey())
+    val state: State =
+      Map(Address(a) -> eoa(Rich), Address(b) -> eoa(Rich)) + (FrameTransaction.ExpiryVerifier -> expiryVerifier)
+    val pool = new Pool(state, frameSlots = 2)
+    val first = signed(a, chainId, Seq(selfVerify(), call()))
+    val other = signed(b, chainId, Seq(selfVerify(), call()), tip = 9 * Gwei)
+    pool.submit(first) shouldBe Right(())
+    pool.submit(other) shouldBe Right(())
+    // an expiry ranks it below both: it could not evict either for room
+    val replacement =
+      signed(a, chainId, Seq(expiry(headTs + 100), selfVerify(), call()), tip = 3 * Gwei, maxFee = MaxFee * 11 / 10)
+    pool.fromPeer(replacement)
+    eventually(pool.pooled shouldBe stx(replacement, other))
+    pool.rejected shouldBe empty
+  }
+
   // --- the frame capacity --------------------------------------------------------------------------------------------
 
   "the frame capacity" should "evict the nearest expiry, then the lowest tip, for a transaction that outranks it" taggedAs UnitTest in {
