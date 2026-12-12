@@ -262,6 +262,9 @@ class FramePoolPeerDebtSpec
         case ETHPackets.GetPooledTransactions(id, hashes) => (sent.peerId, id, hashes)
         case other                                        => fail(s"unexpected $other")
 
+    /** No GetPooledTransactions is on its way. Call it after the pool has answered a later message. */
+    def expectNoRequest(): Unit = network.expectNoMessage(100.millis)
+
     def pooled: Set[SignedTransaction] =
       val probe = createTestProbe[PendingTransactionsResponse]()
       ref ! GetPendingTransactionsReq(probe.ref)
@@ -871,6 +874,28 @@ class FramePoolPeerDebtSpec
     eventually(gated.size shouldBe 1)
     gated.job(0).hash shouldBe txs(2).hash.value
     pool.unprocessed shouldBe 0L
+  }
+
+  it should "take a hash repeated within it once, and count the repeat as delivered" taggedAs UnitTest in {
+    val key = newKey()
+    val tx = selfRelay(key)
+    val gated = new Gated
+    val pool = new Pool(Map(Address(key) -> funded()), gated)
+    pool.connectPeer("a")
+    pool.connectPeer("b")
+    pool.announce("a", tx)
+    val (_, id, requested) = pool.nextRequest()
+    requested shouldBe Seq(tx.hash.value)
+    pool.announce("b", tx) // b is an alternate, asked only if a's delivery leaves the hash undelivered
+    pool.deliver("a", id, tx, tx)
+    eventually(gated.size shouldBe 1)
+    pool.size.size shouldBe 0 // the pool has finished with the delivery
+    // the repeat did not meet the sender rule, so the hash was delivered and b is not asked for it
+    pool.senderQueued shouldBe 0L
+    pool.expectNoRequest()
+    gated.answer(0, ok())
+    eventually(pool.pooled shouldBe Set(tx))
+    gated.size shouldBe 1
   }
 
   "a disconnected peer" should "have its waiting frame txs dropped, unremembered, and its running one decided" taggedAs UnitTest in {

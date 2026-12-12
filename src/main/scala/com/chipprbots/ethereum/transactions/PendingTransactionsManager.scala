@@ -1406,10 +1406,14 @@ object PendingTransactionsManager:
       else
         val debtor = debtorOf(peerId)
         val pool = pendingTransactions.asMap()
-        val unknown = frames.filterNot { stx =>
-          val hash = stx.tx.hash.value
-          pool.containsKey(hash) || refusedFrames.contains(hash) || frameQueue.holds(hash)
-        }
+        // A hash repeated within the message is taken once: its second copy would otherwise meet the sender rule below
+        // and be left undelivered, and another announcer asked for a transaction this pool already holds.
+        val unknown = frames
+          .filterNot { stx =>
+            val hash = stx.tx.hash.value
+            pool.containsKey(hash) || refusedFrames.contains(hash) || frameQueue.holds(hash)
+          }
+          .distinctBy(_.tx.hash.value)
         val (fresh, unprocessed) = unknown.splitAt(frameConfig.maxQueuedPerPeer)
         val undelivered = Set.newBuilder[ByteString]
         undelivered ++= unprocessed.map(_.tx.hash.value)
