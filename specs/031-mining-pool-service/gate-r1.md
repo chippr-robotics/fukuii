@@ -1,8 +1,10 @@
 # R1 release gate — in-node stratum (B-607, T084/T085)
 
-**Status**: Run 2026-12-11 on dev-node. Q1–Q10 and Q12–Q15 pass, with the clauses listed under "Not evidenced". Q11
-(ASIC) passes for shares and payment but found a defect, B-818, that blocks the R1 release: after finding a block the
-ASIC sometimes idles until the next head. Q11's NiceHash half is deferred to B-810 (user, 2026-12-11).
+**Status**: **PASS** (2026-12-12). Run 2026-12-11 on dev-node: Q1–Q10 and Q12–Q15 pass, with the clauses listed under
+"Not evidenced". Q11 (ASIC) passed for shares and payment but found B-818: after finding a block the ASIC sometimes
+idled until the next head. Its reruns found two more defects, B-855 and B-856, and all three are fixed (#2285, #2299,
+#2300). The final rerun, 9.5 h on 2026-12-12, had no stall (see "Q11 reruns"). Q11's NiceHash half is deferred to
+B-810 (user, 2026-12-11).
 
 **Build**: `staging` at `ea4a858d9b` (v0.14.19, S8c merged), `sbt assembly`. Staging has since moved to `f0d5546a86`
 (0.14.24); the stratum, console and JSON-RPC paths changed since only by spec 023 S1/S3 (role-gated start plan, which
@@ -35,7 +37,7 @@ The scripts, raw results and screenshots stay on dev-node, under `~/work/p0-mord
 | Q8 | PASS | `0.0.0.0` plaintext refused ("Refusing to start ... without TLS"). `allow-plaintext-public` starts with a WARN and serves logins. With TLS, the handshake showed CN `gate-1`, and a profile reload swapped it to `gate-2` within about 6 s. |
 | Q9 | PASS | The consumer was SIGKILLed and restarted 12 times over 45 min, and the node was `kill -9`ed twice. The log holds 32,404 events, seq 1..32,404, contiguous, none duplicated or reused. Per-worker totals equal `pool_workers` and the clients' own counts (802/0/0 and 738/0/0). After a restart with retention 1,000, `pool_events ["1", 2]` returned `-32050 gap` with `oldestSeq`. The first run's consumer, not the node, lost its cursor to a torn write; it was fixed with an atomic write and the run was repeated. |
 | Q10 | PASS | Two CPU workers: `pool_workers` equals the clients' counts exactly (802/0/0, 738/0/0). |
-| Q11 | PASS, defect B-818 | Over about 6 h the ASIC sent about 4,680 accepted shares, 4 stale and 0 invalid (one of the stale at a node `kill -9`), at about 123–140 MH/s. Every found block pays the login address. See "B-818". NiceHash: deferred to B-810. The test environment has no Etchash hashpower to rent without a production order and a public port. |
+| Q11 | PASS (rerun 2026-12-12), defects B-818, B-855, B-856 fixed | Over about 6 h the ASIC sent about 4,680 accepted shares, 4 stale and 0 invalid (one of the stale at a node `kill -9`), at about 123–140 MH/s. Every found block pays the login address. See "B-818". NiceHash: deferred to B-810. The test environment has no Etchash hashpower to rent without a production order and a public port. |
 | Q12 | PASS | `testEssential` with stratum off: about 15,714 tests, 0 failed, 2 canceled, exit 0. |
 | Q13 | PASS | Mining view (key `0`) at 80×24, 100×32 and 140×45, and the Overview stratum row, all captured. At 80×24 the view shows Stratum, Job, Shares and Workers; Miners, Found and Abuse need a taller terminal. On Sepolia with `--tui` there is no `[0] Mining` in the navigation, and `0` does nothing. |
 | Q14 | PASS (TUI) | Orphan injection on Gorgoroth: A mined 1–3 alone, then B's longer private chain (height 6) reorged A. At depth 7, block 1 was judged `uncle` (included in block 7), and blocks 2 and 3 `orphaned`. The TUI warned "found block 3 orphaned 27s ago" and showed the reorg within a minute. `app_stratum_found_block_status{status="orphaned"}` rose. Flood: the warning "stratum bad shares N% of M in 10 min" is on the TUI (see "Not evidenced" for its timing). |
@@ -76,6 +78,46 @@ the ASIC.
 
 On ETC mainnet other miners would end such a pause within one block. On a chain this miner dominates, it stalls the chain.
 
+Fixed in #2285: the quiet re-send (`quiet-resend`, 15 s) sends a session that has gone quiet its latest job again. The
+cause was not settled (the wire order was not captured); the reruns below show what the miner does and what clears it.
+
+## Q11 reruns (2026-12-11 and 12)
+
+Each rerun put the same ASIC on the same LAN listener for several hours (user's soak window, in place of the ≤ 1 h
+window), with a watcher that sampled the node's head, the miner's idle time and its 1-minute rate every 10 s. A stall
+here is the head standing still for 2 min or more; Mordor's block time is about 14 s, and this miner finds most of
+Mordor's blocks.
+
+| Run | Build | Window (UTC) | Blocks found | Stalls ≥ 2 min | Longest |
+|---|---|---|---|---|---|
+| 1 | staging + B-818 (#2285) | 12-11 22:32 to 12-12 03:28 (stopped) | 1,931 | 2 | 38+ min, ended by stopping the node |
+| 2 | staging + #2298, #2299, #2300 before the latest-job fix | 12-12 06:17 to 12:06 | 2,263 | 3 (5.5, 17 and 11 min) | 17 min |
+| 3 | staging `a9bf9e1942` + #2298, #2299, #2300 as merged, less the B-830 test fix | 12-12 12:11 to 21:43 | 3,133 (3,092 heights) | **0** | **90 s** |
+
+Run 3 in detail: 9.5 h, head 17,585,977 to 17,589,081, median 1-minute rate 98 MH/s, longest miner idle 80 s. The node
+sent 240 quiet re-sends and 32 fresh jobs, refused no rebuild, timed out no verification, and logged no error. The head
+stood still for 60 s or more 22 times, all under 2 min. In the longest (13:47 UTC, block 17,586,543) the re-send went
+out 22 s after the find, the fresh job at 37 s, and the miner found the next block 56 s later. The node was stopped
+with SIGTERM at 21:43 UTC; the log has the stop signal but no "stopped cleanly" line after the TUI's terminal error,
+so its shutdown is not evidenced.
+
+What the runs found:
+- **B-856 (sync, #2300)**: after the ASIC sealed block N, a peer's N+1 arrived before our N was recorded as the head.
+  N+1 was kept only as the target and fetched by number, and the headers fetcher retried the one peer that answered
+  empty every 0.5 s, with no limit. Run 1's two long stalls were this (BlockFetcher at `behind=1` for 20 and 38+ min).
+  The fetcher now passes over a peer that answers empty or fails. In runs 2 and 3 no peer held N+1 at all (our peers
+  were about 93 blocks behind, because this miner makes most of Mordor's blocks), so rotation alone could not end a
+  stall; the ASIC's next block did.
+- **B-855 (stratum, #2299)**: the ASIC ignored the job for N+1 and the same job sent again. A session still quiet one
+  more `quiet-resend` after the re-send now gets a freshly built job for the same head (later timestamp, so a new seal
+  hash, through the same path as a new head). Run 2 showed the ask never fired: the ASIC kept submitting solutions on
+  block N's job (106 in the 17-min stall, each logged as `Stratum block N found`), and every submit counted as
+  activity. Only a submit on the session's latest job counts now; run 3 is that build.
+
+On ETC mainnet another miner's block would end each of these within seconds; the stalls need a miner that makes most of
+a chain's blocks. The raw logs are `results-r1/q11-rerun-fukuii.log` (run 1), `b818-watch-run4.log`,
+`b818-watch-run5.log` (runs 1, 2), `q11-final-fukuii.log` and `q11-final-watch.log` (run 3) on dev-node.
+
 ## Not evidenced
 
 - **Q14, Grafana**: the `fukuii-stratum.json` thresholds were not checked. No Grafana instance pointed at the gate node.
@@ -85,7 +127,10 @@ On ETC mainnet other miners would end such a pause within one block. On a chain 
 
 ## Follow-ups
 
-- B-818 (P1, blocks R1): the ASIC idles after a found block.
+- B-818: the ASIC idles after a found block. Fixed (#2285).
+- B-855, B-856: found by the Q11 reruns. Fixed (#2299, #2300).
+- B-874: a solution for a height the node already holds is handed to import again and counted as found (about 100 per
+  run-2 stall).
 - B-819: `app_stratum_blocks_found_total{submitted}` read 2,210 while the tracker held 123.
 - B-820: refused miner actions are logged as `cancelled`.
 - B-821: the Found panel's depth column shows the last checkpoint, not head − height.
