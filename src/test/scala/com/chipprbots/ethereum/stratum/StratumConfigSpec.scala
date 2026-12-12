@@ -33,6 +33,14 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     config.idleTimeout shouldBe 120.seconds
     config.maxLineBytes shouldBe 4096
     config.difficulty.ethproxy shouldBe BigInt(4000000000L)
+    // B-845: the outbox is on for the found-block tracker; share and session events wait for a consumer
+    config.events.enabled shouldBe true
+    config.events.shares shouldBe false
+  }
+
+  it should "write share events once events.shares is on (B-845)" taggedAs UnitTest in {
+    val config = StratumConfig.from(fukuii("fukuii.mining.stratum.events.shares = true")).fold(fail(_), identity)
+    config.events.shares shouldBe true
   }
 
   it should "read the contract's block as written" taggedAs UnitTest in {

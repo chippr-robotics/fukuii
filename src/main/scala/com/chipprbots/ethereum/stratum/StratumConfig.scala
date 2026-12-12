@@ -171,6 +171,10 @@ final case class StratumConfig(
   * @param subscriptionBuffer
   *   the events a live `pool_subscribe` stream holds for a reader that is slower than the pool; past it the stream ends
   *   with -32051 lagging
+  * @param shares
+  *   `share.*` and `session.*` events are written too (B-845). Off by default: they are one event per share, so a
+  *   farm's store grows by gigabytes a day whether or not anything reads it, while the `block.*` events and the
+  *   found-block tracker they carry are a few a day. Turn it on once a payout consumer reads the outbox.
   */
 final case class StratumEventsConfig(
     enabled: Boolean = true,
@@ -178,7 +182,8 @@ final case class StratumEventsConfig(
     retentionAge: FiniteDuration = 7.days,
     includeRemoteAddr: Boolean = false,
     statusFinalDepth: Int = 128,
-    subscriptionBuffer: Int = 4096
+    subscriptionBuffer: Int = 4096,
+    shares: Boolean = false
 )
 
 object StratumConfig:
@@ -271,6 +276,7 @@ object StratumConfig:
         remoteAddr <- read(block, "events.include-remote-addr", d.events.includeRemoteAddr)(_.getBoolean(_))
         finalDepth <- read(block, "events.status-final-depth", d.events.statusFinalDepth)(_.getInt(_))
         subscriptionBuffer <- read(block, "events.subscription-buffer", d.events.subscriptionBuffer)(_.getInt(_))
+        shareEvents <- read(block, "events.shares", d.events.shares)(_.getBoolean(_))
         managedMiners <- ManagedMiner.listOf(block, Prefix)
         quiet <- read(block, "quiet-resend", d.quietResend)((c, k) => c.getDuration(k).toMillis.millis)
         config = StratumConfig(
@@ -295,7 +301,15 @@ object StratumConfig:
           statsRetention,
           perLogin,
           maxLogins,
-          StratumEventsConfig(eventsOn, retentionCount, retentionAge, remoteAddr, finalDepth, subscriptionBuffer),
+          StratumEventsConfig(
+            eventsOn,
+            retentionCount,
+            retentionAge,
+            remoteAddr,
+            finalDepth,
+            subscriptionBuffer,
+            shareEvents
+          ),
           managedMiners,
           quiet
         )

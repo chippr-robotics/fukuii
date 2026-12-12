@@ -54,6 +54,16 @@ trust. The operator methods (`admin_stratumBan`, `admin_stratumUnban`, `admin_st
 `admin_stratumResume`) are in the `admin` namespace, which is not in the default `apis` either: add `admin` too, on a
 loopback or IPC transport only, or those calls answer "method not found".
 
+Share events are off by default (`fukuii.mining.stratum.events.shares = false`): the node records only `block.*`
+events, which keep the Mining view's found blocks, the orphan alert and `pool_foundBlocks` working. A pool that credits
+shares from `pool_events` or `pool_subscribe` sets `events.shares = true` before its miners connect; shares made
+before that are not in the store.
+
+`pool_foundBlocks` answers `-32052` (`events-disabled`, `starting` or `stopping`) where the node follows no found
+blocks; it answered `[]` before B-833. A dashboard that reads it should call `pool_status` first and read
+`outbox.state`. `pool_bans` pages its list (`limit` 100 by default); a page can skip or repeat a ban that ends while
+the pages are read.
+
 ## TLS or plaintext on a public interface
 
 Most ASIC firmware cannot speak TLS. The node therefore treats a non-loopback bind this way:
