@@ -352,10 +352,10 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     val judged = Promise[SubmitOutcome]()
     val asked = Promise[Unit]()
     val c = new Connection(
-      submit = { (_, _, _, _, _) =>
+      submit = (_, _, _, _, _) =>
         asked.trySuccess(())
         judged.future
-      },
+      ,
       verifyDeadline = 5.seconds
     )
     val timeouts = StratumMetrics.verificationTimeoutCount
@@ -389,12 +389,12 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     val askedSecond = Promise[Unit]()
     val asked = new java.util.concurrent.atomic.AtomicInteger(0)
     val c = new Connection(
-      submit = { (_, _, _, _, _) =>
+      submit = (_, _, _, _, _) =>
         if asked.incrementAndGet() == 1 then first.future
         else
           askedSecond.trySuccess(())
           Promise[SubmitOutcome]().future
-      },
+      ,
       verifyDeadline = 5.seconds
     )
     val j = job(login)

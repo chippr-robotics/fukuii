@@ -378,8 +378,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             debug(s"watch $coinbase")
             watcher.foreach(ref => deps.jobs ! JobManager.Watch(coinbase, ref))
             watched = Some(coinbase)
-          case Session.Unwatch(_) => unwatch()
-          case Session.AwaitLogin => scheduleOnce(LoginTimer, deps.loginWait)
+          case Session.Unwatch(_)   => unwatch()
+          case Session.AwaitLogin   => scheduleOnce(LoginTimer, deps.loginWait)
           case Session.AskFreshJobs =>
             // the JobManager begins the head again at most once a quiet-resend, across every session (B-855)
             debug("still quiet after the re-send: a freshly built job asked for")

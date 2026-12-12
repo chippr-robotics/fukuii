@@ -293,12 +293,16 @@ class StratumConfigSpec extends AnyFlatSpec with Matchers:
     config.listeners.map(_.backlog) shouldBe Seq(1024, 4096)
     Seq("0", "-1", "65536").foreach { bad =>
       StratumConfig
-        .from(fukuii(s"""fukuii.mining.stratum.listeners = [ { interface = "127.0.0.1", port = 8008, backlog = $bad } ]"""))
+        .from(
+          fukuii(s"""fukuii.mining.stratum.listeners = [ { interface = "127.0.0.1", port = 8008, backlog = $bad } ]""")
+        )
         .left
         .getOrElse("") should include("listeners.0.backlog must be within 1 and 65535")
     }
     StratumConfig
-      .from(fukuii("""fukuii.mining.stratum.listeners = [ { interface = "127.0.0.1", port = 8008, backlog = "many" } ]"""))
+      .from(
+        fukuii("""fukuii.mining.stratum.listeners = [ { interface = "127.0.0.1", port = 8008, backlog = "many" } ]""")
+      )
       .left
       .getOrElse("") should include("listeners.0.backlog")
   }

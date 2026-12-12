@@ -64,9 +64,9 @@ import com.chipprbots.ethereum.stratum.StratumMetrics
   *   - **Fresh jobs.** A session whose miner ignored its job and the same job sent again asks for [[FreshJobs]]: a job
   *     with a new seal hash on the same parent. With an empty pool the header differs from the last only in its
   *     timestamp, so the head is begun again (new generation, clean jobs) only where the clock's second, raised past
-  *     the parent's as the generator raises it, is past the head's. It is refused while a round is under way, and
-  *     where the head came (or was last begun again) less than `minAge` ago: one rebuild of every coinbase a quiet
-  *     period at most. The jobs issued before it stay in the registry until the stale rule lets them go.
+  *     the parent's as the generator raises it, is past the head's. It is refused while a round is under way, and where
+  *     the head came (or was last begun again) less than `minAge` ago: one rebuild of every coinbase a quiet period at
+  *     most. The jobs issued before it stay in the registry until the stale rule lets them go.
   *   - **Registry.** Every job issued is kept by its [[JobId]] until it can no longer be taken: core-geth's rule, and
   *     `eth_submitWork`'s, that work on block `n` is stale once `n + staleThreshold <= current work number` (the head +
   *     1). It is the pool's own (R-02): the generator's prepared work is not read or written. Within a head, each

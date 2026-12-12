@@ -50,13 +50,12 @@ import com.chipprbots.ethereum.stratum.share.Vardiff
   *     once per job (B-818: an Etchash ASIC can ignore the job after a block it found, and takes it sent again). Still
   *     quiet one more `quiet-resend` after that, it asks the JobManager for a freshly built job, one with a new seal
   *     hash on the same parent ([[job.JobManager.FreshJobs]], B-855: the miner can ignore a job it has already seen),
-  *     once until it submits or a new head comes; ES1 sends that job with clean_jobs true. The share difficulty sent
-  *     is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder than the job's network
-  *     difficulty (a miner always sends the solutions that are blocks), then raised to the
-  *     `min-share-difficulty` floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so
-  *     a new difficulty applies to the next job only; EthProxy has no message that changes a sent job's target, so the
-  *     job is not sent again. A job sent twice under one seal hash is judged and credited at the easier of its
-  *     difficulties.
+  *     once until it submits or a new head comes; ES1 sends that job with clean_jobs true. The share difficulty sent is
+  *     the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder than the job's network
+  *     difficulty (a miner always sends the solutions that are blocks), then raised to the `min-share-difficulty`
+  *     floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so a new difficulty
+  *     applies to the next job only; EthProxy has no message that changes a sent job's target, so the job is not sent
+  *     again. A job sent twice under one seal hash is judged and credited at the easier of its difficulties.
   *   - **Submit.** Work for a seal hash the session was not sent, or no longer keeps, is stale (21); work for a kept
   *     job is judged by the stage's share validator, at the difficulty the job was sent with. An accepted share (a
   *     block, a sibling or a share) is credited to the vardiff at that difficulty.

@@ -86,8 +86,8 @@ final case class StratumDifficulty(
   *   the sibling safety valve (`verification.sibling-rearm`): where the chain has not moved past a parent this long
   *   after a block on it was handed to import, the next verified block on the parent is handed over too
   * @param deadline
-  *   how long a submit's verification may take (`verification.deadline`, B-836) before its session is answered busy
-  *   and reads its next request; 1s up to below idle-timeout
+  *   how long a submit's verification may take (`verification.deadline`, B-836) before its session is answered busy and
+  *   reads its next request; 1s up to below idle-timeout
   */
 final case class StratumVerification(
     mode: VerificationMode = VerificationMode.Light,
