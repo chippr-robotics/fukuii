@@ -1518,6 +1518,8 @@
       
         
       
+        
+      
     
     
     
@@ -1729,6 +1731,34 @@
     
   
     Log Triage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../runbooks/fleet-fencing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fleet Fencing
   
 
     
@@ -2829,6 +2859,28 @@
   
     <nav class="md-nav" aria-label="Lifecycle paths">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#fence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fence
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unfence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unfence
+      
+    </span>
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#drain-and-stop" class="md-nav__link">
@@ -6173,6 +6225,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#fence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fence
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unfence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unfence
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#drain-and-stop" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6277,8 +6351,8 @@
 health probe, a monitoring agent. It answers one question the same way on every role, <strong>is this node healthy, and is it
 ready to be used?</strong></p>
 <p>This is the operator's copy of the admin contract of spec 023 (<code>specs/023-fleet-topology/contracts/admin-api.md</code>).
-This release serves the two read-only paths below and two lifecycle signals, <code>drain</code> and <code>stop</code>. <code>fence</code> and
-<code>unfence</code> are not served yet; they answer <code>404 not_found</code> and arrive in a later release.</p>
+It serves the two read-only paths below and four lifecycle signals: <code>drain</code>, <code>fence</code>, <code>unfence</code> and <code>stop</code>. The
+<a href="../../runbooks/fleet-fencing/">fleet fencing runbook</a> explains when and how to fence an ingest node.</p>
 <p>The admin API is separate from the <a href="../JSON_RPC_API_REFERENCE/">JSON-RPC API</a>. It never serves chain JSON-RPC: a
 <code>POST /</code> with a JSON-RPC body answers <code>404</code>. It does not serve <code>/metrics</code> (that stays on the metrics port) or GraphQL.</p>
 <h2 id="listener">Listener<a class="headerlink" href="#listener" title="Permanent link">&para;</a></h2>
@@ -6326,9 +6400,14 @@ This release serves the two read-only paths below and two lifecycle signals, <co
 <p>Plain HTTP, one listener per process, started before the P2P and JSON-RPC listeners and closed last when the process
 stops, so a node that is starting or stopping can still be observed.</p>
 <p>If the port cannot be bound, the node refuses to start with <code>Refusing to start: the admin server cannot bind ...</code>.</p>
+<p>A connection is closed after 3720 s with no traffic, past the longest synchronous signal (<code>fence</code>, <code>unfence</code>), whose
+connection moves nothing while it waits for its answer. Pekko has no idle timeout per request, so this one applies to
+every connection, and the listener takes at most 64: up to 64 clients that open a connection and send nothing hold it
+for an hour, and <code>/health</code> and <code>/ready</code> are refused while they do. A trade-off taken on a listener that binds loopback
+by default.</p>
 <h2 id="content-type-and-errors">Content type and errors<a class="headerlink" href="#content-type-and-errors" title="Permanent link">&para;</a></h2>
 <p>Every response body is <code>application/json; charset=UTF-8</code>. An error has one shape:</p>
-<div class="language-json highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="w"> </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"code"</span><span class="p">:</span><span class="w"> </span><span class="s2">"not_found"</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"this admin surface serves GET /health, GET /ready, POST /lifecycle/drain and POST /lifecycle/stop only"</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="w"> </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"code"</span><span class="p">:</span><span class="w"> </span><span class="s2">"not_found"</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"this admin surface serves GET /health, GET /ready and POST /lifecycle/{drain,fence,unfence,stop} only"</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 </span></code></pre></div>
 <table>
 <thead>
@@ -6345,9 +6424,19 @@ stops, so a node that is starting or stopping can still be observed.</p>
 <td>A lifecycle body that is not empty or a JSON object, or whose <code>timeoutSeconds</code> is not an integer from 1 to 3600.</td>
 </tr>
 <tr>
+<td><code>not_supported_by_role</code></td>
+<td>400</td>
+<td><code>fence</code> or <code>unfence</code> on a role other than <code>ingest</code>.</td>
+</tr>
+<tr>
 <td><code>invalid_transition</code></td>
 <td>409</td>
-<td>The signal is not allowed from the current lifecycle state (<code>drain</code> while <code>stopping</code>).</td>
+<td>The signal is not allowed from the current lifecycle state (<code>drain</code> while <code>stopping</code>, <code>fence</code> while <code>stopping</code>, <code>unfence</code> from anything but <code>fenced</code>, or after a drain of the fenced node).</td>
+</tr>
+<tr>
+<td><code>busy</code></td>
+<td>409</td>
+<td><code>fence</code> while an operation that cannot be paused is running; the message names it and nothing has changed. Reserved: no operation is detected yet (see <a href="#fence">Fence</a>).</td>
 </tr>
 <tr>
 <td><code>payload_too_large</code></td>
@@ -6367,12 +6456,22 @@ stops, so a node that is starting or stopping can still be observed.</p>
 <tr>
 <td><code>not_found</code></td>
 <td>404</td>
-<td>An unknown path or method, including <code>POST /</code> and <code>POST /lifecycle/fence</code> and <code>/unfence</code>.</td>
+<td>An unknown path or method, including <code>POST /</code>.</td>
 </tr>
 <tr>
 <td><code>internal_error</code></td>
 <td>500</td>
 <td>The health snapshot could not be read (a fault in the node, not a state of the chain).</td>
+</tr>
+<tr>
+<td><code>hook_failed</code></td>
+<td>500</td>
+<td>A step of <code>fence</code> or <code>unfence</code>, or a drain hook, failed; the message names the step.</td>
+</tr>
+<tr>
+<td><code>timeout</code></td>
+<td>504</td>
+<td><code>fence</code> or <code>unfence</code> did not finish within its bound; the message names the state the node is left in.</td>
 </tr>
 </tbody>
 </table>
@@ -6453,7 +6552,7 @@ the whole picture.</p>
 <td><code>lifecycle</code></td>
 <td><code>running</code>, <code>draining</code>, <code>fenced</code>, <code>stopping</code></td>
 <td>all</td>
-<td><code>running</code>; <code>draining</code> after a drain; <code>stopping</code> once the process has begun to stop. <code>fenced</code> is not reachable yet.</td>
+<td><code>running</code>; <code>draining</code> after a drain; <code>fenced</code> from the first step of a fence until an unfence, and from the start of a process whose datadir carries the fence; <code>stopping</code> once the process has begun to stop.</td>
 </tr>
 <tr>
 <td><code>exportLag</code>, <code>exportQueueDepth</code>, <code>exportBufferBytes</code></td>
@@ -6537,12 +6636,53 @@ true, <code>503</code> with the full health body when it is false.</p>
 <p>The same figures are exported as Prometheus gauges tagged with <code>role</code> and <code>chain</code>: see <code>app_fleet_*</code> in the
 <a href="../../operations/metrics-reference/">metrics reference</a>.</p>
 <h2 id="lifecycle-paths">Lifecycle paths<a class="headerlink" href="#lifecycle-paths" title="Permanent link">&para;</a></h2>
-<p><code>POST /lifecycle/fence</code> and <code>/lifecycle/unfence</code> are coming in a later release. Until then they answer <code>404 not_found</code>,
-as every other path does.</p>
+<p>All four take no body, or a JSON object. <code>{"timeoutSeconds": 20}</code> sets the bound of this signal in place of
+<code>fukuii.admin.drain-timeout</code> (an integer from 1 to 3600); other fields are ignored. A body over 1024 bytes is refused
+with <code>413</code>, and one that is not a JSON object with <code>400 invalid_request</code>.</p>
+<h3 id="fence">Fence<a class="headerlink" href="#fence" title="Permanent link">&para;</a></h3>
+<p><code>POST /lifecycle/fence</code> (role <code>ingest</code> only, <code>400 not_supported_by_role</code> otherwise) stops the node from writing the
+chain, durably: the fence is written to the datadir (<code>fleet.fenced</code>) and survives a restart. It is synchronous: it
+answers <code>200</code> with the health body (<code>"fenced": true</code>, <code>"lifecycle": "fenced"</code>, <code>"ready": false</code>) once every step is
+done. Every step is bounded by what is left of the signal's bound.</p>
+<ol>
+<li>The state becomes <code>fenced</code> and the gates go up: transactions submitted over RPC, chain-writing RPC and the
+   <code>engine_*</code> methods that move the chain answer <code>-32021 ingest is fenced</code>; the miner and stratum stop where enabled.</li>
+<li>Where the Engine API is enabled, its listener closes after answering the requests in flight.</li>
+<li>The state recovery refuses new requests.</li>
+<li>The sync pauses (the block under way is finished), then the state recovery drains.</li>
+<li>The chain-insert lock is taken and released (<code>pruning.mode = inmemory</code>: the state cache is persisted under it).</li>
+<li>Registered fenceable hooks run.</li>
+<li><code>fleet.fenced</code> is written, synced.</li>
+</ol>
+<p>It is allowed from <code>running</code>, <code>draining</code> and <code>fenced</code> (a second fence re-runs every step and answers <code>200</code>); from
+<code>stopping</code> it answers <code>409 invalid_transition</code>. A step that fails answers <code>500 hook_failed</code>, and a fence that does not
+finish within its bound <code>504 timeout</code>. Either way the node <strong>stays fenced</strong> with the marker not written (fail closed):
+retry <code>fence</code>, or <code>unfence</code>. A restart before the marker is written comes back unfenced. Step 5 is not cut by the
+bound once the state cache's write has begun, so its <code>504</code> can come later than the bound by the length of that write.</p>
+<p><code>409 busy</code> is reserved for a fence during an operation that cannot be paused (a checkpoint import, the combined
+recovery scan, the Path-scheme publish). Its detection is a follow-up: today such a fence waits at step 4 and answers
+<code>504</code> at its bound.</p>
+<p>A process whose datadir carries <code>fleet.fenced</code> starts fenced, logs <code>starting FENCED: no import, no export, Engine API
+not bound; POST /lifecycle/unfence to resume</code>, and starts no sync, no Engine API listener, no miner and no stratum
+jobs until it is unfenced; nor does it import <code>fukuii.import-chain-file</code> (said at WARN). The crash repairs of the start
+still run: they finish what a killed process left, on the datadir only, and fetch nothing. The Engine API port is not
+bound, so a port already taken or a bad certificate there is found at the first unfence (<code>500</code>, marker written back),
+and a TCP liveness probe on that port restart-loops a node that started fenced: probe <code>/health</code>. A fence asked while
+the node starts leaves the miner and stratum to the first unfence.</p>
+<p><code>eth_syncing</code> on a fenced node answers in the paused sync's shape (<code>highestBlock</code> 0, <code>currentBlock</code> the head); read
+<code>fenced</code> in <code>/health</code>.</p>
+<h3 id="unfence">Unfence<a class="headerlink" href="#unfence" title="Permanent link">&para;</a></h3>
+<p><code>POST /lifecycle/unfence</code> (role <code>ingest</code> only) undoes a fence, from <code>fenced</code> only (<code>409 invalid_transition</code>
+otherwise, and after a drain of the fenced node). In order: the marker is removed (synced); where the Engine API is
+enabled a new listener is bound (a failed bind writes the marker back, stays fenced and answers <code>500 hook_failed</code>);
+the gates come down; the state recovery reopens; the sync resumes (on a process that started fenced, it starts); the
+miner and stratum start again where they ran; the fenceable hooks' unfence runs; the state becomes <code>running</code>, last.
+It answers <code>200</code> with the health body. A step that fails answers <code>500</code>, and an unfence past its bound <code>504</code>; the node
+stays fenced, and an unfence that got past removing the marker is rolled back to fully fenced (gates up, the miner and
+stratum stopped, the Engine API listener closed, the sync paused, the state recovery refusing and drained, hooks fenced
+again, the marker written back last with the fence's time), within 10 s more. A retry starts over. A part of the
+roll-back that fails is logged at ERROR with what it left open.</p>
 <h3 id="drain-and-stop">Drain and stop<a class="headerlink" href="#drain-and-stop" title="Permanent link">&para;</a></h3>
-<p><code>POST /lifecycle/drain</code> and <code>POST /lifecycle/stop</code> take no body, or a JSON object. <code>{"timeoutSeconds": 20}</code> sets the
-drain bound for this signal in place of <code>fukuii.admin.drain-timeout</code> (an integer from 1 to 3600); other fields are
-ignored. A body over 1024 bytes is refused with <code>413</code>, and one that is not a JSON object with <code>400 invalid_request</code>.</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>curl -s -X POST localhost:8560/lifecycle/drain -d '{"timeoutSeconds": 20}'
 </span></code></pre></div>
 <p><strong><code>drain</code></strong> answers <code>202</code> at once with the health body (<code>"lifecycle": "draining"</code>, <code>"ready": false</code>). From that moment:</p>
@@ -6559,8 +6699,9 @@ ignored. A body over 1024 bytes is refused with <code>413</code>, and one that i
   answering.</li>
 </ul>
 <p>A second <code>drain</code> answers <code>202</code> again. <code>drain</code> while <code>stopping</code> answers <code>409 invalid_transition</code>. A drain is not
-undone: only <code>stop</code> follows it. <strong>In this release a drain does not pause block import</strong>; that comes with <code>fence</code>
-(the block under way is finished and none starts) in a later release.</p>
+undone: only <code>stop</code> follows it. On <code>ingest</code>, a drain also pauses the sync: the block under way is finished and none
+starts. A drain of a <code>fenced</code> node answers <code>202</code> and the state stays <code>fenced</code>, but from then on JSON-RPC answers <code>503</code>
+as above and <code>unfence</code> is refused.</p>
 <p><strong><code>stop</code></strong> is the same as SIGTERM, with the drain bound of the signal: it answers <code>202</code> at once with the health body
 (<code>"lifecycle": "stopping"</code>), then, on a thread of its own, waits for the requests in flight (bounded as above), runs the
 node's stop (the same steps as SIGTERM, each logged as <code>[SHUTDOWN]</code>) and exits the process, with status 0 when the

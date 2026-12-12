@@ -2360,6 +2360,8 @@
       
         
       
+        
+      
     
     
     
@@ -2571,6 +2573,34 @@
     
   
     Log Triage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fleet-fencing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fleet Fencing
   
 
     
@@ -9168,10 +9198,28 @@ by role r", with <code>data: {role, method}</code>), before the namespace check:
 transaction submission, mining and the stratum pool, <code>engine_*</code> and <code>testing_*</code> are <code>ingest</code>'s; traces are <code>archive</code>'s
 (and <code>sim</code>'s); a follower serves blocks, receipts, logs and state. The full table is spec 023's
 <code>contracts/role-matrix.md</code>.</p>
+<p>Transactions enter the chain through <code>ingest</code> only. A <code>replica</code>, <code>archive</code> or <code>sim</code> process forwards each
+<code>eth_sendRawTransaction</code> to the URL in <code>fukuii.tx-forward.endpoint</code>, the chain's ingest JSON-RPC listener, and returns
+the ingest's answer unchanged, its errors included (<code>-32021</code> while the ingest is fenced). It never sends a transaction to
+a peer. Each process forwards at most <code>tx-forward.max-per-second</code> a second (default 50); a request over the cap answers
+<code>-32022</code> ("transaction forwarding rate cap exceeded", <code>data: {maxPerSecond}</code>) and is not sent. With no endpoint the
+method answers <code>-32020</code>. When the ingest does not answer within <code>tx-forward.timeout</code> (default 5 s), cannot be reached or
+answers something that is not JSON-RPC, the caller gets <code>-32603</code> "transaction forwarding to the ingest failed: <reason>"
+and the transaction may or may not be in the ingest's pool: resend it. <code>eth_sendTransaction</code> and
+<code>personal_sendTransaction</code> are not forwarded: they sign with a key the ingest holds, so send them to the ingest. An
+<code>https</code> endpoint uses the TLS profile <code>tx-forward.tls-profile</code> (default <code>system</code>). The counter
+<code>app_txforward_requests_total{outcome=answered|capped|failed}</code> counts what the forwarder did, and on the ingest
+<code>app_txpool_admission_duration_seconds{outcome=admitted|refused}</code> times each local admission.</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-60-1"><a id="__codelineno-60-1" name="__codelineno-60-1" href="#__codelineno-60-1"></a>fukuii.tx-forward {
+</span><span id="__span-60-2"><a id="__codelineno-60-2" name="__codelineno-60-2" href="#__codelineno-60-2"></a>  endpoint = "http://mordor-ingest:8545"
+</span><span id="__span-60-3"><a id="__codelineno-60-3" name="__codelineno-60-3" href="#__codelineno-60-3"></a>  max-per-second = 50
+</span><span id="__span-60-4"><a id="__codelineno-60-4" name="__codelineno-60-4" href="#__codelineno-60-4"></a>  timeout = "5.seconds"
+</span><span id="__span-60-5"><a id="__codelineno-60-5" name="__codelineno-60-5" href="#__codelineno-60-5"></a>}
+</span></code></pre></div>
 <p>In this release only <code>ingest</code> starts: <code>replica</code> and <code>archive</code> are refused at start until they follow the chain (spec
 026), and <code>sim</code> until spec 018 Track R lands. The table is what each role binds once it does.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-60-1"><a id="__codelineno-60-1" name="__codelineno-60-1" href="#__codelineno-60-1"></a>./bin/fukuii<span class="w"> </span>mordor<span class="w">                          </span><span class="c1"># ingest</span>
-</span><span id="__span-60-2"><a id="__codelineno-60-2" name="__codelineno-60-2" href="#__codelineno-60-2"></a>./bin/fukuii<span class="w"> </span>--chain<span class="w"> </span>mordor<span class="w"> </span>--role<span class="w"> </span>ingest<span class="w">    </span><span class="c1"># the same launch</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-61-1"><a id="__codelineno-61-1" name="__codelineno-61-1" href="#__codelineno-61-1"></a>./bin/fukuii<span class="w"> </span>mordor<span class="w">                          </span><span class="c1"># ingest</span>
+</span><span id="__span-61-2"><a id="__codelineno-61-2" name="__codelineno-61-2" href="#__codelineno-61-2"></a>./bin/fukuii<span class="w"> </span>--chain<span class="w"> </span>mordor<span class="w"> </span>--role<span class="w"> </span>ingest<span class="w">    </span><span class="c1"># the same launch</span>
 </span></code></pre></div>
 <p>A datadir records the role it was made for; a process of another role refuses it (<code>[DatadirOwnedByOtherRole]</code>), so a
 follower's store is never opened by an ingest and the reverse.</p>
@@ -9185,27 +9233,27 @@ follower's store is never opened by an ingest and the reverse.</p>
 <p><strong>Solutions:</strong></p>
 <ol>
 <li><strong>Check peer connectivity:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-61-1"><a id="__codelineno-61-1" name="__codelineno-61-1" href="#__codelineno-61-1"></a><span class="c1"># View peer count via RPC</span>
-</span><span id="__span-61-2"><a id="__codelineno-61-2" name="__codelineno-61-2" href="#__codelineno-61-2"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-61-3"><a id="__codelineno-61-3" name="__codelineno-61-3" href="#__codelineno-61-3"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-62-1"><a id="__codelineno-62-1" name="__codelineno-62-1" href="#__codelineno-62-1"></a><span class="c1"># View peer count via RPC</span>
+</span><span id="__span-62-2"><a id="__codelineno-62-2" name="__codelineno-62-2" href="#__codelineno-62-2"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-62-3"><a id="__codelineno-62-3" name="__codelineno-62-3" href="#__codelineno-62-3"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div></li>
 </ol>
 <p>Expected: <code>"result": "0x14"</code> (20 peers or more)</p>
 <ol>
 <li>
 <p><strong>Verify network ports:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-62-1"><a id="__codelineno-62-1" name="__codelineno-62-1" href="#__codelineno-62-1"></a><span class="c1"># Check if ports are open</span>
-</span><span id="__span-62-2"><a id="__codelineno-62-2" name="__codelineno-62-2" href="#__codelineno-62-2"></a>netstat<span class="w"> </span>-tulpn<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"30303|30303"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-63-1"><a id="__codelineno-63-1" name="__codelineno-63-1" href="#__codelineno-63-1"></a><span class="c1"># Check if ports are open</span>
+</span><span id="__span-63-2"><a id="__codelineno-63-2" name="__codelineno-63-2" href="#__codelineno-63-2"></a>netstat<span class="w"> </span>-tulpn<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"30303|30303"</span>
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Check logs for errors:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-63-1"><a id="__codelineno-63-1" name="__codelineno-63-1" href="#__codelineno-63-1"></a>tail<span class="w"> </span>-f<span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-i<span class="w"> </span><span class="s2">"error\|exception"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-64-1"><a id="__codelineno-64-1" name="__codelineno-64-1" href="#__codelineno-64-1"></a>tail<span class="w"> </span>-f<span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-i<span class="w"> </span><span class="s2">"error\|exception"</span>
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Restart with known peers:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-64-1"><a id="__codelineno-64-1" name="__codelineno-64-1" href="#__codelineno-64-1"></a>./bin/fukuii<span class="w"> </span>-Dfukuii.network.discovery.reuse-known-nodes<span class="o">=</span><span class="nb">true</span><span class="w"> </span>etc
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-65-1"><a id="__codelineno-65-1" name="__codelineno-65-1" href="#__codelineno-65-1"></a>./bin/fukuii<span class="w"> </span>-Dfukuii.network.discovery.reuse-known-nodes<span class="o">=</span><span class="nb">true</span><span class="w"> </span>etc
 </span></code></pre></div></p>
 </li>
 </ol>
@@ -9218,19 +9266,19 @@ follower's store is never opened by an ingest and the reverse.</p>
 <ol>
 <li>
 <p><strong>Check disk space:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-65-1"><a id="__codelineno-65-1" name="__codelineno-65-1" href="#__codelineno-65-1"></a>df<span class="w"> </span>-h<span class="w"> </span>~/.fukuii/
-</span><span id="__span-65-2"><a id="__codelineno-65-2" name="__codelineno-65-2" href="#__codelineno-65-2"></a>du<span class="w"> </span>-sh<span class="w"> </span>~/.fukuii/etc/*
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-66-1"><a id="__codelineno-66-1" name="__codelineno-66-1" href="#__codelineno-66-1"></a>df<span class="w"> </span>-h<span class="w"> </span>~/.fukuii/
+</span><span id="__span-66-2"><a id="__codelineno-66-2" name="__codelineno-66-2" href="#__codelineno-66-2"></a>du<span class="w"> </span>-sh<span class="w"> </span>~/.fukuii/etc/*
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Clear logs:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-66-1"><a id="__codelineno-66-1" name="__codelineno-66-1" href="#__codelineno-66-1"></a>rm<span class="w"> </span>~/.fukuii/etc/logs/fukuii.*.log.zip
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-67-1"><a id="__codelineno-67-1" name="__codelineno-67-1" href="#__codelineno-67-1"></a>rm<span class="w"> </span>~/.fukuii/etc/logs/fukuii.*.log.zip
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>For full node, verify pruning is enabled:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-67-1"><a id="__codelineno-67-1" name="__codelineno-67-1" href="#__codelineno-67-1"></a><span class="c1"># Should see: mode = "basic" in config</span>
-</span><span id="__span-67-2"><a id="__codelineno-67-2" name="__codelineno-67-2" href="#__codelineno-67-2"></a>grep<span class="w"> </span>-r<span class="w"> </span><span class="s2">"pruning"</span><span class="w"> </span>~/.fukuii/etc/
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-68-1"><a id="__codelineno-68-1" name="__codelineno-68-1" href="#__codelineno-68-1"></a><span class="c1"># Should see: mode = "basic" in config</span>
+</span><span id="__span-68-2"><a id="__codelineno-68-2" name="__codelineno-68-2" href="#__codelineno-68-2"></a>grep<span class="w"> </span>-r<span class="w"> </span><span class="s2">"pruning"</span><span class="w"> </span>~/.fukuii/etc/
 </span></code></pre></div></p>
 </li>
 <li>
@@ -9244,26 +9292,26 @@ follower's store is never opened by an ingest and the reverse.</p>
 <ol>
 <li>
 <p><strong>Fetch bodies from more peers at once:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-68-1"><a id="__codelineno-68-1" name="__codelineno-68-1" href="#__codelineno-68-1"></a>./bin/fukuii<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-68-2"><a id="__codelineno-68-2" name="__codelineno-68-2" href="#__codelineno-68-2"></a><span class="w">  </span>-Dfukuii.sync.bodies-fetch-concurrency<span class="o">=</span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-68-3"><a id="__codelineno-68-3" name="__codelineno-68-3" href="#__codelineno-68-3"></a><span class="w">  </span>etc
-</span></code></pre></div></p>
-</li>
-<li>
-<p><strong>More peers:</strong>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-69-1"><a id="__codelineno-69-1" name="__codelineno-69-1" href="#__codelineno-69-1"></a>./bin/fukuii<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-69-2"><a id="__codelineno-69-2" name="__codelineno-69-2" href="#__codelineno-69-2"></a><span class="w">  </span>-Dfukuii.network.peer.max-outgoing-peers<span class="o">=</span><span class="m">150</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-69-2"><a id="__codelineno-69-2" name="__codelineno-69-2" href="#__codelineno-69-2"></a><span class="w">  </span>-Dfukuii.sync.bodies-fetch-concurrency<span class="o">=</span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
 </span><span id="__span-69-3"><a id="__codelineno-69-3" name="__codelineno-69-3" href="#__codelineno-69-3"></a><span class="w">  </span>etc
 </span></code></pre></div></p>
 </li>
 <li>
-<p><strong>Optimize JVM:</strong>
+<p><strong>More peers:</strong>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-70-1"><a id="__codelineno-70-1" name="__codelineno-70-1" href="#__codelineno-70-1"></a>./bin/fukuii<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-70-2"><a id="__codelineno-70-2" name="__codelineno-70-2" href="#__codelineno-70-2"></a><span class="w">  </span>-J-Xms16g<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-70-3"><a id="__codelineno-70-3" name="__codelineno-70-3" href="#__codelineno-70-3"></a><span class="w">  </span>-J-Xmx32g<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-70-4"><a id="__codelineno-70-4" name="__codelineno-70-4" href="#__codelineno-70-4"></a><span class="w">  </span>-J-XX:+UseG1GC<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-70-5"><a id="__codelineno-70-5" name="__codelineno-70-5" href="#__codelineno-70-5"></a><span class="w">  </span>-J-XX:MaxGCPauseMillis<span class="o">=</span><span class="m">200</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-70-6"><a id="__codelineno-70-6" name="__codelineno-70-6" href="#__codelineno-70-6"></a><span class="w">  </span>etc
+</span><span id="__span-70-2"><a id="__codelineno-70-2" name="__codelineno-70-2" href="#__codelineno-70-2"></a><span class="w">  </span>-Dfukuii.network.peer.max-outgoing-peers<span class="o">=</span><span class="m">150</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-70-3"><a id="__codelineno-70-3" name="__codelineno-70-3" href="#__codelineno-70-3"></a><span class="w">  </span>etc
+</span></code></pre></div></p>
+</li>
+<li>
+<p><strong>Optimize JVM:</strong>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-71-1"><a id="__codelineno-71-1" name="__codelineno-71-1" href="#__codelineno-71-1"></a>./bin/fukuii<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-71-2"><a id="__codelineno-71-2" name="__codelineno-71-2" href="#__codelineno-71-2"></a><span class="w">  </span>-J-Xms16g<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-71-3"><a id="__codelineno-71-3" name="__codelineno-71-3" href="#__codelineno-71-3"></a><span class="w">  </span>-J-Xmx32g<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-71-4"><a id="__codelineno-71-4" name="__codelineno-71-4" href="#__codelineno-71-4"></a><span class="w">  </span>-J-XX:+UseG1GC<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-71-5"><a id="__codelineno-71-5" name="__codelineno-71-5" href="#__codelineno-71-5"></a><span class="w">  </span>-J-XX:MaxGCPauseMillis<span class="o">=</span><span class="m">200</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-71-6"><a id="__codelineno-71-6" name="__codelineno-71-6" href="#__codelineno-71-6"></a><span class="w">  </span>etc
 </span></code></pre></div></p>
 </li>
 <li>
@@ -9276,27 +9324,27 @@ follower's store is never opened by an ingest and the reverse.</p>
 <ol>
 <li>
 <p><strong>Verify port forwarding:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-71-1"><a id="__codelineno-71-1" name="__codelineno-71-1" href="#__codelineno-71-1"></a><span class="c1"># Test from external host</span>
-</span><span id="__span-71-2"><a id="__codelineno-71-2" name="__codelineno-71-2" href="#__codelineno-71-2"></a>nc<span class="w"> </span>-zvu<span class="w"> </span>YOUR_PUBLIC_IP<span class="w"> </span><span class="m">30303</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-72-1"><a id="__codelineno-72-1" name="__codelineno-72-1" href="#__codelineno-72-1"></a><span class="c1"># Test from external host</span>
+</span><span id="__span-72-2"><a id="__codelineno-72-2" name="__codelineno-72-2" href="#__codelineno-72-2"></a>nc<span class="w"> </span>-zvu<span class="w"> </span>YOUR_PUBLIC_IP<span class="w"> </span><span class="m">30303</span>
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Check firewall:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-72-1"><a id="__codelineno-72-1" name="__codelineno-72-1" href="#__codelineno-72-1"></a><span class="c1"># Allow UDP 30303</span>
-</span><span id="__span-72-2"><a id="__codelineno-72-2" name="__codelineno-72-2" href="#__codelineno-72-2"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/udp
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-73-1"><a id="__codelineno-73-1" name="__codelineno-73-1" href="#__codelineno-73-1"></a><span class="c1"># Allow UDP 30303</span>
+</span><span id="__span-73-2"><a id="__codelineno-73-2" name="__codelineno-73-2" href="#__codelineno-73-2"></a>sudo<span class="w"> </span>ufw<span class="w"> </span>allow<span class="w"> </span><span class="m">30303</span>/udp
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Set public hostname:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-73-1"><a id="__codelineno-73-1" name="__codelineno-73-1" href="#__codelineno-73-1"></a>./bin/fukuii<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-73-2"><a id="__codelineno-73-2" name="__codelineno-73-2" href="#__codelineno-73-2"></a><span class="w">  </span>-Dfukuii.network.discovery.host<span class="o">=</span>your.public.ip<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-73-3"><a id="__codelineno-73-3" name="__codelineno-73-3" href="#__codelineno-73-3"></a><span class="w">  </span>etc
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-74-1"><a id="__codelineno-74-1" name="__codelineno-74-1" href="#__codelineno-74-1"></a>./bin/fukuii<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-74-2"><a id="__codelineno-74-2" name="__codelineno-74-2" href="#__codelineno-74-2"></a><span class="w">  </span>-Dfukuii.network.discovery.host<span class="o">=</span>your.public.ip<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-74-3"><a id="__codelineno-74-3" name="__codelineno-74-3" href="#__codelineno-74-3"></a><span class="w">  </span>etc
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Verify node is discoverable:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-74-1"><a id="__codelineno-74-1" name="__codelineno-74-1" href="#__codelineno-74-1"></a><span class="c1"># Check logs for "Bound" message</span>
-</span><span id="__span-74-2"><a id="__codelineno-74-2" name="__codelineno-74-2" href="#__codelineno-74-2"></a>grep<span class="w"> </span><span class="s2">"Bound"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-75-1"><a id="__codelineno-75-1" name="__codelineno-75-1" href="#__codelineno-75-1"></a><span class="c1"># Check logs for "Bound" message</span>
+</span><span id="__span-75-2"><a id="__codelineno-75-2" name="__codelineno-75-2" href="#__codelineno-75-2"></a>grep<span class="w"> </span><span class="s2">"Bound"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log
 </span></code></pre></div></p>
 </li>
 </ol>
@@ -9305,29 +9353,29 @@ follower's store is never opened by an ingest and the reverse.</p>
 <p><strong>Solutions:</strong></p>
 <ol>
 <li><strong>Verify mining is enabled:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-75-1"><a id="__codelineno-75-1" name="__codelineno-75-1" href="#__codelineno-75-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_mining","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-75-2"><a id="__codelineno-75-2" name="__codelineno-75-2" href="#__codelineno-75-2"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-76-1"><a id="__codelineno-76-1" name="__codelineno-76-1" href="#__codelineno-76-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_mining","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-76-2"><a id="__codelineno-76-2" name="__codelineno-76-2" href="#__codelineno-76-2"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div></li>
 </ol>
 <p>Expected: <code>"result": true</code></p>
 <ol>
 <li><strong>Check node is synced:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-76-1"><a id="__codelineno-76-1" name="__codelineno-76-1" href="#__codelineno-76-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_syncing","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-76-2"><a id="__codelineno-76-2" name="__codelineno-76-2" href="#__codelineno-76-2"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-77-1"><a id="__codelineno-77-1" name="__codelineno-77-1" href="#__codelineno-77-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_syncing","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-77-2"><a id="__codelineno-77-2" name="__codelineno-77-2" href="#__codelineno-77-2"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div></li>
 </ol>
 <p>Expected: <code>"result": false</code> (synced)</p>
 <ol>
 <li>
 <p><strong>Verify coinbase set:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-77-1"><a id="__codelineno-77-1" name="__codelineno-77-1" href="#__codelineno-77-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_coinbase","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-77-2"><a id="__codelineno-77-2" name="__codelineno-77-2" href="#__codelineno-77-2"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-78-1"><a id="__codelineno-78-1" name="__codelineno-78-1" href="#__codelineno-78-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_coinbase","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-78-2"><a id="__codelineno-78-2" name="__codelineno-78-2" href="#__codelineno-78-2"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Check hashrate:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-78-1"><a id="__codelineno-78-1" name="__codelineno-78-1" href="#__codelineno-78-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_hashrate","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-78-2"><a id="__codelineno-78-2" name="__codelineno-78-2" href="#__codelineno-78-2"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-79-1"><a id="__codelineno-79-1" name="__codelineno-79-1" href="#__codelineno-79-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"eth_hashrate","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-79-2"><a id="__codelineno-79-2" name="__codelineno-79-2" href="#__codelineno-79-2"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div></p>
 </li>
 <li>
@@ -9346,25 +9394,25 @@ doubling to a 20-minute cap). It does not fall back to another sync mode.</p>
 <ol>
 <li>
 <p><strong>Check that peers offer snap/1:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-79-1"><a id="__codelineno-79-1" name="__codelineno-79-1" href="#__codelineno-79-1"></a><span class="c1"># The `Network [60s]` line at INFO shows the snap count: active=N (M snap). The per-peer</span>
-</span><span id="__span-79-2"><a id="__codelineno-79-2" name="__codelineno-79-2" href="#__codelineno-79-2"></a><span class="c1"># PEER_HANDSHAKE_SUCCESS line is DEBUG (B-415); with the network logger at DEBUG:</span>
-</span><span id="__span-79-3"><a id="__codelineno-79-3" name="__codelineno-79-3" href="#__codelineno-79-3"></a>grep<span class="w"> </span><span class="s2">"PEER_HANDSHAKE_SUCCESS"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-c<span class="w"> </span><span class="s2">"supportsSnap=true"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-80-1"><a id="__codelineno-80-1" name="__codelineno-80-1" href="#__codelineno-80-1"></a><span class="c1"># The `Network [60s]` line at INFO shows the snap count: active=N (M snap). The per-peer</span>
+</span><span id="__span-80-2"><a id="__codelineno-80-2" name="__codelineno-80-2" href="#__codelineno-80-2"></a><span class="c1"># PEER_HANDSHAKE_SUCCESS line is DEBUG (B-415); with the network logger at DEBUG:</span>
+</span><span id="__span-80-3"><a id="__codelineno-80-3" name="__codelineno-80-3" href="#__codelineno-80-3"></a>grep<span class="w"> </span><span class="s2">"PEER_HANDSHAKE_SUCCESS"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-c<span class="w"> </span><span class="s2">"supportsSnap=true"</span>
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Pin a snap-serving peer</strong> (in your configuration file):
-<div class="language-text highlight"><pre><span></span><code><span id="__span-80-1"><a id="__codelineno-80-1" name="__codelineno-80-1" href="#__codelineno-80-1"></a>fukuii.sync.snap-sync.snap-server-peers = ["enode://PUBKEY@HOST:30303"]
+<div class="language-text highlight"><pre><span></span><code><span id="__span-81-1"><a id="__codelineno-81-1" name="__codelineno-81-1" href="#__codelineno-81-1"></a>fukuii.sync.snap-sync.snap-server-peers = ["enode://PUBKEY@HOST:30303"]
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Ensure sufficient peers:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-81-1"><a id="__codelineno-81-1" name="__codelineno-81-1" href="#__codelineno-81-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-81-2"><a id="__codelineno-81-2" name="__codelineno-81-2" href="#__codelineno-81-2"></a><span class="w">  </span>http://localhost:8546
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-82-1"><a id="__codelineno-82-1" name="__codelineno-82-1" href="#__codelineno-82-1"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":1}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-82-2"><a id="__codelineno-82-2" name="__codelineno-82-2" href="#__codelineno-82-2"></a><span class="w">  </span>http://localhost:8546
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>No snap-serving peers on this network:</strong> sync from genesis instead.
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-82-1"><a id="__codelineno-82-1" name="__codelineno-82-1" href="#__codelineno-82-1"></a>./bin/fukuii<span class="w"> </span>-Dfukuii.sync.do-snap-sync<span class="o">=</span><span class="nb">false</span><span class="w"> </span>etc
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-83-1"><a id="__codelineno-83-1" name="__codelineno-83-1" href="#__codelineno-83-1"></a>./bin/fukuii<span class="w"> </span>-Dfukuii.sync.do-snap-sync<span class="o">=</span><span class="nb">false</span><span class="w"> </span>etc
 </span></code></pre></div></p>
 </li>
 </ol>
@@ -9380,15 +9428,15 @@ doubling to a 20-minute cap). It does not fall back to another sync mode.</p>
 </li>
 <li>
 <p><strong>Mining enabled:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-83-1"><a id="__codelineno-83-1" name="__codelineno-83-1" href="#__codelineno-83-1"></a><span class="c1"># Reduce mining threads or disable</span>
-</span><span id="__span-83-2"><a id="__codelineno-83-2" name="__codelineno-83-2" href="#__codelineno-83-2"></a>-Dfukuii.mining.num-threads<span class="o">=</span><span class="m">2</span>
-</span><span id="__span-83-3"><a id="__codelineno-83-3" name="__codelineno-83-3" href="#__codelineno-83-3"></a>-Dfukuii.mining.mining-enabled<span class="o">=</span><span class="nb">false</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a><span class="c1"># Reduce mining threads or disable</span>
+</span><span id="__span-84-2"><a id="__codelineno-84-2" name="__codelineno-84-2" href="#__codelineno-84-2"></a>-Dfukuii.mining.num-threads<span class="o">=</span><span class="m">2</span>
+</span><span id="__span-84-3"><a id="__codelineno-84-3" name="__codelineno-84-3" href="#__codelineno-84-3"></a>-Dfukuii.mining.mining-enabled<span class="o">=</span><span class="nb">false</span>
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Too many peers:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a><span class="c1"># Reduce peer limits</span>
-</span><span id="__span-84-2"><a id="__codelineno-84-2" name="__codelineno-84-2" href="#__codelineno-84-2"></a>-Dfukuii.network.peer.max-outgoing-peers<span class="o">=</span><span class="m">30</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-85-1"><a id="__codelineno-85-1" name="__codelineno-85-1" href="#__codelineno-85-1"></a><span class="c1"># Reduce peer limits</span>
+</span><span id="__span-85-2"><a id="__codelineno-85-2" name="__codelineno-85-2" href="#__codelineno-85-2"></a>-Dfukuii.network.peer.max-outgoing-peers<span class="o">=</span><span class="m">30</span>
 </span></code></pre></div></p>
 </li>
 </ol>
@@ -9398,19 +9446,19 @@ doubling to a 20-minute cap). It does not fall back to another sync mode.</p>
 <ol>
 <li>
 <p><strong>Reduce JVM heap:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-85-1"><a id="__codelineno-85-1" name="__codelineno-85-1" href="#__codelineno-85-1"></a>./bin/fukuii<span class="w"> </span>-J-Xms4g<span class="w"> </span>-J-Xmx8g<span class="w"> </span>etc
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-86-1"><a id="__codelineno-86-1" name="__codelineno-86-1" href="#__codelineno-86-1"></a>./bin/fukuii<span class="w"> </span>-J-Xms4g<span class="w"> </span>-J-Xmx8g<span class="w"> </span>etc
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Reduce node cache:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-86-1"><a id="__codelineno-86-1" name="__codelineno-86-1" href="#__codelineno-86-1"></a>-Dfukuii.node-caching.max-size<span class="o">=</span><span class="m">200000</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-87-1"><a id="__codelineno-87-1" name="__codelineno-87-1" href="#__codelineno-87-1"></a>-Dfukuii.node-caching.max-size<span class="o">=</span><span class="m">200000</span>
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Monitor with:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-87-1"><a id="__codelineno-87-1" name="__codelineno-87-1" href="#__codelineno-87-1"></a><span class="c1"># Check JVM memory</span>
-</span><span id="__span-87-2"><a id="__codelineno-87-2" name="__codelineno-87-2" href="#__codelineno-87-2"></a>jps<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>Fukuii
-</span><span id="__span-87-3"><a id="__codelineno-87-3" name="__codelineno-87-3" href="#__codelineno-87-3"></a>jstat<span class="w"> </span>-gc<span class="w"> </span>&lt;PID&gt;<span class="w"> </span><span class="m">1000</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-88-1"><a id="__codelineno-88-1" name="__codelineno-88-1" href="#__codelineno-88-1"></a><span class="c1"># Check JVM memory</span>
+</span><span id="__span-88-2"><a id="__codelineno-88-2" name="__codelineno-88-2" href="#__codelineno-88-2"></a>jps<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>Fukuii
+</span><span id="__span-88-3"><a id="__codelineno-88-3" name="__codelineno-88-3" href="#__codelineno-88-3"></a>jstat<span class="w"> </span>-gc<span class="w"> </span>&lt;PID&gt;<span class="w"> </span><span class="m">1000</span>
 </span></code></pre></div></p>
 </li>
 </ol>
@@ -9420,12 +9468,12 @@ doubling to a 20-minute cap). It does not fall back to another sync mode.</p>
 <ol>
 <li>
 <p><strong>Enable rate limiting (if overloaded):</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-88-1"><a id="__codelineno-88-1" name="__codelineno-88-1" href="#__codelineno-88-1"></a>-Dfukuii.network.rpc.http.rate-limit.enabled<span class="o">=</span><span class="nb">true</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-89-1"><a id="__codelineno-89-1" name="__codelineno-89-1" href="#__codelineno-89-1"></a>-Dfukuii.network.rpc.http.rate-limit.enabled<span class="o">=</span><span class="nb">true</span>
 </span></code></pre></div></p>
 </li>
 <li>
 <p><strong>Increase database cache:</strong>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-89-1"><a id="__codelineno-89-1" name="__codelineno-89-1" href="#__codelineno-89-1"></a>-Dfukuii.db.rocksdb.block-cache-size<span class="o">=</span><span class="m">536870912</span><span class="w">  </span><span class="c1"># 512 MB</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-90-1"><a id="__codelineno-90-1" name="__codelineno-90-1" href="#__codelineno-90-1"></a>-Dfukuii.db.rocksdb.block-cache-size<span class="o">=</span><span class="m">536870912</span><span class="w">  </span><span class="c1"># 512 MB</span>
 </span></code></pre></div></p>
 </li>
 <li>
