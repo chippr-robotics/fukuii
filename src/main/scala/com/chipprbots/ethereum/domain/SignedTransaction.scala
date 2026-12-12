@@ -650,6 +650,12 @@ object SignedTransactionWithSender:
     /** Amsterdam: max(intrinsic, floor) exceeds TX_MAX_GAS_LIMIT. */
     case IntrinsicCostExceedsCap(intrinsic: BigInt, floor: BigInt)
 
+    /** EIP-8141: a frame transaction that breaks a static constraint ([[FrameTransaction.staticViolation]]). Checked
+      * before anything is read from state, as the EIP's acceptance algorithm (step 2) and go-ethereum's
+      * `FrameTxValidateStatic` (core/txpool/validation.go, hegota-devnet-0 @ 94a7e8fa) order it.
+      */
+    case FrameStatic(reason: String)
+
   /** Pool admission: validates and recovers senders for a batch of signed transactions a peer or a re-org hands the
     * pool. Performs stateless validation (chain ID, nonce cap, intrinsic gas and the calldata floor) before the
     * expensive ECDSA recovery, under the rules of the fork active at the chain head ([[admissionRules]]). Uses parallel
@@ -813,7 +819,8 @@ object SignedTransactionWithSender:
 
   /** The stateless filter for one transaction: why it is dropped, or `None` if it passes. Checks, in order, the chain
     * ID of a typed transaction (a legacy transaction's EIP-155 chain ID is checked by sender recovery), EIP-2681's
-    * nonce cap, and intrinsic gas with the calldata floor ([[coversIntrinsicGas]]).
+    * nonce cap, a frame transaction's static constraints (EIP-8141), and intrinsic gas with the calldata floor
+    * ([[coversIntrinsicGas]]).
     */
   private[ethereum] def statelessRejection(
       stx: SignedTransaction,
@@ -830,9 +837,11 @@ object SignedTransactionWithSender:
       case sct: SetCodeTransaction         => Some(sct.chainId)
       case ft: FrameTransaction            => Some(ft.chainId)
       case _: LegacyTransaction            => None // validated in getSender
+    lazy val frameViolation = frameStatic(tx, config)
     typedChainId.filter(_ != want) match
       case Some(have)                         => Some(StatelessRejection.WrongChainId(have, want))
       case None if tx.nonce > eip2681NonceCap => Some(StatelessRejection.NonceMax)
+      case None if frameViolation.isDefined   => frameViolation.map(StatelessRejection.FrameStatic(_))
       case None =>
         val authListSize = tx match
           case sct: SetCodeTransaction => sct.authorizationList.size
@@ -846,6 +855,12 @@ object SignedTransactionWithSender:
           if gas < intrinsic then Some(StatelessRejection.IntrinsicGasTooLow(gas, intrinsic))
           else if gas < floor then Some(StatelessRejection.FloorDataGasTooLow(gas, floor))
           else Some(StatelessRejection.IntrinsicCostExceedsCap(intrinsic, floor))
+
+  /** The static constraint a frame transaction breaks under `config`, `None` for any other type. */
+  private def frameStatic(tx: Transaction, config: EvmConfig): Option[String] =
+    tx match
+      case ft: FrameTransaction => FrameTransaction.staticViolation(ft, config.eip7906Enabled)
+      case _                    => None
 
   /** Whether `stx`'s gas limit covers its intrinsic gas under `config` — and, under Amsterdam, the rest of
     * execution-specs `validate_transaction`'s gas rule: `tx.gas >= max(intrinsic, calldata floor)` with both at most

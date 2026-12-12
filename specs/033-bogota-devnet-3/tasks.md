@@ -50,9 +50,12 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   accounts treated as mutable code; the pool refuses type 0x06 until this lands (from 032 T088)
   Slices, in order (research.md, "Pool and wire for type 0x06"):
   - [x] P1 EIP-7851 for types 0-4: done as T021
-  - [ ] P2 Pure frame admission: static constraints on the peer path, prefix classification with the caps, claims
+  - [x] P2 Pure frame admission: static constraints on the peer path, prefix classification with the caps, claims
     verified before state, `max_fee` as cost. Tests: the four prefix shapes, each structural refusal, 100 000 and
     100 001, claim vectors from the fixtures with negatives. Review: watchword, beacon
+    Done: `FramePoolAdmission` (unreachable until P3; `FramePoolAdmissionSpec` shows the pool still refuses 0x06), the
+    static check in the stateless filter. Left for P3: approval by the default code, one per sender, the payer's
+    balance, and `TipAboveFeeCap` skipped for 0x06 (go-ethereum skips it); contract-verifier claims are P5's
   - [ ] P3 First 0x06 slice: direct-evaluation prefixes only (proof, default-code `self_verify`, expiry), one per
     sender, payer = sender, no blobs, `Σ max_fee ≤ balance`, revalidation and expiry drop at `HeadReset`, (sender,
     nonce) replacement at 10% on both fees, 0x06 in `TxTypeGate.activeTypes`. Tests: pool admit, replace, refuse,
@@ -87,7 +90,8 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     `GetPooledTransactions` for it until the pool admits
   - [ ] Type-6 sidecar checks with `dropsPeer` (B-754), or refuse blob frame txs in the pool. Test: flip
     `FrameTxBlobSidecarSpec` at 214; wrong counts, 7 blobs and a bad KZG proof each drop the peer
-  - [ ] `FrameTransaction.staticViolation` on the peer path before any sender-state read (with T007 P2)
+  - [x] `FrameTransaction.staticViolation` on the peer path before any sender-state read (with T007 P2: the
+    stateless filter, before sender recovery)
   - [ ] eth/72: strip blobs from type 3 only, and require a type-6 wrapper whole. Test: flip `FrameTxBlobSidecarSpec`
     at 139 and 169
   - [ ] Frame receipts over `GetReceipts69/70`, served and decoded end to end, receipts root checked

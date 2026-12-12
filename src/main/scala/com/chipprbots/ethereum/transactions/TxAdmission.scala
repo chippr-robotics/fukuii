@@ -156,6 +156,24 @@ object TxAdmission:
     /** txpool validateBlobSidecar. */
     case MissingSidecar extends Rejection("missing sidecar in blob transaction")
 
+    // --- EIP-8141 frame transactions (FramePoolAdmission; texts are go-ethereum's framepool errors where it has one) ---
+
+    /** A static constraint of EIP-8141 "Constraints" broken; the reason is `FrameTransaction.staticViolation`'s. */
+    case FrameStatic(reason: String) extends Rejection(s"invalid frame transaction: $reason")
+
+    /** framepool ErrInvalidPrefix: the validation prefix is none of the four the public mempool recognises. */
+    case FramePrefix(reason: String) extends Rejection(s"unrecognized frame validation prefix: $reason")
+
+    /** framepool ErrPrefixGasLimit: the prefix declares more than `MAX_VERIFY_GAS` or `MAX_VERIFY_STATE_GAS`. */
+    case FramePrefixGasLimit(execution: BigInt, state: BigInt)
+        extends Rejection(
+          s"frame validation prefix exceeds gas limit: execution $execution, state $state " +
+            s"(limits ${FramePoolAdmission.MaxVerifyGas}, ${FramePoolAdmission.MaxVerifyStateGas})"
+        )
+
+    /** A proof frame to a protocol verifier whose claim does not hold (the frame loop's words for the same failure). */
+    case FrameClaim(frame: Int) extends Rejection(s"proof frame $frame: the claim does not hold")
+
     /** txpool.ValidateTransaction, set-code transactions. */
     case EmptyAuthList extends Rejection("set code tx must have at least one authorization tuple")
 
@@ -265,6 +283,7 @@ object TxAdmission:
       case t: TransactionWithDynamicFee => t.maxPriorityFeePerGas
       case t: BlobTransaction           => t.maxPriorityFeePerGas
       case t: SetCodeTransaction        => t.maxPriorityFeePerGas
+      case t: FrameTransaction          => t.maxPriorityFeePerGas
       case other                        => other.gasPrice.value
 
   /** The fee cap: maxFeePerGas for the fee-market types, gasPrice otherwise (`Transaction.gasPrice` is the fee cap). */
@@ -272,8 +291,18 @@ object TxAdmission:
 
   /** The most the sender can be charged: gas * fee cap + value, plus blob gas * blob fee cap for a blob transaction
     * (go-ethereum `Transaction.Cost`).
+    *
+    * A frame transaction (EIP-8141) is charged `max_cost`, never more than `max_fee`, which covers execution, state and
+    * blob gas in one budget ("Fee budget"), and its payer pays it, who need not be the sender. The pool's reservation
+    * keys on `max_fee` ("Replacement and Eviction"), so that is its cost here; `gas * fee cap` would round the per-gas
+    * price ([[FrameTransaction]]'s `gasPrice` is `max_fee / max_gas`) below it.
     */
   def upfrontCost(tx: Transaction): BigInt =
+    tx match
+      case ft: FrameTransaction => ft.maxFee
+      case _                    => nonFrameUpfrontCost(tx)
+
+  private def nonFrameUpfrontCost(tx: Transaction): BigInt =
     val blobCost = tx match
       case bt: BlobTransaction =>
         BigInt(bt.blobVersionedHashes.size) *
@@ -489,6 +518,7 @@ object TxAdmission:
         case StatelessRejection.IntrinsicGasTooLow(gas, needed) => Rejection.IntrinsicGasTooLow(gas, needed)
         case StatelessRejection.FloorDataGasTooLow(gas, needed) => Rejection.FloorDataGasTooLow(gas, needed)
         case StatelessRejection.IntrinsicCostExceedsCap(i, f)   => Rejection.IntrinsicCostExceedsCap(i, f)
+        case StatelessRejection.FrameStatic(reason)             => Rejection.FrameStatic(reason)
       }
 
   /** The blob fee cap and the sidecar a local blob transaction arrived with, in go-ethereum's order: the pool's rules
