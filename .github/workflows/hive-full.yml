@@ -142,6 +142,11 @@ jobs:
       checktimelimit: '300s'
       # A shard that produced almost nothing is a broken shard, not a pass.
       min_tests: 20
+      # The waivers of gate hive-full in .github/gates.yml, one branch each (Gate Integrity C7): the 111
+      # legacy vectors that expect EIP-7610's storage condition, which fukuii no longer applies (B-723,
+      # B-857). Each shard leaves out the ones it runs, and fails if one of them passes; aggregate-full.py
+      # also fails a waiver that matched no test, or a number of tests other than its `cases`.
+      gate_exclude: '^InitCollision_d[0-3]g0v0_|^InitCollisionParis_d[0-3]g0v0_|^create2collisionStorage_d[0-2]g0v0_(?!Byzantium$)|^create2collisionStorageParis_d[0-2]g0v0_|^RevertInCreateInInitCreate2_d0g0v0_|^RevertInCreateInInitCreate2Paris_d0g0v0_|^RevertInCreateInInit_d0g0v0_(?!Frontier$)(?!Homestead$)(?!EIP15[08]$)|^RevertInCreateInInit_Paris_d0g0v0_|^dynamicAccountOverwriteEmpty_d0g0v0_|^dynamicAccountOverwriteEmpty_Paris_d0g0v0_'
       hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
 
   aggregate:
@@ -157,11 +162,17 @@ jobs:
         with:
           pattern: hive-logs-*
           path: artifacts
+      # aggregate-full.py reads the hive-full waivers from .github/gates.yml (B-857).
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: pip install --disable-pip-version-check 'pyyaml>=6'
       - name: Verdict per suite
         run: |
           set -o pipefail
           python3 scripts/hive/aggregate-full.py artifacts --suites "${{ needs.plan.outputs.suites }}" \
-            | tee artifacts/verdict.md
+            --gates .github/gates.yml | tee artifacts/verdict.md
       - name: Upload failing-test lists
         if: always()
         uses: actions/upload-artifact@v6

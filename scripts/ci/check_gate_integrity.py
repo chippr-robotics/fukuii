@@ -16,7 +16,8 @@ Checks, in order:
   C3  a `required` gate must have a mechanism that can fail it
   C4  a `required` Hive gate must cite evidence of a green run
   C5  non-required gates must carry `issue` + `promote_by`; overdue = fail
-  C6  waivers must be complete (owner/issue/reason/expires) and unexpired
+  C6  waivers must be complete (owner/issue/reason/expires) and unexpired; a hive-full waiver
+      also needs `suite` and `cases` (B-857)
   C7  every gate_exclude branch and sim_skip name, in every job of every workflow,
       must be a declared waiver
   C8  every constitution principle must appear in the enforcement map
@@ -218,6 +219,17 @@ def check_waivers(doc: dict, gates: dict[str, dict]) -> None:
                            "at authoring time, not discovered after a bad release.")
         if w.get("gate") and w["gate"] not in gates:
             fail("C6", f"waiver `{wid}` references unknown gate `{w['gate']}`.")
+        # B-857: scripts/hive/aggregate-full.py applies the hive-full waivers per plan suite and fails one
+        # that matches a different number of tests, so each needs both fields; caught here, at authoring
+        # time, rather than in the weekly pass.
+        if w.get("gate") == "hive-full":
+            cases = w.get("cases")
+            if not w.get("suite"):
+                fail("C6", f"waiver `{wid}` (gate hive-full) needs `suite`, the .github/hive-shards.json suite "
+                           "it applies to.")
+            if not isinstance(cases, int) or isinstance(cases, bool) or cases < 1:
+                fail("C6", f"waiver `{wid}` (gate hive-full) needs `cases`, the exact number of tests its "
+                           "pattern matches in a complete pass.")
         exp = w.get("expires")
         if exp:
             d = parse_date(exp, f"waiver `{wid}`.expires", "C6")

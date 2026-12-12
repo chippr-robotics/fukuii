@@ -255,9 +255,14 @@ gates:
       Required since 2026-11-26 (B-550). #1402's third required-slice item. Main run
       45903228406: 1471/1471, 4 cut off. Green on every completed run since 2026-11-20;
       the red runs from 2026-09-23 to 2026-11-19 were those 4 cut-off tests scored as
-      failures, which _hive-sim.yml now counts as cut_off (#1957). The 80m limit reaches
-      about 1,500-1,700 of the 47,589 tests, so this gate samples; Hive full pass (weekly, on
-      staging) runs the suite to completion.
+      failures, which _hive-sim.yml now counts as cut_off (#1957). The 80m limit reaches about
+      1,500-1,700 tests, so this gate samples. UNPINNED: the workflow passes no `fixtures` or `tag`
+      build argument, so it runs ghcr.io/ethereum/execution-specs/hive/consume-rlp:latest, which
+      moves with each EELS mainnet release (tests@v21.x today: run 48670722255 carries fork_Amsterdam
+      names; latest is inferred to be v21.0.3, whose fixture index lists 104,901 blockchain tests).
+      The sampled corpus can change with no commit here. Pinning a release tag is a follow-up
+      (B-857), not done. Hive full pass (weekly, on staging) runs a different, pinned corpus
+      (stable@v5.4.0, 47,589 tests) to completion.
 
   - id: hive-engine
     workflow: hive-engine.yml
@@ -316,15 +321,23 @@ gates:
       on `hive-full`-labelled promotion PRs until 2026-12-06, when one pass starved the required
       jobs of #2236 for ~7.5 h. A red scheduled verdict opens an `automated` issue. Verdict comes
       from the aggregate job, never the workflow conclusion.
-      KNOWN RED since B-723 (2026-12-12): fukuii no longer applies EIP-7610's storage condition
-      (owner's decision, go-ethereum master parity), and vectors that expect it fail on the block's
-      gas used. Consensus: 111, all in the ten fixture families legacytests 1f581b8 refilled for
-      EIP-7610 (legacy 21, shards -02 to -04; legacy-cancun 90, shards -07, -08, -11, -16). Each
-      consume suite: 50 of stable@v5.4.0 (paris/eip7610_create_collision 40,
-      create2collisionStorageParis 6, RevertInCreateInInitCreate2Paris 2,
-      dynamicAccountOverwriteEmpty_Paris 2). No waiver can exclude them yet: aggregate-full.py has
-      no exclusion, and _hive-sim.yml applies gate_exclude only with a gate_pattern, which consensus
-      test names do not carry. Until the owner chooses a mechanism, read a red pass against these lists.
+      Since B-723 (2026-12-12) fukuii no longer applies EIP-7610's storage condition (owner's
+      decision, go-ethereum master parity), and vectors that expect it fail on the block's gas used.
+      CONSENSUS, WAIVED (B-857): 111 legacy vectors in the ten fixture families legacytests 1f581b8
+      refilled for EIP-7610 (legacy 21, shards -02 to -04; legacy-cancun 90, shards -07, -08, -11,
+      -16) are declared by exact-name waivers (suite consensus, ids legacy-7610-* in .github/gates.yml),
+      each with its counted `cases`. The consensus shards pass them to _hive-sim.yml as
+      gate_exclude, which without a gate_pattern now tolerates a failure the waiver names and fails
+      the shard when a waived test passes. aggregate-full.py reads the waivers and fails the pass if
+      a waived test passed, a waiver matches no test that ran, or its count differs from `cases`, so
+      a stale or widened list cannot hide a failure. CONSUME, STILL RED: each consume suite fails
+      50 of stable@v5.4.0 (paris/eip7610_create_collision 40, create2collisionStorageParis 6,
+      RevertInCreateInInitCreate2Paris 2, dynamicAccountOverwriteEmpty_Paris 2; consume-rlp
+      verified, consume-engine inferred from the same fixtures). Moving the consume suites to
+      tests@v21.x, which dropped those vectors, was examined and not done: v21.0.3 also drops the
+      static state tests of v5.4.0, 876 of whose Cancun/Prague vectors (186 files) have no
+      counterpart by name in v21.0.3, and roughly doubles the pass. The owner decides between a
+      consume waiver and a re-pin. Until then read a red consume verdict against these 50 names.
 
   - id: hive-rpc-compat
     workflow: hive-rpc-compat.yml
@@ -602,3 +615,124 @@ waivers:
       read timeout (readAnyFrom), so this test also hangs the eth suite; skipped via
       sim_skip for the same reason as GetCells. Lift with #1409.
     expires: 2026-12-31
+
+  # --- hive-full: the legacy vectors that expect EIP-7610's storage condition (B-723, B-857) ---------
+  # One waiver per fixture family, each pattern a regex searched case-insensitively in the consensus test
+  # name (the fixture key, e.g. InitCollision_d0g0v0_Berlin), and `cases` the exact number of tests it
+  # matches at ethereum/tests c67e485 + legacytests 1f581b8 (the commits .github/hive-shards.json records).
+  # Together: 111 tests, every one a vector of the ten fixtures legacytests refilled for EIP-7610, every
+  # one failing with the change (1877182b, aee48405 after its rebase; IntegrationTest
+  # LegacyPreByzantiumBlockchainTestsSpec over those fixtures, all networks), and no other test of the
+  # three suites (all 145,740 names checked; no test matched twice). The shards
+  # (_hive-sim.yml) leave them out and fail if one passes; aggregate-full.py fails a waiver that matches
+  # no test, or a number other than `cases`.
+  - id: legacy-7610-initcollision
+    gate: hive-full
+    suite: consensus
+    pattern: '^InitCollision_d[0-3]g0v0_'
+    cases: 20
+    owner: realcodywburns
+    issue: B-857
+    reason: &legacy-7610-reason >-
+      Owner's decision, 2026-12-12 (B-723): fukuii follows go-ethereum master and no longer applies
+      EIP-7610's storage condition to the create collision check (EIP-684's nonce-or-code rule alone).
+      legacytests PR #5 (7cee603/1938508, April 2024) refilled ten CREATE/CREATE2 collision fixtures
+      to expect it, so their vectors fail on the block's gas used. go-ethereum skips the same families
+      as broken tests (tests/state_test.go and tests/block_test.go: RevertInCreateInInit,
+      InitCollisionParis, dynamicAccountOverwriteEmpty_Paris, create2collisionStorageParis) and does
+      not run LegacyTests at all. Not a defect to fix; lift when the pinned corpus drops or refills
+      these fixtures, or if the decision is reversed.
+    # matches 20: legacy 8, legacy-cancun 12: stSStoreTest/InitCollision, Constantinople..London
+    expires: 2027-06-30
+  - id: legacy-7610-initcollision-paris
+    gate: hive-full
+    suite: consensus
+    pattern: '^InitCollisionParis_d[0-3]g0v0_'
+    cases: 24
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 24: legacy-cancun 24: stSStoreTest/InitCollisionParis, Istanbul..Cancun
+    expires: 2027-06-30
+  - id: legacy-7610-create2collisionstorage
+    gate: hive-full
+    suite: consensus
+    pattern: '^create2collisionStorage_d[0-2]g0v0_(?!Byzantium$)'
+    cases: 15
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 15: legacy 6, legacy-cancun 9: stCreate2/create2collisionStorage, Constantinople..London;
+    # the Byzantium vectors, before CREATE2, pass and stay gated
+    expires: 2027-06-30
+  - id: legacy-7610-create2collisionstorage-paris
+    gate: hive-full
+    suite: consensus
+    pattern: '^create2collisionStorageParis_d[0-2]g0v0_'
+    cases: 18
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 18: legacy-cancun 18: stCreate2/create2collisionStorageParis, Istanbul..Cancun
+    expires: 2027-06-30
+  - id: legacy-7610-revertincreateininitcreate2
+    gate: hive-full
+    suite: consensus
+    pattern: '^RevertInCreateInInitCreate2_d0g0v0_'
+    cases: 5
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 5: legacy 2, legacy-cancun 3: stCreate2/RevertInCreateInInitCreate2, Constantinople..London
+    expires: 2027-06-30
+  - id: legacy-7610-revertincreateininitcreate2-paris
+    gate: hive-full
+    suite: consensus
+    pattern: '^RevertInCreateInInitCreate2Paris_d0g0v0_'
+    cases: 6
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 6: legacy-cancun 6: stCreate2/RevertInCreateInInitCreate2Paris, Istanbul..Cancun
+    expires: 2027-06-30
+  - id: legacy-7610-revertincreateininit
+    gate: hive-full
+    suite: consensus
+    pattern: '^RevertInCreateInInit_d0g0v0_(?!Frontier$)(?!Homestead$)(?!EIP15[08]$)'
+    cases: 6
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 6: legacy 3, legacy-cancun 3: stRevertTest/RevertInCreateInInit, Byzantium..London;
+    # the Frontier..EIP158 vectors pass and stay gated
+    expires: 2027-06-30
+  - id: legacy-7610-revertincreateininit-paris
+    gate: hive-full
+    suite: consensus
+    pattern: '^RevertInCreateInInit_Paris_d0g0v0_'
+    cases: 6
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 6: legacy-cancun 6: stRevertTest/RevertInCreateInInit_Paris, Istanbul..Cancun
+    expires: 2027-06-30
+  - id: legacy-7610-dynamicaccountoverwriteempty
+    gate: hive-full
+    suite: consensus
+    pattern: '^dynamicAccountOverwriteEmpty_d0g0v0_'
+    cases: 5
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 5: legacy 2, legacy-cancun 3: stExtCodeHash/dynamicAccountOverwriteEmpty, Constantinople..London
+    expires: 2027-06-30
+  - id: legacy-7610-dynamicaccountoverwriteempty-paris
+    gate: hive-full
+    suite: consensus
+    pattern: '^dynamicAccountOverwriteEmpty_Paris_d0g0v0_'
+    cases: 6
+    owner: realcodywburns
+    issue: B-857
+    reason: *legacy-7610-reason
+    # matches 6: legacy-cancun 6: stExtCodeHash/dynamicAccountOverwriteEmpty_Paris, Istanbul..Cancun
+    expires: 2027-06-30
