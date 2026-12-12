@@ -172,9 +172,9 @@ final case class StratumConfig(
   *   the events a live `pool_subscribe` stream holds for a reader that is slower than the pool; past it the stream ends
   *   with -32051 lagging
   * @param shares
-  *   `share.*` and `session.*` events are written too (B-845). Off by default: they are one event per share, so a farm's
-  *   store grows by gigabytes a day whether or not anything reads it, while the `block.*` events and the found-block
-  *   tracker they carry are a few a day. Turn it on once a payout consumer reads the outbox.
+  *   `share.*` and `session.*` events are written too (B-845). Off by default: they are one event per share, so a
+  *   farm's store grows by gigabytes a day whether or not anything reads it, while the `block.*` events and the
+  *   found-block tracker they carry are a few a day. Turn it on once a payout consumer reads the outbox.
   */
 final case class StratumEventsConfig(
     enabled: Boolean = true,

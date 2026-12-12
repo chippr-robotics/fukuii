@@ -42,7 +42,9 @@ final class OutboxEventSink(
   def opened(sessionId: String, dialect: Dialect, login: Login, remote: InetSocketAddress): Unit =
     if shares then
       val address = Option.when(includeRemoteAddr)(OutboxEventSink.render(remote))
-      outbox.append(SessionOpened(sessionId, dialect.label, login.address, login.worker, SessionMode.Solo, address)): Unit
+      outbox.append(
+        SessionOpened(sessionId, dialect.label, login.address, login.worker, SessionMode.Solo, address)
+      ): Unit
 
   def closed(sessionId: String, reason: CloseReason): Unit =
     if shares then outbox.append(SessionClosed(sessionId, reason)): Unit
