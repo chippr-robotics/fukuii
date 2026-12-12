@@ -106,6 +106,12 @@ Guidance:
   jobs also count in `app_stratum_jobs_total{clean="true"}` and in `app_stratum_job_latency_seconds`. `0` turns both
   steps off.
 
+  The later timestamp is a real one, read from the node's clock, but on ETC a later timestamp can mean a slightly lower
+  difficulty for that one template. The block is valid either way. Still, a miner that keeps going quiet gets a new
+  template, at most once per `quiet-resend`, each a little easier than the last; this is the node's own template, and
+  the difficulty steps are the formula's, not a rule bent. Set `quiet-resend = 0` where that matters more than a miner
+  that stalls.
+
 ### Share difficulty
 
 Share difficulty is in expected hashes per share, the unit of block difficulty. A session starts at
