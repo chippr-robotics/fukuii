@@ -20,6 +20,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Timestamp
@@ -44,6 +45,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.TxPoolConfig
+import com.chipprbots.ethereum.vm.EvmConfig
 
 object PendingTransactionsManager:
 
@@ -205,6 +207,10 @@ object PendingTransactionsManager:
       chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
       txGossipGate: TxGossipGate = TxGossipGate.alwaysOpen,
       metrics: TxPoolMetrics = TxPoolMetrics.Node,
+      // The code store, for EIP-7851's rule on a sender's code (TxAdmission.ecdsaDisabledRejection, B-844): read at a
+      // peer's admission and at each head reset, only for a sender with code on a chain where EIP-7851 is active.
+      // NodeBuilder passes the node's; a pool built without it reads no code, as one built without state reads none.
+      codeByHash: CodeHash => Option[ByteString] = _ => None,
       // The clock the pool reads, in epoch milliseconds: when a request was sent, and so when it times out; when a tx
       // was pooled (`addTimestamp`), and so when a peer's tx ages out (B-712). A spec moves it by hand, so that a request
       // times out, or a tx ages out, when the spec says and not when a thread gets to it.
@@ -761,9 +767,16 @@ object PendingTransactionsManager:
               val passed = afterTipAndTypeCheck.filter { stx =>
                 accountsBySender.get(stx.senderAddress).flatten.exists { account =>
                   val tx = stx.tx.tx
-                  // Nonce not below the account's and balance covering the upfront cost: TxAdmission.stateRejection,
-                  // the rule local submission applies. A peer's tx may not run more than 1024 ahead of the account.
-                  val refused = TxAdmission.stateRejection(tx, account)
+                  // Nonce not below the account's, a sender ECDSA may still sign for (EIP-7851) and balance covering
+                  // the upfront cost: TxAdmission.stateRejection, the rule local submission applies. A peer's tx may
+                  // not run more than 1024 ahead of the account.
+                  val refused = TxAdmission.stateRejection(
+                    tx,
+                    stx.senderAddress,
+                    account,
+                    ForkPoint.admission(bestBlock.header),
+                    codeByHash
+                  )
                   val tooFarAhead = tx.nonce >= account.nonce.toBigInt + 1024
                   // Counted, for the dashboard: the rule's own reason, or the gap rule's name. The result is the same
                   // conjunction as before.
@@ -786,6 +799,73 @@ object PendingTransactionsManager:
             // MPT failed — only accept txs from senders with established pending nonces
             // (unknown senders can't be validated without state)
             StateChecked(afterTipAndTypeCheck.filter(stx => pendingNonces.contains(stx.senderAddress)))
+
+    /** EIP-7851 "Validation" (EIP-7851 @ 3e077bf4): "When processing a new block, transaction pools should also evict
+      * pending ECDSA-authenticated transactions whose sender now has an ECDSA-disabled delegation." A sender's code
+      * becomes `0xef0101 || delegate` through SETSELFDELEGATE, run by its delegate code from any transaction that calls
+      * it, or through an EIP-8141 frame transaction's set-delegate; so the transactions of a block do not name who
+      * changed, and every pooled sender is read at the best block, as go-ethereum's reset reads every pending sender
+      * (`legacypool.demoteUnexecutables`, `txpool.IsEOA`; branch hegota-devnet-0). One account read per pooled sender,
+      * a code read only for one with code; and only where EIP-7851 is active at the best block, so on every other chain
+      * nothing is read. The rule is [[TxAdmission.ecdsaDisabledRejection]], the one admission applies.
+      *
+      * Such a sender's key can never sign again, so its transactions are dropped, not kept for a reorganisation, and
+      * its nonce gate goes with them. A state that cannot be read evicts nothing: the next reset reads it again.
+      */
+    def evictEcdsaDisabledSenders(): Unit =
+      if blockchainReader != null && stateStorage != null then
+        val pool = pendingTransactions.asMap()
+        val ecdsaTxs = pool
+          .values()
+          .asScala
+          .iterator
+          .map(_.stx)
+          .filterNot(_.tx.tx.isInstanceOf[com.chipprbots.ethereum.domain.FrameTransaction])
+          .toSeq
+        if ecdsaTxs.nonEmpty then
+          try
+            import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+            import MerklePatriciaTrie.defaultByteArraySerializable
+            ReadScope.run(blockchainReader.getBestBlock match
+              case Some(best) =>
+                val at = ForkPoint.admission(best.header)
+                if EvmConfig.forBlock(at.number, at.timestamp, blockchainConfig).eip7851Enabled then
+                  val stateTrie = MerklePatriciaTrie[Array[Byte], Account](
+                    best.header.stateRoot.toArray,
+                    blockchainReader.stateAt(best.header).forOwner(None)
+                  )(using defaultByteArraySerializable, Account.accountSerializer)
+                  val bySender = ecdsaTxs.groupBy(_.senderAddress)
+                  val disabled = bySender.keySet.filter { sender =>
+                    stateTrie.get(com.chipprbots.ethereum.crypto.kec256(sender.toArray)).exists { account =>
+                      TxAdmission
+                        .ecdsaDisabledRejection(bySender(sender).head.tx.tx, sender, account, at, codeByHash)
+                        .isDefined
+                    }
+                  }
+                  if disabled.nonEmpty then
+                    val evicted = disabled.toSeq.flatMap(bySender)
+                    context.log.info(
+                      "Evicting {} pending transaction(s) of {} sender(s) whose ECDSA key is disabled (EIP-7851) at " +
+                        "block {}",
+                      evicted.size,
+                      disabled.size,
+                      best.header.number.value
+                    )
+                    evicted.filter(t => Option(pool.get(t.tx.hash.value)).exists(_.receivedFromLocalSource)).foreach {
+                      t =>
+                        context.log.warn(
+                          "Dropping local transaction {} from the pool unmined: its sender {} has disabled ECDSA",
+                          t.tx.hash.toHex,
+                          t.senderAddress
+                        )
+                    }
+                    remove(evicted.map(_.tx))
+                    pendingNonces = pendingNonces -- disabled
+              case None => ()
+            )
+          catch
+            case scala.util.control.NonFatal(e) =>
+              context.log.debug("ECDSA-disabled senders not read at the head: {}", e.getMessage)
 
     def isTxKnown(signedTransaction: SignedTransaction, peerId: PeerId): Boolean =
       knownTransactions.isKnown(signedTransaction.hash.value, peerId)
@@ -1408,6 +1488,8 @@ object PendingTransactionsManager:
         pendingNonces = pendingNonces -- senders
         val admitted = admit(replacing(reinjected), Map.empty, minedLocal.contains)
         minedLocal = minedLocal -- reinjected.map(_.tx.hash.value)
+        // EIP-7851: the pending txs of a sender the new head has made ECDSA-disabled leave the pool
+        evictEcdsaDisabledSenders()
         // and set again from what the pool now holds of them: the next nonce after the highest
         updatePendingNonces(
           pendingTransactions
