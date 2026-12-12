@@ -6525,6 +6525,9 @@ the pages are read.</p>
   <code>need</code>; a farm can use <code>need</code> with client certificates.</li>
 <li>Use a plaintext public listener only on a LAN you control, or for firmware that cannot do TLS, and put the plaintext
   listener on its own port with its own <code>min-share-difficulty</code> (below), so a TLS port is not weakened.</li>
+<li>Each listener takes <code>backlog</code> (default 1024, 1 to 65535): the accept queue of its socket, which a farm that
+  reconnects all at once after a restart fills. The kernel caps it at <code>net.core.somaxconn</code>, so a value above that takes
+  effect only where <code>somaxconn</code> is raised too (<code>sysctl net.core.somaxconn</code>).</li>
 <li>A failed TLS handshake is counted as <code>app_stratum_connections_total{outcome="refused_tls"}</code>.</li>
 <li>Plaintext stratum carries the login address and the work in the clear. It carries no keys: the node holds none for
   this.</li>
@@ -6538,12 +6541,35 @@ the pages are read.</p>
   closed. Set <code>extranonce-bytes = 3</code> for more than 65536 ES1 sessions.</li>
 <li><code>idle-timeout</code> (default 120s) closes a connection that reads and writes nothing; <code>first-request-timeout</code> (10s) closes
   one that does not log in.</li>
-<li><code>quiet-resend</code> (default 15s, <code>0</code> turns it off): a session that has submitted shares, and then has submitted none and
-  been sent no job for this long, is sent its latest job again, once per job, and the node logs <code>quiet for 15s; its
+<li><code>quiet-resend</code> (default 15s, <code>0</code> turns it off): a session that has submitted shares, and then has submitted none on its
+  latest job and been sent no job for this long, is sent its latest job again, once per job, and the node logs <code>quiet for 15s; its
   job was sent again</code>. An Etchash ASIC (cgminer firmware, EthProxy) can ignore the job that follows a block it found and
   idle until the next head; on a chain it mines alone that head may not come. Sent again, the same job is taken. An
-  occasional line is that; one every few minutes from one miner means the miner keeps dropping its work.</li>
+  occasional line is that; one every few minutes from one miner means the miner keeps dropping its work.
+  <code>app_stratum_quiet_resends_total</code> counts them across the node.</li>
 </ul>
+<p>If the session is still quiet one more <code>quiet-resend</code> after that re-send, it is sent a freshly built job (B-855), and
+  the node logs <code>still quiet after the re-send; a freshly built job was sent</code>. A miner can ignore a job it has already
+  seen, even when it is sent again; on the Mordor soak an iPollo idled for 18 minutes until a new head came. The fresh
+  job is for the same head with a later timestamp, so it has a new seal hash. The node starts that head's templates
+  again: every coinbase gets a new clean job, and ES1 miners get <code>clean_jobs</code> true. A share for an earlier job still
+  counts. The node does it at most once per <code>quiet-resend</code> across all sessions. If the clock second has not moved past
+  the head's timestamp, a build round is running, or the head is too new, the node builds nothing and logs the reason at
+  INFO (<code>fresh jobs on block N not built</code>); the session asks again one <code>quiet-resend</code> later, and so on until the miner
+  submits on its latest job, a new head arrives, or the fresh job is sent. Submits on an older job do not count: on the
+  soak the ASIC kept submitting the job of the block it had just found, every few seconds, for 16 minutes, while it
+  ignored the next head's job.</p>
+<p><strong>One quiet rig resets every miner.</strong> The fresh job restarts the head's templates through the same path as a new
+  head, so every coinbase and every session on the node gets a new clean job, healthy miners included, and they drop the
+  work in hand. One quiet rig can flush the work of every other miner at most once per <code>quiet-resend</code>; a share already
+  in flight for an earlier job still counts. <code>app_stratum_quiet_fresh_jobs_total</code> counts the fresh jobs sent; the rebuilt
+  jobs also count in <code>app_stratum_jobs_total{clean="true"}</code> and in <code>app_stratum_job_latency_seconds</code>. <code>0</code> turns both
+  steps off.</p>
+<p>The later timestamp is a real one, read from the node's clock, but on ETC a later timestamp can mean a slightly lower
+  difficulty for that one template. The block is valid either way. Still, a miner that keeps going quiet gets a new
+  template, at most once per <code>quiet-resend</code>, each a little easier than the last; this is the node's own template, and
+  the difficulty steps are the formula's, not a rule bent. Set <code>quiet-resend = 0</code> where that matters more than a miner
+  that stalls.</p>
 <h3 id="share-difficulty">Share difficulty<a class="headerlink" href="#share-difficulty" title="Permanent link">&para;</a></h3>
 <p>Share difficulty is in expected hashes per share, the unit of block difficulty. A session starts at
 <code>difficulty.initial-ethproxy</code> (4000000000) or <code>difficulty.initial-es1</code> (8589934592) and vardiff aims at one share per
@@ -6576,6 +6602,11 @@ step, within <code>difficulty.min</code> and <code>difficulty.max</code>.</p>
   keep up with, and give the page cache room. <code>dag-dir</code> must not be the miner's <code>ethash-dir</code>.</li>
 <li><code>verification.threads</code> (default 2) and <code>verification.queue</code> (default 4096). Work submitted while <code>queue</code> checks wait
   is answered busy (error 26). A busy answer throttles a session and never strikes its address.</li>
+<li><code>verification.deadline</code> (default 30s, at least 1s and below <code>idle-timeout</code>): how long one share's verification may
+  take. Past it the session is answered busy (error 26) and reads its next request, the node logs a WARN with the
+  session id, and <code>app_stratum_verification_timeouts_total</code> counts it; a result that comes later is dropped. A count
+  above zero means a verification thread is wedged or a light-cache build is very slow: look at
+  <code>app_stratum_verify_seconds</code> and a thread dump.</li>
 <li>Raise <code>threads</code> before raising <code>queue</code>: a deep queue only delays the answer.</li>
 </ul>
 <h3 id="solo-coinbases">Solo coinbases<a class="headerlink" href="#solo-coinbases" title="Permanent link">&para;</a></h3>

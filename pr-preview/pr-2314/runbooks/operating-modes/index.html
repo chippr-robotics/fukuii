@@ -9205,7 +9205,9 @@ a peer. Each process forwards at most <code>tx-forward.max-per-second</code> a s
 <code>-32022</code> ("transaction forwarding rate cap exceeded", <code>data: {maxPerSecond}</code>) and is not sent. With no endpoint the
 method answers <code>-32020</code>. When the ingest does not answer within <code>tx-forward.timeout</code> (default 5 s), cannot be reached or
 answers something that is not JSON-RPC, the caller gets <code>-32603</code> "transaction forwarding to the ingest failed: <reason>"
-and the transaction may or may not be in the ingest's pool: resend it. <code>eth_sendTransaction</code> and
+and the transaction may or may not be in the ingest's pool: resend it. Point the endpoint at the
+ingest itself: each forwarded request carries <code>X-Fukuii-Forwarded: 1</code>, and a non-ingest process that receives one answers
+<code>-32020</code> instead of forwarding it again, with one WARN line that names the misconfiguration. <code>eth_sendTransaction</code> and
 <code>personal_sendTransaction</code> are not forwarded: they sign with a key the ingest holds, so send them to the ingest. An
 <code>https</code> endpoint uses the TLS profile <code>tx-forward.tls-profile</code> (default <code>system</code>). The counter
 <code>app_txforward_requests_total{outcome=answered|capped|failed}</code> counts what the forwarder did, and on the ingest
