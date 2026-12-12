@@ -816,8 +816,38 @@ class EthTxServiceAdmissionSpec
     )
     val raw = v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(stx).toArray
     raw.head shouldBe FrameTransaction.Type
-    // decoded from its wrapper (a decode failure answers -32600, not this); the pool takes no type 6 until T088
+    // decoded from its wrapper (a decode failure answers -32600, not this); shipped Sepolia has no Bogotá
     f.refusedRaw(raw, "transaction type not supported: type 6 rejected, pool not yet in Bogota")
+  }
+
+  // Spec 033 T007 P3: from Bogotá the pool takes a frame tx it can evaluate directly, and the RPC answers its hash.
+  "a frame tx (type 6) at a Bogotá head" should "be admitted, the transaction hash returned, and handed to the pool" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val bogotaTs = ts(sepolia, _.amsterdamTimestamp) + 1_000
+    val bogota = sepolia.copy(forkTimestamps = sepolia.forkTimestamps.copy(bogotaTimestamp = Some(bogotaTs)))
+    val f = new Fixture(bogota, 9_000_000, bogotaTs + 12, headGasLimit = 60_000_000)
+    val k = newKey()
+    f.fund(k)
+    import com.chipprbots.ethereum.transactions.FrameTestTxs
+    val stx = SignedTransaction(
+      FrameTestTxs.signed(k, bogota.chainId.value, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()))
+    )
+    f.admitted(stx)
+    // a blob-carrying one is refused, saying which slice will take it
+    val blobs = SignedTransaction(
+      FrameTestTxs.signed(
+        k,
+        bogota.chainId.value,
+        Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()),
+        blobs = List(vhash(commitmentA))
+      )
+    )
+    f.refusedRaw(
+      v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(blobs).toArray,
+      "frame transaction not supported by this pool yet: a blob-carrying frame transaction (spec 033 T007 P8)"
+    )
   }
 
   it should "refuse versioned hashes that do not match the commitments" taggedAs (UnitTest, RPCTest) in {

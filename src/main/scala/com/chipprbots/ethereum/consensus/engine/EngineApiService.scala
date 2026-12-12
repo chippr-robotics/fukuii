@@ -1616,6 +1616,7 @@ class EngineApiService(
         case t: com.chipprbots.ethereum.domain.TransactionWithDynamicFee => Some(t.chainId)
         case t: com.chipprbots.ethereum.domain.BlobTransaction           => Some(t.chainId)
         case t: com.chipprbots.ethereum.domain.SetCodeTransaction        => Some(t.chainId)
+        case t: com.chipprbots.ethereum.domain.FrameTransaction          => Some(t.chainId)
         case _ => None // legacy txs don't have explicit chainID
       txChainId.forall(_ == expectedChainId)
     }

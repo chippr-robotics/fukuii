@@ -842,6 +842,11 @@ object SignedTransactionWithSender:
       case Some(have)                         => Some(StatelessRejection.WrongChainId(have, want))
       case None if tx.nonce > eip2681NonceCap => Some(StatelessRejection.NonceMax)
       case None if frameViolation.isDefined   => frameViolation.map(StatelessRejection.FrameStatic(_))
+      // EIP-8141 @ 2a8d5a46: a frame transaction has no gas field. Its gas is derived from its frames
+      // (`FrameTransaction.maxGas`), which includes its own intrinsic cost and covers its calldata floor by construction,
+      // and block validation applies no intrinsic rule to it. The rule below prices it as a call with no recipient and
+      // refused valid ones (spec 033 T007 P3, tests-hegota-devnet@v0.1.0 test_calldata_floor_prices_short_list_edges).
+      case None if tx.isInstanceOf[FrameTransaction] => None
       case None =>
         val authListSize = tx match
           case sct: SetCodeTransaction => sct.authorizationList.size

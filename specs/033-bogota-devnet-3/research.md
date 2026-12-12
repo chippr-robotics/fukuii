@@ -459,12 +459,36 @@ The next slice is the one the devnet exercises: `self_verify` on accounts with c
 | `ecRecover` in a prefix without the 8151 split limit | One key adopting code invalidates every dependent tx; anyone holding a public key can fill the other-digest share |
 | Blob-carrying frame txs before the sidecar checks | The pool would store, relay and build on an unverified sidecar |
 
+### What P3 built, and where it differs from the recommendation (2026-12-12)
+
+P3 (`FramePoolAdmission`, `TxAdmission`, `PendingTransactionsManager`) admits the first slice's prefixes **from RPC
+only**. The differences:
+- **Peers.** A peer's frame tx is refused after the type gate and before any claim or state read
+  (`TxAdmission.peerFrameRejection`, "spec 033 T007 P4"). The pool neither announces, serves nor fetches type 0x06.
+  Peer admission and gossip are P4.
+- **Senders with code** are refused ("P5"), as are proof frames to a contract verifier. Deploy and `pay` frames are
+  "P6", blob-carrying frame txs "P8". Each refusal names its slice.
+- **Nonce** must equal the state nonce (go-ethereum's framepool), so there are no gaps.
+- **Reservation across types**, as go-ethereum's reserver: a sender with a pending frame tx cannot pool another type,
+  and the reverse. A sender holding a pending authorization is refused as in-flight.
+- **Replacement** at the same (sender, nonce) needs +10% on both `max_fee` and `max_priority_fee`. Any other second
+  frame tx from the sender is refused.
+- **Expiry** is evaluated directly: the canonical code hash at `EXPIRY_VERIFIER`, gas ≥ cold access plus the passing
+  path's opcode gas from the fee schedule (3000 + 51 at Bogotá), and a deadline not before the head's timestamp. No
+  fixture at `tests-hegota-devnet@v0.1.0` has a mempool-shaped expiry prefix (the fixtures put it after `self_verify`),
+  so expiry is covered by synthetic tests only.
+- **`self_verify`** uses `FrameTransaction.defaultVerifyApproves`, the decision `FrameTxExecutor` runs for default
+  code (a pure extraction from the executor), and checks the frame's gas covers the warm access and, for a dead
+  sender, the new-account state gas.
+- **At each `HeadReset`**, every pooled frame tx is re-checked (type gate, nonce, balance, code, expiry) without
+  claims or execution; a re-org's re-injected frame txs pass the local path.
+
 ### Wire gaps for type 0x06 (T009)
 
 1. **Chain config.** A hegota-devnet-0 chain config, its fork id and its bootnodes. Waits for genesis.
 2. **Fetching what the pool refuses.** `PendingTransactionsManager.requestUnknownAnnouncedHashes` (`:639-668`) fetches
    every announced type-6 hash, which the pool then refuses: peer-controlled bandwidth for nothing. Gate it on pool
-   policy, as Nethermind does.
+   policy, as Nethermind does. Done in P3: no type-6 hash is fetched until P4.
 3. **Type-6 sidecar checks (B-754).** Blob, commitment and proof counts; at most 6 blobs; at least one; version
    `0x01`; KZG cell proofs; `dropsPeer` for each. Today `TxAdmission.peerDeliveryRejection`,
    `peerSidecarRejection`, `blobRejection` and `PendingTransactionsManager.withValidSidecars` (`:838-870`) match
@@ -478,7 +502,7 @@ The next slice is the one the devnet exercises: `self_verify` on accounts with c
    correct.
 7. **Besu's version-less wrapper.** fukuii refuses Besu's 4-item wrapper. Leave it unless the EIP changes.
 8. **`TxTypeGate.activeTypes`** (`TxAdmission.scala:74-90`) leaves out 0x06. It feeds the RPC defaults. Add 0x06 when
-   the pool admits it.
+   the pool admits it. Done in P3, where Bogotá is active.
 
 **Peer scoring.** Disconnect, as for type 3, on:
 - malformed input: a wrapper that is not 5 items or has a version other than `0x01`, a commitment count or hash

@@ -64,7 +64,7 @@ object EestBuilderReplay:
     *   IMPORTED, which executes it again and commits it with its state. On the hash store the block is saved as it was
     *   built, the build having written its state.
     */
-  def rebuild(t: JValue, onPositions: Boolean = false): Outcome =
+  def rebuild(t: JValue, onPositions: Boolean = false, throughPool: Boolean = false): Outcome =
     val env: EphemBlockchainTestSetup =
       if onPositions then
         new EestBlockchainReplay.EnvOver(com.chipprbots.ethereum.db.dataSource.EphemDataSource(), guard = true)
@@ -171,7 +171,7 @@ object EestBuilderReplay:
               Some(
                 Try(hx(str(b \ "rlp")).toBlock).toEither.left
                   .map(e => s"block[$i]: the fixture's RLP does not decode: $e")
-                  .flatMap(block => rebuildOne(service, blockchainReader, commit, i, block))
+                  .flatMap(block => rebuildOne(service, blockchainReader, commit, i, block, throughPool))
               )
           }
           val head = blockchainReader.getBestBlock.map(b => "0x" + Hex.toHexString(b.header.hash.value.toArray))
@@ -191,29 +191,68 @@ object EestBuilderReplay:
       blockchainReader: BlockchainReader,
       commit: BuiltBlock => Either[String, Unit],
       i: Int,
-      fixture: Block
-  ): Either[String, Unit] =
+      fixture: Block,
+      throughPool: Boolean
+  )(using BlockchainConfig): Either[String, Unit] =
     val h = fixture.header
     blockchainReader.getBlockByHash(h.parentHash).toRight(s"block[$i]: parent ${h.parentHash} was not built").flatMap {
       parent =>
-        val attrs = PayloadAttributes(
-          timestamp = h.unixTimestamp.toLong,
-          prevRandao = h.mixHash.value,
-          suggestedFeeRecipient = Address(h.beneficiary),
-          withdrawals = fixture.body.withdrawals,
-          parentBeaconBlockRoot = h.parentBeaconBlockRoot.map(_.value),
-          slotNumber = h.slotNumber
-        )
-        service
-          .buildBlockOnParent(parent, attrs, fixture.body.transactionList, h.extraData, h.gasLimit, strict = true)
-          .left
-          .map(err => s"block[$i]: the builder failed: $err")
-          .flatMap { built =>
-            val header = built.block.header
-            if header.hash != h.hash then
-              Left(s"block[$i]: built ${header.hashAsHexString} != ${h.hashAsHexString}: ${differingFields(header, h)}")
-            else if header.blockAccessListHash != built.blockAccessList.map(_.hash) then
-              Left(s"block[$i]: the access list the builder keeps does not hash to its header's blockAccessListHash")
-            else commit(built).left.map(refused => s"block[$i]: $refused")
-          }
+        // `throughPool` (spec 033 T007 P3): the block's transactions reach the builder as a proposer's do, admitted by
+        // the pool's local rules at the parent (TxAdmission.validateLocal, eth_sendRawTransaction's path) and chosen by
+        // the pool selection (selectFromPool), not handed over.
+        val txs: Either[String, Seq[SignedTransaction]] =
+          if !throughPool then Right(fixture.body.transactionList)
+          else
+            import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
+            import com.chipprbots.ethereum.transactions.TxAdmission
+            // The tip floor is the operator's (txpool.pricelimit), not a rule of the fork; fixtures fill tips of 0.
+            val admitting = summon[BlockchainConfig].copy(minTip = 0)
+            fixture.body.transactionList.zipWithIndex
+              .foldLeft[Either[String, Vector[PendingTransaction]]](Right(Vector.empty)) { case (acc, (stx, j)) =>
+                acc.flatMap { pooled =>
+                  TxAdmission
+                    .validateLocal(stx, None, parent.header, blockchainReader.accountAt(parent.header, _), _ => None)(
+                      using admitting
+                    )
+                    .left
+                    .map(r => s"block[$i]: the pool refuses tx $j: ${r.message}")
+                    .map { case (sender, _) =>
+                      pooled :+ PendingTransaction(SignedTransactionWithSender(stx, sender), j)
+                    }
+                }
+              }
+              .map { pooled =>
+                service
+                  .selectFromPool(
+                    PendingTransactionsResponse(pooled),
+                    parent.header,
+                    h.unixTimestamp,
+                    fixture.body.withdrawals
+                  )
+                  ._1
+              }
+        txs.flatMap { selected =>
+          val attrs = PayloadAttributes(
+            timestamp = h.unixTimestamp.toLong,
+            prevRandao = h.mixHash.value,
+            suggestedFeeRecipient = Address(h.beneficiary),
+            withdrawals = fixture.body.withdrawals,
+            parentBeaconBlockRoot = h.parentBeaconBlockRoot.map(_.value),
+            slotNumber = h.slotNumber
+          )
+          service
+            .buildBlockOnParent(parent, attrs, selected, h.extraData, h.gasLimit, strict = true)
+            .left
+            .map(err => s"block[$i]: the builder failed: $err")
+            .flatMap { built =>
+              val header = built.block.header
+              if header.hash != h.hash then
+                Left(
+                  s"block[$i]: built ${header.hashAsHexString} != ${h.hashAsHexString}: ${differingFields(header, h)}"
+                )
+              else if header.blockAccessListHash != built.blockAccessList.map(_.hash) then
+                Left(s"block[$i]: the access list the builder keeps does not hash to its header's blockAccessListHash")
+              else commit(built).left.map(refused => s"block[$i]: $refused")
+            }
+        }
     }
