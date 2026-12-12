@@ -84,6 +84,7 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     for
       _ <- validateTxTypeActivation(stx, blockHeader)
       _ <- validateBlobTransactionSupport(stx, blockHeader)
+      _ <- validateChainId(stx)
       _ <- checkSyntacticValidity(stx)
       _ <- validateInitCodeSize(stx, blockHeader.number.value, blockHeader.unixTimestamp)
       _ <- validateSignature(stx, blockHeader.number.value)
@@ -97,6 +98,29 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       _ <- validateAccountHasEnoughGasToPayUpfrontCost(senderAccount.balance, upfrontGasCost)
       _ <- validateBlockHasEnoughGasLimitForTx(stx, blockHeader, accumGasUsed, accumExecutionGas, accumStateGas)
     yield SignedTransactionValid
+
+  /** A typed transaction (types 1 to 4) carries its chain id in the payload, and it must be the chain's. The signature
+    * covers the carried id, so the sender recovers whatever it is: without this rule a transaction signed for another
+    * chain executes here. go-ethereum and core-geth refuse it when they recover the sender (`Sender` in every typed
+    * signer, `ErrInvalidChainId`), with no fork condition, so a block that carries one is invalid (B-849). The pool
+    * already refuses it (`TxAdmission`).
+    *
+    * A legacy transaction's chain id is in `v`: a foreign one fails sender recovery (`SignedTransaction`
+    * `extractChainId`). A frame transaction's is checked in [[validateFrameTransaction]].
+    */
+  private def validateChainId(
+      stx: SignedTransaction
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, SignedTransactionValid] =
+    val carried: Option[BigInt] = stx.tx match
+      case tx: TransactionWithAccessList => Some(tx.chainId)
+      case tx: TransactionWithDynamicFee => Some(tx.chainId)
+      case tx: BlobTransaction           => Some(tx.chainId)
+      case tx: SetCodeTransaction        => Some(tx.chainId)
+      case _                             => None
+    val want = blockchainConfig.chainId.value
+    carried.filter(_ != want) match
+      case Some(have) => Left(SignedTransactionError.TransactionInvalidChainIdError(have, want))
+      case None       => Right(SignedTransactionValid)
 
   /** EIP-8141 (pinned at EIPs PR-12714 @ 75fa26cc) — a frame transaction's validity before any frame executes:
     *   - type 0x06 exists only from Bogotá (ETH). ETC refuses it at every block until ETC Fork 2 carries its ETC
