@@ -145,15 +145,21 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
 
   // --- the queue -------------------------------------------------------------------------------------------------
 
-  private def job(debtor: String, n: Int, bytes: Long = 100): FrameEvaluation.Job =
-    val tx = FrameTransaction(1, Vector.empty, n, Address(n + 1), Vector.empty, 0, 0, Nil)
+  private def job(
+      debtor: String,
+      n: Int,
+      bytes: Long = 100,
+      peer: Option[String] = None,
+      sender: Option[Int] = None
+  ): FrameEvaluation.Job =
+    val tx = FrameTransaction(1, Vector.empty, n, Address(sender.getOrElse(n) + 1), Vector.empty, 0, 0, Nil)
     FrameEvaluation.Job(
       SignedTransactionWithSender(SignedTransaction(tx), tx.sender),
       tx,
-      PeerId(debtor),
+      PeerId(peer.getOrElse(debtor)),
       debtor,
       bytes,
-      FramePoolAdmission.ClaimRules(eip7906 = false, warmAccess = 100)
+      FramePoolAdmission.ClaimRules(warmAccess = 100)
     )
 
   "the evaluation queue" should "take one debtor at a time, round robin, and run no more than parallelism" taggedAs UnitTest in {
@@ -207,4 +213,46 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     q.finish(job("a", 2))
     q.offer(job("a", 3)) shouldBe Left(q.Refusal.PeerShareFull)
     q.holds(ByteString(1)) shouldBe false
+  }
+
+  it should "queue one job per sender, and take a second once the first is released" taggedAs UnitTest in {
+    val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default)
+    val first = job("a", 1, sender = Some(7))
+    q.offer(first) shouldBe Right(())
+    q.holdsSender(first.sender) shouldBe true
+    // the same sender from another peer, at another nonce: not queued, and not counted against b's share
+    q.offer(job("b", 2, sender = Some(7))) shouldBe Left(q.Refusal.SenderQueued)
+    q.heldFor("b") shouldBe 0
+    val running = q.next().get
+    q.start(running)
+    q.offer(job("b", 3, sender = Some(7))) shouldBe Left(q.Refusal.SenderQueued) // running counts too
+    q.finish(running)
+    q.holdsSender(first.sender) shouldBe false
+    q.offer(job("b", 4, sender = Some(7))) shouldBe Right(())
+  }
+
+  it should "forget a disconnected connection's waiting jobs, by connection, and keep its running ones" taggedAs UnitTest in {
+    val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default.copy(parallelism = 1))
+    // one node (debtor n) on two connections, and another peer
+    val n1 = (1 to 3).map(i => job("n", i, peer = Some("conn-1")))
+    val n2 = (11 to 12).map(i => job("n", i, peer = Some("conn-2")))
+    val other = job("o", 21)
+    (n1 ++ n2 :+ other).foreach(j => q.offer(j) shouldBe Right(()))
+    val running = q.next().get
+    q.start(running)
+    running shouldBe n1.head
+    (q.queued, q.heldFor("n"), q.bytes) shouldBe (5, 5, 500L)
+    q.removePeer(PeerId("conn-1")) shouldBe 2 // n1(1) and n1(2) waited; n1(0) runs
+    (q.queued, q.heldFor("n"), q.bytes, q.inFlight) shouldBe (3, 3, 300L, 1)
+    n1.drop(1).foreach { j =>
+      q.holds(j.hash) shouldBe false
+      q.holdsSender(j.sender) shouldBe false
+    }
+    q.holds(running.hash) shouldBe true
+    q.removePeer(PeerId("conn-9")) shouldBe 0
+    q.finish(running)
+    q.heldFor("n") shouldBe 2
+    // the rest still come out, round robin
+    Iterator.continually(q.next()).takeWhile(_.isDefined).flatten.toVector.foreach(q.discard)
+    (q.queued, q.heldFor("n"), q.heldFor("o"), q.bytes) shouldBe (0, 0, 0, 0L)
   }

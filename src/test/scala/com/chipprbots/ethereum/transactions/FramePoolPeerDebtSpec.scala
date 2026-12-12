@@ -2,13 +2,17 @@ package com.chipprbots.ethereum.transactions
 
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
 import org.apache.pekko.actor.typed.ActorRef
+import org.apache.pekko.actor.typed.SupervisorStrategy
 import org.apache.pekko.actor.typed.pubsub.Topic
+import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.util.ByteString
 
 import scala.concurrent.ExecutionContext
@@ -53,10 +57,12 @@ import com.chipprbots.ethereum.transactions.TxAdmission.Rejection
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.TxPoolConfig
 
-/** B-871 (spec 033 T007): a peer's EIP-8141 frame transactions have their proof claims verified off the pool actor, and
-  * a peer is charged for the ones refused after that; at its debt ceiling its frame transactions are withheld, neither
-  * fetched nor verified, and it is never disconnected. EIP-8141 @ 2a8d5a46 "Mempool"; go-ethereum `hegota-devnet-0` @
-  * 94a7e8fa `eth/fetcher/tx_fetcher.go` (its debt) and `core/txpool/framepool/admission.go`.
+/** B-871 (spec 033 T007): a peer's EIP-8141 frame transactions are checked on the pool actor in go-ethereum's order,
+  * cheapest first and uncharged, up to the point where their proof claims would be verified; the claims are verified
+  * off the actor, and a claim that does not hold is the one refusal charged to the peer. At its debt ceiling a peer's
+  * frame transactions are withheld, neither fetched nor verified, and it is never disconnected. EIP-8141 @ 2a8d5a46
+  * "Mempool"; go-ethereum `hegota-devnet-0` @ 94a7e8fa `eth/fetcher/tx_fetcher.go` (its debt) and
+  * `core/txpool/framepool/admission.go` (its order).
   *
   * Determinism: the pool's clock is moved by hand, so a debt decays only when a test says; an evaluator either is
   * completed by hand ([[Gated]]) or reports a verification time the test chose (a fixed ticker), so a charge is a known
@@ -108,10 +114,12 @@ class FramePoolPeerDebtSpec
   /** The real claim verification, on the calling thread, timed by a ticker that says each verification took `each`. */
   final class Ticking(each: FiniteDuration) extends FrameClaimEvaluator:
     val count = new AtomicInteger(0)
+    val verified = new ConcurrentLinkedQueue[ByteString]()
     private val ticks = new AtomicLong(0)
     private val real = FrameClaimEvaluator.onExecutor(ExecutionContext.parasitic, () => ticks.getAndAdd(each.toNanos))
     def evaluate(job: Job): Future[Verdict] =
       count.incrementAndGet()
+      verified.add(job.hash)
       real.evaluate(job)
 
   /** Refuses every claim, saying it took `elapsed`. */
@@ -121,13 +129,38 @@ class FramePoolPeerDebtSpec
       count.incrementAndGet()
       Future.successful(Verdict(Some(Rejection.FrameClaim(0)), elapsed.toNanos))
 
-  /** A pool for `cfg` at `head` over `state`, with `evaluation`'s numbers and `evaluator`, on a hand-moved clock. */
+  /** The executors the pool makes for its own evaluator, recorded. */
+  final class Made extends (Int => ExecutorService):
+    val executors = new ConcurrentLinkedQueue[ExecutorService]()
+    def apply(threads: Int): ExecutorService =
+      val e = FrameClaimEvaluator.newExecutor(threads)
+      executors.add(e)
+      e
+    def all: Vector[ExecutorService] = executors.asScala.toVector
+
+  /** One thread of a spec's own, whose uncaught throwables are recorded rather than printed. */
+  final class OneThread:
+    val uncaught = new ConcurrentLinkedQueue[Throwable]()
+    val executor: ExecutorService = Executors.newSingleThreadExecutor { (r: Runnable) =>
+      val t = new Thread(r, "frame-pool-peer-debt-spec")
+      t.setDaemon(true)
+      t.setUncaughtExceptionHandler((_, e) => uncaught.add(e))
+      t
+    }
+    val ec: ExecutionContext = ExecutionContext.fromExecutor(executor)
+
+  /** A pool for `cfg` at `head` over `state`, with `evaluation`'s numbers and `evaluator` (null: the pool's own, on an
+    * executor `made` records), on a hand-moved clock; `supervised`, restarted on an IllegalStateException.
+    */
   class Pool(
       state: Map[Address, Account],
       evaluator: FrameClaimEvaluator,
       evaluation: FrameEvaluationConfig = FrameEvaluationConfig.Default,
       cfg: BlockchainConfig = bogota,
-      head: BlockHeader = ethHead
+      head: BlockHeader = ethHead,
+      frameSlots: Int = PendingTransactionsManager.FrameSlots,
+      made: Made = new Made,
+      supervised: Boolean = false
   ):
     given BlockchainConfig = cfg
     val now = new AtomicLong(1_000_000_000L)
@@ -161,20 +194,24 @@ class FramePoolPeerDebtSpec
       override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val frameEvaluation: FrameEvaluationConfig = evaluation
+    private val behavior = PendingTransactionsManager(
+      poolConfig,
+      peerManager.ref,
+      network.ref,
+      createTestProbe[PeerEventBusActor.Command]().ref,
+      spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
+      blockchainReader = reader,
+      stateStorage = stateStorage,
+      chainConfig = cfg,
+      metrics = metrics,
+      frameSlots = frameSlots,
+      clock = () => now.get(),
+      frameClaimEvaluator = Option(evaluator),
+      frameExecutor = made
+    )
     val ref: ActorRef[Command] = spawn(
-      PendingTransactionsManager(
-        poolConfig,
-        peerManager.ref,
-        network.ref,
-        createTestProbe[PeerEventBusActor.Command]().ref,
-        spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
-        blockchainReader = reader,
-        stateStorage = stateStorage,
-        chainConfig = cfg,
-        metrics = metrics,
-        clock = () => now.get(),
-        frameClaimEvaluator = Some(evaluator)
-      )
+      if supervised then Behaviors.supervise(behavior).onFailure[IllegalStateException](SupervisorStrategy.restart)
+      else behavior
     )
 
     /** One block on, onto `next` at `ts`. */
@@ -193,6 +230,8 @@ class FramePoolPeerDebtSpec
       ref ! WrappedPeerEvent(PeerEvent.PeerHandshakeSuccessful(peer, new HandshakeResult {}))
       peer
 
+    def disconnect(id: String): Unit = ref ! WrappedPeerEvent(PeerEvent.PeerDisconnected(PeerId(id)))
+
     def announce(peer: String, txs: SignedTransaction*): Unit =
       ref ! WrappedPeerEvent(
         PeerEvent.MessageFromPeer(
@@ -210,7 +249,7 @@ class FramePoolPeerDebtSpec
 
     /** `peer` broadcasts `txs` in a Transactions message (what the stateless filter hands the pool). */
     def broadcast(peer: String, txs: SignedTransaction*): Unit =
-      ref ! ProperSignedTransactions(txs.map(t => SignedTransactionWithSender(t, t.tx.sender)).toSet, PeerId(peer))
+      ref ! ProperSignedTransactions(txs.map(t => SignedTransactionWithSender(t, sender(t))).toSet, PeerId(peer))
 
     def nextRequest(): (PeerId, BigInt, Seq[ByteString]) =
       val sent = network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds)
@@ -230,24 +269,28 @@ class FramePoolPeerDebtSpec
 
     def submit(stx: SignedTransaction, account: Account): Either[Rejection, Unit] =
       val probe = createTestProbe[Either[Rejection, Unit]]()
-      ref ! SubmitLocalTransaction(stx, stx.tx.sender, account, best.header, None, probe.ref)
+      ref ! SubmitLocalTransaction(stx, sender(stx), account, best.header, None, probe.ref)
       probe.receiveMessage(5.seconds)
 
     def rejected: Map[String, Long] = metrics.snapshot.rejected
     def withheld: Long = metrics.snapshot.frameWithheld
     def queueFull: Long = metrics.snapshot.frameQueueFull
+    def unprocessed: Long = metrics.snapshot.frameUnprocessed
 
-  extension (tx: Transaction) private def sender: Address = tx.asInstanceOf[FrameTransaction].sender
-
-  /** An account the head's state holds, so that the state is never the empty trie. */
-  private val Bystander: (Address, Account) = Address(0xdead) -> Account(nonce = UInt256(1))
+  private def sender(stx: SignedTransaction): Address = stx.tx match
+    case ft: FrameTransaction => ft.sender
+    case _                    => SignedTransaction.getSender(stx)(using bogota).get
 
   private def ok(elapsed: FiniteDuration = 1.millis) = Verdict(None, elapsed.toNanos)
 
-  /** Thirty-two secp256k1 proof frames, each a valid claim over one fixed message by its own key, and `self_verify`
-    * with no claim of the sender: 99,300 gas of verification, refused after every claim holds ("the default code does
-    * not approve"). The claims are made once and replayed in every transaction, as an attacker would: a claim's message
-    * is its frame's `data[32:64]` when that word is not zero (EIP-8141 "Proof Frames"), so they cost nothing to reuse.
+  /** A ceiling of 0 and no node share: any charge withholds the peer, so a charge is seen as the next frame tx's
+    * withholding, and no charge as its verification.
+    */
+  private val chargeShows = FrameEvaluationConfig.Default.copy(debtCeiling = Duration.Zero, nodeShare = 0)
+
+  /** Thirty-two secp256k1 proof frames, each a valid claim over one fixed message by its own key. The claims are made
+    * once and replayed in every transaction, as an attacker would: a claim's message is its frame's `data[32:64]` when
+    * that word is not zero (EIP-8141 "Proof Frames"), so they cost nothing to reuse.
     */
   private lazy val replayedClaims: Vector[Frame] =
     val message = crypto.kec256("B-871".getBytes)
@@ -264,6 +307,10 @@ class FramePoolPeerDebtSpec
           ByteString((sig.v - 27).toByte) ++ UInt256(sig.r).bytes ++ UInt256(sig.s).bytes
       )
     }
+
+  /** The 32 replayed claims and `self_verify`, with no claim of the sender (`Address(0x100000 + i)`): 99,300 gas of
+    * verification the default code does not approve. Refused by direct evaluation, before any claim is verified.
+    */
   private def claimFlood(i: Int): SignedTransaction =
     SignedTransaction(
       FrameTransaction(
@@ -278,52 +325,94 @@ class FramePoolPeerDebtSpec
       )
     )
 
+  /** The sender's own claim, 30 replayed valid claims, and a last claim that does not hold (the replayed claim with
+    * another message), then `self_verify`: 99,300 gas. The default code approves on the sender's claim, so it passes
+    * every check on the actor; the verification recovers 32 keys and refuses it at the last, proof frame 31.
+    */
+  private def failingLastClaim(k: AsymmetricCipherKeyPair): SignedTransaction =
+    val last = replayedClaims(31)
+    val forged =
+      last.copy(data = last.data.take(32) ++ ByteString(crypto.kec256("other".getBytes)) ++ last.data.drop(64))
+    SignedTransaction(
+      signed(k, chainId, replayedClaims.take(30) :+ forged :+ selfVerify(exec = 100), proofExec = 3_100)
+    )
+
   // --- the B-865 case ---------------------------------------------------------------------------------------------
 
-  "a peer's 256 frame txs of 32 replayed claims" should "cost it 44 verifications, then be withheld, and recover as the debt decays" taggedAs UnitTest in {
-    // the verification really runs (each claim holds); the ticker says each took 23 ms, the B-865 figure after B-870
-    val evaluator = new Ticking(23.millis)
-    val pool = new Pool(Map(Bystander), evaluator)
-    pool.connectPeer("flood", Some(ByteString(1, 2, 3)))
+  "a peer's 256 frame txs of 32 replayed claims and no claim of the sender" should "be refused on the actor, no claim verified, nothing charged" taggedAs UnitTest in {
+    val evaluator = new Ticking(45.millis)
+    val k = newKey()
     val flood = (0 until 256).map(claimFlood)
-    flood.head.tx.asInstanceOf[FrameTransaction].frames.take(33).map(_.executionLimit).sum shouldBe 99_300
+    val pool = new Pool(
+      flood.map(t => sender(t) -> funded()).toMap + (Address(k) -> funded()),
+      evaluator,
+      chargeShows
+    )
+    flood.head.tx.asInstanceOf[FrameTransaction].frames.map(_.executionLimit).sum shouldBe 99_300
+    pool.broadcast("flood", flood*)
+    eventually(pool.rejected shouldBe Map("FrameValidation" -> 256L))
+    evaluator.count.get shouldBe 0
+    pool.withheld shouldBe 0L
+    // nothing charged (a ceiling of 0 would withhold it): a valid one from the same peer is verified and pooled
+    val valid = selfRelay(k)
+    pool.broadcast("flood", valid)
+    eventually(pool.pooled shouldBe Set(valid))
+    evaluator.count.get shouldBe 1
+    pool.withheld shouldBe 0L
+  }
+
+  "a peer's 256 frame txs whose last of 32 claims fails" should "cost it 23 verifications at 45 ms each, then be withheld, and recover as the debt decays" taggedAs UnitTest in {
+    // the verification really runs (31 claims hold, the 32nd does not); the ticker says each transaction took 45 ms,
+    // the B-865 host's figure on this branch (before B-870; about 23 ms after it)
+    val evaluator = new Ticking(45.millis)
+    val keys = Vector.fill(257)(newKey())
+    val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, evaluator)
+    pool.connectPeer("flood", Some(ByteString(1, 2, 3)))
+    val flood = keys.take(256).map(failingLastClaim)
+    flood.head.tx.asInstanceOf[FrameTransaction].frames.map(_.executionLimit).sum shouldBe 99_300
     // one unsolicited Transactions message: a fetched reply is held to 128 KiB of announced txs, about 24 of these
     pool.broadcast("flood", flood*)
-    // 230 ms charged a refusal (10 x 23 ms): above the 10 s ceiling after the 44th (44 x 230 ms = 10.12 s), the clock
-    // standing still; the other 212 are withheld unverified, not refused
-    eventually(pool.withheld shouldBe 212L)
-    evaluator.count.get shouldBe 44
-    pool.rejected shouldBe Map("FrameValidation" -> 44L)
+    // 450 ms charged a refusal (10 x 45 ms): above the 10 s ceiling after the 23rd (23 x 450 ms = 10.35 s), the clock
+    // standing still; the other 233 are withheld unverified, not refused
+    eventually(pool.withheld shouldBe 233L)
+    evaluator.count.get shouldBe 23
+    pool.rejected shouldBe Map("FrameClaim" -> 23L)
     pool.pooled shouldBe empty
     pool.peerManager.expectNoMessage(100.millis) // never disconnected
     // while withheld, its type-6 announcements are not fetched
-    val later = claimFlood(1_000)
-    pool.announce("flood", later)
+    pool.announce("flood", failingLastClaim(keys(256)))
     pool.network.expectNoMessage(200.millis)
     // a withheld hash was not refused: once the debt has decayed below the ceiling it is fetched and verified again
-    pool.advance(121.millis) // 10.12 s - 121 ms < 10 s
-    pool.announce("flood", flood(100))
+    pool.advance(351.millis) // 10.35 s - 351 ms < 10 s
+    // one of the withheld: a Transactions message is a set, so which 23 were verified is not the message's order
+    val withheldTx = flood.find(t => !evaluator.verified.contains(t.hash.value)).get
+    pool.announce("flood", withheldTx)
     val (_, id2, again) = pool.nextRequest()
-    again shouldBe Seq(flood(100).hash.value)
-    pool.deliver("flood", id2, flood(100))
-    eventually(pool.rejected shouldBe Map("FrameValidation" -> 45L))
-    evaluator.count.get shouldBe 45
+    again shouldBe Seq(withheldTx.hash.value)
+    pool.deliver("flood", id2, withheldTx)
+    eventually(pool.rejected shouldBe Map("FrameClaim" -> 24L))
+    evaluator.count.get shouldBe 24
   }
 
   it should "be withheld under the same debt when the peer reconnects with the same node id" taggedAs UnitTest in {
     val evaluator = new Refusing(2.seconds) // 20 s a refusal: one is enough
-    val pool = new Pool(Map(Bystander), evaluator, FrameEvaluationConfig.Default.copy(nodeShare = 0))
+    val keys = Vector.fill(2)(newKey())
+    val pool = new Pool(
+      keys.map(k => Address(k) -> funded()).toMap,
+      evaluator,
+      FrameEvaluationConfig.Default.copy(nodeShare = 0)
+    )
     pool.connectPeer("10.0.0.1:30303", Some(ByteString(7)))
-    pool.broadcast("10.0.0.1:30303", claimFlood(0))
+    pool.broadcast("10.0.0.1:30303", selfRelay(keys(0)))
     eventually(pool.rejected shouldBe Map("FrameClaim" -> 1L))
     // a new connection, another port: the same node
     pool.connectPeer("10.0.0.1:40404", Some(ByteString(7)))
-    pool.broadcast("10.0.0.1:40404", claimFlood(1))
+    pool.broadcast("10.0.0.1:40404", claimFlood(1)) // withheld before anything else is looked at
     eventually(pool.withheld shouldBe 1L)
     evaluator.count.get shouldBe 1
     // another node is not
     pool.connectPeer("10.0.0.2:30303", Some(ByteString(8)))
-    pool.broadcast("10.0.0.2:30303", claimFlood(2))
+    pool.broadcast("10.0.0.2:30303", selfRelay(keys(1)))
     eventually(pool.rejected shouldBe Map("FrameClaim" -> 2L))
   }
 
@@ -347,12 +436,11 @@ class FramePoolPeerDebtSpec
     pool.rejected shouldBe empty
   }
 
-  it should "decide a verified frame tx at the head it holds when the verdict comes back, and charge the refusal" taggedAs UnitTest in {
+  it should "decide a verified frame tx at the head it holds when the verdict comes back, and not charge a refusal there" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
     val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
     val gated = new Gated
-    // ceiling 0: any charge withholds the peer, so a charge is seen as the next delivery's withholding
-    val pool = new Pool(accounts, gated, FrameEvaluationConfig.Default.copy(debtCeiling = Duration.Zero, nodeShare = 0))
+    val pool = new Pool(accounts, gated, chargeShows)
     val frame = selfRelay(k)
     pool.broadcast("p1", frame)
     eventually(gated.size shouldBe 1)
@@ -361,17 +449,20 @@ class FramePoolPeerDebtSpec
     gated.answer(0, ok())
     eventually(pool.rejected shouldBe Map("NonceTooLow" -> 1L))
     pool.pooled shouldBe empty
-    // charged: the peer's next frame tx is withheld, unverified
-    pool.broadcast("p1", selfRelay(c))
-    eventually(pool.withheld shouldBe 1L)
-    gated.size shouldBe 1
+    // not charged: the peer's next frame tx is verified
+    val next = selfRelay(c)
+    pool.broadcast("p1", next)
+    eventually(gated.size shouldBe 2)
+    pool.withheld shouldBe 0L
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(next))
   }
 
   it should "drop a verdict on a tx pooled or evicted meanwhile, uncharged" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
     val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
     val gated = new Gated
-    val pool = new Pool(accounts, gated, FrameEvaluationConfig.Default.copy(debtCeiling = Duration.Zero, nodeShare = 0))
+    val pool = new Pool(accounts, gated, chargeShows)
     val frame = selfRelay(k)
     pool.broadcast("p1", frame)
     eventually(gated.size shouldBe 1)
@@ -388,19 +479,40 @@ class FramePoolPeerDebtSpec
     pool.rejected shouldBe Map("NonceTooLow" -> 1L)
   }
 
+  it should "leave a tx pooled meanwhile pooled, whatever the verdict says, uncharged" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, chargeShows)
+    val frame = selfRelay(k)
+    pool.broadcast("p1", frame)
+    eventually(gated.size shouldBe 1)
+    pool.submit(frame, funded()) shouldBe Right(())
+    // a refusal comes back for the copy the peer sent: the pooled one stays, and nobody is charged
+    gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.second.toNanos))
+    pool.broadcast("p1", selfRelay(c))
+    eventually(gated.size shouldBe 2)
+    pool.pooled shouldBe Set(frame)
+    pool.rejected shouldBe empty
+    pool.withheld shouldBe 0L
+  }
+
   it should "drop a verdict that comes back after the head moved below Bogotá, uncharged and fetchable again" taggedAs UnitTest in {
+    // the only change of the claims' rules a shipped fork makes: ClaimRules is the warm-access cost, 100 at Amsterdam
+    // and at Bogotá, so a stale verdict is constructible only across the type gate
     val (k, c) = (newKey(), newKey())
     val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
     val gated = new Gated
-    val pool = new Pool(accounts, gated, FrameEvaluationConfig.Default.copy(debtCeiling = Duration.Zero, nodeShare = 0))
+    val pool = new Pool(accounts, gated, chargeShows)
     val (frame, second) = (selfRelay(k), selfRelay(c))
     pool.broadcast("p1", frame)
     eventually(gated.size shouldBe 1)
     pool.broadcast("p1", second) // queued behind it: dispatched only once the first verdict has been decided
+    pool.size.size shouldBe 0 // taken at the Bogotá head before the head moves (the head is set from this thread)
     pool.moveTo(accounts, amsterdamTs + 24) // a reorganisation onto a chain before the fork
-    gated.answer(0, ok())
+    gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.second.toNanos))
     eventually(gated.size shouldBe 2)
     gated.answer(1, ok())
+    pool.size.size shouldBe 0 // the second verdict is decided (dropped, stale) before the head moves back
     // back at Bogotá: the same tx is taken again, so it was not remembered as refused, and the peer was not charged
     pool.moveTo(accounts, headTs + 36)
     pool.broadcast("p1", frame)
@@ -411,34 +523,153 @@ class FramePoolPeerDebtSpec
     eventually(pool.pooled shouldBe Set(frame))
   }
 
-  it should "refuse a frame tx whose verification threw, and charge it" taggedAs UnitTest in {
+  it should "refuse, remember and charge a frame tx whose verifier threw, through the real evaluator" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
-    val count = new AtomicInteger(0)
-    val crashing = new FrameClaimEvaluator:
-      def evaluate(job: Job): Future[Verdict] =
-        if count.getAndIncrement() == 0 then Future.failed(new IllegalStateException("verifier fault"))
-        else Future.successful(ok())
-    val pool = new Pool(
-      Map(Address(k) -> funded(), Address(c) -> funded()),
-      crashing,
-      FrameEvaluationConfig.Default.copy(debtCeiling = Duration.Zero, nodeShare = 0)
+    val thread = new OneThread
+    val calls = new AtomicInteger(0)
+    val crashing = FrameClaimEvaluator.onExecutor(
+      thread.ec,
+      verify = job =>
+        if calls.getAndIncrement() == 0 then throw new IllegalArgumentException("verifier fault")
+        else FramePoolAdmission.claimRejection(job.tx, job.rules.warmAccess)
     )
-    pool.broadcast("p1", selfRelay(k))
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), crashing, chargeShows)
+    val first = selfRelay(k)
+    pool.broadcast("p1", first)
     eventually(pool.rejected shouldBe Map("FramePrefixInvalid" -> 1L))
     pool.pooled shouldBe empty
+    // charged: the peer's next frame tx is withheld, unverified
     pool.broadcast("p1", selfRelay(c))
     eventually(pool.withheld shouldBe 1L)
-    count.get shouldBe 1
+    calls.get shouldBe 1
+    // remembered: another peer's copy is not looked at again
+    pool.broadcast("p2", first)
+    pool.size.size shouldBe 0
+    calls.get shouldBe 1
+    thread.uncaught shouldBe empty
+    thread.executor.shutdownNow()
   }
 
-  it should "refuse, uncharged, a frame tx the actor's own checks refuse before any claim is verified" taggedAs UnitTest in {
-    val k = newKey()
+  it should "release the slot of a verification that died of a fatal error, and drop its tx uncharged and unremembered" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val thread = new OneThread
+    val calls = new AtomicInteger(0)
+    val dying = FrameClaimEvaluator.onExecutor(
+      thread.ec,
+      verify = job =>
+        if calls.getAndIncrement() == 0 then throw new LinkageError("verifier fault")
+        else FramePoolAdmission.claimRejection(job.tx, job.rules.warmAccess)
+    )
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), dying, chargeShows)
+    val first = selfRelay(k)
+    pool.broadcast("p1", first)
+    // rethrown on the evaluator's thread, so its handler still sees it
+    eventually(thread.uncaught.asScala.toVector.map(_.getMessage) shouldBe Vector("verifier fault"))
+    // the slot (parallelism 1) is free and the peer was not charged: its next frame tx is verified and pooled
+    val second = selfRelay(c)
+    pool.broadcast("p1", second)
+    eventually(pool.pooled shouldBe Set(second))
+    pool.withheld shouldBe 0L
+    pool.rejected shouldBe empty
+    // not remembered: the first is taken again
+    pool.broadcast("p2", first)
+    eventually(pool.pooled shouldBe Set(first, second))
+    calls.get shouldBe 3
+    thread.executor.shutdownNow()
+  }
+
+  // --- before the queue: uncharged ----------------------------------------------------------------------------------
+
+  it should "refuse on the actor, uncharged and unverified, every frame tx a check before the claims refuses" taggedAs UnitTest in {
+    val keys = Vector.fill(9)(newKey())
+    val List(tooHigh, poor, unclaimed, deploys, replaced, pending, reserved, cheap, last) = keys.toList: @unchecked
+    val rich = keys.map(k => Address(k) -> funded()).toMap
     val refusing = new Refusing(1.second)
-    val pool = new Pool(Map(Address(k) -> funded()), refusing, FrameEvaluationConfig.Default.copy(nodeShare = 0))
-    val overCap = SignedTransaction(signed(k, chainId, Seq(selfVerify(exec = 100_000), call())))
-    pool.broadcast("p1", overCap)
-    eventually(pool.rejected shouldBe Map("FramePrefixGasLimit" -> 1L))
+    val pool =
+      new Pool(rich.updated(Address(poor), Account(balance = UInt256(1))), refusing, chargeShows, frameSlots = 3)
+    // the pool holds: a frame tx of `replaced` and of `pending`, a legacy tx of `reserved` (three frame slots: two
+    // frame txs and one more)
+    val held = selfRelay(replaced)
+    pool.submit(held, funded()) shouldBe Right(())
+    pool.submit(selfRelay(pending), funded()) shouldBe Right(())
+    val legacy = SignedTransaction.sign(
+      LegacyTransaction(0, GasPrice(10 * Gwei), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      reserved,
+      Some(chainId)
+    )
+    pool.submit(legacy, funded()) shouldBe Right(())
+    pool.submit(
+      SignedTransaction(signed(cheap, chainId, Seq(selfVerify(), call()), tip = 50 * Gwei)),
+      funded()
+    ) shouldBe
+      Right(()) // the third slot, at a tip no peer tx below outranks
+    val refused = Seq(
+      selfRelay(tooHigh, nonce = 5), // NonceTooHigh: the pending-nonce gate
+      selfRelay(poor), // InsufficientFunds: the sender's state
+      SignedTransaction( // FrameValidation: direct evaluation, no claim of the sender
+        FrameTransaction(
+          chainId,
+          Vector.empty,
+          0,
+          Address(unclaimed),
+          Vector(replayedClaims(0), selfVerify()),
+          Gwei * 1_000_000,
+          2 * Gwei,
+          Nil
+        )
+      ),
+      SignedTransaction(signed(deploys, chainId, Seq(deploy(), selfVerify(), call()))), // FrameNotYet (B-858)
+      selfRelay(
+        pending,
+        nonce = 1
+      ), // NonceTooHigh too: a frame tx's nonce is its account's (FrameSenderPending's case)
+      selfRelay(last) // FrameCapacityUnderpriced: three slots taken, every pooled one at a higher tip
+    )
+    // below the pool's pending nonce of their sender: dropped by the pending-nonce gate, uncounted and unremembered,
+    // as every peer tx is (a peer's same-nonce replacement, ReplaceUnderpriced's case, and a frame tx of a sender the
+    // legacy pool holds, AlreadyReserved's: both rules stay reachable only from local submission)
+    val belowPending = Seq(selfRelay(replaced, maxFee = Gwei * 2_000_000), selfRelay(reserved))
+    pool.broadcast("p1", refused ++ belowPending*)
+    eventually(
+      pool.rejected shouldBe Map(
+        "NonceTooHigh" -> 2L,
+        "InsufficientFunds" -> 1L,
+        "FrameValidation" -> 1L,
+        "FrameNotYet" -> 1L,
+        "FrameCapacityUnderpriced" -> 1L
+      )
+    )
     refusing.count.get shouldBe 0
+    pool.withheld shouldBe 0L
+    pool.queueFull shouldBe 0L
+    // a prefix over MAX_VERIFY_GAS, too
+    val overCap = SignedTransaction(signed(newKey(), chainId, Seq(selfVerify(exec = 100_000), call())))
+    pool.broadcast("p1", overCap)
+    eventually(pool.rejected.get("FramePrefixGasLimit") shouldBe Some(1L))
+    refusing.count.get shouldBe 0
+    pool.peerManager.expectNoMessage(100.millis) // never disconnected
+  }
+
+  it should "queue one frame tx a sender, and take the second from a later announcement once the first is refused" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, chargeShows)
+    val first = selfRelay(k)
+    val bump =
+      SignedTransaction(signed(k, chainId, Seq(selfVerify(), call()), maxFee = Gwei * 2_000_000, tip = 4 * Gwei))
+    pool.broadcast("p1", first)
+    eventually(gated.size shouldBe 1)
+    pool.broadcast("p2", bump) // its sender is queued: not queued, not refused, not remembered, not charged
+    eventually(pool.queueFull shouldBe 1L)
+    gated.size shouldBe 1
+    pool.rejected shouldBe empty
+    gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.millis.toNanos)) // p1 is charged, p2 is not
+    eventually(pool.rejected shouldBe Map("FrameClaim" -> 1L))
+    pool.broadcast("p2", bump)
+    eventually(gated.size shouldBe 2)
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(bump))
+    pool.withheld shouldBe 0L
   }
 
   // --- local submission -------------------------------------------------------------------------------------------
@@ -505,7 +736,7 @@ class FramePoolPeerDebtSpec
       FrameEvaluationConfig.Default.copy(maxQueuedPerPeer = 1)
     )
     pool.broadcast("a", txs(0), txs(1))
-    eventually(pool.queueFull shouldBe 1L)
+    eventually(pool.queueFull + pool.unprocessed shouldBe 1L)
     pool.broadcast("b", txs(2))
     eventually(gated.size shouldBe 1)
     gated.answer(0, ok())
@@ -513,17 +744,121 @@ class FramePoolPeerDebtSpec
     gated.job(1).peer shouldBe PeerId("b")
   }
 
+  "one peer message" should "have at most max-queued-per-peer frame txs taken, the rest dropped unprocessed and asked of another announcer" taggedAs UnitTest in {
+    val keys = Vector.fill(3)(newKey())
+    val txs = keys.map(selfRelay(_))
+    val gated = new Gated
+    val pool = new Pool(
+      keys.map(k => Address(k) -> funded()).toMap,
+      gated,
+      FrameEvaluationConfig.Default.copy(maxQueuedPerPeer = 2)
+    )
+    pool.connectPeer("a")
+    pool.connectPeer("b")
+    pool.announce("a", txs*)
+    val (_, id, requested) = pool.nextRequest()
+    requested shouldBe txs.map(_.hash.value)
+    pool.announce("b", txs*)
+    pool.deliver("a", id, txs*)
+    // the third is not looked at: not refused, not queued, not remembered; b is asked for it
+    val (to, _, asked) = pool.nextRequest()
+    to shouldBe PeerId("b")
+    asked should have size 1
+    pool.unprocessed shouldBe 1L
+    pool.queueFull shouldBe 0L
+    pool.rejected shouldBe empty
+    eventually(gated.size shouldBe 1)
+  }
+
+  "a disconnected peer" should "have its waiting frame txs dropped, unremembered, and its running one decided" taggedAs UnitTest in {
+    val keys = Vector.fill(2)(newKey())
+    val txs = keys.map(selfRelay(_))
+    val gated = new Gated
+    val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, gated)
+    pool.connectPeer("p1")
+    pool.broadcast("p1", txs*)
+    eventually(gated.size shouldBe 1) // one running (parallelism 1), one waiting
+    val running = gated.job(0).hash
+    pool.disconnect("p1")
+    gated.answer(0, ok())
+    eventually(pool.pooled.map(_.hash.value) shouldBe Set(running))
+    gated.size shouldBe 1 // the waiting one went with the connection
+    val other = txs.find(_.hash.value != running).get
+    pool.broadcast("p2", other) // not remembered: taken from another peer
+    eventually(gated.size shouldBe 2)
+    gated.job(1).hash shouldBe other.hash.value
+  }
+
+  "ClearPendingTransactions" should "drop the waiting frame txs and let the running one be decided as usual" taggedAs UnitTest in {
+    val keys = Vector.fill(2)(newKey())
+    val txs = keys.map(selfRelay(_))
+    val gated = new Gated
+    val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, gated)
+    pool.broadcast("p1", txs*)
+    eventually(gated.size shouldBe 1)
+    val running = gated.job(0).hash
+    pool.ref ! ClearPendingTransactions
+    gated.answer(0, ok())
+    eventually(pool.pooled.map(_.hash.value) shouldBe Set(running))
+    gated.size shouldBe 1
+    val other = txs.find(_.hash.value != running).get
+    pool.broadcast("p1", other)
+    eventually(gated.size shouldBe 2)
+  }
+
+  // --- the pool's own executor ------------------------------------------------------------------------------------
+
+  "the pool's own evaluator" should "be made at the first peer frame tx, verify for real, and be shut down when the pool stops" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val made = new Made
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), null, made = made)
+    pool.submit(selfRelay(c), funded()) shouldBe Right(()) // a local frame tx verifies on the actor, as before
+    made.all shouldBe empty
+    val frame = selfRelay(k)
+    pool.broadcast("p1", frame)
+    eventually(pool.pooled should contain(frame))
+    made.all should have size 1
+    made.all.head.isShutdown shouldBe false
+    testKit.stop(pool.ref)
+    eventually(made.all.head.isShutdown shouldBe true)
+  }
+
+  it should "be shut down when the pool restarts, and made again by the new incarnation" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val made = new Made
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), null, made = made, supervised = true)
+    val frame = selfRelay(k)
+    pool.broadcast("p1", frame)
+    eventually(pool.pooled shouldBe Set(frame))
+    made.all should have size 1
+    // a transaction whose sender cannot be recovered makes AddOrOverrideTransaction throw: the pool restarts
+    val unsigned = SignedTransaction(
+      LegacyTransaction(0, GasPrice(Gwei), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      ECDSASignature(BigInt(0), BigInt(0), BigInt(27))
+    )
+    pool.ref ! AddOrOverrideTransaction(unsigned)
+    eventually(made.all.head.isShutdown shouldBe true)
+    eventually(pool.pooled shouldBe empty) // the new incarnation
+    val again = selfRelay(c)
+    pool.broadcast("p1", again)
+    eventually(pool.pooled shouldBe Set(again))
+    made.all should have size 2
+    made.all(1).isShutdown shouldBe false
+    testKit.stop(pool.ref)
+    eventually(made.all(1).isShutdown shouldBe true)
+  }
+
   // --- dormant ----------------------------------------------------------------------------------------------------
 
-  "on shipped Sepolia (no bogota-timestamp)" should "refuse a peer's frame tx at the type gate, verifying and charging nothing" taggedAs UnitTest in {
+  "on shipped Sepolia (no bogota-timestamp)" should "refuse a peer's frame tx at the type gate, verifying, charging and making nothing" taggedAs UnitTest in {
     sepolia.forkTimestamps.bogotaTimestamp shouldBe None
     val k = newKey()
-    val never = new FrameClaimEvaluator:
-      def evaluate(job: Job): Future[Verdict] = fail("no frame tx is verified where type 0x06 is not active")
+    val made = new Made
     val amsterdamHead = ethHead.copy(unixTimestamp = Timestamp(amsterdamTs + 12))
-    val pool = new Pool(Map(Address(k) -> funded()), never, cfg = sepolia, head = amsterdamHead)
+    val pool = new Pool(Map(Address(k) -> funded()), null, cfg = sepolia, head = amsterdamHead, made = made)
     pool.broadcast("p1", selfRelay(k))
     eventually(pool.rejected shouldBe Map("TypeNotSupported" -> 1L))
     pool.withheld shouldBe 0L
     pool.queueFull shouldBe 0L
+    made.all shouldBe empty // no evaluator thread where type 0x06 is not active
   }

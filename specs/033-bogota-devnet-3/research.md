@@ -672,6 +672,11 @@ is decided.
 6. **Before admitting code-running prefixes from peers,** measure the RocksDB case (3); EXTCODEHASH is fixed (B-869). A fixed
    charge, if the owner prefers one, would be 500 ms at today's costs.
 
+*As built (B-871):* see "Per-peer frame validation debt as built (B-871, 2026-12-12)" below. Items 2-5 are built as
+proposed. Item 1 changed: only a claim failure is charged, since direct evaluation now runs before the claims and is
+uncharged, and a peer's code-running prefix is still refused (B-858). Its 1 ms floor became go-ethereum's 40 ms, pending
+the owner.
+
 **Finding, live on the devnet now (dormant elsewhere: no shipped config sets Bogotá).** The direct-evaluation path
 admitted from peers since P4 has no debt at all. A peer can make the pool verify 32 secp256k1 signatures (51 ms) per
 transaction it sends, on the pool actor, for free. Items 1, 2 and 5 close it, whether or not code-running prefixes
@@ -909,34 +914,44 @@ and framepool's code, not compared with a client's output; no live devnet.
 
 Pins: EIP-8141 @ `2a8d5a46` ("Mempool": "Acceptance Algorithm", "Direct Evaluation"); go-ethereum `hegota-devnet-0` @
 `94a7e8fa45a739957559a82d39a26afea4389969` (`eth/fetcher/tx_fetcher.go`, `core/txpool/framepool/admission.go`, read
-2026-12-12); fixtures `tests-hegota-devnet@v0.1.0`. fukuii from staging `dec3b5e3` (P1-P6).
+2026-12-12); fixtures `tests-hegota-devnet@v0.1.0`. fukuii from staging `ac20a130` (P1-P6, B-865's subsection, B-869).
+Revised the same day after herald's and beacon's review (the coordinator's decisions D1-D6).
 
 **Problem.** Since P4 a peer's frame transaction had its proof claims verified on the pool actor, uncharged. At
-`MAX_VERIFY_GAS` that is 32 secp256k1 claims, about 23 ms on the B-865 host after B-870, so one message of 256 such
-transactions held every pool operation for about 6 s. The claims can be replayed: a claim's message is its proof
-frame's `data[32:64]` when that word is not zero, so a refused transaction costs its sender nothing to make.
+`MAX_VERIFY_GAS` that is 32 secp256k1 claims: about 45-50 ms a transaction on this branch, and about 23 ms on the B-865
+host after B-870 (#2306, not on this branch). One unsolicited `Transactions` message of 256 such transactions therefore
+held every pool operation for about 12 s on this branch, or about 6 s after B-870. A `PooledTransactions` reply this
+node fetched is held to 128 KiB of announced transactions, about 24 of these. The claims can be replayed: a claim's
+message is its proof frame's `data[32:64]` when that word is not zero, so the claims cost their sender nothing to make.
 
-**What runs where now.**
-- On the pool actor, the checks that verify nothing: a hash already pooled, refused, or queued is skipped; the
-  pending-nonce gate; tip; type gate; static constraints, prefix and caps (`FramePoolAdmission.preClaimAdmission`). A
-  refusal here costs microseconds and is not charged.
-- Queued (`FrameEvaluationQueue`), bounded by count, bytes and a per-peer share, taken round robin across peers.
-- Claims verified on the pool's own threads (`FrameClaimEvaluator`), at most `parallelism` at a time; the verdict comes
-  back to the actor as a message (`pipeToSelf`), with the verification's measured wall time.
-- On the actor again, at the head it holds then, everything else, as before: the pre-claim checks again, the type
-  gate, direct evaluation (`stateRejection`), the B-858 refusal of a prefix that runs code, the pool's rules. As
-  go-ethereum's `add` does at a head change (`admission.go:174-181`), the claims are not verified again.
+**What runs where now: go-ethereum's order, cheapest first** (`framepool/admission.go:122-133`: classify, precheck,
+`verifyProtocolClaims`, precheckState, simulate).
 
-**What is re-checked when a verdict comes back.**
+| Step | Where | A refusal is | Charged |
+|---|---|---|---|
+| at most `max-queued-per-peer` (256) frame txs of one message taken; the rest dropped unprocessed (`frameUnprocessed`), left undelivered | actor | not remembered | no |
+| a hash already pooled, refused, or queued | actor | skipped | no |
+| the peer (or the node) above the debt ceiling | actor | withheld, left undelivered, not remembered | no |
+| a sender with a job already waiting or running | actor | not queued (`frameQueueFull`), left undelivered, not remembered | no |
+| the pending-nonce gate, tip, type gate, static constraints, prefix shape and caps (`FramePoolAdmission.preClaimAdmission`) | actor | counted, remembered | no |
+| the sender's state and direct evaluation of the prefix at the head (`stateRejection`), the B-858 refusal of a prefix that runs code | actor | counted, remembered | no |
+| the pool's rules as a dry run (`poolRuleRejection`): replacement, one pending per sender, `AlreadyReserved`, payer exposure, paymaster cap, frame capacity | actor | counted, remembered | no |
+| the queue full (count, bytes) or the peer's share full | actor | not queued, left undelivered, not remembered | no |
+| a job about to start whose peer (or the node) is now above the ceiling | actor | withheld | no |
+| **a claim does not hold, or the verifier throws a non-fatal exception on the tx's bytes (`Verdict.crash`)** | evaluator thread | **refused, counted, remembered** | **yes: `max(charge-floor, charge-factor x elapsed)`** |
+| the evaluator could not run it (`Failure`: a fatal error, an executor that refused the task) | actor, at the verdict | logged at ERROR, dropped, not remembered | no |
+| at the verdict: the tx pooled or refused meanwhile | actor | dropped | no |
+| at the verdict: the head's claim rules differ, or type 0x06 is not active there (stale) | actor | dropped, not remembered, fetchable again | no |
+| at the verdict: every rule again at the head it holds then (`admit` with the claims marked verified) | actor | counted, remembered as on every path | no |
+| admitted | actor | pooled, announced | no |
 
-| The pool now | Done | Charged |
-|---|---|---|
-| holds the tx (another copy, a local submission) | dropped | no |
-| refused or evicted the tx meanwhile (`RefusedHashes`) | dropped | no |
-| is at a head whose claim rules differ (EIP-7906's mode 4, the warm-access charge), or where type 0x06 is not active (a reorganisation below the fork) | dropped as stale, not remembered, fetchable again | no |
-| verdict: a claim fails, the verification threw, or the evaluator failed | refused | yes |
-| any other rule refuses it at the current head (nonce, balance, default code, B-858, pool rules) | refused | yes |
-| admits it | pooled, announced | no |
+Direct evaluation runs before the claims without loss of soundness. The default code's approval reads which claims
+the proof frames assert (`FrameTransaction.proofClaims` collects them unverified), never whether they hold. A refusal
+there is right whatever the claims turn out to be. An approval is acted on only after the claims are verified, and
+`admit` then applies every rule again.
+
+The head every step reads is the best block's header (`frameHead()`, as `validateAgainstState` reads it), for the
+queue, the stale check and `admit`.
 
 **Policy, every number in `txPool.frame-evaluation`.** The owner decides the numbers; none is settled.
 
@@ -945,68 +960,120 @@ frame's `data[32:64]` when that word is not zero, so a refused transaction costs
 | `debt-ceiling` | 10 s | go-ethereum `frameDebtCeiling`, `tx_fetcher.go:103` |
 | `max-debtors` | 4,096 | go-ethereum `maxFrameDebtors`, `tx_fetcher.go:109` (LRU at `:315`) |
 | `node-share` | 0.125 | go-ethereum `frameNodeRejectThrottle = frameRejectThrottle / 8`, `tx_fetcher.go:118`, applied at `:578` |
-| `charge-floor` | 40 ms | go-ethereum `frameRejectThrottle`, `tx_fetcher.go:92`. go-ethereum charges it flat; fukuii charges it as the least. **fukuii policy pending the owner**: B-865 proposed a 1 ms floor |
-| `charge-factor` | 10 | **fukuii policy pending the owner** (B-865 proposal). go-ethereum charges no measured time. `0` gives go-ethereum's flat charge |
+| `charge-floor` | 40 ms | the number of go-ethereum's `frameRejectThrottle` (`tx_fetcher.go:92`), not the same charge: go-ethereum charges it flat for a rejection after a prefix simulation and charges claims nothing. **fukuii policy pending the owner**: B-865 proposed 1 ms |
+| `charge-factor` | 10 | **fukuii policy pending the owner** (B-865 proposal). go-ethereum charges no measured time. `0` charges the floor alone |
 | `parallelism` | 1 | **fukuii policy pending the owner**. go-ethereum has no queue: it evaluates on the delivering peer's goroutine |
 | `max-queued` | 1,024 | **fukuii policy pending the owner** |
 | `max-queued-bytes` | 16 MiB | **fukuii policy pending the owner** |
-| `max-queued-per-peer` | 256 | **fukuii policy pending the owner**: one full reply (`MaxTxRetrievals`) |
+| `max-queued-per-peer` | 256 | **fukuii policy pending the owner**: one full reply (`MaxTxRetrievals`), and the most frame txs of one message taken |
 
 **Decisions, and where they differ from go-ethereum.**
-- **Claims are charged.** go-ethereum charges only a rejection reached after its simulation (`admission.go:186`,
-  `rejected` at `:222-227`), so a failed claim or a state refusal is free there. Here claim verification is the cost,
-  so every refusal after the claims ran is charged.
+- **Only a claim failure is charged.** go-ethereum charges claims nothing; it charges only a rejection reached after its
+  simulation (`admission.go:186`, `rejected` at `:222-227`). fukuii charges a claim that does not hold (and a verifier
+  that throws on the bytes), because claim verification is the one expensive step a peer can make it do: it runs no EVM
+  for a peer's transaction (B-858). Everything before the claims is microseconds and is not charged. A refusal at the
+  verdict, once the claims held, is not charged either: the head or the pool moved while the transaction waited, or the
+  rule is the pool's own.
 - **The charge is measured:** `max(charge-floor, charge-factor x the verification's wall time)`, timed with
-  `System.nanoTime` on the evaluator thread. In tests the evaluator's ticker is injected, so the charge is a number the
-  test chose.
+  `System.nanoTime` on the evaluator thread. go-ethereum charges a flat 40 ms; fukuii uses that 40 ms as the least
+  charge. In tests the evaluator's ticker is injected, so the charge is a number the test chose.
 - **Accepted transactions are not charged**, as in go-ethereum (`rejected` leaves an accepted or already-known tx
-  unmarked). Charging them would throttle the peers that relay the most valid frame transactions; an accepted one
-  holds a pool slot under one-pending-per-sender, the payer reservation and the eviction order.
+  unmarked). Charging them would throttle the peers that relay the most valid frame transactions.
 - **Withholding**, as go-ethereum's (`tx_fetcher.go:451-464`): above the ceiling (peer or node), a delivered frame tx
-  is neither verified nor refused, and is left out of the peer's delivery (`PendingAnnouncements.delivered`), so its
+  is neither verified nor refused. It is left out of the peer's delivery (`PendingAnnouncements.delivered`), so its
   other announcers are asked. fukuii checks again when a queued job is about to start, so the ceiling is exceeded by
   at most `parallelism` verifications.
-- **Queue full** (count, bytes, or the peer's share): treated as withheld. Not verified, not charged, not remembered,
-  and left undelivered. Counted as `frameQueueFull`; withholding as `frameWithheld` (`TxPoolMetrics`).
-- **Debt is keyed by node id** (`Peer.nodeId`), so it outlives a disconnect and a reconnection from another port; the
-  connection id is used only before the pool has seen the handshake.
+- **One job per sender.** A sender with a job waiting or running gets no second job queued, so k transactions of one
+  sender cannot buy k verifications for the one pool slot it may hold. A replacement that arrives meanwhile is dropped
+  that way, unremembered, and a later announcement brings it back if the original is refused. Once the original is
+  pooled, a peer's same-nonce replacement never reaches the pool's rules: the pending-nonce gate of
+  `validateAgainstState` drops it uncounted, as it did before B-871. Only a local submission replaces a pooled frame
+  transaction.
+- **Per-message cap.** At most `max-queued-per-peer` frame txs of one message are taken on the actor. A fetched reply
+  never holds more (a request asks for at most 256 hashes, and the 128 KiB cap holds it to about 24 of these). The cap
+  bounds an unsolicited `Transactions` broadcast. No new knob. The dropped hashes are left undelivered, which for a
+  broadcast changes nothing: a hash that was also announced stays tracked, and its announcers are asked.
+- **Disconnect.** `FrameEvaluationQueue.removePeer` drops the waiting jobs of the connection (by peer id, not debtor)
+  on `PeerDisconnected`; its running jobs finish and are decided as usual. Its debt stays with its node id.
+- **The executor never keeps a slot.** `FrameClaimEvaluator.onExecutor` runs a `Promise` through `ec.execute`. A
+  non-fatal throwable is a crash verdict, and any other throwable fails the promise and is rethrown to the thread's
+  handler. `Future.apply` would leave the promise incomplete on a fatal throwable, because scala-library 3.9.0's
+  `Promise.Transformation.handleFailure` completes it only for `NonFatal` and `InterruptedException` (read in its
+  bytecode). The pool shuts its own executor down at `PostStop` and at `PreRestart`, and makes it at the first peer
+  frame transaction that reaches the queue, so where type 0x06 is not active it is never made.
+- **`ClaimRules` holds exactly what `claimRejection` reads:** the warm-access cost. A fork that changes the protocol
+  verifiers, their gas, or anything else `claimRejection` reads must add it there, or a verdict from before that fork
+  would not be seen as stale. With the shipped forks the only stale verdict that can occur is across the type gate:
+  `G_warm_storage_read` is 100 at both Amsterdam and Bogotá.
+- **Debt is keyed by node id** (`Peer.nodeId`), so it outlives a disconnect and a reconnection from another port. A
+  message handled before the pool has seen the peer's handshake, or after its disconnect, is charged to the connection
+  id (the remote address), a debtor of its own. Both orderings are rare, and the cost is a debt split in two, not lost.
 - **No disconnect, no blacklist** for debt, as go-ethereum ("Peers are never dropped").
+- **Announcements from a withheld peer are not tracked.** In `requestUnknownAnnouncedHashes` a type-6 hash is not
+  tracked from a peer above the ceiling (or while the node is), nor while it is queued or under verification.
+  go-ethereum's fetcher tracks every announcement (`Notify` reads no debt) and withholds at delivery only. This is a
+  deliberate difference: fetching an announced hash is optional, so the wire behaviour stays legal (herald's review).
+  It saves this node a request whose reply it would withhold.
 - **Not adopted:** go-ethereum's `maxFrameThrottleChunk` (2 s, `:97`) and its 200 ms delay when more than a quarter
   of a batch is refused (`:531-538`). Both sleep the delivering peer's goroutine. fukuii's pool actor serves every
   peer and cannot sleep for one, and its debt decays on the clock either way. `addTxsBatchSize` (128, `:79`) has no
   counterpart: the debt is checked per transaction.
-- **Fetch side.** In `requestUnknownAnnouncedHashes`, a type-6 hash is not tracked from a peer above the ceiling (or
-  while the node is), nor while it is queued or under verification. Fetching an announced hash is optional, so the wire
-  behaviour stays legal. No P2P-layer change.
+
+**Differences from the single-step path before B-871** (N3). The peer path now decides in two steps: the checks before
+the claims at intake, and `admit` at the verdict.
+- *A legacy tx at nonce n+1 and a frame tx at nonce n from one sender, in one message.* Before, both were checked
+  together and the frame tx was pooled first. Now the frame tx is queued and the legacy tx is pooled at once, which
+  moves the sender's pending nonce past n. At the verdict, the pending-nonce gate drops the frame tx, uncounted,
+  unremembered and uncharged. Deliberate: only one sender that sends both types is affected, and the legacy pool
+  reserves the sender either way (`AlreadyReserved`).
+- *Two frame txs of one sender at the same nonce, in one message.* Before, the pool's replacement rule chose between
+  them. Now the first is queued and the second is not (one job per sender), unremembered. It can come back from a later
+  announcement if the first is refused.
+- *The broadcast path skips hashes in `RefusedHashes`*, as the fetch side does: a refused frame tx is not looked at
+  again from any peer until it ages out. Intended.
 
 **Not moved off the actor, and why.**
-- **Head revalidation (`revalidateFrameTxs`).** Claims are not verified again there. Direct evaluation is account reads,
-  about 55 µs for the 32-claim transaction in B-865, for at most the pool's frame capacity (1,024 slots). A prefix is
-  simulated only when it runs code, and today such a prefix enters only through local RPC and reorganisation, and is
-  simulated only when its dependency set changed. Moving this off the actor would split the head reset, which is one
-  step of the pool so that no other message sees half of it. Once peers' code-running prefixes are admitted (B-858),
-  its simulation should move too.
+- **Head revalidation (`revalidateFrameTxs`).** Claims are not verified again there. Direct evaluation is account
+  reads, about 55 µs for the 32-claim transaction in B-865, for at most the pool's frame capacity (1,024 slots). A
+  prefix is simulated only when it runs code. Today such a prefix enters only through local RPC and reorganisation,
+  and is simulated only when its dependency set changed. Moving this off the actor would split the head reset, which
+  is one step of the pool so that no other message sees half of it. Once peers' code-running prefixes are admitted
+  (B-858), its simulation should move too.
 - **Reorganisation reinjection** (`HeadReset`, `fromPeer = false`). The transactions come from blocks, so their claims
   were paid for in gas. They are part of the same one-step reset, bounded by the gas of the blocks moved off.
 - **Local RPC.** `TxAdmission.validateLocal` verifies claims and simulates in `EthTxService.admitAtHead`, on the RPC
   caller's thread, never on the pool actor. `SubmitLocalTransaction` applies only the pool's rules. It is neither
   charged nor withheld.
+- **The checks before the claims.** They are uncharged and run on the actor for every frame tx a peer sends, up to
+  256 a message. Measured informally on this container (warm, in-memory state, not a benchmark), one 256-tx broadcast
+  took the actor 50-90 ms in the first revision, before direct evaluation moved ahead of the queue; that adds about
+  55 µs a transaction (B-865), about 14 ms for 256. Not re-measured. **Open follow-up:** charge, or rate-limit per peer, the cheap refusals too, should a peer
+  find a refusal before the claims that costs more than that (the coordinator files the backlog item).
 
 **Opening peers' code-running prefixes later (B-858), the change it needs.** In the evaluation job, after the claims:
 read the sender's account at the head (in a `ReadScope`) and run `FramePoolAdmission.simulationRejection`, returning
 its dependency set with the verdict. At completion, require the head the job simulated at to still be the pool's
 head; otherwise run it once more, then drop it, as go-ethereum's `admitAttempts = 2` does. Then record the dependency
-set and drop the `fromPeer` refusal in `frameSimulationRejection`. The charge is unchanged: the measured time of the
-whole job. Before that, measure the RocksDB case (B-865, "The scratch world").
+set and drop the `fromPeer` refusal in `frameSimulationRejection`. The charge would then cover a simulation that
+refuses, as go-ethereum's does. Before that, measure the RocksDB case (B-865, "The scratch world").
 
-**The B-865 case, in numbers** (`FramePoolPeerDebtSpec`, clock held still, 23 ms per verification from the ticker):
-256 transactions of 32 replayed claims in one `Transactions` message. Each refusal is charged 230 ms, so the 44th
-takes the peer past 10 s. 44 are verified and refused (`FrameValidation`: no claim of the sender), and the other 212
-are withheld. On a running clock the debt decays 23 ms during each verification, so about 49 are verified (about
-1.1 s of one evaluator thread), then the peer is withheld. Every further refusal is one more 230 ms charge against
-1 s/s of decay, so a peer sustains about one verification per 230 ms (a tenth of a core). The node's share, 1/8 of
-each charge, holds all peers together to about 0.8 of a core. A `PooledTransactions` reply that this node fetched is
-held to 128 KiB of announced transactions, about 24 of these.
+**The B-865 case, in numbers** (`FramePoolPeerDebtSpec`, clock held still). Each figure is labelled by build: "this
+branch" is before B-870 (about 45 ms per 32-claim transaction, the ticker's figure in the spec); "after B-870" is
+about 23 ms (B-865 host).
+- *256 txs of 32 replayed claims with no claim of the sender*, one `Transactions` message: all 256 are refused on the
+  actor by direct evaluation (`FrameValidation`). No claim is verified and nothing is charged. This was B-865's flood;
+  it now costs the node only the checks before the claims.
+- *256 txs whose 32nd claim fails*, each from a funded sender of its own with its own claim first (one job per sender
+  forces distinct senders): each refusal is charged 10 x the verification time.
+  - This branch: 450 ms a refusal. 23 are verified and refused (`FrameClaim`; 23 x 450 ms = 10.35 s, past the 10 s
+    ceiling), and the other 233 are withheld. On a running clock the debt decays 45 ms during each verification, so
+    about 25 are verified (about 1.1 s of one evaluator thread).
+  - After B-870: 230 ms a refusal. 44 are verified (44 x 230 ms = 10.12 s), 212 withheld; on a running clock about 49
+    (about 1.1 s).
+  - Sustained, either build: one verification per 10 x its own time, a tenth of a core per peer. The node's share,
+    1/8 of each charge under the same ceiling, holds all peers together to about 0.8 of a core.
+- A `PooledTransactions` reply this node fetched holds at most about 24 of these (128 KiB); the 256 case is an
+  unsolicited broadcast.
 
-Not verified: no live peer and no devnet; the actor's per-transaction cost after the change is not measured (only the
-B-865 stage costs exist); go-ethereum's debt was read, not run against fukuii.
+Not verified: no live peer and no devnet; the actor's cost for the checks before the claims is an informal
+measurement, not a benchmark; go-ethereum's debt was read, not run against fukuii.

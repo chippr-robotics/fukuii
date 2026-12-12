@@ -90,20 +90,23 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     below), a peer's same-nonce replacement (the pool's pending-nonce gate drops it before evaluation, as for every
     type), and the live relay with geth (no genesis or bootnodes yet)
   - [ ] B-871 Peer frame txs evaluated off the pool actor, with per-peer validation debt (from B-865's measurement).
-    Built (2026-12-12, not yet reviewed): a peer's frame tx (a `PooledTransactions` reply or a `Transactions`
-    broadcast) meets the checks that verify nothing on the actor (pending-nonce gate, tip, type gate, static
-    constraints, prefix and caps: `FramePoolAdmission.preClaimAdmission`), then waits in a bounded queue
-    (`FrameEvaluationQueue`: count, bytes, a per-peer share, round robin) for its claims to be verified on the pool's
-    own threads (`FrameClaimEvaluator`); the verdict comes back as a message and the actor applies every other rule at
-    the head it then holds (a tx pooled, refused or evicted meanwhile is dropped; a head on other claim rules, or below
-    the fork, makes the verdict stale). A refusal after the claims ran charges the peer (by node id, kept across
-    disconnects) `max(charge-floor, charge-factor x measured time)` and the node 1/8 of it (`FrameDebt`, decaying with
-    the pool's clock, LRU of 4,096); above the 10 s ceiling, the peer's (or every peer's) frame txs are withheld:
-    not fetched, not verified, left undelivered for other announcers, never disconnected. Accepted txs are not
-    charged; local RPC and reorganisation reinjection are untouched. Numbers in `txPool.frame-evaluation`, sources in
-    research.md, "Per-peer frame validation debt as built (B-871)". Tests: `FrameDebtSpec`, `FramePoolPeerDebtSpec`
-    (256 txs of 32 replayed claims: 44 verified, 212 withheld, recovered after decay). Left: the review (watchword,
-    beacon; herald for the fetch hook), the owner's numbers, and peers' code-running prefixes (B-858), still refused
+    Built (2026-12-12), revised after herald's and beacon's review: a peer's frame tx (a `PooledTransactions` reply or
+    a `Transactions` broadcast, at most 256 of one message) meets, on the actor and uncharged, everything that
+    verifies no signature, in go-ethereum's order: the pending-nonce gate, tip, type gate, static constraints, prefix
+    and caps (`FramePoolAdmission.preClaimAdmission`), the sender's state and direct evaluation (which reads the claims
+    a prefix asserts, not whether they hold), the B-858 refusal, and the pool's rules as a dry run. One job per
+    sender. It then waits in a bounded queue (`FrameEvaluationQueue`: count, bytes, a per-peer share, round robin;
+    purged per connection at disconnect) for its claims to be verified on the pool's own threads
+    (`FrameClaimEvaluator`, a slot always released). A claim that does not hold is the one charge: the peer (by node
+    id, kept across disconnects) `max(charge-floor, charge-factor x measured time)`, the node 1/8 of it (`FrameDebt`,
+    decaying with the pool's clock, LRU of 4,096). Otherwise the actor applies every rule again at the head it then
+    holds, uncharged. Above the 10 s ceiling, the peer's (or every peer's) frame txs are withheld: not fetched, not
+    verified, left undelivered for other announcers, never disconnected. Numbers in `txPool.frame-evaluation`; sources
+    and the charging table in research.md, "Per-peer frame validation debt as built (B-871)". Tests: `FrameDebtSpec`,
+    `FramePoolPeerDebtSpec` (256 txs of 32 replayed claims without the sender's: refused on the actor, none verified;
+    256 whose last claim fails, at 45 ms each on this branch: 23 verified, 233 withheld, recovered after decay). Left:
+    the re-review, the owner's numbers, a per-peer charge or rate limit for the cheap refusals, and peers'
+    code-running prefixes (B-858), still refused
   - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
     `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
     Tests: one vector per rule. Review: watchword, beacon

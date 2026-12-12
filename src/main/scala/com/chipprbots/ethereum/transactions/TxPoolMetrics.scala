@@ -27,6 +27,7 @@ final class TxPoolMetrics:
   private val timeouts = new LongAdder
   private val frameWithheld = new LongAdder
   private val frameQueueFull = new LongAdder
+  private val frameUnprocessed = new LongAdder
 
   /** A transaction was refused: `reason` is the rule's name (`NonceTooLow`, `ReplaceUnderpriced`). */
   def rejected(reason: String): Unit = rejections.computeIfAbsent(reason, _ => new LongAdder).increment()
@@ -62,9 +63,14 @@ final class TxPoolMetrics:
   def framesWithheld(count: Int): Unit = if count > 0 then frameWithheld.add(count.toLong)
 
   /** `count` frame transactions from a peer were not queued for verification: the queue, or the peer's share of it, was
-    * full (B-871).
+    * full, or their sender already had one queued (B-871).
     */
   def framesQueueFull(count: Int): Unit = if count > 0 then frameQueueFull.add(count.toLong)
+
+  /** `count` frame transactions of one peer message were dropped unprocessed: past the most the pool takes from one
+    * message (B-871).
+    */
+  def framesUnprocessed(count: Int): Unit = if count > 0 then frameUnprocessed.add(count.toLong)
 
   /** Every counter at this instant. */
   def snapshot: TxPoolMetrics.Snapshot =
@@ -77,7 +83,8 @@ final class TxPoolMetrics:
       fetches.sum(),
       timeouts.sum(),
       frameWithheld.sum(),
-      frameQueueFull.sum()
+      frameQueueFull.sum(),
+      frameUnprocessed.sum()
     )
 
 object TxPoolMetrics:
@@ -98,7 +105,10 @@ object TxPoolMetrics:
     * @param frameWithheld
     *   peers' frame transactions withheld for validation debt (B-871)
     * @param frameQueueFull
-    *   peers' frame transactions not queued for verification, the queue or the peer's share of it full (B-871)
+    *   peers' frame transactions not queued for verification: the queue or the peer's share of it full, or the sender
+    *   already queued (B-871)
+    * @param frameUnprocessed
+    *   peers' frame transactions dropped unprocessed, past the most taken from one message (B-871)
     */
   final case class Snapshot(
       rejected: Map[String, Long],
@@ -109,5 +119,6 @@ object TxPoolMetrics:
       fetchRequested: Long,
       fetchTimedOut: Long,
       frameWithheld: Long = 0L,
-      frameQueueFull: Long = 0L
+      frameQueueFull: Long = 0L,
+      frameUnprocessed: Long = 0L
   )

@@ -4,6 +4,7 @@ import org.apache.pekko.actor.typed.ActorRef
 import org.apache.pekko.actor.typed.Behavior
 import org.apache.pekko.actor.typed.MailboxSelector
 import org.apache.pekko.actor.typed.PostStop
+import org.apache.pekko.actor.typed.PreRestart
 import org.apache.pekko.actor.typed.pubsub.Topic
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.util.ByteString
@@ -280,7 +281,9 @@ object PendingTransactionsManager:
       // Where a peer's frame transaction has its proof claims verified, off this actor (B-871). None: on threads of the
       // pool's own (`txPool.frame-evaluation.parallelism`), started at the first frame transaction a peer sends and
       // stopped with the pool. A spec passes one it completes by hand.
-      frameClaimEvaluator: Option[FrameClaimEvaluator] = None
+      frameClaimEvaluator: Option[FrameClaimEvaluator] = None,
+      // The executor the pool makes for its own evaluator, from `parallelism` (B-871); a spec records what it makes.
+      frameExecutor: Int => java.util.concurrent.ExecutorService = FrameClaimEvaluator.newExecutor
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -340,14 +343,14 @@ object PendingTransactionsManager:
     val refusedFrames = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
 
     /** A peer's frame transactions have their proof claims verified off this actor, and a peer is charged for those
-      * refused after that ([[FrameEvaluation]], B-871). Reached only for a frame transaction that passed the type gate,
-      * so only where type 0x06 is active: on every shipped chain config nothing here is read or started.
+      * whose claims do not hold ([[FrameEvaluation]], B-871). The executor is made only for a frame transaction that
+      * passed the type gate, so only where type 0x06 is active: on every shipped chain config none is started.
       */
     val frameConfig: FrameEvaluationConfig = txPoolConfig.frameEvaluation
     val frameDebt = new FrameDebt(frameConfig, clock)
     val frameQueue = new FrameEvaluationQueue(frameConfig)
 
-    /** The threads of [[claimEvaluator]] when the pool made them itself; shut down when the pool stops. */
+    /** The threads of [[claimEvaluator]] when the pool made them itself; shut down when the pool stops or restarts. */
     var ownFrameExecutor: Option[java.util.concurrent.ExecutorService] = None
 
     /** The evaluator a spec passed, or one on `frameConfig.parallelism` daemon threads of the pool's own, made at the
@@ -355,14 +358,7 @@ object PendingTransactionsManager:
       * ([[FrameEvaluationQueue.next]]), so its executor's own queue stays empty.
       */
     lazy val claimEvaluator: FrameClaimEvaluator = frameClaimEvaluator.getOrElse {
-      val count = new java.util.concurrent.atomic.AtomicInteger(0)
-      val executor = java.util.concurrent.Executors.newFixedThreadPool(
-        frameConfig.parallelism,
-        (r: Runnable) =>
-          val t = new Thread(r, s"fukuii-frame-evaluation-${count.incrementAndGet()}")
-          t.setDaemon(true)
-          t
-      )
+      val executor = frameExecutor(frameConfig.parallelism)
       ownFrameExecutor = Some(executor)
       FrameClaimEvaluator.onExecutor(ExecutionContext.fromExecutorService(executor))
     }
@@ -792,7 +788,9 @@ object PendingTransactionsManager:
       lazy val frameFetchActive = frameGossipActive()
       // A peer above its frame validation debt ceiling, or any peer while the node is (B-871), has its type-6 hashes
       // left untracked: what it would deliver would be withheld unverified. Fetching an announced hash is optional, so
-      // this is no wire change; another announcer's announcement is fetched as usual.
+      // this is no wire change; another announcer's announcement is fetched as usual. A deliberate difference from
+      // go-ethereum, whose tx fetcher tracks every announcement (`Notify` reads no debt) and withholds at delivery only;
+      // herald judged it wire-legal (B-871 review).
       lazy val frameWithheld = frameDebt.withholds(debtorOf(peerId))
       val unknown: Vector[(ByteString, Byte, BigInt)] = hashes.iterator
         .zip(types)
@@ -1355,72 +1353,112 @@ object PendingTransactionsManager:
         context.log.debug("Frame transaction {} refused: {}", stx.tx.hash.toHex, why.message)
 
     /** Whom a peer's frame validation work is charged to: its node id, so that the debt outlives a reconnection from
-      * another port (go-ethereum keys it by node id), or its connection id when the pool has not seen its handshake.
+      * another port (go-ethereum keys it by node id). The node id is known only while the pool holds the peer's
+      * handshake: a message handled before the pool has seen `PeerHandshakeSuccessful`, or after `PeerDisconnected`, is
+      * charged to the connection id (the remote address) instead, a debtor of its own. Both are rare (the pool's events
+      * are published by the peer's own actor in order, but they reach the pool through the event bus), and the cost is
+      * a debt split in two, not one lost.
       */
     def debtorOf(peerId: PeerId): String =
       connectedPeers.get(peerId).flatMap(_.nodeId).map(_.toHex).getOrElse(peerId.value)
 
+    /** The chain head every frame-evaluation decision reads (B-871): the best block's header, read as
+      * [[validateAgainstState]] reads it, so that a best block whose body is missing refuses a frame transaction (T009)
+      * before any claim is verified, and the queue, the stale check and [[admit]] agree on what the head is.
+      */
+    def frameHead(): Option[BlockHeader] = Option(blockchainReader).flatMap(_.getBestBlock).map(_.header)
+
     /** A peer's frame transactions, delivered (`PooledTransactions`) or broadcast (`Transactions`), up to the point
-      * where their proof claims would be verified (B-871). On this actor, in the order [[validateAgainstState]] applies
-      * them, the checks that verify nothing: a hash already pooled, refused a moment ago, or already waiting is
-      * skipped; the pending-nonce gate; the tip and the type gate; the static constraints, the prefix and its caps
-      * ([[FramePoolAdmission.preClaimAdmission]]). A refusal here costs microseconds and is not charged.
+      * where their proof claims would be verified (B-871). In go-ethereum's order, cheapest first, on this actor and
+      * uncharged, everything that verifies no signature:
       *
-      * The rest are queued for claim verification ([[dispatchFrameEvaluations]]), unless the peer's debt or the node's
-      * is above the ceiling ([[FrameDebt.withholds]]) or the queue, or the peer's share of it, is full. Either way such
-      * a transaction is not verified, not charged and not remembered as refused, so that another announcer may deliver
-      * it.
+      *   1. at most `frameConfig.maxQueuedPerPeer` of the message's frame transactions are taken; the rest are dropped
+      *      unprocessed (counted, not remembered, left undelivered);
+      *   1. a hash already pooled, refused a moment ago, or queued is skipped;
+      *   1. a peer above its debt ceiling, or any peer while the node is ([[FrameDebt.withholds]]): withheld;
+      *   1. a sender with a transaction already queued or under verification: not queued, so that k transactions of one
+      *      sender cannot buy k verifications for the one pool slot it may hold. A replacement that arrives while the
+      *      original waits is dropped this way, not remembered, so a later announcement brings it back if the original
+      *      is refused. Once the original is pooled, a peer's same-nonce replacement never gets this far: the
+      *      pending-nonce gate of [[validateAgainstState]] drops it, uncounted, as it did before B-871, so only a local
+      *      submission replaces a pooled frame transaction;
+      *   1. [[validateAgainstState]] with the claims left for later: the pending-nonce gate, tip, type gate, static
+      *      constraints, prefix and caps, the sender's state and the direct evaluation of its prefix at the head, and
+      *      the B-858 refusal of a prefix that runs code. Direct evaluation reads which claims the proof frames assert
+      *      (`FrameTransaction.proofClaims`), never whether they hold, so a refusal there is right whatever the claims
+      *      turn out to be; an approval is acted on only once the claims are verified;
+      *   1. the pool's rules as a dry run ([[poolRuleRejection]]): replacement, one pending per sender, the payer's
+      *      exposure and the paymaster cap, the frame capacity.
+      *
+      * A refusal in any of these is counted and remembered exactly as the same refusal is on every other path. What is
+      * left is queued for claim verification ([[dispatchFrameEvaluations]]) unless the queue or the peer's share of it
+      * is full.
       *
       * @return
-      *   the hashes neither verified nor refused: left out of the peer's delivery, so that their other announcers are
+      *   the hashes neither refused nor queued: left out of the peer's delivery, so that their other announcers are
       *   asked (go-ethereum leaves a withheld frame transaction "undelivered for other announcers")
       */
     def takeFramesFromPeer(frames: Seq[SignedTransactionWithSender], peerId: PeerId): Set[ByteString] =
       if frames.isEmpty then Set.empty
       else
-        val head = Option(blockchainReader).flatMap(_.getBestBlockHeader)
-        // the fork's rules for the claims, read once for the message: they depend on the head alone
-        val rules = head.map(h => FramePoolAdmission.claimRules(ForkPoint.admission(h)))
+        val (taken, unprocessed) = frames.splitAt(frameConfig.maxQueuedPerPeer)
         val debtor = debtorOf(peerId)
         val pool = pendingTransactions.asMap()
         val undelivered = Set.newBuilder[ByteString]
+        undelivered ++= unprocessed.map(_.tx.hash.value)
+        metrics.framesUnprocessed(unprocessed.size)
+        if unprocessed.nonEmpty then
+          context.log.debug(
+            "Dropping {} frame transaction(s) of one message from peer {} unprocessed: past {} a message",
+            unprocessed.size,
+            peerId,
+            frameConfig.maxQueuedPerPeer
+          )
+        def sender(stx: SignedTransactionWithSender): Address = stx.tx.tx.asInstanceOf[FrameTransaction].sender
+        val fresh = taken.filterNot { stx =>
+          val hash = stx.tx.hash.value
+          pool.containsKey(hash) || refusedFrames.contains(hash) || frameQueue.holds(hash)
+        }
         var withheld = 0
         var full = 0
-        frames.foreach { stx =>
-          val hash = stx.tx.hash.value
-          val ft = stx.tx.tx.asInstanceOf[FrameTransaction]
-          val nonceGated = pendingNonces.get(stx.senderAddress).exists(stx.tx.tx.nonce < _)
-          if !(pool.containsKey(hash) || refusedFrames.contains(hash) || frameQueue.holds(hash) || nonceGated) then
-            val rejection = TxAdmission
-              .tipRejection(ft, head)
-              .orElse(head.flatMap(TxAdmission.typeRejection(ft, _)))
-              .orElse(rules match
-                case Some(r) => FramePoolAdmission.preClaimAdmission(ft, r).left.toOption
-                case None    => Some(TxAdmission.Rejection.FrameNotYet("a chain head to evaluate at", "T009"))
-              )
-            (rejection, rules) match
-              case (Some(r), _) =>
-                context.log.debug("Rejecting tx {} from {}: {}", stx.tx.hash.toHex, stx.senderAddress, r.message)
-                metrics.rejected(r)
-                refuseFrame(stx, r)
-              case (None, Some(r)) =>
-                if frameDebt.withholds(debtor) then
-                  withheld += 1
-                  undelivered += hash
-                else
-                  val job = FrameEvaluation.Job(
-                    stx,
-                    ft,
-                    peerId,
-                    debtor,
-                    ProposerTxSelection.blockItemSize(stx.tx),
-                    r
-                  )
-                  if frameQueue.offer(job).isLeft then
-                    full += 1
-                    undelivered += hash
-              case (None, None) => () // unreachable: no head is a refusal above
-        }
+        if frameDebt.withholds(debtor) then
+          withheld = fresh.size
+          undelivered ++= fresh.map(_.tx.hash.value)
+        else
+          val (busy, candidates) = fresh.partition(stx => frameQueue.holdsSender(sender(stx)))
+          full += busy.size
+          undelivered ++= busy.map(_.tx.hash.value)
+          if candidates.nonEmpty then
+            val checked = validateAgainstState(
+              candidates.toSet,
+              fromPeer = true,
+              claimsVerified = candidates.iterator.map(_.tx.hash.value).toSet
+            )
+            val head = checked.head.orElse(frameHead())
+            val rules = head.map(h => FramePoolAdmission.claimRules(ForkPoint.admission(h)))
+            val senderIndex: Option[PoolSenderIndex.Deferred] =
+              Option.when(TxAdmission.poolStateRulesApply)(PoolSenderIndex.Deferred(() => poolSenderIndex()))
+            candidates.iterator.filter(checked.txs.contains).foreach { stx =>
+              poolRuleRejection(stx, checked, senderIndex) match
+                case Left(r) =>
+                  context.log.debug("Rejecting tx {} from {}: {}", stx.tx.hash.toHex, stx.senderAddress, r.message)
+                  metrics.rejected(r)
+                  refuseFrame(stx, r)
+                case Right(_) =>
+                  rules.foreach { r =>
+                    val job = FrameEvaluation.Job(
+                      stx,
+                      stx.tx.tx.asInstanceOf[FrameTransaction],
+                      peerId,
+                      debtor,
+                      ProposerTxSelection.blockItemSize(stx.tx),
+                      r
+                    )
+                    if frameQueue.offer(job).isLeft then
+                      full += 1
+                      undelivered += stx.tx.hash.value
+                  }
+            }
         metrics.framesWithheld(withheld)
         metrics.framesQueueFull(full)
         if withheld > 0 then
@@ -1434,7 +1472,7 @@ object PendingTransactionsManager:
           )
         if full > 0 then
           context.log.debug(
-            "Not queueing {} frame transaction(s) from peer {} for verification: {} queued ({} bytes), {} running",
+            "Not queueing {} frame transaction(s) from peer {}: sender already queued, or {} queued ({} bytes), {} running",
             full,
             peerId,
             frameQueue.queued,
@@ -1470,42 +1508,24 @@ object PendingTransactionsManager:
 
     /** The claims' verdict on a peer's frame transaction is back (B-871). Decided against what the pool holds now:
       *
-      *   - pooled meanwhile (another copy, a local submission) or refused or evicted meanwhile: nothing to decide, and
-      *     nothing charged;
-      *   - the head has moved to fork rules other than those the claims were verified under, or to one where type 0x06
-      *     is not active: the verdict is stale and is dropped, uncharged and not remembered, so the transaction can be
-      *     fetched again;
-      *   - a claim that does not hold, a verification that threw, or an evaluator that failed: refused, charged;
-      *   - otherwise every other rule, at the current head, as for any peer transaction ([[admit]] with the claims
-      *     marked verified): the static constraints and prefix again, the type gate, the state (direct evaluation, the
-      *     B-858 refusal of a prefix that runs code), the pool's rules. Refused there: charged. Admitted: not charged,
-      *     as go-ethereum charges only rejections (`framepool/admission.go` `rejected`).
-      *
-      * The charge is `frameConfig.charge` of the verification's measured wall time, to the peer, and its share to the
-      * node.
+      *   - pooled meanwhile (another copy, a local submission) or refused or evicted meanwhile: nothing to decide;
+      *   - the head has moved to fork rules other than those the claims were verified under ([[FramePoolAdmission
+      *     .ClaimRules]]), or to one where type 0x06 is not active: the verdict is stale and is dropped, not
+      *     remembered, so the transaction can be fetched again;
+      *   - the evaluator could not run it (`Failure`: the node's fault, not the peer's): said at ERROR, dropped, not
+      *     remembered;
+      *   - a claim that does not hold, or a verifier that threw on the transaction's bytes: refused, remembered, and
+      *     CHARGED, `frameConfig.charge` of the verification's measured time, to the peer, and its share to the node.
+      *     This is the only charge;
+      *   - otherwise every rule again, at the current head and against the pool as it is now ([[admit]] with the claims
+      *     marked verified). Whatever it decides is applied as the pool's rules say; a refusal there is not charged:
+      *     the head or the pool moved while the transaction waited, or the rule is the pool's own.
       */
     def onFrameClaimsEvaluated(job: FrameEvaluation.Job, result: Try[FrameEvaluation.Verdict]): Unit =
       val hash = job.hash
-      def charge(elapsedNanos: Long, why: String): Unit =
-        val nanos = frameConfig.charge(elapsedNanos)
-        frameDebt.charge(job.debtor, nanos)
-        context.log.debug(
-          "Peer {} charged {} µs of frame validation for {} ({}); it owes {} ms, the node {} ms",
-          job.peer,
-          nanos / 1_000L,
-          hash.toHex,
-          why,
-          frameDebt.owedBy(job.debtor) / 1_000_000L,
-          frameDebt.owedByNode / 1_000_000L
-        )
-      def refuse(r: TxAdmission.Rejection, elapsedNanos: Long): Unit =
-        context.log.debug("Rejecting tx {} from {}: {}", job.stx.tx.hash.toHex, job.stx.senderAddress, r.message)
-        metrics.rejected(r)
-        refuseFrame(job.stx, r)
-        charge(elapsedNanos, r.message)
       // the head moved to other fork rules for the claims, or to one where type 0x06 is not active (a reorganisation
-      // across the fork): not the peer's doing, so not charged
-      val staleRules = Option(blockchainReader).flatMap(_.getBestBlockHeader).forall { h =>
+      // across the fork): not the peer's doing
+      val staleRules = frameHead().forall { h =>
         FramePoolAdmission.claimRules(ForkPoint.admission(h)) != job.rules ||
         TxAdmission.typeRejection(job.tx, h).isDefined
       }
@@ -1516,28 +1536,45 @@ object PendingTransactionsManager:
       else
         result match
           case Failure(e) =>
-            context.log.warn(
-              "Frame transaction {} from peer {}: proof claims not verified: {}",
+            // a fatal error reaches a promise boxed in an ExecutionException; the evaluator's thread has reported its
+            // stack already
+            val cause = e match
+              case boxed: java.util.concurrent.ExecutionException if boxed.getCause != null => boxed.getCause
+              case other                                                                    => other
+            context.log.error(
+              "Frame transaction {} from peer {} dropped: the claim evaluator could not run: {}",
               hash.toHex,
               job.peer,
-              e
+              cause.toString
             )
-            refuse(TxAdmission.Rejection.FramePrefixInvalid("the proof claims could not be verified"), 0L)
           case Success(verdict) =>
             verdict.crash.foreach { e =>
               context.log.warn(
-                "Frame transaction {} from peer {}: proof claims not verified: {}",
+                "Frame transaction {} from peer {}: the claim verifier threw on it: {}",
                 hash.toHex,
                 job.peer,
                 e
               )
             }
             verdict.rejection match
-              case Some(r) => refuse(r, verdict.elapsedNanos)
+              case Some(r) =>
+                context.log.debug("Rejecting tx {} from {}: {}", hash.toHex, job.stx.senderAddress, r.message)
+                metrics.rejected(r)
+                refuseFrame(job.stx, r)
+                val nanos = frameConfig.charge(verdict.elapsedNanos)
+                frameDebt.charge(job.debtor, nanos)
+                context.log.debug(
+                  "Peer {} charged {} µs for frame transaction {} ({}); it owes {} ms, the node {} ms",
+                  job.peer,
+                  nanos / 1_000L,
+                  hash.toHex,
+                  r.message,
+                  frameDebt.owedBy(job.debtor) / 1_000_000L,
+                  frameDebt.owedByNode / 1_000_000L
+                )
               case None =>
                 val admitted = admit(Set(job.stx), Map.empty, claimsVerified = Set(hash))
                 if admitted.nonEmpty then setPooledTxsKnown(admitted, job.peer)
-                else charge(verdict.elapsedNanos, "refused after its claims were verified")
 
     /** The frame transactions of a peer's reply that the stateless filter dropped (a static constraint, the chain id)
       * are counted under the rule that refused them, and remembered as refused ([[refusedFrames]]): the filter reads no
@@ -1729,8 +1766,28 @@ object PendingTransactionsManager:
         checked: StateChecked,
         senderIndex: Option[PoolSenderIndex.Deferred]
     ): Boolean =
+      poolRuleRejection(t, checked, senderIndex) match
+        case Left(r) =>
+          context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
+          metrics.rejected(r)
+          refuseFrame(t, r)
+          false
+        case Right(victims) =>
+          evictFrames(victims.map(_ -> TxAdmission.Rejection.FrameCapacityUnderpriced), "for room")
+          true
+
+    /** What [[poolAdmits]] decides, without doing it: the refusal, or the pooled frame transactions to evict for `t`.
+      * Reads the pool and changes nothing, so a peer's frame transaction can meet the pool's rules before its claims
+      * are verified (B-871; go-ethereum's `checkReplacement` and `capacityVictims` run before `verifyProtocolClaims`,
+      * `framepool/admission.go:122-133`), and again when its verdict comes back.
+      */
+    def poolRuleRejection(
+        t: SignedTransactionWithSender,
+        checked: StateChecked,
+        senderIndex: Option[PoolSenderIndex.Deferred]
+    ): Either[TxAdmission.Rejection, Seq[SignedTransactionWithSender]] =
       senderIndex match
-        case None => true // the pool-state rules do not apply on this chain
+        case None => Right(Nil) // the pool-state rules do not apply on this chain
         case Some(index) =>
           (checked.accounts.get(t.senderAddress), checked.head) match
             case (Some(account), Some(head)) =>
@@ -1743,11 +1800,7 @@ object PendingTransactionsManager:
                 txPoolConfig.priceBump,
                 txPoolConfig.blobPriceBump
               ) match
-                case Some(r) =>
-                  context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
-                  metrics.rejected(r)
-                  refuseFrame(t, r)
-                  false
+                case Some(r) => Left(r)
                 case None =>
                   t.tx.tx match
                     case ft: FrameTransaction =>
@@ -1760,17 +1813,9 @@ object PendingTransactionsManager:
                             .get(payer)
                             .orElse(checked.payers.get(payer).flatten)
                             .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
-                      framePoolAdmits(t, ft, payerAccount, head) match
-                        case Left(r) =>
-                          context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
-                          metrics.rejected(r)
-                          refuseFrame(t, r)
-                          false
-                        case Right(victims) =>
-                          evictFrames(victims.map(_ -> TxAdmission.Rejection.FrameCapacityUnderpriced), "for room")
-                          true
-                    case _ => true
-            case _ => true
+                      framePoolAdmits(t, ft, payerAccount, head)
+                    case _ => Right(Nil)
+            case _ => Right(Nil)
 
     /** What [[replacing]] decided: the reinjected txs to admit, and, by a replacing frame transaction's hash, the
       * pooled transaction it replaces, removed only once the replacement is pooled ([[admit]]'s `replaces`).
@@ -1961,6 +2006,15 @@ object PendingTransactionsManager:
           abandonCellFetches("cell requester disconnected")((key, _) => key._1 == peerId)
           // Its outstanding requests will never be answered: ask the peers that also announced those txs.
           fetchFrom(pendingAnnouncements.removePeer(peerId), "requester disconnected")
+          // Its frame transactions waiting for verification go (B-871); those under verification are decided as usual.
+          // Its debt stays: it is the node's (by node id), not the connection's.
+          val purged = frameQueue.removePeer(peerId)
+          if purged > 0 then
+            context.log.debug(
+              "Dropped {} frame transaction(s) of disconnected peer {} awaiting verification",
+              purged,
+              peerId
+            )
           Behaviors.same
 
         case FetchTimeoutTick =>
@@ -2367,8 +2421,9 @@ object PendingTransactionsManager:
         case WrappedPeerEvent(_) =>
           Behaviors.same
       }
-      .receiveSignal { case (_, PostStop) =>
-        // the frame evaluator's threads, if the pool made them (B-871); a verdict still running is not waited for
+      .receiveSignal { case (_, PostStop | PreRestart) =>
+        // the frame evaluator's threads, if the pool made them (B-871); a verdict still running is not waited for. On a
+        // restart (the pool is supervised) the new incarnation makes its own at its first peer frame transaction.
         ownFrameExecutor.foreach(_.shutdownNow())
         Behaviors.same
       }

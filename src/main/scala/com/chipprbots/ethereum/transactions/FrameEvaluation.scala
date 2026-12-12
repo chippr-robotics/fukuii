@@ -5,8 +5,10 @@ import org.apache.pekko.util.ByteString
 import scala.collection.mutable
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
+import scala.concurrent.Promise
 import scala.concurrent.duration.*
 
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.network.PeerId
@@ -15,23 +17,34 @@ import com.chipprbots.ethereum.network.PeerId
   * the work a peer can make it do (B-871; spec 033 T007; EIP-8141 @ 2a8d5a46 "Mempool": "nodes SHOULD bound the
   * validation work ... per peer").
   *
-  * Since slice P4 the pool verified a peer's proof claims on the pool actor and charged nobody: 32 secp256k1 claims fit
-  * in `MAX_VERIFY_GAS`, about 23 ms a transaction on the B-865 host, so one 256-hash `PooledTransactions` reply held
-  * the actor for seconds. Now:
+  * Since slice P4 the pool verified a peer's proof claims on the pool actor and charged nobody. 32 secp256k1 claims fit
+  * in `MAX_VERIFY_GAS`: about 45-50 ms a transaction before B-870 (#2306), about 23 ms after it (B-865 host). The
+  * claims can be replayed (a claim's message is its proof frame's `data[32:64]` when that word is not zero), so such a
+  * transaction costs its sender nothing to make. A `PooledTransactions` reply this node fetched is held to 128 KiB of
+  * announced transactions, about 24 of these; an unsolicited `Transactions` broadcast is bounded only by the message
+  * size. Now, in go-ethereum's order, cheapest first (`framepool/admission.go:122-133`):
   *
-  *   1. the pool actor runs the checks that cost microseconds (static constraints, prefix and caps, type and tip, the
-  *      pending-nonce gate), then queues the transaction ([[FrameEvaluationQueue]]), bounded by count, bytes and a
-  *      per-peer share;
-  *   1. the claims are verified on a small executor of its own ([[FrameClaimEvaluator]]), and the verdict comes back to
-  *      the actor as a message;
-  *   1. the actor applies every other rule, as before, at the head it holds then;
-  *   1. a peer is charged for each of its transactions refused after its claims were verified ([[FrameDebt]]), and a
-  *      peer above the ceiling, or any peer while the node as a whole is, has its frame transactions withheld: neither
-  *      fetched nor evaluated, never disconnected.
+  *   1. on the pool actor, uncharged, everything that verifies no signature: a hash already pooled, refused or queued;
+  *      the pending-nonce gate, tip, type gate, static constraints, prefix and caps; the sender's state and the direct
+  *      evaluation of its prefix at the head (the default code's approval reads which claims the proof frames ASSERT,
+  *      not whether they hold, so a prefix without its sender's claim is refused here); the B-858 refusal of a prefix
+  *      that runs code; and the pool's own rules as a dry run (replacement, one pending per sender, the payer's
+  *      exposure, the paymaster cap, the frame capacity). At most `maxQueuedPerPeer` frame transactions of one message
+  *      are taken; a sender with a transaction already queued gets no second one queued;
+  *   1. queued ([[FrameEvaluationQueue]]), bounded by count, bytes and a per-peer share;
+  *   1. the claims are verified on a small executor of the pool's own ([[FrameClaimEvaluator]]); the verdict comes back
+  *      to the actor as a message;
+  *   1. a claim that does not hold (or a verifier that throws on the transaction's bytes) refuses the transaction and
+  *      charges the peer ([[FrameDebt]]); that is the only charge. Otherwise the actor applies every rule again at the
+  *      head it then holds, and a refusal there is not charged: the head or the pool moved while it waited;
+  *   1. a peer above the debt ceiling, or any peer while the node as a whole is, has its frame transactions withheld:
+  *      neither fetched nor verified, never disconnected.
   *
   * go-ethereum `hegota-devnet-0` @ 94a7e8fa keeps the same debt in its tx fetcher (`eth/fetcher/tx_fetcher.go:86-130,
-  * 451-464, 568-603`), charged only for a rejection reached after a prefix was simulated (`framepool/admission.go`
-  * `rejected`). The differences are fukuii policy, listed in [[FrameEvaluationConfig]].
+  * 451-464, 568-603`). Two differences, both fukuii policy pending the owner: go-ethereum charges only a rejection
+  * reached after a prefix was simulated (`framepool/admission.go` `rejected`) and never charges claims, where fukuii
+  * charges a claim failure; and go-ethereum charges a flat 40 ms, where fukuii charges the measured time times a
+  * factor, with go-ethereum's 40 ms as the least. See [[FrameEvaluationConfig]].
   */
 object FrameEvaluation:
 
@@ -53,6 +66,7 @@ object FrameEvaluation:
       rules: FramePoolAdmission.ClaimRules
   ):
     def hash: ByteString = stx.tx.hash.value
+    def sender: Address = tx.sender
 
   /** What claim verification decided, and how long it took.
     *
@@ -61,42 +75,73 @@ object FrameEvaluation:
     * @param elapsedNanos
     *   the wall time of the verification, on the evaluator's ticker
     * @param crash
-    *   the verification threw: what it threw. It refuses the transaction ([[rejection]] is set), and the time it took
-    *   is charged
+    *   the verifier threw (a non-fatal exception) on the transaction's bytes: what it threw. It refuses the transaction
+    *   ([[rejection]] is set), and is charged like a claim that does not hold
     */
   final case class Verdict(rejection: Option[TxAdmission.Rejection], elapsedNanos: Long, crash: Option[String] = None)
 
 /** The work a peer's frame transaction costs, off the pool actor. */
 trait FrameClaimEvaluator:
   /** Verify `job`'s proof claims. The future completes with the verdict, or fails if the evaluator itself could not run
-    * it.
+    * it (the pool drops the transaction then, uncharged: the fault is the node's). It always completes.
     */
   def evaluate(job: FrameEvaluation.Job): Future[FrameEvaluation.Verdict]
 
 object FrameClaimEvaluator:
 
   /** On `ec`, timed with `nanoTime` (`System.nanoTime` in the node; a spec's own ticker, so that the charge is a number
-    * the spec chose). A verification that throws is a refusal, not a failed future: the transaction is refused and the
-    * peer charged for the time it took, as a simulation that throws refuses its transaction
-    * (`PendingTransactionsManager` `frameSimulationRejection`). Nothing is logged here: the pool logs the crash on its
-    * own thread.
+    * the spec chose). `verify` is [[FramePoolAdmission.claimRejection]]; a spec passes one that throws.
+    *
+    * The future always completes, so the pool's verification slot is always released:
+    *   - a verification that throws a non-fatal exception is a refusal ([[FrameEvaluation.Verdict.crash]]), as a
+    *     simulation that throws refuses its transaction (`PendingTransactionsManager` `frameSimulationRejection`);
+    *   - any other throwable fails the future (the library boxes it in an `ExecutionException`) and is rethrown, so
+    *     that the thread's uncaught-exception handler still reports it. `Future.apply` would not do this: the library's
+    *     `Promise.Transformation.handleFailure` completes the promise only for `NonFatal` and `InterruptedException`,
+    *     and rethrows anything else with the promise left incomplete (scala-library 3.9.0, read in its bytecode,
+    *     2026-12-12).
+    *   - an executor that refuses the task (shut down) fails the future.
+    *
+    * Nothing is logged here: the pool logs on its own thread.
     */
-  def onExecutor(ec: ExecutionContext, nanoTime: () => Long = () => System.nanoTime()): FrameClaimEvaluator =
+  def onExecutor(
+      ec: ExecutionContext,
+      nanoTime: () => Long = () => System.nanoTime(),
+      verify: FrameEvaluation.Job => Option[TxAdmission.Rejection] = job =>
+        FramePoolAdmission.claimRejection(job.tx, job.rules.warmAccess)
+  ): FrameClaimEvaluator =
     new FrameClaimEvaluator:
       def evaluate(job: FrameEvaluation.Job): Future[FrameEvaluation.Verdict] =
-        Future {
+        val promise = Promise[FrameEvaluation.Verdict]()
+        val task: Runnable = () =>
           val start = nanoTime()
-          try
-            val rejection = FramePoolAdmission.claimRejection(job.tx, job.rules.warmAccess)
-            FrameEvaluation.Verdict(rejection, nanoTime() - start)
+          try promise.success(FrameEvaluation.Verdict(verify(job), nanoTime() - start))
           catch
             case scala.util.control.NonFatal(e) =>
-              FrameEvaluation.Verdict(
-                Some(TxAdmission.Rejection.FramePrefixInvalid("the proof claims could not be verified")),
-                nanoTime() - start,
-                Some(e.toString)
+              promise.trySuccess(
+                FrameEvaluation.Verdict(
+                  Some(TxAdmission.Rejection.FramePrefixInvalid("the proof claims could not be verified")),
+                  nanoTime() - start,
+                  Some(e.toString)
+                )
               )
-        }(using ec)
+            case t: Throwable =>
+              promise.tryFailure(t)
+              throw t
+        try ec.execute(task)
+        catch case scala.util.control.NonFatal(e) => promise.tryFailure(e)
+        promise.future
+
+  /** The pool's own executor: `threads` daemon threads, `fukuii-frame-evaluation-N`. */
+  def newExecutor(threads: Int): java.util.concurrent.ExecutorService =
+    val count = new java.util.concurrent.atomic.AtomicInteger(0)
+    java.util.concurrent.Executors.newFixedThreadPool(
+      threads,
+      (r: Runnable) =>
+        val t = new Thread(r, s"fukuii-frame-evaluation-${count.incrementAndGet()}")
+        t.setDaemon(true)
+        t
+    )
 
 /** The pool's numbers for [[FrameEvaluation]]: `txPool.frame-evaluation` in the configuration. Every one is policy, and
   * the owner's to set (B-871); where go-ethereum has the same knob its value is the default.
@@ -110,12 +155,13 @@ object FrameClaimEvaluator:
   *   go-ethereum `frameNodeRejectThrottle / frameRejectThrottle` = 1/8 (tx_fetcher.go:118): the part of every charge
   *   the node as a whole also owes, under the same ceiling
   * @param chargeFloor
-  *   the least charged for one refusal. go-ethereum charges `frameRejectThrottle`, 40 ms (tx_fetcher.go:92), for every
-  *   rejection after a simulation, whatever it cost; fukuii charges that as the floor. FUKUII POLICY pending the owner:
-  *   the B-865 note proposed a 1 ms floor
+  *   the least charged for one claim failure, the only thing fukuii charges. The number is go-ethereum's
+  *   `frameRejectThrottle`, 40 ms (tx_fetcher.go:92), but not the same charge: go-ethereum charges it flat for a
+  *   rejection after a prefix simulation and charges nothing for claims. FUKUII POLICY pending the owner: the B-865
+  *   proposal had a 1 ms floor
   * @param chargeFactor
-  *   how many times its measured wall time one refusal is charged, when that is above the floor. FUKUII POLICY pending
-  *   the owner (B-865 proposal, 10): go-ethereum charges no measured time, and no claim verification at all
+  *   how many times its measured verification time one claim failure is charged, when that is above the floor. FUKUII
+  *   POLICY pending the owner (B-865 proposal, 10); go-ethereum charges no measured time
   * @param parallelism
   *   how many verifications run at once, each on a thread of its own. FUKUII POLICY pending the owner
   * @param maxQueued
@@ -124,8 +170,9 @@ object FrameClaimEvaluator:
   * @param maxQueuedBytes
   *   the most bytes of transactions waiting. FUKUII POLICY pending the owner
   * @param maxQueuedPerPeer
-  *   the most transactions one debtor may have waiting or under verification: one full `PooledTransactions` reply
-  *   (`MaxTxRetrievals`). FUKUII POLICY pending the owner
+  *   the most transactions one debtor may have waiting or under verification, and the most frame transactions of one
+  *   message the pool takes on its own thread (the rest of the message's are dropped unprocessed): one full
+  *   `PooledTransactions` request (`MaxTxRetrievals`). FUKUII POLICY pending the owner
   */
 final case class FrameEvaluationConfig(
     debtCeiling: FiniteDuration,
@@ -148,7 +195,7 @@ final case class FrameEvaluationConfig(
   require(maxQueuedBytes >= 1, "frame-evaluation.max-queued-bytes must be at least 1")
   require(maxQueuedPerPeer >= 1, "frame-evaluation.max-queued-per-peer must be at least 1")
 
-  /** What one refusal whose verification took `elapsedNanos` is charged, in nanoseconds. */
+  /** What one claim failure whose verification took `elapsedNanos` is charged, in nanoseconds. */
   def charge(elapsedNanos: Long): Long =
     math.max(chargeFloor.toNanos, math.min(Long.MaxValue.toDouble, chargeFactor * elapsedNanos.max(0L)).toLong)
 
@@ -239,38 +286,48 @@ final class FrameDebt(config: FrameEvaluationConfig, clock: () => Long):
   private def saturatingAdd(a: Long, b: Long): Long = if a > Long.MaxValue - b then Long.MaxValue else a + b
 
 /** The peers' frame transactions waiting for claim verification, and those under it. Bounded by count, bytes and a
-  * per-debtor share; taken one debtor at a time, round robin, so that one peer's full reply does not stand ahead of
-  * every other peer's transactions. Not thread-safe: the pool actor owns it.
+  * per-debtor share, and one per sender (waiting or running): k transactions of one sender cannot buy k verifications
+  * for the one pool slot it may hold. Taken one debtor at a time, round robin, so that one peer's full reply does not
+  * stand ahead of every other peer's transactions. Not thread-safe: the pool actor owns it.
   */
 final class FrameEvaluationQueue(config: FrameEvaluationConfig):
   import FrameEvaluation.Job
 
   /** Why a job was not queued. */
   enum Refusal:
-    case Full, PeerShareFull
+    case Full, PeerShareFull, SenderQueued
 
   private val waiting = mutable.LinkedHashMap.empty[String, mutable.Queue[Job]]
   private val queuedHashes = mutable.HashSet.empty[ByteString]
   private val running = mutable.HashMap.empty[ByteString, Job]
   private val perDebtor = mutable.HashMap.empty[String, Int]
+  private val senders = mutable.HashSet.empty[Address]
   private var queuedBytes: Long = 0L
   private var queuedCount: Int = 0
 
   /** Whether `hash` is waiting or under verification. */
   def holds(hash: ByteString): Boolean = queuedHashes.contains(hash) || running.contains(hash)
 
+  /** Whether a transaction of `sender` is waiting or under verification. */
+  def holdsSender(sender: Address): Boolean = senders.contains(sender)
+
   def queued: Int = queuedCount
   def bytes: Long = queuedBytes
   def inFlight: Int = running.size
 
+  /** How many jobs of `debtor` are waiting or under verification. */
+  def heldFor(debtor: String): Int = perDebtor.getOrElse(debtor, 0)
+
   /** Queue `job`, or say why not. The caller has checked that its hash is not already held. */
   def offer(job: Job): Either[Refusal, Unit] =
-    if perDebtor.getOrElse(job.debtor, 0) >= config.maxQueuedPerPeer then Left(Refusal.PeerShareFull)
+    if senders.contains(job.sender) then Left(Refusal.SenderQueued)
+    else if heldFor(job.debtor) >= config.maxQueuedPerPeer then Left(Refusal.PeerShareFull)
     else if queuedCount >= config.maxQueued || queuedBytes + job.bytes > config.maxQueuedBytes then Left(Refusal.Full)
     else
       waiting.getOrElseUpdate(job.debtor, mutable.Queue.empty).enqueue(job)
       queuedHashes += job.hash
-      perDebtor.update(job.debtor, perDebtor.getOrElse(job.debtor, 0) + 1)
+      senders += job.sender
+      perDebtor.update(job.debtor, heldFor(job.debtor) + 1)
       queuedBytes += job.bytes
       queuedCount += 1
       Right(())
@@ -295,23 +352,43 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
   def start(job: Job): Unit = running.update(job.hash, job)
 
   /** `job`, just taken by [[next]], will not be verified. */
-  def discard(job: Job): Unit = release(job.debtor)
+  def discard(job: Job): Unit = release(job)
 
   /** `job`'s verification came back. */
   def finish(job: Job): Unit =
-    if running.remove(job.hash).isDefined then release(job.debtor)
+    if running.remove(job.hash).isDefined then release(job)
 
   /** Forget every waiting job; those under verification stay counted until they come back. Returns how many went. */
   def clearWaiting(): Int =
     val dropped = queuedCount
-    waiting.valuesIterator.flatMap(_.iterator).foreach(j => release(j.debtor))
+    waiting.valuesIterator.flatMap(_.iterator).foreach(release)
     waiting.clear()
     queuedHashes.clear()
     queuedBytes = 0L
     queuedCount = 0
     dropped
 
-  private def release(debtor: String): Unit =
-    perDebtor.get(debtor) match
-      case Some(n) if n > 1 => perDebtor.update(debtor, n - 1)
-      case _                => perDebtor.remove(debtor)
+  /** Forget the waiting jobs that `peer` (a connection, not a debtor) delivered: it has disconnected. Its jobs under
+    * verification finish and are decided as usual. Returns how many went.
+    */
+  def removePeer(peer: PeerId): Int =
+    var dropped = 0
+    waiting.toVector.foreach { case (debtor, jobs) =>
+      val (gone, kept) = jobs.partition(_.peer == peer)
+      gone.foreach { job =>
+        queuedHashes -= job.hash
+        queuedBytes -= job.bytes
+        queuedCount -= 1
+        release(job)
+      }
+      dropped += gone.size
+      if kept.isEmpty then waiting.remove(debtor)
+      else waiting.update(debtor, kept)
+    }
+    dropped
+
+  private def release(job: Job): Unit =
+    senders -= job.sender
+    perDebtor.get(job.debtor) match
+      case Some(n) if n > 1 => perDebtor.update(job.debtor, n - 1)
+      case _                => perDebtor.remove(job.debtor)
