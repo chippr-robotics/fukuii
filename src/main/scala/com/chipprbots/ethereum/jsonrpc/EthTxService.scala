@@ -86,8 +86,8 @@ class EthTxService(
     private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source
     val pendingSource: PendingSource = PendingSource.Unavailable,
-    // the code store, for EIP-7851's rule on the sender's code at admission (TxAdmission.ecdsaDisabledRejection, B-844).
-    // NodeBuilder passes the node's; a service built without it reads no code, so it refuses no ECDSA-disabled sender
+    // the code store, for the rule on the sender's code at admission (TxAdmission.senderCodeRejection, B-859).
+    // NodeBuilder passes the node's; a service built without it reads no code, so it refuses no sender for its code
     codeByHash: CodeHash => Option[ByteString] = _ => None
 )(implicit val blockchainConfig: BlockchainConfig)
     extends TransactionPicker

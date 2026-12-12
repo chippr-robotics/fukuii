@@ -385,9 +385,11 @@ noted.
   (`BlockPreparator.scala:463, 994`).
 - **T008 is still open.** `ProposerTxSelection.payable` (`ProposerTxSelection.scala:45-49`) does not count a frame
   tx's `blob_gas · blob_base_fee`, which comes out of `max_fee` (8141 § Fee budget).
-- **T021 is done.** `TxAdmission.ecdsaDisabledRejection` is checked in the order nonce, sender code, balance. Where
-  EIP-7851 is active, `PendingTransactionsManager.evictEcdsaDisabledSenders` runs at each `HeadReset`. See below for
-  what it leaves open.
+- **T021 is done.** The sender's code is checked in the order nonce, sender code, balance. Where EIP-7851 is active,
+  `PendingTransactionsManager.evictEcdsaDisabledSenders` runs at each `HeadReset`
+  (`TxAdmission.ecdsaDisabledRejection`). See below for what it leaves open. Since B-859 the admission check is the
+  whole of EIP-3607 on every chain (`TxAdmission.senderCodeRejection`: any sender code but an active EIP-7702
+  delegation is refused; forge's review, 2026-12-12); the eviction stays the EIP-7851 half, gated on Bogotá.
 
 ### Reference clients, `hegota-devnet-0` branches (tips of 2026-12-11)
 

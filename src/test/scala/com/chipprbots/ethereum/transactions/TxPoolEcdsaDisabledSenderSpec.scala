@@ -32,13 +32,19 @@ import com.chipprbots.ethereum.testing.Tags.UnitTest
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
 import com.chipprbots.ethereum.transactions.TxAdmission.Rejection
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.TxPoolConfig
 
-/** EIP-7851 "Validation" in the pool (spec 033 T021, B-844; EIP-7851 @ 3e077bf4): an ECDSA-authenticated transaction
-  * whose sender's code is an ECDSA-disabled delegation (`0xef0101 || delegate`) is refused at admission, local and
-  * peer, and a pending one is evicted once a new head gives its sender that code. Only where EIP-7851 is active (ETH
-  * from `bogota-timestamp`): on the shipped Sepolia (no Bogotá) and on Mordor the pool admits and keeps such a
-  * transaction exactly as before.
+/** The pool's rules on a sender's code.
+  *
+  * EIP-3607 at admission, on every chain (B-859): an ECDSA-authenticated transaction whose sender has code is refused,
+  * local and peer, unless the code is an EIP-7702 delegation (`0xef0100 || address`) where EIP-7702 is active at the
+  * pool's point for the head. A sender whose code the store does not hold is admitted.
+  *
+  * EIP-7851 "Validation" (spec 033 T021, B-844; EIP-7851 @ 3e077bf4): a sender whose code is an ECDSA-disabled
+  * delegation (`0xef0101 || delegate`) is refused by the same rule, and a pending transaction is evicted once a new
+  * head gives its sender that code. The eviction runs only where EIP-7851 is active (ETH from `bogota-timestamp`): on
+  * the shipped Sepolia (no Bogotá) and on Mordor the pool reads no state at a new head for it.
   */
 class TxPoolEcdsaDisabledSenderSpec
     extends ScalaTestWithActorTestKit
@@ -79,8 +85,12 @@ class TxPoolEcdsaDisabledSenderSpec
   private val delegate = Address(0xde1e)
   private val disabledCode: ByteString = SetCodeTransaction.addressToEcdsaDisabledDelegation(delegate)
   private val enabledCode: ByteString = SetCodeTransaction.addressToDelegation(delegate)
+  // PUSH1 0 PUSH1 0 RETURN: any code that is no delegation
+  private val contractCode: ByteString = ByteString(0x60, 0x00, 0x60, 0x00, 0xf3)
+  // code an account names by its hash and the store does not hold (a sync gap)
+  private val missingCode: ByteString = ByteString(0x60, 0x01, 0x60, 0x00, 0xf3)
   private val codes: Map[CodeHash, ByteString] =
-    Seq(disabledCode, enabledCode).map(c => CodeHash(crypto.kec256(c)) -> c).toMap
+    Seq(disabledCode, enabledCode, contractCode).map(c => CodeHash(crypto.kec256(c)) -> c).toMap
   private def codeByHash(hash: CodeHash): Option[ByteString] = codes.get(hash)
 
   private def account(code: Option[ByteString] = None, nonce: BigInt = 0): Account =
@@ -204,27 +214,109 @@ class TxPoolEcdsaDisabledSenderSpec
       .map(_.productPrefix) shouldBe Left("SenderNotEoa")
   }
 
-  "local admission where EIP-7851 is not active" should "admit the same sender: shipped Sepolia and Mordor" taggedAs UnitTest in {
+  "local admission where EIP-7851 is not active" should "refuse the same sender all the same: its code is no EIP-7702 delegation (shipped Sepolia and Mordor)" taggedAs UnitTest in {
     val k = newKey()
-    val accounts = Map(Address(k) -> account(Some(disabledCode)))
+    val sender = Address(k)
+    val accounts = Map(sender -> account(Some(disabledCode)))
     locally {
       given BlockchainConfig = sepolia
       TxAdmission
         .validateLocal(signed(dynamic(sepolia), k), None, amsterdamHead, accounts.get, codeByHash)
-        .map(_._1) shouldBe Right(Address(k))
+        .left
+        .map(_.message) shouldBe Left(s"sender not an eoa: address $sender")
     }
     locally {
       given BlockchainConfig = mordor
       TxAdmission
         .validateLocal(signed(legacy(), k), None, mordorHead, accounts.get, codeByHash)
-        .map(_._1) shouldBe Right(Address(k))
+        .left
+        .map(_.message) shouldBe Left(s"sender not an eoa: address $sender")
     }
   }
 
-  it should "not read the code store at all" taggedAs UnitTest in {
+  // --- EIP-3607 at admission, every chain (B-859) -----------------------------------------------------------------
+
+  /** Mordor with ETC Fork 1 (EIP-7702) at `block`, built in memory: no shipped config schedules it. */
+  private def mordorWithFork1(block: BigInt): BlockchainConfig =
+    mordor.copy(etcForkSchedule = mordor.etcForkSchedule.copy(fork1 = Some(ForkActivation.AtBlock(block))))
+
+  private def local(stx: SignedTransaction, head: BlockHeader, accounts: Map[Address, Account])(using
+      BlockchainConfig
+  ): Either[String, Address] =
+    TxAdmission.validateLocal(stx, None, head, accounts.get, codeByHash).map(_._1).left.map(_.message)
+
+  "local admission on any chain (EIP-3607)" should "refuse a sender with contract code on Mordor" taggedAs UnitTest in {
+    given BlockchainConfig = mordor
     val k = newKey()
-    val accounts = Map(Address(k) -> account(Some(disabledCode)))
-    val unread: CodeHash => Option[ByteString] = _ => fail("the code store was read on a chain without EIP-7851")
+    val sender = Address(k)
+    local(signed(legacy(), k), mordorHead, Map(sender -> account(Some(contractCode)))) shouldBe
+      Left(s"sender not an eoa: address $sender")
+  }
+
+  it should "refuse a sender whose code is 0xef0100 || address on Mordor without ETC Fork 1: no delegation exists there" taggedAs UnitTest in {
+    given BlockchainConfig = mordor
+    val k = newKey()
+    val sender = Address(k)
+    local(signed(legacy(), k), mordorHead, Map(sender -> account(Some(enabledCode)))) shouldBe
+      Left(s"sender not an eoa: address $sender")
+  }
+
+  it should "admit a delegated sender once ETC Fork 1 is active in the pending block, and not one block earlier" taggedAs UnitTest in {
+    val fork1At = mordorHead.number.value + 1
+    val k = newKey()
+    val sender = Address(k)
+    val accounts = Map(sender -> account(Some(enabledCode)))
+    locally {
+      // the head is the last block before the fork: the pending block is the fork's first
+      given BlockchainConfig = mordorWithFork1(fork1At)
+      local(signed(legacy(), k), mordorHead, accounts) shouldBe Right(sender)
+      // other code is refused after the fork as before it
+      local(signed(legacy(), k), mordorHead, Map(sender -> account(Some(contractCode)))) shouldBe
+        Left(s"sender not an eoa: address $sender")
+    }
+    locally {
+      // one block earlier: the pending block is still before the fork
+      given BlockchainConfig = mordorWithFork1(fork1At + 1)
+      local(signed(legacy(), k), mordorHead, accounts) shouldBe Left(s"sender not an eoa: address $sender")
+    }
+  }
+
+  it should "admit a delegated sender and refuse one with contract code on shipped Sepolia" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val (k1, k2) = (newKey(), newKey())
+    val accounts = Map(Address(k1) -> account(Some(enabledCode)), Address(k2) -> account(Some(contractCode)))
+    local(signed(dynamic(sepolia), k1), amsterdamHead, accounts) shouldBe Right(Address(k1))
+    local(signed(dynamic(sepolia), k2), amsterdamHead, accounts) shouldBe
+      Left(s"sender not an eoa: address ${Address(k2)}")
+  }
+
+  it should "admit a sender whose code the store does not hold, on ETC and ETH" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> account(Some(missingCode)))
+    locally {
+      given BlockchainConfig = mordor
+      local(signed(legacy(), k), mordorHead, accounts) shouldBe Right(Address(k))
+    }
+    locally {
+      given BlockchainConfig = sepolia
+      local(signed(dynamic(sepolia), k), amsterdamHead, accounts) shouldBe Right(Address(k))
+    }
+  }
+
+  it should "report a nonce too low first and the sender's code before the balance, on Mordor too" taggedAs UnitTest in {
+    given BlockchainConfig = mordor
+    val k = newKey()
+    val sender = Address(k)
+    local(signed(legacy(nonce = 1), k), mordorHead, Map(sender -> account(Some(contractCode), nonce = 5))) shouldBe
+      Left("nonce too low: next nonce 5, tx nonce 1")
+    val broke = Map(sender -> account(Some(contractCode), nonce = 5).copy(balance = UInt256.Zero))
+    local(signed(legacy(nonce = 5), k), mordorHead, broke) shouldBe Left(s"sender not an eoa: address $sender")
+  }
+
+  it should "not read the code store for a sender without code" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> account())
+    val unread: CodeHash => Option[ByteString] = _ => fail("the code store was read for a sender without code")
     locally {
       given BlockchainConfig = sepolia
       TxAdmission.validateLocal(signed(dynamic(sepolia), k), None, amsterdamHead, accounts.get, unread).isRight shouldBe
@@ -234,6 +326,21 @@ class TxPoolEcdsaDisabledSenderSpec
       given BlockchainConfig = mordor
       TxAdmission.validateLocal(signed(legacy(), k), None, mordorHead, accounts.get, unread).isRight shouldBe true
     }
+  }
+
+  it should "not cost the peer that sent such a transaction its connection" taggedAs UnitTest in {
+    TxAdmission.dropsPeer(Rejection.SenderNotEoa(Address(1))) shouldBe false
+  }
+
+  "a peer's tx on Mordor" should "be left out when its sender has contract code, and the rest of the batch pooled" taggedAs UnitTest in {
+    given BlockchainConfig = mordor
+    val (k, other) = (newKey(), newKey())
+    val (sender, otherSender) = (Address(k), Address(other))
+    val pool = new Pool(mordor, mordorHead, Map(sender -> account(Some(contractCode)), otherSender -> account()))
+    val refused = signed(legacy(), k)
+    val control = signed(legacy(), other)
+    pool.fromPeer(SignedTransactionWithSender(refused, sender), SignedTransactionWithSender(control, otherSender))
+    eventually(pool.pooled shouldBe Set(control))
   }
 
   // --- the pool: a peer's transaction, and eviction at a new head -------------------------------------------------

@@ -209,8 +209,8 @@ object TxAdmission:
     case NonceTooLow(next: BigInt, nonce: BigInt) extends Rejection(s"nonce too low: next nonce $next, tx nonce $nonce")
 
     /** core ErrSenderNoEOA, as go-ethereum's `ValidateTransactionWithState` wraps it (branch hegota-devnet-0,
-      * core/txpool/validation.go). Here only for EIP-7851's half of that rule: a sender whose code is an ECDSA-disabled
-      * delegation ([[ecdsaDisabledRejection]]).
+      * core/txpool/validation.go): a sender with code that is not an active EIP-7702 delegation
+      * ([[senderCodeRejection]]).
       */
     case SenderNotEoa(sender: Address) extends Rejection(s"sender not an eoa: address $sender")
 
@@ -387,13 +387,14 @@ object TxAdmission:
       case _                   => None
 
   /** The checks against the sender's account at the head, in go-ethereum's order (`ValidateTransactionWithState`): the
-    * nonce not below the account's, then the sender's code ([[ecdsaDisabledRejection]]), then the balance covering
+    * nonce not below the account's, then the sender's code ([[senderCodeRejection]]), then the balance covering
     * [[upfrontCost]]. A nonce above the account's is not refused: the transaction waits.
     *
     * @param at
-    *   the pool's point for the head ([[ForkPoint.admission]]), whose fork decides whether EIP-7851 applies
+    *   the pool's point for the head ([[ForkPoint.admission]]), whose fork decides whether an EIP-7702 delegation is
+    *   exempt
     * @param codeByHash
-    *   the code store; read only for a sender with code, on a chain where EIP-7851 is active
+    *   the code store; read only for a sender with code
     */
   def stateRejection(
       tx: Transaction,
@@ -407,26 +408,51 @@ object TxAdmission:
     val cost = upfrontCost(tx)
     if tx.nonce < next then Some(Rejection.NonceTooLow(next, tx.nonce))
     else
-      ecdsaDisabledRejection(tx, sender, account, at, codeByHash).orElse(
+      senderCodeRejection(tx, sender, account, at, codeByHash).orElse(
         Option.when(balance < cost)(Rejection.InsufficientFunds(balance, cost))
       )
 
-  /** EIP-7851 "Validation" (EIP-7851 @ 3e077bf4): "An ECDSA-authenticated transaction whose recovered sender has code
-    * that is exactly 23 bytes long and starts with `0xef0101` in the current state is invalid and must not be included
-    * in a block. Transaction pools must reject such transactions." Block validation refuses it already, as any sender
-    * code but an EIP-7702 delegation (`BlockPreparator.validateSenderIsEoa`); the pool used to read no sender code, so
-    * it admitted and gossiped such a transaction and held it forever.
+  /** EIP-3607 in the pool, on every chain (B-859): an ECDSA-authenticated transaction whose sender has code is refused,
+    * unless the code is an EIP-7702 delegation (`0xef0100 || address`) and EIP-7702 is active at `at`. It is the rule
+    * block validation applies from genesis (`BlockPreparator.validateSenderIsEoa`), so such a transaction can never be
+    * included; the pool used to read no sender code, so it admitted and gossiped one, and held a local one forever.
+    * go-ethereum (`ValidateTransactionWithState`, branch hegota-devnet-0) and Besu (`validateForSender`) refuse it in
+    * the pool the same way. core-geth's pool does not, and its block rule has no delegation exemption (B-850); neither
+    * is copied, or the pool would refuse what this node's blocks accept.
+    *
+    * With EIP-7851 active, an ECDSA-disabled delegation (`0xef0101 || delegate`) is refused by the same test, as the
+    * EIP asks: "Transaction pools must reject such transactions" (EIP-7851 @ 3e077bf4, "Validation").
     *
     * Every type but a frame transaction (EIP-8141) is ECDSA-authenticated; a frame transaction names its sender and is
-    * authorised by its frames (EIP-8141 "Transaction origination"). Only where EIP-7851 is active at `at`
-    * (`EvmConfig.eip7851Enabled`: ETH from `bogota-timestamp`); on every other chain or fork this reads nothing and
-    * refuses nothing. The code is read only for a sender whose account has code, so a plain EOA costs no read. A code
-    * hash the store does not hold reads as no indicator, as go-ethereum's `GetCode` returns empty code: the transaction
-    * is admitted, and block validation still refuses it.
+    * authorised by its frames (EIP-8141 "Transaction origination"). The code is read only for a sender whose account
+    * has code, so a plain EOA costs no read. A code hash the store does not hold admits, as go-ethereum's `GetCode`
+    * returns empty code: block validation still refuses the transaction.
     *
-    * The indicator is `SetCodeTransaction.isEcdsaDisabledDelegation`, the one definition consensus uses. go-ethereum's
-    * pool (hegota-devnet-0) refuses any sender code but an EIP-7702 delegation, on every fork; this is the EIP-7851
-    * half of that rule only (the rest of EIP-3607 in the pool would change ETC and mainnet, and is not taken here).
+    * On ETC and Mordor this refuses nothing an honest sender can make: before ETC Fork 1 a key-holding address gets
+    * code only by an address collision (the attack EIP-3607 is about), and from Fork 1 only as a delegation, which is
+    * exempt at any point where one can exist in the head's state (forge's review, 2026-12-12).
+    */
+  def senderCodeRejection(
+      tx: Transaction,
+      sender: Address,
+      account: Account,
+      at: ForkPoint,
+      codeByHash: CodeHash => Option[ByteString]
+  )(using cfg: BlockchainConfig): Option[Rejection] =
+    tx match
+      case _: FrameTransaction                            => None
+      case _ if account.codeHash == Account.EmptyCodeHash => None
+      case _ =>
+        codeByHash(account.codeHash)
+          .filterNot(code => SetCodeTransaction.isDelegation(code) && cfg.isEip7702Active(at.number, at.timestamp))
+          .map(_ => Rejection.SenderNotEoa(sender))
+
+  /** EIP-7851 "Validation" (EIP-7851 @ 3e077bf4), the half the pool's sweep at a new head applies
+    * (`PendingTransactionsManager.evictEcdsaDisabledSenders`): whether an ECDSA-authenticated transaction's sender now
+    * has an ECDSA-disabled delegation, code that is exactly 23 bytes and starts with `0xef0101`. Only where EIP-7851 is
+    * active at `at` (`EvmConfig.eip7851Enabled`: ETH from `bogota-timestamp`); on every other chain or fork this reads
+    * nothing and finds nothing, because there a pooled sender cannot come to have code that [[senderCodeRejection]]
+    * would refuse. The indicator is `SetCodeTransaction.isEcdsaDisabledDelegation`, the one definition consensus uses.
     */
   def ecdsaDisabledRejection(
       tx: Transaction,
@@ -453,7 +479,7 @@ object TxAdmission:
     *   the sender's account in the head's state, `None` if it has none. May throw `MissingNodeException` when the
     *   head's state is not available locally; the caller reports that.
     * @param codeByHash
-    *   the code store, for EIP-7851's rule on the sender's code ([[ecdsaDisabledRejection]])
+    *   the code store, for the rule on the sender's code ([[senderCodeRejection]])
     * @return
     *   the sender and its account at the head (the empty account if it has none), which the pool's own rules read
     */

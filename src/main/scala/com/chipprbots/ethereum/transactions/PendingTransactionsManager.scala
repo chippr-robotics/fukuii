@@ -208,8 +208,9 @@ object PendingTransactionsManager:
       chainConfig: BlockchainConfig = Config.blockchains.blockchainConfig,
       txGossipGate: TxGossipGate = TxGossipGate.alwaysOpen,
       metrics: TxPoolMetrics = TxPoolMetrics.Node,
-      // The code store, for EIP-7851's rule on a sender's code (TxAdmission.ecdsaDisabledRejection, B-844): read at a
-      // peer's admission and at each head reset, only for a sender with code on a chain where EIP-7851 is active.
+      // The code store, for the rules on a sender's code: read at a peer's admission for a sender with code, on every
+      // chain (TxAdmission.senderCodeRejection, B-859), and at each head reset where EIP-7851 is active
+      // (TxAdmission.ecdsaDisabledRejection, B-844).
       // NodeBuilder passes the node's; a pool built without it reads no code, as one built without state reads none.
       codeByHash: CodeHash => Option[ByteString] = _ => None,
       // The clock the pool reads, in epoch milliseconds: when a request was sent, and so when it times out; when a tx
@@ -820,7 +821,8 @@ object PendingTransactionsManager:
       * changed, and every pooled sender is read at the best block, as go-ethereum's reset reads every pending sender
       * (`legacypool.demoteUnexecutables`, `txpool.IsEOA`; branch hegota-devnet-0). One account read per pooled sender,
       * a code read only for one with code; and only where EIP-7851 is active at the best block, so on every other chain
-      * nothing is read. The rule is [[TxAdmission.ecdsaDisabledRejection]], the one admission applies.
+      * nothing is read. The rule is [[TxAdmission.ecdsaDisabledRejection]], the EIP-7851 part of what admission
+      * refuses ([[TxAdmission.senderCodeRejection]]).
       *
       * Such a sender's key can never sign again, so its transactions are dropped, not kept for a reorganisation, and
       * its nonce gate goes with them. A state that cannot be read evicts nothing: the next reset reads it again.
@@ -874,7 +876,7 @@ object PendingTransactionsManager:
             )
           catch
             case scala.util.control.NonFatal(e) =>
-              context.log.debug("ECDSA-disabled senders not read at the head: {}", e.getMessage)
+              context.log.warn("ECDSA-disabled senders not read at the head: {}", e.getMessage)
 
     /** EIP-8141 "Revalidation" for the frame transactions this pool takes in slice P3 (spec 033 T007): at a new head,
       * each pending frame transaction meets its type gate and the direct evaluation of its prefix
@@ -932,7 +934,8 @@ object PendingTransactionsManager:
             )
           catch
             case scala.util.control.NonFatal(e) =>
-              context.log.debug("Pending frame transactions not revalidated at the head: {}", e.getMessage)
+              // not silent (beacon's review of T007 P3): a state fault here leaves stale frame transactions pooled
+              context.log.warn("Pending frame transactions not revalidated at the head: {}", e.getMessage)
 
     def isTxKnown(signedTransaction: SignedTransaction, peerId: PeerId): Boolean =
       knownTransactions.isKnown(signedTransaction.hash.value, peerId)

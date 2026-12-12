@@ -82,10 +82,10 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     beacon
 - [x] T021 Pool, other transaction types: reject an ECDSA-authenticated transaction whose sender is ECDSA-disabled,
   and evict pending ones at a new head (EIP-7851 "Validation")
-  Open: the rest of EIP-3607 in the pool (contract-code senders, as go-ethereum's hegota-devnet-0 pool refuses them
-  on every fork) changes ETC and mainnet, and is the owner's and forge's call. The eviction at a new head reads every
-  pooled sender; narrowing it to the accounts whose code the block changed (by its access list, as reth does) is a
-  follow-up.
+  The rest of EIP-3607 in the pool (contract-code senders, as go-ethereum's hegota-devnet-0 pool refuses them on
+  every fork) is done on every chain (B-859; forge's review, 2026-12-12, after the owner asked for EIP-3607 on every
+  chain). Open: the eviction at a new head reads every pooled sender; narrowing it to the accounts whose code the
+  block changed (by its access list, as reth does) is a follow-up.
 - [ ] T008 Proposer: `ProposerTxSelection.payable` / `effectiveTip` count a frame transaction's blob fee; wired with
   T007 (from B-746, raised on 032 slice 8, #2235)
 - [ ] T009 devp2p: type-0x06 gossip and frame receipts over the devnet's eth version, with geth and Nethermind (herald)
