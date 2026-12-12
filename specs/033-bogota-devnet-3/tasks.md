@@ -108,7 +108,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   - [x] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
     bound on unpaid build attempts. Tests: reservation across admit, replace with a payer change, inclusion and reorg.
     Review: beacon
-    Built (2026-12-12; beacon's review in progress): `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy,
+    Built (2026-12-12; reviewed by beacon): `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy,
     only_verify, pay]` are simulated through the same `executePrefix` loop; `ValidationPrefixTracer` allows, in the
     deploy frame only, a zero-value CREATE/CREATE2 of `tx.sender` and SSTORE to the sender (a delegated factory, a
     sender with code and a deploy that installs no code are refused). Every payer's pending `max_fee` is reserved
