@@ -19,6 +19,7 @@ import com.chipprbots.ethereum.domain.Block.toBlock
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.EestBlockchainReplay
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.ledger.VMImpl
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
 import com.chipprbots.ethereum.transactions.TxAdmission
@@ -183,6 +184,7 @@ object EestBuilderReplay:
       case Right(Chain(env, config, _, service, commit)) =>
         given BlockchainConfig = config
         val blockchainReader = env.blockchainReader
+        val simulator = new FramePrefixSimulator(blockchainReader, env.storagesInstance.storages.evmCodeStorage)
         val JArray(blocks) = t \ "blocks": @unchecked
         val outcomes: Seq[Either[String, Unit]] = blocks.zipWithIndex.flatMap { case (b, i) =>
           if (b \ "expectException").toOption.isDefined then None
@@ -190,7 +192,7 @@ object EestBuilderReplay:
             Some(
               Try(hx(str(b \ "rlp")).toBlock).toEither.left
                 .map(e => s"block[$i]: the fixture's RLP does not decode: $e")
-                .flatMap(block => rebuildOne(service, blockchainReader, commit, i, block, throughPool))
+                .flatMap(block => rebuildOne(service, blockchainReader, simulator, commit, i, block, throughPool))
             )
         }
         val head = blockchainReader.getBestBlock.map(b => "0x" + Hex.toHexString(b.header.hash.value.toArray))
@@ -208,6 +210,7 @@ object EestBuilderReplay:
   private def rebuildOne(
       service: EngineApiService,
       blockchainReader: BlockchainReader,
+      simulator: FramePrefixSimulator,
       commit: BuiltBlock => Either[String, Unit],
       i: Int,
       fixture: Block,
@@ -225,7 +228,7 @@ object EestBuilderReplay:
             fixture.body.transactionList.zipWithIndex
               .foldLeft[Either[String, Vector[PendingTransaction]]](Right(Vector.empty)) { case (acc, (stx, j)) =>
                 acc.flatMap { pooled =>
-                  admit(blockchainReader, parent.header, stx, j).left
+                  admit(blockchainReader, simulator, parent.header, stx, j).left
                     .map(why => s"block[$i]: the pool refuses tx $j: $why")
                     .map(pooled :+ _)
                 }
@@ -249,18 +252,21 @@ object EestBuilderReplay:
         }
     }
 
-  /** The pool's local admission of `stx` at `parent` (TxAdmission.validateLocal, eth_sendRawTransaction's path), or the
-    * refusal's text. The tip floor is the operator's (txpool.pricelimit), not a rule of the fork; fixtures fill tips of
-    * 0.
+  /** The pool's local admission of `stx` at `parent` (TxAdmission.validateLocal, eth_sendRawTransaction's path, with
+    * the node's prefix simulator since spec 033 T007 P5), or the refusal's text. The tip floor is the operator's
+    * (txpool.pricelimit), not a rule of the fork; fixtures fill tips of 0.
     */
   private def admit(
       blockchainReader: BlockchainReader,
+      simulator: FramePrefixSimulator,
       parent: BlockHeader,
       stx: SignedTransaction,
       arrival: Long
   )(using config: BlockchainConfig): Either[String, PendingTransaction] =
     TxAdmission
-      .validateLocal(stx, None, parent, blockchainReader.accountAt(parent, _), _ => None)(using config.copy(minTip = 0))
+      .validateLocal(stx, None, parent, blockchainReader.accountAt(parent, _), _ => None, Some(simulator))(using
+        config.copy(minTip = 0)
+      )
       .left
       .map(_.message)
       .map((sender, _) => PendingTransaction(SignedTransactionWithSender(stx, sender), arrival))
@@ -331,7 +337,9 @@ object EestBuilderReplay:
                     blockchainReader.getBlockByHash(fixture.header.parentHash) match
                       case None => Wrong(s"parent ${fixture.header.parentHash} is not the genesis")
                       case Some(parent) =>
-                        admit(blockchainReader, parent.header, stx, 0L) match
+                        val simulator =
+                          new FramePrefixSimulator(blockchainReader, env.storagesInstance.storages.evmCodeStorage)
+                        admit(blockchainReader, simulator, parent.header, stx, 0L) match
                           case Left(why) => Refused(why)
                           case Right(pooled) =>
                             val selected = selectAt(service, parent.header, fixture, Seq(pooled))

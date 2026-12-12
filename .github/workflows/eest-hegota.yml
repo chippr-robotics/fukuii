@@ -8,7 +8,7 @@ name: EEST Hegota
 #      There is no expected-failures list: the spec fails on any divergence, and all 3,963 pass.
 #   2. EngineApiFramePoolBuildSpec puts every single-frame-transaction test of for_bogota/ through the pool's local
 #      admission and the payload builder. On a release it knows by `.meta/index.json`'s root hash it asserts the
-#      release's exact counts (9,527 tests: 113 admitted and built to the fixture's hash, 9,414 refused by policy).
+#      release's exact counts (9,527 tests: 146 admitted and built to the fixture's hash, 9,381 refused by policy).
 #      It runs without EEST_FILTER (a filter turns the counts off), so it is a separate sbt run from step 1. Without
 #      a corpus it cancels rather than fails, and has no minimum of its own, so the job checks its log: the line
 #      `corpus: <release>` (printed only when the known release's counts are asserted) must be there, and no test

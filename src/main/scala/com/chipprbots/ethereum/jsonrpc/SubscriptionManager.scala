@@ -18,7 +18,9 @@ import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
+import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
+import com.chipprbots.ethereum.utils.Config
 
 /** Manages WebSocket subscriptions for eth_subscribe / eth_unsubscribe.
   *
@@ -89,7 +91,8 @@ object SubscriptionManager:
   def apply(
       blockchainReader: BlockchainReader,
       pendingTxTopic: ActorRef[Topic.Command[NewPendingTransaction]],
-      blockTopic: ActorRef[Topic.Command[NewBlockImported]]
+      blockTopic: ActorRef[Topic.Command[NewBlockImported]],
+      blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig
   ): Behavior[Command] = Behaviors.setup { ctx =>
     DefaultFormats + JsonSerializers.RpcErrorJsonSerializer
     ctx.executionContext
@@ -257,17 +260,12 @@ object SubscriptionManager:
         push(sub.connectionId, subscriptionEnvelope(sub.subscriptionId, result))
       }
 
+    // go-ethereum emits its RPCTransaction here (the eth_getTransactionByHash shape), for every transaction type. The
+    // sender comes from the pool, which already holds it; the config only matters to recover a legacy sender.
     def pendingTxJson(stx: SignedTransactionWithSender): JValue =
-      val tx = stx.tx.tx
-      JObject(
-        "hash" -> JString("0x" + stx.tx.hash.toHex),
-        "nonce" -> JString("0x" + tx.nonce.toString(16)),
-        "from" -> JString(stx.senderAddress.toString),
-        "to" -> tx.receivingAddress.map(a => JString(a.toString): JValue).getOrElse(JNull),
-        "value" -> JString("0x" + tx.value.toString(16)),
-        "gas" -> JString("0x" + tx.gasLimit.value.toString(16)),
-        "gasPrice" -> JString("0x" + tx.gasPrice.value.toString(16)),
-        "input" -> JString("0x" + tx.payload.toHex)
+      given BlockchainConfig = blockchainConfig
+      EthTxJsonMethodsImplicits.transactionResponseJsonEncoder.encodeJson(
+        TransactionResponse(stx.tx).copy(from = Some(stx.senderAddress.bytes))
       )
 
     Behaviors

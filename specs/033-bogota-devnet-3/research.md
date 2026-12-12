@@ -472,7 +472,8 @@ only**. The differences:
   (`TxAdmission.peerFrameRejection`, "spec 033 T007 P4"). The pool neither announces, serves nor fetches type 0x06.
   Peer admission and gossip are P4.
 - **Senders with code** are refused ("P5"), as are proof frames to a contract verifier. Deploy and `pay` frames are
-  "P6", blob-carrying frame txs "P8". Each refusal names its slice.
+  "P6", blob-carrying frame txs "P8". Each refusal names its slice. (Superseded by P5 below: both are simulated
+  now, from local submission and a reorganisation.)
 - **Nonce** must equal the state nonce (go-ethereum's framepool), so there are no gaps.
 - **Reservation across types**, as go-ethereum's reserver: a sender with a pending frame tx cannot pool another type,
   and the reverse. A sender holding a pending authorization is refused as in-flight.
@@ -586,3 +587,52 @@ verifications a tx), one request in flight per peer and the 256-hash request cap
 
 Not verified: no live peer. hegota-devnet-0 publishes no genesis, fork id or bootnodes (T009 gap 1), so announce, fetch and
 serve are tested against the pool actor with a probe for the network, never against geth, Besu or Nethermind.
+
+### Prefix simulation as built (P5, 2026-12-12)
+
+Pins: EIP-8141 @ `2a8d5a46` ("Validation Trace Rules", "Banned Opcodes", "Acceptance Algorithm" 6-7, "Revalidation"),
+EIP-7851 @ `3e077bf4` ("Public Mempool"), go-ethereum `hegota-devnet-0` @ `94a7e8fa`
+(`core/txpool/framepool/simulate.go` `simulate`, `admission.go` `add`, `reset.go`), fixtures
+`tests-hegota-devnet@v0.1.0`.
+
+- **Reuse.** `FramePrefixSimulator.simulate` calls `FrameTxExecutor.executePrefix`, which runs `runFrames`, the loop
+  `execute` (import, building) runs, with `lastFrame = prefix.end` instead of the last frame, and settles nothing. The
+  only addition is a `ValidationPrefixTracer` on the `VM` instance (`ExecutionTracer.onStepStart` / `onCallExit`,
+  read-only). The header is the head's with the zero address as coinbase, as framepool's block context. `vm/` is
+  unchanged but for the new tracer file; `ledger/FrameTxExecutor.scala` changed only by moving settlement from the end
+  of the loop into `execute` (same values, same order) and adding `executePrefix`.
+- **Rules, each with framepool's counterpart.** Banned opcodes (`OnOpcode`): GASPRICE, BLOCKHASH, COINBASE, NUMBER,
+  PREVRANDAO, GASLIMIT, BASEFEE, BLOBBASEFEE, SLOTNUM, INVALID, SELFDESTRUCT, BALANCE, SELFBALANCE, and SETSELFDELEGATE
+  through `SelfDelegateOpCode.bannedInValidationPrefix`; TIMESTAMP only in the expiry frame at `EXPIRY_VERIFIER`
+  running the canonical code; GAS only before `*CALL` or in a proof frame; CREATE, CREATE2 and SSTORE refused (no
+  deploy frame until P6); SLOAD of the sender only (owner address, so DELEGATECALL counts as the sender); `CALL*` and
+  `EXTCODE*` targets (`checkTarget`): the sender, a precompile, or code that is not a `0xef0100`/`0xef0101` indicator;
+  a value-bearing CALL/CALLCODE; FRAMEPARAM `0x0a` (gas used) and a nested out-of-gas (`OnExit`), both stricter than
+  the EIP, as framepool. Then the loop's own verdict: a VERIFY or proof frame that fails makes the tx invalid
+  (`FramePrefixInvalid`), and the prefix must end with execution approved and `payer` = the classified payer. A
+  contract verifier's proof frame is decided by running it in the pure context, under the same tracer.
+- **Dependency set.** The sender (nonce, balance, code), the payer (balance, code), the code of each prefix frame's
+  target and its delegate, the code of every traced target, the emptiness of an EXTCODEHASH target without code, and
+  the sender's slots read, each with the value the head held, and the fork rules it ran under. At a new head a pooled
+  tx is re-simulated only if one of those values, or the rules (a fork boundary), differs at the new head (a
+  reorganisation included); a prefix that called ECRECOVER is
+  re-simulated at every head (EIP-8151: the result depends on the recovered address's code, an account the tracer
+  cannot name; framepool's `codeReads` wrapper; P7). This reads the state, not the block: B-863 would key it on the
+  head block's EIP-7928 access list as framepool's `headChanges` does, saving the account reads.
+- **Peers.** go-ethereum simulates a peer's prefix and charges the peer 40 ms of debt for each refusal after
+  execution (`txpool.ErrValidationExecuted`, `tx_fetcher.go:86-118`). fukuii has no debt yet (B-858), so a peer's
+  frame tx whose prefix runs code is refused before any execution (`FrameNotYet(…, "B-858")`, no peer drop, hash in
+  `RefusedHashes`). What a peer can make the pool do is therefore unchanged from P4. What runs EVM code: local
+  submission (the RPC caller's own cost, outside the pool actor), a reorganisation's reinjected txs (each was in a
+  block), and revalidation of pooled txs whose dependencies changed. A peer's tx pooled by direct evaluation turns
+  into a simulated one only if its sender gains code, which takes an authorization signed by the sender's key and
+  included on chain; so EVM work at a head is at most one prefix (≤ `MAX_VERIFY_GAS`, 100,000) per pooled frame tx
+  whose recorded inputs changed, one frame tx per sender, within the pool size.
+- **Corpus** (`EngineApiFramePoolBuildSpec`, v0.1.0): 9,527 single-frame tests, 146 admitted and built to the
+  fixture's hash (was 113), 9,381 refused by policy (was 9,414): prefix gas 9,289 (same), unrecognised prefix 80
+  (same), not supported yet 3 (was 45; the 3 are blob-carrying, P8), trace violation 9 (new: 8 VERIFY frames that
+  `CALL*` a claim-only protocol verifier, "empty nested target"; 1 call to a delegated owner, "delegated nested
+  target"). 439 rejected-block frame txs: all refused. 0 wrong.
+
+Not verified: no reference client publishes pool vectors, so the trace vectors are read off the EIP and framepool's
+code; no live devnet.

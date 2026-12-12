@@ -12,15 +12,19 @@ IDs and number new tasks after them.
 
 ## Phase 2: Fixtures and hive (US1; FR-010, FR-011)
 
-- [ ] T002 Fixtures gate: fetch the pinned blockchain fixtures in CI, with an expected-failures file; declare it in
-  `.github/gates.yml` (marshal) (from 032 T091). In progress 2026-12-12: `.github/workflows/eest-hegota.yml`, gate
+- [x] T002 Fixtures gate: fetch the pinned blockchain fixtures in CI, with an expected-failures file; declare it in
+  `.github/gates.yml` (marshal) (from 032 T091). Done 2026-12-12 (#2302): `.github/workflows/eest-hegota.yml`, gate
   `eest-hegota` (informational, `min_tests: 3963`). It runs EestFixtureCorpusSpec on `for_bogota/bogota/` and
   `for_amsterdamtobogotaattime15k/` (3,963), then EngineApiFramePoolBuildSpec on `for_bogota/` (9,527 at the release's
-  counts). Remaining: a first green run on GitHub. No expected-failures file: EestFixtureCorpusSpec has no such
+  counts). First green run on GitHub: Actions run 48945731598 (3,963 / 3,963). No expected-failures file: EestFixtureCorpusSpec has no such
   mechanism and all 3,963 pass, so the gate is "all pass"; one is added only if a release brings a failure to carry.
 - [ ] T003 Block-only validation of frame transactions against the fixtures (from 032 T085)
 - [ ] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
   derived receipt status against a reference client (from B-735, raised on 032 slice 8, #2235)
+  Receipt status compared 2026-12-12 (B-853): go-ethereum hegota-devnet-0 @ `94a7e8fa` derives 1 only if every frame
+  succeeded (`types.FrameTxStatus`, core/types/receipt.go); fukuii returns 1 for every included frame transaction
+  (owner's decision 2026-12-06, `domain/Receipt.scala`). They differ for a transaction with a failed or skipped frame.
+  RPC only, not consensus: the receipt payload carries no transaction-level status. Open: the owner's call.
 - [x] T005 Re-pin frame execution against the EELS commit v0.1.0 is filled from; split into T013–T017 (from B-744,
   raised on 032 slice 8, #2235)
 - [ ] T006 hive: run the EELS consume simulators for hegota against `hive/fukuii`, with any per-EIP parameters hive
@@ -85,6 +89,17 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
     `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
     Tests: one vector per rule. Review: watchword, beacon
+    Built (2026-12-12, uncommitted until watchword's and beacon's review): `ledger.FramePrefixSimulator` runs frames
+    `0 to prefix.end` through `FrameTxExecutor.executePrefix` (the frame loop import runs, `runFrames`, stopped after
+    the prefix) on a scratch world over the head (`scratchStateAt`), with a `vm.ValidationPrefixTracer` on the VM;
+    `FramePoolAdmission.simulationRejection` / `runsCode`; `Rejection.FrameTrace` and `FramePrefixInvalid`. Taken from
+    local submission and from a reorganisation; a PEER's code-running prefix is refused unsimulated
+    (`FrameNotYet(…, "B-858")`) until the per-peer validation debt exists. Dependency set recorded per pooled tx and
+    compared at each head (`FramePrefixSimulator.Dependencies.unchangedIn`), re-simulating only on a change (always
+    for an EIP-8151 ECRECOVER). Tests: `FramePrefixSimulatorSpec` (one vector per rule), `FramePoolSimulationSpec`
+    (local, peer, reorg, eviction at a head); corpus v0.1.0 146 built / 9,381 refused (was 113 / 9,414), 0 wrong.
+    Left: the reviews; peer admission with B-858; BAL-keyed revalidation (B-863); the 8151 signer set (P7); deploy and
+    pay frames (P6)
   - [ ] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
     bound on unpaid build attempts. Tests: reservation across admit, replace with a payer change, inclusion and reorg.
     Review: beacon

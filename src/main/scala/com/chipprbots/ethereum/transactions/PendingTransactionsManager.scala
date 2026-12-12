@@ -26,6 +26,7 @@ import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.Peer
@@ -221,6 +222,10 @@ object PendingTransactionsManager:
       // (TxAdmission.ecdsaDisabledRejection, B-844).
       // NodeBuilder passes the node's; a pool built without it reads no code, as one built without state reads none.
       codeByHash: CodeHash => Option[ByteString] = _ => None,
+      // The simulation of an EIP-8141 validation prefix that runs code (spec 033 T007 P5): for a frame transaction a
+      // reorganisation takes back, and at each head reset for the pooled ones. NodeBuilder passes the node's; a pool
+      // built without it takes no such transaction back and evicts a pooled one at the next head.
+      framePrefixSimulator: Option[FramePrefixSimulator] = None,
       // The clock the pool reads, in epoch milliseconds: when a request was sent, and so when it times out; when a tx
       // was pooled (`addTimestamp`), and so when a peer's tx ages out (B-712). A spec moves it by hand, so that a request
       // times out, or a tx ages out, when the spec says and not when a thread gets to it.
@@ -282,6 +287,14 @@ object PendingTransactionsManager:
       * when announced again, never announced or served (they are not pooled). See [[RefusedHashes]].
       */
     val refusedFrames = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
+
+    /** The dependency set of each pooled frame transaction whose prefix was simulated (EIP-8141 "Acceptance Algorithm"
+      * step 7), by hash: at a new head it is simulated again only if the head changed what the set records
+      * ([[revalidateFrameTxs]]). A pooled one without an entry (admitted by local submission, which simulates outside
+      * the pool) is simulated at the next head, and its set recorded then. Entries of transactions no longer pooled are
+      * dropped at each revalidation.
+      */
+    var frameDependencies: Map[ByteString, FramePrefixSimulator.Dependencies] = Map.empty
 
     /** Raw network-wrapped bytes for EIP-4844 blob txs (txHash → 0x03||rlp([payload,blobs,commitments,proofs])). Needed
       * to replay the sidecar in PooledTransactions responses (EIP-4844 requirement).
@@ -829,7 +842,9 @@ object PendingTransactionsManager:
                   val at = ForkPoint.admission(bestBlock.header)
                   val refused = tx match
                     case ft: FrameTransaction =>
-                      FramePoolAdmission.stateRejection(ft, account, bestBlock.header, accountAt)
+                      FramePoolAdmission
+                        .stateRejection(ft, account, bestBlock.header, accountAt)
+                        .orElse(frameSimulationRejection(stx, ft, account, bestBlock.header, fromPeer))
                     case _ => TxAdmission.stateRejection(tx, stx.senderAddress, account, at, codeByHash)
                   val tooFarAhead = tx.nonce >= account.nonce.toBigInt + 1024
                   // Counted, for the dashboard: the rule's own reason, or the gap rule's name. The result is the same
@@ -921,16 +936,64 @@ object PendingTransactionsManager:
             case scala.util.control.NonFatal(e) =>
               context.log.warn("ECDSA-disabled senders not read at the head: {}", e.getMessage)
 
-    /** EIP-8141 "Revalidation" for the frame transactions this pool takes in slice P3 (spec 033 T007): at a new head,
-      * each pending frame transaction meets its type gate and the direct evaluation of its prefix
-      * ([[FramePoolAdmission.stateRejection]]) again, and leaves the pool if it fails: its nonce spent or its balance
-      * below `max_fee`, code installed at its sender, the canonical code gone from `EXPIRY_VERIFIER`, or its deadline
-      * below the head's timestamp. Its claims depend on no state and are not verified again.
+    /** EIP-8141 "Acceptance Algorithm" step 6 for a frame transaction whose prefix runs code (spec 033 T007 P5,
+      * [[FramePoolAdmission.simulationRejection]]), at `head`, recording its dependency set. A peer's is refused
+      * unsimulated: the pool does not run EVM code for a peer's transaction until a peer is charged for the work it
+      * causes (go-ethereum's tx fetcher keeps a per-peer validation debt, `ErrValidationExecuted`; B-858). A
+      * transaction a reorganisation took back was in a block, and is simulated.
+      */
+    def frameSimulationRejection(
+        stx: SignedTransactionWithSender,
+        ft: FrameTransaction,
+        account: Account,
+        head: BlockHeader,
+        fromPeer: Boolean
+    ): Option[TxAdmission.Rejection] =
+      if !FramePoolAdmission.runsCode(ft, account) then None
+      else if fromPeer then
+        Some(TxAdmission.Rejection.FrameNotYet("a validation prefix that runs code, from a peer", "B-858"))
+      else
+        FramePoolAdmission.classify(ft) match
+          case Left(rejection) => Some(rejection)
+          case Right(prefix)   =>
+            // A simulation that throws (state the scratch world cannot read, a VM fault) refuses this transaction and
+            // no other: the pool holds a code-running prefix only when it has simulated it. It is not left to the
+            // caller's catch, which would stop the revalidation of every other pooled frame transaction, or admit this
+            // one unsimulated on the add path (beacon's review of T007 P5).
+            val simulated =
+              try FramePoolAdmission.simulationRejection(ft, prefix, account, head, framePrefixSimulator)
+              catch
+                case scala.util.control.NonFatal(e) =>
+                  context.log.warn(
+                    "Frame transaction {}: validation prefix not simulated at block {}: {}",
+                    stx.tx.hash.toHex,
+                    head.number.value,
+                    e.toString
+                  )
+                  Left(TxAdmission.Rejection.FramePrefixInvalid("the prefix could not be simulated at the head"))
+            simulated match
+              case Left(rejection) => Some(rejection)
+              case Right(deps) =>
+                deps.foreach(d => frameDependencies = frameDependencies.updated(stx.tx.hash.value, d))
+                None
+
+    /** EIP-8141 "Revalidation" (spec 033 T007 P3, P5): at a new head, each pending frame transaction meets its type
+      * gate and the checks of its prefix against the head's state ([[FramePoolAdmission.stateRejection]]) again, and
+      * leaves the pool if it fails: its nonce spent or its balance below `max_fee`, the canonical code gone from
+      * `EXPIRY_VERIFIER`, or its deadline below the head's timestamp. A prefix direct evaluation decides is evaluated
+      * again; its claims depend on no state and are not verified again.
       *
-      * The EIP asks only for the transactions whose tracked dependencies the block touched; every pooled frame
-      * transaction is read here, as [[evictEcdsaDisabledSenders]] reads every pooled sender: at most one per sender,
-      * two account reads each (the sender, and `EXPIRY_VERIFIER` when it has an expiry frame), and no execution. A
-      * state that cannot be read evicts nothing: the next reset reads it again.
+      * A prefix that runs code ([[FramePoolAdmission.runsCode]]) is simulated again only when the head changed what its
+      * dependency set recorded ([[frameDependencies]]: the tracked fields of each account it read, and the sender's
+      * slots), or when it has none recorded, or depends on state the set cannot name (an EIP-8151 ECRECOVER). The EIP
+      * asks to re-simulate the transactions whose tracked dependencies "were touched by the block"; comparing the
+      * values at the new head is that, read from the state rather than from the block, so a reorganisation is covered
+      * too. Reading every set costs account reads only: at most one pending frame transaction per sender, a few
+      * accounts and slots each, and no execution unless one changed. go-ethereum's framepool keys the same decision on
+      * the block's access list (`reset.go` `headChanges`); keying it on the head block's EIP-7928 access list is B-863.
+      *
+      * Every pooled frame transaction is read here, as [[evictEcdsaDisabledSenders]] reads every pooled sender. A state
+      * that cannot be read evicts nothing: the next reset reads it again.
       */
     def revalidateFrameTxs(): Unit =
       if blockchainReader != null && stateStorage != null then
@@ -950,12 +1013,23 @@ object PendingTransactionsManager:
                 val state = blockchainReader.stateAt(best.header)
                 def accountAt(address: Address): Option[Account] =
                   blockchainReader.accountIn(state, best.header, address)
+                frameDependencies = frameDependencies.filter((hash, _) => pool.containsKey(hash))
                 val invalid = frameTxs.flatMap { stx =>
                   val ft = stx.tx.tx.asInstanceOf[FrameTransaction]
                   val account = accountAt(ft.sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+                  // a dependency set that cannot be read again counts as changed: the prefix is simulated again
+                  def unchanged =
+                    frameDependencies.get(stx.tx.hash.value).exists { deps =>
+                      try framePrefixSimulator.exists(_.unchangedAt(deps, best.header))
+                      catch case scala.util.control.NonFatal(_) => false
+                    }
                   TxAdmission
                     .typeRejection(ft, best.header)
                     .orElse(FramePoolAdmission.stateRejection(ft, account, best.header, accountAt))
+                    .orElse(
+                      if !FramePoolAdmission.runsCode(ft, account) || unchanged then None
+                      else frameSimulationRejection(stx, ft, account, best.header, fromPeer = false)
+                    )
                     .map(stx -> _)
                 }
                 if invalid.nonEmpty then

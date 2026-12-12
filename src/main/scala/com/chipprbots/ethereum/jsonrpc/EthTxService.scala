@@ -29,6 +29,7 @@ import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.transactions.BlobSidecar
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
@@ -88,7 +89,10 @@ class EthTxService(
     val pendingSource: PendingSource = PendingSource.Unavailable,
     // the code store, for the rule on the sender's code at admission (TxAdmission.senderCodeRejection, B-859).
     // NodeBuilder passes the node's; a service built without it reads no code, so it refuses no sender for its code
-    codeByHash: CodeHash => Option[ByteString] = _ => None
+    codeByHash: CodeHash => Option[ByteString] = _ => None,
+    // the simulation of an EIP-8141 validation prefix that runs code (spec 033 T007 P5). NodeBuilder passes the node's;
+    // a service built without it refuses such a frame transaction
+    framePrefixSimulator: Option[FramePrefixSimulator] = None
 )(implicit val blockchainConfig: BlockchainConfig)
     extends TransactionPicker
     with ResolveBlock
@@ -342,7 +346,8 @@ class EthTxService(
           sidecar,
           head,
           address => blockchainReader.accountAt(head, address),
-          codeByHash
+          codeByHash,
+          framePrefixSimulator
         )
         try
           StateRead
