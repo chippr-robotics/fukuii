@@ -34,7 +34,7 @@ AGG = Path(__file__).resolve().parent / "aggregate-full.py"
 PLAN = {"suites": {
     "consensus": {"shards": [{"name": "consensus-legacy-01", "est_tests": 3},
                              {"name": "consensus-legacy-02", "est_tests": 3}]},
-    "consume-rlp": {"expected_tests": 1, "shards": [{"name": "consume-rlp-01", "est_tests": 1}]},
+    "consume-rlp": {"expected_tests": 3, "shards": [{"name": "consume-rlp-01", "est_tests": 3}]},
 }}
 
 W_INIT = {"id": "w-init", "gate": "hive-full", "suite": "consensus", "pattern": r"^InitCollision_d[0-3]g0v0_",
@@ -44,6 +44,17 @@ W_REVERT = {"id": "w-revert", "gate": "hive-full", "suite": "consensus",
             "reason": "r", "expires": "2099-01-01"}
 W_OTHER_GATE = {"id": "w-graphql", "gate": "hive-graphql", "pattern": "07_eth_gasPrice", "owner": "o", "issue": 1,
                 "reason": "r", "expires": "2099-01-01"}
+
+# A consume waiver as gates.yml declares it (B-857): a pytest id, escaped brackets, a lookahead, no `$`.
+CT = "tests/paris/eip7610_create_collision/test_initcollision.py::test_init_collision_create_opcode[fork_Cancun-"
+W_RLP = {"id": "w-rlp-opcode", "gate": "hive-full", "suite": "consume-rlp", "cases": 2, "owner": "o", "issue": 1,
+         "reason": "r", "expires": "2099-01-01",
+         "pattern": r"^tests/paris/eip7610_create_collision/test_initcollision\.py::test_init_collision_create_opcode"
+                    r"\[fork_[a-z]+-blockchain_test_from_state_test-opcode_create2?-non-empty-balance-(?!oog-)"
+                    r"[a-z]+-initcode\]"}
+RLP_WAIVED = [(CT + "blockchain_test_from_state_test-opcode_CREATE-non-empty-balance-correct-initcode]-fukuii", False),
+              (CT + "blockchain_test_from_state_test-opcode_CREATE2-non-empty-balance-revert-initcode]-fukuii", False)]
+RLP_OOG = (CT + "blockchain_test_from_state_test-opcode_CREATE-non-empty-balance-oog-initcode]-fukuii", True)
 
 PASSING = [("addNonConst_d0g0v0_Byzantium", True), ("RevertInCreateInInit_d0g0v0_Frontier", True)]
 WAIVED_FAILING = [("InitCollision_d0g0v0_Berlin", False), ("InitCollision_d1g0v0_Berlin", False),
@@ -69,8 +80,13 @@ def run(cases: list[tuple[str, bool]], waivers: list[dict], suites: str = "conse
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         rows = [(n, ok, detail.get(n, "")) for n, ok in cases]
-        shard(root / "art", "consensus-legacy-01", rows[: len(rows) // 2])
-        shard(root / "art", "consensus-legacy-02", rows[len(rows) // 2:])
+        if suites == "consume-rlp":
+            shard(root / "art", "consume-rlp-01", rows)
+            (root / "art" / "hive-logs-consume-rlp-01" / "workspace" / "logs" / "1-simulator-x.log").write_text(
+                f"pytest-regex selected {len(rows)} tests\n")
+        else:
+            shard(root / "art", "consensus-legacy-01", rows[: len(rows) // 2])
+            shard(root / "art", "consensus-legacy-02", rows[len(rows) // 2:])
         (root / "plan.json").write_text(json.dumps(PLAN))
         (root / "gates.yml").write_text(yaml.safe_dump({"waivers": waivers}))
         r = subprocess.run([sys.executable, str(AGG), str(root / "art"), "--plan", str(root / "plan.json"),
@@ -116,6 +132,16 @@ def main() -> int:
     case("a waiver naming a suite the plan lacks -> FAIL",
          run(PASSING + WAIVED_FAILING, [W_INIT, W_REVERT, dict(W_REVERT, id="w-x", suite="nope")]), 1,
          "names suite `nope`")
+    case("consume ids: waived failures with the client suffix -> PASS",
+         run(RLP_WAIVED + [RLP_OOG], [W_RLP], suites="consume-rlp"), 0, "2 failed as waived (1 waivers)")
+    case("consume ids: the oog neighbour failing is not waived -> FAIL",
+         run(RLP_WAIVED + [(RLP_OOG[0], False)], [W_RLP], suites="consume-rlp"), 1, "1 failed;")
+    case("consume ids: a waived test that passes -> FAIL",
+         run([RLP_WAIVED[0], (RLP_WAIVED[1][0], True), RLP_OOG], [W_RLP], suites="consume-rlp"), 1,
+         "PASSED: waiver `w-rlp-opcode` is stale")
+    eng = [(n.replace("blockchain_test_from", "blockchain_test_engine_from"), ok) for n, ok in RLP_WAIVED]
+    case("consume ids: the engine form is not the rlp waiver's (unwaived, and the waiver matched nothing) -> FAIL",
+         run(eng + [RLP_OOG], [W_RLP], suites="consume-rlp"), 1, "waiver `w-rlp-opcode` matched no test that ran")
 
     print(f"\n{sum(results)}/{len(results)} cases behaved as specified.")
     return 0 if all(results) else 1

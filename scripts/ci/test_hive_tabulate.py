@@ -33,6 +33,12 @@ VERDICT = HERE / "hive_gate_verdict.sh"
 # The waivers of gate hive-full, two of them, in the form .github/gates.yml declares them.
 WAIVERS = r"^InitCollision_d[0-3]g0v0_|^RevertInCreateInInit_d0g0v0_(?!Frontier$)(?!Homestead$)(?!EIP15[08]$)"
 
+# A consume waiver as gates.yml declares it: a pytest id with escaped brackets, a lookahead, no `$`
+# (hive appends `-<client>` to the id).
+CONSUME = (r"^tests/paris/eip7610_create_collision/test_initcollision\.py::test_init_collision_create_opcode"
+           r"\[fork_[a-z]+-blockchain_test_from_state_test-opcode_create2?-non-empty-balance-(?!oog-)[a-z]+-initcode\]")
+CT = "tests/paris/eip7610_create_collision/test_initcollision.py::test_init_collision_create_opcode[fork_Cancun-"
+
 
 def result_file(tmp: Path, cases: list[tuple[str, bool]]) -> Path:
     tc = {str(i + 1): {"name": n, "summaryResult": {"pass": ok}} for i, (n, ok) in enumerate(cases)}
@@ -126,6 +132,25 @@ def main() -> int:
              (OK, 0, 0))
         case("case-insensitive, as before", tabulate(result_file(tmp, [("initcollision_d1g0v0_London", False)]),
                                                      "", WAIVERS)["xfailed"], 1)
+
+        print("gate_exclude only, consume test ids (B-857)")
+        waived = [(CT + "blockchain_test_from_state_test-opcode_CREATE2-non-empty-balance-revert-initcode]-fukuii",
+                   False)]
+        code, c = gate(tmp, waived + [(CT + "blockchain_test_from_state_test-opcode_CREATE-non-empty-code-oog-"
+                                            "initcode]-fukuii", True)], exclude=WAIVERS + "|" + CONSUME)
+        case("waived consume failure, with the client suffix -> pass", (code, c["xfailed"], c["xpassed"]), (OK, 1, 0))
+        case("the oog neighbour stays gated -> fail",
+             gate(tmp, waived + [(CT + "blockchain_test_from_state_test-opcode_CREATE-non-empty-balance-oog-"
+                                       "initcode]-fukuii", False)], exclude=CONSUME)[0], FAIL)
+        case("the engine form of the id is not the rlp waiver's -> fail",
+             gate(tmp, [(CT + "blockchain_test_engine_from_state_test-opcode_CREATE-non-empty-balance-correct-"
+                              "initcode]-fukuii", False)], exclude=CONSUME)[0], FAIL)
+        case("unwaived failure with brackets and commas in its id -> fail",
+             gate(tmp, waived + [("tests/cancun/eip4844_blobs/test_blob_txs.py::test_insufficient_balance_blob_tx_"
+                                  "combinations[fork_Cancun-blobs_per_tx_(6,6,6,2)-blockchain_test--exact]-fukuii",
+                                  False)], exclude=CONSUME)[0], FAIL)
+        case("waived consume test that passes -> fail",
+             gate(tmp, [(waived[0][0], True)], exclude=CONSUME)[0], FAIL)
 
         print("grep fallback (no JSON result)")
         c = {"passed": 3, "failed": 2, "gate_failed": 0, "xfailed": 2, "xpassed": 0}
