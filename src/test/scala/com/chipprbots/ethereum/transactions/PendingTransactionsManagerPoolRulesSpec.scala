@@ -777,6 +777,62 @@ class PendingTransactionsManagerPoolRulesSpec
     pool.rejected shouldBe Map("NonceTooLow" -> 1L)
   }
 
+  private def announceTo(pool: Pool, peer: String, tx: SignedTransaction): Unit =
+    pool.ref ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(
+        ETHPackets.NewPooledTransactionHashes(Seq(2.toByte), Seq(BigInt(150)), Seq(tx.hash.value)),
+        PeerId(peer)
+      )
+    )
+
+  /** The hashes of the next GetPooledTransactions the pool sends within a second, if one. */
+  private def requested(pool: Pool): Option[Seq[ByteString]] =
+    @scala.annotation.tailrec
+    def next(): Option[Seq[ByteString]] =
+      scala.util.Try(pool.network.receiveMessage(1.second)).toOption match
+        case None => None
+        case Some(NetworkPeerManagerActor.SendMessageCmd(enc, _)) =>
+          enc.underlyingMsg match
+            case ETHPackets.GetPooledTransactions(_, hashes) => Some(hashes)
+            case _                                           => next()
+        case Some(_) => next()
+    next()
+
+  it should "not fetch again a hash it refused for a reason that stays true, whoever announces it (B-884)" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded(nonce = 1)))
+    pool.connectPeer("a")
+    pool.connectPeer("b")
+    pool.connectPeer("c")
+    val stale = signed(dynamic(sepolia, nonce = 0), k)
+    pool.fromPeer("a", stale)
+    eventually(pool.rejected shouldBe Map("NonceTooLow" -> 1L))
+    // b announces something unknown: asked for; then the refused one: not
+    val other = signed(dynamic(sepolia, nonce = 1), newKey())
+    announceTo(pool, "b", other)
+    requested(pool) shouldBe Some(Seq(other.hash.value))
+    // another peer (b has the request for `other` in flight): the refused hash is not asked for
+    announceTo(pool, "c", stale)
+    pool.network.expectNoMessage(300.millis)
+  }
+
+  it should "fetch again a hash it refused for want of state, which is the node's own reason" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val pool = new Pool(sepolia, pragueHead) // no state: a replacement of a pooled tx cannot be checked
+    pool.connectPeer("a")
+    pool.connectPeer("b")
+    val k = newKey()
+    val first = signed(dynamic(sepolia, nonce = 0, maxFee = 2 * Gwei, tip = Gwei), k)
+    val replacement = signed(dynamic(sepolia, nonce = 0, maxFee = 40 * Gwei, tip = 20 * Gwei), k)
+    pool.fromPeer("a", first)
+    pool.pooled shouldBe Seq(first)
+    pool.fromPeer("a", replacement)
+    eventually(pool.rejected shouldBe Map("ReplacementWithoutState" -> 1L))
+    announceTo(pool, "b", replacement)
+    requested(pool) shouldBe Some(Seq(replacement.hash.value))
+  }
+
   it should "be refused while the head's state cannot be read" taggedAs UnitTest in {
     given BlockchainConfig = sepolia
     val k = newKey()
@@ -786,6 +842,19 @@ class PendingTransactionsManagerPoolRulesSpec
     pool.fromPeer("b", signed(dynamic(sepolia, maxFee = 40 * Gwei, tip = 20 * Gwei), k))
     pool.pooled shouldBe Seq(original)
     pool.rejected shouldBe Map("ReplacementWithoutState" -> 1L)
+  }
+
+  it should "count nothing against the peer for a replacement it cannot judge without state (B-873)" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead) // no state: the pool reads none
+    pool.connectPeer("b")
+    val original = signed(dynamic(sepolia, maxFee = 20 * Gwei, tip = 10 * Gwei), k)
+    pool.submit(original, funded()) shouldBe Right(())
+    pool.fromPeer("b", signed(dynamic(sepolia, maxFee = 40 * Gwei, tip = 20 * Gwei), k))
+    pool.pooled shouldBe Seq(original) // judged: the pool answered
+    pool.rejected shouldBe Map("ReplacementWithoutState" -> 1L)
+    pool.metrics.snapshot.floodCounted shouldBe 0L
   }
 
   it should "meet the overdraft rule on ETH: the bump's extra cost on top of the pending txs" taggedAs UnitTest in {

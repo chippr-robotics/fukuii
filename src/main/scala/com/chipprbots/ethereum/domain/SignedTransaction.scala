@@ -801,7 +801,10 @@ object SignedTransactionWithSender:
   )(implicit blockchainConfig: BlockchainConfig): Seq[SignedTransactionWithSender] =
     recoverAll(statelessValid(stxs, rules))
 
-  private def recoverAll(
+  /** The senders of `stxs`, recovered on the caller's thread below 16 and across the cores from there. No filter: the
+    * caller has run it.
+    */
+  private[ethereum] def recoverAll(
       stxs: Seq[SignedTransaction]
   )(implicit blockchainConfig: BlockchainConfig): Seq[SignedTransactionWithSender] =
     if stxs.size < 16 then
@@ -935,7 +938,7 @@ object SignedTransactionWithSender:
         )
     (intrinsicGas, floor)
 
-  private def recoverSenders(
+  private[ethereum] def recoverSenders(
       stxs: Seq[SignedTransaction]
   )(implicit blockchainConfig: BlockchainConfig): Seq[SignedTransactionWithSender] =
     stxs.flatMap { stx =>

@@ -289,6 +289,12 @@ trait TxPoolConfig:
   val frameSigners: com.chipprbots.ethereum.transactions.FrameSignerConfig =
     com.chipprbots.ethereum.transactions.FrameSignerConfig.Default
 
+  /** What the pool does about a peer that sends it transactions it refuses (`flood-control`, B-873):
+    * [[com.chipprbots.ethereum.transactions.TxFloodConfig]]. Applies to every transaction type, on every chain.
+    */
+  val floodControl: com.chipprbots.ethereum.transactions.TxFloodConfig =
+    com.chipprbots.ethereum.transactions.TxFloodConfig.Default
+
 object TxPoolConfig:
 
   /** go-ethereum legacypool DefaultConfig.PriceBump. */
@@ -324,6 +330,8 @@ object TxPoolConfig:
         com.chipprbots.ethereum.transactions.FrameEvaluationConfig(txPoolConfig)
       override val frameSigners: com.chipprbots.ethereum.transactions.FrameSignerConfig =
         com.chipprbots.ethereum.transactions.FrameSignerConfig(txPoolConfig)
+      override val floodControl: com.chipprbots.ethereum.transactions.TxFloodConfig =
+        com.chipprbots.ethereum.transactions.TxFloodConfig(txPoolConfig)
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes

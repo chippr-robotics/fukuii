@@ -386,6 +386,9 @@ class FramePoolPeerDebtSpec
     eventually(pool.withheld shouldBe 233L)
     evaluator.count.get shouldBe 23
     pool.rejected shouldBe Map("FrameClaim" -> 23L)
+    // B-873: a withheld delivery counts like a refusal toward the flood thresholds (Nethermind's
+    // FramePeerValidationBudgetSpent): 23 refused by verdict, 233 withheld
+    pool.metrics.snapshot.floodCounted shouldBe 256L
     pool.pooled shouldBe empty
     pool.peerManager.expectNoMessage(100.millis) // never disconnected
     // while withheld, its type-6 announcements are not fetched
@@ -419,6 +422,8 @@ class FramePoolPeerDebtSpec
     pool.broadcast("10.0.0.1:40404", claimFlood(1)) // withheld before anything else is looked at
     eventually(pool.withheld shouldBe 1L)
     evaluator.count.get shouldBe 1
+    // B-873: the delivery withheld at arrival counts as a refusal, next to the one refusal by verdict
+    pool.metrics.snapshot.floodCounted shouldBe 2L
     // another node is not
     pool.connectPeer("10.0.0.2:30303", Some(ByteString(8)))
     pool.broadcast("10.0.0.2:30303", selfRelay(keys(1)))
@@ -806,6 +811,10 @@ class FramePoolPeerDebtSpec
     val (to, _, asked) = pool.nextRequest()
     (to, asked) shouldBe (PeerId("b"), Seq(txs(3).hash.value))
     pool.queueFull shouldBe 2L
+    // B-873: a full queue is the node's own limit: it counts toward the throttle only, never the disconnect
+    pool.metrics.snapshot.floodDeferred shouldBe 2L
+    pool.metrics.snapshot.floodDisconnected shouldBe empty
+    pool.metrics.snapshot.floodCounted shouldBe 0L
     pool.withheld shouldBe 0L
     pool.rejected shouldBe empty
     eventually(gated.size shouldBe 1)
