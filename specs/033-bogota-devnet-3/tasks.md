@@ -18,7 +18,9 @@ IDs and number new tasks after them.
   `for_amsterdamtobogotaattime15k/` (3,963), then EngineApiFramePoolBuildSpec on `for_bogota/` (9,527 at the release's
   counts). First green run on GitHub: Actions run 48945731598 (3,963 / 3,963). No expected-failures file: EestFixtureCorpusSpec has no such
   mechanism and all 3,963 pass, so the gate is "all pass"; one is added only if a release brings a failure to carry.
-- [ ] T003 Block-only validation of frame transactions against the fixtures (from 032 T085)
+- [x] T003 Block-only validation of frame transactions against the fixtures (from 032 T085). Done 2026-12-12:
+  `bogota/eip8141_frame_transactions` 1,856 / 1,856 in the block replay (`research.md`), and in CI through the
+  `EEST Hegota` gate (T002). Rejected-block fixtures are counted there too: the block is refused, as the fixture expects.
 - [ ] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
   derived receipt status against a reference client (from B-735, raised on 032 slice 8, #2235)
   Receipt status compared 2026-12-12 (B-853): go-ethereum hegota-devnet-0 @ `94a7e8fa` derives 1 only if every frame
