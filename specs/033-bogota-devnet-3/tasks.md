@@ -23,12 +23,15 @@ IDs and number new tasks after them.
   `bogota/eip8141_frame_transactions` 1,856 / 1,856 in the block replay (`research.md`), and in CI through the
   `EEST Hegota` gate (T002). Rejected-block fixtures are counted there too: the block is refused, as the fixture
   expects.
-- [ ] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
+- [x] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
   derived receipt status against a reference client (from B-735, raised on 032 slice 8, #2235)
   Receipt status compared 2026-12-12 (B-853): go-ethereum hegota-devnet-0 @ `94a7e8fa` derives 1 only if every frame
   succeeded (`types.FrameTxStatus`, core/types/receipt.go); fukuii returns 1 for every included frame transaction
   (owner's decision 2026-12-06, `domain/Receipt.scala`). They differ for a transaction with a failed or skipped frame.
-  RPC only, not consensus: the receipt payload carries no transaction-level status. Open: the owner's call.
+  RPC only, not consensus: the receipt payload carries no transaction-level status.
+  Done (2026-12-12, B-877): fukuii derives the same status as the reference, 1 only if every frame succeeded, on
+  `eth_getTransactionReceipt`, `eth_getBlockReceipts`, GraphQL and the console (execution-apis PR-907 @ `8e187368`
+  says the same). The counts per EIP are in research.md, "Fixture runs": 3,963 / 3,963 on the Bogotá directories.
 - [x] T005 Re-pin frame execution against the EELS commit v0.1.0 is filled from; split into T013–T017 (from B-744,
   raised on 032 slice 8, #2235)
 - [ ] T006 hive: run the EELS consume simulators for hegota against `hive/fukuii`, with any per-EIP parameters hive
@@ -160,7 +163,8 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     lowest unit, a full signature-hash share refuses (`Rejection.FrameSignerCap`, no peer drop). Applied in
     `framePoolAdmits` (local submission, which now hands its dependency set to the pool, and reorganisation) and
     rebuilt at each head (`signerOverflow`); `frameSignerUses` released by the removal listener. Numbers in
-    `txPool.frame-signers` (16 and 4), FUKUII POLICY pending the owner. Tests: `FramePrefixSimulatorSpec` (classes,
+    `txPool.frame-signers` (16 and 4), FUKUII POLICY, accepted by the owner (2026-12-12).
+    Tests: `FramePrefixSimulatorSpec` (classes,
     each call opcode, a relay contract, a rejected signer, a failed recovery, the class either way, a pay frame,
     `tx.sender` excluded), `FramePoolSignerSpec` (the cap; release when mined, evicted, replaced, expired; a
     reorganisation; the two shares; displacement; per paymaster; the simulation count pinned at heads; Sepolia

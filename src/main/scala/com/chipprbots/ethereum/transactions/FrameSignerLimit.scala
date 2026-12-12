@@ -31,7 +31,7 @@ import com.chipprbots.ethereum.transactions.TxAdmission.Rejection
   *
   * The numbers are not in the EIP, and go-ethereum's framepool at hegota-devnet-0 @ 94a7e8fa has no such limit (it
   * tracks the recovered address as a plain code dependency, `simulate.go` `codeReads`, and no per-signer count). They
-  * are [[FrameSignerConfig]]'s: FUKUII POLICY pending the owner.
+  * are [[FrameSignerConfig]]'s: FUKUII POLICY, accepted by the owner (2026-12-12).
   */
 object FrameSignerLimit:
 
@@ -165,8 +165,8 @@ object FrameSignerLimit:
 
 /** The pool's numbers for [[FrameSignerLimit]]: `txPool.frame-signers` in the configuration. EIP-8151 @ 78597b80
   * "Pending Transaction Limit" makes the split a MUST and gives no numbers, and go-ethereum's framepool at
-  * hegota-devnet-0 @ 94a7e8fa has none, so both are FUKUII POLICY pending the owner (spec 033 T007 P7; research.md,
-  * "The EIP-8151 signer limit as built").
+  * hegota-devnet-0 @ 94a7e8fa has none, so both are FUKUII POLICY, accepted by the owner (2026-12-12) (spec 033 T007
+  * P7; research.md, "The EIP-8151 signer limit as built").
   *
   * @param sigHashShare
   *   the most pending transactions (in a `pay` tally: paymasters) whose prefix recovers one address over its own

@@ -162,7 +162,7 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(json, "type") shouldBe Some(JString("0x6"))
     field(json, "payer") shouldBe Some(JString("0x" + "00" * 19 + "ee"))
     field(json, "from") shouldBe Some(JString("0x" + "00" * 19 + "aa"))
-    field(json, "status") shouldBe Some(JString("0x1"))
+    field(json, "status") shouldBe Some(JString("0x0")) // a failed and a skipped frame (B-877)
     field(json, "blobGasUsed") shouldBe None
     field(json, "blobGasPrice") shouldBe None
 
