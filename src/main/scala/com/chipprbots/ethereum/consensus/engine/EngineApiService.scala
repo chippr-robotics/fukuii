@@ -2475,8 +2475,9 @@ class EngineApiService(
       // Finalize extraFields with execution-derived values.
       val finalExtraFields = initialExtraFields match
         case HefPostAmsterdam(_, _, _, _, _, _, _, slot) =>
-          // EIP-7685: the requests include EIP-8282's builder deposits (0x03) and exits (0x04), which the shared
-          // executeBlock collects from the Amsterdam system calls (BlockExecution.systemCallTargets).
+          // EIP-7685: the requests include EIP-8282's builder deposits (0x03) and exits (0x04) and, from Bogotá,
+          // EIP-8483's validator (0x05) and builder (0x06) PQ registrations, which the shared executeBlock collects
+          // from the system calls (BlockExecution.systemCallTargets).
           // EIP-7928: keccak256(rlp(list)) of the list execution built (go-ethereum AssembleBlock:
           // `header.BlockAccessListHash = bal.Hash()`), the same bytes engine_getPayloadV6 serves. Only the last-resort
           // seal, which executes nothing, has no list; its payload is then one getPayloadV6 refuses to serve.

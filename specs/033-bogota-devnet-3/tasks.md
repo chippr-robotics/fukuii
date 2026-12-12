@@ -40,7 +40,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   account refused; the write in the block access list
 - [ ] T019 EIP-8151: the `ecRecover` code check, its gas, warming and block-access-list read, and transient-storage
   vouching; on at Bogotá
-- [ ] T020 EIP-8483, execution layer: the two checked system calls after the EIP-8282 queues, request types `0x05`
+- [x] T020 EIP-8483, execution layer: the two checked system calls after the EIP-8282 queues, request types `0x05`
   and `0x06`, the addresses as chain configuration, the Engine API and `eth_config`
 
 ## Phase 4: Pool and wire (US2; FR-001, FR-002, FR-013)

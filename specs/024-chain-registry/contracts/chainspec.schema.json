@@ -115,6 +115,10 @@
         "pattern": "^enode://[0-9a-fA-F]{128}@.+:[0-9]{1,5}(\\?.*)?$"
       }
     },
+    "builder-pq-registration-request-predeploy-address": {
+      "description": "EIP-8483 builder PQ registration request predeploy (Bogota). Provisional; defaults to the execution-specs devnet value. ETH family only.",
+      "$ref": "#/$defs/address"
+    },
     "bpo1-timestamp": {
       "$ref": "#/$defs/unixTimestamp"
     },
@@ -466,6 +470,10 @@
     "treasury-address": {
       "description": "Olympia treasury (ECIP-1112). Address without or with 0x prefix; built-ins reference ${fukuii.olympia.treasury-address}.",
       "$ref": "#/$defs/address"
+    },
+    "validator-pq-registration-request-predeploy-address": {
+      "description": "EIP-8483 validator PQ registration request predeploy (Bogota). Provisional; defaults to the execution-specs devnet value. ETH family only.",
+      "$ref": "#/$defs/address"
     }
   },
   "allOf": [
@@ -556,6 +564,16 @@
             {
               "required": [
                 "deposit-contract-address"
+              ]
+            },
+            {
+              "required": [
+                "validator-pq-registration-request-predeploy-address"
+              ]
+            },
+            {
+              "required": [
+                "builder-pq-registration-request-predeploy-address"
               ]
             },
             {
