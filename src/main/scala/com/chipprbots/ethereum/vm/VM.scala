@@ -124,8 +124,18 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           else if context.evmConfig.eip8141Enabled &&
             context.recipientAddr.exists(com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers.contains)
           then
+            // A halted frame, so its state gas is restored to its baseline as every halted frame's is (execution-specs
+            // `process_call`: `restore_state_gas`, then `forfeit_remaining_gas`). That only moves anything for a
+            // transaction sent to the verifier with value: its EIP-2780 pre-execution NEW_ACCOUNT charge is undone with
+            // the transfer, drawn from the reservoir it is refilled, drawn from gas_left it is forfeited with the rest
+            // (B-851). A sub-call's context carries no spill and its baseline is its reservoir, so there it is a no-op.
             invalidCallResult(context, Set.empty, Set.empty)
-              .copy(error = Some(FrameHalt("message call to a claim-only protocol verifier")), gasRemaining = 0)
+              .copy(
+                error = Some(FrameHalt("message call to a claim-only protocol verifier")),
+                gasRemaining = 0,
+                stateGasFromGasLeft = context.stateGasFromGasLeft
+              )
+              .withStateGasRestoredToBaseline
           else
             val recipientAddr = context.recipientAddr.getOrElse(
               throw new IllegalArgumentException("Recipient address must be defined for message call")

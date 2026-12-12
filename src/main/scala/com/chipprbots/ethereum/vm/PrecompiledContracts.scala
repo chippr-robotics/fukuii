@@ -158,8 +158,9 @@ object PrecompiledContracts:
     * had made so far — TSTORE(k, 42); CALL 0x04; TLOAD(k) gave 0 where execution-specs gives 42 (#1439). The access
     * sets, logs and deletions stay empty: the caller MERGES those, so empty is exact. The one exception is EIP-8151's
     * ECRECOVER (Bogotá), which warms the address it recovers: it hands back the accessed set it started with plus that
-    * address. A CALL-family caller merges it into a set that already holds the rest; a frame transaction's frame that
-    * targets 0x01 carries it into the next frame, so it must be the whole set.
+    * address. A CALL-family caller merges it into a set that already holds the rest, and so does the EIP-8141 frame
+    * loop for a frame that targets a precompile (`FrameTxExecutor.completed`, B-854): a top-level precompile frame's
+    * empty sets do not cool, or drop the deletions of, anything earlier in the transaction.
     */
   private def frameResult[W <: WorldStateProxy[W, S], S <: Storage[S]](
       context: ProgramContext[W, S],

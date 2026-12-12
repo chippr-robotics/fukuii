@@ -337,14 +337,20 @@ private[ledger] object FrameTxExecutor:
           val receipts = journal.crossFrameRefills.foldLeft(s.receipts) { case (rs, (o, amount)) =>
             rs.updated(o, rs(o).copy(stateGasUsed = rs(o).stateGasUsed - amount))
           }
+          // A successful frame EXTENDS the transaction-scoped sets, it does not replace them (execution-specs
+          // `execute_frame`: `journal.warm_addresses.update(...)`, `journal.warm_storage_keys.update(...)`;
+          // `incorporate_frame_outcome`: `accounts_to_delete |= ...`; `created_accounts` lives in the transaction
+          // state). A frame that runs code hands back its incoming sets plus what it added, but a frame whose target is
+          // a precompile hands back only what the precompile added (the VM's contract: a caller MERGES a child's sets,
+          // `CallOp`), so replacing would cool every earlier access and drop pending deletions (B-854).
           val next = Journaled(
             r.world,
-            r.accessedAddresses,
-            r.accessedStorageKeys,
+            s.warm ++ r.accessedAddresses,
+            s.warmStorage ++ r.accessedStorageKeys,
             journal.copy(crossFrameRefills = Map.empty),
             s.refund + r.gasRefund,
-            r.addressesToDelete,
-            r.createdAddresses,
+            s.toDelete ++ r.addressesToDelete,
+            s.created ++ r.createdAddresses,
             receipts
           )
           val receipt =

@@ -273,3 +273,68 @@ What is left:
 | --- | --- | --- | --- |
 | 10 | eip8141 | `transaction_to_verifier`, non-zero value | B-851 |
 | 2 | eip8141 | `seeded_address_is_warm[seeded_precompile-access_target-*]` (see the T019 note above) | B-854 |
+
+### 2026-12-12: after B-854 (frame journal) and B-851 (a transaction to a verifier)
+
+`local/work` at `62909b20` (T013–T020) plus B-854 and B-851 in the working tree. Same filter: **3,963 passed, 0
+failed**, against 3,951 on the same tree before. No test that passed before fails. `for_amsterdam/` stays at
+27,276 / 27,276.
+
+| Directory | Before | After |
+| --- | --- | --- |
+| `bogota/eip8141_frame_transactions` | 1,844 / 1,856 | 1,856 / 1,856 |
+| `bogota/eip7851_code_controlled_delegation` (with its 2 transition tests) | 1,063 / 1,063 | 1,063 / 1,063 |
+| `bogota/eip8151_account_code_restricted_ecrecover` | 850 / 850 | 850 / 850 |
+| `bogota/eip8483_pq_material_registration` | 138 / 138 | 138 / 138 |
+| `berlin/eip2929_gas_cost_increases`, `prague/eip7623_increase_calldata_cost` (transition) | 56 / 56 | 56 / 56 |
+
+- **B-854.** `FrameTxExecutor.completed` replaced the transaction's warm addresses, warm slots, deletions and created
+  set with a successful frame's. A frame that runs code hands them back whole, but a precompile hands back only what it
+  added (the VM's contract is that a caller merges, as `CallOp` does), so a frame targeting a precompile cooled every
+  earlier access and dropped earlier deletions and created addresses. EELS `execute_frame` extends the journal on
+  success (`warm_addresses.update`, `warm_storage_keys.update`, `accounts_to_delete |=` in
+  `incorporate_frame_outcome`; `created_accounts` lives in the transaction state) and leaves it untouched when the
+  frame fails. fukuii now does the same. The deletion and created-set halves have no fixture; `FrameTxExecutionSpec`
+  covers them (a CREATE whose initcode self-destructs, then an identity frame: the account is gone; a CREATE into a
+  pre-funded address, an identity frame, then a frame that self-destructs it: cleared, balance kept, as
+  `clear_account_preserving_balance`). Both tests fail with the old merge.
+- **B-851.** A type 0–4 transaction sending value to `0x81a1` or `0x81a3` pays EIP-2780's NEW_ACCOUNT charge before
+  dispatch (the address is dead). EELS then halts in `process_call` (`CallToProtocolVerifier`) and settles the frame as
+  every halted frame: `restore_state_gas` returns the spill to gas_left and resets the reservoir to the baseline, and
+  `forfeit_remaining_gas` burns gas_left. So the charge is undone as state gas: from the reservoir it is refilled, from
+  gas_left it is consumed as execution gas. fukuii's verifier branch in `VM.call` built its result with
+  `invalidCallResult`, which keeps the context's state-gas counters, so the 183,600 stayed as state gas and the header's
+  `max(execution, state)` read 816,400 instead of 1,000,000. The branch now restores to the baseline as every other
+  halted frame does (code frames in `ProgramState.toResult`, precompiles in `PrecompiledContracts.frameResult`). The
+  branch is reached only with `eip8141Enabled`; a sub-call's context has no spill and its baseline is its reservoir,
+  so there it changes nothing. The general EIP-8037 rule was already right; only this Bogotá branch skipped it.
+- **Set-delegate review** (beacon's T017, against EELS `execute_default_set_delegate_code` and `execute_frame`): entry
+  access, then the VERIFY default code, then the caller's balance, then the set-delegate test, before the new-account
+  charge and the delegation access, as EELS orders them; malformed data, a zero delegate or no secp256k1 claim of the
+  sender over the signature hash reverts with the entry access charged; NEW_ACCOUNT (if the sender is dead) and
+  AUTH_BASE in state gas and ACCOUNT_WRITE in execution gas, any shortfall halting with the execution limit consumed,
+  no state gas and nothing written (EELS charges in sequence, but every charge is all-or-nothing and nothing precedes
+  the write, so the outcome is the same); the write is immediate; a batch unroll restores the world snapshot; no logs,
+  no refund; the sender's warmth kept on success only. Setting the code hash at once is consistent with EIP-7928, whose
+  code changes come from the pre and post code hash (`BlockAccessListBuilder`). No defect found.
+
+**The rest of the release** (first run, same tree). `EestBlockchainReplay` models Paris and the timestamp forks after
+it, and the `XToYAtTime15k` transitions between them; every directory it models passes:
+
+| Directory | Passed / total |
+| --- | --- |
+| `for_bogota/` outside `bogota/` (the older forks' tests filled at Bogotá) | 34,292 / 34,292 |
+| `for_paris/` | 5,961 / 5,961 |
+| `for_shanghai/` | 6,206 / 6,206 |
+| `for_cancun/` | 13,544 / 13,544 |
+| `for_prague/` | 17,236 / 17,236 |
+| `for_osaka/` | 18,304 / 18,304 |
+| `for_bpo1/`, `for_bpo2/` | 190 / 190, 190 / 190 |
+| `for_paristoshanghaiattime15k/`, `for_shanghaitocancunattime15k/`, `for_cancuntopragueattime15k/` | 40 / 40, 60 / 60, 87 / 87 |
+| `for_praguetoosakaattime15k/`, `for_osakatobpo1attime15k/`, `for_bpo1tobpo2attime15k/` | 66 / 66, 25 / 25, 24 / 24 |
+| `for_bpo2toamsterdamattime15k/` | 193 / 193 |
+
+Not run, because the replay does not model the network: the pre-Paris forks (`for_frontier`, `for_homestead`,
+`for_tangerinewhistle`, `for_spuriousdragon`, `for_byzantium`, `for_constantinoplefix`, `for_istanbul`, `for_berlin`,
+`for_london`; 34,254 tests) and the eight BPO-parameter variants (`for_amsterdambpoincrease`, `for_amsterdambpodecrease`,
+`for_bogotabpoincrease`, `for_bogotabpodecrease` and their four `…attime15k` transitions; 859 tests).
