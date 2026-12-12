@@ -383,8 +383,11 @@ noted.
 - **The proposer is ready.** It keeps a blob frame tx only with its sidecar (`EngineApiService.scala:1602-1610`). It
   checks nonces in `executableAtParent` (`:1689`). It executes frame txs through import's `FrameTxExecutor`
   (`BlockPreparator.scala:463, 994`).
-- **T008 is still open.** `ProposerTxSelection.payable` (`ProposerTxSelection.scala:45-49`) does not count a frame
-  tx's `blob_gas · blob_base_fee`, which comes out of `max_fee` (8141 § Fee budget).
+- **T008, selection side done (2026-12-12, beacon's review of P3).** `ProposerTxSelection.payable` asks a frame tx's
+  fee budget, `max_fee >= required_max_fee` at the child's base fee and blob base fee (8141 § Fee budget), the check
+  import applies; before, its tip was never negative, so an underpriced one was selected on every build and cost a
+  retry. `effectiveTip` reads the blob base fee for a frame tx. T008 stays open until P8 lets a blob-carrying frame
+  tx into the pool and a build with one is tested end to end.
 - **T021 is done.** The sender's code is checked in the order nonce, sender code, balance. Where EIP-7851 is active,
   `PendingTransactionsManager.evictEcdsaDisabledSenders` runs at each `HeadReset`
   (`TxAdmission.ecdsaDisabledRejection`). See below for what it leaves open. Since B-859 the admission check is the

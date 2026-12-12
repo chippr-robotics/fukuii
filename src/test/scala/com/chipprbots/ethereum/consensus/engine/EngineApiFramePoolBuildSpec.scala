@@ -38,8 +38,13 @@ import com.chipprbots.ethereum.testing.Tags.*
   *
   * With `EEST_FIXTURES` set, the second test does the same for every Bogotá test whose one block holds one frame
   * transaction: the pool may refuse it only by its own policy (a prefix the public mempool does not recognise or caps,
-  * or one this slice does not take yet), never as invalid; and every one it admits builds to the fixture's hash.
-  * `EEST_FILTER` narrows the files.
+  * or one this slice does not take yet), never as invalid; and every one it admits builds to the fixture's hash. On a
+  * release it knows (`KnownCorpora`, by its `.meta/index.json` root hash) the counts must be the release's exactly, so
+  * a broad over-refusal fails. A single-block fixture whose block does not decode fails the run when the block is
+  * expected valid, and is reported when it is expected rejected. The other direction: every Bogotá test whose one
+  * REJECTED block holds one frame transaction puts it to the pool, which must refuse it, or, if it admits it, the
+  * lenient build (what engine_forkchoiceUpdated runs) must leave it out of a payload that imports
+  * ([[EestBuilderReplay.throughPoolAndLenientBuild]]). `EEST_FILTER` narrows the files, and then no count is checked.
   */
 class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
 
@@ -72,6 +77,49 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
     "frame transaction not supported by this pool yet"
   )
 
+  /** Corpora this spec knows the counts of, by the `root_hash` of their `.meta/index.json` (the hash of every fixture
+    * in the release): (tests with one frame transaction, admitted and built, refused by policy), with no `EEST_FILTER`.
+    * A broad over-refusal by the pool moves a count, and the run fails.
+    */
+  private val KnownCorpora: Map[String, (String, Int, Int, Int)] = Map(
+    "0x861c49191a89286a4682242aab40c5ea95c17f741374d0195c3dd0d81375c6df" ->
+      ("tests-hegota-devnet@v0.1.0", 9_527, 113, 9_414)
+  )
+
+  /** What the admitted count must at least be for a release this spec does not know (tests-hegota-devnet@v0.1.0's). */
+  private val AdmittedFloor = 113
+
+  /** The release under `root` (the `blockchain_tests` directory), by its `.meta/index.json` root hash. */
+  private def corpusRootHash(root: Path): Option[String] =
+    Seq(root.resolve(".meta/index.json"), root.getParent.resolve(".meta/index.json"))
+      .find(Files.isRegularFile(_))
+      .flatMap(index => (parse(Files.readString(index)) \ "root_hash").toOption)
+      .collect { case JString(hash) => hash }
+
+  /** A test of the corpus, by its one block: what this spec does with it. */
+  private enum Kind:
+    /** One block, accepted, with one frame transaction: admitted and built, or refused by policy. */
+    case Valid
+
+    /** One block, rejected (`expectException`), with one frame transaction: refused, or left out of a payload. */
+    case Invalid
+
+    /** One block whose RLP does not decode; `rejected` when the fixture expects the block to be rejected. */
+    case Undecodable(rejected: Boolean, why: String)
+    case Other
+
+  private def kindOf(t: JValue): Kind =
+    t \ "blocks" match
+      case JArray(List(b)) =>
+        val rejected = (b \ "expectException").toOption.isDefined
+        Try(Hex.decode((b \ "rlp").values.toString.stripPrefix("0x")).toBlock) match
+          case scala.util.Failure(e) => Kind.Undecodable(rejected, e.toString)
+          case scala.util.Success(block) =>
+            block.body.transactionList match
+              case Seq(stx) if stx.tx.isInstanceOf[FrameTransaction] => if rejected then Kind.Invalid else Kind.Valid
+              case _                                                 => Kind.Other
+      case _ => Kind.Other
+
   it should "be admitted or refused by policy only, and built to the reference's hash, across the fixture corpus" taggedAs (
     EthereumTest,
     SlowTest,
@@ -87,18 +135,13 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
         .toSeq
         .sortBy(_.toString)
     }
-    def oneFrameTx(t: JValue): Boolean =
-      t \ "blocks" match
-        case JArray(List(b)) if (b \ "expectException").toOption.isEmpty =>
-          Try(Hex.decode((b \ "rlp").values.toString.stripPrefix("0x")).toBlock).toOption.exists { block =>
-            block.body.transactionList match
-              case Seq(stx) => stx.tx.isInstanceOf[FrameTransaction]
-              case _        => false
-          }
-        case _ => false
 
     final case class Result(test: String, outcome: EestBuilderReplay.Outcome)
+    final case class InvalidResult(test: String, outcome: EestBuilderReplay.InvalidTxOutcome)
+    final case class Undecodable(test: String, rejected: Boolean, why: String)
     val results = new ConcurrentLinkedQueue[Result]()
+    val invalidResults = new ConcurrentLinkedQueue[InvalidResult]()
+    val undecodable = new ConcurrentLinkedQueue[Undecodable]()
     val counter = new java.util.concurrent.atomic.AtomicInteger()
     val pool = Executors.newFixedThreadPool(
       Runtime.getRuntime.availableProcessors,
@@ -108,17 +151,38 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
       pool.execute { () =>
         parse(Files.readString(file)) match
           case JObject(tests) =>
-            tests.filter((_, t) => oneFrameTx(t)).foreach { case (name, t) =>
-              val outcome =
-                try EestBuilderReplay.rebuild(t, throughPool = true)
-                catch case e: Throwable => EestBuilderReplay.Outcome(0, Seq(s"threw $e"))
-              results.add(Result(name, outcome))
+            tests.foreach { case (name, t) =>
+              kindOf(t) match
+                case Kind.Valid =>
+                  val outcome =
+                    try EestBuilderReplay.rebuild(t, throughPool = true)
+                    catch case e: Throwable => EestBuilderReplay.Outcome(0, Seq(s"threw $e"))
+                  results.add(Result(name, outcome))
+                case Kind.Invalid =>
+                  val outcome =
+                    try EestBuilderReplay.throughPoolAndLenientBuild(t)
+                    catch case e: Throwable => EestBuilderReplay.InvalidTxOutcome.Wrong(s"threw $e")
+                  invalidResults.add(InvalidResult(name, outcome))
+                case Kind.Undecodable(rejected, why) => undecodable.add(Undecodable(name, rejected, why))
+                case Kind.Other                      => ()
             }
           case _ => ()
       }
     }
     pool.shutdown()
     pool.awaitTermination(4, TimeUnit.HOURS) shouldBe true
+
+    // A fixture whose block does not decode is neither counted nor checked: one the fixture expects to be valid is a
+    // decoder gap, and fails the run. One it expects rejected may be malformed on purpose, and is only reported.
+    val notDecoded = undecodable.asScala.toSeq
+    val (rejectedUndecodable, acceptedUndecodable) = notDecoded.partition(_.rejected)
+    info(
+      s"single-block fixtures whose block does not decode: ${acceptedUndecodable.size} expected valid, " +
+        s"${rejectedUndecodable.size} expected rejected"
+    )
+    withClue(acceptedUndecodable.take(20).map(u => s"${u.test}: ${u.why}").mkString("\n")) {
+      acceptedUndecodable shouldBe empty
+    }
 
     val all = results.asScala.toSeq
     def refusedByPolicy(r: Result) =
@@ -140,4 +204,34 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
       wrong shouldBe empty
     }
     built should not be empty
+
+    // The other direction: a frame transaction in a block execution-specs rejects.
+    import EestBuilderReplay.InvalidTxOutcome
+    val invalid = invalidResults.asScala.toSeq
+    val refused = invalid.collect { case InvalidResult(_, InvalidTxOutcome.Refused(why)) => why }
+    val notSelected = invalid.count(_.outcome == InvalidTxOutcome.NotSelected)
+    val leftOut = invalid.count(_.outcome == InvalidTxOutcome.LeftOutByBuild)
+    val invalidWrong = invalid.collect { case InvalidResult(test, InvalidTxOutcome.Wrong(why)) => s"$test: $why" }
+    info(
+      s"${invalid.size} rejected blocks with one frame tx: ${refused.size} refused by the pool, ${notSelected} " +
+        s"admitted and not selected, ${leftOut} admitted and left out by the lenient build, ${invalidWrong.size} wrong"
+    )
+    // the refusal's text up to its first colon: the reason, without the transaction's numbers
+    refused.groupBy(_.takeWhile(_ != ':')).toSeq.sortBy(-_._2.size).foreach { (reason, n) =>
+      info(s"  refused: $reason: ${n.size}")
+    }
+    withClue(invalidWrong.take(20).mkString("\n")) {
+      invalidWrong shouldBe empty
+    }
+
+    // A floor on what the pool admits, so a broad over-refusal fails rather than passing as policy.
+    if filter.isDefined then info("EEST_FILTER is set: the corpus counts are not checked")
+    else
+      corpusRootHash(root).flatMap(KnownCorpora.get) match
+        case Some((release, tests, admitted, byPolicy)) =>
+          info(s"corpus: $release")
+          (all.size, built.size, policy.size) shouldBe ((tests, admitted, byPolicy))
+        case None =>
+          info(s"corpus: not a release this spec knows; admitted must be at least $AdmittedFloor")
+          built.size should be >= AdmittedFloor
   }

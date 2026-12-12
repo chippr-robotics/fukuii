@@ -821,8 +821,8 @@ object PendingTransactionsManager:
       * changed, and every pooled sender is read at the best block, as go-ethereum's reset reads every pending sender
       * (`legacypool.demoteUnexecutables`, `txpool.IsEOA`; branch hegota-devnet-0). One account read per pooled sender,
       * a code read only for one with code; and only where EIP-7851 is active at the best block, so on every other chain
-      * nothing is read. The rule is [[TxAdmission.ecdsaDisabledRejection]], the EIP-7851 part of what admission
-      * refuses ([[TxAdmission.senderCodeRejection]]).
+      * nothing is read. The rule is [[TxAdmission.ecdsaDisabledRejection]], the EIP-7851 part of what admission refuses
+      * ([[TxAdmission.senderCodeRejection]]).
       *
       * Such a sender's key can never sign again, so its transactions are dropped, not kept for a reorganisation, and
       * its nonce gate goes with them. A state that cannot be read evicts nothing: the next reset reads it again.

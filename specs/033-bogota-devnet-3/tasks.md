@@ -88,6 +88,9 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   block changed (by its access list, as reth does) is a follow-up.
 - [ ] T008 Proposer: `ProposerTxSelection.payable` / `effectiveTip` count a frame transaction's blob fee; wired with
   T007 (from B-746, raised on 032 slice 8, #2235)
+  Selection side done with T007 P3: `payable` asks the fee budget (`max_fee >= required_max_fee`, blob fee included)
+  and `effectiveTip` reads the blob base fee. Open until P8 admits a blob-carrying frame tx and a build with one is
+  tested.
 - [ ] T009 devp2p: type-0x06 gossip and frame receipts over the devnet's eth version, with geth and Nethermind (herald)
   (from 032 T093)
   Gaps (research.md, "Pool and wire for type 0x06"):

@@ -2163,11 +2163,12 @@ class EngineApiService(
               ran ++ rest.drop(1).filterNot { stx =>
                 // The block's gas counters only grow, so a transaction that does not fit what was left
                 // BEFORE the failed transaction can never fit later on either. "Fit" is block validation's
-                // own rule: one counter before Amsterdam, EIP-8037's two dimensions from it.
+                // own rule: one counter before Amsterdam, EIP-8037's two dimensions from it, and a frame
+                // transaction's own reservations in each (EIP-8141 "Block-level gas accounting").
                 SignedTransaction.getSender(stx) == sender ||
                 StdSignedTransactionValidator
-                  .blockGasCapacityError(
-                    stx.tx.gasLimit.value,
+                  .blockGasCapacityErrorFor(
+                    stx.tx,
                     gasLimit.value,
                     Timestamp(attrs.timestamp),
                     before.acumGas,

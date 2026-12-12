@@ -10,3 +10,5 @@
   announces, serves nor fetches them, and refuses one from a peer. The pool no longer prices a frame transaction's gas
   as a call's intrinsic gas, and holds its execution and state reservations against the block gas limit apart, as
   block validation does. ETC, Mordor, mainnet and Sepolia are unchanged.
+  The payload builder selects a frame transaction only when its `max_fee` covers the block's base fee (and blob base
+  fee), and prunes one after a failed build by its own two gas reservations, not its `max_gas`.

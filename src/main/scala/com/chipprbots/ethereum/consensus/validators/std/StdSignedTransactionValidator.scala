@@ -151,8 +151,6 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     lazy val blobBaseFee =
       BlobGasUtils.getBlobGasPrice(blockHeader.excessBlobGas.getOrElse(BigInt(0)), ts, blockchainConfig)
     lazy val required = FrameTransaction.requiredMaxFee(ft, baseFee, blobBaseFee)
-    lazy val execReservation = FrameTransaction.executionReservation(ft)
-    lazy val stateReservation = FrameTransaction.totalStateLimit(ft)
     val limit = blockHeader.gasLimit.value
     if blockchainConfig.networkType != com.chipprbots.ethereum.utils.NetworkType.ETH || !config.eip8141Enabled then
       Left(TransactionSyntaxError("TYPE_6_TX_NOT_SUPPORTED: EIP-8141 frame transactions require Bogota activation"))
@@ -172,11 +170,32 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
             Left(TransactionNonceError(UInt256(ft.nonce), senderAccount.nonce))
           else if ft.maxFee < required then
             Left(TransactionSyntaxError(s"EIP-8141: max_fee ${ft.maxFee} < required_max_fee $required"))
-          else if execReservation > limit - accumExecutionGas then
-            Left(TransactionExecutionGasExceedsBlockCapacity(execReservation, accumExecutionGas, limit))
-          else if stateReservation > limit - accumStateGas then
-            Left(TransactionStateGasExceedsBlockCapacity(stateReservation, accumStateGas, limit))
-          else Right(SignedTransactionValid)
+          else frameBlockGasCapacityError(ft, limit, accumExecutionGas, accumStateGas).toLeft(SignedTransactionValid)
+
+  /** EIP-8141 "Block-level gas accounting": whether frame transaction `ft` still fits a block whose earlier
+    * transactions used `accumExecutionGas` and `accumStateGas`, `None` if it fits. Its worst case in each EIP-8037
+    * dimension against that dimension's room, execution first:
+    * {{{
+    * executionReservation(ft) <= blockGasLimit - accumExecutionGas
+    * totalStateLimit(ft)      <= blockGasLimit - accumStateGas
+    * }}}
+    * The one statement of the rule: [[validateFrameTransaction]] applies it, and the payload builder uses it to leave
+    * out a frame transaction that can no longer fit ([[blockGasCapacityErrorFor]]). [[blockGasCapacityError]] does not
+    * apply to a frame transaction: its `gasLimit` is `max_gas`, both dimensions together.
+    */
+  def frameBlockGasCapacityError(
+      ft: FrameTransaction,
+      blockGasLimit: BigInt,
+      accumExecutionGas: BigInt,
+      accumStateGas: BigInt
+  ): Option[SignedTransactionError] =
+    val execReservation = FrameTransaction.executionReservation(ft)
+    lazy val stateReservation = FrameTransaction.totalStateLimit(ft)
+    if execReservation > blockGasLimit - accumExecutionGas then
+      Some(TransactionExecutionGasExceedsBlockCapacity(execReservation, accumExecutionGas, blockGasLimit))
+    else if stateReservation > blockGasLimit - accumStateGas then
+      Some(TransactionStateGasExceedsBlockCapacity(stateReservation, accumStateGas, blockGasLimit))
+    else None
 
   /** EIP-4844 Type-3 (blob) transactions require Cancun activation. ETC never activates Cancun, so blob transactions
     * are always rejected on ETC networks.
@@ -704,6 +723,30 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       accumExecutionGas,
       accumStateGas
     ).toLeft(SignedTransactionValid)
+
+  /** The block-capacity rule block validation applies to `tx`: [[frameBlockGasCapacityError]] for a frame transaction,
+    * [[blockGasCapacityError]] on its gas limit for every other type. For the payload builder's prune, which must leave
+    * out exactly what validation would refuse.
+    */
+  def blockGasCapacityErrorFor(
+      tx: Transaction,
+      blockGasLimit: BigInt,
+      blockTimestamp: Timestamp,
+      accumGasUsed: BigInt,
+      accumExecutionGas: BigInt,
+      accumStateGas: BigInt
+  )(implicit blockchainConfig: BlockchainConfig): Option[SignedTransactionError] =
+    tx match
+      case ft: FrameTransaction => frameBlockGasCapacityError(ft, blockGasLimit, accumExecutionGas, accumStateGas)
+      case _ =>
+        blockGasCapacityError(
+          tx.gasLimit.value,
+          blockGasLimit,
+          blockTimestamp,
+          accumGasUsed,
+          accumExecutionGas,
+          accumStateGas
+        )
 
   /** Whether a transaction with gas limit `txGasLimit` still fits a block, given what the block's earlier transactions
     * used: `None` if it fits. The one statement of the rule — block validation applies it, and the payload builder uses

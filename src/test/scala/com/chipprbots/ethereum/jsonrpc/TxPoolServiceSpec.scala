@@ -378,12 +378,15 @@ class TxPoolServiceSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike w
   it should "summarise a frame transaction (EIP-8141) as one, not as a contract creation" taggedAs UnitTest in new TestSetup:
     import com.chipprbots.ethereum.crypto
     import com.chipprbots.ethereum.domain.Address
+    import com.chipprbots.ethereum.domain.FrameTransaction
     import com.chipprbots.ethereum.domain.SignedTransaction
     import com.chipprbots.ethereum.transactions.FrameTestTxs
+    import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 
-    val key = crypto.generateKeyPair(new java.security.SecureRandom)
-    val frameTx = FrameTestTxs.signed(key, BigInt(1), Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()))
-    val pt = PendingTransaction(
+    val key: AsymmetricCipherKeyPair = crypto.generateKeyPair(new java.security.SecureRandom)
+    val frameTx: FrameTransaction =
+      FrameTestTxs.signed(key, BigInt(1), Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()))
+    val pt: PendingTransaction = PendingTransaction(
       SignedTransactionWithSender(SignedTransaction(frameTx), Address(key)),
       System.currentTimeMillis(),
       receivedFromLocalSource = true

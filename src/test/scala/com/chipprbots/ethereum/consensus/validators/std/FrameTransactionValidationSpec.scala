@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.consensus.validators.std
 
+import org.apache.pekko.util.ByteString
+
 import scala.io.Source
 
 import org.bouncycastle.util.encoders.Hex
@@ -146,4 +148,57 @@ class FrameTransactionValidationSpec extends AnyFlatSpec with Matchers:
     Transaction.effectiveGasPrice(budget, Some(baseFee), BigInt(1_000_000)) shouldBe
       FrameTransaction.gasPriceAt(budget, baseFee, BigInt(1_000_000))
     Transaction.effectiveGasPrice(budget, Some(baseFee), BigInt(1_000_000)) shouldBe baseFee + 500
+  }
+
+  // spec 033 T007 P3 review W2: the payload builder's prune (EngineApiService.buildLeniently) leaves out a later
+  // transaction that no longer fits the block by the validator's own rule, which for a frame transaction is its two
+  // reservations, not its gas limit (max_gas, both dimensions together).
+  "a frame transaction's block capacity" should "be the validator's two reservations, shared with the builder's prune" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    given BlockchainConfig = ethBogota
+    val limit = header.gasLimit.value // 30M
+    def withSenderFrame(exec: BigInt) = tx.copy(
+      maxFee = BigInt(10).pow(30),
+      frames = tx.frames :+ Frame(Frame.ModeSender, 0, Some(Address(0x42)), exec, 1_000_000, 0, ByteString.empty)
+    )
+    // execution reservation 6M, state 1M: max_gas is above 7M
+    val ft = withSenderFrame(6_000_000 - FrameTransaction.executionReservation(withSenderFrame(0)))
+    FrameTransaction.executionReservation(ft) shouldBe BigInt(6_000_000)
+    FrameTransaction.totalStateLimit(ft) shouldBe BigInt(1_000_000)
+    FrameTransaction.maxGas(ft) should be > BigInt(5_000_000)
+    // an earlier state-heavy transaction left 5M of state room and 20M of execution room
+    val (accumExec, accumState) = (limit - 20_000_000, limit - 5_000_000)
+    // the gas-limit rule refuses it: max_gas does not fit the state room
+    StdSignedTransactionValidator.blockGasCapacityError(
+      ft.gasLimit.value,
+      limit,
+      header.unixTimestamp,
+      accumExec,
+      accumExec,
+      accumState
+    ) shouldBe defined
+    // the frame rule, and so the prune, keeps it, as block validation does
+    StdSignedTransactionValidator.blockGasCapacityErrorFor(
+      ft,
+      limit,
+      header.unixTimestamp,
+      accumExec,
+      accumExec,
+      accumState
+    ) shouldBe None
+    validate(ft, accumExec = accumExec, accumState = accumState) shouldBe Right(SignedTransactionValid)
+    // and both refuse it, with the same error, once either dimension is a gas short
+    for (exec, state) <- Seq((limit - 6_000_000 + 1, accumState), (accumExec, limit - 1_000_000 + 1)) do
+      val refusal = StdSignedTransactionValidator.blockGasCapacityErrorFor(
+        ft,
+        limit,
+        header.unixTimestamp,
+        exec,
+        exec,
+        state
+      )
+      refusal shouldBe defined
+      validate(ft, accumExec = exec, accumState = state) shouldBe Left(refusal.get)
   }
