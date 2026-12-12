@@ -167,12 +167,36 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
           |  max-queued-bytes = 1 KiB
           |  max-queued-per-peer = 5
           |  charge-moved-pool = false
+          |  peer-expiry-margin = 6.seconds
+          |  expiry-charge-window = 0
           |}""".stripMargin
       )
     )
-    set shouldBe FrameEvaluationConfig(3.seconds, 7, 0.5, 2.millis, 4.0, 2, 9, 1024L, 5, false)
+    set shouldBe FrameEvaluationConfig(
+      3.seconds,
+      7,
+      0.5,
+      2.millis,
+      4.0,
+      2,
+      9,
+      1024L,
+      5,
+      false,
+      6.seconds,
+      Duration.Zero
+    )
     // B-858: moved-pool refusals charged by default
     shipped.chargeMovedPool shouldBe true
+    // B-858 S3: the expiry rules, fukuii policy
+    shipped.peerExpiryMargin shouldBe 12.seconds
+    shipped.expiryChargeWindow shouldBe 96.seconds
+    set.chargesExpiry(1) shouldBe false // the window 0 disables it
+    shipped.chargesExpiry(96) shouldBe true
+    shipped.chargesExpiry(97) shouldBe false
+    shipped.peerExpiryMarginSeconds shouldBe BigInt(12)
+    an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(peerExpiryMargin = (-1).second)
+    an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(expiryChargeWindow = (-1).second)
     an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(parallelism = 0)
     an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(nodeShare = 2)
   }

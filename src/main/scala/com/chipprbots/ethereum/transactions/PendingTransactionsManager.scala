@@ -549,6 +549,28 @@ object PendingTransactionsManager:
       */
     var framePeerDryRun: Boolean = false
 
+    /** A peer's frame transaction pooled with a short lifetime (B-858 S3, `expiry-charge-window`): whom its delivery is
+      * charged to, what its evaluation measured (every attempt), and the admission head's timestamp. Charged once if
+      * the head's revalidation evicts it as expired; dropped by the removal listener however else it leaves.
+      */
+    final case class ExpiryDebt(debtor: String, measuredNanos: Long, admittedAt: BigInt)
+    val peerExpiries = scala.collection.mutable.HashMap.empty[ByteString, ExpiryDebt]
+
+    /** FUKUII POLICY (B-858 S3, `peer-expiry-margin`): a peer's frame transaction whose deadline is below `head`'s
+      * timestamp plus the margin. None with the margin 0, or for a transaction without an expiry verifier frame.
+      */
+    def peerExpiryRejection(ft: FrameTransaction, head: BlockHeader): Option[TxAdmission.Rejection] =
+      val margin = frameConfig.peerExpiryMarginSeconds
+      if margin <= 0 then None
+      else
+        FramePoolAdmission.deadlineOf(ft).flatMap { deadline =>
+          val now = BigInt(head.unixTimestamp.toLong)
+          Option.when(deadline < now + margin) {
+            metrics.frameExpiresSoon()
+            TxAdmission.Rejection.FrameExpiresSoon(deadline, now, margin)
+          }
+        }
+
     /** A [[HeadReset]] found no head to read ([[frameHead]] None: the best block's body missing): the pool cannot say
       * which head it is reconciled with, so it is not, until a head's batch applies (B-858 review, beacon's second
       * reading: without this a batch decided at the previous head reopened the gate).
@@ -716,6 +738,7 @@ object PendingTransactionsManager:
               frameSignerUses -= notification.getKey
               frameDependencies -= notification.getKey
               unpaidBuilds -= notification.getKey
+              peerExpiries -= notification.getKey
       )
       .build()
 
@@ -1368,6 +1391,7 @@ object PendingTransactionsManager:
                     case ft: FrameTransaction =>
                       FramePoolAdmission
                         .stateRejection(ft, account, bestBlock.header, accountAt)
+                        .orElse(Option.when(fromPeer)(peerExpiryRejection(ft, bestBlock.header)).flatten)
                         .orElse(frameSimulationRejection(stx, ft, account, bestBlock.header, fromPeer))
                     case _ => TxAdmission.stateRejection(tx, stx.senderAddress, account, at, codeByHash)
                   val tooFarAhead = tx.nonce >= account.nonce.toBigInt + 1024
@@ -1947,6 +1971,25 @@ object PendingTransactionsManager:
           stx -> TxAdmission.Rejection.FrameRetry(s"its state could not be read at $times heads in a row")
         }
       }
+      // a peer's transaction pooled with a short lifetime and expired unmined charges its debtor, once (B-858 S3);
+      // read before the eviction, whose removal listener drops the record
+      invalid.foreach {
+        case (stx, _: TxAdmission.Rejection.FrameExpired) =>
+          peerExpiries.remove(stx.tx.hash.value).foreach { e =>
+            val nanos = frameConfig.expiryCharge(e.measuredNanos)
+            frameDebt.charge(e.debtor, nanos)
+            metrics.frameExpiryCharged()
+            context.log.debug(
+              "Debtor {} charged {} µs: its frame transaction {}, pooled at timestamp {}, expired {} unmined",
+              e.debtor,
+              nanos / 1_000L,
+              stx.tx.hash.toHex,
+              e.admittedAt,
+              at
+            )
+          }
+        case _ => ()
+      }
       // invalid against the head first ("Replacement and Eviction"); the unsettled with them, unremembered (FrameRetry)
       evictFrames(invalid ++ unsettled, at)
       // then the dependency sets of those still pooled, as the head left them
@@ -2263,7 +2306,9 @@ object PendingTransactionsManager:
       verdictRefusals.foreach(_.update(hash, why))
       // a verdict decided after its head moved (B-858 review W6), or a refusal of the node's own that can be retried:
       // neither counted against the peer nor remembered, so the transaction is decided again when fetched again
-      val retried = verdictUncounted.contains(hash) || why.isInstanceOf[TxAdmission.Rejection.FrameRetry]
+      // an expiry-margin refusal stays remembered there too (B-858 S3): the deadline does not move with the head
+      val retried = (verdictUncounted.contains(hash) && !why.isInstanceOf[TxAdmission.Rejection.FrameExpiresSoon]) ||
+        why.isInstanceOf[TxAdmission.Rejection.FrameRetry]
       if retried then noteFlood(hash, TxFloodControl.Outcome.NotCounted)
       else noteRefused(hash, why)
       if floodJudging && !stx.tx.tx.isInstanceOf[FrameTransaction] && TxFloodControl.remembered(why) then
@@ -2564,7 +2609,7 @@ object PendingTransactionsManager:
         def readState(v: FrameEvaluation.Verdict): Boolean = v.nodeFault.isDefined || v.simulated || v.rejection.isEmpty
         result match
           case Success(verdict) if !atHead && readState(verdict) =>
-            if job.attempt < 2 then redispatchFrame(job) else refuseHeadMovedTwice(job)
+            if job.attempt < 2 then redispatchFrame(job, verdict.elapsedNanos) else refuseHeadMovedTwice(job)
           case Failure(e) =>
             // a fatal error reaches a promise boxed in an ExecutionException; the evaluator's thread has reported its
             // stack already
@@ -2633,7 +2678,17 @@ object PendingTransactionsManager:
                 try
                   judgingDelivery {
                     val admitted = admit(Set(job.stx), Map.empty, claimsVerified = Set(hash))
-                    if admitted.nonEmpty then setPooledTxsKnown(admitted, job.peer)
+                    if admitted.nonEmpty then
+                      setPooledTxsKnown(admitted, job.peer)
+                      // a short lifetime: charged if it expires in the pool unmined (B-858 S3)
+                      FramePoolAdmission.deadlineOf(job.tx).foreach { deadline =>
+                        val admittedAt = BigInt(job.head.unixTimestamp.toLong)
+                        if frameConfig.chargesExpiry(deadline - admittedAt) then
+                          peerExpiries.update(
+                            hash,
+                            ExpiryDebt(job.debtor, job.priorNanos + verdict.elapsedNanos, admittedAt)
+                          )
+                      }
                     // a set recorded for a transaction a later rule refused is not kept: admit's forgetUnpooled
                     else reportRefused(job.peer, Seq(hash))
                   }
@@ -2659,7 +2714,7 @@ object PendingTransactionsManager:
       * stops it here (the peer's debt, a refusal by the dry run, a full queue, no head) is uncharged, uncounted by the
       * flood control and unremembered: the peer chose neither the head nor when it moved.
       */
-    def redispatchFrame(job: FrameEvaluation.Job): Unit =
+    def redispatchFrame(job: FrameEvaluation.Job, elapsedNanos: Long): Unit =
       val hash = job.hash
       if frameDebt.withholds(job.debtor) then
         metrics.framesWithheld(1)
@@ -2692,7 +2747,8 @@ object PendingTransactionsManager:
                         .get(stx.senderAddress)
                         .getOrElse(Account.empty(blockchainConfig.accountStartNonce)),
                       attempt = job.attempt + 1,
-                      claimsHeld = true
+                      claimsHeld = true,
+                      priorNanos = job.priorNanos + elapsedNanos
                     )
                     frameQueue.offer(again) match
                       case Right(_) =>

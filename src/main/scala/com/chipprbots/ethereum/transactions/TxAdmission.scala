@@ -207,6 +207,15 @@ object TxAdmission:
     case FrameExpired(deadline: BigInt, timestamp: BigInt)
         extends Rejection(s"frame transaction expired: deadline $deadline, head timestamp $timestamp")
 
+    /** FUKUII POLICY (B-858 S3), a peer's frame transaction only: its expiry verifier frame's deadline is below the
+      * head's timestamp plus `frame-evaluation.peer-expiry-margin`, so it would most likely expire in the pool unmined.
+      * Not the EIP's rule ([[FrameExpired]] is); not counted against the peer, not charged, remembered.
+      */
+    case FrameExpiresSoon(deadline: BigInt, timestamp: BigInt, marginSeconds: BigInt)
+        extends Rejection(
+          s"frame transaction expires too soon: deadline $deadline, head timestamp $timestamp, margin ${marginSeconds}s"
+        )
+
     /** EIP-8141 "Replacement and Eviction" (framepool `checkPayer`, core ErrInsufficientFunds): the payer's balance
       * less what its other pending frame transactions reserve does not cover this one's `max_fee`.
       */

@@ -272,6 +272,7 @@ object TxFloodControl:
       case _: FrameTrace               => Outcome.Counted
       case _: FramePrefixInvalid       => Outcome.Counted
       case _: FrameExpired             => Outcome.Counted
+      case _: FrameExpiresSoon         => Outcome.NotCounted
       case _: FramePayerExposure       => Outcome.Counted
       case _: FramePaymasterCap        => Outcome.Counted
       case _: FrameSignerCap           => Outcome.Counted

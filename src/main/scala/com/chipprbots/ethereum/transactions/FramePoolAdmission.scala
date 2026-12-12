@@ -191,6 +191,11 @@ object FramePoolAdmission:
   /** An expiry verifier frame's deadline: its 8 data bytes, unsigned big-endian. */
   def expiryDeadline(f: Frame): BigInt = BigInt(1, f.data.toArray)
 
+  /** `tx`'s deadline, if its validation prefix has an expiry verifier frame; none for a prefix of no recognised shape.
+    */
+  def deadlineOf(tx: FrameTransaction): Option[BigInt] =
+    classify(tx).toOption.flatMap(_.expiryFrame).map(i => expiryDeadline(tx.frames(i)))
+
   /** The checks of a prefix against the head's state that need no execution, and the direct evaluation of one every
     * frame of which is protocol-defined (EIP-8141 "Direct Evaluation of Protocol-Defined Frames": the sender's code
     * hash, nonce and balance, the payer's balance, the code at `EXPIRY_VERIFIER` and the deadline, the head's

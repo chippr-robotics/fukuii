@@ -75,6 +75,9 @@ object FrameEvaluation:
     * @param claimsHeld
     *   the claims were verified by the first attempt under the same [[rules]]: only the simulation runs (go-ethereum
     *   verifies the protocol claims once, before its attempts loop)
+    * @param priorNanos
+    *   the measured time of the earlier attempt, if any: with this attempt's, what the transaction cost to evaluate,
+    *   the basis of the charge on an unmined expiry (B-858 S3)
     */
   final case class Job(
       stx: SignedTransactionWithSender,
@@ -86,7 +89,8 @@ object FrameEvaluation:
       head: BlockHeader,
       account: Account,
       attempt: Int = 1,
-      claimsHeld: Boolean = false
+      claimsHeld: Boolean = false,
+      priorNanos: Long = 0L
   ):
     def hash: ByteString = stx.tx.hash.value
     def sender: Address = tx.sender
@@ -300,6 +304,18 @@ object FrameClaimEvaluator:
   *   replacement's price bump, the delegation and reservation rules), is charged the floor ([[movedPoolCharge]]).
   *   go-ethereum charges every rejection after a prefix simulation its flat `frameRejectThrottle`. FUKUII POLICY,
   *   accepted by the coordinator for the owner for now (2026-12-12)
+  * @param peerExpiryMargin
+  *   FUKUII POLICY, the owner's decision (B-858 S3): a peer's frame transaction whose expiry verifier frame's deadline
+  *   is below the head's timestamp plus this is refused ([[TxAdmission.Rejection.FrameExpiresSoon]]), in the dry run
+  *   before its job, at its verdict and in the dry run before a re-dispatch. Whole seconds (a fraction is dropped);
+  *   zero disables it. The default is one slot of a 12-second chain; a chain with another slot length sets it. A
+  *   transaction without an expiry verifier frame has no deadline (EIP-8141 @ 2a8d5a46 "Expiry Verifier Frame": "A node
+  *   MUST drop a frame transaction from the public mempool if it contains an `expiry_verify` frame whose deadline is
+  *   less than the node's view of the current block timestamp") and is not touched by it
+  * @param expiryChargeWindow
+  *   FUKUII POLICY, the owner's decision (B-858 S3): a peer's frame transaction pooled with a lifetime (its deadline
+  *   less the admission head's timestamp) of at most this, then evicted as expired at a head, unmined, charges the
+  *   debtor whose delivery pooled it once [[expiryCharge]]. Zero disables it
   */
 final case class FrameEvaluationConfig(
     debtCeiling: FiniteDuration,
@@ -311,12 +327,16 @@ final case class FrameEvaluationConfig(
     maxQueued: Int,
     maxQueuedBytes: Long,
     maxQueuedPerPeer: Int,
-    chargeMovedPool: Boolean = true
+    chargeMovedPool: Boolean = true,
+    peerExpiryMargin: FiniteDuration = 12.seconds,
+    expiryChargeWindow: FiniteDuration = 96.seconds
 ):
   require(debtCeiling >= Duration.Zero, "frame-evaluation.debt-ceiling must not be negative")
   require(maxDebtors >= 1, "frame-evaluation.max-debtors must be at least 1")
   require(nodeShare >= 0 && nodeShare <= 1, "frame-evaluation.node-share must be within [0, 1]")
   require(chargeFloor >= Duration.Zero, "frame-evaluation.charge-floor must not be negative")
+  require(peerExpiryMargin >= Duration.Zero, "frame-evaluation.peer-expiry-margin must not be negative")
+  require(expiryChargeWindow >= Duration.Zero, "frame-evaluation.expiry-charge-window must not be negative")
   require(chargeFactor >= 0, "frame-evaluation.charge-factor must not be negative")
   require(parallelism >= 1, "frame-evaluation.parallelism must be at least 1")
   require(maxQueued >= 1, "frame-evaluation.max-queued must be at least 1")
@@ -355,7 +375,13 @@ final case class FrameEvaluationConfig(
     *   - a pool rule the dry run before the job passed and the pool's move since fails (the payer's exposure, the
     *     paymaster cap, the frame capacity, the sender's pending transaction, a replacement's price bump, a delegated
     *     sender's in-flight limit, another subpool's reservation): [[movedPoolCharge]];
-    *   - anything else (a rule of the node's own, a refusal the dry run made already): nothing.
+    *   - anything else (a rule of the node's own, a refusal the dry run made already): nothing. That includes the
+    *     expiry margin ([[TxAdmission.Rejection.FrameExpiresSoon]], B-858 S3), which is not counted by flood control
+    *     either, but is remembered.
+    *
+    * Outside this table, a transaction this pool took from a peer with at most [[expiryChargeWindow]] to live, and then
+    * evicted at a head as expired unmined, charges that peer once [[expiryCharge]] (B-858 S3); a mined, replaced,
+    * cleared, local or reinjected one never does.
     *
     * `AlreadyKnown` is not in the table: the verdict of a transaction pooled meanwhile returns before any rule is
     * applied.
@@ -372,6 +398,20 @@ final case class FrameEvaluationConfig(
         case Rejection.InflightTxLimitReached | Rejection.AlreadyReserved         => movedPoolCharge
         case _                                                                    => 0L
 
+  /** The margin [[peerExpiryMargin]] in whole seconds, the unit of a deadline and a block timestamp. */
+  def peerExpiryMarginSeconds: BigInt = BigInt(peerExpiryMargin.toSeconds)
+
+  /** Whether a peer's transaction pooled with `lifetime` seconds left (deadline less the admission head's timestamp)
+    * charges its debtor when it expires in the pool unmined ([[expiryChargeWindow]]).
+    */
+  def chargesExpiry(lifetime: BigInt): Boolean =
+    expiryChargeWindow > Duration.Zero && lifetime <= BigInt(expiryChargeWindow.toSeconds)
+
+  /** What an unmined expiry charges (B-858 S3): the transaction's measured evaluation time, every attempt's, at factor
+    * 1, with the floor.
+    */
+  def expiryCharge(measuredNanos: Long): Long = measuredCharge(measuredNanos)
+
   /** The measured time at factor 1, with the floor, in nanoseconds. */
   def measuredCharge(elapsedNanos: Long): Long = math.max(chargeFloor.toNanos, elapsedNanos.max(0L))
 
@@ -387,7 +427,9 @@ object FrameEvaluationConfig:
     maxQueued = 1024,
     maxQueuedBytes = 16L * 1024 * 1024,
     maxQueuedPerPeer = PendingAnnouncements.MaxTxRetrievals,
-    chargeMovedPool = true
+    chargeMovedPool = true,
+    peerExpiryMargin = 12.seconds,
+    expiryChargeWindow = 96.seconds
   )
 
   /** `txPool.frame-evaluation`, each key optional: a key left out takes its [[Default]]. */
@@ -411,7 +453,9 @@ object FrameEvaluationConfig:
           if c.hasPath("max-queued-bytes") then c.getBytes("max-queued-bytes").longValue else Default.maxQueuedBytes,
         maxQueuedPerPeer = int("max-queued-per-peer", Default.maxQueuedPerPeer),
         chargeMovedPool =
-          if c.hasPath("charge-moved-pool") then c.getBoolean("charge-moved-pool") else Default.chargeMovedPool
+          if c.hasPath("charge-moved-pool") then c.getBoolean("charge-moved-pool") else Default.chargeMovedPool,
+        peerExpiryMargin = duration("peer-expiry-margin", Default.peerExpiryMargin),
+        expiryChargeWindow = duration("expiry-charge-window", Default.expiryChargeWindow)
       )
 
 /** Each peer's unpaid frame-validation debt, and the node's, decaying one for one with the pool's clock (go-ethereum
