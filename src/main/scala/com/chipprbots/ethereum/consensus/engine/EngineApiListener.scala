@@ -6,7 +6,9 @@ import org.apache.pekko.http.scaladsl.Http
 
 import cats.effect.IO
 import cats.effect.SyncIO
+import cats.effect.kernel.Deferred
 import cats.effect.std.Mutex
+import cats.syntax.all.*
 
 import scala.concurrent.duration.*
 
@@ -29,6 +31,11 @@ import com.chipprbots.ethereum.utils.Logger
   *     and a bind meanwhile releases it once they have ended.
   *   - Once [[shutdown]] has begun nothing binds again: a bind fails at once with [[EngineApiListener.Closed]], and one
   *     that bound while the shutdown waited is closed again before it fails.
+  *   - The shutdown preempts a fence's close under way, so a SIGTERM during the fence keeps the shutdown's own bound,
+  *     and takes over the servers left closing that are released in the background. A bind under way is not preempted:
+  *     it ends within `bindTimeout`.
+  *   - A bind builds its server and reads its TLS context on a blocking thread. The objects a bind and a close touch
+  *     are initialised by the start-up thread first (`StdNode.initialiseEngineApiObjects`).
   *
   * Nothing calls [[close]] or the second [[bind]] before spec 023 S5b-4 (B-824), whose `LifecycleController.fence` and
   * `unfence` do; the start binds once and the shutdown closes, as before.
@@ -49,6 +56,11 @@ final class EngineApiListener(
   @volatile private var current: Option[EngineApiHttpServer] = None
   @volatile private var listening = false
   private val shut = new AtomicBoolean(false)
+  // completed when the shutdown begins: a close under way gives the lock up to it at once
+  private val shutdownBegun: Deferred[IO, Unit] = Deferred.unsafe[IO, Unit]
+  // servers left closing, being released in the background, with the cancel of that release: the shutdown takes them
+  private val releasing =
+    new java.util.concurrent.ConcurrentHashMap[EngineApiHttpServer, () => scala.concurrent.Future[Unit]]()
 
   /** Whether a listener is bound now. */
   def isListening: Boolean = listening
@@ -84,6 +96,11 @@ final class EngineApiListener(
     * still running awaited, then the server torn down, all within `deadline`. Nothing where no server is bound. A close
     * that does not end in time fails with [[EngineApiHttpServer.CloseTimedOut]] and keeps the server (unbound), for a
     * close retried to await it again.
+    *
+    * The shutdown preempts it: once the shutdown begins, a close under way stops waiting, fails with
+    * [[EngineApiListener.Closed]] and gives the lock up, and the shutdown's own close (bounded by its own deadline)
+    * takes the server over. Every step it stopped in is taken again by that close: an unbind or terminate already asked
+    * for runs on, and the teardown is done once.
     */
   def close(deadline: FiniteDuration): IO[Unit] =
     lock.lock.surround(IO.defer {
@@ -91,26 +108,44 @@ final class EngineApiListener(
         case None => IO.unit
         case Some(server) =>
           IO { listening = false } >>
-            server.close(deadline).flatTap(_ => IO { current = None })
+            IO.race(shutdownBegun.get, server.close(deadline)).flatMap {
+              case Left(_)  => IO.raiseError(EngineApiListener.Closed())
+              case Right(_) => IO { current = None }
+            }
     })
 
   /** The shutdown's close: nothing binds again, then the server, if any, is closed within `deadline` and torn down
     * however that ends. A timeout is raised after the teardown, for the shutdown to report.
     */
   def shutdown(deadline: FiniteDuration): IO[Unit] =
-    IO(shut.set(true)) >>
+    IO(shut.set(true)) >> shutdownBegun.complete(()).void >>
       lock.lock.surround(IO.defer {
-        current match
-          case None => IO.unit
-          case Some(server) =>
-            IO { listening = false } >>
-              server.closeForShutdown(deadline).guarantee(IO { current = None })
+        val left = current.toList
+        IO { listening = false } >>
+          (closeAll(left, deadline).guarantee(IO { current = None }), takeReleases(deadline)).parTupled.flatMap {
+            case (closed, released) => (closed ++ released).headOption.fold(IO.unit)(IO.raiseError)
+          }
       })
 
+  // each closed for the shutdown, all of them whatever one does: the failures, for the first to be raised
+  private def closeAll(servers: List[EngineApiHttpServer], deadline: FiniteDuration): IO[List[Throwable]] =
+    servers.parTraverse(_.closeForShutdown(deadline).attempt).map(_.flatMap(_.left.toOption))
+
+  // the servers being released in the background: their release cancelled, and each closed by the shutdown instead
+  private def takeReleases(deadline: FiniteDuration): IO[List[Throwable]] =
+    IO.defer {
+      val taken = scala.jdk.CollectionConverters.MapHasAsScala(releasing).asScala.toList
+      taken.foreach((server, _) => releasing.remove(server))
+      taken.traverse_ { (_, cancel) =>
+        EngineApiHttpServer.awaitFuture(cancel()).timeoutTo(deadline, IO.unit)
+      } >> closeAll(taken.map(_._1), deadline)
+    }
+
   private def bindNew(): IO[Http.ServerBinding] =
-    IO(build()).flatMap { server =>
-      EngineApiHttpServer
-        .awaitFuture(server.start())
+    // an ActorSystem built and the configuration loaded, then the TLS context read: blocking work
+    IO.blocking(build()).flatMap { server =>
+      IO.blocking(server.start())
+        .flatMap(started => EngineApiHttpServer.awaitFuture(started))
         .timeoutTo(
           bindTimeout,
           IO.raiseError(new java.util.concurrent.TimeoutException(s"the Engine API did not bind in $bindTimeout"))
@@ -138,16 +173,26 @@ final class EngineApiListener(
       .closeForShutdown(EngineApiListener.DiscardWait)
       .handleErrorWith(e => IO(log.warn(s"Engine API server discarded after a failed bind: ${e.getMessage}")))
 
-  // a server left closing by a close that timed out: torn down once its handlers have ended, in the background
+  // a server left closing by a close that timed out: torn down once its handlers have ended, in the background, and
+  // recorded until then, so that the shutdown cancels the release and closes it within its own bound
   private def releaseWhenIdle(server: EngineApiHttpServer): Unit =
     log.warn(
       s"[FENCE] A new Engine API listener binds while the last one still answers ${server.inFlight} request(s): " +
         "it is torn down once they end"
     )
-    server
+    // recorded before it starts, and its cancel put in place only while the record stands: a release that ends at once
+    // leaves no record behind
+    val pending: () => scala.concurrent.Future[Unit] = () => scala.concurrent.Future.unit
+    releasing.put(server, pending)
+    val cancel = server
       .closeForShutdown(EngineApiListener.ReleaseWait)
       .handleErrorWith(e => IO(log.error(s"Engine API server left closing was not released: ${e.getMessage}", e)))
-      .unsafeRunAndForget()(using cats.effect.unsafe.IORuntime.global)
+      .guarantee(IO(releasing.remove(server)).void)
+      .unsafeRunCancelable()(using cats.effect.unsafe.IORuntime.global)
+    releasing.replace(server, pending, cancel): Unit
+
+  /** The servers left closing that are being released in the background. */
+  def releasesUnderWay: Int = releasing.size
 
 object EngineApiListener:
 

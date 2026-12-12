@@ -147,7 +147,30 @@ class StateRecoveryQuiesceSpec extends AnyFlatSpec with Matchers:
     finally f.recovery.close()
   }
 
-  "StateRecovery.reopen" should "take requests again after a drain" taggedAs (UnitTest, ConsensusTest) in {
+  "StateRecovery.reopen" should "fail, changing nothing, while a recovery the drain did not end is still listed" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val f = new Fixture
+    try
+      val running = f.underWay()
+      f.recovery.refuseNew()
+      f.recovery.drain(200.millis).attempt.unsafeRunSync().isLeft shouldBe true
+      an[IllegalStateException] should be thrownBy f.recovery.reopen()
+      // still refusing
+      f.recovery.isRefusingNew shouldBe true
+      f.outcome(f.ask(head(6))) shouldBe StateRecovery.Outcome.Closed
+      f.reader.release.countDown()
+      f.recovery.drain(10.seconds).unsafeRunSync()
+      running.outcome.isDone shouldBe true
+      f.recovery.reopen()
+      f.recovery.isRefusingNew shouldBe false
+    finally
+      f.reader.release.countDown()
+      f.recovery.close()
+  }
+
+  it should "take requests again after a drain" taggedAs (UnitTest, ConsensusTest) in {
     val f = new Fixture
     try
       f.reader.release.countDown()

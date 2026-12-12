@@ -116,8 +116,9 @@ class EngineApiHttpServer(
   // The requests being answered, from the route's entry until their response has a value (B-826): a close awaits them,
   // so that no handler is cut off by the teardown of the pools it runs on.
   private val inFlightCount = new AtomicInteger(0)
-  // Completed, and cleared, the next time nothing is in flight: what a close waits on.
-  private val nextIdle = new AtomicReference[Promise[Unit]](null)
+  // Completed, and cleared, the next time nothing is in flight: what a close waits on. A completed one left here (its
+  // last request answered as it was registered) is never handed out again: [[whenIdle]] replaces it.
+  private[engine] val nextIdle = new AtomicReference[Promise[Unit]](null)
   private val tornDown = new AtomicBoolean(false)
 
   /** The requests being answered now. */
@@ -129,25 +130,41 @@ class EngineApiHttpServer(
   /** Whether its ActorSystem and IORuntime have been torn down: it serves nothing again. */
   def isStopped: Boolean = tornDown.get()
 
+  // Counted in until its response has a value, on every path: a handler that throws, fatally or not, is counted out.
   private def counted(response: => Future[HttpResponse]): Future[HttpResponse] =
     inFlightCount.incrementAndGet()
     val answered =
       try response
-      catch case NonFatal(e) => Future.failed(e)
-    answered.onComplete { _ =>
-      if inFlightCount.decrementAndGet() == 0 then Option(nextIdle.getAndSet(null)).foreach(_.trySuccess(()))
-    }(using ExecutionContext.parasitic)
+      catch
+        case NonFatal(e) => Future.failed(e)
+        case fatal: Throwable =>
+          countedOut()
+          throw fatal
+    answered.onComplete(_ => countedOut())(using ExecutionContext.parasitic)
     answered
 
-  // A moment at which nothing is in flight: now, or when the last request in flight is answered.
-  private def whenIdle: Future[Unit] =
+  private def countedOut(): Unit =
+    if inFlightCount.decrementAndGet() == 0 then Option(nextIdle.getAndSet(null)).foreach(_.trySuccess(()))
+
+  /** A moment at which nothing is in flight: now, or when the last request in flight is answered. A waiter found
+    * completed is stale (its last request was answered as it was registered) and is replaced, never handed out.
+    */
+  @scala.annotation.tailrec
+  final private[engine] def whenIdle: Future[Unit] =
     if inFlightCount.get() == 0 then Future.unit
     else
-      val waiter = Promise[Unit]()
-      val shared = Option(nextIdle.compareAndExchange(null, waiter)).getOrElse(waiter)
-      // answered between the look and the registration: no decrement will complete it
-      if inFlightCount.get() == 0 then shared.trySuccess(()): Unit
-      shared.future
+      val current = nextIdle.get()
+      if current != null && !current.isCompleted then current.future
+      else
+        val waiter = Promise[Unit]()
+        if !nextIdle.compareAndSet(current, waiter) then whenIdle
+        else
+          // answered between the look and the registration: no decrement will complete it, so it is completed and
+          // cleared here
+          if inFlightCount.get() == 0 then
+            waiter.trySuccess(())
+            nextIdle.compareAndSet(waiter, null): Unit
+          waiter.future
 
   val route: Route =
     (pathEndOrSingleSlash & post) {
@@ -263,20 +280,21 @@ class EngineApiHttpServer(
           .bindFlow(
             TlsServerEngine.observeHandshakes(ListenerId.EngineApi, TlsServerEngine.routeHandler(route, settings))
           )
-    // Whether it bound, for the dashboard's RPC view (spec 029 FR-039).
-    bindFuture.onComplete(bound =>
+    // The binding is recorded before the future handed back completes, on the completing thread: a close or a bind
+    // that follows it sees it. Whether it bound is noted for the dashboard's RPC view (spec 029 FR-039).
+    bindFuture.transform { bound =>
       com.chipprbots.ethereum.jsonrpc.RpcCallStats.Node
         .listening(com.chipprbots.ethereum.jsonrpc.RpcCallStats.Engine, bound.isSuccess)
-    )
-    bindFuture.foreach { binding =>
-      everBound = true
-      bindingOpt = Some(binding)
-      log.info(
-        s"Engine API server started on ${config.interface}:${config.port} " +
-          s"(isolated ActorSystem '${system.name}', default-dispatcher='engine-api-dispatcher')"
-      )
-    }
-    bindFuture
+      bound.foreach { binding =>
+        everBound = true
+        bindingOpt = Some(binding)
+        log.info(
+          s"Engine API server started on ${config.interface}:${config.port} " +
+            s"(isolated ActorSystem '${system.name}', default-dispatcher='engine-api-dispatcher')"
+        )
+      }
+      bound
+    }(using ExecutionContext.parasitic)
 
   /** The graceful close (spec 023 S5b-3, B-826), for the fence, all within `deadline`:
     *   1. the listener takes no new connection (`unbind`);
@@ -362,7 +380,8 @@ class EngineApiHttpServer(
       )
 
   // The answers of the handlers just awaited are handed to their connections, not yet written: a listener that was bound
-  // gives them a moment, within the close's deadline, before its connections are closed.
+  // gives them a moment, within the close's deadline, before its connections are closed. Best effort, not a barrier: see
+  // [[EngineApiHttpServer.FlushGrace]].
   @volatile private var everBound = false
 
   private def flushWait(began: FiniteDuration, deadline: FiniteDuration): IO[Unit] =
@@ -411,7 +430,13 @@ object EngineApiHttpServer:
   val TerminateGrace: FiniteDuration = 2.seconds
 
   /** How long a listener that was bound is given, once nothing is in flight, for its connections to write their last
-    * answers before the ActorSystem goes: at most what is left of the close's deadline.
+    * answers before they are closed: at most what is left of the close's deadline.
+    *
+    * Best effort, not a barrier. Pekko HTTP's terminate fails at once a connection it finds idle, and an answer handed
+    * to the connection and not yet written goes with it; nothing the route sees marks the write as done (a streamed
+    * entity's end marks the bytes rendered, not written, and would change the answers' framing on the wire). Loopback
+    * and LAN writes take microseconds; an answer still lost is one whose handler has completed, and its consensus
+    * client asks again elsewhere.
     */
   val FlushGrace: FiniteDuration = 250.millis
 

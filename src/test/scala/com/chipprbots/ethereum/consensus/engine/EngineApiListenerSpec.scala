@@ -28,6 +28,7 @@ import scala.concurrent.duration.*
 import org.json4s.JInt
 import org.json4s.JNull
 import org.scalatest.LoneElement
+import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -43,7 +44,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   * Over real sockets on 127.0.0.1, port 0. No sleeps: a request in flight is held by a promise the handler waits on,
   * and the test knows it is in flight from a second promise the handler completes on entry.
   */
-class EngineApiListenerSpec extends AnyFlatSpec with Matchers with LoneElement:
+class EngineApiListenerSpec extends AnyFlatSpec with Matchers with LoneElement with Eventually:
 
   implicit private val runtime: IORuntime = IORuntime.global
 
@@ -93,6 +94,18 @@ class EngineApiListenerSpec extends AnyFlatSpec with Matchers with LoneElement:
     )
 
   private val client = HttpClient.newHttpClient()
+
+  /** A port free now: the fixed port the node's configuration names, as opposed to port 0. */
+  private def freePort(): Int =
+    val socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress)
+    try socket.getLocalPort
+    finally socket.close()
+
+  implicit override val patienceConfig: PatienceConfig =
+    PatienceConfig(
+      timeout = org.scalatest.time.Span(10, org.scalatest.time.Seconds),
+      interval = org.scalatest.time.Span(5, org.scalatest.time.Millis)
+    )
 
   private def send(binding: Http.ServerBinding): CompletableFuture[HttpResponse[String]] =
     val address = binding.localAddress
@@ -161,6 +174,55 @@ class EngineApiListenerSpec extends AnyFlatSpec with Matchers with LoneElement:
     finally f.listener.shutdown(5.seconds).attempt.unsafeRunSync(): Unit
   }
 
+  it should "unbind and tear down a listener closed right after its bind" taggedAs UnitTest in {
+    val port = freePort()
+    val f = new Fixture(port)
+    try
+      f.listener.bind().unsafeRunSync()
+      f.listener.close(10.seconds).unsafeRunSync()
+      f.built.loneElement.binding shouldBe None
+      f.built.loneElement.isStopped shouldBe true
+      // the port is free again
+      f.listener.rebind().unsafeRunSync()
+      f.listener.bind().unsafeRunSync().localAddress.getPort shouldBe port
+    finally f.listener.shutdown(5.seconds).attempt.unsafeRunSync(): Unit
+  }
+
+  it should "give way to the shutdown, which closes within its own bound" taggedAs UnitTest in {
+    val f = new Fixture
+    val binding = f.listener.bind().unsafeRunSync()
+    val (release, _) = inFlight(f, binding)
+    try
+      // a fence's close with a long deadline, held by the request in flight
+      val closing = f.listener.close(60.seconds).attempt.unsafeToFuture()
+      eventually(f.listener.isListening shouldBe false)
+      val began = System.nanoTime()
+      val shutdown = f.listener.shutdown(300.millis).attempt.unsafeRunSync()
+      // the close gave the lock up at once, failing as closed, and the shutdown's own bound ended it
+      Await.result(closing, 10.seconds).left.toOption.exists(_.isInstanceOf[EngineApiListener.Closed]) shouldBe true
+      shutdown.left.toOption.exists(_.isInstanceOf[EngineApiHttpServer.CloseTimedOut]) shouldBe true
+      (System.nanoTime() - began).nanos should be < 10.seconds
+      f.built.loneElement.isStopped shouldBe true
+    finally release.trySuccess(()): Unit
+  }
+
+  it should "release a server left closing once a new one binds, and hand it to the shutdown" taggedAs UnitTest in {
+    val f = new Fixture
+    val binding = f.listener.bind().unsafeRunSync()
+    val (release, _) = inFlight(f, binding)
+    try
+      f.listener.close(200.millis).attempt.unsafeRunSync().isLeft shouldBe true
+      f.listener.rebind().unsafeRunSync()
+      // the first is released in the background, its handler still held
+      f.listener.releasesUnderWay shouldBe 1
+      f.built.head.isStopped shouldBe false
+      // the shutdown cancels that release and closes it within its own bound
+      f.listener.shutdown(300.millis).attempt.unsafeRunSync()
+      f.listener.releasesUnderWay shouldBe 0
+      f.built.foreach(_.isStopped shouldBe true)
+    finally release.trySuccess(()): Unit
+  }
+
   it should "do nothing where no listener is bound" taggedAs UnitTest in {
     val f = new Fixture
     f.listener.close(1.second).unsafeRunSync()
@@ -184,6 +246,21 @@ class EngineApiListenerSpec extends AnyFlatSpec with Matchers with LoneElement:
       f.built.size shouldBe 2
       f.built.head.isStopped shouldBe true
       f.built(1).isStopped shouldBe false
+    finally f.listener.shutdown(5.seconds).attempt.unsafeRunSync(): Unit
+  }
+
+  it should "bind again on the same fixed port once the first listener is closed" taggedAs UnitTest in {
+    val port = freePort()
+    val f = new Fixture(port)
+    try
+      val first = f.listener.bind().unsafeRunSync()
+      first.localAddress.getPort shouldBe port
+      answer(first).body should include(""""result":1""")
+      f.listener.close(10.seconds).unsafeRunSync()
+      f.listener.rebind().unsafeRunSync()
+      val second = f.listener.bind().unsafeRunSync()
+      second.localAddress.getPort shouldBe port
+      answer(second).body should include(""""result":2""")
     finally f.listener.shutdown(5.seconds).attempt.unsafeRunSync(): Unit
   }
 
@@ -255,4 +332,28 @@ class EngineApiListenerSpec extends AnyFlatSpec with Matchers with LoneElement:
       Await.result(server.start(), 10.seconds)
       an[IllegalStateException] should be thrownBy Await.result(server.start(), 10.seconds)
     finally server.stopSync(5.seconds)
+  }
+
+  "EngineApiHttpServer.whenIdle" should "not hand out a completed waiter left behind while a request is in flight" taggedAs UnitTest in {
+    val f = new Fixture
+    val server = new EngineApiHttpServer(
+      f.controller,
+      new JwtAuthenticator(secretHex, new EngineCallLog(enabled = false)),
+      config(),
+      new EngineCallLog(enabled = false)
+    )
+    server.whenIdle.isCompleted shouldBe true
+    val binding = Await.result(server.start(), 10.seconds)
+    val (release, _) = inFlight(f, binding)
+    try
+      // what a registration racing the last answer leaves: a completed waiter
+      server.nextIdle.set(Promise.successful(()))
+      val idle = server.whenIdle
+      idle.isCompleted shouldBe false
+      release.success(())
+      Await.result(idle, 10.seconds)
+      server.nextIdle.get() shouldBe null
+    finally
+      release.trySuccess(())
+      server.stopSync(5.seconds)
   }

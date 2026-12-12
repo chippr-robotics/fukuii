@@ -819,8 +819,9 @@ abstract class BaseNode extends Node:
       // engine_newPayload, engine_forkchoiceUpdated and the JWT check record into EngineApiMetrics on an IO fiber.
       // Initialise it here, after startMetricsClient and before the first request can arrive, so that a failed
       // initialiser surfaces at start-up (B-194: a LinkageError on an IO fiber is fatal to every IORuntime). The
-      // listener's later binds (the unfence, spec 023 S5b-3) run on an IO path and initialise nothing.
-      val _ = EngineApiMetrics
+      // listener's binds, this one included, run on an IO path (spec 023 S5b-3): every object a bind and a close touch
+      // is initialised here, on the start-up thread, first (TL3).
+      StdNode.initialiseEngineApiObjects()
       val bind = listener.bind().unsafeToFuture()(using IORuntime.global)
       StdNode.awaitEngineApiBind(bind, engineApiConfig.interface, engineApiConfig.port, 10.seconds) match
         case Right(binding) => log.info(s"Engine API server bound to ${binding.localAddress}")
@@ -1519,6 +1520,20 @@ object StdNode:
     catch
       case e @ (_: IllegalStateException | _: java.io.IOException | _: IllegalArgumentException) =>
         Some(e.getMessage)
+
+  /** The objects the Engine API listener's bind and close touch on an IO fibre, initialised on the calling thread (the
+    * start-up thread; pekko-typed-api TL3, B-194): a failed initialiser surfaces at start-up, never on a fibre.
+    */
+  def initialiseEngineApiObjects(): Unit =
+    val _ = (
+      EngineApiMetrics,
+      com.chipprbots.ethereum.consensus.engine.EngineApiHttpServer,
+      com.chipprbots.ethereum.consensus.engine.EngineApiListener,
+      com.chipprbots.ethereum.consensus.engine.EngineCallLog.Node,
+      com.chipprbots.ethereum.jsonrpc.RpcCallStats.Node,
+      com.chipprbots.ethereum.tls.TlsServerEngine,
+      com.chipprbots.ethereum.tls.ListenerId.EngineApi
+    )
 
   /** Waits for the Engine API bind. A failure, or no answer in `timeout`, is a message naming the address and the key
     * to change, for the caller to log before it exits.
