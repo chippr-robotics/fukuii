@@ -1062,11 +1062,19 @@ trait StratumJobsBuilder:
     }
     stratumEventsOpen = None
 
-  // the running server and its verification and DAG-generation threads, for the stop
-  @volatile private var stratumRunning: Option[
-    (com.chipprbots.ethereum.stratum.StratumServer, Seq[java.util.concurrent.ExecutorService])
-  ] =
-    None
+  // the running server and its verification and DAG-generation threads, for the stop; closed by the shutdown, so that
+  // a restore racing it never binds (spec 023 S5b-2)
+  private val stratumSlot =
+    new com.chipprbots.ethereum.stratum.StratumServerSlot[com.chipprbots.ethereum.stratum.StratumServer](_.stop())
+
+  // the configuration and JobManager the server was last started with, for a start again in this process (spec 023
+  // S5b-2: the unfence)
+  @volatile private var stratumStartedWith: Option[
+    (
+        com.chipprbots.ethereum.stratum.StratumConfig,
+        org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]
+    )
+  ] = None
 
   /** Starts the stratum server of `config` on the JobManager `jobs` (spec 031 S3): each TLS listener's context is
     * loaded and registered with the reload loop, and every listener bound. The future fails where one cannot bind.
@@ -1081,6 +1089,39 @@ trait StratumJobsBuilder:
       config: com.chipprbots.ethereum.stratum.StratumConfig,
       jobs: org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]
   ): scala.concurrent.Future[Seq[org.apache.pekko.stream.scaladsl.Tcp.ServerBinding]] =
+    given scala.concurrent.ExecutionContext = classicSystem.dispatcher
+    stratumSlot.ensureOpen()
+    // the threads built for it: shut down where the build throws, so that a restore retried does not leak them
+    val built = scala.collection.mutable.ListBuffer.empty[java.util.concurrent.ExecutorService]
+    val server =
+      try buildStratumServer(config, jobs, built)
+      catch
+        case scala.util.control.NonFatal(e) =>
+          built.foreach(_.shutdownNow(): Unit)
+          throw e
+    stratumStopping.set(false)
+    // refused, with the threads shut down, where the shutdown has closed the slot meanwhile
+    stratumSlot.record(server, built.toList)
+    stratumStartedWith = Some(config -> jobs)
+    server.start().flatMap { bound =>
+      // the shutdown closed the slot while the listeners bound: its stop may have found none bound, so unbind them here
+      if stratumSlot.isClosed then
+        server
+          .stop()
+          .transformWith(_ =>
+            scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
+          )
+      else
+        stratumPool.foreach(_.served(true))
+        scala.concurrent.Future.successful(bound)
+    }
+
+  // the server of startStratumServer, not started; each thread pool it builds is added to `built` as it is made
+  private def buildStratumServer(
+      config: com.chipprbots.ethereum.stratum.StratumConfig,
+      jobs: org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command],
+      built: scala.collection.mutable.ListBuffer[java.util.concurrent.ExecutorService]
+  ): com.chipprbots.ethereum.stratum.StratumServer =
     import com.chipprbots.ethereum.stratum.*
     import com.chipprbots.ethereum.stratum.job.JobManager
     import com.chipprbots.ethereum.consensus.mining.ifEthash
@@ -1102,17 +1143,19 @@ trait StratumJobsBuilder:
     import com.chipprbots.ethereum.stratum.share.*
     val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
     val verification = ShareValidator.verificationPool(config.verificationThreads, config.verificationQueue)
+    built += verification
     StratumMetrics.verifyQueue(() => verification.getQueue.size)
     StratumMetrics.verifyQueueCapacity(config.verificationQueue)
     val light = ShareValidator.lightPow(ecip1099)
-    val (pow, dagPools) = config.verification.mode match
-      case VerificationMode.Light => (light, Seq.empty)
+    val pow: ShareValidator.Pow = config.verification.mode match
+      case VerificationMode.Light => light
       case VerificationMode.FullDag =>
         val dagDir = config.verification
           .dagDirectory(instanceConfig.config.getString("datadir"), ethash.config.specific.ethashDir)
           .fold(error => throw new IllegalStateException(error), identity)
         java.nio.file.Files.createDirectories(dagDir)
         val generation = ShareValidator.dagGenerationPool()
+        built += generation
         val datasets = new com.chipprbots.ethereum.consensus.pow.EthashDatasetProvider(
           dagDir,
           config.verification.dagLookahead,
@@ -1121,12 +1164,12 @@ trait StratumJobsBuilder:
         )
         datasets.onHead(blockchainReader.getBestBlockNumber.toLong, ecip1099)
         val rotation = ShareValidator.dagRotationPool()
+        built += rotation
         val follow = ShareValidator.headFollower(datasets, ecip1099, rotation)
         val full = ShareValidator.fullPow(ecip1099, datasets.lookup, light)
-        val pow: ShareValidator.Pow = (job, nonce) =>
+        (job, nonce) =>
           follow(job)
           full(job, nonce)
-        (pow, Seq(rotation, generation))
     given org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
     given org.apache.pekko.util.Timeout =
       org.apache.pekko.util.Timeout(scala.concurrent.duration.Duration(10, "seconds"))
@@ -1195,35 +1238,24 @@ trait StratumJobsBuilder:
     )
     val server = new StratumServer(config, tls, deps)(using classicSystem)
     stratumPool.foreach(_.countConnections(() => server.limits.open))
-    stratumRunning = Some(server -> (verification +: dagPools))
-    stratumStartedWith = Some(config -> jobs)
-    stratumStopping.set(false)
-    server.start().map { bound =>
-      stratumPool.foreach(_.served(true))
-      bound
-    }
-
-  // the configuration and JobManager the server was last started with, for a start again in this process (spec 023
-  // S5b-2: the unfence)
-  @volatile private var stratumStartedWith: Option[
-    (
-        com.chipprbots.ethereum.stratum.StratumConfig,
-        org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]
-    )
-  ] = None
+    server
 
   /** Whether the stratum server runs: started, and not stopped since. */
-  def stratumServerRunning: Boolean = Option(stratumRunning).flatten.isDefined
+  def stratumServerRunning: Boolean = Option(stratumSlot).exists(_.running)
 
   /** Starts the stratum server again after [[stopStratumServer]], in this process (spec 023 S5b-2, the unfence): a new
     * server, with new verification threads and TLS contexts, on the JobManager and configuration of the last start; the
     * event outbox, the abuse policy, the worker statistics and the managed miners are the ones that stayed open. The
     * future fails where the server never started, runs already, or a listener cannot bind; after a failed bind the
-    * half-started server is stopped, so that a retry starts clean.
+    * half-started server is stopped, so that a retry starts clean. It fails at once, with
+    * [[com.chipprbots.ethereum.stratum.StratumServerSlot.Closed]], once the shutdown has stopped the server: nothing
+    * binds on a node going down.
     */
   def restartStratumServer(): scala.concurrent.Future[Seq[org.apache.pekko.stream.scaladsl.Tcp.ServerBinding]] =
     given scala.concurrent.ExecutionContext = classicSystem.dispatcher
-    stratumStartedWith match
+    Option(stratumStartedWith).flatten match
+      case _ if Option(stratumSlot).forall(_.isClosed) =>
+        scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
       case None =>
         scala.concurrent.Future.failed(new IllegalStateException("the stratum server was never started"))
       case Some(_) if stratumServerRunning =>
@@ -1237,20 +1269,28 @@ trait StratumJobsBuilder:
             scala.concurrent.Future.failed(e)
           }
 
-  /** Unbinds the stratum listeners and stops the verification threads; nothing where the server never started. */
+  /** Unbinds the stratum listeners and stops the verification threads; nothing where the server never started. The
+    * server is no longer recorded as running even where the stop throws (a `TimeoutException` after `wait`): the
+    * failure is the caller's, and a restore starts a new server.
+    */
   def stopStratumServer(wait: scala.concurrent.duration.FiniteDuration): Unit =
-    // Option(...).flatten: a start refused while a parent trait initialises runs the stop before this field is set (B-399)
-    Option(stratumRunning).flatten.foreach { case (server, pools) =>
-      stratumStopping.set(true)
-      Option(stratumPool).flatten.foreach(_.served(false))
-      try scala.concurrent.Await.ready(server.stop(), wait): Unit
-      finally
-        pools.foreach(_.shutdownNow(): Unit)
-        com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueue(() => 0)
-        com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueueCapacity(0)
-        com.chipprbots.ethereum.stratum.StratumMetrics.bans(_ => 0)
-    }
-    stratumRunning = None
+    // Option(...): a start refused while a parent trait initialises runs the stop before this field is set (B-399)
+    Option(stratumSlot).foreach(_.stop(wait)(() => stratumStopsNow(), () => stratumStopped()): Unit)
+
+  /** The shutdown's stratum step: [[stopStratumServer]], after which no server starts again in this process (a restore
+    * racing the shutdown fails with [[com.chipprbots.ethereum.stratum.StratumServerSlot.Closed]]).
+    */
+  def closeStratumServer(wait: scala.concurrent.duration.FiniteDuration): Unit =
+    Option(stratumSlot).foreach(_.close(wait)(() => stratumStopsNow(), () => stratumStopped()): Unit)
+
+  private def stratumStopsNow(): Unit =
+    stratumStopping.set(true)
+    Option(stratumPool).flatten.foreach(_.served(false))
+
+  private def stratumStopped(): Unit =
+    com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueue(() => 0)
+    com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueueCapacity(0)
+    com.chipprbots.ethereum.stratum.StratumMetrics.bans(_ => 0)
 
   /** The JobManager's settings; None where it is off; Left where a key is out of range. */
   lazy val stratumJobsConfig: Either[String, Option[com.chipprbots.ethereum.stratum.job.JobManagerConfig]] =
@@ -2022,9 +2062,6 @@ trait RpcIdentityBuilder:
         )
     }
 
-/** The node's lifecycle state and signals (spec 023 S5a), shared by the JSON-RPC listeners, which refuse new work while
-  * it drains, and the admin listener, which signals it.
-  */
 /** The node's one fence signal (spec 023 S5b-2, B-828): handed to every consumer that refuses work while the node is
   * fenced (the import sink, the PoW pending source, the mining RPC, `qa_mineBlocks`, the stratum admin methods).
   * Nothing raises it before S5b-4 (B-824), whose `LifecycleController.fence` and `unfence` raise and lower it.
@@ -2063,6 +2100,9 @@ object MiningQuiesceBuilder:
   /** How long the fence waits for the stratum listeners to unbind: the bound of the server's start. */
   val StratumStopWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration(10, "seconds")
 
+/** The node's lifecycle state and signals (spec 023 S5a), shared by the JSON-RPC listeners, which refuse new work while
+  * it drains, and the admin listener, which signals it.
+  */
 trait LifecycleControllerBuilder:
   self: InstanceConfigProvider =>
 

@@ -3,6 +3,8 @@ package com.chipprbots.ethereum.consensus.pow
 import java.util.concurrent.atomic.AtomicReference
 
 import cats.effect.IO
+import cats.effect.SyncIO
+import cats.effect.std.Mutex
 
 import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
@@ -25,7 +27,10 @@ import com.chipprbots.ethereum.utils.Logger
   * `fukuii.mining.stratum.enabled`. Never on the chain: `hive.conf` runs mocked PoW with an Engine API on one node.
   *
   * Nothing calls it before spec 023 S5b-4 (B-824), whose `LifecycleController.fence` and `unfence` do. Both are
-  * idempotent, so a fence retried after a failure re-runs what is not done.
+  * idempotent, so a fence retried after a failure re-runs what is not done, and a part that fails keeps its record: a
+  * miner whose stop or start throws is retried by the next quiesce or restore. They are serialised, each checking the
+  * fence once it holds the lock: an unfence interleaved with a fence retried would otherwise record a miner it is about
+  * to start as not mining, and leave it down.
   *
   * @param fence
   *   the node's fence; [[quiesce]] fails unless it is up, [[restore]] unless it is down
@@ -45,11 +50,14 @@ final class MiningQuiesce(
   private val minerRan = new AtomicReference[Option[Boolean]](None)
   private val stratumRan = new AtomicReference[Option[Boolean]](None)
 
+  // one quiesce or restore at a time
+  private val lock: Mutex[IO] = Mutex.in[SyncIO, IO].unsafeRunSync()
+
   /** Fence step 1, after the fence signal is up: the miner stopped (whether it was told to mine recorded first), then
     * the stratum server stopped. Fails, doing nothing, where the fence is not up: the refusals must come first.
     */
   def quiesce(): IO[MiningQuiesce.Quiesced] =
-    IO.defer {
+    lock.lock.surround(IO.defer {
       if !fence.isFenced then
         IO.raiseError(new IllegalStateException("mining is quiesced only after the fence is raised"))
       else
@@ -57,7 +65,7 @@ final class MiningQuiesce(
           mined <- IO(miner.fold(false)(stopMiner))
           served <- stratum.fold(IO.pure(false))(stopStratum)
         yield MiningQuiesce.Quiesced(minerWasMining = mined, stratumWasServing = served)
-    }
+    })
 
   /** The unfence, after the fence signal is down: the miner started again if it was mining at the fence, then the
     * stratum server bound again if it was serving. A stratum server that cannot bind fails the restore, with the miner
@@ -65,7 +73,7 @@ final class MiningQuiesce(
     * still up: a block sealed then would be refused.
     */
   def restore(): IO[MiningQuiesce.Restored] =
-    IO.defer {
+    lock.lock.surround(IO.defer {
       if fence.isFenced then
         IO.raiseError(new IllegalStateException("mining is restored only after the fence is lowered"))
       else
@@ -73,7 +81,7 @@ final class MiningQuiesce(
           mined <- IO(miner.fold(false)(startMiner))
           served <- stratum.fold(IO.pure(false))(startStratum)
         yield MiningQuiesce.Restored(minerStarted = mined, stratumStarted = served)
-    }
+    })
 
   private def stopMiner(m: MiningQuiesce.Miner): Boolean =
     val ran = minerRan.updateAndGet(_.orElse(Some(m.started))).contains(true)
@@ -89,15 +97,23 @@ final class MiningQuiesce(
         s.stop()
         log.info("[FENCE] Stratum server stopped: its listeners are unbound and its sessions closed")
       ran
+    }.onError { case e =>
+      // the stop clears the server's record whatever happens, so the fence retried does not stop it again; the restore
+      // still starts a new one, as it was serving at the fence
+      IO(log.warn("[FENCE] Stratum server stop failed; the fence fails and can be retried", e))
     }
 
+  // the record is cleared only once the start returns: a start that throws is retried by the next restore
   private def startMiner(m: MiningQuiesce.Miner): Boolean =
-    minerRan.getAndSet(None) match
+    minerRan.get match
       case Some(true) =>
         m.start()
+        minerRan.set(None)
         log.info("[FENCE] Built-in miner started again: it was mining at the fence")
         true
-      case _ => false
+      case _ =>
+        minerRan.set(None)
+        false
 
   private def startStratum(s: MiningQuiesce.Stratum): IO[Boolean] =
     IO.defer {

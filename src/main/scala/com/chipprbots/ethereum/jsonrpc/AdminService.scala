@@ -696,10 +696,11 @@ class AdminService(
           Right(AdminStratumResumeResponse(changed))
         }
 
-  // spec 023 S5b-2: said, and answered -32021
+  // spec 023 S5b-2: answered -32021; said at debug, as the getWork refusal is: a client polling through a long fence
+  // would flood the log at WARN, and the fence itself is said where it is raised
   private def refusedWhileFenced[A](method: String): IO[Either[JsonRpcError, A]] =
     IO {
-      log.warn(s"$method refused: the node is fenced")
+      log.debug(s"$method refused: the node is fenced")
       Left(JsonRpcError.IngestFenced)
     }
 

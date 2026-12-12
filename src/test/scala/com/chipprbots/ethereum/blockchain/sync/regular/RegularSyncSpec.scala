@@ -169,10 +169,10 @@ class RegularSyncSpec
     (() => blockchainWriter.holdsStateInPlace).when().returns(unified)
     (blockchainWriter.refusalOfMoveBackTo(_: BlockHeader, _: BlockchainReader)).when(*, *).returns(refusal)
 
-    /** Stubs a subclass adds to the readers and writers above. Run here, before the importer is spawned: a subclass's own
-      * constructor body runs after this one has spawned the importer and sent it `StartForkRecovery`, and a scalamock
-      * stub given a handler while the importer calls it throws `ConcurrentModificationException`, or the importer reads
-      * it before the handler is there.
+    /** Stubs a subclass adds to the readers and writers above. Run here, before the importer is spawned: a subclass's
+      * own constructor body runs after this one has spawned the importer and sent it `StartForkRecovery`, and a
+      * scalamock stub given a handler while the importer calls it throws `ConcurrentModificationException`, or the
+      * importer reads it before the handler is there.
       */
     protected def stubsBeforeTheImporter(): Unit = ()
     stubsBeforeTheImporter()

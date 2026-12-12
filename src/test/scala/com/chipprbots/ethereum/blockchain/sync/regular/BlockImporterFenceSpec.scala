@@ -79,6 +79,8 @@ class BlockImporterFenceSpec extends WordSpecBase with Matchers with AsyncMockFa
       val own = testBlocks.head
       own.copy(header = own.header.copy(extraData = ByteString(tag)))
 
+    // the counter is the process's: a suite run alongside may count too, so it is checked to have grown, and the block's
+    // own fate by didTryToImportBlock
     def fencedDrops: Double = RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedFenced)
 
   "BlockImporter, while the node is fenced" should {
@@ -96,7 +98,7 @@ class BlockImporterFenceSpec extends WordSpecBase with Matchers with AsyncMockFa
         val refused: Block = mined("fenced")
         val before: Double = fencedDrops
         importer ! BlockImporter.MinedBlock(refused)
-        awaitCond(fencedDrops == before + 1, 10.seconds)
+        awaitCond(fencedDrops >= before + 1, 10.seconds)
         didTryToImportBlock(_ == refused) shouldBe false
 
         // the fence lowered: a mined block is imported as it always was, and the refused one is not given back
@@ -105,7 +107,7 @@ class BlockImporterFenceSpec extends WordSpecBase with Matchers with AsyncMockFa
         importer ! BlockImporter.MinedBlock(accepted)
         awaitCond(didTryToImportBlock(_ == accepted), 10.seconds)
         didTryToImportBlock(_ == refused) shouldBe false
-        fencedDrops shouldBe before + 1
+        fencedDrops should be >= (before + 1)
         testKit.stop(importer)
     )
 
@@ -126,7 +128,7 @@ class BlockImporterFenceSpec extends WordSpecBase with Matchers with AsyncMockFa
         val refused: Block = mined("fenced-at-start")
         val before: Double = fencedDrops
         importer ! BlockImporter.MinedBlock(refused)
-        awaitCond(fencedDrops == before + 1, 10.seconds)
+        awaitCond(fencedDrops >= before + 1, 10.seconds)
 
         fence.lower() shouldBe true
         val kept: Block = mined("kept-at-start")
@@ -136,7 +138,7 @@ class BlockImporterFenceSpec extends WordSpecBase with Matchers with AsyncMockFa
         fetcher.expectMsgClass(10.seconds, classOf[BlockFetcher.Start])
         awaitCond(didTryToImportBlock(_ == kept), 10.seconds)
         didTryToImportBlock(_ == refused) shouldBe false
-        fencedDrops shouldBe before + 1
+        fencedDrops should be >= (before + 1)
         testKit.stop(importer)
     )
   }

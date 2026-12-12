@@ -35,9 +35,10 @@ class QAService(
     */
   def mineBlocks(req: MineBlocksRequest): ServiceResponse[MineBlocksResponse] =
     if fence.isFenced then
-      // spec 023 S5b-2: nothing is mined while fenced; the import sink would refuse what was
+      // spec 023 S5b-2: nothing is mined while fenced; the import sink would refuse what was. Said at debug, as the
+      // getWork refusal is: a client polling through a long fence would flood the log at WARN
       IO {
-        log.warn("qa_mineBlocks refused: the node is fenced")
+        log.debug("qa_mineBlocks refused: the node is fenced")
         Left(JsonRpcError.IngestFenced)
       }
     else
