@@ -350,9 +350,15 @@ class FramePoolPeerDebtSpec
 
     /** [[submit]] without waiting: the probe the pool's answer comes to. */
     def submitAsync(stx: SignedTransaction, account: Account): TestProbe[Either[Rejection, Unit]] =
+      submitAsyncAt(stx, account, best.header)
+
+    /** [[submitAsync]] as admitted at `at`, the head the RPC read. */
+    def submitAsyncAt(stx: SignedTransaction, account: Account, at: BlockHeader): TestProbe[Either[Rejection, Unit]] =
       val probe = createTestProbe[Either[Rejection, Unit]]()
-      ref ! SubmitLocalTransaction(stx, sender(stx), account, best.header, None, probe.ref)
+      ref ! SubmitLocalTransaction(stx, sender(stx), account, at, None, probe.ref)
       probe
+
+    def headNow: BlockHeader = best.header
 
     def rejected: Map[String, Long] = metrics.snapshot.rejected
 
@@ -537,7 +543,7 @@ class FramePoolPeerDebtSpec
     pool.rejected shouldBe empty
   }
 
-  it should "decide a verified frame tx at the head it holds when the verdict comes back, and not charge a refusal there" taggedAs UnitTest in {
+  it should "refuse uncharged, in the dry run before its re-dispatch, a verified frame tx the new head made stale (S3)" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
     val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
     val gated = new Gated
@@ -611,16 +617,16 @@ class FramePoolPeerDebtSpec
     pool.size.size shouldBe 0 // taken at the Bogotá head before the head moves (the head is set from this thread)
     pool.moveTo(accounts, amsterdamTs + 24) // a reorganisation onto a chain before the fork
     gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.second.toNanos))
-    eventually(gated.size shouldBe 2)
-    gated.answer(1, ok())
-    pool.size.size shouldBe 0 // the second verdict is decided (dropped, stale) before the head moves back
+    // the queued second is read again when it starts, at the pre-fork head (B-858 S3, M1): not evaluated there
+    pool.size.size shouldBe 0
+    gated.size shouldBe 1
     // back at Bogotá: the same tx is taken again, so it was not remembered as refused, and the peer was not charged
     pool.moveTo(accounts, headTs + 36)
     pool.broadcast("p1", frame)
-    eventually(gated.size shouldBe 3)
+    eventually(gated.size shouldBe 2)
     pool.withheld shouldBe 0L
-    pool.rejected shouldBe empty
-    gated.answer(2, ok())
+    pool.rejected.get("FrameClaim") shouldBe None
+    gated.answer(1, ok())
     eventually(pool.pooled shouldBe Set(frame))
   }
 
@@ -676,7 +682,7 @@ class FramePoolPeerDebtSpec
     pool.expectNoRequest()
   }
 
-  it should "neither charge, count nor remember a refusal at the verdict once the head has moved (B-858 W6)" taggedAs UnitTest in {
+  it should "neither charge, count nor remember a pool rule's refusal in the dry run before a re-dispatch (B-858 W6, S3)" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
     val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
     val gated = new Gated
@@ -725,7 +731,7 @@ class FramePoolPeerDebtSpec
     capacityMoved(noNodeShare.copy(chargeMovedPool = false))().debt("p1") shouldBe 0L
   }
 
-  it should "charge nothing for a refusal at the verdict once the head has moved since the job (unlike go-ethereum)" taggedAs UnitTest in {
+  it should "charge nothing for a refusal by the dry run before a re-dispatch, the head having moved (S3, unlike go-ethereum)" taggedAs UnitTest in {
     val accountsKept = (pool: Pool) => pool.moveTo(pool.accountsNow, headTs + 12)
     capacityMoved(noNodeShare)(accountsKept).debt("p1") shouldBe 0L
   }
@@ -789,7 +795,8 @@ class FramePoolPeerDebtSpec
 
   it should "refuse on the actor, uncharged and unverified, every frame tx a check before the claims refuses" taggedAs UnitTest in {
     val keys = Vector.fill(9)(newKey())
-    val List(tooHigh, poor, unclaimed, deploys, replaced, pending, reserved, cheap, last) = keys.toList: @unchecked
+    // a prefix that runs code is no longer refused here: it is simulated in the job (B-858 S3)
+    val List(tooHigh, poor, unclaimed, _, replaced, pending, reserved, cheap, last) = keys.toList: @unchecked
     val rich = keys.map(k => Address(k) -> funded()).toMap
     val refusing = new Refusing(1.second)
     val pool =
@@ -825,7 +832,6 @@ class FramePoolPeerDebtSpec
           Nil
         )
       ),
-      SignedTransaction(signed(deploys, chainId, Seq(deploy(), selfVerify(), call()))), // FrameNotYet (B-858)
       selfRelay(
         pending,
         nonce = 1
@@ -842,7 +848,6 @@ class FramePoolPeerDebtSpec
         "NonceTooHigh" -> 2L,
         "InsufficientFunds" -> 1L,
         "FrameValidation" -> 1L,
-        "FrameNotYet" -> 1L,
         "FrameCapacityUnderpriced" -> 1L
       )
     )
@@ -919,16 +924,14 @@ class FramePoolPeerDebtSpec
     pool.broadcast("b", second)
     pool.size.size shouldBe 0
     gated.answerReal(0)
-    eventually(gated.size shouldBe 2)
-    pool.pooled shouldBe Set(first)
-    gated.answerReal(1)
-    // admit at the verdict: below the sender's pending nonce, dropped by the pending-nonce gate, uncounted
+    eventually(pool.pooled shouldBe Set(first))
+    // the second, below the sender's pending nonce when it would start, is not evaluated (beacon N5), uncounted
     pool.size.size shouldBe 1
-    pool.pooled shouldBe Set(first)
+    gated.size shouldBe 1
     pool.rejected shouldBe empty
     // b was not charged: its next frame tx is verified
     pool.broadcast("b", selfRelay(c))
-    eventually(gated.size shouldBe 3)
+    eventually(gated.size shouldBe 2)
     pool.withheld shouldBe 0L
   }
 
@@ -1159,16 +1162,25 @@ class FramePoolPeerDebtSpec
       Some(chainId)
     )
     pool.submit(legacy, funded()) shouldBe Right(())
-    // the batch applies: the held verdict is decided, the local answered, the parked delivery judged without a fetch
+    // the batch applies: the held verdict, whose head moved, is evaluated again at the new head (B-858 S3), the local
+    // answered, the parked delivery judged without a fetch
     manual.runAll()
     answer.receiveMessage(5.seconds) shouldBe Right(())
-    eventually(pool.pooled shouldBe Set(held, first, local, legacy))
+    eventually(pool.pooled shouldBe Set(held, local, legacy))
     pool.bookkeeping.heldVerdicts shouldBe 0
     pool.metrics.snapshot.frameRevalidationApplied shouldBe 1L
     eventually(gated.size shouldBe 2)
+    pool.metrics.snapshot.frameRedispatched shouldBe 1L
     pool.metrics.snapshot.frameUnparked shouldBe 1L
-    gated.job(1).hash shouldBe second.hash.value
+    gated.job(1).hash shouldBe first.hash.value
+    gated.job(1).attempt shouldBe 2
+    gated.job(1).claimsHeld shouldBe true
+    gated.job(1).head.unixTimestamp shouldBe Timestamp(headTs + 12)
     gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(held, first, local, legacy))
+    eventually(gated.size shouldBe 3)
+    gated.job(2).hash shouldBe second.hash.value
+    gated.answer(2, ok())
     eventually(pool.pooled shouldBe Set(held, first, second, local, legacy))
     pool.withheld shouldBe 0L
     pool.rejected shouldBe empty
@@ -1522,4 +1534,834 @@ class FramePoolPeerDebtSpec
     pool.withheld shouldBe 0L
     pool.queueFull shouldBe 0L
     made.all shouldBe empty // no evaluator thread where type 0x06 is not active
+  }
+
+  // --- B-858 S3: a peer's prefix that runs code, a second attempt at a new head ---------------------------------------
+
+  "a peer's frame tx whose head moved during its evaluation" should "be evaluated again once at the new head, its claims held, and the second attempt's verdict charged as any (S3)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    gated.job(0).attempt shouldBe 1
+    gated.job(0).claimsHeld shouldBe false
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok(5.millis))
+    eventually(gated.size shouldBe 2)
+    gated.job(1).hash shouldBe tx.hash.value
+    gated.job(1).attempt shouldBe 2
+    gated.job(1).claimsHeld shouldBe true
+    gated.job(1).head.unixTimestamp shouldBe Timestamp(headTs + 12)
+    pool.metrics.snapshot.frameRedispatched shouldBe 1L
+    pool.pooled shouldBe empty
+    pool.debt("p1") shouldBe 0L
+    // the second attempt, at the head it ran against: its simulation's refusal is charged as any (P1: measured x1)
+    gated.answer(1, Verdict(Some(Rejection.FramePrefixInvalid("refused")), 5.millis.toNanos, simulated = true))
+    eventually(pool.rejected.get("FramePrefixInvalid") shouldBe Some(1L))
+    pool.debt("p1") shouldBe noNodeShare.measuredCharge(5.millis.toNanos)
+    // and remembered: delivered again, not evaluated again
+    pool.broadcast("p2", tx)
+    pool.bookkeeping
+    gated.size shouldBe 2
+  }
+
+  it should "be refused retryably, uncharged, uncounted and unremembered when the head moves again (S3)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    pool.moveTo(accounts, headTs + 24)
+    gated.answer(1, Verdict(Some(Rejection.FramePrefixInvalid("refused")), 5.millis.toNanos, simulated = true))
+    eventually(pool.metrics.snapshot.frameHeadMovedTwice shouldBe 1L)
+    pool.rejected.get("FrameRetry") shouldBe Some(1L)
+    pool.rejected.get("FramePrefixInvalid") shouldBe None
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L
+    gated.size shouldBe 2 // no third attempt
+    pool.pooled shouldBe empty
+    // not remembered: delivered again, evaluated again from the first attempt
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 3)
+    gated.job(2).attempt shouldBe 1
+  }
+
+  it should "be re-dispatched for a simulation's refusal or a node fault, and charged for a claim's refusal (S3)" taggedAs UnitTest in {
+    val keys = Vector.fill(3)(newKey())
+    val accounts = keys.map(k => Address(k) -> funded()).toMap
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare.copy(parallelism = 3))
+    pool.connectPeer("p1")
+    val List(simulatedTx, faultTx, claimTx) = keys.map(selfRelay(_)).toList: @unchecked
+    pool.broadcast("p1", simulatedTx, faultTx, claimTx)
+    eventually(gated.size shouldBe 3) // all three running at the old head (parallelism 3)
+    pool.moveTo(accounts, headTs + 12)
+    // each verdict is of the old head
+    def answerFor(tx: SignedTransaction, verdict: Verdict): Unit =
+      eventually(
+        (0 until gated.size).exists(i => gated.job(i).hash == tx.hash.value && gated.job(i).attempt == 1) shouldBe true
+      )
+      gated.answer(
+        (0 until gated.size).find(i => gated.job(i).hash == tx.hash.value && gated.job(i).attempt == 1).get,
+        verdict
+      )
+    answerFor(simulatedTx, Verdict(Some(Rejection.FramePrefixInvalid("refused")), 1.milli.toNanos, simulated = true))
+    answerFor(faultTx, Verdict(None, 1.milli.toNanos, nodeFault = Some("missing node")))
+    answerFor(claimTx, Verdict(Some(Rejection.FramePrefixInvalid("claim")), 1.milli.toNanos))
+    eventually(pool.metrics.snapshot.frameRedispatched shouldBe 2L)
+    eventually(pool.rejected.get("FramePrefixInvalid") shouldBe Some(1L)) // the claim's only
+    pool.debt("p1") shouldBe noNodeShare.charge(1.milli.toNanos) // the claim's only
+    pool.bookkeeping.nodeFaults shouldBe 0 // a node fault of an older head marks nothing at this one
+  }
+
+  it should "be dropped uncharged, uncounted and unremembered when the dry run at the new head refuses it (S3)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    pool.connectPeer("p1")
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    // the new head took the sender's nonce past the tx's
+    pool.moveTo(Map(Address(k) -> funded(nonce = 1)), headTs + 12)
+    gated.answer(0, ok())
+    eventually(pool.rejected.values.sum shouldBe 1L)
+    pool.metrics.snapshot.frameRedispatched shouldBe 0L
+    gated.size shouldBe 1
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L
+    // unremembered: at a head where it is valid again (a reorganisation), delivered again, it is evaluated
+    pool.moveTo(Map(Address(k) -> funded()), headTs + 24)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 2)
+  }
+
+  "a peer's frame tx whose prefix runs code" should "go to its job, and without a dependency set from it be refused at the verdict, uncharged (S3)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    pool.connectPeer("p1")
+    val tx = SignedTransaction(signed(k, chainId, Seq(deploy(), selfVerify(), call())))
+    pool.broadcast("p1", tx)
+    // not refused before the queue any more
+    eventually(gated.size shouldBe 1)
+    pool.rejected shouldBe empty
+    gated.answer(0, ok()) // a pool with no simulator: no set
+    eventually(pool.rejected.get("FrameNotYet") shouldBe Some(1L))
+    pool.pooled shouldBe empty
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L
+    // remembered (herald N3, left): delivered again, not evaluated again
+    pool.broadcast("p2", tx)
+    pool.bookkeeping
+    gated.size shouldBe 1
+  }
+
+  "node-fault verdicts at the pool's head" should "be free for a debtor's first two, and charged the floor from the third, until a new head (S3, K4)" taggedAs UnitTest in {
+    val keys = Vector.fill(4)(newKey())
+    val accounts = keys.map(k => Address(k) -> funded()).toMap
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    val txs = keys.map(selfRelay(_))
+    pool.broadcast("p1", txs.take(3)*)
+    def fault(i: Int): Unit =
+      eventually(gated.size shouldBe i + 1)
+      gated.answer(i, Verdict(None, 1.second.toNanos, nodeFault = Some("missing node")))
+    fault(0)
+    fault(1)
+    eventually(pool.bookkeeping.nodeFaults shouldBe 2)
+    pool.debt("p1") shouldBe 0L
+    fault(2)
+    eventually(pool.bookkeeping.nodeFaults shouldBe 3)
+    pool.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos
+    // a new head: free again
+    pool.moveTo(accounts, headTs + 12)
+    eventually(pool.bookkeeping.nodeFaults shouldBe 0)
+    pool.broadcast("p1", txs(3))
+    fault(3)
+    eventually(pool.bookkeeping.nodeFaults shouldBe 1)
+    pool.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos
+  }
+
+  "a parked delivery the intake leaves undelivered" should "be asked of another announcer kept at parking (S3)" taggedAs UnitTest in {
+    val keys = Vector.fill(3)(newKey())
+    val List(k, a, b) = keys.toList: @unchecked
+    val accounts = keys.map(key => Address(key) -> funded()).toMap
+    val gated = new Gated
+    val manual = new Manual
+    // a queue of one: the re-dispatched job fills it before the parked delivery is taken
+    val pool = new Pool(accounts, gated, noNodeShare.copy(maxQueued = 1), revalidation = manual.ec)
+    pool.connectPeer("p0")
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    pool.submit(selfRelay(k), funded()) shouldBe Right(())
+    val first = selfRelay(a)
+    pool.broadcast("p0", first)
+    eventually(gated.size shouldBe 1)
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    gated.answer(0, ok())
+    eventually(pool.bookkeeping.heldVerdicts shouldBe 1)
+    val second = selfRelay(b)
+    pool.announce("p1", second)
+    val id = pool.requestIdFor(second.hash.value)
+    pool.announce("p2", second)
+    pool.deliver("p1", id, second)
+    eventually(pool.metrics.snapshot.frameParked shouldBe 1L)
+    manual.runAll()
+    // the held verdict is re-dispatched into the one slot; the parked delivery finds the queue full, and p2 is asked
+    val asked = pool.network.fishForMessage(5.seconds) {
+      case NetworkPeerManagerActor.SendMessageCmd(m, peer) =>
+        m.underlyingMsg match
+          case ETHPackets.GetPooledTransactions(_, hashes) if hashes.contains(second.hash.value) =>
+            if peer == PeerId("p2") then FishingOutcomes.complete else FishingOutcomes.fail(s"asked $peer")
+          case _ => FishingOutcomes.continue
+      case _ => FishingOutcomes.continue
+    }
+    asked should not be empty
+    pool.metrics.snapshot.frameRedispatched shouldBe 1L
+    pool.queueFull shouldBe 1L
+  }
+
+  "the pool, stopping" should "answer a local frame tx it holds for a revalidation, retryably (S3)" taggedAs UnitTest in {
+    val keys = Vector.fill(2)(newKey())
+    val accounts = keys.map(key => Address(key) -> funded()).toMap
+    val manual = new Manual
+    val pool = new Pool(accounts, new Gated, revalidation = manual.ec)
+    pool.submit(selfRelay(keys(0)), funded()) shouldBe Right(())
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    val answer = pool.submitAsync(selfRelay(keys(1)), funded())
+    answer.expectNoMessage(100.millis)
+    testKit.stop(pool.ref)
+    answer.receiveMessage(5.seconds).left.map(_.getClass.getSimpleName) shouldBe Left("FrameRetry")
+  }
+
+  "a local frame tx admitted at an older head" should "be refused by the state rules at the pool's head (S3, N-W1)" taggedAs UnitTest in {
+    val k = newKey()
+    val manual = new Manual
+    val other = newKey()
+    val accounts = Map(Address(k) -> funded(), Address(other) -> funded())
+    val pool = new Pool(accounts, new Gated, revalidation = manual.ec)
+    pool.submit(selfRelay(other), funded()) shouldBe Right(())
+    val before = pool.headNow
+    // the head the RPC read is the one before: the new head takes the sender's nonce past the tx's
+    pool.moveTo(accounts.updated(Address(k), funded(nonce = 1)), headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    val answer = pool.submitAsyncAt(selfRelay(k), funded(), before)
+    answer.expectNoMessage(100.millis) // held
+    manual.runAll()
+    answer.receiveMessage(5.seconds) shouldBe Left(Rejection.NonceTooLow(1, 0))
+    // and one not held, racing the head the same way
+    val raced = newKey()
+    val pool2 = new Pool(Map(Address(raced) -> funded()), new Gated)
+    val rpcHead = pool2.headNow
+    pool2.moveTo(Map(Address(raced) -> funded(nonce = 1)), headTs + 12)
+    eventually(pool2.headNow should not be rpcHead)
+    pool2.bookkeeping
+    pool2.submitAsyncAt(selfRelay(raced), funded(), rpcHead).receiveMessage(5.seconds) shouldBe
+      Left(Rejection.NonceTooLow(1, 0))
+  }
+
+  // --- B-858 S3: expiry churn (FUKUII POLICY, both rules) -------------------------------------------------------------
+
+  private val verifierAccount =
+    FrameTransaction.ExpiryVerifier -> Account(codeHash = FramePoolAdmission.ExpiryVerifierCodeHash)
+  private def expiring(k: AsymmetricCipherKeyPair, deadline: Long, nonce: BigInt = 0, tip: BigInt = 2 * Gwei) =
+    SignedTransaction(signed(k, chainId, Seq(expiry(deadline), selfVerify(), call()), nonce = nonce, tip = tip))
+  private def withVerifier(keys: AsymmetricCipherKeyPair*): Map[Address, Account] =
+    keys.map(k => Address(k) -> funded()).toMap + verifierAccount
+
+  "a peer's frame tx with a deadline" should "be refused below the head's timestamp plus the margin, uncharged, uncounted and remembered, and taken at it (S3)" taggedAs UnitTest in {
+    val (k, j) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(withVerifier(k, j), gated, noNodeShare)
+    pool.connectPeer("p1")
+    val soon = expiring(k, headTs + 11)
+    pool.broadcast("p1", soon)
+    eventually(pool.rejected.get("FrameExpiresSoon") shouldBe Some(1L))
+    pool.metrics.snapshot.frameExpiresSoon shouldBe 1L
+    gated.size shouldBe 0
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L
+    // remembered: delivered again, not judged again
+    pool.broadcast("p2", soon)
+    pool.bookkeeping
+    pool.rejected.get("FrameExpiresSoon") shouldBe Some(1L)
+    // exactly the head's timestamp plus the margin: taken
+    pool.broadcast("p1", expiring(j, headTs + 12))
+    eventually(gated.size shouldBe 1)
+  }
+
+  it should "be refused before a re-dispatch when the new head brings its deadline within the margin (S3)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = withVerifier(k)
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    val tx = expiring(k, headTs + 20)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    pool.moveTo(accounts, headTs + 12) // 20 < 12 + 12
+    gated.answer(0, ok())
+    eventually(pool.rejected.get("FrameExpiresSoon") shouldBe Some(1L))
+    pool.metrics.snapshot.frameRedispatched shouldBe 0L
+    gated.size shouldBe 1
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L
+    // remembered there too
+    pool.broadcast("p1", tx)
+    pool.bookkeeping
+    pool.rejected.get("FrameExpiresSoon") shouldBe Some(1L)
+    gated.size shouldBe 1
+  }
+
+  it should "be taken under the EIP's rule alone with the margin 0, and a local one always is (S3)" taggedAs UnitTest in {
+    val (k, l) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(withVerifier(k, l), gated, noNodeShare.copy(peerExpiryMargin = Duration.Zero))
+    pool.broadcast("p1", expiring(k, headTs + 1))
+    eventually(gated.size shouldBe 1)
+    val margined = new Pool(withVerifier(k, l), new Gated, noNodeShare)
+    margined.submit(expiring(l, headTs + 1), funded()) shouldBe Right(())
+  }
+
+  /** A pool where `tx`, a peer's, has been pooled from p1 with `elapsed` measured (two attempts' when `moved`). */
+  private def pooledExpiring(
+      config: FrameEvaluationConfig,
+      deadline: Long,
+      elapsed: FiniteDuration = 50.millis,
+      moved: Boolean = false
+  ): (Pool, AsymmetricCipherKeyPair, SignedTransaction, Map[Address, Account]) =
+    val k = newKey()
+    val accounts = withVerifier(k)
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, config)
+    pool.connectPeer("p1")
+    val tx = expiring(k, deadline)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    if moved then
+      pool.moveTo(accounts, headTs + 1)
+      gated.answer(0, ok(elapsed))
+      eventually(gated.size shouldBe 2)
+      gated.answer(1, ok(elapsed))
+    else gated.answer(0, ok(elapsed))
+    eventually(pool.pooled shouldBe Set(tx))
+    (pool, k, tx, accounts)
+
+  "a peer's frame tx that expires in the pool unmined" should "charge the debtor that delivered it once, its measured time at factor 1 (S3)" taggedAs UnitTest in {
+    val (pool, _, _, accounts) = pooledExpiring(noNodeShare, headTs + 20)
+    pool.moveTo(accounts, headTs + 24)
+    eventually(pool.pooled shouldBe empty)
+    eventually(pool.metrics.snapshot.frameExpiryCharged shouldBe 1L)
+    pool.debt("p1") shouldBe 50.millis.toNanos
+    pool.rejected.get("FrameExpired") shouldBe Some(1L)
+    pool.moveTo(accounts, headTs + 36)
+    pool.bookkeeping
+    pool.metrics.snapshot.frameExpiryCharged shouldBe 1L
+    pool.debt("p1") shouldBe 50.millis.toNanos
+    // the floor below it
+    val (fast, _, _, at) = pooledExpiring(noNodeShare, headTs + 20, elapsed = 1.milli)
+    fast.moveTo(at, headTs + 24)
+    eventually(fast.metrics.snapshot.frameExpiryCharged shouldBe 1L)
+    fast.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos
+  }
+
+  it should "charge both attempts' measured time after a re-dispatch (S3)" taggedAs UnitTest in {
+    val (pool, _, _, accounts) = pooledExpiring(noNodeShare, headTs + 20, elapsed = 30.millis, moved = true)
+    pool.moveTo(accounts, headTs + 24)
+    eventually(pool.metrics.snapshot.frameExpiryCharged shouldBe 1L)
+    pool.debt("p1") shouldBe 60.millis.toNanos
+  }
+
+  it should "charge nothing outside the window, or with the window 0 (S3)" taggedAs UnitTest in {
+    val (wide, _, _, a1) = pooledExpiring(noNodeShare, headTs + 97)
+    wide.moveTo(a1, headTs + 98)
+    eventually(wide.pooled shouldBe empty)
+    wide.metrics.snapshot.frameExpiryCharged shouldBe 0L
+    wide.debt("p1") shouldBe 0L
+    val (atEdge, _, _, a2) = pooledExpiring(noNodeShare, headTs + 96)
+    atEdge.moveTo(a2, headTs + 97)
+    eventually(atEdge.metrics.snapshot.frameExpiryCharged shouldBe 1L)
+    val (off, _, _, a3) = pooledExpiring(noNodeShare.copy(expiryChargeWindow = Duration.Zero), headTs + 20)
+    off.moveTo(a3, headTs + 24)
+    eventually(off.pooled shouldBe empty)
+    off.metrics.snapshot.frameExpiryCharged shouldBe 0L
+    off.debt("p1") shouldBe 0L
+  }
+
+  it should "charge nothing when it was mined, replaced or cleared (S3)" taggedAs UnitTest in {
+    // mined: the next head took its nonce; evicted as stale, not expired
+    val (mined, k1, _, a1) = pooledExpiring(noNodeShare, headTs + 20)
+    mined.moveTo(a1.updated(Address(k1), funded(nonce = 1)), headTs + 24)
+    eventually(mined.pooled shouldBe empty)
+    mined.metrics.snapshot.frameExpiryCharged shouldBe 0L
+    mined.debt("p1") shouldBe 0L
+    // replaced by a local one at the same nonce, which then expires
+    val (replaced, k2, _, a2) = pooledExpiring(noNodeShare, headTs + 20)
+    val bump = SignedTransaction(
+      signed(k2, chainId, Seq(expiry(headTs + 20), selfVerify(), call()), maxFee = Gwei * 2_000_000, tip = 4 * Gwei)
+    )
+    replaced.submit(bump, funded()) shouldBe Right(())
+    replaced.moveTo(a2, headTs + 24)
+    eventually(replaced.pooled shouldBe empty)
+    replaced.metrics.snapshot.frameExpiryCharged shouldBe 0L
+    replaced.debt("p1") shouldBe 0L
+    // cleared
+    // cleared, then the same tx submitted here: its expiry is the local one's
+    val (cleared, _, tx3, a3) = pooledExpiring(noNodeShare, headTs + 20)
+    cleared.ref ! ClearPendingTransactions
+    eventually(cleared.pooled shouldBe empty)
+    cleared.submit(tx3, funded()) shouldBe Right(())
+    cleared.moveTo(a3, headTs + 24)
+    eventually(cleared.pooled shouldBe empty)
+    cleared.metrics.snapshot.frameExpiryCharged shouldBe 0L
+    cleared.debt("p1") shouldBe 0L
+  }
+
+  it should "never be charged for a local or a reinjected one (S3)" taggedAs UnitTest in {
+    val (k, r) = (newKey(), newKey())
+    val accounts = withVerifier(k, r)
+    val pool = new Pool(accounts, new Gated, noNodeShare)
+    val local = expiring(k, headTs + 20)
+    pool.submit(local, funded()) shouldBe Right(())
+    // within the margin of the head it is taken back at: the margin is a peer's rule only
+    val reinjected = expiring(r, headTs + 22)
+    pool.moveTo(accounts, headTs + 12, reinject = Seq(reinjected))
+    eventually(pool.pooled shouldBe Set(local, reinjected))
+    pool.moveTo(accounts, headTs + 36)
+    eventually(pool.pooled shouldBe empty)
+    pool.metrics.snapshot.frameExpiryCharged shouldBe 0L
+    pool.rejected.get("FrameExpired") shouldBe Some(2L)
+  }
+
+  // --- B-858 S3: the re-dispatch's other branches, and a restart -------------------------------------------------------
+
+  "a re-dispatch" should "be dropped, uncharged and uncounted, for the debtor's debt or a full queue (S3)" taggedAs UnitTest in {
+    val (k, m) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(m) -> funded())
+    // debt: two jobs of p1 run at once; the claim refusal of one puts p1 in debt (ceiling 0) before the other's
+    // verdict, whose head moved
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, chargeShows.copy(parallelism = 2))
+    pool.connectPeer("p1")
+    val (tx, bad) = (selfRelay(k), selfRelay(m))
+    pool.broadcast("p1", tx, bad)
+    eventually(gated.size shouldBe 2)
+    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).hash == t.hash.value).get
+    gated.answer(index(bad), Verdict(Some(Rejection.FramePrefixInvalid("claim")), 1.milli.toNanos))
+    eventually(pool.debt("p1") should be > 0L)
+    val owed = pool.debt("p1")
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(index(tx), ok())
+    eventually(pool.withheld shouldBe 1L)
+    pool.metrics.snapshot.frameRedispatched shouldBe 0L
+    gated.size shouldBe 2
+    pool.pooled shouldBe empty
+    pool.debt("p1") shouldBe owed
+    // a full queue: max-queued 1, a waiting job ahead of the re-dispatch
+    val keys = Vector.fill(3)(newKey())
+    val accounts2 = keys.map(key => Address(key) -> funded()).toMap
+    val gated2 = new Gated
+    val pool2 = new Pool(accounts2, gated2, noNodeShare.copy(maxQueued = 1))
+    pool2.connectPeer("p1")
+    pool2.broadcast("p1", selfRelay(keys(0)))
+    eventually(gated2.size shouldBe 1)
+    pool2.broadcast("p2", selfRelay(keys(1))) // waits: the one slot of the queue
+    pool2.bookkeeping
+    pool2.moveTo(accounts2, headTs + 12)
+    gated2.answer(0, ok())
+    eventually(gated2.size shouldBe 2) // the waiting one starts; the re-dispatch found the queue full
+    gated2.job(1).hash shouldBe selfRelay(keys(1)).hash.value
+    pool2.metrics.snapshot.frameRedispatched shouldBe 0L
+    pool2.debt("p1") shouldBe 0L
+    pool2.floodCounted shouldBe 0L
+  }
+
+  "the pool, restarted by its supervisor" should "answer a local frame tx it holds for a revalidation, retryably (S3)" taggedAs UnitTest in {
+    val keys = Vector.fill(2)(newKey())
+    val accounts = keys.map(key => Address(key) -> funded()).toMap
+    val manual = new Manual
+    val pool = new Pool(accounts, new Gated, revalidation = manual.ec, supervised = true)
+    pool.submit(selfRelay(keys(0)), funded()) shouldBe Right(())
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    val answer = pool.submitAsync(selfRelay(keys(1)), funded())
+    answer.expectNoMessage(100.millis)
+    // a crash the supervisor restarts (an unsigned legacy tx, as above)
+    pool.ref ! AddOrOverrideTransaction(
+      SignedTransaction(
+        LegacyTransaction(0, GasPrice(Gwei), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+        ECDSASignature(BigInt(0), BigInt(0), BigInt(27))
+      )
+    )
+    answer.receiveMessage(5.seconds).left.map(_.getClass.getSimpleName) shouldBe Left("FrameRetry")
+  }
+
+  // --- B-858 S3 review fixes: a job read again at the head it starts at, re-dispatches first, alternates ---------------
+
+  "a peer's frame tx queued at one head and started after the next" should "be simulated once, at the new head, and charged if refused there (S3, M1)" taggedAs UnitTest in {
+    val (a, b, c) = (newKey(), newKey(), newKey())
+    val accounts = Map(Address(a) -> funded(), Address(b) -> funded(), Address(c) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p0")
+    pool.connectPeer("p1")
+    pool.broadcast("p0", selfRelay(a))
+    eventually(gated.size shouldBe 1)
+    val (queued, stale) = (selfRelay(b), selfRelay(c))
+    pool.broadcast("p1", queued, stale) // both wait (parallelism 1)
+    pool.bookkeeping
+    // the new head takes c's nonce past its tx's
+    val next = accounts.updated(Address(c), funded(nonce = 1))
+    pool.moveTo(next, headTs + 12)
+    // the running one's claim refusal stands; the slot frees
+    gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.milli.toNanos))
+    eventually(gated.size shouldBe 2)
+    gated.job(1).hash shouldBe queued.hash.value
+    gated.job(1).attempt shouldBe 1
+    gated.job(1).head.unixTimestamp shouldBe Timestamp(headTs + 12)
+    gated.job(1).claimsHeld shouldBe false
+    // its simulation's refusal at the head it ran against: charged, not re-dispatched
+    gated.answer(1, Verdict(Some(Rejection.FramePrefixInvalid("refused")), 5.millis.toNanos, simulated = true))
+    eventually(pool.rejected.get("FramePrefixInvalid") shouldBe Some(1L))
+    pool.metrics.snapshot.frameRedispatched shouldBe 0L
+    pool.debt("p1") shouldBe noNodeShare.measuredCharge(5.millis.toNanos)
+    // the stale one was refused when it would start, not simulated: remembered, uncharged, not counted
+    pool.rejected.get("NonceTooLow") shouldBe Some(1L)
+    gated.size shouldBe 2
+    pool.floodCounted shouldBe 2L // p0's claim and p1's simulated refusal only
+    // remembered: at a head where it is valid again (a reorganisation), delivered again, it is not evaluated
+    pool.moveTo(accounts, headTs + 24)
+    pool.broadcast("p2", stale)
+    pool.bookkeeping
+    gated.size shouldBe 2
+  }
+
+  "a re-dispatched job" should "run before the waiting jobs of its debtor and of debtors that waited longer (S3, M1)" taggedAs UnitTest in {
+    val keys = Vector.fill(3)(newKey())
+    val accounts = keys.map(k => Address(k) -> funded()).toMap
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    val List(first, other, own) = keys.map(selfRelay(_)).toList: @unchecked
+    pool.broadcast("p1", first)
+    eventually(gated.size shouldBe 1)
+    pool.broadcast("p2", other) // waits first
+    pool.broadcast("p1", own) // waits second
+    pool.bookkeeping
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    gated.job(1).hash shouldBe first.hash.value
+    gated.job(1).attempt shouldBe 2
+    gated.answer(1, ok())
+    eventually(gated.size shouldBe 3)
+    gated.job(2).hash shouldBe other.hash.value // then p1 to the back of the round robin
+    gated.answer(2, ok())
+    eventually(gated.size shouldBe 4)
+    gated.job(3).hash shouldBe own.hash.value
+    gated.answer(3, ok())
+    eventually(pool.pooled shouldBe Set(first, other, own))
+  }
+
+  "a backlog of peers' frame txs across two heads" should "end in the free second-move refusal only for the job a head landed on twice (S3, M1)" taggedAs UnitTest in {
+    val keys = Vector.fill(8)(newKey())
+    val accounts = keys.map(k => Address(k) -> funded()).toMap
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    val txs = keys.map(selfRelay(_))
+    pool.broadcast("p1", txs.take(4)*)
+    pool.broadcast("p2", txs.drop(4)*)
+    eventually(gated.size shouldBe 1)
+    pool.bookkeeping
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    gated.job(1).attempt shouldBe 2 // the re-dispatch, first
+    pool.moveTo(accounts, headTs + 24) // lands during its run
+    gated.answer(1, ok())
+    // every other job, queued at the first head, starts at the head it runs against
+    (2 until 9).foreach { i =>
+      eventually(gated.size shouldBe i + 1)
+      gated.job(i).attempt shouldBe 1
+      gated.job(i).head.unixTimestamp shouldBe Timestamp(headTs + 24)
+      gated.answer(i, ok())
+    }
+    eventually(pool.pooled.size shouldBe 7)
+    pool.metrics.snapshot.frameHeadMovedTwice shouldBe 1L
+    pool.metrics.snapshot.frameRedispatched shouldBe 1L
+    pool.pooled should not contain txs(0)
+  }
+
+  "a re-dispatched job withheld at dispatch for its debtor's debt" should "not be counted by flood control (S3, M3)" taggedAs UnitTest in {
+    val (k, m, l) = (newKey(), newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(m) -> funded(), Address(l) -> funded())
+    val gated = new Gated
+    val manual = new Manual
+    val pool = new Pool(accounts, gated, chargeShows.copy(parallelism = 2), revalidation = manual.ec)
+    pool.connectPeer("p1")
+    pool.submit(selfRelay(l), funded()) shouldBe Right(()) // the head's batch has a pooled one to revalidate
+    val (tx, bad) = (selfRelay(k), selfRelay(m))
+    pool.broadcast("p1", tx, bad)
+    eventually(gated.size shouldBe 2)
+    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).hash == t.hash.value).get
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    // both verdicts held while the head's batch runs: the pass re-dispatched first, then the claim's refusal puts p1
+    // in debt (ceiling 0) before the re-dispatch starts
+    gated.answer(index(tx), ok())
+    gated.answer(index(bad), Verdict(Some(Rejection.FramePrefixInvalid("claim")), 1.milli.toNanos))
+    eventually(pool.bookkeeping.heldVerdicts shouldBe 2)
+    manual.runAll()
+    eventually(pool.withheld shouldBe 1L)
+    pool.metrics.snapshot.frameRedispatched shouldBe 1L
+    gated.size shouldBe 2
+    pool.floodCounted shouldBe 1L // the claim's refusal only
+  }
+
+  /** `tx` announced by p1 and then `others`, fetched from p1 and delivered by it: its job keeps `others` as alternates.
+    */
+  private def deliveredByP1(pool: Pool, tx: SignedTransaction, others: String*): Unit =
+    pool.announce("p1", tx)
+    val id = pool.requestIdFor(tx.hash.value)
+    others.foreach(pool.announce(_, tx))
+    pool.deliver("p1", id, tx)
+
+  /** The one request for `tx` goes to `peer`, and no other request follows. */
+  private def askedOnce(pool: Pool, tx: SignedTransaction, peer: String): Unit =
+    val _ = pool.network.fishForMessage(5.seconds) {
+      case NetworkPeerManagerActor.SendMessageCmd(m, to) =>
+        m.underlyingMsg match
+          case ETHPackets.GetPooledTransactions(_, hashes) if hashes.contains(tx.hash.value) =>
+            if to == PeerId(peer) then FishingOutcomes.complete else FishingOutcomes.fail(s"asked $to")
+          case get: ETHPackets.GetPooledTransactions => FishingOutcomes.fail(s"unexpected $get")
+          case _                                     => FishingOutcomes.continue
+      case _ => FishingOutcomes.continue
+    }
+    pool.bookkeeping
+    pool.expectNoRequest()
+
+  "a peer's frame tx that leaves the queue neither pooled nor remembered" should "be asked once of an alternate when the head moves twice, and not again of the alternate's own delivery (S3, S1)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    val tx = selfRelay(k)
+    deliveredByP1(pool, tx, "p2")
+    eventually(gated.size shouldBe 1)
+    gated.job(0).alternates.map(_.peerId) shouldBe Seq(PeerId("p2"))
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    pool.moveTo(accounts, headTs + 24)
+    gated.answer(1, ok())
+    askedOnce(pool, tx, "p2")
+    // p2's delivery carries no alternates: when it ends the same way, no one is asked
+    pool.broadcast("p2", tx)
+    eventually(gated.size shouldBe 3)
+    gated.job(2).alternates shouldBe empty
+    pool.moveTo(accounts, headTs + 36)
+    gated.answer(2, ok())
+    eventually(gated.size shouldBe 4)
+    pool.moveTo(accounts, headTs + 48)
+    gated.answer(3, ok())
+    eventually(pool.metrics.snapshot.frameHeadMovedTwice shouldBe 2L)
+    pool.bookkeeping
+    pool.expectNoRequest()
+  }
+
+  it should "be asked once of an alternate when its verdict's fork rules went stale (S3, S1)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    val tx = selfRelay(k)
+    deliveredByP1(pool, tx, "p2")
+    eventually(gated.size shouldBe 1)
+    pool.moveTo(accounts, amsterdamTs + 24) // a reorganisation onto a chain before the fork
+    gated.answer(0, ok())
+    askedOnce(pool, tx, "p2")
+    pool.metrics.snapshot.frameRedispatched shouldBe 0L
+    pool.metrics.snapshot.frameHeadMovedTwice shouldBe 0L
+  }
+
+  it should "be asked once of an alternate when withheld at dispatch for its peer's debt, skipping one in debt (S3, S1)" taggedAs UnitTest in {
+    val keys = Vector.fill(4)(newKey())
+    val accounts = keys.map(k => Address(k) -> funded()).toMap
+    val gated = new Gated
+    val manual = new Manual
+    val pool = new Pool(accounts, gated, chargeShows.copy(parallelism = 2), revalidation = manual.ec)
+    Seq("p1", "p2", "p3").foreach(pool.connectPeer(_))
+    val List(owing, bad, tx, local) = keys.map(selfRelay(_)).toList: @unchecked
+    pool.submit(local, funded()) shouldBe Right(()) // the head's batch has a pooled one to revalidate
+    pool.broadcast("p1", bad)
+    pool.broadcast("p2", owing)
+    eventually(gated.size shouldBe 2)
+    // tx waits, p2 and p3 its alternates, announced while neither owes
+    deliveredByP1(pool, tx, "p2", "p3")
+    pool.bookkeeping
+    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).hash == t.hash.value).get
+    // both claims refused while the head's batch runs: held, then decided in turn when it applies, p2 and then p1 in
+    // debt (ceiling 0) before tx would start
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    gated.answer(index(owing), Verdict(Some(Rejection.FrameClaim(0)), 1.milli.toNanos))
+    gated.answer(index(bad), Verdict(Some(Rejection.FrameClaim(0)), 1.milli.toNanos))
+    eventually(pool.bookkeeping.heldVerdicts shouldBe 2)
+    manual.runAll()
+    eventually(pool.withheld shouldBe 1L)
+    askedOnce(pool, tx, "p3")
+  }
+
+  it should "be asked once of an alternate when its re-dispatch is withheld for its peer's debt (S3, S1)" taggedAs UnitTest in {
+    val (k, m) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(m) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, chargeShows.copy(parallelism = 2))
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    val (tx, bad) = (selfRelay(k), selfRelay(m))
+    pool.broadcast("p1", bad)
+    eventually(gated.size shouldBe 1)
+    deliveredByP1(pool, tx, "p2")
+    eventually(gated.size shouldBe 2)
+    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).hash == t.hash.value).get
+    gated.answer(index(bad), Verdict(Some(Rejection.FramePrefixInvalid("claim")), 1.milli.toNanos))
+    eventually(pool.debt("p1") should be > 0L)
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(index(tx), ok())
+    eventually(pool.withheld shouldBe 1L)
+    pool.metrics.snapshot.frameRedispatched shouldBe 0L
+    askedOnce(pool, tx, "p2")
+  }
+
+  it should "be asked of no one when it has no alternate (S3, S1)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    val tx = selfRelay(k)
+    deliveredByP1(pool, tx)
+    eventually(gated.size shouldBe 1)
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    pool.moveTo(accounts, headTs + 24)
+    gated.answer(1, ok())
+    eventually(pool.metrics.snapshot.frameHeadMovedTwice shouldBe 1L)
+    pool.expectNoRequest()
+  }
+
+  it should "be asked once of an alternate when its re-dispatch finds the queue full (S3, S1)" taggedAs UnitTest in {
+    val keys = Vector.fill(2)(newKey())
+    val accounts = keys.map(key => Address(key) -> funded()).toMap
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare.copy(maxQueued = 1))
+    Seq("p1", "p2", "p3").foreach(pool.connectPeer(_))
+    val tx = selfRelay(keys(0))
+    deliveredByP1(pool, tx, "p3")
+    eventually(gated.size shouldBe 1)
+    pool.broadcast("p2", selfRelay(keys(1))) // the one slot of the queue
+    pool.bookkeeping
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    pool.metrics.snapshot.frameRedispatched shouldBe 0L
+    askedOnce(pool, tx, "p3")
+  }
+
+  it should "be asked once of an alternate kept at parking when parked too long (S3, S1)" taggedAs UnitTest in {
+    val (k, l) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(l) -> funded())
+    val gated = new Gated
+    val manual = new Manual
+    val pool = new Pool(accounts, gated, noNodeShare, revalidation = manual.ec)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    pool.submit(selfRelay(l), funded()) shouldBe Right(())
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    val tx = selfRelay(k)
+    deliveredByP1(pool, tx, "p2")
+    eventually(pool.metrics.snapshot.frameParked shouldBe 1L)
+    pool.advance(PendingTransactionsManager.ParkedFrameMaxAge + 1.second)
+    askedOnce(pool, tx, "p2")
+    pool.metrics.snapshot.frameDeferred shouldBe 1L
+  }
+
+  "a peer's frame tx whose verdict is held" should "count as known: neither fetched nor parked again (S3, S2)" taggedAs UnitTest in {
+    val (k, l) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(l) -> funded())
+    val gated = new Gated
+    val manual = new Manual
+    val pool = new Pool(accounts, gated, noNodeShare, revalidation = manual.ec)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    pool.submit(selfRelay(l), funded()) shouldBe Right(())
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    gated.answer(0, ok())
+    eventually(pool.bookkeeping.heldVerdicts shouldBe 1)
+    pool.announce("p2", tx)
+    pool.bookkeeping
+    pool.expectNoRequest()
+    pool.broadcast("p2", tx)
+    pool.bookkeeping
+    pool.metrics.snapshot.frameParked shouldBe 0L
+  }
+
+  "a local frame tx admitted before a fork the pool's head is past" should "be refused retryably (S3, S5)" taggedAs UnitTest in {
+    val (k, other) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(other) -> funded())
+    val pool = new Pool(accounts, new Gated, head = ethHead.copy(unixTimestamp = Timestamp(bogotaTs - 12)))
+    val before = pool.headNow
+    pool.moveTo(accounts, bogotaTs + 12)
+    eventually(pool.headNow should not be before)
+    pool.bookkeeping
+    pool
+      .submitAsyncAt(selfRelay(k), funded(), before)
+      .receiveMessage(5.seconds)
+      .left
+      .map(_.getClass.getSimpleName) shouldBe
+      Left("FrameRetry")
+    // admitted at the pool's head: taken
+    pool.submit(selfRelay(other), funded()) shouldBe Right(())
+  }
+
+  "a peer's frame tx whose sender's nonce is pooled by the time it starts" should "not be simulated (S3, S6)" taggedAs UnitTest in {
+    val (a, k) = (newKey(), newKey())
+    val accounts = Map(Address(a) -> funded(), Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    pool.broadcast("p1", selfRelay(a))
+    eventually(gated.size shouldBe 1)
+    pool.broadcast("p2", selfRelay(k)) // waits
+    pool.bookkeeping
+    val local = selfRelay(k, maxFee = Gwei * 2_000_000)
+    pool.submit(local, funded()) shouldBe Right(())
+    gated.answer(0, ok())
+    eventually(pool.pooled.size shouldBe 2)
+    gated.size shouldBe 1
+    pool.debt("p2") shouldBe 0L
+    pool.rejected shouldBe empty
   }

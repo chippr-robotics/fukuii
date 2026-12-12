@@ -141,6 +141,33 @@ class FrameEvaluationSimulationSpec extends AnyFlatSpec with Matchers with Befor
     threads.peek should not be Thread.currentThread.getName
   }
 
+  it should "mark a simulation's refusal as the simulation's, and skip the claims of a second attempt (B-858 S3)" taggedAs UnitTest in {
+    val chain = new Chain("5f5ffd") // the wallet's code reverts
+    val verified = new java.util.concurrent.atomic.AtomicInteger(0)
+    val evaluator = FrameClaimEvaluator.onExecutor(
+      ec,
+      verify = _ =>
+        verified.incrementAndGet()
+        None
+      ,
+      simulate = FrameClaimEvaluator.simulation(chain.simulator)
+    )
+    val first = verdictOf(evaluator.evaluate(chain.job(chain.fromWallet)))
+    first.simulated shouldBe true
+    verified.get shouldBe 1
+    val second = verdictOf(evaluator.evaluate(chain.job(chain.fromWallet).copy(attempt = 2, claimsHeld = true)))
+    second.simulated shouldBe true
+    verified.get shouldBe 1 // the claims were held
+    chain.simulator.simulations shouldBe 2L
+    // a claim's refusal is not the simulation's
+    val claims = FrameClaimEvaluator.onExecutor(
+      ec,
+      verify = _ => Some(Rejection.FramePrefixInvalid("claim")),
+      simulate = FrameClaimEvaluator.simulation(chain.simulator)
+    )
+    verdictOf(claims.evaluate(chain.job(chain.fromWallet))).simulated shouldBe false
+  }
+
   it should "not simulate a prefix that runs no code" taggedAs UnitTest in {
     val chain = new Chain(Approve)
     val evaluator = FrameClaimEvaluator.onExecutor(ec, simulate = FrameClaimEvaluator.simulation(chain.simulator))
@@ -215,6 +242,31 @@ class FrameEvaluationSimulationSpec extends AnyFlatSpec with Matchers with Befor
     val claims = FrameClaimEvaluator.onExecutor(ec, verify = _ => throw new IllegalStateException("verifier fault"))
     verdictOf(claims.evaluate(chain.job(chain.fromWallet))).rejection shouldBe
       Some(Rejection.FramePrefixInvalid("the proof claims could not be verified"))
+  }
+
+  it should "give a charged crash verdict, and keep its thread, when the simulation overflows the stack" taggedAs UnitTest in {
+    val chain = new Chain(Approve)
+    val evaluator = FrameClaimEvaluator.onExecutor(ec, simulate = _ => throw new StackOverflowError("deep prefix"))
+    val verdict = verdictOf(evaluator.evaluate(chain.job(chain.fromWallet)))
+    verdict.rejection shouldBe Some(Rejection.FramePrefixInvalid("the prefix's simulation overflowed the stack"))
+    verdict.simulated shouldBe true
+    verdict.crash should not be empty
+    verdict.nodeFault shouldBe None
+    // charged as any simulation crash: the measured time, the floor at least
+    FrameEvaluationConfig.Default.verdictCharge(
+      verdict.rejection.get,
+      verdict.elapsedNanos,
+      simulated = true,
+      crashed = true
+    ) should be >=
+      FrameEvaluationConfig.Default.chargeFloor.toNanos
+    // a verifier that overflows is not the prefix's: no verdict, as before
+    val claims = FrameClaimEvaluator.onExecutor(ec, verify = _ => throw new StackOverflowError("verifier"))
+    scala.concurrent.Await
+      .ready(claims.evaluate(chain.job(chain.fromWallet)), 10.seconds)
+      .value
+      .get
+      .isFailure shouldBe true
   }
 
   it should "not simulate when the claims do not hold" taggedAs UnitTest in {

@@ -43,6 +43,10 @@ final class TxPoolMetrics:
   private val frameParked = new LongAdder
   private val frameUnparked = new LongAdder
   private val revalidationUndecided = new LongAdder
+  private val redispatched = new LongAdder
+  private val headMovedTwice = new LongAdder
+  private val expiresSoon = new LongAdder
+  private val expiryCharged = new LongAdder
 
   /** A transaction was refused: `reason` is the rule's name (`NonceTooLow`, `ReplaceUnderpriced`). */
   def rejected(reason: String): Unit = rejections.computeIfAbsent(reason, _ => new LongAdder).increment()
@@ -143,6 +147,18 @@ final class TxPoolMetrics:
   /** `count` pooled frame transactions an applied batch could not decide: a missing node of their own state (K1). */
   def frameRevalidationUndecided(count: Int): Unit = if count > 0 then revalidationUndecided.add(count.toLong)
 
+  /** A peer's frame transaction whose head moved while it was evaluated was queued again at the new head (B-858 S3). */
+  def frameRedispatched(): Unit = redispatched.increment()
+
+  /** A peer's frame transaction was refused, retryably, because the head moved again during its second evaluation. */
+  def frameHeadMovedTwice(): Unit = headMovedTwice.increment()
+
+  /** A peer's frame transaction was refused for a deadline within `peer-expiry-margin` of the head (B-858 S3). */
+  def frameExpiresSoon(): Unit = expiresSoon.increment()
+
+  /** A peer's frame transaction expired in the pool unmined, and its debtor was charged (B-858 S3). */
+  def frameExpiryCharged(): Unit = expiryCharged.increment()
+
   /** Every counter at this instant. */
   def snapshot: TxPoolMetrics.Snapshot =
     TxPoolMetrics.Snapshot(
@@ -170,7 +186,11 @@ final class TxPoolMetrics:
       frameDeferred.sum(),
       frameParked.sum(),
       frameUnparked.sum(),
-      revalidationUndecided.sum()
+      revalidationUndecided.sum(),
+      redispatched.sum(),
+      headMovedTwice.sum(),
+      expiresSoon.sum(),
+      expiryCharged.sum()
     )
 
 object TxPoolMetrics:
@@ -231,6 +251,14 @@ object TxPoolMetrics:
     *   parked frame transactions handed to the intake once the pool was reconciled
     * @param frameRevalidationUndecided
     *   decisions an applied batch left undecided for a missing node of the transaction's own state
+    * @param frameRedispatched
+    *   peers' frame transactions evaluated again at a new head, the head having moved during their first evaluation
+    * @param frameHeadMovedTwice
+    *   peers' frame transactions refused retryably, the head having moved during their second evaluation too
+    * @param frameExpiresSoon
+    *   peers' frame transactions refused for a deadline within `peer-expiry-margin` of the head
+    * @param frameExpiryCharged
+    *   peers' frame transactions that expired in the pool unmined and charged their debtor
     */
   final case class Snapshot(
       rejected: Map[String, Long],
@@ -257,5 +285,9 @@ object TxPoolMetrics:
       frameDeferred: Long = 0L,
       frameParked: Long = 0L,
       frameUnparked: Long = 0L,
-      frameRevalidationUndecided: Long = 0L
+      frameRevalidationUndecided: Long = 0L,
+      frameRedispatched: Long = 0L,
+      frameHeadMovedTwice: Long = 0L,
+      frameExpiresSoon: Long = 0L,
+      frameExpiryCharged: Long = 0L
   )

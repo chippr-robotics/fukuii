@@ -135,7 +135,7 @@ object FramePoolAdmission:
     * ([[simulationRejection]]): the sender has code, a proof frame goes to a contract verifier, or (slice P6) the
     * prefix has a `deploy` frame (the factory's code runs) or a `pay` frame. A `pay` frame to an account without code
     * runs the default code and could be evaluated directly; it is simulated all the same, so that one path decides
-    * every paymaster prefix, and a peer's is refused until B-858 lands (the debt it waited for exists since B-871).
+    * every paymaster prefix, a peer's in its evaluation job (B-858 S3).
     */
   def runsCode(tx: FrameTransaction, account: Account): Boolean =
     FramePrefixSimulator.runsCode(tx, account.codeHash != Account.EmptyCodeHash) ||
@@ -190,6 +190,11 @@ object FramePoolAdmission:
 
   /** An expiry verifier frame's deadline: its 8 data bytes, unsigned big-endian. */
   def expiryDeadline(f: Frame): BigInt = BigInt(1, f.data.toArray)
+
+  /** `tx`'s deadline, if its validation prefix has an expiry verifier frame; none for a prefix of no recognised shape.
+    */
+  def deadlineOf(tx: FrameTransaction): Option[BigInt] =
+    classify(tx).toOption.flatMap(_.expiryFrame).map(i => expiryDeadline(tx.frames(i)))
 
   /** The checks of a prefix against the head's state that need no execution, and the direct evaluation of one every
     * frame of which is protocol-defined (EIP-8141 "Direct Evaluation of Protocol-Defined Frames": the sender's code

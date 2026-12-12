@@ -146,6 +146,9 @@ final class PendingAnnouncements(
   def get(hash: ByteString, peerId: PeerId): Option[Announcement] =
     liveEntry(hash).flatMap(_.announcers.get(peerId))
 
+  /** Every live announcer of `hash`, in announcement order. */
+  def announcersOf(hash: ByteString): Seq[Announcement] = liveEntry(hash).fold(Seq.empty)(_.announcers.values.toSeq)
+
   /** The peer `hash` is currently being requested from, if any. */
   def requestedFrom(hash: ByteString): Option[PeerId] = liveEntry(hash).flatMap(_.requestedFrom)
 

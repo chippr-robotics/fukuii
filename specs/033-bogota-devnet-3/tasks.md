@@ -116,10 +116,10 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     and the charging table in research.md, "Per-peer frame validation debt as built (B-871)". Tests: `FrameDebtSpec`,
     `FramePoolPeerDebtSpec` (256 txs of 32 replayed claims without the sender's: refused on the actor, none verified;
     256 whose last claim fails, at 45 ms each (before B-870): 23 verified, 233 withheld, recovered after decay). Left:
-    the re-review, a per-peer charge or rate limit for the cheap refusals, and peers' code-running prefixes (B-858,
-    decided 2026-12-12 as the next change after P7; refused until it lands). The numbers are accepted by the owner for
+    the re-review, and a per-peer charge or rate limit for the cheap refusals. Peers' code-running prefixes are
+    taken since B-858 S3 (2026-12-12; see P5). The numbers are accepted by the owner for
     now (2026-12-12)
-  - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
+  - [x] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
     `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
     Tests: one vector per rule. Review: watchword, beacon
     Built (2026-12-12, #2303; beacon reviewed the executor split and the pool): `ledger.FramePrefixSimulator` runs
@@ -132,8 +132,14 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     compared at each head (`FramePrefixSimulator.Dependencies.unchangedIn`), re-simulating only on a change (always
     for an EIP-8151 ECRECOVER). Tests: `FramePrefixSimulatorSpec` (one vector per rule), `FramePoolSimulationSpec`
     (local, peer, reorg, eviction at a head); corpus v0.1.0 146 built / 9,381 refused (was 113 / 9,414), 0 wrong.
-    Left: the reviews; peer admission with B-858; BAL-keyed revalidation (B-863); deploy and pay frames (P6). The 8151
-    signer set is P7, built
+    Peer admission done with B-858 S3 (2026-12-12, `9dfa7023` and its follow-up; beacon and herald reviewing): a
+    peer's code-running prefix is simulated in its evaluation job, off the actor, and pooled with that job's
+    dependency set at the pool's head; a job whose head moved runs once more at the new head. Evidence:
+    `FramePoolSimulationSpec` and `FramePoolPaymasterSpec` (a peer's code-running, paymaster and deploy prefixes
+    pooled or refused as a local one's), `FramePoolSignerSpec` (a peer's tx capped by EIP-8151 as a local one's),
+    `FramePoolPeerDebtSpec` (the re-dispatch, the second move, the charges); the broad pool run 735 passed, 0 failed;
+    corpus v0.1.0 unchanged, 146 built / 9,381 refused, 0 wrong (it submits locally). Deploy and pay frames are P6, the
+    8151 signer set P7, both built. Carried as their own items: BAL-keyed revalidation (B-863)
   - [x] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
     bound on unpaid build attempts. Tests: reservation across admit, replace with a payer change, inclusion and reorg.
     Review: beacon
@@ -154,8 +160,8 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     unpaid tx and parent); corpus v0.1.0 unchanged, 146 built / 9,381 refused, 0 wrong (no deploy- or
     pay-shaped prefix of the release is within the caps). Beacon's review warnings fixed (2026-12-12): W1 consecutive
     unpaid builds (`FrameBuildPaid`), W2 a reorganisation takes back a frame tx whose sender has no account, W3 a
-    refused reinjected replacement leaves the pooled tx; N2-N5 and N7 recorded in research.md. Left: the review; a peer's paymaster and deploy prefixes with B-858; the
-    canonical paymaster (P9)
+    refused reinjected replacement leaves the pooled tx; N2-N5 and N7 recorded in research.md. Left: the review; the canonical paymaster (P9). A peer's paymaster and deploy
+    prefixes are taken since B-858 S3 (`FramePoolPaymasterSpec`)
   - [x] P7 EIP-8151 signer dependencies and the split pending limit, its numbers recorded as policy. Tests: per-signer
     cap, the two shares, revalidation when a code class changes either way. Review: watchword
     Built (2026-12-12, on B-871's base): `ValidationPrefixTracer.ecRecoverCalls` records every ECRECOVER sub-call

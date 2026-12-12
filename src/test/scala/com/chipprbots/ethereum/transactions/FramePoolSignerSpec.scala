@@ -29,6 +29,7 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.PeerEventBusActor
+import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.testing.Tags.UnitTest
 import com.chipprbots.ethereum.transactions.FrameSignerLimit.Share
@@ -274,6 +275,10 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
       ref ! GetPendingTransactionsReq(probe.ref)
       probe.receiveMessage(5.seconds).pendingTransactions.map(_.stx.tx).toSet
 
+    /** `tx` from a peer (B-858 S3): its claims and its prefix evaluated off the actor, by the pool's own evaluator. */
+    def relay(tx: FrameTransaction, peer: String = "p1"): Unit =
+      ref ! ProperSignedTransactions(Set(SignedTransactionWithSender(SignedTransaction(tx), tx.sender)), PeerId(peer))
+
     def holds(txs: FrameTransaction*): Boolean = txs.map(SignedTransaction(_)).toSet.subsetOf(pooled)
 
     def rejected: Map[String, Long] = metrics.snapshot.rejected
@@ -338,6 +343,22 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     pool.submit(replacement) shouldBe Right(())
     pool.holds(txs(0)) shouldBe false
     pool.submit(txs(2)) shouldBe Right(())
+  }
+
+  it should "pool a peer's tx whose prefix runs code with the set its job recorded, and cap its signer as a local one's (B-858 S3)" taggedAs UnitTest in {
+    val txs = (1 to 3).map(walletTx(_))
+    val pool = new Pool(stateOf(txs.zipWithIndex.map((tx, i) => (i + 1) -> recovering(tx))))
+    pool.relay(txs(0))
+    eventually(pool.holds(txs(0)) shouldBe true)
+    // simulated once, in its job, off the actor; the set kept is the job's, at the pool's head
+    pool.simulator.simulations shouldBe 1L
+    pool.bookkeeping.dependencies should contain(SignedTransaction(txs(0)).hash.value)
+    pool.submit(txs(1)) shouldBe Right(())
+    // the signer's share is full: a peer's third is refused by the cap, and leaves no set behind
+    pool.relay(txs(2))
+    eventually(pool.rejected.get("FrameSignerCap") shouldBe Some(1L))
+    pool.holds(txs(2)) shouldBe false
+    pool.bookkeeping.dependencies should not contain SignedTransaction(txs(2)).hash.value
   }
 
   it should "release it when the tx expires" taggedAs UnitTest in {
@@ -521,7 +542,7 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     pool.rejected.get("FramePrefixInvalid") shouldBe Some(1L)
   }
 
-  it should "compare a set admitted at an older RPC head by value at the next head" taggedAs UnitTest in {
+  it should "refuse retryably a set admitted at an older RPC head that the pool's head changed (N-W1)" taggedAs UnitTest in {
     val tx = walletTx(1)
     // the wallet approves only if ECRECOVER returned a word (as in the test above)
     val prefix = ecRecoverCode(FrameTransaction.signatureHash(tx), signerKey)
@@ -532,15 +553,28 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     // the pool moves on: the signer adopts code
     val adopted = stateOf(Seq(1 -> walletCode), Map(Signer -> withCode("00")))
     pool.moveTo(adopted)
-    // the RPC admitted the tx at the head it read, where the signer had no code, and the pool keeps that set
+    // the RPC admitted the tx at the head it read, where the signer had no code: its set no longer holds at the
+    // pool's head, and the pool does not simulate it again on its actor (B-858 S3, beacon's N-W1)
+    pool.submit(tx, at = rpcHead).left.map(_.getClass.getSimpleName) shouldBe Left("FrameRetry")
+    pool.simulator.simulations shouldBe 1L
+    pool.holds(tx) shouldBe false
+    pool.bookkeeping.dependencies should not contain SignedTransaction(tx).hash.value
+  }
+
+  it should "take a set admitted at an older RPC head that the pool's head left unchanged (N-W1)" taggedAs UnitTest in {
+    val tx = walletTx(1)
+    val prefix = ecRecoverCode(FrameTransaction.signatureHash(tx), signerKey)
+    val dest = prefix.length / 2 + 10
+    val walletCode = prefix + f"3d60201460$dest%02x575f5ffd5b" + Approve
+    val state = stateOf(Seq(1 -> walletCode))
+    val pool = new Pool(state)
+    val rpcHead = pool.head
+    pool.moveTo(state)
+    pool.head should not be rpcHead
     pool.submit(tx, at = rpcHead) shouldBe Right(())
     pool.simulator.simulations shouldBe 1L
+    pool.holds(tx) shouldBe true
     pool.bookkeeping.dependencies should contain(SignedTransaction(tx).hash.value)
-    // the next block changes nothing; the recorded class (permitted) is not the head's (rejected), so it runs again
-    pool.moveTo(adopted)
-    pool.simulator.simulations shouldBe 2L
-    pool.holds(tx) shouldBe false
-    pool.rejected.get("FramePrefixInvalid") shouldBe Some(1L)
   }
 
   // --- a head's overflow, and one admission's victims ------------------------------------------------------------------

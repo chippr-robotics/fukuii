@@ -421,13 +421,20 @@ class FramePoolPaymasterSpec
 
   // --- peers ----------------------------------------------------------------------------------------------------------
 
-  "a peer's paymaster or deploy prefix" should "be refused unsimulated until B-858 lands" taggedAs UnitTest in {
+  "a peer's paymaster or deploy prefix" should "be simulated in its evaluation job, and pooled or refused as a local one is (B-858 S3)" taggedAs UnitTest in {
     val (a, d) = (newKey(), newKey())
     val pool = new Pool(paymasters() + (Address(a) -> eoa()) + (Address(d) -> eoa(Rich)))
-    pool.fromPeer(sponsored(a, Paymaster))
-    pool.fromPeer(signed(d, chainId, Seq(deploy(), selfVerify(), call())))
-    eventually(pool.rejected.get("FrameNotYet") shouldBe Some(2L))
-    pool.pooled shouldBe empty
+    val viaPaymaster = sponsored(a, Paymaster)
+    pool.fromPeer(viaPaymaster)
+    eventually(pool.pooled shouldBe stx(viaPaymaster))
+    pool.rejected shouldBe empty
+    // a deploy frame whose factory has no code in this state: its simulation refuses it, as local admission's does
+    val deploying = signed(d, chainId, Seq(deploy(), selfVerify(), call()))
+    pool.submit(deploying).left.map(_.getClass.getSimpleName) shouldBe Left("FrameTrace")
+    pool.fromPeer(deploying)
+    // the pool counts the peer's refusal (the local one is refused before the pool)
+    eventually(pool.rejected.get("FrameTrace") shouldBe Some(1L))
+    pool.pooled shouldBe stx(viaPaymaster)
     pool.peerManager.expectNoMessage(100.millis)
   }
 

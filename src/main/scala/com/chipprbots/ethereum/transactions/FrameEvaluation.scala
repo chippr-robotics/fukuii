@@ -35,16 +35,20 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *   1. on the pool actor, uncharged, everything that verifies no signature: a hash already pooled, refused or queued;
   *      the pending-nonce gate, tip, type gate, static constraints, prefix and caps; the sender's state and the direct
   *      evaluation of its prefix at the head (the default code's approval reads which claims the proof frames ASSERT,
-  *      not whether they hold, so a prefix without its sender's claim is refused here); the B-858 refusal of a prefix
-  *      that runs code; and the pool's own rules as a dry run (replacement, one pending per sender, the payer's
-  *      exposure, the paymaster cap, the frame capacity). At most `maxQueuedPerPeer` new frame transactions of one
-  *      message are taken; a peer with a transaction of a sender already queued gets no second one of it queued;
+  *      not whether they hold, so a prefix without its sender's claim is refused here); the expiry margin (B-858 S3);
+  *      and the pool's own rules as a dry run (replacement, one pending per sender, the payer's exposure, the paymaster
+  *      cap, the frame capacity). At most `maxQueuedPerPeer` new frame transactions of one message are taken; a peer
+  *      with a transaction of a sender already queued gets no second one of it queued;
   *   1. queued ([[FrameEvaluationQueue]]), bounded by count, bytes and a per-peer share;
-  *   1. the claims are verified on a small executor of the pool's own ([[FrameClaimEvaluator]]); the verdict comes back
-  *      to the actor as a message;
-  *   1. a claim that does not hold (or a verifier that throws on the transaction's bytes) refuses the transaction and
-  *      charges the peer ([[FrameDebt]]); that is the only charge. Otherwise the actor applies every rule again at the
-  *      head it then holds, and a refusal there is not charged: the head or the pool moved while it waited;
+  *   1. when it starts, a job that waited across a head is read again at the pool's head (B-858 S3); the claims are
+  *      verified, and a prefix that runs code simulated, on a small executor of the pool's own
+  *      ([[FrameClaimEvaluator]]); the verdict comes back to the actor as a message;
+  *   1. a claim that does not hold (or a verifier that throws on the transaction's bytes), or a prefix its simulation
+  *      refuses, refuses the transaction and charges the peer ([[FrameDebt]], [[FrameEvaluationConfig.verdictCharge]]).
+  *      A verdict of a head that moved during the job runs once more at the new head (B-858 S3). Otherwise the actor
+  *      applies every rule again at the job's head, and a refusal there is charged by its kind
+  *      ([[FrameEvaluationConfig.admissionCharge]]); an expired transaction a peer sent with little time left charges
+  *      that peer once ([[FrameEvaluationConfig.expiryCharge]]);
   *   1. a peer above the debt ceiling, or any peer while the node as a whole is, has its frame transactions withheld:
   *      neither fetched nor verified, never disconnected.
   *
@@ -69,6 +73,18 @@ object FrameEvaluation:
     *   state (B-858)
     * @param account
     *   its sender's account at `head`, as the pool read it (the empty account for a sender with none)
+    * @param attempt
+    *   1 for the job made at delivery; 2 for the one made again at a new head because the head moved while the first
+    *   ran (B-858 S3, go-ethereum `framepool` `admitAttempts = 2`). There is no third
+    * @param claimsHeld
+    *   the claims were verified by the first attempt under the same [[rules]]: only the simulation runs (go-ethereum
+    *   verifies the protocol claims once, before its attempts loop)
+    * @param priorNanos
+    *   the measured time of the earlier attempt, if any: with this attempt's, what the transaction cost to evaluate,
+    *   the basis of the charge on an unmined expiry (B-858 S3)
+    * @param alternates
+    *   other peers that announced it, at most `ParkedAlternates`, read when it was delivered (B-858 S3, herald W2): one
+    *   is asked if the job ends with the transaction neither pooled nor remembered
     */
   final case class Job(
       stx: SignedTransactionWithSender,
@@ -78,7 +94,11 @@ object FrameEvaluation:
       bytes: Long,
       rules: FramePoolAdmission.ClaimRules,
       head: BlockHeader,
-      account: Account
+      account: Account,
+      attempt: Int = 1,
+      claimsHeld: Boolean = false,
+      priorNanos: Long = 0L,
+      alternates: Seq[PendingAnnouncements.Announcement] = Nil
   ):
     def hash: ByteString = stx.tx.hash.value
     def sender: Address = tx.sender
@@ -100,13 +120,17 @@ object FrameEvaluation:
     *   failed ([[FrameNodeFault]]: a `StateFault` on the unified layout, a missing node on the hash scheme). No
     *   [[rejection]], nothing charged, nothing remembered: the transaction is neither pooled nor refused, and can be
     *   fetched again
+    * @param simulated
+    *   the [[rejection]] is the simulation's (a refusal of the prefix at `head`, or a simulation that threw), not the
+    *   claims': it holds for the job's head only, and is decided again when the head has moved (B-858 S3)
     */
   final case class Verdict(
       rejection: Option[TxAdmission.Rejection],
       elapsedNanos: Long,
       crash: Option[String] = None,
       dependencies: Option[FramePrefixSimulator.Dependencies] = None,
-      nodeFault: Option[String] = None
+      nodeFault: Option[String] = None,
+      simulated: Boolean = false
   )
 
 /** The work a peer's frame transaction costs, off the pool actor. */
@@ -137,7 +161,8 @@ object FrameClaimEvaluator:
     * no code, otherwise the simulation's refusal or its dependency set ([[simulation]]). The verdict's time is the
     * claims' and the simulation's together. A state-read fault ([[FrameNodeFault]], on either scheme) is the node's
     * fault ([[FrameEvaluation.Verdict.nodeFault]]), never a refusal; any other non-fatal throwable is a crash verdict,
-    * as a verifier's is.
+    * as a verifier's is, and so is a `StackOverflowError` thrown by the simulation (the prefix's call depth, not the
+    * node's fault).
     *
     * Nothing is logged here: the pool logs on its own thread.
     */
@@ -158,13 +183,14 @@ object FrameClaimEvaluator:
             // what a crash is said to have stopped: the claims until they hold, the simulation after
             var simulating = false
             try
-              val verdict = verify(job) match
+              val verdict = (if job.claimsHeld then None else verify(job)) match
                 case Some(refused) => FrameEvaluation.Verdict(Some(refused), nanoTime() - start)
                 case None =>
                   simulating = true
                   simulate(job) match
-                    case None                => FrameEvaluation.Verdict(None, nanoTime() - start)
-                    case Some(Left(refused)) => FrameEvaluation.Verdict(Some(refused), nanoTime() - start)
+                    case None => FrameEvaluation.Verdict(None, nanoTime() - start)
+                    case Some(Left(refused)) =>
+                      FrameEvaluation.Verdict(Some(refused), nanoTime() - start, simulated = true)
                     case Some(Right(deps)) =>
                       FrameEvaluation.Verdict(None, nanoTime() - start, dependencies = Some(deps))
               promise.success(verdict)
@@ -172,6 +198,18 @@ object FrameClaimEvaluator:
               case FrameNodeFault(fault) =>
                 promise.trySuccess(
                   FrameEvaluation.Verdict(None, nanoTime() - start, nodeFault = Some(fault.toString))
+                )
+              // a prefix whose simulation overflows this thread's stack: the transaction's, as in the revalidation
+              // ([[FrameRevalidation]]). A crash verdict, charged as one, and the thread lives; left to the fatal arm
+              // below it was remembered but never charged, one free simulation for every new hash
+              case _: StackOverflowError if simulating =>
+                promise.trySuccess(
+                  FrameEvaluation.Verdict(
+                    Some(TxAdmission.Rejection.FramePrefixInvalid("the prefix's simulation overflowed the stack")),
+                    nanoTime() - start,
+                    Some("java.lang.StackOverflowError"),
+                    simulated = true
+                  )
                 )
               case scala.util.control.NonFatal(e) =>
                 val what =
@@ -181,7 +219,8 @@ object FrameClaimEvaluator:
                   FrameEvaluation.Verdict(
                     Some(TxAdmission.Rejection.FramePrefixInvalid(what)),
                     nanoTime() - start,
-                    Some(e.toString)
+                    Some(e.toString),
+                    simulated = simulating
                   )
                 )
           catch
@@ -262,13 +301,16 @@ object FrameClaimEvaluator:
   *   go-ethereum `frameNodeRejectThrottle / frameRejectThrottle` = 1/8 (tx_fetcher.go:118): the part of every charge
   *   the node as a whole also owes, under the same ceiling
   * @param chargeFloor
-  *   the least charged for one claim failure, the only thing fukuii charges. The number is go-ethereum's
-  *   `frameRejectThrottle`, 40 ms (tx_fetcher.go:92), but not the same charge: go-ethereum charges it flat for a
-  *   rejection after a prefix simulation and charges nothing for claims. FUKUII POLICY, accepted by the owner for now:
-  *   the B-865 proposal had a 1 ms floor
+  *   the least any charge is (claim failures, refused simulations, the moved-pool and signer-cap refusals at the
+  *   verdict, a third node fault at one head, an unmined expiry: [[verdictCharge]], [[admissionCharge]]). The number is
+  *   go-ethereum's `frameRejectThrottle`, 40 ms (tx_fetcher.go:92), but not the same charge: go-ethereum charges it
+  *   flat for a rejection after a prefix simulation and charges nothing for claims. FUKUII POLICY, accepted by the
+  *   owner for now: the B-865 proposal had a 1 ms floor
   * @param chargeFactor
-  *   how many times its measured verification time one claim failure is charged, when that is above the floor. FUKUII
-  *   POLICY, accepted by the owner for now (B-865 proposal, 10); go-ethereum charges no measured time
+  *   how many times its measured time a refusal any relayer could have found on its own is charged, when that is above
+  *   the floor: a claim that does not hold, and a simulation's refusal for a trace rule that forbids an operation
+  *   ([[StaticTraceRules]]). Every other simulated refusal is charged its measured time once ([[verdictCharge]]).
+  *   FUKUII POLICY, accepted by the owner for now (B-865 proposal, 10); go-ethereum charges no measured time
   * @param parallelism
   *   how many verifications run at once, each on a thread of its own. FUKUII POLICY, accepted by the owner for now
   * @param maxQueued
@@ -286,6 +328,18 @@ object FrameClaimEvaluator:
   *   replacement's price bump, the delegation and reservation rules), is charged the floor ([[movedPoolCharge]]).
   *   go-ethereum charges every rejection after a prefix simulation its flat `frameRejectThrottle`. FUKUII POLICY,
   *   accepted by the coordinator for the owner for now (2026-12-12)
+  * @param peerExpiryMargin
+  *   FUKUII POLICY, the owner's decision (B-858 S3): a peer's frame transaction whose expiry verifier frame's deadline
+  *   is below the head's timestamp plus this is refused ([[TxAdmission.Rejection.FrameExpiresSoon]]), in the dry run
+  *   before its job, at its verdict and in the dry run before a re-dispatch. Whole seconds (a fraction is dropped);
+  *   zero disables it. The default is one slot of a 12-second chain; a chain with another slot length sets it. A
+  *   transaction without an expiry verifier frame has no deadline (EIP-8141 @ 2a8d5a46 "Expiry Verifier Frame": "A node
+  *   MUST drop a frame transaction from the public mempool if it contains an `expiry_verify` frame whose deadline is
+  *   less than the node's view of the current block timestamp") and is not touched by it
+  * @param expiryChargeWindow
+  *   FUKUII POLICY, the owner's decision (B-858 S3): a peer's frame transaction pooled with a lifetime (its deadline
+  *   less the admission head's timestamp) of at most this, then evicted as expired at a head, unmined, charges the
+  *   debtor whose delivery pooled it once [[expiryCharge]]. Zero disables it
   */
 final case class FrameEvaluationConfig(
     debtCeiling: FiniteDuration,
@@ -297,12 +351,16 @@ final case class FrameEvaluationConfig(
     maxQueued: Int,
     maxQueuedBytes: Long,
     maxQueuedPerPeer: Int,
-    chargeMovedPool: Boolean = true
+    chargeMovedPool: Boolean = true,
+    peerExpiryMargin: FiniteDuration = 12.seconds,
+    expiryChargeWindow: FiniteDuration = 96.seconds
 ):
   require(debtCeiling >= Duration.Zero, "frame-evaluation.debt-ceiling must not be negative")
   require(maxDebtors >= 1, "frame-evaluation.max-debtors must be at least 1")
   require(nodeShare >= 0 && nodeShare <= 1, "frame-evaluation.node-share must be within [0, 1]")
   require(chargeFloor >= Duration.Zero, "frame-evaluation.charge-floor must not be negative")
+  require(peerExpiryMargin >= Duration.Zero, "frame-evaluation.peer-expiry-margin must not be negative")
+  require(expiryChargeWindow >= Duration.Zero, "frame-evaluation.expiry-charge-window must not be negative")
   require(chargeFactor >= 0, "frame-evaluation.charge-factor must not be negative")
   require(parallelism >= 1, "frame-evaluation.parallelism must be at least 1")
   require(maxQueued >= 1, "frame-evaluation.max-queued must be at least 1")
@@ -322,15 +380,19 @@ final case class FrameEvaluationConfig(
     * prefix that runs code its simulation, held; B-858 S4) is charged, in nanoseconds, the job having taken
     * `elapsedNanos`:
     *
-    *   - the head moved since the job was made (`headMoved`): nothing, whatever the refusal, and the refusal is neither
-    *     counted by flood control nor remembered (the pool decides on it again when it is fetched again). A deliberate
-    *     deviation from go-ethereum, whose framepool charges a head change: `core/txpool/framepool/ admission.go` `add`
-    *     returns `rejected(ErrHeadChanged, executed)` after its second attempt (hegota-devnet-0 @ 94a7e8fa, line 209),
-    *     and `eth/fetcher/tx_fetcher.go` `Enqueue` charges every `ErrValidationExecuted` its flat
-    *     `frameRejectThrottle`. The peer chose neither the head nor when it moved. It also frees a refusal the prefix
-    *     controls when the head happens to move: what closes that is S3's re-dispatch of the job at the new head
-    *     (go-ethereum's second attempt), after which a job is judged at the head it ran against and charged as below;
-    *     only a second move during the re-dispatched job is free;
+    *   - the head moved during the job's second attempt too (`headMoved`, "second move only", B-858 S3; a first move
+    *     re-dispatches the job at the new head, where it is decided and charged by the rows below): nothing, and the
+    *     refusal ([[TxAdmission.Rejection.FrameRetry]]) is neither counted by flood control nor remembered (the pool
+    *     decides on it again when it is fetched again). A deliberate deviation from go-ethereum, whose framepool
+    *     charges a head change: `core/txpool/framepool/ admission.go` `add` returns `rejected(ErrHeadChanged,
+    *     executed)` after its second attempt (hegota-devnet-0 @ 94a7e8fa, line 209), and `eth/fetcher/tx_fetcher.go`
+    *     `Enqueue` charges every `ErrValidationExecuted` its flat `frameRejectThrottle`. The peer chose neither the
+    *     head nor when it moved. What a prefix could gain from a move is closed twice: a job is stamped with the pool's
+    *     head when it starts, not when it was queued (a job that waited across a head is re-read at the new head by the
+    *     same dry run, without counting an attempt), and a re-dispatched job goes ahead of every waiting one. So a job
+    *     is free only if a head lands during its own run, twice. A refusal by the dry run at the new head before the
+    *     re-dispatch is free, uncounted and unremembered too (FUKUII POLICY: go-ethereum's `precheckState` refusal in
+    *     its second attempt is `rejected(err, executed = true)`, so charged the throttle);
     *   - the EIP-8151 signer cap ([[TxAdmission.Rejection.FrameSignerCap]]): the measured time at factor 1, with the
     *     floor ([[measuredCharge]]), not `charge-factor`. The factor penalises what any honest peer could have checked
     *     before relaying (a claim that does not hold, a prefix that breaks the trace rules); a peer cannot know this
@@ -338,7 +400,13 @@ final case class FrameEvaluationConfig(
     *   - a pool rule the dry run before the job passed and the pool's move since fails (the payer's exposure, the
     *     paymaster cap, the frame capacity, the sender's pending transaction, a replacement's price bump, a delegated
     *     sender's in-flight limit, another subpool's reservation): [[movedPoolCharge]];
-    *   - anything else (a rule of the node's own, a refusal the dry run made already): nothing.
+    *   - anything else (a rule of the node's own, a refusal the dry run made already): nothing. That includes the
+    *     expiry margin ([[TxAdmission.Rejection.FrameExpiresSoon]], B-858 S3), which is not counted by flood control
+    *     either, but is remembered.
+    *
+    * Outside this table, a transaction this pool took from a peer with at most [[expiryChargeWindow]] to live, and then
+    * evicted at a head as expired unmined, charges that peer once [[expiryCharge]] (B-858 S3); a mined, replaced,
+    * cleared, local or reinjected one never does.
     *
     * `AlreadyKnown` is not in the table: the verdict of a transaction pooled meanwhile returns before any rule is
     * applied.
@@ -355,6 +423,50 @@ final case class FrameEvaluationConfig(
         case Rejection.InflightTxLimitReached | Rejection.AlreadyReserved         => movedPoolCharge
         case _                                                                    => 0L
 
+  /** What a refusal in a job's own verdict is charged, in nanoseconds (B-858 S3, the coordinator's decision, FUKUII
+    * POLICY): split by what the relaying peer could have found on its own.
+    *
+    *   - a claim that does not hold, or a verifier that threw on the bytes (`simulated` false): [[charge]], `charge-
+    *     factor` times the measured time with the floor. Claims read no state: any relayer checks them for free;
+    *   - a simulation's refusal for a trace rule that forbids an operation ([[StaticTraceRules]]: a banned opcode, a
+    *     write, a foreign read, a creation or a value-bearing call outside its place, `GAS` not before a call,
+    *     `TIMESTAMP` outside the canonical expiry verifier, a read of the frame's gas used): [[charge]]. These do not
+    *     turn on what a read returned; only on whether the path reaches the operation, and a validation path that
+    *     reaches a forbidden operation in any state is not an honest wallet's;
+    *   - every other simulated refusal, and a simulation that threw (`crashed`): [[measuredCharge]], the measured time
+    *     once, with the floor. The prefix reverted, did not approve, ran out of gas, met a nested target without code
+    *     or with a delegation, or a deploy met code that a block may have changed: what a peer one block behind relays
+    *     honestly. A throw inside the simulator is more likely this node's fault or a state it cannot read than
+    *     anything a relayer could check; the transaction still pays what it cost. go-ethereum charges a flat 40 ms for
+    *     every rejection after a simulation (`tx_fetcher.go:92`, `:543`), and nothing for claims.
+    */
+  def verdictCharge(
+      why: TxAdmission.Rejection,
+      elapsedNanos: Long,
+      simulated: Boolean,
+      crashed: Boolean
+  ): Long =
+    if !simulated then charge(elapsedNanos)
+    else
+      why match
+        case TxAdmission.Rejection.FrameTrace(rule) if !crashed && FrameEvaluationConfig.staticTraceRule(rule) =>
+          charge(elapsedNanos)
+        case _ => measuredCharge(elapsedNanos)
+
+  /** The margin [[peerExpiryMargin]] in whole seconds, the unit of a deadline and a block timestamp. */
+  def peerExpiryMarginSeconds: BigInt = BigInt(peerExpiryMargin.toSeconds)
+
+  /** Whether a peer's transaction pooled with `lifetime` seconds left (deadline less the admission head's timestamp)
+    * charges its debtor when it expires in the pool unmined ([[expiryChargeWindow]]).
+    */
+  def chargesExpiry(lifetime: BigInt): Boolean =
+    expiryChargeWindow > Duration.Zero && lifetime <= BigInt(expiryChargeWindow.toSeconds)
+
+  /** What an unmined expiry charges (B-858 S3): the transaction's measured evaluation time, every attempt's, at factor
+    * 1, with the floor.
+    */
+  def expiryCharge(measuredNanos: Long): Long = measuredCharge(measuredNanos)
+
   /** The measured time at factor 1, with the floor, in nanoseconds. */
   def measuredCharge(elapsedNanos: Long): Long = math.max(chargeFloor.toNanos, elapsedNanos.max(0L))
 
@@ -370,8 +482,33 @@ object FrameEvaluationConfig:
     maxQueued = 1024,
     maxQueuedBytes = 16L * 1024 * 1024,
     maxQueuedPerPeer = PendingAnnouncements.MaxTxRetrievals,
-    chargeMovedPool = true
+    chargeMovedPool = true,
+    peerExpiryMargin = 12.seconds,
+    expiryChargeWindow = 96.seconds
   )
+
+  /** The trace rules (`vm.ValidationPrefixTracer` and `ledger.FramePrefixSimulator` reasons, read 2026-12-12) that
+    * forbid an operation in any state; charged `charge-factor` ([[FrameEvaluationConfig.verdictCharge]]). Whether a
+    * path reaches the operation can turn on the sender's own storage, so a relayer at another head may not have seen
+    * it; the policy is that a validation path able to reach a forbidden operation in some state is not a compliant
+    * wallet's (EIP-8141 "Mempool"), and relaying it is charged as such. Left out on purpose, as their outcome turns on
+    * state: "delegated nested target" and "empty nested target" (the target's code), "out of gas in nested call" (gas
+    * read from state: cold or warm, storage), the deploy rules "deploy sender already has code", "delegated deploy
+    * factory" and "deploy installed no sender code" (code a block can change), and "unpaired call exit" (the tracer's
+    * own fault). A rule not named here is charged its measured time once: a new tracer reason fails safe.
+    */
+  val StaticTraceRules: Set[String] = Set(
+    "timestamp outside canonical expiry verifier",
+    "gas not followed by call",
+    "value-bearing call or creation",
+    "creation outside deploy frame",
+    "creation outside sender deploy",
+    "storage write outside sender deploy",
+    "foreign storage read",
+    "frame gas usage read"
+  )
+
+  def staticTraceRule(rule: String): Boolean = rule.startsWith("banned opcode ") || StaticTraceRules.contains(rule)
 
   /** `txPool.frame-evaluation`, each key optional: a key left out takes its [[Default]]. */
   def apply(txPool: com.typesafe.config.Config): FrameEvaluationConfig =
@@ -394,7 +531,9 @@ object FrameEvaluationConfig:
           if c.hasPath("max-queued-bytes") then c.getBytes("max-queued-bytes").longValue else Default.maxQueuedBytes,
         maxQueuedPerPeer = int("max-queued-per-peer", Default.maxQueuedPerPeer),
         chargeMovedPool =
-          if c.hasPath("charge-moved-pool") then c.getBoolean("charge-moved-pool") else Default.chargeMovedPool
+          if c.hasPath("charge-moved-pool") then c.getBoolean("charge-moved-pool") else Default.chargeMovedPool,
+        peerExpiryMargin = duration("peer-expiry-margin", Default.peerExpiryMargin),
+        expiryChargeWindow = duration("expiry-charge-window", Default.expiryChargeWindow)
       )
 
 /** Each peer's unpaid frame-validation debt, and the node's, decaying one for one with the pool's clock (go-ethereum
@@ -498,6 +637,22 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
       queuedBytes += job.bytes
       queuedCount += 1
       Right(())
+
+  /** Queue `job`, a re-dispatched second attempt (B-858 S3), ahead of every waiting job: first in its debtor's queue,
+    * and its debtor first in the round robin, so that it starts at the next free slot. The debtor then goes to the back
+    * as after any turn: it gains one turn per re-dispatch, at most one per job of its own that was running when a head
+    * landed. The same bounds as [[offer]].
+    */
+  def offerFirst(job: Job): Either[Refusal, Unit] =
+    offer(job).map { _ =>
+      val jobs = waiting(job.debtor)
+      jobs.removeLast()
+      jobs.prepend(job)
+      val others = waiting.toVector.filterNot(_._1 == job.debtor)
+      waiting.clear()
+      waiting.update(job.debtor, jobs)
+      others.foreach((d, q) => waiting.update(d, q))
+    }
 
   /** The next job to verify, if fewer than `config.parallelism` are under verification: the oldest of the debtor that
     * has waited longest, which then goes to the back. The job leaves the queue; the caller either [[start]]s it or
