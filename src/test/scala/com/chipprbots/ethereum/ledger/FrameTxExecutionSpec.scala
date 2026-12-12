@@ -711,3 +711,72 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     only(short).frames(2).stateGasUsed shouldBe BigInt(0)
     short.worldState.getAccount(created) shouldBe None
   }
+
+  // ── EIP-7851 with EIP-8141's default code: the set-delegate operation (spec 033 T017) ──
+
+  private def setDelegateFrame(delegate: Address, exec: BigInt = 10000, state: BigInt = 40000, flags: Long = 0) =
+    frame(Frame.ModeSender, flags, None, exec, state)
+      .copy(data = FrameTransaction.SetDelegateSelector ++ delegate.bytes)
+  private val Ef0101Toggle: ByteString = SetCodeTransaction.addressToEcdsaDisabledDelegation(Toggle)
+
+  "The set-delegate operation" should "write 0xef0101 || delegate for the sender at once, for 9,000 and AUTH_BASE" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // The next frame already runs the delegate: Toggle's SSTORE(1, calldata word 0) lands in the SENDER's storage.
+    val next = frame(Frame.ModeSender, 0, None, 50000, 97920).copy(data = ByteString(UInt256(5).bytes.toArray))
+    val result = ok(signed(Vector(proofPlaceholder, selfApprove, setDelegateFrame(Toggle), next)))
+    result.worldState.getCode(senderAddress) shouldBe Ef0101Toggle
+    only(result).frames(2).status shouldBe 1
+    // the sender's warm entry access (100) + SETSELFDELEGATE_WRITE_GAS; AUTH_BASE = 23 x 1,530; the sender exists
+    (only(result).frames(2).executionGasUsed, only(result).frames(2).stateGasUsed) shouldBe (
+      BigInt(9100),
+      BigInt(35190)
+    )
+    result.worldState.getStorage(senderAddress).load(UInt256(1)) shouldBe BigInt(5)
+  }
+
+  it should "revert, charging the entry access only, on malformed data or a zero delegate" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val long =
+      setDelegateFrame(Toggle).copy(data = FrameTransaction.SetDelegateSelector ++ Toggle.bytes ++ ByteString(0))
+    Seq(long, setDelegateFrame(Address(0))).foreach { f =>
+      val result = ok(signed(Vector(proofPlaceholder, selfApprove, f)))
+      (only(result).frames(2).status, only(result).frames(2).executionGasUsed) shouldBe (0, BigInt(100))
+      result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+    }
+  }
+
+  it should "halt, consuming its execution limit and writing nothing, when a pool cannot cover a charge" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq(setDelegateFrame(Toggle, state = 35189), setDelegateFrame(Toggle, exec = 9099)).foreach { f =>
+      val result = ok(signed(Vector(proofPlaceholder, selfApprove, f)))
+      val r = only(result).frames(2)
+      (r.status, r.executionGasUsed, r.stateGasUsed) shouldBe (0, f.executionLimit, BigInt(0))
+      result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+    }
+  }
+
+  it should "be undone with an atomic batch whose later frame fails" taggedAs (UnitTest, ConsensusTest) in {
+    val revert = frame(Frame.ModeSender, 0, Some(Reverter), 10000, 0)
+    val result =
+      ok(signed(Vector(proofPlaceholder, selfApprove, setDelegateFrame(Toggle, flags = Frame.AtomicBatchFlag), revert)))
+    result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+  }
+
+  it should "leave the sender's key unable to send an ECDSA transaction later in the block" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val first = SignedTransaction(signed(Vector(proofPlaceholder, selfApprove, setDelegateFrame(Toggle))))
+    val second = dynamicFeeTx(Some(recipient), value = 1, gasLimit = 100_000, nonce = 1, config = bogota)
+    val err = preparator.executeTransactions(Seq(first, second), world, header)(using bogota) match
+      case Left(e)  => e
+      case Right(r) => fail(s"executed: $r")
+    err.reason should startWith("SENDER_NOT_EOA")
+    err.stateBeforeError.acumReceipts.size shouldBe 1
+  }

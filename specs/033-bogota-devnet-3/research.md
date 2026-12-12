@@ -222,3 +222,54 @@ The two `seeded_precompile` tests pass when `FrameTxExecutor.completed` keeps th
 (`s.warm ++ r.accessedAddresses`, `s.warmStorage ++ r.accessedStorageKeys`): a diagnostic run of `eip8141/warmth/`
 went to 273 / 273 with that change, which was then reverted (not part of T019). `for_amsterdam/` stays at
 27,276 / 27,276.
+
+### 2026-12-12: after EIP-7851 (T018) and the set-delegate operation (T017)
+
+`local/work` at `b6046127` (T013–T016, T019, T020) plus T017 and T018 in the working tree: `EvmConfig.eip7851Enabled`,
+set by the Bogotá overlay, and `SETSELFDELEGATE` in `BogotaOpCodes`. Same filter: **3,951 passed, 12 failed**, against
+3,042 on the same tree before. No test that passed before fails.
+
+| Directory | Before | After |
+| --- | --- | --- |
+| `bogota/eip7851_code_controlled_delegation` (with its 2 transition tests) | 214 / 1,063 | 1,063 / 1,063 |
+| `bogota/eip8141_frame_transactions` | 1,790 / 1,856 | 1,844 / 1,856 |
+| `bogota/eip8151_account_code_restricted_ecrecover` | 844 / 850 | 850 / 850 |
+| `bogota/eip8483_pq_material_registration` | 138 / 138 | 138 / 138 |
+| `berlin/eip2929_gas_cost_increases`, `prague/eip7623_increase_calldata_cost` (transition) | 56 / 56 | 56 / 56 |
+
+`for_amsterdam/` stays at 27,276 / 27,276.
+
+What fukuii does, from EELS devnets/hegota/0 @58942c65 (`vm/eoa_delegation.py`, `vm/instructions/system.py`
+`setselfdelegate`, `state_tracker.py`, `vm/interpreter.py` `process_top_level`, `vm/frame_interpreter.py`):
+
+- Every site that follows a delegation reads `0xef0100` or `0xef0101` at Bogotá (`EvmConfig.delegationTarget`): code
+  resolution, the CALL-family access charge, warming and block-access-list read, the EIP-2780 top-level dispatch
+  charge, the transaction and system-call BAL reads, a frame's target and a proof frame's verifier test. EIP-3607 and
+  EIP-8151 keep the strict `0xef0100` predicate. EXTCODE* return the raw indicator, as before.
+- An authority whose code is `0xef0101` makes its authorization invalid, after it is warmed, as one with other code.
+- The sender rule is the EIP-3607 check already in `validateSenderIsEoa`, which reads the world, so an indicator
+  written earlier in the block is seen (the five `retired_earlier_in_the_block` cases).
+- The pending indicators ride with transient storage through ProgramContext, ProgramState and ProgramResult, adopted
+  by a parent from a successful child only, and `VM.run` writes them when the top-level frame succeeds.
+
+Where the EIP text (@3e077bf4; EIP-8141 @2a8d5a46) and EELS differ, and what fukuii follows:
+
+| Point | EIP | EELS | fukuii |
+| --- | --- | --- | --- |
+| When the 100 is charged | "for each execution attempt" | after the halting checks | EELS's outcome; every failing check consumes the frame's gas, so the two agree |
+| Static context against the stack | silent | static first | static first (`availableInContext`) |
+| SETSELFDELEGATE in a validation prefix | "should be banned" | no rule (not consensus) | a predicate for the pool, `SelfDelegateOpCode.bannedInValidationPrefix` (B-844) |
+| The sender's error | "invalid" | `InvalidSenderError("ECDSA-disabled delegation")` after the not-EOA check | one check: SENDER_NOT_EOA |
+| Set-delegate's write | "made when the frame ends" | `set_code` as the operation's last step | written at once; the same, as nothing follows it in the frame |
+
+The set-delegate operation creates the sender's account if it is absent and sets its code hash at once: the world's
+`saveCode` leaves the account's hash to persist time, and without it a later frame's approval saw an absent sender and
+charged the creation again (`pays_for_an_account_that_does_not_exist_yet[sender_does_not_exist]` and the five
+`…charges_the_creation_again` / `halts_below_its_cost_for_an_account_that_does_not_exist_yet` cases).
+
+What is left:
+
+| Tests | Directory | First divergence | Task |
+| --- | --- | --- | --- |
+| 10 | eip8141 | `transaction_to_verifier`, non-zero value | B-851 |
+| 2 | eip8141 | `seeded_address_is_warm[seeded_precompile-access_target-*]` (see the T019 note above) | B-854 |

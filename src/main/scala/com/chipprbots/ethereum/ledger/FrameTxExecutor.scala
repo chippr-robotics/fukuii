@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.vm.AmsterdamGas
 import com.chipprbots.ethereum.vm.BlockAccessRecorder
 import com.chipprbots.ethereum.vm.CompletedFrame
 import com.chipprbots.ethereum.vm.EvmConfig
@@ -170,8 +171,9 @@ private[ledger] object FrameTxExecutor:
             case None if precompiles.contains(target) => false
             case None =>
               val code = s.world.getCode(target)
-              // Empty code: the default code reverts in a proof frame. A delegation indicator halts.
-              if code.isEmpty || SetCodeTransaction.parseDelegation(code).isDefined then false
+              // Empty code: the default code reverts in a proof frame. A delegation indicator halts, an EIP-7851
+              // `0xef0101` one included (execution-specs `verify_claim`: the widened `is_valid_delegation`).
+              if code.isEmpty || config.isDelegationIndicator(code) then false
               else
                 BlockAccessRecorder.account(accessRecorder, target)
                 val ctx =
@@ -197,13 +199,18 @@ private[ledger] object FrameTxExecutor:
       // EELS `resolve_delegated_code_address`: a delegation designation at a protocol verifier's address is not
       // followed (the frame halts at the verifier whatever it holds).
       lazy val delegation =
-        if config.eip7702Enabled && !isVerifier then SetCodeTransaction.parseDelegation(code) else None
+        if config.eip7702Enabled && !isVerifier then config.delegationTarget(code) else None
       val entry = accessCost(s.warm, target)
       lazy val delegationCharge = delegation.fold(BigInt(0))(d => accessCost(s.warm + target, d))
       lazy val creation =
         if f.value > 0 && s.world.isAccountDead(target) then FrameTransaction.NewAccountStateGas else BigInt(0)
       lazy val isDefaultVerify =
         mode == Frame.ModeVerify && !isVerifier && !precompiles.contains(target) && code.isEmpty
+      // EIP-8141 "Default code" with EIP-7851: the set-delegate operation (execution-specs `execute_frame`: SENDER mode,
+      // the target is the sender, the sender has no code, and the data starts with the selector).
+      lazy val isSetDelegate =
+        mode == Frame.ModeSender && target == sender && code.isEmpty &&
+          f.data.startsWith(FrameTransaction.SetDelegateSelector)
 
       // Frame entry in the order of execution-specs `forks/bogota` `execute_frame` and `create_evm_from_frame` (and
       // go-ethereum bogota-devnet-2 `executeFrame`): the entry access, the VERIFY default code, the caller's balance,
@@ -219,6 +226,9 @@ private[ledger] object FrameTxExecutor:
           // "the frame reverts, consuming the gas charged so far": the entry access only. The delegation is not
           // resolved yet, so its target is neither charged nor recorded.
           Right(reverted(entry))
+        // After the balance check and before the frame's EVM entry (the new-account charge, the delegation access),
+        // as execution-specs orders it. The frame's value goes from the sender to itself and is not moved.
+        else if isSetDelegate then Right(setDelegate(s, f, entry, s.warm + target, halted, reverted))
         else if creation > f.stateLimit then Right(halted)
         else if entry + delegationCharge > exec then Right(halted)
         else
@@ -271,6 +281,46 @@ private[ledger] object FrameTxExecutor:
             )
           case FrameApproval.Outcome.Reverted => reverted(entry)
           case FrameApproval.Outcome.Halted   => halted
+
+    // "Default code", set-delegate operation (EIP-8141 @ 2a8d5a46; execution-specs `execute_default_set_delegate_code`).
+    // Malformed data, a zero delegate, or no secp256k1 claim of the sender over the signature hash reverts, with the
+    // entry access charged. Otherwise NEW_ACCOUNT state gas if the sender does not exist (EIP-8037's rule), the write
+    // cost of SETSELFDELEGATE in execution gas, and AUTH_BASE state gas for the new indicator; a charge the frame's
+    // pool cannot cover halts it, consuming its execution budget. Then `0xef0101 || delegate` is written AT ONCE, not
+    // made pending: the next frame runs the delegate, and a batch unroll restores the snapshot that undoes it. The
+    // delegate is not accessed.
+    def setDelegate(
+        s: Journaled,
+        f: Frame,
+        entry: BigInt,
+        warm: Set[Address],
+        halted: (Journaled, FrameReceipt, Boolean),
+        reverted: BigInt => (Journaled, FrameReceipt, Boolean)
+    ): (Journaled, FrameReceipt, Boolean) =
+      val data = f.data
+      lazy val delegate = Address(data.drop(4))
+      val claimed = claims.contains((padded(FrameTransaction.Secp256k1Verifier), padded(sender), word(sigHash)))
+      if data.length != FrameTransaction.SetDelegateDataLength || delegate == Address(0) || !claimed then
+        reverted(entry)
+      else
+        val newAccount = if s.world.isAccountDead(sender) then FrameTransaction.NewAccountStateGas else BigInt(0)
+        val stateGas = newAccount + AmsterdamGas.GasAuthBase
+        val executionGas = entry + AmsterdamGas.AccountWrite
+        if executionGas > f.executionLimit || stateGas > f.stateLimit then halted
+        else
+          // The account is created if absent and its code hash set now, not at persist: `isAccountDead` reads the
+          // account's hash, so a later frame's approval sees an existing sender and charges no second creation, and
+          // the end-of-transaction EIP-161 sweep does not remove it.
+          val indicator = SetCodeTransaction.addressToEcdsaDisabledDelegation(delegate)
+          val account = s.world.getAccount(sender).getOrElse(s.world.getEmptyAccount)
+          val world = s.world
+            .saveAccount(sender, account.withCode(CodeHash(com.chipprbots.ethereum.crypto.kec256(indicator))))
+            .saveCode(sender, indicator)
+          (
+            s.copy(world = world, warm = warm),
+            FrameReceipt(FrameReceipt.Success, executionGas, stateGas, Nil),
+            false
+          )
 
     def completed(
         s: Journaled,

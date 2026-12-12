@@ -104,20 +104,24 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
         val amsterdam = at(BogotaTs - 1)
         bogota.amsterdamEnabled shouldBe true
         bogota.feeSchedule shouldBe a[FeeSchedule.AmsterdamFeeSchedule]
-        // Amsterdam's table plus exactly EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4).
+        // Amsterdam's table plus exactly EIP-7851's SETSELFDELEGATE (0xa7, provisional), EIP-8141's APPROVE (0xaa)
+        // and TXPARAM..HASCLAIM (0xb0..0xb4).
         bogota.opCodeList shouldBe EvmConfig.BogotaOpCodes
         bogota.opCodeList.opCodes.diff(EvmConfig.AmsterdamOpCodes.opCodes).map(_.code & 0xff).sorted shouldBe
-          List(0xaa, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4)
+          List(0xa7, 0xaa, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4)
         EvmConfig.AmsterdamOpCodes.opCodes.diff(bogota.opCodeList.opCodes) shouldBe empty
         bogota.eip8141Enabled shouldBe true
         amsterdam.eip8141Enabled shouldBe false
         // EIP-8151 (spec 033 T019) is on at Bogotá; the EIP-7906 seam stays off.
         (bogota.eip7906Enabled, bogota.eip8151Enabled) shouldBe (false, true)
         amsterdam.eip8151Enabled shouldBe false
+        // EIP-7851 (spec 033 T018) is on at Bogotá only.
+        (bogota.eip7851Enabled, amsterdam.eip7851Enabled) shouldBe (true, false)
         bogota.copy(
           feeSchedule = amsterdam.feeSchedule,
           eip8141Enabled = false,
           eip8151Enabled = false,
+          eip7851Enabled = false,
           opCodeList = EvmConfig.AmsterdamOpCodes
         ) shouldBe amsterdam
       }

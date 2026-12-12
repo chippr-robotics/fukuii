@@ -180,6 +180,8 @@ object PrecompiledContracts:
       accessedAddresses = accessedAddresses,
       accessedStorageKeys = Set.empty,
       transientStorage = context.transientStorage,
+      // EIP-7851: likewise for the pending delegation indicators, which a precompile cannot record.
+      pendingDelegations = context.pendingDelegations,
       stateGasReservoir = context.stateGasReservoir,
       evmStateGasUsed = context.evmStateGasUsed,
       stateGasFromGasLeft = context.stateGasFromGasLeft,
