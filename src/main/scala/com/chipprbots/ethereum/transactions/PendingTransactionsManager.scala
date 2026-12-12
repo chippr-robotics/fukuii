@@ -955,8 +955,23 @@ object PendingTransactionsManager:
       else
         FramePoolAdmission.classify(ft) match
           case Left(rejection) => Some(rejection)
-          case Right(prefix) =>
-            FramePoolAdmission.simulationRejection(ft, prefix, account, head, framePrefixSimulator) match
+          case Right(prefix)   =>
+            // A simulation that throws (state the scratch world cannot read, a VM fault) refuses this transaction and
+            // no other: the pool holds a code-running prefix only when it has simulated it. It is not left to the
+            // caller's catch, which would stop the revalidation of every other pooled frame transaction, or admit this
+            // one unsimulated on the add path (beacon's review of T007 P5).
+            val simulated =
+              try FramePoolAdmission.simulationRejection(ft, prefix, account, head, framePrefixSimulator)
+              catch
+                case scala.util.control.NonFatal(e) =>
+                  context.log.warn(
+                    "Frame transaction {}: validation prefix not simulated at block {}: {}",
+                    stx.tx.hash.toHex,
+                    head.number.value,
+                    e.toString
+                  )
+                  Left(TxAdmission.Rejection.FramePrefixInvalid("the prefix could not be simulated at the head"))
+            simulated match
               case Left(rejection) => Some(rejection)
               case Right(deps) =>
                 deps.foreach(d => frameDependencies = frameDependencies.updated(stx.tx.hash.value, d))
@@ -1002,9 +1017,11 @@ object PendingTransactionsManager:
                 val invalid = frameTxs.flatMap { stx =>
                   val ft = stx.tx.tx.asInstanceOf[FrameTransaction]
                   val account = accountAt(ft.sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+                  // a dependency set that cannot be read again counts as changed: the prefix is simulated again
                   def unchanged =
                     frameDependencies.get(stx.tx.hash.value).exists { deps =>
-                      framePrefixSimulator.exists(_.unchangedAt(deps, best.header))
+                      try framePrefixSimulator.exists(_.unchangedAt(deps, best.header))
+                      catch case scala.util.control.NonFatal(_) => false
                     }
                   TxAdmission
                     .typeRejection(ft, best.header)

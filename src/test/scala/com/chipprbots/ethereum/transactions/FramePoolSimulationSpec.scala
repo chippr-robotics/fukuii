@@ -20,6 +20,7 @@ import com.chipprbots.ethereum.Timeouts
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
+import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
@@ -130,6 +131,12 @@ class FramePoolSimulationSpec
     val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
       override def getBestBlock: Option[Block] = Some(best)
+      override def scratchStateAt(header: BlockHeader): MptStorage =
+        if scratchFails then throw new IllegalStateException("scratch state unavailable")
+        else super.scratchStateAt(header)
+
+    /** The simulation's scratch state cannot be read; the pool's own account reads still can. */
+    @volatile var scratchFails: Boolean = false
     val simulator = new FramePrefixSimulator(reader, codeStorage)
 
     val network: TestProbe[NetworkPeerManagerActor.Command] = createTestProbe[NetworkPeerManagerActor.Command]()
@@ -276,6 +283,26 @@ class FramePoolSimulationSpec
     pool.moveTo(accounts("5f5ffd"))
     eventually(pool.pooled shouldBe empty)
     pool.rejected.get("FramePrefixInvalid") shouldBe Some(1L)
+  }
+
+  it should "evict only the one whose simulation throws, and revalidate the rest at that head" taggedAs UnitTest in {
+    val k = newKey()
+    val eoa = Address(k)
+    def state(eoaNonce: Int) =
+      accounts(staticCallHelper + Approve) +
+        (eoa -> (Account(nonce = UInt256(eoaNonce), balance = UInt256(Rich)), Option.empty[ByteString]))
+    val pool = new Pool(bogota, state(0))
+    val fromCode = fromWallet(newKey())
+    val direct = signed(k, chainId, Seq(selfVerify(), call()))
+    pool.submit(fromCode) shouldBe Right(())
+    pool.submit(direct) shouldBe Right(())
+    pool.pooled shouldBe Set(SignedTransaction(fromCode), SignedTransaction(direct))
+    // the next head spends the EOA's nonce, and the scratch state fails under the wallet's simulation
+    pool.scratchFails = true
+    pool.moveTo(state(1))
+    eventually(pool.pooled shouldBe empty)
+    pool.rejected.get("FramePrefixInvalid") shouldBe Some(1L)
+    pool.rejected.get("NonceTooLow") shouldBe Some(1L)
   }
 
   // --- chains without Bogotá ----------------------------------------------------------------------------------------
