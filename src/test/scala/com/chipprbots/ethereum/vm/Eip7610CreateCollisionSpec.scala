@@ -6,38 +6,75 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.Fixtures.Blocks as BlockFixtures
-import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.ArchiveNodeStorage
+import com.chipprbots.ethereum.db.storage.EvmCodeStorage
+import com.chipprbots.ethereum.db.storage.NodeStorage
+import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHeader
-import com.chipprbots.ethereum.domain.TrieRoot
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
+import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.UInt256
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxyStorage
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 
 import Fixtures.blockchainConfig
 
-/** EIP-7610: a CREATE whose target address has non-empty STORAGE (but zero nonce and no code) is an address collision.
-  * The EIP is retroactive, so on ETH it applies on every fork — ethereum/legacytests
-  * RevertInCreateInInit_d0g0v0_{Byzantium,Constantinople,ConstantinopleFix} expect the whole gas limit consumed. ETC
-  * follows core-geth (core/vm/evm.go create: nonce/code only) on every fork.
+/** A CREATE whose target address has storage but a zero nonce and no code is NOT an address collision, on any chain or
+  * fork: the rule is EIP-684's alone (nonce or code). ETH applied EIP-7610's storage condition until B-723 (2026-12-12,
+  * the owner's decision to follow go-ethereum master, which has dropped it); ETC never did (core-geth). The creation
+  * goes ahead and the new contract starts with an empty storage: the old trie is replaced whole (yellow paper, eq. 79;
+  * execution-specs `process_create_message` calls `destroy_storage`).
   */
 class Eip7610CreateCollisionSpec extends AnyWordSpec with Matchers:
 
   private val powHeader: BlockHeader = BlockFixtures.ValidBlock.header
+  private val posHeader: BlockHeader =
+    powHeader.copy(
+      difficulty = Difficulty.Zero,
+      extraFields = HefPostShanghai(BigInt(1_000_000_000), BlockHeader.EmptyMpt)
+    )
   private val creator: Address = Address(0xca11)
   private val startGas: BigInt = 1_000_000
+  private val OldSlot0: BigInt = 7
 
-  /** initcode: PUSH1 1; PUSH1 0; SSTORE; STOP — succeeds and writes storage when there is no collision. */
-  private val initCode: ByteString = Assembly(PUSH1, 1, PUSH1, 0, SSTORE, STOP).code
+  /** initcode: slot 1 := SLOAD(0) + 1; STOP. Slot 1 ends at 8 if the new contract saw the old storage, at 1 if not. */
+  private val initCode: ByteString = Assembly(PUSH1, 0, SLOAD, PUSH1, 1, ADD, PUSH1, 1, SSTORE, STOP).code
 
-  private def world: MockWorldState =
-    val base = MockWorldState(noEmptyAccountsCond = true).saveAccount(creator, Account(balance = 1000, nonce = 1))
-    // The CREATE target: zero nonce, no code, non-empty storage root.
-    base.saveAccount(base.createAddress(creator), Account(storageRoot = TrieRoot(kec256(ByteString("storage")))))
+  private type W = InMemoryWorldStateProxy
+  private type S = InMemoryWorldStateProxyStorage
 
-  private def run(config: EvmConfig): ProgramResult[MockWorldState, MockStorage] =
-    val w = world
-    new VM[MockWorldState, MockStorage].run(
+  /** The creator (nonce 1) and the CREATE target: zero nonce, no code, slot 0 = 7, persisted so its storage root is
+    * set.
+    */
+  private def world(noEmptyAccounts: Boolean): (W, Address) =
+    val empty = InMemoryWorldStateProxy(
+      new EvmCodeStorage(EphemDataSource()),
+      new SerializingMptStorage(new ArchiveNodeStorage(new NodeStorage(EphemDataSource()))),
+      (_: BigInt) => None,
+      UInt256.Zero,
+      ByteString(MerklePatriciaTrie.EmptyRootHash),
+      noEmptyAccounts = noEmptyAccounts,
+      ethCompatibleStorage = true
+    )
+    val withCreator = empty.saveAccount(creator, Account(nonce = 1, balance = 1000))
+    val target = withCreator.createAddress(creator)
+    val withTarget = withCreator.saveAccount(target, Account())
+    val stored = withTarget.saveStorage(target, withTarget.getStorage(target).store(BigInt(0), OldSlot0))
+    val persisted = InMemoryWorldStateProxy.persistState(stored)
+    val account = persisted.getAccount(target)
+    account.map(_.nonce) shouldBe Some(UInt256.Zero)
+    account.map(_.codeHash) shouldBe Some(Account.EmptyCodeHash)
+    account.map(_.storageRoot) should not be Some(Account.EmptyStorageRootHash)
+    (persisted, target)
+
+  private def run(config: EvmConfig, header: BlockHeader): (ProgramResult[W, S], Address) =
+    val (w, target) = world(noEmptyAccounts = true)
+    val result = new VM[W, S].run(
       ProgramContext(
         callerAddr = creator,
         originAddr = creator,
@@ -48,7 +85,7 @@ class Eip7610CreateCollisionSpec extends AnyWordSpec with Matchers:
         value = UInt256.Zero,
         endowment = UInt256.Zero,
         doTransfer = true,
-        blockHeader = powHeader,
+        blockHeader = header,
         callDepth = 0,
         world = w,
         initialAddressesToDelete = Set(),
@@ -58,27 +95,42 @@ class Eip7610CreateCollisionSpec extends AnyWordSpec with Matchers:
         warmStorage = Set.empty
       )
     )
+    (result, target)
+
+  private def createsOverTheStorage(config: EvmConfig, header: BlockHeader): Unit =
+    val (result, target) = run(config, header)
+    result.error shouldBe None
+    result.gasRemaining should be > BigInt(0)
+    val storage = result.world.getStorage(target)
+    storage.load(BigInt(1)) shouldBe BigInt(1) // SLOAD(0) read 0, not the old 7
+    storage.load(BigInt(0)) shouldBe BigInt(0) // the old slot is gone
+    result.world.getAccount(target).map(_.nonce) shouldBe Some(UInt256.One) // EIP-161: a new contract starts at 1
 
   "CREATE onto an address with storage but no nonce/code" should {
 
-    "collide on ETH before Paris (Byzantium rules, PoW header) and consume all gas" taggedAs (
+    "succeed on ETH before Paris (Byzantium rules, PoW header), the new contract not seeing the old storage" taggedAs (
       UnitTest,
       VMTest,
       ConsensusTest
     ) in {
       powHeader.isPoS shouldBe false
-      val result = run(EvmConfig.ByzantiumConfigBuilder(blockchainConfig.copy(isEthereum = true)))
-      result.error shouldBe defined
-      result.gasRemaining shouldBe 0
+      createsOverTheStorage(EvmConfig.ByzantiumConfigBuilder(blockchainConfig.copy(isEthereum = true)), powHeader)
     }
 
-    "not collide on ETC (Atlantis rules = Byzantium), matching core-geth" taggedAs (
+    "succeed on ETH after the merge (London rules, PoS header), the new contract not seeing the old storage" taggedAs (
       UnitTest,
       VMTest,
       ConsensusTest
     ) in {
-      val result = run(EvmConfig.AtlantisConfigBuilder(blockchainConfig.copy(isEthereum = false)))
-      result.error shouldBe None
-      result.gasRemaining should be > BigInt(0)
+      posHeader.isPoS shouldBe true
+      createsOverTheStorage(EvmConfig.LondonConfigBuilder(blockchainConfig.copy(isEthereum = true)), posHeader)
+    }
+
+    "succeed on ETC (Atlantis rules), matching core-geth, the new contract not seeing the old storage" taggedAs (
+      UnitTest,
+      VMTest,
+      ConsensusTest
+    ) in {
+      createsOverTheStorage(EvmConfig.AtlantisConfigBuilder(blockchainConfig.copy(isEthereum = false)), powHeader)
     }
   }

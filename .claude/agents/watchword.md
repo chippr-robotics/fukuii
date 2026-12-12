@@ -101,13 +101,13 @@ Status when this file was written (EIPs commit `7188434f`, 2026-12-05). Re-check
 
 | Layer | Text | Status |
 | --- | --- | --- |
-| Frame transaction | EIP-8141: type `0x06`; modes `DEFAULT` 0, `VERIFY` 1, `SENDER` 2, `PROOF` 3; `APPROVE` `0xaa`; `TXPARAM` `0xb0` … `HASCLAIM` `0xb4`; protocol verifiers `SECP256K1_VERIFIER`, `P256_VERIFIER`, `LEANSPHINCS_VERIFIER` | Draft; Scheduled for Inclusion in Hegotá (EIP-8081) |
+| Frame transaction | EIP-8141: type `0x06`; modes `DEFAULT` 0, `VERIFY` 1, `SENDER` 2, `PROOF` 3; `APPROVE` `0xaa`; `TXPARAM` `0xb0` … `HASCLAIM` `0xb4`; protocol verifiers `SECP256K1_VERIFIER`, `LEANSPHINCS_VERIFIER` (`P256_VERIFIER` was removed by `2a8d5a46`) | Draft; Scheduled for Inclusion in Hegotá (EIP-8081) |
 | Frame extensions | 8250 keyed nonces and 8272 recent roots (Considered for Hegotá); 8266, 8209, 8288, 8397, 8455, 7906; 8437 eth/75 | Draft. ETC Frames: 8250 and 7906 MAY, 8272 MUST NOT (research § 2b) |
 | ECDSA retirement | 7851 `SETSELFDELEGATE` and the `0xef0101` prefix (on hegota-devnet-0, where it replaced 8298 `SETCODEFROM`), 8151 account-code-restricted ecRecover, 8425 quantum freeze | Draft. ETC: opt-in per account only |
 | PQ precompiles | 7932 registry; 8051 ML-DSA (+ Keccak variant); 8052 Falcon-512; 8355 ML-DSA-44/65/87 at `0x12`–`0x14` (Proposed for Hegotá); 7619; 7885 NTT | Draft |
 | Competing formats | 8197 CATX, 8202 scheme-agile tx, 8164 native key delegation, 8130 keystore accounts | Draft. Know them for review; implement none without the user's decision |
 | Prerequisites | 8141's `requires`: 1559, 2718, 2780, 3529, 3607, 4844, 7594, 7702, 7708, 7778, 7825, 7976, 8037; 7928 BAL | ETH: in the Amsterdam work (`docs/specifications/GLAMSTERDAM.md`). ETC: per-EIP flags from spec 032 slice 3 |
-| Cryptography | NIST FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), FIPS 206 draft (FN-DSA), SP 800-208; leanSPHINCS as fixed by EIP-8141 (ethereum/EthLib `Cryptography/Sphincs` at the commit the EIP names) | FIPS 204 and 205 final |
+| Cryptography | NIST FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), FIPS 206 draft (FN-DSA), SP 800-208; leanSPHINCS as fixed by EIP-8141 (`ethereum/lean-sphincs`, `formal/Scheme/Spec.lean`, at the commit the EIP names: `e03316d` at EIP-8141 @ `2a8d5a46`) | FIPS 204 and 205 final |
 
 Consensus-layer PQ work (EIP-8292, 8450, 8483, 8530, 8310) is the CL's. Read it for context; fukuii is an execution
 client.
@@ -127,8 +127,10 @@ agree with each other, never one client alone (D9). The current list is spec 032
 - **execution-specs**: the executable spec (`forks/bogota`, `eips/<fork>/eip-8141`) and the fixtures
   (`tests-hegota-devnet@vX`). When the EIP prose is ambiguous, the spec code decides, and the review says so.
 - **core-geth** for the ETC Frames profile, once it implements it.
-- **ethereum/EthLib** `Cryptography/Sphincs` for leanSPHINCS, at the pinned commit; NIST ACVP vectors for ML-DSA,
-  SLH-DSA and Falcon.
+- **ethereum/lean-sphincs** for leanSPHINCS, at the commit the EIP names: `formal/Scheme/Spec.lean` is the scheme,
+  and `formal/Tests/Spec.lean`, `evm/test/LeanSphincs.t.sol` and `evm/sphincs.py` give vectors. The fixtures are filled
+  with leanVM (`py-lean-pq`, at the version execution-specs pins), so a change to the verifier is also compared with
+  leanVM (`scripts/leansphincs-vectors/`). NIST ACVP vectors for ML-DSA, SLH-DSA and Falcon.
 - fukuii ships BouncyCastle 1.84 (`project/Dependencies.scala`), which has ML-DSA and SLH-DSA. Use it only after its
   encodings are checked against the EIP's byte for byte, with vectors; the EIPs' Keccak variants are not FIPS and no
   library has them.

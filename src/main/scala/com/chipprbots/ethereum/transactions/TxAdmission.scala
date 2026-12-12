@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.SetCodeAuthorization
@@ -23,6 +24,7 @@ import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.PrefixedRLPEncodable
 import com.chipprbots.ethereum.rlp.RLPEncodeable
@@ -81,12 +83,15 @@ object TxTypeGate:
     val type2 = cfg.isFeeMarketActive(number, timestamp)
     val type3 = isEth && cfg.isCancunTimestamp(timestamp)
     val type4 = cfg.isEip7702Active(number, timestamp)
+    // EIP-8141, ETH from Bogotá only: [[inactiveFork]] refuses type 0x06 at every ETC block (T086, B-761)
+    val type6 = isEth && cfg.isBogotaTimestamp(timestamp)
     Set(
       Some(0.toByte),
       Option.when(type1)(Transaction.Type01),
       Option.when(type2)(Transaction.Type02),
       Option.when(type3)(Transaction.Type03),
-      Option.when(type4)(Transaction.Type04)
+      Option.when(type4)(Transaction.Type04),
+      Option.when(type6)(FrameTransaction.Type)
     ).flatten
 
 /** Pool admission rules, each stated once, with go-ethereum's error for each.
@@ -155,11 +160,97 @@ object TxAdmission:
     /** txpool validateBlobSidecar. */
     case MissingSidecar extends Rejection("missing sidecar in blob transaction")
 
+    // --- EIP-8141 frame transactions (FramePoolAdmission; texts are go-ethereum's framepool errors where it has one) ---
+
+    /** A static constraint of EIP-8141 "Constraints" broken; the reason is `FrameTransaction.staticViolation`'s. */
+    case FrameStatic(reason: String) extends Rejection(s"invalid frame transaction: $reason")
+
+    /** framepool ErrInvalidPrefix: the validation prefix is none of the four the public mempool recognises. */
+    case FramePrefix(reason: String) extends Rejection(s"unrecognized frame validation prefix: $reason")
+
+    /** framepool ErrPrefixGasLimit: the prefix declares more than `MAX_VERIFY_GAS` or `MAX_VERIFY_STATE_GAS`. */
+    case FramePrefixGasLimit(execution: BigInt, state: BigInt)
+        extends Rejection(
+          s"frame validation prefix exceeds gas limit: execution $execution, state $state " +
+            s"(limits ${FramePoolAdmission.MaxVerifyGas}, ${FramePoolAdmission.MaxVerifyStateGas})"
+        )
+
+    /** A proof frame to a protocol verifier whose claim does not hold (the frame loop's words for the same failure). */
+    case FrameClaim(frame: Int) extends Rejection(s"proof frame $frame: the claim does not hold")
+
+    /** A frame transaction this pool does not take yet, though the EIP's mempool would: `what` needs the slice of spec
+      * 033 T007 named by `slice` (deploy frames and paymasters P6, contract code P5, blobs P8). The slice is for the
+      * code and its tests; the message a client reads does not carry it, so no client comes to match on a task id that
+      * changes as the slices land.
+      */
+    case FrameNotYet(what: String, slice: String)
+        extends Rejection(s"frame transaction not supported by this pool yet: $what")
+
+    /** Direct evaluation of the validation prefix (EIP-8141 "Direct Evaluation of Protocol-Defined Frames"): frame
+      * `frame` would not do what the prefix needs of it (approve, or pass the expiry check).
+      */
+    case FrameValidation(frame: Int, reason: String)
+        extends Rejection(s"frame validation prefix fails: frame $frame: $reason")
+
+    /** framepool ErrTraceViolation (spec 033 T007 P5): the simulated validation prefix broke a rule of EIP-8141
+      * "Validation Trace Rules" or "Banned Opcodes" (`rule`, go-ethereum's words for it). The pool's policy: the
+      * transaction may still be valid in a block.
+      */
+    case FrameTrace(rule: String) extends Rejection(s"frame validation trace violation: $rule")
+
+    /** The simulated validation prefix makes the transaction invalid at the head, or ends without the approvals its
+      * shape requires (EIP-8141 "Validation Trace Rules": a frame that reverts, a verify frame without its `APPROVE`).
+      */
+    case FramePrefixInvalid(reason: String) extends Rejection(s"frame validation prefix fails: $reason")
+
+    /** EIP-8141 "Expiry Verifier Frame": the deadline is below the head's timestamp. */
+    case FrameExpired(deadline: BigInt, timestamp: BigInt)
+        extends Rejection(s"frame transaction expired: deadline $deadline, head timestamp $timestamp")
+
+    /** EIP-8141 "Replacement and Eviction" (framepool `checkPayer`, core ErrInsufficientFunds): the payer's balance
+      * less what its other pending frame transactions reserve does not cover this one's `max_fee`.
+      */
+    case FramePayerExposure(payer: Address, balance: BigInt, reserved: BigInt, maxFee: BigInt)
+        extends Rejection(
+          s"insufficient funds for gas * price + value: payer $payer, balance $balance, reserved by pending frame " +
+            s"transactions $reserved, max_fee $maxFee"
+        )
+
+    /** EIP-8141 "Non-canonical paymaster" (framepool `checkPayer`, txpool ErrInflightTxLimitReached): a `pay` frame to
+      * a paymaster with code that `cap` pending transactions use already.
+      */
+    case FramePaymasterCap(paymaster: Address, cap: Int)
+        extends Rejection(s"in-flight transaction limit reached for non-canonical paymaster $paymaster (limit $cap)")
+
+    /** The pool's frame transaction capacity is full (txpool ErrUnderpriced): this one does not outrank the pooled ones
+      * the EIP's eviction order would remove for it.
+      */
+    case FrameCapacityUnderpriced extends Rejection("transaction underpriced: frame transaction capacity reached")
+
+    /** EIP-8141 "Replacement and Eviction": a block producer's bound on unpaid validation work. The pooled frame
+      * transaction failed to pay in `attempts` payload builds on distinct parents, and is evicted as invalid.
+      */
+    case FrameUnpaidBuilds(attempts: Int)
+        extends Rejection(s"frame transaction failed to approve payment in $attempts block-building attempts")
+
+    /** framepool ErrSenderPending: one pending frame transaction per sender; another nonce is refused. */
+    case FrameSenderPending extends Rejection("sender already has a pending frame transaction")
+
+    /** core ErrNonceTooHigh, as go-ethereum's framepool wraps it: a frame transaction must take the account's nonce. */
+    case NonceTooHigh(next: BigInt, nonce: BigInt)
+        extends Rejection(s"nonce too high: next nonce $next, tx nonce $nonce")
+
     /** txpool.ValidateTransaction, set-code transactions. */
     case EmptyAuthList extends Rejection("set code tx must have at least one authorization tuple")
 
     /** core ErrNonceTooLow, as ValidateTransactionWithState wraps it. */
     case NonceTooLow(next: BigInt, nonce: BigInt) extends Rejection(s"nonce too low: next nonce $next, tx nonce $nonce")
+
+    /** core ErrSenderNoEOA, as go-ethereum's `ValidateTransactionWithState` wraps it (branch hegota-devnet-0,
+      * core/txpool/validation.go): a sender with code that is not an active EIP-7702 delegation
+      * ([[senderCodeRejection]]).
+      */
+    case SenderNotEoa(sender: Address) extends Rejection(s"sender not an eoa: address $sender")
 
     /** core ErrInsufficientFunds, as ValidateTransactionWithState wraps it. */
     case InsufficientFunds(balance: BigInt, cost: BigInt)
@@ -258,6 +349,7 @@ object TxAdmission:
       case t: TransactionWithDynamicFee => t.maxPriorityFeePerGas
       case t: BlobTransaction           => t.maxPriorityFeePerGas
       case t: SetCodeTransaction        => t.maxPriorityFeePerGas
+      case t: FrameTransaction          => t.maxPriorityFeePerGas
       case other                        => other.gasPrice.value
 
   /** The fee cap: maxFeePerGas for the fee-market types, gasPrice otherwise (`Transaction.gasPrice` is the fee cap). */
@@ -265,8 +357,18 @@ object TxAdmission:
 
   /** The most the sender can be charged: gas * fee cap + value, plus blob gas * blob fee cap for a blob transaction
     * (go-ethereum `Transaction.Cost`).
+    *
+    * A frame transaction (EIP-8141) is charged `max_cost`, never more than `max_fee`, which covers execution, state and
+    * blob gas in one budget ("Fee budget"), and its payer pays it, who need not be the sender. The pool's reservation
+    * keys on `max_fee` ("Replacement and Eviction"), so that is its cost here; `gas * fee cap` would round the per-gas
+    * price ([[FrameTransaction]]'s `gasPrice` is `max_fee / max_gas`) below it.
     */
   def upfrontCost(tx: Transaction): BigInt =
+    tx match
+      case ft: FrameTransaction => ft.maxFee
+      case _                    => nonFrameUpfrontCost(tx)
+
+  private def nonFrameUpfrontCost(tx: Transaction): BigInt =
     val blobCost = tx match
       case bt: BlobTransaction =>
         BigInt(bt.blobVersionedHashes.size) *
@@ -309,25 +411,91 @@ object TxAdmission:
 
   /** [[TxTypeGate]]: `tx`'s type must be active at the pool's point for `head` ([[ForkPoint.admission]]). */
   def typeRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
-    TxTypeGate.inactiveFork(tx, ForkPoint.admission(head)).map(Rejection.TypeNotSupported(txType(tx), _)).orElse {
-      // EIP-8141 frame transactions are block-valid from Bogotá, but the pool refuses them at every fork until it
-      // implements the EIP's mempool rules (validation-prefix limits, per-payer reservations; spec 032 T088). Without
-      // them a peer could make the node run unbounded validation for transactions that never pay.
-      tx match
-        case _: FrameTransaction => Some(Rejection.TypeNotSupported(6, "EIP-8141 frame-transaction mempool (T088)"))
-        case _                   => None
-    }
+    TxTypeGate.inactiveFork(tx, ForkPoint.admission(head)).map(Rejection.TypeNotSupported(txType(tx), _))
 
-  /** The checks against the sender's account at the head (`ValidateTransactionWithState`): nonce not below the
-    * account's, balance covering [[upfrontCost]]. A nonce above the account's is not refused: the transaction waits.
+  /** The checks against the sender's account at the head, in go-ethereum's order (`ValidateTransactionWithState`): the
+    * nonce not below the account's, then the sender's code ([[senderCodeRejection]]), then the balance covering
+    * [[upfrontCost]]. A nonce above the account's is not refused: the transaction waits.
+    *
+    * @param at
+    *   the pool's point for the head ([[ForkPoint.admission]]), whose fork decides whether an EIP-7702 delegation is
+    *   exempt
+    * @param codeByHash
+    *   the code store; read only for a sender with code
     */
-  def stateRejection(tx: Transaction, account: Account): Option[Rejection] =
+  def stateRejection(
+      tx: Transaction,
+      sender: Address,
+      account: Account,
+      at: ForkPoint,
+      codeByHash: CodeHash => Option[ByteString]
+  )(using cfg: BlockchainConfig): Option[Rejection] =
     val next = account.nonce.toBigInt
     val balance = account.balance.toBigInt
     val cost = upfrontCost(tx)
     if tx.nonce < next then Some(Rejection.NonceTooLow(next, tx.nonce))
-    else if balance < cost then Some(Rejection.InsufficientFunds(balance, cost))
-    else None
+    else
+      senderCodeRejection(tx, sender, account, at, codeByHash).orElse(
+        Option.when(balance < cost)(Rejection.InsufficientFunds(balance, cost))
+      )
+
+  /** EIP-3607 in the pool, on every chain (B-859): an ECDSA-authenticated transaction whose sender has code is refused,
+    * unless the code is an EIP-7702 delegation (`0xef0100 || address`) and EIP-7702 is active at `at`. It is the rule
+    * block validation applies from genesis (`BlockPreparator.validateSenderIsEoa`), so such a transaction can never be
+    * included; the pool used to read no sender code, so it admitted and gossiped one, and held a local one forever.
+    * go-ethereum (`ValidateTransactionWithState`, branch hegota-devnet-0) and Besu (`validateForSender`) refuse it in
+    * the pool the same way. core-geth's pool does not, and its block rule has no delegation exemption (B-850); neither
+    * is copied, or the pool would refuse what this node's blocks accept.
+    *
+    * With EIP-7851 active, an ECDSA-disabled delegation (`0xef0101 || delegate`) is refused by the same test, as the
+    * EIP asks: "Transaction pools must reject such transactions" (EIP-7851 @ 3e077bf4, "Validation").
+    *
+    * Every type but a frame transaction (EIP-8141) is ECDSA-authenticated; a frame transaction names its sender and is
+    * authorised by its frames (EIP-8141 "Transaction origination"). The code is read only for a sender whose account
+    * has code, so a plain EOA costs no read. A code hash the store does not hold admits, as go-ethereum's `GetCode`
+    * returns empty code: block validation still refuses the transaction.
+    *
+    * On ETC and Mordor this refuses nothing an honest sender can make: before ETC Fork 1 a key-holding address gets
+    * code only by an address collision (the attack EIP-3607 is about), and from Fork 1 only as a delegation, which is
+    * exempt at any point where one can exist in the head's state (forge's review, 2026-12-12).
+    */
+  def senderCodeRejection(
+      tx: Transaction,
+      sender: Address,
+      account: Account,
+      at: ForkPoint,
+      codeByHash: CodeHash => Option[ByteString]
+  )(using cfg: BlockchainConfig): Option[Rejection] =
+    tx match
+      case _: FrameTransaction                            => None
+      case _ if account.codeHash == Account.EmptyCodeHash => None
+      case _ =>
+        codeByHash(account.codeHash)
+          .filterNot(code => SetCodeTransaction.isDelegation(code) && cfg.isEip7702Active(at.number, at.timestamp))
+          .map(_ => Rejection.SenderNotEoa(sender))
+
+  /** EIP-7851 "Validation" (EIP-7851 @ 3e077bf4), the half the pool's sweep at a new head applies
+    * (`PendingTransactionsManager.evictEcdsaDisabledSenders`): whether an ECDSA-authenticated transaction's sender now
+    * has an ECDSA-disabled delegation, code that is exactly 23 bytes and starts with `0xef0101`. Only where EIP-7851 is
+    * active at `at` (`EvmConfig.eip7851Enabled`: ETH from `bogota-timestamp`); on every other chain or fork this reads
+    * nothing and finds nothing, because there a pooled sender cannot come to have code that [[senderCodeRejection]]
+    * would refuse. The indicator is `SetCodeTransaction.isEcdsaDisabledDelegation`, the one definition consensus uses.
+    */
+  def ecdsaDisabledRejection(
+      tx: Transaction,
+      sender: Address,
+      account: Account,
+      at: ForkPoint,
+      codeByHash: CodeHash => Option[ByteString]
+  )(using cfg: BlockchainConfig): Option[Rejection] =
+    tx match
+      case _: FrameTransaction                                                   => None
+      case _ if account.codeHash == Account.EmptyCodeHash                        => None
+      case _ if !EvmConfig.forBlock(at.number, at.timestamp, cfg).eip7851Enabled => None
+      case _ =>
+        codeByHash(account.codeHash)
+          .filter(SetCodeTransaction.isEcdsaDisabledDelegation)
+          .map(_ => Rejection.SenderNotEoa(sender))
 
   /** Admission of a locally submitted transaction against the chain head, in go-ethereum's order: the stateless checks
     * of `txpool.ValidateTransaction`, then the state checks of `ValidateTransactionWithState`. Returns the sender.
@@ -337,6 +505,11 @@ object TxAdmission:
     * @param accountAt
     *   the sender's account in the head's state, `None` if it has none. May throw `MissingNodeException` when the
     *   head's state is not available locally; the caller reports that.
+    * @param codeByHash
+    *   the code store, for the rule on the sender's code ([[senderCodeRejection]])
+    * @param framePrefixSimulator
+    *   the simulation of an EIP-8141 validation prefix that runs code ([[FramePoolAdmission.simulationRejection]]); a
+    *   caller without one refuses such a frame transaction
     * @return
     *   the sender and its account at the head (the empty account if it has none), which the pool's own rules read
     */
@@ -344,7 +517,9 @@ object TxAdmission:
       stx: SignedTransaction,
       sidecar: Option[BlobSidecar],
       head: BlockHeader,
-      accountAt: Address => Option[Account]
+      accountAt: Address => Option[Account],
+      codeByHash: CodeHash => Option[ByteString],
+      framePrefixSimulator: Option[FramePrefixSimulator] = None
   )(using cfg: BlockchainConfig): Either[Rejection, (Address, Account)] =
     val tx = stx.tx
     val at = ForkPoint.admission(head)
@@ -354,8 +529,10 @@ object TxAdmission:
       _ <- check(typeRejection(tx, head))
       _ <- check(initCodeRejection(tx, evmConfig))
       _ <- check(gasCapRejection(tx, head))
-      _ <- check(Option.when(head.gasLimit.value < tx.gasLimit.value)(Rejection.ExceedsBlockGasLimit))
-      _ <- check(Option.when(feeCap(tx) < tipCap(tx))(Rejection.TipAboveFeeCap))
+      _ <- check(Option.when(exceedsBlockGasLimit(tx, head))(Rejection.ExceedsBlockGasLimit))
+      // A frame transaction has no per-gas fee cap to compare: `max_fee` is a total, and its per-gas view
+      // (`max_fee / max_gas`) can sit below the tip cap of a valid transaction. go-ethereum skips the check for it.
+      _ <- check(Option.when(!tx.isInstanceOf[FrameTransaction] && feeCap(tx) < tipCap(tx))(Rejection.TipAboveFeeCap))
       sender <- senderOf(stx)
       _ <- check(statelessRejection(stx, head))
       _ <- check(tipRejection(tx, Some(head)))
@@ -364,8 +541,20 @@ object TxAdmission:
         case sct: SetCodeTransaction if sct.authorizationList.isEmpty => Some(Rejection.EmptyAuthList)
         case _                                                        => None
       )
+      // EIP-8141's rules that read no state, before any state is read ("Acceptance Algorithm", steps 2, 3 and 5)
+      prefix <- tx match
+        case ft: FrameTransaction => FramePoolAdmission.admission(ft, at).map(Some(_))
+        case _                    => Right(None)
       account = accountAt(sender).getOrElse(Account.empty(cfg.accountStartNonce))
-      _ <- check(stateRejection(tx, account))
+      _ <- check(tx match
+        case ft: FrameTransaction => FramePoolAdmission.stateRejection(ft, account, head, accountAt)
+        case _                    => stateRejection(tx, sender, account, at, codeByHash)
+      )
+      // EIP-8141 step 6: a prefix that runs code is simulated against the head (slice P5)
+      _ <- (tx, prefix) match
+        case (ft: FrameTransaction, Some(p)) =>
+          FramePoolAdmission.simulationRejection(ft, p, account, head, framePrefixSimulator).map(_ => ())
+        case _ => Right(())
     yield (sender, account)
 
   private def txType(tx: Transaction): Int =
@@ -387,6 +576,17 @@ object TxAdmission:
   /** EIP-7825's per-transaction gas cap, as go-ethereum's pool applies it, at the pool's point for `head`
     * ([[ForkPoint.admission]]).
     */
+  /** Whether `tx` cannot fit an empty block at `head`'s gas limit. A frame transaction is reserved in each EIP-8037
+    * dimension apart (EIP-8141 "Block-level gas accounting", `StdSignedTransactionValidator.validateFrameTransaction`):
+    * its execution reservation and its state limit each against the gas limit, not their sum.
+    */
+  private def exceedsBlockGasLimit(tx: Transaction, head: BlockHeader): Boolean =
+    val limit = head.gasLimit.value
+    tx match
+      case ft: FrameTransaction =>
+        FrameTransaction.executionReservation(ft) > limit || FrameTransaction.totalStateLimit(ft) > limit
+      case _ => limit < tx.gasLimit.value
+
   private def gasCapRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
     val cap = StdSignedTransactionValidator.TxGasLimitCap
     Option.when(txGasLimitCapped(ForkPoint.admission(head)) && tx.gasLimit.value > cap)(
@@ -423,15 +623,23 @@ object TxAdmission:
     */
   private def statelessRejection(stx: SignedTransaction, head: BlockHeader)(using
       cfg: BlockchainConfig
+  ): Option[Rejection] = peerStatelessRejection(stx, head.unixTimestamp)
+
+  /** Why the stateless filter drops `stx` at a head with `headTimestamp`, as the [[Rejection]] a local submission would
+    * get; the pool names a peer's frame transaction it dropped there in its counters.
+    */
+  def peerStatelessRejection(stx: SignedTransaction, headTimestamp: Timestamp)(using
+      cfg: BlockchainConfig
   ): Option[Rejection] =
     SignedTransactionWithSender
-      .statelessRejection(stx, SignedTransactionWithSender.admissionRules(head.unixTimestamp))
+      .statelessRejection(stx, SignedTransactionWithSender.admissionRules(headTimestamp))
       .map {
         case StatelessRejection.WrongChainId(have, want)        => Rejection.InvalidChainId(have, want)
         case StatelessRejection.NonceMax                        => Rejection.NonceMax
         case StatelessRejection.IntrinsicGasTooLow(gas, needed) => Rejection.IntrinsicGasTooLow(gas, needed)
         case StatelessRejection.FloorDataGasTooLow(gas, needed) => Rejection.FloorDataGasTooLow(gas, needed)
         case StatelessRejection.IntrinsicCostExceedsCap(i, f)   => Rejection.IntrinsicCostExceedsCap(i, f)
+        case StatelessRejection.FrameStatic(reason)             => Rejection.FrameStatic(reason)
       }
 
   /** The blob fee cap and the sidecar a local blob transaction arrived with, in go-ethereum's order: the pool's rules
@@ -523,6 +731,20 @@ object TxAdmission:
     *
     * Every other refusal only leaves the transaction out. A verifier this node cannot run
     * ([[Rejection.KzgUnavailable]]) is not the peer's fault.
+    *
+    * An EIP-8141 frame transaction (spec 033 T007 P4) meets, from a peer, the rules local submission applies: its type
+    * gate ([[typeRejection]]), then [[FramePoolAdmission.admission]] (static constraints, prefix, caps and proof
+    * claims, none of which reads state), then [[FramePoolAdmission.stateRejection]] against the sender's account, then
+    * [[poolRejection]]. NONE of the frame refusals drops the peer: not the static constraints, the prefix, the caps,
+    * the claims, the evaluation, one pending per sender, the price bump, nor a blob-carrying frame transaction in a
+    * PooledTransactions reply (refused until slice P8). go-ethereum never drops a peer for a frame transaction's
+    * mempool refusal ("Mempool rules may legitimately differ between clients, so peers are throttled, never dropped",
+    * eth/fetcher/tx_fetcher.go `Enqueue` @ 94a7e8fa, hegota-devnet-0), and drops one only for `ErrKZGVerificationError`
+    * and `ErrSidecarFormatError`, which a blob-less frame transaction cannot raise. What drops the peer is outside this
+    * function: a frame transaction whose envelope does not decode (the codec), an announcement its delivery
+    * contradicts, and a blob-carrying one in a Transactions message (`SignedTransactionsFilterActor`). go-ethereum
+    * throttles with a per-peer debt for a refusal that executed validation code (`txpool.ErrValidationExecuted`); this
+    * pool has no per-peer debt yet (spec 033 T009), and each refusal is counted by its rule instead.
     */
   def dropsPeer(rejection: Rejection): Boolean =
     rejection match
@@ -698,6 +920,42 @@ object TxAdmission:
       priceBump: Int,
       blobPriceBump: Int
   )(using cfg: BlockchainConfig): Option[Rejection] =
+    tx match
+      case ft: FrameTransaction => framePoolRejection(ft, alreadyKnown, pool, priceBump)
+      case _ => nonFramePoolRejection(tx, alreadyKnown, account, pool, head, priceBump, blobPriceBump)
+
+  /** EIP-8141's pool-state rules for a frame transaction, in go-ethereum's framepool order (`precheck`, `commit`):
+    * already known; a sender a pooled set-code transaction names as an authority (`hasPendingAuth`,
+    * txpool.ErrInflightTxLimitReached); a sender with pooled transactions of another type (its subpool reservation,
+    * ErrAlreadyReserved); then one pending frame transaction per sender ("Acceptance Algorithm", step 4): another nonce
+    * is refused, and the same nonce replaces it only with both `max_fee` and `max_priority_fee_per_gas` raised by the
+    * price bump ("Replacement and Eviction"). The payer's balance covering this transaction's `max_fee` is checked
+    * against the head's state ([[FramePoolAdmission.stateRejection]]); what the payer's other pending frame
+    * transactions reserve, the non-canonical paymaster cap and the frame capacity are the pool's, applied after these
+    * (`PendingTransactionsManager.framePoolAdmits`, [[FramePoolAdmission.payerRejection]]; slice P6).
+    */
+  private def framePoolRejection(
+      tx: FrameTransaction,
+      alreadyKnown: Boolean,
+      pool: PoolView,
+      priceBump: Int
+  ): Option[Rejection] =
+    val (frames, others) = pool.senderTxs.partition(_.isInstanceOf[FrameTransaction])
+    if alreadyKnown then Some(Rejection.AlreadyKnown)
+    else if pool.hasPendingAuthorization then Some(Rejection.InflightTxLimitReached)
+    else if others.nonEmpty then Some(Rejection.AlreadyReserved)
+    else if frames.exists(_.nonce != tx.nonce) then Some(Rejection.FrameSenderPending)
+    else replacementRejection(tx, frames, priceBump, priceBump)
+
+  private def nonFramePoolRejection(
+      tx: Transaction,
+      alreadyKnown: Boolean,
+      account: Account,
+      pool: PoolView,
+      head: BlockHeader,
+      priceBump: Int,
+      blobPriceBump: Int
+  )(using cfg: BlockchainConfig): Option[Rejection] =
     val subpool = pool.copy(senderTxs = pool.senderTxs.filter(isBlob(_) == isBlob(tx)))
     val run = executableRun(subpool.senderTxs, account.nonce.toBigInt)
     Option
@@ -737,9 +995,12 @@ object TxAdmission:
     * keeps both until the gapped one is dropped.
     */
   private def reservationRejection(tx: Transaction, account: Account, senderTxs: Seq[Transaction]): Option[Rejection] =
+    // EIP-8141: go-ethereum's framepool holds its sender as the other subpools do, so a sender with a pooled frame
+    // transaction takes no other type until it leaves ([[framePoolRejection]] is the other direction).
     val held =
-      if isBlob(tx) then senderTxs.exists(!isBlob(_))
-      else executableRun(senderTxs.filter(isBlob), account.nonce.toBigInt).nonEmpty
+      senderTxs.exists(_.isInstanceOf[FrameTransaction]) ||
+        (if isBlob(tx) then senderTxs.exists(!isBlob(_))
+         else executableRun(senderTxs.filter(isBlob), account.nonce.toBigInt).nonEmpty)
     Option.when(held)(Rejection.AlreadyReserved)
 
   /** `ValidateTransactionWithState` (validation.go:293-315): the balance covers the pending transactions plus this one,
@@ -823,6 +1084,14 @@ object TxAdmission:
           else if blob1 < threshold(blob0) then
             detail(s"new tx blob gas fee cap $blob1 < $blob0 queued + $priceBump% replacement penalty")
           else None
+        // EIP-8141 "Replacement and Eviction": both `max_fee` (a total, not per gas) and the tip cap rise by the bump;
+        // go-ethereum framepool `bumped`, cross-multiplied, so a fractional bump is not rounded down.
+        case (f: FrameTransaction, o: FrameTransaction) =>
+          def bumped(old: BigInt, next: BigInt) =
+            next > old && next * 100 >= old * (100 + legacyPriceBump)
+          Option.unless(bumped(o.maxFee, f.maxFee) && bumped(o.maxPriorityFeePerGas, f.maxPriorityFeePerGas))(
+            Rejection.ReplaceUnderpriced
+          )
         case _ =>
           val threshold = thresholdAt(legacyPriceBump)
           val raised = feeCap(tx) > feeCap(old) && tipCap(tx) > tipCap(old)

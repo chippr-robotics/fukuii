@@ -4,11 +4,8 @@ import org.apache.pekko.util.ByteString
 
 import scala.annotation.unused
 
-import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.FrameTransaction
-import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
@@ -199,10 +196,10 @@ object OpCodes:
     */
   val AmsterdamOpCodes: List[OpCode] = List(SLOTNUM, DUPN, SWAPN, EXCHANGE) ++ OsakaOpCodes
 
-  /** ETH Bogotá: Amsterdam + EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4). Reached only through the
-    * Bogotá overlay of the timestamp cascade.
+  /** ETH Bogotá: Amsterdam + EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4) + EIP-7851's SETSELFDELEGATE
+    * (provisionally 0xa7, `SelfDelegateOpCode.Code`). Reached only through the Bogotá overlay of the timestamp cascade.
     */
-  val BogotaOpCodes: List[OpCode] = FrameOpCodes.All ++ AmsterdamOpCodes
+  val BogotaOpCodes: List[OpCode] = SETSELFDELEGATE :: FrameOpCodes.All ++ AmsterdamOpCodes
 
 object OpCode:
 
@@ -750,12 +747,10 @@ case object EXTCODEHASH extends OpCode(0x3f, 1, 1, _.G_balance) with AddrAccessG
     BlockAccessRecorder.account(state.env.accessRecorder, address)
     val accountExists = !state.world.isAccountDead(address)
 
+    // The account's own code hash, not a hash of its code computed here (go-ethereum `GetCodeHash`): the world answers
+    // from the account, or from what it remembers of code deployed earlier and not yet persisted (getCodeHash).
     val codeHash =
-      if accountExists then
-        val code = state.world.getCode(address)
-
-        if code.isEmpty then UInt256(Account.EmptyCodeHash.value)
-        else UInt256(kec256(code))
+      if accountExists then UInt256(state.world.getCodeHash(address))
       else UInt256.Zero
 
     state.stack.push(codeHash)
@@ -1528,6 +1523,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
           warmAddresses = state.accessedAddresses,
           warmStorage = state.accessedStorageKeys,
           transientStorage = state.transientStorage,
+          pendingDelegations = state.pendingDelegations,
           precompileRelocations = state.env.precompileRelocations,
           blobVersionedHashes = state.env.blobVersionedHashes,
           traceTransfers = state.env.traceTransfers,
@@ -1597,6 +1593,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
               .addAccessedAddresses(result.accessedAddresses + newAddress)
               .copy(
                 transientStorage = result.transientStorage,
+                pendingDelegations = result.pendingDelegations,
                 frameJournal = result.frameJournal.getOrElse(state.frameJournal)
               )
               .step()
@@ -1786,6 +1783,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       warmAddresses = stateWithDelegationWarming.accessedAddresses,
       warmStorage = state.accessedStorageKeys,
       transientStorage = state.transientStorage,
+      pendingDelegations = state.pendingDelegations,
       precompileRelocations = state.env.precompileRelocations,
       blobVersionedHashes = state.env.blobVersionedHashes,
       traceTransfers = state.env.traceTransfers,
@@ -1877,6 +1875,9 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
           .addAccessedAddresses(result.accessedAddresses + toAddr)
           .copy(
             transientStorage = result.transientStorage,
+            // EIP-7851: a successful child's pending indicators are the transaction's now; a failed one's (the arm
+            // above) are dropped with its other state changes.
+            pendingDelegations = result.pendingDelegations,
             frameJournal = result.frameJournal.getOrElse(state.frameJournal)
           )
           .step()
@@ -1984,7 +1985,9 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
   ): Option[Address] =
     if !state.config.eip7702Enabled then None
     else if state.config.eip8141Enabled && FrameTransaction.ProtocolVerifiers.contains(addr) then None
-    else SetCodeTransaction.parseDelegation(state.world.getCode(addr))
+    // EIP-7851: from Bogotá an ECDSA-disabled indicator (`0xef0101`) is followed, charged, warmed and recorded exactly
+    // as an EIP-7702 one (execution-specs `calculate_delegation_cost` uses the widened `is_valid_delegation`).
+    else state.config.delegationTarget(state.world.getCode(addr))
 
   protected def delegationAccessCost[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],

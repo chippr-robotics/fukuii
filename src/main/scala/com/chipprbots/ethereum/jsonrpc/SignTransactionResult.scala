@@ -7,6 +7,7 @@ import org.json4s.JsonAST.*
 
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.domain.BlobTransaction
+import com.chipprbots.ethereum.domain.Frame
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.LegacyTransaction
 import com.chipprbots.ethereum.domain.SetCodeTransaction
@@ -56,7 +57,7 @@ object SignTransactionResult:
         (2, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), Some(t.maxFeePerGas))
       case t: BlobTransaction    => (3, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), Some(t.maxFeePerGas))
       case t: SetCodeTransaction => (4, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), Some(t.maxFeePerGas))
-      case t: FrameTransaction   => (6, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), Some(t.maxFee))
+      case t: FrameTransaction   => (6, Some(t.chainId), None, Some(t.maxPriorityFeePerGas), None)
     val accessList = tx match
       case _: LegacyTransaction => None
       case t                    => Some(Transaction.accessList(t))
@@ -66,6 +67,9 @@ object SignTransactionResult:
     val authList = tx match
       case t: SetCodeTransaction => t.authorizationList
       case _                     => Nil
+    val frameTx = tx match
+      case t: FrameTransaction => Some(t)
+      case _                   => None
     def nonEmpty[A](xs: List[A]): Option[List[A]] = Option.when(xs.nonEmpty)(xs)
     val fields: List[(String, Option[JValue])] = List(
       "type" -> Some(q(BigInt(txType))),
@@ -77,6 +81,12 @@ object SignTransactionResult:
       "maxPriorityFeePerGas" -> Some(tip.fold[JValue](JNull)(q)),
       "maxFeePerGas" -> Some(maxFee.fold[JValue](JNull)(q)),
       "maxFeePerBlobGas" -> blobFields._1.map(q),
+      // EIP-8141, as geth's Transaction.MarshalJSON: `sender` (not `from`), `nonceKeys` only when non-empty (omitempty),
+      // `maxFee` the total budget (so `maxFeePerGas` is null), and frames under `gasLimit` / `stateGasLimit`.
+      "sender" -> frameTx.map(t => bytes(t.sender.bytes)),
+      "nonceKeys" -> frameTx.flatMap(t => nonEmpty(t.nonceKeys.toList)).map(ks => JArray(ks.map(q))),
+      "frames" -> frameTx.map(t => JArray(t.frames.toList.map(encodeFrame))),
+      "maxFee" -> frameTx.map(t => q(t.maxFee)),
       "value" -> Some(q(tx.value)),
       "input" -> Some(bytes(tx.payload)),
       "accessList" -> accessList.map(TxArgsJson.encodeAccessList),
@@ -92,6 +102,19 @@ object SignTransactionResult:
       "hash" -> Some(bytes(stx.hash.value))
     )
     JObject(fields.collect { case (k, Some(v)) => k -> v })
+
+  /** go-ethereum `Frame.MarshalJSON`: `target` is omitted when null (the frame runs at the sender). */
+  private def encodeFrame(f: Frame): JValue =
+    JObject(
+      List[(String, JValue)]("mode" -> q(Frame.unsigned(f.mode)), "flags" -> q(Frame.unsigned(f.flags))) :::
+        f.target.map(a => "target" -> bytes(a.bytes)).toList :::
+        List[(String, JValue)](
+          "gasLimit" -> q(f.executionLimit),
+          "stateGasLimit" -> q(f.stateLimit),
+          "value" -> q(f.value),
+          "data" -> bytes(f.data)
+        )
+    )
 
   private def q(v: BigInt): JValue = JString(s"0x${v.toString(16)}")
   private def bytes(bs: ByteString): JValue = JString(s"0x${Hex.toHexString(bs.toArray[Byte])}")

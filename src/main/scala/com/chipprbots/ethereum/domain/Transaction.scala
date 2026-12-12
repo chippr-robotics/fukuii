@@ -338,6 +338,33 @@ object SetCodeTransaction:
   def addressToDelegation(addr: Address): ByteString =
     ByteString(DelegationPrefix) ++ addr.bytes
 
+  /** EIP-7851 (ETH Bogotá): the ECDSA-disabled delegation prefix, `0xef0101`. An account whose code is `0xef0101 ||
+    * address` executes like an EIP-7702 delegation, but its key can neither send a transaction nor sign an
+    * authorization.
+    */
+  val EcdsaDisabledDelegationPrefix: Array[Byte] = Array(0xef.toByte, 0x01.toByte, 0x01.toByte)
+
+  /** Whether `code` is exactly `0xef0101 || address` (execution-specs `is_ecdsa_disabled_delegation`). */
+  def isEcdsaDisabledDelegation(code: ByteString): Boolean =
+    code.length == DelegationCodeLength && code(0) == 0xef.toByte && code(1) == 0x01.toByte && code(2) == 0x01.toByte
+
+  /** EIP-7851: whether `code` is a 23-byte delegation indicator of either prefix, `0xef0100` or `0xef0101`
+    * (execution-specs `forks/bogota` `is_valid_delegation`). Callers that are not fork-aware keep [[isDelegation]];
+    * consensus code asks [[com.chipprbots.ethereum.vm.EvmConfig.delegationTarget]], which picks by fork.
+    */
+  def isAnyDelegation(code: ByteString): Boolean =
+    code.length == DelegationCodeLength && code(0) == 0xef.toByte && code(1) == 0x01.toByte &&
+      (code(2) == 0x00.toByte || code(2) == 0x01.toByte)
+
+  /** The delegate of a delegation indicator of either prefix (EIP-7851); see [[isAnyDelegation]]. */
+  def parseAnyDelegation(code: ByteString): Option[Address] =
+    if isAnyDelegation(code) then Some(Address(code.drop(3)))
+    else None
+
+  /** `0xef0101 || addr`: the ECDSA-disabled delegation EIP-7851's SETSELFDELEGATE and EIP-8141's set-delegate write. */
+  def addressToEcdsaDisabledDelegation(addr: Address): ByteString =
+    ByteString(EcdsaDisabledDelegationPrefix) ++ addr.bytes
+
 /** An EIP-8141 frame transaction, type 0x06: `[chain_id, nonce_keys, nonce, sender, frames, [max_fee,
   * max_priority_fee_per_gas], blob_versioned_hashes]` (EIP-8141 @ 2a8d5a46). `nonce_keys` is reserved for EIP-8250 and
   * must be empty: a transaction that carries a key decodes, re-encodes and hashes byte-exactly, and is invalid.

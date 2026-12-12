@@ -800,7 +800,14 @@ object PendingTransactionsManagerBuilder:
               pendingTxTopic,
               blockchainReader,
               storagesInstance.storages.stateStorage,
-              txGossipGate = txGossipGate
+              txGossipGate = txGossipGate,
+              codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
+              framePrefixSimulator = Some(
+                new com.chipprbots.ethereum.ledger.FramePrefixSimulator(
+                  blockchainReader,
+                  storagesInstance.storages.evmCodeStorage
+                )
+              )
             )
           )
           .onFailure[Throwable](
@@ -1516,6 +1523,13 @@ trait EthTxServiceBuilder:
     gasPriceOracleOpt = Some(gasPriceOracle),
     _forkChoiceManagerOpt = forkChoiceManagerForRpc,
     pendingSource = pendingSource,
+    codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
+    framePrefixSimulator = Some(
+      new com.chipprbots.ethereum.ledger.FramePrefixSimulator(
+        blockchainReader,
+        storagesInstance.storages.evmCodeStorage
+      )
+    ),
     // spec 023 S5b-4 (T066): transactions answer -32021 while the node is fenced
     fence = fenceSignal
   )

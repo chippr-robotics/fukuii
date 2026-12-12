@@ -559,6 +559,8 @@ class PersonalServiceSpec
       None,
       None,
       PendingSource.Unavailable,
+      _ => None,
+      None,
       nodeFence
     ):
       // Return defaultGasPrice (20 gwei) so stx/chainSpecificStx fixture hashes match.

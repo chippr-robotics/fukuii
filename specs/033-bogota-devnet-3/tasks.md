@@ -12,12 +12,24 @@ IDs and number new tasks after them.
 
 ## Phase 2: Fixtures and hive (US1; FR-010, FR-011)
 
-- [ ] T002 Fixtures gate: fetch the pinned blockchain fixtures in CI, with an expected-failures file; declare it in
-  `.github/gates.yml` (marshal) (from 032 T091)
-- [ ] T003 Block-only validation of frame transactions against the fixtures (from 032 T085)
+- [x] T002 Fixtures gate: fetch the pinned blockchain fixtures in CI, with an expected-failures file; declare it in
+  `.github/gates.yml` (marshal) (from 032 T091). Done 2026-12-12 (#2302): `.github/workflows/eest-hegota.yml`, gate
+  `eest-hegota` (informational, `min_tests: 3963`). It runs EestFixtureCorpusSpec on `for_bogota/bogota/` and
+  `for_amsterdamtobogotaattime15k/` (3,963), then EngineApiFramePoolBuildSpec on `for_bogota/` (9,527 at the release's
+  counts). First green run on GitHub: Actions run 48945731598 (3,963 / 3,963). No expected-failures file:
+  EestFixtureCorpusSpec has no such
+  mechanism and all 3,963 pass, so the gate is "all pass"; one is added only if a release brings a failure to carry.
+- [x] T003 Block-only validation of frame transactions against the fixtures (from 032 T085). Done 2026-12-12:
+  `bogota/eip8141_frame_transactions` 1,856 / 1,856 in the block replay (`research.md`), and in CI through the
+  `EEST Hegota` gate (T002). Rejected-block fixtures are counted there too: the block is refused, as the fixture
+  expects.
 - [ ] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
   derived receipt status against a reference client (from B-735, raised on 032 slice 8, #2235)
-- [ ] T005 Re-pin frame execution against the EELS commit v0.1.0 is filled from; split into T013–T017 (from B-744,
+  Receipt status compared 2026-12-12 (B-853): go-ethereum hegota-devnet-0 @ `94a7e8fa` derives 1 only if every frame
+  succeeded (`types.FrameTxStatus`, core/types/receipt.go); fukuii returns 1 for every included frame transaction
+  (owner's decision 2026-12-06, `domain/Receipt.scala`). They differ for a transaction with a failed or skipped frame.
+  RPC only, not consensus: the receipt payload carries no transaction-level status. Open: the owner's call.
+- [x] T005 Re-pin frame execution against the EELS commit v0.1.0 is filled from; split into T013–T017 (from B-744,
   raised on 032 slice 8, #2235)
 - [ ] T006 hive: run the EELS consume simulators for hegota against `hive/fukuii`, with any per-EIP parameters hive
   passes (from 032 T092)
@@ -34,11 +46,11 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
 - [x] T015 leanSPHINCS at `ethereum/lean-sphincs@e03316d`: 36-byte public key, 5,646-byte signature, the 36-byte
   message `msg || 0x00000000`, claim key `keccak256(pk)`, 21,200 gas; vectors from the pinned repository
 - [x] T016 EIP-8141 floor: every encoded frame byte at `FLOOR_GAS_PER_BYTE`
-- [ ] T017 EIP-8141 default code: the set-delegate operation (needs T018)
-- [ ] T018 EIP-7851: `0xef0101` followed as a delegation; `SETSELFDELEGATE` with its pending indicator, revert
+- [x] T017 EIP-8141 default code: the set-delegate operation (needs T018)
+- [x] T018 EIP-7851: `0xef0101` followed as a delegation; `SETSELFDELEGATE` with its pending indicator, revert
   semantics and deferred write; EIP-7702 authorizations and ECDSA-authenticated transactions from an ECDSA-disabled
   account refused; the write in the block access list
-- [ ] T019 EIP-8151: the `ecRecover` code check, its gas, warming and block-access-list read, and transient-storage
+- [x] T019 EIP-8151: the `ecRecover` code check, its gas, warming and block-access-list read, and transient-storage
   vouching; on at Bogotá
 - [x] T020 EIP-8483, execution layer: the two checked system calls after the EIP-8282 queues, request types `0x05`
   and `0x06`, the addresses as chain configuration, the Engine API and `eth_config`
@@ -48,12 +60,110 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
 - [ ] T007 Mempool for type 0x06: validation prefixes, VERIFY-frame tracing, paymaster and per-sender rules, the
   EIP-8151 signer dependencies and pending limit, `SETSELFDELEGATE` banned in the validation prefix, and `0xef0101`
   accounts treated as mutable code; the pool refuses type 0x06 until this lands (from 032 T088)
-- [ ] T021 Pool, other transaction types: reject an ECDSA-authenticated transaction whose sender is ECDSA-disabled,
+  Slices, in order (research.md, "Pool and wire for type 0x06"):
+  - [x] P1 EIP-7851 for types 0-4: done as T021
+  - [x] P2 Pure frame admission: static constraints on the peer path, prefix classification with the caps, claims
+    verified before state, `max_fee` as cost. Tests: the four prefix shapes, each structural refusal, 100 000 and
+    100 001, claim vectors from the fixtures with negatives. Review: watchword, beacon
+    Done: `FramePoolAdmission` (unreachable until P3; `FramePoolAdmissionSpec` shows the pool still refuses 0x06), the
+    static check in the stateless filter. Left for P3: approval by the default code, one per sender, the payer's
+    balance, and `TipAboveFeeCap` skipped for 0x06 (go-ethereum skips it); contract-verifier claims are P5's
+  - [x] P3 First 0x06 slice: direct-evaluation prefixes only (proof, default-code `self_verify`, expiry), one per
+    sender, payer = sender, no blobs, `Σ max_fee ≤ balance`, revalidation and expiry drop at `HeadReset`, (sender,
+    nonce) replacement at 10% on both fees, 0x06 in `TxTypeGate.activeTypes`. Tests: pool admit, replace, refuse,
+    evict; `eth_sendRawTransaction` returns the tx hash; a built payload includes it. Review: beacon, conduit
+    Done: `FramePoolAdmission.notYetRejection` / `stateRejection`, the frame branch of `validateLocal` and
+    `poolRejection`, `revalidateFrameTxs` at `HeadReset`; local submission and reorg reinjection only, a peer's 0x06
+    refused after the type gate, and 0x06 neither announced, served nor fetched (P4). Tests:
+    `FramePoolDirectEvaluationSpec`, `EngineApiFramePoolBuildSpec` (two hegota fixtures built through the pool to the
+    reference hash; the corpus with `EEST_FIXTURES`). No fixture has a mempool-shaped expiry frame (they put it after
+    `self_verify`), so expiry is covered by synthetic tests only
+  - [ ] P4 Gossip of blob-less 0x06 under T009: announce and serve, no re-propagation after eviction, per-peer debt
+    for refusals after evaluation. Tests: peer specs; the devnet relays both ways with geth. Review: herald
+    Done (2026-12-12, #2302): a peer's frame tx meets the local admission (stateless static check,
+    then `FramePoolAdmission.admission` before any account read, then `stateRejection`, then the pool rules); the pool
+    announces what it holds (type byte `0x06`, `len(0x06 || rlp(payload))`) to every eth version, serves it, and
+    fetches an announced type-6 hash only where type 6 is active at the head; no frame refusal drops the peer, each is
+    counted by rule; a refused or evicted frame hash (`RefusedHashes`, 5 min, 32768) is not fetched again and, being
+    unpooled, is not announced or served; a blob-carrying frame tx is refused (P8) and is never announced or served.
+    `FramePoolDirectEvaluationSpec`, `TxGossipTrackingSpec`. Left: the per-peer validation debt (go-ethereum's
+    `frameRejectThrottle`; fukuii's `PeerScoringManager` only observes), a peer's same-nonce replacement (the pool's
+    pending-nonce gate drops it before evaluation, as for every type), and the live relay with geth (no genesis or
+    bootnodes yet)
+  - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
+    `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
+    Tests: one vector per rule. Review: watchword, beacon
+    Built (2026-12-12, #2303; beacon reviewed the executor split and the pool): `ledger.FramePrefixSimulator` runs
+    frames
+    `0 to prefix.end` through `FrameTxExecutor.executePrefix` (the frame loop import runs, `runFrames`, stopped after
+    the prefix) on a scratch world over the head (`scratchStateAt`), with a `vm.ValidationPrefixTracer` on the VM;
+    `FramePoolAdmission.simulationRejection` / `runsCode`; `Rejection.FrameTrace` and `FramePrefixInvalid`. Taken from
+    local submission and from a reorganisation; a PEER's code-running prefix is refused unsimulated
+    (`FrameNotYet(…, "B-858")`) until the per-peer validation debt exists. Dependency set recorded per pooled tx and
+    compared at each head (`FramePrefixSimulator.Dependencies.unchangedIn`), re-simulating only on a change (always
+    for an EIP-8151 ECRECOVER). Tests: `FramePrefixSimulatorSpec` (one vector per rule), `FramePoolSimulationSpec`
+    (local, peer, reorg, eviction at a head); corpus v0.1.0 146 built / 9,381 refused (was 113 / 9,414), 0 wrong.
+    Left: the reviews; peer admission with B-858; BAL-keyed revalidation (B-863); the 8151 signer set (P7); deploy and
+    pay frames (P6)
+  - [x] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
+    bound on unpaid build attempts. Tests: reservation across admit, replace with a payer change, inclusion and reorg.
+    Review: beacon
+    Built (2026-12-12; reviewed by beacon): `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy,
+    only_verify, pay]` are simulated through the same `executePrefix` loop; `ValidationPrefixTracer` allows, in the
+    deploy frame only, a zero-value CREATE/CREATE2 of `tx.sender` and SSTORE to the sender (a delegated factory, a
+    sender with code and a deploy that installs no code are refused). Every payer's pending `max_fee` is reserved
+    against its balance (`FramePoolAdmission.payerRejection`, `PendingTransactionsManager.framePayerUses`, released by
+    the cache's removal listener on every way out); a paymaster with code takes 1 pending tx; an empty-code sponsor the
+    reservation alone. At each head a payer keeps its highest-ranked txs its balance covers; the frame capacity (1,024
+    slots of 32 KiB) evicts nearest expiry, then lowest tip; a tx 3 consecutive payload builds find unpaid (on
+    distinct parents, `FrameBuildUnpaid`, told by `EngineApiService.reportUnpaidFrame`; a payload that includes it
+    resets the count, `FrameBuildPaid`) is evicted. Policy numbers and sources in
+    research.md, "Paymasters, deploy frames and eviction as built (P6)". Tests: `FramePoolPaymasterSpec` (reservation
+    across admit, the cap, a sponsor's own self_verify, replacement with and without a payer change, inclusion and
+    reorganisation, head-time eviction order, capacity order, unpaid builds, a deploy end to end),
+    `FramePrefixSimulatorSpec` (deploy and paymaster vectors), `EngineApiFrameLenientBuildSpec` (the build reports the
+    unpaid tx and parent); corpus v0.1.0 unchanged, 146 built / 9,381 refused, 0 wrong (no deploy- or
+    pay-shaped prefix of the release is within the caps). Beacon's review warnings fixed (2026-12-12): W1 consecutive
+    unpaid builds (`FrameBuildPaid`), W2 a reorganisation takes back a frame tx whose sender has no account, W3 a
+    refused reinjected replacement leaves the pooled tx; N2-N5 and N7 recorded in research.md. Left: the review; a peer's paymaster and deploy prefixes with B-858; the
+    canonical paymaster (P9)
+  - [ ] P7 EIP-8151 signer dependencies and the split pending limit, its numbers recorded as policy. Tests: per-signer
+    cap, the two shares, revalidation when a code class changes either way. Review: watchword
+  - [ ] P8 Blob-carrying frame txs: sidecar checks (B-754), the wrapper on the wire, T008. Tests: the type-3 KZG paths
+    reused; a build where the blob base fee makes the tx unpayable. Review: herald, beacon
+  - [ ] P9 Canonical paymaster exception, only if the EIP keeps it and a client implements it. Review: watchword,
+    beacon
+- [x] T021 Pool, other transaction types: reject an ECDSA-authenticated transaction whose sender is ECDSA-disabled,
   and evict pending ones at a new head (EIP-7851 "Validation")
+  The rest of EIP-3607 in the pool (contract-code senders, as go-ethereum's hegota-devnet-0 pool refuses them on
+  every fork) is done on every chain (B-859; forge's review, 2026-12-12, after the owner asked for EIP-3607 on every
+  chain). Open: the eviction at a new head reads every pooled sender; narrowing it to the accounts whose code the
+  block changed (by its access list, as reth does) is a follow-up.
 - [ ] T008 Proposer: `ProposerTxSelection.payable` / `effectiveTip` count a frame transaction's blob fee; wired with
   T007 (from B-746, raised on 032 slice 8, #2235)
+  Selection side done with T007 P3: `payable` asks the fee budget (`max_fee >= required_max_fee`, blob fee included)
+  and `effectiveTip` reads the blob base fee. Open until P8 admits a blob-carrying frame tx and a build with one is
+  tested.
 - [ ] T009 devp2p: type-0x06 gossip and frame receipts over the devnet's eth version, with geth and Nethermind (herald)
   (from 032 T093)
+  Gaps (research.md, "Pool and wire for type 0x06"):
+  - [ ] A hegota-devnet-0 chain config, fork id and bootnodes; waits for the published genesis
+  - [x] Fetch an announced type-6 hash only where type 6 is active at the pool's point for the head, and not one the
+    pool refused or evicted (`requestUnknownAnnouncedHashes`). Test: no `GetPooledTransactions` for it on shipped
+    Sepolia and Mordor, one at a Bogotá head, none again after a refusal or an eviction (T007 P4,
+    `FramePoolDirectEvaluationSpec`)
+  - [ ] Type-6 sidecar checks with `dropsPeer` (B-754), or refuse blob frame txs in the pool. Test: flip
+    `FrameTxBlobSidecarSpec` at 214; wrong counts, 7 blobs and a bad KZG proof each drop the peer
+  - [x] `FrameTransaction.staticViolation` on the peer path before any sender-state read (with T007 P2: the
+    stateless filter, before sender recovery)
+  - [ ] eth/72: strip blobs from type 3 only, and require a type-6 wrapper whole. Test: flip `FrameTxBlobSidecarSpec`
+    at 139 and 169
+  - [ ] Frame receipts over `GetReceipts69/70`, served and decoded end to end, receipts root checked
+  - [ ] Peer scoring: disconnect for malformed input, sidecar failures and a blob frame tx in `Transactions`; drop
+    and charge per-peer debt, without disconnecting, for policy refusals
+    Done with P4: no frame refusal disconnects (`TxAdmission.dropsPeer`, pinned for every frame rejection), each is
+    counted by rule in `TxPoolMetrics`; undecodable envelopes and a blob frame tx in `Transactions` disconnect as
+    before. Open: the per-peer debt itself (proposal in research.md), and the sidecar failures (P8)
 
 ## Phase 5: Devnet and RPC (US2–US4; FR-012, FR-014, FR-015)
 

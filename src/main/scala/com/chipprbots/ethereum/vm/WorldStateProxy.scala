@@ -60,6 +60,21 @@ trait WorldStateProxy[WS <: WorldStateProxy[WS, S], S <: Storage[S]]:
     */
   def getCodeAndHash(address: Address): (ByteString, Option[ByteString]) = (getCode(address), None)
 
+  /** The hash of the account's code as EXTCODEHASH (EIP-1052) pushes it for an account that is not dead:
+    * `EmptyCodeHash` when it has no code, otherwise the account's `codeHash` when the world has it at hand
+    * ([[getCodeAndHash]]), and only when it does not, the hash of code it holds and has not persisted
+    * ([[unpersistedCodeHash]]). The code is still read, so code missing from the store throws here exactly as
+    * [[getCode]] does.
+    */
+  def getCodeHash(address: Address): ByteString =
+    val (code, hash) = getCodeAndHash(address)
+    if code.isEmpty then Account.EmptyCodeHash.value
+    else hash.getOrElse(unpersistedCodeHash(code))
+
+  /** Keccak-256 of `code`, which the world holds without a hash at hand. A world that can remember it overrides this.
+    */
+  protected def unpersistedCodeHash(code: ByteString): ByteString = kec256(code)
+
   /** Length of the account's code (EXTCODESIZE). A world with a cheaper way than loading the code overrides it. */
   def getCodeSize(address: Address): Int = getCode(address).size
 
@@ -173,15 +188,6 @@ trait WorldStateProxy[WS <: WorldStateProxy[WS, S], S <: Storage[S]]:
 
   def nonEmptyCodeOrNonceAccount(address: Address): Boolean =
     getAccount(address).exists(_.nonEmptyCodeOrNonce(accountStartNonce))
-
-  /** EIP-7610 (Prague): a create at `address` must revert if the account has non-empty code, non-zero nonce, OR
-    * non-empty storage. Extends EIP-684 which checked only code+nonce.
-    */
-  def nonEmptyCodeOrNonceOrStorageAccount(address: Address): Boolean =
-    getAccount(address).exists { acc =>
-      acc.nonEmptyCodeOrNonce(accountStartNonce) ||
-      acc.storageRoot != com.chipprbots.ethereum.domain.Account.EmptyStorageRootHash
-    }
 
   def isZeroValueTransferToNonExistentAccount(address: Address, value: UInt256): Boolean =
     noEmptyAccounts && value == UInt256(0) && !accountExists(address)
