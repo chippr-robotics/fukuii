@@ -103,6 +103,18 @@ enum StartStep:
   case StartSyncController
   case StartMining
   case StartStratumJobs
+
+  /** A fenced start (spec 023 T065): the fence signal raised, the lifecycle `Fenced`, the state recovery refusing. */
+  case EnterFence
+
+  /** A fenced start: the Engine API's objects initialised on the start-up thread (TL3), its listener not bound. */
+  case InitialiseEngineApi
+
+  /** A fenced start: `StartMining`, left for the first unfence. */
+  case DeferMining
+
+  /** A fenced start: `StartStratumJobs`, left for the first unfence. */
+  case DeferStratumJobs
   case RunDBConsistencyCheck
   case StartPeriodicDBConsistencyCheck
   case StartTuiUpdater
@@ -118,8 +130,12 @@ object StartPlan:
     *
     * @param engineApiBindsLast
     *   [[StdNode.engineApiBindsLast]]: the port the readiness probe targets binds last
+    * @param fenced
+    *   an `ingest` datadir with `fleet.fenced` (spec 023 T065): the fence goes up before the store is repaired, and
+    *   nothing that imports or binds the Engine API starts (no chain file, no sync, no Engine API listener, no miner,
+    *   no stratum); the first unfence starts them. Every other step is the same.
     */
-  def steps(profile: RoleProfile, engineApiBindsLast: Boolean): List[StartStep] =
+  def steps(profile: RoleProfile, engineApiBindsLast: Boolean, fenced: Boolean = false): List[StartStep] =
     def when(cond: Boolean)(s: StartStep*): List[StartStep] = if cond then s.toList else Nil
     val store = profile.opensStore
     val p2p = profile.bindsP2P
@@ -141,9 +157,12 @@ object StartPlan:
     // history range and a chain file, before P2P and RPC read any of it; then the admin listener (every role)
     val storage =
       List(StartMetricsClient) ++
+        // after the metrics client (the objects it builds register with it), before any repair, P2P or RPC
+        when(fenced)(EnterFence) ++
         when(store)(RepairsAtStart, LoadGenesisData, RecordDatadirChain, RepairStoredBodies, DeriveHistoryRange) ++
         // a chain file writes blocks: only the role that imports does (a follower's head is its apply loop's, 026)
-        when(store && profile.startsSync)(ImportChainData, RefuseRegularSyncWithNoState) ++
+        when(store && profile.startsSync && !fenced)(ImportChainData) ++
+        when(store && profile.startsSync)(RefuseRegularSyncWithNoState) ++
         List(TuiStarted(StartupPhase.Storage)) ++
         // the admin listener (spec 023 S4), on every role: before P2P and the RPC servers, so that a node that is still
         // starting can be probed, and `fukuii.admin.enabled = false` is the one thing that turns it off
@@ -157,10 +176,11 @@ object StartPlan:
 
     // Phase 3: the import path's Engine API channels before the sync controller; then the servers, the port the
     // readiness probe targets last (StdNode.engineApiBindsLast)
+    val engineStep = if fenced then InitialiseEngineApi else StartEngineApiServer
     val rpcAndEngine =
       if !engine then List(StartJsonRpcHttpServer)
-      else if engineApiBindsLast then List(StartJsonRpcHttpServer, StartEngineApiServer)
-      else List(StartEngineApiServer, StartJsonRpcHttpServer)
+      else if engineApiBindsLast then List(StartJsonRpcHttpServer, engineStep)
+      else List(engineStep, StartJsonRpcHttpServer)
     val api =
       when(engine)(BindInvalidChainReporter, BindDesignatedHead, BindBranchHandOff) ++
         List(WarnOnExposedNamespaces) ++
@@ -169,8 +189,9 @@ object StartPlan:
 
     // Phase 5: background work
     val background =
-      when(profile.startsSync)(StartSyncController) ++
-        when(profile.mayMine)(StartMining, StartStratumJobs) ++
+      when(profile.startsSync && !fenced)(StartSyncController) ++
+        when(profile.mayMine && !fenced)(StartMining, StartStratumJobs) ++
+        when(profile.mayMine && fenced)(DeferMining, DeferStratumJobs) ++
         List(TuiStarted(StartupPhase.Sync))
 
     // Phase 6: maintenance

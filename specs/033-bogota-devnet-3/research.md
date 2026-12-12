@@ -652,8 +652,9 @@ How it works:
 
 A fixed charge sized for go-ethereum does not bound fukuii.
 
-**PROPOSAL for the owner, not a decision (B-858).** The pool still refuses peers' code-running prefixes until this
-is decided.
+**The proposal put to the owner (B-858), kept as written.** The owner decided on 2026-12-12: peers' code-running
+prefixes are opened as the next change after P7, simulated in the evaluation job with the head re-checked at completion
+("Opening peers' code-running prefixes later (B-858)" below). Until that change lands the pool refuses them.
 1. **Charge the measured cost of claims too.** A peer's frame transaction refused after any claim verification,
    direct evaluation or simulation is charged 10 × the wall time the pool spent on it (`System.nanoTime` around
    `admission`, `stateRejection` and `simulationRejection`), with a 1 ms floor. A refusal before any claim (type gate,
@@ -674,8 +675,8 @@ is decided.
 
 *As built (B-871):* see "Per-peer frame validation debt as built (B-871, 2026-12-12)" below. Items 2-5 are built as
 proposed. Item 1 changed: only a claim failure is charged, since direct evaluation now runs before the claims and is
-uncharged, and a peer's code-running prefix is still refused (B-858). Its 1 ms floor became go-ethereum's 40 ms, pending
-the owner.
+uncharged, and a peer's code-running prefix is refused until B-858 lands. Its 1 ms floor became go-ethereum's 40 ms,
+accepted by the owner for now (2026-12-12).
 
 **Finding, live on the devnet now (dormant elsewhere: no shipped config sets Bogotá).** The direct-evaluation path
 admitted from peers since P4 has no debt at all. A peer can make the pool verify 32 secp256k1 signatures (51 ms) per
@@ -789,9 +790,10 @@ EIP-7851 @ `3e077bf4` ("Public Mempool"), go-ethereum `hegota-devnet-0` @ `94a7e
   changed ("The EIP-8151 signer limit as built" below). This reads the state, not the block: B-863 would key it on the
   head block's EIP-7928 access list as framepool's `headChanges` does, saving the account reads.
 - **Peers.** go-ethereum simulates a peer's prefix and charges the peer 40 ms of debt for each refusal after
-  execution (`txpool.ErrValidationExecuted`, `tx_fetcher.go:86-118`). fukuii has no debt yet (B-858), so a peer's
-  frame tx whose prefix runs code is refused before any execution (`FrameNotYet(…, "B-858")`, no peer drop, hash in
-  `RefusedHashes`). What a peer can make the pool do is therefore unchanged from P4. What runs EVM code: local
+  execution (`txpool.ErrValidationExecuted`, `tx_fetcher.go:86-118`). When P5 was built fukuii had no per-peer debt;
+  B-871 has built it since, and the owner decided (2026-12-12) to open peers' code-running prefixes next (B-858). Until
+  then a peer's frame tx whose prefix runs code is refused before any execution (`FrameNotYet(…, "B-858")`, no peer
+  drop, hash in `RefusedHashes`). What a peer can make the pool do is therefore unchanged from P4. What runs EVM code: local
   submission (the RPC caller's own cost, outside the pool actor), a reorganisation's reinjected txs (each was in a
   block), and revalidation of pooled txs whose dependencies changed. A peer's tx pooled by direct evaluation turns
   into a simulated one only if its sender gains code, which takes an authorization signed by the sender's key and
@@ -955,19 +957,19 @@ there is right whatever the claims turn out to be. An approval is acted on only 
 The head every step reads is the best block's header (`frameHead()`, as `validateAgainstState` reads it), for the
 queue, the stale check and `admit`.
 
-**Policy, every number in `txPool.frame-evaluation`.** The owner decides the numbers; none is settled.
+**Policy, every number in `txPool.frame-evaluation`.** Accepted by the owner for now (2026-12-12).
 
 | Knob | Default | Source |
 |---|---|---|
 | `debt-ceiling` | 10 s | go-ethereum `frameDebtCeiling`, `tx_fetcher.go:103` |
 | `max-debtors` | 4,096 | go-ethereum `maxFrameDebtors`, `tx_fetcher.go:109` (LRU at `:315`) |
 | `node-share` | 0.125 | go-ethereum `frameNodeRejectThrottle = frameRejectThrottle / 8`, `tx_fetcher.go:118`, applied at `:578` |
-| `charge-floor` | 40 ms | the number of go-ethereum's `frameRejectThrottle` (`tx_fetcher.go:92`), not the same charge: go-ethereum charges it flat for a rejection after a prefix simulation and charges claims nothing. **fukuii policy pending the owner**: B-865 proposed 1 ms |
-| `charge-factor` | 10 | **fukuii policy pending the owner** (B-865 proposal). go-ethereum charges no measured time. `0` charges the floor alone |
-| `parallelism` | 1 | **fukuii policy pending the owner**. go-ethereum has no queue: it evaluates on the delivering peer's goroutine |
-| `max-queued` | 1,024 | **fukuii policy pending the owner** |
-| `max-queued-bytes` | 16 MiB | **fukuii policy pending the owner** |
-| `max-queued-per-peer` | 256 | **fukuii policy pending the owner**: one full reply (`MaxTxRetrievals`), and the most frame txs of one message taken |
+| `charge-floor` | 40 ms | the number of go-ethereum's `frameRejectThrottle` (`tx_fetcher.go:92`), not the same charge: go-ethereum charges it flat for a rejection after a prefix simulation and charges claims nothing. **fukuii policy, accepted by the owner for now**: B-865 proposed 1 ms |
+| `charge-factor` | 10 | **fukuii policy, accepted by the owner for now** (B-865 proposal). go-ethereum charges no measured time. `0` charges the floor alone |
+| `parallelism` | 1 | **fukuii policy, accepted by the owner for now**. go-ethereum has no queue: it evaluates on the delivering peer's goroutine |
+| `max-queued` | 1,024 | **fukuii policy, accepted by the owner for now** |
+| `max-queued-bytes` | 16 MiB | **fukuii policy, accepted by the owner for now** |
+| `max-queued-per-peer` | 256 | **fukuii policy, accepted by the owner for now**: one full reply (`MaxTxRetrievals`), and the most frame txs of one message taken |
 
 **Decisions, and where they differ from go-ethereum.**
 - **Only a claim failure is charged.** go-ethereum charges claims nothing; it charges only a rejection reached after its
@@ -1163,9 +1165,9 @@ dependency anyway). So the limit and its numbers have no reference client to com
 | The set is complete | Every way a prefix reaches ECRECOVER: a sub-call from any frame's code (traced); a proof frame (its pure context halts a STATICCALL to `0x01`, and a precompile as a proof frame's target never holds its claim); a prefix frame whose own target is `0x01` (no APPROVE runs, so the prefix fails; `always` re-simulates it at every head should one ever pass); `SECP256K1_VERIFIER` claims are native and read no state (8141 l.1437: "Claims at SECP256K1_VERIFIER are not affected"), so they are not signer dependencies. Hence the "every head" rule is dropped |
 | The split (l.103-106) | `FrameSignerLimit`: per address, a signature-hash tally and an other-digest tally, separate, so neither can take the other's room. The digest is the input's first word compared with `FrameTransaction.signatureHash(tx)` (`TXPARAM(0x08)`) |
 | Pay frames, per paymaster (l.110) | Two more tallies per address, same limits, whose unit is the paymaster: a second transaction of the same paymaster takes no new room. With no canonical paymaster (P9) a coded paymaster holds one pending transaction, so a unit is one transaction today |
-| "may keep the highest fees" (l.106) | At admission a full other-digest tally gives up its lowest unit (the EIP-8141 eviction order: nearest expiry, then lowest effective tip) to a newcomer that ranks strictly above it; a full signature-hash tally refuses (only the key holder fills it). At each head the tallies are rebuilt highest-ranked first, and the rest evicted |
+| "may keep the highest fees" (l.106) | At admission a full other-digest tally gives up its lowest unit (the EIP-8141 eviction order: nearest expiry, then lowest effective tip) to a newcomer that ranks strictly above it; a full signature-hash tally refuses (only the key holder fills it). An admission is all or nothing: a later tally that refuses drops the victims an earlier one chose. At each head the tallies are rebuilt highest-ranked first, and the rest evicted; on equal rank a transaction that held all its uses before the head goes ahead of one that gained a use by re-simulation, and only then the hash decides, so a re-simulated transaction cannot displace an equal-ranked incumbent by its hash |
 | Canonical paymaster's signer (l.114) | Not built: no canonical paymaster is recognised (P9). A coded paymaster's `pay` frame is traced, so its ECRECOVER is seen |
-| Release | `frameSignerUses` is dropped by the cache's removal listener (mined, replaced, evicted, expired, reorganised away, capacity), as `framePayerUses` is |
+| Release | `frameSignerUses` and the dependency set (`frameDependencies`) are dropped by the cache's removal listener (mined, replaced, evicted, expired, reorganised away, capacity), as `framePayerUses` is. A local submission's set is kept only once the transaction is pooled, and a reinjected transaction's set, written by its simulation, is dropped when a later rule refuses it; a sweep at every head, one with no frame transaction pooled included, drops any set whose transaction is not pooled |
 
 Where it is applied: `PendingTransactionsManager.framePoolAdmits`, the one point local submission
 (`SubmitLocalTransaction`, which now carries the dependency set `TxAdmission.admitLocal` recorded) and a
@@ -1175,12 +1177,35 @@ simulate it in the evaluator job and re-check the head at completion; the peer p
 `poolRuleRejection`, which reads the signers from `frameDependencies` for a prefix that runs code, so B-858 must record
 the evaluator's dependency set there before `admit`. Nothing else changes for peers.
 
+The order inside one admission is: the payer's exposure, then the signer limit, then the frame capacity. The payer
+check counts the reservations of transactions the signer limit or the capacity is about to evict, and the capacity
+counts the signer limit's victims as leaving (their room is not freed twice). Counting reservations about to leave is
+conservative: it can refuse a newcomer its payer could afford once the victims are gone, and never admits one the payer
+cannot cover. Left as built.
+
+The split has one consequence a key holder should know: a transaction whose prefix recovers the same signer over its
+signature hash and over another digest holds a unit in both tallies, and can be displaced through its other-digest use
+by a higher-ranked stranger, though its signature-hash use sits in the reserved share. That follows from the split
+(l.103-106), which counts each recovery in its own tally; a reading that exempted such a transaction would let anyone
+who holds one key-holder transaction shelter other-digest uses in the reserved share.
+
 **Policy: `txPool.frame-signers`, FUKUII POLICY pending the owner.**
 
 | Knob | Default | Source |
 |---|---|---|
-| `sig-hash-share` | 16 | fukuii's: EIP-8151 has no number and go-ethereum no such limit. One code adoption re-simulates at most this many prefixes per tally, each within `MAX_VERIFY_GAS` (about 3 ms per 100,000 gas here, 48 ms in the ECRECOVER-heavy worst case, B-865), so at most about 0.8 s per tally in the worst case; a key that co-signs for many accounts (a guardian, a 2-of-2 service) keeps 16 in flight |
+| `sig-hash-share` | 16 | fukuii's: EIP-8151 has no number and go-ethereum no such limit. A key that co-signs for many accounts (a guardian, a 2-of-2 service) keeps 16 in flight. Cost below |
 | `other-digest-share` | 4 | fukuii's: must be smaller (the config refuses otherwise), since anyone who knows the public key can fill it; above it a newcomer must outrank the lowest it displaces |
+
+**What a class change costs, plainly.** Each address has four tallies (signature hash, other digest, and the same two
+in `pay` frames), so one class change of one address can re-simulate up to 16 + 4 + 16 + 4 = 40 prefixes, each within
+`MAX_VERIFY_GAS`: about 3 ms per 100,000 gas here, 48 ms in the ECRECOVER-heavy worst case (B-865), so up to about
+1.9 s, on the pool actor, at the head that changed it. The shares bound one address, not one block: a block can change
+the class of many recovered addresses (each account that sets an EIP-7851 `0xef0101` indicator, in its own
+transaction; a reorganisation that takes such blocks back), and each pooled frame transaction is re-simulated at most
+once per head, so the bound per head is the pool's frame capacity, not the shares (1,024 slots; at 48 ms each, tens of
+seconds on the actor in the worst case). An EIP-7702 delegation does not count here: it keeps the class permitted
+(l.93), so adopting one re-simulates nothing. This is an input to B-858: move the head's re-simulation off the pool
+actor (into the evaluator job B-858 opens for peers), or bound the re-simulations per head.
 
 **Decisions to confirm.**
 - *Pay tallies have the same limits as the others.* "counted apart ... with the same split" (l.110) is read as two more
@@ -1192,6 +1217,7 @@ the evaluator's dependency set there before `admit`. Nothing else changes for pe
   submission is refused with the same reason.
 
 **Not verified.** No client implements the limit, and no client publishes pool vectors, so the expectations are read
-off the EIP text. No live devnet. The vouch path (a rejected signer vouching in the same frame) is recorded as rejected
-by construction, not by a vector.
+off the EIP text. No live devnet. The vouch path has a vector of fukuii's own (`FramePrefixSimulatorSpec`, "a vouch":
+the signer's code writes its vouch slot in the deploy frame, the only prefix frame that is not static, and the recovery
+is recorded with the rejected class), not one from the EIP or a client.
 

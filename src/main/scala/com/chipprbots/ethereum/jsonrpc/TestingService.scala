@@ -105,7 +105,10 @@ class TestingService(
     // On the unified state layout a build writes no state, so a block that was built is committed by importing it:
     // executed again and written with its state in one batch ([[TestingService.importInPlace]]). `None` with the
     // in-development guard off, where the build's own writes to the hash store are the block's state.
-    importInPlace: Option[Block => Either[String, Unit]] = None
+    importInPlace: Option[Block => Either[String, Unit]] = None,
+    // spec 023 S5b-4 (beacon W2): the store and the head's move are made under the fence's barrier, and refused with
+    // -32021 when the fence came up after the request passed the controller's gate
+    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
 )(implicit blockchainConfig: BlockchainConfig)
     extends Logger:
 
@@ -144,79 +147,87 @@ class TestingService(
           val block = built.block
           val hash = block.header.hash
 
-          val stored: Either[JsonRpcError, Unit] = importInPlace match
-            case Some(importBlock) =>
-              // The unified state layout: the block, its receipts, its access list, the head and its state are one
-              // batch, written by the import that executes it. A block the builder made and import refuses is a
-              // difference between the two, which is this node's fault and never the caller's.
-              // Refused, with nothing written, because another thread's adoption holds the head (B-294): no fault
-              // of this node and no difference between builder and import. Answered as a state to ask for again
-              // (B-462); any other state fault is thrown, and answered by the controllers' backstop
-              try
-                importBlock(block).left.map { refused =>
-                  log.error(
-                    "testing_commitBlockV1: the block that was built ({}, number={}) was refused by import: {}",
-                    hex(hash.value),
-                    block.header.number,
-                    refused
-                  )
-                  JsonRpcError.LogicError(s"the block that was built was refused by import: $refused")
-                }
-              catch
-                case busy: StateBusy =>
-                  log.warn(
-                    "[STATE-BUSY] testing_commitBlockV1: the block that was built was not committed: {}",
-                    busy.getMessage
-                  )
-                  Left(JsonRpcError.HeadBusy)
-            case None =>
-              // The block and its receipts are stored, then the head is promoted, as engine_newPayload and
-              // engine_forkchoiceUpdated do for a canonical-extending payload. The world state is already persisted:
-              // buildBlockOnParent ran executeForProposer, which writes it straight through to the hash store. Its
-              // code it does not write (B-230): that goes in the ONE batch that stores the block, its receipts and,
-              // on an Amsterdam block, the access list the header commits to (EIP-7928; engine_getPayloadBodies*V2
-              // and eth/71 serve it), so a kill leaves all of them or none (B-466).
-              val records = blockchainWriter.storeBlock(block).and(blockchainWriter.storeReceipts(hash, built.receipts))
-              val withList = built.blockAccessList.fold(records)(bal =>
-                records.and(blockchainWriter.storeBlockAccessList(hash, bal))
+          FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
+            storeAndFollow(block, hash, built)
+          )
+            .map { _ =>
+              // The pool is reset onto the new head as engine_forkchoiceUpdated resets it (B-253, B-498): the committed
+              // transactions leave it, so the next build does not re-queue them (they would fail with
+              // NONCE_MISMATCH_TOO_LOW), and the head is recorded as the pool's in the node's one record of it (B-515).
+              // A bare removal left that record on the head before, and the next fork choice or import reset the pool
+              // from there, taking back the transactions of the blocks committed here.
+              engineApiService.resetThePoolOnto(hash.value)
+
+              // "emit the same chain events it would for any new head" — BlockImporter publishes
+              // NewBlockImported on the same topic; eth_subscribe newHeads/logs read it from there.
+              blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block)))
+
+              log.info(
+                "testing_commitBlockV1: committed block {} (number={}, txs={})",
+                hex(hash.value),
+                block.header.number,
+                block.body.transactionList.size
               )
-              engineApiService.builtCodeWrite(built).fold(withList)(_.and(withList)).commit()
-              Right(())
-          stored.map { _ =>
-            forkChoiceManager.applyForkChoiceState(
-              ForkChoiceState(
-                headBlockHash = hash.value,
-                // no safe or finalized block: this namespace has no beacon chain behind it. A finalized block
-                // names what a move of the head must not reverse on the unified layout (spec 018 C4d part 1), and
-                // naming each committed head would refuse every later rewind (beacon).
-                safeBlockHash = ForkChoiceManager.ZeroHash,
-                finalizedBlockHash = ForkChoiceManager.ZeroHash
-              )
-            ) match
-              case Left(err) =>
-                log.error("testing_commitBlockV1: fork choice rejected freshly stored head: {}", err.describe)
-              case Right(()) => ()
+              CommitBlockResponse(hash.value)
+            }
+        })
 
-            // The pool is reset onto the new head as engine_forkchoiceUpdated resets it (B-253, B-498): the committed
-            // transactions leave it, so the next build does not re-queue them (they would fail with
-            // NONCE_MISMATCH_TOO_LOW), and the head is recorded as the pool's in the node's one record of it (B-515).
-            // A bare removal left that record on the head before, and the next fork choice or import reset the pool
-            // from there, taking back the transactions of the blocks committed here.
-            engineApiService.resetThePoolOnto(hash.value)
-
-            // "emit the same chain events it would for any new head" — BlockImporter publishes
-            // NewBlockImported on the same topic; eth_subscribe newHeads/logs read it from there.
-            blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block)))
-
-            log.info(
-              "testing_commitBlockV1: committed block {} (number={}, txs={})",
+  /** testing_commitBlockV1's writes: the block stored (or imported, on the unified layout), then the head moved onto
+    * it. Under the fence's barrier ([[FencedChainWrite]]).
+    */
+  private def storeAndFollow(block: Block, hash: BlockHash, built: BuiltBlock): Either[JsonRpcError, Unit] =
+    val stored: Either[JsonRpcError, Unit] = importInPlace match
+      case Some(importBlock) =>
+        // The unified state layout: the block, its receipts, its access list, the head and its state are one
+        // batch, written by the import that executes it. A block the builder made and import refuses is a
+        // difference between the two, which is this node's fault and never the caller's.
+        // Refused, with nothing written, because another thread's adoption holds the head (B-294): no fault
+        // of this node and no difference between builder and import. Answered as a state to ask for again
+        // (B-462); any other state fault is thrown, and answered by the controllers' backstop
+        try
+          importBlock(block).left.map { refused =>
+            log.error(
+              "testing_commitBlockV1: the block that was built ({}, number={}) was refused by import: {}",
               hex(hash.value),
               block.header.number,
-              block.body.transactionList.size
+              refused
             )
-            CommitBlockResponse(hash.value)
+            JsonRpcError.LogicError(s"the block that was built was refused by import: $refused")
           }
-        })
+        catch
+          case busy: StateBusy =>
+            log.warn(
+              "[STATE-BUSY] testing_commitBlockV1: the block that was built was not committed: {}",
+              busy.getMessage
+            )
+            Left(JsonRpcError.HeadBusy)
+      case None =>
+        // The block and its receipts are stored, then the head is promoted, as engine_newPayload and
+        // engine_forkchoiceUpdated do for a canonical-extending payload. The world state is already persisted:
+        // buildBlockOnParent ran executeForProposer, which writes it straight through to the hash store. Its
+        // code it does not write (B-230): that goes in the ONE batch that stores the block, its receipts and,
+        // on an Amsterdam block, the access list the header commits to (EIP-7928; engine_getPayloadBodies*V2
+        // and eth/71 serve it), so a kill leaves all of them or none (B-466).
+        val records = blockchainWriter.storeBlock(block).and(blockchainWriter.storeReceipts(hash, built.receipts))
+        val withList =
+          built.blockAccessList.fold(records)(bal => records.and(blockchainWriter.storeBlockAccessList(hash, bal)))
+        engineApiService.builtCodeWrite(built).fold(withList)(_.and(withList)).commit()
+        Right(())
+    stored.map { _ =>
+      forkChoiceManager.applyForkChoiceState(
+        ForkChoiceState(
+          headBlockHash = hash.value,
+          // no safe or finalized block: this namespace has no beacon chain behind it. A finalized block
+          // names what a move of the head must not reverse on the unified layout (spec 018 C4d part 1), and
+          // naming each committed head would refuse every later rewind (beacon).
+          safeBlockHash = ForkChoiceManager.ZeroHash,
+          finalizedBlockHash = ForkChoiceManager.ZeroHash
+        )
+      ) match
+        case Left(err) =>
+          log.error("testing_commitBlockV1: fork choice rejected freshly stored head: {}", err.describe)
+        case Right(()) => ()
+    }
 
   /** Shared body of both methods: resolve the transaction list, then build. */
   private def buildOn(

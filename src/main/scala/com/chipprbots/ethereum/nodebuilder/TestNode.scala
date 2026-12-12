@@ -70,7 +70,9 @@ class TestNode(
         this,
         classicSystem.toTyped.scheduler,
         // the node's one record of the pool's head, shared with the importer and the fork choice (B-498)
-        txPoolHead = txPoolHead
+        txPoolHead = txPoolHead,
+        // spec 023 S5b-4: the chain writes of test mode look at the fence under its barrier
+        fence = fenceSignal
       )(using ioRuntime)
     )
 

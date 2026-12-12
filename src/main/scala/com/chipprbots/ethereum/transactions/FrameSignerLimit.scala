@@ -130,9 +130,26 @@ object FrameSignerLimit:
   /** At a new head: the pooled frame transactions, highest in the EIP-8141 eviction order first, keep their room while
     * every tally they count against has room for them; the rest are returned to evict, each with the tally it overran.
     * A transaction already counted under the same unit (a second transaction of the same paymaster) takes no new room.
+    *
+    * On equal rank, a transaction that held every use it has now before this head (`before`: the uses the pool counted
+    * until now) goes ahead of one that gained a use by re-simulation, and only then the hash decides. Admission already
+    * makes a newcomer strictly outrank; without this, a transaction that gains a use at a head could displace an
+    * equal-ranked incumbent by grinding its own hash.
     */
-  def overflow(pooled: Seq[Pooled], baseFee: BigInt, config: FrameSignerConfig): Seq[(ByteString, Rejection)] =
-    val highestFirst = FramePoolAdmission.evictionOrder(pooled)(_.tx, _.hash, baseFee).reverse
+  def overflow(
+      pooled: Seq[Pooled],
+      baseFee: BigInt,
+      config: FrameSignerConfig,
+      before: Map[ByteString, Set[SignerUse]] = Map.empty
+  ): Seq[(ByteString, Rejection)] =
+    val highestFirst = pooled
+      .map(p => (p, FramePoolAdmission.evictionRank(p.tx, baseFee), before.get(p.hash).exists(p.uses.subsetOf)))
+      .sortWith { case ((a, ra, heldA), (b, rb, heldB)) =>
+        if ra != rb then below(rb, ra)
+        else if heldA != heldB then heldA
+        else java.util.Arrays.compareUnsigned(a.hash.toArray, b.hash.toArray) > 0
+      }
+      .map(_._1)
     val held = scala.collection.mutable.Map.empty[Tally, Set[ByteString]]
     highestFirst.flatMap { p =>
       val needed = p.uses.toSeq.map(u => tally(u) -> unit(p.hash, u)).distinct
@@ -153,9 +170,10 @@ object FrameSignerLimit:
   *
   * @param sigHashShare
   *   the most pending transactions (in a `pay` tally: paymasters) whose prefix recovers one address over its own
-  *   canonical signature hash. 16: one code adoption by the key re-simulates at most this many prefixes per tally, each
-  *   within `MAX_VERIFY_GAS`; a key that co-signs for several accounts (a guardian, a 2-of-2 service) keeps that many
-  *   in flight
+  *   canonical signature hash. 16: a key that co-signs for several accounts (a guardian, a 2-of-2 service) keeps that
+  *   many in flight. The shares bound one address: a class change of it re-simulates up to 16 + 4 + 16 + 4 = 40
+  *   prefixes (four tallies), each within `MAX_VERIFY_GAS`, on the pool actor; across addresses only the pool's
+  *   capacity bounds a head (research.md, "What a class change costs"; B-858)
   * @param otherDigestShare
   *   the same for a recovery over any other digest, which anyone holding the key's public key can make. 4: smaller, as
   *   the EIP requires, since a stranger can fill it; above it a newcomer must outrank the lowest it displaces
