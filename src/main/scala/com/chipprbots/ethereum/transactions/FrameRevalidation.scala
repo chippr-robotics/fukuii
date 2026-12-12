@@ -4,9 +4,9 @@ import org.apache.pekko.util.ByteString
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
+import scala.concurrent.Promise
 
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
-import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -18,38 +18,46 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** EIP-8141 @ 2a8d5a46 "Revalidation" of the pool's frame transactions at a new head, off the pool actor (B-858 slice
   * S5). At a [[PendingTransactionsManager.HeadReset]] the actor snapshots its pooled frame transactions, each with the
-  * dependency set its last simulation recorded, into ONE [[Batch]] tagged with the head and a generation, and hands it
-  * to [[run]] on a thread of the revalidation's own (`txPool.frame-evaluation.revalidation-parallelism`), apart from
-  * the threads that verify peers' claims: a peer's flood does not delay a head's revalidation, and a head's
-  * revalidation does not starve peers' jobs.
+  * dependency set its last simulation recorded, into ONE [[Batch]] tagged with the head, and hands it to [[run]] on a
+  * thread of the revalidation's own (`txPool.frame-evaluation.revalidation-parallelism`), apart from the threads that
+  * verify peers' claims: a peer's flood does not delay a head's revalidation, and a head's revalidation does not starve
+  * peers' jobs.
+  *
+  * Batches are serialised, as go-ethereum's `Reset` is (`core/txpool/framepool/reset.go`, hegota-devnet-0 @ 94a7e8fa):
+  * at most one runs, at most one waits (the latest head's; a newer head replaces it, counted as coalesced), and the
+  * waiting one is snapshotted only when it starts. A batch that finishes is applied even if a newer head has arrived,
+  * when its head is on the chain of the pool's head; one decided at a head a reorganisation abandoned is dropped, and
+  * the waiting batch, at the pool's head, decides.
   *
   * [[run]] reads every piece of state the revalidation needs, inside one [[ReadScope.run]] of its own thread, at the
   * batch's head: each sender's account, the type gate and the prefix's state checks
   * ([[FramePoolAdmission.stateRejection]]), whether the head changed what a dependency set records
   * ([[FramePrefixSimulator.unchangedAt]]), the simulation of a prefix that runs code and whose set changed or is
-  * missing, and each payer's account. It returns values only ([[Result]]): the actor applies them, if the batch is
-  * still the latest one it sent, in the order of the synchronous revalidation it replaces (evict the invalid, rebuild
-  * the dependency sets, then each payer's accounting, then the EIP-8151 signer tallies).
+  * missing, and each payer's account. It returns values only ([[Result]]); the actor applies them in the order of the
+  * synchronous revalidation it replaces (evict the invalid, rebuild the dependency sets, then each payer's accounting,
+  * then the EIP-8151 signer tallies), to the transactions still pooled as they were snapshotted.
   *
   * The proposer view this leaves (accepted by the coordinator for the owner, 2026-12-12): until a head's batch is
-  * applied, a payload build may select a pooled frame transaction that the head has made invalid, for at most that
-  * head, as go-ethereum's `FramePool.Pending` does while `Reset` re-simulates off its lock
-  * (`core/txpool/framepool/reset.go` `Reset`, hegota-devnet-0 @ 94a7e8fa). The build drops it by import's own frame
+  * applied, a payload build may select a pooled frame transaction that the head has made invalid, as go-ethereum's
+  * `FramePool.Pending` does while `Reset` re-simulates off its lock. The build drops it by import's own frame
   * execution.
   */
 object FrameRevalidation:
 
-  /** One pooled frame transaction as the actor holds it at the reset: its dependency set, if a simulation recorded one.
+  /** One pooled frame transaction as the actor holds it at the snapshot: its dependency set, if a simulation recorded
+    * one, and the pool's entry for it, by which the actor recognises at apply that it is the same pooling (not removed,
+    * replaced, mined, or pooled again since). The batch's thread reads `stx`, `tx` and `dependencies` only.
     */
   final case class Pooled(
       stx: SignedTransactionWithSender,
       tx: FrameTransaction,
-      dependencies: Option[FramePrefixSimulator.Dependencies]
+      dependencies: Option[FramePrefixSimulator.Dependencies],
+      entry: AnyRef
   ):
     def hash: ByteString = stx.tx.hash.value
 
-  /** The pool's frame transactions at the reset to `head`, the `generation`-th the actor sent. */
-  final case class Batch(head: BlockHeader, generation: Long, txs: Seq[Pooled])
+  /** The pool's frame transactions at the snapshot for `head`, the batch `id`. */
+  final case class Batch(head: BlockHeader, id: Long, txs: Seq[Pooled])
 
   /** What the head made of one transaction. */
   enum Decision:
@@ -66,64 +74,64 @@ object FrameRevalidation:
     case Simulated(dependencies: Option[FramePrefixSimulator.Dependencies])
 
   /** The batch's decisions, in the batch's order, the account of each payer at the head (the empty account for one with
-    * none), and how many prefixes it simulated.
+    * none), how many prefixes it simulated, and how long it took on its thread.
     */
   final case class Result(
       head: BlockHeader,
-      generation: Long,
+      id: Long,
       decisions: Seq[(ByteString, Decision)],
       payers: Map[Address, Account],
-      simulated: Int
+      simulated: Int,
+      durationNanos: Long = 0L
   )
 
-  /** The batch, read at its head on the calling thread inside one read scope. `None` when `latest` says a newer reset
-    * has superseded it before it started: nothing is read for a head the pool has left.
+  /** The batch, read at its head on the calling thread inside one read scope.
     *
-    * @throws StateUnavailable
-    *   when the head's state cannot be read, by any of its reads: the batch decides nothing, and the next head's batch
-    *   reads every transaction again (a dependency set is compared by value, so nothing that changed meanwhile is
-    *   missed)
+    * @throws Throwable
+    *   a state-read fault ([[FrameNodeFault]], on either scheme), wherever it happens (an account, the expiry verifier,
+    *   a payer, a dependency set, a simulation): the batch decides nothing, and the pool stays unreconciled until a
+    *   later batch applies; the next head's batch reads every transaction again (a dependency set is compared by value,
+    *   so nothing that changed meanwhile is missed)
     */
   def run(
       batch: Batch,
       reader: BlockchainReader,
       simulator: Option[FramePrefixSimulator],
-      latest: () => Long
-  )(using cfg: BlockchainConfig): Option[Result] =
-    if latest() != batch.generation then None
-    else
-      Some(ReadScope.run {
-        val head = batch.head
-        // through the reader's accessors (spec 018's state-accessor list), one view for every read
-        val state = reader.stateAt(head)
-        def accountAt(address: Address): Option[Account] = reader.accountIn(state, head, address)
-        val empty = Account.empty(cfg.accountStartNonce)
-        var simulated = 0
-        val decisions = batch.txs.map { p =>
-          val account = accountAt(p.tx.sender).getOrElse(empty)
-          val decision = TxAdmission
-            .typeRejection(p.tx, head)
-            .orElse(FramePoolAdmission.stateRejection(p.tx, account, head, accountAt))
-            .map(Decision.Invalid(_, None))
-            .getOrElse {
-              if !FramePoolAdmission.runsCode(p.tx, account) then Decision.RunsNoCode
-              else if unchanged(p, head, simulator) then Decision.Unchanged
-              else
-                simulated += 1
-                simulate(p, account, head, simulator)
-            }
-          p.hash -> decision
-        }
-        val payers = batch.txs.iterator
-          .flatMap(p => FramePoolAdmission.PayerUse.of(p.tx).map(_.payer))
-          .distinct
-          .map(payer => payer -> accountAt(payer).getOrElse(empty))
-          .toMap
-        Result(head, batch.generation, decisions, payers, simulated)
-      })
+      nanoTime: () => Long = () => System.nanoTime()
+  )(using cfg: BlockchainConfig): Result =
+    val start = nanoTime()
+    ReadScope.run {
+      val head = batch.head
+      // through the reader's accessors (spec 018's state-accessor list), one view for every read
+      val state = reader.stateAt(head)
+      def accountAt(address: Address): Option[Account] = reader.accountIn(state, head, address)
+      val empty = Account.empty(cfg.accountStartNonce)
+      var simulated = 0
+      val decisions = batch.txs.map { p =>
+        val account = accountAt(p.tx.sender).getOrElse(empty)
+        val decision = TxAdmission
+          .typeRejection(p.tx, head)
+          .orElse(FramePoolAdmission.stateRejection(p.tx, account, head, accountAt))
+          .map(Decision.Invalid(_, None))
+          .getOrElse {
+            if !FramePoolAdmission.runsCode(p.tx, account) then Decision.RunsNoCode
+            else if unchanged(p, head, simulator) then Decision.Unchanged
+            else
+              simulated += 1
+              simulate(p, account, head, simulator)
+          }
+        p.hash -> decision
+      }
+      val payers = batch.txs.iterator
+        .flatMap(p => FramePoolAdmission.PayerUse.of(p.tx).map(_.payer))
+        .distinct
+        .map(payer => payer -> accountAt(payer).getOrElse(empty))
+        .toMap
+      Result(head, batch.id, decisions, payers, simulated, nanoTime() - start)
+    }
 
   /** Whether the head changed nothing `p`'s dependency set records. A set that cannot be compared counts as changed,
-    * and the prefix is simulated again; a state fault is the batch's, not the transaction's.
+    * and the prefix is simulated again; a state-read fault is the batch's, not the transaction's.
     */
   private def unchanged(p: Pooled, head: BlockHeader, simulator: Option[FramePrefixSimulator])(using
       BlockchainConfig
@@ -131,12 +139,13 @@ object FrameRevalidation:
     p.dependencies.exists { deps =>
       try simulator.exists(_.unchangedAt(deps, head))
       catch
-        case unavailable: StateUnavailable  => throw unavailable
+        case fault @ FrameNodeFault(_)      => throw fault
         case scala.util.control.NonFatal(_) => false
     }
 
-  /** `p`'s prefix simulated at `head`. A simulation that throws (a VM fault) makes this transaction invalid and no
-    * other, as the synchronous revalidation did; a state fault fails the batch.
+  /** `p`'s prefix simulated at `head`. A simulation that throws on the transaction (a VM fault, or a prefix whose
+    * simulation overflows the stack, B-858 review C1) makes this transaction invalid and no other, so that one pooled
+    * transaction cannot stall every batch; a state-read fault fails the batch.
     */
   private def simulate(p: Pooled, account: Account, head: BlockHeader, simulator: Option[FramePrefixSimulator])(using
       BlockchainConfig
@@ -149,25 +158,46 @@ object FrameRevalidation:
             case Left(rejection) => Decision.Invalid(rejection, None)
             case Right(deps)     => Decision.Simulated(deps)
         catch
-          case unavailable: StateUnavailable => throw unavailable
+          case fault @ FrameNodeFault(_) => throw fault
+          case overflow: StackOverflowError =>
+            Decision.Invalid(
+              TxAdmission.Rejection.FramePrefixInvalid("the prefix's simulation overflowed the stack"),
+              Some(overflow.toString)
+            )
           case scala.util.control.NonFatal(e) =>
             Decision.Invalid(
               TxAdmission.Rejection.FramePrefixInvalid("the prefix could not be simulated at the head"),
               Some(e.toString)
             )
 
-  /** [[run]] as a task on `ec`, which the pool pipes back to itself. Anything it throws fails the future. */
+  /** [[run]] as a task on `ec`, which the pool pipes back to itself. The future always completes, as
+    * [[FrameClaimEvaluator.onExecutor]]'s does (`Future.apply` would leave it incomplete on a fatal throwable, and the
+    * pool would wait for the batch forever): a non-fatal throwable fails it; any other fails it and is rethrown, so the
+    * thread's uncaught-exception handler still reports it; an executor that refuses the task fails it.
+    */
   def onExecutor(
       ec: ExecutionContext,
       batch: Batch,
       reader: BlockchainReader,
-      simulator: Option[FramePrefixSimulator],
-      latest: () => Long
-  )(using BlockchainConfig): Future[Option[Result]] =
-    Future(run(batch, reader, simulator, latest))(using ec)
+      simulator: Option[FramePrefixSimulator]
+  )(using BlockchainConfig): Future[Result] =
+    val promise = Promise[Result]()
+    val task: Runnable = () =>
+      try promise.success(run(batch, reader, simulator))
+      catch
+        case scala.util.control.NonFatal(e) => promise.tryFailure(e)
+        case t: Throwable =>
+          promise.tryFailure(t)
+          throw t
+      finally
+        if !promise.isCompleted then
+          promise.tryFailure(new IllegalStateException("frame revalidation batch exited without a result"))
+    try ec.execute(task)
+    catch case scala.util.control.NonFatal(e) => promise.tryFailure(e)
+    promise.future
 
-  /** `threads` daemon threads named `fukuii-frame-revalidation-<n>`. One batch runs on one thread; with more than one,
-    * a superseded batch still running does not hold up the next head's.
+  /** `threads` daemon threads named `fukuii-frame-revalidation-<n>`. The pool runs one batch at a time, so a second
+    * thread is not used today (see `revalidation-parallelism`).
     */
   def newExecutor(threads: Int): java.util.concurrent.ExecutorService =
     val count = new java.util.concurrent.atomic.AtomicInteger(0)

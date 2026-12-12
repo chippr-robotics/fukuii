@@ -187,6 +187,23 @@ class FrameEvaluationSimulationSpec extends AnyFlatSpec with Matchers with Befor
     verdict.nodeFault.exists(_.contains("pruned")) shouldBe true
   }
 
+  it should "give a node fault, not a refusal, when a node of the head's trie is missing (hash scheme, B-858 W2)" taggedAs UnitTest in {
+    val missing = ByteString(Array.fill[Byte](32)(7))
+    val chain = new Chain(Approve, scratch = () => throw new MerklePatriciaTrie.MissingNodeException(missing))
+    val evaluator = FrameClaimEvaluator.onExecutor(ec, simulate = FrameClaimEvaluator.simulation(chain.simulator))
+    val verdict = verdictOf(evaluator.evaluate(chain.job(chain.fromWallet)))
+    verdict.rejection shouldBe None
+    verdict.crash shouldBe None
+    verdict.nodeFault.exists(_.contains("MissingNodeException")) shouldBe true
+    // wrapped, as a simulator's own exception may carry it: still the node's
+    val wrapped = new Chain(
+      Approve,
+      scratch = () => throw new IllegalStateException("read", new MerklePatriciaTrie.MissingNodeException(missing))
+    )
+    val evaluator2 = FrameClaimEvaluator.onExecutor(ec, simulate = FrameClaimEvaluator.simulation(wrapped.simulator))
+    verdictOf(evaluator2.evaluate(wrapped.job(wrapped.fromWallet))).nodeFault should not be empty
+  }
+
   it should "give a crash verdict, a refusal the pool charges, when the simulation throws" taggedAs UnitTest in {
     val chain = new Chain(Approve)
     val evaluator = FrameClaimEvaluator.onExecutor(ec, simulate = _ => throw new IllegalStateException("vm fault"))

@@ -120,26 +120,30 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
   "the charge for a refusal at the verdict (B-858 S4)" should "follow the table: signer cap measured, moved pool the floor, a head change nothing" taggedAs UnitTest in {
     import TxAdmission.Rejection
     val c = FrameEvaluationConfig.Default
-    val elapsed = 1_000 * ms // 1 s measured: 10 s at the factor, against the 40 ms floor
+    val elapsed = 1_000 * ms // 1 s measured, against the 40 ms floor
     val signerCap = Rejection.FrameSignerCap(Address(1), "other-digest", 4)
     val moved = Seq(
       Rejection.FramePayerExposure(Address(2), 1, 1, 1),
       Rejection.FramePaymasterCap(Address(3), 1),
       Rejection.FrameCapacityUnderpriced,
       Rejection.FrameSenderPending,
-      Rejection.AlreadyKnown
+      Rejection.ReplaceUnderpriced,
+      Rejection.ReplaceUnderpricedDetail("bump"),
+      Rejection.InflightTxLimitReached,
+      Rejection.AlreadyReserved
     )
-    // the EIP-8151 signer cap: the prefix chose what it recovers, charged as a refusal after simulation is
-    c.admissionCharge(signerCap, elapsed, headMoved = false) shouldBe 10_000 * ms
+    // the EIP-8151 signer cap: the prefix chose what it recovers, charged the time measured, factor 1 (B-858 review W6:
+    // its share is the pool's state at the verdict, which the peer did not choose)
+    c.admissionCharge(signerCap, elapsed, headMoved = false) shouldBe 1_000 * ms
     c.admissionCharge(signerCap, 1 * ms, headMoved = false) shouldBe 40 * ms // floor as today
     // the pool moved while the job ran: the floor, go-ethereum's flat frameRejectThrottle, or nothing with the knob off
     moved.foreach(r => c.admissionCharge(r, elapsed, headMoved = false) shouldBe 40 * ms)
     moved.foreach(r => c.copy(chargeMovedPool = false).admissionCharge(r, elapsed, headMoved = false) shouldBe 0L)
-    c.copy(chargeMovedPool = false).admissionCharge(signerCap, elapsed, headMoved = false) shouldBe 10_000 * ms
+    c.copy(chargeMovedPool = false).admissionCharge(signerCap, elapsed, headMoved = false) shouldBe 1_000 * ms
     // the head moved since the job: nothing, whatever the refusal (go-ethereum charges ErrHeadChanged)
     (signerCap +: moved).foreach(r => c.admissionCharge(r, elapsed, headMoved = true) shouldBe 0L)
-    // a refusal the dry run before the job made already, or the node's own: nothing
-    Seq(Rejection.NonceTooLow(1, 0), Rejection.InflightTxLimitReached, Rejection.ReplaceUnderpriced).foreach { r =>
+    // a refusal the dry run before the job made already, the node's own, or one a verdict cannot meet: nothing
+    Seq(Rejection.NonceTooLow(1, 0), Rejection.FrameRetry("unreconciled"), Rejection.AlreadyKnown).foreach { r =>
       c.admissionCharge(r, elapsed, headMoved = false) shouldBe 0L
     }
   }

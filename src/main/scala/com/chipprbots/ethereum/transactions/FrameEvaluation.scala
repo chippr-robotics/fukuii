@@ -9,7 +9,7 @@ import scala.concurrent.Promise
 import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
-import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -96,9 +96,10 @@ object FrameEvaluation:
     *   for a prefix that runs code and passed its simulation (B-858): the dependency set the simulation recorded at the
     *   job's head (EIP-8141 "Acceptance Algorithm" step 7; EIP-8151 signer dependencies)
     * @param nodeFault
-    *   the job could not be decided for a reason of this node's, not the transaction's: the head's state was not
-    *   available to the simulation (`StateUnavailable`). No [[rejection]], nothing charged, nothing remembered: the
-    *   transaction is neither pooled nor refused, and can be fetched again
+    *   the job could not be decided for a reason of this node's, not the transaction's: a read of the head's state
+    *   failed ([[FrameNodeFault]]: a `StateFault` on the unified layout, a missing node on the hash scheme). No
+    *   [[rejection]], nothing charged, nothing remembered: the transaction is neither pooled nor refused, and can be
+    *   fetched again
     */
   final case class Verdict(
       rejection: Option[TxAdmission.Rejection],
@@ -134,9 +135,9 @@ object FrameClaimEvaluator:
     *
     * Once the claims hold, `simulate` runs on the same thread, in the same task (B-858): `None` for a prefix that runs
     * no code, otherwise the simulation's refusal or its dependency set ([[simulation]]). The verdict's time is the
-    * claims' and the simulation's together. A `StateUnavailable` the simulation throws is the node's fault
-    * ([[FrameEvaluation.Verdict.nodeFault]]), never a refusal; any other non-fatal throwable is a crash verdict, as a
-    * verifier's is.
+    * claims' and the simulation's together. A state-read fault ([[FrameNodeFault]], on either scheme) is the node's
+    * fault ([[FrameEvaluation.Verdict.nodeFault]]), never a refusal; any other non-fatal throwable is a crash verdict,
+    * as a verifier's is.
     *
     * Nothing is logged here: the pool logs on its own thread.
     */
@@ -168,9 +169,9 @@ object FrameClaimEvaluator:
                       FrameEvaluation.Verdict(None, nanoTime() - start, dependencies = Some(deps))
               promise.success(verdict)
             catch
-              case unavailable: StateUnavailable =>
+              case FrameNodeFault(fault) =>
                 promise.trySuccess(
-                  FrameEvaluation.Verdict(None, nanoTime() - start, nodeFault = Some(unavailable.getMessage))
+                  FrameEvaluation.Verdict(None, nanoTime() - start, nodeFault = Some(fault.toString))
                 )
               case scala.util.control.NonFatal(e) =>
                 val what =
@@ -281,13 +282,15 @@ object FrameClaimEvaluator:
   *   `PooledTransactions` request (`MaxTxRetrievals`). FUKUII POLICY, accepted by the owner for now
   * @param revalidationParallelism
   *   the threads a head's revalidation of the pooled frame transactions runs on ([[FrameRevalidation]], B-858 S5),
-  *   apart from the claim verifiers' (`parallelism`), so that neither delays the other. One batch runs on one thread.
-  *   FUKUII POLICY, accepted by the coordinator for the owner for now (2026-12-12)
+  *   apart from the claim verifiers' (`parallelism`), so that neither delays the other. Batches are serialised (B-858
+  *   review W4: one runs, the latest head's waits), so a second thread is unused today. FUKUII POLICY, accepted by the
+  *   coordinator for the owner for now (2026-12-12)
   * @param chargeMovedPool
   *   whether a refusal at the verdict that the dry run before the job did not make, because the pool moved while the
-  *   job ran (the payer's exposure, the paymaster cap, the frame capacity, the sender's pending transaction, already
-  *   known), is charged the floor ([[movedPoolCharge]]). go-ethereum charges every rejection after a prefix simulation
-  *   its flat `frameRejectThrottle`. FUKUII POLICY, accepted by the coordinator for the owner for now (2026-12-12)
+  *   job ran (the payer's exposure, the paymaster cap, the frame capacity, the sender's pending transaction, a
+  *   replacement's price bump, the delegation and reservation rules), is charged the floor ([[movedPoolCharge]]).
+  *   go-ethereum charges every rejection after a prefix simulation its flat `frameRejectThrottle`. FUKUII POLICY,
+  *   accepted by the coordinator for the owner for now (2026-12-12)
   */
 final case class FrameEvaluationConfig(
     debtCeiling: FiniteDuration,
@@ -326,27 +329,41 @@ final case class FrameEvaluationConfig(
     * prefix that runs code its simulation, held; B-858 S4) is charged, in nanoseconds, the job having taken
     * `elapsedNanos`:
     *
-    *   - the head moved since the job was made (`headMoved`): nothing, whatever the refusal. A deliberate deviation
-    *     from go-ethereum, whose framepool charges a head change: `core/txpool/framepool/admission.go` `add` returns
-    *     `rejected(ErrHeadChanged, executed)` after its second attempt (hegota-devnet-0 @ 94a7e8fa, line 209), and
-    *     `eth/fetcher/tx_fetcher.go` `Enqueue` charges every `ErrValidationExecuted` its flat `frameRejectThrottle`.
-    *     The peer chose neither the head nor when it moved;
-    *   - the EIP-8151 signer cap ([[TxAdmission.Rejection.FrameSignerCap]]): [[charge]] of the measured time, as a
-    *     refusal the peer controls after simulation is (its prefix chose what it recovers);
+    *   - the head moved since the job was made (`headMoved`): nothing, whatever the refusal, and the refusal is neither
+    *     counted by flood control nor remembered (the pool decides on it again when it is fetched again). A deliberate
+    *     deviation from go-ethereum, whose framepool charges a head change: `core/txpool/framepool/ admission.go` `add`
+    *     returns `rejected(ErrHeadChanged, executed)` after its second attempt (hegota-devnet-0 @ 94a7e8fa, line 209),
+    *     and `eth/fetcher/tx_fetcher.go` `Enqueue` charges every `ErrValidationExecuted` its flat
+    *     `frameRejectThrottle`. The peer chose neither the head nor when it moved. It also frees a refusal the prefix
+    *     controls when the head happens to move: what closes that is S3's re-dispatch of the job at the new head
+    *     (go-ethereum's second attempt), after which a job is judged at the head it ran against and charged as below;
+    *     only a second move during the re-dispatched job is free;
+    *   - the EIP-8151 signer cap ([[TxAdmission.Rejection.FrameSignerCap]]): the measured time at factor 1, with the
+    *     floor ([[measuredCharge]]), not `charge-factor`. The factor penalises what any honest peer could have checked
+    *     before relaying (a claim that does not hold, a prefix that breaks the trace rules); a peer cannot know this
+    *     node's signer tallies, so it pays for the work it caused and no more;
     *   - a pool rule the dry run before the job passed and the pool's move since fails (the payer's exposure, the
-    *     paymaster cap, the frame capacity, the sender's pending transaction, already known): [[movedPoolCharge]];
+    *     paymaster cap, the frame capacity, the sender's pending transaction, a replacement's price bump, a delegated
+    *     sender's in-flight limit, another subpool's reservation): [[movedPoolCharge]];
     *   - anything else (a rule of the node's own, a refusal the dry run made already): nothing.
+    *
+    * `AlreadyKnown` is not in the table: the verdict of a transaction pooled meanwhile returns before any rule is
+    * applied.
     */
   def admissionCharge(why: TxAdmission.Rejection, elapsedNanos: Long, headMoved: Boolean): Long =
     import TxAdmission.Rejection
     if headMoved then 0L
     else
       why match
-        case _: Rejection.FrameSignerCap                                       => charge(elapsedNanos)
-        case _: Rejection.FramePayerExposure | _: Rejection.FramePaymasterCap  => movedPoolCharge
-        case Rejection.FrameCapacityUnderpriced | Rejection.FrameSenderPending => movedPoolCharge
-        case Rejection.AlreadyKnown                                            => movedPoolCharge
-        case _                                                                 => 0L
+        case _: Rejection.FrameSignerCap                                          => measuredCharge(elapsedNanos)
+        case _: Rejection.FramePayerExposure | _: Rejection.FramePaymasterCap     => movedPoolCharge
+        case Rejection.FrameCapacityUnderpriced | Rejection.FrameSenderPending    => movedPoolCharge
+        case Rejection.ReplaceUnderpriced | _: Rejection.ReplaceUnderpricedDetail => movedPoolCharge
+        case Rejection.InflightTxLimitReached | Rejection.AlreadyReserved         => movedPoolCharge
+        case _                                                                    => 0L
+
+  /** The measured time at factor 1, with the floor, in nanoseconds. */
+  def measuredCharge(elapsedNanos: Long): Long = math.max(chargeFloor.toNanos, elapsedNanos.max(0L))
 
 object FrameEvaluationConfig:
 
@@ -551,3 +568,20 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
     perDebtor.get(job.debtor) match
       case Some(n) if n > 1 => perDebtor.update(job.debtor, n - 1)
       case _                => perDebtor.remove(job.debtor)
+
+/** A read of the chain's state that failed for a reason of this node's, not of the transaction being judged (B-858
+  * review W2), the same on both state schemes: a [[StateFault]] on the unified layout (a state not held, a stale view,
+  * a busy head), and a missing node on the hash scheme as the node ships it (`MissingNodeException`, which a missing
+  * root, a missing code entry and a corrupt node also are). Searched for along the cause chain, so a fault a reader
+  * wraps is still found. One classifier for the evaluation job ([[FrameClaimEvaluator]]) and the head's revalidation
+  * ([[FrameRevalidation]]): a node fault is never charged, never evicts and is never remembered.
+  */
+object FrameNodeFault:
+  def unapply(t: Throwable): Option[Throwable] = find(t, 0)
+
+  @scala.annotation.tailrec
+  private def find(t: Throwable, depth: Int): Option[Throwable] = t match
+    case fault: StateFault                                                            => Some(fault)
+    case missing: com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException => Some(missing)
+    case _ if depth < 8 && t.getCause != null && (t.getCause ne t)                    => find(t.getCause, depth + 1)
+    case _                                                                            => None

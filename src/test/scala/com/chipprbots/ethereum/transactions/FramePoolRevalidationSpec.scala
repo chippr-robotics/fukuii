@@ -118,11 +118,14 @@ class FramePoolRevalidationSpec
   private def onRevalidationThread: Boolean = Thread.currentThread.getName.startsWith("fukuii-frame-revalidation-")
 
   /** What the reader does to the revalidation thread's next read of the head's state, once: hold it on a latch (any
-    * read), or throw `StateUnavailable` from the simulator's view of the head (`scratchStateAt`), as a pruned state
-    * does.
+    * read); throw `StateUnavailable` from the simulator's view of the head (`scratchStateAt`), as a pruned state does;
+    * throw the hash scheme's `MissingNodeException` from either view (`scratch`: the simulator's, else the batch's own
+    * `stateAt`); overflow the stack in the simulator's view (one transaction's simulation); or throw a fatal
+    * `LinkageError` from the batch's own `stateAt` (the whole batch).
     */
   enum Trap:
-    case Hold, Throw
+    case Hold, Throw, Overflow, Fatal
+    case Missing(scratch: Boolean)
 
   /** A pool over `state` at the head, with the node's prefix simulator and the pool's own revalidation thread. */
   class Pool(state: State):
@@ -157,9 +160,21 @@ class FramePoolRevalidationSpec
             trap.set(None)
             sprung.set(true)
             throw new StateUnavailable("pruned, as the spec says")
+          case Some(Trap.Overflow) if scratch =>
+            trap.set(None)
+            sprung.set(true)
+            throw new StackOverflowError("a prefix deep enough")
+          case Some(Trap.Fatal) if !scratch =>
+            trap.set(None)
+            sprung.set(true)
+            throw new LinkageError("fatal on the revalidation thread")
+          case Some(Trap.Missing(where)) if where == scratch =>
+            trap.set(None)
+            sprung.set(true)
+            throw new MerklePatriciaTrie.MissingNodeException(ByteString(Array.fill[Byte](32)(9)))
           case _ => ()
 
-    private def blockOver(s: State, number: BigInt, ts: Long): Block =
+    private def blockOver(s: State, number: BigInt, ts: Long, parent: ByteString = ethHead.parentHash.value): Block =
       s.values.foreach { case (account, c) => c.foreach(codeStorage.put(account.codeHash.value, _).commit()) }
       val root = s
         .foldLeft(
@@ -171,7 +186,12 @@ class FramePoolRevalidationSpec
         .getRootHash
       Block(
         ethHead
-          .copy(number = BlockNumber(number), unixTimestamp = Timestamp(ts), stateRoot = TrieRoot(ByteString(root))),
+          .copy(
+            number = BlockNumber(number),
+            unixTimestamp = Timestamp(ts),
+            stateRoot = TrieRoot(ByteString(root)),
+            parentHash = BlockHash(parent)
+          ),
         BlockBody.empty
       )
 
@@ -222,11 +242,21 @@ class FramePoolRevalidationSpec
           probe.receiveMessage(5.seconds)
         }
 
-    /** A new head over `next`; returns once the pool has handled the reset, not its revalidation. */
-    def moveTo(next: State): Unit =
-      best = blockOver(next, best.header.number.value + 1, best.header.unixTimestamp.toLong + 12)
-      ref ! HeadReset(Nil, Nil)
+    /** A new head over `next`, a child of the current one, or with `fork` of a block the pool never saw (a
+      * reorganisation); returns once the pool has handled the reset, not its revalidation.
+      */
+    def moveTo(
+        next: State,
+        fork: Boolean = false,
+        included: Seq[SignedTransaction] = Nil,
+        reinject: Seq[SignedTransaction] = Nil
+    ): Unit =
+      val parent = if fork then ByteString(crypto.kec256(best.header.hash.toArray)) else best.header.hash.value
+      best = blockOver(next, best.header.number.value + 1, best.header.unixTimestamp.toLong + 12, parent)
+      ref ! HeadReset(Seq(included), reinject)
       bookkeeping
+
+    def snapshot: TxPoolMetrics.Snapshot = metrics.snapshot
 
     /** Once the head's revalidation has been applied (or discarded, or has failed). */
     def settled(): Unit = eventually(bookkeeping.revalidating shouldBe false)
@@ -269,7 +299,7 @@ class FramePoolRevalidationSpec
     names.filter(_.startsWith("fukuii-frame-evaluation-")) shouldBe empty
   }
 
-  it should "discard a batch a newer head superseded, and decide by the newer head's" taggedAs UnitTest in {
+  it should "drop a batch whose head a reorganisation left, and decide by the new head's" taggedAs UnitTest in {
     val a = newKey()
     val (s, sponsor) =
       val k = newKey(); (k, Address(k))
@@ -281,14 +311,200 @@ class FramePoolRevalidationSpec
     // head A spends the nonce; its batch is held after it started, so it decides "invalid" at A
     pool.moveTo(state + (Address(a) -> eoa(nonce = 1)))
     eventually(pool.sprung.get shouldBe true)
-    // head B (a reorganisation back) supersedes it before it returns; B's batch waits behind A's on the one thread
-    pool.moveTo(state)
+    // head B, on another chain (a reorganisation back), arrives before A's batch returns; B's waits behind A's
+    pool.moveTo(state, fork = true)
     pool.release()
     pool.settled()
-    // A's verdict was discarded; B's kept the tx
+    // A's verdict was dropped whole; B's kept the tx
     pool.pooled shouldBe stx(tx)
     pool.rejected shouldBe empty
+    pool.snapshot.frameRevalidationDropped shouldBe 1L
+    pool.snapshot.frameRevalidationApplied shouldBe 1L
   }
+
+  it should "apply a batch whose head a newer head extends, though the newer head arrived meanwhile (B-858 W4)" taggedAs UnitTest in {
+    val a = newKey()
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    val tx = sponsored(a, sponsor, Some(s))
+    pool.submit(tx) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    val spent = state + (Address(a) -> eoa(nonce = 1))
+    pool.moveTo(spent)
+    eventually(pool.sprung.get shouldBe true)
+    // B, A's child, arrives while A's batch runs: A's result is applied (as go-ethereum's serialised Reset), not dropped
+    pool.moveTo(spent)
+    pool.release()
+    pool.settled()
+    pool.pooled shouldBe empty
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+    pool.snapshot.frameRevalidationApplied shouldBe 1L // A's; B's snapshot held no frame tx
+    pool.snapshot.frameRevalidationDropped shouldBe 0L
+  }
+
+  it should "run one batch and keep only the latest head waiting, which decides last (B-858 W4)" taggedAs UnitTest in {
+    val a = newKey()
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    val tx = sponsored(a, sponsor, Some(s))
+    pool.submit(tx) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    pool.moveTo(state) // A: the tx stays valid; its batch is held
+    eventually(pool.sprung.get shouldBe true)
+    pool.moveTo(state) // B waits
+    pool.moveTo(state) // C replaces B
+    pool.moveTo(state + (Address(a) -> eoa(nonce = 1))) // D replaces C: only D's head spends the nonce
+    pool.bookkeeping.revalidating shouldBe true
+    pool.snapshot.frameRevalidationCoalesced shouldBe 2L
+    pool.release()
+    pool.settled()
+    // A's batch kept it, then D's (not B's or C's) evicted it
+    pool.pooled shouldBe empty
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+    pool.snapshot.frameRevalidationApplied shouldBe 2L
+    pool.snapshot.frameRevalidationRuns shouldBe 2L
+  }
+
+  it should "touch no tx removed while its batch ran (ClearPendingTransactions), nor its new pooling (B-858 W4)" taggedAs UnitTest in {
+    val a = newKey()
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    val tx = sponsored(a, sponsor, Some(s))
+    pool.submit(tx) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    // A spends the nonce: its batch, held, decides the snapshotted entry invalid
+    pool.moveTo(state + (Address(a) -> eoa(nonce = 1)))
+    eventually(pool.sprung.get shouldBe true)
+    pool.ref ! ClearPendingTransactions
+    pool.pooled shouldBe empty
+    // B, A's child, takes the tx back (a reorganisation reinjects it): pooled again, a new entry, valid at B
+    pool.moveTo(state, reinject = Seq(SignedTransaction(tx)))
+    pool.pooled shouldBe stx(tx)
+    pool.release()
+    pool.settled()
+    // A's result applied (B extends A), and its "invalid" was for the entry it snapshotted, which is gone
+    pool.pooled shouldBe stx(tx)
+    pool.rejected shouldBe empty
+    pool.snapshot.frameRevalidationApplied shouldBe 2L
+  }
+
+  it should "touch no tx a block mined while its batch ran" taggedAs UnitTest in {
+    val a = newKey()
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    val tx = sponsored(a, sponsor, Some(s))
+    pool.submit(tx) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    pool.moveTo(state + (sponsor -> eoa(1))) // A: the sponsor cannot pay, so A's batch evicts it
+    eventually(pool.sprung.get shouldBe true)
+    pool.moveTo(state + (Address(a) -> eoa(nonce = 1)), included = Seq(SignedTransaction(tx))) // B mines it
+    pool.pooled shouldBe empty
+    pool.release()
+    pool.settled()
+    pool.rejected shouldBe empty // mined, not evicted
+  }
+
+  it should "make one tx whose simulation overflows the stack invalid, and apply the rest of the batch (B-858 C1)" taggedAs UnitTest in {
+    val (a, b) = (newKey(), newKey())
+    val (p1, p2) = (Address(0x9a8), Address(0x9a9))
+    val state: State = Map(
+      Address(a) -> eoa(),
+      Address(b) -> eoa(),
+      p1 -> withCode(ApprovePayment),
+      p2 -> withCode(ApprovePayment)
+    )
+    val pool = new Pool(state)
+    val (ta, tb) = (sponsored(a, p1), sponsored(b, p2))
+    pool.submit(ta) shouldBe Right(())
+    pool.submit(tb) shouldBe Right(())
+    pool.arm(Trap.Overflow)
+    // both paymasters' balances change: both prefixes are simulated again, the first of them overflows
+    pool.moveTo(state + (p1 -> withCode(ApprovePayment, Rich + 1)) + (p2 -> withCode(ApprovePayment, Rich + 1)))
+    pool.settled()
+    pool.sprung.get shouldBe true
+    pool.pooled.size shouldBe 1
+    pool.rejected shouldBe Map("FramePrefixInvalid" -> 1L)
+    pool.bookkeeping.unreconciled shouldBe false
+  }
+
+  it should "fail a batch that dies of a fatal error, evict nothing, and refuse frame txs retryably until one applies (B-858 C1, W1)" taggedAs UnitTest in {
+    val (a, c) = (newKey(), newKey())
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), Address(c) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    val tx = sponsored(a, sponsor, Some(s))
+    pool.submit(tx) shouldBe Right(())
+    pool.arm(Trap.Fatal)
+    val spent = state + (Address(a) -> eoa(nonce = 1))
+    pool.moveTo(spent)
+    // the batch's future completes (not left waiting forever): the pool is unreconciled, not revalidating
+    pool.settled()
+    pool.sprung.get shouldBe true
+    pool.bookkeeping.unreconciled shouldBe true
+    pool.snapshot.frameRevalidationFailed shouldBe 1L
+    pool.pooled shouldBe stx(tx)
+    // a local frame submission meanwhile is refused retryably, uncounted as a rule of the tx's
+    pool.submit(sponsored(c, sponsor, Some(s))) match
+      case Left(Rejection.FrameRetry(why)) => why should include("could not revalidate")
+      case other                           => fail(s"expected FrameRetry, got $other")
+    // the next head's batch applies: reconciled, and it evicts
+    pool.moveTo(spent)
+    pool.settled()
+    pool.bookkeeping.unreconciled shouldBe false
+    pool.pooled shouldBe empty
+    pool.rejected shouldBe Map("FrameRetry" -> 1L, "NonceTooLow" -> 1L)
+    pool.submit(sponsored(c, sponsor, Some(s))) shouldBe Right(())
+  }
+
+  it should "refuse a local frame submission retryably while a batch runs (B-858 W1)" taggedAs UnitTest in {
+    val (a, c) = (newKey(), newKey())
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), Address(c) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    pool.submit(sponsored(a, sponsor, Some(s))) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    pool.moveTo(state)
+    eventually(pool.sprung.get shouldBe true)
+    val later = sponsored(c, sponsor, Some(s))
+    pool.submit(later) match
+      case Left(Rejection.FrameRetry(why)) => why should include("revalidating")
+      case other                           => fail(s"expected FrameRetry, got $other")
+    pool.release()
+    pool.settled()
+    pool.submit(later) shouldBe Right(())
+  }
+
+  for (where, name) <- Seq(false -> "the batch's own state read", true -> "a prefix's simulation") do
+    it should s"fail the batch on a missing trie node in $name, evicting and remembering nothing (B-858 W2)" taggedAs UnitTest in {
+      val a = newKey()
+      val state: State = Map(Address(a) -> eoa(), Paymaster -> withCode(ApprovePayment))
+      val pool = new Pool(state)
+      val tx = sponsored(a, Paymaster)
+      pool.submit(tx) shouldBe Right(())
+      val broken = state + (Paymaster -> withCode("00"))
+      pool.arm(Trap.Missing(scratch = where))
+      pool.moveTo(broken)
+      pool.settled()
+      pool.sprung.get shouldBe true
+      pool.pooled shouldBe stx(tx)
+      pool.rejected shouldBe empty
+      pool.bookkeeping.unreconciled shouldBe true
+      pool.snapshot.frameRevalidationFailed shouldBe 1L
+      pool.moveTo(broken)
+      pool.settled()
+      pool.pooled shouldBe empty
+      pool.rejected shouldBe Map("FramePrefixInvalid" -> 1L)
+    }
 
   it should "evict the invalid before each payer's accounting, which then counts only what is left" taggedAs UnitTest in {
     val (a, b) = (newKey(), newKey())

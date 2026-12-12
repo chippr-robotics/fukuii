@@ -7,6 +7,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+import org.apache.pekko.actor.testkit.typed.scaladsl.FishingOutcomes
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
 import org.apache.pekko.actor.typed.ActorRef
@@ -32,7 +33,9 @@ import com.chipprbots.ethereum.Timeouts
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
@@ -154,6 +157,18 @@ class FramePoolPeerDebtSpec
     }
     val ec: ExecutionContext = ExecutionContext.fromExecutor(executor)
 
+  /** An execution context that runs its tasks only when the test says, on the test's thread: a head's revalidation
+    * batch is out until [[runNext]] or [[runAll]].
+    */
+  final class Manual:
+    private val queued = new ConcurrentLinkedQueue[Runnable]()
+    val ec: ExecutionContext = new ExecutionContext:
+      def execute(r: Runnable): Unit = queued.add(r)
+      def reportFailure(t: Throwable): Unit = ()
+    def pending: Int = queued.size
+    def runNext(): Unit = queued.poll().run()
+    def runAll(): Unit = while !queued.isEmpty do runNext()
+
   /** A pool for `cfg` at `head` over `state`, with `evaluation`'s numbers and `evaluator` (null: the pool's own, on an
     * executor `made` records), on a hand-moved clock; `supervised`, restarted on an IllegalStateException.
     */
@@ -165,7 +180,8 @@ class FramePoolPeerDebtSpec
       head: BlockHeader = ethHead,
       frameSlots: Int = PendingTransactionsManager.FrameSlots,
       made: Made = new Made,
-      supervised: Boolean = false
+      supervised: Boolean = false,
+      revalidation: ExecutionContext = null
   ):
     given BlockchainConfig = cfg
     val now = new AtomicLong(1_000_000_000L)
@@ -182,13 +198,26 @@ class FramePoolPeerDebtSpec
         ) { case (trie, (address, acc)) => trie.put(crypto.kec256(address.toArray), acc) }
         .getRootHash
       Block(
-        head.copy(number = BlockNumber(number), unixTimestamp = ts, stateRoot = TrieRoot(ByteString(root))),
+        head.copy(
+          number = BlockNumber(number),
+          unixTimestamp = ts,
+          stateRoot = TrieRoot(ByteString(root)),
+          // each head a child of the last, so that a revalidation batch's head is on the chain of a newer one
+          parentHash = Option(best).map(_.header.hash).getOrElse(head.parentHash)
+        ),
         BlockBody.empty
       )
-    @volatile private var best: Block = blockOver(state, head.number.value, head.unixTimestamp)
+    @volatile private var best: Block = null
+    best = blockOver(state, head.number.value, head.unixTimestamp)
+
+    /** Set: every read of the head's state throws it, on any thread. */
+    @volatile var stateFault: Option[() => Throwable] = None
     private val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
       override def getBestBlock: Option[Block] = Some(best)
+      override def stateAt(header: BlockHeader): MptStorage =
+        stateFault.foreach(f => throw f())
+        super.stateAt(header)
 
     val network: TestProbe[NetworkPeerManagerActor.Command] = createTestProbe[NetworkPeerManagerActor.Command]()
     val peerManager: TestProbe[PeerManagerActor.Command] = createTestProbe[PeerManagerActor.Command]()
@@ -212,7 +241,8 @@ class FramePoolPeerDebtSpec
       frameSlots = frameSlots,
       clock = () => now.get(),
       frameClaimEvaluator = Option(evaluator),
-      frameExecutor = made
+      frameExecutor = made,
+      frameRevalidationExecutor = Option(revalidation)
     )
     val ref: ActorRef[Command] = spawn(
       if supervised then Behaviors.supervise(behavior).onFailure[IllegalStateException](SupervisorStrategy.restart)
@@ -223,10 +253,10 @@ class FramePoolPeerDebtSpec
     @volatile var accountsNow: Map[Address, Account] = state
 
     /** One block on, onto `next` at `ts`. */
-    def moveTo(next: Map[Address, Account], ts: Long): Unit =
+    def moveTo(next: Map[Address, Account], ts: Long, reinject: Seq[SignedTransaction] = Nil): Unit =
       accountsNow = next
       best = blockOver(next, best.header.number.value + 1, Timestamp(ts))
-      ref ! HeadReset(Seq(Nil), Nil)
+      ref ! HeadReset(Seq(Nil), reinject)
 
     def connectPeer(id: String, nodeId: Option[ByteString] = None): Peer =
       val peer = Peer(
@@ -266,6 +296,18 @@ class FramePoolPeerDebtSpec
         case ETHPackets.GetPooledTransactions(id, hashes) => (sent.peerId, id, hashes)
         case other                                        => fail(s"unexpected $other")
 
+    /** A GetPooledTransactions for `hash` is sent, past any other message to the peers (an announcement of a pooled
+      * tx).
+      */
+    def expectRequestFor(hash: ByteString): Unit =
+      val _ = network.fishForMessage(5.seconds) {
+        case NetworkPeerManagerActor.SendMessageCmd(m, _) =>
+          m.underlyingMsg match
+            case ETHPackets.GetPooledTransactions(_, hashes) if hashes.contains(hash) => FishingOutcomes.complete
+            case _                                                                    => FishingOutcomes.continue
+        case _ => FishingOutcomes.continue
+      }
+
     /** No GetPooledTransactions is on its way. Call it after the pool has answered a later message. */
     def expectNoRequest(): Unit = network.expectNoMessage(100.millis)
 
@@ -285,6 +327,13 @@ class FramePoolPeerDebtSpec
       probe.receiveMessage(5.seconds)
 
     def rejected: Map[String, Long] = metrics.snapshot.rejected
+
+    def bookkeeping: FrameBookkeeping =
+      val probe = createTestProbe[FrameBookkeeping]()
+      ref ! GetFrameBookkeepingReq(probe.ref)
+      probe.receiveMessage(5.seconds)
+
+    def floodCounted: Long = metrics.snapshot.floodCounted
 
     /** What `peer` owes for frame validation, in nanoseconds (the clock stands still, so nothing decays). */
     def debt(peer: String): Long =
@@ -582,11 +631,41 @@ class FramePoolPeerDebtSpec
     val k = newKey()
     val gated = new Gated
     val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
-    pool.broadcast("p1", selfRelay(k))
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
     eventually(gated.size shouldBe 1)
     gated.answer(0, Verdict(Some(Rejection.FrameTrace("banned opcode SLOAD")), 1.second.toNanos))
     eventually(pool.rejected shouldBe Map("FrameTrace" -> 1L))
     pool.debt("p1") shouldBe 10_000 * ms // claims and simulation together, 1 s, times 10
+    // counted against the peer, and remembered: another announcer's copy is not fetched
+    pool.floodCounted shouldBe 1L
+    pool.announce("p2", tx)
+    pool.size
+    pool.expectNoRequest()
+  }
+
+  it should "neither charge, count nor remember a refusal at the verdict once the head has moved (B-858 W6)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare, frameSlots = 1)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    val peerTx = selfRelay(k)
+    pool.broadcast("p1", peerTx)
+    eventually(gated.size shouldBe 1)
+    val local = SignedTransaction(signed(c, chainId, Seq(selfVerify(), call()), tip = 5 * Gwei))
+    pool.submit(local, funded()) shouldBe Right(())
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok(1.second))
+    eventually(pool.rejected shouldBe Map("FrameCapacityUnderpriced" -> 1L))
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L
+    // not remembered: another announcer's copy is fetched
+    pool.announce("p2", peerTx)
+    pool.expectRequestFor(peerTx.hash.value)
   }
 
   /** Frame capacity one slot: a peer's frame tx passes the dry run into its job, then a local tx of a higher tip takes
@@ -1008,6 +1087,158 @@ class FramePoolPeerDebtSpec
     pool.broadcast("p2", other) // not remembered: taken from another peer
     eventually(gated.size shouldBe 2)
     gated.job(1).hash shouldBe other.hash.value
+  }
+
+  // --- while a head's revalidation is out (B-858 review W1, W3, N1) -------------------------------------------------
+
+  "while a head's batch runs, the pool" should "hold a peer's verdict, leave its deliveries undelivered and uncounted, refuse a local frame tx retryably, and take a legacy tx" taggedAs UnitTest in {
+    val keys = Vector.fill(5)(newKey())
+    val List(k, c, d, e, l) = keys.toList: @unchecked
+    val accounts = keys.map(key => Address(key) -> funded()).toMap
+    val gated = new Gated
+    val manual = new Manual
+    val pool = new Pool(accounts, gated, chargeShows, revalidation = manual.ec)
+    pool.connectPeer("p1")
+    val held = selfRelay(k)
+    pool.submit(held, funded()) shouldBe Right(())
+    val first = selfRelay(c)
+    pool.broadcast("p1", first)
+    eventually(gated.size shouldBe 1)
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    pool.bookkeeping.revalidating shouldBe true
+    // (b) the verdict is held, not decided against tallies the batch has not rebuilt
+    gated.answer(0, ok())
+    eventually(pool.bookkeeping.heldVerdicts shouldBe 1)
+    pool.pooled shouldBe Set(held)
+    // (a) a delivery: no job, not counted, not remembered
+    val second = selfRelay(d)
+    pool.broadcast("p1", second)
+    eventually(pool.metrics.snapshot.frameDeferred shouldBe 1L)
+    gated.size shouldBe 1
+    pool.floodCounted shouldBe 0L
+    // (c) a local frame tx: retryable
+    pool.submit(selfRelay(e), funded()) match
+      case Left(Rejection.FrameRetry(why)) => why should include("revalidating")
+      case other                           => fail(s"expected FrameRetry, got $other")
+    // (e) a legacy tx: as ever
+    val legacy = SignedTransaction.sign(
+      LegacyTransaction(0, GasPrice(10 * Gwei), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      l,
+      Some(chainId)
+    )
+    pool.submit(legacy, funded()) shouldBe Right(())
+    // the batch applies: the held verdict is decided, at the new head
+    manual.runAll()
+    eventually(pool.pooled shouldBe Set(held, first, legacy))
+    pool.bookkeeping.heldVerdicts shouldBe 0
+    pool.metrics.snapshot.frameRevalidationApplied shouldBe 1L
+    // the delivery left undelivered is taken again
+    pool.broadcast("p1", second)
+    eventually(gated.size shouldBe 2)
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(held, first, second, legacy))
+    pool.withheld shouldBe 0L
+    pool.rejected.keySet shouldBe Set("FrameRetry")
+  }
+
+  it should "stay unreconciled after a failed batch, refusing frame txs retryably, until a later batch applies" taggedAs UnitTest in {
+    val (k, c, d) = (newKey(), newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(c) -> funded(), Address(d) -> funded())
+    val gated = new Gated
+    val manual = new Manual
+    val pool = new Pool(accounts, gated, chargeShows, revalidation = manual.ec)
+    pool.connectPeer("p1")
+    pool.submit(selfRelay(k), funded()) shouldBe Right(())
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    pool.stateFault = Some(() => new StateUnavailable("pruned"))
+    manual.runAll()
+    pool.stateFault = None
+    eventually(pool.bookkeeping.unreconciled shouldBe true)
+    pool.bookkeeping.revalidating shouldBe false
+    pool.metrics.snapshot.frameRevalidationFailed shouldBe 1L
+    // (d) a peer's frame tx: undelivered, uncounted; a local one: retryable
+    val peerTx = selfRelay(c)
+    pool.broadcast("p1", peerTx)
+    eventually(pool.metrics.snapshot.frameDeferred shouldBe 1L)
+    gated.size shouldBe 0
+    pool.floodCounted shouldBe 0L
+    pool.submit(selfRelay(d), funded()) match
+      case Left(Rejection.FrameRetry(why)) => why should include("could not revalidate")
+      case other                           => fail(s"expected FrameRetry, got $other")
+    // the next head's batch applies: frame txs are taken again
+    pool.moveTo(accounts, headTs + 24)
+    eventually(manual.pending shouldBe 1)
+    manual.runAll()
+    eventually(pool.bookkeeping.unreconciled shouldBe false)
+    pool.broadcast("p1", peerTx)
+    eventually(gated.size shouldBe 1)
+  }
+
+  it should "not make a job for a peer's frame tx when the head's state cannot be read, nor count or remember it (W3)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, chargeShows)
+    pool.connectPeer("p1")
+    // the sender has a pending nonce, which is all the stateless fallback asks
+    pool.submit(selfRelay(k), funded()) shouldBe Right(())
+    pool.stateFault = Some(() => new StateUnavailable("pruned"))
+    pool.broadcast("p1", selfRelay(k, nonce = 1))
+    pool.size
+    pool.stateFault = None
+    gated.size shouldBe 0
+    pool.floodCounted shouldBe 0L
+    pool.rejected shouldBe empty
+  }
+
+  it should "apply a batch's decision only to the pooling it snapshotted, not to the same tx pooled again since (W4)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val manual = new Manual
+    val pool = new Pool(accounts, new Gated, revalidation = manual.ec)
+    val tx = selfRelay(k)
+    pool.submit(tx, funded()) shouldBe Right(())
+    pool.bookkeeping.dependencies shouldBe empty // no set: only the pooling itself tells the two apart
+    // A spends the nonce: its batch will decide the snapshotted entry invalid
+    pool.moveTo(accounts.updated(Address(k), funded(nonce = 1)), headTs + 12)
+    eventually(manual.pending shouldBe 1)
+    pool.ref ! ClearPendingTransactions
+    // B, A's child, takes it back (a reorganisation): pooled again, a new entry, valid at B
+    pool.moveTo(accounts, headTs + 24, reinject = Seq(tx))
+    pool.pooled shouldBe Set(tx)
+    manual.runNext() // A's batch: applied (B extends A), its "invalid" for an entry that is gone
+    eventually(manual.pending shouldBe 1) // then B's
+    manual.runNext()
+    eventually(pool.bookkeeping.revalidating shouldBe false)
+    pool.pooled shouldBe Set(tx)
+    pool.rejected shouldBe empty
+    pool.metrics.snapshot.frameRevalidationApplied shouldBe 2L
+  }
+
+  it should "ignore a revalidation reply to an earlier incarnation of the pool (N1)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
+    val manual = new Manual
+    val pool = new Pool(accounts, new Gated, supervised = true, revalidation = manual.ec)
+    pool.submit(selfRelay(k), funded()) shouldBe Right(())
+    pool.moveTo(accounts, headTs + 12)
+    eventually(manual.pending shouldBe 1) // the first incarnation's batch 1
+    val unsigned = SignedTransaction(
+      LegacyTransaction(0, GasPrice(Gwei), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      ECDSASignature(BigInt(0), BigInt(0), BigInt(27))
+    )
+    pool.ref ! AddOrOverrideTransaction(unsigned)
+    eventually(pool.pooled shouldBe empty) // the new incarnation
+    pool.submit(selfRelay(c), funded()) shouldBe Right(())
+    pool.moveTo(accounts, headTs + 24)
+    eventually(manual.pending shouldBe 2) // the new incarnation's batch, also numbered 1
+    manual.runNext() // the old reply: ignored, so the new batch is still out
+    pool.pooled
+    pool.bookkeeping.revalidating shouldBe true
+    manual.runNext()
+    eventually(pool.bookkeeping.revalidating shouldBe false)
+    pool.metrics.snapshot.frameRevalidationApplied shouldBe 1L
   }
 
   "ClearPendingTransactions" should "drop the waiting frame txs and let the running one be decided as usual" taggedAs UnitTest in {
