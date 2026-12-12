@@ -604,10 +604,10 @@ share the one 100,000-gas cap (`classify` sums every prefix frame), so the worst
 go-ethereum estimates its own worst case at 3.4–3.9 ms (`tx_fetcher.go:86-91`). fukuii's is about 15 times that.
 
 **Why it is so high: three hot spots, none in the frame code.**
-- **EXTCODEHASH hashes the code on every call.** `vm/OpCode.scala:752-758` computes `kec256(code)` where go-ethereum
-  reads the account's code hash. A warm EXTCODEHASH of 24 KiB costs 100 gas and about 71 µs.
-  `WorldStateProxy.getCodeAndHash`'s comment gives the Chesterton's fence: the account's `codeHash` can be stale for
-  code deployed earlier in the same block. A fix keeps that case. Owners: forge and beacon.
+- **EXTCODEHASH hashed the code on every call** (fixed since, B-869). `vm/OpCode.scala` computed `kec256(code)` where
+  go-ethereum reads the account's code hash: a warm EXTCODEHASH of 24 KiB cost 100 gas and about 71 µs. It now returns
+  the account's code hash, and hashes code deployed earlier in the block once. Same benchmark row after the fix:
+  3.1 ms per 100,000 gas (31 ns/gas, was 611–663), so the simulation's worst case is ECRECOVER at 48 ms.
 - **secp256k1 recovery takes 1.46 ms.** `crypto/ECDSASignature.scala:93-125` does four BouncyCastle scalar
   multiplications, one of them `R × n`, a subgroup check that the cofactor-1 curve does not need. It is shared by
   `SECP256K1_VERIFIER`, ECRECOVER and every transaction's sender recovery. A native libsecp256k1 was not measured
@@ -669,7 +669,7 @@ is decided.
 5. **Move the work off the pool actor.** Today `validateAgainstState` runs the claims inside the actor
    (`PendingTransactionsManager.scala:839`), so one response of 256 refused transactions stalls every pool operation
    for about 13 s. Run frame evaluation on a bounded executor and pipe the verdicts back.
-6. **Before admitting code-running prefixes from peers,** fix EXTCODEHASH and measure the RocksDB case (3). A fixed
+6. **Before admitting code-running prefixes from peers,** measure the RocksDB case (3); EXTCODEHASH is fixed (B-869). A fixed
    charge, if the owner prefers one, would be 500 ms at today's costs.
 
 **Finding, live on the devnet now (dormant elsewhere: no shipped config sets Bogotá).** The direct-evaluation path
